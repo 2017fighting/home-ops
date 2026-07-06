@@ -49,7 +49,7 @@ resource "proxmox_virtual_environment_vm" "node" {
   tags      = ["talos", "controlplane"]
 
   agent {
-    enabled = true
+    enabled = false # Talos ships no qemu-guest-agent
   }
   cpu {
     cores = var.vm_cpu
@@ -73,7 +73,7 @@ resource "proxmox_virtual_environment_vm" "node" {
     mac_address = each.value.mac
   }
 
-  boot_order = ["scsi0", "ide2"]
+  boot_order = ["scsi0", "ide3"]
   started    = true
 
   depends_on = [proxmox_download_file.talos_iso]
