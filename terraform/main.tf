@@ -65,7 +65,6 @@ resource "proxmox_virtual_environment_vm" "node" {
   }
 
   cdrom {
-    enabled = true
     file_id = "${var.proxmox_storage}:iso/${proxmox_download_file.talos_iso.file_name}"
   }
 
@@ -74,7 +73,7 @@ resource "proxmox_virtual_environment_vm" "node" {
     mac_address = each.value.mac
   }
 
-  boot_order = ["cdrom", "scsi0"]
+  boot_order = ["scsi0", "ide2"]
   started    = true
 
   depends_on = [proxmox_download_file.talos_iso]
