@@ -1,0 +1,14 @@
+# secrets — never commit
+**/terraform.tfvars
+
+# terraform state & plugins
+.terraform/
+
+*.tfstate
+*.tfstate.*
+*.tfstate.backup
+crash.log
+
+# generated
+kubeconfig
+talosconfig

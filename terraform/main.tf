@@ -1,0 +1,128 @@
+# ============================================================================
+#  DRAFT — first pass. `terraform plan` before `apply`. TODO where a value
+#  needs you.
+# ============================================================================
+
+provider "proxmox" {
+  endpoint  = var.proxmox_api_url
+  api_token = "${var.proxmox_api_token_id}=${var.proxmox_api_token_secret}"
+  insecure  = var.proxmox_insecure
+  ssh {
+    agent    = true
+    username = "root"
+  }
+}
+
+provider "talos" {}
+
+# cluster secrets (CA, etcd/client certs) — generated once, held in state
+resource "talos_machine_secrets" "this" {}
+
+# base controlplane machine config (per-node IP/hostname patched at apply)
+data "talos_machine_configuration" "controlplane" {
+  cluster_name       = var.cluster_name
+  machine_type       = "controlplane"
+  cluster_endpoint   = var.cluster_endpoint
+  kubernetes_version = var.k8s_version
+  talos_version      = var.talos_version
+  machine_secrets    = talos_machine_secrets.this.machine_secrets
+  docs               = false
+  examples           = false
+}
+
+# download the Talos metal ISO into PVE local storage (once)
+resource "proxmox_download_file" "talos_iso" {
+  node_name    = var.proxmox_node
+  datastore_id = var.proxmox_storage
+  content_type = "iso"
+  url          = "https://github.com/siderolabs/talos/releases/download/${var.talos_version}/metal-amd64.iso"
+  file_name    = "talos-${var.talos_version}-metal-amd64.iso"
+  overwrite    = true
+}
+
+# one VM per control-plane + worker node
+resource "proxmox_virtual_environment_vm" "node" {
+  for_each  = var.nodes
+  vm_id     = each.value.vmid
+  name      = "${var.cluster_name}-${each.key}"
+  node_name = var.proxmox_node
+  tags      = ["talos", "controlplane"]
+
+  agent {
+    enabled = true
+  }
+  cpu {
+    cores = var.vm_cpu
+  }
+  memory {
+    dedicated = var.vm_memory
+  }
+
+  disk {
+    datastore_id = var.proxmox_storage
+    size         = var.vm_disk_size
+    interface    = "scsi0"
+  }
+
+  cdrom {
+    enabled = true
+    file_id = "${var.proxmox_storage}:iso/${proxmox_download_file.talos_iso.file_name}"
+  }
+
+  network_device {
+    bridge = var.proxmox_bridge
+  }
+
+  boot_order = ["cdrom", "scsi0"]
+  started    = true
+
+  depends_on = [proxmox_download_file.talos_iso]
+}
+
+# per-node machine config patches: install disk + hostname (static IP TODO)
+locals {
+  cp_configs = {
+    for k, v in var.nodes : k => yamlencode({
+      machine = {
+        install = {
+          disk  = var.install_disk
+          image = "ghcr.io/siderolabs/installer:${var.talos_version}"
+        }
+        network = {
+          hostname = "${var.cluster_name}-${k}"
+        }
+      }
+    })
+  }
+}
+
+# apply controlplane config (install mode) to each node, then it reboots into Talos
+resource "talos_machine_configuration_apply" "controlplane" {
+  for_each                    = var.nodes
+  node                        = "${each.value.ip}:50000"
+  endpoint                    = "https://${each.value.ip}:50000"
+  client_configuration        = talos_machine_secrets.this.client_configuration
+  machine_configuration_input = data.talos_machine_configuration.controlplane.machine_configuration
+  config_patches              = [local.cp_configs[each.key]]
+  apply_mode                  = "auto"
+
+  depends_on = [proxmox_virtual_environment_vm.node]
+}
+
+# bootstrap etcd on cp-0 once all configs applied
+resource "talos_machine_bootstrap" "this" {
+  node                 = "${var.nodes["cp-0"].ip}:50000"
+  endpoint             = "https://${var.nodes["cp-0"].ip}:50000"
+  client_configuration = talos_machine_secrets.this.client_configuration
+
+  depends_on = [talos_machine_configuration_apply.controlplane]
+}
+
+# retrieve kubeconfig
+resource "talos_cluster_kubeconfig" "this" {
+  node                 = "${var.nodes["cp-0"].ip}:50000"
+  endpoint             = "https://${var.nodes["cp-0"].ip}:50000"
+  client_configuration = talos_machine_secrets.this.client_configuration
+
+  depends_on = [talos_machine_bootstrap.this]
+}

@@ -1,0 +1,98 @@
+# ---------- cluster ----------
+variable "cluster_name" {
+  type    = string
+  default = "home"
+}
+variable "talos_version" {
+  type    = string
+  default = "v1.13.5" # latest stable
+}
+variable "k8s_version" {
+  type    = string
+  default = "v1.33.3" # matches kubectl 1.33.3
+}
+
+# control-plane API VIP (kube-vip, floats across CP nodes)
+variable "cluster_endpoint" {
+  type    = string
+  default = "https://192.168.9.100:6443" # TODO pick a free VIP
+}
+
+# ---------- proxmox ----------
+variable "proxmox_api_url" {
+  type      = string
+  sensitive = true
+}
+variable "proxmox_api_token_id" {
+  type      = string
+  sensitive = true
+}
+variable "proxmox_api_token_secret" {
+  type      = string
+  sensitive = true
+}
+variable "proxmox_node" {
+  type    = string
+  default = "pve"
+}
+variable "proxmox_bridge" {
+  type    = string
+  default = "vmbr0"
+}
+variable "proxmox_storage" {
+  type    = string
+  default = "local" # dir-backed, fast → good for etcd
+}
+variable "proxmox_insecure" {
+  type    = bool
+  default = true # PVE cert; flip to false + ca_file later
+}
+
+# ---------- network ----------
+variable "gateway" {
+  type    = string
+  default = "192.168.9.1" # TODO confirm router IP
+}
+variable "dns_servers" {
+  type    = list(string)
+  default = ["192.168.9.1"] # TODO set pihole if any
+}
+variable "pod_cidr" {
+  type    = string
+  default = "10.42.0.0/16"
+}
+variable "service_cidr" {
+  type    = string
+  default = "10.43.0.0/16"
+}
+
+# ---------- nodes (3× CP+worker) ----------
+variable "nodes" {
+  type = map(object({
+    vmid = number
+    ip   = string
+  }))
+  default = {
+    "cp-0" = { vmid = 110, ip = "192.168.9.10" }
+    "cp-1" = { vmid = 111, ip = "192.168.9.11" }
+    "cp-2" = { vmid = 112, ip = "192.168.9.12" }
+  }
+}
+
+# ---------- VM sizing ----------
+variable "vm_cpu" {
+  type    = number
+  default = 4
+}
+variable "vm_memory" {
+  type    = number
+  default = 8192 # MiB
+}
+variable "vm_disk_size" {
+  type    = string
+  default = "50G" # 3×50 fits in local's ~184 GB free
+}
+variable "install_disk" {
+  type    = string
+  default = "/dev/sda" # virtio-scsi single disk → /dev/sda
+}

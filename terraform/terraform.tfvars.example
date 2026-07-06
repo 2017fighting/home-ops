@@ -1,0 +1,9 @@
+# Copy to terraform.tfvars (gitignored) and fill in. Never commit terraform.tfvars.
+proxmox_api_url          = "https://pve.example.com:8006"
+proxmox_api_token_id     = "user@pam!tokenid"
+proxmox_api_token_secret = "00000000-0000-0000-0000-000000000000"
+
+# Optional overrides:
+# cluster_endpoint = "https://192.168.9.100:6443"
+# gateway          = "192.168.9.1"
+# dns_servers      = ["192.168.9.1"]
