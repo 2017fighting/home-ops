@@ -89,8 +89,8 @@ variable "vm_memory" {
   default = 8192 # MiB
 }
 variable "vm_disk_size" {
-  type    = string
-  default = "50G" # 3×50 fits in local's ~184 GB free
+  type    = number
+  default = 50 # GB; 3x50 fits local ~184GB
 }
 variable "install_disk" {
   type    = string
