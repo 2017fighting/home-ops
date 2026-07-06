@@ -70,7 +70,8 @@ resource "proxmox_virtual_environment_vm" "node" {
   }
 
   network_device {
-    bridge = var.proxmox_bridge
+    bridge      = var.proxmox_bridge
+    mac_address = each.value.mac
   }
 
   boot_order = ["cdrom", "scsi0"]

@@ -15,7 +15,7 @@ variable "k8s_version" {
 # control-plane API VIP (kube-vip, floats across CP nodes)
 variable "cluster_endpoint" {
   type    = string
-  default = "https://192.168.9.100:6443" # TODO pick a free VIP
+  default = "https://192.168.9.20:6443" # TODO pick a free VIP
 }
 
 # ---------- proxmox ----------
@@ -71,11 +71,12 @@ variable "nodes" {
   type = map(object({
     vmid = number
     ip   = string
+    mac  = string
   }))
   default = {
-    "cp-0" = { vmid = 110, ip = "192.168.9.10" }
-    "cp-1" = { vmid = 111, ip = "192.168.9.11" }
-    "cp-2" = { vmid = 112, ip = "192.168.9.12" }
+    "cp-0" = { vmid = 110, ip = "192.168.9.10", mac = "bc:24:11:09:00:0a" }
+    "cp-1" = { vmid = 111, ip = "192.168.9.11", mac = "bc:24:11:09:00:0b" }
+    "cp-2" = { vmid = 112, ip = "192.168.9.12", mac = "bc:24:11:09:00:0c" }
   }
 }
 
