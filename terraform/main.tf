@@ -95,9 +95,9 @@ locals {
           disk  = var.install_disk
           image = "ghcr.io/siderolabs/installer:${var.talos_version}"
         }
-        network = {
-          hostname = "${var.cluster_name}-${k}"
-        }
+        # hostname intentionally omitted: the router DHCP reservation
+        # hands each node a unique name (home-cp-0/1/2), and Talos rejects
+        # setting a static hostname when one is already provided by DHCP.
       }
     })
   }
