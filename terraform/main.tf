@@ -59,6 +59,7 @@ resource "proxmox_virtual_environment_vm" "node" {
   }
   cpu {
     cores = var.vm_cpu
+    type  = "host" # qemu64 default lacks features Talos needs
   }
   memory {
     dedicated = var.vm_memory
