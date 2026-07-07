@@ -47,6 +47,12 @@ resource "proxmox_virtual_environment_vm" "node" {
   name      = "${var.cluster_name}-${each.key}"
   node_name = var.proxmox_node
   tags      = ["talos", "controlplane"]
+  bios      = "ovmf" # Talos metal ISO requires UEFI
+
+  efi_disk {
+    datastore_id = var.proxmox_storage
+    file_format  = "raw"
+  }
 
   agent {
     enabled = false # Talos ships no qemu-guest-agent
