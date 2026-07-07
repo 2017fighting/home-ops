@@ -38,6 +38,9 @@ resource "proxmox_download_file" "talos_iso" {
   url          = "https://github.com/siderolabs/talos/releases/download/${var.talos_version}/metal-amd64.iso"
   file_name    = "talos-${var.talos_version}-metal-amd64.iso"
   overwrite    = true
+  # ~150 MB ISO over slow WAN; the default 600s upload_timeout timed out on a
+  # cold download. 30 min gives headroom for a sluggish GitHub release CDN.
+  upload_timeout = 1800
 }
 
 # one VM per control-plane + worker node
