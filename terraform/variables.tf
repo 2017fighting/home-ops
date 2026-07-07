@@ -97,5 +97,5 @@ variable "vm_disk_size" {
 }
 variable "install_disk" {
   type    = string
-  default = "/dev/sda" # virtio-scsi single disk → /dev/sda
+  default = "/dev/vda" # virtio-blk (virtio0) → /dev/vda; was /dev/sda under virtio-scsi
 }

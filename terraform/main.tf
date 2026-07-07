@@ -51,10 +51,15 @@ resource "proxmox_virtual_environment_vm" "node" {
   node_name = var.proxmox_node
   tags      = ["talos", "controlplane"]
   bios      = "ovmf" # Talos metal ISO requires UEFI
+  machine   = "q35"  # Talos/Proxmox docs: q35 (modern PCIe). Was unset → i440fx.
 
   efi_disk {
     datastore_id = var.proxmox_storage
-    file_format  = "raw"
+    file_format  = "qcow2" # match live; the 4m EFI disk the user created
+    # Talos/Proxmox docs require a 4MB EFI disk. The 2m default is too small to
+    # persist UEFI boot entries across reboots, so nodes fell back to the ISO
+    # (maintenance mode) and bootstrap failed. This is the boot-persistence bug.
+    type = "4m"
   }
 
   agent {
@@ -68,10 +73,23 @@ resource "proxmox_virtual_environment_vm" "node" {
     dedicated = var.vm_memory
   }
 
+  # docs: VirtIO RNG — better entropy for crypto (etcd/TLS).
+  rng {
+    source = "/dev/urandom"
+  }
+
+  # vTPM (user-added) — secure-boot readiness.
+  tpm_state {
+    datastore_id = var.proxmox_storage
+    version      = "v2.0"
+  }
+
   disk {
     datastore_id = var.proxmox_storage
     size         = var.vm_disk_size
-    interface    = "scsi0"
+    interface    = "virtio0" # virtio-blk → /dev/vda (see install_disk). Docs warn virtio-scsi-single hangs (#11173).
+    file_format  = "qcow2"
+    cache        = "writethrough" # docs: write through
   }
 
   cdrom {
@@ -83,7 +101,7 @@ resource "proxmox_virtual_environment_vm" "node" {
     mac_address = each.value.mac
   }
 
-  boot_order = ["scsi0", "ide3"]
+  boot_order = ["virtio0", "ide3"]
   started    = true
 
   depends_on = [proxmox_download_file.talos_iso]
