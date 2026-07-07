@@ -4,6 +4,6 @@ proxmox_api_token_id     = "user@pam!tokenid"
 proxmox_api_token_secret = "00000000-0000-0000-0000-000000000000"
 
 # Optional overrides:
-# cluster_endpoint = "https://192.168.9.100:6443"
+# control_plane_vip = "192.168.9.20"   # ARPs on ens18; cluster endpoint is https://<vip>:6443
 # gateway          = "192.168.9.1"
 # dns_servers      = ["192.168.9.1"]

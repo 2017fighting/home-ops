@@ -12,10 +12,12 @@ variable "k8s_version" {
   default = "v1.33.3" # matches kubectl 1.33.3
 }
 
-# control-plane API VIP (kube-vip, floats across CP nodes)
-variable "cluster_endpoint" {
+# control-plane API VIP — Talos networkd ARPs this on ens18 (native VIP; no
+# kube-vip needed). cluster_endpoint (https://<vip>:6443) is derived from it in
+# main.tf, so the VIP has a single source of truth.
+variable "control_plane_vip" {
   type    = string
-  default = "https://192.168.9.20:6443" # TODO pick a free VIP
+  default = "192.168.9.20"
 }
 
 # ---------- proxmox ----------

@@ -22,7 +22,7 @@ resource "talos_machine_secrets" "this" {}
 data "talos_machine_configuration" "controlplane" {
   cluster_name       = var.cluster_name
   machine_type       = "controlplane"
-  cluster_endpoint   = var.cluster_endpoint
+  cluster_endpoint   = local.cluster_endpoint
   kubernetes_version = var.k8s_version
   talos_version      = var.talos_version
   machine_secrets    = talos_machine_secrets.this.machine_secrets
@@ -86,8 +86,11 @@ resource "proxmox_virtual_environment_vm" "node" {
   depends_on = [proxmox_download_file.talos_iso]
 }
 
-# per-node machine config patches: install disk + hostname (static IP TODO)
 locals {
+  # control-plane endpoint — the VIP that Talos networkd ARPs on ens18.
+  cluster_endpoint = "https://${var.control_plane_vip}:6443"
+
+  # per-node machine config patches: install disk + native control-plane VIP.
   cp_configs = {
     for k, v in var.nodes : k => yamlencode({
       machine = {
@@ -98,6 +101,19 @@ locals {
         # hostname intentionally omitted: the router DHCP reservation
         # hands each node a unique name (home-cp-0/1/2), and Talos rejects
         # setting a static hostname when one is already provided by DHCP.
+        network = {
+          # Native control-plane VIP: Talos networkd ARPs <control_plane_vip>
+          # on ens18 and floats it across CP nodes via leader election. This
+          # replaces the kube-vip static-pod pattern used on kubeadm/k3s — no
+          # extra image, and the VIP comes up before the API server needs it.
+          interfaces = [{
+            interface = "ens18"
+            dhcp      = true
+            vip = {
+              ip = var.control_plane_vip
+            }
+          }]
+        }
       }
     })
   }

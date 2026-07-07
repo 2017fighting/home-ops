@@ -22,4 +22,4 @@ terraform apply                                # creates VMs 110/111/112 + boots
 - VMs boot from the Talos metal ISO (`local` storage), then `talos_machine_configuration_apply`
   installs Talos to `local` (dir-backed, fast for etcd) and reboots. GPU/nvidia arrives later via
   `talosctl upgrade` to an Image Factory schematic (see ADR-0001 area + plan).
-- TODO before apply: confirm `cluster_endpoint` VIP, `gateway`, `dns_servers`, `install_disk`.
+- TODO before apply: confirm `control_plane_vip` (ARP'd on ens18), `gateway`, `dns_servers`, `install_disk`.
