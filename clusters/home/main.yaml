@@ -1,0 +1,94 @@
+# Flux reconciliation chain. All Kustomizations source from the `flux-system`
+# GitRepository (created by `flux bootstrap`), except `gateway-api-crds` which
+# pulls CRDs from the upstream gateway-api GitRepository.
+#
+#   infra-sources ──┬─► gateway-api-crds ──┐
+#                   └─► cert-manager ──► cluster-issuers ──┬─► traefik
+#                                                          └───────────(gateway-api-crds)──┘
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: infra-sources
+  namespace: flux-system
+spec:
+  path: ./infrastructure/sources
+  sourceRef:
+    kind: GitRepository
+    name: flux-system
+  interval: 1h
+  retryInterval: 10s
+  timeout: 5m
+  prune: true
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: gateway-api-crds
+  namespace: flux-system
+spec:
+  path: ./config/crd/standard
+  sourceRef:
+    kind: GitRepository
+    name: gateway-api
+    namespace: flux-system
+  interval: 1h
+  retryInterval: 10s
+  timeout: 5m
+  prune: true
+  dependsOn:
+    - name: infra-sources
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: cert-manager
+  namespace: flux-system
+spec:
+  path: ./infrastructure/cert-manager
+  sourceRef:
+    kind: GitRepository
+    name: flux-system
+  interval: 1h
+  retryInterval: 10s
+  timeout: 5m
+  prune: true
+  wait: true
+  dependsOn:
+    - name: infra-sources
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: cluster-issuers
+  namespace: flux-system
+spec:
+  path: ./infrastructure/cluster-issuers
+  sourceRef:
+    kind: GitRepository
+    name: flux-system
+  interval: 1h
+  retryInterval: 10s
+  timeout: 5m
+  prune: true
+  dependsOn:
+    - name: cert-manager
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: traefik
+  namespace: flux-system
+spec:
+  path: ./infrastructure/traefik
+  sourceRef:
+    kind: GitRepository
+    name: flux-system
+  interval: 1h
+  retryInterval: 10s
+  timeout: 5m
+  prune: true
+  wait: true
+  dependsOn:
+    - name: gateway-api-crds
+    - name: cluster-issuers

@@ -1,0 +1,15 @@
+# bjw-s app-template chart — the HelmRelease template every self-hosted app uses.
+# Included now so the first migrated app can reference it without extra plumbing.
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: OCIRepository
+metadata:
+  name: app-template
+  namespace: flux-system
+spec:
+  interval: 10m
+  layerSelector:
+    mediaType: application/vnd.cncf.helm.chart.content.v1.tar+gzip
+    operation: copy
+  url: oci://ghcr.io/bjw-s-labs/helm/app-template
+  ref:
+    tag: 4.2.0

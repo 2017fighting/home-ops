@@ -1,0 +1,12 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: cert-manager-helm-values
+  namespace: cert-manager
+data:
+  values.yaml: |-
+    crds:
+      enabled: true
+    enableCertificateOwnerRef: true
+    global:
+      logLevel: 2

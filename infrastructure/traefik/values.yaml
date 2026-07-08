@@ -1,0 +1,41 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: traefik-helm-values
+  namespace: networking
+data:
+  values.yaml: |-
+    # --- Gateway API mode (ADR-0002) ---
+    providers:
+      kubernetesGateway:
+        enabled: true
+        experimentalChannel: false
+    # GatewayClass + Gateway are managed as explicit manifests (gatewayclass.yaml,
+    # gateway.yaml) so the TLS certificateRefs are fully under our control.
+    gateway:
+      enabled: false
+    service:
+      enabled: true
+      spec:
+        type: LoadBalancer
+        externalTrafficPolicy: Local   # ADR-0002: preserve real client IP (Cilium honors, no SNAT)
+    ingressRoute:
+      dashboard:
+        enabled: false   # edge is Gateway API; expose dashboard via HTTPRoute later if wanted
+    logs:
+      general:
+        level: INFO
+      access:
+        enabled: true
+        fields:
+          headers:
+            defaultmode: keep
+    ports:
+      web:
+        port: 8000
+        exposedPort: 80
+      websecure:
+        port: 8443
+        exposedPort: 443
+        http3:
+          enabled: true
