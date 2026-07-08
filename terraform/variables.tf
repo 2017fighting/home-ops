@@ -20,6 +20,13 @@ variable "control_plane_vip" {
   default = "192.168.9.20"
 }
 
+# homelab: run workloads on the 3 CP nodes (no dedicated workers yet). Flip to
+# false once worker nodes are added.
+variable "allow_scheduling_on_control_planes" {
+  type    = bool
+  default = true
+}
+
 # ---------- proxmox ----------
 variable "proxmox_api_url" {
   type      = string
@@ -97,5 +104,5 @@ variable "vm_disk_size" {
 }
 variable "install_disk" {
   type    = string
-  default = "/dev/vda" # virtio-blk (virtio0) → /dev/vda; was /dev/sda under virtio-scsi
+  default = "/dev/sda" # virtio-scsi-pci (scsi0) → /dev/sda
 }

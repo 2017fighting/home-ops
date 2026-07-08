@@ -45,13 +45,14 @@ resource "proxmox_download_file" "talos_iso" {
 
 # one VM per control-plane + worker node
 resource "proxmox_virtual_environment_vm" "node" {
-  for_each  = var.nodes
-  vm_id     = each.value.vmid
-  name      = "${var.cluster_name}-${each.key}"
-  node_name = var.proxmox_node
-  tags      = ["talos", "controlplane"]
-  bios      = "ovmf" # Talos metal ISO requires UEFI
-  machine   = "q35"  # Talos/Proxmox docs: q35 (modern PCIe). Was unset → i440fx.
+  for_each      = var.nodes
+  vm_id         = each.value.vmid
+  name          = "${var.cluster_name}-${each.key}"
+  node_name     = var.proxmox_node
+  tags          = ["talos", "controlplane"]
+  bios          = "ovmf"            # Talos metal ISO requires UEFI
+  machine       = "q35"             # Talos/Proxmox docs: q35 (modern PCIe)
+  scsi_hardware = "virtio-scsi-pci" # shared SCSI ctrl; bpg's default (virtio-scsi-single) hangs Talos bootstrap (#11173)
 
   efi_disk {
     datastore_id = var.proxmox_storage
@@ -73,21 +74,10 @@ resource "proxmox_virtual_environment_vm" "node" {
     dedicated = var.vm_memory
   }
 
-  # docs: VirtIO RNG — better entropy for crypto (etcd/TLS).
-  rng {
-    source = "/dev/urandom"
-  }
-
-  # vTPM (user-added) — secure-boot readiness.
-  tpm_state {
-    datastore_id = var.proxmox_storage
-    version      = "v2.0"
-  }
-
   disk {
     datastore_id = var.proxmox_storage
     size         = var.vm_disk_size
-    interface    = "virtio0" # virtio-blk → /dev/vda (see install_disk). Docs warn virtio-scsi-single hangs (#11173).
+    interface    = "scsi0" # under virtio-scsi-pci → /dev/sda (see install_disk)
     file_format  = "qcow2"
     cache        = "writethrough" # docs: write through
   }
@@ -101,7 +91,8 @@ resource "proxmox_virtual_environment_vm" "node" {
     mac_address = each.value.mac
   }
 
-  boot_order = ["virtio0", "ide3"]
+  boot_order = ["scsi0", "ide3"]
+  on_boot    = true # auto-start with PVE
   started    = true
 
   depends_on = [proxmox_download_file.talos_iso]
@@ -111,31 +102,17 @@ locals {
   # control-plane endpoint — the VIP that Talos networkd ARPs on ens18.
   cluster_endpoint = "https://${var.control_plane_vip}:6443"
 
-  # per-node machine config patches: install disk + native control-plane VIP.
+  # Per-node machine config patch: install target, native VIP, kubePrism,
+  # flannel disabled, and Cilium (values + install job) as inline manifests so
+  # Talos brings up CNI at bootstrap — no extra provider/helm step.
   cp_configs = {
-    for k, v in var.nodes : k => yamlencode({
-      machine = {
-        install = {
-          disk  = var.install_disk
-          image = "ghcr.io/siderolabs/installer:${var.talos_version}"
-        }
-        # hostname intentionally omitted: the router DHCP reservation
-        # hands each node a unique name (home-cp-0/1/2), and Talos rejects
-        # setting a static hostname when one is already provided by DHCP.
-        network = {
-          # Native control-plane VIP: Talos networkd ARPs <control_plane_vip>
-          # on ens18 and floats it across CP nodes via leader election. This
-          # replaces the kube-vip static-pod pattern used on kubeadm/k3s — no
-          # extra image, and the VIP comes up before the API server needs it.
-          interfaces = [{
-            interface = "ens18"
-            dhcp      = true
-            vip = {
-              ip = var.control_plane_vip
-            }
-          }]
-        }
-      }
+    for k, v in var.nodes : k => templatefile("${path.module}/control-plane.yaml.tpl", {
+      install_disk     = var.install_disk
+      talos_version    = var.talos_version
+      vip_ip           = var.control_plane_vip
+      allow_scheduling = var.allow_scheduling_on_control_planes
+      cilium_values    = file("${path.module}/cilium-values.yaml")
+      cilium_install   = file("${path.module}/cilium-install.yaml")
     })
   }
 }
@@ -143,8 +120,7 @@ locals {
 # apply controlplane config (install mode) to each node, then it reboots into Talos
 resource "talos_machine_configuration_apply" "controlplane" {
   for_each                    = var.nodes
-  node                        = "${each.value.ip}:50000"
-  endpoint                    = "https://${each.value.ip}:50000"
+  node                        = each.value.ip
   client_configuration        = talos_machine_secrets.this.client_configuration
   machine_configuration_input = data.talos_machine_configuration.controlplane.machine_configuration
   config_patches              = [local.cp_configs[each.key]]
@@ -155,8 +131,7 @@ resource "talos_machine_configuration_apply" "controlplane" {
 
 # bootstrap etcd on cp-0 once all configs applied
 resource "talos_machine_bootstrap" "this" {
-  node                 = "${var.nodes["cp-0"].ip}:50000"
-  endpoint             = "https://${var.nodes["cp-0"].ip}:50000"
+  node                 = var.nodes["cp-0"].ip
   client_configuration = talos_machine_secrets.this.client_configuration
 
   depends_on = [talos_machine_configuration_apply.controlplane]
@@ -164,8 +139,7 @@ resource "talos_machine_bootstrap" "this" {
 
 # retrieve kubeconfig
 resource "talos_cluster_kubeconfig" "this" {
-  node                 = "${var.nodes["cp-0"].ip}:50000"
-  endpoint             = "https://${var.nodes["cp-0"].ip}:50000"
+  node                 = var.nodes["cp-0"].ip
   client_configuration = talos_machine_secrets.this.client_configuration
 
   depends_on = [talos_machine_bootstrap.this]
