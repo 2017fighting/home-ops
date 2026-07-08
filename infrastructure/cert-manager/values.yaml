@@ -10,7 +10,3 @@ data:
     enableCertificateOwnerRef: true
     global:
       logLevel: 2
-    # DNS-01 self-check: query fresh recursive resolvers directly so a stale/negative
-    # cache on the LAN resolver can't stall ACME validation ("not yet propagated").
-    dns01RecursiveNameservers: "1.1.1.1:53,9.9.9.9:53"
-    dns01RecursiveNameserversOnly: true
