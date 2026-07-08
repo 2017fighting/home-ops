@@ -6,6 +6,12 @@ metadata:
 data:
   values.yaml: |-
     # --- Gateway API mode (ADR-0002) ---
+    # DaemonSet: with externalTrafficPolicy=Local + Cilium L2 (one ARP leader per
+    # service), the announcing node must have a local Traefik pod or traffic is
+    # dropped. A DaemonSet guarantees a local backend on every node, so the L2
+    # leader always has somewhere to hand traffic — preserving real client IP.
+    deployment:
+      kind: DaemonSet
     providers:
       kubernetesGateway:
         enabled: true
