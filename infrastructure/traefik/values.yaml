@@ -22,14 +22,14 @@ data:
     ingressRoute:
       dashboard:
         enabled: false   # edge is Gateway API; expose dashboard via HTTPRoute later if wanted
-    logs:
-      general:
-        level: INFO
-      access:
-        enabled: true
-        fields:
-          headers:
-            defaultmode: keep
+    log:
+      level: INFO
+    accessLog:
+      enabled: true
+      fields:
+        defaultMode: keep
+        headers:
+          defaultMode: keep
     ports:
       web:
         port: 8000
