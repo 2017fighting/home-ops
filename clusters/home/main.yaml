@@ -92,3 +92,24 @@ spec:
   dependsOn:
     - name: gateway-api-crds
     - name: cluster-issuers
+---
+# Gateway/GatewayClass/Certificate live in ./infrastructure/traefik; the Authelia
+# forward-auth Middlewares live here, split out because the traefik.io CRDs they
+# need are only installed by the Traefik chart (above). Depends on `traefik` so the
+# chart — and its CRDs — exist before these are applied.
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: traefik-config
+  namespace: flux-system
+spec:
+  path: ./infrastructure/traefik-config
+  sourceRef:
+    kind: GitRepository
+    name: flux-system
+  interval: 1h
+  retryInterval: 10s
+  timeout: 5m
+  prune: true
+  dependsOn:
+    - name: traefik
