@@ -1,0 +1,13 @@
+# Announce LoadBalancer IPs over L2 (ARP/NDP) so the LAN can reach them. All three
+# nodes match the selector; Cilium elects one leader per service, so only that node
+# answers ARP for a given IP (no conflict).
+apiVersion: cilium.io/v2alpha1
+kind: CiliumL2AnnouncementPolicy
+metadata:
+  name: default
+spec:
+  loadBalancerIPs: true
+  nodeSelector:
+    matchExpressions:
+      - key: kubernetes.io/hostname
+        operator: Exists
