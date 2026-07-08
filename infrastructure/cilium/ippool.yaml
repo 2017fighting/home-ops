@@ -6,7 +6,7 @@ kind: CiliumLoadBalancerIPPool
 metadata:
   name: default-pool
 spec:
-  allowFirstLastIPs: "false"
+  allowFirstLastIPs: "No"
   blocks:
     - start: 192.168.9.64
       stop: 192.168.9.79
