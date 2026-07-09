@@ -16,15 +16,15 @@ data:
       kubernetesGateway:
         enabled: true
         experimentalChannel: false
-        # Cross-namespace references (app HTTPRoutes in other namespaces
-        # referencing Middleware/authelia-forward-auth in `networking`, and
-        # authelia's HTTPRoute attaching the shared `traefik` Gateway) are
-        # enabled via the CLI flag in additionalArguments below — the chart
-        # v41.0.2 schema rejects allowCrossNamespace as a values key.
-    # CLI flags (chart schema cannot reject these). allowcrossnamespace lets
-    # the Gateway provider follow ExtensionRef/parentRef across namespaces.
-    additionalArguments:
-      - "--providers.kubernetesgateway.allowcrossnamespace=true"
+      # The kubernetesGateway provider follows Gateway API's native cross-namespace
+      # rules (ReferenceGrant for backendRefs/TLS, parentRefs for route→gateway).
+      # But HTTPRoute ExtensionRef filters reference Traefik Middleware CRs, which
+      # are discovered by the kubernetesCRD provider. allowCrossNamespace on the CRD
+      # provider lets app HTTPRoutes (in other namespaces) reference
+      # Middleware/authelia-forward-auth in `networking`. The kubernetesGateway
+      # provider itself has no cross-namespace toggle in Traefik v3.
+      kubernetesCRD:
+        allowCrossNamespace: true
     # GatewayClass + Gateway are managed as explicit manifests (gatewayclass.yaml,
     # gateway.yaml) so the TLS certificateRefs are fully under our control.
     gateway:
