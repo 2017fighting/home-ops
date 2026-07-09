@@ -20,7 +20,7 @@ spec:
       - vchord
     parameters: {}
   storage:
-    storageClass: truenas-nfs-retain
+    storageClass: truenas-nfs-pg-retain
     size: 20Gi
   # WAL lives on the same NFS volume as the data (matches old cluster). In cnpg
   # 1.30.0 `walStorage` has no `enabled` field — omitting it entirely is what
