@@ -16,10 +16,10 @@ spec:
       chart: app-template
       version: "4.2.0"
       sourceRef:
-        # helm-controller v1.6.1 (flux v2.9.0) does not accept
-        # sourceRef.kind: OCIRepository on a HelmRelease — only HelmRepository,
-        # GitRepository, Bucket. infrastructure/sources/app-template-helmrepo.yaml
-        # mirrors the bjw-s OCI chart as a type: oci HelmRepository for this.
+        # helm-controller (flux v2.9.0) does not accept sourceRef.kind:
+        # OCIRepository on a HelmRelease — only HelmRepository, GitRepository,
+        # Bucket. infrastructure/sources/app-template-helmrepo.yaml provides
+        # the bjw-s chart as a type: oci HelmRepository named app-template.
         kind: HelmRepository
         name: app-template
         namespace: flux-system
