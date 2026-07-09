@@ -1,0 +1,24 @@
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: pg-cluster
+  namespace: database
+spec:
+  instances: 1
+  imageName: "272567571/cnpg-postgres-vectorchord:17-minimal-bookworm-vc0.4.3"
+  postgresql:
+    parameters:
+      shared_preload_libraries: "vchord"
+  storage:
+    storageClass: truenas-nfs-retain
+    size: 20Gi
+  # WAL on the same NFS volume (matches old cluster). Contingency: if WAL/data
+  # corruption appears, add a truenas-iscsi-retain StorageClass and repoint
+  # storage + enable walStorage (node DaemonSet iscsi mounts already present).
+  walStorage:
+    enabled: false
+  backup:
+    volumeSnapshot:
+      className: truenas-csi
+      snapshotOwnerReference: cluster
+      online: true

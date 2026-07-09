@@ -5,3 +5,6 @@ resources:
   - redis/helmrelease.yaml
   - redis/redis-secret.sops.yaml
   - redis/service.yaml
+  - cnpg/helmrelease.yaml
+  - cnpg/cluster.yaml
+  - cnpg/scheduled-backup.yaml
