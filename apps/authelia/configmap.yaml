@@ -1,0 +1,112 @@
+---
+# Authelia configuration. Secret values (JWT/session/storage/SMTP/PG/Redis
+# passwords) are deliberately OMITTED here and supplied via the AUTHELIA_*
+# env vars from Secret/authelia-secret (envFrom). Authelia does not Go-template
+# its YAML — it maps AUTHELIA_<PATH> env vars onto the same config keys
+# (dots/dashes -> underscores, uppercased), so the env vars win. Migrated from
+# the old homelab-ops cluster; access_control domains adapted for example.com.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: authelia-config
+  namespace: authelia
+data:
+  configuration.yml: |
+    ---
+    server:
+      address: 'tcp4://0.0.0.0:9091'
+    log:
+      level: info
+    telemetry:
+      metrics:
+        enabled: true
+    totp:
+      issuer: 'authelia.example.com'
+    webauthn:
+      display_name: 'Authelia'
+    ntp:
+      address: 'udp://ntp.tencent.com:123'
+
+    identity_validation:
+      reset_password:
+        jwt_secret: ''   # supplied via AUTHELIA_IDENTITY_VALIDATION_RESET_PASSWORD_JWT_SECRET
+
+    authentication_backend:
+      file:
+        path: /config/users_database.yml
+        password:
+          algorithm: 'argon2'
+          argon2:
+            variant: 'argon2id'
+
+    access_control:
+      default_policy: 'deny'
+      rules:
+        # Sensitive admin UIs require 2FA for the operator.
+        - domain: 'traefik.example.com'
+          subject: 'user:zhao'
+          policy: 'two_factor'
+
+        # LAN/k8s sidecar apps bypass forward-auth when reached from the
+        # cluster or the immortal router — mirrors the old-cluster carve-out.
+        - domain:
+            - 'sidecar-hath.example.com'
+            - 'sidecar-qbittorrent.example.com'
+            - 'sidecar-qbittorrent-private.example.com'
+            - 'cfst-result.example.com'
+          networks:
+            - '10.42.0.0/16'
+            - '10.43.0.0/16'
+            - '192.168.9.1/32'
+          policy: 'bypass'
+
+        # Fallback one_factor for any other self-hosted domain.
+        - domain_regex: '^.*\.raenzo\.com$'
+          subject: 'user:zhao'
+          policy: 'one_factor'
+
+    session:
+      cookies:
+        - name: 'authelia_session'
+          domain: 'example.com'
+          authelia_url: 'https://authelia.example.com'
+          expiration: '1 hour'
+          inactivity: '5 minutes'
+          default_redirection_url: 'https://authelia.example.com'
+      redis:
+        host: 'redis.database.svc'
+        port: 6379
+        database_index: 1
+        # password supplied via AUTHELIA_SESSION_REDIS_PASSWORD
+
+    storage:
+      # encryption_key supplied via AUTHELIA_STORAGE_ENCRYPTION_KEY
+      postgres:
+        address: 'tcp://pg-cluster-rw.database.svc:5432'
+        database: 'authelia'
+        username: 'authelia'
+        timeout: '5 seconds'
+        # password supplied via AUTHELIA_STORAGE_POSTGRES_PASSWORD
+
+    notifier:
+      smtp:
+        address: 'submissions://smtp.qiye.aliyun.com:465'
+        username: 'noreply@example.com'
+        sender: 'Authelia <noreply@example.com>'
+        identifier: 'authelia.example.com'
+        # password supplied via AUTHELIA_NOTIFIER_SMTP_PASSWORD
+        tls:
+          server_name: 'smtp.qiye.aliyun.com'
+          minimum_version: 'TLS1.2'
+
+  users_database.yml: |
+    ---
+    users:
+      zhao:
+        displayname: 'Ryan Valor'
+        password: '$argon2id$v=19$m=65536,t=3,p=4$QdfXtChoTAfnGsOEw1RxUw$/44tw0Vi/j9hqeLnHr36nSZEhDecrBQhpYjy47tUxcY'
+        email: 'hello@example.com'
+        groups:
+          - 'admins'
+          - 'dev'
+          - 'consoleAdmin'

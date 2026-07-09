@@ -219,3 +219,31 @@ spec:
     provider: sops
     secretRef:
       name: sops-age
+---
+# Authelia forward-auth SSO. Depends on infra-database-cluster (authelia role +
+# database) and traefik-config (the Middleware/authelia-forward-auth it serves).
+# allowCrossNamespace on the traefik gateway provider (applied by the `traefik`
+# Kustomization) lets app HTTPRoutes reference that Middleware cross-namespace
+# via ExtensionRef. SOPS-decrypted for the authelia-secret (AUTHELIA_* env vars).
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: authelia
+  namespace: flux-system
+spec:
+  path: ./apps/authelia
+  sourceRef:
+    kind: GitRepository
+    name: flux-system
+  interval: 1h
+  retryInterval: 10s
+  timeout: 5m
+  prune: true
+  wait: true
+  dependsOn:
+    - name: infra-database-cluster
+    - name: traefik-config
+  decryption:
+    provider: sops
+    secretRef:
+      name: sops-age
