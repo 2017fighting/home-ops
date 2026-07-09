@@ -1,0 +1,26 @@
+---
+# Chart-independent alias Service: redis.database.svc:6379
+# Selects the same valkey primary pods as the bitnami-managed
+# database-redis-valkey-primary Service, so consumers (authelia, outline,
+# immich, ...) can point at a stable name that does not encode the chart's
+# fullname scheme.
+apiVersion: v1
+kind: Service
+metadata:
+  name: redis
+  namespace: database
+  labels:
+    app.kubernetes.io/name: valkey
+    app.kubernetes.io/instance: database-redis
+    app.kubernetes.io/managed-by: kustomize
+spec:
+  type: ClusterIP
+  ports:
+    - name: valkey
+      port: 6379
+      targetPort: 6379
+      protocol: TCP
+  selector:
+    app.kubernetes.io/component: primary
+    app.kubernetes.io/instance: database-redis
+    app.kubernetes.io/name: valkey
