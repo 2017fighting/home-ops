@@ -6,3 +6,5 @@ kind: Kustomization
 resources:
   - truenas-csi-driver.yaml
   - truenas-csi-secret.sops.yaml
+  - storageclass-truenas-nfs.yaml
+  - volumesnapshotclass.yaml

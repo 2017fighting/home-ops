@@ -1,0 +1,20 @@
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: truenas-nfs-retain
+provisioner: csi.truenas.io
+reclaimPolicy: Retain
+allowVolumeExpansion: true
+volumeBindingMode: Immediate
+parameters:
+  protocol: nfs
+  pool: nova
+  datasetPath: k8s
+  compression: LZ4
+  sync: STANDARD
+  nfs.mountOptions: "hard,nfsvers=4.1,noatime"
+  nfs.networks: "192.168.9.0/24,10.244.0.0/16"
+mountOptions:
+  - hard
+  - nfsvers=4.1
+  - noatime
