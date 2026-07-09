@@ -6,6 +6,11 @@ metadata:
 spec:
   instances: 1
   imageName: "272567571/cnpg-postgres-vectorchord:17-minimal-bookworm-vc0.4.3"
+  # The vectorchord image's postgres user is uid=26 (matches cnpg default) but
+  # gid=999 (cnpg defaults postgresGID to 26). Without this override the initdb
+  # data-directory ownership check fails on NFS-backed PVCs. Verified via
+  # `kubectl run --rm --image=<img> id` -> uid=26(postgres) gid=999(postgres).
+  postgresGID: 999
   postgresql:
     # cnpg 1.30.0 blocks `shared_preload_libraries` inside `.parameters`
     # ("Can't set fixed configuration parameter"). Use the dedicated
