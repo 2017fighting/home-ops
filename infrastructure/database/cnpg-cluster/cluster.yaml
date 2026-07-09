@@ -32,3 +32,30 @@ spec:
       className: truenas-csi
       snapshotOwnerReference: cluster
       online: true
+  # Application login roles. The Database CRs (pg-<app>.yaml) create a DB per
+  # app with `owner: <app>`; cnpg requires the owner role to pre-exist, so each
+  # role is declared here with login:true and a password drawn from the matching
+  # <app>-role-password Secret (SOPS-encrypted, type basic-auth, label
+  # cnpg.io/reload=true so the manager hot-reloads on password rotation).
+  managed:
+    roles:
+      - name: authelia
+        login: true
+        passwordSecret:
+          name: authelia-role-password
+      - name: gitea
+        login: true
+        passwordSecret:
+          name: gitea-role-password
+      - name: outline
+        login: true
+        passwordSecret:
+          name: outline-role-password
+      - name: immich
+        login: true
+        passwordSecret:
+          name: immich-role-password
+      - name: vaultwarden
+        login: true
+        passwordSecret:
+          name: vaultwarden-role-password
