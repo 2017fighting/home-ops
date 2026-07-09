@@ -1,0 +1,11 @@
+# Kustomization for the cnpg CR consumers (Cluster + ScheduledBackup). Split
+# from infrastructure/database/kustomization.yaml because these CRs use the
+# postgresql.cnpg.io/v1 CRDs that the cloudnative-pg operator HelmRelease
+# (in infrastructure/database/cnpg/) installs; applying them in the same
+# Kustomization fails Flux's dry-run with "no matches for kind Cluster" before
+# the operator chart renders. Pattern matches cert-manager -> cluster-issuers.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - cluster.yaml
+  - scheduled-backup.yaml

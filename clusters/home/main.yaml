@@ -5,6 +5,7 @@
 #   infra-sources ──┬─► gateway-api-crds ──┐
 #                   └─► cert-manager ──► cluster-issuers ──┬─► traefik
 #                                                          └───────────(gateway-api-crds)──┘
+#   storage ──► infra-database ──► infra-database-cluster
 ---
 apiVersion: kustomize.toolkit.fluxcd.io/v1
 kind: Kustomization
@@ -187,6 +188,33 @@ spec:
   wait: true
   dependsOn:
     - name: storage
+  decryption:
+    provider: sops
+    secretRef:
+      name: sops-age
+---
+# cnpg Cluster + ScheduledBackup. Split from infra-database because these CRs
+# use the postgresql.cnpg.io/v1 CRDs that the cloudnative-pg operator
+# HelmRelease (in infra-database) installs; applying them in the same
+# Kustomization fails Flux's dry-run before the operator chart renders. Depends
+# on infra-database so the operator — and its CRDs — exist first.
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: infra-database-cluster
+  namespace: flux-system
+spec:
+  path: ./infrastructure/database/cnpg-cluster
+  sourceRef:
+    kind: GitRepository
+    name: flux-system
+  interval: 1h
+  retryInterval: 10s
+  timeout: 5m
+  prune: true
+  wait: true
+  dependsOn:
+    - name: infra-database
   decryption:
     provider: sops
     secretRef:
