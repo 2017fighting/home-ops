@@ -20,7 +20,7 @@ spec:
       enabled: true
       existingSecret: redis-secret
       existingSecretPasswordKey: redis-password
-    master:
+    primary:
       persistence:
         enabled: true
         storageClass: truenas-nfs-retain
