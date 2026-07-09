@@ -1,0 +1,17 @@
+---
+# bjw-s app-template chart, as a HelmRepository (type: oci). The
+# OCIRepository/app-template in this dir IS supported by source-controller,
+# but helm-controller v1.6.1 (flux v2.9.0) only accepts HelmRepository /
+# GitRepository / Bucket as a HelmRelease sourceRef.kind — not
+# OCIRepository. Mirror the chart as an OCI HelmRepository so app
+# HelmReleases can reference it. (The OCIRepository above is retained for
+# future flux versions that do support it directly.)
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: HelmRepository
+metadata:
+  name: app-template
+  namespace: flux-system
+spec:
+  interval: 10m
+  type: oci
+  url: oci://ghcr.io/bjw-s-labs/helm
