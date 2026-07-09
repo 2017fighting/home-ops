@@ -7,8 +7,13 @@ spec:
   instances: 1
   imageName: "272567571/cnpg-postgres-vectorchord:17-minimal-bookworm-vc0.4.3"
   postgresql:
-    parameters:
-      shared_preload_libraries: "vchord"
+    # cnpg 1.30.0 blocks `shared_preload_libraries` inside `.parameters`
+    # ("Can't set fixed configuration parameter"). Use the dedicated
+    # `.postgresql.shared_preload_libraries` list field instead — the operator
+    # merges it with the ones it auto-manages.
+    shared_preload_libraries:
+      - vchord
+    parameters: {}
   storage:
     storageClass: truenas-nfs-retain
     size: 20Gi
