@@ -1,0 +1,8 @@
+# truenas-csi driver (vendored from truenas/truenas-csi master f75fe3ea, image v1.1.1)
+# + SOPS-encrypted TrueNAS API key. Decrypted by Flux via the `storage`
+# Kustomization's spec.decryption (sops-age secret).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - truenas-csi-driver.yaml
+  - truenas-csi-secret.sops.yaml
