@@ -1,9 +1,16 @@
 ---
 # Namespace for CSI driver
+# PodSecurity: privileged required for the node DaemonSet (hostNetwork/hostPID/hostIPC,
+# hostPath volumes, privileged container) — standard for CSI node plugins.
 apiVersion: v1
 kind: Namespace
 metadata:
   name: truenas-csi
+  labels:
+    pod-security.kubernetes.io/enforce: privileged
+    pod-security.kubernetes.io/enforce-version: latest
+    pod-security.kubernetes.io/audit: privileged
+    pod-security.kubernetes.io/warn: privileged
 
 ---
 # ServiceAccount for the CSI driver
