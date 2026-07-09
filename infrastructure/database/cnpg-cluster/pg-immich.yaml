@@ -1,0 +1,18 @@
+apiVersion: postgresql.cnpg.io/v1
+kind: Database
+metadata:
+  name: pg-immich
+  namespace: database
+spec:
+  name: "immich"
+  owner: "immich"
+  cluster:
+    name: pg-cluster
+  databaseReclaimPolicy: delete
+  # cnpg 1.30.0 schema: extensions is []Object (ExtensionSpec), each with a
+  # required `name:` — NOT a string list as the task brief showed. Confirmed via
+  # `kubectl explain database.spec.extensions`. Both vector + vchord are present
+  # in the cnpg-postgres-vectorchord image (pg_available_extensions).
+  extensions:
+    - name: vector
+    - name: vchord

@@ -1,0 +1,11 @@
+apiVersion: postgresql.cnpg.io/v1
+kind: Database
+metadata:
+  name: pg-authelia
+  namespace: database
+spec:
+  name: "authelia"
+  owner: "authelia"
+  cluster:
+    name: pg-cluster
+  databaseReclaimPolicy: delete

@@ -10,3 +10,18 @@ resources:
   - storageclass-pg.yaml
   - cluster.yaml
   - scheduled-backup.yaml
+  # Per-app cnpg Databases + their SOPS-encrypted role passwords. Each
+  # <app>-role-password Secret is type: kubernetes.io/basic-auth (keys
+  # username/password) with cnpg.io/reload=true so cnpg reloads it on change.
+  # The Database CR creates the DB + owner role on pg-cluster; apps consume the
+  # password from the matching Secret at runtime.
+  - role-password-authelia.sops.yaml
+  - pg-authelia.yaml
+  - role-password-gitea.sops.yaml
+  - pg-gitea.yaml
+  - role-password-outline.sops.yaml
+  - pg-outline.yaml
+  - role-password-immich.sops.yaml
+  - pg-immich.yaml
+  - role-password-vaultwarden.sops.yaml
+  - pg-vaultwarden.yaml

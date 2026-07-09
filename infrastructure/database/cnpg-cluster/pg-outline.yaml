@@ -1,0 +1,11 @@
+apiVersion: postgresql.cnpg.io/v1
+kind: Database
+metadata:
+  name: pg-outline
+  namespace: database
+spec:
+  name: "outline"
+  owner: "outline"
+  cluster:
+    name: pg-cluster
+  databaseReclaimPolicy: delete

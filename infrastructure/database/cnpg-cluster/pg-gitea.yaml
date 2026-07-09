@@ -1,0 +1,11 @@
+apiVersion: postgresql.cnpg.io/v1
+kind: Database
+metadata:
+  name: pg-gitea
+  namespace: database
+spec:
+  name: "gitea"
+  owner: "gitea"
+  cluster:
+    name: pg-cluster
+  databaseReclaimPolicy: delete
