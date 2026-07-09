@@ -509,11 +509,11 @@ spec:
         - name: modules-dir
           hostPath:
             path: /lib/modules
-            type: Directory
+            type: DirectoryOrCreate
         - name: iscsi-dir
           hostPath:
             path: /etc/iscsi
-            type: Directory
+            type: DirectoryOrCreate
         - name: iscsi-lib
           hostPath:
             path: /var/lib/iscsi
