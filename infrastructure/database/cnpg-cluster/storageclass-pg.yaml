@@ -9,6 +9,20 @@
 # the builtin `docker` group (immutable), so mapAllGroup points at `docker`
 # (gid 999) — the number is what NFS assigns, and it matches the container's
 # postgres gid.
+#
+# OPERATIONAL NOTE: the truenas-csi driver (v1.1.1) provisions datasets as
+# root:root 0755, and mapAll alone doesn't chown the root directory. A
+# one-time chown of the PVC dataset is required after first provisioning:
+#
+#   KEY=$(kubectl -n truenas-csi get secret truenas-api-credentials \
+#     -o jsonpath='{.data.api-key}' | base64 -d)
+#   curl -sk -X POST -H "Authorization: Bearer $KEY" \
+#     -H "Content-Type: application/json" \
+#     "https://truenas.example.com/api/v2.0/filesystem/chown" \
+#     -d '{"path":"<dataset-path>","uid":26,"gid":999}'
+#
+# With reclaimPolicy: Retain the PVC survives pod restarts; re-run the chown
+# only if the PVC is deleted and a new one is provisioned.
 apiVersion: storage.k8s.io/v1
 kind: StorageClass
 metadata:
