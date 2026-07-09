@@ -12,11 +12,11 @@ spec:
   storage:
     storageClass: truenas-nfs-retain
     size: 20Gi
-  # WAL on the same NFS volume (matches old cluster). Contingency: if WAL/data
-  # corruption appears, add a truenas-iscsi-retain StorageClass and repoint
-  # storage + enable walStorage (node DaemonSet iscsi mounts already present).
-  walStorage:
-    enabled: false
+  # WAL lives on the same NFS volume as the data (matches old cluster). In cnpg
+  # 1.30.0 `walStorage` has no `enabled` field — omitting it entirely is what
+  # disables separate WAL storage. Contingency: if WAL/data corruption appears,
+  # add a truenas-iscsi-retain StorageClass and set walStorage.{storageClass,size}
+  # (node DaemonSet iscsi mounts already present).
   backup:
     volumeSnapshot:
       className: truenas-csi
