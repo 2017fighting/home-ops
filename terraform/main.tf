@@ -115,6 +115,28 @@ locals {
       cilium_install   = file("${path.module}/cilium-install.yaml")
     })
   }
+
+  # Per-node workload-profile labels (CONTEXT.md). cp-2 is the no-proxy node
+  # (router MAC-filters 192.168.9.12 for direct internet); cp-0/cp-1 are general
+  # proxy nodes. Applied as a strategic-merge config patch — Talos reconciles
+  # machine.nodeLabels on the live node (no reboot).
+  node_label_patches = {
+    for k, v in var.nodes : k => k == "cp-2" ? (
+      <<-EOT
+machine:
+  nodeLabels:
+    proxy: "false"
+    priority: "low"
+EOT
+      ) : (
+      <<-EOT
+machine:
+  nodeLabels:
+    proxy: "true"
+    priority: "normal"
+EOT
+    )
+  }
 }
 
 # apply controlplane config (install mode) to each node, then it reboots into Talos
@@ -123,7 +145,7 @@ resource "talos_machine_configuration_apply" "controlplane" {
   node                        = each.value.ip
   client_configuration        = talos_machine_secrets.this.client_configuration
   machine_configuration_input = data.talos_machine_configuration.controlplane.machine_configuration
-  config_patches              = [local.cp_configs[each.key]]
+  config_patches              = [local.cp_configs[each.key], local.node_label_patches[each.key]]
   apply_mode                  = "auto"
 
   depends_on = [proxmox_virtual_environment_vm.node]
