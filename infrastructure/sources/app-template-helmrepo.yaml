@@ -19,4 +19,4 @@ metadata:
 spec:
   interval: 10m
   type: oci
-  url: oci://harbor.example.com:8443/ghcr/bjw-s-labs/helm
+  url: oci://ghcr.io/bjw-s-labs/helm
