@@ -15,3 +15,11 @@ data:
     # router (192.168.9.1), which forwards correctly. DoT/DoH would also work.
     dns01RecursiveNameservers: "192.168.9.1:53"
     dns01RecursiveNameserversOnly: true
+    image:
+      repository: harbor.example.com:8443/quay/jetstack/cert-manager-controller
+    webhook:
+      image:
+        repository: harbor.example.com:8443/quay/jetstack/cert-manager-webhook
+    cainjector:
+      image:
+        repository: harbor.example.com:8443/quay/jetstack/cert-manager-cainjector

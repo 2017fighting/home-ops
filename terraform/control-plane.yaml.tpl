@@ -28,6 +28,8 @@ machine:
   # iscsi-tools installer is already cached on all nodes.
 cluster:
   allowSchedulingOnControlPlanes: ${allow_scheduling}
+  coreDNS:
+    image: harbor.example.com:8443/k8s/coredns/coredns:v1.14.2
   network:
     cni:
       name: none # disable flannel; Cilium installed via inlineManifests below
