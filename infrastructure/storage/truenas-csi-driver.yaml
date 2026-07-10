@@ -159,7 +159,7 @@ data:
   nfsServer: "truenas.example.com"
   iscsiPortal: "truenas.example.com:3260"
   nvmeofPortal: "truenas.example.com:4420"  # Optional: NVMe-oF portal; auto-derived from truenasURL host if omitted
-  iscsiIQNBase: "iqn.2000-01.io.truenas"  # Optional: Custom IQN prefix (default: iqn.2000-01.io.truenas)
+  iscsiIQNBase: "iqn.2005-10.org.freenas.ctl"  # TrueNAS SCALE default target IQN prefix (NOT the driver's iqn.2000-01.io.truenas default)
 
 ---
 # Controller Deployment
