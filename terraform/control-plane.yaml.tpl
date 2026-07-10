@@ -30,6 +30,12 @@ cluster:
   allowSchedulingOnControlPlanes: ${allow_scheduling}
   coreDNS:
     image: harbor.example.com:8443/k8s/coredns/coredns:v1.14.2
+  apiServer:
+    image: harbor.example.com:8443/k8s/kube-apiserver:v1.33.3
+  controllerManager:
+    image: harbor.example.com:8443/k8s/kube-controller-manager:v1.33.3
+  scheduler:
+    image: harbor.example.com:8443/k8s/kube-scheduler:v1.33.3
   network:
     cni:
       name: none # disable flannel; Cilium installed via inlineManifests below
