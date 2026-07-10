@@ -24,3 +24,6 @@ spec:
   valuesFrom:
     - kind: ConfigMap
       name: traefik-helm-values
+  values:
+    image:
+      registry: harbor.example.com:8443/dockerio  # dockerio proxies docker.io
