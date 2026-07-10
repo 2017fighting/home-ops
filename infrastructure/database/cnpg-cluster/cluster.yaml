@@ -5,6 +5,18 @@ metadata:
   namespace: database
 spec:
   instances: 1
+  # Pin to proxy nodes (cp-0/cp-1); cp-2 is LAN-isolated (no proxy) and
+  # shouldn't run shared stateful infra. Survives a cp-2 rebuild that loses
+  # the one-shot taint. cnpg Cluster has no spec.nodeSelector (kubectl explain
+  # confirms), so use the standard corev1 affinity.nodeAffinity it exposes.
+  affinity:
+    nodeAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+        nodeSelectorTerms:
+          - matchExpressions:
+              - key: proxy
+                operator: In
+                values: ["true"]
   imageName: "272567571/cnpg-postgres-vectorchord:17-minimal-bookworm-vc0.4.3"
   # The vectorchord image's postgres user is uid=26 (matches cnpg default) but
   # gid=999 (cnpg defaults postgresGID to 26). Without this override the initdb

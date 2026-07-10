@@ -20,6 +20,34 @@
 #         - type: ExtensionRef
 #           extensionRef: { group: traefik.io, kind: Middleware, name: authelia-forward-auth }
 #       backendRefs: [...]
+#
+# ──────────────────────────────────────────────────────────────────────────────
+# Cross-namespace DB-password migration pattern
+# ──────────────────────────────────────────────────────────────────────────────
+# Each migrating app lives in its own namespace, but the cnpg `*-role-password`
+# Secrets (authelia-role-password, gitea-role-password, etc.) live in the
+# `database` ns. Secrets are namespace-scoped — an app in apps/<name>/ CANNOT
+# reference them directly. The pattern:
+#
+# 1. Create a NAMESPACE-LOCAL, SOPS-encrypted Secret in the app's directory
+#    (e.g. apps/authelia/authelia-secret.sops.yaml) holding the DB password.
+#    Copy the value from the cnpg secret in the `database` ns:
+#      kubectl -n database get secret <app>-role-password \
+#        -o jsonpath='{.data.password}' | base64 -d
+#
+# 2. Reference it from the app's HelmRelease via envFrom / secretKeyRef.
+#
+# Worked example — authelia:
+#   - cnpg Secret:      database/authelia-role-password  (.data.password)
+#   - app-local Secret: apps/authelia/authelia-secret.sops.yaml
+#                       key AUTHELIA_STORAGE_POSTGRES_PASSWORD
+#   - HelmRelease:      apps/authelia/helmrelease.yaml envs the secret via
+#                       envFrom.secretRef.
+#
+# Future option: a secret-mirroring tool (reflector or external-secrets) would
+# auto-sync the cnpg password Secrets into each app namespace on rotation,
+# removing the manual copy. Not installed yet — the app-local SOPS Secret is
+# the current, simple mechanism.
 apiVersion: kustomize.config.k8s.io/v1alpha1
 kind: Component
 resources:
