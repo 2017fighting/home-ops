@@ -1,8 +1,11 @@
 ---
 # Wave 1 migration from homelab-ops/apps/bark. Push-notification server (bark.example.com).
 # Image docker.io/finab/bark-server -> Harbor `dockerio` proxy.
-# Persistence: TRANSITIONAL — mounts the old NFS db path in-place (the device-key
-# store reads its existing data, no copy). Convert to per-app fenio dataset pre-cutover.
+# Persistence: per-app fenio dataset (truenas-nfs-retain), NOT the shared NFS path.
+# bark-server uses SQLite with file locking; the old cluster's bark still holds the db
+# lock on the shared /mnt/nova/important/app/db path, so a fresh isolated dataset is
+# required to avoid a concurrent-write init hang. Devices re-register on first push
+# post-cutover, which bark tolerates.
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:
@@ -44,10 +47,10 @@ spec:
             port: 8080
             protocol: TCP
     persistence:
-      config:
-        type: nfs
-        server: truenas.example.com
-        path: /mnt/nova/important/app/db
+      data:
+        type: persistentVolumeClaim
+        accessMode: ReadWriteOnce
+        size: 100Mi
+        storageClass: truenas-nfs-retain
         globalMounts:
           - path: /data
-            subPath: bark
