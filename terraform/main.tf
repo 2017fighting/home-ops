@@ -116,10 +116,13 @@ locals {
     })
   }
 
-  # Per-node workload-profile labels (CONTEXT.md). cp-2 is the no-proxy node
+  # Per-node workload-profile config (CONTEXT.md). cp-2 is the no-proxy node
   # (router MAC-filters 192.168.9.12 for direct internet); cp-0/cp-1 are general
-  # proxy nodes. Applied as a strategic-merge config patch — Talos reconciles
-  # machine.nodeLabels on the live node (no reboot).
+  # proxy nodes. Strategic-merge patches: nodeLabels reconcile live (no reboot);
+  # cp-2 ALSO registers the proxy=false:NoSchedule taint via kubelet extraArgs so
+  # it persists across rebuilds (the kubectl-taint one-shot would be lost on
+  # terraform re-apply, and cp-2 is LAN-isolated — the taint is the only thing
+  # keeping arbitrary no-nodeSelector pods off it).
   node_label_patches = {
     for k, v in var.nodes : k => k == "cp-2" ? (
       <<-EOT
@@ -127,6 +130,9 @@ machine:
   nodeLabels:
     proxy: "false"
     priority: "low"
+  kubelet:
+    extraArgs:
+      - "--register-with-taints=proxy=false:NoSchedule"
 EOT
       ) : (
       <<-EOT
