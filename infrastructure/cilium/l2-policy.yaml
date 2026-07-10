@@ -1,6 +1,9 @@
-# Announce LoadBalancer IPs over L2 (ARP/NDP) so the LAN can reach them. All three
-# nodes match the selector; Cilium elects one leader per service, so only that node
-# answers ARP for a given IP (no conflict).
+# Announce LoadBalancer IPs over L2 (ARP/NDP) so the LAN can reach them. Only
+# proxy=true nodes (cp-0/cp-1) are eligible: cp-2 is the no-proxy node, MAC-filtered
+# by the router for direct internet, and is NOT reachable from the LAN for ingress
+# (verified 2026-07-10: nodeport on .12:32419 → unreachable while .10:32419 → 404).
+# If cp-2 were elected leader for a LB IP, traffic to that IP would die at the
+# isolated node. Cilium elects one leader per service among the matching nodes.
 apiVersion: cilium.io/v2alpha1
 kind: CiliumL2AnnouncementPolicy
 metadata:
@@ -9,5 +12,7 @@ spec:
   loadBalancerIPs: true
   nodeSelector:
     matchExpressions:
-      - key: kubernetes.io/hostname
-        operator: Exists
+      - key: proxy
+        operator: In
+        values:
+          - "true"
