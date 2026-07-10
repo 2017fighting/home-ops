@@ -1,7 +1,12 @@
 machine:
   install:
     disk: ${install_disk}
-    image: ghcr.io/siderolabs/installer:${talos_version}
+    # Image Factory schematic = Talos v1.13.5 + siderolabs/iscsi-tools extension,
+    # so freshly-built/rebuilt nodes have iscsiadm + iscsid for iSCSI storage
+    # (pg-cluster on truenas-iscsi-retain). The schematic id is also the
+    # `talos_schematic_id` terraform output. Existing nodes were upgraded to
+    # this image via `talosctl upgrade`.
+    image: factory.talos.dev/installer/c9078f9419961640c712a8bf2bb9174933dfcf1da383fd8ea2b7dc21493f8bac:${talos_version}
   features:
     kubePrism:
       enabled: true
