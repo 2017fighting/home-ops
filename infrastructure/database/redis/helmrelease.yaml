@@ -15,8 +15,6 @@ spec:
         name: bitnami
         namespace: flux-system
   values:
-    global:
-      imageRegistry: harbor.example.com:8443/dockerio  # bitnami global registry override (image.registry is deprecated)
     # NOTE: bitnami/valkey moved to digest-based tags (sha256-...) + `latest`; there
     # is no semantic-version tag to pin. Chart version 6.1.16 is pinned (the
     # compatibility anchor); image floats on `latest`. To truly pin, set
