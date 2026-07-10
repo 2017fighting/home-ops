@@ -1,0 +1,50 @@
+---
+# Wave 1 migration from homelab-ops/apps/speedtest. Stateless HTML5 speed test.
+# Image ghcr.io/librespeed/speedtest -> Harbor `ghcr` proxy. The ipinfo API key is
+# a low-value public token, kept as plain env to match the old cluster; the SOPS
+# pattern lands on the first app with a real secret (vaultwarden).
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: speedtest
+  namespace: speedtest
+spec:
+  releaseName: speedtest
+  interval: 30m
+  targetNamespace: speedtest
+  chart:
+    spec:
+      chart: app-template
+      version: "4.2.0"
+      sourceRef:
+        kind: HelmRepository
+        name: app-template
+        namespace: flux-system
+  values:
+    defaultPodOptions:
+      nodeSelector:
+        proxy: "true"
+        priority: "normal"
+    controllers:
+      main:
+        containers:
+          app:
+            image:
+              repository: harbor.example.com:8443/ghcr/librespeed/speedtest
+              tag: latest
+              pullPolicy: IfNotPresent
+            env:
+              - name: MODE
+                value: standalone
+              - name: IPINFO_APIKEY
+                value: 396aad602d78aa
+            probes:
+              liveness:
+                enabled: false
+    service:
+      main:
+        controller: main
+        ports:
+          http:
+            port: 8080
+            protocol: TCP
