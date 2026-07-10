@@ -132,7 +132,7 @@ machine:
     priority: "low"
   kubelet:
     extraArgs:
-      - "--register-with-taints=proxy=false:NoSchedule"
+      register-with-taints: "proxy=false:NoSchedule"
 EOT
       ) : (
       <<-EOT
