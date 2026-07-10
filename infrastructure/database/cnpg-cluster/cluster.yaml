@@ -32,13 +32,14 @@ spec:
       - vchord
     parameters: {}
   storage:
-    storageClass: truenas-nfs-pg-retain
+    storageClass: truenas-iscsi-retain
     size: 20Gi
-  # WAL lives on the same NFS volume as the data (matches old cluster). In cnpg
-  # 1.30.0 `walStorage` has no `enabled` field — omitting it entirely is what
-  # disables separate WAL storage. Contingency: if WAL/data corruption appears,
-  # add a truenas-iscsi-retain StorageClass and set walStorage.{storageClass,size}
-  # (node DaemonSet iscsi mounts already present).
+  # WAL lives on the same iSCSI volume as the data. iSCSI raw-block + the
+  # CSIDriver fsGroupPolicy: File means kubelet applies gid 999 natively —
+  # postgres owns /var/lib/postgresql/data with NO mapAll and NO manual chown
+  # (the truenas-nfs-pg-retain workaround + its chown step are retired).
+  # In cnpg 1.30.0 `walStorage` has no `enabled` field — omitting it disables
+  # separate WAL storage (WAL shares this volume).
   backup:
     volumeSnapshot:
       className: truenas-csi
