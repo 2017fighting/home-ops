@@ -96,7 +96,11 @@ variable "vm_cpu" {
 }
 variable "vm_memory" {
   type    = number
-  default = 8192 # MiB
+  # 4096 MiB (4 GB). PVE host has 62 GB total; with truenas (27 GB) + the old
+  # homelab-ops cluster (k8s-cp-0 13 GB + k8s-wk-0 7 GB = 20 GB) + dev VMs all
+  # running, only ~13 GB is free — 3x4 GB fits with ~1 GB buffer. Tight until
+  # the old cluster is retired at cutover; raise then.
+  default = 4096 # MiB
 }
 variable "vm_disk_size" {
   type    = number
