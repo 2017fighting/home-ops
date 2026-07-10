@@ -14,6 +14,26 @@ machine:
         dhcp: true
         vip:
           ip: ${vip_ip}
+  registries:
+    # Pull through the local Harbor proxy-cache (harbor.example.com:8443) so the
+    # no-proxy node (cp-2, router MAC-filtered WAN) doesn't need direct internet.
+    # Harbor public proxy-cache projects: docker.io->dockerio, ghcr.io->ghcr,
+    # registry.k8s.io->k8s, factory.talos.dev->talos. quay.io left direct
+    # (no Harbor project for it; cilium pulls fine over WAN on proxy nodes).
+    # tls.insecureSkipVerify: Harbor :8443 serves a self-signed cert.
+    mirrors:
+      docker.io:
+        endpoints: ["https://harbor.example.com:8443/dockerio"]
+      ghcr.io:
+        endpoints: ["https://harbor.example.com:8443/ghcr"]
+      registry.k8s.io:
+        endpoints: ["https://harbor.example.com:8443/k8s"]
+      factory.talos.dev:
+        endpoints: ["https://harbor.example.com:8443/talos"]
+    config:
+      harbor.example.com:8443:
+        tls:
+          insecureSkipVerify: true
 cluster:
   allowSchedulingOnControlPlanes: ${allow_scheduling}
   network:
