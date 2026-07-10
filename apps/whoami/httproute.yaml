@@ -1,0 +1,26 @@
+---
+# Exposes whoami at https://whoami.example.com via the shared `traefik` Gateway
+# (cross-namespace parentRef), TLS-terminated by the Gateway's websecure wildcard.
+# No authelia forward-auth here — whoami is a public debug echo server, matching
+# the old cluster (which had no SSO on it either). The forward-auth component gets
+# demonstrated on glance (next), a dashboard that actually benefits from SSO.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: whoami
+  namespace: whoami
+spec:
+  parentRefs:
+    - name: traefik
+      namespace: networking
+      sectionName: websecure
+  hostnames:
+    - whoami.example.com
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /
+      backendRefs:
+        - name: whoami
+          port: 80

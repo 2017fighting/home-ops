@@ -1,0 +1,51 @@
+---
+# Wave 1 migration from homelab-ops/apps/whoami. Stateless debug echo server; no
+# SSO, no persistence, no DB. First migrated app — establishes the per-app pattern
+# (HelmRepository app-template, Harbor image, Gateway-API HTTPRoute, proxy node).
+# Image: docker.io/traefik/whoami -> Harbor `dockerio` proxy. `traefik` is a user
+# namespace (NOT library/), so the path is dockerio/traefik/whoami, not library/.
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: whoami
+  namespace: whoami
+spec:
+  # releaseName: whoami so the chart's `main` Service is named `whoami` (matches
+  # the HTTPRoute backendRef). Without this Flux would prefix it whoami-whoami.
+  releaseName: whoami
+  interval: 30m
+  targetNamespace: whoami
+  chart:
+    spec:
+      chart: app-template
+      version: "4.2.0"
+      sourceRef:
+        # flux helm-controller v2.9.0 does not accept sourceRef.kind: OCIRepository
+        # on a HelmRelease — only HelmRepository. infrastructure/sources provides
+        # the bjw-s chart as a type: oci HelmRepository named app-template.
+        kind: HelmRepository
+        name: app-template
+        namespace: flux-system
+  values:
+    defaultPodOptions:
+      nodeSelector:
+        proxy: "true"
+        priority: "normal"
+    controllers:
+      whoami:
+        containers:
+          app:
+            image:
+              repository: harbor.example.com:8443/dockerio/traefik/whoami
+              tag: latest
+              pullPolicy: IfNotPresent
+            probes:
+              liveness:
+                enabled: false
+    service:
+      main:
+        controller: whoami
+        ports:
+          http:
+            port: 80
+            protocol: TCP
