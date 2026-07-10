@@ -15,10 +15,10 @@ spec:
         name: bitnami
         namespace: flux-system
   values:
-    image:
-      registry: registry-1.docker.io
-      repository: bitnami/valkey
-      tag: "9.1.0"   # pinned 2026-07-10 (was :latest); matches the deployed version
+    # NOTE: bitnami/valkey moved to digest-based tags (sha256-...) + `latest`; there
+    # is no semantic-version tag to pin. Chart version 6.1.16 is pinned (the
+    # compatibility anchor); image floats on `latest`. To truly pin, set
+    # `image.digest: sha256:...` (query `docker manifest inspect bitnami/valkey:latest`).
     architecture: standalone
     auth:
       enabled: true
