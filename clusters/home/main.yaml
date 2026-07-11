@@ -469,3 +469,30 @@ spec:
   wait: true
   dependsOn:
     - name: traefik
+---
+# gitea — Wave 3 (cnpg postgres + SOPS). Git server. Depends on
+# infra-database-cluster (pg-gitea) + traefik (Gateway/HTTPRoute). SSH is
+# exposed via a dedicated Cilium L4 LB (192.168.9.65:22) — hostNetwork dropped
+# per §5.2. SOPS-decrypted for gitea-secret (GITEA__database__PASSWD).
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: gitea
+  namespace: flux-system
+spec:
+  path: ./apps/gitea
+  sourceRef:
+    kind: GitRepository
+    name: flux-system
+  interval: 1h
+  retryInterval: 10s
+  timeout: 5m
+  prune: true
+  wait: true
+  dependsOn:
+    - name: infra-database-cluster
+    - name: traefik
+  decryption:
+    provider: sops
+    secretRef:
+      name: sops-age

@@ -1,0 +1,99 @@
+---
+# Wave 3 migration from homelab-ops/apps/gitea. Git server.
+# Image docker.io/gitea/gitea -> Harbor `dockerio` proxy-cache.
+# DB: cnpg postgres (pg-gitea) — GITEA__database__* here in the configmap,
+# PASSWD in gitea-secret.sops.yaml (same value as the gitea-role-password
+# Secret). DB + repos migrated at Wave 3 (pg_dump/restore + ZFS clone).
+# hostNetwork dropped (§5.2): web (3000) via HTTPRoute on the shared traefik
+# web LB; SSH (22) via a dedicated Cilium L4 LB (gitea-ssh, 192.168.9.65) so
+# `git push` over ssh:// keeps working. SSH_DOMAIN=gitea-ssh.example.com.
+# Local auth (REQUIRE_SIGNIN_VIEW) — no authelia forward-auth.
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: gitea
+  namespace: gitea
+spec:
+  releaseName: gitea
+  interval: 30m
+  targetNamespace: gitea
+  chart:
+    spec:
+      chart: app-template
+      version: "4.2.0"
+      sourceRef:
+        kind: HelmRepository
+        name: app-template
+        namespace: flux-system
+  values:
+    defaultPodOptions:
+      nodeSelector:
+        proxy: "true"
+        priority: "normal"
+    controllers:
+      main:
+        containers:
+          app:
+            image:
+              repository: harbor.example.com:8443/dockerio/gitea/gitea
+              tag: latest
+              pullPolicy: IfNotPresent
+            envFrom:
+              - configMapRef:
+                  name: gitea-env
+              - secretRef:
+                  name: gitea-secret
+            probes:
+              liveness:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /
+                    port: &port 3000
+                  initialDelaySeconds: 60
+                  periodSeconds: 30
+                  timeoutSeconds: 2
+                  failureThreshold: 5
+              readiness:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /
+                    port: *port
+                  initialDelaySeconds: 10
+                  periodSeconds: 10
+              startup:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /
+                    port: *port
+                  failureThreshold: 60
+                  periodSeconds: 10
+    service:
+      main:
+        controller: main
+        ports:
+          http:
+            port: 3000
+            protocol: TCP
+      ssh:
+        controller: main
+        type: LoadBalancer
+        loadBalancerIP: 192.168.9.65
+        ports:
+          ssh:
+            port: 22
+            targetPort: 22
+            protocol: TCP
+    persistence:
+      data:
+        type: persistentVolumeClaim
+        accessMode: ReadWriteOnce
+        size: 20Gi
+        storageClass: truenas-nfs-retain
+        globalMounts:
+          - path: /data
