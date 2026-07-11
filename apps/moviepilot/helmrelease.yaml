@@ -82,14 +82,14 @@ spec:
             port: 3000
             protocol: TCP
     persistence:
-      config:
+      config-old:
         type: nfs
         server: truenas.example.com
         path: /mnt/nova/important/app/config
         globalMounts:
           - path: /config
             subPath: moviepilot
-      ms-playwright:
+      ms-playwright-old:
         # browser binaries cache (reused live — avoids re-download on restart)
         type: nfs
         server: truenas.example.com
@@ -103,3 +103,21 @@ spec:
         path: /mnt/nova/data/media
         globalMounts:
           - path: /media
+      # --- Phase 1 of inline-NFS → PVC migration (config + ms-playwright) ---
+      # PVCs mounted at neutral /mnt/migrate/* for data copy; -old NFS entries
+      # still serve the live paths. Phase 2 repoints these to /config + the
+      # cache path and removes the -old entries.
+      config:
+        type: persistentVolumeClaim
+        accessMode: ReadWriteOnce
+        storageClass: truenas-nfs-retain
+        size: 1Gi
+        globalMounts:
+          - path: /mnt/migrate/config
+      ms-playwright:
+        type: persistentVolumeClaim
+        accessMode: ReadWriteOnce
+        storageClass: truenas-nfs-retain
+        size: 2Gi
+        globalMounts:
+          - path: /mnt/migrate/playwright

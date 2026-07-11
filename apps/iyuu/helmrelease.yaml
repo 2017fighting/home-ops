@@ -71,7 +71,7 @@ spec:
             port: 8780
             protocol: TCP
     persistence:
-      iyuu:
+      iyuu-old:
         # cache (working files)
         type: nfs
         server: truenas.example.com
@@ -79,7 +79,7 @@ spec:
         globalMounts:
           - path: /iyuu
             subPath: iyuu
-      data:
+      data-old:
         # iyuu sqlite db (qbt connection creds + cross-seed state) — reused live
         type: nfs
         server: truenas.example.com
@@ -110,3 +110,19 @@ spec:
           - path: /opt/qbittorrent-private-config
             subPath: qbittorrent-private
             readOnly: true
+      # --- Phase 1 of inline-NFS → PVC migration (iyuu cache + db) ---
+      # media + qbt configs stay shared NFS (qbt configs cross-read by iyuu).
+      iyuu:
+        type: persistentVolumeClaim
+        accessMode: ReadWriteOnce
+        storageClass: truenas-nfs-retain
+        size: 1Gi
+        globalMounts:
+          - path: /mnt/migrate/iyuu-cache
+      data:
+        type: persistentVolumeClaim
+        accessMode: ReadWriteOnce
+        storageClass: truenas-nfs-retain
+        size: 1Gi
+        globalMounts:
+          - path: /mnt/migrate/data
