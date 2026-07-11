@@ -1,0 +1,70 @@
+---
+# Wave 2 migration from homelab-ops/apps/dls. NVIDIA delegated license service.
+# Image docker.io/272567571/fastapi-dls-without-cert -> Harbor `dockerio` proxy.
+# DB: cnpg postgres (pg-dls) via DATABASE env (was sqlite). The db PVC is dropped.
+# cert: fresh per-app fenio PVC — dls generates self-signed certs on first start.
+#   At cutover: copy the old /app/cert files so existing client leases (pinned to
+#   the old cert) keep validating.
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: dls
+  namespace: dls
+spec:
+  releaseName: dls
+  interval: 30m
+  targetNamespace: dls
+  chart:
+    spec:
+      chart: app-template
+      version: "4.2.0"
+      sourceRef:
+        kind: HelmRepository
+        name: app-template
+        namespace: flux-system
+  values:
+    defaultPodOptions:
+      nodeSelector:
+        proxy: "true"
+        priority: "normal"
+    controllers:
+      main:
+        containers:
+          app:
+            image:
+              repository: harbor.example.com:8443/dockerio/272567571/fastapi-dls-without-cert
+              tag: fix_ip_address_list_length
+              pullPolicy: IfNotPresent
+            command:
+              - uvicorn
+              - main:app
+              - --host
+              - 0.0.0.0
+              - --port
+              - "8000"
+              - --app-dir
+              - /app
+              - --proxy-headers
+            envFrom:
+              - configMapRef:
+                  name: dls-env
+              - secretRef:
+                  name: dls-secret
+            probes:
+              liveness:
+                enabled: false
+    service:
+      main:
+        controller: main
+        ports:
+          http:
+            port: 8000
+            protocol: TCP
+    persistence:
+      cert:
+        type: persistentVolumeClaim
+        accessMode: ReadWriteOnce
+        size: 100Mi
+        storageClass: truenas-nfs-retain
+        globalMounts:
+          - path: /app/cert

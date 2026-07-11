@@ -1,0 +1,12 @@
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: dls-env
+  namespace: dls
+data:
+  DLS_URL: dls.example.com
+  DLS_PORT: "443"
+  LEASE_EXPIRE_DAYS: "90"
+  DEBUG: "false"
+  SUPPORT_MALFORMED_JSON: "true"
