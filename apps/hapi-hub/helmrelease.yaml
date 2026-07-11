@@ -1,9 +1,10 @@
 ---
 # Wave 2 migration from homelab-ops/apps/hapi-hub. Self-hosted hub (user's app).
 # Image ghcr.io/2017fighting/hapi-hub -> Harbor `ghcr` proxy. Pinned to the `-pg`
-# variant (0.20.2-pg.3, from the ~/clone/hapi PG branch): the hub now persists
+# variant (0.20.2-pg.4, from the ~/clone/hapi PG branch): the hub now persists
 # sessions/messages in PostgreSQL via cnpg (Database pg-hapi, role hapi) instead
-# of node:sqlite. DATABASE_URL is in hapi-secret.sops.yaml. /data keeps only the
+# of node:sqlite. DATABASE_URL is in hapi-secret.sops.yaml. (pg.4 ships
+# schema.sql in the image; pg.3 crashed on initSchema with ENOENT.) /data keeps
 # identity files (CLI_API_TOKEN, JWT/VAPID keys, settings.json); the stale
 # hapi.db is left in place as a rollback safety net (the pg image never reads
 # it). Runs as root because /data is root-owned (700) and the pg image's default
@@ -39,7 +40,7 @@ spec:
           app:
             image:
               repository: harbor.example.com:8443/ghcr/2017fighting/hapi-hub
-              tag: 0.20.2-pg.3
+              tag: 0.20.2-pg.4
               pullPolicy: IfNotPresent
             envFrom:
               - configMapRef:
