@@ -1,0 +1,145 @@
+---
+# Wave 4 migration from homelab-ops/apps/qbittorrent-private. Private BT client;
+# the second half of the hardlink set (shares data/media). Mirror of the public
+# qbittorrent app with: webui 8082, bt LB 192.168.9.68:52741, NATMAP_INSTANCE=
+# qb-private, host download.example.com. See apps/qbittorrent/helmrelease.yaml for
+# the full design notes (natmap gate, hostNetwork drop, inline-NFS reuse-live).
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: qbittorrent
+  namespace: qbittorrent-private
+spec:
+  releaseName: qbittorrent
+  interval: 30m
+  targetNamespace: qbittorrent-private
+  chart:
+    spec:
+      chart: app-template
+      version: "4.2.0"
+      sourceRef:
+        kind: HelmRepository
+        name: app-template
+        namespace: flux-system
+  values:
+    defaultPodOptions:
+      nodeSelector:
+        priority: low
+        proxy: "false"
+      tolerations:
+        - key: proxy
+          operator: Equal
+          value: "false"
+          effect: NoSchedule
+    controllers:
+      main:
+        initContainers:
+          check:
+            image:
+              repository: harbor.example.com:8443/dockerio/272567571/sidecar
+              tag: qbittorrent
+              pullPolicy: Always
+            envFrom:
+              - configMapRef:
+                  name: sidecar-env
+            args:
+              - check
+        containers:
+          app:
+            image:
+              repository: harbor.example.com:8443/dockerio/linuxserver/qbittorrent
+              tag: 4.6.5-libtorrentv1
+              pullPolicy: IfNotPresent
+            env:
+              PUID: "1000"
+              PGID: "1500"
+              WEBUI_PORT: "8082"
+              LOGS_TO_STDOUT: /config/qBittorrent/logs/qbittorrent.log
+            probes:
+              liveness:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /
+                    port: &webui 8082
+                  initialDelaySeconds: 30
+                  periodSeconds: 30
+                  failureThreshold: 5
+              readiness:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /
+                    port: *webui
+                  initialDelaySeconds: 10
+                  periodSeconds: 10
+              startup:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /
+                    port: *webui
+                  failureThreshold: 60
+                  periodSeconds: 10
+      sidecar:
+        containers:
+          sidecar:
+            image:
+              repository: harbor.example.com:8443/dockerio/272567571/sidecar
+              tag: qbittorrent
+              pullPolicy: Always
+            envFrom:
+              - configMapRef:
+                  name: sidecar-env
+    service:
+      main:
+        controller: main
+        ports:
+          http:
+            port: 8082
+            protocol: TCP
+      bt:
+        # qbt listens on 52741 (Session\Port, set by sidecar from natmap
+        # qb-private). Cilium L2 LB on .68; .66=hath, .67=public qbt.
+        controller: main
+        type: LoadBalancer
+        loadBalancerIP: 192.168.9.68
+        ports:
+          bt:
+            port: 52741
+            targetPort: 52741
+            protocol: TCP
+      sidecar:
+        controller: sidecar
+        ports:
+          sidecar:
+            port: 8000
+            protocol: TCP
+    persistence:
+      config:
+        type: nfs
+        server: truenas.example.com
+        path: /mnt/nova/important/app/config
+        advancedMounts:
+          main:
+            check:
+              - path: /config
+                subPath: qbittorrent-private
+            app:
+              - path: /config
+                subPath: qbittorrent-private
+          sidecar:
+            sidecar:
+              - path: /config
+                subPath: qbittorrent-private
+      media:
+        type: nfs
+        server: truenas.example.com
+        path: /mnt/nova/data/media
+        advancedMounts:
+          main:
+            app:
+              - path: /media

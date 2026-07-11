@@ -1,0 +1,14 @@
+---
+# natmap sidecar env for the private qbt instance. NATMAP_INSTANCE=qb-private →
+# reads http://192.168.9.1/natmap/qb-private.json, writes the public port (52741)
+# into qBittorrent.conf. Service name is qbittorrent-main (release name) in this
+# namespace.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: sidecar-env
+  namespace: qbittorrent-private
+data:
+  NATMAP_INSTANCE: qb-private
+  QB_WEBUI_ENDPOINT: http://qbittorrent-main.qbittorrent-private.svc:8082
+  QB_CONFIG_FILE_PATH: /config/qBittorrent/qBittorrent.conf

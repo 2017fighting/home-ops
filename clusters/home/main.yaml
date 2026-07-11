@@ -581,3 +581,25 @@ spec:
   dependsOn:
     - name: traefik
     - name: authelia
+---
+# qbittorrent-private — Wave 4. Private BT client; mirror of the public qbt app
+# (webui 8082, bt Cilium LB 192.168.9.68:52741, NATMAP_INSTANCE=qb-private). Same
+# no-proxy/hostNetwork-dropped/natmap-sidecar/inline-NFS pattern.
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: qbittorrent-private
+  namespace: flux-system
+spec:
+  path: ./apps/qbittorrent-private
+  sourceRef:
+    kind: GitRepository
+    name: flux-system
+  interval: 1h
+  retryInterval: 10s
+  timeout: 5m
+  prune: true
+  wait: true
+  dependsOn:
+    - name: traefik
+    - name: authelia
