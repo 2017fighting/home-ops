@@ -89,10 +89,12 @@ spec:
                   httpGet:
                     path: /
                     port: *webui
-                  # 30min window: this instance loads ~10.6k torrents from BT_backup
-                  # over NFS on boot — slow. The default 10min (60x10s) killed it
-                  # mid-load. cp-2 RAM is raised (terraform vm_memory) for the OOM.
-                  failureThreshold: 60
+                  # 90min window: this instance loads ~10.6k torrents from
+                  # BT_backup over NFS on boot. The 30min window (60x30s) killed
+                  # it mid-load every cycle (load is intrinsically >30min, not
+                  # just cold-cache). The old k3s cluster had probes disabled
+                  # entirely; this generous startup window is the equivalent.
+                  failureThreshold: 180
                   periodSeconds: 30
       sidecar:
         containers:
