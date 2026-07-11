@@ -1,10 +1,11 @@
 ---
 # Wave 2 migration from homelab-ops/apps/dls. NVIDIA delegated license service.
 # Image docker.io/272567571/fastapi-dls-without-cert -> Harbor `dockerio` proxy.
-# DB: cnpg postgres (pg-dls) via DATABASE env (was sqlite). The db PVC is dropped.
-# cert: fresh per-app fenio PVC — dls generates self-signed certs on first start.
-#   At cutover: copy the old /app/cert files so existing client leases (pinned to
-#   the old cert) keep validating.
+# DB: SQLite (NOT cnpg). fastapi-dls's schema uses SQLite-specific DDL (DATETIME
+# in raw CREATE TABLE SQL); postgres rejects it ("type datetime does not exist").
+# Despite shipping a postgres driver, the app isn't postgres-compatible without
+# code changes -> stays SQLite on a fresh fenio PVC. At cutover: copy the old
+# /app/database/db.sqlite + /app/cert files.
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:
@@ -48,8 +49,6 @@ spec:
             envFrom:
               - configMapRef:
                   name: dls-env
-              - secretRef:
-                  name: dls-secret
             probes:
               liveness:
                 enabled: false
@@ -61,6 +60,13 @@ spec:
             port: 8000
             protocol: TCP
     persistence:
+      database:
+        type: persistentVolumeClaim
+        accessMode: ReadWriteOnce
+        size: 1Gi
+        storageClass: truenas-nfs-retain
+        globalMounts:
+          - path: /app/database
       cert:
         type: persistentVolumeClaim
         accessMode: ReadWriteOnce

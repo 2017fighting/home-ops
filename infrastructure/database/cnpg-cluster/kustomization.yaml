@@ -25,5 +25,3 @@ resources:
   - pg-immich.yaml
   - role-password-vaultwarden.sops.yaml
   - pg-vaultwarden.yaml
-  - role-password-dls.sops.yaml
-  - pg-dls.yaml

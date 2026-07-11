@@ -72,7 +72,3 @@ spec:
         login: true
         passwordSecret:
           name: vaultwarden-role-password
-      - name: dls
-        login: true
-        passwordSecret:
-          name: dls-role-password

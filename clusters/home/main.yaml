@@ -412,8 +412,8 @@ spec:
     secretRef:
       name: sops-age
 ---
-# dls — Wave 2 (cnpg postgres + SOPS). Depends on infra-database-cluster
-# (pg-dls) + traefik (Gateway). SOPS-decrypted for dls-secret (DATABASE url).
+# dls — Wave 2 (fenio SQLite). dls's schema uses SQLite DDL (DATETIME), not
+# postgres-portable, so it stays SQLite (not cnpg). Depends on traefik.
 apiVersion: kustomize.toolkit.fluxcd.io/v1
 kind: Kustomization
 metadata:
@@ -430,9 +430,4 @@ spec:
   prune: true
   wait: true
   dependsOn:
-    - name: infra-database-cluster
     - name: traefik
-  decryption:
-    provider: sops
-    secretRef:
-      name: sops-age

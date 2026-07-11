@@ -8,5 +8,6 @@ data:
   DLS_URL: dls.example.com
   DLS_PORT: "443"
   LEASE_EXPIRE_DAYS: "90"
+  DATABASE: sqlite:////app/database/db.sqlite
   DEBUG: "false"
   SUPPORT_MALFORMED_JSON: "true"
