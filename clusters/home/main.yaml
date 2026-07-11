@@ -654,3 +654,26 @@ spec:
     provider: sops
     secretRef:
       name: sops-age
+---
+# mdcng — Wave 4. Media dashboard. Proxy node, inline-NFS reuse-live (config +
+# media). No SOPS. HTTPRoute uses authelia forward-auth → depends on authelia.
+# (Deployed earlier via kubectl apply -k while main.yaml was contested by the
+# concurrent hapi-hub session; this registration hands ownership to Flux.)
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: mdcng
+  namespace: flux-system
+spec:
+  path: ./apps/mdcng
+  sourceRef:
+    kind: GitRepository
+    name: flux-system
+  interval: 1h
+  retryInterval: 10s
+  timeout: 5m
+  prune: true
+  wait: true
+  dependsOn:
+    - name: traefik
+    - name: authelia
