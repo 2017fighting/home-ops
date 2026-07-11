@@ -5,3 +5,5 @@ metadata:
   name: qbittorrent-private
   labels:
     kustomize.toolkit.fluxcd.io/prune: disabled
+    # hostNetwork (dynamic STUN BT port) needs privileged PSA.
+    pod-security.kubernetes.io/enforce: privileged
