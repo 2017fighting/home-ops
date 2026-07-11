@@ -71,22 +71,25 @@ spec:
             port: 8780
             protocol: TCP
     persistence:
-      iyuu-old:
-        # cache (working files)
-        type: nfs
-        server: truenas.example.com
-        path: /mnt/nova/data/cache
+      iyuu:
+        # cache (working files) on a per-app PVC — left empty at cutover, iyuu
+        # repopulates it (old cache was 132M / 10k+ tiny files, impractical to
+        # copy over NFS and regeneratable).
+        type: persistentVolumeClaim
+        accessMode: ReadWriteOnce
+        storageClass: truenas-nfs-retain
+        size: 1Gi
         globalMounts:
           - path: /iyuu
-            subPath: iyuu
-      data-old:
-        # iyuu sqlite db (qbt connection creds + cross-seed state) — reused live
-        type: nfs
-        server: truenas.example.com
-        path: /mnt/nova/important/app/db
+      data:
+        # iyuu sqlite db (qbt connection creds + cross-seed state) — copied from
+        # old NFS dataset.
+        type: persistentVolumeClaim
+        accessMode: ReadWriteOnce
+        storageClass: truenas-nfs-retain
+        size: 1Gi
         globalMounts:
           - path: /data
-            subPath: iyuu
       media:
         type: nfs
         server: truenas.example.com
@@ -110,19 +113,3 @@ spec:
           - path: /opt/qbittorrent-private-config
             subPath: qbittorrent-private
             readOnly: true
-      # --- Phase 1 of inline-NFS → PVC migration (iyuu cache + db) ---
-      # media + qbt configs stay shared NFS (qbt configs cross-read by iyuu).
-      iyuu:
-        type: persistentVolumeClaim
-        accessMode: ReadWriteOnce
-        storageClass: truenas-nfs-retain
-        size: 1Gi
-        globalMounts:
-          - path: /mnt/migrate/iyuu-cache
-      data:
-        type: persistentVolumeClaim
-        accessMode: ReadWriteOnce
-        storageClass: truenas-nfs-retain
-        size: 1Gi
-        globalMounts:
-          - path: /mnt/migrate/data

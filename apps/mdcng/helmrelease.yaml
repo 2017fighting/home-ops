@@ -75,21 +75,14 @@ spec:
             port: 9208
             protocol: TCP
     persistence:
-      config-old:
-        type: nfs
-        server: truenas.example.com
-        path: /mnt/nova/important/app/config
-        globalMounts:
-          - path: /config
-            subPath: mdcng
-      # --- Phase 1 of inline-NFS → PVC migration (config; media stays shared NFS) ---
       config:
+        # per-app PVC (copied from old NFS dataset); media stays shared NFS
         type: persistentVolumeClaim
         accessMode: ReadWriteOnce
         storageClass: truenas-nfs-retain
         size: 1Gi
         globalMounts:
-          - path: /mnt/migrate/config
+          - path: /config
       media:
         type: nfs
         server: truenas.example.com

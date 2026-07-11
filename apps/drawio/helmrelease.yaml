@@ -76,17 +76,8 @@ spec:
             port: 8000
             protocol: TCP
     persistence:
-      config-old:
-        type: nfs
-        server: truenas.example.com
-        path: /mnt/nova/important/app/config
-        advancedMounts:
-          image-export:
-            app:
-              - path: /usr/share/fonts/drawio
-                subPath: drawio-image-export
-      # --- Phase 1 of inline-NFS → PVC migration (image-export fonts) ---
       config:
+        # image-export fonts on a per-app PVC (copied from old NFS dataset)
         type: persistentVolumeClaim
         accessMode: ReadWriteOnce
         storageClass: truenas-nfs-retain
@@ -94,4 +85,4 @@ spec:
         advancedMounts:
           image-export:
             app:
-              - path: /mnt/migrate/fonts
+              - path: /usr/share/fonts/drawio

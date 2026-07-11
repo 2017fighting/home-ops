@@ -47,32 +47,17 @@ spec:
             port: 8080
             protocol: TCP
     persistence:
-      config-old:
-        type: nfs
-        server: truenas.example.com
-        path: /mnt/nova/important/app/config
-        globalMounts:
-          - path: /app/config
-            subPath: glance/config
-      assets-old:
-        type: nfs
-        server: truenas.example.com
-        path: /mnt/nova/important/app/config
-        globalMounts:
-          - path: /app/assets
-            subPath: glance/assets
-      # --- Phase 1 of inline-NFS → PVC migration (config + assets) ---
       config:
         type: persistentVolumeClaim
         accessMode: ReadWriteOnce
         storageClass: truenas-nfs-retain
         size: 1Gi
         globalMounts:
-          - path: /mnt/migrate/config
+          - path: /app/config
       assets:
         type: persistentVolumeClaim
         accessMode: ReadWriteOnce
         storageClass: truenas-nfs-retain
         size: 1Gi
         globalMounts:
-          - path: /mnt/migrate/assets
+          - path: /app/assets
