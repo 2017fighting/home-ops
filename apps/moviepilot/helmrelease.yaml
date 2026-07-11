@@ -12,6 +12,7 @@ metadata:
 spec:
   releaseName: moviepilot
   interval: 30m
+  timeout: 15m # outlasts the 10m startup probe (playwright cache + first boot)
   targetNamespace: moviepilot
   chart:
     spec:

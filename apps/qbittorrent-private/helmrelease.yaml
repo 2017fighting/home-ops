@@ -12,6 +12,7 @@ metadata:
 spec:
   releaseName: qbittorrent
   interval: 30m
+  timeout: 100m # outlasts the 90m startup probe (~10.6k torrents over NFS)
   targetNamespace: qbittorrent-private
   chart:
     spec:

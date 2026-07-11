@@ -17,6 +17,7 @@ metadata:
 spec:
   releaseName: outline
   interval: 30m
+  timeout: 15m # outlasts the 10m startup probe (first-boot DB migration)
   targetNamespace: outline
   chart:
     spec:
