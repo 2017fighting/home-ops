@@ -72,22 +72,17 @@ spec:
             port: 8780
             protocol: TCP
     persistence:
-      iyuu:
-        # NOT a cache — this is iyuu's working dir: the app CLONES its own source
-        # repo (~7k files) here on first boot ("Clone IYUU script"). Emptying it
-        # forces a full re-clone that exceeds the startup-probe window → crash
-        # loop. PVC conversion was reverted; stays on the live NFS dataset (data
-        # intact there — the NFS source was never modified).
+      iyuu-old:
+        # iyuu's working dir (app CLONES its source repo here on first boot) —
+        # NFS source, being copied into the PVC below before cutover.
         type: nfs
         server: truenas.example.com
         path: /mnt/nova/data/cache
         globalMounts:
           - path: /iyuu
             subPath: iyuu
-      data:
-        # iyuu sqlite db (qbt connection creds + cross-seed state). Reverted to
-        # NFS alongside /iyuu (the db was copied fine, but /iyuu can't convert,
-        # so kept both on NFS for simplicity).
+      data-old:
+        # iyuu sqlite db (qbt creds + cross-seed state) — NFS source, copying to PVC.
         type: nfs
         server: truenas.example.com
         path: /mnt/nova/important/app/db
@@ -117,3 +112,21 @@ spec:
           - path: /opt/qbittorrent-private-config
             subPath: qbittorrent-private
             readOnly: true
+      # --- iyuu PVC re-migration, phase 1 (FULL copy this time) ---
+      # /iyuu is app source (cloned repo ~10k files), NOT a cache — must be
+      # copied to avoid a re-clone crashloop. PVCs mount at neutral /mnt/migrate
+      # while -old NFS still serves /iyuu + /data live. Phase 2 repoints.
+      iyuu:
+        type: persistentVolumeClaim
+        accessMode: ReadWriteOnce
+        storageClass: truenas-nfs-retain
+        size: 1Gi
+        globalMounts:
+          - path: /mnt/migrate/iyuu
+      data:
+        type: persistentVolumeClaim
+        accessMode: ReadWriteOnce
+        storageClass: truenas-nfs-retain
+        size: 1Gi
+        globalMounts:
+          - path: /mnt/migrate/data
