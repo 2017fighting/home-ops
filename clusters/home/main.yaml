@@ -556,3 +556,28 @@ spec:
     provider: sops
     secretRef:
       name: sops-age
+---
+# qbittorrent — Wave 4 (media pipeline). BT client; hub of the hardlink set
+# (shares data/media with moviepilot/mdcng/iyuu). no-proxy (cp-2), hostNetwork
+# dropped: web UI via HTTPRoute on the shared traefik web LB; BT P2P via a Cilium
+# L4 LB (192.168.9.67:52740) — .66 is taken by hath. natmap port-sync via the 272567571/sidecar image
+# (reads router API, verified). Inline-NFS reuse-live storage (old cluster down).
+# The sidecar HTTPRoute uses authelia forward-auth → depends on authelia. No SOPS.
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: qbittorrent
+  namespace: flux-system
+spec:
+  path: ./apps/qbittorrent
+  sourceRef:
+    kind: GitRepository
+    name: flux-system
+  interval: 1h
+  retryInterval: 10s
+  timeout: 5m
+  prune: true
+  wait: true
+  dependsOn:
+    - name: traefik
+    - name: authelia
