@@ -1,0 +1,62 @@
+---
+# Wave 2 migration from homelab-ops/apps/vaultwarden. Password manager.
+# Image docker.io/vaultwarden/server -> Harbor `dockerio` proxy.
+# DB: cnpg postgres (pg-vaultwarden) via DATABASE_URL — NOT sqlite. The old sqlite
+# vault migrates to postgres at cutover (pgloader); the schema auto-creates here on
+# first connect (empty vault pre-cutover).
+# /data: fresh per-app fenio PVC (attachments/sends/icons/rsa_key/config.json).
+#   At cutover: rsync the old /data files (MINUS db.sqlite, which is pgloaded to pg).
+# No SSO — vaultwarden has its own master-password auth (matches old cluster).
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: vaultwarden
+  namespace: vaultwarden
+spec:
+  releaseName: vaultwarden
+  interval: 30m
+  targetNamespace: vaultwarden
+  chart:
+    spec:
+      chart: app-template
+      version: "4.2.0"
+      sourceRef:
+        kind: HelmRepository
+        name: app-template
+        namespace: flux-system
+  values:
+    defaultPodOptions:
+      nodeSelector:
+        proxy: "true"
+        priority: "normal"
+    controllers:
+      main:
+        containers:
+          app:
+            image:
+              repository: harbor.example.com:8443/dockerio/vaultwarden/server
+              tag: latest
+              pullPolicy: IfNotPresent
+            envFrom:
+              - configMapRef:
+                  name: vaultwarden-env
+              - secretRef:
+                  name: vaultwarden-secret
+            probes:
+              liveness:
+                enabled: false
+    service:
+      main:
+        controller: main
+        ports:
+          http:
+            port: 80
+            protocol: TCP
+    persistence:
+      data:
+        type: persistentVolumeClaim
+        accessMode: ReadWriteOnce
+        size: 5Gi
+        storageClass: truenas-nfs-retain
+        globalMounts:
+          - path: /data

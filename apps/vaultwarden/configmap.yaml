@@ -1,0 +1,19 @@
+---
+# Non-secret vaultwarden env. Secrets (DATABASE_URL, SMTP_PASSWORD, PUSH_*_KEY) live
+# in vaultwarden-secret.sops.yaml. vaultwarden uses postgres via DATABASE_URL (the
+# sqlite db.sqlite is NOT used — migrated to cnpg pg-vaultwarden).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: vaultwarden-env
+  namespace: vaultwarden
+data:
+  DOMAIN: https://vaultwarden.example.com
+  SMTP_HOST: smtp.qiye.aliyun.com
+  SMTP_FROM: noreply@example.com
+  SMTP_PORT: "465"
+  SMTP_SECURITY: force_tls
+  SMTP_USERNAME: noreply@example.com
+  SMTP_DEBUG: "false"
+  PUSH_ENABLED: "true"
+  SIGNUPS_ALLOWED: "false"
