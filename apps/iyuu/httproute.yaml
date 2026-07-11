@@ -1,0 +1,23 @@
+---
+# iyuu web UI — no SSO (iyuu has its own login), matching the old cluster.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: iyuu
+  namespace: iyuu
+spec:
+  parentRefs:
+    - name: traefik
+      namespace: networking
+      sectionName: websecure
+  hostnames:
+    - iyuu.example.com
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /
+      backendRefs:
+        # single-service release → service name is just `iyuu`
+        - name: iyuu
+          port: 8780

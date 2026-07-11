@@ -603,3 +603,24 @@ spec:
   dependsOn:
     - name: traefik
     - name: authelia
+---
+# iyuu — Wave 4. Cross-seeding helper for qbt. Proxy node, inline-NFS reuse-live
+# (media + db + cache + cross-mounted qbt configs). No SSO, no SOPS. Depends on
+# traefik only — iyuu reads qbt configs from NFS, so it doesn't need qbt running.
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: iyuu
+  namespace: flux-system
+spec:
+  path: ./apps/iyuu
+  sourceRef:
+    kind: GitRepository
+    name: flux-system
+  interval: 1h
+  retryInterval: 10s
+  timeout: 5m
+  prune: true
+  wait: true
+  dependsOn:
+    - name: traefik

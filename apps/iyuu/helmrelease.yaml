@@ -1,0 +1,112 @@
+---
+# Wave 4 migration from homelab-ops/apps/iyuu. Cross-seeding tool (qbt helper).
+# Proxy node. Inline-NFS reuse-live (old cluster down). Cross-mounts both qbt
+# config dirs read-only so its cross-seed logic sees the same qbt state as on
+# k3s. No SOPS — qbt connection creds live in iyuu's own db (migrated in place
+# via the db mount). Single controller/service → service name is just `iyuu`.
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: iyuu
+  namespace: iyuu
+spec:
+  releaseName: iyuu
+  interval: 30m
+  targetNamespace: iyuu
+  chart:
+    spec:
+      chart: app-template
+      version: "4.2.0"
+      sourceRef:
+        kind: HelmRepository
+        name: app-template
+        namespace: flux-system
+  values:
+    defaultPodOptions:
+      nodeSelector:
+        proxy: "true"
+        priority: "normal"
+    controllers:
+      main:
+        containers:
+          app:
+            image:
+              repository: harbor.example.com:8443/dockerio/iyuucn/iyuuplus-dev
+              tag: latest
+              pullPolicy: IfNotPresent
+            probes:
+              liveness:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /
+                    port: &port 8780
+                  initialDelaySeconds: 60
+                  periodSeconds: 30
+                  failureThreshold: 5
+              readiness:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /
+                    port: *port
+                  initialDelaySeconds: 10
+                  periodSeconds: 10
+              startup:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /
+                    port: *port
+                  failureThreshold: 60
+                  periodSeconds: 10
+    service:
+      main:
+        controller: main
+        ports:
+          http:
+            port: 8780
+            protocol: TCP
+    persistence:
+      iyuu:
+        # cache (working files)
+        type: nfs
+        server: truenas.example.com
+        path: /mnt/nova/data/cache
+        globalMounts:
+          - path: /iyuu
+            subPath: iyuu
+      data:
+        # iyuu sqlite db (qbt connection creds + cross-seed state) — reused live
+        type: nfs
+        server: truenas.example.com
+        path: /mnt/nova/important/app/db
+        globalMounts:
+          - path: /data
+            subPath: iyuu
+      media:
+        type: nfs
+        server: truenas.example.com
+        path: /mnt/nova/data/media
+        globalMounts:
+          - path: /media
+      qbittorrent-config:
+        # cross-mount qbt configs (RO by app convention) for cross-seeding
+        type: nfs
+        server: truenas.example.com
+        path: /mnt/nova/important/app/config
+        globalMounts:
+          - path: /opt/qbittorrent-config
+            subPath: qbittorrent
+            readOnly: true
+      qbittorrent-private-config:
+        type: nfs
+        server: truenas.example.com
+        path: /mnt/nova/important/app/config
+        globalMounts:
+          - path: /opt/qbittorrent-private-config
+            subPath: qbittorrent-private
+            readOnly: true
