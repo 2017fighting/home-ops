@@ -19,6 +19,7 @@ spec:
             type: PathPrefix
             value: /
       backendRefs:
-        # app-template multi-service naming: releaseName-main.
-        - name: qbittorrent-main
+        # single-service release (sidecar/bt removed) → service name is just
+        # `qbittorrent` (releaseName), not releaseName-main.
+        - name: qbittorrent
           port: 8081
