@@ -17,5 +17,9 @@ spec:
             type: PathPrefix
             value: /
       backendRefs:
-        - name: gitea
+        # app-template names the main Service `gitea-main` (releaseName-main)
+        # because gitea declares a second `ssh` service — multi-service
+        # releases get the `<releaseName>-<key>` suffix (single-service
+        # releases are just `<releaseName>`). Same gotcha as drawio.
+        - name: gitea-main
           port: 3000
