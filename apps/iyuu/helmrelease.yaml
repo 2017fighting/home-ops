@@ -12,6 +12,7 @@ metadata:
 spec:
   releaseName: iyuu
   interval: 30m
+  timeout: 15m # outlasts the 10m startup probe (IYUU script clone/update on boot)
   targetNamespace: iyuu
   chart:
     spec:
@@ -72,24 +73,27 @@ spec:
             protocol: TCP
     persistence:
       iyuu:
-        # cache (working files) on a per-app PVC — left empty at cutover, iyuu
-        # repopulates it (old cache was 132M / 10k+ tiny files, impractical to
-        # copy over NFS and regeneratable).
-        type: persistentVolumeClaim
-        accessMode: ReadWriteOnce
-        storageClass: truenas-nfs-retain
-        size: 1Gi
+        # NOT a cache — this is iyuu's working dir: the app CLONES its own source
+        # repo (~7k files) here on first boot ("Clone IYUU script"). Emptying it
+        # forces a full re-clone that exceeds the startup-probe window → crash
+        # loop. PVC conversion was reverted; stays on the live NFS dataset (data
+        # intact there — the NFS source was never modified).
+        type: nfs
+        server: truenas.example.com
+        path: /mnt/nova/data/cache
         globalMounts:
           - path: /iyuu
+            subPath: iyuu
       data:
-        # iyuu sqlite db (qbt connection creds + cross-seed state) — copied from
-        # old NFS dataset.
-        type: persistentVolumeClaim
-        accessMode: ReadWriteOnce
-        storageClass: truenas-nfs-retain
-        size: 1Gi
+        # iyuu sqlite db (qbt connection creds + cross-seed state). Reverted to
+        # NFS alongside /iyuu (the db was copied fine, but /iyuu can't convert,
+        # so kept both on NFS for simplicity).
+        type: nfs
+        server: truenas.example.com
+        path: /mnt/nova/important/app/db
         globalMounts:
           - path: /data
+            subPath: iyuu
       media:
         type: nfs
         server: truenas.example.com
