@@ -1,0 +1,57 @@
+---
+# Wave 2 migration from homelab-ops/apps/peerbanhelper. BT peer banner.
+# Image docker.io/ghostchu/peerbanhelper -> Harbor `dockerio` proxy.
+# DB: SQLite (config-file DB; cnpg deferred — needs PBH config + schema research,
+# and the dls lesson: 'supports postgres' != schema-portable).
+# /app/data: fresh fenio PVC (config + sqlite). At cutover: copy old /app/data.
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: peerbanhelper
+  namespace: peerbanhelper
+spec:
+  releaseName: peerbanhelper
+  interval: 30m
+  targetNamespace: peerbanhelper
+  chart:
+    spec:
+      chart: app-template
+      version: "4.2.0"
+      sourceRef:
+        kind: HelmRepository
+        name: app-template
+        namespace: flux-system
+  values:
+    defaultPodOptions:
+      nodeSelector:
+        proxy: "true"
+        priority: "normal"
+      securityContext:
+        runAsUser: 0
+        runAsGroup: 0
+    controllers:
+      main:
+        containers:
+          app:
+            image:
+              repository: harbor.example.com:8443/dockerio/ghostchu/peerbanhelper
+              tag: latest
+              pullPolicy: IfNotPresent
+            probes:
+              liveness:
+                enabled: false
+    service:
+      main:
+        controller: main
+        ports:
+          http:
+            port: 9898
+            protocol: TCP
+    persistence:
+      data:
+        type: persistentVolumeClaim
+        accessMode: ReadWriteOnce
+        size: 1Gi
+        storageClass: truenas-nfs-retain
+        globalMounts:
+          - path: /app/data

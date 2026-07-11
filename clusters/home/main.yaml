@@ -431,3 +431,41 @@ spec:
   wait: true
   dependsOn:
     - name: traefik
+---
+# peerbanhelper — Wave 2 (fenio SQLite). Depends on traefik.
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: peerbanhelper
+  namespace: flux-system
+spec:
+  path: ./apps/peerbanhelper
+  sourceRef:
+    kind: GitRepository
+    name: flux-system
+  interval: 1h
+  retryInterval: 10s
+  timeout: 5m
+  prune: true
+  wait: true
+  dependsOn:
+    - name: traefik
+---
+# openlist — Wave 2 (fenio SQLite). Depends on traefik.
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: openlist
+  namespace: flux-system
+spec:
+  path: ./apps/openlist
+  sourceRef:
+    kind: GitRepository
+    name: flux-system
+  interval: 1h
+  retryInterval: 10s
+  timeout: 5m
+  prune: true
+  wait: true
+  dependsOn:
+    - name: traefik

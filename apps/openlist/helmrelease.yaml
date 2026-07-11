@@ -1,0 +1,59 @@
+---
+# Wave 2 migration from homelab-ops/apps/openlist. File-listing (AList fork).
+# Image docker.io/openlistteam/openlist -> Harbor `dockerio` proxy.
+# DB: SQLite (config-file DB in data/config.json; cnpg deferred — needs config +
+# schema research). /opt/openlist/data: fresh fenio PVC. At cutover: copy old data dir.
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: openlist
+  namespace: openlist
+spec:
+  releaseName: openlist
+  interval: 30m
+  targetNamespace: openlist
+  chart:
+    spec:
+      chart: app-template
+      version: "4.2.0"
+      sourceRef:
+        kind: HelmRepository
+        name: app-template
+        namespace: flux-system
+  values:
+    defaultPodOptions:
+      nodeSelector:
+        proxy: "true"
+        priority: "normal"
+      securityContext:
+        runAsUser: 0
+        runAsGroup: 0
+    controllers:
+      main:
+        containers:
+          app:
+            image:
+              repository: harbor.example.com:8443/dockerio/openlistteam/openlist
+              tag: latest
+              pullPolicy: IfNotPresent
+            env:
+              - name: UMASK
+                value: "022"
+            probes:
+              liveness:
+                enabled: false
+    service:
+      main:
+        controller: main
+        ports:
+          http:
+            port: 5244
+            protocol: TCP
+    persistence:
+      data:
+        type: persistentVolumeClaim
+        accessMode: ReadWriteOnce
+        size: 1Gi
+        storageClass: truenas-nfs-retain
+        globalMounts:
+          - path: /opt/openlist/data
