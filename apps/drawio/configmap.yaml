@@ -1,0 +1,9 @@
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: drawio-env
+  namespace: drawio
+data:
+  DRAWIO_SERVER_URL: https://drawio.example.com/
+  DRAWIO_BASE_URL: https://drawio.example.com

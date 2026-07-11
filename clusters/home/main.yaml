@@ -343,3 +343,22 @@ spec:
   wait: true
   dependsOn:
     - name: traefik
+---
+# drawio — Wave 1 (multi-container: drawio + export sidecar). Depends on traefik.
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: drawio
+  namespace: flux-system
+spec:
+  path: ./apps/drawio
+  sourceRef:
+    kind: GitRepository
+    name: flux-system
+  interval: 1h
+  retryInterval: 10s
+  timeout: 5m
+  prune: true
+  wait: true
+  dependsOn:
+    - name: traefik

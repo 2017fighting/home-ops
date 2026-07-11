@@ -1,0 +1,87 @@
+---
+# Wave 1 migration from homelab-ops/apps/drawio. Multi-container: drawio editor +
+# jgraph/export-server sidecar (server-side PNG/SVG/PDF export via EXPORT_URL).
+# Images docker.io/jgraph/{drawio,export-server} -> Harbor `dockerio` proxy.
+# plantuml-server not migrated -> PLANTUML_URL dropped (drawio works; plantuml
+# diagrams just won't render server-side). Fonts PVC on transitional NFS (read-only,
+# cosmetic — no SQLite lock issue). EXPORT_URL targets the image-export service;
+# verify the chart's service naming post-deploy.
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: drawio
+  namespace: drawio
+spec:
+  releaseName: drawio
+  interval: 30m
+  targetNamespace: drawio
+  chart:
+    spec:
+      chart: app-template
+      version: "4.2.0"
+      sourceRef:
+        kind: HelmRepository
+        name: app-template
+        namespace: flux-system
+  values:
+    defaultPodOptions:
+      nodeSelector:
+        proxy: "true"
+        priority: "normal"
+    controllers:
+      main:
+        containers:
+          app:
+            image:
+              repository: harbor.example.com:8443/dockerio/jgraph/drawio
+              tag: latest
+              pullPolicy: IfNotPresent
+            env:
+              - name: DRAWIO_USE_HTTP
+                value: "1"
+              - name: DRAWIO_SELF_CONTAINED
+                value: "1"
+              - name: EXPORT_URL
+                value: http://drawio-image-export:8000/
+            envFrom:
+              - configMapRef:
+                  name: drawio-env
+            probes:
+              liveness:
+                enabled: false
+      image-export:
+        containers:
+          app:
+            image:
+              repository: harbor.example.com:8443/dockerio/jgraph/export-server
+              tag: latest
+              pullPolicy: IfNotPresent
+            envFrom:
+              - configMapRef:
+                  name: drawio-env
+            probes:
+              liveness:
+                enabled: false
+    service:
+      main:
+        controller: main
+        ports:
+          http:
+            port: 8080
+            protocol: TCP
+      image-export:
+        controller: image-export
+        ports:
+          http:
+            port: 8000
+            protocol: TCP
+    persistence:
+      config:
+        type: nfs
+        server: truenas.example.com
+        path: /mnt/nova/important/app/config
+        advancedMounts:
+          image-export:
+            app:
+              - path: /usr/share/fonts/drawio
+                subPath: drawio-image-export
