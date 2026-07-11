@@ -1,33 +1,24 @@
 ---
-# Wave 4 migration from homelab-ops/apps/qbittorrent. BT client — the hub of the
-# media hardlink pipeline (shares data/media with moviepilot/mdcng/iyuu).
+# Wave 4 migration from homelab-ops/apps/qbittorrent. BT client; hub of the media
+# hardlink pipeline (shares data/media with moviepilot/mdcng/iyuu).
 #
-# Delta vs old k3s manifest:
-#   - Images → Harbor (`dockerio` proxy-cache).
-#   - hostNetwork DROPPED (roadmap §5.2): web UI via HTTPRoute on the shared
-#     traefik web LB; BT P2P via a Cilium L4 LB (192.168.9.67). cp-2 (no-proxy)
-#     is LAN-isolated inbound, so hostNetwork/hostPort were unreachable there
-#     anyway.
-#   - Ingress → HTTPRoute (Gateway API); SSO moved to an ExtensionRef filter.
-#   - Probes enabled (roadmap §6 step 10 follow-up).
+# hostNetwork RESTORED (2026-07-11): the router's natmap BT port is STUN-assigned
+# and DYNAMIC — qbt must bind whatever the current public port is, so a fixed-port
+# Cilium LB can't follow it. hostNetwork binds the dynamic port on cp-2's IP
+# directly. This works because cp-2 (192.168.9.12) IS inbound-reachable from the
+# router (verified — the design doc's "cp-2 inbound-isolated" premise was wrong).
+# The router forwards public:<dynamic_port> → 192.168.9.12:<dynamic_port> → qbt.
 #
-# natmap port-sync (the one big unknown — RESOLVED): the router exposes
-# http://192.168.9.1/natmap/qb.json with the public ip/port. The sidecar
-# (272567571/sidecar:qbittorrent) READS that API — verified from the image
-# source (`requests.get(api/NATMAP_INSTANCE.json)`), NOT NAT-PMP — so dropping
-# hostNetwork is safe. The `check` initContainer writes the public port (52740,
-# read from the live qBittorrent.conf) into [BitTorrent] Session\Port before qbt
-# boots; qbt therefore listens on 52740. The router natmap forwards WAN:52740 →
-# the Cilium LB .67 → pod:52740. At deploy, repoint the router's `qb` natmap
-# inner_ip (currently 10.12.44.209) to 192.168.9.67 — see roadmap task #4.
+# The sidecar's `check` initContainer still syncs natmap.port into qBittorrent.conf
+# at boot. The sidecar's `serve` (status UI /update_port on :8000) was DROPPED —
+# hostNetwork is global in app-template, and both qbt instances' sidecars hardcode
+# :8000, which would collide on cp-2. Drop the status route; revisit (a polling
+# container) if runtime STUN-port push is needed.
 #
-# Storage: inline NFS reuse-live (old cluster decommissioned → no dual-writer →
-# no clone; matches glance's in-place mount). qBittorrent.conf is the live
-# production state, so new qbt resumes all categories/tags/torrents as-is.
-#
-# Multi-controller (main + sidecar) + multi-service (main/bt/sidecar) →
-# app-template names services qbittorrent-main / -bt / -sidecar; HTTPRoute
-# backendRefs use the suffixed names (gitea/drawio gotcha).
+# Images → Harbor. hostNetwork dropped was the design's §5.2 call; reverted here.
+# Web UI still fronts via the main ClusterIP service + HTTPRoute (a hostNetwork pod
+# is still selectable by a Service → endpoint is cp-2:8081). Storage: inline NFS
+# reuse-live (old cluster decommissioned → no dual-writer).
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:
@@ -47,6 +38,8 @@ spec:
         namespace: flux-system
   values:
     defaultPodOptions:
+      hostNetwork: true # bind the dynamic STUN BT port on cp-2's IP (192.168.9.12)
+      # dnsPolicy auto-sets to ClusterFirstWithHostNet when hostNetwork: true
       nodeSelector:
         priority: low
         proxy: "false"
@@ -58,8 +51,8 @@ spec:
     controllers:
       main:
         initContainers:
-          # Runs `sidecar check`: reads natmap API, writes the public port into
-          # qBittorrent.conf BEFORE qbt starts, so qbt boots listening on 52740.
+          # `sidecar check`: read natmap API, write the public port into
+          # qBittorrent.conf BEFORE qbt starts, so qbt boots listening on it.
           check:
             image:
               repository: harbor.example.com:8443/dockerio/272567571/sidecar
@@ -110,41 +103,12 @@ spec:
                     port: *webui
                   failureThreshold: 60
                   periodSeconds: 10
-      sidecar:
-        # Runs `sidecar serve` — FastAPI status UI on :8000 + /update_port API.
-        # Mounted under /config (subPath qbittorrent) so it can rewrite the conf.
-        containers:
-          sidecar:
-            image:
-              repository: harbor.example.com:8443/dockerio/272567571/sidecar
-              tag: qbittorrent
-              pullPolicy: Always
-            envFrom:
-              - configMapRef:
-                  name: sidecar-env
     service:
       main:
         controller: main
         ports:
           http:
             port: 8081
-            protocol: TCP
-      bt:
-        # BT P2P listen port. qbt listens on 52740 (Session\Port, set by the
-        # sidecar from natmap). Cilium L2 LB on .66; router natmap → here.
-        controller: main
-        type: LoadBalancer
-        loadBalancerIP: 192.168.9.67
-        ports:
-          bt:
-            port: 52740
-            targetPort: 52740
-            protocol: TCP
-      sidecar:
-        controller: sidecar
-        ports:
-          sidecar:
-            port: 8000
             protocol: TCP
     persistence:
       config:
@@ -157,10 +121,6 @@ spec:
               - path: /config
                 subPath: qbittorrent
             app:
-              - path: /config
-                subPath: qbittorrent
-          sidecar:
-            sidecar:
               - path: /config
                 subPath: qbittorrent
       media:

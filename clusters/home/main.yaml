@@ -583,7 +583,6 @@ spec:
   wait: true
   dependsOn:
     - name: traefik
-    - name: authelia
 ---
 # qbittorrent-private — Wave 4. Private BT client; mirror of the public qbt app
 # (webui 8082, bt Cilium LB 192.168.9.68:52741, NATMAP_INSTANCE=qb-private). Same
@@ -605,7 +604,6 @@ spec:
   wait: true
   dependsOn:
     - name: traefik
-    - name: authelia
 ---
 # iyuu — Wave 4. Cross-seeding helper for qbt. Proxy node, inline-NFS reuse-live
 # (media + db + cache + cross-mounted qbt configs). No SSO, no SOPS. Depends on

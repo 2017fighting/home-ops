@@ -1,5 +1,6 @@
 ---
-# qbt web UI — no SSO (qbt has its own login), matching the old cluster.
+# qbt web UI — no SSO (qbt has its own login). The sidecar status route was
+# removed (serve dropped — see helmrelease.yaml); qbt no longer uses authelia.
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
 metadata:
@@ -18,35 +19,6 @@ spec:
             type: PathPrefix
             value: /
       backendRefs:
-        # app-template multi-service naming: releaseName-main (gitea/drawio gotcha).
+        # app-template multi-service naming: releaseName-main.
         - name: qbittorrent-main
           port: 8081
----
-# natmap sidecar status UI (/update_port API + root). SSO-protected via the local
-# authelia-forward-auth Middleware copy (cross-ns ExtensionRef unsupported).
-apiVersion: gateway.networking.k8s.io/v1
-kind: HTTPRoute
-metadata:
-  name: qbittorrent-sidecar
-  namespace: qbittorrent
-spec:
-  parentRefs:
-    - name: traefik
-      namespace: networking
-      sectionName: websecure
-  hostnames:
-    - sidecar-qbittorrent.example.com
-  rules:
-    - matches:
-        - path:
-            type: PathPrefix
-            value: /
-      filters:
-        - type: ExtensionRef
-          extensionRef:
-            group: traefik.io
-            kind: Middleware
-            name: authelia-forward-auth
-      backendRefs:
-        - name: qbittorrent-sidecar
-          port: 8000

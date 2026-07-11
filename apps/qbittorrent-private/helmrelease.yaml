@@ -1,9 +1,9 @@
 ---
-# Wave 4 migration from homelab-ops/apps/qbittorrent-private. Private BT client;
-# the second half of the hardlink set (shares data/media). Mirror of the public
-# qbittorrent app with: webui 8082, bt LB 192.168.9.68:52741, NATMAP_INSTANCE=
-# qb-private, host download.example.com. See apps/qbittorrent/helmrelease.yaml for
-# the full design notes (natmap gate, hostNetwork drop, inline-NFS reuse-live).
+# Wave 4 migration from homelab-ops/apps/qbittorrent-private. Private BT client.
+# Mirror of apps/qbittorrent (webui 8082, NATMAP_INSTANCE=qb-private, subPath
+# qbittorrent-private) — see that file for the hostNetwork rationale (dynamic
+# STUN BT port, cp-2 inbound-reachable). Keeps the 90min startup probe + 8Gi mem
+# limit for loading ~10.6k torrents over NFS.
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:
@@ -23,6 +23,7 @@ spec:
         namespace: flux-system
   values:
     defaultPodOptions:
+      hostNetwork: true
       nodeSelector:
         priority: low
         proxy: "false"
@@ -59,8 +60,6 @@ spec:
               requests:
                 memory: 2Gi
               limits:
-                # Bounds the 10.6k-torrent load so a spike OOM-kills just this
-                # container (fast restart), not a random node victim.
                 memory: 8Gi
             probes:
               liveness:
@@ -89,46 +88,15 @@ spec:
                   httpGet:
                     path: /
                     port: *webui
-                  # 90min window: this instance loads ~10.6k torrents from
-                  # BT_backup over NFS on boot. The 30min window (60x30s) killed
-                  # it mid-load every cycle (load is intrinsically >30min, not
-                  # just cold-cache). The old k3s cluster had probes disabled
-                  # entirely; this generous startup window is the equivalent.
+                  # 90min window: loads ~10.6k torrents from BT_backup over NFS.
                   failureThreshold: 180
                   periodSeconds: 30
-      sidecar:
-        containers:
-          sidecar:
-            image:
-              repository: harbor.example.com:8443/dockerio/272567571/sidecar
-              tag: qbittorrent
-              pullPolicy: Always
-            envFrom:
-              - configMapRef:
-                  name: sidecar-env
     service:
       main:
         controller: main
         ports:
           http:
             port: 8082
-            protocol: TCP
-      bt:
-        # qbt listens on 52741 (Session\Port, set by sidecar from natmap
-        # qb-private). Cilium L2 LB on .68; .66=hath, .67=public qbt.
-        controller: main
-        type: LoadBalancer
-        loadBalancerIP: 192.168.9.68
-        ports:
-          bt:
-            port: 52741
-            targetPort: 52741
-            protocol: TCP
-      sidecar:
-        controller: sidecar
-        ports:
-          sidecar:
-            port: 8000
             protocol: TCP
     persistence:
       config:
@@ -141,10 +109,6 @@ spec:
               - path: /config
                 subPath: qbittorrent-private
             app:
-              - path: /config
-                subPath: qbittorrent-private
-          sidecar:
-            sidecar:
               - path: /config
                 subPath: qbittorrent-private
       media:
