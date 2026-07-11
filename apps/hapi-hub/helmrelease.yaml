@@ -1,11 +1,13 @@
 ---
 # Wave 2 migration from homelab-ops/apps/hapi-hub. Self-hosted hub (user's app).
-# Image ghcr.io/2017fighting/hapi-hub -> Harbor `ghcr` proxy.
-# DB: SQLite via node:sqlite (file-based, no postgres driver) -> stays SQLite on
-# a fresh per-app fenio PVC (NOT cnpg). At cutover: copy the old /data dir
-# (sqlite db + CLI_API_TOKEN + JWT/VAPID keys + settings.json) into this PVC.
-# Runs as root (cluster convention; fenio PVC is root-owned). ELEVENLABS_API_KEY
-# moved from the old plaintext configmap into a SOPS secret.
+# Image ghcr.io/2017fighting/hapi-hub -> Harbor `ghcr` proxy. Pinned to the `-pg`
+# variant (0.20.2-pg.3, from the ~/clone/hapi PG branch): the hub now persists
+# sessions/messages in PostgreSQL via cnpg (Database pg-hapi, role hapi) instead
+# of node:sqlite. DATABASE_URL is in hapi-secret.sops.yaml. /data keeps only the
+# identity files (CLI_API_TOKEN, JWT/VAPID keys, settings.json); the stale
+# hapi.db is left in place as a rollback safety net (the pg image never reads
+# it). Runs as root because /data is root-owned (700) and the pg image's default
+# UID 1000 could neither read nor write it. ELEVENLABS_API_KEY in the SOPS secret.
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:
@@ -37,7 +39,7 @@ spec:
           app:
             image:
               repository: harbor.example.com:8443/ghcr/2017fighting/hapi-hub
-              tag: latest
+              tag: 0.20.2-pg.3
               pullPolicy: IfNotPresent
             envFrom:
               - configMapRef:

@@ -388,8 +388,10 @@ spec:
     secretRef:
       name: sops-age
 ---
-# hapi-hub — Wave 2 (fenio SQLite + SOPS). Depends on traefik. SOPS-decrypted
-# for hapi-secret (ELEVENLABS_API_KEY).
+# hapi-hub — Wave 2 (now cnpg postgres + SOPS). Was SQLite; switched to the `-pg`
+# image variant (0.20.2-pg.3) with sessions/messages in cnpg (Database pg-hapi).
+# Depends on infra-database-cluster (pg-hapi + hapi role) + traefik (HTTPRoute).
+# SOPS-decrypted for hapi-secret (ELEVENLABS_API_KEY, DATABASE_URL).
 apiVersion: kustomize.toolkit.fluxcd.io/v1
 kind: Kustomization
 metadata:
@@ -406,6 +408,7 @@ spec:
   prune: true
   wait: true
   dependsOn:
+    - name: infra-database-cluster
     - name: traefik
   decryption:
     provider: sops
