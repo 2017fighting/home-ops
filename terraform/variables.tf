@@ -103,13 +103,15 @@ variable "vm_memory" {
   # torrents) + hath — so it's raised to 12 GB; cp-0/cp-1 stay at 4 GB (raise
   # if proxy-app pressure, e.g. moviepilot's 2Gi limit, appears).
   default = {
-    "cp-0" = 4096
-    "cp-1" = 4096
-    # 20 GB: cp-2 runs qbt + qbt-private (loading ~10.6k torrents over NFS,
-    # whose kernel page cache is charged to the node, not the container) + hath.
-    # The node OOM-killer hit qbt-private at 12 GB; 20 GB gives the NFS page
-    # cache room to load. Revisit if proxy nodes (moviepilot) need a bump too.
-    "cp-2" = 20480
+    # Rebalanced 2026-07-11: proxy nodes (cp-0/cp-1, 4 GB each, ~25 pods each)
+    # were OOM-killing pods (iyuu, mdcng, even traefik) — raised to 10 GB each.
+    # cp-2 (qbt + qbt-private 10.6k torrents + hath) measured ~11 GB peak during
+    # load, so 12 GB steady-state; shrunk from the earlier 20 GB over-allocation.
+    # 62 GB PVE host: 27 (truenas) + 10 + 10 + 12 = 59 GB VMs, 3 GB host reserve.
+    # If proxy nodes still OOM at 10 GB, the next lever is trimming truenas ARC.
+    "cp-0" = 10240
+    "cp-1" = 10240
+    "cp-2" = 12288
   }
 }
 variable "vm_disk_size" {
