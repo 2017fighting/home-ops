@@ -55,6 +55,13 @@ spec:
               PGID: "1500"
               WEBUI_PORT: "8082"
               LOGS_TO_STDOUT: /config/qBittorrent/logs/qbittorrent.log
+            resources:
+              requests:
+                memory: 2Gi
+              limits:
+                # Bounds the 10.6k-torrent load so a spike OOM-kills just this
+                # container (fast restart), not a random node victim.
+                memory: 8Gi
             probes:
               liveness:
                 enabled: true
@@ -82,8 +89,11 @@ spec:
                   httpGet:
                     path: /
                     port: *webui
+                  # 30min window: this instance loads ~10.6k torrents from BT_backup
+                  # over NFS on boot — slow. The default 10min (60x10s) killed it
+                  # mid-load. cp-2 RAM is raised (terraform vm_memory) for the OOM.
                   failureThreshold: 60
-                  periodSeconds: 10
+                  periodSeconds: 30
       sidecar:
         containers:
           sidecar:
