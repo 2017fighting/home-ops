@@ -95,12 +95,22 @@ variable "vm_cpu" {
   default = 4
 }
 variable "vm_memory" {
-  type    = number
-  # 4096 MiB (4 GB). PVE host has 62 GB total; with truenas (27 GB) + the old
-  # homelab-ops cluster (k8s-cp-0 13 GB + k8s-wk-0 7 GB = 20 GB) + dev VMs all
-  # running, only ~13 GB is free — 3x4 GB fits with ~1 GB buffer. Tight until
-  # the old cluster is retired at cutover; raise then.
-  default = 4096 # MiB
+  type = map(number)
+  # Per-node MiB. The original 3x4 GB budget was tight because the old homelab
+  # cluster (k8s-cp-0 13 GB + k8s-wk-0 7 GB = 20 GB) was still running; that
+  # cluster is now retired, freeing the RAM for this one. cp-2 is the only
+  # no-proxy node and carries the media workload — qbt + qbt-private (~10.6k
+  # torrents) + hath — so it's raised to 12 GB; cp-0/cp-1 stay at 4 GB (raise
+  # if proxy-app pressure, e.g. moviepilot's 2Gi limit, appears).
+  default = {
+    "cp-0" = 4096
+    "cp-1" = 4096
+    # 20 GB: cp-2 runs qbt + qbt-private (loading ~10.6k torrents over NFS,
+    # whose kernel page cache is charged to the node, not the container) + hath.
+    # The node OOM-killer hit qbt-private at 12 GB; 20 GB gives the NFS page
+    # cache room to load. Revisit if proxy nodes (moviepilot) need a bump too.
+    "cp-2" = 20480
+  }
 }
 variable "vm_disk_size" {
   type    = number
