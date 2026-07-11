@@ -1,0 +1,115 @@
+---
+# Wave 5 migration from homelab-ops/apps/hath (pulled forward ahead of Wave 4 —
+# old k3s cluster is down, hath is the last app needing a home). H@H CDN node.
+# First no-proxy app on the cluster.
+#
+# Image docker.io/272567571/hath-rust:natmap-sync -> Harbor `dockerio` proxy.
+# natmap port-sync is built into the image (driven by HATH_* env); no sidecar.
+#
+# Scheduling: no-proxy node (home-cp-2, .12). cp-2 is tainted proxy=false:NoSchedule
+# → toleration required. cp-2 is LAN-unreachable for ingress (l2-policy), so inbound
+# 44388 is NOT NodePort here (unlike the old cluster): it's a Cilium L4 LB
+# (192.168.9.66), announced from cp-0/cp-1, that forwards to the pod on cp-2.
+#
+# Storage: one per-app fenio PVC at /hath (collapses the old 5 NFS subPaths under
+# data/cache/hath/*). Old data copied in after the PVC provisions (roadmap §5.4).
+# Outbound control API still goes via the router squid (--proxy 192.168.9.1:8080).
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: hath
+  namespace: hath
+spec:
+  releaseName: hath
+  interval: 30m
+  targetNamespace: hath
+  chart:
+    spec:
+      chart: app-template
+      version: "4.2.0"
+      sourceRef:
+        kind: HelmRepository
+        name: app-template
+        namespace: flux-system
+  values:
+    defaultPodOptions:
+      nodeSelector:
+        proxy: "false"
+        priority: "low"
+      tolerations:
+        - key: proxy
+          operator: Equal
+          value: "false"
+          effect: NoSchedule
+    controllers:
+      main:
+        initContainers:
+          # hath-rust reads its credential from data/client_login (id-key), not env.
+          # Write that file before the app starts. envFrom pulls HATH_ID from the
+          # configmap and HATH_KEY from the secret.
+          write-login:
+            image:
+              repository: harbor.example.com:8443/dockerio/library/busybox
+              tag: stable
+              pullPolicy: IfNotPresent
+            command:
+              - sh
+              - -c
+              - 'mkdir -p /hath/data && printf "%s-%s" "$HATH_ID" "$HATH_KEY" > /hath/data/client_login'
+            envFrom:
+              - configMapRef:
+                  name: hath-env
+              - secretRef:
+                  name: hath-secret
+        containers:
+          app:
+            image:
+              repository: harbor.example.com:8443/dockerio/272567571/hath-rust
+              tag: natmap-sync
+              pullPolicy: Always
+            args:
+              - --port=44388
+              - --disable-ip-origin-check
+              - --proxy
+              - http://192.168.9.1:8080
+            envFrom:
+              - configMapRef:
+                  name: hath-env
+              - secretRef:
+                  name: hath-secret
+            resources:
+              requests:
+                cpu: 100m
+                memory: 256Mi
+              limits:
+                cpu: 1000m
+                memory: 1Gi
+            probes:
+              liveness:
+                enabled: false
+              readiness:
+                enabled: false
+              startup:
+                enabled: false
+    service:
+      main:
+        controller: main
+        type: LoadBalancer
+        loadBalancerIP: 192.168.9.66
+        ports:
+          p2p:
+            port: 44388
+            targetPort: 44388
+            protocol: TCP
+    persistence:
+      data:
+        type: persistentVolumeClaim
+        accessMode: ReadWriteOnce
+        size: 100Gi
+        storageClass: truenas-nfs-retain
+        advancedMounts:
+          main:
+            write-login:
+              - path: /hath
+            app:
+              - path: /hath

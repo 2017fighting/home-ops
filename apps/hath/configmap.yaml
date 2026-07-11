@@ -1,0 +1,17 @@
+---
+# Wave 5 migration from homelab-ops/apps/hath. H@H CDN node (e-hentai distributed
+# cache; earns credits by serving content). First no-proxy app on the cluster.
+# Non-secret env. Credentials (HATH_KEY, HATH_IPB_PASS_HASH) live in
+# hath-secret.sops.yaml. natmap-sync reads the router's current public NAT mapping
+# from HATH_NATMAP_API_ENDPOINT/HATH_NATMAP_INSTANCE and tells hath what to
+# advertise to the H@H network.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: hath-env
+  namespace: hath
+data:
+  HATH_ID: "50204"
+  HATH_NATMAP_API_ENDPOINT: http://192.168.9.1/natmap
+  HATH_NATMAP_INSTANCE: hath
+  HATH_IPB_MEMBER_ID: "5175616"

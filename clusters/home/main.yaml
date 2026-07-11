@@ -526,3 +526,33 @@ spec:
     provider: sops
     secretRef:
       name: sops-age
+---
+# hath — Wave 5 (no-proxy network edge), pulled forward ahead of Wave 4 (old k3s
+# cluster is down; hath is the last app needing a home). H@H CDN node. First
+# no-proxy app on the cluster. Inbound 44388 via a Cilium L4 LB (192.168.9.66) —
+# not NodePort, because cp-2 (.12) is LAN-unreachable for ingress (l2-policy);
+# the LB is announced from cp-0/cp-1 and forwards to the pod on cp-2. Outbound
+# control API via squid (--proxy 192.168.9.1:8080). No HTTPRoute/ingress. Depends
+# on storage (truenas-csi for the per-app PVC). SOPS-decrypted for hath-secret
+# (HATH_KEY, HATH_IPB_PASS_HASH).
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: hath
+  namespace: flux-system
+spec:
+  path: ./apps/hath
+  sourceRef:
+    kind: GitRepository
+    name: flux-system
+  interval: 1h
+  retryInterval: 10s
+  timeout: 5m
+  prune: true
+  wait: true
+  dependsOn:
+    - name: storage
+  decryption:
+    provider: sops
+    secretRef:
+      name: sops-age
