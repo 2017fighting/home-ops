@@ -1,0 +1,11 @@
+apiVersion: postgresql.cnpg.io/v1
+kind: Database
+metadata:
+  name: pg-dls
+  namespace: database
+spec:
+  name: "dls"
+  owner: "dls"
+  cluster:
+    name: pg-cluster
+  databaseReclaimPolicy: delete

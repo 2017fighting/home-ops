@@ -1,0 +1,8 @@
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: hapi-env
+  namespace: hapi-hub
+data:
+  HAPI_PUBLIC_URL: https://hapi.example.com

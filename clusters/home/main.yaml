@@ -387,3 +387,27 @@ spec:
     provider: sops
     secretRef:
       name: sops-age
+---
+# hapi-hub — Wave 2 (fenio SQLite + SOPS). Depends on traefik. SOPS-decrypted
+# for hapi-secret (ELEVENLABS_API_KEY).
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: hapi-hub
+  namespace: flux-system
+spec:
+  path: ./apps/hapi-hub
+  sourceRef:
+    kind: GitRepository
+    name: flux-system
+  interval: 1h
+  retryInterval: 10s
+  timeout: 5m
+  prune: true
+  wait: true
+  dependsOn:
+    - name: traefik
+  decryption:
+    provider: sops
+    secretRef:
+      name: sops-age

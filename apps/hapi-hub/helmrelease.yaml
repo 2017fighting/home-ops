@@ -1,0 +1,87 @@
+---
+# Wave 2 migration from homelab-ops/apps/hapi-hub. Self-hosted hub (user's app).
+# Image ghcr.io/2017fighting/hapi-hub -> Harbor `ghcr` proxy.
+# DB: SQLite via node:sqlite (file-based, no postgres driver) -> stays SQLite on
+# a fresh per-app fenio PVC (NOT cnpg). At cutover: copy the old /data dir
+# (sqlite db + CLI_API_TOKEN + JWT/VAPID keys + settings.json) into this PVC.
+# Runs as root (cluster convention; fenio PVC is root-owned). ELEVENLABS_API_KEY
+# moved from the old plaintext configmap into a SOPS secret.
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: hapi-hub
+  namespace: hapi-hub
+spec:
+  releaseName: hapi-hub
+  interval: 30m
+  targetNamespace: hapi-hub
+  chart:
+    spec:
+      chart: app-template
+      version: "4.2.0"
+      sourceRef:
+        kind: HelmRepository
+        name: app-template
+        namespace: flux-system
+  values:
+    defaultPodOptions:
+      nodeSelector:
+        proxy: "true"
+        priority: "normal"
+      securityContext:
+        runAsUser: 0
+        runAsGroup: 0
+    controllers:
+      main:
+        containers:
+          app:
+            image:
+              repository: harbor.example.com:8443/ghcr/2017fighting/hapi-hub
+              tag: latest
+              pullPolicy: IfNotPresent
+            envFrom:
+              - configMapRef:
+                  name: hapi-env
+              - secretRef:
+                  name: hapi-secret
+            resources:
+              requests:
+                memory: 256Mi
+              limits:
+                memory: 1Gi
+            probes:
+              liveness:
+                enabled: false
+              startup:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /
+                    port: 3006
+                  periodSeconds: 5
+                  failureThreshold: 30
+              readiness:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /
+                    port: 3006
+                  periodSeconds: 10
+                  failureThreshold: 3
+    service:
+      main:
+        controller: main
+        ports:
+          http:
+            port: 3006
+            protocol: TCP
+    persistence:
+      data:
+        type: persistentVolumeClaim
+        accessMode: ReadWriteOnce
+        size: 5Gi
+        storageClass: truenas-nfs-retain
+        globalMounts:
+          - path: /data
