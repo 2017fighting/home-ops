@@ -72,23 +72,24 @@ spec:
             port: 8780
             protocol: TCP
     persistence:
-      iyuu-old:
-        # iyuu's working dir (app CLONES its source repo here on first boot) —
-        # NFS source, being copied into the PVC below before cutover.
-        type: nfs
-        server: truenas.example.com
-        path: /mnt/nova/data/cache
+      iyuu:
+        # iyuu's working dir — the app CLONES its source repo here on first boot
+        # (~10k files). Per-app PVC; full content copied from the old NFS dataset
+        # before cutover so first boot finds the existing clone (no re-clone).
+        type: persistentVolumeClaim
+        accessMode: ReadWriteOnce
+        storageClass: truenas-nfs-retain
+        size: 1Gi
         globalMounts:
           - path: /iyuu
-            subPath: iyuu
-      data-old:
-        # iyuu sqlite db (qbt creds + cross-seed state) — NFS source, copying to PVC.
-        type: nfs
-        server: truenas.example.com
-        path: /mnt/nova/important/app/db
+      data:
+        # iyuu sqlite db (qbt creds + cross-seed state) — per-app PVC.
+        type: persistentVolumeClaim
+        accessMode: ReadWriteOnce
+        storageClass: truenas-nfs-retain
+        size: 1Gi
         globalMounts:
           - path: /data
-            subPath: iyuu
       media:
         type: nfs
         server: truenas.example.com
@@ -112,21 +113,3 @@ spec:
           - path: /opt/qbittorrent-private-config
             subPath: qbittorrent-private
             readOnly: true
-      # --- iyuu PVC re-migration, phase 1 (FULL copy this time) ---
-      # /iyuu is app source (cloned repo ~10k files), NOT a cache — must be
-      # copied to avoid a re-clone crashloop. PVCs mount at neutral /mnt/migrate
-      # while -old NFS still serves /iyuu + /data live. Phase 2 repoints.
-      iyuu:
-        type: persistentVolumeClaim
-        accessMode: ReadWriteOnce
-        storageClass: truenas-nfs-retain
-        size: 1Gi
-        globalMounts:
-          - path: /mnt/migrate/iyuu
-      data:
-        type: persistentVolumeClaim
-        accessMode: ReadWriteOnce
-        storageClass: truenas-nfs-retain
-        size: 1Gi
-        globalMounts:
-          - path: /mnt/migrate/data
