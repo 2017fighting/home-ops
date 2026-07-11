@@ -1,0 +1,23 @@
+---
+# moviepilot web UI — no SSO (moviepilot has its own login), matching old cluster.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: moviepilot
+  namespace: moviepilot
+spec:
+  parentRefs:
+    - name: traefik
+      namespace: networking
+      sectionName: websecure
+  hostnames:
+    - moviepilot.example.com
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /
+      backendRefs:
+        # single-service release → service name is just `moviepilot`
+        - name: moviepilot
+          port: 3000

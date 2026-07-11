@@ -1,0 +1,21 @@
+---
+# moviepilot non-secret env. Secret values (API_TOKEN, IYUU_SIGN, GITHUB_TOKEN)
+# live in moviepilot-secret.sops.yaml, pulled via envFrom in the HelmRelease.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: moviepilot-env
+  namespace: moviepilot
+data:
+  NGINX_PORT: "3000"
+  PORT: "3001"
+  PUID: "1000"
+  PGID: "1500"
+  UMASK: "22"
+  SUPERUSER: admin
+  AUTH_SITE: iyuu
+  SUBSCRIBE_STATISTIC_SHARE: "true"
+  PLUGIN_STATISTIC_SHARE: "false"
+  DOH_ENABLE: "false"
+  AUTO_DOWNLOAD_USER: all
+  AUTO_UPDATE_RESOURCE: "false"

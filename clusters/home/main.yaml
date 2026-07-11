@@ -624,3 +624,30 @@ spec:
   wait: true
   dependsOn:
     - name: traefik
+---
+# moviepilot — Wave 4. Media automation. Proxy node, inline-NFS reuse-live
+# (config + ms-playwright + media). Non-secret env in ConfigMap; secrets
+# (API_TOKEN/IYUU_SIGN/GITHUB_TOKEN) SOPS'd in moviepilot-secret.sops.yaml →
+# decryption: sops. Uses iyuu as AUTH_SITE → depends on iyuu.
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: moviepilot
+  namespace: flux-system
+spec:
+  path: ./apps/moviepilot
+  sourceRef:
+    kind: GitRepository
+    name: flux-system
+  interval: 1h
+  retryInterval: 10s
+  timeout: 5m
+  prune: true
+  wait: true
+  dependsOn:
+    - name: traefik
+    - name: iyuu
+  decryption:
+    provider: sops
+    secretRef:
+      name: sops-age
