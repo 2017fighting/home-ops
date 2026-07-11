@@ -101,6 +101,40 @@ data:
           server_name: 'smtp.qiye.aliyun.com'
           minimum_version: 'TLS1.2'
 
+    # OIDC Identity Provider (Wave 3: outline auth is app-native OIDC). The
+    # new cluster's authelia shipped WITHOUT this block; restored here. hmac_secret
+    # + jwks are inlined (private repo — matches the old cluster's final state,
+    # which moved OFF the X_AUTHELIA_CONFIG_FILTERS template filter to inlining).
+    # Reused verbatim so signed tokens stay consistent. Only the `outline` client
+    # is carried; add others per-app as needed. client_secret values are pbkdf2
+    # hashes (not plaintext) — the plaintext lives in each app's SOPS secret.
+    identity_providers:
+      oidc:
+        hmac_secret: '***REMOVED***'
+        jwks:
+          - key: |
+              ***REMOVED***
+        clients:
+          - client_id: 'outline'
+            client_name: 'Outline'
+            client_secret: '$pbkdf2-sha512$310000$WIYBSxYs1kaQrUr94aKxjw$HltOeJpa.IF5xDEryVeTpbK9qGxKp24p20JBWAsXH0wan1Lq5CMz2QKsTQDCUywhqMNoUI5DVya0Ai/g8wuLlw'
+            public: false
+            authorization_policy: 'two_factor'
+            redirect_uris:
+              - 'https://outline.example.com/auth/oidc.callback'
+            scopes:
+              - 'openid'
+              - 'offline_access'
+              - 'profile'
+              - 'email'
+            userinfo_signed_response_alg: 'none'
+            token_endpoint_auth_method: 'client_secret_post'
+            grant_types:
+              - 'authorization_code'
+              - 'refresh_token'
+            response_types:
+              - 'code'
+
   users_database.yml: |
     ---
     users:
