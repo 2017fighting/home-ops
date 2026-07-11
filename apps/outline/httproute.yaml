@@ -1,0 +1,23 @@
+---
+# Plain HTTPRoute — outline auth is app-native OIDC (redirects to authelia
+# itself), NOT authelia forward-auth. So no authelia-forward-auth Middleware.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: outline
+  namespace: outline
+spec:
+  parentRefs:
+    - name: traefik
+      namespace: networking
+      sectionName: websecure
+  hostnames:
+    - outline.example.com
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /
+      backendRefs:
+        - name: outline
+          port: 3000

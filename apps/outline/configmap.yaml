@@ -1,0 +1,44 @@
+---
+# Non-secret outline env. Secrets (SECRET_KEY, UTILS_SECRET, DATABASE_URL,
+# REDIS_URL, OIDC_CLIENT_SECRET, SMTP_PASSWORD) live in outline-secret.sops.yaml.
+# Migrated from homelab-ops/apps/outline; DB re-pointed from pg-cluster-rw.kube-
+# system.svc (old k3s) to pg-cluster-rw.database.svc (new Talos); redis from
+# redis.kube-system.svc to redis.database.svc (db index 2 unchanged). OIDC
+# endpoints confirmed against authelia v4.39's discovery doc (/api/oidc/*).
+# Auth is app-native OIDC (client_id `outline`, registered in
+# apps/authelia/configmap.yaml) — HTTPRoute is plain, no authelia forward-auth.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: outline-env
+  namespace: outline
+data:
+  NODE_ENV: production
+  URL: https://outline.example.com
+  PORT: "3000"
+  DEFAULT_LANGUAGE: zh_CN
+  WEB_CONCURRENCY: "1"
+  PGSSLMODE: disable
+  FILE_STORAGE: local
+  FILE_STORAGE_LOCAL_ROOT_DIR: /var/lib/outline/data
+  FILE_STORAGE_UPLOAD_MAX_SIZE: "262144000"
+  FORCE_HTTPS: "false"
+  OIDC_CLIENT_ID: outline
+  OIDC_AUTH_URI: https://authelia.example.com/api/oidc/authorization
+  OIDC_TOKEN_URI: https://authelia.example.com/api/oidc/token
+  OIDC_USERINFO_URI: https://authelia.example.com/api/oidc/userinfo
+  OIDC_LOGOUT_URI: https://authelia.example.com/logout
+  OIDC_USERNAME_CLAIM: preferred_username
+  OIDC_DISPLAY_NAME: Authelia
+  OIDC_SCOPES: openid profile email offline_access
+  SMTP_HOST: smtp.qiye.aliyun.com
+  SMTP_PORT: "465"
+  SMTP_USERNAME: noreply@example.com
+  SMTP_FROM_EMAIL: "Outline <noreply@example.com>"
+  SMTP_TLS_CIPHERS: TLSv1.2
+  SMTP_NAME: smtp.qiye.aliyun.com
+  RATE_LIMITER_ENABLED: "true"
+  RATE_LIMITER_REQUESTS: "1000"
+  RATE_LIMITER_DURATION_WINDOW: "60"
+  ENABLE_UPDATES: "true"
+  LOG_LEVEL: info
