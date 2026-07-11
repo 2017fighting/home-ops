@@ -41,12 +41,6 @@ spec:
             image:
               repository: harbor.example.com:8443/ghcr/2017fighting/hapi-hub
               tag: 0.20.2-pg.4
-              # Digest-pinned: Harbor's `ghcr` proxy-cache cached a 404 for the
-              # 0.20.2-pg.4 TAG (first pull raced GHCR's post-publish consistency),
-              # so the kubelet got NotFound on the tag even though the content is
-              # served fine by digest. Pinning the digest sidesteps the stale tag
-              # entry; drop this and go back to tag-only once Harbor's cache clears.
-              digest: sha256:0c7e0a50e440f40117ac9418660cb803ca9fd7893c0a6376e68b1609509c8ae6
               pullPolicy: IfNotPresent
             envFrom:
               - configMapRef:
