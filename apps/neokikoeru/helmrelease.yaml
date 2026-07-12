@@ -79,37 +79,23 @@ spec:
             port: 5233
             protocol: TCP
     persistence:
-      # Phase 2a: data + bin copy into per-app PVCs. App keeps serving from the
-      # `-old` NFS entries (real paths); PVCs mount at /mnt/migrate/* as copy targets.
-      # Phase 2b drops `-old` and repoints the PVCs to the real paths.
-      data-old:
-        type: nfs
-        server: truenas.example.com
-        path: /mnt/nova/important/app/db
-        globalMounts:
-          - path: /opt/neokikoeru/data
-            subPath: neokikoeru
+      # Phase 2b: data on a per-app PVC (copied via TrueNAS-local cp -a). `bin`
+      # stays NFS (single-file binary mount, not PVC-suitable). `asmr` (4.3T) stays
+      # on the shared media PV (copy infeasible).
       data:
         type: persistentVolumeClaim
         accessMode: ReadWriteOnce
         storageClass: truenas-nfs-retain
         size: 2Gi
         globalMounts:
-          - path: /mnt/migrate/data
-      bin-old:
+          - path: /opt/neokikoeru/data
+      bin:
         type: nfs
         server: truenas.example.com
         path: /mnt/nova/important/app/db
         globalMounts:
           - path: /opt/neokikoeru/neokikoeru
             subPath: neokikoeru-bin
-      bin:
-        type: persistentVolumeClaim
-        accessMode: ReadWriteOnce
-        storageClass: truenas-nfs-retain
-        size: 1Gi
-        globalMounts:
-          - path: /mnt/migrate/bin
       # 4.3 TB ASMR library — STAYS on shared media PV (transitional; copy infeasible).
       asmr:
         type: nfs
