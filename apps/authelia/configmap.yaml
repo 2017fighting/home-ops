@@ -163,7 +163,8 @@ data:
               - 'code'
             grant_types:
               - 'authorization_code'
-            access_token_signed_response_alg: 'none'
+            # access_token_signed_response_alg omitted — defaults to RS256 which
+            # Immich 3.x oauth4webapi requires (checkSigningAlgorithm rejects alg=none).
             userinfo_signed_response_alg: 'none'
             token_endpoint_auth_method: 'client_secret_post'
 
