@@ -33,12 +33,18 @@ spec:
       fsGroup: 2000
     # In-cluster mode: the backend uses the SA token to list/read/write cluster resources.
     # The chart ships a ServiceAccount + ClusterRole (headlamp-read-write).
-    # IMPORTANT: Headlamp v0.29.0 does NOT support -in-cluster-context-name flag.
-    # Older versions (v0.29.0) only accept -in-cluster.
+    # OIDC via Authelia (external secret headlamp-oidc-secret, SOPS-encrypted).
     config:
       inCluster: true
       enableHelm: false
       pluginsDir: "/headlamp/plugins"
+      oidc:
+        secret:
+          create: false
+        externalSecret:
+          enabled: true
+          name: headlamp-oidc-secret
+          hasScopes: true
 
     # Node placement on proxy nodes (same as every other app).
     affinity:

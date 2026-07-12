@@ -248,6 +248,24 @@ data:
             userinfo_signed_response_alg: 'none'
             token_endpoint_auth_method: 'client_secret_post'
 
+          - client_id: 'headlamp'
+            client_name: 'Headlamp'
+            client_secret: '$pbkdf2-sha512$310000$mbrPZcazjJPVF0mOWI5bPQ$tMxdW592N/KQpetwx1ZjhktPkukb5tWmHpvtnwG/MOPxR1NKtzXUOsho+oQbCSj7/8a3EKB7BG+CeFLNuluuOA'
+            public: false
+            authorization_policy: 'one_factor'
+            redirect_uris:
+              - 'https://headlamp.example.com/oidc-callback'
+            scopes:
+              - 'openid'
+              - 'profile'
+              - 'email'
+            response_types:
+              - 'code'
+            grant_types:
+              - 'authorization_code'
+            userinfo_signed_response_alg: 'none'
+            token_endpoint_auth_method: 'client_secret_post'
+
   users_database.yml: |
     ---
     users:

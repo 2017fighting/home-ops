@@ -414,6 +414,10 @@ spec:
   timeout: 5m
   prune: true
   wait: true
+  decryption:
+    provider: sops
+    secretRef:
+      name: sops-age
   dependsOn:
     - name: traefik
 ---
