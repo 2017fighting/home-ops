@@ -47,6 +47,8 @@ spec:
           hasScopes: true
         # Authelia's userinfo endpoint for Headlamp's /me API.
         meUserInfoURL: "https://authelia.example.com/api/oidc/userinfo"
+        # Explicit callback URL ensures state cookie domain matches.
+        callbackURL: "https://headlamp.example.com/oidc-callback"
 
     # Node placement on proxy nodes (same as every other app).
     affinity:
