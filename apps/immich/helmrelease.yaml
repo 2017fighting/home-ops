@@ -42,6 +42,8 @@ spec:
                   name: immich-env
               - secretRef:
                   name: immich-secret   # DB_PASSWORD
+              - secretRef:
+                  name: immich-redis-secret   # REDIS_PASSWORD (shared Valkey auth)
             probes:
               liveness:
                 enabled: true
