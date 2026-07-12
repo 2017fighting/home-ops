@@ -109,3 +109,4 @@ spec:
         path: /mnt/nova/data/media
         globalMounts:
           - path: /media
+            subPath: jellyfin   # match old k3s cluster path; library.db references /media/...
