@@ -103,18 +103,17 @@ variable "vm_memory" {
   # torrents) + hath — so it's raised to 12 GB; cp-0/cp-1 stay at 4 GB (raise
   # if proxy-app pressure, e.g. moviepilot's 2Gi limit, appears).
   default = {
-    # Rebalanced 2026-07-11: proxy nodes (cp-0/cp-1, 4 GB each, ~25 pods each)
-    # were OOM-killing pods (iyuu, mdcng, even traefik) — raised to 10 GB each.
-    # cp-2 (qbt + qbt-private 10.6k torrents + hath) measured ~11 GB peak during
-    # load, so 12 GB steady-state; shrunk from the earlier 20 GB over-allocation.
     # Rebalanced 2026-07-12 (GPU Wave 6): cp-1 → 16 GB for emby + immich-ML +
     # nvidia device-plugin + the ~30 existing proxy pods; cp-0 reduced to 8 GB
-    # to stay within the 62 GB PVE host budget. If the 30 pods evicted during
-    # the cp-1 wipe struggle to fit on 8 GB, bump cp-0 after the GPU node is up.
-    # 62 GB PVE host: truenas ~26 + 8 + 16 + 12 = 62 GB VMs, slim reserve.
+    # to stay within the 62 GB PVE host budget.
+    # Manually adjusted 2026-07-12 in PVE: cp-1 → 20 GB (GPU workloads + proxy
+    # pods needed more headroom), cp-2 → 10 GB (shaved off the over-allocation
+    # after verifying qbt/hath fit comfortably in ~8 GB peak).
+    # 62 GB PVE host: truenas ~26 + 8 + 20 + 10 = 64 GB → host oversubscribed by
+    # 2 GB; acceptable with typical PVE mem overcommit.
     "cp-0" = 8192
-    "cp-1" = 18432
-    "cp-2" = 12288
+    "cp-1" = 20480
+    "cp-2" = 10240
   }
 }
 variable "vm_disk_size" {
