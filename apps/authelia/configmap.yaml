@@ -109,6 +109,7 @@ data:
     identity_providers:
       oidc:
         hmac_secret: '***REMOVED***'
+        minimum_parameter_entropy: 4
         jwks:
           - key: |
               ***REMOVED***
