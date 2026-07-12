@@ -83,40 +83,67 @@ spec:
             port: 3000
             protocol: TCP
     persistence:
-      # 45G manga library — Phase 1 transitional NFS, Phase 2 -> per-app PVC.
-      content:
+      # Phase 2a: content/thumb/sideload/db copy into per-app PVCs. App keeps serving
+      # from the `-old` NFS entries (real paths); PVCs mount at /mnt/migrate/* as copy
+      # targets. Phase 2b drops `-old` and repoints the PVCs to the real paths.
+      # `temp` stays emptyDir (disposable, never migrated).
+      content-old:
         type: nfs
         server: truenas.example.com
         path: /mnt/nova/data/media
         globalMounts:
           - path: /home/koyomi/lanraragi/content
             subPath: lanraragi
-      # Thumbnails — tiny (~empty), Phase 2 -> per-app PVC.
-      thumb:
+      content:
+        type: persistentVolumeClaim
+        accessMode: ReadWriteOnce
+        storageClass: truenas-nfs-retain
+        size: 100Gi
+        globalMounts:
+          - path: /mnt/migrate/content
+      thumb-old:
         type: nfs
         server: truenas.example.com
         path: /mnt/nova/data/cache
         globalMounts:
           - path: /home/koyomi/lanraragi/thumb
             subPath: lanraragi
-      # Upload/processing scratch — disposable, stays emptyDir (never migrated).
+      thumb:
+        type: persistentVolumeClaim
+        accessMode: ReadWriteOnce
+        storageClass: truenas-nfs-retain
+        size: 1Gi
+        globalMounts:
+          - path: /mnt/migrate/thumb
       temp:
         type: emptyDir
         globalMounts:
           - path: /home/koyomi/lanraragi/temp
-      # User-installed plugins — Phase 1 transitional NFS, Phase 2 -> per-app PVC.
-      sideload:
+      sideload-old:
         type: nfs
         server: truenas.example.com
         path: /mnt/nova/important/app/db
         globalMounts:
           - path: /home/koyomi/lanraragi/lib/LANraragi/Plugin/Sideloaded
             subPath: lanraragi-sideload
-      # SQLite database — Phase 1 transitional NFS, Phase 2 -> per-app PVC.
-      db:
+      sideload:
+        type: persistentVolumeClaim
+        accessMode: ReadWriteOnce
+        storageClass: truenas-nfs-retain
+        size: 1Gi
+        globalMounts:
+          - path: /mnt/migrate/sideload
+      db-old:
         type: nfs
         server: truenas.example.com
         path: /mnt/nova/important/app/db
         globalMounts:
           - path: /home/koyomi/lanraragi/database
             subPath: lanraragi
+      db:
+        type: persistentVolumeClaim
+        accessMode: ReadWriteOnce
+        storageClass: truenas-nfs-retain
+        size: 1Gi
+        globalMounts:
+          - path: /mnt/migrate/db
