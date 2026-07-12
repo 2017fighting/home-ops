@@ -105,20 +105,34 @@ spec:
             targetPort: 21027
             protocol: UDP
     persistence:
-      # Config (device keys, config.xml) — Phase 1 transitional NFS (reads its live
-      # identity), Phase 2 -> per-app PVC. CRITICAL: copy verbatim to preserve device ID.
-      config:
+      # Phase 2a: config + data copy into per-app PVCs. App keeps serving from the
+      # `-old` NFS entries (real paths); PVCs mount at /mnt/migrate/* as copy targets.
+      # Phase 2b drops `-old` and repoints the PVCs to the real paths.
+      config-old:
         type: nfs
         server: truenas.example.com
         path: /mnt/nova/important/app/config
         globalMounts:
           - path: /config
             subPath: syncthing
-      # Synced data (4.5G) — Phase 1 transitional NFS, Phase 2 -> per-app PVC.
-      data:
+      config:
+        type: persistentVolumeClaim
+        accessMode: ReadWriteOnce
+        storageClass: truenas-nfs-retain
+        size: 5Gi
+        globalMounts:
+          - path: /mnt/migrate/config
+      data-old:
         type: nfs
         server: truenas.example.com
         path: /mnt/nova/data/media
         globalMounts:
           - path: /data1
             subPath: syncthing
+      data:
+        type: persistentVolumeClaim
+        accessMode: ReadWriteOnce
+        storageClass: truenas-nfs-retain
+        size: 100Gi
+        globalMounts:
+          - path: /mnt/migrate/data1
