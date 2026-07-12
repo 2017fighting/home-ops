@@ -1,9 +1,9 @@
 ---
 # Headlamp — Kubernetes cluster dashboard. Official headlamp-k8s/headlamp-helm chart
 # (NOT app-template — Headlamp needs a ClusterRole for cluster-wide resource access).
-# Image ghcr.io/headlamp-k8s/headlamp -> Harbor `dockerio` proxy.
-# Auth: built-in (static token via service-account), no SSO/OIDC. Headlamp.example.com
-# exposed via Traefik Gateway API HTTPRoute (websecure). No forward-auth.
+# Image ghcr.io/headlamp-k8s/headlamp -> pulled directly from ghcr.io (not cached
+# in Harbor's ghcr proxy — the headlamp-k8s org is different from the headlamp
+# chart ghcr.io namespace).
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:
@@ -23,9 +23,9 @@ spec:
         namespace: flux-system
   values:
     image:
-      registry: harbor.example.com:8443
-      repository: ghcr/headlamp-k8s/headlamp
-      tag: "0.29.0"
+      registry: ghcr.io
+      repository: headlamp-k8s/headlamp
+      tag: "0.43.0"
       pullPolicy: IfNotPresent
 
     # defaultPodOptions for node placement + priority.
