@@ -1,0 +1,24 @@
+---
+# Map OIDC-authenticated admin users to cluster-admin.
+# Subjects:
+#   User "hello@example.com" — the email claim from Authelia (zhao's account).
+#   Group "admins" — the Authelia group; any user in this group via
+#   Authelia gets cluster-admin access.
+#
+# Without this binding, OIDC-authenticated users see an empty cluster
+# (no permissions) even though the token validates correctly.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: headlamp-oidc-admin
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: cluster-admin
+subjects:
+  - apiGroup: rbac.authorization.k8s.io
+    kind: User
+    name: hello@example.com
+  - apiGroup: rbac.authorization.k8s.io
+    kind: Group
+    name: admins
