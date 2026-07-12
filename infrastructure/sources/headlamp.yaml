@@ -1,6 +1,6 @@
 ---
 # Headlamp official chart, as a HelmRepository (type: default — classic Helm repo).
-# Charts served at https://headlamp-k8s.github.io/helm/.
+# Charts served at https://kubernetes-sigs.github.io/headlamp/.
 apiVersion: source.toolkit.fluxcd.io/v1
 kind: HelmRepository
 metadata:
@@ -8,4 +8,4 @@ metadata:
   namespace: flux-system
 spec:
   interval: 10m
-  url: https://headlamp-k8s.github.io/helm/
+  url: https://kubernetes-sigs.github.io/headlamp/
