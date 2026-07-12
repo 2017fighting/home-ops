@@ -1,0 +1,53 @@
+---
+# Headlamp — Kubernetes cluster dashboard. Official headlamp-k8s/headlamp-helm chart
+# (NOT app-template — Headlamp needs a ClusterRole for cluster-wide resource access).
+# Image ghcr.io/headlamp-k8s/headlamp -> Harbor `dockerio` proxy.
+# Auth: built-in (static token via service-account), no SSO/OIDC. Headlamp.example.com
+# exposed via Traefik Gateway API HTTPRoute (websecure). No forward-auth.
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: headlamp
+  namespace: headlamp
+spec:
+  releaseName: headlamp
+  interval: 30m
+  targetNamespace: headlamp
+  chart:
+    spec:
+      chart: headlamp
+      version: "0.43.0"
+      sourceRef:
+        kind: HelmRepository
+        name: headlamp
+        namespace: flux-system
+  values:
+    image:
+      registry: harbor.example.com:8443
+      repository: dockerio/headlamp-k8s/headlamp
+      tag: "0.29.0"
+      pullPolicy: IfNotPresent
+
+    # In-cluster mode: the backend uses the SA token to list/read/write cluster resources.
+    # The chart ships a ServiceAccount + ClusterRole (headlamp-read-write).
+    config:
+      inCluster: true
+      inClusterContextName: "main"
+      enableHelm: false
+      pluginsDir: "/headlamp/plugins"
+
+    # Node placement on proxy nodes (same as every other app).
+    affinity:
+      nodeAffinity:
+        requiredDuringSchedulingIgnoredDuringExecution:
+          nodeSelectorTerms:
+            - matchExpressions:
+                - key: proxy
+                  operator: In
+                  values:
+                    - "true"
+
+    # HTTPRoute is managed separately in httproute.yaml.
+    service:
+      type: ClusterIP
+      port: 80

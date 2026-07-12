@@ -2,6 +2,6 @@
 apiVersion: v1
 kind: Namespace
 metadata:
-  name: dls
+  name: headlamp
   labels:
     kustomize.toolkit.fluxcd.io/prune: disabled
