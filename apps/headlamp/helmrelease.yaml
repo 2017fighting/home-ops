@@ -45,6 +45,8 @@ spec:
           enabled: true
           name: headlamp-oidc-secret
           hasScopes: true
+        # Authelia's userinfo endpoint for Headlamp's /me API.
+        meUserInfoURL: "https://authelia.example.com/api/oidc/userinfo"
 
     # Node placement on proxy nodes (same as every other app).
     affinity:
