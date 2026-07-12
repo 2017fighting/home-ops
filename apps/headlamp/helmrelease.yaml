@@ -24,10 +24,13 @@ spec:
   values:
     image:
       registry: harbor.example.com:8443
-      repository: dockerio/headlamp-k8s/headlamp
+      repository: ghcr/headlamp-k8s/headlamp
       tag: "0.29.0"
       pullPolicy: IfNotPresent
 
+    # defaultPodOptions for node placement + priority.
+    podSecurityContext:
+      fsGroup: 2000
     # In-cluster mode: the backend uses the SA token to list/read/write cluster resources.
     # The chart ships a ServiceAccount + ClusterRole (headlamp-read-write).
     config:
