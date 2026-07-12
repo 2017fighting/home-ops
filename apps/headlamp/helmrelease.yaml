@@ -34,8 +34,12 @@ spec:
     # In-cluster mode: the backend uses the SA token to list/read/write cluster resources.
     # The chart ships a ServiceAccount + ClusterRole (headlamp-read-write).
     # OIDC via Authelia (external secret headlamp-oidc-secret, SOPS-encrypted).
+    # NOTE: v0.29.0 image doesn't support -in-cluster-context-name or -session-ttl
+    # flags. Chart defaults for these are explicitly zeroed to suppress them.
     config:
       inCluster: true
+      inClusterContextName: ""
+      sessionTTL: 0
       enableHelm: false
       pluginsDir: "/headlamp/plugins"
       oidc:
