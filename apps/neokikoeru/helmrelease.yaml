@@ -53,7 +53,7 @@ spec:
                 custom: true
                 spec:
                   tcpSocket:
-                    port: &port 2333
+                    port: &port 5233
                   periodSeconds: 30
                   failureThreshold: 3
               readiness:
@@ -76,7 +76,7 @@ spec:
         controller: main
         ports:
           http:
-            port: 2333
+            port: 5233
             protocol: TCP
     persistence:
       # App data/db — Phase 1 transitional NFS, Phase 2 -> per-app PVC.
