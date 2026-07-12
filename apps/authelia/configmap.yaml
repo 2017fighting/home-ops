@@ -153,6 +153,7 @@ data:
             redirect_uris:
               - 'https://immich.example.com/auth/login'
               - 'https://immich.example.com/user-settings'
+              - 'https://immich.example.com/api/oauth/callback'
               - 'app.immich:///oauth-callback'
             scopes:
               - 'openid'
