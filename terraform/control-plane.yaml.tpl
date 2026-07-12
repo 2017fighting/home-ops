@@ -32,6 +32,11 @@ cluster:
     image: harbor.example.com:8443/k8s/coredns/coredns:v1.14.2
   apiServer:
     image: harbor.example.com:8443/k8s/kube-apiserver:v1.33.3
+    extraArgs:
+      oidc-issuer-url: https://authelia.example.com
+      oidc-client-id: headlamp
+      oidc-username-claim: email
+      oidc-groups-claim: groups
   controllerManager:
     image: harbor.example.com:8443/k8s/kube-controller-manager:v1.33.3
   scheduler:
