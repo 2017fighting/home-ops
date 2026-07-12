@@ -56,6 +56,7 @@ spec:
                     port: &port 8096
                   initialDelaySeconds: 60
                   periodSeconds: 30
+                  timeoutSeconds: 10
                   failureThreshold: 5
               readiness:
                 enabled: true
@@ -65,6 +66,7 @@ spec:
                     path: /
                     port: *port
                   periodSeconds: 10
+                  timeoutSeconds: 10
               startup:
                 enabled: true
                 custom: true
@@ -74,6 +76,7 @@ spec:
                     port: *port
                   failureThreshold: 60
                   periodSeconds: 10
+                  timeoutSeconds: 10
       embycrack:
         type: deployment
         containers:
