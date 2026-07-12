@@ -37,6 +37,7 @@ spec:
     config:
       inCluster: true
       enableHelm: false
+      baseURL: "https://headlamp.example.com"
       pluginsDir: "/headlamp/plugins"
       oidc:
         secret:
