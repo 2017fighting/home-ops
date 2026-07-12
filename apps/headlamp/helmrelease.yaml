@@ -25,7 +25,7 @@ spec:
     image:
       registry: ghcr.io
       repository: headlamp-k8s/headlamp
-      tag: "0.43.0"
+      tag: "v0.29.0"
       pullPolicy: IfNotPresent
 
     # defaultPodOptions for node placement + priority.
