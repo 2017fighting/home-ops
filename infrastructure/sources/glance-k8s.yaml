@@ -1,0 +1,14 @@
+---
+# Companion service for Glance dashboard — exposes Kubernetes workload info
+# (deployments, statefulsets, daemonsets, ingresses, HTTPRoutes) as a Glance
+# extension endpoint at http://glance-k8s/extension/apps.
+# Migrated from homelab-ops/apps/glance/glance-k8s-helmrelease.yaml (v0.3.3).
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: HelmRepository
+metadata:
+  name: glance-k8s
+  namespace: flux-system
+spec:
+  interval: 10m
+  type: oci
+  url: oci://ghcr.io/lukasdietrich/glance-k8s/chart
