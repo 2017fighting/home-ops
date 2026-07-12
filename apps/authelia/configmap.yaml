@@ -114,6 +114,8 @@ data:
           - key: |
               ***REMOVED***
         claims_policies:
+          headlamp:
+            id_token: ['groups', 'email', 'email_verified', 'preferred_username', 'name']
           openlist:
             id_token: ['groups', 'email', 'email_verified', 'alt_emails', 'preferred_username', 'name']
 
@@ -253,6 +255,7 @@ data:
             client_secret: '$pbkdf2-sha512$310000$7t4ItkAXrg5o7O5IvHDMUA$7R75F1VoWwRuffM5KDuPMyqUrbfW6EydgHSHeSnrC0H8SrFPNnQZ1LXPXJqMjoiSjDoNrmWYOgaZGLDosIq1Yg'
             public: false
             authorization_policy: 'one_factor'
+            claims_policy: 'headlamp'
             redirect_uris:
               - 'https://headlamp.example.com/oidc-callback'
             scopes:
