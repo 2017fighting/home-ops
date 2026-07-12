@@ -675,3 +675,67 @@ spec:
   dependsOn:
     - name: traefik
     - name: authelia
+---
+# lanraragi — Wave 7. Manga reader. Proxy node, SSO via authelia forward-auth.
+# Phase 1: transitional inline-NFS; Phase 2 migrates volumes to per-app fenio PVCs.
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: lanraragi
+  namespace: flux-system
+spec:
+  path: ./apps/lanraragi
+  sourceRef:
+    kind: GitRepository
+    name: flux-system
+  interval: 1h
+  retryInterval: 10s
+  timeout: 5m
+  prune: true
+  wait: true
+  dependsOn:
+    - name: traefik
+    - name: authelia
+---
+# neokikoeru — Wave 7. DLsite ASMR organizer. Proxy node, no SSO. Phase 1:
+# transitional inline-NFS; Phase 2 migrates data+bin to per-app fenio PVCs
+# (asmr 4.3T stays on the shared media PV — infeasible to copy).
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: neokikoeru
+  namespace: flux-system
+spec:
+  path: ./apps/neokikoeru
+  sourceRef:
+    kind: GitRepository
+    name: flux-system
+  interval: 1h
+  retryInterval: 10s
+  timeout: 5m
+  prune: true
+  wait: true
+  dependsOn:
+    - name: traefik
+---
+# syncthing — Wave 7. File sync. Proxy node, web UI via traefik + authelia SSO;
+# P2P on a Cilium LB (.67). Phase 1: transitional inline-NFS; Phase 2 migrates
+# config+data to per-app fenio PVCs.
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: syncthing
+  namespace: flux-system
+spec:
+  path: ./apps/syncthing
+  sourceRef:
+    kind: GitRepository
+    name: flux-system
+  interval: 1h
+  retryInterval: 10s
+  timeout: 5m
+  prune: true
+  wait: true
+  dependsOn:
+    - name: traefik
+    - name: authelia

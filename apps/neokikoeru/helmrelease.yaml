@@ -1,0 +1,105 @@
+---
+# Wave 7 migration from homelab-ops/apps/neokikoeru. Proxy node, NO SSO. Image
+# ghcr.io/vscodev/neokikoeru -> Harbor `ghcr` proxy. Single service -> `neokikoeru`.
+#
+# Phase 1 (this file): all volumes on TRANSITIONAL inline-NFS (old shared exports).
+# `data` + `bin` migrate to per-app fenio PVCs in Phase 2. `asmr` (4.3 TB — the
+# DLsite ASMR library) STAYS on the shared media PV: copying 4.3T is infeasible
+# (days over NFS, doubles storage on an 89%-full pool) — same transitional-NFS
+# precedent as hath (roadmap §5.1 / gotcha-17). Flagged as a §5.1 deviation.
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: neokikoeru
+  namespace: neokikoeru
+spec:
+  releaseName: neokikoeru
+  interval: 30m
+  timeout: 10m
+  targetNamespace: neokikoeru
+  chart:
+    spec:
+      chart: app-template
+      version: "4.2.0"
+      sourceRef:
+        kind: HelmRepository
+        name: app-template
+        namespace: flux-system
+  values:
+    defaultPodOptions:
+      nodeSelector:
+        proxy: "true"
+        priority: "normal"
+    controllers:
+      main:
+        containers:
+          app:
+            image:
+              repository: harbor.example.com:8443/ghcr/vscodev/neokikoeru
+              tag: latest
+              pullPolicy: IfNotPresent
+            env:
+              - name: PUID
+                value: "1000"
+              - name: PGID
+                value: "1000"
+              - name: MASK
+                value: "022"
+              - name: NEOKIKOERU_DLSITE_LOCALE
+                value: "zh-CN"
+            probes:
+              liveness:
+                enabled: true
+                custom: true
+                spec:
+                  tcpSocket:
+                    port: &port 2333
+                  periodSeconds: 30
+                  failureThreshold: 3
+              readiness:
+                enabled: true
+                custom: true
+                spec:
+                  tcpSocket:
+                    port: *port
+                  periodSeconds: 10
+              startup:
+                enabled: true
+                custom: true
+                spec:
+                  tcpSocket:
+                    port: *port
+                  periodSeconds: 10
+                  failureThreshold: 30
+    service:
+      main:
+        controller: main
+        ports:
+          http:
+            port: 2333
+            protocol: TCP
+    persistence:
+      # App data/db — Phase 1 transitional NFS, Phase 2 -> per-app PVC.
+      data:
+        type: nfs
+        server: truenas.example.com
+        path: /mnt/nova/important/app/db
+        globalMounts:
+          - path: /opt/neokikoeru/data
+            subPath: neokikoeru
+      # App binary — Phase 1 transitional NFS, Phase 2 -> per-app PVC.
+      bin:
+        type: nfs
+        server: truenas.example.com
+        path: /mnt/nova/important/app/db
+        globalMounts:
+          - path: /opt/neokikoeru/neokikoeru
+            subPath: neokikoeru-bin
+      # 4.3 TB ASMR library — STAYS on shared media PV (transitional; copy infeasible).
+      asmr:
+        type: nfs
+        server: truenas.example.com
+        path: /mnt/nova/data/media
+        globalMounts:
+          - path: /mnt/asmr
+            subPath: neokikoeru

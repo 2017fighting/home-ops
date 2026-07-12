@@ -1,0 +1,22 @@
+---
+# neokikoeru web UI — no SSO on the old cluster, none here. Plain HTTPRoute.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: neokikoeru
+  namespace: neokikoeru
+spec:
+  parentRefs:
+    - name: traefik
+      namespace: networking
+      sectionName: websecure
+  hostnames:
+    - neokikoeru.example.com
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /
+      backendRefs:
+        - name: neokikoeru
+          port: 2333

@@ -1,0 +1,11 @@
+---
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: lanraragi
+resources:
+  - namespace.yaml
+  - helmrelease.yaml
+  - httproute.yaml
+components:
+  # Local authelia-forward-auth Middleware copy (namespace: above fills it).
+  - ../../infrastructure/components/authelia-forward-auth

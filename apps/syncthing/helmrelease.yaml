@@ -1,0 +1,124 @@
+---
+# Wave 7 migration from homelab-ops/apps/syncthing. Proxy node; web UI (8384) via
+# traefik HTTPRoute with authelia SSO; P2P via a Cilium LoadBalancer (.67) — drops
+# the old NodePort per roadmap §5.2. Image lscr.io/linuxserver/syncthing -> Harbor
+# `dockerio` proxy (linuxserver mirror).
+#
+# Phase 1 (this file): config + data1 on TRANSITIONAL inline-NFS (old shared
+# exports) so syncthing reads its live config (device keys -> preserves device ID)
+# + 4.5G synced data immediately. Phase 2 migrates both to per-app fenio PVCs.
+#
+# P2P note: source config has globalAnnounceEnabled=false + localAnnounceEnabled=true.
+# Behind the Cilium LB, LAN multicast local-discovery can't traverse, and global
+# announce is off -> peers will NOT auto-find the new .67 address. Operator must
+# either update each peer's static device address to 192.168.9.67:22000 or flip
+# globalAnnounceEnabled=true in the copied config. Config is copied verbatim (no
+# behavior change beyond the move). Router must forward 22000/21027 -> .67.
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: syncthing
+  namespace: syncthing
+spec:
+  releaseName: syncthing
+  interval: 30m
+  timeout: 10m
+  targetNamespace: syncthing
+  chart:
+    spec:
+      chart: app-template
+      version: "4.2.0"
+      sourceRef:
+        kind: HelmRepository
+        name: app-template
+        namespace: flux-system
+  values:
+    defaultPodOptions:
+      nodeSelector:
+        proxy: "true"
+        priority: "normal"
+    controllers:
+      main:
+        containers:
+          app:
+            image:
+              repository: harbor.example.com:8443/dockerio/linuxserver/syncthing
+              tag: latest
+              pullPolicy: IfNotPresent
+            env:
+              - name: PUID
+                value: "1000"
+              - name: PGID
+                value: "1000"
+            resources:
+              limits:
+                cpu: 1000m
+            probes:
+              liveness:
+                enabled: true
+                custom: true
+                spec:
+                  tcpSocket:
+                    port: &port 8384
+                  periodSeconds: 30
+                  failureThreshold: 3
+              readiness:
+                enabled: true
+                custom: true
+                spec:
+                  tcpSocket:
+                    port: *port
+                  periodSeconds: 10
+              startup:
+                enabled: true
+                custom: true
+                spec:
+                  tcpSocket:
+                    port: *port
+                  periodSeconds: 10
+                  failureThreshold: 30
+    service:
+      main:
+        controller: main
+        ports:
+          http:
+            port: 8384
+            protocol: TCP
+      # P2P listener + discovery on a dedicated Cilium LB (.67). Drops the old
+      # NodePort (§5.2). Peers connect to 192.168.9.67:22000 (TCP/UDP) and are
+      # discovered on UDP 21027.
+      p2p:
+        controller: main
+        type: LoadBalancer
+        loadBalancerIP: 192.168.9.67
+        ports:
+          listen-tcp:
+            port: 22000
+            targetPort: 22000
+            protocol: TCP
+          listen-udp:
+            port: 22000
+            targetPort: 22000
+            protocol: UDP
+          discovery:
+            port: 21027
+            targetPort: 21027
+            protocol: UDP
+    persistence:
+      # Config (device keys, config.xml) — Phase 1 transitional NFS (reads its live
+      # identity), Phase 2 -> per-app PVC. CRITICAL: copy verbatim to preserve device ID.
+      config:
+        type: nfs
+        server: truenas.example.com
+        path: /mnt/nova/important/app/config
+        globalMounts:
+          - path: /config
+            subPath: syncthing
+      # Synced data (4.5G) — Phase 1 transitional NFS, Phase 2 -> per-app PVC.
+      data:
+        type: nfs
+        server: truenas.example.com
+        path: /mnt/nova/data/media
+        globalMounts:
+          - path: /data1
+            subPath: syncthing

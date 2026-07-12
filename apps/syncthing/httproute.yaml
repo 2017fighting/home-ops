@@ -1,0 +1,29 @@
+---
+# syncthing web UI — SSO via authelia forward-auth (local Middleware copy). Web
+# (8384) only; P2P ports are on the `p2p` Cilium LB (.67), not traefik.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: syncthing
+  namespace: syncthing
+spec:
+  parentRefs:
+    - name: traefik
+      namespace: networking
+      sectionName: websecure
+  hostnames:
+    - syncthing.example.com
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /
+      filters:
+        - type: ExtensionRef
+          extensionRef:
+            group: traefik.io
+            kind: Middleware
+            name: authelia-forward-auth
+      backendRefs:
+        - name: syncthing
+          port: 8384

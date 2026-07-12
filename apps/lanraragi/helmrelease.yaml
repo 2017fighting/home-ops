@@ -1,0 +1,122 @@
+---
+# Wave 7 migration from homelab-ops/apps/lanraragi. Proxy node, SSO via authelia
+# forward-auth (see httproute.yaml). Image docker.io/difegue/lanraragi -> Harbor
+# `dockerio` proxy. Single controller/service -> service name is just `lanraragi`.
+#
+# Phase 1 (this file): ALL real-data volumes on TRANSITIONAL inline-NFS (the old
+# shared exports) so the app reads its live 45G content + sqlite db immediately —
+# no data copy needed to come up. Phase 2 migrates each volume to a per-app fenio
+# PVC (`truenas-nfs-retain`) via the 2-phase copy pattern; `temp` stays emptyDir
+# (disposable). See roadmap §5.1 / gotcha-26.
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: lanraragi
+  namespace: lanraragi
+spec:
+  releaseName: lanraragi
+  interval: 30m
+  timeout: 15m
+  targetNamespace: lanraragi
+  chart:
+    spec:
+      chart: app-template
+      version: "4.2.0"
+      sourceRef:
+        kind: HelmRepository
+        name: app-template
+        namespace: flux-system
+  values:
+    defaultPodOptions:
+      nodeSelector:
+        proxy: "true"
+        priority: "normal"
+    controllers:
+      main:
+        containers:
+          app:
+            image:
+              repository: harbor.example.com:8443/dockerio/difegue/lanraragi
+              tag: latest
+              pullPolicy: IfNotPresent
+            env:
+              - name: LRR_UID
+                value: "1000"
+              - name: LRR_GID
+                value: "1500"
+            resources:
+              limits:
+                cpu: 1000m
+                memory: 2Gi
+            probes:
+              # tcpSocket: lanraragi rescans the 45G content library on boot, so
+              # give startup a 10m window; httpGet / is a Perl app that can be slow
+              # to answer on a cold scan, so probe the port not the path.
+              liveness:
+                enabled: true
+                custom: true
+                spec:
+                  tcpSocket:
+                    port: &port 3000
+                  periodSeconds: 30
+                  failureThreshold: 3
+              readiness:
+                enabled: true
+                custom: true
+                spec:
+                  tcpSocket:
+                    port: *port
+                  periodSeconds: 10
+              startup:
+                enabled: true
+                custom: true
+                spec:
+                  tcpSocket:
+                    port: *port
+                  periodSeconds: 10
+                  failureThreshold: 60
+    service:
+      main:
+        controller: main
+        ports:
+          http:
+            port: 3000
+            protocol: TCP
+    persistence:
+      # 45G manga library — Phase 1 transitional NFS, Phase 2 -> per-app PVC.
+      content:
+        type: nfs
+        server: truenas.example.com
+        path: /mnt/nova/data/media
+        globalMounts:
+          - path: /home/koyomi/lanraragi/content
+            subPath: lanraragi
+      # Thumbnails — tiny (~empty), Phase 2 -> per-app PVC.
+      thumb:
+        type: nfs
+        server: truenas.example.com
+        path: /mnt/nova/data/cache
+        globalMounts:
+          - path: /home/koyomi/lanraragi/thumb
+            subPath: lanraragi
+      # Upload/processing scratch — disposable, stays emptyDir (never migrated).
+      temp:
+        type: emptyDir
+        globalMounts:
+          - path: /home/koyomi/lanraragi/temp
+      # User-installed plugins — Phase 1 transitional NFS, Phase 2 -> per-app PVC.
+      sideload:
+        type: nfs
+        server: truenas.example.com
+        path: /mnt/nova/important/app/db
+        globalMounts:
+          - path: /home/koyomi/lanraragi/lib/LANraragi/Plugin/Sideloaded
+            subPath: lanraragi-sideload
+      # SQLite database — Phase 1 transitional NFS, Phase 2 -> per-app PVC.
+      db:
+        type: nfs
+        server: truenas.example.com
+        path: /mnt/nova/important/app/db
+        globalMounts:
+          - path: /home/koyomi/lanraragi/database
+            subPath: lanraragi
