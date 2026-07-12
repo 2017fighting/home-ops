@@ -250,7 +250,7 @@ data:
 
           - client_id: 'headlamp'
             client_name: 'Headlamp'
-            client_secret: '$pbkdf2-sha512$310000$Z1VEuNuRhnefok1NWLFRVQ$sz1SBkDoF89cYw-DZwtnL0XM3oxdRou1bZjZ0pEWZXuDc1cHNLMMzkrA6OCuVd_OMyEn6Ut3-2gAsUwBCCJKTw'
+            client_secret: '$pbkdf2-sha512$310000$7t4ItkAXrg5o7O5IvHDMUA$7R75F1VoWwRuffM5KDuPMyqUrbfW6EydgHSHeSnrC0H8SrFPNnQZ1LXPXJqMjoiSjDoNrmWYOgaZGLDosIq1Yg'
             public: false
             authorization_policy: 'one_factor'
             redirect_uris:
