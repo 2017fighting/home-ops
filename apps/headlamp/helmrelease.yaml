@@ -33,9 +33,10 @@ spec:
       fsGroup: 2000
     # In-cluster mode: the backend uses the SA token to list/read/write cluster resources.
     # The chart ships a ServiceAccount + ClusterRole (headlamp-read-write).
+    # IMPORTANT: Headlamp v0.29.0 does NOT support -in-cluster-context-name flag.
+    # Older versions (v0.29.0) only accept -in-cluster.
     config:
       inCluster: true
-      inClusterContextName: "main"
       enableHelm: false
       pluginsDir: "/headlamp/plugins"
 
