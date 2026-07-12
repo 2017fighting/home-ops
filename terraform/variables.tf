@@ -113,7 +113,7 @@ variable "vm_memory" {
     # the cp-1 wipe struggle to fit on 8 GB, bump cp-0 after the GPU node is up.
     # 62 GB PVE host: truenas ~26 + 8 + 16 + 12 = 62 GB VMs, slim reserve.
     "cp-0" = 8192
-    "cp-1" = 16384
+    "cp-1" = 18432
     "cp-2" = 12288
   }
 }
