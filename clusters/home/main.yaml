@@ -739,3 +739,75 @@ spec:
   dependsOn:
     - name: traefik
     - name: authelia
+---
+# gpu-operator — NVIDIA GPU Operator (Wave 6, GPU infra). Driver + container
+# toolkit come from the Talos nvidia system extension on cp-1, so this runs only
+# the device-plugin (time-sliced x4), DCGM, gfd, validators. Depends on
+# infra-sources (the nvidia HelmRepository). No SOPS. Functionally inert until
+# cp-1 is rebuilt with the nvidia schematic (Phase 3) — the device-plugin then
+# advertises nvidia.com/gpu capacity and the GPU apps (emby/immich) schedule.
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: gpu-operator
+  namespace: flux-system
+spec:
+  path: ./infrastructure/gpu-operator
+  sourceRef:
+    kind: GitRepository
+    name: flux-system
+  interval: 1h
+  retryInterval: 10s
+  timeout: 5m
+  prune: true
+  wait: true
+  dependsOn:
+    - name: infra-sources
+---
+# emby — Wave 6 (GPU). Media server; NVENC transcoding on the Tesla P4 (cp-1).
+# Depends on gpu-operator (nvidia.com/gpu capacity) + traefik (HTTPRoute). No SOPS.
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: emby
+  namespace: flux-system
+spec:
+  path: ./apps/emby
+  sourceRef:
+    kind: GitRepository
+    name: flux-system
+  interval: 1h
+  retryInterval: 10s
+  timeout: 5m
+  prune: true
+  wait: true
+  dependsOn:
+    - name: gpu-operator
+    - name: traefik
+---
+# immich — Wave 6 (GPU). Photo server + CUDA ML on the Tesla P4 (cp-1). Depends
+# on gpu-operator (nvidia.com/gpu capacity) + infra-database-cluster (pg-immich)
+# + traefik (HTTPRoute). SOPS-decrypted for immich-secret (DB_PASSWORD).
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: immich
+  namespace: flux-system
+spec:
+  path: ./apps/immich
+  sourceRef:
+    kind: GitRepository
+    name: flux-system
+  interval: 1h
+  retryInterval: 10s
+  timeout: 5m
+  prune: true
+  wait: true
+  dependsOn:
+    - name: gpu-operator
+    - name: infra-database-cluster
+    - name: traefik
+  decryption:
+    provider: sops
+    secretRef:
+      name: sops-age

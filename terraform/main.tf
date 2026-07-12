@@ -91,6 +91,21 @@ resource "proxmox_virtual_environment_vm" "node" {
     mac_address = each.value.mac
   }
 
+  # PCI passthrough: NVIDIA Tesla P4 — cp-1 only (the GPU node, per CONTEXT.md
+  # "GPU" workload profile). Compute-only (no xvga). Uses the PVE cluster PCI
+  # resource mapping `telsa-p4` (Datacenter → Resource Mappings → PCI), so only
+  # an API token is needed — no root@pam creds. Cold-plug: terraform stops +
+  # reconfigures + starts the VM (no disk wipe).
+  dynamic "hostpci" {
+    for_each = each.key == "cp-1" ? ["telsa-p4"] : []
+    content {
+      device  = "hostpci0"
+      mapping = hostpci.value
+      pcie    = true
+      rombar  = true
+    }
+  }
+
   boot_order = ["scsi0", "ide3"]
   on_boot    = true # auto-start with PVE
   started    = true
@@ -143,6 +158,29 @@ machine:
 EOT
     )
   }
+
+  # cp-1-only GPU patch (CONTEXT.md "GPU" workload profile). Overrides the base
+  # iscsi-only schematic with the Talos Image Factory nvidia schematic so a fresh
+  # cp-1 install boots straight into the proprietary driver (R580 LTS — the last
+  # branch supporting Pascal; R595/production dropped it). The schematic bundles
+  # iscsi-tools (truenas-csi-node on cp-1 needs iSCSI) + nonfree-kmod-nvidia-lts
+  # + nvidia-container-toolkit-lts. Schematic ID is content-addressed (stable +
+  # idempotent). Applied AFTER cp_configs so machine.install.image wins the
+  # strategic merge — on a fresh install the node boots this schematic directly,
+  # so no separate `talosctl upgrade` is needed.
+  nvidia_patch = <<-EOT
+machine:
+  install:
+    image: harbor.example.com:8443/talos/installer/4ba64c429e0aa252d716a668cf66b056b6ee3805f0ee0d7258a3a71e81df8e50:v1.13.5
+  kernel:
+    modules:
+      - name: nvidia
+      - name: nvidia_uvm
+      - name: nvidia_modeset
+      - name: nvidia_drm
+  nodeLabels:
+    gpu: "true"
+EOT
 }
 
 # apply controlplane config (install mode) to each node, then it reboots into Talos
@@ -151,8 +189,14 @@ resource "talos_machine_configuration_apply" "controlplane" {
   node                        = each.value.ip
   client_configuration        = talos_machine_secrets.this.client_configuration
   machine_configuration_input = data.talos_machine_configuration.controlplane.machine_configuration
-  config_patches              = [local.cp_configs[each.key], local.node_label_patches[each.key]]
-  apply_mode                  = "auto"
+  # cp-1 additionally gets local.nvidia_patch (schematic override + nvidia kernel
+  # modules + gpu nodeLabel); cp-0/cp-2 keep the base 2 patches. Strategic merge:
+  # later patches override scalars, so cp-1's nvidia install.image wins.
+  config_patches = concat(
+    [local.cp_configs[each.key], local.node_label_patches[each.key]],
+    each.key == "cp-1" ? [local.nvidia_patch] : []
+  )
+  apply_mode = "auto"
 
   depends_on = [proxmox_virtual_environment_vm.node]
 }

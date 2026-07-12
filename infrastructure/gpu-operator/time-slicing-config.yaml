@@ -1,0 +1,21 @@
+---
+# Time-slicing profile for the nvidia device-plugin (1 physical P4 → 4
+# oversubscribed virtual slices). Referenced from gpu-operator-helm-values via
+# devicePlugin.config.{name,default}. emby (NVENC) and immich-ML (CUDA) both
+# request nvidia.com/gpu; without time-slicing they would be mutually exclusive
+# on the single P4.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: time-slicing-config
+  namespace: gpu-operator
+data:
+  ts-replicas-4: |
+    version: v1
+    flags:
+      migStrategy: none
+    sharing:
+      timeSlicing:
+        resources:
+          - name: nvidia.com/gpu
+            replicas: 4

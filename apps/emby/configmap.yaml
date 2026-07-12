@@ -1,0 +1,19 @@
+---
+# Non-secret emby env. Secret material (none here today): if a 272567571 image
+# pull secret or DB creds are ever needed, add an emby-secret.sops.yaml +
+# decryption: sops on the Flux Kustomization (see gitea/vaultwarden pattern).
+# DOCKER_MODS pulls from docker.io inside the linuxserver init — if cp-1's
+# containerd has no docker.io mirror, pre-pull or mirror those mod images.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: emby-env
+  namespace: emby
+data:
+  PUID: "1000"   # match the media dataset owner (hardlink substrate)
+  PGID: "1500"   # match the media dataset group so qbt/emby/moviepilot hardlink
+  TZ: Asia/Shanghai
+  DOCKER_MODS: "272567571/mods:emby-crack|272567571/mods:emby-trailer-preview"
+  EMBY_CRACK_URL: "https://embycrack.example.com"
+  EMBY_CRX_PARENTID: "3"
+  EMBY_CRX_HIDETITLE: "true"

@@ -1,0 +1,34 @@
+---
+# GPU Operator Helm values. The driver + container-toolkit are supplied by the
+# Talos nvidia system extension on cp-1 (schematic 4ba64c42…, R580 LTS — the
+# last branch supporting the Pascal Tesla P4), so both are disabled here; the
+# operator only runs the device-plugin, DCGM exporter, gpu-feature-discovery,
+# and validators. CDI is used for device injection (containerd-native, no
+# RuntimeClass needed on the pods). Time-slicing (replicas: 4) lets emby +
+# immich-ML share the single P4 — profile in time-slicing-config.yaml.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: gpu-operator-helm-values
+  namespace: gpu-operator
+data:
+  values.yaml: |
+    driver:
+      enabled: false              # Talos system extension provides the driver
+    toolkit:
+      enabled: false              # Talos system extension provides the toolkit
+    hostPaths:
+      driverInstallDir: /usr/local
+    cdi:
+      enabled: true
+    devicePlugin:
+      config:
+        name: time-slicing-config
+        default: ts-replicas-4
+    gfd:
+      enabled: true
+    # TODO(all-via-harbor): GPU Operator pulls ~6 images from nvcr.io/nvidia/*.
+    # For first bring-up they pull directly (cp-1 has WAN). Once a Harbor proxy
+    # project `nvcr` exists, override operator/devicePlugin/dcgmExporter/gfd/
+    # validator images to harbor.example.com:8443/nvcr/nvidia/* to match the
+    # all-via-Harbor convention.

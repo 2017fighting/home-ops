@@ -1,0 +1,13 @@
+---
+# NVIDIA GPU Operator chart. Consumed by infrastructure/gpu-operator. The
+# operator runs the device-plugin (time-sliced) + DCGM + validators; the driver
+# + container-toolkit come from the Talos nvidia system extension (schematic
+# 4ba64c42…) on cp-1, so the HelmRelease disables driver + toolkit.
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: HelmRepository
+metadata:
+  name: nvidia
+  namespace: flux-system
+spec:
+  interval: 5m
+  url: https://nvidia.github.io/gpu-operator

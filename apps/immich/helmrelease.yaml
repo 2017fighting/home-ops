@@ -1,0 +1,119 @@
+---
+# Wave 6 (GPU) migration from homelab-ops/apps/immich. Photo server + CUDA ML.
+# server (immich-server) + machine-learning (immich-machine-learning:release-cuda
+# on the Tesla P4). Both on cp-1 (gpu node) — the server is co-located with ML
+# for local comms; move it to proxy:true if cp-1 gets RAM-tight. DB = shared cnpg
+# pg-immich (pgvector); redis = shared database-redis-valkey. GPU injected via
+# gpu-operator CDI on the nvidia.com/gpu limit. Data migration (DB dump/restore +
+# library copy) is a pre-deploy handoff step — see plan Phase 6a.
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: immich
+  namespace: immich
+spec:
+  releaseName: immich
+  interval: 30m
+  timeout: 15m
+  targetNamespace: immich
+  chart:
+    spec:
+      chart: app-template
+      version: "4.2.0"
+      sourceRef:
+        kind: HelmRepository
+        name: app-template
+        namespace: flux-system
+  values:
+    defaultPodOptions:
+      nodeSelector:
+        gpu: "true"   # cp-1; ML needs the P4
+    controllers:
+      main:
+        type: deployment
+        containers:
+          app:
+            image:
+              repository: harbor.example.com:8443/ghcr/immich-app/immich-server
+              tag: release
+              pullPolicy: IfNotPresent
+            envFrom:
+              - configMapRef:
+                  name: immich-env
+              - secretRef:
+                  name: immich-secret   # DB_PASSWORD
+            probes:
+              liveness:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /
+                    port: &port 2283
+                  initialDelaySeconds: 60
+                  periodSeconds: 30
+                  failureThreshold: 5
+              readiness:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /
+                    port: *port
+                  periodSeconds: 10
+              startup:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /
+                    port: *port
+                  failureThreshold: 60
+                  periodSeconds: 10
+      machine-learning:
+        type: deployment
+        containers:
+          app:
+            image:
+              repository: harbor.example.com:8443/ghcr/immich-app/immich-machine-learning
+              tag: release-cuda
+              pullPolicy: IfNotPresent
+            envFrom:
+              - configMapRef:
+                  name: immich-env
+            resources:
+              limits:
+                nvidia.com/gpu: 1   # CUDA 12; time-sliced x4 by gpu-operator
+                memory: 4Gi
+    service:
+      main:
+        controller: main
+        ports:
+          http:
+            port: 2283
+            protocol: TCP
+      machine-learning:
+        controller: machine-learning
+        ports:
+          http:
+            port: 3003
+            protocol: TCP
+    persistence:
+      upload:
+        type: persistentVolumeClaim
+        accessMode: ReadWriteOnce
+        storageClass: truenas-nfs-retain
+        size: 200Gi   # TODO size to your photo library
+        advancedMounts:
+          main:
+            app:
+              - path: /usr/src/app/upload
+      model-cache:
+        type: persistentVolumeClaim
+        accessMode: ReadWriteOnce
+        storageClass: truenas-nfs-retain
+        size: 20Gi
+        advancedMounts:
+          machine-learning:
+            app:
+              - path: /cache

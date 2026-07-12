@@ -107,10 +107,13 @@ variable "vm_memory" {
     # were OOM-killing pods (iyuu, mdcng, even traefik) — raised to 10 GB each.
     # cp-2 (qbt + qbt-private 10.6k torrents + hath) measured ~11 GB peak during
     # load, so 12 GB steady-state; shrunk from the earlier 20 GB over-allocation.
-    # 62 GB PVE host: 27 (truenas) + 10 + 10 + 12 = 59 GB VMs, 3 GB host reserve.
-    # If proxy nodes still OOM at 10 GB, the next lever is trimming truenas ARC.
-    "cp-0" = 10240
-    "cp-1" = 10240
+    # Rebalanced 2026-07-12 (GPU Wave 6): cp-1 → 16 GB for emby + immich-ML +
+    # nvidia device-plugin + the ~30 existing proxy pods; cp-0 reduced to 8 GB
+    # to stay within the 62 GB PVE host budget. If the 30 pods evicted during
+    # the cp-1 wipe struggle to fit on 8 GB, bump cp-0 after the GPU node is up.
+    # 62 GB PVE host: truenas ~26 + 8 + 16 + 12 = 62 GB VMs, slim reserve.
+    "cp-0" = 8192
+    "cp-1" = 16384
     "cp-2" = 12288
   }
 }
