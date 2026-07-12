@@ -2,7 +2,7 @@
 # Non-secret immich env. DB_PASSWORD lives in immich-secret.sops.yaml (created
 # from immich-secret.sops.yaml.example with the cnpg pg-immich role password).
 # Endpoints point at the shared cnpg pg-cluster (pg-immich Database, already
-# provisioned with vector+vchord) + the shared database-redis-valkey.
+# provisioned with vector+vchord+cube+earthdistance) + shared Valkey.
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -14,7 +14,7 @@ data:
   DB_DATABASE_NAME: immich
   DB_USERNAME: immich
   DB_VECTOR_TYPE: pgvector
-  REDIS_HOSTNAME: database-redis-valkey.database.svc
+  REDIS_HOSTNAME: redis.database.svc
   REDIS_PORT: "6379"
   REDIS_DBINDEX: "3"   # TODO verify no collision with outline/authelia valkey use
   UPLOAD_LOCATION: /usr/src/app/upload

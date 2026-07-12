@@ -102,7 +102,7 @@ resource "proxmox_virtual_environment_vm" "node" {
       device  = "hostpci0"
       mapping = hostpci.value
       pcie    = true
-      rombar  = true
+      rombar  = true # keep enabled; P4 otherwise initialized as "fallen off the bus"
     }
   }
 

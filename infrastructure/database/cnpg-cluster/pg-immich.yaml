@@ -13,6 +13,10 @@ spec:
   # required `name:` — NOT a string list as the task brief showed. Confirmed via
   # `kubectl explain database.spec.extensions`. Both vector + vchord are present
   # in the cnpg-postgres-vectorchord image (pg_available_extensions).
+  # Immich release migrations create/use earthdistance; pre-create it here with
+  # cube because the app role is not superuser. Keep vector + vchord for search.
   extensions:
     - name: vector
     - name: vchord
+    - name: cube
+    - name: earthdistance
