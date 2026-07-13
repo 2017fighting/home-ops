@@ -18,14 +18,3 @@ metadata:
 data:
   USER_UID: "1000"
   USER_GID: "1000"
-  GITEA__database__DB_TYPE: postgres
-  GITEA__database__HOST: pg-cluster-rw.database.svc:5432
-  GITEA__database__NAME: gitea
-  GITEA__database__USER: gitea
-  DOMAIN: gitea.example.com
-  ROOT_URL: https://gitea.example.com/
-  SSH_DOMAIN: gitea-ssh.example.com
-  SSH_PORT: "22"
-  SSH_LISTEN_PORT: "22"
-  LFS_START_SERVER: "true"
-  REQUIRE_SIGNIN_VIEW: "true"

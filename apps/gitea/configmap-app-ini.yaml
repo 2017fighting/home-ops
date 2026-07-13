@@ -41,7 +41,7 @@ data:
     HOST = pg-cluster-rw.database.svc:5432
     NAME = gitea
     USER = gitea
-    PASSWD = __OVERRIDDEN_BY_ENV__
+    PASSWD = ***REMOVED***
     LOG_SQL = false
     SCHEMA =
     SSL_MODE = disable

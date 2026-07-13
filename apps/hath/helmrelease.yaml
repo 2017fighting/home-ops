@@ -11,10 +11,8 @@
 # 44388 is NOT NodePort here (unlike the old cluster): it's a Cilium L4 LB
 # (192.168.9.65), announced from cp-0/cp-1, that forwards to the pod on cp-2.
 #
-# Storage: TRANSITIONAL — mounts the existing data/cache/hath/* over NFS (zero-copy,
-# 5 subPaths, identical to homelab-ops/apps/hath) so the pod runs on the live 512 GiB
-# cache now. A copy into a per-app fenio PVC runs in parallel on TrueNAS; once it
-# lands we cut over (reclaimPolicy=Retain keeps the dataset).
+# Storage: cache → NFS (zero-copy, live 512 GiB CDN cache). download / data /
+# log / tmp → PVC (truenas-nfs-retain, 200 GiB, data pre-copied from NFS).
 # Outbound control API still goes via the router squid (--proxy 192.168.9.1:8080).
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
@@ -108,20 +106,7 @@ spec:
             targetPort: 44388
             protocol: TCP
     persistence:
-      # TRANSITIONAL (zero-copy): mounts the existing data/cache/hath/* over NFS
-      # — identical to homelab-ops/apps/hath, so the pod runs on the live 512 GiB
-      # cache immediately. A copy into a per-app fenio PVC is running on TrueNAS
-      # in parallel; once it lands we cut these over to the PVC (reclaimPolicy=Retain
-      # keeps the dataset). 5 subPaths, one entry each, matching the old layout.
-      download:
-        type: nfs
-        server: truenas.example.com
-        path: /mnt/nova/data/cache
-        advancedMounts:
-          main:
-            app:
-              - path: /hath/download
-                subPath: hath/download
+      # cache stays on NFS — live 512 GiB CDN cache, zero-copy mount.
       cache:
         type: nfs
         server: truenas.example.com
@@ -131,34 +116,25 @@ spec:
             app:
               - path: /hath/cache
                 subPath: hath/cache
+      # PVC-backed copy of download/data/log/tmp from the original NFS share.
+      # Data was copied from /mnt/nova/data/cache/hath/ on TrueNAS into the
+      # dataset backing this PVC before the first deploy with PVC mounts.
       data:
-        type: nfs
-        server: truenas.example.com
-        path: /mnt/nova/data/cache
+        type: persistentVolumeClaim
+        accessMode: ReadWriteOnce
+        storageClass: truenas-nfs-retain
+        size: 200Gi
         advancedMounts:
           main:
-            # write-login writes client_login here, app reads it.
             write-login:
               - path: /hath/data
-                subPath: hath/data
+                subPath: data
             app:
+              - path: /hath/download
+                subPath: download
               - path: /hath/data
-                subPath: hath/data
-      log:
-        type: nfs
-        server: truenas.example.com
-        path: /mnt/nova/data/cache
-        advancedMounts:
-          main:
-            app:
+                subPath: data
               - path: /hath/log
-                subPath: hath/log
-      tmp:
-        type: nfs
-        server: truenas.example.com
-        path: /mnt/nova/data/cache
-        advancedMounts:
-          main:
-            app:
+                subPath: log
               - path: /hath/tmp
-                subPath: hath/tmp
+                subPath: tmp
