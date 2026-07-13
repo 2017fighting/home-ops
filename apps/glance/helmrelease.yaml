@@ -44,7 +44,7 @@ spec:
         controller: main
         annotations:
           glance/name: Glance
-          glance/icon: /assets/icon_huge.png
+          glance/icon: di:glance
           glance/url: https://home.example.com
           glance/same-tab: "true"
           glance/description: Self-hosted dashboard.

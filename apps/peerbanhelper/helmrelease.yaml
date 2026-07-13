@@ -45,7 +45,7 @@ spec:
         controller: main
         annotations:
           glance/name: PeerBanHelper
-          glance/icon: /assets/peerbanhelper.png
+          glance/icon: di:peerbanhelper
           glance/url: https://peerbanhelper.example.com
           glance/same-tab: "true"
           glance/description: Auto block unwanted BT peers

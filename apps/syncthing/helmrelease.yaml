@@ -82,7 +82,7 @@ spec:
         controller: main
         annotations:
           glance/name: Syncthing
-          glance/icon: /assets/syncthing.svg
+          glance/icon: di:syncthing
           glance/url: https://syncthing.example.com
           glance/same-tab: "true"
           glance/description: Proxy node

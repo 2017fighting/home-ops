@@ -78,7 +78,7 @@ spec:
         controller: main
         annotations:
           glance/name: Gitea
-          glance/icon: /assets/gitea.svg
+          glance/icon: di:gitea
           glance/url: https://gitea.example.com
           glance/same-tab: "true"
           glance/description: Git with a cup of tea!

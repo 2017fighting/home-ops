@@ -80,7 +80,7 @@ spec:
         controller: main
         annotations:
           glance/name: Outline
-          glance/icon: /assets/outline.svg
+          glance/icon: di:outline
           glance/url: https://outline.example.com
           glance/same-tab: "true"
           glance/description: The fastest knowledge base.

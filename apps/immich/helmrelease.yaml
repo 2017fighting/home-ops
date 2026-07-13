@@ -92,7 +92,7 @@ spec:
         controller: main
         annotations:
           glance/name: Immich
-          glance/icon: /assets/immich.svg
+          glance/icon: di:immich
           glance/url: https://immich.example.com
           glance/same-tab: "true"
           glance/description: Image & Video Management

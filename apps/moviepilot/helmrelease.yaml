@@ -79,7 +79,7 @@ spec:
         controller: main
         annotations:
           glance/name: MoviePilot
-          glance/icon: /assets/moviepilot.png
+          glance/icon: di:moviepilot
           glance/url: https://moviepilot.example.com
           glance/same-tab: "true"
           glance/description: Media management.

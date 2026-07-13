@@ -78,9 +78,10 @@ spec:
         controller: main
         annotations:
           glance/name: Hapi Hub
+          glance/icon: di:hapi
           glance/url: https://hapi.example.com
           glance/same-tab: "true"
-          glance/description: Self-hosted hub with CLI + web login and Telegram Mini App.
+          glance/description: Self-hosted hub.
         ports:
           http:
             port: 3006

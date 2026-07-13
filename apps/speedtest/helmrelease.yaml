@@ -46,11 +46,11 @@ spec:
         controller: main
         annotations:
           glance/name: SpeedTest
-          glance/icon: /assets/libre_speedtest.png
+          glance/icon: di:librespeed
           glance/url: https://speedtest.example.com
           glance/same-tab: "true"
-          glance/hide: "true"
           glance/description: HTML5 Internet Speed Test
+          glance/hide: "true"
         ports:
           http:
             port: 8080

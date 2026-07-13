@@ -90,7 +90,7 @@ spec:
         controller: main
         annotations:
           glance/name: Emby
-          glance/icon: /assets/emby.svg
+          glance/icon: di:emby
           glance/url: https://emby.example.com
           glance/same-tab: "true"
           glance/description: Personal Media Server
