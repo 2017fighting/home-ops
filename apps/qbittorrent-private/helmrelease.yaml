@@ -70,9 +70,9 @@ spec:
                   httpGet:
                     path: /
                     port: &webui 8082
-                  initialDelaySeconds: 30
-                  periodSeconds: 30
-                  failureThreshold: 5
+                  periodSeconds: 60
+                  timeoutSeconds: 10
+                  failureThreshold: 10
               readiness:
                 enabled: true
                 custom: true
@@ -80,8 +80,9 @@ spec:
                   httpGet:
                     path: /
                     port: *webui
-                  initialDelaySeconds: 10
-                  periodSeconds: 10
+                  periodSeconds: 20
+                  timeoutSeconds: 10
+                  failureThreshold: 6
               startup:
                 enabled: true
                 custom: true
@@ -89,9 +90,10 @@ spec:
                   httpGet:
                     path: /
                     port: *webui
-                  # 90min window: loads ~10.6k torrents from BT_backup over NFS.
-                  failureThreshold: 180
-                  periodSeconds: 30
+                  # 90min window: 540 × 10s = 5400s (~10.6k torrents over NFS)
+                  periodSeconds: 10
+                  timeoutSeconds: 5
+                  failureThreshold: 540
     service:
       main:
         controller: main
