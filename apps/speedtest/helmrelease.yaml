@@ -49,7 +49,7 @@ spec:
           glance/icon: /assets/libre_speedtest.png
           glance/url: https://speedtest.example.com
           glance/same-tab: "true"
-          glance/hide: true
+          glance/hide: "true"
           glance/description: HTML5 Internet Speed Test
         ports:
           http:
