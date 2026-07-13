@@ -83,6 +83,8 @@ spec:
       ssh:
         controller: main
         type: LoadBalancer
+        annotations:
+          lbipam.cilium.io/sharing-key: homelab
         loadBalancerIP: 192.168.9.65
         ports:
           ssh:
