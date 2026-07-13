@@ -25,5 +25,5 @@ spec:
             kind: Middleware
             name: authelia-forward-auth
       backendRefs:
-        - name: syncthing
+        - name: syncthing-main
           port: 8384
