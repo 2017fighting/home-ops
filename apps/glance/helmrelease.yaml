@@ -1,9 +1,9 @@
 ---
 # Wave 1 migration from homelab-ops/apps/glance. Dashboard (home.example.com).
 # Image docker.io/glanceapp/glance -> Harbor `dockerio` proxy.
-# Persistence: TRANSITIONAL — still mounts the old NFS paths (important/app/config)
-# in-place, so the dashboard reads its existing config/assets with no data copy.
-# Converting to a per-app fenio dataset is a pre-cutover TODO (roadmap §2/§5.4).
+# Config extracted into glance-config ConfigMap (glance.yml + startpage.yml),
+# mounted at /app/config. Assets (icons, favicons) remain on the assets PVC.
+# glance/hide: "true" on the service keeps glance out of its own k8s widget.
 # No SSO on the old cluster -> none here either; the forward-auth component is
 # first exercised on an app that originally had SSO (mdcng/lanraragi/syncthing).
 apiVersion: helm.toolkit.fluxcd.io/v2
@@ -42,16 +42,21 @@ spec:
     service:
       main:
         controller: main
+        annotations:
+          glance/name: Glance
+          glance/icon: /assets/icon_huge.png
+          glance/url: https://home.example.com
+          glance/hide: "true"
+          glance/same-tab: "true"
+          glance/description: Self-hosted dashboard.
         ports:
           http:
             port: 8080
             protocol: TCP
     persistence:
       config:
-        type: persistentVolumeClaim
-        accessMode: ReadWriteOnce
-        storageClass: truenas-nfs-retain
-        size: 1Gi
+        type: configMap
+        name: glance-config
         globalMounts:
           - path: /app/config
       assets:

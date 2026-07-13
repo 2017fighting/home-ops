@@ -1,0 +1,51 @@
+---
+# Glance dashboard config — extracted from PVC into ConfigMap (2026-07-13).
+# Mounted at /app/config. Assets (icons, favicons) remain on the assets PVC.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: glance-config
+  namespace: glance
+data:
+  glance.yml: |
+    server:
+      assets-path: /app/assets
+
+    theme:
+      custom-css-file: /assets/user.css
+      background-color: 240 21 15
+      contrast-multiplier: 1.2
+      primary-color: 217 92 83
+      positive-color: 115 54 76
+      negative-color: 347 70 65
+
+    branding:
+      hide-footer: true
+      logo-url: /assets/favicon/apple-touch-icon.png
+      favicon-url: /assets/favicon/favicon.ico
+
+    pages:
+      !include: startpage.yml
+
+  startpage.yml: |
+    - name: Ryan's HomeLab
+      width: slim
+      hide-desktop-navigation: true
+      center-vertically: true
+      columns:
+        - size: full
+          widgets:
+            - type: search
+              search-engine: google
+              autofocus: true
+
+            - type: extension
+              url: http://glance-k8s/extension/apps
+              allow-potentially-dangerous-html: true
+              cache: 1s
+
+              parameters:
+                show-if: |
+                  namespace not in ["kube-system", "kube-node-lease", "kube-public", "flux-system", "cert-manager", "database", "gpu-operator", "networking", "storage", "truenas-csi", "harbor", "dls", "drawio"] and
+                  ("glance/hide" not in annotations || annotations["glance/hide"] != "true") and
+                  ("glance/url" in annotations && annotations["glance/url"] contains "example.com")
