@@ -107,8 +107,10 @@ spec:
         globalMounts:
           - path: /config
       media:
-        type: persistentVolumeClaim
-        claimName: media
+        type: custom
+        volumeSpec:
+          persistentVolumeClaim:
+            claimName: media
         globalMounts:
           - path: /media
             subPath: jellyfin   # match old k3s cluster path; library.db references /media/...

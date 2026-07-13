@@ -113,8 +113,10 @@ spec:
               - path: /config
                 subPath: qbittorrent-private
       media:
-        type: persistentVolumeClaim
-        claimName: media
+        type: custom
+        volumeSpec:
+          persistentVolumeClaim:
+            claimName: media
         advancedMounts:
           main:
             app:

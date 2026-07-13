@@ -84,7 +84,9 @@ spec:
         globalMounts:
           - path: /config
       media:
-        type: persistentVolumeClaim
-        claimName: media
+        type: custom
+        volumeSpec:
+          persistentVolumeClaim:
+            claimName: media
         globalMounts:
           - path: /media
