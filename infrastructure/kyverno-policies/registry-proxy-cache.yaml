@@ -1,0 +1,197 @@
+---
+# ClusterPolicy: registry-proxy-cache
+#
+# Mutating admission webhook that transparently rewrites container image
+# registries to use Harbor's proxy cache (harbor.example.com:8443/{dockerio,ghcr,k8s,quay})
+# at Pod creation time. This eliminates the need to hardcode the Harbor prefix
+# in every HelmRelease's image.repository field.
+#
+# Rules:
+#   1. docker-hub   — images without explicit registry or with docker.io/ prefix
+#   2. ghcr         — images starting with ghcr.io/  (excludes headlamp namespace)
+#   3. k8s-registry — images starting with registry.k8s.io/
+#   4. quay         — images starting with quay.io/
+#
+# Each rule processes both spec.containers[] and spec.initContainers[] via
+# foreach + patchesJson6902.
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: registry-proxy-cache
+spec:
+  webhookTimeoutSeconds: 30
+  rules:
+    # ─���───────��────────────────────────────────────────────
+    # Rule 1: Docker Hub → harbor dockerio
+    # Matches any image that isn't already proxied and
+    # doesn't belong to another known registry.
+    # ──────────────────────────────────────────────────────
+    - name: docker-hub
+      match:
+        any:
+          - resources:
+              kinds:
+                - Pod
+      mutate:
+        foreach:
+          - list: "request.object.spec.containers[]"
+            preconditions:
+              all:
+                - key: "{{ contains(element.image, 'harbor.example.com:8443') }}"
+                  operator: Equals
+                  value: false
+                - key: "{{ contains(element.image, 'ghcr.io/') }}"
+                  operator: Equals
+                  value: false
+                - key: "{{ contains(element.image, 'quay.io/') }}"
+                  operator: Equals
+                  value: false
+                - key: "{{ contains(element.image, 'registry.k8s.io/') }}"
+                  operator: Equals
+                  value: false
+            patchesJson6902: |-
+              - op: replace
+                path: "/spec/containers/{{elementIndex}}/image"
+                value: "harbor.example.com:8443/dockerio/{{ element.image | replace('docker.io/', '') }}"
+          - list: "request.object.spec.initContainers[]"
+            preconditions:
+              all:
+                - key: "{{ contains(element.image, 'harbor.example.com:8443') }}"
+                  operator: Equals
+                  value: false
+                - key: "{{ contains(element.image, 'ghcr.io/') }}"
+                  operator: Equals
+                  value: false
+                - key: "{{ contains(element.image, 'quay.io/') }}"
+                  operator: Equals
+                  value: false
+                - key: "{{ contains(element.image, 'registry.k8s.io/') }}"
+                  operator: Equals
+                  value: false
+            patchesJson6902: |-
+              - op: replace
+                path: "/spec/initContainers/{{elementIndex}}/image"
+                value: "harbor.example.com:8443/dockerio/{{ element.image | replace('docker.io/', '') }}"
+
+    # ──────────────────────────────────────────────────────
+    # Rule 2: GHCR → harbor ghcr
+    # Excludes headlamp namespace because Harbor's ghcr proxy
+    # does not cache the ghcr.io/headlamp-k8s org.
+    # ──────────────────────────────────────────────────────
+    - name: ghcr
+      match:
+        any:
+          - resources:
+              kinds:
+                - Pod
+      exclude:
+        any:
+          - resources:
+              namespaces:
+                - headlamp
+      mutate:
+        foreach:
+          - list: "request.object.spec.containers[]"
+            preconditions:
+              all:
+                - key: "{{ contains(element.image, 'harbor.example.com:8443') }}"
+                  operator: Equals
+                  value: false
+                - key: "{{ contains(element.image, 'ghcr.io/') }}"
+                  operator: Equals
+                  value: true
+            patchesJson6902: |-
+              - op: replace
+                path: "/spec/containers/{{elementIndex}}/image"
+                value: "harbor.example.com:8443/ghcr/{{ element.image | replace('ghcr.io/', '') }}"
+          - list: "request.object.spec.initContainers[]"
+            preconditions:
+              all:
+                - key: "{{ contains(element.image, 'harbor.example.com:8443') }}"
+                  operator: Equals
+                  value: false
+                - key: "{{ contains(element.image, 'ghcr.io/') }}"
+                  operator: Equals
+                  value: true
+            patchesJson6902: |-
+              - op: replace
+                path: "/spec/initContainers/{{elementIndex}}/image"
+                value: "harbor.example.com:8443/ghcr/{{ element.image | replace('ghcr.io/', '') }}"
+
+    # ──────────────────────────────────────────────────────
+    # Rule 3: registry.k8s.io �� harbor k8s
+    # Used by snapshot-controller and other k8s SIG components.
+    # ──────────────────────────────────────────────────────
+    - name: k8s-registry
+      match:
+        any:
+          - resources:
+              kinds:
+                - Pod
+      mutate:
+        foreach:
+          - list: "request.object.spec.containers[]"
+            preconditions:
+              all:
+                - key: "{{ contains(element.image, 'harbor.example.com:8443') }}"
+                  operator: Equals
+                  value: false
+                - key: "{{ contains(element.image, 'registry.k8s.io/') }}"
+                  operator: Equals
+                  value: true
+            patchesJson6902: |-
+              - op: replace
+                path: "/spec/containers/{{elementIndex}}/image"
+                value: "harbor.example.com:8443/k8s/{{ element.image | replace('registry.k8s.io/', '') }}"
+          - list: "request.object.spec.initContainers[]"
+            preconditions:
+              all:
+                - key: "{{ contains(element.image, 'harbor.example.com:8443') }}"
+                  operator: Equals
+                  value: false
+                - key: "{{ contains(element.image, 'registry.k8s.io/') }}"
+                  operator: Equals
+                  value: true
+            patchesJson6902: |-
+              - op: replace
+                path: "/spec/initContainers/{{elementIndex}}/image"
+                value: "harbor.example.com:8443/k8s/{{ element.image | replace('registry.k8s.io/', '') }}"
+
+    # ──────────────────────────────────────────────────────
+    # Rule 4: quay.io → harbor quay
+    # Used by cert-manager and its sub-components.
+    # ──────────────────────────────────────────────────────
+    - name: quay
+      match:
+        any:
+          - resources:
+              kinds:
+                - Pod
+      mutate:
+        foreach:
+          - list: "request.object.spec.containers[]"
+            preconditions:
+              all:
+                - key: "{{ contains(element.image, 'harbor.example.com:8443') }}"
+                  operator: Equals
+                  value: false
+                - key: "{{ contains(element.image, 'quay.io/') }}"
+                  operator: Equals
+                  value: true
+            patchesJson6902: |-
+              - op: replace
+                path: "/spec/containers/{{elementIndex}}/image"
+                value: "harbor.example.com:8443/quay/{{ element.image | replace('quay.io/', '') }}"
+          - list: "request.object.spec.initContainers[]"
+            preconditions:
+              all:
+                - key: "{{ contains(element.image, 'harbor.example.com:8443') }}"
+                  operator: Equals
+                  value: false
+                - key: "{{ contains(element.image, 'quay.io/') }}"
+                  operator: Equals
+                  value: true
+            patchesJson6902: |-
+              - op: replace
+                path: "/spec/initContainers/{{elementIndex}}/image"
+                value: "harbor.example.com:8443/quay/{{ element.image | replace('quay.io/', '') }}"

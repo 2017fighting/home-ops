@@ -1,0 +1,67 @@
+---
+# Kyverno — CNCF policy engine. Single replica (homelab scale). Admission
+# webhooks rewrite container image registries to Harbor proxy cache at
+# Pod creation time, managed by the ClusterPolicy in
+# infrastructure/kyverno-policies/registry-proxy-cache.yaml.
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: kyverno
+  namespace: kyverno
+spec:
+  releaseName: kyverno
+  interval: 30m
+  targetNamespace: kyverno
+  chart:
+    spec:
+      chart: kyverno
+      version: "3.8.2"
+      sourceRef:
+        kind: HelmRepository
+        name: kyverno
+        namespace: flux-system
+  install:
+    crds: Create
+  upgrade:
+    crds: CreateReplace
+  values:
+    # Single replica is sufficient for homelab scale.
+    replicaCount: 1
+
+    # Only deploy core admission controller + background (needed for
+    # ClusterPolicy reconciliation). Reports/cleanup skipped for resource savings.
+    admissionController:
+      replicas: 1
+      serviceMonitor:
+        enabled: false
+    reportsController:
+      enabled: false
+    backgroundController:
+      enabled: true
+    cleanupController:
+      enabled: false
+
+    # Resource limits for a 3-node homelab — keep it lean.
+    resources:
+      requests:
+        cpu: 100m
+        memory: 256Mi
+      limits:
+        cpu: 500m
+        memory: 512Mi
+
+    # Security hardened
+    podSecurityStandard: baseline
+    podDisruptionBudget:
+      enabled: false
+
+    # Don't intercept critical system namespaces
+    webhooks:
+      namespaceSelector:
+        matchExpressions:
+          - key: kubernetes.io/metadata.name
+            operator: NotIn
+            values:
+              - kube-system
+              - kyverno
+              - flux-system

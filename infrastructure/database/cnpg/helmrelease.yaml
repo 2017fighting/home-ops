@@ -20,5 +20,5 @@ spec:
     crds: CreateReplace
   values:
     image:
-      repository: harbor.example.com:8443/ghcr/cloudnative-pg/cloudnative-pg
+      repository: ghcr.io/cloudnative-pg/cloudnative-pg
       tag: "1.30.0"

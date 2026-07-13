@@ -26,5 +26,5 @@ spec:
       name: traefik-helm-values
   values:
     image:
-      registry: harbor.example.com:8443/dockerio
+      registry: docker.io
       repository: library/traefik  # official image lives under library/

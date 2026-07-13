@@ -32,7 +32,7 @@ spec:
         containers:
           app:
             image:
-              repository: harbor.example.com:8443/dockerio/jxxghp/moviepilot-v2
+              repository: jxxghp/moviepilot-v2
               tag: latest
               pullPolicy: IfNotPresent
             envFrom:

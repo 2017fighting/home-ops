@@ -34,7 +34,7 @@ spec:
         containers:
           app:
             image:
-              repository: harbor.example.com:8443/dockerio/ghostchu/peerbanhelper
+              repository: ghostchu/peerbanhelper
               tag: latest
               pullPolicy: IfNotPresent
             probes:

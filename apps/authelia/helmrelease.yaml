@@ -37,7 +37,7 @@ spec:
         containers:
           main:
             image:
-              repository: harbor.example.com:8443/dockerio/authelia/authelia
+              repository: authelia/authelia
               tag: "4.39.20"
               pullPolicy: IfNotPresent
             env:

@@ -34,7 +34,7 @@ spec:
         containers:
           app:
             image:
-              repository: harbor.example.com:8443/dockerio/vaultwarden/server
+              repository: vaultwarden/server
               tag: latest
               pullPolicy: IfNotPresent
             envFrom:

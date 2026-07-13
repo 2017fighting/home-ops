@@ -30,7 +30,7 @@ spec:
         containers:
           app:
             image:
-              repository: harbor.example.com:8443/ghcr/librespeed/speedtest
+              repository: ghcr.io/librespeed/speedtest
               tag: latest
               pullPolicy: IfNotPresent
             env:

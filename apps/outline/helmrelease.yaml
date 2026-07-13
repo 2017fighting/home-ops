@@ -37,7 +37,7 @@ spec:
         containers:
           app:
             image:
-              repository: harbor.example.com:8443/dockerio/outlinewiki/outline
+              repository: outlinewiki/outline
               tag: latest
               pullPolicy: IfNotPresent
             envFrom:

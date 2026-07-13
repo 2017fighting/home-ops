@@ -56,7 +56,7 @@ spec:
           # qBittorrent.conf BEFORE qbt starts, so qbt boots listening on it.
           check:
             image:
-              repository: harbor.example.com:8443/dockerio/272567571/sidecar
+              repository: 272567571/sidecar
               tag: qbittorrent
               pullPolicy: Always
             envFrom:
@@ -67,7 +67,7 @@ spec:
         containers:
           app:
             image:
-              repository: harbor.example.com:8443/dockerio/linuxserver/qbittorrent
+              repository: linuxserver/qbittorrent
               tag: 4.6.5-libtorrentv1
               pullPolicy: IfNotPresent
             env:

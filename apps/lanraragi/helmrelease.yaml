@@ -36,7 +36,7 @@ spec:
         containers:
           app:
             image:
-              repository: harbor.example.com:8443/dockerio/difegue/lanraragi
+              repository: difegue/lanraragi
               tag: latest
               pullPolicy: IfNotPresent
             env:

@@ -35,7 +35,7 @@ spec:
         containers:
           app:
             image:
-              repository: harbor.example.com:8443/dockerio/gitea/gitea
+              repository: gitea/gitea
               tag: latest
               pullPolicy: IfNotPresent
             envFrom:

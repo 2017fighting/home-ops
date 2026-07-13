@@ -39,6 +39,46 @@ spec:
   dependsOn:
     - name: infra-sources
 ---
+# kyverno — CNCF policy engine. Deployed early as it intercepts Pod
+# creation to rewrite image registries to Harbor proxy cache.
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: kyverno
+  namespace: flux-system
+spec:
+  path: ./infrastructure/kyverno
+  sourceRef:
+    kind: GitRepository
+    name: flux-system
+  interval: 1h
+  retryInterval: 10s
+  timeout: 5m
+  prune: true
+  wait: true
+  dependsOn:
+    - name: infra-sources
+---
+# kyverno-policies �� ClusterPolicy for transparent image registry rewriting.
+# Depends on kyverno so CRDs exist before the policy is submitted.
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: kyverno-policies
+  namespace: flux-system
+spec:
+  path: ./infrastructure/kyverno-policies
+  sourceRef:
+    kind: GitRepository
+    name: flux-system
+  interval: 1h
+  retryInterval: 10s
+  timeout: 5m
+  prune: true
+  wait: true
+  dependsOn:
+    - name: kyverno
+---
 apiVersion: kustomize.toolkit.fluxcd.io/v1
 kind: Kustomization
 metadata:

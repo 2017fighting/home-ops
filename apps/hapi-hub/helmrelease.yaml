@@ -39,7 +39,7 @@ spec:
         containers:
           app:
             image:
-              repository: harbor.example.com:8443/ghcr/2017fighting/hapi-hub
+              repository: ghcr.io/2017fighting/hapi-hub
               tag: 0.20.2-pg.4
               pullPolicy: IfNotPresent
             envFrom:

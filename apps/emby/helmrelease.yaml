@@ -36,7 +36,7 @@ spec:
         containers:
           app:
             image:
-              repository: harbor.example.com:8443/dockerio/linuxserver/emby
+              repository: linuxserver/emby
               tag: latest   # TODO pin to a digest once stable
               pullPolicy: IfNotPresent
             envFrom:
@@ -82,7 +82,7 @@ spec:
         containers:
           app:
             image:
-              repository: harbor.example.com:8443/dockerio/272567571/embycrack
+              repository: 272567571/embycrack
               tag: latest
               pullPolicy: IfNotPresent
     service:

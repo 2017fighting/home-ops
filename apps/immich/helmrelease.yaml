@@ -34,7 +34,7 @@ spec:
         containers:
           app:
             image:
-              repository: harbor.example.com:8443/ghcr/immich-app/immich-server
+              repository: ghcr.io/immich-app/immich-server
               tag: release
               pullPolicy: IfNotPresent
             envFrom:
@@ -77,7 +77,7 @@ spec:
         containers:
           app:
             image:
-              repository: harbor.example.com:8443/ghcr/immich-app/immich-machine-learning
+              repository: ghcr.io/immich-app/immich-machine-learning
               tag: release-cuda
               pullPolicy: IfNotPresent
             envFrom:

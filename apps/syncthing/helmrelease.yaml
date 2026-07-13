@@ -42,7 +42,7 @@ spec:
         containers:
           app:
             image:
-              repository: harbor.example.com:8443/dockerio/linuxserver/syncthing
+              repository: linuxserver/syncthing
               tag: latest
               pullPolicy: IfNotPresent
             env:

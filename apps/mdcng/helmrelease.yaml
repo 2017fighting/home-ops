@@ -31,7 +31,7 @@ spec:
         containers:
           app:
             image:
-              repository: harbor.example.com:8443/dockerio/mdcng/mdc
+              repository: mdcng/mdc
               tag: latest
               pullPolicy: IfNotPresent
             env:

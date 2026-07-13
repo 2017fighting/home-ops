@@ -28,7 +28,7 @@ spec:
         containers:
           app:
             image:
-              repository: harbor.example.com:8443/ghcr/thephaseless/byparr
+              repository: ghcr.io/thephaseless/byparr
               tag: latest
               pullPolicy: Always
             probes:

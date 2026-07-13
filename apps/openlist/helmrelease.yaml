@@ -33,7 +33,7 @@ spec:
         containers:
           app:
             image:
-              repository: harbor.example.com:8443/dockerio/openlistteam/openlist
+              repository: openlistteam/openlist
               tag: latest
               pullPolicy: IfNotPresent
             env:

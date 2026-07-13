@@ -35,7 +35,7 @@ spec:
         containers:
           app:
             image:
-              repository: harbor.example.com:8443/ghcr/vscodev/neokikoeru
+              repository: ghcr.io/vscodev/neokikoeru
               tag: latest
               pullPolicy: IfNotPresent
             env:
