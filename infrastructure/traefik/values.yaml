@@ -45,6 +45,9 @@ data:
         defaultMode: keep
         headers:
           defaultMode: keep
+    additionalArguments:
+      - "--entryPoints.web.proxyProtocol.trustedIPs=0.0.0.0/0"
+      - "--entryPoints.websecure.proxyProtocol.trustedIPs=0.0.0.0/0"
     ports:
       web:
         port: 8000
