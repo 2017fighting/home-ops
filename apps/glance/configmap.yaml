@@ -48,4 +48,4 @@ data:
                 show-if: |
                   namespace not in ["kube-system", "kube-node-lease", "kube-public", "flux-system", "cert-manager", "database", "gpu-operator", "networking", "storage", "truenas-csi", "harbor", "dls", "drawio"] and
                   ("glance/hide" not in annotations || annotations["glance/hide"] != "true") and
-                  ("glance/url" in annotations && annotations["glance/url"] contains "example.com")
+                  ("glance/url" not in annotations || annotations["glance/url"] contains "example.com")
