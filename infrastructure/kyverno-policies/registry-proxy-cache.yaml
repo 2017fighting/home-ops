@@ -52,7 +52,7 @@ spec:
             patchesJson6902: |-
               - op: replace
                 path: "/spec/containers/{{elementIndex}}/image"
-                value: "harbor.example.com:8443/dockerio/{{ element.image | replace('docker.io/', '') }}"
+                value: "harbor.example.com:8443/dockerio/{{ trim_prefix(element.image, 'docker.io/') }}"
           - list: "request.object.spec.initContainers[]"
             preconditions:
               all:
@@ -71,7 +71,7 @@ spec:
             patchesJson6902: |-
               - op: replace
                 path: "/spec/initContainers/{{elementIndex}}/image"
-                value: "harbor.example.com:8443/dockerio/{{ element.image | replace('docker.io/', '') }}"
+                value: "harbor.example.com:8443/dockerio/{{ trim_prefix(element.image, 'docker.io/') }}"
 
     # ──────────────────────────────────────────────────────
     # Rule 2: GHCR → harbor ghcr
@@ -103,7 +103,7 @@ spec:
             patchesJson6902: |-
               - op: replace
                 path: "/spec/containers/{{elementIndex}}/image"
-                value: "harbor.example.com:8443/ghcr/{{ element.image | replace('ghcr.io/', '') }}"
+                value: "harbor.example.com:8443/ghcr/{{ trim_prefix(element.image, 'ghcr.io/') }}"
           - list: "request.object.spec.initContainers[]"
             preconditions:
               all:
@@ -116,7 +116,7 @@ spec:
             patchesJson6902: |-
               - op: replace
                 path: "/spec/initContainers/{{elementIndex}}/image"
-                value: "harbor.example.com:8443/ghcr/{{ element.image | replace('ghcr.io/', '') }}"
+                value: "harbor.example.com:8443/ghcr/{{ trim_prefix(element.image, 'ghcr.io/') }}"
 
     # ──────────────────────────────────────────────────────
     # Rule 3: registry.k8s.io �� harbor k8s
@@ -142,7 +142,7 @@ spec:
             patchesJson6902: |-
               - op: replace
                 path: "/spec/containers/{{elementIndex}}/image"
-                value: "harbor.example.com:8443/k8s/{{ element.image | replace('registry.k8s.io/', '') }}"
+                value: "harbor.example.com:8443/k8s/{{ trim_prefix(element.image, 'registry.k8s.io/') }}"
           - list: "request.object.spec.initContainers[]"
             preconditions:
               all:
@@ -155,7 +155,7 @@ spec:
             patchesJson6902: |-
               - op: replace
                 path: "/spec/initContainers/{{elementIndex}}/image"
-                value: "harbor.example.com:8443/k8s/{{ element.image | replace('registry.k8s.io/', '') }}"
+                value: "harbor.example.com:8443/k8s/{{ trim_prefix(element.image, 'registry.k8s.io/') }}"
 
     # ──────────────────────────────────────────────────────
     # Rule 4: quay.io → harbor quay
@@ -181,7 +181,7 @@ spec:
             patchesJson6902: |-
               - op: replace
                 path: "/spec/containers/{{elementIndex}}/image"
-                value: "harbor.example.com:8443/quay/{{ element.image | replace('quay.io/', '') }}"
+                value: "harbor.example.com:8443/quay/{{ trim_prefix(element.image, 'quay.io/') }}"
           - list: "request.object.spec.initContainers[]"
             preconditions:
               all:
@@ -194,4 +194,4 @@ spec:
             patchesJson6902: |-
               - op: replace
                 path: "/spec/initContainers/{{elementIndex}}/image"
-                value: "harbor.example.com:8443/quay/{{ element.image | replace('quay.io/', '') }}"
+                value: "harbor.example.com:8443/quay/{{ trim_prefix(element.image, 'quay.io/') }}"

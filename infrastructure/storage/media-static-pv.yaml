@@ -13,7 +13,7 @@ metadata:
   name: media-hardlink-substrate-emby
 spec:
   capacity:
-    storage: 1Ti                     # cosmetic; the dataset has no fixed size
+    storage: 100Ti                   # cosmetic — real dataset is ~60Ti on TrueNAS, static PV doesn't enforce quotas
   accessModes: ["ReadWriteMany"]
   persistentVolumeReclaimPolicy: Retain
   storageClassName: ""               # static; no provisioning
@@ -33,7 +33,7 @@ spec:
   volumeName: media-hardlink-substrate-emby
   resources:
     requests:
-      storage: 1Ti
+      storage: 100Ti
 ---
 apiVersion: v1
 kind: PersistentVolume
@@ -61,7 +61,7 @@ spec:
   volumeName: media-hardlink-substrate-qbittorrent
   resources:
     requests:
-      storage: 1Ti
+      storage: 100Ti
 ---
 apiVersion: v1
 kind: PersistentVolume
@@ -89,7 +89,7 @@ spec:
   volumeName: media-hardlink-substrate-qbittorrent-private
   resources:
     requests:
-      storage: 1Ti
+      storage: 100Ti
 ---
 apiVersion: v1
 kind: PersistentVolume
@@ -117,7 +117,7 @@ spec:
   volumeName: media-hardlink-substrate-moviepilot
   resources:
     requests:
-      storage: 1Ti
+      storage: 100Ti
 ---
 apiVersion: v1
 kind: PersistentVolume
@@ -145,7 +145,7 @@ spec:
   volumeName: media-hardlink-substrate-iyuu
   resources:
     requests:
-      storage: 1Ti
+      storage: 100Ti
 ---
 apiVersion: v1
 kind: PersistentVolume
@@ -173,4 +173,4 @@ spec:
   volumeName: media-hardlink-substrate-mdcng
   resources:
     requests:
-      storage: 1Ti
+      storage: 100Ti
