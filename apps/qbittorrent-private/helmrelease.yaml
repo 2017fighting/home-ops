@@ -103,17 +103,14 @@ spec:
             protocol: TCP
     persistence:
       config:
-        type: nfs
-        server: truenas.example.com
-        path: /mnt/nova/important/app/config
+        type: hostPath
+        hostPath: /var/qbittorrent-private
         advancedMounts:
           main:
             check:
               - path: /config
-                subPath: qbittorrent-private
             app:
               - path: /config
-                subPath: qbittorrent-private
       media:
         type: custom
         volumeSpec:
