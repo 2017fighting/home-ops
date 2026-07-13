@@ -4,6 +4,7 @@ kind: Kustomization
 resources:
   - namespace.yaml
   - configmap.yaml
+  - configmap-app-ini.yaml
   - gitea-secret.sops.yaml
   - helmrelease.yaml
   - httproute.yaml

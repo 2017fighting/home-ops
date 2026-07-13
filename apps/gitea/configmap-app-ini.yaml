@@ -1,0 +1,121 @@
+---
+# Gitea app.ini — mounted at /data/gitea/conf/app.ini. Sensitive overrides
+# (db password, etc.) come from env vars via gitea-secret.sops.yaml.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: gitea-app-ini
+  namespace: gitea
+data:
+  app.ini: |
+    APP_NAME = Gitea: Git with a cup of tea
+    RUN_MODE = prod
+    RUN_USER = git
+    WORK_PATH = /data/gitea
+
+    [repository]
+    ROOT = /data/git/repositories
+
+    [repository.local]
+    LOCAL_COPY_PATH = /data/gitea/tmp/local-repo
+
+    [repository.upload]
+    TEMP_PATH = /data/gitea/uploads
+
+    [server]
+    APP_DATA_PATH = /data/gitea
+    DOMAIN = gitea.example.com
+    SSH_DOMAIN = gitea-ssh.example.com
+    HTTP_PORT = 3000
+    ROOT_URL = https://gitea.example.com/
+    DISABLE_SSH = false
+    SSH_PORT = 22
+    SSH_LISTEN_PORT = 22
+    LFS_START_SERVER = true
+    LFS_JWT_SECRET = ***REMOVED***
+    OFFLINE_MODE = true
+
+    [database]
+    PATH = /data/gitea/gitea.db
+    DB_TYPE = postgres
+    HOST = pg-cluster-rw.database.svc:5432
+    NAME = gitea
+    USER = gitea
+    PASSWD = __OVERRIDDEN_BY_ENV__
+    LOG_SQL = false
+    SCHEMA =
+    SSL_MODE = disable
+
+    [indexer]
+    ISSUE_INDEXER_PATH = /data/gitea/indexers/issues.bleve
+
+    [session]
+    PROVIDER_CONFIG = /data/gitea/sessions
+    PROVIDER = file
+
+    [picture]
+    AVATAR_UPLOAD_PATH = /data/gitea/avatars
+    REPOSITORY_AVATAR_UPLOAD_PATH = /data/gitea/repo-avatars
+
+    [attachment]
+    PATH = /data/gitea/attachments
+
+    [log]
+    MODE = console
+    LEVEL = info
+    ROOT_PATH = /data/gitea/log
+
+    [security]
+    INSTALL_LOCK = true
+    SECRET_KEY =
+    REVERSE_PROXY_LIMIT = 1
+    REVERSE_PROXY_TRUSTED_PROXIES = *
+    INTERNAL_TOKEN = ***REMOVED***
+    PASSWORD_HASH_ALGO = pbkdf2
+
+    [service]
+    DISABLE_REGISTRATION = false
+    REQUIRE_SIGNIN_VIEW = true
+    REGISTER_EMAIL_CONFIRM = true
+    ENABLE_NOTIFY_MAIL = true
+    ALLOW_ONLY_EXTERNAL_REGISTRATION = true
+    SHOW_REGISTRATION_BUTTON = false
+    ENABLE_CAPTCHA = false
+    DEFAULT_KEEP_EMAIL_PRIVATE = false
+    DEFAULT_ALLOW_CREATE_ORGANIZATION = true
+    DEFAULT_ENABLE_TIMETRACKING = true
+    NO_REPLY_ADDRESS = noreply.gitea.example.com
+
+    [lfs]
+    PATH = /data/git/lfs
+
+    [mailer]
+    ENABLED = true
+    SMTP_ADDR = smtp.qiye.aliyun.com
+    SMTP_PORT = 25
+    FROM = Gitea <noreply@example.com>
+    USER = noreply@example.com
+    PASSWD = ***REMOVED***
+
+    [openid]
+    ENABLE_OPENID_SIGNIN = false
+    ENABLE_OPENID_SIGNUP = true
+    WHITELISTED_URIS = authelia.example.com
+
+    [cron.update_checker]
+    ENABLED = false
+
+    [repository.pull-request]
+    DEFAULT_MERGE_STYLE = merge
+
+    [repository.signing]
+    DEFAULT_TRUST_MODEL = committer
+
+    [oauth2]
+    ENABLED = true
+    JWT_SIGNING_ALGORITHM = HS256
+    JWT_SECRET = ***REMOVED***
+
+    [ui]
+    THEMES = catppuccin-rosewater-auto,catppuccin-flamingo-auto,catppuccin-pink-auto,catppuccin-mauve-auto,catppuccin-red-auto,catppuccin-maroon-auto,catppuccin-peach-auto,catppuccin-yellow-auto,catppuccin-green-auto,catppuccin-teal-auto,catppuccin-sky-auto,catppuccin-sapphire-auto,catppuccin-blue-auto,catppuccin-lavender-auto
+    DEFAULT_THEME = catppuccin-green-auto

@@ -100,3 +100,9 @@ spec:
         storageClass: truenas-nfs-retain
         globalMounts:
           - path: /data
+      config:
+        type: configMap
+        name: gitea-app-ini
+        globalMounts:
+          - path: /data/gitea/conf/app.ini
+            subPath: app.ini
