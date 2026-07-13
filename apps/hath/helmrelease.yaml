@@ -101,10 +101,7 @@ spec:
       main:
         controller: main
         type: LoadBalancer
-        annotations:
-          lbipam.cilium.io/sharing-key: homelab
-          lbipam.cilium.io/sharing-cross-namespace: "*"
-        loadBalancerIP: 192.168.9.65
+        loadBalancerIP: 192.168.9.66
         ports:
           p2p:
             port: 44388
