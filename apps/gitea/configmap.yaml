@@ -5,7 +5,7 @@
 # (new Talos). /data (repos, LFS, app.ini) on a per-app fenio PVC, populated
 # by ZFS clone of old /mnt/nova/important/app/config/gitea at Wave 3.
 # hostNetwork dropped (§5.2): web via HTTPRoute/Traefik, SSH via a dedicated
-# Cilium L4 LB (gitea-ssh, 192.168.9.65:22). SSH_DOMAIN advertises the SSH
+# Cilium L4 LB (gitea-ssh, 192.168.9.65:22, shared with hath + syncthing). SSH_DOMAIN advertises the SSH
 # hostname (gitea-ssh.example.com — DNS added at big-bang cutover; pre-cutover
 # SSH test via the LB IP directly). Local auth (REQUIRE_SIGNIN_VIEW), no SSO.
 apiVersion: v1

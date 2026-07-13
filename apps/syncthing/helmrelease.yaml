@@ -11,7 +11,7 @@
 # P2P note: source config has globalAnnounceEnabled=false + localAnnounceEnabled=true.
 # Behind the Cilium LB, LAN multicast local-discovery can't traverse, and global
 # announce is off -> peers will NOT auto-find the new .67 address. Operator must
-# either update each peer's static device address to 192.168.9.67:22000 or flip
+# either update each peer's static device address to 192.168.9.65:22000 or flip
 # globalAnnounceEnabled=true in the copied config. Config is copied verbatim (no
 # behavior change beyond the move). Router must forward 22000/21027 -> .67.
 apiVersion: helm.toolkit.fluxcd.io/v2
@@ -84,13 +84,13 @@ spec:
           http:
             port: 8384
             protocol: TCP
-      # P2P listener + discovery on a dedicated Cilium LB (.67). Drops the old
-      # NodePort (§5.2). Peers connect to 192.168.9.67:22000 (TCP/UDP) and are
+      # P2P listener + discovery on the shared Cilium LB (.65). Drops the old
+      # NodePort (§5.2). Peers connect to 192.168.9.65:22000 (TCP/UDP) and are
       # discovered on UDP 21027.
       p2p:
         controller: main
         type: LoadBalancer
-        loadBalancerIP: 192.168.9.67
+        loadBalancerIP: 192.168.9.65
         ports:
           listen-tcp:
             port: 22000

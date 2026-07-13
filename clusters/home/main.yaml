@@ -461,7 +461,7 @@ spec:
 ---
 # gitea — Wave 3 (cnpg postgres + SOPS). Git server. Depends on
 # infra-database-cluster (pg-gitea) + traefik (Gateway/HTTPRoute). SSH is
-# exposed via a dedicated Cilium L4 LB (192.168.9.65:22) — hostNetwork dropped
+# exposed via the shared Cilium L4 LB (192.168.9.65:22, with hath + syncthing) ��� hostNetwork dropped
 # per §5.2. SOPS-decrypted for gitea-secret (GITEA__database__PASSWD).
 apiVersion: kustomize.toolkit.fluxcd.io/v1
 kind: Kustomization
@@ -518,7 +518,7 @@ spec:
 ---
 # hath — Wave 5 (no-proxy network edge), pulled forward ahead of Wave 4 (old k3s
 # cluster is down; hath is the last app needing a home). H@H CDN node. First
-# no-proxy app on the cluster. Inbound 44388 via a Cilium L4 LB (192.168.9.66) —
+# no-proxy app on the cluster. Inbound 44388 via a Cilium L4 LB (192.168.9.65) —
 # not NodePort, because cp-2 (.12) is LAN-unreachable for ingress (l2-policy);
 # the LB is announced from cp-0/cp-1 and forwards to the pod on cp-2. Outbound
 # control API via squid (--proxy 192.168.9.1:8080). No HTTPRoute/ingress. Depends
@@ -548,10 +548,12 @@ spec:
 ---
 # qbittorrent — Wave 4 (media pipeline). BT client; hub of the hardlink set
 # (shares data/media with moviepilot/mdcng/iyuu). no-proxy (cp-2), hostNetwork
-# dropped: web UI via HTTPRoute on the shared traefik web LB; BT P2P via a Cilium
-# L4 LB (192.168.9.67:52740) — .66 is taken by hath. natmap port-sync via the 272567571/sidecar image
-# (reads router API, verified). Inline-NFS reuse-live storage (old cluster down).
-# The sidecar HTTPRoute uses authelia forward-auth → depends on authelia. No SOPS.
+# restored (2026-07-11): the router's natmap BT port is STUN-assigned and dynamic,
+# so a fixed-port LB can't follow it. Web UI via HTTPRoute on the shared traefik web
+# LB; BT P2P binds the dynamic port directly on cp-2's host IP. natmap port-sync via
+# the 272567571/sidecar image (reads router API, verified). Inline-NFS reuse-live
+# storage (old cluster down). The sidecar HTTPRoute uses authelia forward-auth →
+# depends on authelia. No SOPS.
 apiVersion: kustomize.toolkit.fluxcd.io/v1
 kind: Kustomization
 metadata:
@@ -571,8 +573,8 @@ spec:
     - name: traefik
 ---
 # qbittorrent-private — Wave 4. Private BT client; mirror of the public qbt app
-# (webui 8082, bt Cilium LB 192.168.9.68:52741, NATMAP_INSTANCE=qb-private). Same
-# no-proxy/hostNetwork-dropped/natmap-sidecar/inline-NFS pattern.
+# (webui 8082, hostNetwork on cp-2, NATMAP_INSTANCE=qb-private). Same
+# no-proxy/hostNetwork/natmap-sidecar/inline-NFS pattern.
 apiVersion: kustomize.toolkit.fluxcd.io/v1
 kind: Kustomization
 metadata:

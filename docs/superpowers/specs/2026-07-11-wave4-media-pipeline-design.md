@@ -48,7 +48,7 @@ in-process pattern the way hath did.
 | Question | Decision | Rationale |
 |---|---|---|
 | qbt natmap sidecar | **Keep, Harbor-ize** | qbt isn't natmap-aware; the sidecar is the only thing syncing the router's mapped port into `qBittorrent.conf`. Dropping it means qbt announces a stale/wrong port to trackers. Image → `harbor.example.com:8443/dockerio/272567571/sidecar:qbittorrent`. |
-| qbt P2P inbound | **Cilium L4 LB per instance** (`.66` qbt, `.67` qbt-private) + repoint router natmap | Forced: cp-2 is MAC-filtered inbound, so hostPort is unreachable; hostNetwork is dropped per §5.2. Mirrors gitea SSH (`.65`). At deploy, repoint the router's `qb`/`qb-private` natmap entries to the LB IPs. |
+| qbt P2P inbound | **hostNetwork restored** — bind dynamic STUN BT port on cp-2's IP | The router's natmap port is STUN-assigned and DYNAMIC; a fixed-port Cilium LB can't follow it. cp-2 IS inbound-reachable (the "cp-2 inbound-isolated" premise was wrong — verified 2026-07-11). hostNetwork binds the dynamic port directly on cp-2. Router natmap forwards `public:<port>` �� `192.168.9.12:<port>` → qbt pod. |
 | iyuu cross-mount of qbt configs | **Shared static NFS PV per namespace** (qbt RW, iyuu RO) | Per-app fenio PVCs are RWO, so iyuu can't co-mount qbt's PVC. Treat qbt config like the `media` PV: one shared dataset, a static PV+PVC in each consumer namespace. Cloned from the old dataset so new qbt doesn't fight the live old writer during overlap. Deviates from §2's "per-app fenio for config" but mirrors the `media` pattern and preserves the cross-mount. |
 | moviepilot `ms-playwright` + iyuu `cache` | **Start fresh** | Disposable (browser binaries / working files). No stale state carried; each app rebuilds on first boot. |
 
@@ -106,8 +106,8 @@ use `qbittorrent-main` / `qbittorrent-private-main` etc. (same gotcha as gitea
 | Service | Type | Port | Exposed via |
 |---|---|---|---|
 | `main` (web UI) | ClusterIP | 8081 (qbt) / 8082 (qbt-private) | HTTPRoute on traefik websecure — `qbittorrent.example.com` / `download.example.com`. No SSO (qbt has its own login; keep glance annotations on qbt only). |
-| `bt` (P2P listen) | **LoadBalancer** `192.168.9.66` (qbt) / `.67` (qbt-private) | qbt BT listen port (read from `qBittorrent.conf` `Connection\Port` at deploy) | Cilium L2 LB → pod. Router natmap forwards public port → this LB IP. |
-| `sidecar` (natmap status UI) | ClusterIP | 8000 | HTTPRoute with authelia forward-auth — `sidecar-qbittorrent.example.com` / `sidecar-qbittorrent-private.example.com`. |
+| `bt` (P2P listen) | **hostNetwork** — dynamic port on cp-2 IP (`192.168.9.12`) | qbt BT listen port (read from `qBittorrent.conf` `Connection\Port` at deploy) | Pod binds cp-2's IP directly. Router natmap forwards public port → `192.168.9.12:<dynamic_port>`. |
+| `sidecar` (natmap status UI) | **DROPPED** — removed 2026-07-11 | hostNetwork is global in app-template; both qbt instances' sidecars hardcode :8000, colliding on cp-2. The sidecar's `serve` container was removed; the `check` initContainer (writes natmap port to config before qbt starts) is retained. |
 
 ### Containers
 

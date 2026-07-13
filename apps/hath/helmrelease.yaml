@@ -9,7 +9,7 @@
 # Scheduling: no-proxy node (home-cp-2, .12). cp-2 is tainted proxy=false:NoSchedule
 # → toleration required. cp-2 is LAN-unreachable for ingress (l2-policy), so inbound
 # 44388 is NOT NodePort here (unlike the old cluster): it's a Cilium L4 LB
-# (192.168.9.66), announced from cp-0/cp-1, that forwards to the pod on cp-2.
+# (192.168.9.65), announced from cp-0/cp-1, that forwards to the pod on cp-2.
 #
 # Storage: TRANSITIONAL — mounts the existing data/cache/hath/* over NFS (zero-copy,
 # 5 subPaths, identical to homelab-ops/apps/hath) so the pod runs on the live 512 GiB
@@ -101,7 +101,7 @@ spec:
       main:
         controller: main
         type: LoadBalancer
-        loadBalancerIP: 192.168.9.66
+        loadBalancerIP: 192.168.9.65
         ports:
           p2p:
             port: 44388

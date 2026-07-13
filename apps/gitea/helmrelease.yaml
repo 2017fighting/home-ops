@@ -5,7 +5,7 @@
 # PASSWD in gitea-secret.sops.yaml (same value as the gitea-role-password
 # Secret). DB + repos migrated at Wave 3 (pg_dump/restore + ZFS clone).
 # hostNetwork dropped (§5.2): web (3000) via HTTPRoute on the shared traefik
-# web LB; SSH (22) via a dedicated Cilium L4 LB (gitea-ssh, 192.168.9.65) so
+# web LB; SSH (22) via a shared Cilium L4 LB (gitea-ssh, 192.168.9.65) alongside
 # `git push` over ssh:// keeps working. SSH_DOMAIN=gitea-ssh.example.com.
 # Local auth (REQUIRE_SIGNIN_VIEW) — no authelia forward-auth.
 apiVersion: helm.toolkit.fluxcd.io/v2
