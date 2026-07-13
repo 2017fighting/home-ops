@@ -113,9 +113,8 @@ spec:
               - path: /config
                 subPath: qbittorrent-private
       media:
-        type: nfs
-        server: truenas.example.com
-        path: /mnt/nova/data/media
+        type: persistentVolumeClaim
+        claimName: media
         advancedMounts:
           main:
             app:

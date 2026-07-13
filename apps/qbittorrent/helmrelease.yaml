@@ -17,8 +17,8 @@
 #
 # Images → Harbor. hostNetwork dropped was the design's §5.2 call; reverted here.
 # Web UI still fronts via the main ClusterIP service + HTTPRoute (a hostNetwork pod
-# is still selectable by a Service → endpoint is cp-2:8081). Storage: inline NFS
-# reuse-live (old cluster decommissioned → no dual-writer).
+# is still selectable by a Service → endpoint is cp-2:8081). Storage: PV/PVC media
+# (hardlink substrate on truenas-nfs-retain, static PV).
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:
@@ -125,9 +125,8 @@ spec:
               - path: /config
                 subPath: qbittorrent
       media:
-        type: nfs
-        server: truenas.example.com
-        path: /mnt/nova/data/media
+        type: persistentVolumeClaim
+        claimName: media
         advancedMounts:
           main:
             app:

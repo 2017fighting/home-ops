@@ -132,6 +132,32 @@ spec:
   dependsOn:
     - name: traefik
 ---
+# flux-webhook — Exposes the Flux notification-controller webhook receiver at
+# https://flux-webhook.example.com. GitHub sends push/ping events here so that
+# the flux-system GitRepository and Kustomization reconcile immediately rather
+# than waiting for the polling interval. Depends on traefik (the Gateway the
+# HTTPRoute attaches to). SOPS-decrypted for webhook-token.
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: flux-webhook
+  namespace: flux-system
+spec:
+  path: ./infrastructure/flux-webhook
+  sourceRef:
+    kind: GitRepository
+    name: flux-system
+  interval: 1h
+  retryInterval: 10s
+  timeout: 5m
+  prune: true
+  dependsOn:
+    - name: traefik
+  decryption:
+    provider: sops
+    secretRef:
+      name: sops-age
+---
 apiVersion: kustomize.toolkit.fluxcd.io/v1
 kind: Kustomization
 metadata:
@@ -551,8 +577,8 @@ spec:
 # restored (2026-07-11): the router's natmap BT port is STUN-assigned and dynamic,
 # so a fixed-port LB can't follow it. Web UI via HTTPRoute on the shared traefik web
 # LB; BT P2P binds the dynamic port directly on cp-2's host IP. natmap port-sync via
-# the 272567571/sidecar image (reads router API, verified). Inline-NFS reuse-live
-# storage (old cluster down). The sidecar HTTPRoute uses authelia forward-auth →
+# the 272567571/sidecar image (reads router API, verified). PV/PVC media
+# (hardlink substrate on truenas-nfs-retain). The sidecar HTTPRoute uses authelia forward-auth →
 # depends on authelia. No SOPS.
 apiVersion: kustomize.toolkit.fluxcd.io/v1
 kind: Kustomization
@@ -571,10 +597,11 @@ spec:
   wait: true
   dependsOn:
     - name: traefik
+    - name: storage
 ---
 # qbittorrent-private — Wave 4. Private BT client; mirror of the public qbt app
 # (webui 8082, hostNetwork on cp-2, NATMAP_INSTANCE=qb-private). Same
-# no-proxy/hostNetwork/natmap-sidecar/inline-NFS pattern.
+# no-proxy/hostNetwork/natmap-sidecar pattern. PV/PVC media.
 apiVersion: kustomize.toolkit.fluxcd.io/v1
 kind: Kustomization
 metadata:
@@ -592,10 +619,10 @@ spec:
   wait: true
   dependsOn:
     - name: traefik
+    - name: storage
 ---
-# iyuu — Wave 4. Cross-seeding helper for qbt. Proxy node, inline-NFS reuse-live
-# (media + db + cache + cross-mounted qbt configs). No SSO, no SOPS. Depends on
-# traefik only — iyuu reads qbt configs from NFS, so it doesn't need qbt running.
+# iyuu — Wave 4. Cross-seeding helper for qbt. Proxy node, PV/PVC media (hardlink
+# substrate). No SSO, no SOPS. Depends on traefik only — iyuu reads qbt configs
 apiVersion: kustomize.toolkit.fluxcd.io/v1
 kind: Kustomization
 metadata:
@@ -613,9 +640,10 @@ spec:
   wait: true
   dependsOn:
     - name: traefik
+    - name: storage
 ---
-# moviepilot — Wave 4. Media automation. Proxy node, inline-NFS reuse-live
-# (config + ms-playwright + media). Non-secret env in ConfigMap; secrets
+# moviepilot — Wave 4. Media automation. Proxy node, PV/PVC media (hardlink
+# substrate). Non-secret env in ConfigMap; secrets
 # (API_TOKEN/IYUU_SIGN/GITHUB_TOKEN) SOPS'd in moviepilot-secret.sops.yaml →
 # decryption: sops. Uses iyuu as AUTH_SITE → depends on iyuu.
 apiVersion: kustomize.toolkit.fluxcd.io/v1
@@ -636,12 +664,14 @@ spec:
   dependsOn:
     - name: traefik
     - name: iyuu
+    - name: storage
   decryption:
     provider: sops
     secretRef:
       name: sops-age
 ---
-# mdcng — Wave 4. Media dashboard. Proxy node, inline-NFS reuse-live (config +
+# mdcng — Wave 4. Media dashboard. Proxy node, PV/PVC media (hardlink
+# substrate)/inline-NFS reuse-live (config +
 # media). No SOPS. HTTPRoute uses authelia forward-auth → depends on authelia.
 # (Deployed earlier via kubectl apply -k while main.yaml was contested by the
 # concurrent hapi-hub session; this registration hands ownership to Flux.)
@@ -663,6 +693,7 @@ spec:
   dependsOn:
     - name: traefik
     - name: authelia
+    - name: storage
 ---
 # lanraragi — Wave 7. Manga reader. Proxy node, SSO via authelia forward-auth.
 # Phase 1: transitional inline-NFS; Phase 2 migrates volumes to per-app fenio PVCs.
@@ -753,7 +784,7 @@ spec:
     - name: infra-sources
 ---
 # emby — Wave 6 (GPU). Media server; NVENC transcoding on the Tesla P4 (cp-1).
-# Depends on gpu-operator (nvidia.com/gpu capacity) + traefik (HTTPRoute). No SOPS.
+# Depends on gpu-operator (nvidia.com/gpu capacity) + storage (media PV/PVC) + traefik (HTTPRoute). No SOPS.
 apiVersion: kustomize.toolkit.fluxcd.io/v1
 kind: Kustomization
 metadata:
@@ -771,6 +802,7 @@ spec:
   wait: true
   dependsOn:
     - name: gpu-operator
+    - name: storage
     - name: traefik
 ---
 # immich — Wave 6 (GPU). Photo server + CUDA ML on the Tesla P4 (cp-1). Depends

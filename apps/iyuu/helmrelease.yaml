@@ -1,6 +1,6 @@
 ---
 # Wave 4 migration from homelab-ops/apps/iyuu. Cross-seeding tool (qbt helper).
-# Proxy node. Inline-NFS reuse-live (old cluster down). Cross-mounts both qbt
+# Proxy node. PV/PVC media (hardlink substrate). Cross-mounts both qbt
 # config dirs read-only so its cross-seed logic sees the same qbt state as on
 # k3s. No SOPS — qbt connection creds live in iyuu's own db (migrated in place
 # via the db mount). Single controller/service → service name is just `iyuu`.
@@ -91,9 +91,8 @@ spec:
         globalMounts:
           - path: /data
       media:
-        type: nfs
-        server: truenas.example.com
-        path: /mnt/nova/data/media
+        type: persistentVolumeClaim
+        claimName: media
         globalMounts:
           - path: /media
       qbittorrent-config:

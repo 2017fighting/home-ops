@@ -1,6 +1,6 @@
 ---
 # Wave 4 migration from homelab-ops/apps/moviepilot. Media automation. Proxy node.
-# Inline-NFS reuse-live (config + ms-playwright cache + media). Non-secret env in
+# PV/PVC media (hardlink substrate). Non-secret env in
 # moviepilot-env ConfigMap; secrets in moviepilot-secret.sops.yaml (envFrom both).
 # Uses iyuu as AUTH_SITE — build after iyuu. Single controller/service → service
 # name is just `moviepilot`.
@@ -98,8 +98,7 @@ spec:
         globalMounts:
           - path: /moviepilot/.cache/ms-playwright
       media:
-        type: nfs
-        server: truenas.example.com
-        path: /mnt/nova/data/media
+        type: persistentVolumeClaim
+        claimName: media
         globalMounts:
           - path: /media

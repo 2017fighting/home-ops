@@ -1,6 +1,6 @@
 ---
-# Wave 4 migration from homelab-ops/apps/mdcng. Proxy node, inline-NFS reuse-live
-# (config + media). No SOPS. NOTE: image is mdcng/mdc (not mdcng/mdcng — the Wave
+# Wave 4 migration from homelab-ops/apps/mdcng. Proxy node, PV/PVC media.
+# (config + media). No SOPS. NOTE: image is mdcng/mdc (not mdcng/mdcng �� the Wave
 # 4 design doc had the wrong repo; this is the real one from the live manifest).
 # SSO via authelia forward-auth on the HTTPRoute (see httproute.yaml). Single
 # controller/service → service name is just `mdcng`.
@@ -84,8 +84,7 @@ spec:
         globalMounts:
           - path: /config
       media:
-        type: nfs
-        server: truenas.example.com
-        path: /mnt/nova/data/media
+        type: persistentVolumeClaim
+        claimName: media
         globalMounts:
           - path: /media
