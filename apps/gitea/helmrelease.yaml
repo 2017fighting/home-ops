@@ -85,6 +85,7 @@ spec:
         type: LoadBalancer
         annotations:
           lbipam.cilium.io/sharing-key: homelab
+          lbipam.cilium.io/sharing-cross-namespace: "*"
         loadBalancerIP: 192.168.9.65
         ports:
           ssh:
