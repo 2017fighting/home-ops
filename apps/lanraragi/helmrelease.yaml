@@ -78,6 +78,12 @@ spec:
     service:
       main:
         controller: main
+        annotations:
+          glance/name: LANraragi
+          glance/icon: /assets/lanraragi.png
+          glance/url: https://lanraragi.example.com
+          glance/same-tab: "true"
+          glance/description: Manga&Doujinshi managument.
         ports:
           http:
             port: 3000

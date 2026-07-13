@@ -80,6 +80,12 @@ spec:
     service:
       main:
         controller: main
+        annotations:
+          glance/name: Syncthing
+          glance/icon: /assets/syncthing.svg
+          glance/url: https://syncthing.example.com
+          glance/same-tab: "true"
+          glance/description: Proxy node
         ports:
           http:
             port: 8384

@@ -107,6 +107,13 @@ spec:
     service:
       main:
         controller: main
+        annotations:
+          glance/name: qBittorrent
+          glance/icon: /assets/qbittorrent.svg
+          glance/url: https://qbittorrent.example.com
+          glance/same-tab: "true"
+          glance/id: qbittorrent
+          glance/description: BitTorrent client
         ports:
           http:
             port: 8081

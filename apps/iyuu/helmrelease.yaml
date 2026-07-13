@@ -67,6 +67,12 @@ spec:
     service:
       main:
         controller: main
+        annotations:
+          glance/name: IYUU
+          glance/icon: /assets/iyuu.png
+          glance/url: https://iyuu.example.com
+          glance/same-tab: "true"
+          glance/description: Cross-seeding tool
         ports:
           http:
             port: 8780

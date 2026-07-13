@@ -48,6 +48,12 @@ spec:
     service:
       main:
         controller: main
+        annotations:
+          glance/name: Vaultwarden
+          glance/icon: /assets/vaultwarden.svg
+          glance/url: https://vaultwarden.example.com
+          glance/same-tab: "true"
+          glance/description: Password management.
         ports:
           http:
             port: 80

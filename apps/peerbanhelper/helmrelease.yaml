@@ -43,6 +43,12 @@ spec:
     service:
       main:
         controller: main
+        annotations:
+          glance/name: PeerBanHelper
+          glance/icon: /assets/peerbanhelper.png
+          glance/url: https://peerbanhelper.example.com
+          glance/same-tab: "true"
+          glance/description: Auto block unwanted BT peers
         ports:
           http:
             port: 9898

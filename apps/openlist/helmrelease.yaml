@@ -45,6 +45,12 @@ spec:
     service:
       main:
         controller: main
+        annotations:
+          glance/name: OpenList
+          glance/icon: /assets/openlist.svg
+          glance/url: https://openlist.example.com
+          glance/same-tab: "true"
+          glance/description: A community-driven fork of AList
         ports:
           http:
             port: 5244

@@ -46,7 +46,6 @@ spec:
           glance/name: Glance
           glance/icon: /assets/icon_huge.png
           glance/url: https://home.example.com
-          glance/hide: "true"
           glance/same-tab: "true"
           glance/description: Self-hosted dashboard.
         ports:
