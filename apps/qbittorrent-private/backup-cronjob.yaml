@@ -1,0 +1,53 @@
+---
+# Daily rsync of qbt-private config back to TrueNAS NFS for backup.
+# Source: cp-2 local SSD (/var/qbittorrent-private)
+# Target: TrueNAS NFS (/mnt/nova/important/app/config/qbittorrent-private)
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: config-backup
+  namespace: qbittorrent-private
+spec:
+  schedule: "0 6 * * *"
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 300
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      template:
+        spec:
+          nodeSelector:
+            priority: low
+            proxy: "false"
+          tolerations:
+            - key: proxy
+              operator: Equal
+              value: "false"
+              effect: NoSchedule
+          restartPolicy: Never
+          containers:
+            - name: backup
+              image: harbor.example.com:8443/dockerio/linuxserver/qbittorrent:4.6.5-libtorrentv1
+              command:
+                - /bin/sh
+                - -c
+                - |
+                  echo "[$(date)] Starting cp backup to TrueNAS..."
+                  cp -au /source/. /target/qbittorrent-private/
+                  echo "[$(date)] Backup complete."
+                  du -sh /target/qbittorrent-private/
+              volumeMounts:
+                - name: source
+                  mountPath: /source
+                  readOnly: true
+                - name: target
+                  mountPath: /target
+          volumes:
+            - name: source
+              hostPath:
+                path: /var/qbittorrent-private
+                type: Directory
+            - name: target
+              nfs:
+                server: truenas.example.com
+                path: /mnt/nova/important/app/config

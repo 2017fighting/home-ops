@@ -6,3 +6,4 @@ resources:
   - configmap.yaml
   - helmrelease.yaml
   - httproute.yaml
+  - backup-cronjob.yaml
