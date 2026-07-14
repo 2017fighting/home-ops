@@ -1,4 +1,3 @@
----
 # Authelia configuration. Secret values (JWT/session/storage/SMTP/PG/Redis
 # passwords) are deliberately OMITTED here and supplied via the AUTHELIA_*
 # env vars from Secret/authelia-secret (envFrom). Authelia does not Go-template
@@ -106,6 +105,16 @@ data:
     # migration). All 7 old-cluster OIDC clients carried over: outline, immich,
     # proxmox, openlist, home-assistant, gitea, newapi. client_secret values are
     # pbkdf2 hashes, NOT plaintext — the plaintext lives in each app's SOPS secret.
+    #
+    # To generate a new OIDC client entry:
+    #   1. Generate client_id:
+    #        authelia crypto rand --length 72 --charset rfc3986
+    #   2. Generate client_secret pbkdf2 hash:
+    #        authelia crypto hash generate pbkdf2 --variant sha512 \
+    #          --random --random.length 72 --random.charset rfc3986
+    #      → outputs the $pbkdf2-sha512$... hash for the config
+    #   3. The plaintext secret (only shown at step 2 output) goes into
+    #      each app's own deployment secret, NOT this file.
     identity_providers:
       oidc:
         hmac_secret: '***REMOVED***'
@@ -270,7 +279,19 @@ data:
               - 'authorization_code'
             userinfo_signed_response_alg: 'none'
 
-  users_database.yml: |
+          - client_id: 'movipilot'
+            client_name: 'MoviePilot'
+            client_secret: '$pbkdf2-sha512$310000$P/vF+VE9gh+5kkLPaNYv+A==$yXVYOi0cTOmp0xVTes5yGj4QzU9y/ZU/sWqtL37HydMMCJOW9BlIjaYR5Smxg7NHRGzAXjcysQFx8aTB0Ew0vQ=='
+            public: false
+            authorization_policy: 'two_factor'
+            redirect_uris:
+              - 'https://moviepilot.example.com/api/v1/plugin/OidcAuth/callback'
+            scopes:
+              - 'openid'
+              - 'profile'
+              - 'email'
+            token_endpoint_auth_method: 'client_secret_basic'
+  users_database.yml: |-
     ---
     users:
       zhao:
