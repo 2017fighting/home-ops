@@ -65,17 +65,24 @@ spec:
   # when no webhook endpoint is available).
   postRenderers:
     - kustomize:
-        patchesJson6902:
+        patches:
           - target:
               kind: Deployment
               name: kyverno-admission-controller
-            patch:
-              - op: add
-                path: /spec/template/spec/containers/0/lifecycle
-                value:
-                  preStop:
-                    exec:
-                      command:
-                        - /bin/sh
-                        - -c
-                        - sleep 15
+            patch: |-
+              apiVersion: apps/v1
+              kind: Deployment
+              metadata:
+                name: kyverno-admission-controller
+              spec:
+                template:
+                  spec:
+                    containers:
+                      - name: kyverno
+                        lifecycle:
+                          preStop:
+                            exec:
+                              command:
+                                - /bin/sh
+                                - -c
+                                - sleep 15
