@@ -6,7 +6,6 @@
 #                   └─► cert-manager ──► cluster-issuers ──┬─► traefik
 #                                                          └───────────(gateway-api-crds)──┘
 #   storage ──► infra-database ──► infra-database-cluster
----
 apiVersion: kustomize.toolkit.fluxcd.io/v1
 kind: Kustomization
 metadata:
@@ -487,7 +486,7 @@ spec:
   dependsOn:
     - name: traefik
 ---
-# peerbanhelper — Wave 2 (fenio SQLite). Depends on traefik.
+# peerbanhelper — Wave 2 (fenio SQLite). Depends on traefik and qbittorrent-private.
 apiVersion: kustomize.toolkit.fluxcd.io/v1
 kind: Kustomization
 metadata:
@@ -505,6 +504,7 @@ spec:
   wait: true
   dependsOn:
     - name: traefik
+    - name: qbittorrent-private
 ---
 # openlist — Wave 2 (fenio SQLite). Depends on traefik.
 apiVersion: kustomize.toolkit.fluxcd.io/v1
@@ -635,7 +635,7 @@ spec:
     - name: storage
 ---
 # iyuu — Wave 4. Cross-seeding helper for qbt. Proxy node, PV/PVC media (hardlink
-# substrate). No SSO, no SOPS. Depends on traefik only — iyuu reads qbt configs
+# substrate). No SSO, no SOPS. Depends on traefik and qbittorrent-private.
 apiVersion: kustomize.toolkit.fluxcd.io/v1
 kind: Kustomization
 metadata:
@@ -653,12 +653,13 @@ spec:
   wait: true
   dependsOn:
     - name: traefik
-    - name: storage
+    - name: qbittorrent-private
 ---
 # moviepilot — Wave 4. Media automation. Proxy node, PV/PVC media (hardlink
 # substrate). Non-secret env in ConfigMap; secrets
 # (API_TOKEN/IYUU_SIGN/GITHUB_TOKEN) SOPS'd in moviepilot-secret.sops.yaml →
-# decryption: sops. Uses iyuu as AUTH_SITE → depends on iyuu.
+# decryption: sops. Depends on qbittorrent-private (qBittorrent Web API) and
+# emby (Emby Web API) for media management.
 apiVersion: kustomize.toolkit.fluxcd.io/v1
 kind: Kustomization
 metadata:
@@ -676,8 +677,8 @@ spec:
   wait: true
   dependsOn:
     - name: traefik
-    - name: iyuu
-    - name: storage
+    - name: qbittorrent-private
+    - name: emby
   decryption:
     provider: sops
     secretRef:

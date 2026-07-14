@@ -17,8 +17,14 @@ spec:
   releaseName: hapi-hub
   interval: 30m
   targetNamespace: hapi-hub
-  remediate:
-    retries: 3
+  install:
+    remediation:
+      retries: 3
+  upgrade:
+    remediation:
+      retries: 5
+      strategy: rollback
+      remediateLastFailure: true
   chart:
     spec:
       chart: app-template

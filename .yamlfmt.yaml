@@ -1,0 +1,16 @@
+# yamlfmt configuration
+# https://github.com/google/yamlfmt
+continue_on_error: true
+line_ending: lf
+exclude:
+  - "**/*.sops.yaml"
+  - "**/charts/**"
+formatter:
+  type: basic
+  indent: 2
+  line_ending: lf
+  retain_line_breaks: false
+  max_line_length: 0
+  eof_newline: true
+  trim_trailing_whitespace: true
+  pad_line_comments: 1

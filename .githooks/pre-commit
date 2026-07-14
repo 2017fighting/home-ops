@@ -1,0 +1,57 @@
+#!/bin/sh
+#
+# Pre-commit hook �� auto-format staged YAML files with yamlfmt
+#
+# This hook:
+# 1. Finds all staged YAML files (excluding SOPS-encrypted *.sops.yaml)
+# 2. Formats them using yamlfmt with .yamlfmt.yaml config
+# 3. Re-stages the formatted versions
+
+set -e
+
+# Locate yamlfmt binary
+yamlfmt_cmd=""
+for candidate in \
+    "$HOME/.local/share/mise/shims/yamlfmt" \
+    "$HOME/.local/share/mise/installs/yamlfmt/0.21.0/yamlfmt" \
+    "$HOME/go/bin/yamlfmt" \
+    "/usr/local/bin/yamlfmt" \
+    "$(command -v yamlfmt 2>/dev/null)"; do
+    if [ -n "$candidate" ] && [ -x "$candidate" ]; then
+        yamlfmt_cmd="$candidate"
+        break
+    fi
+done
+
+if [ -z "$yamlfmt_cmd" ]; then
+    echo "⚠️  yamlfmt not found — skipping YAML auto-format."
+    echo "   Install: go install github.com/google/yamlfmt/cmd/yamlfmt@latest"
+    exit 0
+fi
+
+# Get staged YAML files (added/modified/renamed), excluding SOPS-encrypted ones
+staged_files=$( \
+    git diff --cached --name-only --diff-filter=AMR \
+    | grep -E '\.(yaml|yml)$' \
+    | grep -E -v '\.sops\.ya?ml$' \
+    || true \
+)
+
+if [ -z "$staged_files" ]; then
+    exit 0
+fi
+
+# Format each file
+echo "$staged_files" | tr '\n' '\0' | xargs -0 "$yamlfmt_cmd" -conf .yamlfmt.yaml
+
+format_exit=$?
+if [ "$format_exit" -ne 0 ]; then
+    echo "❌ yamlfmt exited with code $format_exit — commit aborted."
+    echo "   Fix the errors above and re-stage."
+    exit 1
+fi
+
+# Re-stage formatted files
+echo "$staged_files" | tr '\n' '\0' | xargs -0 git add
+
+exit 0
