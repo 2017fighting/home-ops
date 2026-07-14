@@ -1,4 +1,3 @@
----
 # Kyverno — CNCF policy engine. Single replica (homelab scale). Admission
 # webhooks rewrite container image registries to Harbor proxy cache at
 # Pod creation time, managed by the ClusterPolicy in
@@ -27,7 +26,6 @@ spec:
   values:
     # Single replica is sufficient for homelab scale.
     replicaCount: 1
-
     # Only deploy core admission controller + background (needed for
     # ClusterPolicy reconciliation). Reports/cleanup skipped for resource savings.
     admissionController:
@@ -40,7 +38,6 @@ spec:
       enabled: true
     cleanupController:
       enabled: false
-
     # Resource limits for a 3-node homelab — keep it lean.
     resources:
       requests:
@@ -49,12 +46,10 @@ spec:
       limits:
         cpu: 500m
         memory: 512Mi
-
     # Security hardened
     podSecurityStandard: baseline
     podDisruptionBudget:
       enabled: false
-
     # Don't intercept critical system namespaces
     webhooks:
       namespaceSelector:
@@ -64,4 +59,24 @@ spec:
             values:
               - kube-system
               - kyverno
+  # Inject preStop sleep so Kyverno keeps serving the webhook during rolling
+  # updates until the replacement pod is ready and registered. Prevents pods
+  # from being created without the registry rewrite mutation (race condition
+  # when no webhook endpoint is available).
+  postRenderers:
+    - kustomize:
+        patchesJson6902:
+          - target:
+              kind: Deployment
+              name: kyverno-admission-controller
+            patch:
+              - op: add
+                path: /spec/template/spec/containers/0/lifecycle
+                value:
+                  preStop:
+                    exec:
+                      command:
+                        - /bin/sh
+                        - -c
+                        - sleep 15
               - flux-system
