@@ -1,4 +1,3 @@
----
 # ClusterPolicy: registry-proxy-cache
 #
 # Mutating admission webhook that transparently rewrites container image
@@ -7,7 +6,7 @@
 # in every HelmRelease's image.repository field.
 #
 # Rules:
-#   1. docker-hub   — images without explicit registry or with docker.io/ prefix
+#   1. docker-hub   — images with docker.io/, registry-1.docker.io/, or no explicit registry
 #   2. ghcr         — images starting with ghcr.io/  (excludes headlamp namespace)
 #   3. k8s-registry — images starting with registry.k8s.io/
 #   4. quay         — images starting with quay.io/
@@ -23,8 +22,8 @@ spec:
   rules:
     # ─���───────��────────────────────────────────────────────
     # Rule 1: Docker Hub → harbor dockerio
-    # Matches any image that isn't already proxied and
-    # doesn't belong to another known registry.
+    # Matches docker.io/, registry-1.docker.io/, or bare images
+    # (no explicit registry). Already-proxied images are excluded.
     # ──────────────────────────────────────────────────────
     - name: docker-hub
       match:
@@ -37,7 +36,20 @@ spec:
           - list: "request.object.spec.containers[]"
             preconditions:
               all:
+                - key: "{{ contains(element.image, 'registry-1.docker.io/') }}"
+                  operator: Equals
+                  value: true
+            patchesJson6902: |-
+              - op: replace
+                path: "/spec/containers/{{elementIndex}}/image"
+                value: "harbor.example.com:8443/dockerio/{{ trim_prefix(element.image, 'registry-1.docker.io/') }}"
+          - list: "request.object.spec.containers[]"
+            preconditions:
+              all:
                 - key: "{{ contains(element.image, 'harbor.example.com:8443') }}"
+                  operator: Equals
+                  value: false
+                - key: "{{ contains(element.image, 'registry-1.docker.io/') }}"
                   operator: Equals
                   value: false
                 - key: "{{ contains(element.image, 'ghcr.io/') }}"
@@ -56,7 +68,20 @@ spec:
           - list: "request.object.spec.initContainers[]"
             preconditions:
               all:
+                - key: "{{ contains(element.image, 'registry-1.docker.io/') }}"
+                  operator: Equals
+                  value: true
+            patchesJson6902: |-
+              - op: replace
+                path: "/spec/initContainers/{{elementIndex}}/image"
+                value: "harbor.example.com:8443/dockerio/{{ trim_prefix(element.image, 'registry-1.docker.io/') }}"
+          - list: "request.object.spec.initContainers[]"
+            preconditions:
+              all:
                 - key: "{{ contains(element.image, 'harbor.example.com:8443') }}"
+                  operator: Equals
+                  value: false
+                - key: "{{ contains(element.image, 'registry-1.docker.io/') }}"
                   operator: Equals
                   value: false
                 - key: "{{ contains(element.image, 'ghcr.io/') }}"
@@ -72,7 +97,6 @@ spec:
               - op: replace
                 path: "/spec/initContainers/{{elementIndex}}/image"
                 value: "harbor.example.com:8443/dockerio/{{ trim_prefix(element.image, 'docker.io/') }}"
-
     # ──────────────────────────────────────────────────────
     # Rule 2: GHCR → harbor ghcr
     # Excludes headlamp namespace because Harbor's ghcr proxy
@@ -117,7 +141,6 @@ spec:
               - op: replace
                 path: "/spec/initContainers/{{elementIndex}}/image"
                 value: "harbor.example.com:8443/ghcr/{{ trim_prefix(element.image, 'ghcr.io/') }}"
-
     # ──────────────────────────────────────────────────────
     # Rule 3: registry.k8s.io �� harbor k8s
     # Used by snapshot-controller and other k8s SIG components.
@@ -156,7 +179,6 @@ spec:
               - op: replace
                 path: "/spec/initContainers/{{elementIndex}}/image"
                 value: "harbor.example.com:8443/k8s/{{ trim_prefix(element.image, 'registry.k8s.io/') }}"
-
     # ──────────────────────────────────────────────────────
     # Rule 4: quay.io → harbor quay
     # Used by cert-manager and its sub-components.
