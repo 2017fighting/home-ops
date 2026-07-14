@@ -281,7 +281,7 @@ data:
 
           - client_id: 'movipilot'
             client_name: 'MoviePilot'
-            client_secret: '$pbkdf2-sha512$310000$P/vF+VE9gh+5kkLPaNYv+A==$yXVYOi0cTOmp0xVTes5yGj4QzU9y/ZU/sWqtL37HydMMCJOW9BlIjaYR5Smxg7NHRGzAXjcysQFx8aTB0Ew0vQ=='
+            client_secret: '$pbkdf2-sha512$310000$QGm1C7TEpQe6mvVtFsj4qA$2g55lCobJ9cF9p1mI2h8ICEC0Lfbfnrofo2XHKoycBwWqELCw6UG8uVw3eFEgTJ9Bg6sq1hzjQPpTfGS.cuFSw'
             public: false
             authorization_policy: 'two_factor'
             redirect_uris:

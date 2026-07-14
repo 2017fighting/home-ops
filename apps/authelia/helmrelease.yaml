@@ -28,9 +28,12 @@ spec:
       nodeSelector:
         proxy: "true"
         priority: "normal"
+      # Don't run as root — Authelia's entrypoint tries to chown /config/* which
+      # fails on read-only ConfigMap mounts. The authelia image's default user
+      # (uid 1000) can read ConfigMaps just fine.
       securityContext:
-        runAsUser: 0
-        runAsGroup: 0
+        runAsUser: 1000
+        runAsGroup: 1000
     controllers:
       authelia:
         strategy: RollingUpdate
