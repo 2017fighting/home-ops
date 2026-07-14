@@ -18,7 +18,7 @@ kind: ClusterPolicy
 metadata:
   name: registry-proxy-cache
 spec:
-  webhookTimeoutSeconds: 30
+  webhookTimeoutSeconds: 10
   rules:
     # ─���───────��────────────────────────────────────────────
     # Rule 1: Docker Hub → harbor dockerio
@@ -36,20 +36,7 @@ spec:
           - list: "request.object.spec.containers[]"
             preconditions:
               all:
-                - key: "{{ contains(element.image, 'registry-1.docker.io/') }}"
-                  operator: Equals
-                  value: true
-            patchesJson6902: |-
-              - op: replace
-                path: "/spec/containers/{{elementIndex}}/image"
-                value: "harbor.example.com:8443/dockerio/{{ trim_prefix(element.image, 'registry-1.docker.io/') }}"
-          - list: "request.object.spec.containers[]"
-            preconditions:
-              all:
                 - key: "{{ contains(element.image, 'harbor.example.com:8443') }}"
-                  operator: Equals
-                  value: false
-                - key: "{{ contains(element.image, 'registry-1.docker.io/') }}"
                   operator: Equals
                   value: false
                 - key: "{{ contains(element.image, 'ghcr.io/') }}"
@@ -64,24 +51,11 @@ spec:
             patchesJson6902: |-
               - op: replace
                 path: "/spec/containers/{{elementIndex}}/image"
-                value: "harbor.example.com:8443/dockerio/{{ trim_prefix(element.image, 'docker.io/') }}"
-          - list: "request.object.spec.initContainers[]"
-            preconditions:
-              all:
-                - key: "{{ contains(element.image, 'registry-1.docker.io/') }}"
-                  operator: Equals
-                  value: true
-            patchesJson6902: |-
-              - op: replace
-                path: "/spec/initContainers/{{elementIndex}}/image"
-                value: "harbor.example.com:8443/dockerio/{{ trim_prefix(element.image, 'registry-1.docker.io/') }}"
+                value: "harbor.example.com:8443/dockerio/{{ trim_prefix(trim_prefix(element.image, 'registry-1.docker.io/'), 'docker.io/') }}"
           - list: "request.object.spec.initContainers[]"
             preconditions:
               all:
                 - key: "{{ contains(element.image, 'harbor.example.com:8443') }}"
-                  operator: Equals
-                  value: false
-                - key: "{{ contains(element.image, 'registry-1.docker.io/') }}"
                   operator: Equals
                   value: false
                 - key: "{{ contains(element.image, 'ghcr.io/') }}"
@@ -96,7 +70,7 @@ spec:
             patchesJson6902: |-
               - op: replace
                 path: "/spec/initContainers/{{elementIndex}}/image"
-                value: "harbor.example.com:8443/dockerio/{{ trim_prefix(element.image, 'docker.io/') }}"
+                value: "harbor.example.com:8443/dockerio/{{ trim_prefix(trim_prefix(element.image, 'registry-1.docker.io/'), 'docker.io/') }}"
     # ──────────────────────────────────────────────────────
     # Rule 2: GHCR → harbor ghcr
     # Excludes headlamp namespace because Harbor's ghcr proxy
@@ -121,7 +95,7 @@ spec:
                 - key: "{{ contains(element.image, 'harbor.example.com:8443') }}"
                   operator: Equals
                   value: false
-                - key: "{{ contains(element.image, 'ghcr.io/') }}"
+                - key: "{{ starts_with(element.image, 'ghcr.io/') }}"
                   operator: Equals
                   value: true
             patchesJson6902: |-
@@ -134,7 +108,7 @@ spec:
                 - key: "{{ contains(element.image, 'harbor.example.com:8443') }}"
                   operator: Equals
                   value: false
-                - key: "{{ contains(element.image, 'ghcr.io/') }}"
+                - key: "{{ starts_with(element.image, 'ghcr.io/') }}"
                   operator: Equals
                   value: true
             patchesJson6902: |-
@@ -159,7 +133,7 @@ spec:
                 - key: "{{ contains(element.image, 'harbor.example.com:8443') }}"
                   operator: Equals
                   value: false
-                - key: "{{ contains(element.image, 'registry.k8s.io/') }}"
+                - key: "{{ starts_with(element.image, 'registry.k8s.io/') }}"
                   operator: Equals
                   value: true
             patchesJson6902: |-
@@ -172,7 +146,7 @@ spec:
                 - key: "{{ contains(element.image, 'harbor.example.com:8443') }}"
                   operator: Equals
                   value: false
-                - key: "{{ contains(element.image, 'registry.k8s.io/') }}"
+                - key: "{{ starts_with(element.image, 'registry.k8s.io/') }}"
                   operator: Equals
                   value: true
             patchesJson6902: |-
@@ -197,7 +171,7 @@ spec:
                 - key: "{{ contains(element.image, 'harbor.example.com:8443') }}"
                   operator: Equals
                   value: false
-                - key: "{{ contains(element.image, 'quay.io/') }}"
+                - key: "{{ starts_with(element.image, 'quay.io/') }}"
                   operator: Equals
                   value: true
             patchesJson6902: |-
@@ -210,7 +184,7 @@ spec:
                 - key: "{{ contains(element.image, 'harbor.example.com:8443') }}"
                   operator: Equals
                   value: false
-                - key: "{{ contains(element.image, 'quay.io/') }}"
+                - key: "{{ starts_with(element.image, 'quay.io/') }}"
                   operator: Equals
                   value: true
             patchesJson6902: |-
