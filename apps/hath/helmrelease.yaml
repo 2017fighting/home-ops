@@ -8,8 +8,7 @@
 #
 # Scheduling: no-proxy node (home-cp-2, .12). cp-2 is tainted proxy=false:NoSchedule
 # → toleration required. cp-2 is LAN-unreachable for ingress (l2-policy), so inbound
-# 44388 is NOT NodePort here (unlike the old cluster): it's a Cilium L4 LB
-# (192.168.9.65), announced from cp-0/cp-1, that forwards to the pod on cp-2.
+# 44388 uses hostNetwork to bind directly to the node IP.
 #
 # Storage: cache → NFS (zero-copy, live 512 GiB CDN cache). download / data /
 # log / tmp → PVC (truenas-nfs-retain, 200 GiB, data pre-copied from NFS).
@@ -33,6 +32,7 @@ spec:
         namespace: flux-system
   values:
     defaultPodOptions:
+      hostNetwork: true
       nodeSelector:
         proxy: "false"
         priority: "low"
@@ -95,16 +95,6 @@ spec:
                 enabled: false
               startup:
                 enabled: false
-    service:
-      main:
-        controller: main
-        type: LoadBalancer
-        loadBalancerIP: 192.168.9.66
-        ports:
-          p2p:
-            port: 44388
-            targetPort: 44388
-            protocol: TCP
     persistence:
       # cache stays on NFS — live 512 GiB CDN cache, zero-copy mount.
       cache:
