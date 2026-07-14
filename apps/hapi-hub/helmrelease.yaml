@@ -1,4 +1,3 @@
----
 # Wave 2 migration from homelab-ops/apps/hapi-hub. Self-hosted hub (user's app).
 # Image ghcr.io/2017fighting/hapi-hub -> Harbor `ghcr` proxy. Pinned to the `-pg`
 # variant (0.20.2-pg.4, from the ~/clone/hapi PG branch): the hub now persists
@@ -18,6 +17,8 @@ spec:
   releaseName: hapi-hub
   interval: 30m
   targetNamespace: hapi-hub
+  remediate:
+    retries: 3
   chart:
     spec:
       chart: app-template

@@ -1,4 +1,3 @@
----
 # Wave 1 migration from homelab-ops/apps/byparr. Stateless proxy-bypass service.
 # Image ghcr.io/thephaseless/byparr -> Harbor `ghcr` proxy.
 apiVersion: helm.toolkit.fluxcd.io/v2
@@ -10,6 +9,8 @@ spec:
   releaseName: byparr
   interval: 30m
   targetNamespace: byparr
+  remediate:
+    retries: 3
   chart:
     spec:
       chart: app-template

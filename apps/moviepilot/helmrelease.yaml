@@ -13,6 +13,8 @@ spec:
   interval: 30m
   timeout: 15m # outlasts the 10m startup probe (cloak browser cache + first boot)
   targetNamespace: moviepilot
+  remediate:
+    retries: 3
   chart:
     spec:
       chart: app-template

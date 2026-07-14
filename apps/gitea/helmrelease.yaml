@@ -1,4 +1,3 @@
----
 # Wave 3 migration from homelab-ops/apps/gitea. Git server.
 # Image docker.io/gitea/gitea -> Harbor `dockerio` proxy-cache.
 # DB: cnpg postgres (pg-gitea) — GITEA__database__* here in the configmap,
@@ -17,6 +16,8 @@ spec:
   releaseName: gitea
   interval: 30m
   targetNamespace: gitea
+  remediate:
+    retries: 3
   chart:
     spec:
       chart: app-template

@@ -1,4 +1,3 @@
----
 # Wave 6 (GPU) migration from homelab-ops/apps/immich. Photo server + CUDA ML.
 # server (immich-server) + machine-learning (immich-machine-learning:release-cuda
 # on the Tesla P4). Both on cp-1 (gpu node) — the server is co-located with ML
@@ -16,6 +15,8 @@ spec:
   interval: 30m
   timeout: 15m
   targetNamespace: immich
+  remediate:
+    retries: 3
   chart:
     spec:
       chart: app-template
@@ -27,7 +28,7 @@ spec:
   values:
     defaultPodOptions:
       nodeSelector:
-        gpu: "true"   # cp-1; ML needs the P4
+        gpu: "true" # cp-1; ML needs the P4
     controllers:
       main:
         type: deployment
@@ -41,9 +42,9 @@ spec:
               - configMapRef:
                   name: immich-env
               - secretRef:
-                  name: immich-secret   # DB_PASSWORD
+                  name: immich-secret # DB_PASSWORD
               - secretRef:
-                  name: immich-redis-secret   # REDIS_PASSWORD (shared Valkey auth)
+                  name: immich-redis-secret # REDIS_PASSWORD (shared Valkey auth)
             probes:
               liveness:
                 enabled: true
@@ -85,7 +86,7 @@ spec:
                   name: immich-env
             resources:
               limits:
-                nvidia.com/gpu: 1   # CUDA 12; time-sliced x4 by gpu-operator
+                nvidia.com/gpu: 1 # CUDA 12; time-sliced x4 by gpu-operator
                 memory: 4Gi
     service:
       main:
@@ -111,7 +112,7 @@ spec:
         type: persistentVolumeClaim
         accessMode: ReadWriteOnce
         storageClass: truenas-nfs-retain
-        size: 200Gi   # TODO size to your photo library
+        size: 200Gi # TODO size to your photo library
         advancedMounts:
           main:
             app:
