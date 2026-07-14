@@ -612,33 +612,6 @@ spec:
     secretRef:
       name: sops-age
 ---
-# qbittorrent — Wave 4 (media pipeline). BT client; hub of the hardlink set
-# (shares data/media with moviepilot/mdcng/iyuu). no-proxy (cp-2), hostNetwork
-# restored (2026-07-11): the router's natmap BT port is STUN-assigned and dynamic,
-# so a fixed-port LB can't follow it. Web UI via HTTPRoute on the shared traefik web
-# LB; BT P2P binds the dynamic port directly on cp-2's host IP. natmap port-sync via
-# the 272567571/sidecar image (reads router API, verified). PV/PVC media
-# (hardlink substrate on truenas-nfs-retain). The sidecar HTTPRoute uses authelia forward-auth →
-# depends on authelia. No SOPS.
-apiVersion: kustomize.toolkit.fluxcd.io/v1
-kind: Kustomization
-metadata:
-  name: qbittorrent
-  namespace: flux-system
-spec:
-  path: ./apps/qbittorrent
-  sourceRef:
-    kind: GitRepository
-    name: flux-system
-  interval: 1h
-  retryInterval: 10s
-  timeout: 5m
-  prune: true
-  wait: true
-  dependsOn:
-    - name: traefik
-    - name: storage
----
 # qbittorrent-private — Wave 4. Private BT client; mirror of the public qbt app
 # (webui 8082, hostNetwork on cp-2, NATMAP_INSTANCE=qb-private). Same
 # no-proxy/hostNetwork/natmap-sidecar pattern. PV/PVC media.

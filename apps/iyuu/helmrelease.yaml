@@ -103,15 +103,6 @@ spec:
             claimName: media
         globalMounts:
           - path: /media
-      qbittorrent-config:
-        # cross-mount qbt configs (RO by app convention) for cross-seeding
-        type: nfs
-        server: truenas.example.com
-        path: /mnt/nova/important/app/config
-        globalMounts:
-          - path: /opt/qbittorrent-config
-            subPath: qbittorrent
-            readOnly: true
       qbittorrent-private-config:
         type: nfs
         server: truenas.example.com
