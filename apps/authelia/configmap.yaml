@@ -290,7 +290,7 @@ data:
               - 'openid'
               - 'profile'
               - 'email'
-            token_endpoint_auth_method: 'client_secret_basic'
+            token_endpoint_auth_method: 'client_secret_post'
   users_database.yml: |-
     ---
     users:
