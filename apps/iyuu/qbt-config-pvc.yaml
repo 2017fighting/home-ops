@@ -8,7 +8,7 @@ metadata:
   name: qbt-config
   namespace: iyuu
 spec:
-  accessModes: [ReadWriteOnce]
+  accessModes: [ReadWriteMany]
   storageClassName: truenas-nfs-retain
   resources:
     requests:
