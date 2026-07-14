@@ -50,7 +50,7 @@ spec:
           app:
             image:
               repository: linuxserver/qbittorrent
-              tag: 4.6.5-libtorrentv1
+              tag: 5.2.0-libtorrentv1
               pullPolicy: IfNotPresent
             env:
               PUID: "1000"
