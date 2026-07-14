@@ -5,3 +5,4 @@ resources:
   - helmrelease.yaml
   - httproute.yaml
   - qbt-config-pvc.yaml
+  - backup-cronjob.yaml

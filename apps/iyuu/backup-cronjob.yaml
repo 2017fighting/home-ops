@@ -1,11 +1,11 @@
-# Daily rsync of qbt-private config backup to PVC (backed by TrueNAS NFS).
+# Daily rsync of qbt-private config backup to shared PVC for IYUU reads.
 # Source: cp-2 local SSD (/var/qbittorrent-private)
-# Target PVC: qbt-config (mounts /mnt/nova/important/app/config from TrueNAS)
+# Target PVC: qbt-config (shared with IYUU in the iyuu namespace)
 apiVersion: batch/v1
 kind: CronJob
 metadata:
   name: config-backup
-  namespace: qbittorrent-private
+  namespace: iyuu
 spec:
   schedule: "0 6 * * *"
   concurrencyPolicy: Forbid
