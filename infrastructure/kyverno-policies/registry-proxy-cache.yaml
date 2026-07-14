@@ -10,6 +10,7 @@
 #   2. ghcr         — images starting with ghcr.io/  (excludes headlamp namespace)
 #   3. k8s-registry — images starting with registry.k8s.io/
 #   4. quay         — images starting with quay.io/
+#   5. nvcr         — images starting with nvcr.io/
 #
 # Each rule processes both spec.containers[] and spec.initContainers[] via
 # foreach + patchesJson6902.
@@ -42,6 +43,9 @@ spec:
                 - key: "{{ contains(element.image, 'ghcr.io/') }}"
                   operator: Equals
                   value: false
+                - key: "{{ contains(element.image, 'nvcr.io/') }}"
+                  operator: Equals
+                  value: false
                 - key: "{{ contains(element.image, 'quay.io/') }}"
                   operator: Equals
                   value: false
@@ -59,6 +63,9 @@ spec:
                   operator: Equals
                   value: false
                 - key: "{{ contains(element.image, 'ghcr.io/') }}"
+                  operator: Equals
+                  value: false
+                - key: "{{ contains(element.image, 'nvcr.io/') }}"
                   operator: Equals
                   value: false
                 - key: "{{ contains(element.image, 'quay.io/') }}"
@@ -191,3 +198,41 @@ spec:
               - op: replace
                 path: "/spec/initContainers/{{elementIndex}}/image"
                 value: "harbor.example.com:8443/quay/{{ trim_prefix(element.image, 'quay.io/') }}"
+    # ──────────────────────────────────────────────────────
+    # Rule 5: nvcr.io → harbor nvcrio
+    # Used by GPU Operator and other NVIDIA containers.
+    # ──────────────────────────────────────────────────────
+    - name: nvcr
+      match:
+        any:
+          - resources:
+              kinds:
+                - Pod
+      mutate:
+        foreach:
+          - list: "request.object.spec.containers[]"
+            preconditions:
+              all:
+                - key: "{{ contains(element.image, 'harbor.example.com:8443') }}"
+                  operator: Equals
+                  value: false
+                - key: "{{ starts_with(element.image, 'nvcr.io/') }}"
+                  operator: Equals
+                  value: true
+            patchesJson6902: |-
+              - op: replace
+                path: "/spec/containers/{{elementIndex}}/image"
+                value: "harbor.example.com:8443/nvcrio/{{ trim_prefix(element.image, 'nvcr.io/') }}"
+          - list: "request.object.spec.initContainers[]"
+            preconditions:
+              all:
+                - key: "{{ contains(element.image, 'harbor.example.com:8443') }}"
+                  operator: Equals
+                  value: false
+                - key: "{{ starts_with(element.image, 'nvcr.io/') }}"
+                  operator: Equals
+                  value: true
+            patchesJson6902: |-
+              - op: replace
+                path: "/spec/initContainers/{{elementIndex}}/image"
+                value: "harbor.example.com:8443/nvcrio/{{ trim_prefix(element.image, 'nvcr.io/') }}"
