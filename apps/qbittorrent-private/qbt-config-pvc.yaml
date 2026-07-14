@@ -1,0 +1,15 @@
+# Dynamic PVC for qbittorrent-private config backup target.
+# The config-backup cronjob copies qbt config from hostPath here daily.
+# Provisioned by truenas-nfs-retain via TrueNAS CSI.
+# No seed needed — the first cronjob run populates this PVC.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: qbt-config
+  namespace: qbittorrent-private
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: truenas-nfs-retain
+  resources:
+    requests:
+      storage: 5Gi

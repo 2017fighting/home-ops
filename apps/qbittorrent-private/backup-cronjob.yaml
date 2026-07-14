@@ -1,7 +1,6 @@
----
-# Daily rsync of qbt-private config back to TrueNAS NFS for backup.
+# Daily rsync of qbt-private config backup to PVC (backed by TrueNAS NFS).
 # Source: cp-2 local SSD (/var/qbittorrent-private)
-# Target: TrueNAS NFS (/mnt/nova/important/app/config/qbittorrent-private)
+# Target PVC: qbt-config (mounts /mnt/nova/important/app/config from TrueNAS)
 apiVersion: batch/v1
 kind: CronJob
 metadata:
@@ -48,6 +47,5 @@ spec:
                 path: /var/qbittorrent-private
                 type: Directory
             - name: target
-              nfs:
-                server: truenas.example.com
-                path: /mnt/nova/important/app/config
+              persistentVolumeClaim:
+                claimName: qbt-config

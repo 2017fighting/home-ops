@@ -1,0 +1,15 @@
+# Dynamic PVC for qbittorrent-private config data in the iyuu namespace.
+# IYUU mounts this read-only to read qbt config for cross-seed.
+# Provisioned by truenas-nfs-retain via TrueNAS CSI.
+# Seed with old data via apps/iyuu/qbt-config-copy-job.yaml before IYUU relies on it.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: qbt-config
+  namespace: iyuu
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: truenas-nfs-retain
+  resources:
+    requests:
+      storage: 5Gi

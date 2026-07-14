@@ -1,4 +1,3 @@
----
 # Wave 4 migration from homelab-ops/apps/iyuu. Cross-seeding tool (qbt helper).
 # Proxy node. PV/PVC media (hardlink substrate). Cross-mounts both qbt
 # config dirs read-only so its cross-seed logic sees the same qbt state as on
@@ -104,9 +103,10 @@ spec:
         globalMounts:
           - path: /media
       qbittorrent-private-config:
-        type: nfs
-        server: truenas.example.com
-        path: /mnt/nova/important/app/config
+        type: custom
+        volumeSpec:
+          persistentVolumeClaim:
+            claimName: qbt-config
         globalMounts:
           - path: /opt/qbittorrent-private-config
             subPath: qbittorrent-private
