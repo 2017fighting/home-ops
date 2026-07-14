@@ -25,15 +25,15 @@ spec:
             claimName: qbt-config
       containers:
         - name: copy
-          image: busybox:1.36
+          image: library/busybox:latest
           command:
             - sh
             - -c
             - |
-              echo "[$(date)] Starting copy from old NFS path to PVC..."
-              cp -av /old-data/. /new-data/
+              echo "[$(date)] Copying old NFS data to PVC via tar pipe..."
+              tar cf - -C /old-data . 2>/dev/null | tar xf - -C /new-data
               echo "[$(date)] Copy complete."
-              echo "Files in PVC:"
+              echo "Files in PVC: $(find /new-data -type f | wc -l)"
               find /new-data -type f | head -20
           volumeMounts:
             - name: old-data
