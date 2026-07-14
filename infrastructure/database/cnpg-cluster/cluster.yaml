@@ -17,7 +17,7 @@ spec:
               - key: proxy
                 operator: In
                 values: ["true"]
-  imageName: "272567571/cnpg-postgres-vectorchord:17-minimal-bookworm-vc0.4.3"
+  imageName: "harbor.example.com:8443/dockerio/272567571/cnpg-postgres-vectorchord:17-minimal-bookworm-vc0.4.3"
   # The vectorchord image's postgres user is uid=26 (matches cnpg default) but
   # gid=999 (cnpg defaults postgresGID to 26). Without this override the initdb
   # data-directory ownership check fails on NFS-backed PVCs. Verified via
