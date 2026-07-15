@@ -1,0 +1,12 @@
+---
+# k8tz OCI chart mirror. HelmRelease uses this as sourceRef for the
+# admission webhook that injects timezone (Asia/Shanghai) into pods.
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: HelmRepository
+metadata:
+  name: k8tz
+  namespace: flux-system
+spec:
+  interval: 10m
+  type: oci
+  url: oci://ghcr.io/home-operations/charts-mirror/k8tz

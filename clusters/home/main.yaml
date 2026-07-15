@@ -3,8 +3,8 @@
 # pulls CRDs from the upstream gateway-api GitRepository.
 #
 #   infra-sources ──┬─► gateway-api-crds ──┐
-#                   └─► cert-manager ──► cluster-issuers ──┬─► traefik
-#                                                          └───────────(gateway-api-crds)──┘
+#                   ├─► cert-manager ──► cluster-issuers ──┬─► traefik
+#                   ├─► k8tz                                └───────(gateway-api-crds)──┘
 #   storage ──► infra-database ──► infra-database-cluster
 apiVersion: kustomize.toolkit.fluxcd.io/v1
 kind: Kustomization
@@ -130,6 +130,29 @@ spec:
   prune: true
   dependsOn:
     - name: cert-manager
+---
+# k8tz — Timezone injection admission webhook. Mutates every Pod at
+# creation time to set TZ=Asia/Shanghai (CronJobs too, via
+# cronJobTimeZone: true). Self-signed webhook cert via cert-manager.
+# Depends on cert-manager (ClusterIssuer CRD) and infra-sources (chart).
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: k8tz
+  namespace: flux-system
+spec:
+  path: ./infrastructure/k8tz
+  sourceRef:
+    kind: GitRepository
+    name: flux-system
+  interval: 1h
+  retryInterval: 10s
+  timeout: 5m
+  prune: true
+  wait: true
+  dependsOn:
+    - name: cert-manager
+    - name: infra-sources
 ---
 apiVersion: kustomize.toolkit.fluxcd.io/v1
 kind: Kustomization

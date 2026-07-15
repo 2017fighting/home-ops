@@ -1,0 +1,9 @@
+# Self-signed ClusterIssuer for k8tz webhook certificate. cert-manager
+# provisions the serving cert for the MutatingWebhookConfiguration so
+# k8tz can inject timezone on pod creation.
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: k8tz-webhook-issuer
+spec:
+  selfSigned: {}
