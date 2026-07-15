@@ -84,3 +84,7 @@ spec:
         login: true
         passwordSecret:
           name: openlist-role-password
+      - name: grafana
+        login: true
+        passwordSecret:
+          name: grafana-role-password
