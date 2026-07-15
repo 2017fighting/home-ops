@@ -2,6 +2,8 @@
 # k8tz — Timezone injection admission webhook. Mutates every Pod at
 # creation time to set TZ=Asia/Shanghai (also applies to CronJobs via
 # cronJobTimeZone: true). Uses cert-manager for the webhook TLS.
+# The self-signed ClusterIssuer (k8tz-webhook-issuer) lives in
+# infrastructure/cluster-issuers so it exists before this HelmRelease.
 #
 # Uses chartRef (not chart.spec.sourceRef) because the chart is served
 # as an OCIRepository with a helm chart layerSelector.
@@ -27,4 +29,7 @@ spec:
     cronJobTimeZone: true
     webhook:
       certManager:
-        enabled: false
+        enabled: true
+        issuerRef:
+          name: k8tz-webhook-issuer
+          kind: ClusterIssuer
