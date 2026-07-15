@@ -31,3 +31,5 @@ resources:
   - pg-moviepilot.yaml
   - role-password-openlist.sops.yaml
   - pg-openlist.yaml
+  - role-password-grafana.sops.yaml
+  - pg-grafana.yaml
