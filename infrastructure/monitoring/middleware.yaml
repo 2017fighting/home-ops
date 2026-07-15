@@ -1,0 +1,18 @@
+# Local copy of the authelia forward-auth Middleware for the monitoring namespace.
+# Gateway API HTTPRoute ExtensionRef cannot reference a Middleware cross-namespace,
+# so each namespace that uses Authelia SSO needs its own copy.
+# See infrastructure/components/authelia-forward-auth/ for the shared component.
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: authelia-forward-auth
+  namespace: monitoring
+spec:
+  forwardAuth:
+    address: http://authelia.authelia.svc:9091/api/authz/forward-auth?authelia_url=https%3A%2F%2Fauthelia.example.com%2F
+    trustForwardHeader: true
+    authResponseHeaders:
+      - Remote-User
+      - Remote-Groups
+      - Remote-Email
+      - Remote-Name

@@ -1,11 +1,9 @@
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
-namespace: monitoring
 resources:
   - namespace.yaml
   - grafana-admin-secret.sops.yaml
   - grafana-db-secret.sops.yaml
   - helmrelease.yaml
   - httproute.yaml
-components:
-  - ../components/authelia-forward-auth
+  - middleware.yaml
