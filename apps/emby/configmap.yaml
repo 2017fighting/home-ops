@@ -10,8 +10,8 @@ metadata:
   name: emby-env
   namespace: emby
 data:
-  PUID: "1000"   # match the media dataset owner (hardlink substrate)
-  PGID: "1500"   # match the media dataset group so qbt/emby/moviepilot hardlink
+  PUID: "1000" # match the media dataset owner (hardlink substrate)
+  PGID: "1500" # match the media dataset group so qbt/emby/moviepilot hardlink
   TZ: Asia/Shanghai
   DOCKER_MODS: "272567571/mods:emby-crack|272567571/mods:emby-trailer-preview"
   EMBY_CRACK_URL: "https://embycrack.example.com"

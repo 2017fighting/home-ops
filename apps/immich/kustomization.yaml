@@ -4,7 +4,7 @@ kind: Kustomization
 resources:
   - namespace.yaml
   - configmap.yaml
-  - immich-secret.sops.yaml   # create from immich-secret.sops.yaml.example (sops)
+  - immich-secret.sops.yaml # create from immich-secret.sops.yaml.example (sops)
   - immich-redis-secret.sops.yaml
   - helmrelease.yaml
   - httproute.yaml

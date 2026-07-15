@@ -154,12 +154,12 @@ metadata:
   namespace: truenas-csi
 data:
   truenasURL: "wss://truenas.example.com/api/current"
-  truenasInsecure: "true"  # Set to "true" for self-signed certificates, "false" or remove for valid certs
+  truenasInsecure: "true" # Set to "true" for self-signed certificates, "false" or remove for valid certs
   defaultPool: "nova"
   nfsServer: "truenas.example.com"
-  iscsiPortal: "192.168.9.163:3260"  # TrueNAS LAN IP, NOT hostname: the node plugin finds the /dev/disk/by-path device by matching the portal string, and that link is keyed by resolved IP (ip-192.168.9.163:3260-iscsi-…). A hostname portal makes the driver look for ip-<host>:… which never exists -> "failed to find device path".
-  nvmeofPortal: "truenas.example.com:4420"  # Optional: NVMe-oF portal; auto-derived from truenasURL host if omitted
-  iscsiIQNBase: "iqn.2005-10.org.freenas.ctl"  # TrueNAS SCALE default target IQN prefix (NOT the driver's iqn.2000-01.io.truenas default)
+  iscsiPortal: "192.168.9.163:3260" # TrueNAS LAN IP, NOT hostname: the node plugin finds the /dev/disk/by-path device by matching the portal string, and that link is keyed by resolved IP (ip-192.168.9.163:3260-iscsi-…). A hostname portal makes the driver look for ip-<host>:… which never exists -> "failed to find device path".
+  nvmeofPortal: "truenas.example.com:4420" # Optional: NVMe-oF portal; auto-derived from truenasURL host if omitted
+  iscsiIQNBase: "iqn.2005-10.org.freenas.ctl" # TrueNAS SCALE default target IQN prefix (NOT the driver's iqn.2000-01.io.truenas default)
 
 ---
 # Controller Deployment
@@ -321,7 +321,7 @@ spec:
           volumeMounts:
             - name: socket-dir
               mountPath: /csi
-              
+
         # Liveness Probe
         - name: liveness-probe
           image: registry.k8s.io/sig-storage/livenessprobe:v2.18.0
@@ -367,7 +367,12 @@ spec:
           lifecycle:
             postStart:
               exec:
-                command: ["/bin/sh", "-c", "mkdir -p /run/lock/iscsi && mv /usr/sbin/iscsiadm /usr/sbin/iscsiadm.orig 2>/dev/null; printf '#!/bin/sh\\nnsenter --mount=/host/proc/1/ns/mnt -- /usr/local/sbin/iscsiadm \"$@\"\\n' > /usr/sbin/iscsiadm && chmod +x /usr/sbin/iscsiadm; modprobe nvme_tcp 2>/dev/null; modprobe nvme_fabrics 2>/dev/null"]
+                command:
+                  [
+                    "/bin/sh",
+                    "-c",
+                    "mkdir -p /run/lock/iscsi && mv /usr/sbin/iscsiadm /usr/sbin/iscsiadm.orig 2>/dev/null; printf '#!/bin/sh\\nnsenter --mount=/host/proc/1/ns/mnt -- /usr/local/sbin/iscsiadm \"$@\"\\n' > /usr/sbin/iscsiadm && chmod +x /usr/sbin/iscsiadm; modprobe nvme_tcp 2>/dev/null; modprobe nvme_fabrics 2>/dev/null"
+                  ]
           securityContext:
             privileged: true
           args:
@@ -479,7 +484,7 @@ spec:
               mountPath: /csi
             - name: registration-dir
               mountPath: /registration
-              
+
         # Liveness Probe
         - name: liveness-probe
           image: registry.k8s.io/sig-storage/livenessprobe:v2.18.0

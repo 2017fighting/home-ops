@@ -16,6 +16,6 @@ data:
   DB_VECTOR_TYPE: pgvector
   REDIS_HOSTNAME: redis.database.svc
   REDIS_PORT: "6379"
-  REDIS_DBINDEX: "3"   # TODO verify no collision with outline/authelia valkey use
+  REDIS_DBINDEX: "3" # TODO verify no collision with outline/authelia valkey use
   UPLOAD_LOCATION: /usr/src/app/upload
   IMMICH_MACHINE_LEARNING_URL: http://immich-machine-learning:3003

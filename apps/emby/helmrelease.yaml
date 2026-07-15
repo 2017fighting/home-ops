@@ -29,7 +29,7 @@ spec:
   values:
     defaultPodOptions:
       nodeSelector:
-        gpu: "true"   # cp-1, the only GPU node
+        gpu: "true" # cp-1, the only GPU node
     controllers:
       main:
         type: deployment
@@ -37,14 +37,14 @@ spec:
           app:
             image:
               repository: linuxserver/emby
-              tag: latest   # TODO pin to a digest once stable
+              tag: latest # TODO pin to a digest once stable
               pullPolicy: IfNotPresent
             envFrom:
               - configMapRef:
                   name: emby-env
             resources:
               limits:
-                nvidia.com/gpu: 1   # NVENC; time-sliced x4 by gpu-operator
+                nvidia.com/gpu: 1 # NVENC; time-sliced x4 by gpu-operator
                 memory: 5Gi
             probes:
               liveness:
@@ -119,4 +119,4 @@ spec:
             claimName: media
         globalMounts:
           - path: /media
-            subPath: jellyfin   # match old k3s cluster path; library.db references /media/...
+            subPath: jellyfin # match old k3s cluster path; library.db references /media/...

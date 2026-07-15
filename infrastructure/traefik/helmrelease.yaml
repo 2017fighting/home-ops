@@ -10,7 +10,7 @@ spec:
     spec:
       # https://traefik.github.io/charts
       chart: traefik
-      version: "41.0.2"   # Traefik v3.7.6
+      version: "41.0.2" # Traefik v3.7.6
       sourceRef:
         kind: HelmRepository
         name: traefik
@@ -27,4 +27,4 @@ spec:
   values:
     image:
       registry: docker.io
-      repository: library/traefik  # official image lives under library/
+      repository: library/traefik # official image lives under library/

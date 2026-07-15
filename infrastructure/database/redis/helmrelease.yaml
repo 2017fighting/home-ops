@@ -28,7 +28,7 @@ spec:
       # Pin to proxy nodes (cp-0/cp-1); cp-2 is LAN-isolated (no proxy) and
       # shouldn't run shared stateful infra. Survives a cp-2 rebuild that loses
       # the one-shot taint. bitnami/valkey schedules the primary pod via this key.
-      nodeSelector: {proxy: "true"}
+      nodeSelector: { proxy: "true" }
       persistence:
         enabled: true
         storageClass: truenas-nfs-retain

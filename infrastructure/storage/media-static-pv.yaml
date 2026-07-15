@@ -13,10 +13,10 @@ metadata:
   name: media-hardlink-substrate-emby
 spec:
   capacity:
-    storage: 100Ti                   # cosmetic — real dataset is ~60Ti on TrueNAS, static PV doesn't enforce quotas
+    storage: 100Ti # cosmetic — real dataset is ~60Ti on TrueNAS, static PV doesn't enforce quotas
   accessModes: ["ReadWriteMany"]
   persistentVolumeReclaimPolicy: Retain
-  storageClassName: ""               # static; no provisioning
+  storageClassName: "" # static; no provisioning
   mountOptions: [hard, nfsvers=4.1, noatime]
   nfs:
     server: truenas.example.com

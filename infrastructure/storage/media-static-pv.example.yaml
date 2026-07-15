@@ -11,10 +11,10 @@ metadata:
   name: media-hardlink-substrate-<APP>
 spec:
   capacity:
-    storage: 1Ti                     # cosmetic; the dataset has no fixed size
+    storage: 1Ti # cosmetic; the dataset has no fixed size
   accessModes: ["ReadWriteMany"]
   persistentVolumeReclaimPolicy: Retain
-  storageClassName: ""               # static; no provisioning
+  storageClassName: "" # static; no provisioning
   mountOptions: [hard, nfsvers=4.1, noatime]
   nfs:
     server: truenas.example.com
