@@ -16,7 +16,7 @@ data:
       "jwt_secret": "__JWT_SECRET__",
       "token_expires_in": 48,
       "database": {
-        "type": "postgres",
+        "type": "postgresql",
         "host": "pg-cluster-rw.database.svc",
         "port": 5432,
         "user": "openlist",
