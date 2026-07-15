@@ -26,15 +26,10 @@ spec:
           restartPolicy: Never
           containers:
             - name: backup
-              image: harbor.example.com:8443/dockerio/linuxserver/qbittorrent:4.6.5-libtorrentv1
-              command:
-                - /bin/sh
-                - -c
-                - |
-                  echo "[$(date)] Starting cp backup to TrueNAS..."
-                  cp -au /source/. /target/qbittorrent-private/
-                  echo "[$(date)] Backup complete."
-                  du -sh /target/qbittorrent-private/
+              image: 272567571/rsync-backup:1.0.0
+              env:
+                - name: TZ
+                  value: Asia/Shanghai
               volumeMounts:
                 - name: source
                   mountPath: /source
