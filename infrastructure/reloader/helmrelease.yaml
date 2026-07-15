@@ -1,0 +1,70 @@
+# Reloader — Kubernetes controller that watches ConfigMaps and Secrets and
+# triggers rolling updates on annotated workloads when they change.
+# Single replica, global watch scope (excluding system namespaces),
+# minimal resources for homelab scale.
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: reloader
+  namespace: reloader
+spec:
+  releaseName: reloader
+  interval: 30m
+  targetNamespace: reloader
+  chart:
+    spec:
+      chart: reloader
+      version: "2.2.14"
+      sourceRef:
+        kind: HelmRepository
+        name: stakater
+        namespace: flux-system
+  values:
+    reloader:
+      autoReloadAll: false
+      watchGlobally: true
+      ignoreNamespaces: "kube-system,flux-system,cert-manager,kyverno,kyverno-policies,traefik,cilium"
+      ignoreSecrets: false
+      ignoreConfigMaps: false
+      ignoreJobs: false
+      ignoreCronJobs: false
+      reloadOnCreate: false
+      reloadOnDelete: false
+      enableHA: false
+      logLevel: info
+      deployment:
+        replicas: 1
+        revisionHistoryLimit: 2
+        nodeSelector: {}
+        affinity: {}
+        tolerations: []
+        securityContext:
+          runAsNonRoot: true
+          runAsUser: 65534
+          seccompProfile:
+            type: RuntimeDefault
+        containerSecurityContext: {}
+        resources:
+          requests:
+            cpu: 50m
+            memory: 64Mi
+          limits:
+            cpu: 200m
+            memory: 256Mi
+        livenessProbe: {}
+        readinessProbe: {}
+    rbac:
+      enabled: true
+    serviceAccount:
+      create: true
+    service: {}
+    serviceMonitor:
+      enabled: false
+    podMonitor:
+      enabled: false
+    podDisruptionBudget:
+      enabled: false
+    netpol:
+      enabled: false
+    verticalPodAutoscaler:
+      enabled: false
