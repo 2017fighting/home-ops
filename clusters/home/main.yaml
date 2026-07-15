@@ -197,6 +197,33 @@ spec:
   dependsOn:
     - name: traefik
 ---
+# monitoring — VictoriaMetrics k8s-stack (VMSingle, VMAgent, Grafana, etc.).
+# Single-replica, proxy nodes, Grafana at grafana.example.com via Authelia SSO.
+# Depends on infra-sources (victoriametrics HelmRepository) and traefik (HTTPRoute).
+# SOPS-decrypted for grafana-admin-secret.
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: monitoring
+  namespace: flux-system
+spec:
+  path: ./infrastructure/monitoring
+  sourceRef:
+    kind: GitRepository
+    name: flux-system
+  interval: 1h
+  retryInterval: 10s
+  timeout: 15m
+  prune: true
+  wait: true
+  dependsOn:
+    - name: infra-sources
+    - name: traefik
+  decryption:
+    provider: sops
+    secretRef:
+      name: sops-age
+---
 # flux-webhook — Exposes the Flux notification-controller webhook receiver at
 # https://flux-webhook.example.com. GitHub sends push/ping events here so that
 # the flux-system GitRepository and Kustomization reconcile immediately rather

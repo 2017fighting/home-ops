@@ -1,0 +1,15 @@
+---
+# VictoriaMetrics Helm chart repository (OCI). Used by the monitoring stack
+# HelmRelease in infrastructure/monitoring. All dependency charts
+# (grafana, kube-state-metrics, prometheus-node-exporter) come from their
+# own OCI repos declared in the parent chart's dependency block — only the
+# top-level k8s-stack chart needs this source.
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: HelmRepository
+metadata:
+  name: victoriametrics
+  namespace: flux-system
+spec:
+  interval: 10m
+  type: oci
+  url: oci://ghcr.io/victoriametrics/helm-charts

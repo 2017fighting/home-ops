@@ -1,0 +1,165 @@
+---
+# VictoriaMetrics k8s-stack — full monitoring stack for the home cluster.
+# Single-replica (no HA), proxy nodes only, Grafana via Authelia SSO.
+# Uses VM Operator CRDs (VMSingle, VMAgent, VMAlert, VMAlertmanager).
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: victoria-metrics-k8s-stack
+  namespace: monitoring
+spec:
+  releaseName: victoria-metrics-k8s-stack
+  interval: 30m
+  targetNamespace: monitoring
+  chart:
+    spec:
+      chart: victoria-metrics-k8s-stack
+      version: "0.86.0"
+      sourceRef:
+        kind: HelmRepository
+        name: victoriametrics
+        namespace: flux-system
+  install:
+    crds: Create
+  upgrade:
+    crds: CreateReplace
+  values:
+    global:
+      clusterLabel: home
+
+    # ── VM Operator ────────────────────────────────────────────────
+    victoria-metrics-operator:
+      enabled: true
+      crds:
+        plain: true
+        cleanup:
+          enabled: true
+      nodeSelector:
+        proxy: "true"
+        priority: "normal"
+
+    # ── Dashboards (ConfigMap-based, synced via sync-job) ──────────
+    defaultDashboards:
+      enabled: true
+
+    # ── Default rules for cluster monitoring ───────────────────────
+    defaultRules:
+      enabled: true
+      rules: {}
+
+    # ── VMSingle (single-node TSDB, no HA) ─────────────────────────
+    vmsingle:
+      enabled: true
+      spec:
+        retentionPeriod: "7d"
+        replicaCount: 1
+        storage:
+          accessModes:
+            - ReadWriteOnce
+          storageClassName: truenas-iscsi-retain
+          resources:
+            requests:
+              storage: 20Gi
+        nodeSelector:
+          proxy: "true"
+          priority: "normal"
+
+    # ── VMAgent (scrape metrics) ───────────────────────────────────
+    vmagent:
+      enabled: true
+      spec:
+        selectAllByDefault: true
+        scrapeInterval: 30s
+        nodeSelector:
+          proxy: "true"
+          priority: "normal"
+
+    # ── VMAlert (alerting / recording rules) ───────────────────────
+    vmalert:
+      enabled: true
+      spec:
+        selectAllByDefault: true
+        evaluationInterval: 30s
+        nodeSelector:
+          proxy: "true"
+          priority: "normal"
+
+    # ── VMAlertmanager (enabled but blackhole — no notifications) ──
+    alertmanager:
+      enabled: true
+      spec:
+        replicaCount: 1
+        selectAllByDefault: true
+        nodeSelector:
+          proxy: "true"
+          priority: "normal"
+      config:
+        route:
+          receiver: "blackhole"
+        receivers:
+          - name: blackhole
+
+    # ── Grafana ────────────────────────────────────────────────────
+    grafana:
+      enabled: true
+      admin:
+        existingSecret: grafana-admin
+      plugins:
+        - victoriametrics-metrics-datasource
+        - victoriametrics-logs-datasource
+      persistence:
+        enabled: true
+        size: 5Gi
+        storageClassName: truenas-iscsi-retain
+      nodeSelector:
+        proxy: "true"
+        priority: "normal"
+
+    # ── Dependency charts ──────────────────────────────────────────
+    prometheus-node-exporter:
+      enabled: true
+      # DaemonSet — runs on ALL nodes to collect host metrics
+
+    kube-state-metrics:
+      enabled: true
+      nodeSelector:
+        proxy: "true"
+        priority: "normal"
+
+    # ── Kube components to scrape ──────────────────────────────────
+    kubelet:
+      enabled: true
+
+    kubeApiServer:
+      enabled: true
+
+    kubeControllerManager:
+      enabled: true
+
+    kubeScheduler:
+      enabled: true
+
+    kubeProxy:
+      enabled: false # Cilium replaces kube-proxy
+
+    coreDns:
+      enabled: true
+
+    kubeEtcd:
+      enabled: false # Talos manages etcd externally as a process
+
+    # ── Disabled components (single-node mode, no HA) ──────────────
+    vmauth:
+      enabled: false
+    vmcluster:
+      enabled: false
+    vlsingle:
+      enabled: false
+    vlcluster:
+      enabled: false
+    vlagent:
+      enabled: false
+    vtsingle:
+      enabled: false
+    vtcluster:
+      enabled: false
