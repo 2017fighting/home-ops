@@ -9,7 +9,8 @@
 # → toleration required. cp-2 is LAN-unreachable for ingress (l2-policy), so inbound
 # 44388 uses hostNetwork to bind directly to the node IP.
 #
-# Storage: cache → PVC (truenas-nfs-retain, 512 GiB, data pre-copied from NFS).
+# Storage: cache → NFS (zero-copy, live 512 GiB CDN cache). Will migrate to PVC
+# once data is copied into the hath-cache PVC.
 # download / data / log / tmp → PVC (truenas-nfs-retain, 200 GiB).
 # Outbound control API still goes via the router squid (--proxy 192.168.9.1:8080).
 apiVersion: helm.toolkit.fluxcd.io/v2
@@ -126,14 +127,16 @@ spec:
                   periodSeconds: 60
                   failureThreshold: 60
     persistence:
-      # cache — migrated from NFS to PVC. Data pre-copied to the PV backing path.
+      # cache stays on NFS until data is copied into the hath-cache PVC.
       cache:
-        type: persistentVolumeClaim
-        existingClaim: hath-cache
+        type: nfs
+        server: truenas.example.com
+        path: /mnt/nova/data/cache
         advancedMounts:
           main:
             app:
               - path: /hath/cache
+                subPath: hath/cache
       # PVC-backed copy of download/data/log/tmp from the original NFS share.
       # Data was copied from /mnt/nova/data/cache/hath/ on TrueNAS into the
       # dataset backing this PVC before the first deploy with PVC mounts.
