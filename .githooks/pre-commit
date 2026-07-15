@@ -1,31 +1,30 @@
 #!/bin/sh
 #
-# Pre-commit hook �� auto-format staged YAML files with yamlfmt
+# Pre-commit hook — auto-format staged YAML files with Prettier
 #
 # This hook:
 # 1. Finds all staged YAML files (excluding SOPS-encrypted *.sops.yaml)
-# 2. Formats them using yamlfmt with .yamlfmt.yaml config
+# 2. Formats them using prettier with .prettierrc.yaml config
 # 3. Re-stages the formatted versions
 
 set -e
 
-# Locate yamlfmt binary
-yamlfmt_cmd=""
+# Locate prettier binary
+prettier_cmd=""
 for candidate in \
-    "$HOME/.local/share/mise/shims/yamlfmt" \
-    "$HOME/.local/share/mise/installs/yamlfmt/0.21.0/yamlfmt" \
-    "$HOME/go/bin/yamlfmt" \
-    "/usr/local/bin/yamlfmt" \
-    "$(command -v yamlfmt 2>/dev/null)"; do
+    "$HOME/.local/share/mise/shims/prettier" \
+    "/usr/bin/prettier" \
+    "/usr/local/bin/prettier" \
+    "$(command -v prettier 2>/dev/null)"; do
     if [ -n "$candidate" ] && [ -x "$candidate" ]; then
-        yamlfmt_cmd="$candidate"
+        prettier_cmd="$candidate"
         break
     fi
 done
 
-if [ -z "$yamlfmt_cmd" ]; then
-    echo "⚠️  yamlfmt not found — skipping YAML auto-format."
-    echo "   Install: go install github.com/google/yamlfmt/cmd/yamlfmt@latest"
+if [ -z "$prettier_cmd" ]; then
+    echo "⚠️  prettier not found — skipping YAML auto-format."
+    echo "   Install: npm install -g prettier"
     exit 0
 fi
 
@@ -41,12 +40,13 @@ if [ -z "$staged_files" ]; then
     exit 0
 fi
 
-# Format each file
-echo "$staged_files" | tr '\n' '\0' | xargs -0 "$yamlfmt_cmd" -conf .yamlfmt.yaml
+# Format staged YAML files with prettier
+echo "$staged_files" | tr '\n' '\0' | xargs -0 \
+    "$prettier_cmd" --config .prettierrc.yaml --write 2>&1
 
 format_exit=$?
 if [ "$format_exit" -ne 0 ]; then
-    echo "❌ yamlfmt exited with code $format_exit — commit aborted."
+    echo "❌ prettier exited with code $format_exit — commit aborted."
     echo "   Fix the errors above and re-stage."
     exit 1
 fi
