@@ -80,3 +80,7 @@ spec:
         login: true
         passwordSecret:
           name: moviepilot-role-password
+      - name: openlist
+        login: true
+        passwordSecret:
+          name: openlist-role-password
