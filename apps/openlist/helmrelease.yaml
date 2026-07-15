@@ -1,8 +1,9 @@
 ---
 # Wave 2 migration from homelab-ops/apps/openlist. File-listing (AList fork).
 # Image docker.io/openlistteam/openlist -> Harbor `dockerio` proxy.
-# DB: SQLite (config-file DB in data/config.json; cnpg deferred — needs config +
-# schema research). /opt/openlist/data: fresh fenio PVC. At cutover: copy old data dir.
+# DB: CNPG PostgreSQL via pg-cluster. Config: ConfigMap + Secret merged by init
+# container into /opt/openlist/data/config.json. At cutover: migrate SQLite data
+# to CNPG (see MCP docs / stored memory).
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:
@@ -30,6 +31,34 @@ spec:
         runAsGroup: 0
     controllers:
       main:
+        annotations:
+          reloader.stakater.com/auto: "true"
+        initContainers:
+          merge-config:
+            image:
+              repository: openlistteam/openlist
+              tag: latest
+              pullPolicy: IfNotPresent
+            command:
+              - /bin/sh
+              - -c
+              - |
+                cp /opt/openlist/config-template/config.json /opt/openlist/data/config.json
+                sed -i 's|__JWT_SECRET__|'"${JWT_SECRET}"'|g' /opt/openlist/data/config.json
+                sed -i 's|__DB_PASSWORD__|'"${DB_PASSWORD}"'|g' /opt/openlist/data/config.json
+                chmod 644 /opt/openlist/data/config.json
+                echo "merge-config done"
+            env:
+              - name: JWT_SECRET
+                valueFrom:
+                  secretKeyRef:
+                    name: openlist-secret
+                    key: jwt_secret
+              - name: DB_PASSWORD
+                valueFrom:
+                  secretKeyRef:
+                    name: openlist-secret
+                    key: database_password
         containers:
           app:
             image:
@@ -63,3 +92,9 @@ spec:
         storageClass: truenas-nfs-retain
         globalMounts:
           - path: /opt/openlist/data
+      config-template:
+        type: configMap
+        name: openlist-config
+        defaultMode: 0444
+        globalMounts:
+          - path: /opt/openlist/config-template

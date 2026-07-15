@@ -29,3 +29,5 @@ resources:
   - pg-hapi.yaml
   - role-password-moviepilot.sops.yaml
   - pg-moviepilot.yaml
+  - role-password-openlist.sops.yaml
+  - pg-openlist.yaml

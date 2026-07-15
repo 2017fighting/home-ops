@@ -37,6 +37,8 @@ spec:
         gpu: "true" # cp-1; ML needs the P4
     controllers:
       main:
+        annotations:
+          reloader.stakater.com/auto: "true"
         type: deployment
         containers:
           app:
@@ -80,6 +82,8 @@ spec:
                   failureThreshold: 60
                   periodSeconds: 10
       machine-learning:
+        annotations:
+          reloader.stakater.com/auto: "true"
         type: deployment
         containers:
           app:

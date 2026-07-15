@@ -27,6 +27,8 @@ spec:
         priority: "normal"
     controllers:
       main:
+        annotations:
+          reloader.stakater.com/auto: "true"
         containers:
           app:
             image:
