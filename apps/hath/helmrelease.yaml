@@ -51,8 +51,6 @@ spec:
           effect: NoSchedule
     controllers:
       main:
-        annotations:
-          reloader.stakater.com/auto: "true"
         initContainers:
           # hath-rust reads its credential from data/client_login (id-key), not env.
           # Write that file before the app starts. envFrom pulls HATH_ID from the

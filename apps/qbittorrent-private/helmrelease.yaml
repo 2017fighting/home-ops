@@ -35,8 +35,6 @@ spec:
           effect: NoSchedule
     controllers:
       main:
-        annotations:
-          reloader.stakater.com/auto: "true"
         initContainers:
           check:
             image:

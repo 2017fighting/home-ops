@@ -31,8 +31,6 @@ spec:
         runAsGroup: 0
     controllers:
       main:
-        annotations:
-          reloader.stakater.com/auto: "true"
         containers:
           app:
             image:

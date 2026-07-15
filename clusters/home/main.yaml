@@ -553,8 +553,7 @@ spec:
     - name: traefik
     - name: qbittorrent-private
 ---
-# openlist — Wave 2 (cnpg postgres + SOPS). File-listing (AList fork).
-# Depends on infra-database-cluster (pg-openlist) + traefik.
+# openlist — Wave 2 (fenio SQLite). Depends on traefik.
 apiVersion: kustomize.toolkit.fluxcd.io/v1
 kind: Kustomization
 metadata:
@@ -571,12 +570,7 @@ spec:
   prune: true
   wait: true
   dependsOn:
-    - name: infra-database-cluster
     - name: traefik
-  decryption:
-    provider: sops
-    secretRef:
-      name: sops-age
 ---
 # gitea — Wave 3 (cnpg postgres + SOPS). Git server. Depends on
 # infra-database-cluster (pg-gitea) + traefik (Gateway/HTTPRoute). SSH is

@@ -36,8 +36,6 @@ spec:
         runAsGroup: 1000
     controllers:
       authelia:
-        annotations:
-          reloader.stakater.com/auto: "true"
         strategy: RollingUpdate
         containers:
           main:

@@ -32,8 +32,6 @@ spec:
         gpu: "true" # cp-1, the only GPU node
     controllers:
       main:
-        annotations:
-          reloader.stakater.com/auto: "true"
         type: deployment
         containers:
           app:
@@ -80,8 +78,6 @@ spec:
                   periodSeconds: 10
                   timeoutSeconds: 10
       embycrack:
-        annotations:
-          reloader.stakater.com/auto: "true"
         type: deployment
         containers:
           app:
