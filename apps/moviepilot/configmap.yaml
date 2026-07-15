@@ -19,3 +19,11 @@ data:
   DOH_ENABLE: "false"
   AUTO_DOWNLOAD_USER: all
   AUTO_UPDATE_RESOURCE: "false"
+  # PostgreSQL database (via CNPG)
+  DB_TYPE: postgresql
+  DB_POSTGRESQL_HOST: pg-cluster-rw.database.svc
+  DB_POSTGRESQL_PORT: "5432"
+  DB_POSTGRESQL_DATABASE: moviepilot
+  DB_POSTGRESQL_USERNAME: moviepilot
+  # Redis cache (via Valkey in database namespace)
+  CACHE_BACKEND_TYPE: redis

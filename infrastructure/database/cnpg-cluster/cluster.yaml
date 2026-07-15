@@ -76,3 +76,7 @@ spec:
         login: true
         passwordSecret:
           name: hapi-role-password
+      - name: moviepilot
+        login: true
+        passwordSecret:
+          name: moviepilot-role-password

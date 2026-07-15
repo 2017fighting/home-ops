@@ -1,0 +1,11 @@
+apiVersion: postgresql.cnpg.io/v1
+kind: Database
+metadata:
+  name: pg-moviepilot
+  namespace: database
+spec:
+  name: "moviepilot"
+  owner: "moviepilot"
+  cluster:
+    name: pg-cluster
+  databaseReclaimPolicy: delete
