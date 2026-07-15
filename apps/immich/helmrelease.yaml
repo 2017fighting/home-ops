@@ -37,6 +37,8 @@ spec:
         gpu: "true" # cp-1; ML needs the P4
     controllers:
       main:
+        annotations:
+          reloader.stakater.com/auto: "true"
         type: deployment
         containers:
           app:

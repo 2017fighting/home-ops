@@ -31,11 +31,13 @@ spec:
         runAsGroup: 0
     controllers:
       main:
+        annotations:
+          reloader.stakater.com/auto: "true"
         initContainers:
           merge-config:
             image:
-              repository: alpine
-              tag: "3.24"
+              repository: openlistteam/openlist
+              tag: latest
               pullPolicy: IfNotPresent
             command:
               - /bin/sh
