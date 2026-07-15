@@ -16,16 +16,16 @@ data:
       "jwt_secret": "__JWT_SECRET__",
       "token_expires_in": 48,
       "database": {
-        "type": "postgresql",
-        "host": "pg-cluster-rw.database.svc",
-        "port": 5432,
-        "user": "openlist",
-        "password": "__DB_PASSWORD__",
-        "name": "openlist",
+        "type": "postgres",
+        "host": "",
+        "port": 0,
+        "user": "",
+        "password": "",
+        "name": "",
         "db_file": "",
         "table_prefix": "x_",
-        "ssl_mode": "",
-        "dsn": ""
+        "ssl_mode": "disable",
+        "dsn": "host=pg-cluster-rw.database.svc port=5432 user=openlist password=__DB_PASSWORD__ dbname=openlist sslmode=disable"
       },
       "meilisearch": {
         "host": "http://localhost:7700",
