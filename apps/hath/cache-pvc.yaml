@@ -1,0 +1,16 @@
+---
+# PVC for hath cache. CSI (truenas-nfs-retain) dynamically provisions the PV.
+# Data was pre-copied by the user from /mnt/nova/data/cache/hath/ to the old
+# dataset path; rename the TrueNAS dataset to match the new PV UUID.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: hath-cache
+  namespace: hath
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 512Gi
+  storageClassName: truenas-nfs-retain
