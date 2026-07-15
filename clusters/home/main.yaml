@@ -78,6 +78,27 @@ spec:
   dependsOn:
     - name: kyverno
 ---
+# reloader — Watches ConfigMaps/Secrets and triggers rolling updates on
+# annotated workloads. Global watch scope (system namespaces excluded).
+# Depends on infra-sources for the Stakater HelmRepository.
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: reloader
+  namespace: flux-system
+spec:
+  path: ./infrastructure/reloader
+  sourceRef:
+    kind: GitRepository
+    name: flux-system
+  interval: 1h
+  retryInterval: 10s
+  timeout: 5m
+  prune: true
+  wait: true
+  dependsOn:
+    - name: infra-sources
+---
 apiVersion: kustomize.toolkit.fluxcd.io/v1
 kind: Kustomization
 metadata:
