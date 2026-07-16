@@ -53,6 +53,16 @@ spec:
         # so a bare `false` crashes helm rendering.
         Watchdog:
           enabled: false
+      groups:
+        # Talos doesn't expose kube-scheduler / kube-controller-manager metrics to
+        # the pod network (their scrapes are disabled above). These two rule groups
+        # are entirely absent()-based — KubeSchedulerDown / KubeControllerManagerDown
+        # plus the scheduler recording rules — so with the scrapes gone they would
+        # fire forever. Disable the groups outright.
+        kubernetes-system-scheduler:
+          enabled: false
+        kubernetes-system-controller-manager:
+          enabled: false
 
     # ── VMSingle (single-node TSDB, no HA) ─────────────────────────
     vmsingle:
