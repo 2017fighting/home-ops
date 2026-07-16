@@ -45,7 +45,10 @@ spec:
     # ── Default rules for cluster monitoring ───────────────────────
     defaultRules:
       enabled: true
-      rules: {}
+      rules:
+        # Watchdog is a dead-man's switch that fires by design; on this single-replica
+        # cluster with email alerting it only produces noise, so disable it.
+        watchdog: false
 
     # ── VMSingle (single-node TSDB, no HA) ─────────────────────────
     vmsingle:
@@ -70,6 +73,17 @@ spec:
       spec:
         selectAllByDefault: true
         scrapeInterval: 30s
+        # The chart's built-in kubelet/cAdvisor nodeScrapes labelmap every node
+        # label onto scraped metrics (__meta_kubernetes_node_label_(.+) -> label).
+        # Talos + node-feature-discovery nodes carry dozens of feature.node.kubernetes.io
+        # CPU-flag labels plus extensions.talos.dev labels, inflating series to 60-113
+        # labels — well above VictoriaMetrics' per-series limit of 30, causing ~982
+        # rows/s rejected as too_many_labels. Drop these pure-noise prefixes. The regex
+        # is unanchored so it matches both the __meta_ form (pre-labelmap) and the final
+        # metric label (post-labelmap), making the fix independent of relabel ordering.
+        inlineRelabelConfig:
+          - action: labeldrop
+            regex: "feature_node_kubernetes_io_.+|extensions_talos_dev_.+|beta_kubernetes_io_.+"
         nodeSelector:
           proxy: "true"
           priority: "normal"
@@ -144,10 +158,10 @@ spec:
       enabled: true
 
     kubeControllerManager:
-      enabled: true
+      enabled: false # Talos binds controller-manager to node-local; not scrapable from pods
 
     kubeScheduler:
-      enabled: true
+      enabled: false # Talos binds scheduler to node-local; not scrapable from pods
 
     kubeProxy:
       enabled: false # Cilium replaces kube-proxy
