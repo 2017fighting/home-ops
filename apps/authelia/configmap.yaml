@@ -305,6 +305,7 @@ data:
               - 'profile'
               - 'groups'
               - 'email'
+              - 'offline_access'
             response_types:
               - 'code'
             grant_types:
