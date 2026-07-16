@@ -7,4 +7,4 @@ metadata:
 spec:
   interval: 5m
   type: oci
-  url: oci://ghcr.io/kubernetes-sigs/metrics-server
+  url: oci://registry.k8s.io/metrics-server/metrics-server
