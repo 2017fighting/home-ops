@@ -1,0 +1,10 @@
+# Upstream metrics-server Helm chart — kubernetes-sigs/metrics-server.
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: HelmRepository
+metadata:
+  name: metrics-server
+  namespace: flux-system
+spec:
+  interval: 5m
+  type: oci
+  url: oci://ghcr.io/kubernetes-sigs/metrics-server
