@@ -37,15 +37,15 @@ spec:
       limits:
         cpu: 100m
         memory: 128Mi
-    # kubelet-preferred-address-types — use InternalIP for kubelet connectivity
-    # since the cluster uses Cilium + internal networking.
-    # --kubelet-insecure-tls: Talos kubelet serving certs don't include the
-    # node InternalIP as a SAN, so metrics-server can't verify them. Skipping
+    # kubelet connectivity: the chart already defaults
+    # --kubelet-preferred-address-types=InternalIP,ExternalIP,Hostname,
+    # which suits this Cilium cluster. Only --kubelet-insecure-tls is needed
+    # because Talos kubelet serving certs don't include the node InternalIP as
+    # a SAN — metrics-server fails to verify them (x509: no IP SANs). Skipping
     # verification is the standard homelab fix on a trusted LAN. The proper
     # alternative is enabling kubelet serving-cert bootstrap (serverTLSBootstrap)
     # + a CSR approver, which is more involved.
     args:
-      - --kubelet-preferred-address-types=InternalIP
       - --kubelet-insecure-tls=true
     hostNetwork:
       enabled: false
