@@ -58,6 +58,27 @@ spec:
   dependsOn:
     - name: infra-sources
 ---
+# metrics-server — Kubernetes Resource Metrics API (`metrics.k8s.io`).
+# Used by `kubectl top`, HPA, VPA, and dashboards (headlamp, grafana).
+# Bitnami chart, runs on proxy nodes. Only needs infra-sources for the
+# HelmRepository — no storage, DB, or ingress dependencies.
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: metrics-server
+  namespace: flux-system
+spec:
+  path: ./infrastructure/metrics-server
+  sourceRef:
+    kind: GitRepository
+    name: flux-system
+  interval: 1h
+  retryInterval: 10s
+  timeout: 5m
+  prune: true
+  dependsOn:
+    - name: infra-sources
+---
 # kyverno-policies �� ClusterPolicy for transparent image registry rewriting.
 # Depends on kyverno so CRDs exist before the policy is submitted.
 apiVersion: kustomize.toolkit.fluxcd.io/v1

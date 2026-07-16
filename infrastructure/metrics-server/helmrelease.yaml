@@ -1,0 +1,49 @@
+---
+# metrics-server — Kubernetes Resource Metrics API provider.
+# Provides the metrics.k8s.io API used by `kubectl top` and HPA/VPA.
+# Bitnami chart deployed in a dedicated namespace.
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: metrics-server
+  namespace: metrics-server
+spec:
+  releaseName: metrics-server
+  interval: 30m
+  targetNamespace: metrics-server
+  chart:
+    spec:
+      chart: metrics-server
+      version: "7.x"
+      sourceRef:
+        kind: HelmRepository
+        name: bitnami
+        namespace: flux-system
+  install:
+    crds: Create
+  upgrade:
+    crds: CreateReplace
+  values:
+    # Run on proxy nodes only
+    nodeSelector:
+      proxy: "true"
+      priority: "normal"
+    # Disable default tolerations since the control plane already
+    # allows scheduling (allow_scheduling_on_control_planes=true)
+    tolerations: []
+    # Resource requests — lightweight sidecar
+    resources:
+      requests:
+        cpu: 50m
+        memory: 64Mi
+      limits:
+        cpu: 100m
+        memory: 128Mi
+    # kubelet-preferred-address-types — use InternalIP for kubelet connectivity
+    # since the cluster uses Cilium + internal networking
+    apiService:
+      create: true
+    extraArgs:
+      kubelet-preferred-address-types: InternalIP
+    # Disable hostNetwork — use Cilium pod networking
+    hostNetwork: false
