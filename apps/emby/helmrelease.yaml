@@ -45,6 +45,8 @@ spec:
               - configMapRef:
                   name: emby-env
             resources:
+              requests:
+                memory: 1Gi # actual RSS ~0.6G; reserve less for scheduling (limit stays 5Gi for transcoding bursts)
               limits:
                 nvidia.com/gpu: 1 # NVENC; time-sliced x4 by gpu-operator
                 memory: 5Gi

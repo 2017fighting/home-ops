@@ -95,6 +95,8 @@ spec:
               - configMapRef:
                   name: immich-env
             resources:
+              requests:
+                memory: 2560Mi # actual RSS ~1.8G; reserve less for scheduling (limit stays 4Gi for model-load peaks)
               limits:
                 nvidia.com/gpu: 1 # CUDA 12; time-sliced x4 by gpu-operator
                 memory: 4Gi
