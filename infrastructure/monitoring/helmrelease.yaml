@@ -98,6 +98,16 @@ spec:
         inlineRelabelConfig:
           - action: labeldrop
             regex: "feature_node_kubernetes_io_.+|extensions_talos_dev_.+|beta_kubernetes_io_.+|nvidia_com_.+|topology_truenas_io_.+"
+        # vmagent scrapes ~40 targets every 30s plus remoteWrite + labeldrop; CPU use is
+        # bursty and the chart's default 200m limit caused 41% throttling (CPUThrottlingHigh).
+        # Raise the ceiling so scrape bursts aren't throttled.
+        resources:
+          requests:
+            cpu: 100m
+            memory: 200Mi
+          limits:
+            cpu: 500m
+            memory: 500Mi
         nodeSelector:
           proxy: "true"
           priority: "normal"
@@ -107,7 +117,11 @@ spec:
       enabled: true
       spec:
         selectAllByDefault: true
-        evaluationInterval: 30s
+        # 60s (was 30s) — gives rule groups twice the evaluation window. Some groups
+        # occasionally exceed 30s on these small proxy nodes, triggering the
+        # GroupIterationReset noise; the doubled interval stops the resets at the cost
+        # of 2x alert-detection latency (acceptable on a home cluster).
+        evaluationInterval: 60s
         nodeSelector:
           proxy: "true"
           priority: "normal"
