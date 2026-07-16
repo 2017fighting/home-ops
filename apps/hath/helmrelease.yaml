@@ -129,16 +129,16 @@ spec:
                   periodSeconds: 60
                   failureThreshold: 60
     persistence:
-      # Migrated from NFS to the pre-provisioned hath-cache PVC (512 GiB,
-      # truenas-nfs-retain). Data was pre-copied from the NFS share.
+      # cache stays on NFS until data is copied into the hath-cache PVC.
       cache:
-        enabled: true
-        type: persistentVolumeClaim
-        existingClaim: hath-cache
+        type: nfs
+        server: truenas.example.com
+        path: /mnt/nova/data/cache
         advancedMounts:
           main:
             app:
               - path: /hath/cache
+                subPath: hath/cache
       # PVC-backed copy of download/data/log/tmp from the original NFS share.
       # Data was copied from /mnt/nova/data/cache/hath/ on TrueNAS into the
       # dataset backing this PVC before the first deploy with PVC mounts.
