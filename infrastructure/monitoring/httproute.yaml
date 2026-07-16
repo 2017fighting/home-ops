@@ -19,12 +19,6 @@ spec:
         - path:
             type: PathPrefix
             value: /
-      filters:
-        - type: ExtensionRef
-          extensionRef:
-            group: traefik.io
-            kind: Middleware
-            name: authelia-forward-auth
       backendRefs:
         - name: victoria-metrics-k8s-stack-grafana
           port: 80
