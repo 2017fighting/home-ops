@@ -48,7 +48,11 @@ spec:
       rules:
         # Watchdog is a dead-man's switch that fires by design; on this single-replica
         # cluster with email alerting it only produces noise, so disable it.
-        watchdog: false
+        # Per-rule overrides live under defaultRules.rules.<AlertName> as a map with an
+        # `enabled` key (NOT a bare bool): the sync-job template indexes `$ruleVal.enabled`,
+        # so a bare `false` crashes helm rendering.
+        Watchdog:
+          enabled: false
 
     # ── VMSingle (single-node TSDB, no HA) ─────────────────────────
     vmsingle:
