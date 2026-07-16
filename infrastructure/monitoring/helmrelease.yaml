@@ -115,6 +115,7 @@ spec:
         GF_DATABASE_NAME: grafana
         GF_DATABASE_USER: grafana
         GF_DATABASE_SSL_MODE: disable
+        GF_SERVER_ROOT_URL: https://grafana.example.com
       envValueFrom:
         GF_DATABASE_PASSWORD:
           secretKeyRef:
