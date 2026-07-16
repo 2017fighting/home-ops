@@ -4,6 +4,7 @@ resources:
   - namespace.yaml
   - grafana-admin-secret.sops.yaml
   - grafana-db-secret.sops.yaml
+  - vmalertmanager-config.sops.yaml
   - helmrelease.yaml
   - httproute.yaml
   - middleware.yaml
