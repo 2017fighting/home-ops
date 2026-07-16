@@ -41,6 +41,61 @@ spec:
       main:
         annotations:
           reloader.stakater.com/auto: "true"
+        # app.ini must be writable — Gitea persists generated/secret values back
+        # into it (environment-to-ini + oauth2/LFS save). A read-only ConfigMap
+        # subPath mount crashes Gitea once those fields are empty. So seed it:
+        # copy the ConfigMap template (placeholders) to the writable PVC path,
+        # then sed in the secrets (secretKeyRef from gitea-secret). Mirrors
+        # apps/openlist's merge-config initContainer.
+        initContainers:
+          seed-app-ini:
+            image:
+              repository: library/busybox
+              tag: stable
+              pullPolicy: IfNotPresent
+            command:
+              - sh
+              - -c
+              - |
+                mkdir -p /data/gitea/conf
+                cp /tmp/app-ini-template/app.ini /data/gitea/conf/app.ini
+                sed -i 's|__DB_PASSWD__|'"${DB_PASSWD}"'|g' /data/gitea/conf/app.ini
+                sed -i 's|__MAILER_PASSWD__|'"${MAILER_PASSWD}"'|g' /data/gitea/conf/app.ini
+                sed -i 's|__LFS_JWT_SECRET__|'"${LFS_JWT_SECRET}"'|g' /data/gitea/conf/app.ini
+                sed -i 's|__INTERNAL_TOKEN__|'"${INTERNAL_TOKEN}"'|g' /data/gitea/conf/app.ini
+                sed -i 's|__OAUTH2_JWT_SECRET__|'"${OAUTH2_JWT_SECRET}"'|g' /data/gitea/conf/app.ini
+                # Gitea runs as git (uid 1000) and atomically rewrites app.ini
+                # (tmpfile + rename), so the conf dir — not just the file —
+                # must be git-owned for the save to succeed.
+                chown -R 1000:1000 /data/gitea/conf
+                chmod 644 /data/gitea/conf/app.ini
+                echo "seed-app-ini done"
+            env:
+              - name: DB_PASSWD
+                valueFrom:
+                  secretKeyRef:
+                    name: gitea-secret
+                    key: GITEA__database__PASSWD
+              - name: MAILER_PASSWD
+                valueFrom:
+                  secretKeyRef:
+                    name: gitea-secret
+                    key: GITEA__mailer__PASSWD
+              - name: LFS_JWT_SECRET
+                valueFrom:
+                  secretKeyRef:
+                    name: gitea-secret
+                    key: GITEA__server__LFS_JWT_SECRET
+              - name: INTERNAL_TOKEN
+                valueFrom:
+                  secretKeyRef:
+                    name: gitea-secret
+                    key: GITEA__security__INTERNAL_TOKEN
+              - name: OAUTH2_JWT_SECRET
+                valueFrom:
+                  secretKeyRef:
+                    name: gitea-secret
+                    key: GITEA__oauth2__JWT_SECRET
         containers:
           app:
             image:
@@ -118,6 +173,8 @@ spec:
       config:
         type: configMap
         name: gitea-app-ini
+        defaultMode: 0444
         globalMounts:
-          - path: /data/gitea/conf/app.ini
-            subPath: app.ini
+          # Template only — secret placeholders (__DB_PASSWD__ etc.) are
+          # rendered into the writable PVC copy by the seed-app-ini initContainer.
+          - path: /tmp/app-ini-template
