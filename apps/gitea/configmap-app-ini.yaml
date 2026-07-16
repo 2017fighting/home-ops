@@ -1,10 +1,6 @@
 ---
-# Gitea app.ini TEMPLATE — mounted read-only at /tmp/app-ini-template from this
-# ConfigMap. The seed-app-ini initContainer (see helmrelease.yaml) copies it to
-# the writable PVC path /data/gitea/conf/app.ini and substitutes the __*__
-# placeholders below with secret values (secretKeyRef from gitea-secret). Gitea
-# requires app.ini to be writable — it persists generated/LFS/oauth2 tokens
-# back into it, so a read-only ConfigMap mount crashes once those are empty.
+# Gitea app.ini — mounted at /data/gitea/conf/app.ini. Sensitive overrides
+# (db password, etc.) come from env vars via gitea-secret.sops.yaml.
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -36,7 +32,7 @@ data:
     SSH_PORT = 22
     SSH_LISTEN_PORT = 22
     LFS_START_SERVER = true
-    LFS_JWT_SECRET = __LFS_JWT_SECRET__
+    LFS_JWT_SECRET = ***REMOVED***
     OFFLINE_MODE = true
 
     [database]
@@ -45,7 +41,7 @@ data:
     HOST = pg-cluster-rw.database.svc:5432
     NAME = gitea
     USER = gitea
-    PASSWD = __DB_PASSWD__
+    PASSWD = ***REMOVED***
     LOG_SQL = false
     SCHEMA =
     SSL_MODE = disable
@@ -74,7 +70,7 @@ data:
     SECRET_KEY =
     REVERSE_PROXY_LIMIT = 1
     REVERSE_PROXY_TRUSTED_PROXIES = *
-    INTERNAL_TOKEN = __INTERNAL_TOKEN__
+    INTERNAL_TOKEN = ***REMOVED***
     PASSWORD_HASH_ALGO = pbkdf2
 
     [service]
@@ -99,7 +95,7 @@ data:
     SMTP_PORT = 25
     FROM = Gitea <noreply@example.com>
     USER = noreply@example.com
-    PASSWD = __MAILER_PASSWD__
+    PASSWD = ***REMOVED***
 
     [openid]
     ENABLE_OPENID_SIGNIN = false
@@ -118,7 +114,7 @@ data:
     [oauth2]
     ENABLED = true
     JWT_SIGNING_ALGORITHM = HS256
-    JWT_SECRET = __OAUTH2_JWT_SECRET__
+    JWT_SECRET = ***REMOVED***
 
     [ui]
     THEMES = catppuccin-rosewater-auto,catppuccin-flamingo-auto,catppuccin-pink-auto,catppuccin-mauve-auto,catppuccin-red-auto,catppuccin-maroon-auto,catppuccin-peach-auto,catppuccin-yellow-auto,catppuccin-green-auto,catppuccin-teal-auto,catppuccin-sky-auto,catppuccin-sapphire-auto,catppuccin-blue-auto,catppuccin-lavender-auto

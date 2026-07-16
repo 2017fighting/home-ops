@@ -87,7 +87,7 @@ spec:
         # metric label (post-labelmap), making the fix independent of relabel ordering.
         inlineRelabelConfig:
           - action: labeldrop
-            regex: "feature_node_kubernetes_io_.+|extensions_talos_dev_.+|beta_kubernetes_io_.+"
+            regex: "feature_node_kubernetes_io_.+|extensions_talos_dev_.+|beta_kubernetes_io_.+|nvidia_com_.+|topology_truenas_io_.+"
         nodeSelector:
           proxy: "true"
           priority: "normal"
