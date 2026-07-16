@@ -324,3 +324,4 @@ data:
           - 'admins'
           - 'dev'
           - 'consoleAdmin'
+          - 'GrafanaAdmin'
