@@ -1,6 +1,8 @@
 ---
-# Gitea app.ini — mounted at /data/gitea/conf/app.ini. Sensitive overrides
-# (db password, etc.) come from env vars via gitea-secret.sops.yaml.
+# Gitea app.ini — mounted at /data/gitea/conf/app.ini. All sensitive values
+# (DB + mail password, LFS/OAuth2 JWT secrets, INTERNAL_TOKEN) are injected at
+# runtime via GITEA__<section>__<key> env vars from gitea-secret.sops.yaml
+# (consumed through envFrom); the keys below are intentionally left empty.
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -32,7 +34,7 @@ data:
     SSH_PORT = 22
     SSH_LISTEN_PORT = 22
     LFS_START_SERVER = true
-    LFS_JWT_SECRET = ***REMOVED***
+    LFS_JWT_SECRET =
     OFFLINE_MODE = true
 
     [database]
@@ -41,7 +43,7 @@ data:
     HOST = pg-cluster-rw.database.svc:5432
     NAME = gitea
     USER = gitea
-    PASSWD = ***REMOVED***
+    PASSWD =
     LOG_SQL = false
     SCHEMA =
     SSL_MODE = disable
@@ -70,7 +72,7 @@ data:
     SECRET_KEY =
     REVERSE_PROXY_LIMIT = 1
     REVERSE_PROXY_TRUSTED_PROXIES = *
-    INTERNAL_TOKEN = ***REMOVED***
+    INTERNAL_TOKEN =
     PASSWORD_HASH_ALGO = pbkdf2
 
     [service]
@@ -95,7 +97,7 @@ data:
     SMTP_PORT = 25
     FROM = Gitea <noreply@example.com>
     USER = noreply@example.com
-    PASSWD = ***REMOVED***
+    PASSWD =
 
     [openid]
     ENABLE_OPENID_SIGNIN = false
@@ -114,7 +116,7 @@ data:
     [oauth2]
     ENABLED = true
     JWT_SIGNING_ALGORITHM = HS256
-    JWT_SECRET = ***REMOVED***
+    JWT_SECRET =
 
     [ui]
     THEMES = catppuccin-rosewater-auto,catppuccin-flamingo-auto,catppuccin-pink-auto,catppuccin-mauve-auto,catppuccin-red-auto,catppuccin-maroon-auto,catppuccin-peach-auto,catppuccin-yellow-auto,catppuccin-green-auto,catppuccin-teal-auto,catppuccin-sky-auto,catppuccin-sapphire-auto,catppuccin-blue-auto,catppuccin-lavender-auto
