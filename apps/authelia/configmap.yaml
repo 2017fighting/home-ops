@@ -298,7 +298,7 @@ data:
 
           - client_id: 'grafana'
             client_name: 'Grafana'
-            client_secret: '$pbkdf2-sha512$310000$D5QniO/OYBmfYIgSeivo8w$Ze9Es3HbW8h7ijYHRNwoKHMj6aQLfZ.O/zD/pprq5QcWz4HAZFbVFYF5yvUgEJA24fP62oUupC5o32oOb2X49w'
+            client_secret: '$pbkdf2-sha512$310000$yNYANulWf/skkJoAYJo6Hw$orgCEdA/6tkkWqcbre3/E13C.b7nlc7hYZFc.EW0qAKTcuUjiUvXhFUhEV2VIOC729i47hMTCg0XSX5CrF4jsw'
             public: false
             authorization_policy: 'two_factor'
             require_pkce: true
