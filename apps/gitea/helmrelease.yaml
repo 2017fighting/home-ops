@@ -21,9 +21,9 @@ spec:
       retries: 3
   upgrade:
     remediation:
-      # rollback disabled: the previous release (1.26.4) can't read the DB
-      # (migration 343 > 331), so rolling back is pointless and only loops.
-      retries: 0
+      # retry the upgrade on stall; no strategy: rollback (the previous release
+      # 1.26.4 can't read the DB at migration 343, so rollback would only loop).
+      retries: 3
   chart:
     spec:
       chart: app-template
