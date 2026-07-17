@@ -27,6 +27,12 @@ spec:
       repository: headlamp-k8s/headlamp
       tag: "v0.43.0"
       pullPolicy: IfNotPresent
+    resources:
+      requests:
+        cpu: 50m
+        memory: 128Mi
+      limits:
+        memory: 512Mi
 
     # defaultPodOptions for node placement + priority.
     podSecurityContext:

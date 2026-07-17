@@ -46,6 +46,12 @@ spec:
               repository: ghcr.io/immich-app/immich-server
               tag: release
               pullPolicy: IfNotPresent
+            resources:
+              requests:
+                cpu: 100m
+                memory: 512Mi # API + sharp image processing; bursts on upload
+              limits:
+                memory: 2Gi
             envFrom:
               - configMapRef:
                   name: immich-env

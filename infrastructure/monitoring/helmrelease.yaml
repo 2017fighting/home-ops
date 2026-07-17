@@ -78,6 +78,12 @@ spec:
       spec:
         retentionPeriod: "7d"
         replicaCount: 1
+        resources:
+          requests:
+            cpu: 100m
+            memory: 512Mi
+          limits:
+            memory: 1Gi
         storage:
           accessModes:
             - ReadWriteOnce
@@ -130,6 +136,12 @@ spec:
         # GroupIterationReset noise; the doubled interval stops the resets at the cost
         # of 2x alert-detection latency (acceptable on a home cluster).
         evaluationInterval: 60s
+        resources:
+          requests:
+            cpu: 50m
+            memory: 128Mi
+          limits:
+            memory: 512Mi
         nodeSelector:
           proxy: "true"
           priority: "normal"
@@ -145,6 +157,12 @@ spec:
         replicaCount: 1
         selectAllByDefault: true
         configSecret: vmalertmanager-config
+        resources:
+          requests:
+            cpu: 50m
+            memory: 128Mi
+          limits:
+            memory: 256Mi
         nodeSelector:
           proxy: "true"
           priority: "normal"
@@ -154,6 +172,12 @@ spec:
       enabled: true
       admin:
         existingSecret: grafana-admin
+      resources:
+        requests:
+          cpu: 50m
+          memory: 128Mi
+        limits:
+          memory: 512Mi
       plugins:
         - victoriametrics-metrics-datasource
         - victoriametrics-logs-datasource
@@ -202,9 +226,21 @@ spec:
     prometheus-node-exporter:
       enabled: true
       # DaemonSet — runs on ALL nodes to collect host metrics
+      resources:
+        requests:
+          cpu: 25m
+          memory: 48Mi
+        limits:
+          memory: 128Mi
 
     kube-state-metrics:
       enabled: true
+      resources:
+        requests:
+          cpu: 50m
+          memory: 128Mi
+        limits:
+          memory: 512Mi
       nodeSelector:
         proxy: "true"
         priority: "normal"

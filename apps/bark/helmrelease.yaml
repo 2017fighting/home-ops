@@ -38,6 +38,12 @@ spec:
               repository: finab/bark-server
               tag: latest
               pullPolicy: IfNotPresent
+            resources:
+              requests:
+                cpu: 50m
+                memory: 64Mi
+              limits:
+                memory: 256Mi
             probes:
               liveness:
                 enabled: false

@@ -8,6 +8,12 @@ data:
     crds:
       enabled: true
     enableCertificateOwnerRef: true
+    resources: # cert-manager controller
+      requests:
+        cpu: 100m
+        memory: 256Mi
+      limits:
+        memory: 512Mi
     global:
       logLevel: 2
     # DNS-01 self-check via the LAN router. The upstream ISP hijacks all external
@@ -20,6 +26,18 @@ data:
     webhook:
       image:
         repository: quay.io/jetstack/cert-manager-webhook
+      resources:
+        requests:
+          cpu: 50m
+          memory: 64Mi
+        limits:
+          memory: 256Mi
     cainjector:
       image:
         repository: quay.io/jetstack/cert-manager-cainjector
+      resources:
+        requests:
+          cpu: 50m
+          memory: 128Mi
+        limits:
+          memory: 256Mi

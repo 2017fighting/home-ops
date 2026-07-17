@@ -48,10 +48,9 @@ spec:
                 value: "1500"
             resources:
               requests:
-                cpu: 1000m
+                cpu: 200m # was 1000m — a Perl reader needn't reserve a whole core; let it burst
                 memory: 512Mi # actual RSS ~0.4G; reserve less for scheduling (limit stays 2Gi)
               limits:
-                cpu: 1000m
                 memory: 2Gi
             probes:
               # tcpSocket: lanraragi rescans the 45G content library on boot, so

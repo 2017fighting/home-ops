@@ -91,6 +91,12 @@ spec:
               repository: 272567571/embycrack
               tag: latest
               pullPolicy: IfNotPresent
+            resources:
+              requests:
+                cpu: 50m
+                memory: 64Mi
+              limits:
+                memory: 256Mi
     service:
       main:
         controller: main

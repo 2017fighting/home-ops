@@ -36,6 +36,12 @@ spec:
               repository: iyuucn/iyuuplus-dev
               tag: latest
               pullPolicy: IfNotPresent
+            resources:
+              requests:
+                cpu: 100m
+                memory: 256Mi
+              limits:
+                memory: 512Mi
             probes:
               # tcpSocket, not httpGet: iyuu's nginx returns 502 on / until
               # webman is fully warm, failing an HTTP startup probe (-> restart

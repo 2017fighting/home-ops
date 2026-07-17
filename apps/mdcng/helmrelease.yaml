@@ -36,6 +36,12 @@ spec:
               repository: mdcng/mdc
               tag: latest
               pullPolicy: IfNotPresent
+            resources:
+              requests:
+                cpu: 100m
+                memory: 256Mi
+              limits:
+                memory: 1Gi
             env:
               - name: PUID
                 value: "1000"

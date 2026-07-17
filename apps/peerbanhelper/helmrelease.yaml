@@ -39,6 +39,12 @@ spec:
               repository: ghostchu/peerbanhelper
               tag: latest
               pullPolicy: IfNotPresent
+            resources:
+              requests:
+                cpu: 100m
+                memory: 512Mi # JVM; container-aware Java sizes heap to the limit
+              limits:
+                memory: 1Gi
             probes:
               liveness:
                 enabled: false

@@ -39,6 +39,12 @@ spec:
               repository: vaultwarden/server
               tag: latest
               pullPolicy: IfNotPresent
+            resources:
+              requests:
+                cpu: 50m
+                memory: 128Mi
+              limits:
+                memory: 512Mi
             envFrom:
               - configMapRef:
                   name: vaultwarden-env

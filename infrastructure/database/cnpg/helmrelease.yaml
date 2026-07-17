@@ -25,3 +25,9 @@ spec:
     image:
       repository: harbor.example.com:8443/ghcr/cloudnative-pg/cloudnative-pg
       tag: "1.30.0"
+    resources: # cloudnative-pg operator (postgres instances set in Pooler/Cluster CRs)
+      requests:
+        cpu: 100m
+        memory: 256Mi
+      limits:
+        memory: 512Mi

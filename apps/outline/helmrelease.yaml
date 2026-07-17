@@ -42,6 +42,12 @@ spec:
               repository: outlinewiki/outline
               tag: latest
               pullPolicy: IfNotPresent
+            resources:
+              requests:
+                cpu: 100m
+                memory: 256Mi
+              limits:
+                memory: 1Gi
             envFrom:
               - configMapRef:
                   name: outline-env

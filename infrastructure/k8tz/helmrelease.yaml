@@ -27,6 +27,12 @@ spec:
   values:
     timezone: Asia/Shanghai
     cronJobTimeZone: true
+    resources:
+      requests:
+        cpu: 50m
+        memory: 64Mi
+      limits:
+        memory: 256Mi
     webhook:
       certManager:
         enabled: true

@@ -51,6 +51,12 @@ spec:
               # IfNotPresent had reused a stale cached digest that fell behind the DB.
               tag: main-nightly
               pullPolicy: Always
+            resources:
+              requests:
+                cpu: 100m
+                memory: 256Mi
+              limits:
+                memory: 1Gi
             envFrom:
               - configMapRef:
                   name: gitea-env

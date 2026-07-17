@@ -57,3 +57,9 @@ data:
         exposedPort: 443
         http3:
           enabled: true
+    resources:
+      requests:
+        cpu: 100m
+        memory: 128Mi # DaemonSet — reserved per node
+      limits:
+        memory: 512Mi

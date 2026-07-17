@@ -28,24 +28,32 @@ spec:
     replicaCount: 1
     # Only deploy core admission controller + background (needed for
     # ClusterPolicy reconciliation). Reports/cleanup skipped for resource savings.
+    # Resource limits per controller — kyverno chart v3 ignores a top-level
+    # `resources` (that only worked pre-v3, when there was a single controller);
+    # a bare top-level block is dead config. No cpu limit: admission webhooks are
+    # latency-sensitive and a cpu ceiling risks throttling pod creation.
     admissionController:
       replicas: 1
       serviceMonitor:
         enabled: false
+      resources:
+        requests:
+          cpu: 100m
+          memory: 256Mi
+        limits:
+          memory: 512Mi
     reportsController:
       enabled: false
     backgroundController:
       enabled: true
+      resources:
+        requests:
+          cpu: 100m
+          memory: 256Mi
+        limits:
+          memory: 512Mi
     cleanupController:
       enabled: false
-    # Resource limits for a 3-node homelab — keep it lean.
-    resources:
-      requests:
-        cpu: 100m
-        memory: 256Mi
-      limits:
-        cpu: 500m
-        memory: 512Mi
     # Security hardened
     podSecurityStandard: baseline
     podDisruptionBudget:
