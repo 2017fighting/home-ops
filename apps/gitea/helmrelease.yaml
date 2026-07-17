@@ -21,9 +21,9 @@ spec:
       retries: 3
   upgrade:
     remediation:
-      retries: 5
-      strategy: rollback
-      remediateLastFailure: true
+      # rollback disabled: the previous release (1.26.4) can't read the DB
+      # (migration 343 > 331), so rolling back is pointless and only loops.
+      retries: 0
   chart:
     spec:
       chart: app-template
@@ -45,11 +45,11 @@ spec:
           app:
             image:
               repository: gitea/gitea
-              # nightly (main) required: the DB was migrated past stable 1.26.4
-              # (migration 343 > 331), so a dev build is needed until a stable
-              # release catches up. Always-pull because :nightly is a moving tag —
-              # IfNotPresent reused a stale cached digest and fell behind the DB.
-              tag: nightly
+              # main-nightly required: the DB was migrated past stable 1.26.4
+              # (migration 343 > 331), so a main-branch build is needed until a
+              # stable release catches up. Always-pull: it's a moving tag, and
+              # IfNotPresent had reused a stale cached digest that fell behind the DB.
+              tag: main-nightly
               pullPolicy: Always
             envFrom:
               - configMapRef:
