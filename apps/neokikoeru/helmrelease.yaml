@@ -1,12 +1,25 @@
 ---
-# Wave 7 migration from homelab-ops/apps/neokikoeru. Proxy node, NO SSO. Image
-# ghcr.io/vscodev/neokikoeru -> Harbor `ghcr` proxy. Single service -> `neokikoeru`.
+# Wave 7 migration from homelab-ops/apps/neokikoeru. Proxy node, NO SSO.
 #
-# Phase 1 (this file): all volumes on TRANSITIONAL inline-NFS (old shared exports).
-# `data` + `bin` migrate to per-app fenio PVCs in Phase 2. `asmr` (4.3 TB — the
-# DLsite ASMR library) STAYS on the shared media PV: copying 4.3T is infeasible
-# (days over NFS, doubles storage on an 89%-full pool) — same transitional-NFS
-# precedent as hath (roadmap §5.1 / gotcha-17). Flagged as a §5.1 deviation.
+# Switched to the 2017fighting fork: ghcr.io/2017fighting/neokikoeru:3.15.0 — a
+# "patched binary" rebuild ON TOP of ghcr.io/vscodev/neokikoeru:latest (same app,
+# same data layout). Same namespace as hapi-hub, so the Kyverno ghcr→Harbor
+# rewrite proxies it identically (harbor.example.com:8443/ghcr/2017fighting/…).
+#
+# The fork bakes the binary into the image (/usr/local/bin/neokikoeru), so the
+# old `bin` single-file NFS mount is GONE. Data lives under the image's declared
+# VOLUME /var/lib/neokikoeru (was /opt/neokikoeru/data on vscodev's image); the
+# existing neokikoeru-data PVC is reused as-is — only the mount path moved.
+#
+# PUID/PGID kept at 1000:1000 (image default + matches the existing PVC's file
+# ownership); the fork's example compose runs as root (0), but that's unnecessary
+# here and would chown new DB rows to root. Env MASK→UMASK (this fork's
+# entrypoint reads UMASK, not vscodev's MASK).
+#
+# `asmr` (4.3 TB DLsite ASMR library) STAYS on the shared media PV: copying 4.3T
+# is infeasible (days over NFS, doubles storage on an 89%-full pool) — same
+# transitional-NFS precedent as hath (roadmap §5.1 / gotcha-17). Flagged as a
+# §5.1 deviation.
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:
@@ -37,16 +50,18 @@ spec:
         containers:
           app:
             image:
-              repository: ghcr.io/vscodev/neokikoeru
-              tag: latest
+              repository: ghcr.io/2017fighting/neokikoeru
+              tag: "3.15.0"
               pullPolicy: IfNotPresent
             env:
               - name: PUID
                 value: "1000"
               - name: PGID
                 value: "1000"
-              - name: MASK
+              - name: UMASK
                 value: "022"
+              - name: TZ
+                value: Asia/Shanghai
               - name: NEOKIKOERU_DLSITE_LOCALE
                 value: "zh-CN"
             probes:
@@ -81,23 +96,19 @@ spec:
             port: 5233
             protocol: TCP
     persistence:
-      # Phase 2b: data on a per-app PVC (copied via TrueNAS-local cp -a). `bin`
-      # stays NFS (single-file binary mount, not PVC-suitable). `asmr` (4.3T) stays
-      # on the shared media PV (copy infeasible).
+      # `data` on a per-app PVC (Phase 2; copied via TrueNAS-local cp -a). Now
+      # mounted at the fork's declared VOLUME /var/lib/neokikoeru (was
+      # /opt/neokikoeru/data on vscodev's image) — same PVC, only the path moved.
+      # `bin` is GONE: the 2017fighting fork bakes the binary into the image
+      # (/usr/local/bin/neokikoeru), so the external single-file NFS mount is
+      # obsolete. `asmr` (4.3T) stays on the shared media PV (copy infeasible).
       data:
         type: persistentVolumeClaim
         accessMode: ReadWriteOnce
         storageClass: truenas-nfs-retain
         size: 2Gi
         globalMounts:
-          - path: /opt/neokikoeru/data
-      bin:
-        type: nfs
-        server: truenas.example.com
-        path: /mnt/nova/important/app/db
-        globalMounts:
-          - path: /opt/neokikoeru/neokikoeru
-            subPath: neokikoeru-bin
+          - path: /var/lib/neokikoeru
       # 4.3 TB ASMR library — STAYS on shared media PV (transitional; copy infeasible).
       asmr:
         type: nfs
