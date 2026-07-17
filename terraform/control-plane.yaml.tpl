@@ -54,3 +54,18 @@ cluster:
     - name: cilium-bootstrap
       contents: |
         ${indent(8, cilium_install)}
+---
+# NTP time sync. Talos v1.13 dropped `machine.time` from the v1alpha1 config,
+# so time servers live in their own TimeSyncConfig document. Primary
+# ntp.aliyun.com + backup time1.cloud.tencent.com (different provider → real
+# redundancy); both verified reachable from this LAN via `talosctl time --check`
+# (2026-07-17). ntp.tuna.tsinghua.edu.cn and ntp.ntsc.ac.cn were tried and
+# removed — both time out over UDP/123 here, as do cn.pool.ntp.org and
+# ntp.tencent.com (only big-cloud-provider time hosts respond from this LAN).
+# Applies cluster-wide (this template renders for all 3 CP nodes).
+apiVersion: v1alpha1
+kind: TimeSyncConfig
+ntp:
+  servers:
+    - ntp.aliyun.com
+    - time1.cloud.tencent.com
