@@ -53,6 +53,14 @@ spec:
         # so a bare `false` crashes helm rendering.
         Watchdog:
           enabled: false
+        # GroupIterationReset (vmalert self-monitoring) fires on every vmalert rule
+        # reload: each GitOps change to a VMRule sends vmalert a SIGHUP, which restarts
+        # the rule groups and bumps vmalert_iteration_reset_total, tripping the alert.
+        # Benign noise — the alert that actually signals eval lag is TooManyMissedIterations
+        # (gated by vmalert_iteration_missed_total, for: 15m), which stays on. The
+        # doubled evaluationInterval (60s) already keeps that one quiet.
+        GroupIterationReset:
+          enabled: false
       groups:
         # Talos doesn't expose kube-scheduler / kube-controller-manager metrics to
         # the pod network (their scrapes are disabled above). These two rule groups
