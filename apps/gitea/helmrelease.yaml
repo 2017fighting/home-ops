@@ -45,8 +45,12 @@ spec:
           app:
             image:
               repository: gitea/gitea
-              tag: latest
-              pullPolicy: IfNotPresent
+              # nightly (main) required: the DB was migrated past stable 1.26.4
+              # (migration 343 > 331), so a dev build is needed until a stable
+              # release catches up. Always-pull because :nightly is a moving tag —
+              # IfNotPresent reused a stale cached digest and fell behind the DB.
+              tag: nightly
+              pullPolicy: Always
             envFrom:
               - configMapRef:
                   name: gitea-env
