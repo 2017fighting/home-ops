@@ -1,0 +1,36 @@
+---
+# Two alerts on the H@H node:
+#   HathNoConnections — hath_connections == 0 for 5m: the node is up and scraped
+#     but serving zero traffic (network/routing issue, delisted, etc.). warning.
+#   HathDown — up == 0 (or target absent) for 5m: vmagent can't scrape hath at all
+#     (pod crash, node down, scaled to 0). critical. The absent() branch catches a
+#     fully-removed target that up==0 alone would miss.
+#
+# vmalert has selectAllByDefault, so it picks this VMRule up automatically.
+# Alertmanager routes to the `email` receiver (hello@example.com) — see
+# vmalertmanager-config.sops.yaml.
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMRule
+metadata:
+  name: hath
+  namespace: hath
+spec:
+  groups:
+    - name: hath
+      rules:
+        - alert: HathNoConnections
+          expr: hath_connections == 0
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "hath has 0 active connections"
+            description: "hath ({{ $labels.instance }}) has reported 0 active connections for 5m — the H@H node may not be serving traffic."
+        - alert: HathDown
+          expr: up{job="hath/hath"} == 0 or absent(up{job="hath/hath"})
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: "hath is down or unreachable"
+            description: "vmagent cannot scrape hath, or the hath pod/target is absent (no up series for job=hath/hath) — the H@H node is not being observed."

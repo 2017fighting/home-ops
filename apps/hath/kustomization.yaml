@@ -8,3 +8,4 @@ resources:
   - helmrelease.yaml
   - cache-pvc.yaml
   - vmpodscrape.yaml
+  - vmrule.yaml
