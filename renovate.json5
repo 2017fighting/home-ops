@@ -1,0 +1,38 @@
+{
+  $schema: "https://docs.renovatebot.com/renovate-schema.json",
+
+  // config:recommended: 合理默认（pinDigests:false、不自动合并、管理器自动识别
+  // 含 helm-values / kubernetes / helm-release(Flux) / terraform / github-actions）。
+  // :dependencyDashboard: 开一个 Issue 跟踪所有待处理升级。
+  extends: ["config:recommended", ":dependencyDashboard"],
+
+  timezone: "Asia/Shanghai",
+
+  // 把 :latest 换成最新稳定版本 tag，绝不加 @sha256。
+  // （config:recommended 默认即 false，此处显式声明以求清晰。）
+  pinDigests: false,
+
+  // 不设 schedule：节奏完全由 workflow cron 控制，手动 dispatch 也能立即开 PR。
+  // 避免出现 "workflow 跑了但不在 schedule 窗口内导致不开 PR" 的双时钟对齐陷阱。
+
+  packageRules: [
+    {
+      // harbor.example.com 是 LAN pull-through 缓存。本仓库的 app 用原始 upstream
+      // 名，Kyverno webhook 在 admission 时改写到 harbor——Renovate 对它们根本不
+      // 见 harbor。少数硬编码 harbor 名的是 Flux bootstrap（gotk-components.yaml，
+      // 归 `flux install` 管）+ 已固定基础设施镜像，且 GHA runner 不可达 LAN harbor，
+      // 故排除。
+      description: "排除 harbor 代理缓存 / Flux bootstrap 镜像",
+      // matchPackageNames 的 pattern 语法（{/,}** = 后跟 / 或结尾），等价于已废弃的
+      // matchPackagePrefixes: ["harbor.example.com"]，但用非废弃写法。
+      matchPackageNames: ["harbor.example.com{/,}**"],
+      enabled: false,
+    },
+    {
+      // minor/patch/pin 合并成一个周 PR；major 仍各自单独（破坏性变更需逐一看）。
+      description: "minor/patch 合并为一个周 PR",
+      matchUpdateTypes: ["minor", "patch", "pin"],
+      groupName: "all minor/patch",
+    },
+  ],
+}

@@ -1,0 +1,25 @@
+# 自托管 Renovate：每周扫描本仓库并开依赖升级 PR。
+# 配置见 renovate.json5；PAT 存于仓库 Actions Secret RENOVATE_TOKEN。
+# 节奏由本 cron 控制（renovate.json5 不设 schedule，避免双时钟对齐问题）。
+name: Renovate
+on:
+  schedule:
+    # 每周一 02:17 UTC（~10:17 Asia/Shanghai），避开整点分钟分散负载
+    - cron: "17 2 * * 1"
+  workflow_dispatch: {} # Actions 页面手动"立即运行"
+
+concurrency:
+  group: renovate
+  cancel-in-progress: false
+
+jobs:
+  renovate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Renovate
+        uses: renovatebot/github-action@v46 # 由 github-actions 管理器自我升级
+        with:
+          configurationFile: renovate.json5
+          token: ${{ secrets.RENOVATE_TOKEN }}
+        env:
+          LOG_LEVEL: info
