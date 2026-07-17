@@ -81,11 +81,23 @@ spec:
               # the first deploy; Always would force a pull and time out. Flip back
               # to Always once Harbor is restored.
               pullPolicy: IfNotPresent
+            # Declare the client port so kubernetes_sd (vmagent VMPodScrape) can
+            # discover it — without a declared containerPort, the pod emits no
+            # port metadata and the /metrics scrape can't target it. Probes also
+            # use this port.
+            ports:
+              - name: main
+                containerPort: 44388
+                protocol: TCP
             args:
               - --port=44388
               - --disable-ip-origin-check
               - --proxy
               - http://192.168.9.1:8080
+              # Expose Prometheus metrics at GET /metrics on the main port. The
+              # client port is TLS-only (H@H serves content over TLS on it), so the
+              # scrape is https with insecureSkipVerify — see vmpodscrape.yaml.
+              - --enable-metrics
             envFrom:
               - configMapRef:
                   name: hath-env

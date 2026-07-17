@@ -7,3 +7,4 @@ resources:
   - hath-secret.sops.yaml
   - helmrelease.yaml
   - cache-pvc.yaml
+  - vmpodscrape.yaml

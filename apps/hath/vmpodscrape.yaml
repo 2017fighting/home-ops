@@ -1,0 +1,27 @@
+---
+# Scrapes hath-rust's Prometheus metrics. The /metrics route is registered by
+# `--enable-metrics` (see helmrelease.yaml) on the main client port (44388), which
+# is TLS-only — H@H serves content over TLS on the same port using the client's
+# self-signed cert, hence insecureSkipVerify.
+#
+# No Service is defined: the pod runs hostNetwork (bound to the node IP), so
+# VMPodScrape targets the pod directly. vmagent has selectAllByDefault and picks
+# this up automatically; it runs on proxy nodes and reaches home-cp-2 over the LAN.
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMPodScrape
+metadata:
+  name: hath
+  namespace: hath
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: hath
+      app.kubernetes.io/instance: hath
+  podMetricsEndpoints:
+    - port: main
+      path: /metrics
+      scheme: https
+      interval: 30s
+      scrapeTimeout: 10s
+      tlsConfig:
+        insecureSkipVerify: true
