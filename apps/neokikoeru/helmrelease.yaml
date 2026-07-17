@@ -16,10 +16,13 @@
 # here and would chown new DB rows to root. Env MASK→UMASK (this fork's
 # entrypoint reads UMASK, not vscodev's MASK).
 #
-# `asmr` (4.3 TB DLsite ASMR library) STAYS on the shared media PV: copying 4.3T
-# is infeasible (days over NFS, doubles storage on an 89%-full pool) — same
-# transitional-NFS precedent as hath (roadmap §5.1 / gotcha-17). Flagged as a
-# §5.1 deviation.
+# `asmr` (4.3 TB DLsite ASMR library) on the shared static media PVC
+# (media-hardlink-substrate-neokikoeru in infrastructure/storage) — same NFS
+# export as emby/qbt/moviepilot/mdcng/iyuu, mounted at /mnt/asmr (subPath
+# neokikoeru) so the app's library config is unchanged. Brings neokikoeru in
+# line with the other media apps; the §5.1 transitional-NFS deviation is closed.
+# The 4.3T is NOT copied: infeasible over NFS, and would double storage on an
+# 89%-full pool — the PVC points at the live dataset.
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:
@@ -101,7 +104,9 @@ spec:
       # /opt/neokikoeru/data on vscodev's image) — same PVC, only the path moved.
       # `bin` is GONE: the 2017fighting fork bakes the binary into the image
       # (/usr/local/bin/neokikoeru), so the external single-file NFS mount is
-      # obsolete. `asmr` (4.3T) stays on the shared media PV (copy infeasible).
+      # obsolete. `asmr` on the shared static media PVC (same export as emby/qbt/
+      # moviepilot/mdcng/iyuu); subPath neokikoeru + /mnt/asmr preserved so the
+      # app's library config is unchanged.
       data:
         type: persistentVolumeClaim
         accessMode: ReadWriteOnce
@@ -109,11 +114,12 @@ spec:
         size: 2Gi
         globalMounts:
           - path: /var/lib/neokikoeru
-      # 4.3 TB ASMR library — STAYS on shared media PV (transitional; copy infeasible).
+      # 4.3 TB ASMR library — shared static media PVC (media-hardlink-substrate-neokikoeru).
       asmr:
-        type: nfs
-        server: truenas.example.com
-        path: /mnt/nova/data/media
+        type: custom
+        volumeSpec:
+          persistentVolumeClaim:
+            claimName: media
         globalMounts:
           - path: /mnt/asmr
             subPath: neokikoeru

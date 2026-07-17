@@ -174,3 +174,31 @@ spec:
   resources:
     requests:
       storage: 1Ti
+---
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: media-hardlink-substrate-neokikoeru
+spec:
+  capacity:
+    storage: 100Ti
+  accessModes: ["ReadWriteMany"]
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: "" # static; no provisioning
+  mountOptions: [hard, nfsvers=4.1, noatime]
+  nfs:
+    server: truenas.example.com
+    path: /mnt/nova/data/media
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: media
+  namespace: neokikoeru
+spec:
+  accessModes: ["ReadWriteMany"]
+  storageClassName: ""
+  volumeName: media-hardlink-substrate-neokikoeru
+  resources:
+    requests:
+      storage: 1Ti
