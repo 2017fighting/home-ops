@@ -39,7 +39,7 @@ spec:
           app:
             image:
               repository: linuxserver/emby
-              tag: latest # TODO pin to a digest once stable
+              tag: "7.0.19" # TODO pin to a digest once stable
               pullPolicy: IfNotPresent
             envFrom:
               - configMapRef:

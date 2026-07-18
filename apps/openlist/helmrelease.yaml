@@ -37,7 +37,7 @@ spec:
           merge-config:
             image:
               repository: openlistteam/openlist
-              tag: latest
+              tag: "v4.2.3"
               pullPolicy: IfNotPresent
             command:
               - /bin/sh
@@ -63,7 +63,7 @@ spec:
           app:
             image:
               repository: openlistteam/openlist
-              tag: latest
+              tag: "v4.2.3"
               pullPolicy: IfNotPresent
             resources:
               requests:

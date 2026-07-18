@@ -39,7 +39,7 @@ spec:
           app:
             image:
               repository: difegue/lanraragi
-              tag: latest
+              tag: "v0.9.31"
               pullPolicy: IfNotPresent
             env:
               - name: LRR_UID

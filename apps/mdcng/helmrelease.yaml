@@ -34,7 +34,7 @@ spec:
           app:
             image:
               repository: mdcng/mdc
-              tag: latest
+              tag: "v1.36.0"
               pullPolicy: IfNotPresent
             resources:
               requests:

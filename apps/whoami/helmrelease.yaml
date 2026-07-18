@@ -39,7 +39,7 @@ spec:
           app:
             image:
               repository: traefik/whoami
-              tag: latest
+              tag: "v1.11.0"
               pullPolicy: IfNotPresent
             probes:
               liveness:

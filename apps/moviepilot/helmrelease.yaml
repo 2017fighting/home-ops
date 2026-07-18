@@ -42,7 +42,7 @@ spec:
           app:
             image:
               repository: jxxghp/moviepilot-v2
-              tag: latest
+              tag: "2.14.5"
               pullPolicy: Always
             envFrom:
               - configMapRef:

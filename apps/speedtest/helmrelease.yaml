@@ -33,7 +33,7 @@ spec:
           app:
             image:
               repository: ghcr.io/librespeed/speedtest
-              tag: latest
+              tag: "6.1.0"
               pullPolicy: IfNotPresent
             resources:
               requests:

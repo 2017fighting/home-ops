@@ -43,7 +43,7 @@ spec:
           app:
             image:
               repository: glanceapp/glance
-              tag: latest
+              tag: "v0.8.5"
               pullPolicy: IfNotPresent
             resources:
               requests:

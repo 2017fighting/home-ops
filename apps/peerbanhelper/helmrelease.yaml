@@ -37,7 +37,7 @@ spec:
           app:
             image:
               repository: ghostchu/peerbanhelper
-              tag: latest
+              tag: "v9.4.1"
               pullPolicy: IfNotPresent
             resources:
               requests:

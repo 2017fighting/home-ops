@@ -40,7 +40,7 @@ spec:
           app:
             image:
               repository: outlinewiki/outline
-              tag: latest
+              tag: "1.9.2-0"
               pullPolicy: IfNotPresent
             resources:
               requests:
