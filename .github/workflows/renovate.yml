@@ -27,3 +27,7 @@ jobs:
           token: ${{ secrets.RENOVATE_TOKEN }}
         env:
           LOG_LEVEL: info
+          # Docker Hub 匿名查 docker.io 会限流（apps 多数镜像在 docker.io），Renovate
+          # 读 DOCKER_USERNAME/DOCKER_PASSWORD 自动认证 docker.io hostType，解除限流。
+          DOCKER_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKER_PASSWORD: ${{ secrets.DOCKERHUB_TOKEN }}
