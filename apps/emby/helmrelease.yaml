@@ -39,7 +39,7 @@ spec:
           app:
             image:
               repository: linuxserver/emby
-              tag: "7.0.19" # TODO pin to a digest once stable
+              tag: latest # emby-crack mod (DOCKER_MODS) 追 latest，不能 pin 固定版本
               pullPolicy: IfNotPresent
             envFrom:
               - configMapRef:
