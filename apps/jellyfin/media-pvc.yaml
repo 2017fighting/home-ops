@@ -1,0 +1,38 @@
+---
+# Jellyfin's media PV+PVC. Lives HERE (apps/jellyfin), NOT in the centralized
+# infrastructure/storage/media-static-pv.yaml — on purpose. That file belongs to
+# the `storage` Flux Kustomization, which reconciles BEFORE this `jellyfin`
+# Kustomization (jellyfin dependsOn: storage). A PVC for namespace `jellyfin`
+# placed in `storage` deadlocks: storage can't create it until namespace jellyfin
+# exists, and namespace jellyfin is created here, which waits on storage. Keeping
+# the pair here lets jellyfin create its namespace first, then its own PVC. The PV
+# is still a 1:1 static NFS PV at the same shared /mnt/nova/data/media export, so
+# cross-app hardlinks (qbt/moviepilot/...) still hold. Identical content to the
+# other apps' pairs in media-static-pv.yaml.
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: media-hardlink-substrate-jellyfin
+spec:
+  capacity:
+    storage: 100Ti # cosmetic — real dataset is ~60Ti on TrueNAS, static PV doesn't enforce quotas
+  accessModes: ["ReadWriteMany"]
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: "" # static; no provisioning
+  mountOptions: [hard, nfsvers=4.1, noatime]
+  nfs:
+    server: truenas.example.com
+    path: /mnt/nova/data/media
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: media
+  namespace: jellyfin
+spec:
+  accessModes: ["ReadWriteMany"]
+  storageClassName: ""
+  volumeName: media-hardlink-substrate-jellyfin
+  resources:
+    requests:
+      storage: 1Ti
