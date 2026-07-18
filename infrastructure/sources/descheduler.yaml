@@ -1,0 +1,12 @@
+---
+# descheduler — sigs.k8s.io/descheduler Helm chart (OCI). Used to rebalance
+# pods across nodes; see infrastructure/descheduler/helmrelease.yaml.
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: HelmRepository
+metadata:
+  name: descheduler
+  namespace: flux-system
+spec:
+  interval: 5m
+  type: oci
+  url: oci://registry.k8s.io/descheduler

@@ -1,0 +1,117 @@
+---
+# descheduler — sigs.k8s.io/descheduler. Periodically evicts pods so the
+# default scheduler can re-place them, keeping the cluster balanced.
+#
+# Why: the k8s scheduler is one-shot — once a pod binds to a node it never
+# migrates. This cluster drifted to cp-1 being packed (81 pods, 88% mem) while
+# cp-0 sits idle (36 pods, 15%), because many 2-replica workloads
+# (authelia/gitea/openlist/vaultwarden/...) had both replicas stack on cp-1 at
+# creation time and there are no topologySpreadConstraints. descheduler breaks
+# up those duplicates (RemoveDuplicates) and moves load off the over-utilized
+# node (LowNodeUtilization).
+#
+# Ships DRY-RUN first (cmdOptions.dry-run: true) so the eviction list can be
+# inspected before any pod is actually evicted. Flip to false after verifying.
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: descheduler
+  namespace: descheduler
+spec:
+  releaseName: descheduler
+  interval: 30m
+  targetNamespace: descheduler
+  chart:
+    spec:
+      chart: descheduler
+      # appVersion 0.35.x tracks k8s 1.35; its support window (1.32–1.35)
+      # covers this cluster's 1.33. Renovate will propose bumps.
+      version: "0.35.0"
+      sourceRef:
+        kind: HelmRepository
+        name: descheduler
+        namespace: flux-system
+  install:
+    crds: Create
+  upgrade:
+    crds: CreateReplace
+  values:
+    # Run the descheduler pod itself on the proxy scheduling pool (cp-0/cp-1),
+    # keeping it off the taint-isolated cp-2.
+    nodeSelector:
+      proxy: "true"
+      priority: "normal"
+
+    # Every 30 min is plenty for a 3-node homelab (chart default */2 is noisy).
+    schedule: "*/30 * * * *"
+
+    # Ship dry-run first; flip dry-run to false after inspecting the eviction
+    # list in `kubectl -n descheduler logs job/descheduler-*`.
+    cmdOptions:
+      v: 3
+      dry-run: true
+
+    deschedulerPolicy:
+      # Cap blast radius per run; once balanced, the strategies find nothing
+      # to do so these limits only matter during the initial rebalance.
+      maxNoOfPodsToEvictPerNode: 3
+      maxNoOfPodsToEvictPerNamespace: 2
+      profiles:
+        - name: default
+          pluginConfig:
+            - name: DefaultEvictor
+              args:
+                # Never evict a pod that has no valid reschedule target. This
+                # is what keeps GPU pods safe: only cp-1 has gpu=true, so an
+                # evicted GPU pod has nowhere to go and is skipped.
+                nodeFit: true
+                podProtections:
+                  defaultDisabled:
+                    - PodsWithLocalStorage
+                  extraEnabled:
+                    - PodsWithPVC
+            - name: RemoveDuplicates
+              args:
+                namespaces:
+                  exclude:
+                    - kube-system
+                    - flux-system
+                    - emby # GPU-pinned (nodeSelector gpu=true) — would thrash
+                    - immich # GPU-pinned
+                    - database # cnpg/valkey single-replica StatefulSets
+                    - kyverno # single-replica admission webhook — eviction risks
+                    - k8tz #   the known cp-1 admission deadlock
+                    - cert-manager
+            - name: LowNodeUtilization
+              args:
+                # Tuned to THIS cluster so cp-0 (cpu29/mem15/pods33 %) is a
+                # target and cp-1 (cpu83/mem88/pods74 %) is a source. The chart
+                # defaults (cpu/mem/pods 20->50) would NOT qualify cp-0, since
+                # its cpu is already above 20%. Rebalance self-limits once both
+                # nodes sit between the bands (no steady-state churn).
+                thresholds:
+                  cpu: 35
+                  memory: 25
+                  pods: 40
+                targetThresholds:
+                  cpu: 65
+                  memory: 70
+                  pods: 60
+                # LowNodeUtilization uses `evictableNamespaces` (NOT
+                # `namespaces`) — `namespaces.exclude` is silently ignored by
+                # this strategy and the admission webhooks would be exposed.
+                evictableNamespaces:
+                  exclude:
+                    - kube-system
+                    - flux-system
+                    - emby
+                    - immich
+                    - database
+                    - kyverno
+                    - k8tz
+                    - cert-manager
+          plugins:
+            balance:
+              enabled:
+                - RemoveDuplicates
+                - LowNodeUtilization

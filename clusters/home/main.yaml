@@ -79,6 +79,26 @@ spec:
   dependsOn:
     - name: infra-sources
 ---
+# descheduler — rebalances pods across nodes by evicting and letting the
+# default scheduler re-place them. Targets the cp-1 -> cp-0 imbalance.
+# Shipped dry-run first; only needs infra-sources for the HelmRepository.
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: descheduler
+  namespace: flux-system
+spec:
+  path: ./infrastructure/descheduler
+  sourceRef:
+    kind: GitRepository
+    name: flux-system
+  interval: 1h
+  retryInterval: 10s
+  timeout: 5m
+  prune: true
+  dependsOn:
+    - name: infra-sources
+---
 # kyverno-policies �� ClusterPolicy for transparent image registry rewriting.
 # Depends on kyverno so CRDs exist before the policy is submitted.
 apiVersion: kustomize.toolkit.fluxcd.io/v1
