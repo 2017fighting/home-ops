@@ -924,7 +924,10 @@ spec:
 # jellyfin — Wave 6 (GPU). Libre media server replacing emby (side-by-side now;
 # emby + its media PV/PVC + moviepilot's emby dep removed in a follow-up). NVENC
 # transcoding on the Tesla P4 (cp-1). Same deps as emby: gpu-operator +
-# storage (media PV/PVC) + traefik (HTTPRoute). No SOPS.
+# storage (media PV/PVC) + traefik (HTTPRoute) + infra-database-cluster (CNPG
+# pg-jellyfin, the Pgsql backend). SOPS-decrypted for jellyfin-secret
+# (POSTGRES_PASSWORD). Rebuilt on the Pgsql fork (ghcr.io/jpvenson/jellyfin.pgsql)
+# — data layer moved from SQLite into CNPG pg-cluster.
 apiVersion: kustomize.toolkit.fluxcd.io/v1
 kind: Kustomization
 metadata:
@@ -942,8 +945,13 @@ spec:
   wait: true
   dependsOn:
     - name: gpu-operator
+    - name: infra-database-cluster
     - name: storage
     - name: traefik
+  decryption:
+    provider: sops
+    secretRef:
+      name: sops-age
 ---
 # immich — Wave 6 (GPU). Photo server + CUDA ML on the Tesla P4 (cp-1). Depends
 # on gpu-operator (nvidia.com/gpu capacity) + infra-database-cluster (pg-immich)
