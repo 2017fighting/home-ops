@@ -10,3 +10,24 @@ resources:
   - httproute.yaml
   - middleware.yaml
   - traefik-vmpodscrape.yaml
+  - vmagent-configsecret-rbac.yaml
+# Official Traefik Kubernetes dashboard, datasource rewired to our VMSingle
+# (type: prometheus, uid: VictoriaMetrics). Picked up by Grafana's
+# grafana-sc-dashboard sidecar via the grafana_dashboard=1 label. Content hash in
+# the generated name forces a sidecar reload whenever the JSON changes.
+#
+# PINNED to grafana.com dashboard #17347 revision 9 (internal version 7), NOT the
+# latest (rev 15): the latest expects traefik_entrypoint_open_connections /
+# traefik_service_open_connections — a metric split introduced in a Traefik release
+# NEWER than our v3.7.6, which still emits the unified traefik_open_connections.
+# Rev 9 uses the unified metric and matches. Bumping to latest will silently break
+# the entrypoint/service variables + open-connection panels. Re-check the metric
+# naming against the running Traefik version before updating.
+configMapGenerator:
+  - name: grafana-dashboard-traefik
+    namespace: monitoring
+    files:
+      - traefik-official.json=dashboards/traefik-official.json
+    options:
+      labels:
+        grafana_dashboard: "1"
