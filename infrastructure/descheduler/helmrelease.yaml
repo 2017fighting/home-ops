@@ -81,7 +81,7 @@ spec:
                   exclude:
                     - kube-system
                     - flux-system
-                    - emby # GPU-pinned (nodeSelector gpu=true) — would thrash
+                    - jellyfin # GPU-pinned (nodeSelector gpu=true) — would thrash
                     - immich # GPU-pinned
                     - database # cnpg/valkey single-replica StatefulSets
                     - kyverno # single-replica admission webhook — eviction risks
@@ -111,7 +111,7 @@ spec:
                   exclude:
                     - kube-system
                     - flux-system
-                    - emby
+                    - jellyfin
                     - immich
                     - database
                     - kyverno

@@ -761,7 +761,7 @@ spec:
 # substrate). Non-secret env in ConfigMap; secrets
 # (API_TOKEN/IYUU_SIGN/GITHUB_TOKEN) SOPS'd in moviepilot-secret.sops.yaml →
 # decryption: sops. Depends on qbittorrent-private (qBittorrent Web API) and
-# emby (Emby Web API) for media management.
+# jellyfin (Jellyfin Web API) for media management.
 apiVersion: kustomize.toolkit.fluxcd.io/v1
 kind: Kustomization
 metadata:
@@ -780,7 +780,7 @@ spec:
   dependsOn:
     - name: traefik
     - name: qbittorrent-private
-    - name: emby
+    - name: jellyfin
   decryption:
     provider: sops
     secretRef:
@@ -899,31 +899,8 @@ spec:
   dependsOn:
     - name: infra-sources
 ---
-# emby — Wave 6 (GPU). Media server; NVENC transcoding on the Tesla P4 (cp-1).
-# Depends on gpu-operator (nvidia.com/gpu capacity) + storage (media PV/PVC) + traefik (HTTPRoute). No SOPS.
-apiVersion: kustomize.toolkit.fluxcd.io/v1
-kind: Kustomization
-metadata:
-  name: emby
-  namespace: flux-system
-spec:
-  path: ./apps/emby
-  sourceRef:
-    kind: GitRepository
-    name: flux-system
-  interval: 1h
-  retryInterval: 10s
-  timeout: 5m
-  prune: true
-  wait: true
-  dependsOn:
-    - name: gpu-operator
-    - name: storage
-    - name: traefik
----
-# jellyfin — Wave 6 (GPU). Libre media server replacing emby (side-by-side now;
-# emby + its media PV/PVC + moviepilot's emby dep removed in a follow-up). NVENC
-# transcoding on the Tesla P4 (cp-1). Same deps as emby: gpu-operator +
+# jellyfin — Wave 6 (GPU). Libre media server (emby fully removed). NVENC
+# transcoding on the Tesla P4 (cp-1). Depends on gpu-operator +
 # storage (media PV/PVC) + traefik (HTTPRoute) + infra-database-cluster (CNPG
 # pg-jellyfin, the Pgsql backend). SOPS-decrypted for jellyfin-secret
 # (POSTGRES_PASSWORD). Rebuilt on the Pgsql fork (ghcr.io/jpvenson/jellyfin.pgsql)
