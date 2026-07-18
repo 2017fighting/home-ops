@@ -1,0 +1,11 @@
+apiVersion: postgresql.cnpg.io/v1
+kind: Database
+metadata:
+  name: pg-jellyfin
+  namespace: database
+spec:
+  name: "jellyfin"
+  owner: "jellyfin"
+  cluster:
+    name: pg-cluster
+  databaseReclaimPolicy: delete

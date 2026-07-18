@@ -1,16 +1,23 @@
 ---
-# Non-secret jellyfin env. The linuxserver/jellyfin image honors PUID/PGID
-# (same convention as the linuxserver/emby sibling), so the process runs as
-# 1000:1500 — matching the media dataset owner/group and preserving the
-# cross-app hardlink substrate with qbt/moviepilot/mdcng/iyuu (CONTEXT.md).
-# No SOPS: jellyfin has no secret env; first-run admin/users are created in the
-# web wizard. No DOCKER_MODS (jellyfin is libre — no crack mod, unlike emby).
+# Non-secret env for the Pgsql-backed jellyfin. Image =
+# ghcr.io/jpvenson/jellyfin.pgsql (built FROM the OFFICIAL jellyfin/jellyfin —
+# NOT linuxserver, so there is no PUID/PGID init; the pod runs 1000:1500 via
+# securityContext in the HelmRelease to preserve the cross-app hardlink
+# substrate with qbt/moviepilot/mdcng/iyuu). The Pgsql plugin's entrypoint reads
+# these POSTGRES_* vars to build the EF connection string it writes into
+# /config/config/database.xml; the database itself lives in CNPG pg-cluster
+# (Database CR pg-jellyfin). POSTGRES_PASSWORD comes from
+# jellyfin-secret.sops.yaml via envFrom. GPU (NVENC) is injected by gpu-operator
+# CDI on the nvidia.com/gpu limit — same as emby/immich, no NVIDIA_* env needed.
 apiVersion: v1
 kind: ConfigMap
 metadata:
   name: jellyfin-env
   namespace: jellyfin
 data:
-  PUID: "1000" # match the media dataset owner (hardlink substrate)
-  PGID: "1500" # match the media dataset group so qbt/moviepilot/jellyfin hardlink
   TZ: Asia/Shanghai
+  JELLYFIN_CACHE_DIR: /cache
+  POSTGRES_HOST: pg-cluster-rw.database.svc
+  POSTGRES_PORT: "5432"
+  POSTGRES_DB: jellyfin
+  POSTGRES_USER: jellyfin

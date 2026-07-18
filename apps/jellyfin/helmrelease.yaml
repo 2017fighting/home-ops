@@ -1,14 +1,18 @@
 ---
-# Jellyfin — replaces emby (Wave 6, GPU). Side-by-side during cutover: emby,
-# its media PV/PVC, and moviepilot's emby dependency are removed in a follow-up.
-# Ported from apps/emby (app-template sibling) — same GPU/media/HTTPRoute shape,
-# minus the embycrack license sidecar + DOCKER_MODS crack env. Image =
-# linuxserver/jellyfin (honors PUID/PGID → 1000:1500, matching the hardlink
-# substrate; NVIDIA_DRIVER_CAPILITIES=compute,video,utility baked in for NVENC).
-# GPU injected via gpu-operator CDI on the nvidia.com/gpu limit — no
-# runtimeClassName needed. Media mounted whole-dataset (no subPath) at /media,
-# matching qbt/moviepilot/mdcng/iyuu; point first-run libraries at the real media
-# dirs under /media (config starts fresh — jellyfin can't read emby's library.db).
+# Jellyfin rebuilt on the Pgsql fork (ghcr.io/jpvenson/jellyfin.pgsql:10.11.11-1,
+# built FROM the OFFICIAL jellyfin/jellyfin — not linuxserver). The Pgsql plugin
+# moves jellyfin's data layer off SQLite into CNPG pg-cluster (Database CR
+# pg-jellyfin; connection via POSTGRES_* env, password in jellyfin-secret). The
+# official image has NO PUID/PGID init, so the pod runs 1000:1500 via
+# securityContext (preserving the cross-app hardlink substrate with
+# qbt/moviepilot/mdcng/iyuu) and a root initContainer chowns /config + /cache to
+# 1000:1500 before jellyfin starts — the same root-write the linuxserver PUID
+# init used to do. GPU (NVENC) via gpu-operator CDI on the nvidia.com/gpu limit,
+# same as emby/immich; no NVIDIA_* env (CDI injects the full device incl. the
+# video/encode libs). /cache is added for JELLYFIN_CACHE_DIR (transcode/cache
+# kept off /config). Fresh /config on cutover: the plugin requires an empty DB +
+# empty config (its entrypoint seeds the DB on first boot), so the prior
+# linuxserver SQLite state is discarded.
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:
@@ -31,20 +35,44 @@ spec:
     defaultPodOptions:
       nodeSelector:
         gpu: "true" # cp-1, the only GPU node
+      securityContext:
+        fsGroup: 1500 # media dataset group (NFS ignores fsGroup, but set for completeness)
     controllers:
       main:
         annotations:
           reloader.stakater.com/auto: "true"
         type: deployment
+        initContainers:
+          fix-permissions:
+            # The official jellyfin image has no PUID/PGID chown, so chown the
+            # fresh NFS-backed /config + /cache to the media substrate UID:GID
+            # before jellyfin (running as 1000:1500) starts. Same image as the
+            # main container to avoid pulling anything extra.
+            image:
+              repository: ghcr.io/jpvenson/jellyfin.pgsql
+              tag: "10.11.11-1"
+              pullPolicy: IfNotPresent
+            securityContext:
+              runAsUser: 0
+              runAsGroup: 0
+            command:
+              - /bin/sh
+              - -c
+              - chown -R 1000:1500 /config /cache
         containers:
           app:
             image:
-              repository: ghcr.io/linuxserver/jellyfin
-              tag: "10.11.11" # pinned; renovate bumps via docker datasource
+              repository: ghcr.io/jpvenson/jellyfin.pgsql
+              tag: "10.11.11-1" # Pgsql fork; tracks upstream jellyfin 10.11.11
               pullPolicy: IfNotPresent
+            securityContext:
+              runAsUser: 1000 # match media dataset owner (hardlink substrate)
+              runAsGroup: 1500 # match media dataset group so qbt/moviepilot/jellyfin hardlink
             envFrom:
               - configMapRef:
                   name: jellyfin-env
+              - secretRef:
+                  name: jellyfin-secret
             resources:
               requests:
                 memory: 1Gi # reserve less for scheduling; limit stays 5Gi for transcoding bursts
@@ -103,6 +131,13 @@ spec:
         size: 5Gi
         globalMounts:
           - path: /config
+      cache:
+        type: persistentVolumeClaim
+        accessMode: ReadWriteOnce
+        storageClass: truenas-nfs-retain
+        size: 10Gi
+        globalMounts:
+          - path: /cache # JELLYFIN_CACHE_DIR; transcode/cache kept off /config
       media:
         type: custom
         volumeSpec:

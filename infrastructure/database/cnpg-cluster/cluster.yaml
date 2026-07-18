@@ -88,3 +88,7 @@ spec:
         login: true
         passwordSecret:
           name: grafana-role-password
+      - name: jellyfin
+        login: true
+        passwordSecret:
+          name: jellyfin-role-password

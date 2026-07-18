@@ -33,3 +33,5 @@ resources:
   - pg-openlist.yaml
   - role-password-grafana.sops.yaml
   - pg-grafana.yaml
+  - role-password-jellyfin.sops.yaml
+  - pg-jellyfin.yaml
