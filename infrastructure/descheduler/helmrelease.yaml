@@ -98,7 +98,7 @@ spec:
                 # self-limits once both nodes land in the dead zone between them.
                 thresholds:
                   cpu: 75
-                  memory: 45
+                  memory: 55
                   pods: 45
                 targetThresholds:
                   cpu: 85
