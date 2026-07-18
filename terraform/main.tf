@@ -80,6 +80,12 @@ resource "proxmox_virtual_environment_vm" "node" {
     interface    = "scsi0" # under virtio-scsi-pci → /dev/sda (see install_disk)
     file_format  = "qcow2"
     cache        = "writethrough" # docs: write through
+    # Cap read throughput at 300 MB/s (PVE bps_rd via QEMU throttle) so no single
+    # node's reads starve the shared dir-backed `local` storage / host. Write is
+    # left untouched. One disk block in this for_each'd resource → all 3 CP nodes.
+    speed {
+      read = 300
+    }
   }
 
   cdrom {

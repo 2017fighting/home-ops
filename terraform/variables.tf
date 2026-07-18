@@ -96,24 +96,19 @@ variable "vm_cpu" {
 }
 variable "vm_memory" {
   type = map(number)
-  # Per-node MiB. The original 3x4 GB budget was tight because the old homelab
-  # cluster (k8s-cp-0 13 GB + k8s-wk-0 7 GB = 20 GB) was still running; that
-  # cluster is now retired, freeing the RAM for this one. cp-2 is the only
-  # no-proxy node and carries the media workload — qbt + qbt-private (~10.6k
-  # torrents) + hath — so it's raised to 12 GB; cp-0/cp-1 stay at 4 GB (raise
-  # if proxy-app pressure, e.g. moviepilot's 2Gi limit, appears).
+  # Per-node MiB. cp-2 is the only no-proxy node and carries the media workload
+  # (qbt + qbt-private ~10.6k torrents + hath). 2026-07-18: pinned to the live
+  # PVE allocation (cp-0/cp-1 = 15 GB, cp-2 = 8 GB) — the operator-confirmed
+  # desired sizing. This supersedes the earlier 8/20/10 right-sizing targets,
+  # which were never applied to PVE; the live values are the source of truth so
+  # `terraform apply` no longer drifts on memory (only the disk read-throttle
+  # change in main.tf remains).
+  # 62 GB PVE host: truenas ~26 + 15 + 15 + 8 = 64 GB → oversubscribed by 2 GB,
+  # acceptable with typical PVE mem overcommit.
   default = {
-    # Rebalanced 2026-07-12 (GPU Wave 6): cp-1 → 16 GB for emby + immich-ML +
-    # nvidia device-plugin + the ~30 existing proxy pods; cp-0 reduced to 8 GB
-    # to stay within the 62 GB PVE host budget.
-    # Manually adjusted 2026-07-12 in PVE: cp-1 → 20 GB (GPU workloads + proxy
-    # pods needed more headroom), cp-2 → 10 GB (shaved off the over-allocation
-    # after verifying qbt/hath fit comfortably in ~8 GB peak).
-    # 62 GB PVE host: truenas ~26 + 8 + 20 + 10 = 64 GB → host oversubscribed by
-    # 2 GB; acceptable with typical PVE mem overcommit.
-    "cp-0" = 8192
-    "cp-1" = 20480
-    "cp-2" = 10240
+    "cp-0" = 15360
+    "cp-1" = 15360
+    "cp-2" = 8192
   }
 }
 variable "vm_disk_size" {
