@@ -84,19 +84,21 @@ spec:
                     - cert-manager
             - name: LowNodeUtilization
               args:
-                # Tuned to THIS cluster so cp-0 (cpu29/mem15/pods33 %) is a
-                # target and cp-1 (cpu83/mem88/pods74 %) is a source. The chart
-                # defaults (cpu/mem/pods 20->50) would NOT qualify cp-0, since
-                # its cpu is already above 20%. Rebalance self-limits once both
-                # nodes sit between the bands (no steady-state churn).
+                # Tuned from the dry-run's measured usage. cp-0 reads
+                # cpu42/mem17/pods18 % (the cpu is inflated by ~12% because the
+                # descheduler CronJob pod itself lands on cp-0 and adds 500m), so
+                # the cpu threshold must clear 42% for cp-0 to count as a target.
+                # cp-1 reads cpu83/mem88/pods55 %. thresholds sit above cp-0 on
+                # every axis; targetThresholds sit below cp-1. Rebalance
+                # self-limits once both nodes land in the dead zone between them.
                 thresholds:
-                  cpu: 35
-                  memory: 25
-                  pods: 40
+                  cpu: 60
+                  memory: 45
+                  pods: 45
                 targetThresholds:
-                  cpu: 65
-                  memory: 70
-                  pods: 60
+                  cpu: 70
+                  memory: 75
+                  pods: 50
                 # LowNodeUtilization uses `evictableNamespaces` (NOT
                 # `namespaces`) — `namespaces.exclude` is silently ignored by
                 # this strategy and the admission webhooks would be exposed.
