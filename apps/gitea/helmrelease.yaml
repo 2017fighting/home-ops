@@ -41,6 +41,28 @@ spec:
       main:
         annotations:
           reloader.stakater.com/auto: "true"
+        # Render app.ini at runtime so secrets never live in git: copy the
+        # ConfigMap template (secrets blanked) onto the writable PVC, then apply
+        # GITEA__* env vars from gitea-secret with environment-to-ini. Gitea reads
+        # present values, so it never tries to regenerate/persist them.
+        initContainers:
+          render-config:
+            image:
+              repository: gitea/gitea
+              tag: main-nightly
+              pullPolicy: Always
+            envFrom:
+              - secretRef:
+                  name: gitea-secret
+            command:
+              - /bin/sh
+              - -c
+              - |
+                set -e
+                mkdir -p /data/gitea/conf
+                cp /gitea-template/app.ini /data/gitea/conf/app.ini
+                chown 1000:1000 /data/gitea/conf/app.ini
+                su-exec git environment-to-ini -c /data/gitea/conf/app.ini --in-place --apply-env
         containers:
           app:
             image:
@@ -129,5 +151,5 @@ spec:
         type: configMap
         name: gitea-app-ini
         globalMounts:
-          - path: /data/gitea/conf/app.ini
+          - path: /gitea-template/app.ini
             subPath: app.ini
