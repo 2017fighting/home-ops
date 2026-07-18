@@ -3486,7 +3486,7 @@ spec:
               cpu: 1000m
               memory: 1Gi
             requests:
-              cpu: 100m
+              cpu: 50m
               memory: 64Mi
           securityContext:
             allowPrivilegeEscalation: false
@@ -5040,7 +5040,7 @@ spec:
               cpu: 1000m
               memory: 1Gi
             requests:
-              cpu: 100m
+              cpu: 50m
               memory: 64Mi
           securityContext:
             allowPrivilegeEscalation: false
@@ -5933,7 +5933,7 @@ spec:
               cpu: 1000m
               memory: 1Gi
             requests:
-              cpu: 100m
+              cpu: 50m
               memory: 64Mi
           securityContext:
             allowPrivilegeEscalation: false

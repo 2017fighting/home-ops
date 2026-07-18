@@ -78,9 +78,12 @@ spec:
       spec:
         retentionPeriod: "7d"
         replicaCount: 1
+        # VMSingle idles <10m; chart default 100m request over-reserved the proxy
+        # node it's pinned to, starving it of schedulable headroom. Limit left unset
+        # (chart default) so query bursts are unconstrained.
         resources:
           requests:
-            cpu: 100m
+            cpu: 50m
             memory: 512Mi
           limits:
             memory: 1Gi

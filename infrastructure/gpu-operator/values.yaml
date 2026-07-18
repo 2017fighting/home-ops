@@ -27,6 +27,15 @@ data:
         default: ts-replicas-4
     gfd:
       enabled: true
+    # Operator pod (the gpu-operator Deployment, not the per-node DaemonSets).
+    # Chart default requests 200m CPU but actual use is ~10m; that over-reservation
+    # starved the proxy node of schedulable headroom. Limit is left at the chart
+    # default (500m) so reconcile bursts are unaffected.
+    operator:
+      resources:
+        requests:
+          cpu: 50m
+          memory: 100Mi
     # TODO(all-via-harbor): GPU Operator pulls ~6 images from nvcr.io/nvidia/*.
     # For first bring-up they pull directly (cp-1 has WAN). Once a Harbor proxy
     # project `nvcr` exists, override operator/devicePlugin/dcgmExporter/gfd/
