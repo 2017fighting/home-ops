@@ -19,7 +19,7 @@ jobs:
       - name: Checkout
         # 必须显式拉取仓库：configurationFile (renovate.json5) 从 workspace 本地读取，
         # renovatebot/github-action 不会自己 checkout。默认 fetch-depth=1 即可。
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5 # Node 24 运行时（v4 用 Node 20，已废弃）
       - name: Renovate
         uses: renovatebot/github-action@v46.1.19 # 完整版本 pin（此 action 无 v46 移动 tag）；github-actions 管理器会升级
         with:
