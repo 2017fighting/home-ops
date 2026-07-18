@@ -55,7 +55,7 @@ spec:
     deschedulerPolicy:
       # Cap blast radius per run; once balanced, the strategies find nothing
       # to do so these limits only matter during the initial rebalance.
-      maxNoOfPodsToEvictPerNode: 3
+      maxNoOfPodsToEvictPerNode: 5
       maxNoOfPodsToEvictPerNamespace: 2
       profiles:
         - name: default
@@ -98,7 +98,7 @@ spec:
                   pods: 45
                 targetThresholds:
                   cpu: 70
-                  memory: 75
+                  memory: 60
                   pods: 50
                 # LowNodeUtilization uses `evictableNamespaces` (NOT
                 # `namespaces`) — `namespaces.exclude` is silently ignored by
