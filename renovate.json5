@@ -21,6 +21,23 @@
   // 不设 schedule：节奏完全由 workflow cron 控制，手动 dispatch 也能立即开 PR。
   // 避免出现 "workflow 跑了但不在 schedule 窗口内导致不开 PR" 的双时钟对齐陷阱。
 
+  customManagers: [
+    {
+      // bjw-s app-template 的镜像以 repository + tag 两个键内联在 Flux HelmRelease
+      // 的 spec.values 里。内置的 helm-values 管理器只扫名为 values.yaml 的文件
+      // （debug 确认 fileMatch=/(^|/)values\.ya?ml$/），不碰 helmrelease.yaml，所以
+      // apps/*/helmrelease.yaml 里的 16 个镜像全漏检。用正则自定义管理器补上：
+      // 匹配 "repository: <img>\n <空格>tag: <ver>" 配对，docker 数据源。
+      customType: "regex",
+      description: "Flux HelmRelease 内联 values 里的 bjw-s app-template 镜像",
+      datasourceTemplate: "docker",
+      fileMatch: ["(^|/)helmrelease.*\\.ya?ml$"],
+      matchStrings: [
+        "\\s*repository:\\s*(?<depName>[^\\s\"'#]+)\\n\\s*tag:\\s*[\"']?(?<currentValue>[^\\s\"'#]+)",
+      ],
+    },
+  ],
+
   packageRules: [
     {
       // harbor.example.com 是 LAN pull-through 缓存。本仓库的 app 用原始 upstream
