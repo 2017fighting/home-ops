@@ -35,6 +35,7 @@ spec:
         annotations:
           reloader.stakater.com/auto: "true"
         type: deployment
+        replicas: 0 # disabled — replaced by jellyfin (apps/jellyfin); reversible (delete line)
         containers:
           app:
             image:
@@ -85,6 +86,7 @@ spec:
         annotations:
           reloader.stakater.com/auto: "true"
         type: deployment
+        replicas: 0 # disabled alongside emby (replaced by jellyfin)
         containers:
           app:
             image:
