@@ -118,6 +118,9 @@ data:
     identity_providers:
       oidc:
         hmac_secret: '***REMOVED***'
+        # Below the recommended 8: Immich's OAuth state parameter is low-entropy
+        # and Authelia rejects it at >=8 (commit 277e122). Do NOT raise without
+        # confirming Immich login still works. The startup warning is expected.
         minimum_parameter_entropy: 4
         jwks:
           - key: |
@@ -212,6 +215,8 @@ data:
             grant_types:
               - 'authorization_code'
               - 'refresh_token'
+            response_types:
+              - 'code'
 
           - client_id: 'home-assistant'
             client_name: 'Home Assistant'
