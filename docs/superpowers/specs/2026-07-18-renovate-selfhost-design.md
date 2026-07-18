@@ -78,7 +78,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Renovate
-        uses: renovatebot/github-action@v46 # 由 github-actions 管理器自我升级
+        uses: renovatebot/github-action@v46.1.19 # 完整版本 pin（此 action 无 v46 移动 tag）
         with:
           configurationFile: renovate.json5
           token: ${{ secrets.RENOVATE_TOKEN }}
@@ -86,7 +86,7 @@ jobs:
           LOG_LEVEL: info
 ```
 
-> `@v46`（当前主版本，最新 v46.1.19 @2026-07）浮动主版本：Renovate 的 `github-actions` 管理器会自动开 PR 把它升到 v47/v48。需要 PAT 有 `workflows:write` scope（见下）。
+> `@v46.1.19`：**完整版本 pin**。renovatebot/github-action 只发布 `vX.Y.Z` 完整版本 tag，**没有 `v46` 之类的移动 major tag**——用 `@v46` 会报 "unable to find version v46"。Renovate 的 `github-actions` 管理器会自动开 PR 把它升到更新的 `v46.1.x` / `v47.x.x`。需要 PAT 有 `workflows:write` scope（见下）。
 
 ### 文件 2：`renovate.json5`（新增，仓库根）
 
@@ -118,7 +118,9 @@ jobs:
       // 归 `flux install` 管）+ 已固定基础设施镜像，且 GHA runner 不可达 LAN harbor，
       // 故排除。
       description: "排除 harbor 代理缓存 / Flux bootstrap 镜像",
-      matchPackagePrefixes: ["harbor.example.com"],
+      // matchPackageNames 的 pattern 语法（{/,}** = 后跟 / 或结尾），等价于已废弃的
+      // matchPackagePrefixes: ["harbor.example.com"]，但用非废弃写法。
+      matchPackageNames: ["harbor.example.com{/,}**"],
       enabled: false,
     },
     {

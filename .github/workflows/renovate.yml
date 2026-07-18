@@ -17,7 +17,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Renovate
-        uses: renovatebot/github-action@v46 # 由 github-actions 管理器自我升级
+        uses: renovatebot/github-action@v46.1.19 # 完整版本 pin（此 action 无 v46 移动 tag）；github-actions 管理器会升级
         with:
           configurationFile: renovate.json5
           token: ${{ secrets.RENOVATE_TOKEN }}
