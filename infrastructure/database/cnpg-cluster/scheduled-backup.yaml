@@ -4,7 +4,7 @@ metadata:
   name: pg-cluster-daily
   namespace: database
 spec:
-  schedule: "17 3 * * *" # daily 03:17 (off the :00 mark)
+  schedule: "0 17 3 * * *" # daily 03:17 — CNPG cron is 6-field (sec min hour dom mon dow); the 5-field form fired hourly
   backupOwnerReference: self
   method: volumeSnapshot
   suspend: true # paused: truenas-csi volumeSnapshot of pg-cluster-1 was timing out (RST_STREAM/CANCEL DeadlineExceeded)
