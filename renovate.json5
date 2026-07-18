@@ -1,6 +1,12 @@
 {
   $schema: "https://docs.renovatebot.com/renovate-schema.json",
 
+  // 本文件被 renovatebot/github-action 当作 **self-hosted 全局配置**（RENOVATE_CONFIG_FILE）
+  // 挂载，不是单纯的 per-repo 配置——所以必须显式指定 platform + repositories，否则
+  // Renovate 会报 "No repositories found" 啥也不扫。
+  platform: "github",
+  repositories: ["2017fighting/home-ops"],
+
   // config:recommended: 合理默认（pinDigests:false、不自动合并、管理器自动识别
   // 含 helm-values / kubernetes / helm-release(Flux) / terraform / github-actions）。
   // :dependencyDashboard: 开一个 Issue 跟踪所有待处理升级。
