@@ -69,8 +69,12 @@ spec:
                 podProtections:
                   defaultDisabled:
                     - PodsWithLocalStorage
-                  extraEnabled:
-                    - PodsWithPVC
+                  # NOTE: PodsWithPVC protection is intentionally NOT enabled.
+                  # App PVCs are on truenas-nfs-retain (network-attached, safe
+                  # to remount on another node); the dangerous iSCSI PVCs (cnpg)
+                  # are in the `database` namespace which is excluded above.
+                  # Enabling PodsWithPVC here would lock ~7 GiB of movable
+                  # memory onto cp-1 and block memory rebalancing.
             - name: RemoveDuplicates
               args:
                 namespaces:
