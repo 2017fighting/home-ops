@@ -93,11 +93,11 @@ spec:
                 # every axis; targetThresholds sit below cp-1. Rebalance
                 # self-limits once both nodes land in the dead zone between them.
                 thresholds:
-                  cpu: 60
+                  cpu: 75
                   memory: 45
                   pods: 45
                 targetThresholds:
-                  cpu: 70
+                  cpu: 85
                   memory: 60
                   pods: 50
                 # LowNodeUtilization uses `evictableNamespaces` (NOT
