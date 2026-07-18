@@ -9,3 +9,4 @@ resources:
   - helmrelease.yaml
   - httproute.yaml
   - middleware.yaml
+  - traefik-vmpodscrape.yaml

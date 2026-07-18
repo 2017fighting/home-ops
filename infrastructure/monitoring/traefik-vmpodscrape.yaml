@@ -1,0 +1,36 @@
+---
+# Scrapes Traefik's Prometheus metrics into VictoriaMetrics.
+#
+# Traefik already serves /metrics on its internal `metrics` entrypoint (container
+# port 9100 — the chart default), and that port is deliberately NOT published on
+# the LoadBalancer (ports.metrics.expose.default=false), so VMPodScrape reaches
+# each Traefik pod directly over the pod network. No change to traefik/values.yaml
+# is required: Prometheus metrics are enabled by default in the chart and the
+# repo values only override web/websecure, leaving the default metrics port intact.
+#
+# Lives in infrastructure/monitoring (not infrastructure/traefik) because the
+# VMPodScrape CRD is installed by this Kustomization's victoria-metrics-k8s-stack
+# release; the traefik Kustomization reconciles before monitoring and would fail
+# with "no matches for kind VMPodScrape" if this lived there. metadata.namespace is
+# networking (same as the Traefik pods — VMPodScrape selects pods in its own
+# namespace by default); vmagent's selectAllByDefault picks this up across all
+# namespaces.
+#
+# DaemonSet note: every node runs a Traefik pod, so each is scraped individually,
+# giving per-node ingress metrics.
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMPodScrape
+metadata:
+  name: traefik
+  namespace: networking
+spec:
+  selector:
+    matchLabels:
+      # Match on name only: the chart sets app.kubernetes.io/instance to a generated
+      # release name (networking-traefik-networking here), which is fragile to pin.
+      app.kubernetes.io/name: traefik
+  podMetricsEndpoints:
+    - port: metrics
+      path: /metrics
+      interval: 30s
+      scrapeTimeout: 10s
