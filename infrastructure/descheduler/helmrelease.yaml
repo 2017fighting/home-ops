@@ -45,11 +45,12 @@ spec:
     # Every 30 min is plenty for a 3-node homelab (chart default */2 is noisy).
     schedule: "*/30 * * * *"
 
-    # Ship dry-run first; flip dry-run to false after inspecting the eviction
-    # list in `kubectl -n descheduler logs job/descheduler-*`.
+    # Live mode. Dry-run was validated 2026-07-18: it proposes evicting only
+    # proxy=true workloads from cp-1 (whoami/headlamp/grafana/...), capped at
+    # maxNoOfPodsToEvictPerNode, and nothing from the excluded namespaces.
     cmdOptions:
       v: 3
-      dry-run: true
+      dry-run: false
 
     deschedulerPolicy:
       # Cap blast radius per run; once balanced, the strategies find nothing
