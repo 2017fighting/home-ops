@@ -26,7 +26,7 @@ spec:
       chart: descheduler
       # appVersion 0.35.x tracks k8s 1.35; its support window (1.32–1.35)
       # covers this cluster's 1.33. Renovate will propose bumps.
-      version: "0.35.0"
+      version: "0.35.1"
       sourceRef:
         kind: HelmRepository
         name: descheduler
@@ -70,6 +70,21 @@ spec:
                     - PodsWithLocalStorage
                   extraEnabled:
                     - PodsWithPVC
+                # Global namespace backstop: the DefaultEvictor applies this to
+                # ALL strategies, so the GPU / admission-webhook / database
+                # namespaces are protected regardless of per-strategy field
+                # semantics. (LowNodeUtilization takes evictableNamespaces;
+                # RemoveDuplicates takes namespaces -- both also set below.)
+                evictableNamespaces:
+                  exclude:
+                    - kube-system
+                    - flux-system
+                    - emby
+                    - immich
+                    - database
+                    - kyverno
+                    - k8tz
+                    - cert-manager
             - name: RemoveDuplicates
               args:
                 namespaces:
