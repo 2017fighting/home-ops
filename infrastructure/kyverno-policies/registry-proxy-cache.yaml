@@ -80,8 +80,11 @@ spec:
                 value: "harbor.example.com:8443/dockerio/{{ trim_prefix(trim_prefix(element.image, 'registry-1.docker.io/'), 'docker.io/') }}"
     # ──────────────────────────────────────────────────────
     # Rule 2: GHCR → harbor ghcr
-    # Excludes headlamp namespace because Harbor's ghcr proxy
-    # does not cache the ghcr.io/headlamp-k8s org.
+    # Excludes namespaces whose images Harbor's ghcr proxy cache does not serve;
+    # excluded namespaces pull ghcr.io directly (nodes have WAN, proven by headlamp):
+    #   - headlamp: Harbor's ghcr proxy does not cache the ghcr.io/headlamp-k8s org
+    #   - jellyfin: Harbor's ghcr proxy 404s on ghcr.io/jpvenson/jellyfin.pgsql
+    #     (the Pgsql-fork image), so the pod must pull it straight from ghcr.io
     # ──────────────────────────────────────────────────────
     - name: ghcr
       match:
@@ -94,6 +97,7 @@ spec:
           - resources:
               namespaces:
                 - headlamp
+                - jellyfin
       mutate:
         foreach:
           - list: "request.object.spec.containers[]"
