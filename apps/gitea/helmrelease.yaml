@@ -82,8 +82,6 @@ spec:
             envFrom:
               - configMapRef:
                   name: gitea-env
-              - secretRef:
-                  name: gitea-secret
             probes:
               liveness:
                 enabled: true
