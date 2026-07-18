@@ -6,7 +6,6 @@
 # Converted from inline type:nfs in each app's HelmRelease (2026-07-13). Each
 # app now references the PVC via type: persistentVolumeClaim, claimName: media.
 # The mount path (/media) is unchanged.
----
 apiVersion: v1
 kind: PersistentVolume
 metadata:
@@ -199,6 +198,34 @@ spec:
   accessModes: ["ReadWriteMany"]
   storageClassName: ""
   volumeName: media-hardlink-substrate-neokikoeru
+  resources:
+    requests:
+      storage: 1Ti
+---
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: media-hardlink-substrate-jellyfin
+spec:
+  capacity:
+    storage: 100Ti # cosmetic — real dataset is ~60Ti on TrueNAS, static PV doesn't enforce quotas
+  accessModes: ["ReadWriteMany"]
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: "" # static; no provisioning
+  mountOptions: [hard, nfsvers=4.1, noatime]
+  nfs:
+    server: truenas.example.com
+    path: /mnt/nova/data/media
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: media
+  namespace: jellyfin
+spec:
+  accessModes: ["ReadWriteMany"]
+  storageClassName: ""
+  volumeName: media-hardlink-substrate-jellyfin
   resources:
     requests:
       storage: 1Ti

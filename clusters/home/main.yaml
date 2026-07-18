@@ -921,6 +921,30 @@ spec:
     - name: storage
     - name: traefik
 ---
+# jellyfin — Wave 6 (GPU). Libre media server replacing emby (side-by-side now;
+# emby + its media PV/PVC + moviepilot's emby dep removed in a follow-up). NVENC
+# transcoding on the Tesla P4 (cp-1). Same deps as emby: gpu-operator +
+# storage (media PV/PVC) + traefik (HTTPRoute). No SOPS.
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: jellyfin
+  namespace: flux-system
+spec:
+  path: ./apps/jellyfin
+  sourceRef:
+    kind: GitRepository
+    name: flux-system
+  interval: 1h
+  retryInterval: 10s
+  timeout: 5m
+  prune: true
+  wait: true
+  dependsOn:
+    - name: gpu-operator
+    - name: storage
+    - name: traefik
+---
 # immich — Wave 6 (GPU). Photo server + CUDA ML on the Tesla P4 (cp-1). Depends
 # on gpu-operator (nvidia.com/gpu capacity) + infra-database-cluster (pg-immich)
 # + traefik (HTTPRoute). SOPS-decrypted for immich-secret (DB_PASSWORD).

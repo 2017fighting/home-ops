@@ -1,0 +1,16 @@
+---
+# Non-secret jellyfin env. The linuxserver/jellyfin image honors PUID/PGID
+# (same convention as the linuxserver/emby sibling), so the process runs as
+# 1000:1500 — matching the media dataset owner/group and preserving the
+# cross-app hardlink substrate with qbt/moviepilot/mdcng/iyuu (CONTEXT.md).
+# No SOPS: jellyfin has no secret env; first-run admin/users are created in the
+# web wizard. No DOCKER_MODS (jellyfin is libre — no crack mod, unlike emby).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: jellyfin-env
+  namespace: jellyfin
+data:
+  PUID: "1000" # match the media dataset owner (hardlink substrate)
+  PGID: "1500" # match the media dataset group so qbt/moviepilot/jellyfin hardlink
+  TZ: Asia/Shanghai

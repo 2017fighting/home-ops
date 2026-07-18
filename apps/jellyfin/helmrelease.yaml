@@ -1,0 +1,112 @@
+---
+# Jellyfin — replaces emby (Wave 6, GPU). Side-by-side during cutover: emby,
+# its media PV/PVC, and moviepilot's emby dependency are removed in a follow-up.
+# Ported from apps/emby (app-template sibling) — same GPU/media/HTTPRoute shape,
+# minus the embycrack license sidecar + DOCKER_MODS crack env. Image =
+# linuxserver/jellyfin (honors PUID/PGID → 1000:1500, matching the hardlink
+# substrate; NVIDIA_DRIVER_CAPILITIES=compute,video,utility baked in for NVENC).
+# GPU injected via gpu-operator CDI on the nvidia.com/gpu limit — no
+# runtimeClassName needed. Media mounted whole-dataset (no subPath) at /media,
+# matching qbt/moviepilot/mdcng/iyuu; point first-run libraries at the real media
+# dirs under /media (config starts fresh — jellyfin can't read emby's library.db).
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: jellyfin
+  namespace: jellyfin
+spec:
+  releaseName: jellyfin
+  interval: 30m
+  timeout: 15m
+  targetNamespace: jellyfin
+  chart:
+    spec:
+      chart: app-template
+      version: "4.2.0"
+      sourceRef:
+        kind: HelmRepository
+        name: app-template
+        namespace: flux-system
+  values:
+    defaultPodOptions:
+      nodeSelector:
+        gpu: "true" # cp-1, the only GPU node
+    controllers:
+      main:
+        annotations:
+          reloader.stakater.com/auto: "true"
+        type: deployment
+        containers:
+          app:
+            image:
+              repository: ghcr.io/linuxserver/jellyfin
+              tag: "10.11.11" # pinned; renovate bumps via docker datasource
+              pullPolicy: IfNotPresent
+            envFrom:
+              - configMapRef:
+                  name: jellyfin-env
+            resources:
+              requests:
+                memory: 1Gi # reserve less for scheduling; limit stays 5Gi for transcoding bursts
+              limits:
+                nvidia.com/gpu: 1 # NVENC on the Tesla P4; time-sliced x4 by gpu-operator
+                memory: 5Gi
+            probes:
+              liveness:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /health
+                    port: &port 8096
+                  initialDelaySeconds: 60
+                  periodSeconds: 30
+                  timeoutSeconds: 10
+                  failureThreshold: 5
+              readiness:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /health
+                    port: *port
+                  periodSeconds: 10
+                  timeoutSeconds: 10
+              startup:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /health
+                    port: *port
+                  failureThreshold: 60
+                  periodSeconds: 10
+                  timeoutSeconds: 10
+    service:
+      main:
+        controller: main
+        annotations:
+          glance/name: Jellyfin
+          glance/icon: di:jellyfin
+          glance/url: https://jellyfin.example.com
+          glance/same-tab: "true"
+          glance/description: Personal Media Server
+        ports:
+          http:
+            port: 8096
+            protocol: TCP
+    persistence:
+      config:
+        type: persistentVolumeClaim
+        accessMode: ReadWriteOnce
+        storageClass: truenas-nfs-retain
+        size: 5Gi
+        globalMounts:
+          - path: /config
+      media:
+        type: custom
+        volumeSpec:
+          persistentVolumeClaim:
+            claimName: media
+        globalMounts:
+          - path: /media # whole-dataset mount (no subPath); libraries point at /media/<dirs>
