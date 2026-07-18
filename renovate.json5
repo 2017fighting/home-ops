@@ -46,9 +46,13 @@
       // 归 `flux install` 管）+ 已固定基础设施镜像，且 GHA runner 不可达 LAN harbor，
       // 故排除。
       description: "排除 harbor 代理缓存 / Flux bootstrap 镜像",
-      // matchPackageNames 的 pattern 语法（{/,}** = 后跟 / 或结尾），等价于已废弃的
-      // matchPackagePrefixes: ["harbor.example.com"]，但用非废弃写法。
-      matchPackageNames: ["harbor.example.com{/,}**"],
+      // matchPackageNames 的 pattern 语法（{/,}** = 后跟 / 或结尾）。
+      // 注意 harbor URL 带 :8443 端口，旧 pattern harbor.example.com{/,}** 不匹配带端口的，
+      // 导致 cnpg 等的 harbor 镜像没被排除、去查 LAN harbor 失败。这里同时覆盖带/不带端口。
+      matchPackageNames: [
+        "harbor.example.com:8443{/,}**",
+        "harbor.example.com{/,}**",
+      ],
       enabled: false,
     },
     {
