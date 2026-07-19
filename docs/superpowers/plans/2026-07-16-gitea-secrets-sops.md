@@ -56,7 +56,7 @@ Run:
 awk -F'= ' '/^    PASSWD = .*[0-9a-f]/ && NR>40 && NR<48 {print $2}' apps/gitea/configmap-app-ini.yaml
 ```
 
-Expected: 打印 `***REMOVED***`（configmap L44 的值）。
+Expected: 打印 `<database PASSWD 明文>`（configmap L44 的值）。
 
 - [ ] **Step 3: 比对两个值**
 
@@ -208,7 +208,7 @@ Expected: 输出 `OK`（解密无 mac 错误）。
 `old_string`:
 
 ```
-    LFS_JWT_SECRET = ***REMOVED***
+    LFS_JWT_SECRET = <LFS_JWT_SECRET 明文值>
 ```
 
 `new_string`:
@@ -222,7 +222,7 @@ Expected: 输出 `OK`（解密无 mac 错误）。
 `old_string`:
 
 ```
-    PASSWD = ***REMOVED***
+    PASSWD = <database PASSWD 明文值>
 ```
 
 `new_string`:
@@ -236,7 +236,7 @@ Expected: 输出 `OK`（解密无 mac 错误）。
 `old_string`:
 
 ```
-    INTERNAL_TOKEN = ***REMOVED***
+    INTERNAL_TOKEN = <INTERNAL_TOKEN 明文值>
 ```
 
 `new_string`:
@@ -250,7 +250,7 @@ Expected: 输出 `OK`（解密无 mac 错误）。
 `old_string`:
 
 ```
-    PASSWD = ***REMOVED***
+    PASSWD = <mailer PASSWD 明文值>
 ```
 
 `new_string`:
@@ -264,7 +264,7 @@ Expected: 输出 `OK`（解密无 mac 错误）。
 `old_string`:
 
 ```
-    JWT_SECRET = ***REMOVED***
+    JWT_SECRET = <oauth2 JWT_SECRET 明文值>
 ```
 
 `new_string`:

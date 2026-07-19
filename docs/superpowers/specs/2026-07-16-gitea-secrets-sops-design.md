@@ -4,7 +4,7 @@
 
 ## 问题
 
-`apps/gitea/configmap-app-ini.yaml` 把多个敏感值以明文写在 ConfigMap 里，最显眼的是 `[mailer] PASSWD = ***REMOVED***`（第 98 行）。仓库里 authelia / vaultwarden 都用 SOPS（age）加密同类密钥，唯独 Gitea 没有。该文件头注释（第 2–3 行）本就声明"sensitive overrides (db password, etc.) come from env vars via `gitea-secret.sops.yaml`"，但从未贯彻——明文密钥远不止 SMTP 一处：
+`apps/gitea/configmap-app-ini.yaml` 把多个敏感值以明文写在 ConfigMap 里，最显眼的是 `[mailer] PASSWD = <mailer PASSWD 明文值>`（第 98 行）。仓库里 authelia / vaultwarden 都用 SOPS（age）加密同类密钥，唯独 Gitea 没有。该文件头注释（第 2–3 行）本就声明"sensitive overrides (db password, etc.) come from env vars via `gitea-secret.sops.yaml`"，但从未贯彻——明文密钥远不止 SMTP 一处：
 
 | 行 | section | key | 性质 |
 | --- | --- | --- | --- |
