@@ -1,4 +1,8 @@
 # yaml-language-server: $schema=https://raw.githubusercontent.com/bjw-s-labs/helm-charts/main/charts/other/app-template/schemas/helmrelease-helm-v2.schema.json
+# App 1 of 2 in the `glance` namespace: the dashboard itself (bjw-s app-template,
+# image glanceapp/glance). Companion: glance-k8s-helmrelease.yaml — the separate
+# `glance-k8s` chart that backs the "k8s apps" extension widget called from
+# startpage.yml. Two distinct apps, NOT a duplicate deployment.
 # Wave 1 migration from homelab-ops/apps/glance. Dashboard (home.example.com).
 # Image docker.io/glanceapp/glance -> Harbor `dockerio` proxy.
 # Config extracted into glance-config ConfigMap (glance.yml + startpage.yml),
@@ -55,6 +59,15 @@ spec:
             probes:
               liveness:
                 enabled: false
+              # readiness gates rollout/Flux health; Glance serves the dashboard
+              # at "/" on the http port (8080). liveness stays off by design.
+              readiness:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /
+                    port: 8080
     service:
       main:
         controller: main

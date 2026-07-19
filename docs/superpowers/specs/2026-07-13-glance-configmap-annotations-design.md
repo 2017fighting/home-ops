@@ -6,6 +6,8 @@ status: approved
 
 # Glance ConfigMap Migration + Annotation Sync
 
+> **Update (2026-07-19):** The dashboard manifest referenced below as `apps/glance/helmrelease.yaml` has since been **renamed to `apps/glance/glance-helmrelease.yaml`** for naming symmetry with `glance-k8s-helmrelease.yaml`. The two are distinct apps (dashboard + k8s widget backend), not a duplicate deployment. Paths below are unchanged from the original 2026-07-13 record; read the current file at the new name.
+
 ## Overview
 
 Two changes to the glance dashboard deployment in home-ops:
