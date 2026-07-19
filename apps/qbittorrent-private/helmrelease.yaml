@@ -15,14 +15,10 @@ spec:
   interval: 30m
   timeout: 100m # outlasts the 90m startup probe (~10.6k torrents over NFS)
   targetNamespace: qbittorrent-private
-  chart:
-    spec:
-      chart: app-template
-      version: "4.2.0"
-      sourceRef:
-        kind: HelmRepository
-        name: app-template
-        namespace: flux-system
+  chartRef:
+    kind: OCIRepository
+    name: app-template
+    namespace: flux-system
   values:
     defaultPodOptions:
       hostNetwork: true

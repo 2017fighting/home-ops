@@ -12,14 +12,10 @@ spec:
   releaseName: victoria-metrics-k8s-stack
   interval: 30m
   targetNamespace: monitoring
-  chart:
-    spec:
-      chart: victoria-metrics-k8s-stack
-      version: "0.86.0"
-      sourceRef:
-        kind: HelmRepository
-        name: victoriametrics
-        namespace: flux-system
+  chartRef:
+    kind: OCIRepository
+    name: victoriametrics
+    namespace: flux-system
   install:
     crds: Create
   upgrade:

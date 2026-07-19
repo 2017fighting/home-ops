@@ -1,16 +1,21 @@
 ---
-# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/source.toolkit.fluxcd.io/helmrepository_v1.json
-# VictoriaMetrics Helm chart repository (OCI). Used by the monitoring stack
-# HelmRelease in infrastructure/monitoring. All dependency charts
-# (grafana, kube-state-metrics, prometheus-node-exporter) come from their
-# own OCI repos declared in the parent chart's dependency block — only the
-# top-level k8s-stack chart needs this source.
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/source.toolkit.fluxcd.io/ocirepository_v1.json
+# VictoriaMetrics k8s-stack chart as an OCI artifact (was a type: oci
+# HelmRepository). The monitoring HelmRelease references it via chartRef (kind:
+# OCIRepository); layerSelector extracts the chart tarball layer for
+# helm-controller. Dependency charts (grafana, kube-state-metrics,
+# prometheus-node-exporter) come from their own OCI repos declared in the parent
+# chart's Chart.yaml — only the top-level k8s-stack chart needs this source.
 apiVersion: source.toolkit.fluxcd.io/v1
-kind: HelmRepository
+kind: OCIRepository
 metadata:
   name: victoriametrics
   namespace: flux-system
 spec:
   interval: 10m
-  type: oci
-  url: oci://ghcr.io/victoriametrics/helm-charts
+  url: oci://ghcr.io/victoriametrics/helm-charts/victoria-metrics-k8s-stack
+  ref:
+    tag: 0.86.0
+  layerSelector:
+    mediaType: application/vnd.cncf.helm.chart.content.v1.tar+gzip
+    operation: copy

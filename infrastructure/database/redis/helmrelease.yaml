@@ -7,14 +7,10 @@ metadata:
 spec:
   interval: 30m
   targetNamespace: database
-  chart:
-    spec:
-      chart: valkey
-      version: "6.1.16"
-      sourceRef:
-        kind: HelmRepository
-        name: bitnami
-        namespace: flux-system
+  chartRef:
+    kind: OCIRepository
+    name: bitnami
+    namespace: flux-system
   values:
     # NOTE: bitnami/valkey moved to digest-based tags (sha256-...) + `latest`; there
     # is no semantic-version tag to pin. Chart version 6.1.16 is pinned (the

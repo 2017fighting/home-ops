@@ -1,10 +1,21 @@
-# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/source.toolkit.fluxcd.io/helmrepository_v1.json
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/source.toolkit.fluxcd.io/ocirepository_v1.json
+# Bitnami valkey chart as an OCI artifact (was a type: oci HelmRepository named
+# `bitnami`). The redis HelmRelease references it via chartRef (kind:
+# OCIRepository); layerSelector extracts the chart tarball layer for
+# helm-controller. Only valkey is consumed from bitnami on this cluster, so the
+# OCIRepository points directly at the valkey artifact path. Interval preserved
+# at 5m from the prior HelmRepository.
 apiVersion: source.toolkit.fluxcd.io/v1
-kind: HelmRepository
+kind: OCIRepository
 metadata:
   name: bitnami
   namespace: flux-system
 spec:
   interval: 5m
-  type: oci
-  url: oci://registry-1.docker.io/bitnamicharts
+  url: oci://registry-1.docker.io/bitnamicharts/valkey
+  ref:
+    tag: 6.1.16
+  layerSelector:
+    mediaType: application/vnd.cncf.helm.chart.content.v1.tar+gzip
+    operation: copy

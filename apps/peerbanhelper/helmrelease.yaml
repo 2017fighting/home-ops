@@ -14,14 +14,10 @@ spec:
   releaseName: peerbanhelper
   interval: 30m
   targetNamespace: peerbanhelper
-  chart:
-    spec:
-      chart: app-template
-      version: "4.2.0"
-      sourceRef:
-        kind: HelmRepository
-        name: app-template
-        namespace: flux-system
+  chartRef:
+    kind: OCIRepository
+    name: app-template
+    namespace: flux-system
   values:
     defaultPodOptions:
       nodeSelector:

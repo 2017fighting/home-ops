@@ -16,17 +16,10 @@ spec:
   releaseName: whoami
   interval: 30m
   targetNamespace: whoami
-  chart:
-    spec:
-      chart: app-template
-      version: "4.2.0"
-      sourceRef:
-        # flux helm-controller v2.9.0 does not accept sourceRef.kind: OCIRepository
-        # on a HelmRelease — only HelmRepository. infrastructure/sources provides
-        # the bjw-s chart as a type: oci HelmRepository named app-template.
-        kind: HelmRepository
-        name: app-template
-        namespace: flux-system
+  chartRef:
+    kind: OCIRepository
+    name: app-template
+    namespace: flux-system
   values:
     defaultPodOptions:
       nodeSelector:
