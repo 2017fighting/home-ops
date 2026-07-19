@@ -11,3 +11,8 @@
 
 # ECC installer state
 .claude/ecc/
+
+# Binary archives — no parser (e.g. downloaded Helm chart tarballs like
+# app-template-*.tgz left in the repo root by `helm pull`).
+*.tgz
+*.tar.gz
