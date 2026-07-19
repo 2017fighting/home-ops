@@ -13,4 +13,4 @@ data:
   TZ: Asia/Shanghai
   LLDAP_HTTP_URL: https://lldap.example.com
   LLDAP_LDAP_BASE_DN: dc=raenzo,dc=com
-  LLDAP_VERBOSE: "true" # TEMP debug: surface the OPAQUE login outcome. Revert to "false" after.
+  LLDAP_VERBOSE: "false"
