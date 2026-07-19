@@ -1,0 +1,67 @@
+---
+# FluxInstance — declarative Flux lifecycle, replacing the `flux bootstrap` output
+# (gotk-components.yaml + gotk-sync.yaml). The Flux Operator reconciles the four
+# controller Deployments, their RBAC, the flux-system NetworkPolicies, and the
+# flux-system GitRepository + root Kustomization from this single CR.
+# Migration guide: https://fluxoperator.dev/docs/guides/migration/
+#
+# Sync is Git over SSH on port 443 (ssh.github.com) — port 22 to github.com is
+# DPI-reset on this network (ssh: handshake EOF), 443 sails through. The pullSecret
+# `flux-system` (SSH identity + the matching [ssh.github.com]:443 known_hosts) is
+# cluster-only: NOT in git, never re-create it. The operator references the existing
+# in-cluster Secret as-is and names the source + root Kustomization `flux-system`
+# (the namespace default), so every Kustomization in clusters/home/main.yaml that
+# sourceRef's `flux-system` keeps working unchanged.
+#
+# distribution.version pins 2.9.x (live is v2.9.0) so the cutover does not upgrade
+# Flux; widen to 2.x later to let the operator roll Flux forward.
+apiVersion: fluxcd.controlplane.io/v1
+kind: FluxInstance
+metadata:
+  name: flux
+  namespace: flux-system
+spec:
+  distribution:
+    version: "2.9.x"
+    registry: "ghcr.io/fluxcd"
+  components:
+    - source-controller
+    - kustomize-controller
+    - helm-controller
+    - notification-controller
+  cluster:
+    type: kubernetes
+    multitenant: false
+    networkPolicy: true
+    domain: "cluster.local"
+    size: medium
+  # Preserve the --requeue-dependency=3s controller args, migrated here from the
+  # old flux-system/kustomization.yaml `patches:` block (commit 9a0f412). dependsOn
+  # is a gate, not a push trigger: a dependent blocked on a not-yet-Ready dependency
+  # requeues at this controller-level interval (default 30s), so this bounds how
+  # fast it's picked up once the dependency becomes Ready. The patches target the
+  # Deployments the operator generates (same names as bootstrap).
+  kustomize:
+    patches:
+      - target:
+          kind: Deployment
+          name: kustomize-controller
+          namespace: flux-system
+        patch: |-
+          - op: add
+            path: /spec/template/spec/containers/0/args/-
+            value: --requeue-dependency=3s
+      - target:
+          kind: Deployment
+          name: helm-controller
+          namespace: flux-system
+        patch: |-
+          - op: add
+            path: /spec/template/spec/containers/0/args/-
+            value: --requeue-dependency=3s
+  sync:
+    kind: GitRepository
+    url: "ssh://git@ssh.github.com:443/2017fighting/home-ops"
+    ref: "refs/heads/main"
+    path: "clusters/home"
+    pullSecret: "flux-system"

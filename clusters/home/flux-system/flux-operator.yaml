@@ -1,0 +1,50 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/source.toolkit.fluxcd.io/ocirepository_v1.json
+# Flux Operator chart source. The operator is bootstrapped manually once
+# (`helm install flux-operator oci://…` — see the migration runbook) so it exists
+# before Flux can reconcile anything; this OCIRepository then feeds the
+# flux-operator HelmRelease below, which adopts that release by name so the
+# operator version is tracked in git and upgraded by Flux going forward.
+# source-controller pulls the chart direct from ghcr.io — Kyverno's image-rewrite
+# only mutates Pod container images, not OCI chart pulls.
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: OCIRepository
+metadata:
+  name: flux-operator
+  namespace: flux-system
+spec:
+  interval: 10m
+  url: oci://ghcr.io/controlplaneio-fluxcd/charts/flux-operator
+  ref:
+    semver: "*"
+  layerSelector:
+    mediaType: application/vnd.cncf.helm.chart.content.v1.tar+gzip
+    operation: copy
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/helm.toolkit.fluxcd.io/helmrelease_v2.json
+# flux-operator HelmRelease — adopts the manually-bootstrapped operator release.
+# Stable self-management loop: the operator reconciles FluxInstance → FluxInstance
+# creates Flux (incl. helm-controller) → helm-controller reconciles this HelmRelease
+# → which manages the operator Deployment. RetryOnFailure avoids downtime on
+# transient failures (no rollback/uninstall).
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: flux-operator
+  namespace: flux-system
+spec:
+  releaseName: flux-operator
+  interval: 30m
+  targetNamespace: flux-system
+  chartRef:
+    kind: OCIRepository
+    name: flux-operator
+    namespace: flux-system
+  install:
+    crds: Create
+    strategy:
+      name: RetryOnFailure
+  upgrade:
+    crds: CreateReplace
+    strategy:
+      name: RetryOnFailure

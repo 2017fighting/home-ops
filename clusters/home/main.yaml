@@ -1,6 +1,6 @@
 # yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/kustomize.toolkit.fluxcd.io/kustomization_v1.json
 # Flux reconciliation chain. All Kustomizations source from the `flux-system`
-# GitRepository (created by `flux bootstrap`), except `gateway-api-crds` which
+# GitRepository (created by the FluxInstance sync, managed by the Flux Operator), except `gateway-api-crds` which
 # pulls CRDs from the upstream gateway-api GitRepository.
 #
 #   infra-sources ──┬─► gateway-api-crds ──┐
