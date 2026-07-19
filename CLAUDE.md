@@ -1,3 +1,5 @@
+@.agents/instructions/sorting.instructions.md
+
 # home-ops
 
 Flux GitOps repo for a bare-metal **Talos Linux** homelab (3 nodes, Cilium CNI, Traefik v3 edge, Gateway API). No application code — everything is declarative YAML (Kustomize + Helm) and Terraform. See `CONTEXT.md` for the glossary and `docs/adr/` for decisions.

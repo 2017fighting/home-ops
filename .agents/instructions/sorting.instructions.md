@@ -1,0 +1,95 @@
+# YAML key-order conventions
+
+These rules pin the field order for every YAML manifest in the repo. `prettier` (our formatter) does **not** sort keys, so without this the repo drifts — this file is the manual/AI reference that keeps files uniform and diffs clean. When in doubt, mirror a recent real file rather than inventing order.
+
+**Default:** standard Kubernetes field ordering — `apiVersion` → `kind` → `metadata` → `spec` → `status` (status rarely hand-written). This is a _semantic_ order, **not** alphabetical. Within a section, apply the specific rules below; for any field not named below, keep the order the surrounding files already use.
+
+## Top-level & metadata
+
+- Top-level keys: `apiVersion`, `kind`, `metadata`, then `spec`.
+- `metadata`: `name` → `namespace` → `labels` → `annotations` → `finalizers`.
+- **`metadata.namespace` IS set** on every namespaced resource we own (HelmRelease, HTTPRoute, ConfigMap, Secret, PVC, Database, …). The only namespace that omits it is the Flux `Kustomization` in `clusters/home/main.yaml` (those live in `flux-system` and set `metadata.namespace: flux-system`).
+
+## File header comment
+
+Every manifest starts with a `#` comment block (after the leading `---`) describing what the resource is and noting anything unusual — image variant, node profile, deps, what's SOPS'd. Mirror `apps/moviepilot/helmrelease.yaml` or `apps/jellyfin/helmrelease.yaml`. One line is fine for trivial resources.
+
+## HelmRelease (app-template) — `apps/*/helmrelease.yaml`
+
+```yaml
+spec:
+  releaseName # always set, = <app> (so the service is named <app>)
+  interval
+  timeout # optional
+  targetNamespace
+  install # optional — only for flaky charts (retries)
+  upgrade # optional — only for flaky charts (retries/rollback)
+  chart:
+    spec:
+      chart # "app-template"
+      version
+      sourceRef:
+        kind # HelmRepository
+        name # app-template
+        namespace # flux-system
+  values:
+    defaultPodOptions # if present (nodeSelector, securityContext, etc.)
+    controllers
+    service
+    persistence # if present — AFTER service
+```
+
+- `values` siblings go: `defaultPodOptions` → `controllers` → `service` → `persistence` (persistence is last, not alphabetical).
+- `controllers.main`: `annotations` → `type` → controller-specific (`statefulset`/ `cronjob`) → `pod` → `initContainers` → `containers` (initContainers before containers). The controller key is `main`; `releaseName: <app>` makes the deployment `<app>-main` and the service `<app>`.
+- `containers.app`: `image` → `securityContext` → `envFrom` → `resources` → `probes`. (`image` first within the container.)
+- `image`: `repository` → `tag` → `pullPolicy`.
+- `resources`: `requests` → `limits`.
+- `probes`: `liveness` → `readiness` → `startup`.
+- `service.main`: `controller` → `annotations` → `ports`.
+- `persistence.<name>`: `type` → `accessMode` → `size` → `storageClass` → `volumeName` → `globalMounts` (then `advancedMounts` if present). Sibling entries under `persistence` (e.g. `config`, `cache`, `media`) can be in any order.
+
+Non-app-template HelmReleases (infra charts: traefik, kyverno, …) follow the same outer `spec` order; their `values` is chart-specific — keep upstream's order.
+
+## Flux Kustomization — `clusters/home/main.yaml`
+
+```yaml
+spec:
+  path
+  sourceRef:
+    kind # GitRepository
+    name # flux-system
+    namespace # flux-system (when cross-ns)
+  interval
+  retryInterval
+  timeout
+  prune
+  wait # optional — omit when healthChecks exist
+  dependsOn # optional
+  decryption # optional — last; only when the app has *.sops.yaml
+```
+
+## Kustomize kustomization.yaml
+
+```yaml
+resources # first; namespace.yaml first within the list
+configMapGenerator # if used
+generatorOptions # if used
+```
+
+Resource list order (creation order): `namespace.yaml` → `media-pvc.yaml` → `configmap.yaml` → `<app>-secret.sops.yaml` → `helmrelease.yaml` → `httproute.yaml` (only the ones that exist for the app).
+
+## Other kinds
+
+- **Namespace**: `metadata.name` → `metadata.labels` (with `kustomize.toolkit.fluxcd.io/prune: disabled`).
+- **HTTPRoute**: `parentRefs` → `hostnames` → `rules` (`rules[].matches` before `rules[].backendRefs`).
+- **ConfigMap / Secret**: `metadata` → `data` (Secrets use `stringData`).
+- **PersistentVolume / PersistentVolumeClaim**: follow the standard `spec` order; see `apps/jellyfin/media-pvc.yaml`.
+
+## HelmRepository / OCIRepository (infrastructure/sources)
+
+`metadata` → `spec`: `interval` → `type` → `url` (HelmRepository) or `url` → `ref` → `layerSelector` (OCIRepository).
+
+## What NOT to sort
+
+- **Values inside `configMap.data.*`** that are embedded config strings (e.g. an app's YAML/INI blob stored as a string) — leave the embedded content as-is.
+- **`env`/`data` maps** where order is meaningful to the image (rare; if an app's docs say order matters, leave it).
