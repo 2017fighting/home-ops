@@ -13,4 +13,5 @@ data:
   TZ: Asia/Shanghai
   LLDAP_HTTP_URL: https://lldap.example.com
   LLDAP_LDAP_BASE_DN: dc=raenzo,dc=com
-  LLDAP_VERBOSE: "false"
+  LLDAP_FORCE_LDAP_USER_PASS_RESET: "true" # TEMP: force admin password -> LLDAP_LDAP_USER_PASS on next boot (lldap resets once). Drop after login works.
+  LLDAP_VERBOSE: "true" # TEMP debug: surface the OPAQUE login outcome in logs. Revert to "false" after.
