@@ -3,9 +3,15 @@
 # Pre-commit hook — auto-format staged YAML files with Prettier
 #
 # This hook:
-# 1. Finds all staged YAML files (excluding SOPS-encrypted *.sops.yaml)
+# 1. Finds all staged YAML files (including SOPS-encrypted *.sops.yaml)
 # 2. Formats them using prettier with .prettierrc.yaml config
 # 3. Re-stages the formatted versions
+#
+# SOPS files are intentionally NOT excluded: `sops -e` emits 4-space indent
+# while this repo's prettier config uses tabWidth: 2, so skipping them lets
+# drift accumulate. prettier only re-indents — it does not touch ENC[...]
+# values or the sops: metadata block (verified: sops -d output is byte-
+# identical before/after), so decryption and the MAC are preserved.
 
 set -e
 
@@ -28,11 +34,10 @@ if [ -z "$prettier_cmd" ]; then
     exit 0
 fi
 
-# Get staged YAML files (added/modified/renamed), excluding SOPS-encrypted ones
+# Get staged YAML files (added/modified/renamed), including SOPS-encrypted ones
 staged_files=$( \
     git diff --cached --name-only --diff-filter=AMR \
     | grep -E '\.(yaml|yml)$' \
-    | grep -E -v '\.sops\.ya?ml$' \
     || true \
 )
 
