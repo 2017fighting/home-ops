@@ -35,7 +35,9 @@ spec:
     defaultPodOptions:
       automountServiceAccountToken: true
       securityContext:
-        fsGroup: 2000
+        # headlamp image runs as the named user `headlamp` (uid 100 / gid 101);
+        # fsGroup matches so any writable mount is group-owned by it.
+        fsGroup: 101
       affinity:
         nodeAffinity:
           requiredDuringSchedulingIgnoredDuringExecution:
@@ -61,6 +63,10 @@ spec:
               capabilities:
                 drop:
                   - ALL
+              # Image USER is the named user `headlamp` — pin the numeric IDs
+              # (100/101) so kubelet can verify runAsNonRoot below.
+              runAsUser: 100
+              runAsGroup: 101
               runAsNonRoot: true
               seccompProfile:
                 type: RuntimeDefault
