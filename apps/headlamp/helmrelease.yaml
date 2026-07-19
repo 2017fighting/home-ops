@@ -1,10 +1,19 @@
 ---
-# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/helm.toolkit.fluxcd.io/helmrelease_v2.json
-# Headlamp — Kubernetes cluster dashboard. Official headlamp-k8s/headlamp-helm chart
-# (NOT app-template — Headlamp needs a ClusterRole for cluster-wide resource access).
+# yaml-language-server: $schema=https://raw.githubusercontent.com/bjw-s-labs/helm-charts/main/charts/other/app-template/schemas/helmrelease-helm-v2.schema.json
+# Headlamp — Kubernetes cluster dashboard. app-template release (was the upstream
+# headlamp chart; migrated so the image line follows the repo's baked-in-registry
+# convention the Renovate regex manager expects — the upstream chart hard-concats
+# registry/repository, so it cannot fold ghcr.io into repository).
+#
+# Runs in -in-cluster mode: the backend uses the pod ServiceAccount token (SA
+# `headlamp`, bound to cluster-admin in serviceaccount.yaml) to discover the local
+# cluster. Per-user authorization is OIDC via Authelia — users log in and their
+# Authelia identity (User hello@example.com / Group admins) is bound to cluster-admin
+# by oidc-rbac.yaml. OIDC client config comes from the SOPS-encrypted
+# headlamp-oidc-secret (envFrom), consumed via $(OIDC_*) args.
+#
 # Image ghcr.io/headlamp-k8s/headlamp -> pulled directly from ghcr.io (not cached
-# in Harbor's ghcr proxy — the headlamp-k8s org is different from the headlamp
-# chart ghcr.io namespace).
+# in Harbor's ghcr proxy — the headlamp-k8s org differs from the chart namespace).
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:
@@ -16,59 +25,87 @@ spec:
   targetNamespace: headlamp
   chart:
     spec:
-      chart: headlamp
-      version: "0.43.0"
+      chart: app-template
+      version: "4.2.0"
       sourceRef:
         kind: HelmRepository
-        name: headlamp
+        name: app-template
         namespace: flux-system
   values:
-    image:
-      registry: ghcr.io
-      repository: headlamp-k8s/headlamp
-      tag: "v0.43.0"
-      pullPolicy: IfNotPresent
-    resources:
-      requests:
-        cpu: 50m
-        memory: 128Mi
-      limits:
-        memory: 512Mi
-
-    # defaultPodOptions for node placement + priority.
-    podSecurityContext:
-      fsGroup: 2000
-    # In-cluster mode: the backend uses the SA token to list/read/write cluster resources.
-    # The chart ships a ServiceAccount + ClusterRole (headlamp-read-write).
-    # OIDC via Authelia (external secret headlamp-oidc-secret, SOPS-encrypted).
-    config:
-      inCluster: true
-      enableHelm: false
-      pluginsDir: "/headlamp/plugins"
-      oidc:
-        secret:
-          create: false
-        externalSecret:
-          enabled: true
-          name: headlamp-oidc-secret
-          hasScopes: true
-        # Authelia's userinfo endpoint for Headlamp's /me API.
-        meUserInfoURL: "https://authelia.example.com/api/oidc/userinfo"
-        # Explicit callback URL ensures state cookie domain matches.
-        callbackURL: "https://headlamp.example.com/oidc-callback"
-
-    # Node placement on proxy nodes (same as every other app).
-    affinity:
-      nodeAffinity:
-        requiredDuringSchedulingIgnoredDuringExecution:
-          nodeSelectorTerms:
-            - matchExpressions:
-                - key: proxy
-                  operator: In
-                  values:
-                    - "true"
-
-    # HTTPRoute is managed separately in httproute.yaml.
+    defaultPodOptions:
+      automountServiceAccountToken: true
+      securityContext:
+        fsGroup: 2000
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: proxy
+                    operator: In
+                    values:
+                      - "true"
+    controllers:
+      main:
+        type: deployment
+        serviceAccount:
+          name: headlamp
+        containers:
+          app:
+            image:
+              repository: ghcr.io/headlamp-k8s/headlamp
+              tag: "v0.43.0"
+              pullPolicy: IfNotPresent
+            securityContext:
+              allowPrivilegeEscalation: false
+              capabilities:
+                drop:
+                  - ALL
+              runAsNonRoot: true
+              seccompProfile:
+                type: RuntimeDefault
+            envFrom:
+              - secretRef:
+                  name: headlamp-oidc-secret
+            args:
+              - "-in-cluster"
+              - "-in-cluster-context-name=main"
+              - "-plugins-dir=/headlamp/plugins"
+              - "-oidc-client-id=$(OIDC_CLIENT_ID)"
+              - "-oidc-client-secret=$(OIDC_CLIENT_SECRET)"
+              - "-oidc-idp-issuer-url=$(OIDC_ISSUER_URL)"
+              - "-oidc-scopes=$(OIDC_SCOPES)"
+              - "-oidc-callback-url=$(OIDC_CALLBACK_URL)"
+              - "-me-user-info-url=$(ME_USER_INFO_URL)"
+            resources:
+              requests:
+                cpu: 50m
+                memory: 128Mi
+              limits:
+                memory: 512Mi
+            probes:
+              liveness:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /
+                    port: &port 4466
+                  periodSeconds: 10
+                  failureThreshold: 3
+              readiness:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /
+                    port: *port
+                  periodSeconds: 10
     service:
-      type: ClusterIP
-      port: 80
+      main:
+        controller: main
+        ports:
+          http:
+            port: 80
+            targetPort: 4466
+            protocol: TCP
