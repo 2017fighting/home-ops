@@ -4,6 +4,8 @@ kind: ConfigMap
 metadata:
   name: traefik-helm-values
   namespace: networking
+  labels:
+    reconcile.fluxcd.io/watch: Enabled # react to helm-values edits immediately, not on the 30m interval
 data:
   values.yaml: |-
     # --- Gateway API mode (ADR-0002) ---

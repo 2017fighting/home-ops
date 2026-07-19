@@ -12,6 +12,8 @@ kind: ConfigMap
 metadata:
   name: gpu-operator-helm-values
   namespace: gpu-operator
+  labels:
+    reconcile.fluxcd.io/watch: Enabled # react to helm-values edits immediately, not on the 30m interval
 data:
   values.yaml: |
     driver:
