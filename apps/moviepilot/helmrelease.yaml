@@ -15,13 +15,13 @@ spec:
   timeout: 15m # outlasts the 10m startup probe (cloak browser cache + first boot)
   targetNamespace: moviepilot
   install:
-    remediation:
-      retries: 3
+    strategy:
+      name: RetryOnFailure
+      retryInterval: 5m
   upgrade:
-    remediation:
-      retries: 5
-      strategy: rollback
-      remediateLastFailure: true
+    strategy:
+      name: RetryOnFailure
+      retryInterval: 5m
   chart:
     spec:
       chart: app-template

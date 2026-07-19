@@ -18,13 +18,15 @@ spec:
   interval: 30m
   targetNamespace: gitea
   install:
-    remediation:
-      retries: 3
+    strategy:
+      name: RetryOnFailure
+      retryInterval: 5m
   upgrade:
-    remediation:
-      # retry the upgrade on stall; no strategy: rollback (the previous release
-      # 1.26.4 can't read the DB at migration 343, so rollback would only loop).
-      retries: 3
+    # RetryOnFailure retries in place without rollback — the previous release
+    # 1.26.4 can't read the DB at migration 343, so a rollback would only loop.
+    strategy:
+      name: RetryOnFailure
+      retryInterval: 5m
   chart:
     spec:
       chart: app-template

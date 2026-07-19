@@ -22,8 +22,8 @@ spec:
   interval
   timeout # optional
   targetNamespace
-  install # optional — only for flaky charts (retries)
-  upgrade # optional — only for flaky charts (retries/rollback)
+  install # optional — retry strategy (spec.install.strategy.name: RetryOnFailure, not legacy remediation.retries)
+  upgrade # optional — retry strategy (spec.upgrade.strategy.name: RetryOnFailure, not legacy remediation.retries)
   chart:
     spec:
       chart # "app-template"
