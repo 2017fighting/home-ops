@@ -1,0 +1,68 @@
+{
+  "schemaVersion": "ecc.install.v1",
+  "installedAt": "2026-07-18T19:26:22.661Z",
+  "target": {
+    "id": "claude-project",
+    "target": "claude-project",
+    "kind": "project",
+    "root": "/home/zhao/clone/home-ops/.claude",
+    "installStatePath": "/home/zhao/clone/home-ops/.claude/ecc/install-state.json"
+  },
+  "request": {
+    "profile": null,
+    "modules": [],
+    "includeComponents": [
+      "skill:kubernetes-patterns",
+      "skill:deployment-patterns",
+      "skill:git-workflow"
+    ],
+    "excludeComponents": [],
+    "legacyLanguages": [],
+    "legacyMode": false
+  },
+  "resolution": {
+    "selectedModules": [
+      "skill-deployment-patterns",
+      "skill-git-workflow",
+      "skill-kubernetes-patterns"
+    ],
+    "skippedModules": []
+  },
+  "source": {
+    "repoVersion": "2.0.0",
+    "repoCommit": "8ad4151095e453301ce0e50374103bcd8f50ded2",
+    "manifestVersion": 1
+  },
+  "operations": [
+    {
+      "kind": "copy-file",
+      "moduleId": "skill-deployment-patterns",
+      "sourcePath": "/home/zhao/.local/share/ecc/skills/deployment-patterns/SKILL.md",
+      "sourceRelativePath": "skills/deployment-patterns/SKILL.md",
+      "destinationPath": "/home/zhao/clone/home-ops/.claude/skills/ecc/deployment-patterns/SKILL.md",
+      "strategy": "preserve-relative-path",
+      "ownership": "managed",
+      "scaffoldOnly": false
+    },
+    {
+      "kind": "copy-file",
+      "moduleId": "skill-git-workflow",
+      "sourcePath": "/home/zhao/.local/share/ecc/skills/git-workflow/SKILL.md",
+      "sourceRelativePath": "skills/git-workflow/SKILL.md",
+      "destinationPath": "/home/zhao/clone/home-ops/.claude/skills/ecc/git-workflow/SKILL.md",
+      "strategy": "preserve-relative-path",
+      "ownership": "managed",
+      "scaffoldOnly": false
+    },
+    {
+      "kind": "copy-file",
+      "moduleId": "skill-kubernetes-patterns",
+      "sourcePath": "/home/zhao/.local/share/ecc/skills/kubernetes-patterns/SKILL.md",
+      "sourceRelativePath": "skills/kubernetes-patterns/SKILL.md",
+      "destinationPath": "/home/zhao/clone/home-ops/.claude/skills/ecc/kubernetes-patterns/SKILL.md",
+      "strategy": "preserve-relative-path",
+      "ownership": "managed",
+      "scaffoldOnly": false
+    }
+  ]
+}
