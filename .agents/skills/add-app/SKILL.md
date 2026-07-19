@@ -1,0 +1,373 @@
+---
+name: add-app
+description: >
+  Use when deploying a NEW application to the Talos/Flux cluster — scaffolding a flat apps/<app>/ dir (namespace, kustomization, app-template HelmRelease, optional HTTPRoute/ConfigMap/SOPS secret/media-PVC) and registering a Flux Kustomization for it in clusters/home/main.yaml. Covers our nodeSelector profiles (proxy/gpu/no-proxy), CNPG + SOPS wiring, and the in-app media-PVC hardlink substrate. Triggers: "add X to the cluster", "deploy <app>", "new app", "scaffold <app>".
+---
+
+# Add a New Application
+
+Scaffolds `apps/<app>/` (flat — one dir per app, the app IS its own namespace) with an app-template `HelmRelease`, then registers a Flux `Kustomization` for it in `clusters/home/main.yaml`. **Every value below comes from current repo conventions — when in doubt, mirror a recent real app instead of inventing structure.**
+
+Our model differs from upstream bjw-s in three deliberate ways: we register apps as Kustomization docs in `main.yaml` (not per-app `ks.yaml`), we source app-template via a `HelmRepository` (helm-controller can't consume an `OCIRepository` as a HelmRelease source), and **`metadata.namespace` IS set** on every namespaced resource.
+
+| Reference app | Shows |
+| --- | --- |
+| `apps/whoami` | Minimal stateless app: namespace + HelmRelease + HTTPRoute, no secrets/persistence |
+| `apps/moviepilot` | envFrom both ConfigMap + SOPS secret, media persistence, multi-app `dependsOn`, glance dashboard annotations |
+| `apps/jellyfin` | GPU nodeSelector, CNPG (postgres) + SOPS, initContainer chown, multi-PVC, custom media volume |
+| `apps/vaultwarden` | CNPG + SOPS, the simplest stateful+DB pattern |
+
+## Step 1: Gather details
+
+Ask the user (AskUserQuestion) for anything not already given:
+
+1. **App name** — becomes the namespace, release name, service name, and `<app>.example.com`.
+2. **Image** repository + tag — pull the current tag from upstream's release page; **do not copy a tag from memory**.
+3. **Port** the app listens on, and the **hostname** (→ HTTPRoute). Whether it needs SSO (→ authelia forward-auth; copy `apps/mdcng/httproute.yaml` for the filter).
+4. **nodeSelector profile** — `proxy` (default, most apps, egress via squid), `gpu` (Tesla P4 on cp-1; jellyfin/immich), or `no-proxy` (direct internet, MAC-filtered; hath/qbittorrent). See `CONTEXT.md` → Workload Profile.
+5. **State** — does it store data? Which volumes, sizes, and storageClass (`truenas-nfs-retain` for per-app state; static NFS `media` PV for the hardlink substrate).
+6. **Database** — CNPG postgres? If so, it needs a `Database` CR in `infrastructure/database/cnpg-cluster/` (see the moviepilot/openlist migration memories) → `dependsOn: infra-database-cluster`.
+7. **Secrets** — which env vars are secret (→ SOPS `<app>-secret.sops.yaml`) vs non-secret (→ `<app>-env` ConfigMap). Get exact env var names from upstream — never guess.
+8. **Dependencies** — other apps/infra this one talks to (qBittorrent, jellyfin, authelia OIDC, redis, …).
+
+## Step 2: Create the files
+
+Layout (flat — only create the optional files you actually need):
+
+```
+apps/<app>/
+├── namespace.yaml
+├── kustomization.yaml
+├── helmrelease.yaml
+├── httproute.yaml            # only if ingress
+├── configmap.yaml            # only if non-secret env / config
+├── <app>-secret.sops.yaml    # only if secrets (SOPS-encrypted)
+└── media-pvc.yaml            # only if it mounts the shared hardlink media dataset
+```
+
+### namespace.yaml
+
+```yaml
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: <app>
+  labels:
+    kustomize.toolkit.fluxcd.io/prune: disabled
+```
+
+The `prune: disabled` label is mandatory — without it Flux could delete the namespace on a future prune cycle. The namespace is created here (in this app's Kustomization), which is why a media PVC for this namespace must also live here, not in `infrastructure/storage` (see media-pvc below).
+
+### kustomization.yaml
+
+Resources are listed in creation order; keep this ordering:
+
+```yaml
+---
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - namespace.yaml
+  - media-pvc.yaml # only if media PV
+  - configmap.yaml # only if non-secret env
+  - <app>-secret.sops.yaml # only if secrets
+  - helmrelease.yaml
+  - httproute.yaml # only if ingress
+```
+
+### helmrelease.yaml
+
+```yaml
+---
+# <one-line what the app is; note anything unusual — image variant, node profile,
+#  deps, what's SOPS'd>. Mirror the comment-header style of apps/moviepilot.
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: <app>
+  namespace: <app>
+spec:
+  releaseName: <app> # so app-template's sole service is named <app> (HTTPRoute backendRef)
+  interval: 30m
+  targetNamespace: <app>
+  chart:
+    spec:
+      chart: app-template
+      version: "4.2.0" # read the current version — see command below; don't trust memory
+      sourceRef:
+        kind: HelmRepository
+        name: app-template
+        namespace: flux-system
+  values:
+    defaultPodOptions:
+      nodeSelector:
+        proxy: "true" # or gpu: "true" / no-proxy: "true"
+        priority: "normal"
+    controllers:
+      main:
+        annotations:
+          reloader.stakater.com/auto: "true" # rolling-restart on config/secret change
+        containers:
+          app:
+            image:
+              repository: <image-repo> # upstream path; Kyverno rewrites ghcr/docker -> Harbor
+              tag: "<tag>"
+              pullPolicy: IfNotPresent
+            probes:
+              liveness:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /
+                    port: &port <port>
+                  periodSeconds: 30
+                  failureThreshold: 5
+              readiness:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /
+                    port: *port
+                  periodSeconds: 10
+              startup:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /
+                    port: *port
+                  failureThreshold: 60
+                  periodSeconds: 10
+    service:
+      main:
+        controller: main
+        annotations: # optional — Glance dashboard card
+          glance/name: <App>
+          glance/icon: di:<icon>
+          glance/url: https://<app>.example.com
+          glance/same-tab: "true"
+          glance/description: <one line>
+        ports:
+          http:
+            port: <port>
+            protocol: TCP
+```
+
+**Read the current chart version from the repo (don't hardcode from memory):**
+
+```bash
+grep -h 'version:' apps/*/helmrelease.yaml | sort | uniq -c | sort -rn | head -1
+```
+
+**Optional value blocks** (siblings under `values`; prettier does not sort keys, so order by hand — convention is `controllers`, `defaultPodOptions`, `persistence`, `service`):
+
+Non-secret env + secret env together (ConfigMap `<app>-env`, Secret `<app>-secret`):
+
+```yaml
+envFrom:
+  - configMapRef:
+      name: <app>-env
+  - secretRef:
+      name: <app>-secret
+```
+
+Resources (the cluster is small and over-subscribed — set them):
+
+```yaml
+resources:
+  requests:
+    memory: 1Gi
+  limits:
+    memory: 2Gi
+```
+
+Per-app state (TrueNAS CSI / NFS retain):
+
+```yaml
+persistence:
+  config:
+    type: persistentVolumeClaim
+    accessMode: ReadWriteOnce
+    storageClass: truenas-nfs-retain
+    size: 1Gi
+    globalMounts:
+      - path: /config
+```
+
+Shared media dataset (pairs with `media-pvc.yaml`; the PVC `claimName: media`):
+
+```yaml
+media:
+  type: custom
+  volumeSpec:
+    persistentVolumeClaim:
+      claimName: media
+  globalMounts:
+    - path: /media
+```
+
+GPU (only for `gpu: "true"` apps; injected by gpu-operator CDI, no `NVIDIA_*` env):
+
+```yaml
+resources:
+  limits:
+    nvidia.com/gpu: 1
+```
+
+Writable `/tmp` when `readOnlyRootFilesystem: true`:
+
+```yaml
+tmpfs:
+  type: emptyDir
+  globalMounts:
+    - path: /tmp
+```
+
+Init container that chowns NFS state to the app UID (when the image has no PUID/PGID init — copy `apps/jellyfin/helmrelease.yaml` `fix-permissions`).
+
+### httproute.yaml (only if ingress)
+
+```yaml
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: <app>
+  namespace: <app>
+spec:
+  parentRefs:
+    - name: traefik
+      namespace: networking
+      sectionName: websecure
+  hostnames:
+    - <app>.example.com
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /
+      backendRefs:
+        - name: <app> # app-template names the sole service <release> = <app>
+          port: <port>
+```
+
+For **SSO via authelia forward-auth**, copy `apps/mdcng/httproute.yaml` — it adds an `extensionRef` filter referencing the cross-namespace `authelia-forward-auth` Middleware (enabled by `allowCrossNamespace` on the traefik Gateway provider).
+
+### configmap.yaml (only if non-secret env)
+
+```yaml
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: <app>-env
+  namespace: <app>
+data:
+  TZ: Asia/Shanghai
+  <KEY>: "<value>"
+```
+
+### <app>-secret.sops.yaml (only if secrets)
+
+Create the plaintext first, then encrypt in place with the repo's age key:
+
+```yaml
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: <app>-secret
+  namespace: <app>
+type: Opaque
+stringData:
+  <SECRET_KEY>: "<value>"
+```
+
+```bash
+sops --encrypt --in-place apps/<app>/<app>-secret.sops.yaml
+sops -d apps/<app>/<app>-secret.sops.yaml >/dev/null   # round-trip check
+```
+
+Convention: `metadata.name` is `<app>-secret`; referenced via `envFrom.secretRef.name: <app>-secret`. The `.sops.yaml` suffix is how Flux's `decryption: sops` + `sops-age` key finds it.
+
+### media-pvc.yaml (only for the shared hardlink media dataset)
+
+Static NFS PV + PVC for the **shared** `data/media` dataset (hardlinks must not cross filesystems — see `CONTEXT.md` → Hardlink Substrate and ADR-0001). **This file lives HERE, in the app dir — never in `infrastructure/storage/media-static-pv.yaml`.** A PVC for a new namespace placed there deadlocks the `storage` Kustomization against this app's namespace creation (documented in memory: `flux-storage-media-pvc-namespace-deadlock`). Copy `apps/jellyfin/media-pvc.yaml` and change the four `<app>` occurrences (PV name `media-hardlink-substrate-<app>`, PVC `namespace: <app>`, `volumeName`).
+
+## Step 3: Register in clusters/home/main.yaml
+
+Append a Flux `Kustomization` doc at the end of `clusters/home/main.yaml`, with a `#`-comment header describing the app (mirroring the existing entries' style):
+
+```yaml
+---
+# <app> — <one-line purpose>. <node profile> node, <persistence>, <SSO?>, <DB?>.
+# <What's SOPS'd if anything.> Depends on <list>.
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: <app>
+  namespace: flux-system
+spec:
+  path: ./apps/<app>
+  sourceRef:
+    kind: GitRepository
+    name: flux-system
+  interval: 1h
+  retryInterval: 10s
+  timeout: 5m
+  prune: true
+  wait: true
+  dependsOn:
+    - name: traefik
+  # decryption:                # ONLY if the app has a *.sops.yaml
+  #   provider: sops
+  #   secretRef:
+  #     name: sops-age
+```
+
+**dependsOn matrix** — start from `traefik` (any app with an HTTPRoute) and add:
+
+| The app needs…                  | add dependsOn                                     |
+| ------------------------------- | ------------------------------------------------- |
+| an HTTPRoute (ingress)          | `traefik`                                         |
+| CNPG postgres (a `Database` CR) | `infra-database-cluster`                          |
+| the shared media PV             | `storage`                                         |
+| SSO via authelia forward-auth   | `authelia`                                        |
+| GPU                             | `gpu-operator`                                    |
+| another app's API               | that app (e.g. `jellyfin`, `qbittorrent-private`) |
+
+Add the `decryption: sops` block **iff** the app dir contains a `*.sops.yaml`. Without it, Flux applies the secret still-encrypted and the app fails silently.
+
+## Step 4: Verify
+
+```bash
+prettier --check apps/<app>                          # repo formatter; --write to fix
+kustomize build apps/<app> >/dev/null                # must render cleanly
+flux build kustomization <app> --path apps/<app>     # if flux CLI available
+sops -d apps/<app>/<app>-secret.sops.yaml >/dev/null # if secrets
+```
+
+After committing + push, confirm reconciliation:
+
+```bash
+flux get kustomizations -A | grep <app>
+kubectl -n <app> get pods,httproute
+```
+
+Show the user the created files and the `main.yaml` hunk, and get confirmation before committing. Commit style: `feat(<app>): deploy`.
+
+## Common mistakes
+
+- **Putting the media PV/PVC in `infrastructure/storage/media-static-pv.yaml`** for a new namespace — deadlocks `storage` and every storage-dependent. Keep it in the app dir.
+- **Omitting `decryption: sops`** in the `main.yaml` Kustomization when the app has a `.sops.yaml` — the secret applies encrypted and the app fails.
+- **Forgetting `dependsOn: traefik`** (or the DB/storage/GPU dep) — HTTPRoute or DB race.
+- **Missing `releaseName: <app>`** — app-template names the service `<release>-main` and the HTTPRoute `backendRef.name: <app>` 404s.
+- **Missing the `prune: disabled` namespace label** — risks namespace deletion on prune.
+- **Copying the chart version or image tag from this skill** — read the current version (`version:` grep above) and upstream's release page.
+- **Guessing SOPS/env field names** — a wrong key renders empty with no error. Get exact names from upstream or leave `<FIXME: field name>` placeholders and flag them.
+- **Adding `readOnlyRootFilesystem: true` without a tmpfs** — apps that write `/tmp` crash.
+- **Forgetting `reloader.stakater.com/auto: "true"`** — config/secret changes won't restart the pod.
+- **Wrong nodeSelector profile** — proxy apps on a no-proxy node (or vice-versa) break egress / the MAC-filter. Check `CONTEXT.md` → Workload Profile.
