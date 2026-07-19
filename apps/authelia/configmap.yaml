@@ -1,10 +1,15 @@
 # yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/configmap-v1.json
-# Authelia configuration. Secret values (JWT/session/storage/SMTP/PG/Redis
-# passwords) are deliberately OMITTED here and supplied via the AUTHELIA_*
-# env vars from Secret/authelia-secret (envFrom). Authelia does not Go-template
-# its YAML — it maps AUTHELIA_<PATH> env vars onto the same config keys
-# (dots/dashes -> underscores, uppercased), so the env vars win. Migrated from
-# the old homelab-ops cluster; access_control domains adapted for example.com.
+# Authelia configuration. All credential material lives in SOPS Secrets, NOT
+# this ConfigMap:
+#   - JWT/session/storage/SMTP/PG/Redis/HMAC secrets → AUTHELIA_* env vars from
+#     Secret/authelia-secret (env maps AUTHELIA_<PATH> onto config keys; env
+#     wins over file values, so those keys stay ABSENT below).
+#   - RSA OIDC issuer key → injected by the file filter
+#     (X_AUTHELIA_CONFIG_FILTERS=template) from Secret/authelia-oidc-jwks via
+#     fileContent (see jwks). JWKS is a list so it can't use the _FILE env path.
+#   - users_database.yml → Secret/authelia-users-database, mounted at
+#     /config/users_database.yml (no longer a key in this ConfigMap).
+# Migrated from the old homelab-ops cluster; access_control adapted for example.com.
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -101,9 +106,12 @@ data:
           server_name: 'smtp.qiye.aliyun.com'
           minimum_version: 'TLS1.2'
 
-    # OIDC Identity Provider. hmac_secret + jwks inlined from the old k3s cluster
-    # (private repo — same keys so signed tokens stay consistent across
-    # migration). All 7 old-cluster OIDC clients carried over: outline, immich,
+    # OIDC Identity Provider. hmac_secret + jwks migrated from the old k3s cluster
+    # (same key bytes — signed tokens stay consistent). Both now live in SOPS
+    # Secrets, NOT this ConfigMap: hmac_secret via Secret/authelia-secret
+    # (AUTHELIA_IDENTITY_PROVIDERS_OIDC_HMAC_SECRET env), RSA issuer key injected
+    # by the file filter from Secret/authelia-oidc-jwks (see jwks below). 7
+    # old-cluster OIDC clients carried over: outline, immich,
     # proxmox, openlist, home-assistant, gitea, newapi. client_secret values are
     # pbkdf2 hashes, NOT plaintext — the plaintext lives in each app's SOPS secret.
     #
@@ -118,14 +126,22 @@ data:
     #      each app's own deployment secret, NOT this file.
     identity_providers:
       oidc:
-        hmac_secret: '***REMOVED***'
+        # hmac_secret supplied via AUTHELIA_IDENTITY_PROVIDERS_OIDC_HMAC_SECRET
+        # (Secret/authelia-secret) — deliberately ABSENT here per Authelia's
+        # "no secret in two places" rule.
         # Below the recommended 8: Immich's OAuth state parameter is low-entropy
         # and Authelia rejects it at >=8 (commit 277e122). Do NOT raise without
         # confirming Immich login still works. The startup warning is expected.
         minimum_parameter_entropy: 4
         jwks:
+          # RSA OIDC issuer private key — injected by the template file filter
+          # (X_AUTHELIA_CONFIG_FILTERS=template) from Secret/authelia-oidc-jwks
+          # at /secrets/oidc.pem. JWKS is a list, so it can't use the
+          # AUTHELIA_*_FILE env mechanism; fileContent pulls the PEM at config
+          # load. Same key bytes as the old k3s cluster → kid unchanged → all
+          # OIDC client token validation continues to pass.
           - key: |
-              ***REMOVED***
+              {{- fileContent "/secrets/oidc.pem" | nindent 10 }}
         claims_policies:
           headlamp:
             id_token: ['groups', 'email', 'email_verified', 'preferred_username', 'name']
@@ -325,15 +341,3 @@ data:
             access_token_signed_response_alg: 'none'
             userinfo_signed_response_alg: 'none'
             token_endpoint_auth_method: 'client_secret_basic'
-  users_database.yml: |-
-    ---
-    users:
-      zhao:
-        displayname: 'Ryan Valor'
-        password: '$argon2id$v=19$m=65536,t=3,p=4$QdfXtChoTAfnGsOEw1RxUw$/44tw0Vi/j9hqeLnHr36nSZEhDecrBQhpYjy47tUxcY'
-        email: 'hello@example.com'
-        groups:
-          - 'admins'
-          - 'dev'
-          - 'consoleAdmin'
-          - 'GrafanaAdmin'

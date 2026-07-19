@@ -5,6 +5,8 @@ resources:
   - namespace.yaml
   - configmap.yaml
   - authelia-secret.sops.yaml
+  - authelia-oidc-jwks.sops.yaml
+  - authelia-users-database.sops.yaml
   - helmrelease.yaml
   - service.yaml
   - httproute.yaml

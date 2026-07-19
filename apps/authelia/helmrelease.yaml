@@ -40,10 +40,14 @@ spec:
               pullPolicy: IfNotPresent
             env:
               X_AUTHELIA_CONFIG: /config/configuration.yml
+              # Enable the template file filter so configuration.yml can pull the
+              # RSA OIDC issuer key from Secret/authelia-oidc-jwks via fileContent
+              # (see configmap jwks block). Same X_AUTHELIA_ experimental prefix.
+              X_AUTHELIA_CONFIG_FILTERS: template
               # Map the Secret keys (named per task convention) onto the exact
-              # AUTHELIA_<PATH> env vars authelia v4.39 expects. Authelia does
-              # not Go-template its YAML; env vars override the matching config
-              # key, so the keys below must stay ABSENT from configuration.yml.
+              # AUTHELIA_<PATH> env vars authelia v4.39 expects. Env vars override
+              # the matching config key, so the keys below must stay ABSENT from
+              # configuration.yml.
               AUTHELIA_IDENTITY_VALIDATION_RESET_PASSWORD_JWT_SECRET:
                 secretKeyRef:
                   name: authelia-secret
@@ -68,6 +72,10 @@ spec:
                 secretKeyRef:
                   name: authelia-secret
                   key: AUTHELIA_NOTIFIER_SMTP_PASSWORD
+              AUTHELIA_IDENTITY_PROVIDERS_OIDC_HMAC_SECRET:
+                secretKeyRef:
+                  name: authelia-secret
+                  key: AUTHELIA_IDENTITY_PROVIDERS_OIDC_HMAC_SECRET
             probes:
               startup:
                 enabled: true
@@ -105,6 +113,22 @@ spec:
           - subPath: configuration.yml
             path: /config/configuration.yml
             readOnly: true
+      # File user DB (argon2id password hash) — moved out of authelia-config
+      # ConfigMap into a Secret. Same /config/users_database.yml path the file
+      # auth backend reads (configuration.yml authentication_backend.file.path).
+      users-database:
+        type: secret
+        name: authelia-users-database
+        globalMounts:
           - subPath: users_database.yml
             path: /config/users_database.yml
+            readOnly: true
+      # RSA OIDC issuer key for the template file filter (fileContent). Mounted
+      # readOnly at /secrets/oidc.pem; uid 1000 can read it (default Secret mode).
+      oidc-jwks:
+        type: secret
+        name: authelia-oidc-jwks
+        globalMounts:
+          - subPath: oidc.pem
+            path: /secrets/oidc.pem
             readOnly: true
