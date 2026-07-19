@@ -12,3 +12,6 @@ crash.log
 # generated
 kubeconfig
 talosconfig
+
+# superpowers SDD working artifacts (tool scratch — progress/brief/report)
+.superpowers/

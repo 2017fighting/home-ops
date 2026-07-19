@@ -16,3 +16,6 @@
 # app-template-*.tgz left in the repo root by `helm pull`).
 *.tgz
 *.tar.gz
+
+# superpowers SDD working artifacts (tool scratch — progress/brief/report)
+.superpowers/
