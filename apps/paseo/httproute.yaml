@@ -1,0 +1,26 @@
+---
+# No authelia forward-auth filter — Paseo's non-browser clients (CLI/mobile/
+# desktop) hit the daemon WebSocket directly and present PASEO_PASSWORD, so they
+# can't go through authelia's browser redirect. Daemon auth is the SOPS'd
+# PASEO_PASSWORD alone. Traefik v3 upgrades WebSocket automatically.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: paseo
+  namespace: paseo
+spec:
+  parentRefs:
+    - name: traefik
+      namespace: networking
+      sectionName: websecure
+  hostnames:
+    - paseo.example.com
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /
+      backendRefs:
+        # single-service release -> service name is just `paseo`
+        - name: paseo
+          port: 6767

@@ -957,3 +957,32 @@ spec:
     provider: sops
     secretRef:
       name: sops-age
+---
+# paseo — self-hosted agent-orchestration daemon + bundled web UI (one origin
+# for daemon API/WS/web on :6767). Base official ghcr.io/getpaseo/paseo image
+# (no agent CLIs — extend with a child image to run claude-code/codex/etc.
+# later). Proxy node. PASEO_PASSWORD auth only — no authelia SSO, so non-browser
+# clients (CLI/mobile/desktop) reach the daemon WS directly. State PVC
+# (/home/paseo) + workspace PVC (/workspace). Depends on traefik (HTTPRoute).
+# SOPS-decrypted for paseo-secret (PASEO_PASSWORD).
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: paseo
+  namespace: flux-system
+spec:
+  path: ./apps/paseo
+  sourceRef:
+    kind: GitRepository
+    name: flux-system
+  interval: 1h
+  retryInterval: 10s
+  timeout: 5m
+  prune: true
+  wait: true
+  dependsOn:
+    - name: traefik
+  decryption:
+    provider: sops
+    secretRef:
+      name: sops-age
