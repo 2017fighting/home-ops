@@ -1,4 +1,5 @@
 ---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/bjw-s-labs/helm-charts/main/charts/other/app-template/schemas/helmrelease-helm-v2.schema.json
 # Wave 7 migration from homelab-ops/apps/syncthing. Proxy node; web UI (8384) via
 # traefik HTTPRoute with authelia SSO; P2P via a Cilium LoadBalancer (.67) — drops
 # the old NodePort per roadmap §5.2. Image lscr.io/linuxserver/syncthing -> Harbor

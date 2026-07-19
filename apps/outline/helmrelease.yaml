@@ -1,4 +1,5 @@
 ---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/bjw-s-labs/helm-charts/main/charts/other/app-template/schemas/helmrelease-helm-v2.schema.json
 # Wave 3 migration from homelab-ops/apps/outline. Wiki / knowledge base.
 # Image docker.io/outlinewiki/outline -> Harbor `dockerio` proxy-cache.
 # DB: cnpg postgres (pg-outline) via DATABASE_URL (in outline-secret.sops.yaml).

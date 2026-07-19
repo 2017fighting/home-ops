@@ -1,4 +1,5 @@
 ---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/source.toolkit.fluxcd.io/ocirepository_v1.json
 # k8tz OCI chart — hosted as an OCI artifact with a Helm chart layer.
 # OCIRepository + layerSelector extracts the chart tarball so HelmRelease
 # can reference it via chartRef (kind: OCIRepository).

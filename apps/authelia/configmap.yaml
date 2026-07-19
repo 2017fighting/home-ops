@@ -1,3 +1,4 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/configmap-v1.json
 # Authelia configuration. Secret values (JWT/session/storage/SMTP/PG/Redis
 # passwords) are deliberately OMITTED here and supplied via the AUTHELIA_*
 # env vars from Secret/authelia-secret (envFrom). Authelia does not Go-template

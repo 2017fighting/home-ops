@@ -1,4 +1,5 @@
 ---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/gateway.networking.k8s.io/httproute_v1.json
 # Plain HTTPRoute — outline auth is app-native OIDC (redirects to authelia
 # itself), NOT authelia forward-auth. So no authelia-forward-auth Middleware.
 apiVersion: gateway.networking.k8s.io/v1

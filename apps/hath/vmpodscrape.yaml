@@ -1,4 +1,5 @@
 ---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/operator.victoriametrics.com/vmpodscrape_v1beta1.json
 # Scrapes hath-rust's Prometheus metrics. The /metrics route is registered by
 # `--enable-metrics` (see helmrelease.yaml) on the main client port (44388), which
 # is TLS-only — H@H serves content over TLS on the same port using the client's

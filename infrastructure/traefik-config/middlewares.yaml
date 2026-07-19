@@ -1,3 +1,4 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/traefik.io/middleware_v1alpha1.json
 # Authelia forward-auth middlewares, carried over from the old cluster unchanged.
 # They are IDLE until Authelia is migrated (Phase 2): they only fire when an
 # HTTPRoute attaches them via an extensionRef filter. Cross-namespace attachment

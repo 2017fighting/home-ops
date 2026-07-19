@@ -1,3 +1,4 @@
+# yaml-language-server: $schema=https://json.schemastore.org/kustomization
 # Kustomization for the cnpg CR consumers (Cluster + ScheduledBackup). Split
 # from infrastructure/database/kustomization.yaml because these CRs use the
 # postgresql.cnpg.io/v1 CRDs that the cloudnative-pg operator HelmRelease

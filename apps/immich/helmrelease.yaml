@@ -1,3 +1,4 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/bjw-s-labs/helm-charts/main/charts/other/app-template/schemas/helmrelease-helm-v2.schema.json
 # Wave 6 (GPU) migration from homelab-ops/apps/immich. Photo server + CUDA ML.
 # server (immich-server) + machine-learning (immich-machine-learning:release-cuda
 # on the Tesla P4). Both on cp-1 (gpu node) — the server is co-located with ML

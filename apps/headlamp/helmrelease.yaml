@@ -1,4 +1,5 @@
 ---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/helm.toolkit.fluxcd.io/helmrelease_v2.json
 # Headlamp — Kubernetes cluster dashboard. Official headlamp-k8s/headlamp-helm chart
 # (NOT app-template — Headlamp needs a ClusterRole for cluster-wide resource access).
 # Image ghcr.io/headlamp-k8s/headlamp -> pulled directly from ghcr.io (not cached

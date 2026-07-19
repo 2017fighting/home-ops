@@ -1,3 +1,4 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/traefik.io/middleware_v1alpha1.json
 # Local copy of the authelia forward-auth Middleware. No namespace set — it lands
 # in whichever namespace's kustomization includes the component. Identical spec to
 # the idle one in infrastructure/traefik-config/middlewares.yaml; this is the one

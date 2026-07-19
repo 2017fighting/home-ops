@@ -1,4 +1,5 @@
 ---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/bjw-s-labs/helm-charts/main/charts/other/app-template/schemas/helmrelease-helm-v2.schema.json
 # Wave 4 migration from homelab-ops/apps/mdcng. Proxy node, PV/PVC media.
 # (config + media). No SOPS. NOTE: image is mdcng/mdc (not mdcng/mdcng �� the Wave
 # 4 design doc had the wrong repo; this is the real one from the live manifest).

@@ -1,4 +1,5 @@
 ---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/persistentvolumeclaim-v1.json
 # PVC for hath cache. CSI (truenas-nfs-retain) dynamically provisions the PV.
 # Data was pre-copied by the user from /mnt/nova/data/cache/hath/ to the old
 # dataset path; rename the TrueNAS dataset to match the new PV UUID.

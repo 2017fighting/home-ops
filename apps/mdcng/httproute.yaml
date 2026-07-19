@@ -1,4 +1,5 @@
 ---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/gateway.networking.k8s.io/httproute_v1.json
 # mdcng web UI — SSO via authelia forward-auth (local Middleware copy). Only Wave
 # 4 app (besides the qbt sidecar routes) with SSO.
 apiVersion: gateway.networking.k8s.io/v1

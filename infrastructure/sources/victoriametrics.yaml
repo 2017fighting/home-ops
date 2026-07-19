@@ -1,4 +1,5 @@
 ---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/source.toolkit.fluxcd.io/helmrepository_v1.json
 # VictoriaMetrics Helm chart repository (OCI). Used by the monitoring stack
 # HelmRelease in infrastructure/monitoring. All dependency charts
 # (grafana, kube-state-metrics, prometheus-node-exporter) come from their

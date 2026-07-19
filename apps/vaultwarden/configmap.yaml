@@ -1,4 +1,5 @@
 ---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/configmap-v1.json
 # Non-secret vaultwarden env. Secrets (DATABASE_URL, SMTP_PASSWORD, PUSH_*_KEY) live
 # in vaultwarden-secret.sops.yaml. vaultwarden uses postgres via DATABASE_URL (the
 # sqlite db.sqlite is NOT used — migrated to cnpg pg-vaultwarden).

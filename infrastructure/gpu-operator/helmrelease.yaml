@@ -1,4 +1,5 @@
 ---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/helm.toolkit.fluxcd.io/helmrelease_v2.json
 # NVIDIA GPU Operator. Driver + toolkit come from the Talos nvidia system
 # extension on cp-1, so this only runs the device-plugin (time-sliced x4),
 # DCGM exporter, gpu-feature-discovery, and validators. Depends on the `nvidia`

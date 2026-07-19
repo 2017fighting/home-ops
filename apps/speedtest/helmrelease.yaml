@@ -1,4 +1,5 @@
 ---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/bjw-s-labs/helm-charts/main/charts/other/app-template/schemas/helmrelease-helm-v2.schema.json
 # Wave 1 migration from homelab-ops/apps/speedtest. Stateless HTML5 speed test.
 # Image ghcr.io/librespeed/speedtest -> Harbor `ghcr` proxy. The ipinfo API key is
 # a low-value public token, kept as plain env to match the old cluster; the SOPS

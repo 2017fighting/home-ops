@@ -1,4 +1,5 @@
 ---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/service-v1.json
 # Chart-independent alias Service: redis.database.svc:6379
 # Selects the same valkey primary pods as the bitnami-managed
 # database-redis-valkey-primary Service, so consumers (authelia, outline,

@@ -1,4 +1,5 @@
 ---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/gateway.networking.k8s.io/httproute_v1.json
 # Exposes whoami at https://whoami.example.com via the shared `traefik` Gateway
 # (cross-namespace parentRef), TLS-terminated by the Gateway's websecure wildcard.
 # No authelia forward-auth here — whoami is a public debug echo server, matching

@@ -1,3 +1,4 @@
+# yaml-language-server: $schema=https://json.schemastore.org/kustomization
 # truenas-csi driver (vendored from truenas/truenas-csi master f75fe3ea, image v1.1.1)
 # + SOPS-encrypted TrueNAS API key. Decrypted by Flux via the `storage`
 # Kustomization's spec.decryption (sops-age secret).

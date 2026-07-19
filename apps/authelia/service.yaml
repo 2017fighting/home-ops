@@ -1,4 +1,5 @@
 ---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/service-v1.json
 # Chart-independent alias Service: authelia.authelia.svc:9091
 # The existing Middleware/authelia-forward-auth (ns networking) points at
 # http://authelia.authelia.svc:9091/api/authz/forward-auth; this guarantees

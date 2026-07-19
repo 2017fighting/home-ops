@@ -1,4 +1,5 @@
 ---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/source.toolkit.fluxcd.io/helmrepository_v1.json
 # bjw-s app-template chart, as a HelmRepository (type: oci). This is the
 # single source named `app-template` in flux-system and the one app
 # HelmReleases reference via sourceRef.kind: HelmRepository.

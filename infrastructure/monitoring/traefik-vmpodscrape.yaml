@@ -1,4 +1,5 @@
 ---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/operator.victoriametrics.com/vmpodscrape_v1beta1.json
 # Scrapes Traefik's Prometheus metrics into VictoriaMetrics.
 #
 # Traefik already serves /metrics on its internal `metrics` entrypoint (container

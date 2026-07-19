@@ -1,3 +1,4 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/cilium.io/ciliumloadbalancerippool_v2alpha1.json
 # IP pool Cilium allocates LoadBalancer service IPs from. Range 192.168.9.64-.79
 # sits below the router's DHCP pool (.100-.250) and clear of statics (gw .1, nodes
 # .10/.11/.12, kubePrism VIP .20). Expand by editing the block, or add more blocks.

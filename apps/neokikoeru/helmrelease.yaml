@@ -1,4 +1,5 @@
 ---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/bjw-s-labs/helm-charts/main/charts/other/app-template/schemas/helmrelease-helm-v2.schema.json
 # Wave 7 migration from homelab-ops/apps/neokikoeru. Proxy node, NO SSO.
 #
 # Switched to the 2017fighting fork: ghcr.io/2017fighting/neokikoeru:3.15.0 — a

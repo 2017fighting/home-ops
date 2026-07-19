@@ -1,4 +1,5 @@
 ---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/source.toolkit.fluxcd.io/helmrepository_v1.json
 # Kyverno policy engine helm repository. Installed as a Kustomization (kyverno)
 # before kyverno-policies so the CRDs (ClusterPolicy) are available.
 apiVersion: source.toolkit.fluxcd.io/v1

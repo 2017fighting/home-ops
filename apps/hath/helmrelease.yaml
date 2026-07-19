@@ -1,3 +1,4 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/bjw-s-labs/helm-charts/main/charts/other/app-template/schemas/helmrelease-helm-v2.schema.json
 # Wave 5 migration from homelab-ops/apps/hath (pulled forward ahead of Wave 4 —
 # old k3s cluster is down, hath is the last app needing a home). H@H CDN node.
 # First no-proxy app on the cluster.

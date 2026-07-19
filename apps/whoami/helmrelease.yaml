@@ -1,4 +1,5 @@
 ---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/bjw-s-labs/helm-charts/main/charts/other/app-template/schemas/helmrelease-helm-v2.schema.json
 # Wave 1 migration from homelab-ops/apps/whoami. Stateless debug echo server; no
 # SSO, no persistence, no DB. First migrated app — establishes the per-app pattern
 # (HelmRepository app-template, Harbor image, Gateway-API HTTPRoute, proxy node).

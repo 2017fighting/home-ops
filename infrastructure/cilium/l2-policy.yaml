@@ -1,3 +1,4 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/cilium.io/ciliuml2announcementpolicy_v2alpha1.json
 # Announce LoadBalancer IPs over L2 (ARP/NDP) so the LAN can reach them. Only
 # proxy=true nodes (cp-0/cp-1) are eligible: cp-2 is the no-proxy node, MAC-filtered
 # by the router for direct internet, and is NOT reachable from the LAN for ingress

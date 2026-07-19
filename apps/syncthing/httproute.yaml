@@ -1,4 +1,5 @@
 ---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/gateway.networking.k8s.io/httproute_v1.json
 # syncthing web UI — SSO via authelia forward-auth (local Middleware copy). Web
 # (8384) only; P2P ports are on the `p2p` Cilium LB (.67), not traefik.
 apiVersion: gateway.networking.k8s.io/v1

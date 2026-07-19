@@ -1,4 +1,5 @@
 ---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/configmap-v1.json
 # GPU Operator Helm values. The driver + container-toolkit are supplied by the
 # Talos nvidia system extension on cp-1 (schematic 4ba64c42…, R580 LTS — the
 # last branch supporting the Pascal Tesla P4), so both are disabled here; the

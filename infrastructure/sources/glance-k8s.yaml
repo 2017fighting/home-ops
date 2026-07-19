@@ -1,4 +1,5 @@
 ---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/source.toolkit.fluxcd.io/helmrepository_v1.json
 # Companion service for Glance dashboard — exposes Kubernetes workload info
 # (deployments, statefulsets, daemonsets, ingresses, HTTPRoutes) as a Glance
 # extension endpoint at http://glance-k8s/extension/apps.

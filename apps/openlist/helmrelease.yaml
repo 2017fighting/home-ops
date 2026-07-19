@@ -1,4 +1,5 @@
 ---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/bjw-s-labs/helm-charts/main/charts/other/app-template/schemas/helmrelease-helm-v2.schema.json
 # Wave 2 migration from homelab-ops/apps/openlist. File-listing (AList fork).
 # Image docker.io/openlistteam/openlist -> Harbor `dockerio` proxy.
 # DB: CNPG PostgreSQL via pg-cluster. Config: ConfigMap + Secret merged by init

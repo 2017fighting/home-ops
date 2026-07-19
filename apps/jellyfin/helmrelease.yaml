@@ -1,4 +1,5 @@
 ---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/bjw-s-labs/helm-charts/main/charts/other/app-template/schemas/helmrelease-helm-v2.schema.json
 # Jellyfin rebuilt on the Pgsql fork (ghcr.io/jpvenson/jellyfin.pgsql:10.11.11-1,
 # built FROM the OFFICIAL jellyfin/jellyfin — not linuxserver). The Pgsql plugin
 # moves jellyfin's data layer off SQLite into CNPG pg-cluster (Database CR

@@ -1,3 +1,4 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/cronjob-batch-v1.json
 # Daily rsync of qbt-private config backup to shared PVC for IYUU reads.
 # Source: cp-2 local SSD (/var/qbittorrent-private)
 # Target PVC: qbt-config (shared with IYUU in the iyuu namespace)

@@ -1,3 +1,4 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/storageclass-storage-v1.json
 # iSCSI StorageClass for cnpg: raw-block ZVOLs on TrueNAS. With the CSIDriver's
 # fsGroupPolicy: File (set in infrastructure/storage/truenas-csi-driver.yaml),
 # kubelet applies fsGroup(999) natively — postgres owns its data with NO mapAll

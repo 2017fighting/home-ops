@@ -1,4 +1,5 @@
 ---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/clusterrolebinding-rbac-v1.json
 # Map OIDC-authenticated admin users to cluster-admin.
 # Subjects:
 #   User "hello@example.com" — the email claim from Authelia (zhao's account).

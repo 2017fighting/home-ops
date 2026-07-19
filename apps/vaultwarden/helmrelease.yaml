@@ -1,4 +1,5 @@
 ---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/bjw-s-labs/helm-charts/main/charts/other/app-template/schemas/helmrelease-helm-v2.schema.json
 # Wave 2 migration from homelab-ops/apps/vaultwarden. Password manager.
 # Image docker.io/vaultwarden/server -> Harbor `dockerio` proxy.
 # DB: cnpg postgres (pg-vaultwarden) via DATABASE_URL — NOT sqlite. The old sqlite

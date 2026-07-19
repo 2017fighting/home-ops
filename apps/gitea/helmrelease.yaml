@@ -1,3 +1,4 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/bjw-s-labs/helm-charts/main/charts/other/app-template/schemas/helmrelease-helm-v2.schema.json
 # Wave 3 migration from homelab-ops/apps/gitea. Git server.
 # Image docker.io/gitea/gitea -> Harbor `dockerio` proxy-cache.
 # DB: cnpg postgres (pg-gitea) — GITEA__database__* here in the configmap,

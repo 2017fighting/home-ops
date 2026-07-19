@@ -1,3 +1,4 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/job-batch-v1.json
 # ONE-TIME copy job. Seed the dynamic PVC with old NFS data.
 #
 # Usage:

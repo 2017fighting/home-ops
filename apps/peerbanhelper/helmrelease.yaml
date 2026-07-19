@@ -1,4 +1,5 @@
 ---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/bjw-s-labs/helm-charts/main/charts/other/app-template/schemas/helmrelease-helm-v2.schema.json
 # Wave 2 migration from homelab-ops/apps/peerbanhelper. BT peer banner.
 # Image docker.io/ghostchu/peerbanhelper -> Harbor `dockerio` proxy.
 # DB: SQLite (config-file DB; cnpg deferred — needs PBH config + schema research,

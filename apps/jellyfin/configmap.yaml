@@ -1,4 +1,5 @@
 ---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/configmap-v1.json
 # Non-secret env for the Pgsql-backed jellyfin. Image =
 # ghcr.io/jpvenson/jellyfin.pgsql (built FROM the OFFICIAL jellyfin/jellyfin —
 # NOT linuxserver, so there is no PUID/PGID init; the pod runs 1000:1500 via

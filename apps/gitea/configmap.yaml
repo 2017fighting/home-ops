@@ -1,4 +1,5 @@
 ---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/configmap-v1.json
 # Non-secret gitea env. DB password (GITEA__database__PASSWD) lives in
 # gitea-secret.sops.yaml. Migrated from homelab-ops/apps/gitea; DB re-pointed
 # from pg-cluster-rw.kube-system.svc (old k3s) to pg-cluster-rw.database.svc

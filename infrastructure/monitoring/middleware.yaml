@@ -1,3 +1,4 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/traefik.io/middleware_v1alpha1.json
 # Local copy of the authelia forward-auth Middleware for the monitoring namespace.
 # Gateway API HTTPRoute ExtensionRef cannot reference a Middleware cross-namespace,
 # so each namespace that uses Authelia SSO needs its own copy.

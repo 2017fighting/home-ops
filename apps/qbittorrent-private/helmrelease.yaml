@@ -1,4 +1,5 @@
 ---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/bjw-s-labs/helm-charts/main/charts/other/app-template/schemas/helmrelease-helm-v2.schema.json
 # Wave 4 migration from homelab-ops/apps/qbittorrent-private. Private BT client.
 # Mirror of apps/qbittorrent (webui 8082, NATMAP_INSTANCE=qb-private, subPath
 # qbittorrent-private) — see that file for the hostNetwork rationale (dynamic

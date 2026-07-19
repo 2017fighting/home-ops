@@ -1,4 +1,5 @@
 ---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/helm.toolkit.fluxcd.io/helmrelease_v2.json
 # VictoriaMetrics k8s-stack — full monitoring stack for the home cluster.
 # Single-replica (no HA), proxy nodes only, Grafana via Authelia SSO.
 # Uses VM Operator CRDs (VMSingle, VMAgent, VMAlert, VMAlertmanager).
