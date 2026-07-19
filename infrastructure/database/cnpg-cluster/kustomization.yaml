@@ -36,3 +36,5 @@ resources:
   - pg-grafana.yaml
   - role-password-jellyfin.sops.yaml
   - pg-jellyfin.yaml
+  - role-password-lldap.sops.yaml
+  - pg-lldap.yaml

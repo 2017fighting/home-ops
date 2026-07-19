@@ -93,3 +93,7 @@ spec:
         login: true
         passwordSecret:
           name: jellyfin-role-password
+      - name: lldap
+        login: true
+        passwordSecret:
+          name: lldap-role-password

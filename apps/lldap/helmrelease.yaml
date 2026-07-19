@@ -1,0 +1,109 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/bjw-s-labs/helm-charts/main/charts/other/app-template/schemas/helmrelease-helm-v2.schema.json
+# lldap — lightweight LDAP server, the cluster's shared user directory for auth
+# integrations. Uses the `-rootless` image (uid/gid 10001 directly; the rootless
+# entrypoint does no gosu/chown, unlike the default image whose UID/GID default to
+# 1000). Image docker.io/lldap/lldap -> Harbor `dockerio` proxy.
+# DB: cnpg postgres (pg-lldap) via LLDAP_DATABASE_URL — NOT sqlite. /data holds
+# only the generated config + the private key (deterministically derived from
+# LLDAP_KEY_SEED), on a small NFS PVC; fsGroup 10001 owns it.
+# Web UI (17170) at https://lldap.example.com; LDAP (3890) is ClusterIP-only for
+# in-cluster auth clients (NOT routed — keep it off the edge). No SSO — lldap has
+# its own admin login, and it may become authelia's LDAP backend, so don't gate it
+# behind authelia forward-auth (circular). Secrets in lldap-secret.sops.yaml.
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: lldap
+  namespace: lldap
+spec:
+  releaseName: lldap
+  interval: 30m
+  targetNamespace: lldap
+  chartRef:
+    kind: OCIRepository
+    name: app-template
+    namespace: flux-system
+  values:
+    defaultPodOptions:
+      nodeSelector:
+        proxy: "true"
+        priority: "normal"
+      securityContext:
+        fsGroup: 10001
+        fsGroupChangePolicy: OnRootMismatch
+    controllers:
+      main:
+        annotations:
+          reloader.stakater.com/auto: "true"
+        containers:
+          app:
+            image:
+              repository: lldap/lldap
+              tag: v0.6.3-rootless
+              pullPolicy: IfNotPresent
+            securityContext:
+              runAsUser: 10001
+              runAsGroup: 10001
+            envFrom:
+              - configMapRef:
+                  name: lldap-env
+              - secretRef:
+                  name: lldap-secret
+            resources:
+              requests:
+                cpu: 50m
+                memory: 128Mi
+              limits:
+                memory: 512Mi
+            probes:
+              liveness:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /
+                    port: &port 17170
+                  periodSeconds: 30
+                  failureThreshold: 5
+              readiness:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /
+                    port: *port
+                  periodSeconds: 10
+              startup:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /
+                    port: *port
+                  failureThreshold: 60
+                  periodSeconds: 10
+    service:
+      main:
+        controller: main
+        annotations:
+          glance/name: LLDAP
+          glance/icon: di:lldap
+          glance/url: https://lldap.example.com
+          glance/same-tab: "true"
+          glance/description: Lightweight LDAP user directory.
+        ports:
+          http:
+            port: 17170
+            protocol: TCP
+          ldap:
+            port: 3890
+            protocol: TCP
+    persistence:
+      data:
+        type: persistentVolumeClaim
+        accessMode: ReadWriteOnce
+        size: 1Gi
+        storageClass: truenas-nfs-retain
+        globalMounts:
+          - path: /data

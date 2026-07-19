@@ -1,0 +1,16 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/configmap-v1.json
+# Non-secret lldap env. lldap reads config via LLDAP_* env (each overrides the
+# matching key in /data/lldap_config.toml, which the entrypoint seeds from the
+# template on first boot). Secrets (LLDAP_JWT_SECRET, LLDAP_KEY_SEED,
+# LLDAP_LDAP_USER_PASS, LLDAP_DATABASE_URL) live in lldap-secret.sops.yaml.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: lldap-env
+  namespace: lldap
+data:
+  TZ: Asia/Shanghai
+  LLDAP_HTTP_URL: https://lldap.example.com
+  LLDAP_LDAP_BASE_DN: dc=raenzo,dc=com
+  LLDAP_VERBOSE: "false"
