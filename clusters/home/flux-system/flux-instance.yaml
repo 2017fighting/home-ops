@@ -65,3 +65,10 @@ spec:
     ref: "refs/heads/main"
     path: "clusters/home"
     pullSecret: "flux-system"
+    # Poll cadence is a fallback, not the primary trigger: pushes land instantly
+    # via the github-receiver webhook (infrastructure/flux-webhook/receiver.yaml),
+    # whose Receiver reconciles GitRepository/flux-system on push. This interval
+    # only bounds drift detection if the webhook silently drops, so it's relaxed
+    # from the CRD default of 1m to cut redundant `git ls-remote` churn over the
+    # ssh.github.com:443 path. Drop back to 1m if the webhook ever breaks.
+    interval: 5m
