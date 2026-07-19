@@ -6,9 +6,11 @@
 # pg-jellyfin; connection via POSTGRES_* env, password in jellyfin-secret). The
 # official image has NO PUID/PGID init, so the pod runs 1000:1500 via
 # securityContext (preserving the cross-app hardlink substrate with
-# qbt/moviepilot/mdcng/iyuu) and a root initContainer chowns /config + /cache to
-# 1000:1500 before jellyfin starts — the same root-write the linuxserver PUID
-# init used to do. GPU (NVENC) via gpu-operator CDI on the nvidia.com/gpu limit,
+# qbt/moviepilot/mdcng/iyuu). No chown initContainer: the CSI NFS PVCs
+# (config/cache/fonts) get group 1500 + group-rw via fsGroup +
+# OnRootMismatch (no recursive chown after first mount), and jellyfin writes its
+# own files as 1000:1500 anyway. GPU (NVENC) via gpu-operator CDI on the
+# nvidia.com/gpu limit,
 # same as emby/immich; no NVIDIA_* env (CDI injects the full device incl. the
 # video/encode libs). /cache is added for JELLYFIN_CACHE_DIR (transcode/cache
 # kept off /config). Fresh /config on cutover: the plugin requires an empty DB +
@@ -16,8 +18,8 @@
 # linuxserver SQLite state is discarded. /fonts is the libass fallback-font dir
 # (Dashboard → Playback → Fallback fonts folder); the PVC ships empty in git and
 # is populated out-of-band via `kubectl cp` (proprietary CJK fonts — simhei, MS
-# Gothic, 方正/文鼎 — can't be committed), and fix-permissions chowns it like
-# /config + /cache so jellyfin (1000:1500) can read them.
+# Gothic, 方正/文鼎 — can't be committed); jellyfin reads them via group 1500
+# (fsGroup), same as /config + /cache.
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:
@@ -37,29 +39,13 @@ spec:
       nodeSelector:
         gpu: "true" # cp-1, the only GPU node
       securityContext:
-        fsGroup: 1500 # media dataset group (NFS ignores fsGroup, but set for completeness)
+        fsGroup: 1500 # media dataset group; the CSI NFS PVCs (config/cache/fonts) honor fsGroup, so without OnRootMismatch the kubelet recursively chowns them over NFS on every start
+        fsGroupChangePolicy: OnRootMismatch # skip the kubelet's recursive group-chown once the root matches — no per-start chown; jellyfin (group 1500) gets group-rw and writes its files as 1000:1500
     controllers:
       main:
         annotations:
           reloader.stakater.com/auto: "true"
         type: deployment
-        initContainers:
-          fix-permissions:
-            # The official jellyfin image has no PUID/PGID chown, so chown the
-            # fresh NFS-backed /config + /cache + /fonts to the media substrate
-            # UID:GID before jellyfin (running as 1000:1500) starts. Same image
-            # as the main container to avoid pulling anything extra.
-            image:
-              repository: ghcr.io/jpvenson/jellyfin.pgsql
-              tag: "10.11.11-1"
-              pullPolicy: IfNotPresent
-            securityContext:
-              runAsUser: 0
-              runAsGroup: 0
-            command:
-              - /bin/sh
-              - -c
-              - chown -R 1000:1500 /config /cache /fonts
         containers:
           app:
             image:
