@@ -56,6 +56,14 @@
       enabled: false,
     },
     {
+      // qbittorrent 锁版本：private tracker (PT) 普遍按客户端版本白名单放行，
+      // upstream 最新版尚未被各 PT 站点加白时 announce 会被拒 / 限流。保持当前
+      // tag 不动，直到确认新版本已被主流 PT 站点加白再手动放开。
+      description: "qbittorrent 锁版本，不再升级",
+      matchPackageNames: ["linuxserver/qbittorrent"],
+      enabled: false,
+    },
+    {
       // minor/patch/pin 合并成一个周 PR；major 仍各自单独（破坏性变更需逐一看）。
       description: "minor/patch 合并为一个周 PR",
       matchUpdateTypes: ["minor", "patch", "pin"],
