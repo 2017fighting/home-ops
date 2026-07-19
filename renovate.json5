@@ -40,10 +40,10 @@
     {
       // harbor.example.com 是 LAN pull-through 缓存。本仓库的 app 用原始 upstream
       // 名，Kyverno webhook 在 admission 时改写到 harbor——Renovate 对它们根本不
-      // 见 harbor。少数硬编码 harbor 名的是 Flux bootstrap（gotk-components.yaml，
-      // 归 `flux install` 管）+ 已固定基础设施镜像，且 GHA runner 不可达 LAN harbor，
+      // 见 harbor。少数硬编码 harbor 名的是已固定基础设施镜像（cilium /
+      // snapshot-controller / cnpg / gpu-operator 等），且 GHA runner 不可达 LAN harbor，
       // 故排除。
-      description: "排除 harbor 代理缓存 / Flux bootstrap 镜像",
+      description: "排除硬编码 harbor 基础设施镜像",
       // matchPackageNames 的 pattern 语法（{/,}** = 后跟 / 或结尾）。
       // 注意 harbor URL 带 :8443 端口，旧 pattern harbor.example.com{/,}** 不匹配带端口的，
       // 导致 cnpg 等的 harbor 镜像没被排除、去查 LAN harbor 失败。这里同时覆盖带/不带端口。
