@@ -1,15 +1,13 @@
 # Gitea 明文 Secret 迁入 SOPS
 
-**日期:** 2026-07-16
-**状态:** Approved
-**范围:** `apps/gitea/`
+**日期:** 2026-07-16 **状态:** Approved **范围:** `apps/gitea/`
 
 ## 问题
 
 `apps/gitea/configmap-app-ini.yaml` 把多个敏感值以明文写在 ConfigMap 里，最显眼的是 `[mailer] PASSWD = ***REMOVED***`（第 98 行）。仓库里 authelia / vaultwarden 都用 SOPS（age）加密同类密钥，唯独 Gitea 没有。该文件头注释（第 2–3 行）本就声明"sensitive overrides (db password, etc.) come from env vars via `gitea-secret.sops.yaml`"，但从未贯彻——明文密钥远不止 SMTP 一处：
 
 | 行 | section | key | 性质 |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | 35 | `[server]` | `LFS_JWT_SECRET` | 明文 |
 | 44 | `[database]` | `PASSWD` | 明文（但 secret 里已有 `GITEA__database__PASSWD` 覆盖，configmap 这行是冗余泄露） |
 | 73 | `[security]` | `INTERNAL_TOKEN` | 明文 |
@@ -28,13 +26,13 @@
 
 `gitea-secret.sops.yaml` 的 `stringData` 最终包含（值**原样照搬、不重新生成**，避免现有 token/session/OAuth 失效）：
 
-| env var key | 来源 |
-|---|---|
-| `GITEA__database__PASSWD` | 已有（解密后与 configmap 第 44 行核对一致） |
-| `GITEA__server__LFS_JWT_SECRET` | configmap 第 35 行原值 |
-| `GITEA__security__INTERNAL_TOKEN` | configmap 第 73 行原值 |
-| `GITEA__oauth2__JWT_SECRET` | configmap 第 117 行原值 |
-| `GITEA__mailer__PASSWD` | configmap 第 98 行原值 |
+| env var key                       | 来源                                        |
+| --------------------------------- | ------------------------------------------- |
+| `GITEA__database__PASSWD`         | 已有（解密后与 configmap 第 44 行核对一致） |
+| `GITEA__server__LFS_JWT_SECRET`   | configmap 第 35 行原值                      |
+| `GITEA__security__INTERNAL_TOKEN` | configmap 第 73 行原值                      |
+| `GITEA__oauth2__JWT_SECRET`       | configmap 第 117 行原值                     |
+| `GITEA__mailer__PASSWD`           | configmap 第 98 行原值                      |
 
 ### ConfigMap 改动
 

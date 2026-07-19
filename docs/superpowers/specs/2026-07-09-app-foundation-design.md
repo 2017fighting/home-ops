@@ -1,25 +1,17 @@
 # App foundation — scheduling + shared redis/cnpg + authelia SSO
 
-Status: Approved (2026-07-09)
-Builds on: [storage foundation](./2026-07-09-storage-foundation-design.md) (per-app datasets, SOPS+age)
-Related: [ADR-0003](../../adr/0003-big-bang-cutover.md) (big-bang cutover), [ADR-0002](../../adr/0002-traefik-v3-gateway-api-mode.md) (Traefik v3 Gateway API), [CONTEXT.md](../../../CONTEXT.md) (Workload Profiles)
+Status: Approved (2026-07-09) Builds on: [storage foundation](./2026-07-09-storage-foundation-design.md) (per-app datasets, SOPS+age) Related: [ADR-0003](../../adr/0003-big-bang-cutover.md) (big-bang cutover), [ADR-0002](../../adr/0002-traefik-v3-gateway-api-mode.md) (Traefik v3 Gateway API), [CONTEXT.md](../../../CONTEXT.md) (Workload Profiles)
 
 ## Goal
 
-Stand up the shared-service + scheduling + SSO layer that every migrated app depends
-on, so that the big-bang cutover (ADR-0003) can proceed app-by-app with no further
-infrastructure blockers. After this spec is implemented, a migrated app has: a node to
-schedule on (proxy/no-proxy), a shared Postgres + shared Valkey to consolidate onto, and
-forward-auth SSO via authelia — all wired through SOPS-encrypted secrets.
+Stand up the shared-service + scheduling + SSO layer that every migrated app depends on, so that the big-bang cutover (ADR-0003) can proceed app-by-app with no further infrastructure blockers. After this spec is implemented, a migrated app has: a node to schedule on (proxy/no-proxy), a shared Postgres + shared Valkey to consolidate onto, and forward-auth SSO via authelia — all wired through SOPS-encrypted secrets.
 
-**Scope is the foundation only.** No catalog app (qbt, gitea, outline, …) is migrated
-here; those are subsequent specs. GPU apps (emby, immich) stay on the old cluster per
-ADR-0003. `new-api` is decommissioned and not migrated.
+**Scope is the foundation only.** No catalog app (qbt, gitea, outline, …) is migrated here; those are subsequent specs. GPU apps (emby, immich) stay on the old cluster per ADR-0003. `new-api` is decommissioned and not migrated.
 
 ## Decisions (from brainstorm, 2026-07-09)
 
 | Decision | Choice | Why |
-|---|---|---|
+| --- | --- | --- |
 | Stateful-data strategy | **All shared** — consolidate every SQL/cache app onto shared cnpg + redis | User chose consolidation: fewest stateful pods, centralized backup/snapshots, single substrate to operate. |
 | `new-api` | **Dropped** (decommissioned) | Not in use; removes the old redis db3 collision and the MySQL-only-SQLite exception. |
 | no-proxy node | **Reuse home-cp-2 (192.168.9.12)** as the no-proxy node | Avoids adding a 4th VM; router MAC-filter already in place. |
@@ -38,7 +30,7 @@ ADR-0003. `new-api` is decommissioned and not migrated.
 Four components, split across terraform (node-level) and Flux (cluster-level):
 
 | Component | Lives in | Namespace | Depends on |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | Node labels + taint | `terraform/` (Talos machineconfig) | — | router MAC-filter (done) |
 | redis (Valkey) | `infrastructure/database/redis/` | `database` | truenas-nfs-retain, SOPS |
 | cnpg (Postgres) | `infrastructure/database/cnpg/` | `database` | truenas-nfs-retain, VolumeSnapshotClass, SOPS |

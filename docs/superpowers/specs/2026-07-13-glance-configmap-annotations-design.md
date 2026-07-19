@@ -32,6 +32,7 @@ The `!include: startpage.yml` directive in glance.yml works because both files l
 ### Show-if filter update
 
 In `startpage.yml`, widen the `show-if` expression to also:
+
 - Require `glance/url` to contain `example.com` (hide apps without a domain URL)
 - Check `glance/hide` annotation (support hiding individual entries)
 
@@ -65,8 +66,8 @@ service:
 
 ## Files
 
-| Action | File |
-|--------|------|
-| Create | `apps/glance/configmap.yaml` |
+| Action | File                                                                         |
+| ------ | ---------------------------------------------------------------------------- |
+| Create | `apps/glance/configmap.yaml`                                                 |
 | Modify | `apps/glance/helmrelease.yaml` — persistence + service annotations + show-if |
-| Modify | `apps/glance/kustomization.yaml` — add configmap.yaml resource |
+| Modify | `apps/glance/kustomization.yaml` — add configmap.yaml resource               |

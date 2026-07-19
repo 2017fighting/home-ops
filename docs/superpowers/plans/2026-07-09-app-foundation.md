@@ -17,10 +17,8 @@
 - Existing infra already reconciled: `truenas-nfs-retain` StorageClass, `truenas-csi` VolumeSnapshotClass, SOPS+age (`sops-age` Secret in `flux-system`, `.sops.yaml` at repo root), Traefik Gateway `traefik` in `networking` (wildcard `wildcard-raenzo-com-tls`), the `authelia-forward-auth` + `authelia-basic` Middlewares in `infrastructure/traefik-config/middlewares.yaml` (ns `networking`, pointing at `authelia.authelia.svc:9091`).
 - **No plaintext secrets in git.** SOPS-encrypt every Secret. SOPS needs the age private key locally — retrieve it from the TrueNAS backup (`~/.secrets/home-ops-sops-age.agekey` on TrueNAS) and set `SOPS_AGE_KEY_FILE` or place it at `~/.config/sops/age/keys.txt` before any `sops --encrypt` step.
 - Every push triggers live Flux reconciliation — treat each push as a live mutation with a verify step after.
-- Validate YAML parses before every commit:
-  `python3 -c "import yaml,glob,sys; [list(yaml.safe_load_all(open(f))) for f in sys.argv[1:]]; print('yaml ok')" <files>`
-- Commits are SSH-signed via the agent (already working). Commit message trailer:
-  `$'via [HAPI](https://hapi.run)\n\nCo-Authored-By: HAPI <noreply@hapi.run>'`
+- Validate YAML parses before every commit: `python3 -c "import yaml,glob,sys; [list(yaml.safe_load_all(open(f))) for f in sys.argv[1:]]; print('yaml ok')" <files>`
+- Commits are SSH-signed via the agent (already working). Commit message trailer: `$'via [HAPI](https://hapi.run)\n\nCo-Authored-By: HAPI <noreply@hapi.run>'`
 - Spec: `docs/superpowers/specs/2026-07-09-app-foundation-design.md`.
 
 ---
@@ -28,10 +26,12 @@
 ## Task 1: Per-node workload-profile labels + cp-2 taint
 
 **Files:**
+
 - Modify: `terraform/main.tf` (add `node_label_patches` local; include in `config_patches`)
 - Out-of-band (not committed): `kubectl taint` on home-cp-2
 
 **Interfaces:**
+
 - Consumes: `var.nodes` (terraform/variables.tf).
 - Produces: nodes labeled `proxy`/`priority`; cp-2 tainted `proxy=false:NoSchedule`. Later app tasks use `nodeSelector: {proxy: "true"|"false"}` and (no-proxy apps) a toleration for `proxy=false:NoSchedule`.
 
@@ -64,10 +64,13 @@ EOT
 ```
 
 Then in the `talos_machine_configuration_apply.controlplane` resource, change the `config_patches` line from:
+
 ```hcl
   config_patches              = [local.cp_configs[each.key]]
 ```
+
 to:
+
 ```hcl
   config_patches              = [local.cp_configs[each.key], local.node_label_patches[each.key]]
 ```
@@ -78,6 +81,7 @@ to:
 cd /home/zhao/clone/home-ops/terraform
 terraform plan
 ```
+
 Expected: plan shows 3 `talos_machine_configuration_apply.controlplane` resources updated (config_patches changed) — cp-0/1/2 each get the nodeLabels patch. No VM recreation. If plan errors on the heredoc indentation, fix HCL indentation (the `<<-EOT` dedent must leave `machine:` at column 0 inside the string).
 
 - [ ] **Step 3: terraform apply (live mutation — Talos sets nodeLabels on running nodes)**
@@ -86,6 +90,7 @@ Expected: plan shows 3 `talos_machine_configuration_apply.controlplane` resource
 cd /home/zhao/clone/home-ops/terraform
 terraform apply -auto-approve
 ```
+
 Expected: apply completes; 3 config applies succeed. Nodes do NOT reboot (nodeLabels reconcile live).
 
 - [ ] **Step 4: Verify labels applied**
@@ -93,6 +98,7 @@ Expected: apply completes; 3 config applies succeed. Nodes do NOT reboot (nodeLa
 ```bash
 kubectl --context home-ops get nodes --show-labels | grep -oE 'home-cp-[0-2][^ ]*proxy=[a-z]+,priority=[a-z]+'
 ```
+
 Expected: cp-0/cp-1 show `proxy=true,priority=normal`; cp-2 shows `proxy=false,priority=low`.
 
 - [ ] **Step 5: Apply the cp-2 taint (one-shot, not in git)**
@@ -100,6 +106,7 @@ Expected: cp-0/cp-1 show `proxy=true,priority=normal`; cp-2 shows `proxy=false,p
 ```bash
 kubectl --context home-ops taint nodes home-cp-2 proxy=false:NoSchedule --overwrite
 ```
+
 Expected: `node/home-cp-2 tainted`. (Taints aren't managed by Talos machineconfig; this is the one imperative step. For rebuild-persistence, optionally add `machine.kubelet.extraArgs: {"--register-with-taints": "proxy=false:NoSchedule"}` to cp-2's patch later — not required for this plan.)
 
 - [ ] **Step 6: Verify taint + that DaemonSets still run on cp-2**
@@ -108,6 +115,7 @@ Expected: `node/home-cp-2 tainted`. (Taints aren't managed by Talos machineconfi
 kubectl --context home-ops get nodes -o custom-columns=NAME:.metadata.name,TAINTS:.spec.taints
 kubectl --context home-ops -n kube-system get pods -o wide --no-headers | awk '{print $1, $8}' | grep home-cp-2 | head
 ```
+
 Expected: cp-2 has `proxy=false:NoSchedule`; cp-0/cp-1 have `<none>`. Cilium + truenas-csi DaemonSet pods still run on cp-2 (DaemonSets tolerate taints by default).
 
 - [ ] **Step 7: Commit**
@@ -123,6 +131,7 @@ git -C /home/zhao/clone/home-ops push origin main
 ## Task 2: database namespace + bitnami/cnpg sources + infra-database Kustomization
 
 **Files:**
+
 - Create: `infrastructure/sources/bitnami.yaml`
 - Create: `infrastructure/sources/cnpg.yaml`
 - Create: `infrastructure/database/namespace.yaml`
@@ -130,12 +139,14 @@ git -C /home/zhao/clone/home-ops push origin main
 - Modify: `clusters/home/main.yaml` (append `infra-database` Kustomization)
 
 **Interfaces:**
+
 - Consumes: `infra-sources` Kustomization (exists; no `kustomization.yaml` in `sources/` — Flux auto-applies all YAML there, so new source files are picked up automatically).
 - Produces: `bitnami` + `cnpg` HelmRepositories; `database` namespace; `infra-database` Kustomization Ready (with SOPS decryption). Tasks 3–5 add resources under `infrastructure/database/`.
 
 - [ ] **Step 1: Add the bitnami + cnpg HelmRepositories**
 
 Create `/home/zhao/clone/home-ops/infrastructure/sources/bitnami.yaml`:
+
 ```yaml
 apiVersion: source.toolkit.fluxcd.io/v1
 kind: HelmRepository
@@ -148,6 +159,7 @@ spec:
 ```
 
 Create `/home/zhao/clone/home-ops/infrastructure/sources/cnpg.yaml`:
+
 ```yaml
 apiVersion: source.toolkit.fluxcd.io/v1
 kind: HelmRepository
@@ -162,6 +174,7 @@ spec:
 - [ ] **Step 2: Write the database namespace + kustomization**
 
 Create `/home/zhao/clone/home-ops/infrastructure/database/namespace.yaml`:
+
 ```yaml
 apiVersion: v1
 kind: Namespace
@@ -170,6 +183,7 @@ metadata:
 ```
 
 Create `/home/zhao/clone/home-ops/infrastructure/database/kustomization.yaml`:
+
 ```yaml
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
@@ -181,6 +195,7 @@ resources:
 - [ ] **Step 3: Add the infra-database Flux Kustomization**
 
 Append to `/home/zhao/clone/home-ops/clusters/home/main.yaml` (after the `storage` entry):
+
 ```yaml
 ---
 apiVersion: kustomize.toolkit.fluxcd.io/v1
@@ -225,6 +240,7 @@ kubectl --context home-ops -n flux-system get helmrepositories
 kubectl --context home-ops get ns database
 flux --context home-ops get kustomizations | grep -E 'infra-sources|infra-database'
 ```
+
 Expected: `bitnami` + `cnpg` HelmRepositories Ready=True; `database` namespace exists; `infra-database` Kustomization Ready=True.
 
 ---
@@ -232,11 +248,13 @@ Expected: `bitnami` + `cnpg` HelmRepositories Ready=True; `database` namespace e
 ## Task 3: Shared redis (Valkey)
 
 **Files:**
+
 - Create: `infrastructure/database/redis/redis-secret.sops.yaml`
 - Create: `infrastructure/database/redis/helmrelease.yaml`
 - Modify: `infrastructure/database/kustomization.yaml` (add redis resources)
 
 **Interfaces:**
+
 - Consumes: `bitnami` HelmRepository (Task 2), `truenas-nfs-retain` StorageClass, `sops-age` (Task 2 Kustomization decryption).
 - Produces: `redis.database.svc:6379` with auth. authelia (Task 6) connects with db index 1; later apps use 2/3.
 
@@ -245,6 +263,7 @@ Expected: `bitnami` + `cnpg` HelmRepositories Ready=True; `database` namespace e
 ```bash
 curl -s https://charts.bitnami.com/bitnami/index.yaml | grep -A2 '^  valkey:' | grep version | head -1
 ```
+
 Record the version (e.g. `2.x.x`). Use it in Step 4 as `<VALKEY-CHART-VERSION>`.
 
 - [ ] **Step 2: Generate the redis password [OPERATOR]**
@@ -256,6 +275,7 @@ openssl rand -hex 32   # record this value as <REDIS-PASSWORD>
 - [ ] **Step 3: Write + SOPS-encrypt the redis Secret**
 
 Create `/home/zhao/clone/home-ops/infrastructure/database/redis/redis-secret.sops.yaml` (substitute `<REDIS-PASSWORD>`):
+
 ```yaml
 apiVersion: v1
 kind: Secret
@@ -266,17 +286,21 @@ type: Opaque
 stringData:
   redis-password: "<REDIS-PASSWORD>"
 ```
+
 Encrypt in place:
+
 ```bash
 cd /home/zhao/clone/home-ops
 sops --encrypt --in-place infrastructure/database/redis/redis-secret.sops.yaml
 head -5 infrastructure/database/redis/redis-secret.sops.yaml
 ```
+
 Expected: file has a `sops:` metadata block and `ENC[AES256_GCM,...]` values — no plaintext.
 
 - [ ] **Step 4: Write the valkey HelmRelease**
 
 Create `/home/zhao/clone/home-ops/infrastructure/database/redis/helmrelease.yaml` (substitute `<VALKEY-CHART-VERSION>`):
+
 ```yaml
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
@@ -313,6 +337,7 @@ spec:
 - [ ] **Step 5: Register redis in the kustomization**
 
 Edit `/home/zhao/clone/home-ops/infrastructure/database/kustomization.yaml` `resources:` to:
+
 ```yaml
 resources:
   - namespace.yaml
@@ -337,6 +362,7 @@ flux --context home-ops reconcile kustomization infra-database --with-source
 kubectl --context home-ops -n database get pods -l app.kubernetes.io/name=valkey
 kubectl --context home-ops -n database exec deploy/redis-master -- valkey-cli -a "$(kubectl --context home-ops -n database get secret redis-secret -o jsonpath='{.data.redis-password}' | base64 -d)" ping 2>/dev/null
 ```
+
 Expected: valkey pod Running; `PONG`. (If the deploy name differs, find it: `kubectl -n database get deploy`.)
 
 ---
@@ -344,12 +370,14 @@ Expected: valkey pod Running; `PONG`. (If the deploy name differs, find it: `kub
 ## Task 4: cnpg operator + Postgres Cluster
 
 **Files:**
+
 - Create: `infrastructure/database/cnpg/helmrelease.yaml`
 - Create: `infrastructure/database/cnpg/cluster.yaml`
 - Create: `infrastructure/database/cnpg/scheduled-backup.yaml`
 - Modify: `infrastructure/database/kustomization.yaml` (add cnpg resources)
 
 **Interfaces:**
+
 - Consumes: `cnpg` HelmRepository (Task 2), `truenas-nfs-retain` + `truenas-csi` VolumeSnapshotClass, `sops-age`.
 - Produces: `pg-cluster-rw.database.svc:5432` (Postgres 17, single instance, vectorchord image, scheduled snapshots). Task 5 adds per-app Database CRs + role passwords.
 
@@ -359,11 +387,13 @@ Expected: valkey pod Running; `PONG`. (If the deploy name differs, find it: `kub
 curl -s https://cloudnative-pg.github.io/charts/index.yaml | grep -A2 '^  cloudnative-pg:' | grep version | head -1
 docker pull 272567571/cnpg-postgres-vectorchord:17-minimal-bookworm-vc0.4.3 && echo "image pullable"
 ```
+
 Record the chart version as `<CNPG-CHART-VERSION>`. If the image is NOT pullable (stale/removed), STOP and use immich's bundled postgres instead — note the deviation: the Cluster image becomes the standard `ghcr.io/cloudnative-pg/postgresql:17` and immich's migration spec will use its bundled pg (no vectorchord on the shared cluster).
 
 - [ ] **Step 2: Write the cnpg operator HelmRelease**
 
 Create `/home/zhao/clone/home-ops/infrastructure/database/cnpg/helmrelease.yaml` (substitute `<CNPG-CHART-VERSION>`):
+
 ```yaml
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
@@ -390,6 +420,7 @@ spec:
 - [ ] **Step 3: Write the Cluster CR**
 
 Create `/home/zhao/clone/home-ops/infrastructure/database/cnpg/cluster.yaml`:
+
 ```yaml
 apiVersion: postgresql.cnpg.io/v1
 kind: Cluster
@@ -420,6 +451,7 @@ spec:
 - [ ] **Step 4: Write the scheduled VolumeSnapshot backup**
 
 Create `/home/zhao/clone/home-ops/infrastructure/database/cnpg/scheduled-backup.yaml`:
+
 ```yaml
 apiVersion: postgresql.cnpg.io/v1
 kind: ScheduledBackup
@@ -427,7 +459,7 @@ metadata:
   name: pg-cluster-daily
   namespace: database
 spec:
-  schedule: "17 3 * * *"   # daily 03:17 (off the :00 mark)
+  schedule: "17 3 * * *" # daily 03:17 (off the :00 mark)
   backupOwnerReference: self
   method: volumeSnapshot
   cluster:
@@ -437,10 +469,11 @@ spec:
 - [ ] **Step 5: Register in the kustomization**
 
 Edit `/home/zhao/clone/home-ops/infrastructure/database/kustomization.yaml` `resources:` to also include:
+
 ```yaml
-  - cnpg/helmrelease.yaml
-  - cnpg/cluster.yaml
-  - cnpg/scheduled-backup.yaml
+- cnpg/helmrelease.yaml
+- cnpg/cluster.yaml
+- cnpg/scheduled-backup.yaml
 ```
 
 - [ ] **Step 6: Validate + commit + push + reconcile**
@@ -461,6 +494,7 @@ kubectl --context home-ops -n database get pods -l cnpg.io/cluster=pg-cluster
 kubectl --context home-ops -n database get cluster pg-cluster -o jsonpath='{.status.phase}{"\n"}'
 kubectl --context home-ops -n database get svc pg-cluster-rw
 ```
+
 Expected: one postgres pod Running; `status.phase` is `Cluster in healthy state` (or `Ready`); `pg-cluster-rw` ClusterIP exists. If the pod CrashLoops on `shared_preload_libraries=vchord`, the image lacks vchord — fall back to the immich-bundled-pg path (Step 1 note).
 
 ---
@@ -468,11 +502,13 @@ Expected: one postgres pod Running; `status.phase` is `Cluster in healthy state`
 ## Task 5: cnpg per-app Databases + SOPS role passwords
 
 **Files:**
+
 - Create: `infrastructure/database/cnpg/role-password-<app>.sops.yaml` for each of: `authelia`, `gitea`, `outline`, `immich`, `vaultwarden`
 - Create: `infrastructure/database/cnpg/pg-<app>.yaml` for each of the same
 - Modify: `infrastructure/database/kustomization.yaml` (add all role + Database files)
 
 **Interfaces:**
+
 - Consumes: `pg-cluster` (Task 4).
 - Produces: one `Database` + role per app, password in SOPS. authelia (Task 6) uses the `authelia` role/db; later app-migration specs use gitea/outline/immich/vaultwarden.
 
@@ -483,11 +519,13 @@ for app in authelia gitea outline immich vaultwarden; do
   echo "$app: $(openssl rand -hex 32)"
 done
 ```
+
 Record each `<app>` → password.
 
 - [ ] **Step 2: Write + SOPS-encrypt each role-password Secret**
 
 For each app, create `/home/zhao/clone/home-ops/infrastructure/database/cnpg/role-password-<app>.sops.yaml` (substitute `<PASSWORD>`):
+
 ```yaml
 apiVersion: v1
 kind: Secret
@@ -501,18 +539,22 @@ stringData:
   username: "<app>"
   password: "<PASSWORD>"
 ```
+
 Then encrypt all in place:
+
 ```bash
 cd /home/zhao/clone/home-ops
 for f in infrastructure/database/cnpg/role-password-*.sops.yaml; do
   sops --encrypt --in-place "$f"
 done
 ```
+
 Expected: each file has `sops:` metadata + encrypted values.
 
 - [ ] **Step 3: Write each Database CR**
 
 For `authelia`, `gitea`, `outline`, `vaultwarden` — create `/home/zhao/clone/home-ops/infrastructure/database/cnpg/pg-<app>.yaml`:
+
 ```yaml
 apiVersion: postgresql.cnpg.io/v1
 kind: Database
@@ -528,6 +570,7 @@ spec:
 ```
 
 For `immich` (needs vector extensions) — create `/home/zhao/clone/home-ops/infrastructure/database/cnpg/pg-immich.yaml`:
+
 ```yaml
 apiVersion: postgresql.cnpg.io/v1
 kind: Database
@@ -548,9 +591,10 @@ spec:
 - [ ] **Step 4: Register all in the kustomization**
 
 Edit `/home/zhao/clone/home-ops/infrastructure/database/kustomization.yaml` `resources:` to also include, for each app in `authelia gitea outline immich vaultwarden`:
+
 ```yaml
-  - cnpg/role-password-<app>.sops.yaml
-  - cnpg/pg-<app>.yaml
+- cnpg/role-password-<app>.sops.yaml
+- cnpg/pg-<app>.yaml
 ```
 
 - [ ] **Step 5: Validate + commit + push + reconcile**
@@ -570,6 +614,7 @@ flux --context home-ops reconcile kustomization infra-database --with-source
 kubectl --context home-ops -n database get database
 kubectl --context home-ops -n database exec deploy/pg-cluster-rw -- psql -U authelia -d authelia -c 'select 1;' 2>&1 | tail -2
 ```
+
 Expected: 5 `Database` resources all `Ready: true`; the `psql` query returns `1`. (If `psql -U authelia` needs a password, the role is wired — apps pass the password from the SOPS secret at runtime.)
 
 ---
@@ -577,6 +622,7 @@ Expected: 5 `Database` resources all `Ready: true`; the `psql` query returns `1`
 ## Task 6: Traefik allowCrossNamespace + authelia SSO
 
 **Files:**
+
 - Modify: `infrastructure/traefik/values.yaml` (add `allowCrossNamespace: true`)
 - Create: `apps/authelia/namespace.yaml`
 - Create: `apps/authelia/configmap.yaml`
@@ -586,18 +632,20 @@ Expected: 5 `Database` resources all `Ready: true`; the `psql` query returns `1`
 - Modify: `clusters/home/main.yaml` (append `authelia` Kustomization)
 
 **Interfaces:**
+
 - Consumes: `redis.database.svc:6379` (Task 3), `pg-cluster-rw.database.svc:5432` + `authelia` role/db (Tasks 4–5), the existing `authelia-forward-auth` Middleware in `networking` (already present), bjw-s `app-template` OCIRepository (exists), `traefik-config` Kustomization (exists).
 - Produces: authelia reachable at `https://authelia.example.com/` (forward-auth SSO). App HTTPRoutes (later specs) reference `Middleware/authelia-forward-auth` cross-namespace via `ExtensionRef`.
 
 - [ ] **Step 1: Enable allowCrossNamespace on the Traefik Gateway provider**
 
 Edit `/home/zhao/clone/home-ops/infrastructure/traefik/values.yaml`. Under `providers.kubernetesGateway`, add `allowCrossNamespace: true`:
+
 ```yaml
-    providers:
-      kubernetesGateway:
-        enabled: true
-        experimentalChannel: false
-        allowCrossNamespace: true   # lets app HTTPRoutes (other namespaces) reference networking/authelia-forward-auth via ExtensionRef
+providers:
+  kubernetesGateway:
+    enabled: true
+    experimentalChannel: false
+    allowCrossNamespace: true # lets app HTTPRoutes (other namespaces) reference networking/authelia-forward-auth via ExtensionRef
 ```
 
 - [ ] **Step 2: Reconcile traefik + verify**
@@ -611,11 +659,13 @@ git -C /home/zhao/clone/home-ops push origin main
 flux --context home-ops reconcile kustomization traefik --with-source
 kubectl --context home-ops -n networking rollout status ds/traefik
 ```
+
 Expected: traefik DaemonSet rolls out; no errors in `kubectl -n networking logs ds/traefik`.
 
 - [ ] **Step 3: Write the authelia namespace**
 
 Create `/home/zhao/clone/home-ops/apps/authelia/namespace.yaml`:
+
 ```yaml
 apiVersion: v1
 kind: Namespace
@@ -635,11 +685,13 @@ echo "STORAGE_ENCRYPTION_KEY=$(openssl rand -hex 32)"
 kubectl --context home-ops -n database get secret authelia-role-password -o jsonpath='{.data.password}' | base64 -d; echo
 # NOTIFIER_SMTP_PASSWORD = migrated from the old cluster (homelab-ops/apps/authelia/configmap.yaml, key notifier.smtp.password) — retrieve it.
 ```
+
 Record each value.
 
 - [ ] **Step 5: Write + SOPS-encrypt the authelia Secret**
 
 Create `/home/zhao/clone/home-ops/apps/authelia/authelia-secret.sops.yaml` (substitute the six values — note `REDIS_PASSWORD` is the same value as `redis-password` from Task 3, so authelia can connect to the authenticated redis):
+
 ```yaml
 apiVersion: v1
 kind: Secret
@@ -655,17 +707,21 @@ stringData:
   NOTIFIER_SMTP_PASSWORD: "<smtp-password-from-old-cluster>"
   REDIS_PASSWORD: "<REDIS-PASSWORD-from-Task-3>"
 ```
+
 Encrypt in place:
+
 ```bash
 cd /home/zhao/clone/home-ops
 sops --encrypt --in-place apps/authelia/authelia-secret.sops.yaml
 head -5 apps/authelia/authelia-secret.sops.yaml
 ```
+
 Expected: `sops:` metadata + encrypted values.
 
 - [ ] **Step 6: Write the authelia ConfigMap (configuration.yml + users_database.yml)**
 
 Create `/home/zhao/clone/home-ops/apps/authelia/configmap.yaml`:
+
 ```yaml
 apiVersion: v1
 kind: ConfigMap
@@ -726,13 +782,16 @@ data:
         groups:
           - admins
 ```
+
 Notes:
+
 - `<SMTP-USERNAME-FROM-OLD-CLUSTER>` and the argon2id hash: copy verbatim from `/home/zhao/clone/homelab-ops/apps/authelia/configmap.yaml` (notifier.smtp.username) and `users-database.yaml` (users.zhao.password). The hash is not a plaintext password; it stays in the ConfigMap (matches old pattern).
 - The full `access_control` rules: copy from `homelab-ops/apps/authelia/configmap.yaml` (the `access_control:` block) and adapt domains.
 
 - [ ] **Step 7: Write the authelia HelmRelease (app-template)**
 
 Create `/home/zhao/clone/home-ops/apps/authelia/helmrelease.yaml`:
+
 ```yaml
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
@@ -803,6 +862,7 @@ spec:
 - [ ] **Step 8: Write the authelia HTTPRoute (Gateway API)**
 
 Create `/home/zhao/clone/home-ops/apps/authelia/httproute.yaml`:
+
 ```yaml
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
@@ -829,6 +889,7 @@ spec:
 - [ ] **Step 9: Add the authelia Flux Kustomization**
 
 Append to `/home/zhao/clone/home-ops/clusters/home/main.yaml` (after `infra-database`):
+
 ```yaml
 ---
 apiVersion: kustomize.toolkit.fluxcd.io/v1
@@ -873,6 +934,7 @@ kubectl --context home-ops -n authelia get pods
 kubectl --context home-ops -n authelia get httproute
 curl -sk https://authelia.example.com/api/health && echo
 ```
+
 Expected: authelia pod Running; HTTPRoute attached; `/api/health` returns `{"status":"OK"}`. Login at `https://authelia.example.com` as `zhao` succeeds.
 
 ---
@@ -922,6 +984,7 @@ spec:
       backendRefs: [{ name: whoami, port: 80 }]
 EOF
 ```
+
 (This is a one-shot `kubectl apply` test — do NOT commit it to git; Flux would prune it.)
 
 - [ ] **Step 2: Verify the forward-auth redirect**
@@ -929,6 +992,7 @@ EOF
 ```bash
 curl -skI https://sso-test.example.com/ | head -5
 ```
+
 Expected: `302 Found` redirecting to `https://authelia.example.com/…` (forward-auth fired). Then authenticate in a browser as `zhao` → the whoami page loads. This proves cross-namespace `ExtensionRef` → `authelia-forward-auth` works.
 
 - [ ] **Step 3: Clean up the test resources**

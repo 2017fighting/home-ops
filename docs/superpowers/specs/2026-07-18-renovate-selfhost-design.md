@@ -1,8 +1,6 @@
 # 自托管 Renovate（GitHub Actions）
 
-**日期:** 2026-07-18
-**状态:** Approved
-**范围:** `.github/workflows/renovate.yml`（新增）、`renovate.json5`（新增）、GitHub 仓库 Secret `RENOVATE_TOKEN`（仓库 UI 设置，不入库）
+**日期:** 2026-07-18 **状态:** Approved **范围:** `.github/workflows/renovate.yml`（新增）、`renovate.json5`（新增）、GitHub 仓库 Secret `RENOVATE_TOKEN`（仓库 UI 设置，不入库）
 
 ## 问题
 
@@ -21,26 +19,26 @@
 
 ## 架构决策（已与用户对齐）
 
-| 维度 | 选择 |
-|---|---|
-| 运行位置 | GitHub Actions（`renovatebot/github-action`），非集群内 |
-| 扫描范围 | 仅 home-ops（`2017fighting/home-ops`），配置在本仓库内 |
-| 认证 | PAT 存为仓库 Actions Secret `RENOVATE_TOKEN` |
-| 固定策略 | `pinDigests: false` → 把 `:latest` 换成最新稳定版本 tag，不加 digest |
-| PR 策略 | 每周一次；minor/patch/pin 合并成一个 PR；major 单独；不自动合并 |
-| harbor 处理 | 排除 `harbor.example.com` 镜像（见下） |
+| 维度        | 选择                                                                 |
+| ----------- | -------------------------------------------------------------------- |
+| 运行位置    | GitHub Actions（`renovatebot/github-action`），非集群内              |
+| 扫描范围    | 仅 home-ops（`2017fighting/home-ops`），配置在本仓库内               |
+| 认证        | PAT 存为仓库 Actions Secret `RENOVATE_TOKEN`                         |
+| 固定策略    | `pinDigests: false` → 把 `:latest` 换成最新稳定版本 tag，不加 digest |
+| PR 策略     | 每周一次；minor/patch/pin 合并成一个 PR；major 单独；不自动合并      |
+| harbor 处理 | 排除 `harbor.example.com` 镜像（见下）                                |
 
 ## harbor.example.com 的处理（关键）
 
 仓库存在一个 Kyverno `ClusterPolicy`（`infrastructure/kyverno-policies/registry-proxy-cache.yaml`）作为 **mutating admission webhook**，在 Pod 创建时把原始 registry 透明改写到 Harbor 代理：
 
-| 原始 registry | → Harbor 代理 |
-|---|---|
-| `docker.io/` 或裸名 | `harbor.example.com:8443/dockerio/` |
-| `ghcr.io/`（headlamp ns 除外） | `harbor.example.com:8443/ghcr/` |
-| `registry.k8s.io/` | `harbor.example.com:8443/k8s/` |
-| `quay.io/` | `harbor.example.com:8443/quay/` |
-| `nvcr.io/` | `harbor.example.com:8443/nvcrio/` |
+| 原始 registry                  | → Harbor 代理                      |
+| ------------------------------ | ---------------------------------- |
+| `docker.io/` 或裸名            | `harbor.example.com:8443/dockerio/` |
+| `ghcr.io/`（headlamp ns 除外） | `harbor.example.com:8443/ghcr/`     |
+| `registry.k8s.io/`             | `harbor.example.com:8443/k8s/`      |
+| `quay.io/`                     | `harbor.example.com:8443/quay/`     |
+| `nvcr.io/`                     | `harbor.example.com:8443/nvcrio/`   |
 
 preconditions 排除已带 `harbor.example.com:8443` 的镜像。**因此约定是 manifest 写原始 upstream 名**（如 `authelia/authelia`、`ghcr.io/truenas/...`、`registry.k8s.io/sig-storage/...`），webhook 运行时改写。这意味着：
 
@@ -121,22 +119,22 @@ jobs:
       // matchPackageNames 的 pattern 语法（{/,}** = 后跟 / 或结尾），等价于已废弃的
       // matchPackagePrefixes: ["harbor.example.com"]，但用非废弃写法。
       matchPackageNames: ["harbor.example.com{/,}**"],
-      enabled: false,
+      enabled: false
     },
     {
       // minor/patch/pin 合并成一个周 PR；major 仍各自单独（破坏性变更需逐一看）。
       description: "minor/patch 合并为一个周 PR",
       matchUpdateTypes: ["minor", "patch", "pin"],
-      groupName: "all minor/patch",
-    },
-  ],
+      groupName: "all minor/patch"
+    }
+  ]
 }
 ```
 
 ### 管理器（自动识别，无需配置）
 
 | Manager | 管什么 | 覆盖的审计项 |
-|---|---|---|
+| --- | --- | --- |
 | `helm-values` | bjw-s app-template 的 `image.repository`+`tag` | 16 个 `latest` app + 已固定 app |
 | `helm-release`(Flux) | 35 个 HelmRelease 的 `chart.spec.version` | metrics-server `3.x`、app-template `4.2.0` 等 |
 | `kubernetes` | 原生清单 `image:` | iyuu `busybox:latest` |

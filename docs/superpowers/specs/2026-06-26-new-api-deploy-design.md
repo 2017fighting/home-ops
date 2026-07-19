@@ -13,7 +13,7 @@
 ## 关键决策（已确认）
 
 | 决策 | 选择 | 理由 |
-|---|---|---|
+| --- | --- | --- |
 | 数据库 | SQLite（默认） | 单实例 homelab 足够；new-api 的 `SQL_DSN` 只认 MySQL 格式，集群现有 cnpg 是 PostgreSQL 不适用；上 MySQL 多一套有状态服务不划算 |
 | 数据卷 | NFS 直接挂（`type: nfs`） | 与全仓 apps 惯例一致（bark/openlist/dls 同款）；SQLite-over-NFS 见风险章节 |
 | Redis | 复用集群 `redis.kube-system.svc:6379`，db index 3 | immich/outline 已共用此 Redis；db 3 避开 outline 的 /2 |
@@ -31,10 +31,13 @@
 ## 文件清单（`apps/new-api/`）
 
 ### `namespace.yaml`
+
 Namespace `new-api` + `prune: disabled` 标签。
 
 ### `configmap.yaml`
+
 ConfigMap `new-api-env`，明文风格同 `apps/litellm/configmap.yaml`，字段：
+
 - `TZ=Asia/Shanghai`
 - `REDIS_CONN_STRING=redis://redis.kube-system.svc:6379/3`
 - `SESSION_SECRET=<openssl rand -hex 32 生成>` — 会话签名（带 rotate 注释）
@@ -43,7 +46,9 @@ ConfigMap `new-api-env`，明文风格同 `apps/litellm/configmap.yaml`，字段
 > GLM 的 3 把 BigModel key **不**放这里。new-api 渠道在 UI/数据库管理（非声明式），key 在 UI 建渠道时填入（见"部署后手动步骤"）。
 
 ### `helmrelease.yaml`
+
 app-template HelmRelease `new-api`，关键 values：
+
 - image: `calciumion/new-api:latest`，`pullPolicy: IfNotPresent`
 - `envFrom: configMapRef: new-api-env`
 - resources: requests `256Mi` / limits `1Gi`（Go 二进制，比 litellm 的 2Gi 省）

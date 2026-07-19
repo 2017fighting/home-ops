@@ -1,0 +1,13 @@
+# Vendored / installer-managed content — not this repo's code.
+# These trees are populated by skill installers (catalog-lock.yaml,
+# .claude/ecc/install-state.json) and would revert on the next sync,
+# so formatting them only creates churn. Keep them out of prettier.
+
+# Flux/gitops + add-app skill packs (installer-managed)
+.agents/skills/
+
+# ECC skill pack (installer-managed)
+.claude/skills/ecc/
+
+# ECC installer state
+.claude/ecc/

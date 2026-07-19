@@ -20,6 +20,7 @@
 ### Task 1: Add Grafana role to CNPG cluster
 
 **Files:**
+
 - Modify: `infrastructure/database/cnpg-cluster/cluster.yaml` (add `grafana` role to `managed.roles`)
 
 - [ ] **Add grafana role entry**
@@ -27,10 +28,10 @@
 In `cluster.yaml`, add the following entry to the `spec.managed.roles` list (after the `openlist` entry):
 
 ```yaml
-      - name: grafana
-        login: true
-        passwordSecret:
-          name: grafana-role-password
+- name: grafana
+  login: true
+  passwordSecret:
+    name: grafana-role-password
 ```
 
 - [ ] **Commit**
@@ -45,6 +46,7 @@ git commit -m "feat(cnpg): add grafana role to pg-cluster managed roles"
 ### Task 2: Create CNPG Database CR and password secret for Grafana
 
 **Files:**
+
 - Create: `infrastructure/database/cnpg-cluster/pg-grafana.yaml`
 - Create: `infrastructure/database/cnpg-cluster/role-password-grafana.sops.yaml`
 - Modify: `infrastructure/database/cnpg-cluster/kustomization.yaml`
@@ -84,6 +86,7 @@ stringData:
 ```
 
 Generate password with:
+
 ```bash
 openssl rand -base64 24 | tr -d /=+ | cut -c1-32
 ```
@@ -118,9 +121,10 @@ sops --encrypt --age $(cat ~/.config/sops/age/keys.txt | grep -oP 'age1\w+') \
 - [ ] **Update `kustomization.yaml`** in `infrastructure/database/cnpg-cluster/`
 
 Add entries to the resources list (after `role-password-openlist.sops.yaml`):
+
 ```yaml
-  - role-password-grafana.sops.yaml
-  - pg-grafana.yaml
+- role-password-grafana.sops.yaml
+- pg-grafana.yaml
 ```
 
 - [ ] **Commit**
@@ -137,6 +141,7 @@ git commit -m "feat(cnpg): add grafana database and role password"
 ### Task 3: Create Grafana database password secret in monitoring namespace
 
 **Files:**
+
 - Create: `infrastructure/monitoring/grafana-db-secret.sops.yaml`
 - Modify: `infrastructure/monitoring/kustomization.yaml`
 
@@ -156,6 +161,7 @@ stringData:
 ```
 
 Encrypt it the same way:
+
 ```bash
 # Use same PASSWORD from Task 2
 cat > /tmp/grafana-db-password.yaml <<EOF
@@ -176,8 +182,9 @@ sops --encrypt --age $(cat ~/.config/sops/age/keys.txt | grep -oP 'age1\w+') \
 - [ ] **Update `kustomization.yaml`** in `infrastructure/monitoring/`
 
 Add `grafana-db-secret.sops.yaml` to the resources list (after `grafana-admin-secret.sops.yaml`):
+
 ```yaml
-  - grafana-db-secret.sops.yaml
+- grafana-db-secret.sops.yaml
 ```
 
 - [ ] **Commit**
@@ -193,53 +200,56 @@ git commit -m "feat(monitoring): add grafana database password secret"
 ### Task 4: Update Grafana HelmRelease to use PostgreSQL
 
 **Files:**
+
 - Modify: `infrastructure/monitoring/helmrelease.yaml`
 
 - [ ] **Update Grafana values block**
 
 Replace the current `grafana:` section in `helmrelease.yaml`. Current block (lines 102-116):
+
 ```yaml
-    grafana:
-      enabled: true
-      admin:
-        existingSecret: grafana-admin
-      plugins:
-        - victoriametrics-metrics-datasource
-        - victoriametrics-logs-datasource
-      persistence:
-        enabled: true
-        size: 5Gi
-        storageClassName: truenas-iscsi-retain
-      nodeSelector:
-        proxy: "true"
-        priority: "normal"
+grafana:
+  enabled: true
+  admin:
+    existingSecret: grafana-admin
+  plugins:
+    - victoriametrics-metrics-datasource
+    - victoriametrics-logs-datasource
+  persistence:
+    enabled: true
+    size: 5Gi
+    storageClassName: truenas-iscsi-retain
+  nodeSelector:
+    proxy: "true"
+    priority: "normal"
 ```
 
 Replace with:
+
 ```yaml
-    grafana:
-      enabled: true
-      admin:
-        existingSecret: grafana-admin
-      plugins:
-        - victoriametrics-metrics-datasource
-        - victoriametrics-logs-datasource
-      persistence:
-        enabled: false
-      env:
-        GF_DATABASE_TYPE: postgres
-        GF_DATABASE_HOST: pg-cluster-rw.database.svc:5432
-        GF_DATABASE_NAME: grafana
-        GF_DATABASE_USER: grafana
-        GF_DATABASE_SSL_MODE: disable
-      envValueFrom:
-        GF_DATABASE_PASSWORD:
-          secretKeyRef:
-            name: grafana-db-password
-            key: password
-      nodeSelector:
-        proxy: "true"
-        priority: "normal"
+grafana:
+  enabled: true
+  admin:
+    existingSecret: grafana-admin
+  plugins:
+    - victoriametrics-metrics-datasource
+    - victoriametrics-logs-datasource
+  persistence:
+    enabled: false
+  env:
+    GF_DATABASE_TYPE: postgres
+    GF_DATABASE_HOST: pg-cluster-rw.database.svc:5432
+    GF_DATABASE_NAME: grafana
+    GF_DATABASE_USER: grafana
+    GF_DATABASE_SSL_MODE: disable
+  envValueFrom:
+    GF_DATABASE_PASSWORD:
+      secretKeyRef:
+        name: grafana-db-password
+        key: password
+  nodeSelector:
+    proxy: "true"
+    priority: "normal"
 ```
 
 - [ ] **Commit**

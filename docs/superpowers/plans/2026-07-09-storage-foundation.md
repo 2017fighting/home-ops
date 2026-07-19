@@ -17,10 +17,8 @@
 - Dataset layout: per-app datasets under `nova/k8s/<pvc>`; media stays at `nova/data/media`.
 - **No plaintext secrets in git.** The only manually-applied secret is `sops-age` (age private key); everything else is SOPS-encrypted.
 - Every push triggers live Flux reconciliation on the cluster — treat each push as a live mutation with a verify step after.
-- Validate YAML parses before every commit:
-  `python3 -c "import yaml,glob,sys; [list(yaml.safe_load_all(open(f))) for f in sys.argv[1:]]; print('yaml ok')" <files>`
-- Commits are SSH-signed via the agent (already working). Commit message trailer:
-  `$'via [HAPI](https://hapi.run)\n\nCo-Authored-By: HAPI <noreply@hapi.run>'`
+- Validate YAML parses before every commit: `python3 -c "import yaml,glob,sys; [list(yaml.safe_load_all(open(f))) for f in sys.argv[1:]]; print('yaml ok')" <files>`
+- Commits are SSH-signed via the agent (already working). Commit message trailer: `$'via [HAPI](https://hapi.run)\n\nCo-Authored-By: HAPI <noreply@hapi.run>'`
 - Spec: `docs/superpowers/specs/2026-07-09-storage-foundation-design.md`. ADR: `docs/adr/0001-hybrid-storage-model.md`.
 
 ---
@@ -28,30 +26,34 @@
 ## Task 1: Bootstrap Flux SOPS+age
 
 **Files:**
+
 - Create: `.sops.yaml` (repo root)
 - Apply (out-of-band, not committed): Secret `sops-age` in namespace `flux-system`
 
 **Interfaces:**
+
 - Consumes: nothing.
 - Produces: `sops-age` Secret in cluster (key `age.agekey`); `.sops.yaml` with the age public key. Later tasks encrypt with `sops --encrypt --age <pubkey>` and the `storage` Kustomization decrypts with `decryption.secretRef.name: sops-age`.
 
 - [ ] **Step 1: Install age + sops [OPERATOR, may need sudo]**
 
-Run: `sudo pacman -S --noconfirm age sops`
-Verify: `command -v age age-keygen sops` → all three print paths.
+Run: `sudo pacman -S --noconfirm age sops` Verify: `command -v age age-keygen sops` → all three print paths.
 
 - [ ] **Step 2: Generate the age keypair**
 
 Run:
+
 ```bash
 cd /home/zhao/clone/home-ops
 age-keygen -o /tmp/age.agekey
 ```
+
 Expected output: `Public key: age1…` (note this public key for Step 4).
 
 - [ ] **Step 3: Store the private key safely, then create the Flux decryption Secret [OPERATOR]**
 
 The `/tmp/age.agekey` file contains the private key. **Save it in 1Password first**, then apply to the cluster and remove the local file:
+
 ```bash
 PUB=$(grep -o 'age1[a-z0-9]*' /tmp/age.agekey | head -1)   # captured for Step 4
 kubectl --context home-ops -n flux-system create secret generic sops-age \
@@ -59,11 +61,13 @@ kubectl --context home-ops -n flux-system create secret generic sops-age \
 kubectl --context home-ops -n flux-system get secret sops-age
 shred -u /tmp/age.agekey
 ```
+
 Expected: secret `sops-age` created with data key `age.agekey`.
 
 - [ ] **Step 4: Write `.sops.yaml` with the public key**
 
 Create `/home/zhao/clone/home-ops/.sops.yaml` (substitute `$PUB` from Step 3):
+
 ```yaml
 creation_rules:
   - path_regex: ^.*\.sops\.ya?ml$
@@ -77,6 +81,7 @@ python3 -c "import yaml; list(yaml.safe_load_all(open('/home/zhao/clone/home-ops
 git -C /home/zhao/clone/home-ops add .sops.yaml
 git -C /home/zhao/clone/home-ops commit -m "feat(sops): add age encryption config for Flux SOPS" -m $'via [HAPI](https://hapi.run)\n\nCo-Authored-By: HAPI <noreply@hapi.run>'
 ```
+
 (No push yet — nothing for Flux to reconcile here. The secret is already applied directly.)
 
 ---
@@ -84,11 +89,13 @@ git -C /home/zhao/clone/home-ops commit -m "feat(sops): add age encryption confi
 ## Task 2: snapshot-controller (VolumeSnapshot CRDs + controller)
 
 **Files:**
+
 - Create: `infrastructure/snapshot-controller/kustomization.yaml`
 - Create: `infrastructure/snapshot-controller/00-crds.yaml`, `10-rbac.yaml`, `20-controller.yaml` (vendored upstream)
 - Modify: `clusters/home/main.yaml` (append Kustomization entry)
 
 **Interfaces:**
+
 - Consumes: `infra-sources` Kustomization (exists).
 - Produces: `snapshot-controller` Kustomization healthy; VolumeSnapshot CRDs registered. Task 3's VolumeSnapshotClass depends on these CRDs existing.
 
@@ -104,11 +111,13 @@ curl -fsSL "$base/client/config/crd/snapshot.storage.k8s.io_volumesnapshots.yaml
 curl -fsSL "$base/deploy/kubernetes/snapshot-controller/rbac-snapshot-controller.yaml" -o 10-rbac.yaml
 curl -fsSL "$base/deploy/kubernetes/snapshot-controller/setup-snapshot-controller.yaml" -o 20-controller.yaml
 ```
+
 Record the pinned upstream version in a header comment at the top of each file, e.g. `# vendored from external-snapshotter release-8.2`.
 
 - [ ] **Step 2: Write the kustomization**
 
 Create `infrastructure/snapshot-controller/kustomization.yaml`:
+
 ```yaml
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
@@ -121,6 +130,7 @@ resources:
 - [ ] **Step 3: Add the Flux Kustomization to `main.yaml`**
 
 Append to `/home/zhao/clone/home-ops/clusters/home/main.yaml` (after the `traefik-config` entry):
+
 ```yaml
 ---
 apiVersion: kustomize.toolkit.fluxcd.io/v1
@@ -164,6 +174,7 @@ kubectl --context home-ops -n kube-system get pods -l app.kubernetes.io/name=sna
 kubectl --context home-ops get crd | grep snapshot.storage.k8s.io
 flux --context home-ops get kustomizations | grep -E 'snapshot-controller|storage'
 ```
+
 Expected: snapshot-controller pod Running; 3 `*.snapshot.storage.k8s.io` CRDs present; `snapshot-controller` Kustomization Ready=True.
 
 ---
@@ -171,12 +182,14 @@ Expected: snapshot-controller pod Running; 3 `*.snapshot.storage.k8s.io` CRDs pr
 ## Task 3: Deploy the truenas-csi driver
 
 **Files:**
+
 - Create: `infrastructure/storage/namespace.yaml`
 - Create: `infrastructure/storage/truenas-csi-driver.yaml` (vendored upstream, patched)
 - Create: `infrastructure/storage/truenas-csi-secret.sops.yaml` (SOPS-encrypted API key)
 - Modify: `clusters/home/main.yaml` (append `storage` Kustomization with `decryption`)
 
 **Interfaces:**
+
 - Consumes: `sops-age` Secret (Task 1), `snapshot-controller` Kustomization (Task 2), TrueNAS API key [OPERATOR], `nova/k8s` parent dataset [OPERATOR, pre-create].
 - Produces: `truenas-csi` controller + node DaemonSet running and authenticated; `csi.truenas.io` CSIDriver registered. Task 4's StorageClass references `provisioner: csi.truenas.io`.
 
@@ -193,10 +206,13 @@ mkdir -p /home/zhao/clone/home-ops/infrastructure/storage
 curl -fsSL https://raw.githubusercontent.com/truenas/truenas-csi/master/deploy/truenas-csi-driver.yaml \
   -o /home/zhao/clone/home-ops/infrastructure/storage/truenas-csi-driver.yaml
 ```
+
 Pin the driver image to v0.1.0 and record the upstream blob:
+
 ```bash
 sha256sum /home/zhao/clone/home-ops/infrastructure/storage/truenas-csi-driver.yaml
 ```
+
 Add a header comment: `# vendored from truenas/truenas-csi master <short-sha>; image pinned quay.io/truenas_solutions/truenas-csi:v0.1.0`.
 
 - [ ] **Step 3: Inspect the vendored manifest for exact names**
@@ -204,11 +220,13 @@ Add a header comment: `# vendored from truenas/truenas-csi master <short-sha>; i
 ```bash
 grep -nE 'kind: ConfigMap|kind: Secret|name: truenas|kubelet|DRIVER_REG_SOCK_PATH|image:|namespace:' /home/zhao/clone/home-ops/infrastructure/storage/truenas-csi-driver.yaml | head -40
 ```
+
 Record from the output: (a) the ConfigMap **name** and its data keys, (b) the Secret **name** and the data key the controller reads for the API key, (c) whether kubelet paths are `/var/lib/kubelet` (Talos default — OK), (d) the namespace the manifest targets. These names are used in Steps 4–7.
 
 - [ ] **Step 4: Patch the ConfigMap with this cluster's values**
 
 Edit the ConfigMap inside `infrastructure/storage/truenas-csi-driver.yaml` to set (keep whatever data-key names Step 3 found):
+
 ```yaml
 data:
   truenasURL: "wss://truenas.example.com/api/current"
@@ -228,6 +246,7 @@ Verify in the vendored manifest: every `hostPath` containing kubelet is `/var/li
 - [ ] **Step 7: Write + SOPS-encrypt the API-key Secret [OPERATOR provides key]**
 
 Create `infrastructure/storage/truenas-csi-secret.sops.yaml` using the Secret name + data key from Step 3:
+
 ```yaml
 apiVersion: v1
 kind: Secret
@@ -238,17 +257,21 @@ type: Opaque
 stringData:
   <API-KEY-DATA-KEY>: "1-<PASTE-TRUENAS-API-KEY>"
 ```
+
 Then encrypt in place (public key comes from `.sops.yaml`):
+
 ```bash
 cd /home/zhao/clone/home-ops
 sops --encrypt --in-place infrastructure/storage/truenas-csi-secret.sops.yaml
 head -5 infrastructure/storage/truenas-csi-secret.sops.yaml   # confirm sops metadata + encrypted values
 ```
+
 Expected: file contains a `sops:` metadata block and encrypted (`ENC[AES256_GCM,...]`) values — no plaintext key remains.
 
 - [ ] **Step 8: Write the namespace**
 
 Create `infrastructure/storage/namespace.yaml`:
+
 ```yaml
 apiVersion: v1
 kind: Namespace
@@ -259,6 +282,7 @@ metadata:
 - [ ] **Step 9: Add the `storage` Flux Kustomization with decryption + storage kustomization**
 
 Append to `clusters/home/main.yaml`:
+
 ```yaml
 ---
 apiVersion: kustomize.toolkit.fluxcd.io/v1
@@ -283,7 +307,9 @@ spec:
     secretRef:
       name: sops-age
 ```
+
 Create `infrastructure/storage/kustomization.yaml`:
+
 ```yaml
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
@@ -292,6 +318,7 @@ resources:
   - truenas-csi-driver.yaml
   - truenas-csi-secret.sops.yaml
 ```
+
 (The StorageClass + VSC from Task 4 are appended to this `resources:` list when authored.)
 
 - [ ] **Step 10: Validate + commit + push + reconcile**
@@ -313,6 +340,7 @@ kubectl --context home-ops get csidriver
 kubectl --context home-ops -n truenas-csi logs -l app.kubernetes.io/name=truenas-csi --tail=50 | grep -iE 'error|auth|connect|fail' || echo "no error lines"
 flux --context home-ops get kustomizations | grep storage
 ```
+
 Expected: controller pod Running; node DaemonSet pod Running on all 3 nodes; `CSIDriver/csi.truenas.io` registered; `storage` Kustomization Ready=True; no auth/connect errors in logs.
 
 ---
@@ -320,11 +348,13 @@ Expected: controller pod Running; node DaemonSet pod Running on all 3 nodes; `CS
 ## Task 4: StorageClass + VolumeSnapshotClass
 
 **Files:**
+
 - Create: `infrastructure/storage/storageclass-truenas-nfs.yaml`
 - Create: `infrastructure/storage/volumesnapshotclass.yaml`
 - Modify: `infrastructure/storage/kustomization.yaml` (add the two resources)
 
 **Interfaces:**
+
 - Consumes: `csi.truenas.io` CSIDriver (Task 3); node + pod CIDRs (read live).
 - Produces: `truenas-nfs-retain` StorageClass and `truenas-csi` VolumeSnapshotClass. Task 5's test PVC uses the StorageClass; Task 7's snapshot uses the VSC.
 
@@ -334,19 +364,23 @@ Expected: controller pod Running; node DaemonSet pod Running on all 3 nodes; `CS
 kubectl --context home-ops get nodes -o jsonpath='NODES={.items[*].spec.podCIDR}{"\n"}'
 kubectl --context home-ops get nodes -o jsonpath='{.items[*].status.addresses[?(@.type=="InternalIP")].address}{"\n"}'
 ```
+
 Derive: pod CIDR supernet (or list each node's podCIDR) and node CIDR (`192.168.9.0/23`). These populate `nfs.networks`.
 
 - [ ] **Step 2: Confirm the dataset-parent parameter name**
 
 The driver is v0.1.0; confirm whether the accepted parameter is `datasetPath`:
+
 ```bash
 grep -RniE 'datasetPath|datasetParentName|parentDataset' /home/zhao/clone/home-ops/infrastructure/storage/ 2>/dev/null
 ```
+
 If the vendored manifest or driver help confirms a different key, use that. Default assumption: `datasetPath`.
 
 - [ ] **Step 3: Write the StorageClass**
 
 Create `infrastructure/storage/storageclass-truenas-nfs.yaml` (fill `<POD-CIDR>` from Step 1; adjust the dataset-parent key per Step 2):
+
 ```yaml
 apiVersion: storage.k8s.io/v1
 kind: StorageClass
@@ -369,11 +403,13 @@ mountOptions:
   - nfsvers=4.1
   - noatime
 ```
+
 (Not set as default — apps reference it explicitly.)
 
 - [ ] **Step 4: Write the VolumeSnapshotClass**
 
 Create `infrastructure/storage/volumesnapshotclass.yaml`:
+
 ```yaml
 apiVersion: snapshot.storage.k8s.io/v1
 kind: VolumeSnapshotClass
@@ -406,6 +442,7 @@ flux --context home-ops reconcile kustomization storage --with-source
 kubectl --context home-ops get storageclass truenas-nfs-retain
 kubectl --context home-ops get volumesnapshotclass truenas-csi
 ```
+
 Expected: both present.
 
 ---
@@ -415,6 +452,7 @@ Expected: both present.
 **Files:** none committed (imperative test).
 
 **Interfaces:**
+
 - Consumes: `truenas-nfs-retain` StorageClass (Task 4), `nova/k8s` parent (Task 3 Step 1).
 
 - [ ] **Step 1: Create a test PVC**
@@ -441,6 +479,7 @@ EOF
 kubectl --context home-ops -n default get pvc storage-test -w   # wait for Bound
 kubectl --context home-ops get pv $(kubectl --context home-ops -n default get pvc storage-test -o jsonpath='{.spec.volumeName}') -o jsonpath='{.spec.csi.volumeAttributes}{"\n"}'
 ```
+
 On TrueNAS: Datasets → confirm `nova/k8s/<volume>` exists (use the volume name from the PV attributes).
 
 - [ ] **Step 3: Write through the mount from a pod**
@@ -450,6 +489,7 @@ kubectl --context home-ops -n default run storage-test --rm -i --restart=Never -
   --overrides='{"spec":{"containers":[{"name":"storage-test","image":"busybox","command":["sh"],"stdin":true,"tty":true,"volumeMounts":[{"name":"v","mountPath":"/data"}]}],"volumes":[{"name":"v","persistentVolumeClaim":{"claimName":"storage-test"}}]}}'
 # inside the shell:  echo hello > /data/probe && ls -la /data && exit
 ```
+
 Confirm `probe` is visible from the TrueNAS shell at the dataset path. **This is also the Talos mount-propagation proof** — if the file appears on TrueNAS, CSI mount propagation works on Talos.
 
 - [ ] **Step 4: Clean up (optional — Retain leaves the dataset)**
@@ -464,9 +504,11 @@ kubectl --context home-ops -n default delete pvc storage-test
 ## Task 6: Media hardlink substrate template + proof
 
 **Files:**
+
 - Create: `infrastructure/storage/media-static-pv.example.yaml`
 
 **Interfaces:**
+
 - Consumes: confirmed `nova/data/media` NFS export path [OPERATOR].
 - Produces: committed template for each media app; proven hardlink behavior.
 
@@ -477,6 +519,7 @@ Ensure `nova/data/media` is NFS-exported and record its path (expected `/mnt/nov
 - [ ] **Step 2: Write the committed template**
 
 Create `infrastructure/storage/media-static-pv.example.yaml`:
+
 ```yaml
 # Template for each media app (qbt/emby/moviepilot/mdcng/iyuu). Instantiate one PV+PVC
 # per consumer namespace, all pointing at the IDENTICAL nova/data/media NFS export, so every
@@ -488,10 +531,10 @@ metadata:
   name: media-hardlink-substrate-<APP>
 spec:
   capacity:
-    storage: 1Ti                     # cosmetic; the dataset has no fixed size
+    storage: 1Ti # cosmetic; the dataset has no fixed size
   accessModes: ["ReadWriteMany"]
   persistentVolumeReclaimPolicy: Retain
-  storageClassName: ""               # static; no provisioning
+  storageClassName: "" # static; no provisioning
   mountOptions: [hard, nfsvers=4.1, noatime]
   nfs:
     server: truenas.example.com
@@ -510,6 +553,7 @@ spec:
     requests:
       storage: 1Ti
 ```
+
 **Do NOT add this file to `kustomization.yaml resources`** — it is a reference template only; adding it would apply a placeholder PV. Flux ignores files not listed in `resources`.
 
 - [ ] **Step 3: Commit the template (not applied by Flux)**
@@ -549,7 +593,9 @@ spec:
 EOF
 done
 ```
+
 Create the file in pod A, hardlink it from pod B, compare inodes:
+
 ```bash
 kubectl --context home-ops -n default run proof-a --rm -i --restart=Never --image=busybox \
   --overrides='{"spec":{"containers":[{"name":"proof-a","image":"busybox","command":["sh"],"stdin":true,"tty":true,"volumeMounts":[{"name":"v","mountPath":"/m"}]}],"volumes":[{"name":"v","persistentVolumeClaim":{"claimName":"media-proof-a"}}]}}'
@@ -558,6 +604,7 @@ kubectl --context home-ops -n default run proof-b --rm -i --restart=Never --imag
   --overrides='{"spec":{"containers":[{"name":"proof-b","image":"busybox","command":["sh"],"stdin":true,"tty":true,"volumeMounts":[{"name":"v","mountPath":"/m"}]}],"volumes":[{"name":"v","persistentVolumeClaim":{"claimName":"media-proof-b"}}]}}'
 # inside:  ln /m/linktest /m/linktest.hl && stat -c '%i' /m/linktest /m/linktest.hl && cat /m/linktest.hl && exit
 ```
+
 Expected: both `stat` inode numbers are **identical**, and `cat` prints `data` — proving the two pods share one filesystem and hardlinks work across them.
 
 - [ ] **Step 5: Clean up the proof resources**
@@ -602,6 +649,7 @@ EOF
 kubectl --context home-ops -n default get volumesnapshot snap-test-1 -o jsonpath='{.status.readyToUse}{"\n"}'
 kubectl --context home-ops get volumesnapshotcontent
 ```
+
 Expected: `readyToUse=true`; a VolumeSnapshotContent exists. Confirm the snapshot appears under the dataset on TrueNAS.
 
 - [ ] **Step 3: Run the full success checklist**
