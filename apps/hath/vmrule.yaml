@@ -1,6 +1,6 @@
 ---
 # yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/operator.victoriametrics.com/vmrule_v1beta1.json
-# Alert on the H@H node when it has fewer than 5 active connections.
+# Alert on the H@H node when it has fewer than 2 active connections.
 # If hath goes down entirely, the metric simply disappears — no separate
 # down-alert needed.
 #
@@ -17,7 +17,7 @@ spec:
     - name: hath
       rules:
         - alert: HathLowConnections
-          expr: hath_connections < 5
+          expr: hath_connections < 2
           for: 5m
           labels:
             severity: warning
