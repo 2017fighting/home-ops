@@ -90,7 +90,7 @@ spec:
               - --port=44388
               - --disable-ip-origin-check
               - --proxy
-              - http://hath@hath:192.168.9.1:7893
+              - http://***REMOVED***192.168.9.1:7893
               # Expose Prometheus metrics at GET /metrics on the main port. The
               # client port is TLS-only (H@H serves content over TLS on it), so the
               # scrape is https with insecureSkipVerify — see vmpodscrape.yaml.
