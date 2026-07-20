@@ -71,8 +71,8 @@ spec:
         containers:
           app:
             image:
-              repository: 272567571/hath-rust
-              tag: natmap-sync
+              repository: ghcr.io/2017fighting/hath-rust
+              tag: v1.18.0
               # IfNotPresent (not Always): Harbor is currently unreachable (it lived
               # on the old k3s cluster, now down). The image is cached on cp-2 from
               # the first deploy; Always would force a pull and time out. Flip back
