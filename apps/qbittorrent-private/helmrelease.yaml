@@ -23,7 +23,6 @@ spec:
     defaultPodOptions:
       hostNetwork: true
       nodeSelector:
-        priority: low
         proxy: "false"
       tolerations:
         - key: proxy

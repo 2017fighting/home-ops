@@ -37,7 +37,6 @@ spec:
       tag: v0.5.3
       pullPolicy: IfNotPresent
     nodeSelector:
-      priority: "normal"
       proxy: "true"
     resources:
       requests:

@@ -17,7 +17,6 @@ spec:
       template:
         spec:
           nodeSelector:
-            priority: low
             proxy: "false"
           tolerations:
             - key: proxy

@@ -28,7 +28,6 @@ spec:
     # Run on proxy nodes only
     nodeSelector:
       proxy: "true"
-      priority: "normal"
     tolerations: []
     # Resource requests — lightweight sidecar
     resources:

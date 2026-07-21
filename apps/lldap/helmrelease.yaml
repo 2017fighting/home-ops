@@ -30,7 +30,6 @@ spec:
     defaultPodOptions:
       nodeSelector:
         proxy: "true"
-        priority: "normal"
       securityContext:
         fsGroup: 10001
         fsGroupChangePolicy: OnRootMismatch

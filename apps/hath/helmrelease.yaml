@@ -40,7 +40,6 @@ spec:
       hostNetwork: true
       nodeSelector:
         proxy: "false"
-        priority: "low"
       tolerations:
         - key: proxy
           operator: Equal

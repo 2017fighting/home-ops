@@ -21,7 +21,6 @@ spec:
     defaultPodOptions:
       nodeSelector:
         proxy: "true"
-        priority: "normal"
     controllers:
       main:
         annotations:

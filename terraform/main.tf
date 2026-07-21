@@ -150,7 +150,6 @@ locals {
 machine:
   nodeLabels:
     proxy: "false"
-    priority: "low"
   kubelet:
     extraArgs:
       register-with-taints: "proxy=false:NoSchedule"
@@ -160,7 +159,6 @@ EOT
 machine:
   nodeLabels:
     proxy: "true"
-    priority: "normal"
 EOT
     )
   }

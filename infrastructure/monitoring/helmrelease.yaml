@@ -33,7 +33,6 @@ spec:
           enabled: true
       nodeSelector:
         proxy: "true"
-        priority: "normal"
 
     # ── Dashboards (ConfigMap-based, synced via sync-job) ──────────
     defaultDashboards:
@@ -93,7 +92,6 @@ spec:
               storage: 20Gi
         nodeSelector:
           proxy: "true"
-          priority: "normal"
 
     # ── VMAgent (scrape metrics) ───────────────────────────────────
     vmagent:
@@ -124,7 +122,6 @@ spec:
             memory: 500Mi
         nodeSelector:
           proxy: "true"
-          priority: "normal"
 
     # ── VMAlert (alerting / recording rules) ───────────────────────
     vmalert:
@@ -144,7 +141,6 @@ spec:
             memory: 512Mi
         nodeSelector:
           proxy: "true"
-          priority: "normal"
 
     # ── VMAlertmanager (email alerts → hello@example.com via Aliyun SMTP 587) ──
     # configSecret points at the SOPS-encrypted vmalertmanager-config Secret in this
@@ -165,7 +161,6 @@ spec:
             memory: 256Mi
         nodeSelector:
           proxy: "true"
-          priority: "normal"
 
     # ── Grafana ────────────────────────────────────────────────────
     grafana:
@@ -220,7 +215,6 @@ spec:
             key: client-secret
       nodeSelector:
         proxy: "true"
-        priority: "normal"
 
     # ── Dependency charts ──────────────────────────────────────────
     prometheus-node-exporter:
@@ -243,7 +237,6 @@ spec:
           memory: 512Mi
       nodeSelector:
         proxy: "true"
-        priority: "normal"
 
     # ── Kube components to scrape ──────────────────────────────────
     kubelet:

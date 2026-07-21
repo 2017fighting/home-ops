@@ -41,7 +41,6 @@ spec:
     # keeping it off the taint-isolated cp-2.
     nodeSelector:
       proxy: "true"
-      priority: "normal"
 
     # Every 30 min is plenty for a 3-node homelab (chart default */2 is noisy).
     schedule: "*/30 * * * *"

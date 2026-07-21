@@ -22,7 +22,6 @@ spec:
     defaultPodOptions:
       nodeSelector:
         proxy: "true"
-        priority: "normal"
       securityContext:
         runAsUser: 0
         runAsGroup: 0
