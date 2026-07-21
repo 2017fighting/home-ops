@@ -1,0 +1,121 @@
+---
+# The convergence watcher. Mounted at /script/flux-watch.sh (defaultMode 0755).
+# Embedded bash — leave the script body as-is; prettier must not reorder it.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: flux-notifier-script
+  namespace: flux-notifier
+data:
+  flux-watch.sh: |
+    #!/usr/bin/env bash
+    # flux-notifier: push Bark when the cluster converges on a new git revision.
+    # Runs in-cluster; kubectl uses the mounted ServiceAccount token automatically.
+    # Env: BARK_KEY (secret), BARK_HOST, BARK_GROUP, POLL_SECONDS, STUCK_WARN_SECONDS.
+    set -u
+
+    BARK_HOST="${BARK_HOST:-http://bark.bark.svc.cluster.local:8080}"
+    BARK_KEY="${BARK_KEY:?BARK_KEY is required}"
+    BARK_GROUP="${BARK_GROUP:-Flux}"
+    POLL="${POLL_SECONDS:-45}"
+    STUCK_WARN="${STUCK_WARN_SECONDS:-900}"
+    KS_NS="flux-system"
+    KS_NAME="flux-system"
+
+    log() { printf '[%s] %s\n' "$(date '+%F %T')" "$*"; }
+
+    bark() { # title body
+      curl -sS -m 15 -X POST "${BARK_HOST}/${BARK_KEY}" \
+        -H 'Content-Type: application/json; charset=utf-8' \
+        -d "$(jq -cn --arg t "$1" --arg b "$2" --arg g "$BARK_GROUP" '{title:$t,body:$b,group:$g}')" \
+        >/dev/null 2>&1 || log "warn: bark push failed (curl)"
+    }
+
+    # capture expected counts once (guards against partial API reads looking "converged")
+    for _ in 1 2 3 4 5; do
+      exp_ks=$(kubectl get kustomization -A -o json 2>/dev/null \
+        | jq '[.items[]? | select(.spec.sourceRef.kind=="GitRepository" and .spec.sourceRef.name=="flux-system")] | length' 2>/dev/null)
+      exp_hr=$(kubectl get helmrelease -A -o json 2>/dev/null | jq '.items | length' 2>/dev/null)
+      case "${exp_ks}${exp_hr}" in *[!0-9]*|"") exp_ks=""; exp_hr="";; esac
+      [ -n "$exp_ks" ] && [ -n "$exp_hr" ] && break
+      sleep 3
+    done
+    if [ -z "$exp_ks" ] || [ -z "$exp_hr" ]; then
+      log "FATAL: cannot read Flux resource counts; exiting (pod will restart)"
+      exit 1
+    fi
+
+    # baseline = current fully-applied sha so a restart never false-fires
+    baseline=$(kubectl get gitrepository -n "$KS_NS" "$KS_NAME" -o jsonpath='{.status.artifact.revision}' 2>/dev/null | sed -n 's/.*sha1://p')
+    [ -z "$baseline" ] && baseline="none"
+    prev_latest="$baseline"
+    seen_since=""
+    fail_alerted=""
+
+    log "started: baseline=${baseline:0:7} expected ${exp_ks} Ks + ${exp_hr} HR poll=${POLL}s stuck=${STUCK_WARN}s"
+
+    while true; do
+      latest=$(kubectl get gitrepository -n "$KS_NS" "$KS_NAME" -o jsonpath='{.status.artifact.revision}' 2>/dev/null | sed -n 's/.*sha1://p')
+      if [ -z "$latest" ]; then
+        log "no latest revision (transient?), skip"
+        sleep "$POLL"; continue
+      fi
+      if [ "$latest" != "$prev_latest" ]; then
+        log "target sha -> ${latest:0:7}"
+        prev_latest="$latest"; seen_since=""; fail_alerted=""
+      fi
+      if [ "$latest" != "$baseline" ]; then
+        ks_json=$(kubectl get kustomization -A -o json 2>/dev/null)
+        hr_json=$(kubectl get helmrelease  -A -o json 2>/dev/null)
+
+        read -r ks_total ks_at <<< "$(printf '%s' "$ks_json" | jq -r --arg L "$latest" '
+            [(.items[]? | select(.spec.sourceRef.kind=="GitRepository" and .spec.sourceRef.name=="flux-system")
+                        | ((.status.lastAppliedRevision // "") | split("@sha1:")[1]))]
+            | [ length, ([.[] | select(. == $L)] | length) ] | @tsv' 2>/dev/null)"
+        ks_ready=$(printf '%s' "$ks_json" | jq '[.items[]? | ([.status.conditions[]? | select(.type=="Ready") | .status] | any(. == "True"))] | all' 2>/dev/null)
+        hr_ready=$(printf '%s' "$hr_json" | jq '[.items[]? | ([.status.conditions[]? | select(.type=="Ready") | .status] | any(. == "True"))] | all' 2>/dev/null)
+        hr_total=$(printf '%s' "$hr_json" | jq '.items | length' 2>/dev/null)
+
+        case "${ks_total}${ks_at}${hr_total}" in *[!0-9]*|"") ks_total=0;; esac
+        if [ "${ks_total:-0}" -eq 0 ] || [ "${hr_total:-0}" -eq 0 ]; then
+          log "transient read, skip"
+          sleep "$POLL"; continue
+        fi
+
+        log "latest=${latest:0:7} ks_at=${ks_at}/${ks_total}(exp ${exp_ks}) hr=${hr_total}(exp ${exp_hr}) ready=${ks_ready}/${hr_ready}"
+
+        if [ "${ks_at}" = "${exp_ks}" ] && [ "${ks_total}" = "${exp_ks}" ] \
+           && [ "${hr_total}" = "${exp_hr}" ] \
+           && [ "$ks_ready" = "true" ] && [ "$hr_ready" = "true" ]; then
+          bark "✅ Flux 已收敛到新版本" \
+               "main@${latest:0:7} · ${ks_total} Kustomization + ${hr_total} HelmRelease 全部 Ready"
+          log "pushed success for ${latest:0:7}"
+          baseline="$latest"; seen_since=""; fail_alerted=""
+          sleep "$POLL"; continue
+        fi
+
+        [ -z "$seen_since" ] && seen_since=$(date +%s)
+        now=$(date +%s)
+        if [ $(( now - ${seen_since} )) -gt "$STUCK_WARN" ] && [ "$fail_alerted" != "$latest" ]; then
+          lag=$(printf '%s' "$ks_json" | jq -r --arg L "$latest" '
+              .items[]? | select(.spec.sourceRef.kind=="GitRepository" and .spec.sourceRef.name=="flux-system")
+                        | (.status.lastAppliedRevision // "") as $r
+                        | select(($r | split("@sha1:")[1]) != $L)
+                        | "  · \(.metadata.namespace)/\(.metadata.name)"' 2>/dev/null | head -15)
+          nr_ks=$(printf '%s' "$ks_json" | jq -r '
+              .items[]? | select(([.status.conditions[]? | select(.type=="Ready") | .status] | any(. == "True")) | not)
+                        | "  · KS \(.metadata.namespace)/\(.metadata.name)"' 2>/dev/null | head -15)
+          nr_hr=$(printf '%s' "$hr_json" | jq -r '
+              .items[]? | select(([.status.conditions[]? | select(.type=="Ready") | .status] | any(. == "True")) | not)
+                        | "  · HR \(.metadata.namespace)/\(.metadata.name)"' 2>/dev/null | head -15)
+          body=$(printf 'main@%s 已超过 %ss 未收敛' "${latest:0:7}" "$STUCK_WARN")
+          [ -n "$lag" ]   && body=$(printf '%s\n待应用新版本:\n%s' "$body" "$lag")
+          [ -n "$nr_ks" ] && body=$(printf '%s\nKustomization 未就绪:\n%s' "$body" "$nr_ks")
+          [ -n "$nr_hr" ] && body=$(printf '%s\nHelmRelease 未就绪:\n%s' "$body" "$nr_hr")
+          bark "⚠️ Flux 未收敛" "$body"
+          log "pushed stuck-alert for ${latest:0:7}"
+          fail_alerted="$latest"
+        fi
+      fi
+      sleep "$POLL"
+    done
