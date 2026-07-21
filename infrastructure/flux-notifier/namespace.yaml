@@ -1,0 +1,9 @@
+---
+# Dedicated namespace for the Flux→Bark convergence notifier, so Flux's own
+# flux-system namespace stays pristine. prune disabled per repo convention.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: flux-notifier
+  labels:
+    kustomize.toolkit.fluxcd.io/prune: disabled

@@ -1,0 +1,7 @@
+---
+resources:
+  - namespace.yaml
+  - rbac.yaml
+  - configmap.yaml
+  - secret.sops.yaml
+  - deployment.yaml

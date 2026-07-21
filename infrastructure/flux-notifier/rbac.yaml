@@ -1,0 +1,48 @@
+---
+# Read-only RBAC over exactly the Flux CRs the watcher polls.
+# No write, no secret read, no namespace-scoped Role needed (CRs read cluster-wide).
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: flux-notifier
+  namespace: flux-notifier
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: flux-notifier
+rules:
+  - apiGroups:
+      - kustomize.toolkit.fluxcd.io
+    resources:
+      - kustomizations
+    verbs:
+      - get
+      - list
+  - apiGroups:
+      - helm.toolkit.fluxcd.io
+    resources:
+      - helmreleases
+    verbs:
+      - get
+      - list
+  - apiGroups:
+      - source.toolkit.fluxcd.io
+    resources:
+      - gitrepositories
+    verbs:
+      - get
+      - list
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: flux-notifier
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: flux-notifier
+subjects:
+  - kind: ServiceAccount
+    name: flux-notifier
+    namespace: flux-notifier
