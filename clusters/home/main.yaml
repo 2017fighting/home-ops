@@ -990,3 +990,28 @@ spec:
     provider: sops
     secretRef:
       name: sops-age
+---
+# flux-notifier — pushes Bark when the cluster converges on a new git revision.
+# Always-on Deployment in a dedicated ns; SOPS-decrypted for the Bark key.
+# dependsOn flux-system so the Flux CRs it polls exist; bark is NOT a hard dep
+# (if the Bark pod is down, pushes fail soft and retry next poll).
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: flux-notifier
+  namespace: flux-system
+spec:
+  path: ./infrastructure/flux-notifier
+  sourceRef:
+    kind: GitRepository
+    name: flux-system
+  interval: 1h
+  retryInterval: 10s
+  timeout: 5m
+  prune: true
+  dependsOn:
+    - name: flux-system
+  decryption:
+    provider: sops
+    secretRef:
+      name: sops-age
