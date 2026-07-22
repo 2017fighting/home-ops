@@ -57,6 +57,18 @@ spec:
         # doubled evaluationInterval (60s) already keeps that one quiet.
         GroupIterationReset:
           enabled: false
+        # TooManyRestarts (vm-health group) is changes(process_start_time_seconds[15m]) > 2
+        # with NO `for:` clause — so every rolling redeploy of this stack pages on each
+        # VM component, even though pods recover in ~2 min (the forwarded vmalertmanager
+        # alert was exactly this: a stale blip from a stack redeploy, pod healthy
+        # throughout). KubePodCrashLooping (kubernetes-apps group, for:15m, fires only on
+        # real CrashLoopBackOff) covers genuine crashloops without the rollout noise, so
+        # disable this one. We accept losing the narrow case of the VM operator
+        # deleting+recreating pods fast enough to never enter CrashLoopBackOff (that
+        # resets container restart counters and so bypasses KubePodCrashLooping) — rare
+        # on a single-replica home cluster.
+        TooManyRestarts:
+          enabled: false
       groups:
         # Talos doesn't expose kube-scheduler / kube-controller-manager metrics to
         # the pod network (their scrapes are disabled above). These two rule groups
@@ -159,6 +171,18 @@ spec:
             memory: 128Mi
           limits:
             memory: 256Mi
+        # Persistent storage so silences + the notification/dedup log (nflog) survive
+        # pod restarts instead of living on an EmptyDir (lost on every recreate — was
+        # vmalertmanager-...-db EmptyDir before). Same shape/storageClass as
+        # vmsingle.spec.storage. 2Gi is ample — alertmanager state with
+        # --data.retention=120h is a few MB.
+        storage:
+          accessModes:
+            - ReadWriteOnce
+          storageClassName: truenas-iscsi-retain
+          resources:
+            requests:
+              storage: 2Gi
         nodeSelector:
           proxy: "true"
 
