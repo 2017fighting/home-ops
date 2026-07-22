@@ -173,16 +173,20 @@ spec:
             memory: 256Mi
         # Persistent storage so silences + the notification/dedup log (nflog) survive
         # pod restarts instead of living on an EmptyDir (lost on every recreate — was
-        # vmalertmanager-...-db EmptyDir before). Same shape/storageClass as
-        # vmsingle.spec.storage. 2Gi is ample — alertmanager state with
-        # --data.retention=120h is a few MB.
+        # vmalertmanager-...-db EmptyDir before). NOTE: VMAlertmanager's storage schema
+        # is NOT the flat accessModes/resources form VMSingle uses — it nests the PVC
+        # under volumeClaimTemplate.spec (an EmbeddedPersistentStorage). Same
+        # storageClass as vmsingle, 2Gi (ample — alertmanager state with
+        # --data.retention=120h is a few MB).
         storage:
-          accessModes:
-            - ReadWriteOnce
-          storageClassName: truenas-iscsi-retain
-          resources:
-            requests:
-              storage: 2Gi
+          volumeClaimTemplate:
+            spec:
+              accessModes:
+                - ReadWriteOnce
+              storageClassName: truenas-iscsi-retain
+              resources:
+                requests:
+                  storage: 2Gi
         nodeSelector:
           proxy: "true"
 
