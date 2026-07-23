@@ -92,7 +92,7 @@ spec:
           app:
             image:
               repository: ghcr.io/immich-app/immich-machine-learning
-              tag: release-cuda
+              tag: release-cuda@sha256:0d66acce99224495fda2288e2d8f52b459712b2e897e67b492729bce07775c08 # pin digest (same reason as server): Harbor ghcr proxy served a stale `release-cuda` (cad0c6c3); 0d66acce is current upstream and aligns ML with the server version
               pullPolicy: IfNotPresent
             envFrom:
               - configMapRef:
