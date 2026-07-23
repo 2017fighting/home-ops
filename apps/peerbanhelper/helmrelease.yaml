@@ -38,7 +38,7 @@ spec:
             resources:
               requests:
                 cpu: 100m
-                memory: 512Mi # JVM; container-aware Java sizes heap to the limit
+                memory: 768Mi # JVM; steady ~600M, container-aware Java sizes heap to the limit
               limits:
                 memory: 1Gi
             probes:

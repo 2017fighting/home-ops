@@ -46,7 +46,7 @@ spec:
             resources:
               requests:
                 cpu: 100m
-                memory: 512Mi # API + sharp image processing; bursts on upload
+                memory: 1Gi # steady ~750M, 7d peak ~1.27G; was 512Mi (under-requested)
               limits:
                 memory: 2Gi
             envFrom:
@@ -99,7 +99,7 @@ spec:
                   name: immich-env
             resources:
               requests:
-                memory: 2560Mi # actual RSS ~1.8G; reserve less for scheduling (limit stays 4Gi for model-load peaks)
+                memory: 1200Mi # steady ~260M, 7d peak ~1.0G; was 2560Mi (over-reserved on the GPU node). Limit stays 4Gi for model-load peaks
               limits:
                 nvidia.com/gpu: 1 # CUDA 12; time-sliced x4 by gpu-operator
                 memory: 4Gi

@@ -41,7 +41,7 @@ spec:
             resources:
               requests:
                 cpu: 100m
-                memory: 256Mi
+                memory: 512Mi # steady ~360M, 7d peak ~513M
               limits:
                 memory: 1Gi
             envFrom:

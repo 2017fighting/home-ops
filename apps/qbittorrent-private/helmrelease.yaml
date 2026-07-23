@@ -57,9 +57,9 @@ spec:
               LOGS_TO_STDOUT: /config/qBittorrent/logs/qbittorrent.log
             resources:
               requests:
-                memory: 2Gi
+                memory: 3Gi # active seeding caches 2.6–3.3G; was 2Gi (under-requested)
               limits:
-                memory: 8Gi
+                memory: 5Gi # was 8Gi; observed 7d peak ~3.36G, 5G leaves headroom
             probes:
               liveness:
                 enabled: true
