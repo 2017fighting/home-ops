@@ -197,10 +197,10 @@ spec:
         existingSecret: grafana-admin
       resources:
         requests:
-          cpu: 50m
-          memory: 128Mi
+          cpu: 200m
+          memory: 512Mi # steady ~430-570M (was 128Mi, far under actual)
         limits:
-          memory: 512Mi
+          memory: 2Gi # was 512Mi — dashboard-load spikes past it froze/OOM-killed grafana on open
       plugins:
         - victoriametrics-metrics-datasource
         - victoriametrics-logs-datasource
