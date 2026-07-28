@@ -32,3 +32,16 @@ configMapGenerator:
     options:
       labels:
         grafana_dashboard: "1"
+  # Tesla P4 GPU dashboard (DCGM_FI_DEV_* via the nvidia-dcgm-exporter
+  # VMServiceScrape). Headline panel: NVDEC/NVENC engines are separate from
+  # GPU_UTIL — a transcode pegs DEC_UTIL at 100 while GPU_UTIL reads ~2-4.
+  # Datasource is the prometheus-type VMSingle (uid VictoriaMetrics); the
+  # namespace template var attributes usage per app (jellyfin vs immich-ML)
+  # thanks to honorLabels on the scrape.
+  - name: grafana-dashboard-gpu-dcgm
+    namespace: monitoring
+    files:
+      - gpu-dcgm.json=dashboards/gpu-dcgm.json
+    options:
+      labels:
+        grafana_dashboard: "1"
