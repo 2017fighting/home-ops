@@ -7,3 +7,4 @@ resources:
   - time-slicing-config.yaml
   - values.yaml
   - helmrelease.yaml
+  - dcgm-vmservicescrape.yaml

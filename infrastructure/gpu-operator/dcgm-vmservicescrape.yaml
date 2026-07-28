@@ -1,0 +1,27 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/operator.victoriametrics.com/vmservicescrape_v1beta1.json
+# Scrapes the NVIDIA DCGM exporter DaemonSet the GPU Operator deploys on cp-1
+# (Service nvidia-dcgm-exporter:9400). vmagent runs selectAllByDefault, so it
+# auto-discovers this CR — no inline scrape in monitoring/helmrelease.yaml.
+#
+# DCGM emits the DCGM_FI_DEV_* counters with container/namespace/pod labels, so
+# GPU usage is attributable per app (jellyfin NVENC vs immich-machine-learning
+# CUDA). Two fields are the point of this scrape: DEC_UTIL / ENC_UTIL are the
+# NVDEC/NVENC engines and run INDEPENDENTLY of GPU_UTIL — a transcode can peg
+# DEC_UTIL at 100 while GPU_UTIL reads ~4, which is exactly the "looks idle but
+# is decoding full-speed" case that bare utilization.gpu hides. The Service is
+# a ClusterIP on the pod network; vmagent (proxy nodes) routes to it over Cilium.
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMServiceScrape
+metadata:
+  name: nvidia-dcgm-exporter
+  namespace: gpu-operator
+spec:
+  selector:
+    matchLabels:
+      app: nvidia-dcgm-exporter
+  endpoints:
+    - port: gpu-metrics
+      path: /metrics
+      interval: 30s
+      scrapeTimeout: 10s
