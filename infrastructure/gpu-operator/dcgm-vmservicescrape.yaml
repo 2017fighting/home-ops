@@ -25,3 +25,10 @@ spec:
       path: /metrics
       interval: 30s
       scrapeTimeout: 10s
+      # honorLabels so DCGM's per-container namespace/pod/container labels win
+      # over the scrape-target's own (which point at the dcgm-exporter pod
+      # itself). Without this, vmagent's default honor_labels=false renames the
+      # real attribution to exported_namespace/exported_pod — a panel would then
+      # blame "gpu-operator" for GPU use instead of jellyfin/immich. DCGM emits
+      # no job/instance labels, so honoring collisions is safe here.
+      honorLabels: true
