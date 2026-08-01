@@ -86,15 +86,21 @@ spec:
       spec:
         retentionPeriod: "7d"
         replicaCount: 1
-        # VMSingle idles <10m; chart default 100m request over-reserved the proxy
-        # node it's pinned to, starving it of schedulable headroom. Limit left unset
+        # VMSingle idles <10m CPU; chart default 100m request over-reserved the proxy
+        # node it's pinned to, starving it of schedulable headroom. CPU limit left unset
         # (chart default) so query bursts are unconstrained.
+        #
+        # Memory: steady-state working set is ~900Mi–1Gi for ~200k active series + query
+        # cache (VM's default -memory.allowedBytes targets ~60% of the limit and caches
+        # aggressively). At 512Mi req / 1Gi limit it peaked at 1007Mi = 98% of the limit
+        # (near-OOM on merge/compaction spikes) and sat chronically above the 80%
+        # TooHighMemoryUsage alert threshold. Bumped both to give real headroom.
         resources:
           requests:
             cpu: 50m
-            memory: 512Mi
-          limits:
             memory: 1Gi
+          limits:
+            memory: 2Gi
         storage:
           accessModes:
             - ReadWriteOnce
