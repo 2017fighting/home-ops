@@ -1,0 +1,29 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/configmap-v1.json
+# autosubs non-secret env. Secret values (JELLYFIN_TOKEN, WEBHOOK_TOKEN) live in
+# autosubs-secret.sops.yaml, pulled via envFrom in the HelmRelease. IMAGE/IMAGE_TAG
+# drive the GPU Job the receiver creates — bump IMAGE_TAG after each image build.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: autosubs-env
+  namespace: autosubs
+data:
+  JELLYFIN_URL: "http://jellyfin.jellyfin.svc.cluster.local:8096"
+  JAV_ROOT: "/media/JAV" # JAV library folder on the shared media mount (path-prefix filter)
+  SKIP_TAG: "中文字幕" # skip an item if this appears in its Tags OR Genres
+  JOB_NAMESPACE: "autosubs"
+  IMAGE: "ghcr.io/2017fighting/autosubs"
+  IMAGE_TAG: "latest" # pin to a real tag after the first build (GitOps reproducibility)
+  MODEL_PATH: "/models" # translate-zh ct2 model dir on the models PVC
+  MEDIA_MOUNT: "/media"
+  MODELS_MOUNT: "/models"
+  MEDIA_PVC: "media"
+  MODELS_PVC: "models"
+  JOB_TTL_SECONDS: "86400"
+  DEVICE: "cuda"
+  COMPUTE_TYPE: "int8" # Pascal P4: int8 (no fast FP16) + lowest VRAM contention on the shared GPU
+  TASK: "translate" # ja→zh Chinese subtitles
+  SUB_FORMATS: "srt"
+  AUDIO_SUFFIXES: "mp3,wav,flac,m4a,aac,ogg,wma,mp4,mkv,avi,mov,webm,flv,wmv"
+  LOG_LEVEL: "INFO"

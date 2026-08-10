@@ -1,0 +1,93 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/bjw-s-labs/helm-charts/main/charts/other/app-template/schemas/helmrelease-helm-v2.schema.json
+# autosubs receiver (see ADR-0004). Non-GPU FastAPI service on the proxy node that
+# receives Jellyfin ItemAdded webhooks (jellyfin-plugin-webhook), resolves the item
+# via one read-only Jellyfin API call, filters (JAV library path-prefix + no
+# '中文字幕' tag/genre + no existing .srt), and creates a serial GPU Job (cp-1)
+# running ChickenRice translation mode. Same image as the GPU Job (the Job overrides
+# command to run infer.py). Media mounted read-only for the existence-check dedup;
+# models NOT mounted here (no GPU). Runs 1000:1500 to match the Hardlink Substrate
+# group. automountServiceAccountToken so the receiver's in-cluster kubernetes client
+# (load_incluster_config) gets the SA token. Image ghcr.io/2017fighting/autosubs
+# -> Harbor `ghcr` proxy (Kyverno rewrites).
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: autosubs
+  namespace: autosubs
+spec:
+  releaseName: autosubs
+  interval: 30m
+  targetNamespace: autosubs
+  chartRef:
+    kind: OCIRepository
+    name: app-template
+    namespace: flux-system
+  values:
+    defaultPodOptions:
+      automountServiceAccountToken: true
+      nodeSelector:
+        proxy: "true"
+      securityContext:
+        runAsUser: 1000 # match media dataset owner (hardlink substrate)
+        runAsGroup: 1500 # match media dataset group
+        fsGroup: 1500
+        fsGroupChangePolicy: OnRootMismatch
+    controllers:
+      main:
+        type: deployment
+        serviceAccount:
+          name: autosubs
+        annotations:
+          reloader.stakater.com/auto: "true"
+        containers:
+          app:
+            image:
+              repository: ghcr.io/2017fighting/autosubs
+              tag: "latest"
+              pullPolicy: IfNotPresent
+            envFrom:
+              - configMapRef:
+                  name: autosubs-env
+              - secretRef:
+                  name: autosubs-secret
+            resources:
+              requests:
+                cpu: 50m
+                memory: 128Mi
+              limits:
+                memory: 256Mi
+            probes:
+              readiness:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /healthz
+                    port: &port 8000
+                  periodSeconds: 30
+              liveness:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /healthz
+                    port: *port
+                  periodSeconds: 60
+                  failureThreshold: 3
+    service:
+      main:
+        controller: main
+        ports:
+          http:
+            port: 8000
+            protocol: TCP
+    persistence:
+      media:
+        type: custom
+        volumeSpec:
+          persistentVolumeClaim:
+            claimName: media
+        globalMounts:
+          - path: /media
+            readOnly: true

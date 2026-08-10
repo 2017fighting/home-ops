@@ -1,0 +1,16 @@
+---
+# Models PVC — ChickenRice translation model (chickenrice0721/whisper-large-v2-
+# translate-zh-v0.2-st-ct2) + the onnx ASMR VAD + whisper-base feature extractor.
+# Per-app dataset (truenas-nfs-retain), populated once out-of-band (see README.md).
+# Mounted read-only by the GPU Job. RWO is fine — only one Job runs at a time.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: models
+  namespace: autosubs
+spec:
+  accessModes: ["ReadWriteOnce"]
+  storageClass: truenas-nfs-retain
+  resources:
+    requests:
+      storage: 10Gi

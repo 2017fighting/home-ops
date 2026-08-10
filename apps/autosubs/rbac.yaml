@@ -1,0 +1,34 @@
+---
+# ServiceAccount + namespaced RBAC for the receiver. It creates/polls GPU Jobs in
+# this namespace only (concurrency=1 serialization lives in-process in the
+# receiver; RBAC is the blast-radius boundary). Bound to the receiver pod via
+# controllers.main.serviceAccount.name in helmrelease.yaml.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: autosubs
+  namespace: autosubs
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: autosubs-jobs
+  namespace: autosubs
+rules:
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["create", "get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: autosubs-jobs
+  namespace: autosubs
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: autosubs-jobs
+subjects:
+  - kind: ServiceAccount
+    name: autosubs
+    namespace: autosubs
