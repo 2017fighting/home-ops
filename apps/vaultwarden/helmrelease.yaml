@@ -33,7 +33,7 @@ spec:
           app:
             image:
               repository: vaultwarden/server
-              tag: "1.37.0"
+              tag: "1.37.1"
               pullPolicy: IfNotPresent
             resources:
               requests:
