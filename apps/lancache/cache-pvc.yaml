@@ -1,0 +1,18 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/persistentvolumeclaim-v1.json
+# PVC for the lancache monolithic cache (cached Steam/Origin/Battle.net/etc.
+# downloads). Disposable — regenerates on miss. 1024 GiB to fit the ~89%-full
+# nova pool (down from the old 2 TB NFS cap); CACHE_DISK_SIZE=1000g in the
+# configmap matches. truenas-nfs-retain so the dataset survives reinstalls.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: lancache-cache
+  namespace: lancache
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1024Gi
+  storageClassName: truenas-nfs-retain

@@ -932,6 +932,37 @@ spec:
     secretRef:
       name: sops-age
 ---
+# autosubs — auto Chinese subtitles for the JAV library (see ADR-0004). Non-GPU
+# FastAPI receiver on the proxy node + serial GPU Job on cp-1 (Tesla P4) running
+# ChickenRice translation mode. Triggered by jellyfin-plugin-webhook ItemAdded.
+# Depends on storage (per-app models PVC via truenas-csi), gpu-operator
+# (nvidia.com/gpu capacity for the Job), and jellyfin (the API it queries + the
+# webhook source). SOPS-decrypted for autosubs-secret (JELLYFIN_TOKEN,
+# WEBHOOK_TOKEN). No HTTPRoute — Jellyfin POSTs to the in-cluster Service.
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: autosubs
+  namespace: flux-system
+spec:
+  path: ./apps/autosubs
+  sourceRef:
+    kind: GitRepository
+    name: flux-system
+  interval: 1h
+  retryInterval: 10s
+  timeout: 5m
+  prune: true
+  wait: true
+  dependsOn:
+    - name: storage
+    - name: gpu-operator
+    - name: jellyfin
+  decryption:
+    provider: sops
+    secretRef:
+      name: sops-age
+---
 # immich — Wave 6 (GPU). Photo server + CUDA ML on the Tesla P4 (cp-1). Depends
 # on gpu-operator (nvidia.com/gpu capacity) + infra-database-cluster (pg-immich)
 # + traefik (HTTPRoute). SOPS-decrypted for immich-secret (DB_PASSWORD).
@@ -1015,3 +1046,28 @@ spec:
     provider: sops
     secretRef:
       name: sops-age
+---
+# lancache — lancachenet/monolithic transparent HTTP(S) caching proxy for game
+# downloads (Steam/Origin/Battle.net/etc.). no-proxy node (cp-2), direct-internet
+# egress on fetch-on-miss. SCAFFOLD ONLY: the Service is ClusterIP, and the
+# Cilium L4 LB for 80/443 + the lancachenet/dns redirect are not wired yet (see
+# apps/lancache/helmrelease.yaml) — the pod runs but caches nothing until they
+# are. Revived from homelab-ops despite docs/app-migration-roadmap.md §5.3 (was
+# dropped). No secrets (no SOPS). Depends on storage (truenas-nfs-retain cache PVC).
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: lancache
+  namespace: flux-system
+spec:
+  path: ./apps/lancache
+  sourceRef:
+    kind: GitRepository
+    name: flux-system
+  interval: 1h
+  retryInterval: 10s
+  timeout: 5m
+  prune: true
+  wait: true
+  dependsOn:
+    - name: storage
