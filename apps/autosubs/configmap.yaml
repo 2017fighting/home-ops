@@ -15,9 +15,9 @@ data:
   JOB_NAMESPACE: "autosubs"
   IMAGE: "ghcr.io/2017fighting/autosubs"
   IMAGE_TAG: "latest" # pin to a real tag after the first build (GitOps reproducibility)
-  MODEL_PATH: "/models" # translate-zh ct2 model dir on the models PVC
+  MODEL_PATH: "/app/models" # translate-zh ct2 model dir on the models PVC
   MEDIA_MOUNT: "/media"
-  MODELS_MOUNT: "/models"
+  MODELS_MOUNT: "/app/models"
   MEDIA_PVC: "media"
   MODELS_PVC: "models"
   JOB_TTL_SECONDS: "86400"
