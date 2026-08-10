@@ -1049,11 +1049,12 @@ spec:
 ---
 # lancache — lancachenet/monolithic transparent HTTP(S) caching proxy for game
 # downloads (Steam/Origin/Battle.net/etc.). no-proxy node (cp-2), direct-internet
-# egress on fetch-on-miss. SCAFFOLD ONLY: the Service is ClusterIP, and the
-# Cilium L4 LB for 80/443 + the lancachenet/dns redirect are not wired yet (see
-# apps/lancache/helmrelease.yaml) — the pod runs but caches nothing until they
-# are. Revived from homelab-ops despite docs/app-migration-roadmap.md §5.3 (was
-# dropped). No secrets (no SOPS). Depends on storage (truenas-nfs-retain cache PVC).
+# egress on fetch-on-miss. Ingress via Cilium L4 LB 192.168.9.67:80/443
+# (forwarded cross-node to the cp-2 pod). NOT yet functional: the lancachenet/dns
+# redirect (clients resolving *.steamcontent.com etc. to .67) is still TODO —
+# see apps/lancache/helmrelease.yaml. Revived from homelab-ops despite
+# docs/app-migration-roadmap.md §5.3 (was dropped). No secrets (no SOPS).
+# Depends on storage (truenas-nfs-retain cache PVC).
 apiVersion: kustomize.toolkit.fluxcd.io/v1
 kind: Kustomization
 metadata:

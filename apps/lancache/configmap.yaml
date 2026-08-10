@@ -3,10 +3,9 @@
 # Non-secret env for lancache/monolithic. Ported from homelab-ops/apps/lancache
 # (disabled there; deliberately dropped from the k3s->Talos migration §5.3,
 # revived here). Retuned for the new cluster:
-#  - LANCACHE_IP is a FIXME — it's the IP clients reach the cache on, which
-#    depends on the ingress VIP (Cilium L4 LB) + the lancachenet/dns companion,
-#    neither deployed yet. monolithic binds 0.0.0.0 regardless, so this only
-#    matters once DNS is wired.
+#  - LANCACHE_IP is pinned to the Cilium LB VIP (192.168.9.67, same as the
+#    LoadBalancer IP in the helmrelease). lancachenet/dns — the companion that
+#    advertises this to clients — is the remaining TODO (not deployed).
 #  - CACHE_DISK_SIZE matches the 1 TiB PVC.
 #  - CACHE_ROOT is the PVC mount path (/data/cache).
 # NOFETCH=true -> use the cachedomains list baked into the image (no GitHub
@@ -18,8 +17,9 @@ metadata:
   namespace: lancache
 data:
   USE_GENERIC_CACHE: "true"
-  # Set to the ingress VIP once the Cilium L4 LB + lancachenet/dns are wired.
-  LANCACHE_IP: "FIXME"
+  # The cache VIP — matches the LoadBalancer IP in the helmrelease (Cilium
+  # default-pool). lancachenet/dns (once deployed) advertises this to clients.
+  LANCACHE_IP: 192.168.9.67
   UPSTREAM_DNS: 192.168.9.1
   CACHE_ROOT: /data/cache
   CACHE_DISK_SIZE: 1000g

@@ -6,17 +6,18 @@
 # commented out) and the app was deliberately dropped from the k3s->Talos
 # migration (docs/app-migration-roadmap.md §5.3) — revived here on request.
 #
-# *** SCAFFOLD ONLY — NOT YET FUNCTIONAL. Two gaps to wire before this caches
-# anything (intentionally deferred per the scaffold decision): ***
-#  1. INGRESS. The old design used NodePort 80/443 on the no-proxy node. That
-#     is DEAD here — cp-2 (.12) is LAN-unreachable for ingress (l2-policy; the
-#     same trap that bit hath in Wave 5). Expose 80/443 via a Cilium L4 LB
-#     (like gitea-ssh .65 / syncthing .67) and set LANCACHE_IP in the configmap
-#     to the allocated VIP. The Service below is ClusterIP-only for now.
-#  2. DNS. monolithic is inert without lancachenet/dns redirecting
-#     *.steamcontent.com (etc.) to LANCACHE_IP, and clients/router pointed at
-#     that DNS. Neither is deployed. Until both land the pod runs but no client
-#     traffic reaches it.
+# Ingress: Cilium L4 LoadBalancer on 192.168.9.67 (default-pool .64-.79),
+# announced from cp-0/cp-1 and forwarded cross-node to the pod on cp-2. cp-2
+# (.12) is LAN-unreachable for ingress (l2-policy — the same trap that bit
+# hath in Wave 5), so NodePort 80/443 on cp-2 is dead and a LoadBalancer is
+# required. externalTrafficPolicy stays Cluster (the default) so the cross-node
+# forward works — flipping to Local would drop cp-2 traffic. LANCACHE_IP in the
+# configmap is pinned to this VIP.
+#
+# REMAINING TODO (not yet functional): monolithic is inert without lancachenet/dns
+# resolving *.steamcontent.com (etc.) to the cache VIP, plus clients/router
+# pointed at it. Until that companion DNS is deployed the pod runs and is
+# reachable on .67:80/443, but no client traffic is redirected to it.
 #
 # Scheduling: no-proxy node (cp-2) for direct-internet egress on fetch-on-miss;
 # proxy=false:NoSchedule toleration required (mirror hath). Runs as root to bind
@@ -107,6 +108,8 @@ spec:
     service:
       main:
         controller: main
+        type: LoadBalancer
+        loadBalancerIP: 192.168.9.67
         ports:
           http:
             port: 80
