@@ -10,7 +10,7 @@ metadata:
   namespace: autosubs
 spec:
   accessModes: ["ReadWriteOnce"]
-  storageClass: truenas-nfs-retain
+  storageClassName: truenas-nfs-retain
   resources:
     requests:
       storage: 10Gi
