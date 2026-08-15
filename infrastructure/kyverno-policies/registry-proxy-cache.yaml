@@ -99,6 +99,7 @@ spec:
               namespaces:
                 - headlamp
                 - jellyfin
+                - autosubs
       mutate:
         foreach:
           - list: "request.object.spec.containers[]"
