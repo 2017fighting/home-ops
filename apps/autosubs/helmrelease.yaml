@@ -44,8 +44,16 @@ spec:
           app:
             image:
               repository: ghcr.io/2017fighting/autosubs
-              tag: "latest"
-              pullPolicy: Always # latest tag: IfNotPresent would pin stale node cache across rebuilds
+              tag: "1.0.0" # pinned; bump with each autosubs release tag (pullPolicy back to IfNotPresent)
+              pullPolicy: IfNotPresent
+            securityContext: # satisfy restricted PodSecurity
+              allowPrivilegeEscalation: false
+              capabilities:
+                drop:
+                  - ALL
+              runAsNonRoot: true
+              seccompProfile:
+                type: RuntimeDefault
             envFrom:
               - configMapRef:
                   name: autosubs-env
