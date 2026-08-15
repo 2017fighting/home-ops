@@ -10,7 +10,7 @@ metadata:
   namespace: autosubs
 data:
   JELLYFIN_URL: "http://jellyfin.jellyfin.svc.cluster.local:8096"
-  JAV_ROOT: "/media/JAV" # JAV library folder on the shared media mount (path-prefix filter)
+  JAV_ROOT: "/media/jellyfin/jav" # JAV library folder on the shared media mount (path-prefix filter)
   SKIP_TAG: "中文字幕" # skip an item if this appears in its Tags OR Genres
   JOB_NAMESPACE: "autosubs"
   IMAGE: "ghcr.io/2017fighting/autosubs"
