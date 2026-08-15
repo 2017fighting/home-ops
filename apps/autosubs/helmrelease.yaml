@@ -45,7 +45,7 @@ spec:
             image:
               repository: ghcr.io/2017fighting/autosubs
               tag: "latest"
-              pullPolicy: IfNotPresent
+              pullPolicy: Always # latest tag: IfNotPresent would pin stale node cache across rebuilds
             envFrom:
               - configMapRef:
                   name: autosubs-env
