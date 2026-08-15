@@ -2,9 +2,14 @@
 # yaml-language-server: $schema=https://raw.githubusercontent.com/bjw-s-labs/helm-charts/main/charts/other/app-template/schemas/helmrelease-helm-v2.schema.json
 # Wave 2 migration from homelab-ops/apps/peerbanhelper. BT peer banner.
 # Image docker.io/ghostchu/peerbanhelper -> Harbor `dockerio` proxy.
-# DB: SQLite (config-file DB; cnpg deferred — needs PBH config + schema research,
-# and the dls lesson: 'supports postgres' != schema-portable).
-# /app/data: fresh fenio PVC (config + sqlite). At cutover: copy old /app/data.
+# DB: CNPG PostgreSQL (pg-peerbanhelper @ pg-cluster-rw.database.svc).
+# PBH reads the database section only from /app/data/config/config.yml (no
+# env override), so the patch-db-config initContainer idempotently rewrites
+# it on every start before the app boots; password comes from
+# peerbanhelper-secret.sops.yaml (same value as peerbanhelper-role-password
+# in the database namespace). Fresh schema on cutover: old SQLite history
+# (peerbanhelper-nt.db) stays on the data PVC as a cold backup.
+# /app/data: fenio PVC (config + legacy sqlite).
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:
@@ -29,6 +34,35 @@ spec:
       main:
         annotations:
           reloader.stakater.com/auto: "true"
+        initContainers:
+          patch-db-config:
+            # PBH has no env override for the database section; rewrite it in
+            # config.yml before the app boots. Idempotent (awk prints every
+            # line except the old database block, then appends the new one), so
+            # restarts and password rotations both converge.
+            image:
+              repository: ghostchu/peerbanhelper
+              tag: "v9.4.3"
+              pullPolicy: IfNotPresent
+            command:
+              - /bin/sh
+              - -c
+              - |
+                CONFIG=/app/data/config/config.yml
+                if [ ! -f "$CONFIG" ]; then
+                  echo "patch-db-config: $CONFIG missing, app will create it on first boot; skipping"
+                  exit 0
+                fi
+                awk '/^database:/{skip=1; next} skip && /^[^ ]/{skip=0} !skip' "$CONFIG" | awk '{l[NR]=$0} END{e=NR; while(e>0 && l[e]==""){e--}; for(i=1;i<=e;i++) print l[i]}' > "$CONFIG.tmp"
+                printf '\ndatabase:\n  type: "postgresql"\n  host: "pg-cluster-rw.database.svc"\n  port: 5432\n  username: "peerbanhelper"\n  password: "%s"\n  database: "peerbanhelper"\n' "$DB_PASSWORD" >> "$CONFIG.tmp"
+                mv "$CONFIG.tmp" "$CONFIG"
+                echo "patch-db-config done"
+            env:
+              - name: DB_PASSWORD
+                valueFrom:
+                  secretKeyRef:
+                    name: peerbanhelper-secret
+                    key: database_password
         containers:
           app:
             image:

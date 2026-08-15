@@ -97,3 +97,7 @@ spec:
         login: true
         passwordSecret:
           name: lldap-role-password
+      - name: peerbanhelper
+        login: true
+        passwordSecret:
+          name: peerbanhelper-role-password

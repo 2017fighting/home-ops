@@ -584,7 +584,8 @@ spec:
   dependsOn:
     - name: traefik
 ---
-# peerbanhelper — Wave 2 (fenio SQLite). Depends on traefik and qbittorrent-private.
+# peerbanhelper — Wave 2 (cnpg postgres, pg-peerbanhelper). Depends on
+# infra-database-cluster (Database CR + role), traefik, qbittorrent-private.
 apiVersion: kustomize.toolkit.fluxcd.io/v1
 kind: Kustomization
 metadata:
@@ -601,8 +602,13 @@ spec:
   prune: true
   wait: true
   dependsOn:
+    - name: infra-database-cluster
     - name: traefik
     - name: qbittorrent-private
+  decryption:
+    provider: sops
+    secretRef:
+      name: sops-age
 ---
 # openlist — Wave 2 (cnpg postgres + SOPS). File-listing (AList fork).
 # Depends on infra-database-cluster (pg-openlist) + traefik.

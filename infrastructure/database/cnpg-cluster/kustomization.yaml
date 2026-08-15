@@ -38,3 +38,5 @@ resources:
   - pg-jellyfin.yaml
   - role-password-lldap.sops.yaml
   - pg-lldap.yaml
+  - role-password-peerbanhelper.sops.yaml
+  - pg-peerbanhelper.yaml

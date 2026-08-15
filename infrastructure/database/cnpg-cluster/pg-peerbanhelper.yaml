@@ -1,0 +1,16 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/postgresql.cnpg.io/database_v1.json
+# PeerBanHelper app database. Owner role `peerbanhelper` declared in
+# cluster.yaml managed.roles (password from role-password-peerbanhelper
+# Secret). App connects as peerbanhelper @ pg-cluster-rw.database.svc.
+apiVersion: postgresql.cnpg.io/v1
+kind: Database
+metadata:
+  name: pg-peerbanhelper
+  namespace: database
+spec:
+  name: "peerbanhelper"
+  owner: "peerbanhelper"
+  cluster:
+    name: pg-cluster
+  databaseReclaimPolicy: delete
