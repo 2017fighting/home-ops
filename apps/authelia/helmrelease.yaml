@@ -51,6 +51,10 @@ spec:
                 secretKeyRef:
                   name: authelia-secret
                   key: AUTHELIA_JWT_SECRET
+              AUTHELIA_AUTHENTICATION_BACKEND_LDAP_PASSWORD:
+                secretKeyRef:
+                  name: authelia-secret
+                  key: AUTHELIA_AUTHENTICATION_BACKEND_LDAP_PASSWORD
               AUTHELIA_SESSION_SECRET:
                 secretKeyRef:
                   name: authelia-secret

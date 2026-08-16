@@ -4,12 +4,17 @@
 #   - JWT/session/storage/SMTP/PG/Redis/HMAC secrets → AUTHELIA_* env vars from
 #     Secret/authelia-secret (env maps AUTHELIA_<PATH> onto config keys; env
 #     wins over file values, so those keys stay ABSENT below).
+#   - LDAP bind password → AUTHELIA_AUTHENTICATION_BACKEND_LDAP_PASSWORD env
+#     from Secret/authelia-secret. authentication_backend.ldap binds as
+#     uid=authelia,ou=people against lldap.lldap.svc (in-cluster, plaintext —
+#     port 3890 is ClusterIP-only).
 #   - RSA OIDC issuer key → injected by the file filter
 #     (X_AUTHELIA_CONFIG_FILTERS=template) from Secret/authelia-oidc-jwks via
 #     fileContent (see jwks). JWKS is a list so it can't use the _FILE env path.
 #   - users_database.yml → Secret/authelia-users-database, mounted at
-#     /config/users_database.yml (no longer a key in this ConfigMap).
-# Migrated from the old homelab-ops cluster; access_control adapted for example.com.
+#     /config/users_database.yml. DORMANT since the auth backend switched to
+#     ldap→lldap; kept mounted so rolling back to the file backend is a one-line
+#     config revert (see docs/superpowers/specs/2026-07-21-authelia-lldap-backend-design.md).
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -37,12 +42,14 @@ data:
         jwt_secret: ''   # supplied via AUTHELIA_IDENTITY_VALIDATION_RESET_PASSWORD_JWT_SECRET
 
     authentication_backend:
-      file:
-        path: /config/users_database.yml
-        password:
-          algorithm: 'argon2'
-          argon2:
-            variant: 'argon2id'
+      ldap:
+        implementation: 'lldap'
+        address: 'ldap://lldap.lldap.svc:3890'
+        base_dn: 'dc=raenzo,dc=com'
+        user: 'uid=authelia,ou=people,dc=raenzo,dc=com'
+        # password supplied via AUTHELIA_AUTHENTICATION_BACKEND_LDAP_PASSWORD
+        # (Secret/authelia-secret) — deliberately ABSENT here, matching the
+        # storage.postgres.password convention. Env wins over file values.
 
     access_control:
       default_policy: 'deny'
