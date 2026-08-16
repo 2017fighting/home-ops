@@ -1,0 +1,21 @@
+---
+# Converged push: the ONLY info events forwarded are flux-canary's "Applied
+# revision" events. The canary reconciles only after all sibling Ks are Ready at
+# the new revision (dependsOn in clusters/home/main.yaml), so one Applied event
+# == whole cluster converged. inclusionList drops the canary's periodic
+# no-change reconciles ("Reconciliation finished in ...").
+apiVersion: notification.toolkit.fluxcd.io/v1beta3
+kind: Alert
+metadata:
+  name: flux-converged
+  namespace: flux-notifier
+spec:
+  providerRef:
+    name: bark
+  eventSeverity: info
+  inclusionList:
+    - ^Applied revision
+  eventSources:
+    - kind: Kustomization
+      name: flux-canary
+      namespace: flux-system

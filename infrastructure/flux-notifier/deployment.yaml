@@ -1,35 +1,38 @@
 ---
-# Single-replica convergence watcher. Holds last-notified sha in memory; a pod
-# restart re-baselines to the current sha (no false push). No probes — restartPolicy
-# Always handles crashes. No nodeSelector — only needs API server + in-cluster DNS.
+# bark-forwarder: stateless Flux event → Bark JSON rewriter. notification-
+# controller POSTs Flux event JSON here (Provider/bark); we re-map message →
+# Bark's title/body/group and POST to the in-cluster Bark service. Replaces the
+# v1 bash polling watcher (configmap.yaml + rbac.yaml, deleted). No RBAC and
+# no ServiceAccount token (automount off). Image built from forwarder/ in this
+# dir; pinned tag, bump per release. BARK_KEY from the SOPS secret.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: flux-notifier
+  name: bark-forwarder
   namespace: flux-notifier
 spec:
   replicas: 1
   selector:
     matchLabels:
-      app.kubernetes.io/name: flux-notifier
+      app.kubernetes.io/name: bark-forwarder
   template:
     metadata:
       labels:
-        app.kubernetes.io/name: flux-notifier
+        app.kubernetes.io/name: bark-forwarder
     spec:
-      serviceAccountName: flux-notifier
+      automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532
         seccompProfile:
           type: RuntimeDefault
       containers:
-        - name: watcher
-          image: alpine/k8s:1.33.3
+        - name: forwarder
+          image: ghcr.io/2017fighting/bark-forwarder:v1.0.0
           imagePullPolicy: IfNotPresent
-          command:
-            - bash
-            - /script/flux-watch.sh
+          ports:
+            - name: http
+              containerPort: 8080
           env:
             - name: BARK_KEY
               valueFrom:
@@ -40,22 +43,27 @@ spec:
               value: http://bark.bark.svc.cluster.local:8080
             - name: BARK_GROUP
               value: Flux
-            - name: POLL_SECONDS
-              value: "45"
-            - name: STUCK_WARN_SECONDS
-              value: "900"
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
           resources:
             requests:
-              cpu: 25m
-              memory: 32Mi
+              cpu: 10m
+              memory: 16Mi
             limits:
-              memory: 96Mi
-          volumeMounts:
-            - name: script
-              mountPath: /script
-              readOnly: true
-      volumes:
-        - name: script
-          configMap:
-            name: flux-notifier-script
-            defaultMode: 0755
+              memory: 32Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: bark-forwarder
+  namespace: flux-notifier
+spec:
+  selector:
+    app.kubernetes.io/name: bark-forwarder
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http

@@ -1,0 +1,25 @@
+---
+# Immediate failure alerts: error-severity events from any Flux CR that matters.
+# Kustomizations + GitRepository live in flux-system; HelmReleases live in app
+# namespaces (hence namespace: '*'). Replaces v1's 15-min stuck summary with
+# per-object pushes — a broken push typically yields 1–3 (HR, its Ks, maybe a
+# dependent's DependencyNotReady).
+apiVersion: notification.toolkit.fluxcd.io/v1beta3
+kind: Alert
+metadata:
+  name: flux-error
+  namespace: flux-notifier
+spec:
+  providerRef:
+    name: bark
+  eventSeverity: error
+  eventSources:
+    - kind: Kustomization
+      name: "*"
+      namespace: flux-system
+    - kind: HelmRelease
+      name: "*"
+      namespace: "*"
+    - kind: GitRepository
+      name: flux-system
+      namespace: flux-system
