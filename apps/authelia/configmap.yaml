@@ -13,8 +13,15 @@
 #     fileContent (see jwks). JWKS is a list so it can't use the _FILE env path.
 #   - users_database.yml → Secret/authelia-users-database, mounted at
 #     /config/users_database.yml. DORMANT since the auth backend switched to
-#     ldap→lldap; kept mounted so rolling back to the file backend is a one-line
-#     config revert (see docs/superpowers/specs/2026-07-21-authelia-lldap-backend-design.md).
+#     ldap→lldap; kept mounted so the file backend still works on rollback.
+#     ROLLBACK = git revert <the cutover commit> (e.g. 6325c39) — it removes
+#     BOTH the ldap block here AND the LDAP env var in the HelmRelease.
+#     Reverting ONLY this ConfigMap's auth block is NOT enough: the env var
+#     materializes authentication_backend.ldap next to file:, which Authelia
+#     4.39 rejects fatally ("only one of the 'file' or 'ldap' backend").
+#     Deleting the SOPS key instead is also wrong → CreateContainerConfigError.
+#     Note: bind user uid=authelia is a normal directory user — it can log
+#     into this portal (1FA) but default_policy deny authorizes it to nothing.
 apiVersion: v1
 kind: ConfigMap
 metadata:

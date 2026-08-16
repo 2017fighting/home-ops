@@ -26,7 +26,7 @@
 ## File map
 
 | File | Change | Responsibility |
-|---|---|---|
+| --- | --- | --- |
 | `apps/authelia/authelia-secret.sops.yaml` | Modify — add 1 key | Carries the LDAP bind password (encrypted) into the cluster |
 | `apps/authelia/helmrelease.yaml` | Modify — add 1 env var | Maps the secret key onto `AUTHELIA_AUTHENTICATION_BACKEND_LDAP_PASSWORD` |
 | `apps/authelia/configmap.yaml` | Modify — swap auth-backend block + header comment | The cutover: `authentication_backend.file` → `authentication_backend.ldap` |
@@ -41,6 +41,7 @@ No new files in `apps/authelia/`. No changes to `kustomization.yaml`, `authelia-
 **Files:** none in git. All work happens in the lldap web UI (`https://lldap.example.com`) and via a one-shot debug pod.
 
 **Interfaces:**
+
 - **Consumes:** nothing.
 - **Produces:** (a) bind user `uid=authelia,ou=people,dc=raenzo,dc=com` with a known password **P**; (b) operator user `uid=zhao,ou=people,dc=raenzo,dc=com`; (c) `zhao` is a member of the `admins` group. The password **P** is consumed by Task 2.
 
@@ -109,9 +110,11 @@ If the DN shape differs (e.g. `cn=zhao,ou=…`), **stop** — the `implementatio
 ### Task 2: Ship the LDAP bind password to Authelia via SOPS
 
 **Files:**
+
 - Modify: `apps/authelia/authelia-secret.sops.yaml` (add one key under `stringData:`)
 
 **Interfaces:**
+
 - **Consumes:** password **P** from Task 1.
 - **Produces:** a live in-cluster Secret `authelia-secret` in namespace `authelia` containing key `AUTHELIA_AUTHENTICATION_BACKEND_LDAP_PASSWORD`. Task 3's HelmRelease env var resolves this key.
 
@@ -192,10 +195,12 @@ Expected: Flux reports the kustomization reconciled; the second command prints `
 ### Task 3: Cutover Authelia to the LDAP backend
 
 **Files:**
+
 - Modify: `apps/authelia/configmap.yaml` (swap the `authentication_backend` block at lines 39–45; update the header comment at lines 2–12)
 - Modify: `apps/authelia/helmrelease.yaml` (add one env var in the `env:` block, ~line 78)
 
 **Interfaces:**
+
 - **Consumes:** the live Secret key from Task 2; users `uid=authelia` and `uid=zhao` from Task 1.
 - **Produces:** Authelia running with `authentication_backend.ldap` → lldap. All logins now authenticate against lldap.
 
@@ -206,27 +211,29 @@ Expected: Flux reports the kustomization reconciled; the second command prints `
 Exact replacement (note the 4-space indent, because this lives inside the `configuration.yml: |` block):
 
 Before:
+
 ```yaml
-    authentication_backend:
-      file:
-        path: /config/users_database.yml
-        password:
-          algorithm: 'argon2'
-          argon2:
-            variant: 'argon2id'
+authentication_backend:
+  file:
+    path: /config/users_database.yml
+    password:
+      algorithm: "argon2"
+      argon2:
+        variant: "argon2id"
 ```
 
 After:
+
 ```yaml
-    authentication_backend:
-      ldap:
-        implementation: 'lldap'
-        address: 'ldap://lldap.lldap.svc:3890'
-        base_dn: 'dc=raenzo,dc=com'
-        user: 'uid=authelia,ou=people,dc=raenzo,dc=com'
-        # password supplied via AUTHELIA_AUTHENTICATION_BACKEND_LDAP_PASSWORD
-        # (Secret/authelia-secret) — deliberately ABSENT here, matching the
-        # storage.postgres.password convention. Env wins over file values.
+authentication_backend:
+  ldap:
+    implementation: "lldap"
+    address: "ldap://lldap.lldap.svc:3890"
+    base_dn: "dc=raenzo,dc=com"
+    user: "uid=authelia,ou=people,dc=raenzo,dc=com"
+    # password supplied via AUTHELIA_AUTHENTICATION_BACKEND_LDAP_PASSWORD
+    # (Secret/authelia-secret) — deliberately ABSENT here, matching the
+    # storage.postgres.password convention. Env wins over file values.
 ```
 
 `implementation: 'lldap'` supplies the `users_filter`, `groups_filter`, and all attribute mappings (`uid`, `mail`, `cn`, `memberOf`, group name `cn`) — no hand-written filters.
@@ -259,10 +266,10 @@ Replace the existing comment block (lines 2–12) with:
 Insert this mapping as the **last** entry in the `containers.main.env` block (immediately after the `AUTHELIA_IDENTITY_PROVIDERS_OIDC_HMAC_SECRET` secretKeyRef, before `probes:`):
 
 ```yaml
-              AUTHELIA_AUTHENTICATION_BACKEND_LDAP_PASSWORD:
-                secretKeyRef:
-                  name: authelia-secret
-                  key: AUTHELIA_AUTHENTICATION_BACKEND_LDAP_PASSWORD
+AUTHELIA_AUTHENTICATION_BACKEND_LDAP_PASSWORD:
+  secretKeyRef:
+    name: authelia-secret
+    key: AUTHELIA_AUTHENTICATION_BACKEND_LDAP_PASSWORD
 ```
 
 (Indentation: 14 spaces for the env-key name, matching the sibling `AUTHELIA_*` keys.) This maps `authentication_backend.ldap.password` via Authelia's env-path convention.
@@ -335,6 +342,7 @@ The dormant file DB + its mount are untouched, so file auth resumes on the next 
 **Files:** none modified. This task only verifies the running system.
 
 **Interfaces:**
+
 - **Consumes:** Authelia on the ldap backend (Task 3); `uid=zhao` with its 2FA device (the device is the pre-existing one — username unchanged, so it still applies).
 - **Produces:** confirmed working auth for the portal, an OIDC client, and a forward-auth app; a documented, tested rollback path.
 
@@ -354,7 +362,7 @@ Open `https://traefik.example.com`. Expected: Authelia forward-auth intercept �
 
 - [ ] **Step 5: Record the rollback runbook** (already validated as trivial; nothing to run unless a future regression occurs):
 
-> To revert Authelia to the file DB: restore the `authentication_backend.file` block in `apps/authelia/configmap.yaml` (see Task 3 Step 1 "Before"), commit/push, `flux reconcile kustomization authelia --with-source`. The file DB Secret and mount remain in place; no other change needed.
+> To revert Authelia to the file DB: `git revert 6325c39` (the cutover commit — removes BOTH the configmap ldap block and the HelmRelease env var), push, `flux reconcile kustomization authelia --with-source`. File-DB Secret and mount need no action. Do NOT revert only the configmap: the leftover env var materializes the ldap backend next to file: and Authelia 4.39 fatals at startup. Do NOT delete the SOPS key (→ CreateContainerConfigError).
 
 - [ ] **Step 6: (Optional, later) cleanup task — not part of this plan.**
 
