@@ -19,10 +19,11 @@ type objectRef struct {
 }
 
 type fluxEvent struct {
-	InvolvedObject objectRef `json:"involvedObject"`
-	Severity       string    `json:"severity"`
-	Message        string    `json:"message"`
-	Reason         string    `json:"reason"`
+	InvolvedObject objectRef         `json:"involvedObject"`
+	Severity       string            `json:"severity"`
+	Message        string            `json:"message"`
+	Reason         string            `json:"reason"`
+	Metadata       map[string]string `json:"metadata,omitempty"`
 }
 
 type barkPush struct {
@@ -33,7 +34,12 @@ type barkPush struct {
 
 var sevEmoji = map[string]string{"error": "❌", "info": "✅"}
 
-// shortSha: "Applied revision: refs/heads/main@sha1:<40hex>" -> "main@<7hex>"
+// reasonEmoji overrides sevEmoji by event reason (e.g. DependencyNotReady is
+// severity=info but semantically a warning, not a success).
+var reasonEmoji = map[string]string{"DependencyNotReady": "⚠️"}
+
+// shortSha: "refs/heads/main@sha1:<40hex>" -> "main@<7hex>". Works whether the
+// input is the metadata revision value or a message embedding it.
 func shortSha(msg string) string {
 	i := strings.Index(msg, "@sha1:")
 	if i < 0 || len(msg) < i+18 {
@@ -42,13 +48,26 @@ func shortSha(msg string) string {
 	return msg[strings.LastIndex(msg[:i], "/")+1:i] + "@" + msg[i+6:i+13]
 }
 
+// eventRevision: kustomize-controller carries the revision in event metadata
+// (key below); fall back to grepping the message for older/other emitters.
+func eventRevision(ev fluxEvent) string {
+	const revisionKey = "kustomize.toolkit.fluxcd.io/revision"
+	if v := ev.Metadata[revisionKey]; v != "" {
+		return v
+	}
+	return ev.Message
+}
+
 func fluxToBark(ev fluxEvent, group string) barkPush {
-	emoji := sevEmoji[ev.Severity]
+	emoji := reasonEmoji[ev.Reason]
+	if emoji == "" {
+		emoji = sevEmoji[ev.Severity]
+	}
 	if emoji == "" {
 		emoji = "⚠️"
 	}
 	body := ev.Message
-	if sha := shortSha(ev.Message); sha != "" {
+	if sha := shortSha(eventRevision(ev)); sha != "" {
 		body = fmt.Sprintf("%s\n(%s 全部收敛)", ev.Message, sha)
 	}
 	if ev.InvolvedObject.Kind != "" {

@@ -30,19 +30,37 @@ func TestFluxToBarkError(t *testing.T) {
 	}
 }
 
-func TestFluxToBarkInfoApplied(t *testing.T) {
+func TestFluxToBarkConverged(t *testing.T) {
 	ev := fluxEvent{
 		InvolvedObject: objectRef{Kind: "Kustomization", Name: "flux-canary", Namespace: "flux-system"},
 		Severity:       "info",
-		Message:        "Applied revision: refs/heads/main@sha1:00fca15b2a4a7442029e9c0196a78261b067e327",
-		Reason:         "AppliedRevision",
+		Reason:         "ReconciliationSucceeded",
+		Message:        "Reconciliation finished in 1.19s, next run in 8760h0m0s",
+		Metadata:       map[string]string{"kustomize.toolkit.fluxcd.io/revision": "refs/heads/main@sha1:00fca15b2a4a7442029e9c0196a78261b067e327"},
 	}
 	p := fluxToBark(ev, "Flux")
-	if p.Title != "✅ AppliedRevision" {
-		t.Errorf("title = %q, want %q", p.Title, "✅ AppliedRevision")
+	if p.Title != "✅ ReconciliationSucceeded" {
+		t.Errorf("title = %q, want %q", p.Title, "✅ ReconciliationSucceeded")
 	}
 	if !strings.Contains(p.Body, "main@00fca15") {
-		t.Errorf("body should carry short sha: %q", p.Body)
+		t.Errorf("body should carry short sha from metadata: %q", p.Body)
+	}
+}
+
+func TestFluxToBarkDepsNotReady(t *testing.T) {
+	ev := fluxEvent{
+		InvolvedObject: objectRef{Kind: "Kustomization", Name: "flux-canary", Namespace: "flux-system"},
+		Severity:       "info",
+		Reason:         "DependencyNotReady",
+		Message:        "Dependencies do not meet ready condition, retrying in 5s",
+		Metadata:       map[string]string{"kustomize.toolkit.fluxcd.io/revision": "refs/heads/main@sha1:00fca15b2a4a7442029e9c0196a78261b067e327"},
+	}
+	p := fluxToBark(ev, "Flux")
+	if p.Title != "⚠️ DependencyNotReady" {
+		t.Errorf("title = %q, want %q", p.Title, "⚠️ DependencyNotReady")
+	}
+	if !strings.Contains(p.Body, "main@00fca15") {
+		t.Errorf("body should carry short sha from metadata: %q", p.Body)
 	}
 }
 
@@ -62,8 +80,10 @@ func TestHandlerForwards(t *testing.T) {
 	defer ts.Close()
 
 	resp, err := http.Post(ts.URL+"/hook", "application/json", strings.NewReader(`{
-		"involvedObject": {"kind":"HelmRelease","name":"bark","namespace":"bark"},
-		"severity":"error","message":"install retries exhausted","reason":"InstallFailed"
+		"involvedObject": {"kind":"Kustomization","name":"flux-canary","namespace":"flux-system"},
+		"severity":"info","message":"Reconciliation finished in 1.19s, next run in 8760h0m0s",
+		"reason":"ReconciliationSucceeded",
+		"metadata":{"kustomize.toolkit.fluxcd.io/revision":"refs/heads/main@sha1:00fca15b2a4a7442029e9c0196a78261b067e327"}
 	}`))
 	if err != nil {
 		t.Fatal(err)
@@ -71,8 +91,11 @@ func TestHandlerForwards(t *testing.T) {
 	if resp.StatusCode != 200 {
 		t.Errorf("status = %d, want 200", resp.StatusCode)
 	}
-	if got.Title != "❌ InstallFailed" {
+	if got.Title != "✅ ReconciliationSucceeded" {
 		t.Errorf("forwarded title = %q", got.Title)
+	}
+	if !strings.Contains(got.Body, "main@00fca15") {
+		t.Errorf("forwarded body should carry short sha from metadata: %q", got.Body)
 	}
 }
 

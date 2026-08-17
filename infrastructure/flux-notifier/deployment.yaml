@@ -28,7 +28,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: forwarder
-          image: ghcr.io/2017fighting/bark-forwarder:v1.0.0
+          image: ghcr.io/2017fighting/bark-forwarder:v1.0.1
           imagePullPolicy: IfNotPresent
           ports:
             - name: http
