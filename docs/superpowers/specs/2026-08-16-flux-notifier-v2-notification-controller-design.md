@@ -117,3 +117,23 @@ Namespace `flux-notifier` is kept (no namespace churn).
 2. **Stateful forwarder (startup count + in-memory aggregation)** — rejected: keeps RBAC + state machine + re-baseline logic; ≈ rewriting the bash script in Go; the canary expresses the same aggregation declaratively.
 3. **VMAlertmanager as the grouping layer** — rejected: couples Flux events into the monitoring stack, alertmanager webhook shape still needs a Bark formatter, sops-managed alertmanager config is already delicate.
 4. **Keep v1 polling script, patch it** — rejected: keeps API-server polling, 45s latency ceiling, and a bespoke state machine.
+
+## Post-review corrections (2026-08-17)
+
+Final whole-branch review (verified against kustomize-controller v1.9.4 and
+notification-controller v1.9.3 source + live events) corrected two premises:
+
+1. **No "Applied revision" event exists.** That string is the Ready
+   *condition* message. The success *event* is `Reconciliation finished in
+   <dur>, next run in <interval>` (reason `ReconciliationSucceeded`,
+   severity info); the revision rides in event metadata
+   (`kustomize.toolkit.fluxcd.io/revision`). Fixes: Alert inclusionList
+   matches `^Reconciliation finished` + `^Dependencies do not meet` (the
+   latter restores v1's stuck-warning semantics); canary interval 8760h so
+   periodic no-change reconciles don't spam; forwarder parses the metadata
+   revision (image v1.0.1).
+2. **`namespace: "*"` in eventSources matches nothing** — namespace matching
+   is a literal compare; the wildcard is name-only. Fix: the error Alert
+   enumerates all 36 HelmRelease namespaces explicitly; also added
+   HelmRepository/OCIRepository sources in flux-system (Harbor-cert-expiry
+   class failures).
