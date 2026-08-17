@@ -1,9 +1,15 @@
 ---
-# Converged push: the ONLY info events forwarded are flux-canary's "Applied
-# revision" events. The canary reconciles only after all sibling Ks are Ready at
-# the new revision (dependsOn in clusters/home/main.yaml), so one Applied event
-# == whole cluster converged. inclusionList drops the canary's periodic
-# no-change reconciles ("Reconciliation finished in ...").
+# Converged push: forwards flux-canary info events. The canary reconciles only
+# after all sibling Ks are Ready at the latest flux-system revision, so its
+# success event == whole cluster converged. NOTE: kustomize-controller emits
+# "Reconciliation finished in ..." on success (NOT "Applied revision" — that
+# string is only the Ready condition message); the sha rides in event
+# metadata, which bark-forwarder parses. "Dependencies do not meet" events
+# fire (rate-limited by the event recorder) while convergence is in progress
+# or a sibling is suspended — v1's stuck-warning semantics, kept on purpose.
+# The canary's interval is 8760h so periodic no-change reconciles (~1/year)
+# don't spam "Reconciliation finished" pushes; git pushes still trigger
+# source-driven reconciles immediately.
 apiVersion: notification.toolkit.fluxcd.io/v1beta3
 kind: Alert
 metadata:
@@ -14,7 +20,8 @@ spec:
     name: bark
   eventSeverity: info
   inclusionList:
-    - ^Applied revision
+    - ^Reconciliation finished
+    - ^Dependencies do not meet
   eventSources:
     - kind: Kustomization
       name: flux-canary

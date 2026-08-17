@@ -1081,9 +1081,13 @@ spec:
 ---
 # flux-canary — convergence canary for the Bark notifier. Empty dir (applies
 # nothing); reconciles only after ALL sibling Ks are Ready at the latest
-# flux-system revision, so its "Applied revision" event == whole cluster
-# converged. Alert/flux-converged (infrastructure/flux-notifier/alert-info.yaml)
-# forwards exactly that event to Bark.
+# flux-system revision. Its success EVENT ("Reconciliation finished in ...",
+# reason ReconciliationSucceeded — there is no "Applied revision" event; the
+# sha rides in event metadata) is forwarded by Alert/flux-converged to Bark.
+# While siblings lag (or one is suspended) it emits info "Dependencies do not
+# meet ready condition" events, also forwarded — that's the stuck-warning.
+# interval 8760h: periodic no-change reconciles (~1/year) don't spam ✅ pushes;
+# every git push reconciles the canary immediately via source notifiers.
 # MAINTENANCE: every new Kustomization added to this file MUST also be added to
 # flux-canary's dependsOn — a missing entry means the convergence push may
 # arrive before that app finishes (failures still alert immediately via
@@ -1098,7 +1102,7 @@ spec:
   sourceRef:
     kind: GitRepository
     name: flux-system
-  interval: 1h
+  interval: 8760h
   retryInterval: 10s
   timeout: 5m
   prune: true
