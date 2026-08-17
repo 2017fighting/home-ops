@@ -5,8 +5,10 @@
 # "Reconciliation finished in ..." on success (NOT "Applied revision" — that
 # string is only the Ready condition message); the sha rides in event
 # metadata, which bark-forwarder parses. "Dependencies do not meet" events
-# fire (rate-limited by the event recorder) while convergence is in progress
-# or a sibling is suspended — v1's stuck-warning semantics, kept on purpose.
+# fire while convergence is in progress or a sibling is suspended — v1's
+# stuck-warning semantics, kept on purpose. Push cadence is bounded by
+# notification-controller's event-server rate limiter (go-limiter, 5 min per
+# event key by default), not by the k8s event recorder.
 # The canary's interval is 8760h so periodic no-change reconciles (~1/year)
 # don't spam "Reconciliation finished" pushes; git pushes still trigger
 # source-driven reconciles immediately.
