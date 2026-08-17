@@ -1,10 +1,13 @@
 ---
-# bark-forwarder: stateless Flux event → Bark JSON rewriter. notification-
-# controller POSTs Flux event JSON here (Provider/bark); we re-map message →
-# Bark's title/body/group and POST to the in-cluster Bark service. Replaces the
-# v1 bash polling watcher (configmap.yaml + rbac.yaml, deleted). No RBAC and
-# no ServiceAccount token (automount off). Image built from forwarder/ in this
-# dir; pinned tag, bump per release. BARK_KEY from the SOPS secret.
+# bark-forwarder: Flux event → Bark JSON rewriter with error dedup.
+# notification-controller POSTs Flux event JSON here (Provider/bark); we
+# re-map message → Bark's title/body/group and POST to the in-cluster Bark
+# service. Repeated error-severity events for the same object+reason within
+# DEDUP_WINDOW (default 5m) are swallowed — router-tunnel flakes make Flux
+# retry 3-5x in ~10s and one push suffices; info events are never deduped.
+# Replaces the v1 bash polling watcher (configmap.yaml + rbac.yaml, deleted).
+# No RBAC and no ServiceAccount token (automount off). Image built from
+# forwarder/ in this dir; pinned tag, bump per release. BARK_KEY from SOPS.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -28,7 +31,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: forwarder
-          image: ghcr.io/2017fighting/bark-forwarder:v1.0.1
+          image: ghcr.io/2017fighting/bark-forwarder:v1.1.0
           imagePullPolicy: IfNotPresent
           ports:
             - name: http

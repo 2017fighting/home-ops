@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestFluxToBarkError(t *testing.T) {
@@ -115,5 +116,106 @@ func TestHandlerRejectsBarkFailure(t *testing.T) {
 	}
 	if resp.StatusCode == 200 {
 		t.Errorf("non-2xx from Bark must propagate so notification-controller retries")
+	}
+}
+
+// dedupKey covers kind/namespace/name + reason so distinct failure modes on the
+// same object still alert separately.
+func TestDedupKey(t *testing.T) {
+	ev := fluxEvent{
+		InvolvedObject: objectRef{Kind: "HelmRepository", Name: "cnpg", Namespace: "flux-system"},
+		Reason:         "ReconcilerError",
+	}
+	want := "HelmRepository/flux-system/cnpg/ReconcilerError"
+	if got := dedupKey(ev); got != want {
+		t.Errorf("dedupKey = %q, want %q", got, want)
+	}
+}
+
+// TestDedup suppresses a repeated error within the window but not a first-time
+// error, a different object's error, or any info event.
+func TestDedup(t *testing.T) {
+	pushes := 0
+	bark := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		pushes++
+		w.WriteHeader(200)
+	}))
+	defer bark.Close()
+
+	f := &forwarder{
+		barkURL: bark.URL + "/devkey",
+		group:   "Flux",
+		client:  http.DefaultClient,
+		dedup:   newDedup(5 * time.Minute),
+	}
+	ts := httptest.NewServer(f.handler())
+	defer ts.Close()
+
+	post := func(body string) int {
+		resp, err := http.Post(ts.URL+"/hook", "application/json", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+
+	cnpgErr := `{"involvedObject":{"kind":"HelmRepository","name":"cnpg","namespace":"flux-system"},
+		"severity":"error","message":"failed to fetch Helm repository index: EOF","reason":"ReconcilerError"}`
+	traefikErr := `{"involvedObject":{"kind":"HelmRepository","name":"traefik","namespace":"flux-system"},
+		"severity":"error","message":"failed to fetch Helm repository index: no such host","reason":"ReconcilerError"}`
+	cnpgInfo := `{"involvedObject":{"kind":"HelmRepository","name":"cnpg","namespace":"flux-system"},
+		"severity":"info","message":"stored artifact: revision 'sha256:abc'","reason":"ArtifactUpToDate"}`
+
+	if code := post(cnpgErr); code != 200 {
+		t.Fatalf("first error should push, status = %d", code)
+	}
+	if code := post(cnpgErr); code != 200 {
+		t.Fatalf("duplicate error should be swallowed (200), status = %d", code)
+	}
+	if pushes != 1 {
+		t.Errorf("pushes after duplicate = %d, want 1", pushes)
+	}
+	if code := post(traefikErr); code != 200 {
+		t.Fatalf("different object error should push, status = %d", code)
+	}
+	if code := post(cnpgInfo); code != 200 {
+		t.Fatalf("info event should push, status = %d", code)
+	}
+	if code := post(cnpgInfo); code != 200 {
+		t.Fatalf("repeated info event should still push (never deduped), status = %d", code)
+	}
+	if pushes != 4 {
+		t.Errorf("pushes = %d, want 4 (first error, other object, 2x info)", pushes)
+	}
+}
+
+// After the window elapses the same error must alert again — a persistent
+// failure should not be silenced forever.
+func TestDedupWindowExpiry(t *testing.T) {
+	pushes := 0
+	bark := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		pushes++
+		w.WriteHeader(200)
+	}))
+	defer bark.Close()
+
+	f := &forwarder{
+		barkURL: bark.URL + "/devkey",
+		group:   "Flux",
+		client:  http.DefaultClient,
+		dedup:   newDedup(1 * time.Millisecond),
+	}
+	ts := httptest.NewServer(f.handler())
+	defer ts.Close()
+
+	body := `{"involvedObject":{"kind":"HelmRepository","name":"cnpg","namespace":"flux-system"},
+		"severity":"error","message":"EOF","reason":"ReconcilerError"}`
+	http.Post(ts.URL+"/hook", "application/json", strings.NewReader(body))
+	time.Sleep(10 * time.Millisecond)
+	http.Post(ts.URL+"/hook", "application/json", strings.NewReader(body))
+
+	if pushes != 2 {
+		t.Errorf("pushes after window expiry = %d, want 2", pushes)
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -76,10 +77,51 @@ func fluxToBark(ev fluxEvent, group string) barkPush {
 	return barkPush{Title: emoji + " " + ev.Reason, Body: body, Group: group}
 }
 
+// dedupKey identifies an error event by object + reason so distinct failure
+// modes on the same object still alert separately.
+func dedupKey(ev fluxEvent) string {
+	o := ev.InvolvedObject
+	return o.Kind + "/" + o.Namespace + "/" + o.Name + "/" + ev.Reason
+}
+
+// dedup swallows repeated error-severity events for the same key within a
+// window (router/DNS flakes retry 3-5x in ~10s; one push suffices). Info
+// events are never deduped — callers check severity before calling.
+type dedup struct {
+	mu     sync.Mutex
+	window time.Duration
+	seen   map[string]time.Time
+}
+
+func newDedup(window time.Duration) *dedup {
+	return &dedup{window: window, seen: make(map[string]time.Time)}
+}
+
+// suppress reports whether this key was already seen inside the window,
+// recording the sighting otherwise.
+func (d *dedup) suppress(key string, now time.Time) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if t, ok := d.seen[key]; ok && now.Sub(t) < d.window {
+		return true
+	}
+	// Prune expired entries occasionally so the map stays bounded.
+	if len(d.seen) >= 1024 {
+		for k, t := range d.seen {
+			if now.Sub(t) >= d.window {
+				delete(d.seen, k)
+			}
+		}
+	}
+	d.seen[key] = now
+	return false
+}
+
 type forwarder struct {
 	barkURL string // full URL incl. device key path: http://host:port/<key>
 	group   string
 	client  *http.Client
+	dedup   *dedup
 }
 
 func (f *forwarder) handler() http.Handler {
@@ -91,6 +133,14 @@ func (f *forwarder) handler() http.Handler {
 		var ev fluxEvent
 		if err := json.NewDecoder(r.Body).Decode(&ev); err != nil {
 			http.Error(w, "bad json: "+err.Error(), 400)
+			return
+		}
+		// Swallow repeated transient errors (router flake retries): same
+		// object+reason within the window → ack silently, no Bark push.
+		// 200 (not 429) so notification-controller doesn't retry.
+		if ev.Severity == "error" && f.dedup != nil &&
+			f.dedup.suppress(dedupKey(ev), time.Now()) {
+			w.WriteHeader(200)
 			return
 		}
 		payload, _ := json.Marshal(fluxToBark(ev, f.group))
@@ -120,6 +170,7 @@ func main() {
 		barkURL: host + "/" + key,
 		group:   envOr("BARK_GROUP", "Flux"),
 		client:  &http.Client{Timeout: 10 * time.Second},
+		dedup:   newDedup(dedupWindow()),
 	}
 	log.Println("bark-forwarder listening on :8080")
 	log.Fatal(http.ListenAndServe(":8080", f.handler()))
@@ -130,4 +181,15 @@ func envOr(k, def string) string {
 		return v
 	}
 	return def
+}
+
+// dedupWindow: DEDUP_WINDOW env as Go duration ("5m"), 0 disables dedup.
+func dedupWindow() time.Duration {
+	if v := os.Getenv("DEDUP_WINDOW"); v != "" {
+		if d, err := time.ParseDuration(v); err == nil {
+			return d
+		}
+		log.Fatalf("invalid DEDUP_WINDOW %q: use a Go duration like 5m", v)
+	}
+	return 5 * time.Minute
 }
