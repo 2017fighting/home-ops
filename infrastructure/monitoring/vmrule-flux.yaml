@@ -26,7 +26,7 @@ spec:
           annotations:
             summary: "Flux source {{ $labels.namespace }}/{{ $labels.name }} not ready"
             description: >-
-              {{ $labels.kind }} {{ $labels.namespace }}/{{ $labels.name }} has been Ready=false for 5m. Check `kubectl -n {{ $labels.namespace }} describe {{ $labels.kind | lower }} {{ $labels.name }}` for the reconcile error.
+              {{ $labels.namespace }}/{{ $labels.name }} has been Ready=false for 5m. Check `kubectl -n {{ $labels.namespace }} describe <resource> {{ $labels.name }}` for the reconcile error.
 
 
         - alert: FluxHelmReleaseNotReady
