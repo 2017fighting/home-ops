@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -119,25 +120,21 @@ func TestHandlerRejectsBarkFailure(t *testing.T) {
 	}
 }
 
-// dedupKey covers kind/namespace/name + reason so distinct failure modes on the
-// same object still alert separately.
-func TestDedupKey(t *testing.T) {
-	ev := fluxEvent{
-		InvolvedObject: objectRef{Kind: "HelmRepository", Name: "cnpg", Namespace: "flux-system"},
-		Reason:         "ReconcilerError",
-	}
-	want := "HelmRepository/flux-system/cnpg/ReconcilerError"
-	if got := dedupKey(ev); got != want {
-		t.Errorf("dedupKey = %q, want %q", got, want)
-	}
-}
-
 // TestDedup suppresses a repeated error within the window but not a first-time
 // error, a different object's error, or any info event.
-func TestDedup(t *testing.T) {
-	pushes := 0
+
+// aggregator-based handler test: errors coalesce into one push per window
+// (single object -> its event; multiple objects -> summary), then silence for
+// the dedup window; info events bypass aggregation and push immediately.
+func TestAggregation(t *testing.T) {
+	var mu sync.Mutex
+	var pushes []barkPush
 	bark := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		pushes++
+		var p barkPush
+		json.NewDecoder(r.Body).Decode(&p)
+		mu.Lock()
+		pushes = append(pushes, p)
+		mu.Unlock()
 		w.WriteHeader(200)
 	}))
 	defer bark.Close()
@@ -146,7 +143,7 @@ func TestDedup(t *testing.T) {
 		barkURL: bark.URL + "/devkey",
 		group:   "Flux",
 		client:  http.DefaultClient,
-		dedup:   newDedup(5 * time.Minute),
+		agg:     newAggregator(50*time.Millisecond, 150*time.Millisecond),
 	}
 	ts := httptest.NewServer(f.handler())
 	defer ts.Close()
@@ -159,43 +156,83 @@ func TestDedup(t *testing.T) {
 		resp.Body.Close()
 		return resp.StatusCode
 	}
-
-	cnpgErr := `{"involvedObject":{"kind":"HelmRepository","name":"cnpg","namespace":"flux-system"},
-		"severity":"error","message":"failed to fetch Helm repository index: EOF","reason":"ReconcilerError"}`
-	traefikErr := `{"involvedObject":{"kind":"HelmRepository","name":"traefik","namespace":"flux-system"},
-		"severity":"error","message":"failed to fetch Helm repository index: no such host","reason":"ReconcilerError"}`
+	errEvent := func(name, msg string) string {
+		return `{"involvedObject":{"kind":"HelmRepository","name":"` + name + `","namespace":"flux-system"},
+			"severity":"error","message":"` + msg + `","reason":"ReconcilerError"}`
+	}
 	cnpgInfo := `{"involvedObject":{"kind":"HelmRepository","name":"cnpg","namespace":"flux-system"},
 		"severity":"info","message":"stored artifact: revision 'sha256:abc'","reason":"ArtifactUpToDate"}`
 
-	if code := post(cnpgErr); code != 200 {
-		t.Fatalf("first error should push, status = %d", code)
+	// Burst of 3 objects inside the coalesce window -> one summary push.
+	if code := post(errEvent("cnpg", "failed to fetch index: EOF")); code != 200 {
+		t.Fatalf("error while coalescing must be acked 200, got %d", code)
 	}
-	if code := post(cnpgErr); code != 200 {
-		t.Fatalf("duplicate error should be swallowed (200), status = %d", code)
+	post(errEvent("traefik", "TLS handshake timeout"))
+	post(errEvent("jetstack", "no such host"))
+	// Info events must not be held back by the aggregation window.
+	post(cnpgInfo)
+	time.Sleep(100 * time.Millisecond) // coalesce (50ms) elapses, summary fires
+
+	mu.Lock()
+	if len(pushes) != 2 {
+		mu.Unlock()
+		t.Fatalf("pushes = %d, want 2 (immediate info + delayed summary); got %+v", len(pushes), pushes)
 	}
-	if pushes != 1 {
-		t.Errorf("pushes after duplicate = %d, want 1", pushes)
+	// Arrival order is info (synchronous, t=0) then summary (t=50ms timer);
+	// identify by title rather than assuming order.
+	var summary, info *barkPush
+	for i := range pushes {
+		if strings.Contains(pushes[i].Title, "✅") {
+			info = &pushes[i]
+		} else {
+			summary = &pushes[i]
+		}
 	}
-	if code := post(traefikErr); code != 200 {
-		t.Fatalf("different object error should push, status = %d", code)
+	if info == nil || info.Title != "✅ ArtifactUpToDate" {
+		t.Errorf("info push should bypass aggregation (immediate), got %+v", info)
 	}
-	if code := post(cnpgInfo); code != 200 {
-		t.Fatalf("info event should push, status = %d", code)
+	if summary == nil {
+		t.Fatalf("no summary push arrived; pushes = %+v", pushes)
 	}
-	if code := post(cnpgInfo); code != 200 {
-		t.Fatalf("repeated info event should still push (never deduped), status = %d", code)
+	if !strings.Contains(summary.Title, "3") {
+		t.Errorf("summary title should mention object count: %q", summary.Title)
 	}
-	if pushes != 4 {
-		t.Errorf("pushes = %d, want 4 (first error, other object, 2x info)", pushes)
+	for _, name := range []string{"cnpg", "traefik", "jetstack"} {
+		if !strings.Contains(summary.Body, name) {
+			t.Errorf("summary body should list %s: %q", name, summary.Body)
+		}
+	}
+	if !strings.Contains(summary.Body, "EOF") {
+		t.Errorf("summary body should include the first error message: %q", summary.Body)
+	}
+	mu.Unlock()
+
+	// Silence window (150ms) still open: another error must not open a new
+	// cycle nor push.
+	mu.Lock()
+	pushes = nil
+	mu.Unlock()
+
+	post(errEvent("nvidia", "EOF"))
+	time.Sleep(100 * time.Millisecond)
+	mu.Lock()
+	defer mu.Unlock()
+	if len(pushes) != 0 {
+		t.Errorf("errors within the silence window must not push, got %d", len(pushes))
 	}
 }
 
-// After the window elapses the same error must alert again — a persistent
-// failure should not be silenced forever.
-func TestDedupWindowExpiry(t *testing.T) {
-	pushes := 0
+// A lone error (no other object failing) still alerts, verbatim after the
+// coalesce window — aggregation must not swallow single-object failures.
+func TestAggregationSingleObject(t *testing.T) {
+	var mu sync.Mutex
+	var pushes []barkPush
 	bark := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		pushes++
+		var p barkPush
+		json.NewDecoder(r.Body).Decode(&p)
+		mu.Lock()
+		pushes = append(pushes, p)
+		mu.Unlock()
 		w.WriteHeader(200)
 	}))
 	defer bark.Close()
@@ -204,7 +241,51 @@ func TestDedupWindowExpiry(t *testing.T) {
 		barkURL: bark.URL + "/devkey",
 		group:   "Flux",
 		client:  http.DefaultClient,
-		dedup:   newDedup(1 * time.Millisecond),
+		agg:     newAggregator(50*time.Millisecond, 150*time.Millisecond),
+	}
+	ts := httptest.NewServer(f.handler())
+	defer ts.Close()
+
+	body := `{"involvedObject":{"kind":"Kustomization","name":"jellyfin","namespace":"flux-system"},
+		"severity":"error","message":"Health check failed after 5m0s","reason":"HealthCheckFailed"}`
+	resp, err := http.Post(ts.URL+"/hook", "application/json", strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	time.Sleep(100 * time.Millisecond)
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(pushes) != 1 {
+		t.Fatalf("pushes = %d, want 1 (the error itself, delayed by coalesce)", len(pushes))
+	}
+	if pushes[0].Title != "❌ HealthCheckFailed" {
+		t.Errorf("single-error push title = %q, want the verbatim event title", pushes[0].Title)
+	}
+	if !strings.Contains(pushes[0].Body, "Health check failed") {
+		t.Errorf("single-error push body should be the verbatim event: %q", pushes[0].Body)
+	}
+}
+
+// After silence + coalesce windows fully elapse, a new error starts a fresh
+// cycle — persistent failures keep re-alerting, just slowly.
+func TestAggregationCycleRestart(t *testing.T) {
+	var mu sync.Mutex
+	pushes := 0
+	bark := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		pushes++
+		mu.Unlock()
+		w.WriteHeader(200)
+	}))
+	defer bark.Close()
+
+	f := &forwarder{
+		barkURL: bark.URL + "/devkey",
+		group:   "Flux",
+		client:  http.DefaultClient,
+		agg:     newAggregator(30*time.Millisecond, 60*time.Millisecond),
 	}
 	ts := httptest.NewServer(f.handler())
 	defer ts.Close()
@@ -212,10 +293,14 @@ func TestDedupWindowExpiry(t *testing.T) {
 	body := `{"involvedObject":{"kind":"HelmRepository","name":"cnpg","namespace":"flux-system"},
 		"severity":"error","message":"EOF","reason":"ReconcilerError"}`
 	http.Post(ts.URL+"/hook", "application/json", strings.NewReader(body))
-	time.Sleep(10 * time.Millisecond)
+	time.Sleep(50 * time.Millisecond) // cycle 1 push fires
+	time.Sleep(50 * time.Millisecond) // silence (60ms) fully elapses
 	http.Post(ts.URL+"/hook", "application/json", strings.NewReader(body))
+	time.Sleep(80 * time.Millisecond) // cycle 2 push fires
 
+	mu.Lock()
+	defer mu.Unlock()
 	if pushes != 2 {
-		t.Errorf("pushes after window expiry = %d, want 2", pushes)
+		t.Errorf("pushes after full cycle restart = %d, want 2", pushes)
 	}
 }

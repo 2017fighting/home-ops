@@ -1,10 +1,13 @@
 ---
-# bark-forwarder: Flux event → Bark JSON rewriter with error dedup.
+# bark-forwarder: Flux event → Bark JSON rewriter with error aggregation.
 # notification-controller POSTs Flux event JSON here (Provider/bark); we
 # re-map message → Bark's title/body/group and POST to the in-cluster Bark
-# service. Repeated error-severity events for the same object+reason within
-# DEDUP_WINDOW (default 5m) are swallowed — router-tunnel flakes make Flux
-# retry 3-5x in ~10s and one push suffices; info events are never deduped.
+# service. Error-severity events coalesce: the first error opens a
+# COALESCE_WINDOW (default 2m) collection timer, then ONE push goes out —
+# verbatim for a single object, or a cross-object summary ("N objects
+# failing" + list + first error) when a router outage makes everything fail
+# together. A DEDUP_WINDOW (default 15m) silence follows before the next
+# cycle. Info events bypass aggregation and push immediately.
 # Replaces the v1 bash polling watcher (configmap.yaml + rbac.yaml, deleted).
 # No RBAC and no ServiceAccount token (automount off). Image built from
 # forwarder/ in this dir; pinned tag, bump per release. BARK_KEY from SOPS.
@@ -31,7 +34,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: forwarder
-          image: ghcr.io/2017fighting/bark-forwarder:v1.1.0
+          image: ghcr.io/2017fighting/bark-forwarder:v1.2.0
           imagePullPolicy: IfNotPresent
           ports:
             - name: http
