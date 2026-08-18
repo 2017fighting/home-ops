@@ -8,6 +8,7 @@ resources:
   - grafana-oauth-secret.sops.yaml
   - vmalertmanager-config.sops.yaml
   - helmrelease.yaml
+  - vmrule-flux.yaml
   - httproute.yaml
   - middleware.yaml
   - traefik-vmpodscrape.yaml

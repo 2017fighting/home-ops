@@ -1,0 +1,41 @@
+---
+# Flux CD resource health alerts (KSM custom-resource-state series, configured
+# on the kube-state-metrics subchart in helmrelease.yaml). Replaces the retired
+# flux-notifier event pipeline: transient router flakes (the EOF/NXDOMAIN
+# bursts) self-heal in <1m and never trip the for: clauses; sustained failures
+# alert once via alertmanager grouping (group_wait 30s, group_interval 5m,
+# repeat 12h) and email on resolve. Suspended objects report status=unknown,
+# deliberately not alerted.
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMRule
+metadata:
+  name: flux
+  namespace: monitoring
+spec:
+  groups:
+    - name: flux
+      rules:
+        - alert: FluxSourceNotReady
+          expr: >-
+            kube_helmrepository_status_condition{condition="Ready",status="false"} == 1 or kube_gitrepository_status_condition{condition="Ready",status="false"} == 1 or kube_ocirepository_status_condition{condition="Ready",status="false"} == 1 or kube_kustomization_status_condition{condition="Ready",status="false"} == 1
+
+
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Flux source {{ $labels.namespace }}/{{ $labels.name }} not ready"
+            description: >-
+              {{ $labels.kind }} {{ $labels.namespace }}/{{ $labels.name }} has been Ready=false for 5m. Check `kubectl -n {{ $labels.namespace }} describe {{ $labels.kind | lower }} {{ $labels.name }}` for the reconcile error.
+
+
+        - alert: FluxHelmReleaseNotReady
+          expr: kube_helmrelease_status_condition{condition="Ready",status="false"} == 1
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "HelmRelease {{ $labels.namespace }}/{{ $labels.name }} not ready"
+            description: >-
+              HelmRelease {{ $labels.namespace }}/{{ $labels.name }} has been Ready=false for 10m. Check `kubectl -n {{ $labels.namespace }} describe helmrelease {{ $labels.name }}` — chart fetch or install failure.
+

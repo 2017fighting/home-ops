@@ -263,6 +263,124 @@ spec:
 
     kube-state-metrics:
       enabled: true
+      # Flux CR metrics via KSM custom-resource-state (chart renders the config
+      # into a ConfigMap, mounts it, and sets --custom-resource-state-config-file).
+      # Emits kube_<crd>_status_condition{condition,status="true|false|unknown"}
+      # per object — the series the FluxSourceNotReady / FluxHelmReleaseNotReady
+      # VMRules alert on. Replaces the flux-notifier event pipeline (retired
+      # 2026-08): alertmanager grouping handles burst/noise suppression.
+      customResourceState:
+        enabled: true
+        config:
+          kind: CustomResourceStateMetrics
+          spec:
+            resources:
+              - groupVersionKind:
+                  group: source.toolkit.fluxcd.io
+                  version: v1
+                  kind: HelmRepository
+                labelsFromPath:
+                  namespace: [metadata, namespace]
+                  name: [metadata, name]
+                metrics:
+                  - name: status_condition
+                    help: Ready condition status of the HelmRepository
+                    each:
+                      type: StateSet
+                      stateSet:
+                        labelName: status
+                        path: [status, conditions]
+                        valueFrom: [status]
+                        list: ["true", "false", "unknown"]
+                        labelsFromPath:
+                          condition: [type]
+              - groupVersionKind:
+                  group: source.toolkit.fluxcd.io
+                  version: v1
+                  kind: GitRepository
+                labelsFromPath:
+                  namespace: [metadata, namespace]
+                  name: [metadata, name]
+                metrics:
+                  - name: status_condition
+                    help: Ready condition status of the GitRepository
+                    each:
+                      type: StateSet
+                      stateSet:
+                        labelName: status
+                        path: [status, conditions]
+                        valueFrom: [status]
+                        list: ["true", "false", "unknown"]
+                        labelsFromPath:
+                          condition: [type]
+              - groupVersionKind:
+                  group: source.toolkit.fluxcd.io
+                  version: v1
+                  kind: OCIRepository
+                labelsFromPath:
+                  namespace: [metadata, namespace]
+                  name: [metadata, name]
+                metrics:
+                  - name: status_condition
+                    help: Ready condition status of the OCIRepository
+                    each:
+                      type: StateSet
+                      stateSet:
+                        labelName: status
+                        path: [status, conditions]
+                        valueFrom: [status]
+                        list: ["true", "false", "unknown"]
+                        labelsFromPath:
+                          condition: [type]
+              - groupVersionKind:
+                  group: kustomize.toolkit.fluxcd.io
+                  version: v1
+                  kind: Kustomization
+                labelsFromPath:
+                  namespace: [metadata, namespace]
+                  name: [metadata, name]
+                metrics:
+                  - name: status_condition
+                    help: Ready condition status of the Kustomization
+                    each:
+                      type: StateSet
+                      stateSet:
+                        labelName: status
+                        path: [status, conditions]
+                        valueFrom: [status]
+                        list: ["true", "false", "unknown"]
+                        labelsFromPath:
+                          condition: [type]
+              - groupVersionKind:
+                  group: helm.toolkit.fluxcd.io
+                  version: v2
+                  kind: HelmRelease
+                labelsFromPath:
+                  namespace: [metadata, namespace]
+                  name: [metadata, name]
+                metrics:
+                  - name: status_condition
+                    help: Ready condition status of the HelmRelease
+                    each:
+                      type: StateSet
+                      stateSet:
+                        labelName: status
+                        path: [status, conditions]
+                        valueFrom: [status]
+                        list: ["true", "false", "unknown"]
+                        labelsFromPath:
+                          condition: [type]
+      rbac:
+        extraRules:
+          - apiGroups: ["source.toolkit.fluxcd.io"]
+            resources: ["helmrepositories", "gitrepositories", "ocirepositories"]
+            verbs: ["list", "watch"]
+          - apiGroups: ["kustomize.toolkit.fluxcd.io"]
+            resources: ["kustomizations"]
+            verbs: ["list", "watch"]
+          - apiGroups: ["helm.toolkit.fluxcd.io"]
+            resources: ["helmreleases"]
+            verbs: ["list", "watch"]
       resources:
         requests:
           cpu: 50m

@@ -1,8 +1,0 @@
----
-resources:
-  - namespace.yaml
-  - secret.sops.yaml
-  - deployment.yaml
-  - provider.yaml
-  - alert-error.yaml
-  - alert-info.yaml
