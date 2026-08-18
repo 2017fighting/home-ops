@@ -4,8 +4,15 @@
 # flux-notifier event pipeline: transient router flakes (the EOF/NXDOMAIN
 # bursts) self-heal in <1m and never trip the for: clauses; sustained failures
 # alert once via alertmanager grouping (group_wait 30s, group_interval 5m,
-# repeat 12h) and email on resolve. Suspended objects report status=unknown,
+# repeat 12h) and email on resolve. Suspended objects report status=Unknown,
 # deliberately not alerted.
+#
+# Series shape (learned by scraping KSM post-deploy, not from docs):
+#   kube_customresource_status_condition{condition="Ready",status="True|False|Unknown",
+#     customresource_group="source.toolkit.fluxcd.io", customresource_kind=...,
+#     name=..., namespace=...} — value 1 on the ACTIVE status, 0 on the others
+#   (metav1.Condition statuses are capitalized; a lowercase StateSet list
+#   matches nothing and every series stays 0 = silent blindness).
 apiVersion: operator.victoriametrics.com/v1beta1
 kind: VMRule
 metadata:
@@ -17,25 +24,25 @@ spec:
       rules:
         - alert: FluxSourceNotReady
           expr: >-
-            kube_helmrepository_status_condition{condition="Ready",status="false"} == 1 or kube_gitrepository_status_condition{condition="Ready",status="false"} == 1 or kube_ocirepository_status_condition{condition="Ready",status="false"} == 1 or kube_kustomization_status_condition{condition="Ready",status="false"} == 1
-
+            kube_customresource_status_condition{condition="Ready",status="False",customresource_kind=~"HelmRepository|GitRepository|OCIRepository|Kustomization"} == 1
 
           for: 5m
           labels:
             severity: warning
           annotations:
-            summary: "Flux source {{ $labels.namespace }}/{{ $labels.name }} not ready"
+            summary: "Flux {{ $labels.customresource_kind }} {{ $labels.namespace }}/{{ $labels.name }} not ready"
             description: >-
-              {{ $labels.namespace }}/{{ $labels.name }} has been Ready=false for 5m. Check `kubectl -n {{ $labels.namespace }} describe <resource> {{ $labels.name }}` for the reconcile error.
-
+              {{ $labels.customresource_kind }} {{ $labels.namespace }}/{{ $labels.name }} has been Ready=False for 5m. Check `kubectl -n {{ $labels.namespace }} describe {{ $labels.customresource_kind }} {{ $labels.name }}` for the reconcile error.
 
         - alert: FluxHelmReleaseNotReady
-          expr: kube_helmrelease_status_condition{condition="Ready",status="false"} == 1
+          expr: >-
+            kube_customresource_status_condition{condition="Ready",status="False",customresource_kind="HelmRelease"} == 1
+
           for: 10m
           labels:
             severity: warning
           annotations:
             summary: "HelmRelease {{ $labels.namespace }}/{{ $labels.name }} not ready"
             description: >-
-              HelmRelease {{ $labels.namespace }}/{{ $labels.name }} has been Ready=false for 10m. Check `kubectl -n {{ $labels.namespace }} describe helmrelease {{ $labels.name }}` — chart fetch or install failure.
+              HelmRelease {{ $labels.namespace }}/{{ $labels.name }} has been Ready=False for 10m. Check `kubectl -n {{ $labels.namespace }} describe helmrelease {{ $labels.name }}` — chart fetch or install failure.
 

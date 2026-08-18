@@ -291,7 +291,7 @@ spec:
                         labelName: status
                         path: [status, conditions]
                         valueFrom: [status]
-                        list: ["true", "false", "unknown"]
+                        list: ["True", "False", "Unknown"]
                         labelsFromPath:
                           condition: [type]
               - groupVersionKind:
@@ -310,7 +310,7 @@ spec:
                         labelName: status
                         path: [status, conditions]
                         valueFrom: [status]
-                        list: ["true", "false", "unknown"]
+                        list: ["True", "False", "Unknown"]
                         labelsFromPath:
                           condition: [type]
               - groupVersionKind:
@@ -329,7 +329,7 @@ spec:
                         labelName: status
                         path: [status, conditions]
                         valueFrom: [status]
-                        list: ["true", "false", "unknown"]
+                        list: ["True", "False", "Unknown"]
                         labelsFromPath:
                           condition: [type]
               - groupVersionKind:
@@ -348,7 +348,7 @@ spec:
                         labelName: status
                         path: [status, conditions]
                         valueFrom: [status]
-                        list: ["true", "false", "unknown"]
+                        list: ["True", "False", "Unknown"]
                         labelsFromPath:
                           condition: [type]
               - groupVersionKind:
@@ -367,7 +367,7 @@ spec:
                         labelName: status
                         path: [status, conditions]
                         valueFrom: [status]
-                        list: ["true", "false", "unknown"]
+                        list: ["True", "False", "Unknown"]
                         labelsFromPath:
                           condition: [type]
       rbac:
