@@ -26,6 +26,7 @@ spec:
           expr: >-
             kube_customresource_status_condition{condition="Ready",status="False",customresource_kind=~"HelmRepository|GitRepository|OCIRepository|Kustomization"} == 1
 
+
           for: 5m
           labels:
             severity: warning
@@ -34,9 +35,11 @@ spec:
             description: >-
               {{ $labels.customresource_kind }} {{ $labels.namespace }}/{{ $labels.name }} has been Ready=False for 5m. Check `kubectl -n {{ $labels.namespace }} describe {{ $labels.customresource_kind }} {{ $labels.name }}` for the reconcile error.
 
+
         - alert: FluxHelmReleaseNotReady
           expr: >-
             kube_customresource_status_condition{condition="Ready",status="False",customresource_kind="HelmRelease"} == 1
+
 
           for: 10m
           labels:
