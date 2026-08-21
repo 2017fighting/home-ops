@@ -1,3 +1,0 @@
-defaultPodOptions:
-  nodeSelector:
-    proxy: "true" # Workload Profile: proxy — egress via the router tunnel (CONTEXT.md)

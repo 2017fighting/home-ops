@@ -20,6 +20,8 @@ spec:
     namespace: flux-system
   values:
     defaultPodOptions:
+      nodeSelector:
+        proxy: "true"
       securityContext:
         runAsUser: 0
         runAsGroup: 0

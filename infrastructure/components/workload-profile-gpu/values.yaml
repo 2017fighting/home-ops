@@ -1,3 +1,0 @@
-defaultPodOptions:
-  nodeSelector:
-    gpu: "true" # Workload Profile: GPU — cp-1, the only GPU node (Tesla P4) (CONTEXT.md)

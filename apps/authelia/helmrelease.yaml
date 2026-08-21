@@ -18,6 +18,8 @@ spec:
     namespace: flux-system
   values:
     defaultPodOptions:
+      nodeSelector:
+        proxy: "true"
       # Don't run as root — Authelia's entrypoint tries to chown /config/* which
       # fails on read-only ConfigMap mounts. The authelia image's default user
       # (uid 1000) can read ConfigMaps just fine.

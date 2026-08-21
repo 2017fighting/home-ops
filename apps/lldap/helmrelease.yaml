@@ -28,6 +28,8 @@ spec:
     namespace: flux-system
   values:
     defaultPodOptions:
+      nodeSelector:
+        proxy: "true"
       securityContext:
         fsGroup: 10001
         fsGroupChangePolicy: OnRootMismatch

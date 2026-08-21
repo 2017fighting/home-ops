@@ -16,8 +16,6 @@ The design language for rebuilding the homelab Kubernetes cluster from bare-meta
 - **no-proxy** — MAC-filtered by the router for direct internet; runs hath / qbittorrent / qbittorrent-private / lancache.
 - **GPU** — (deferred) carries the NVIDIA Tesla P4; emby + immich require it. _Avoid_: "node type," "role" (overloaded with Kubernetes Role).
 
-Implemented as Kustomize components `infrastructure/components/workload-profile-<profile>/` — each app includes one and gets a namespace-local `workload-profile` ConfigMap injected via HelmRelease `spec.valuesFrom` (app-template's `defaultPodOptions`). Apps on other charts and raw CronJobs (glance-k8s, iyuu backup-cronjob) keep inline selectors.
-
 ## Storage
 
 **Hardlink Substrate**: The single shared `data/media` ZFS dataset that qbt + emby + moviepilot + mdcng + iyuu must co-mount so cross-app hardlinks work. Hardlinks cannot cross ZFS datasets, so this dataset is deliberately _not_ split per app. (See ADR-0001.) _Avoid_: "media volume," "media share."

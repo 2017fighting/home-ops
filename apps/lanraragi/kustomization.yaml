@@ -8,7 +8,5 @@ resources:
   - helmrelease.yaml
   - httproute.yaml
 components:
-  # Workload Profile proxy — scheduling via valuesFrom ConfigMap
-  - ../../infrastructure/components/workload-profile-proxy
   # Local authelia-forward-auth Middleware copy (namespace: above fills it).
   - ../../infrastructure/components/authelia-forward-auth

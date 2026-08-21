@@ -46,6 +46,14 @@ spec:
     name: app-template
     namespace: flux-system
   values:
+    defaultPodOptions:
+      nodeSelector:
+        proxy: "false"
+      tolerations:
+        - key: proxy
+          operator: Equal
+          value: "false"
+          effect: NoSchedule
     controllers:
       main:
         annotations:

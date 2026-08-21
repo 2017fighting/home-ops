@@ -2,13 +2,9 @@
 # yaml-language-server: $schema=https://json.schemastore.org/kustomization
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
-namespace: lldap
 resources:
   - namespace.yaml
   - configmap.yaml
   - lldap-secret.sops.yaml
   - helmrelease.yaml
   - httproute.yaml
-components:
-  # Workload Profile proxy — scheduling via valuesFrom ConfigMap
-  - ../../infrastructure/components/workload-profile-proxy

@@ -36,6 +36,8 @@ spec:
     namespace: flux-system
   values:
     defaultPodOptions:
+      nodeSelector:
+        gpu: "true" # cp-1, the only GPU node
       securityContext:
         fsGroup: 1500 # media dataset group; the CSI NFS PVCs (config/cache/fonts) honor fsGroup, so without OnRootMismatch the kubelet recursively chowns them over NFS on every start
         fsGroupChangePolicy: OnRootMismatch # skip the kubelet's recursive group-chown once the root matches — no per-start chown; jellyfin (group 1500) gets group-rw and writes its files as 1000:1500

@@ -7,6 +7,3 @@ resources:
   - namespace.yaml
   - helmrelease.yaml
   - httproute.yaml
-components:
-  # Workload Profile proxy — scheduling via valuesFrom ConfigMap
-  - ../../infrastructure/components/workload-profile-proxy

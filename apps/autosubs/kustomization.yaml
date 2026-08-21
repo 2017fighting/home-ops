@@ -1,7 +1,6 @@
 ---
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
-namespace: autosubs
 resources:
   - namespace.yaml
   - rbac.yaml
@@ -10,6 +9,3 @@ resources:
   - configmap.yaml
   - autosubs-secret.sops.yaml
   - helmrelease.yaml
-components:
-  # Workload Profile proxy — scheduling via valuesFrom ConfigMap
-  - ../../infrastructure/components/workload-profile-proxy
