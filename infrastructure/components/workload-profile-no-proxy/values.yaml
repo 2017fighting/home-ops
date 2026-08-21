@@ -1,0 +1,8 @@
+defaultPodOptions:
+  nodeSelector:
+    proxy: "false" # Workload Profile: no-proxy — MAC-filtered direct internet (CONTEXT.md)
+  tolerations:
+    - key: proxy
+      operator: Equal
+      value: "false"
+      effect: NoSchedule

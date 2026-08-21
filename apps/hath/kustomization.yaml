@@ -2,6 +2,7 @@
 # yaml-language-server: $schema=https://json.schemastore.org/kustomization
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
+namespace: hath
 resources:
   - namespace.yaml
   - configmap.yaml
@@ -10,3 +11,6 @@ resources:
   - cache-pvc.yaml
   - vmpodscrape.yaml
   - vmrule.yaml
+components:
+  # Workload Profile no-proxy — scheduling via valuesFrom ConfigMap
+  - ../../infrastructure/components/workload-profile-no-proxy

@@ -2,6 +2,7 @@
 # yaml-language-server: $schema=https://json.schemastore.org/kustomization
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
+namespace: jellyfin
 resources:
   - namespace.yaml
   - media-pvc.yaml
@@ -9,3 +10,6 @@ resources:
   - jellyfin-secret.sops.yaml
   - helmrelease.yaml
   - httproute.yaml
+components:
+  # Workload Profile gpu — scheduling via valuesFrom ConfigMap
+  - ../../infrastructure/components/workload-profile-gpu

@@ -26,8 +26,6 @@ spec:
   values:
     defaultPodOptions:
       automountServiceAccountToken: true
-      nodeSelector:
-        proxy: "true"
       securityContext:
         runAsUser: 1000 # match media dataset owner (hardlink substrate)
         runAsGroup: 1500 # match media dataset group

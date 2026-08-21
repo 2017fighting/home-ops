@@ -29,9 +29,6 @@ spec:
     name: app-template
     namespace: flux-system
   values:
-    defaultPodOptions:
-      nodeSelector:
-        gpu: "true" # cp-1; ML needs the P4
     controllers:
       main:
         annotations:

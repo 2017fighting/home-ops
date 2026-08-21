@@ -27,9 +27,6 @@ spec:
     name: app-template
     namespace: flux-system
   values:
-    defaultPodOptions:
-      nodeSelector:
-        proxy: "true"
     controllers:
       main:
         annotations:

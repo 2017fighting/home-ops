@@ -8,3 +8,7 @@ resources:
   - glance-helmrelease.yaml
   - glance-k8s-helmrelease.yaml
   - httproute.yaml
+namespace: glance
+components:
+  # Workload Profile proxy — scheduling via valuesFrom ConfigMap
+  - ../../infrastructure/components/workload-profile-proxy
