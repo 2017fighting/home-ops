@@ -1,0 +1,41 @@
+---
+# VolumeAttachment failure alerts (built-in KSM series, no customResourceState
+# needed). Backstop for the truenas-csi auth-session blind spot (2026-08-21):
+# the TrueNAS middleware API session died mid-WebSocket, so `TrueNAS ping
+# successful` kept logging, liveness stayed green, and every ControllerPublish-
+# Volume returned ENOTAUTHENTICATED — while pods hung ContainerCreating for 25h
+# with zero alerts. Existing mounts never hit the API, so the failure is only
+# visible on NEW attaches, exactly what this series captures.
+#
+# Series (verified live in VMSingle before writing this rule — per repo
+# convention, series shape is learned from the cluster, not docs):
+#   kube_volumeattachment_status_attached{volumeattachment=<csi-hash>} — 1=attached, 0=pending
+#   kube_volumeattachment_spec_source_persistentvolume{volumeattachment, volumename}
+#
+# The VA name is a hash; group_left-joining in the PV name makes the email
+# actionable (plain `and on()` would drop volumename from the result labels —
+# verified against the live incident window in VMSingle).
+# Normal attach completes in <1m, so for: 15m is generous; alertmanager
+# grouping (group_interval 5m, repeat 12h) keeps it to one email.
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMRule
+metadata:
+  name: volumeattachment
+  namespace: monitoring
+spec:
+  groups:
+    - name: volumeattachment
+      rules:
+        - alert: VolumeAttachmentStuck
+          expr: >-
+            (kube_volumeattachment_status_attached == 0) * on (volumeattachment) group_left (volumename) kube_volumeattachment_spec_source_persistentvolume
+
+
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "VolumeAttachment stuck unattached for {{ $labels.volumeattachment }}"
+            description: >-
+              Volume {{ $labels.volumename }} has failed to attach for 15m. Check `kubectl describe volumeattachment {{ $labels.volumeattachment }}` and the CSI controller logs for ENOTAUTHENTICATED (truenas-csi auth-session expiry — restart the controller pod) or multi-attach conflicts.
+

@@ -9,6 +9,7 @@ resources:
   - vmalertmanager-config.sops.yaml
   - helmrelease.yaml
   - vmrule-flux.yaml
+  - vmrule-volumeattachment.yaml
   - httproute.yaml
   - middleware.yaml
   - traefik-vmpodscrape.yaml
