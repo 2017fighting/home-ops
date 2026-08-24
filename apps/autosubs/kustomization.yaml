@@ -9,3 +9,6 @@ resources:
   - configmap.yaml
   - autosubs-secret.sops.yaml
   - helmrelease.yaml
+components:
+  # Workload Profile proxy — scheduling injected via patch component
+  - ../../infrastructure/components/workload-profile-proxy
