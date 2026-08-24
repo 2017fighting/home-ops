@@ -1,0 +1,30 @@
+---
+# Kustomize component: Workload Profile "no-proxy" (CONTEXT.md).
+#
+# Same design as workload-profile-proxy (see its header): strategic-merge
+# patch into spec.values.defaultPodOptions; siblings preserved; the
+# tolerations list is owned by this component (SM list semantics = replace).
+#
+# Usage — in the app's kustomization.yaml:
+#   components:
+#     - ../../infrastructure/components/workload-profile-no-proxy
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+patches:
+  - target:
+      kind: HelmRelease
+    patch: |-
+      apiVersion: helm.toolkit.fluxcd.io/v2
+      kind: HelmRelease
+      metadata:
+        name: workload-profile-patch-target
+      spec:
+        values:
+          defaultPodOptions:
+            nodeSelector:
+              proxy: "false"
+            tolerations:
+              - key: proxy
+                operator: Equal
+                value: "false"
+                effect: NoSchedule
