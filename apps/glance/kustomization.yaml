@@ -6,5 +6,4 @@ resources:
   - namespace.yaml
   - configmap.yaml
   - glance-helmrelease.yaml
-  - glance-k8s-helmrelease.yaml
   - httproute.yaml

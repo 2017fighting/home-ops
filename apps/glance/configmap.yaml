@@ -39,12 +39,3 @@ data:
             - type: search
               search-engine: google
               autofocus: true
-
-            - type: extension
-              url: http://glance-k8s/extension/apps
-              allow-potentially-dangerous-html: true
-              cache: 1s
-
-              parameters:
-                show-if: |
-                  namespace not in ["kube-system", "kube-node-lease", "kube-public", "flux-system", "cert-manager", "database", "gpu-operator", "networking", "storage", "truenas-csi", "harbor", "dls", "drawio"]
