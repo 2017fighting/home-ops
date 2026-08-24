@@ -15,7 +15,8 @@ The design language for rebuilding the homelab Kubernetes cluster from bare-meta
 - **proxy** — egress via the router's transparent tunnel (192.168.9.1); runs the general app catalog. (squid was planned, then dropped 2026-07-09 — never deployed.)
 - **no-proxy** — MAC-filtered by the router for direct internet; runs hath / qbittorrent / qbittorrent-private / lancache.
 - **GPU** — (deferred) carries the NVIDIA Tesla P4; emby + immich require it. _Avoid_: "node type," "role" (overloaded with Kubernetes Role).
-  - Implementation: three Kustomize components `infrastructure/components/workload-profile-*` patch `spec.values.defaultPodOptions` directly (no ConfigMap / kustomization `namespace:` — kept SOPS-compatible after the 2026-08-21 incident; see spec 2026-08-22).
+
+Implementation: three Kustomize components `infrastructure/components/workload-profile-*` patch `spec.values.defaultPodOptions` directly (no ConfigMap / kustomization `namespace:` — kept SOPS-compatible after the 2026-08-21 incident; see spec 2026-08-22).
 
 ## Storage
 
