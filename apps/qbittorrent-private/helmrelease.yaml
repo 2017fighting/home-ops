@@ -22,13 +22,6 @@ spec:
   values:
     defaultPodOptions:
       hostNetwork: true
-      nodeSelector:
-        proxy: "false"
-      tolerations:
-        - key: proxy
-          operator: Equal
-          value: "false"
-          effect: NoSchedule
     controllers:
       main:
         annotations:

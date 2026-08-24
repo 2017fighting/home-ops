@@ -9,3 +9,6 @@ resources:
   - jellyfin-secret.sops.yaml
   - helmrelease.yaml
   - httproute.yaml
+components:
+  # Workload Profile GPU — scheduling injected via patch component
+  - ../../infrastructure/components/workload-profile-gpu
