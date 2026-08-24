@@ -21,7 +21,6 @@ spec:
     name: app-template
     namespace: flux-system
   values:
-    defaultPodOptions:
     controllers:
       whoami:
         annotations:

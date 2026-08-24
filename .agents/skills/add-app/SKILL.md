@@ -24,7 +24,7 @@ Ask the user (AskUserQuestion) for anything not already given:
 1. **App name** — becomes the namespace, release name, service name, and `<app>.example.com`.
 2. **Image** repository + tag — pull the current tag from upstream's release page; **do not copy a tag from memory**.
 3. **Port** the app listens on, and the **hostname** (→ HTTPRoute). Whether it needs SSO (→ authelia forward-auth; copy `apps/mdcng/httproute.yaml` for the filter).
-4. **nodeSelector profile** — `proxy` (default, most apps, egress via squid), `gpu` (Tesla P4 on cp-1; jellyfin/immich), or `no-proxy` (direct internet, MAC-filtered; hath/qbittorrent). See `CONTEXT.md` → Workload Profile.
+4. **Workload Profile** — `proxy` (default, most apps, egress via the router tunnel), `gpu` (Tesla P4 on cp-1; jellyfin/immich), or `no-proxy` (direct internet, MAC-filtered; hath/qbittorrent). See `CONTEXT.md` → Workload Profile. Expressed as one `components:` line in kustomization.yaml (Step 2) — do **not** put nodeSelector/tolerations inline in the HelmRelease; the component patch owns `spec.values.defaultPodOptions`.
 5. **State** — does it store data? Which volumes, sizes, and storageClass (`truenas-nfs-retain` for per-app state; static NFS `media` PV for the hardlink substrate).
 6. **Database** — CNPG postgres? If so, it needs a `Database` CR in `infrastructure/database/cnpg-cluster/` (see the moviepilot/openlist migration memories) → `dependsOn: infra-database-cluster`.
 7. **Secrets** — which env vars are secret (→ SOPS `<app>-secret.sops.yaml`) vs non-secret (→ `<app>-env` ConfigMap). Get exact env var names from upstream — never guess.
@@ -74,6 +74,10 @@ resources:
   - <app>-secret.sops.yaml # only if secrets
   - helmrelease.yaml
   - httproute.yaml # only if ingress
+components:
+  # Workload Profile <proxy|no-proxy|gpu> — scheduling injected via patch component.
+  # NEVER add `namespace:` to this file (breaks SOPS decryption — 2026-08-21 incident).
+  - ../../infrastructure/components/workload-profile-<proxy|no-proxy|gpu>
 ```
 
 ### helmrelease.yaml
@@ -100,10 +104,9 @@ spec:
         name: app-template
         namespace: flux-system
   values:
-    defaultPodOptions:
-      nodeSelector:
-        proxy: "true" # or gpu: "true" / no-proxy: "true"
-        priority: "normal"
+    # NO defaultPodOptions.nodeSelector here — the workload-profile component
+    # (kustomization.yaml components:) injects it. Other defaultPodOptions keys
+    # (securityContext, hostNetwork, …) go here if needed.
     controllers:
       main:
         annotations:
@@ -346,6 +349,9 @@ Add the `decryption: sops` block **iff** the app dir contains a `*.sops.yaml`. W
 ```bash
 prettier --check apps/<app>                          # repo formatter; --write to fix
 kustomize build apps/<app> >/dev/null                # must render cleanly
+# component injected the profile (use python yaml — the kislyuk yq wrapper chokes
+# on multi-doc output; see plan 2026-08-22 errata):
+kubectl kustomize apps/<app> | python3 -c "import sys,yaml; hrs=[d for d in yaml.safe_load_all(sys.stdin) if isinstance(d,dict) and d.get('kind')=='HelmRelease']; assert hrs and hrs[0]['spec']['values']['defaultPodOptions']['nodeSelector'], 'profile not injected'"
 flux build kustomization <app> --path apps/<app>     # if flux CLI available
 sops -d apps/<app>/<app>-secret.sops.yaml >/dev/null # if secrets
 ```
@@ -370,4 +376,4 @@ Show the user the created files and the `main.yaml` hunk, and get confirmation b
 - **Guessing SOPS/env field names** — a wrong key renders empty with no error. Get exact names from upstream or leave `<FIXME: field name>` placeholders and flag them.
 - **Adding `readOnlyRootFilesystem: true` without a tmpfs** — apps that write `/tmp` crash.
 - **Forgetting `reloader.stakater.com/auto: "true"`** — config/secret changes won't restart the pod.
-- **Wrong nodeSelector profile** — proxy apps on a no-proxy node (or vice-versa) break egress / the MAC-filter. Check `CONTEXT.md` → Workload Profile.
+- **Wrong Workload Profile** — proxy apps on a no-proxy node (or vice-versa) break egress / the MAC-filter. The profile lives in ONE place: the `components:` line in kustomization.yaml. Check `CONTEXT.md` → Workload Profile.

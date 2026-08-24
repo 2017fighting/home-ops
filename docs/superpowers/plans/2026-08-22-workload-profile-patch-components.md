@@ -10,7 +10,7 @@
 
 ## Global Constraints
 
-- **绝不**给任何 `apps/*/kustomization.yaml` 新增 `namespace:` 字段;**绝不**改动任何 `*.sops.yaml`(2026-08-21 事故:两者组合破坏解密)。lanraragi/mdcng **既有**的 `namespace:` 不动(它们无 sops 文件,是 authelia-forward-auth 组件所需)。
+- **绝不**给任何 `apps/*/kustomization.yaml` 新增 `namespace:` 字段;**绝不**改动任何 `*.sops.yaml`(2026-08-21 事故:两者组合破坏解密)。**既有** `namespace:` 的四个 app——lanraragi/mdcng/syncthing/neokikoeru(勘误:初版只列了前两个)——不动,它们均无 sops 文件。
 - 本 repo 的 YAML formatter 是 **prettier**(`prettier --write .`),不是 yamlfmt;保留文件头 `---`。
 - Commit message 尾部加 HAPI 署名(见既有 git log)。
 - app-template HelmRelease 的 values 顺序:`defaultPodOptions` → `controllers` → …(`.agents/instructions/sorting.instructions.md`)。
@@ -390,6 +390,8 @@ grep -q 'workload-profile-proxy' apps/outline/kustomization.yaml || echo "MISSIN
 
 - [ ] **Step 3: 全量本地构建断言**
 
+> **勘误(执行后补记,2026-08-24)**:本 plan 的 yq 断言写法在本机的 kislyuk yq(jq wrapper)上**对所有 app 假失败**——`.[]` 会按文档迭代映射值, `select(.kind==…)` 因而对字符串元素报 `Cannot index string`。修正后的可用写法是按文档流过滤:`yq 'select(.kind == "HelmRelease") | …'`(实测 sops 与非 sops 构建均通过);或直接用 python `yaml.safe_load_all` 断言(执行时实际采用)。下文同类 yq 命令同此勘误。
+
 ```bash
 cd /home/zhao/clone/home-ops
 for app in authelia bark gitea glance hapi-hub iyuu lanraragi lldap mdcng moviepilot neokikoeru openlist outline peerbanhelper speedtest syncthing vaultwarden whoami; do
@@ -434,7 +436,8 @@ tolerations:
 
 ```bash
 grep -rn 'proxy: "false"' apps/hath apps/lancache apps/qbittorrent-private --include='*.yaml'
-# Expected: 无输出(iyuu cronjob 用的是 proxy true,不受影响)
+# Expected: 无输出(勘误:iyuu cronjob 实际用的是 proxy "false" no-proxy 内联,
+# 但 grep 范围限定在三个 no-proxy 目录所以断言不受影响;iyuu CronJob 本就按设计保留内联)
 ```
 
 - [ ] **Step 2: gpu 两家删内联 nodeSelector**

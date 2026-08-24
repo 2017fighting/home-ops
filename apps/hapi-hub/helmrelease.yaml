@@ -1,3 +1,4 @@
+---
 # yaml-language-server: $schema=https://raw.githubusercontent.com/bjw-s-labs/helm-charts/main/charts/other/app-template/schemas/helmrelease-helm-v2.schema.json
 # Wave 2 migration from homelab-ops/apps/hapi-hub. Self-hosted hub (user's app).
 # Image ghcr.io/2017fighting/hapi-hub -> Harbor `ghcr` proxy. Pinned to the `-pg`

@@ -1,7 +1,6 @@
 # Flux → Bark notifier v2: notification-controller + canary + forwarder
 
-**Date:** 2026-08-16 **Status:** Approved (design) — pending implementation plan
-**Scope:** rework `infrastructure/flux-notifier/` (delete polling script + RBAC; add Provider/Alerts + Go forwarder Deployment), new `infrastructure/flux-notifier/canary/` Kustomization dir, edits in `clusters/home/main.yaml`. Supersedes `2026-07-21-flux-bark-notifier-design.md`.
+**Date:** 2026-08-16 **Status:** Approved (design) — pending implementation plan **Scope:** rework `infrastructure/flux-notifier/` (delete polling script + RBAC; add Provider/Alerts + Go forwarder Deployment), new `infrastructure/flux-notifier/canary/` Kustomization dir, edits in `clusters/home/main.yaml`. Supersedes `2026-07-21-flux-bark-notifier-design.md`.
 
 ## Goal
 
@@ -13,14 +12,14 @@ Same user-facing behavior as v1, on an event-driven architecture:
 
 ## What changes vs v1 (summary)
 
-|                     | v1 (current)                          | v2 (this design)                                            |
-| ------------------- | ------------------------------------- | ----------------------------------------------------------- |
-| Trigger             | 45s poll loop in bash                 | Flux events via notification-controller (already running)   |
-| Aggregation         | in-memory count of Ks+HR Ready        | `dependsOn` graph → canary Kustomization                    |
-| Success push        | after all Ready at new sha            | canary `Applied revision` event                             |
-| Failure push        | 15-min stuck warning (single summary) | immediate error events (per failing object)                 |
-| Custom code         | 110-line bash + Deployment + RBAC     | ~40-line stateless Go forwarder + Deployment (no RBAC)      |
-| API server load     | 2–3 list calls per 45s                | none (event push)                                           |
+|                 | v1 (current)                          | v2 (this design)                                          |
+| --------------- | ------------------------------------- | --------------------------------------------------------- |
+| Trigger         | 45s poll loop in bash                 | Flux events via notification-controller (already running) |
+| Aggregation     | in-memory count of Ks+HR Ready        | `dependsOn` graph → canary Kustomization                  |
+| Success push    | after all Ready at new sha            | canary `Applied revision` event                           |
+| Failure push    | 15-min stuck warning (single summary) | immediate error events (per failing object)               |
+| Custom code     | 110-line bash + Deployment + RBAC     | ~40-line stateless Go forwarder + Deployment (no RBAC)    |
+| API server load | 2–3 list calls per 45s                | none (event push)                                         |
 
 ## Verified facts (measured, not assumed)
 
@@ -57,7 +56,7 @@ New `flux-canary` Kustomization — an empty-dir Kustomization (kustomization.ya
 
 - All deps Ready at revision X → canary reconciles → emits `Applied revision: refs/heads/main@sha1:X`. That single event **is** "cluster converged on X". No counting, no state.
 - The forwarder stays a pure stateless formatter.
-- Failure path is covered by the error Alert regardless of the canary (a stuck dependency leaves the canary `DependencyNotReady`; the *failing* dependency emits its own error event immediately).
+- Failure path is covered by the error Alert regardless of the canary (a stuck dependency leaves the canary `DependencyNotReady`; the _failing_ dependency emits its own error event immediately).
 - Maintenance rule: every new Kustomization registered in `main.yaml` gets one line in the canary's `dependsOn`. Forgetting a line degrades gracefully — the push may arrive before that one straggler finishes; failures still alert immediately. The list is declarative and diff-reviewable.
 
 ### Alert 1 — error (immediate failure alerts)
@@ -88,9 +87,7 @@ Existing SOPS secret `flux-notifier` (BARK_KEY) is reused as-is; it moves from w
 
 ## Repo changes
 
-**Delete:** `configmap.yaml` (bash script), `rbac.yaml` (SA + ClusterRole + Binding), old `deployment.yaml` shape.
-**Rewrite:** `deployment.yaml` (forwarder + Service), `kustomization.yaml` (new resource list).
-**Add:** `provider.yaml`, `alert-error.yaml`, `alert-info.yaml`, `forwarder/` (Go source + Dockerfile), `canary/` (kustomization.yaml with empty resources), main.yaml entry for the `flux-canary` Kustomization (with the full dependsOn list).
+**Delete:** `configmap.yaml` (bash script), `rbac.yaml` (SA + ClusterRole + Binding), old `deployment.yaml` shape. **Rewrite:** `deployment.yaml` (forwarder + Service), `kustomization.yaml` (new resource list). **Add:** `provider.yaml`, `alert-error.yaml`, `alert-info.yaml`, `forwarder/` (Go source + Dockerfile), `canary/` (kustomization.yaml with empty resources), main.yaml entry for the `flux-canary` Kustomization (with the full dependsOn list).
 
 Namespace `flux-notifier` is kept (no namespace churn).
 
@@ -120,20 +117,7 @@ Namespace `flux-notifier` is kept (no namespace churn).
 
 ## Post-review corrections (2026-08-17)
 
-Final whole-branch review (verified against kustomize-controller v1.9.4 and
-notification-controller v1.9.3 source + live events) corrected two premises:
+Final whole-branch review (verified against kustomize-controller v1.9.4 and notification-controller v1.9.3 source + live events) corrected two premises:
 
-1. **No "Applied revision" event exists.** That string is the Ready
-   *condition* message. The success *event* is `Reconciliation finished in
-   <dur>, next run in <interval>` (reason `ReconciliationSucceeded`,
-   severity info); the revision rides in event metadata
-   (`kustomize.toolkit.fluxcd.io/revision`). Fixes: Alert inclusionList
-   matches `^Reconciliation finished` + `^Dependencies do not meet` (the
-   latter restores v1's stuck-warning semantics); canary interval 8760h so
-   periodic no-change reconciles don't spam; forwarder parses the metadata
-   revision (image v1.0.1).
-2. **`namespace: "*"` in eventSources matches nothing** — namespace matching
-   is a literal compare; the wildcard is name-only. Fix: the error Alert
-   enumerates all 36 HelmRelease namespaces explicitly; also added
-   HelmRepository/OCIRepository sources in flux-system (Harbor-cert-expiry
-   class failures).
+1. **No "Applied revision" event exists.** That string is the Ready _condition_ message. The success _event_ is `Reconciliation finished in <dur>, next run in <interval>` (reason `ReconciliationSucceeded`, severity info); the revision rides in event metadata (`kustomize.toolkit.fluxcd.io/revision`). Fixes: Alert inclusionList matches `^Reconciliation finished` + `^Dependencies do not meet` (the latter restores v1's stuck-warning semantics); canary interval 8760h so periodic no-change reconciles don't spam; forwarder parses the metadata revision (image v1.0.1).
+2. **`namespace: "*"` in eventSources matches nothing** — namespace matching is a literal compare; the wildcard is name-only. Fix: the error Alert enumerates all 36 HelmRelease namespaces explicitly; also added HelmRepository/OCIRepository sources in flux-system (Harbor-cert-expiry class failures).

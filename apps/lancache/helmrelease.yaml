@@ -46,7 +46,6 @@ spec:
     name: app-template
     namespace: flux-system
   values:
-    defaultPodOptions:
     controllers:
       main:
         annotations:

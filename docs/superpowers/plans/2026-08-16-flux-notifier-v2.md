@@ -28,11 +28,13 @@
 ### Task 1: Branch + Go forwarder with tests
 
 **Files:**
+
 - Create: `infrastructure/flux-notifier/forwarder/go.mod`
 - Create: `infrastructure/flux-notifier/forwarder/main.go`
 - Create: `infrastructure/flux-notifier/forwarder/main_test.go`
 
 **Interfaces:**
+
 - Consumes: nothing (first task).
 - Produces: `func fluxToBark(ev fluxEvent, group string) barkPush` and `type forwarder struct` with `handler() http.Handler` — later tasks build the image from this exact code. Tests are the offline contract for the JSON mapping.
 
@@ -157,8 +159,7 @@ func TestHandlerRejectsBarkFailure(t *testing.T) {
 
 - [ ] **Step 4: Run test to verify it fails**
 
-Run: `cd infrastructure/flux-notifier/forwarder && go test ./...`
-Expected: FAIL — `undefined: fluxEvent` / `undefined: forwarder` (build error).
+Run: `cd infrastructure/flux-notifier/forwarder && go test ./...` Expected: FAIL — `undefined: fluxEvent` / `undefined: forwarder` (build error).
 
 - [ ] **Step 5: Write minimal implementation**
 
@@ -283,8 +284,7 @@ func envOr(k, def string) string {
 
 - [ ] **Step 6: Run test to verify it passes**
 
-Run: `cd infrastructure/flux-notifier/forwarder && go test ./...`
-Expected: `ok github.com/2017fighting/bark-forwarder` — all 4 tests PASS.
+Run: `cd infrastructure/flux-notifier/forwarder && go test ./...` Expected: `ok github.com/2017fighting/bark-forwarder` — all 4 tests PASS.
 
 - [ ] **Step 7: Commit**
 
@@ -298,9 +298,11 @@ git commit -m "feat(flux-notifier): bark-forwarder — stateless Flux event → 
 ### Task 2: Dockerfile + local build + push to GHCR
 
 **Files:**
+
 - Create: `infrastructure/flux-notifier/forwarder/Dockerfile`
 
 **Interfaces:**
+
 - Consumes: Task 1's `main.go` (module `github.com/2017fighting/bark-forwarder`).
 - Produces: image `ghcr.io/2017fighting/bark-forwarder:v1.0.0` in GHCR (public) — Task 3's Deployment references this exact tag.
 
@@ -376,6 +378,7 @@ git commit -m "build(flux-notifier): distroless Dockerfile for bark-forwarder"
 ### Task 3: Rework flux-notifier manifests (delete v1, add v2)
 
 **Files:**
+
 - Delete: `infrastructure/flux-notifier/configmap.yaml`, `infrastructure/flux-notifier/rbac.yaml`
 - Rewrite: `infrastructure/flux-notifier/deployment.yaml` (forwarder Deployment + Service)
 - Create: `infrastructure/flux-notifier/provider.yaml`
@@ -385,6 +388,7 @@ git commit -m "build(flux-notifier): distroless Dockerfile for bark-forwarder"
 - Unchanged: `namespace.yaml`, `secret.sops.yaml` (BARK_KEY reused as-is)
 
 **Interfaces:**
+
 - Consumes: image `ghcr.io/2017fighting/bark-forwarder:v1.0.0` (Task 2); existing Secret `flux-notifier` key `BARK_KEY`.
 - Produces: Service `bark-forwarder` port `http` 8080 in ns `flux-notifier`; Provider `bark` (same ns) at `http://bark-forwarder.flux-notifier.svc.cluster.local:8080/hook`; Alerts `flux-error` / `flux-converged` referencing `providerRef: bark`. Task 4's info Alert references Kustomization `flux-canary` by name.
 
@@ -589,10 +593,12 @@ git commit -m "feat(flux-notifier): v2 manifests — Provider/Alerts + forwarder
 ### Task 4: flux-canary Kustomization + main.yaml registration
 
 **Files:**
+
 - Create: `infrastructure/flux-notifier/canary/kustomization.yaml`
 - Modify: `clusters/home/main.yaml` (append one Kustomization doc at the end)
 
 **Interfaces:**
+
 - Consumes: nothing from Tasks 1–3 (pure Flux wiring), but the Alert `flux-converged` (Task 3) references the name `flux-canary` — this task creates it.
 - Produces: Kustomization `flux-canary` (ns `flux-system`) whose `Applied revision` events are the converged signal.
 
@@ -731,6 +737,7 @@ git commit -m "feat(flux-notifier): flux-canary Ks — dependsOn all siblings; A
 **Files:** none (operations only)
 
 **Interfaces:**
+
 - Consumes: branch `feat/flux-notifier-v2` with Tasks 1–4 committed; image already in GHCR (Task 2).
 - Produces: live v2 notifier; verified ✅ push; clean v1 teardown.
 
