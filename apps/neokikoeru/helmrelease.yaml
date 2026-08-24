@@ -40,8 +40,6 @@ spec:
     namespace: flux-system
   values:
     defaultPodOptions:
-      nodeSelector:
-        proxy: "true"
     controllers:
       main:
         annotations:

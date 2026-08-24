@@ -10,3 +10,5 @@ resources:
 components:
   # Local authelia-forward-auth Middleware copy (namespace: above fills it).
   - ../../infrastructure/components/authelia-forward-auth
+  # Workload Profile proxy — scheduling injected via patch component
+  - ../../infrastructure/components/workload-profile-proxy

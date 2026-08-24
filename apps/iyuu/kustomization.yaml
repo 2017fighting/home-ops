@@ -7,3 +7,6 @@ resources:
   - httproute.yaml
   - qbt-config-pvc.yaml
   - backup-cronjob.yaml
+components:
+  # Workload Profile proxy — scheduling injected via patch component
+  - ../../infrastructure/components/workload-profile-proxy
