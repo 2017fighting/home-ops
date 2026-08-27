@@ -1,0 +1,49 @@
+---
+# App Registry (CONTEXT.md): every registered app is ONE input row; the
+# shared template below owns all reconciliation constants + SOPS config.
+# Adding an app = adding a row here (see add-app skill). Rows are
+# alphabetical; topology lives ONLY in deps (no profile grouping).
+#
+# Rendered by flux-operator (ResourceSet is operator-reconciled — no
+# FluxInstance change). Adoption model: rendered Kustomizations reuse the
+# names/namespaces of the hand-written blocks being retired from
+# clusters/home/main.yaml, so the cutover is adopt-then-prune in paired
+# commits (spec: docs/superpowers/specs/2026-08-27-app-registry-resourceset-design.md).
+#
+# decryption renders UNCONDITIONALLY: a no-op for apps with no *.sops.yaml
+# (nothing matches => nothing decrypted), and it makes the "row forgot the
+# sops flag" failure mode unrepresentable. Every app requires the shared
+# flux-system/sops-age Secret to exist.
+apiVersion: fluxcd.controlplane.io/v1
+kind: ResourceSet
+metadata:
+  name: app-registry
+  namespace: flux-system
+spec:
+  inputs:
+    # canary row — stateless, single dep; the fleet joins in Commit C
+    - name: whoami
+      path: apps/whoami
+      deps:
+        - name: traefik
+  resources:
+    - apiVersion: kustomize.toolkit.fluxcd.io/v1
+      kind: Kustomization
+      metadata:
+        name: << inputs.name >>
+        namespace: flux-system
+      spec:
+        path: ./<< inputs.path >>
+        sourceRef:
+          kind: GitRepository
+          name: flux-system
+        interval: 1h
+        retryInterval: 10s
+        timeout: 5m
+        prune: true
+        wait: true
+        dependsOn: << inputs.deps | toJson >>
+        decryption:
+          provider: sops
+          secretRef:
+            name: sops-age
