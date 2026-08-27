@@ -18,6 +18,12 @@ The design language for rebuilding the homelab Kubernetes cluster from bare-meta
 
 Implementation: three Kustomize components `infrastructure/components/workload-profile-*` patch `spec.values.defaultPodOptions` directly (no ConfigMap / kustomization `namespace:` — kept SOPS-compatible after the 2026-08-21 incident; see spec 2026-08-22).
 
+## GitOps registration
+
+**App Registry**: The single list of registered apps — one row of facts per app (name, path, deps) — from which every app Kustomization is rendered through one shared reconciliation template. The registration interface for `apps/*`: adding an app means adding a row. _Avoid_: "app list," "kustomization index"; and calling `main.yaml` the app registry — after the split it is the infra pivot only (infra Kustomizations + topology diagram), untouched by app adds.
+
+Implementation: `clusters/home/app-registry.yaml` — a flux-operator ResourceSet whose `inputs` are the rows; decryption is configured unconditionally in the template (a no-op for apps with no SOPS files).
+
 ## Storage
 
 **Hardlink Substrate**: The single shared `data/media` ZFS dataset that qbt + emby + moviepilot + mdcng + iyuu must co-mount so cross-app hardlinks work. Hardlinks cannot cross ZFS datasets, so this dataset is deliberately _not_ split per app. (See ADR-0001.) _Avoid_: "media volume," "media share."
