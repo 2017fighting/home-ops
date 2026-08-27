@@ -120,6 +120,14 @@ spec:
 - **Commit D(收尾)**:main.yaml 删 24 个 app 块 + 头部注释改写(infra pivot,指向 registry);**同 commit 更新文档**:add-app skill(注册步骤改为"加一行")、CLAUDE.md repo layout 行、sorting.instructions.md 的 Flux Kustomization 节(改为 registry 行序惯例)。CONTEXT.md 词条已提前落(2026-08-27)。
 - **验证 D**:root sync 后 `flux get kustomizations` 全 Ready;25 个 KS 一个不少;grep sops = 0;`wc -l clusters/home/main.yaml` ≈ 480。
 
+## 实测勘误(2026-08-27,金丝雀 B 轮)
+
+1. **主路径被证伪**:operator 收养确实抹掉了 root 的归属标签,但 root prune 是 **inventory 驱动**的 —— 不看标签,只看「旧 inventory 有、新 build 没有」。whoami KS 在 B 被删,finalizer 清掉其应用资源(namespace 幸存:它带着 `kustomize.toolkit.fluxcd.io/prune: disabled` 标签 —— 同一机制在删除路径生效的直接证据)。
+2. **fallback 注解升级为主机制**:模板给每个渲染 KS 盖 `kustomize.toolkit.fluxcd.io/prune: disabled`,pruner 删前检查活对象上的 marker。代价:从 registry 删行不再自动 GC —— 手动 `flux delete kustomization <app> -n flux-system`(已记入文件头 runbook)。
+3. **operator 不自愈**:无 spec 变更时,被外部删除的渲染对象不会重建。补 `fluxcd.controlplane.io/reconcileEvery: "5m"` 周期重渲染。
+4. **二轮金丝雀 = speedtest**:whoami 已被移出 root inventory,无法再复现「prune 遇到带 marker 的活对象」;speedtest 仍在 inventory 中,是 D 阶段场景的真实预演。
+5. **C..D 窗口的 tick 风险**:root 每小时 tick 重应用块版本可能瞬时抹掉注解,operator ≤5m 内恢复。D 推送前必须现场复核注解存在,且 C..D 窗口保持分钟级。
+
 ## 风险与回滚
 
 - **prune/finalizer 级联**是唯一严重风险,已由 adopt-then-prune + 金丝雀 + fallback 注解三层覆盖;金丝雀选 **whoami**(无状态、无 SOPS、单依赖)—— 最坏情况是一次 pod 重启,而它实证回答"标签是否被抹掉"这个全批量依赖的问题。(评审时初选 openlist 以覆盖 sops+双依赖路径;后修正:sops 路径在批量 C 的 grep=0 检查里对全部 20 个 app 验证,金丝雀应专注唯一真正的未知数。)

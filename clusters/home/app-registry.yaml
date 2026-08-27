@@ -5,23 +5,47 @@
 # alphabetical; topology lives ONLY in deps (no profile grouping).
 #
 # Rendered by flux-operator (ResourceSet is operator-reconciled — no
-# FluxInstance change). Adoption model: rendered Kustomizations reuse the
-# names/namespaces of the hand-written blocks being retired from
-# clusters/home/main.yaml, so the cutover is adopt-then-prune in paired
-# commits (spec: docs/superpowers/specs/2026-08-27-app-registry-resourceset-design.md).
+# FluxInstance change). Rendered Kustomizations REUSE the names of the
+# hand-written blocks being retired from clusters/home/main.yaml.
+#
+# PRUNE DISARM — empirical, 2026-08-27 canary: rewriting the ownership
+# labels does NOT stop root-sync prune (it is inventory-driven; the whoami
+# KS was deleted at Commit B despite full label takeover). The render
+# template therefore stamps `kustomize.toolkit.fluxcd.io/prune: disabled`
+# on every Kustomization — the pruner checks this marker on the LIVE
+# object before deleting (same mechanism that kept app namespaces alive
+# through the same incident). Runbook consequence: removing a row from
+# this registry does NOT garbage-collect the rendered Kustomization —
+# `flux delete kustomization <app> -n flux-system` by hand, then remove
+# the app dir.
+#
+# reconcileEvery: the operator does NOT watch rendered objects — without
+# this tick, an externally-deleted/modified Kustomization stays gone
+# until the ResourceSet spec next changes (observed on the whoami KS).
+# 5m bounds the self-heal window.
 #
 # decryption renders UNCONDITIONALLY: a no-op for apps with no *.sops.yaml
 # (nothing matches => nothing decrypted), and it makes the "row forgot the
 # sops flag" failure mode unrepresentable. Every app requires the shared
 # flux-system/sops-age Secret to exist.
+#
+# Spec: docs/superpowers/specs/2026-08-27-app-registry-resourceset-design.md
+# (see 实测勘误 for the canary findings above)
 apiVersion: fluxcd.controlplane.io/v1
 kind: ResourceSet
 metadata:
   name: app-registry
   namespace: flux-system
+  annotations:
+    fluxcd.controlplane.io/reconcileEvery: "5m"
 spec:
   inputs:
-    # canary row — stateless, single dep; the fleet joins in Commit C
+    # round-2 canary — stateless, single dep, still IN root inventory:
+    # its block removal must be survived via the prune-disabled marker.
+    - name: speedtest
+      path: apps/speedtest
+      deps:
+        - name: traefik
     - name: whoami
       path: apps/whoami
       deps:
@@ -32,6 +56,8 @@ spec:
       metadata:
         name: << inputs.name >>
         namespace: flux-system
+        annotations:
+          kustomize.toolkit.fluxcd.io/prune: disabled
       spec:
         path: ./<< inputs.path >>
         sourceRef:

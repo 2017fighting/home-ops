@@ -108,6 +108,8 @@ spec:
 
 ### Task 4: Commit C — inputs 扩到 25 行(批量收养)
 
+> **实测勘误后**:模板已含 `prune: disabled` 注解(2026-08-27 whoami 金丝雀:标签重写不解陃 prune,inventory 驱动)。C 的验证必须包含注解存在性检查;D 推送前现场复核。
+
 **Files:**
 
 - Edit: `clusters/home/app-registry.yaml`(inputs 替换为下方全表)
@@ -247,7 +249,8 @@ inputs:
 - [ ] **Step 3:** `flux get kustomizations` → 25 个 app KS 全 Ready。抽查 jellyfin / hath / authelia 三个的 `.spec`(GPU 依赖、单 storage 依赖、traefik-config 依赖各代表一类)与 main.yaml 块等价。
 - [ ] **Step 4:** `kubectl -n flux-system logs deploy/kustomize-controller --since=15m | grep -c 'does not match sops'` = **0**(20 个 sops app 的恒渲染解密路径;沿袭 2026-08-22 检查)。
 - [ ] **Step 5:** 抽查 `kubectl -n vaultwarden get pods` 等 2-3 个 —— 不滚动(spec 等价 ⇒ 无 pod template 变化)。
-- [ ] **Step 6:** **立即推进 Task 5**(C..D 双写窗口保持分钟级)。
+- [ ] **Step 6:** 抽查注解已盖到活对象:`kubectl -n flux-system get kustomization <app> -o jsonpath='{.metadata.annotations.kustomize\.toolkit\.fluxcd\.io/prune}'` = `disabled`(2-3 个)。
+- [ ] **Step 7:** **立即推进 Task 5**(C..D 双写窗口保持分钟级;D 推送前重跑本检查 —— root 每小时 tick 可能瞬时抹掉注解,operator ≤5m 恢复)。
 
 ### Task 5: Commit D — 删 24 块 + 文档收口
 
