@@ -30,8 +30,14 @@ metadata:
     fluxcd.controlplane.io/reconcileEvery: "5m"
 spec:
   inputs:
-    # canary — app-local pair today; cleanest operator-adoption path
+    # media-app membership — alphabetical; one row per co-mounting app
     - name: autosubs
+    - name: iyuu
+    - name: jellyfin
+    - name: mdcng
+    - name: moviepilot
+    - name: neokikoeru
+    - name: qbittorrent-private
   resources:
     - apiVersion: v1
       kind: PersistentVolume
