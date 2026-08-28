@@ -10,7 +10,7 @@
 
 # CNPG Role-Password Mirror:Reflector 注解驱动镜像
 
-**日期**:2026-08-29 **状态**:已评审待实施(grilling 两轮共识;机制事实已核,见下) **背景**:cnpg 的 12 个 DB 角色密码源头在 `infrastructure/database/cnpg-cluster/role-password-<app>.sops.yaml`(SOPS 加密,`cnpg.io/reload=true` 热重载),但 Secret 是 ns 级对象 —— 每个消费者在自己 ns 里维护一份**手工拷贝**,轮换不传播,runbook 藏在 `authelia-forward-auth/kustomization.yaml` 头注释里。评审名单本身有误:**lanraragi 错列**(无 PG,本地文件库);**grafana / jellyfin / moviepilot 漏列** —— 实际 12 个消费者(11 个 app-local 副本 + grafana 的 `infrastructure/monitoring/grafana-db-secret.sops.yaml`)。
+**日期**:2026-08-29 **状态**:**实施中,断点在 M5 验证**(M0–M5 已推送;M1–M4 逐段验证全绿,M3 轮换演练通过 —— 核心主张已实证;M5 已推送未验证,M6 grafana 两段与 M7 文档收尾待做;断点详情见 plan 头部执行状态块) **背景**:cnpg 的 12 个 DB 角色密码源头在 `infrastructure/database/cnpg-cluster/role-password-<app>.sops.yaml`(SOPS 加密,`cnpg.io/reload=true` 热重载),但 Secret 是 ns 级对象 —— 每个消费者在自己 ns 里维护一份**手工拷贝**,轮换不传播,runbook 藏在 `authelia-forward-auth/kustomization.yaml` 头注释里。评审名单本身有误:**lanraragi 错列**(无 PG,本地文件库);**grafana / jellyfin / moviepilot 漏列** —— 实际 12 个消费者(11 个 app-local 副本 + grafana 的 `infrastructure/monitoring/grafana-db-secret.sops.yaml`)。
 
 ## 现状接口普查(12 消费者)
 

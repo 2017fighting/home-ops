@@ -8,6 +8,24 @@
 
 **Tech Stack:** emberstack reflector(chart 10.0.65)/ Flux HelmRelease / SOPS(用户侧 `sops set` / `sops edit` / `sops delete`)/ kubectl。
 
+## 执行状态(2026-08-29 断点 —— 回来从「M5 验证」继续)
+
+| 阶段 | commit | 状态 |
+| --- | --- | --- |
+| M0 pre-flight | 9c29a1e | ✅ 零漂移 12/12;plain 7 键名实证;hapi-hub 确认 URL 型(源名 `hapi-role-password`) |
+| M1 安装 reflector | 62747bc | ✅ 已验证(双 KS Ready、pod 1/1、fleet 全绿;顺带补 moviepilot 缺的 infra-database-cluster deps) |
+| M2a 金丝雀注解 | d5e4593 | ✅ 已验证(镜像自动创建、reflects 指向源、IN-SYNC、零滚动) |
+| M2b 金丝雀切换 | 00803d0 | ✅ 已验证(pod 滚一次 Ready、旧 secret 被 prune、零报错;单键文件整体退役) |
+| M3 轮换演练 | 8cbe0ba | ✅ 已验证(单文件编辑 → 镜像 IN-SYNC → reloader 自动滚动 → 新密码认证成功;**轮换传播实证完成**,新密码即终值) |
+| M4 批次 A(plain 6) | 8ca3ddb | ✅ 已验证(6/6 IN-SYNC、全 Running、immich/jellyfin 单键文件 prune、冒烟净、全集群零 ConfigError) |
+| M5 批次 B(URL 型 4) | fed2ccf | ⏸ **已推送未验证** —— 集群侧 webhook 已触发,pods 应已滚动;回来先跑 Task 4 Step 3 的四段验证(②容器内展开是判决) |
+| M6a/M6b grafana | — | 待做(切 envValueFrom 指向 grafana-role-password → 验证 → 删 grafana-db-secret.sops.yaml;注解 auto-ns = ^monitoring$;死键 `en` 随文件消失) |
+| M7 文档收尾 | — | 待做(CONTEXT.md 词条、add-app skill、CLAUDE.md、sorting.instructions、authelia-forward-auth 头注释 runbook 退役、spec 状态更新) |
+
+**回来后的第一步**:跑 Task 4 Step 3 验证(① IN-SYNC + pod 状态 ② 容器内展开 ③ 冒烟),全绿则直接开 M6a。若 ① 有 OUT-OF-SYNC 或 ③ 有报错,按计划回滚节处理(单独 revert fed2ccf 或逐 app 修)。
+
+**已实证机制补充(M4/M5 轮)**:kustomize build 全 app 目录渲染通过;sops delete 在本机 3.13.3 有参数解析 bug,删键走 scratch-file 管线(`sops -d → yq -iy 'del(.stringData.KEY)' → sops -e 回写`);URL 重建逐字节对齐(掩码比对原值:scheme lldap/vaultwarden=`postgresql://`,outline/hapi=`postgres://`)。
+
 ## Global Constraints
 
 - **不动 `*.sops.yaml` 加密形态**:sops 文件只做"加注解 / 删键 / 改 password 值",一律经 sops CLI(本机无 age key,全部 sops 手术是用户侧步骤)。
