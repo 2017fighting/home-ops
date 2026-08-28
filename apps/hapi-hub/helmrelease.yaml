@@ -4,7 +4,8 @@
 # Image ghcr.io/2017fighting/hapi-hub -> Harbor `ghcr` proxy. Pinned to the `-pg`
 # variant (0.20.2-pg.4, from the ~/clone/hapi PG branch): the hub now persists
 # sessions/messages in PostgreSQL via cnpg (Database pg-hapi, role hapi) instead
-# of node:sqlite. DATABASE_URL is in hapi-secret.sops.yaml. (pg.4 ships
+# of node:sqlite. DATABASE_URL is composed from the reflector mirror of
+# hapi-role-password (role 'hapi', ns hapi-hub). (pg.4 ships
 # schema.sql in the image; pg.3 crashed on initSchema with ENOENT.) /data keeps
 # identity files (CLI_API_TOKEN, JWT/VAPID keys, settings.json); the stale
 # hapi.db is left in place as a rollback safety net (the pg image never reads
@@ -46,6 +47,14 @@ spec:
               repository: ghcr.io/2017fighting/hapi-hub
               tag: 0.20.2-pg.4
               pullPolicy: IfNotPresent
+            env:
+              - name: HAPI_DB_PASSWORD # ordered: defined before the URL that references it
+                valueFrom:
+                  secretKeyRef:
+                    name: hapi-role-password # reflector mirror of the database-ns source (role is 'hapi')
+                    key: password
+              - name: DATABASE_URL # kubelet expands $(HAPI_DB_PASSWORD) from the earlier env entry
+                value: "postgres://hapi:$(HAPI_DB_PASSWORD)@pg-cluster-rw.database.svc:5432/hapi"
             envFrom:
               - configMapRef:
                   name: hapi-env

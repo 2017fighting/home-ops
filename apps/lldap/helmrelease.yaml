@@ -12,7 +12,8 @@
 # Web UI (17170) at https://lldap.example.com; LDAP (3890) is ClusterIP-only for
 # in-cluster auth clients (NOT routed — keep it off the edge). No SSO — lldap has
 # its own admin login, and it may become authelia's LDAP backend, so don't gate it
-# behind authelia forward-auth (circular). Secrets in lldap-secret.sops.yaml.
+# behind authelia forward-auth (circular). Secrets in lldap-secret.sops.yaml; DB
+# URL composed from the reflector mirror of lldap-role-password.
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:
@@ -44,6 +45,14 @@ spec:
             securityContext:
               runAsUser: 10001
               runAsGroup: 10001
+            env:
+              - name: LLDAP_DB_PASSWORD # ordered: defined before the URL that references it
+                valueFrom:
+                  secretKeyRef:
+                    name: lldap-role-password # reflector mirror of the database-ns source
+                    key: password
+              - name: LLDAP_DATABASE_URL # kubelet expands $(LLDAP_DB_PASSWORD) from the earlier env entry
+                value: "postgresql://lldap:$(LLDAP_DB_PASSWORD)@pg-cluster-rw.database.svc:5432/lldap"
             envFrom:
               - configMapRef:
                   name: lldap-env

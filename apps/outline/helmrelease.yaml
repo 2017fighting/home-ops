@@ -2,7 +2,8 @@
 # yaml-language-server: $schema=https://raw.githubusercontent.com/bjw-s-labs/helm-charts/main/charts/other/app-template/schemas/helmrelease-helm-v2.schema.json
 # Wave 3 migration from homelab-ops/apps/outline. Wiki / knowledge base.
 # Image docker.io/outlinewiki/outline -> Harbor `dockerio` proxy-cache.
-# DB: cnpg postgres (pg-outline) via DATABASE_URL (in outline-secret.sops.yaml).
+# DB: cnpg postgres (pg-outline) via DATABASE_URL composed from the reflector
+# mirror of outline-role-password.
 # Redis: valkey redis.database.svc:6379 db 2 (REDIS_URL in secret). OIDC auth
 # via authelia (client_id `outline`, registered in apps/authelia/configmap.yaml
 # identity_providers.oidc). Auth is app-native OIDC — HTTPRoute is plain (no
@@ -41,6 +42,14 @@ spec:
                 memory: 512Mi # steady ~360M, 7d peak ~513M
               limits:
                 memory: 1Gi
+            env:
+              - name: OUTLINE_DB_PASSWORD # ordered: defined before the URL that references it
+                valueFrom:
+                  secretKeyRef:
+                    name: outline-role-password # reflector mirror of the database-ns source
+                    key: password
+              - name: DATABASE_URL # kubelet expands $(OUTLINE_DB_PASSWORD) from the earlier env entry
+                value: "postgres://outline:$(OUTLINE_DB_PASSWORD)@pg-cluster-rw.database.svc:5432/outline"
             envFrom:
               - configMapRef:
                   name: outline-env

@@ -2,7 +2,8 @@
 # yaml-language-server: $schema=https://raw.githubusercontent.com/bjw-s-labs/helm-charts/main/charts/other/app-template/schemas/helmrelease-helm-v2.schema.json
 # Wave 2 migration from homelab-ops/apps/vaultwarden. Password manager.
 # Image docker.io/vaultwarden/server -> Harbor `dockerio` proxy.
-# DB: cnpg postgres (pg-vaultwarden) via DATABASE_URL — NOT sqlite. The old sqlite
+# DB: cnpg postgres (pg-vaultwarden) via DATABASE_URL (composed from the reflector
+# mirror of vaultwarden-role-password) — NOT sqlite. The old sqlite
 # vault migrates to postgres at cutover (pgloader); the schema auto-creates here on
 # first connect (empty vault pre-cutover).
 # /data: fresh per-app fenio PVC (attachments/sends/icons/rsa_key/config.json).
@@ -38,6 +39,14 @@ spec:
                 memory: 128Mi
               limits:
                 memory: 512Mi
+            env:
+              - name: VW_DB_PASSWORD # ordered: defined before the URL that references it
+                valueFrom:
+                  secretKeyRef:
+                    name: vaultwarden-role-password # reflector mirror of the database-ns source
+                    key: password
+              - name: DATABASE_URL # kubelet expands $(VW_DB_PASSWORD) from the earlier env entry
+                value: "postgresql://vaultwarden:$(VW_DB_PASSWORD)@pg-cluster-rw.database.svc:5432/vaultwarden"
             envFrom:
               - configMapRef:
                   name: vaultwarden-env
