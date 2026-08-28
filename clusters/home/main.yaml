@@ -147,6 +147,28 @@ spec:
   dependsOn:
     - name: infra-sources
 ---
+# reflector — cross-namespace Secret mirroring for the cnpg role-password
+# sources (spec 2026-08-29). Independent branch, reloader-like: needs sources
+# only. Consumers reference the auto-mirrors via env secretKeyRef; the 11 PG
+# apps declare it in their app-registry deps rows.
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: reflector
+  namespace: flux-system
+spec:
+  path: ./infrastructure/reflector
+  sourceRef:
+    kind: GitRepository
+    name: flux-system
+  interval: 1h
+  retryInterval: 10s
+  timeout: 5m
+  prune: true
+  wait: true
+  dependsOn:
+    - name: infra-sources
+---
 apiVersion: kustomize.toolkit.fluxcd.io/v1
 kind: Kustomization
 metadata:

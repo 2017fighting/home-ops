@@ -1,0 +1,25 @@
+---
+# reflector — cross-namespace Secret mirroring (emberstack/kubernetes-reflector).
+# The cnpg role-password sources (database ns) carry reflection annotations;
+# auto-mirrors land in each consumer namespace so DB-password rotation
+# propagates end-to-end: sops edit → cnpg reload → mirror → reloader rollout
+# (spec 2026-08-29). Single replica, cluster-wide secret watch by design.
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: reflector
+  namespace: reflector
+spec:
+  releaseName: reflector
+  interval: 30m
+  targetNamespace: reflector
+  chart:
+    spec:
+      chart: reflector
+      version: "10.0.65"
+      sourceRef:
+        kind: HelmRepository
+        name: emberstack
+        namespace: flux-system
+  values:
+    replicaCount: 1
