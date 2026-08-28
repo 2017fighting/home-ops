@@ -1,7 +1,7 @@
 ---
 name: add-app
 description: >
-  Use when deploying a NEW application to the Talos/Flux cluster — scaffolding a flat apps/<app>/ dir (namespace, kustomization, app-template HelmRelease, optional HTTPRoute/ConfigMap/SOPS secret/media-PVC) and registering it in the App Registry (clusters/home/app-registry.yaml). Covers our nodeSelector profiles (proxy/gpu/no-proxy), CNPG + SOPS wiring, and the in-app media-PVC hardlink substrate. Triggers: "add X to the cluster", "deploy <app>", "new app", "scaffold <app>".
+  Use when deploying a NEW application to the Talos/Flux cluster — scaffolding a flat apps/<app>/ dir (namespace, kustomization, app-template HelmRelease, optional HTTPRoute/ConfigMap/SOPS secret) and registering it in the App Registry (clusters/home/app-registry.yaml). Covers our nodeSelector profiles (proxy/gpu/no-proxy), CNPG + SOPS wiring, and the hardlink-substrate membership row for media apps. Triggers: "add X to the cluster", "deploy <app>", "new app", "scaffold <app>".
 ---
 
 # Add a New Application
@@ -25,7 +25,7 @@ Ask the user (AskUserQuestion) for anything not already given:
 2. **Image** repository + tag — pull the current tag from upstream's release page; **do not copy a tag from memory**.
 3. **Port** the app listens on, and the **hostname** (→ HTTPRoute). Whether it needs SSO (→ authelia forward-auth; copy `apps/mdcng/httproute.yaml` for the filter).
 4. **Workload Profile** — `proxy` (default, most apps, egress via the router tunnel), `gpu` (Tesla P4 on cp-1; jellyfin/immich), or `no-proxy` (direct internet, MAC-filtered; hath/qbittorrent). See `CONTEXT.md` → Workload Profile. Expressed as one `components:` line in kustomization.yaml (Step 2) — do **not** put nodeSelector/tolerations inline in the HelmRelease; the component patch owns `spec.values.defaultPodOptions`.
-5. **State** — does it store data? Which volumes, sizes, and storageClass (`truenas-nfs-retain` for per-app state; static NFS `media` PV for the hardlink substrate).
+5. **State** — does it store data? Which volumes, sizes, and storageClass (`truenas-nfs-retain` for per-app state; a hardlink-substrate registry row — `clusters/home/hardlink-substrate.yaml` — for the shared media mount).
 6. **Database** — CNPG postgres? If so, it needs a `Database` CR in `infrastructure/database/cnpg-cluster/` (see the moviepilot/openlist migration memories) → `dependsOn: infra-database-cluster`.
 7. **Secrets** — which env vars are secret (→ SOPS `<app>-secret.sops.yaml`) vs non-secret (→ `<app>-env` ConfigMap). Get exact env var names from upstream — never guess.
 8. **Dependencies** — other apps/infra this one talks to (qBittorrent, jellyfin, authelia OIDC, redis, …).
@@ -42,7 +42,6 @@ apps/<app>/
 ├── httproute.yaml            # only if ingress
 ├── configmap.yaml            # only if non-secret env / config
 ├── <app>-secret.sops.yaml    # only if secrets (SOPS-encrypted)
-└── media-pvc.yaml            # only if it mounts the shared hardlink media dataset
 ```
 
 ### namespace.yaml
@@ -57,7 +56,7 @@ metadata:
     kustomize.toolkit.fluxcd.io/prune: disabled
 ```
 
-The `prune: disabled` label is mandatory — without it Flux could delete the namespace on a future prune cycle. The namespace is created here (in this app's Kustomization), which is why a media PVC for this namespace must also live here, not in `infrastructure/storage` (see media-pvc below).
+The `prune: disabled` label is mandatory — without it Flux could delete the namespace on a future prune cycle. The namespace is created here (in this app's Kustomization). Media mounts add NO file here — they are one row in `clusters/home/hardlink-substrate.yaml` (see "Media mount" below).
 
 ### kustomization.yaml
 
@@ -69,7 +68,6 @@ apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
   - namespace.yaml
-  - media-pvc.yaml # only if media PV
   - configmap.yaml # only if non-secret env
   - <app>-secret.sops.yaml # only if secrets
   - helmrelease.yaml
@@ -200,7 +198,7 @@ persistence:
       - path: /config
 ```
 
-Shared media dataset (pairs with `media-pvc.yaml`; the PVC `claimName: media`):
+Shared media dataset (pairs with a hardlink-substrate row; the PVC `claimName: media`):
 
 ```yaml
 media:
@@ -296,19 +294,25 @@ sops -d apps/<app>/<app>-secret.sops.yaml >/dev/null   # round-trip check
 
 Convention: `metadata.name` is `<app>-secret`; referenced via `envFrom.secretRef.name: <app>-secret`. The `.sops.yaml` suffix is how Flux's `decryption: sops` + `sops-age` key finds it.
 
-### media-pvc.yaml (only for the shared hardlink media dataset)
+### Media mount (only for the shared hardlink media dataset)
 
-Static NFS PV + PVC for the **shared** `data/media` dataset (hardlinks must not cross filesystems — see `CONTEXT.md` → Hardlink Substrate and ADR-0001). **This file lives HERE, in the app dir — never in `infrastructure/storage/media-static-pv.yaml`.** A PVC for a new namespace placed there deadlocks the `storage` Kustomization against this app's namespace creation (documented in memory: `flux-storage-media-pvc-namespace-deadlock`). Copy `apps/jellyfin/media-pvc.yaml` and change the four `<app>` occurrences (PV name `media-hardlink-substrate-<app>`, PVC `namespace: <app>`, `volumeName`).
+**No file in the app dir.** Add ONE row to `spec.inputs` in `clusters/home/hardlink-substrate.yaml` (alphabetical):
+
+```yaml
+    - name: <app>
+```
+
+The ResourceSet template renders the PV (`media-hardlink-substrate-<app>`) + PVC (`media`, namespace `<app>`) pair with the NFS facts written once. The operator applies the pair directly — the old storage↔namespace deadlock no longer applies, and there is no `media-pvc.yaml` to copy. (Row removal runbook: `kubectl -n <app> delete pvc media && kubectl delete pv media-hardlink-substrate-<app>` — the prune-disabled marker blocks automatic GC; TrueNAS data is never touched.)
 
 ## Step 3: Register in the App Registry
 
 Add ONE input row to `spec.inputs` in `clusters/home/app-registry.yaml` (alphabetical order). The shared template renders the Flux `Kustomization` — constants (interval/retryInterval/timeout/prune/wait/sourceRef) and SOPS decryption are NOT your concern; decryption renders unconditionally and is a no-op for apps without a `*.sops.yaml`:
 
 ```yaml
-    - name: <app>
-      path: apps/<app>
-      deps:
-        - name: traefik
+- name: <app>
+  path: apps/<app>
+  deps:
+    - name: traefik
 ```
 
 **deps matrix** — start from `traefik` (any app with an HTTPRoute) and add:
@@ -347,7 +351,7 @@ Show the user the created files and the registry row, and get confirmation befor
 
 ## Common mistakes
 
-- **Putting the media PV/PVC in `infrastructure/storage/media-static-pv.yaml`** for a new namespace — deadlocks `storage` and every storage-dependent. Keep it in the app dir.
+- **Copying a PV+PVC file for the media mount** — the pair is a row in `clusters/home/hardlink-substrate.yaml`; no media-pvc.yaml exists to copy.
 - **Forgetting a `deps` entry** in the registry row (traefik/DB/storage/GPU) — the row is the only hand-written registration fact; a missing dep reintroduces the apply race. (Decryption needs no flag — the template renders it unconditionally.)
 - **Removing a registry row without `flux delete kustomization <app> -n flux-system`** — the prune-disabled marker prevents automatic GC; the rendered Kustomization lingers.
 - **Missing `releaseName: <app>`** — app-template names the service `<release>-main` and the HTTPRoute `backendRef.name: <app>` 404s.

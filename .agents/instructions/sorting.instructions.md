@@ -91,14 +91,14 @@ configMapGenerator # if used
 generatorOptions # if used
 ```
 
-Resource list order (creation order): `namespace.yaml` → `media-pvc.yaml` → `configmap.yaml` → `<app>-secret.sops.yaml` → `helmrelease.yaml` → `httproute.yaml` (only the ones that exist for the app).
+Resource list order (creation order): `namespace.yaml` → `configmap.yaml` → `<app>-secret.sops.yaml` → `helmrelease.yaml` → `httproute.yaml` (only the ones that exist for the app).
 
 ## Other kinds
 
 - **Namespace**: `metadata.name` → `metadata.labels` (with `kustomize.toolkit.fluxcd.io/prune: disabled`).
 - **HTTPRoute**: `parentRefs` → `hostnames` → `rules` (`rules[].matches` before `rules[].backendRefs`).
 - **ConfigMap / Secret**: `metadata` → `data` (Secrets use `stringData`).
-- **PersistentVolume / PersistentVolumeClaim**: follow the standard `spec` order; see `apps/jellyfin/media-pvc.yaml`.
+- **PersistentVolume / PersistentVolumeClaim**: never hand-written — rendered by the substrate ResourceSet (`clusters/home/hardlink-substrate.yaml`).
 
 ## HelmRepository / OCIRepository (infrastructure/sources)
 

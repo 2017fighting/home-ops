@@ -45,4 +45,4 @@ Mutating cluster operations (`kubectl apply`, `flux reconcile`, `flux suspend`, 
 
 - YAML formatter is **prettier** (`.prettierrc.yaml`), enforced by `.githooks/pre-commit`. Run `prettier --write .` if the hook fails.
 - Leading `---` document marker is a convention here — don't let tools strip it.
-- New app needing a media PV/PVC: put it in the app dir, **not** in `infrastructure/storage/media-static-pv.yaml` (a new namespace there deadlocks storage + dependents).
+- New app needing the shared media mount: add a row to `clusters/home/hardlink-substrate.yaml` (the substrate ResourceSet) — never copy a PV+PVC file. Row removal needs manual `kubectl -n <app> delete pvc media && kubectl delete pv media-hardlink-substrate-<app>` (the prune-disabled marker blocks automatic GC; NFS data on TrueNAS is never touched).
