@@ -6,7 +6,7 @@ Flux GitOps repo for a bare-metal **Talos Linux** homelab (3 nodes, Cilium CNI, 
 
 ## Repo layout
 
-- `clusters/<name>/` — Flux root sync (`flux-system/`) + cluster pivot (`main.yaml`).
+- `clusters/<name>/` — Flux root sync (`flux-system/`) + infra pivot (`main.yaml`) + App Registry (`app-registry.yaml`, a ResourceSet — app registration is one row there).
 - `infrastructure/<component>/` — cluster infra, one dir per component.
 - `apps/<namespace>/` — self-hosted apps by themed namespace.
 - `terraform/` — PVE + Talos provisioning.

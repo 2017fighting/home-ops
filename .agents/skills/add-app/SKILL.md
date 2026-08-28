@@ -1,14 +1,14 @@
 ---
 name: add-app
 description: >
-  Use when deploying a NEW application to the Talos/Flux cluster — scaffolding a flat apps/<app>/ dir (namespace, kustomization, app-template HelmRelease, optional HTTPRoute/ConfigMap/SOPS secret/media-PVC) and registering a Flux Kustomization for it in clusters/home/main.yaml. Covers our nodeSelector profiles (proxy/gpu/no-proxy), CNPG + SOPS wiring, and the in-app media-PVC hardlink substrate. Triggers: "add X to the cluster", "deploy <app>", "new app", "scaffold <app>".
+  Use when deploying a NEW application to the Talos/Flux cluster — scaffolding a flat apps/<app>/ dir (namespace, kustomization, app-template HelmRelease, optional HTTPRoute/ConfigMap/SOPS secret/media-PVC) and registering it in the App Registry (clusters/home/app-registry.yaml). Covers our nodeSelector profiles (proxy/gpu/no-proxy), CNPG + SOPS wiring, and the in-app media-PVC hardlink substrate. Triggers: "add X to the cluster", "deploy <app>", "new app", "scaffold <app>".
 ---
 
 # Add a New Application
 
-Scaffolds `apps/<app>/` (flat — one dir per app, the app IS its own namespace) with an app-template `HelmRelease`, then registers a Flux `Kustomization` for it in `clusters/home/main.yaml`. **Every value below comes from current repo conventions — when in doubt, mirror a recent real app instead of inventing structure.**
+Scaffolds `apps/<app>/` (flat — one dir per app, the app IS its own namespace) with an app-template `HelmRelease`, then registers it in the App Registry (`clusters/home/app-registry.yaml`). **Every value below comes from current repo conventions — when in doubt, mirror a recent real app instead of inventing structure.**
 
-Our model differs from upstream bjw-s in three deliberate ways: we register apps as Kustomization docs in `main.yaml` (not per-app `ks.yaml`), we source app-template via a `HelmRepository` (helm-controller can't consume an `OCIRepository` as a HelmRelease source), and **`metadata.namespace` IS set** on every namespaced resource.
+Our model differs from upstream bjw-s in three deliberate ways: we register apps as input rows in the App Registry (`clusters/home/app-registry.yaml` — a flux-operator ResourceSet renders the per-app Kustomization from a shared template; no hand-written blocks, not per-app `ks.yaml`), we source app-template via a `HelmRepository` (helm-controller can't consume an `OCIRepository` as a HelmRelease source), and **`metadata.namespace` IS set** on every namespaced resource.
 
 | Reference app | Shows |
 | --- | --- |
@@ -300,40 +300,20 @@ Convention: `metadata.name` is `<app>-secret`; referenced via `envFrom.secretRef
 
 Static NFS PV + PVC for the **shared** `data/media` dataset (hardlinks must not cross filesystems — see `CONTEXT.md` → Hardlink Substrate and ADR-0001). **This file lives HERE, in the app dir — never in `infrastructure/storage/media-static-pv.yaml`.** A PVC for a new namespace placed there deadlocks the `storage` Kustomization against this app's namespace creation (documented in memory: `flux-storage-media-pvc-namespace-deadlock`). Copy `apps/jellyfin/media-pvc.yaml` and change the four `<app>` occurrences (PV name `media-hardlink-substrate-<app>`, PVC `namespace: <app>`, `volumeName`).
 
-## Step 3: Register in clusters/home/main.yaml
+## Step 3: Register in the App Registry
 
-Append a Flux `Kustomization` doc at the end of `clusters/home/main.yaml`, with a `#`-comment header describing the app (mirroring the existing entries' style):
+Add ONE input row to `spec.inputs` in `clusters/home/app-registry.yaml` (alphabetical order). The shared template renders the Flux `Kustomization` — constants (interval/retryInterval/timeout/prune/wait/sourceRef) and SOPS decryption are NOT your concern; decryption renders unconditionally and is a no-op for apps without a `*.sops.yaml`:
 
 ```yaml
----
-# <app> — <one-line purpose>. <node profile> node, <persistence>, <SSO?>, <DB?>.
-# <What's SOPS'd if anything.> Depends on <list>.
-apiVersion: kustomize.toolkit.fluxcd.io/v1
-kind: Kustomization
-metadata:
-  name: <app>
-  namespace: flux-system
-spec:
-  path: ./apps/<app>
-  sourceRef:
-    kind: GitRepository
-    name: flux-system
-  interval: 1h
-  retryInterval: 10s
-  timeout: 5m
-  prune: true
-  wait: true
-  dependsOn:
-    - name: traefik
-  # decryption:                # ONLY if the app has a *.sops.yaml
-  #   provider: sops
-  #   secretRef:
-  #     name: sops-age
+    - name: <app>
+      path: apps/<app>
+      deps:
+        - name: traefik
 ```
 
-**dependsOn matrix** — start from `traefik` (any app with an HTTPRoute) and add:
+**deps matrix** — start from `traefik` (any app with an HTTPRoute) and add:
 
-| The app needs…                  | add dependsOn                                     |
+| The app needs…                  | add a dep                                         |
 | ------------------------------- | ------------------------------------------------- |
 | an HTTPRoute (ingress)          | `traefik`                                         |
 | CNPG postgres (a `Database` CR) | `infra-database-cluster`                          |
@@ -342,7 +322,7 @@ spec:
 | GPU                             | `gpu-operator`                                    |
 | another app's API               | that app (e.g. `jellyfin`, `qbittorrent-private`) |
 
-Add the `decryption: sops` block **iff** the app dir contains a `*.sops.yaml`. Without it, Flux applies the secret still-encrypted and the app fails silently.
+The row's `deps` are the only hand-written registration facts — a missing dep reintroduces the apply race the old blocks encoded. (App removal runbook: delete the row, then `flux delete kustomization <app> -n flux-system` — the prune-disabled marker that protects adopted Kustomizations also prevents automatic GC.)
 
 ## Step 4: Verify
 
@@ -363,13 +343,13 @@ flux get kustomizations -A | grep <app>
 kubectl -n <app> get pods,httproute
 ```
 
-Show the user the created files and the `main.yaml` hunk, and get confirmation before committing. Commit style: `feat(<app>): deploy`.
+Show the user the created files and the registry row, and get confirmation before committing. Commit style: `feat(<app>): deploy`.
 
 ## Common mistakes
 
 - **Putting the media PV/PVC in `infrastructure/storage/media-static-pv.yaml`** for a new namespace — deadlocks `storage` and every storage-dependent. Keep it in the app dir.
-- **Omitting `decryption: sops`** in the `main.yaml` Kustomization when the app has a `.sops.yaml` — the secret applies encrypted and the app fails.
-- **Forgetting `dependsOn: traefik`** (or the DB/storage/GPU dep) — HTTPRoute or DB race.
+- **Forgetting a `deps` entry** in the registry row (traefik/DB/storage/GPU) — the row is the only hand-written registration fact; a missing dep reintroduces the apply race. (Decryption needs no flag — the template renders it unconditionally.)
+- **Removing a registry row without `flux delete kustomization <app> -n flux-system`** — the prune-disabled marker prevents automatic GC; the rendered Kustomization lingers.
 - **Missing `releaseName: <app>`** — app-template names the service `<release>-main` and the HTTPRoute `backendRef.name: <app>` 404s.
 - **Missing the `prune: disabled` namespace label** — risks namespace deletion on prune.
 - **Copying the chart version or image tag from this skill** — read the current version (`version:` grep above) and upstream's release page.

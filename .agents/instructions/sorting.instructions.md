@@ -50,7 +50,22 @@ spec:
 
 Non-app-template HelmReleases (infra charts: traefik, kyverno, …) follow the same outer `spec` order; their `values` is chart-specific — keep upstream's order.
 
-## Flux Kustomization — `clusters/home/main.yaml`
+## App registration — `clusters/home/app-registry.yaml` (ResourceSet)
+
+Apps register as ONE input row in `spec.inputs`, alphabetical; the shared template owns interval/retryInterval/timeout/prune/wait/sourceRef and renders decryption unconditionally (no-op without SOPS files). Row field order is fixed:
+
+```yaml
+- name: <app>
+  path: apps/<app>
+  deps: # objects, not bare strings; omit nothing — every app has ≥1 dep
+    - name: <dep>
+```
+
+Row removal runbook: delete the row, then `flux delete kustomization <app> -n flux-system` (rendered KSs carry `kustomize.toolkit.fluxcd.io/prune: disabled` — no automatic GC).
+
+## Infra Kustomization — `clusters/home/main.yaml` (hand-written)
+
+The 19 infra blocks + gateway-api-crds stay hand-written (individual variance: upstream sourceRef, timeouts, topology). Their spec field order:
 
 ```yaml
 spec:
@@ -65,7 +80,7 @@ spec:
   prune
   wait # optional — omit when healthChecks exist
   dependsOn # optional
-  decryption # optional — last; only when the app has *.sops.yaml
+  decryption # optional — last; only when the path has *.sops.yaml
 ```
 
 ## Kustomize kustomization.yaml

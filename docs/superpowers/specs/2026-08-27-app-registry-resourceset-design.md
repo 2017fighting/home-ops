@@ -124,7 +124,7 @@ spec:
 
 1. **主路径被证伪**:operator 收养确实抹掉了 root 的归属标签,但 root prune 是 **inventory 驱动**的 —— 不看标签,只看「旧 inventory 有、新 build 没有」。whoami KS 在 B 被删,finalizer 清掉其应用资源(namespace 幸存:它带着 `kustomize.toolkit.fluxcd.io/prune: disabled` 标签 —— 同一机制在删除路径生效的直接证据)。
 2. **fallback 注解升级为主机制**:模板给每个渲染 KS 盖 `kustomize.toolkit.fluxcd.io/prune: disabled`,pruner 删前检查活对象上的 marker。代价:从 registry 删行不再自动 GC —— 手动 `flux delete kustomization <app> -n flux-system`(已记入文件头 runbook)。
-3. **operator 不自愈**:无 spec 变更时,被外部删除的渲染对象不会重建。补 `fluxcd.controlplane.io/reconcileEvery: "5m"` 周期重渲染。
+3. **operator 不及时自愈**:无 spec 变更时,被外部删除的渲染对象不会立即重建(whoami KS 在事后某个时刻被重建 —— 观测窗口内无自愈,机制不明;可能是 operator 重启或长退避)。补 `fluxcd.controlplane.io/reconcileEvery: "5m"` 使重渲染确定性有界。
 4. **二轮金丝雀 = speedtest**:whoami 已被移出 root inventory,无法再复现「prune 遇到带 marker 的活对象」;speedtest 仍在 inventory 中,是 D 阶段场景的真实预演。
 5. **C..D 窗口的 tick 风险**:root 每小时 tick 重应用块版本可能瞬时抹掉注解,operator ≤5m 内恢复。D 推送前必须现场复核注解存在,且 C..D 窗口保持分钟级。
 
