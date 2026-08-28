@@ -9,7 +9,7 @@
 
 # Hardlink Substrate:ResourceSet 渲染 PV+PVC 对
 
-**日期**:2026-08-28 **状态**:已批准(设计) **背景**:CONTEXT.md 定义了唯一的 Hardlink Substrate 概念,repo 却物化了 9 份(6 对集中 + jellyfin/autosubs app-local + example 模板),NFS 事实(server/path/mountOptions)重复 9 次,新 media app 要抄 35 行 + 死锁注释。公共 qbittorrent 的 ns/PVC/PV 在集群活跃但 repo 无任何对应 app(遗迹,moviepilot 已依赖 qbittorrent-private)。
+**日期**:2026-08-28 **状态**:已实施(2026-08-28,A/B/C/D 四阶段全部落地;qbittorrent 遗迹对随 D 被 storage KS prune(PVC+PV 双清),ns 手工删除) **背景**:CONTEXT.md 定义了唯一的 Hardlink Substrate 概念,repo 却物化了 9 份(6 对集中 + jellyfin/autosubs app-local + example 模板),NFS 事实(server/path/mountOptions)重复 9 次,新 media app 要抄 35 行 + 死锁注释。公共 qbittorrent 的 ns/PVC/PV 在集群活跃但 repo 无任何对应 app(遗迹,moviepilot 已依赖 qbittorrent-private)。
 
 ## 机制事实(本地 kustomize 实测,2026-08-27)
 
