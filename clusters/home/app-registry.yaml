@@ -40,16 +40,132 @@ metadata:
     fluxcd.controlplane.io/reconcileEvery: "5m"
 spec:
   inputs:
-    # round-2 canary — stateless, single dep, still IN root inventory:
-    # its block removal must be survived via the prune-disabled marker.
+    - name: authelia
+      path: apps/authelia
+      deps:
+        - name: infra-database-cluster
+        - name: traefik-config
+    - name: autosubs
+      path: apps/autosubs
+      deps:
+        - name: storage
+        - name: gpu-operator
+        - name: jellyfin
+    - name: bark
+      path: apps/bark
+      deps:
+        - name: traefik
+    - name: gitea
+      path: apps/gitea
+      deps:
+        - name: infra-database-cluster
+        - name: traefik
+    - name: glance
+      path: apps/glance
+      deps:
+        - name: traefik
+    - name: hapi-hub
+      path: apps/hapi-hub
+      deps:
+        - name: infra-database-cluster
+        - name: traefik
+    - name: hath
+      path: apps/hath
+      deps:
+        - name: storage
+    - name: headlamp
+      path: apps/headlamp
+      deps:
+        - name: traefik
+    - name: immich
+      path: apps/immich
+      deps:
+        - name: gpu-operator
+        - name: infra-database-cluster
+        - name: traefik
+    - name: iyuu
+      path: apps/iyuu
+      deps:
+        - name: traefik
+        - name: qbittorrent-private
+    - name: jellyfin
+      path: apps/jellyfin
+      deps:
+        - name: gpu-operator
+        - name: infra-database-cluster
+        - name: storage
+        - name: traefik
+    - name: lancache
+      path: apps/lancache
+      deps:
+        - name: storage
+    - name: lanraragi
+      path: apps/lanraragi
+      deps:
+        - name: traefik
+        - name: authelia
+    - name: lldap
+      path: apps/lldap
+      deps:
+        - name: infra-database-cluster
+        - name: traefik
+    - name: mdcng
+      path: apps/mdcng
+      deps:
+        - name: traefik
+        - name: authelia
+        - name: storage
+    - name: moviepilot
+      path: apps/moviepilot
+      deps:
+        - name: traefik
+        - name: qbittorrent-private
+        - name: jellyfin
+    - name: neokikoeru
+      path: apps/neokikoeru
+      deps:
+        - name: traefik
+    - name: openlist
+      path: apps/openlist
+      deps:
+        - name: infra-database-cluster
+        - name: traefik
+    - name: outline
+      path: apps/outline
+      deps:
+        - name: infra-database-cluster
+        - name: traefik
+        - name: authelia
+    - name: peerbanhelper
+      path: apps/peerbanhelper
+      deps:
+        - name: infra-database-cluster
+        - name: traefik
+        - name: qbittorrent-private
+    - name: qbittorrent-private
+      path: apps/qbittorrent-private
+      deps:
+        - name: traefik
+        - name: storage
     - name: speedtest
       path: apps/speedtest
       deps:
+        - name: traefik
+    - name: syncthing
+      path: apps/syncthing
+      deps:
+        - name: traefik
+        - name: authelia
+    - name: vaultwarden
+      path: apps/vaultwarden
+      deps:
+        - name: infra-database-cluster
         - name: traefik
     - name: whoami
       path: apps/whoami
       deps:
         - name: traefik
+
   resources:
     - apiVersion: kustomize.toolkit.fluxcd.io/v1
       kind: Kustomization
