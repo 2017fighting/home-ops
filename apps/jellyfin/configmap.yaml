@@ -7,8 +7,8 @@
 # substrate with qbt/moviepilot/mdcng/iyuu). The Pgsql plugin's entrypoint reads
 # these POSTGRES_* vars to build the EF connection string it writes into
 # /config/config/database.xml; the database itself lives in CNPG pg-cluster
-# (Database CR pg-jellyfin). POSTGRES_PASSWORD comes from
-# jellyfin-secret.sops.yaml via envFrom. GPU (NVENC) is injected by gpu-operator
+# (Database CR pg-jellyfin). POSTGRES_PASSWORD comes from the reflector
+# mirror of jellyfin-role-password. GPU (NVENC) is injected by gpu-operator
 # CDI on the nvidia.com/gpu limit — same as emby/immich, no NVIDIA_* env needed.
 apiVersion: v1
 kind: ConfigMap

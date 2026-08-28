@@ -3,8 +3,8 @@
 # Wave 3 migration from homelab-ops/apps/gitea. Git server.
 # Image docker.io/gitea/gitea -> Harbor `dockerio` proxy-cache.
 # DB: cnpg postgres (pg-gitea) — GITEA__database__* here in the configmap,
-# PASSWD in gitea-secret.sops.yaml (same value as the gitea-role-password
-# Secret). DB + repos migrated at Wave 3 (pg_dump/restore + ZFS clone).
+# PASSWD from the reflector mirror of gitea-role-password (database ns
+# source). DB + repos migrated at Wave 3 (pg_dump/restore + ZFS clone).
 # hostNetwork dropped (§5.2): web (3000) via HTTPRoute on the shared traefik
 # web LB; SSH (22) via a shared Cilium L4 LB (gitea-ssh, 192.168.9.65) alongside
 # `git push` over ssh:// keeps working. SSH_DOMAIN=gitea-ssh.example.com.
@@ -47,6 +47,12 @@ spec:
               repository: gitea/gitea
               tag: main-nightly
               pullPolicy: Always
+            env:
+              - name: GITEA__database__PASSWD
+                valueFrom:
+                  secretKeyRef:
+                    name: gitea-role-password # reflector mirror of the database-ns source
+                    key: password
             envFrom:
               - secretRef:
                   name: gitea-secret

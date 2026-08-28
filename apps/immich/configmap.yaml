@@ -1,7 +1,7 @@
 ---
 # yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/configmap-v1.json
-# Non-secret immich env. DB_PASSWORD lives in immich-secret.sops.yaml (created
-# from immich-secret.sops.yaml.example with the cnpg pg-immich role password).
+# Non-secret immich env. DB_PASSWORD comes from the reflector mirror of
+# immich-role-password (database ns source — spec 2026-08-29).
 # Endpoints point at the shared cnpg pg-cluster (pg-immich Database, already
 # provisioned with vector+vchord+cube+earthdistance) + shared Valkey.
 apiVersion: v1

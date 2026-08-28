@@ -51,8 +51,8 @@ spec:
               - name: DB_PASSWORD
                 valueFrom:
                   secretKeyRef:
-                    name: openlist-secret
-                    key: database_password
+                    name: openlist-role-password # reflector mirror of the database-ns source
+                    key: password
         containers:
           app:
             image:

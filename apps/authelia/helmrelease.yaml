@@ -68,8 +68,8 @@ spec:
                   key: AUTHELIA_STORAGE_ENCRYPTION_KEY
               AUTHELIA_STORAGE_POSTGRES_PASSWORD:
                 secretKeyRef:
-                  name: authelia-secret
-                  key: AUTHELIA_STORAGE_POSTGRES_PASSWORD
+                  name: authelia-role-password # reflector mirror of the database-ns source
+                  key: password
               AUTHELIA_NOTIFIER_SMTP_PASSWORD:
                 secretKeyRef:
                   name: authelia-secret

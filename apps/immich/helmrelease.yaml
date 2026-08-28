@@ -47,11 +47,15 @@ spec:
                 memory: 1Gi # steady ~750M, 7d peak ~1.27G; was 512Mi (under-requested)
               limits:
                 memory: 2Gi
+            env:
+              - name: DB_PASSWORD
+                valueFrom:
+                  secretKeyRef:
+                    name: immich-role-password # reflector mirror of the database-ns source
+                    key: password
             envFrom:
               - configMapRef:
                   name: immich-env
-              - secretRef:
-                  name: immich-secret # DB_PASSWORD
               - secretRef:
                   name: immich-redis-secret # REDIS_PASSWORD (shared Valkey auth)
             probes:

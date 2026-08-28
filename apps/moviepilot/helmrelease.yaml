@@ -2,7 +2,8 @@
 # yaml-language-server: $schema=https://raw.githubusercontent.com/bjw-s-labs/helm-charts/main/charts/other/app-template/schemas/helmrelease-helm-v2.schema.json
 # Wave 4 migration from homelab-ops/apps/moviepilot. Media automation. Proxy node.
 # PV/PVC media (hardlink substrate). Non-secret env in
-# moviepilot-env ConfigMap; secrets in moviepilot-secret.sops.yaml (envFrom both).
+# moviepilot-env ConfigMap; secrets in moviepilot-secret.sops.yaml (envFrom
+# both). DB password via the reflector mirror of moviepilot-role-password.
 # Uses iyuu as AUTH_SITE — build after iyuu. Single controller/service → service
 # name is just `moviepilot`.
 apiVersion: helm.toolkit.fluxcd.io/v2
@@ -38,6 +39,12 @@ spec:
               repository: jxxghp/moviepilot-v2
               tag: "2.15.6"
               pullPolicy: Always
+            env:
+              - name: DB_POSTGRESQL_PASSWORD
+                valueFrom:
+                  secretKeyRef:
+                    name: moviepilot-role-password # reflector mirror of the database-ns source
+                    key: password
             envFrom:
               - configMapRef:
                   name: moviepilot-env
