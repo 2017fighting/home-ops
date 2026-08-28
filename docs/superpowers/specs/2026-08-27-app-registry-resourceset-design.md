@@ -9,7 +9,7 @@
 
 # App Registry:ResourceSet 渲染 app Kustomization
 
-**日期**:2026-08-27 **状态**:已批准(设计) **背景**:`clusters/home/main.yaml` 1055 行、45 个 Kustomization 块(25 app + 19 infra + gateway-api-crds),每个 app 块 ~23 行,仅 `name / path / dependsOn` 实际变化(interval/retryInterval/timeout/prune/wait/sourceRef 全部一致:1h / 10s / 5m / true / true / flux-system)。唯一 timeout 离群(15m)在 infra 侧。app 注册接口≈实现,是粘贴驱动 + 靠 `.agents/instructions/sorting.instructions.md` 与 add-app skill 人工保持一致 —— 浅模块,接口应缩为一行数据。
+**日期**:2026-08-27 **状态**:已实施(2026-08-28,A/B/C/D 四阶段全部落地;勘误节记录金丝雀实证) **背景**:`clusters/home/main.yaml` 1055 行、45 个 Kustomization 块(25 app + 19 infra + gateway-api-crds),每个 app 块 ~23 行,仅 `name / path / dependsOn` 实际变化(interval/retryInterval/timeout/prune/wait/sourceRef 全部一致:1h / 10s / 5m / true / true / flux-system)。唯一 timeout 离群(15m)在 infra 侧。app 注册接口≈实现,是粘贴驱动 + 靠 `.agents/instructions/sorting.instructions.md` 与 add-app skill 人工保持一致 —— 浅模块,接口应缩为一行数据。
 
 ## 目标
 
