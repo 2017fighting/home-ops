@@ -5,9 +5,9 @@
 # DB: CNPG PostgreSQL (pg-peerbanhelper @ pg-cluster-rw.database.svc).
 # PBH reads the database section only from /app/data/config/config.yml (no
 # env override), so the patch-db-config initContainer idempotently rewrites
-# it on every start before the app boots; password comes from
-# peerbanhelper-secret.sops.yaml (same value as peerbanhelper-role-password
-# in the database namespace). Fresh schema on cutover: old SQLite history
+# it on every start before the app boots; password comes from the reflector
+# mirror of peerbanhelper-role-password (database ns source, annotated for
+# auto-reflection — spec 2026-08-29). Fresh schema on cutover: old SQLite history
 # (peerbanhelper-nt.db) stays on the data PVC as a cold backup.
 # /app/data: fenio PVC (config + legacy sqlite).
 apiVersion: helm.toolkit.fluxcd.io/v2
@@ -59,8 +59,8 @@ spec:
               - name: DB_PASSWORD
                 valueFrom:
                   secretKeyRef:
-                    name: peerbanhelper-secret
-                    key: database_password
+                    name: peerbanhelper-role-password # reflector mirror of the database-ns source
+                    key: password
         containers:
           app:
             image:
