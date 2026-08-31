@@ -170,16 +170,25 @@ if len(pivot_names) != len(pivot_rows):
 for row in pivot_rows:
     for dep in row.get("deps", []):
         if dep["name"] not in pivot_names:
-            fail("pivot", f"infra-pivot row {row['name']}: dep {dep['name']!r} is not an infra-pivot row")
+            fail(
+                "pivot",
+                f"infra-pivot row {row['name']}: dep {dep['name']!r} is not an infra-pivot row",
+            )
     if not row.get("source") and not os.path.isdir(os.path.join(REPO, row["path"])):
-        fail("pivot", f"infra-pivot row {row['name']}: path {row['path']!r} does not exist (external-source rows exempt)")
+        fail(
+            "pivot",
+            f"infra-pivot row {row['name']}: path {row['path']!r} does not exist (external-source rows exempt)",
+        )
 
 # every registry dep must resolve to an infra-pivot row or a registered app
 known_targets = pivot_names | set(reg_apps)
 for name in reg_apps:
     for dep in reg_apps[name].get("deps", []):
         if dep["name"] not in known_targets:
-            fail("deps", f"registry row {name}: dep {dep['name']!r} is neither an infra-pivot row nor a registered app")
+            fail(
+                "deps",
+                f"registry row {name}: dep {dep['name']!r} is neither an infra-pivot row nor a registered app",
+            )
 
 # ------------------------------------------------------------ 4. deps matrix
 for name, d in APPS.items():
