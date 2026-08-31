@@ -19,3 +19,6 @@ talosconfig
 # repo tooling (validate.sh / lint.py) — negate the common global
 # `[Ss]cripts` ignore pattern so the test surface is always tracked
 !scripts/
+
+# kubeconform schema cache (validate.sh)
+.kubeconform-cache/

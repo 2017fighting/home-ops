@@ -13,6 +13,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 KUBECONFORM="${KUBECONFORM:-kubeconform}"
+CACHE="$PWD/.kubeconform-cache"
+mkdir -p "$CACHE"
 command -v kustomize >/dev/null || {
   echo "kustomize not found in PATH" >&2
   exit 2
@@ -35,10 +37,11 @@ while IFS= read -r kf; do
   fi
   echo ":: $dir"
   if ! kustomize build "$dir" | "$KUBECONFORM" \
-    -summary \
-    -ignore-missing-schemas \
-    -schema-location 'default' \
-    -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json'; then
+      -summary \
+      -ignore-missing-schemas \
+      -schema-location 'default' \
+      -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' \
+      -cache "$CACHE"; then
     fails=$((fails + 1))
   fi
 done < <(find apps infrastructure clusters -name kustomization.yaml | sort)
@@ -59,10 +62,11 @@ for d in infrastructure/*/ clusters/home/; do
     for f in "$d"*.yaml; do printf '  - %s\n' "$(realpath "$f")"; done
   } >"$tmp/kustomization.yaml"
   if ! kustomize build --load-restrictor LoadRestrictionsNone "$tmp" | "$KUBECONFORM" \
-    -summary \
-    -ignore-missing-schemas \
-    -schema-location 'default' \
-    -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json'; then
+      -summary \
+      -ignore-missing-schemas \
+      -schema-location 'default' \
+      -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' \
+      -cache "$CACHE"; then
     fails=$((fails + 1))
   fi
   rm -rf "$tmp"
