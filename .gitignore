@@ -15,3 +15,7 @@ talosconfig
 
 # superpowers SDD working artifacts (tool scratch — progress/brief/report)
 .superpowers/
+
+# repo tooling (validate.sh / lint.py) — negate the common global
+# `[Ss]cripts` ignore pattern so the test surface is always tracked
+!scripts/

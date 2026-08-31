@@ -1,0 +1,36 @@
+# 测试面（架构评审 2026-08-31 候选 D）：此前仓库唯一的自动检查是 prettier
+# （.githooks/pre-commit），所有偏差只能靠 5m 集群 reconcile 兜底。本工作流在
+# push/PR 时把每个 kustomization 用 kustomize 渲染（与 Flux 应用的是同一棵树，
+# 仅差集群内 SOPS 解密与 ResourceSet 模板展开——两者不影响结构）、kubeconform
+# 按 Kubernetes 核心 schema + datree CRDs catalog 校验（与文件头
+# yaml-language-server $schema 同源），并跑 scripts/lint.py 的缝一致性检查
+# （注册行↔目录↔组件↔数据库集合）。本地等价：bash scripts/validate.sh。
+name: Validate
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7 # Node 24 运行时（与 renovate.yml 一致）
+      - name: Setup python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - name: Install kustomize + kubeconform (完整版本 pin，renovate 升级)
+        run: |
+          pip install pyyaml
+          curl -sSfL --retry 3 \
+            "https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize%2Fv5.7.1/kustomize_v5.7.1_linux_amd64.tar.gz" \
+            | tar -xz -C /usr/local/bin kustomize
+          curl -sSfL --retry 3 \
+            "https://github.com/yannh/kubeconform/releases/download/v0.6.7/kubeconform-linux-amd64.tar.gz" \
+            | tar -xz -C /usr/local/bin kubeconform
+          kustomize version
+          kubeconform -v
+      - name: Render + schema-validate + consistency lint
+        run: scripts/validate.sh

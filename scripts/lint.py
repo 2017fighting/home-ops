@@ -1,0 +1,245 @@
+#!/usr/bin/env python3
+"""Consistency lint: the repo's seams, cross-checked (CONTEXT.md vocabulary).
+
+Checks the invariants that today hold only by convention:
+
+  1. App Registry rows <-> apps/ dirs                    (1:1, path shape)
+  2. Hardlink Substrate rows ⊆ app dirs; media claim => row
+  3. Database sets: pg-* <-> role-password-* <-> registry DB deps
+  4. deps matrix: route => traefik; GPU => gpu-operator
+  5. Workload Profile: exactly one profile component per app
+  6. Edge ParentRef contract: httproute.yaml <=> edge-parentref component;
+     hand-written parentRefs only without the component
+  7. Edge SSO: namespace: <=> authelia-forward-auth component; a namespaced
+     kustomization must reference no *.sops.yaml (2026-08-21 incident)
+  8. Chart source uniformity: chartRef -> OCIRepository app-template; no
+     per-app chart/version blocks
+  9. No hand-rolled scheduling under defaultPodOptions (the profile component
+     owns nodeSelector/tolerations)
+
+Exit 0 = repo consistent; 1 = violations listed; 2 = unreadable input.
+Stdlib + PyYAML only — same dependency posture as the add-app skill's verify
+step (kislyuk yq chokes on multi-doc; python yaml is the repo-blessed parser).
+"""
+
+import glob
+import os
+import re
+import sys
+from typing import NoReturn
+
+import yaml
+
+FAILURES = []
+
+
+def fail(check, msg):
+    FAILURES.append(f"  [{check}] {msg}")
+
+
+def die(path, err) -> NoReturn:
+    print(f"LINT ERROR: cannot read/parse {path}: {err}", file=sys.stderr)
+    sys.exit(2)
+
+
+def load(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return list(yaml.safe_load_all(f))
+    except (OSError, yaml.YAMLError) as e:
+        die(path, e)
+
+
+def first_doc(path):
+    docs = [d for d in load(path) if d]
+    return docs[0] if docs else {}
+
+
+def read_text(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+    except OSError as e:
+        die(path, e)
+
+
+def stem_set(directory, pattern, regex):
+    """Names extracted from files matching glob `pattern`, via capture in `regex`."""
+    names = set()
+    for f in glob.glob(os.path.join(directory, pattern)):
+        m = re.match(regex, os.path.basename(f))
+        if m:
+            names.add(m.group(1))
+    return names
+
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+APP_DIRS = sorted(
+    d for d in glob.glob(os.path.join(REPO, "apps", "*")) if os.path.isdir(d)
+)
+APPS = {os.path.basename(d): d for d in APP_DIRS}
+
+
+def helmreleases(app_dir):
+    return sorted(glob.glob(os.path.join(app_dir, "*helmrelease.yaml")))
+
+
+# ---------------------------------------------------------------- 1. registry
+registry_doc = first_doc(os.path.join(REPO, "clusters/home/app-registry.yaml"))
+rows = registry_doc.get("spec", {}).get("inputs", [])
+reg_apps = {r["name"]: r for r in rows}
+
+for name, row in reg_apps.items():
+    if row.get("path") != f"apps/{name}":
+        fail("registry", f"row {name}: path {row.get('path')!r} != 'apps/{name}'")
+for name in sorted(set(APPS) - set(reg_apps)):
+    fail("registry", f"apps/{name} exists but has no App Registry row")
+for name in sorted(set(reg_apps) - set(APPS)):
+    fail("registry", f"App Registry row {name} points at missing apps/{name}")
+
+
+def deps_of(name):
+    return {d["name"] for d in reg_apps.get(name, {}).get("deps", [])}
+
+
+# ------------------------------------------------------- 2. hardlink substrate
+substrate_doc = first_doc(os.path.join(REPO, "clusters/home/hardlink-substrate.yaml"))
+substrate = {r["name"] for r in substrate_doc.get("spec", {}).get("inputs", [])}
+for name in sorted(substrate - set(APPS)):
+    fail("substrate", f"row {name} points at missing apps/{name}")
+
+for name, d in APPS.items():
+    text = "".join(read_text(f) for f in helmreleases(d))
+    claims_media = re.search(r"claimName:\s*media\b", text)
+    if claims_media and name not in substrate:
+        fail("substrate", f"apps/{name} mounts PVC 'media' but has no substrate row")
+    if name in substrate and not claims_media:
+        fail("substrate", f"apps/{name} has a substrate row but mounts no PVC 'media'")
+
+# ------------------------------------------------------------- 3. DB sets
+cnpg_dir = os.path.join(REPO, "infrastructure/database/cnpg-cluster")
+pg_apps = stem_set(cnpg_dir, "pg-*.yaml", r"pg-(.+)\.yaml$")
+rp_apps = stem_set(
+    cnpg_dir, "role-password-*.sops.yaml", r"role-password-(.+)\.sops\.yaml$"
+)
+if pg_apps != rp_apps:
+    fail(
+        "db",
+        f"pg-* set != role-password-* set: only-pg={sorted(pg_apps - rp_apps)} only-rp={sorted(rp_apps - pg_apps)}",
+    )
+
+INFRA_DB_APPS = {"grafana"}  # pg- consumers that are infra, not App Registry apps
+# Documented naming exceptions (CONTEXT.md Role-Password Mirror: role != ns is fine)
+DB_STEM_OVERRIDES: dict[str, str] = {"hapi-hub": "hapi"}
+
+
+def db_stem(app_name: str) -> str:
+    return DB_STEM_OVERRIDES.get(app_name, app_name)
+
+
+expected_db_apps: set[str] = {
+    db_stem(n) for n in reg_apps if "infra-database-cluster" in deps_of(n)
+}
+if pg_apps != (expected_db_apps | INFRA_DB_APPS):
+    only_pg = sorted(pg_apps - expected_db_apps - INFRA_DB_APPS)
+    only_dep = sorted(expected_db_apps - pg_apps)
+    fail("db", f"pg-* set != registry DB apps: only-pg={only_pg} only-dep={only_dep}")
+for name in sorted(pg_apps - INFRA_DB_APPS - set(DB_STEM_OVERRIDES.values())):
+    d = deps_of(name)
+    if "infra-database-cluster" not in d:
+        fail(
+            "db",
+            f"pg-{name}.yaml exists but registry row lacks dep infra-database-cluster",
+        )
+    if "reflector" not in d:
+        fail("db", f"pg-{name}.yaml exists but registry row lacks dep reflector")
+
+# ------------------------------------------------------------ 4. deps matrix
+for name, d in APPS.items():
+    has_route = os.path.exists(os.path.join(d, "httproute.yaml"))
+    if has_route and "traefik" not in deps_of(name):
+        fail("deps", f"apps/{name} has an HTTPRoute but no 'traefik' dep")
+    text = "".join(read_text(f) for f in helmreleases(d))
+    if "nvidia.com/gpu" in text and "gpu-operator" not in deps_of(name):
+        fail("deps", f"apps/{name} requests GPUs but no 'gpu-operator' dep")
+
+# ------------------------------------------- 5-9. per-app kustomization rules
+PROFILES = (
+    "workload-profile-proxy",
+    "workload-profile-no-proxy",
+    "workload-profile-gpu",
+)
+for name, d in APPS.items():
+    ks = first_doc(os.path.join(d, "kustomization.yaml"))
+    comps = [os.path.basename(c) for c in ks.get("components", [])]
+    resources = ks.get("resources", [])
+    has_route = os.path.exists(os.path.join(d, "httproute.yaml"))
+
+    profiles = [c for c in comps if c in PROFILES]
+    if len(profiles) != 1:
+        fail(
+            "profile",
+            f"apps/{name}: expected exactly 1 workload-profile component, found {profiles}",
+        )
+
+    if has_route != ("edge-parentref" in comps):
+        state = "present" if has_route else "absent"
+        comp = "included" if "edge-parentref" in comps else "missing"
+        fail(
+            "edge",
+            f"apps/{name}: httproute.yaml {state} but edge-parentref component {comp}",
+        )
+    if has_route:
+        route = first_doc(os.path.join(d, "httproute.yaml"))
+        if route.get("spec", {}).get("parentRefs") and "edge-parentref" in comps:
+            fail(
+                "edge",
+                f"apps/{name}: hand-written parentRefs WITH edge-parentref component (a route wanting its own edge must drop the component)",
+            )
+
+    ns_set = "namespace" in ks
+    sso_comp = "authelia-forward-auth" in comps
+    if ns_set != sso_comp:
+        ns_state = "set" if ns_set else "unset"
+        comp = "included" if sso_comp else "missing"
+        fail(
+            "sso",
+            f"apps/{name}: kustomization namespace: {ns_state} but authelia-forward-auth component {comp} (Edge SSO needs both)",
+        )
+    if ns_set and any(str(r).endswith(".sops.yaml") for r in resources):
+        fail(
+            "sso",
+            f"apps/{name}: namespace: set while kustomization references *.sops.yaml — namespace transformer corrupts SOPS (2026-08-21)",
+        )
+
+    for f in helmreleases(d):
+        base = os.path.basename(f)
+        hr = first_doc(f)
+        chart = hr.get("spec", {}).get("chart")
+        chart_ref = hr.get("spec", {}).get("chartRef")
+        if (
+            chart
+            or not chart_ref
+            or chart_ref.get("kind") != "OCIRepository"
+            or chart_ref.get("name") != "app-template"
+        ):
+            fail(
+                "chart",
+                f"apps/{name}/{base}: chart source must be chartRef -> OCIRepository 'app-template' (fleet uniformity)",
+            )
+        dpo = hr.get("spec", {}).get("values", {}).get("defaultPodOptions") or {}
+        for key in ("nodeSelector", "affinity", "tolerations"):
+            if key in dpo:
+                fail(
+                    "scheduling",
+                    f"apps/{name}/{base}: hand-rolled defaultPodOptions.{key} — the workload-profile component owns scheduling",
+                )
+
+# ------------------------------------------------------------------ report
+if FAILURES:
+    print(f"CONSISTENCY LINT: {len(FAILURES)} violation(s)")
+    print("\n".join(FAILURES))
+    sys.exit(1)
+print(
+    f"CONSISTENCY LINT: OK ({len(APPS)} apps, {len(substrate)} substrate rows, {len(pg_apps)} databases)"
+)
