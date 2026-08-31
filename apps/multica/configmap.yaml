@@ -5,8 +5,8 @@
 # Secrets (JWT_SECRET, SMTP_PASSWORD, GITHUB_APP_*) live in multica-secret.sops.yaml;
 # the DB password never lands here — it comes from the reflector mirror
 # multica-role-password and is composed into DATABASE_URL in the HelmRelease.
-# POST-BOOTSTRAP: after the first workspace exists, flip DISABLE_WORKSPACE_CREATION
-# to "true" (reloader rolls the pod) so strangers can only join by invitation.
+# Workspace bootstrap is complete: ALLOW_SIGNUP=false + DISABLE_WORKSPACE_CREATION=true
+# — strangers can only join by invitation.
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -21,7 +21,7 @@ data:
   LOCAL_UPLOAD_BASE_URL: https://multica-api.example.com
   ALLOW_SIGNUP: "false"
   ALLOWED_EMAILS: hello@example.com
-  DISABLE_WORKSPACE_CREATION: "false"
+  DISABLE_WORKSPACE_CREATION: "true"
   SMTP_HOST: smtp.qiye.aliyun.com
   SMTP_PORT: "465"
   SMTP_USERNAME: noreply@example.com
