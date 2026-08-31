@@ -25,4 +25,5 @@ data:
   SMTP_HOST: smtp.qiye.aliyun.com
   SMTP_PORT: "465"
   SMTP_USERNAME: noreply@example.com
+  SMTP_FROM_EMAIL: noreply@example.com # default falls back to RESEND_FROM_EMAIL=noreply@multica.ai — the relay rejects foreign-domain senders
   SMTP_TLS: implicit
