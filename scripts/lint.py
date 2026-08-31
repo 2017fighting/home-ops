@@ -95,7 +95,10 @@ for name, row in reg_apps.items():
         fail("registry", f"row {name}: path {row.get('path')!r} != 'apps/{name}'")
     prof = row.get("profile")
     if prof not in VALID_PROFILES:
-        fail("profile", f"registry row {name}: profile must be one of {sorted(VALID_PROFILES)}, got {prof!r}")
+        fail(
+            "profile",
+            f"registry row {name}: profile must be one of {sorted(VALID_PROFILES)}, got {prof!r}",
+        )
 for name in sorted(set(APPS) - set(reg_apps)):
     fail("registry", f"apps/{name} exists but has no App Registry row")
 for name in sorted(set(reg_apps) - set(APPS)):

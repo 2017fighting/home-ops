@@ -248,11 +248,14 @@ spec:
         # marker, so row removal garbage-collects them (drop the HelmRelease's
         # valuesFrom in the same change or it errors on the missing source).
         values.yaml: |-
-          << dict
-            "proxy" (dict "nodeSelector" (dict "proxy" "true"))
-            "no-proxy" (dict
-              "nodeSelector" (dict "proxy" "false")
-              "tolerations" (list (dict "key" "proxy" "operator" "Equal" "value" "false" "effect" "NoSchedule"))
+          << get
+            (dict
+              "proxy" (dict "nodeSelector" (dict "proxy" "true"))
+              "no-proxy" (dict
+                "nodeSelector" (dict "proxy" "false")
+                "tolerations" (list (dict "key" "proxy" "operator" "Equal" "value" "false" "effect" "NoSchedule"))
+              )
+              "gpu" (dict "nodeSelector" (dict "gpu" "true"))
             )
-            "gpu" (dict "nodeSelector" (dict "gpu" "true"))
-            | get inputs.profile | dict "defaultPodOptions" | toJson >>
+            inputs.profile
+            | dict "defaultPodOptions" | toJson >>
