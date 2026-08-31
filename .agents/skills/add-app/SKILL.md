@@ -254,7 +254,7 @@ spec:
 **No `parentRefs` here** — the edge identity (Gateway `traefik` in `networking`, listener `websecure`) is owned by the `edge-parentref` component (CONTEXT.md "Edge ParentRef"). Add ONE line to the kustomization's `components:` alongside the workload profile:
 
 ```yaml
-  - ../../infrastructure/components/edge-parentref
+- ../../infrastructure/components/edge-parentref
 ```
 
 A route needing a different edge owns its `parentRefs` by hand and does NOT include the component.
