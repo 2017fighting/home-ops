@@ -180,9 +180,15 @@ for rf in route_files:
             if ref.get("name") == "authelia-forward-auth":
                 sso_routes.add(ns)
 for ns in sorted(edge_sso - sso_routes):
-    fail("sso", f"edge-sso row {ns} but no route there attaches the authelia-forward-auth filter")
+    fail(
+        "sso",
+        f"edge-sso row {ns} but no route there attaches the authelia-forward-auth filter",
+    )
 for ns in sorted(sso_routes - edge_sso):
-    fail("sso", f"route in {ns} attaches authelia-forward-auth but no edge-sso row renders the Middleware")
+    fail(
+        "sso",
+        f"route in {ns} attaches authelia-forward-auth but no edge-sso row renders the Middleware",
+    )
 
 # ------------------------------------------- 5-9. per-app kustomization rules
 PROFILES = (
