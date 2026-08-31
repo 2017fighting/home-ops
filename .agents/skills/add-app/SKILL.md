@@ -299,7 +299,7 @@ Convention: `metadata.name` is `<app>-secret`; referenced via `envFrom.secretRef
 **No file in the app dir.** Add ONE row to `spec.inputs` in `clusters/home/hardlink-substrate.yaml` (alphabetical):
 
 ```yaml
-    - name: <app>
+- name: <app>
 ```
 
 The ResourceSet template renders the PV (`media-hardlink-substrate-<app>`) + PVC (`media`, namespace `<app>`) pair with the NFS facts written once. The operator applies the pair directly — the old storage↔namespace deadlock no longer applies, and there is no `media-pvc.yaml` to copy. (Row removal runbook: `kubectl -n <app> delete pvc media && kubectl delete pv media-hardlink-substrate-<app>` — the prune-disabled marker blocks automatic GC; TrueNAS data is never touched.)
@@ -320,7 +320,7 @@ Add ONE input row to `spec.inputs` in `clusters/home/app-registry.yaml` (alphabe
 | The app needs…                  | add a dep                                         |
 | ------------------------------- | ------------------------------------------------- |
 | an HTTPRoute (ingress)          | `traefik`                                         |
-| CNPG postgres (a `Database` CR) | `infra-database-cluster` **and** `reflector`     |
+| CNPG postgres (a `Database` CR) | `infra-database-cluster` **and** `reflector`      |
 | the shared media PV             | `storage`                                         |
 | SSO via authelia forward-auth   | `authelia`                                        |
 | GPU                             | `gpu-operator`                                    |
