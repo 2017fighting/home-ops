@@ -37,6 +37,13 @@
 - [ ] 抽查 attachment 未断:`kubectl -n whoami get httproute whoami -o jsonpath='{.status.parents[*].conditions[?(@.type=="Accepted")].status}'` = `True`;再抽 1-2 个重度用户(gitea/authelia)
 - [ ] HTTPS 冒烟:任一 `https://<app>.example.com` 可达
 
+### 实测勘误(2026-08-29 实施轮)
+
+1. **components 缩进假设错(返工)**:批量脚本按 4 空格缩进追加 component 行,实际既有条目是 2 空格;且插入点落在块首注释前 → yaml 语法破损,pi-lens 拦截 → 回滚全部 kustomization.yaml 重跑修正版(2 空格、插入块尾、容纳块内注释)。零 commit 污染。
+2. **zsh 无分词再次咬验证命令**:③ 的 `set -- $r` 循环拆参失败(与 password-mirror M5 ① 同坑)。集群侧验证命令一律显式展开,不用循环。
+3. **等价验证范式成立**:24/24 kustomize build 对象级相等(基线在改造前存档);prettier 后复验仍是 24/24。
+4. **live parentRefs 含 group/kind**:component patch 写回后 API 端归一化补出 `group`/`kind` 字段,与原手写(省略)语义相同。
+
 ### 回滚
 
 - `git revert` 单 commit;route 恢复块、kustomization 恢复原样,无状态面。
