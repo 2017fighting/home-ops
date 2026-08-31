@@ -7,3 +7,6 @@ resources:
   - webhook-secret.sops.yaml
   - receiver.yaml
   - httproute.yaml
+
+components:
+  - ../components/edge-parentref

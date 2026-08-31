@@ -10,3 +10,4 @@ resources:
 components:
   # Workload Profile GPU — scheduling injected via patch component
   - ../../infrastructure/components/workload-profile-gpu
+  - ../../infrastructure/components/edge-parentref

@@ -6,10 +6,6 @@ metadata:
   name: openlist
   namespace: openlist
 spec:
-  parentRefs:
-    - name: traefik
-      namespace: networking
-      sectionName: websecure
   hostnames:
     - openlist.example.com
   rules:

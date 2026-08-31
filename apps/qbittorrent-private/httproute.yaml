@@ -7,10 +7,6 @@ metadata:
   name: qbittorrent
   namespace: qbittorrent-private
 spec:
-  parentRefs:
-    - name: traefik
-      namespace: networking
-      sectionName: websecure
   hostnames:
     - download.example.com
   rules:

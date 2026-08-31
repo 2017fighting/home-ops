@@ -34,6 +34,12 @@ Implementation: `clusters/home/hardlink-substrate.yaml` — a flux-operator Reso
 
 **Shared dataset**: A ZFS dataset mounted by multiple apps via a static NFS PersistentVolume — used only where a data relationship (hardlinks, a common library) requires a single filesystem. The Hardlink Substrate is the case in point. _Avoid_: "common volume" (vague).
 
+## Edge ingress
+
+**Edge ParentRef**: The shared edge identity every HTTPRoute attaches to — Gateway `traefik` in `networking`, listener `websecure` — owned by ONE kustomize component that patches it into every HTTPRoute of the consuming kustomization (workload-profile patch shape). Route files carry hostnames/rules only and must not hand-write `parentRefs`; a route needing a different edge owns its parentRefs by hand and does not include the component. _Avoid_: hand-copying the parentRef block per app (the retired pattern — edge topology changes then require touching every route).
+
+Implementation: `infrastructure/components/edge-parentref` (strategic-merge patch, target kind HTTPRoute).
+
 ## Secrets
 
 **Role-Password Mirror**: How an app consumes its cnpg database password: the SOPS-encrypted `<app>-role-password` Secret in the `database` ns is the single source of truth (cnpg hot-reloads it via the `cnpg.io/reload` label); emberstack reflector auto-mirrors it — same name, same keys — into the one consuming namespace, and the app reads it via an explicit env `secretKeyRef` (key `password`). Rotation is a single-file edit that propagates automatically: `sops edit` → cnpg reload → mirror update → reloader rollout. _Avoid_: copying the password into an app-local SOPS secret (the retired manual pattern — the copy drifts on rotation); "db secret sync" (vague — this is a one-way mirror of one source).

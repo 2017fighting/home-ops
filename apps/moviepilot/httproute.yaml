@@ -7,10 +7,6 @@ metadata:
   name: moviepilot
   namespace: moviepilot
 spec:
-  parentRefs:
-    - name: traefik
-      namespace: networking
-      sectionName: websecure
   hostnames:
     - moviepilot.example.com
   rules:

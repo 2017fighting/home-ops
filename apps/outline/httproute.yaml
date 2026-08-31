@@ -8,10 +8,6 @@ metadata:
   name: outline
   namespace: outline
 spec:
-  parentRefs:
-    - name: traefik
-      namespace: networking
-      sectionName: websecure
   hostnames:
     - outline.example.com
   rules:

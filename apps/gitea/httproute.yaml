@@ -6,10 +6,6 @@ metadata:
   name: gitea
   namespace: gitea
 spec:
-  parentRefs:
-    - name: traefik
-      namespace: networking
-      sectionName: websecure
   hostnames:
     - gitea.example.com
   rules:

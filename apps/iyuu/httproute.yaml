@@ -7,10 +7,6 @@ metadata:
   name: iyuu
   namespace: iyuu
 spec:
-  parentRefs:
-    - name: traefik
-      namespace: networking
-      sectionName: websecure
   hostnames:
     - iyuu.example.com
   rules:

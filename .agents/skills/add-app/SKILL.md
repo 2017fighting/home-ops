@@ -239,10 +239,6 @@ metadata:
   name: <app>
   namespace: <app>
 spec:
-  parentRefs:
-    - name: traefik
-      namespace: networking
-      sectionName: websecure
   hostnames:
     - <app>.example.com
   rules:
@@ -254,6 +250,14 @@ spec:
         - name: <app> # app-template names the sole service <release> = <app>
           port: <port>
 ```
+
+**No `parentRefs` here** — the edge identity (Gateway `traefik` in `networking`, listener `websecure`) is owned by the `edge-parentref` component (CONTEXT.md "Edge ParentRef"). Add ONE line to the kustomization's `components:` alongside the workload profile:
+
+```yaml
+  - ../../infrastructure/components/edge-parentref
+```
+
+A route needing a different edge owns its `parentRefs` by hand and does NOT include the component.
 
 For **SSO via authelia forward-auth**, copy `apps/mdcng/httproute.yaml` — it adds an `extensionRef` filter referencing the cross-namespace `authelia-forward-auth` Middleware (enabled by `allowCrossNamespace` on the traefik Gateway provider).
 

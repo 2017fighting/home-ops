@@ -6,10 +6,6 @@ metadata:
   name: speedtest
   namespace: speedtest
 spec:
-  parentRefs:
-    - name: traefik
-      namespace: networking
-      sectionName: websecure
   hostnames:
     - speedtest.example.com
   rules:

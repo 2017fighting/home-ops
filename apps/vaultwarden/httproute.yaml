@@ -6,10 +6,6 @@ metadata:
   name: vaultwarden
   namespace: vaultwarden
 spec:
-  parentRefs:
-    - name: traefik
-      namespace: networking
-      sectionName: websecure
   hostnames:
     - vaultwarden.example.com
   rules:

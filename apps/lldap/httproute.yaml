@@ -12,10 +12,6 @@ metadata:
   name: lldap
   namespace: lldap
 spec:
-  parentRefs:
-    - name: traefik
-      namespace: networking
-      sectionName: websecure
   hostnames:
     - lldap.example.com
   rules:

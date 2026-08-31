@@ -13,6 +13,9 @@ resources:
   - middleware.yaml
   - traefik-vmpodscrape.yaml
   - vmagent-configsecret-rbac.yaml
+
+components:
+  - ../components/edge-parentref
 # Official Traefik Kubernetes dashboard, datasource rewired to our VMSingle
 # (type: prometheus, uid: VictoriaMetrics). Picked up by Grafana's
 # grafana-sc-dashboard sidecar via the grafana_dashboard=1 label. Content hash in

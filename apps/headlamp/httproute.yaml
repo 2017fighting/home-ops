@@ -6,10 +6,6 @@ metadata:
   name: headlamp
   namespace: headlamp
 spec:
-  parentRefs:
-    - name: traefik
-      namespace: networking
-      sectionName: websecure
   hostnames:
     - headlamp.example.com
   rules:

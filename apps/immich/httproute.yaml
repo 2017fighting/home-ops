@@ -6,10 +6,6 @@ metadata:
   name: immich
   namespace: immich
 spec:
-  parentRefs:
-    - name: traefik
-      namespace: networking
-      sectionName: websecure
   hostnames:
     - immich.example.com
   rules:

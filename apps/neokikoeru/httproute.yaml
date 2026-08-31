@@ -7,10 +7,6 @@ metadata:
   name: neokikoeru
   namespace: neokikoeru
 spec:
-  parentRefs:
-    - name: traefik
-      namespace: networking
-      sectionName: websecure
   hostnames:
     - neokikoeru.example.com
   rules:

@@ -6,10 +6,6 @@ metadata:
   name: bark
   namespace: bark
 spec:
-  parentRefs:
-    - name: traefik
-      namespace: networking
-      sectionName: websecure
   hostnames:
     - bark.example.com
   rules:

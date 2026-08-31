@@ -1,0 +1,31 @@
+# Kustomize component: writes the shared EDGE identity into every HTTPRoute
+# of the consuming kustomization — the single place the edge topology facts
+# (Gateway name / namespace / listener) live. CONTEXT.md "Edge ParentRef".
+#
+# Strategic-merge patch (workload-profile shape): target selects by kind only,
+# so it owns spec.parentRefs of each HTTPRoute in the build — parentRefs has
+# no merge key, the list is replaced wholesale. Apps must not hand-write
+# parentRefs in their httproute.yaml.
+#
+# EXCEPTION MODEL: a route that needs a different edge (another Gateway,
+# listener, or a second parentRef) does NOT include this component and owns
+# its parentRefs by hand. No such route exists today.
+#
+# Usage — in the app's kustomization.yaml:
+#   components:
+#     - ../../infrastructure/components/edge-parentref
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+patches:
+  - target:
+      kind: HTTPRoute
+    patch: |-
+      apiVersion: gateway.networking.k8s.io/v1
+      kind: HTTPRoute
+      metadata:
+        name: edge-parentref-patch-target
+      spec:
+        parentRefs:
+          - name: traefik
+            namespace: networking
+            sectionName: websecure

@@ -8,10 +8,6 @@ metadata:
   name: syncthing
   namespace: syncthing
 spec:
-  parentRefs:
-    - name: traefik
-      namespace: networking
-      sectionName: websecure
   hostnames:
     - syncthing.example.com
   rules:

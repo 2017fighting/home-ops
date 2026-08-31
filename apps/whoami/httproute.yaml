@@ -11,10 +11,6 @@ metadata:
   name: whoami
   namespace: whoami
 spec:
-  parentRefs:
-    - name: traefik
-      namespace: networking
-      sectionName: websecure
   hostnames:
     - whoami.example.com
   rules:

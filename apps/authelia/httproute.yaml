@@ -9,10 +9,6 @@ metadata:
   name: authelia
   namespace: authelia
 spec:
-  parentRefs:
-    - name: traefik
-      namespace: networking
-      sectionName: websecure
   hostnames:
     - authelia.example.com
   rules:

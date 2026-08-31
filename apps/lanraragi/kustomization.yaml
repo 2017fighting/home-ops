@@ -12,3 +12,4 @@ components:
   - ../../infrastructure/components/authelia-forward-auth
   # Workload Profile proxy — scheduling injected via patch component
   - ../../infrastructure/components/workload-profile-proxy
+  - ../../infrastructure/components/edge-parentref

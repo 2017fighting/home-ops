@@ -8,10 +8,6 @@ metadata:
   name: mdcng
   namespace: mdcng
 spec:
-  parentRefs:
-    - name: traefik
-      namespace: networking
-      sectionName: websecure
   hostnames:
     - mdcng.example.com
   rules:

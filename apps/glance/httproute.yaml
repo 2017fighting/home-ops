@@ -6,10 +6,6 @@ metadata:
   name: glance
   namespace: glance
 spec:
-  parentRefs:
-    - name: traefik
-      namespace: networking
-      sectionName: websecure
   hostnames:
     - home.example.com
   rules:

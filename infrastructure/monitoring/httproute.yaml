@@ -9,10 +9,6 @@ metadata:
   name: grafana
   namespace: monitoring
 spec:
-  parentRefs:
-    - name: traefik
-      namespace: networking
-      sectionName: websecure
   hostnames:
     - grafana.example.com
   rules:

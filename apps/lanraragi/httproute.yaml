@@ -9,10 +9,6 @@ metadata:
   name: lanraragi
   namespace: lanraragi
 spec:
-  parentRefs:
-    - name: traefik
-      namespace: networking
-      sectionName: websecure
   hostnames:
     - lanraragi.example.com
   rules:

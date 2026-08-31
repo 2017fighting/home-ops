@@ -10,10 +10,6 @@ metadata:
   name: flux-webhook
   namespace: flux-system
 spec:
-  parentRefs:
-    - name: traefik
-      namespace: networking
-      sectionName: websecure
   hostnames:
     - flux-webhook.example.com
   rules:
