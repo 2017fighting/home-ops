@@ -161,14 +161,14 @@ spec:
         path: ./<< inputs.path >>
         sourceRef:
           kind: GitRepository
-          name: << inputs.source | default "flux-system" >>
+          name: << inputs | dig "source" "flux-system" >>
           namespace: flux-system
         interval: 1h
         retryInterval: 10s
-        timeout: << inputs.timeout | default "5m" >>
+        timeout: << inputs | dig "timeout" "5m" >>
         prune: true
-        wait: << inputs.wait | default true >>
-        dependsOn: << inputs.deps | default list | toJson >>
+        wait: << inputs | dig "wait" true >>
+        dependsOn: << inputs | dig "deps" list | toJson >>
         decryption:
           provider: sops
           secretRef:
