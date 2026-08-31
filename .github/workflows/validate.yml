@@ -18,7 +18,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7 # Node 24 运行时（与 renovate.yml 一致）
       - name: Setup python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@v7
         with:
           python-version: "3.13"
       - name: Install kustomize + kubeconform (完整版本 pin，renovate 升级)
