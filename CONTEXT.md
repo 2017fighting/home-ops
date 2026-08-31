@@ -34,6 +34,12 @@ Implementation: `clusters/home/hardlink-substrate.yaml` — a flux-operator Reso
 
 **Shared dataset**: A ZFS dataset mounted by multiple apps via a static NFS PersistentVolume — used only where a data relationship (hardlinks, a common library) requires a single filesystem. The Hardlink Substrate is the case in point. _Avoid_: "common volume" (vague).
 
+## Secrets
+
+**Role-Password Mirror**: How an app consumes its cnpg database password: the SOPS-encrypted `<app>-role-password` Secret in the `database` ns is the single source of truth (cnpg hot-reloads it via the `cnpg.io/reload` label); emberstack reflector auto-mirrors it — same name, same keys — into the one consuming namespace, and the app reads it via an explicit env `secretKeyRef` (key `password`). Rotation is a single-file edit that propagates automatically: `sops edit` → cnpg reload → mirror update → reloader rollout. _Avoid_: copying the password into an app-local SOPS secret (the retired manual pattern — the copy drifts on rotation); "db secret sync" (vague — this is a one-way mirror of one source).
+
+Implementation: `infrastructure/database/cnpg-cluster/role-password-<app>.sops.yaml` (three reflection annotations; the namespace regex IS the membership) + `infrastructure/reflector` (the mirror controller). URL-style consumers (lldap / outline / vaultwarden / hapi-hub) store no URL: the HelmRelease composes `DATABASE_URL` via kubelet ordered `$(VAR)` expansion from a preceding password env entry. Naming guard: the consuming namespace must not already hold a secret named `<app>-role-password` — reflector skips conflicts (role name ≠ namespace is fine; see `hapi` → `^hapi-hub$`).
+
 ## Migration
 
 **Cutover**: The manual DNS flip that repoints non-GPU app subdomains from the old cluster's Traefik to the new cluster's Traefik VIP. Performed once, for all non-GPU apps at once. (See ADR-0003.) _Avoid_: "migration" (broader — also covers data replication and the whole rebuild), "switchover."

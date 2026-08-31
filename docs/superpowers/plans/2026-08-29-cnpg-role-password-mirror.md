@@ -18,9 +18,10 @@
 | M2b 金丝雀切换 | 00803d0 | ✅ 已验证(pod 滚一次 Ready、旧 secret 被 prune、零报错;单键文件整体退役) |
 | M3 轮换演练 | 8cbe0ba | ✅ 已验证(单文件编辑 → 镜像 IN-SYNC → reloader 自动滚动 → 新密码认证成功;**轮换传播实证完成**,新密码即终值) |
 | M4 批次 A(plain 6) | 8ca3ddb | ✅ 已验证(6/6 IN-SYNC、全 Running、immich/jellyfin 单键文件 prune、冒烟净、全集群零 ConfigError) |
-| M5 批次 B(URL 型 4) | fed2ccf | ⏸ **已推送未验证** —— 集群侧 webhook 已触发,pods 应已滚动;回来先跑 Task 4 Step 3 的四段验证(②容器内展开是判决) |
-| M6a/M6b grafana | — | 待做(切 envValueFrom 指向 grafana-role-password → 验证 → 删 grafana-db-secret.sops.yaml;注解 auto-ns = ^monitoring$;死键 `en` 随文件消失) |
-| M7 文档收尾 | — | 待做(CONTEXT.md 词条、add-app skill、CLAUDE.md、sorting.instructions、authelia-forward-auth 头注释 runbook 退役、spec 状态更新) |
+| M5 批次 B(URL 型 4) | fed2ccf | ✅ 已验证(②容器内展开 4/4=1、③冒烟全净;①首跑 zsh 假阳性,显式命令补验 4/4 IN-SYNC —— 见 spec 勘误 #3) |
+| M6a grafana 切换 | 1103d83 | ✅ 已验证(镜像 2 分半创建、pod 滚动 Ready、reflects 指向源) |
+| M6b 删 grafana 手工副本 | 15faced | ✅ 已落地(终验见下) |
+| M7 文档收尾 | 本 commit | ✅ CONTEXT.md 词条、add-app skill、CLAUDE.md、sorting.instructions、authelia-forward-auth runbook 退役、spec 勘误 |
 
 **回来后的第一步**:跑 Task 4 Step 3 验证(① IN-SYNC + pod 状态 ② 容器内展开 ③ 冒烟),全绿则直接开 M6a。若 ① 有 OUT-OF-SYNC 或 ③ 有报错,按计划回滚节处理(单独 revert fed2ccf 或逐 app 修)。
 

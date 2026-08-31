@@ -26,8 +26,8 @@ Ask the user (AskUserQuestion) for anything not already given:
 3. **Port** the app listens on, and the **hostname** (→ HTTPRoute). Whether it needs SSO (→ authelia forward-auth; copy `apps/mdcng/httproute.yaml` for the filter).
 4. **Workload Profile** — `proxy` (default, most apps, egress via the router tunnel), `gpu` (Tesla P4 on cp-1; jellyfin/immich), or `no-proxy` (direct internet, MAC-filtered; hath/qbittorrent). See `CONTEXT.md` → Workload Profile. Expressed as one `components:` line in kustomization.yaml (Step 2) — do **not** put nodeSelector/tolerations inline in the HelmRelease; the component patch owns `spec.values.defaultPodOptions`.
 5. **State** — does it store data? Which volumes, sizes, and storageClass (`truenas-nfs-retain` for per-app state; a hardlink-substrate registry row — `clusters/home/hardlink-substrate.yaml` — for the shared media mount).
-6. **Database** — CNPG postgres? If so, it needs a `Database` CR in `infrastructure/database/cnpg-cluster/` (see the moviepilot/openlist migration memories) → `dependsOn: infra-database-cluster`.
-7. **Secrets** — which env vars are secret (→ SOPS `<app>-secret.sops.yaml`) vs non-secret (→ `<app>-env` ConfigMap). Get exact env var names from upstream — never guess.
+6. **Database** — CNPG postgres? Then THREE pieces, none of them app-local: (a) a `Database` CR in `infrastructure/database/cnpg-cluster/` (see the moviepilot/openlist migration memories); (b) a `role-password-<app>.sops.yaml` in the same dir — type `kubernetes.io/basic-auth`, `stringData: username/password`, label `cnpg.io/reload: "true"`, plus the three reflector annotations with `reflection-auto-namespaces: "^<app>$"` (CONTEXT.md "Role-Password Mirror"); (c) registry deps `infra-database-cluster` AND `reflector`. The DB password NEVER goes into `<app>-secret.sops.yaml` — the app reads the mirror via env `secretKeyRef` (name `<app>-role-password`, key `password`; URL-style apps compose `DATABASE_URL` with `$(VAR)` expansion instead).
+7. **Secrets** — which env vars are secret (→ SOPS `<app>-secret.sops.yaml`) vs non-secret (→ `<app>-env` ConfigMap). DB password excluded — see step 6. Get exact env var names from upstream — never guess.
 8. **Dependencies** — other apps/infra this one talks to (qBittorrent, jellyfin, authelia OIDC, redis, …).
 
 ## Step 2: Create the files
@@ -292,7 +292,7 @@ sops --encrypt --in-place apps/<app>/<app>-secret.sops.yaml
 sops -d apps/<app>/<app>-secret.sops.yaml >/dev/null   # round-trip check
 ```
 
-Convention: `metadata.name` is `<app>-secret`; referenced via `envFrom.secretRef.name: <app>-secret`. The `.sops.yaml` suffix is how Flux's `decryption: sops` + `sops-age` key finds it.
+Convention: `metadata.name` is `<app>-secret`; referenced via `envFrom.secretRef.name: <app>-secret`. The `.sops.yaml` suffix is how Flux's `decryption: sops` + `sops-age` key finds it. Never put a cnpg DB password here — that lives in the role-password source + reflector mirror (step 6).
 
 ### Media mount (only for the shared hardlink media dataset)
 
@@ -320,7 +320,7 @@ Add ONE input row to `spec.inputs` in `clusters/home/app-registry.yaml` (alphabe
 | The app needs…                  | add a dep                                         |
 | ------------------------------- | ------------------------------------------------- |
 | an HTTPRoute (ingress)          | `traefik`                                         |
-| CNPG postgres (a `Database` CR) | `infra-database-cluster`                          |
+| CNPG postgres (a `Database` CR) | `infra-database-cluster` **and** `reflector`     |
 | the shared media PV             | `storage`                                         |
 | SSO via authelia forward-auth   | `authelia`                                        |
 | GPU                             | `gpu-operator`                                    |

@@ -10,7 +10,7 @@
 
 # CNPG Role-Password Mirror:Reflector 注解驱动镜像
 
-**日期**:2026-08-29 **状态**:**实施中,断点在 M5 验证**(M0–M5 已推送;M1–M4 逐段验证全绿,M3 轮换演练通过 —— 核心主张已实证;M5 已推送未验证,M6 grafana 两段与 M7 文档收尾待做;断点详情见 plan 头部执行状态块) **背景**:cnpg 的 12 个 DB 角色密码源头在 `infrastructure/database/cnpg-cluster/role-password-<app>.sops.yaml`(SOPS 加密,`cnpg.io/reload=true` 热重载),但 Secret 是 ns 级对象 —— 每个消费者在自己 ns 里维护一份**手工拷贝**,轮换不传播,runbook 藏在 `authelia-forward-auth/kustomization.yaml` 头注释里。评审名单本身有误:**lanraragi 错列**(无 PG,本地文件库);**grafana / jellyfin / moviepilot 漏列** —— 实际 12 个消费者(11 个 app-local 副本 + grafana 的 `infrastructure/monitoring/grafana-db-secret.sops.yaml`)。
+**日期**:2026-08-29 **状态**:**已实施**(M0–M7 全部落地;M3 轮换演练通过 —— 轮换传播已实证;实测勘误见下) **背景**:cnpg 的 12 个 DB 角色密码源头在 `infrastructure/database/cnpg-cluster/role-password-<app>.sops.yaml`(SOPS 加密,`cnpg.io/reload=true` 热重载),但 Secret 是 ns 级对象 —— 每个消费者在自己 ns 里维护一份**手工拷贝**,轮换不传播,runbook 藏在 `authelia-forward-auth/kustomization.yaml` 头注释里。评审名单本身有误:**lanraragi 错列**(无 PG,本地文件库);**grafana / jellyfin / moviepilot 漏列** —— 实际 12 个消费者(11 个 app-local 副本 + grafana 的 `infrastructure/monitoring/grafana-db-secret.sops.yaml`)。
 
 ## 现状接口普查(12 消费者)
 
@@ -90,6 +90,16 @@ reflector.v1.k8s.emberstack.com/reflection-auto-namespaces: "^<app>$"
 - **M5 批次 B(URL 型 3 个)**:lldap/outline/vaultwarden,依赖变量展开是新模式,独立成批。验证含 URL 型 pod Ready + DB 连接正常。
 - **M6a/M6b grafana**:切换(infra-monitoring helmrelease envValueFrom 改名)→ 验证 → 删 `grafana-db-secret.sops.yaml` + kustomization 引用(第二个 commit)。
 - **M7 文档收尾**:CONTEXT.md 新词条(Role-Password Mirror);add-app skill 的 Database/Secrets 节 + deps 表;CLAUDE.md Secrets 行;sorting.instructions.md;authelia-forward-auth 头注释的 runbook 段退役 → 指向词条;spec 状态更新。
+
+## 实测勘误(2026-08-29 实施轮)
+
+1. **sops 3.13.3 `delete` 参数解析 bug**:子命令后的 flag(`-i`)被当位置参数,config 加载器把 key 路径也当文件名匹配 creation rules 报 "no matching creation rules found"。删键改走 scratch-file 管线:`sops -d > .scratch.sops.yaml → yq -iy 'del(.stringData.KEY)' → sops -e 回写 → rm scratch`。yq 是 kislyuk 版(jq 语法,`-i` 必须配 `-y`);yq 报错会把目标文件截空 —— 管线必须每步校验后再回写。
+2. **明文 scratch 遗留 near-miss**:调试轮的 `.scratch-authelia.sops.yaml`(含全部解密键)在工作区躺了近两小时,M7 提交前 git status 才暴露,已粉碎。教训:scratch 管线必须 `trap`/立即清理,且提交前 status 检查是最后一道闸。
+3. **验证循环的 zsh 假阳性**:M5 ① 用 `set -- $pair` 拆参,zsh 不做无引号变量分词 → $1=整串 NotFound、$2=空 → diff 两侧皆空 → 假 "IN-SYNC"。逐条显式命令补验 4/4 真 IN-SYNC。判读输出时先看两侧是否都报错。
+4. **env-expand 冒烟被真实负载替代**:harbor 代理无 busybox,冒烟 pod 拉不下镜像;M5 ② 直接在四个真实 workload 里验证了 `$(VAR)` 展开(4/4 输出 1)。
+5. **M3 演练终值即现值**:peerbanhelper 当前密码就是演练密码,未回转(设计如此)。
+6. **grafana-db-password 死键 `en`**:repo 零引用,随 M6b 文件删除消失。
+7. **顺带修复**:moviepilot 的 app-registry 行缺 `infra-database-cluster` dep(pg-moviepilot 存在但行里漏标)—— M1 一并补上。
 
 ## 风险与回滚
 

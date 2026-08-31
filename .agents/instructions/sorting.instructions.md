@@ -41,7 +41,7 @@ spec:
 
 - `values` siblings go: `defaultPodOptions` → `controllers` → `service` → `persistence` (persistence is last, not alphabetical).
 - `controllers.main`: `annotations` → `type` → controller-specific (`statefulset`/ `cronjob`) → `pod` → `initContainers` → `containers` (initContainers before containers). The controller key is `main`; `releaseName: <app>` makes the deployment `<app>-main` and the service `<app>`.
-- `containers.app`: `image` → `securityContext` → `envFrom` → `resources` → `probes`. (`image` first within the container.)
+- `containers.app`: `image` → `securityContext` → `env` → `envFrom` → `resources` → `probes`. (`image` first within the container; `env` before `envFrom` — explicit entries are ordered and win over `envFrom` keys.)
 - `image`: `repository` → `tag` → `pullPolicy`.
 - `resources`: `requests` → `limits`.
 - `probes`: `liveness` → `readiness` → `startup`.
@@ -99,6 +99,10 @@ Resource list order (creation order): `namespace.yaml` → `configmap.yaml` → 
 - **HTTPRoute**: `parentRefs` → `hostnames` → `rules` (`rules[].matches` before `rules[].backendRefs`).
 - **ConfigMap / Secret**: `metadata` → `data` (Secrets use `stringData`).
 - **PersistentVolume / PersistentVolumeClaim**: never hand-written — rendered by the substrate ResourceSet (`clusters/home/hardlink-substrate.yaml`).
+
+## cnpg role-password sources — `infrastructure/database/cnpg-cluster/role-password-<app>.sops.yaml`
+
+Not app-local (CONTEXT.md "Role-Password Mirror"): type `kubernetes.io/basic-auth`, `stringData: username/password`, label `cnpg.io/reload: "true"`, plus exactly three annotations — `reflector.v1.k8s.emberstack.com/reflection-allowed: "true"`, `…reflection-auto-enabled: "true"`, `…reflection-auto-namespaces: "^<consuming-ns>$"` (the regex IS the mirror membership; role ≠ ns is fine, see `hapi` → `^hapi-hub$`). Apps consume the mirror via explicit env `secretKeyRef` (`name: <app>-role-password`, `key: password`) — DB passwords never appear in `<app>-secret.sops.yaml`. URL-style apps use two ordered env entries (password first, then the URL referencing `$(VAR)`) instead of storing the URL.
 
 ## HelmRepository / OCIRepository (infrastructure/sources)
 
