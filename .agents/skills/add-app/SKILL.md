@@ -25,7 +25,7 @@ Ask the user (AskUserQuestion) for anything not already given:
 1. **App name** — becomes the namespace, release name, service name, and `<app>.example.com`.
 2. **Image** repository + tag — pull the current tag from upstream's release page; **do not copy a tag from memory**.
 3. **Port** the app listens on, and the **hostname** (→ HTTPRoute). Whether it needs SSO (→ CONTEXT.md "Edge SSO"; TWO pieces: a row in `clusters/home/edge-sso.yaml` + the route filter — copy `apps/mdcng`).
-4. **Workload Profile** — `proxy` (default, most apps, egress via the router tunnel), `gpu` (Tesla P4 on cp-1; jellyfin/immich), or `no-proxy` (direct internet, MAC-filtered; hath/qbittorrent). See `CONTEXT.md` → Workload Profile. Expressed as one `components:` line in kustomization.yaml (Step 2) — do **not** put nodeSelector/tolerations inline in the HelmRelease; the component patch owns `spec.values.defaultPodOptions`.
+4. **Workload Profile** — `proxy` (default, most apps, egress via the router tunnel), `gpu` (Tesla P4 on cp-1; jellyfin/immich), or `no-proxy` (direct internet, MAC-filtered; hath/qbittorrent). See `CONTEXT.md` → Workload Profile. Expressed as the `profile` field on the App Registry row (Step 3); the template renders the `<app>-workload-profile` ConfigMap and the helmrelease template below consumes it via `valuesFrom` — do **not** put nodeSelector/tolerations inline in the HelmRelease.
 5. **State** — does it store data? Which volumes, sizes, and storageClass (`truenas-nfs-retain` for per-app state; a hardlink-substrate registry row — `clusters/home/hardlink-substrate.yaml` — for the shared media mount).
 6. **Database** — CNPG postgres? Then THREE pieces, none of them app-local: (a) a `Database` CR in `infrastructure/database/cnpg-cluster/` (see the moviepilot/openlist migration memories); (b) a `role-password-<app>.sops.yaml` in the same dir — type `kubernetes.io/basic-auth`, `stringData: username/password`, label `cnpg.io/reload: "true"`, plus the three reflector annotations with `reflection-auto-namespaces: "^<app>$"` (CONTEXT.md "Role-Password Mirror"); (c) registry deps `infra-database-cluster` AND `reflector`. The DB password NEVER goes into `<app>-secret.sops.yaml` — the app reads the mirror via env `secretKeyRef` (name `<app>-role-password`, key `password`; URL-style apps compose `DATABASE_URL` with `$(VAR)` expansion instead).
 7. **Secrets** — which env vars are secret (→ SOPS `<app>-secret.sops.yaml`) vs non-secret (→ `<app>-env` ConfigMap). DB password excluded — see step 6. Get exact env var names from upstream — never guess.
@@ -74,11 +74,11 @@ resources:
   - helmrelease.yaml
   - httproute.yaml # only if ingress
 components:
-  # Workload Profile <proxy|no-proxy|gpu> — scheduling injected via patch component.
   # NEVER add `namespace:` to this file — the kustomize namespace transformer
   # rewrites SOPS metadata pre-decryption (2026-08-21 incident). Nothing needs
   # it: Edge SSO Middlewares are rendered by clusters/home/edge-sso.yaml.
-  - ../../infrastructure/components/workload-profile-<proxy|no-proxy|gpu>
+  # Workload Profile lives on the registry row (valuesFrom), NOT here.
+  - ../../infrastructure/components/edge-parentref # with an httproute.yaml
 ```
 
 ### helmrelease.yaml
@@ -100,6 +100,12 @@ spec:
     kind: OCIRepository
     name: app-template
     namespace: flux-system
+  # Workload Profile — scheduling values rendered from the registry row
+  # (app-registry ResourceSet, clusters/home/app-registry.yaml).
+  valuesFrom:
+    - kind: ConfigMap
+      name: <app>-workload-profile
+      valuesKey: values.yaml
   values:
     # NO defaultPodOptions.nodeSelector here — the workload-profile component
     # (kustomization.yaml components:) injects it. Other defaultPodOptions keys
@@ -250,11 +256,7 @@ spec:
           port: <port>
 ```
 
-**No `parentRefs` here** — the edge identity (Gateway `traefik` in `networking`, listener `websecure`) is owned by the `edge-parentref` component (CONTEXT.md "Edge ParentRef"). Add ONE line to the kustomization's `components:` alongside the workload profile:
-
-```yaml
-- ../../infrastructure/components/edge-parentref
-```
+**No `parentRefs` here** — the edge identity (Gateway `traefik` in `networking`, listener `websecure`) is owned by the `edge-parentref` component (CONTEXT.md "Edge ParentRef"). It is the ONE component line in the kustomization's `components:` (already present in the Step 2 template).
 
 A route needing a different edge owns its `parentRefs` by hand and does NOT include the component.
 
@@ -337,9 +339,9 @@ The row's `deps` are the only hand-written registration facts — a missing dep 
 ```bash
 prettier --check apps/<app>                          # repo formatter; --write to fix
 kustomize build apps/<app> >/dev/null                # must render cleanly
-# component injected the profile (use python yaml — the kislyuk yq wrapper chokes
-# on multi-doc output; see plan 2026-08-22 errata):
-kubectl kustomize apps/<app> | python3 -c "import sys,yaml; hrs=[d for d in yaml.safe_load_all(sys.stdin) if isinstance(d,dict) and d.get('kind')=='HelmRelease']; assert hrs and hrs[0]['spec']['values']['defaultPodOptions']['nodeSelector'], 'profile not injected'"
+# workload-profile valuesFrom present (scheduling itself is rendered
+# cluster-side by the app-registry ResourceSet, not by kustomize):
+python3 -c "import yaml; d=yaml.safe_load(open('apps/<app>/helmrelease.yaml')); assert any(v.get('name')=='<app>-workload-profile' for v in d['spec']['valuesFrom']), 'profile valuesFrom missing'"
 flux build kustomization <app> --path apps/<app>     # if flux CLI available
 sops -d apps/<app>/<app>-secret.sops.yaml >/dev/null # if secrets
 ```
@@ -363,7 +365,8 @@ Show the user the created files and the registry row, and get confirmation befor
 - **Adding `namespace:` to kustomization.yaml** — nothing needs it since Edge SSO became ResourceSet rows (2026-08-31); the namespace transformer rewrites the encrypted metadata block pre-decryption (2026-08-21).
 - **Adding the route's SSO filter without an edge-sso row** — no Middleware gets rendered into the namespace; the filter 404s the whole route.
 - **Copying the image tag from this skill** — pull it from upstream's release page. (No chart version to copy: `chartRef` + the one shared OCIRepository pin it fleet-wide.)
+- **Missing the `valuesFrom` ConfigMap ref** — scheduling silently vanishes (the pod schedules anywhere). The helmrelease must keep `valuesFrom: <app>-workload-profile`; lint catches it.
 - **Guessing SOPS/env field names** — a wrong key renders empty with no error. Get exact names from upstream or leave `<FIXME: field name>` placeholders and flag them.
 - **Adding `readOnlyRootFilesystem: true` without a tmpfs** — apps that write `/tmp` crash.
 - **Forgetting `reloader.stakater.com/auto: "true"`** — config/secret changes won't restart the pod.
-- **Wrong Workload Profile** — proxy apps on a no-proxy node (or vice-versa) break egress / the MAC-filter. The profile lives in ONE place: the `components:` line in kustomization.yaml. Check `CONTEXT.md` → Workload Profile.
+- **Wrong Workload Profile** — proxy apps on a no-proxy node (or vice-versa) break egress / the MAC-filter. The profile lives in ONE place: the `profile` field on the App Registry row. Check `CONTEXT.md` → Workload Profile.

@@ -21,10 +21,8 @@ spec:
     kind: OCIRepository
     name: app-template
     namespace: flux-system
-  # Workload Profile (proxy) — scheduling values rendered from the registry
-  # row by the app-registry ResourceSet (clusters/home/app-registry.yaml).
-  # CANARY overlap with the workload-profile-proxy kustomize component: both
-  # sources deliver the identical nodeSelector until the component retires.
+  # Workload Profile — scheduling values rendered from the registry row
+  # (app-registry ResourceSet, clusters/home/app-registry.yaml).
   valuesFrom:
     - kind: ConfigMap
       name: whoami-workload-profile

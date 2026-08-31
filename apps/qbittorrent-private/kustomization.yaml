@@ -7,6 +7,4 @@ resources:
   - helmrelease.yaml
   - httproute.yaml
 components:
-  # Workload Profile no-proxy — scheduling injected via patch component
-  - ../../infrastructure/components/workload-profile-no-proxy
   - ../../infrastructure/components/edge-parentref

@@ -35,6 +35,12 @@ spec:
     kind: OCIRepository
     name: app-template
     namespace: flux-system
+  # Workload Profile — scheduling values rendered from the registry row
+  # (app-registry ResourceSet, clusters/home/app-registry.yaml).
+  valuesFrom:
+    - kind: ConfigMap
+      name: jellyfin-workload-profile
+      valuesKey: values.yaml
   values:
     defaultPodOptions:
       securityContext:

@@ -16,7 +16,7 @@ The design language for rebuilding the homelab Kubernetes cluster from bare-meta
 - **no-proxy** — MAC-filtered by the router for direct internet; runs hath / qbittorrent / qbittorrent-private / lancache.
 - **GPU** — (deferred) carries the NVIDIA Tesla P4; jellyfin + immich require it. _Avoid_: "node type," "role" (overloaded with Kubernetes Role).
 
-Implementation: three Kustomize components `infrastructure/components/workload-profile-*` patch `spec.values.defaultPodOptions` directly (no ConfigMap / kustomization `namespace:` — kept SOPS-compatible after the 2026-08-21 incident; see spec 2026-08-22).
+Implementation: the `profile` field on the App Registry row (a universal per-app attribute, unlike subset memberships — media/SSO — which keep their own ResourceSets). The registry template renders a `<app>-workload-profile` ConfigMap into the app namespace carrying the profile's scheduling values; the app HelmRelease consumes it via `valuesFrom` (helm-controller deep-merges it with the app's own `defaultPodOptions` siblings). Retired 2026-08-31: the three `infrastructure/components/workload-profile-*` kustomize components (components take no inputs, so membership lived scattered across 25 kustomization files; two apps had already drifted).
 
 ## GitOps registration
 

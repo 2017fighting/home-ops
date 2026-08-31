@@ -198,21 +198,23 @@ for ns in sorted(sso_routes - edge_sso):
     )
 
 # ------------------------------------------- 5-9. per-app kustomization rules
-PROFILES = (
-    "workload-profile-proxy",
-    "workload-profile-no-proxy",
-    "workload-profile-gpu",
-)
 for name, d in APPS.items():
     ks = first_doc(os.path.join(d, "kustomization.yaml"))
     comps = [os.path.basename(c) for c in ks.get("components", [])]
     has_route = os.path.exists(os.path.join(d, "httproute.yaml"))
+    hr_docs = [first_doc(f) for f in helmreleases(d)]
 
-    profiles = [c for c in comps if c in PROFILES]
-    if len(profiles) != 1:
+    profiles = [c for c in comps if c.startswith("workload-profile")]
+    if profiles:
         fail(
             "profile",
-            f"apps/{name}: expected exactly 1 workload-profile component, found {profiles}",
+            f"apps/{name}: workload-profile component {profiles} — retired; profile is the registry-row field rendered via valuesFrom",
+        )
+    vf_refs = [v for hr in hr_docs for v in (hr.get("spec", {}).get("valuesFrom") or [])]
+    if not any((v or {}).get("name") == f"{name}-workload-profile" for v in vf_refs):
+        fail(
+            "profile",
+            f"apps/{name}: helmrelease lacks valuesFrom -> {name}-workload-profile (scheduling would vanish)",
         )
 
     if has_route != ("edge-parentref" in comps):
