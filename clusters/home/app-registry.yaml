@@ -17,7 +17,8 @@
 #
 # Rendered by flux-operator (ResourceSet is operator-reconciled — no
 # FluxInstance change). Rendered Kustomizations REUSE the names of the
-# hand-written blocks being retired from clusters/home/main.yaml.
+# hand-written blocks retired when the App Registry landed (main.yaml's app
+# blocks; the infra blocks followed in infra-pivot.yaml).
 #
 # PRUNE DISARM — empirical, 2026-08-27 canary: rewriting the ownership
 # labels does NOT stop root-sync prune (it is inventory-driven; the whoami

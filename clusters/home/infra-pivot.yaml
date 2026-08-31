@@ -1,24 +1,23 @@
 ---
 # Infra Pivot (CONTEXT.md): the infrastructure reconciliation chain — ONE input
 # row per infra Kustomization, rendered through ONE shared template that owns
-# the constants (interval/retryInterval/timeout/prune defaults, SOPS
-# decryption). Replaces the 20 hand-written blocks of clusters/home/main.yaml
-# (adopted in place by this canary; main.yaml retires in the next phase).
+# the constants (interval/retryInterval/timeout/prune/wait defaults, SOPS
+# decryption). Retired clusters/home/main.yaml: 20 hand-written blocks were
+# adopted in place (2026-08-31 canary), then main.yaml was deleted — the
+# root-KS prune of these KSs was disarmed by the live-object marker.
 #
-# Topology (dependencies; "K8tz" comment in original said upstream CRDs — keep):
+# Topology (dependencies):
 #   infra-sources ──┬─► gateway-api-crds ──┐
 #                   ├─► cert-manager ──► cluster-issuers ──┬─► traefik
 #                   ├─► k8tz                                └─(gateway-api-crds)
 #   storage ──► infra-database ──► infra-database-cluster
 #
 # Rendered by flux-operator. Objects are name-identical with the main.yaml
-# blocks they replace (sourceRef gains an explicit same-namespace field —
-# benign one-time touch), so adoption is an in-place patch. They carry the
-# prune-disabled marker: root-KS prune is inventory-driven (empirical
-# 2026-08-27, app-registry cutover) and only the live-object marker disarms
-# it — which is what makes the main.yaml retire phase race-free.
-# reconcileEvery bounds self-heal (the operator does not watch rendered
-# objects).
+# blocks they replaced (sourceRef gained an explicit same-namespace field —
+# benign one-time touch). They carry the prune-disabled marker: root-KS
+# prune is inventory-driven (empirical 2026-08-27, app-registry cutover)
+# and only the live-object marker disarms it. reconcileEvery bounds
+# self-heal (the operator does not watch rendered objects).
 #
 # Row removal runbook: deleting a row does NOT garbage-collect the rendered
 # Kustomization — `flux delete kustomization <name> -n flux-system` FIRST

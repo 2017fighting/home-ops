@@ -161,6 +161,26 @@ for name in sorted(pg_apps - INFRA_DB_APPS - set(DB_STEM_OVERRIDES.values())):
     if "reflector" not in d:
         fail("db", f"pg-{name}.yaml exists but registry row lacks dep reflector")
 
+# ------------------------------------------------------------ 4. infra pivot
+pivot_doc = first_doc(os.path.join(REPO, "clusters/home/infra-pivot.yaml"))
+pivot_rows = pivot_doc.get("spec", {}).get("inputs", [])
+pivot_names = {r["name"] for r in pivot_rows}
+if len(pivot_names) != len(pivot_rows):
+    fail("pivot", "duplicate infra-pivot row names")
+for row in pivot_rows:
+    for dep in row.get("deps", []):
+        if dep["name"] not in pivot_names:
+            fail("pivot", f"infra-pivot row {row['name']}: dep {dep['name']!r} is not an infra-pivot row")
+    if not row.get("source") and not os.path.isdir(os.path.join(REPO, row["path"])):
+        fail("pivot", f"infra-pivot row {row['name']}: path {row['path']!r} does not exist (external-source rows exempt)")
+
+# every registry dep must resolve to an infra-pivot row or a registered app
+known_targets = pivot_names | set(reg_apps)
+for name in reg_apps:
+    for dep in reg_apps[name].get("deps", []):
+        if dep["name"] not in known_targets:
+            fail("deps", f"registry row {name}: dep {dep['name']!r} is neither an infra-pivot row nor a registered app")
+
 # ------------------------------------------------------------ 4. deps matrix
 for name, d in APPS.items():
     has_route = os.path.exists(os.path.join(d, "httproute.yaml"))

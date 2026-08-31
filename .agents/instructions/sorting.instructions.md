@@ -8,7 +8,7 @@ These rules pin the field order for every YAML manifest in the repo. `prettier` 
 
 - Top-level keys: `apiVersion`, `kind`, `metadata`, then `spec`.
 - `metadata`: `name` → `namespace` → `labels` → `annotations` → `finalizers`.
-- **`metadata.namespace` IS set** on every namespaced resource we own (HelmRelease, HTTPRoute, ConfigMap, Secret, PVC, Database, …). The only namespace that omits it is the Flux `Kustomization` in `clusters/home/main.yaml` (those live in `flux-system` and set `metadata.namespace: flux-system`).
+- **`metadata.namespace` IS set** on every namespaced resource we own (HelmRelease, HTTPRoute, ConfigMap, Secret, PVC, Database, …). The only namespace that omits it is the Flux `Kustomization` rendered by the `clusters/home/` ResourceSets (those live in `flux-system` and set `metadata.namespace: flux-system`).
 
 ## File header comment
 
@@ -58,25 +58,21 @@ Apps register as ONE input row in `spec.inputs`, alphabetical; the shared templa
 
 Row removal runbook: delete the row, then `flux delete kustomization <app> -n flux-system` (rendered KSs carry `kustomize.toolkit.fluxcd.io/prune: disabled` — no automatic GC). The workload-profile ConfigMap IS garbage-collected (no marker) — drop the HelmRelease's `valuesFrom` entry in the same change or it errors on the missing source.
 
-## Infra Kustomization — `clusters/home/main.yaml` (hand-written)
+## Infra Kustomization — `clusters/home/infra-pivot.yaml` (ResourceSet rows)
 
-The 19 infra blocks + gateway-api-crds stay hand-written (individual variance: upstream sourceRef, timeouts, topology). Their spec field order:
+Infra components register as ONE input row; the shared template owns interval (1h) / retryInterval (10s) / timeout default (5m) / prune / wait default (true) / decryption (rendered unconditionally). Optional fields use `dig` defaults — the operator runs templates `missingkey=error`, and sprig `default` treats `false` as empty, so `dig` is the only correct fallback. Row field order:
 
 ```yaml
-spec:
-  path
-  sourceRef:
-    kind # GitRepository
-    name # flux-system
-    namespace # flux-system (when cross-ns)
-  interval
-  retryInterval
-  timeout
-  prune
-  wait # optional — omit when healthChecks exist
-  dependsOn # optional
-  decryption # optional — last; only when the path has *.sops.yaml
+- name: <ks-name>
+  path: infrastructure/<dir> # repo-root-relative, no leading ./
+  source: <gitrepo> # ONLY when not the default flux-system (e.g. gateway-api); path is then external to this repo
+  timeout: 15m # only when not 5m
+  wait: false # only when deliberately not waiting
+  deps: # objects like app-registry rows; omit entirely when there are none
+    - name: <dep>
 ```
+
+Row removal runbook: `flux delete kustomization <name> -n flux-system` FIRST (the KS deletion finalizer prunes that component's objects deliberately), then drop the row — rendered KSs carry `kustomize.toolkit.fluxcd.io/prune: disabled`.
 
 ## Kustomize kustomization.yaml
 

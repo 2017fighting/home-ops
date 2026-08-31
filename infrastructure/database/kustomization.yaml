@@ -8,8 +8,8 @@ resources:
   - redis/service.yaml
   - cnpg/helmrelease.yaml
   # cnpg Cluster + ScheduledBackup live in cnpg-cluster/ (applied by the
-  # separate `infra-database-cluster` Flux Kustomization in
-  # clusters/home/main.yaml) because they use the postgresql.cnpg.io/v1 CRDs
+  # separate `infra-database-cluster` Flux Kustomization, a row in
+  # clusters/home/infra-pivot.yaml) because they use the postgresql.cnpg.io/v1 CRDs
   # that the cloudnative-pg HelmRelease above installs. Applying them in this
   # Kustomization fails Flux's dry-run before the operator chart renders.
   # Pattern matches cert-manager -> cluster-issuers in this repo.

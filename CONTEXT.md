@@ -20,9 +20,13 @@ Implementation: the `profile` field on the App Registry row (a universal per-app
 
 ## GitOps registration
 
-**App Registry**: The single list of registered apps — one row of facts per app (name, path, profile, deps) — from which every app Kustomization is rendered through one shared reconciliation template, plus a per-app `<app>-workload-profile` ConfigMap carrying the profile's scheduling values (consumed by the HelmRelease via `valuesFrom`). The registration interface for `apps/*`: adding an app means adding a row. _Avoid_: "app list," "kustomization index"; and calling `main.yaml` the app registry — after the split it is the infra pivot only (infra Kustomizations + topology diagram), untouched by app adds.
+**App Registry**: The single list of registered apps — one row of facts per app (name, path, profile, deps) — from which every app Kustomization is rendered through one shared reconciliation template, plus a per-app `<app>-workload-profile` ConfigMap carrying the profile's scheduling values (consumed by the HelmRelease via `valuesFrom`). The registration interface for `apps/*`: adding an app means adding a row. _Avoid_: "app list," "kustomization index"; and calling `main.yaml` the app registry — the infra pivot lives in `clusters/home/infra-pivot.yaml` (CONTEXT.md "Infra Pivot"), untouched by app adds.
 
 Implementation: `clusters/home/app-registry.yaml` — a flux-operator ResourceSet whose `inputs` are the rows; decryption is configured unconditionally in the template (a no-op for apps with no SOPS files).
+
+**Infra Pivot**: The infrastructure reconciliation chain — the App Registry's infra-side twin. One input row per infra Kustomization (name, path, deps, plus only the true variance: source / timeout / wait), rendered through one shared template that owns the constants — interval, retryInterval, timeout default, prune, wait default, and SOPS decryption rendered unconditionally. _Avoid_: "main.yaml" (the retired hand-written block list); mixing apps into the pivot (apps register in the App Registry, never here).
+
+Implementation: `clusters/home/infra-pivot.yaml` — a flux-operator ResourceSet (registry twin). Rendered Kustomizations carry the prune-disabled marker; row removal = `flux delete kustomization <name> -n flux-system` FIRST (the KS deletion finalizer prunes that component's objects deliberately — too destructive for row-driven GC), then drop the row.
 
 ## Storage
 

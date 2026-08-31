@@ -10,7 +10,8 @@
 # `flux-system` (SSH identity + the matching [ssh.github.com]:443 known_hosts) is
 # cluster-only: NOT in git, never re-create it. The operator references the existing
 # in-cluster Secret as-is and names the source + root Kustomization `flux-system`
-# (the namespace default), so every Kustomization in clusters/home/main.yaml that
+# (the namespace default), so every Kustomization rendered by the ResourceSets
+# in clusters/home/ (app-registry, infra-pivot) that
 # sourceRef's `flux-system` keeps working unchanged.
 #
 # distribution.version pins 2.9.x (live is v2.9.0) so the cutover does not upgrade
