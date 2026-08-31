@@ -314,6 +314,7 @@ Add ONE input row to `spec.inputs` in `clusters/home/app-registry.yaml` (alphabe
 ```yaml
 - name: <app>
   path: apps/<app>
+  profile: <proxy|no-proxy|gpu> # Workload Profile — universal attribute, explicit on every row
   deps:
     - name: traefik
 ```

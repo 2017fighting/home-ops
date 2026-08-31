@@ -24,14 +24,8 @@ spec:
   targetNamespace
   install # optional — retry strategy (spec.install.strategy.name: RetryOnFailure, not legacy remediation.retries)
   upgrade # optional — retry strategy (spec.upgrade.strategy.name: RetryOnFailure, not legacy remediation.retries)
-  chart:
-    spec:
-      chart # "app-template"
-      version
-      sourceRef:
-        kind # HelmRepository
-        name # app-template
-        namespace # flux-system
+  chartRef # kind OCIRepository, name app-template — the ONE fleet-wide source
+  valuesFrom # if present — the workload-profile ConfigMap; after chartRef, before values
   values:
     defaultPodOptions # if present (nodeSelector, securityContext, etc.)
     controllers
@@ -52,16 +46,17 @@ Non-app-template HelmReleases (infra charts: traefik, kyverno, …) follow the s
 
 ## App registration — `clusters/home/app-registry.yaml` (ResourceSet)
 
-Apps register as ONE input row in `spec.inputs`, alphabetical; the shared template owns interval/retryInterval/timeout/prune/wait/sourceRef and renders decryption unconditionally (no-op without SOPS files). Row field order is fixed:
+Apps register as ONE input row in `spec.inputs`, alphabetical; the shared template owns interval/retryInterval/timeout/prune/wait/sourceRef and renders decryption unconditionally (no-op without SOPS files), plus the per-app `<app>-workload-profile` ConfigMap from `profile`. Row field order is fixed:
 
 ```yaml
 - name: <app>
   path: apps/<app>
+  profile: <proxy|no-proxy|gpu> # universal attribute — explicit on every row, no default
   deps: # objects, not bare strings; omit nothing — every app has ≥1 dep
     - name: <dep>
 ```
 
-Row removal runbook: delete the row, then `flux delete kustomization <app> -n flux-system` (rendered KSs carry `kustomize.toolkit.fluxcd.io/prune: disabled` — no automatic GC).
+Row removal runbook: delete the row, then `flux delete kustomization <app> -n flux-system` (rendered KSs carry `kustomize.toolkit.fluxcd.io/prune: disabled` — no automatic GC). The workload-profile ConfigMap IS garbage-collected (no marker) — drop the HelmRelease's `valuesFrom` entry in the same change or it errors on the missing source.
 
 ## Infra Kustomization — `clusters/home/main.yaml` (hand-written)
 

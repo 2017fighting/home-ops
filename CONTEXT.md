@@ -20,7 +20,7 @@ Implementation: three Kustomize components `infrastructure/components/workload-p
 
 ## GitOps registration
 
-**App Registry**: The single list of registered apps — one row of facts per app (name, path, deps) — from which every app Kustomization is rendered through one shared reconciliation template. The registration interface for `apps/*`: adding an app means adding a row. _Avoid_: "app list," "kustomization index"; and calling `main.yaml` the app registry — after the split it is the infra pivot only (infra Kustomizations + topology diagram), untouched by app adds.
+**App Registry**: The single list of registered apps — one row of facts per app (name, path, profile, deps) — from which every app Kustomization is rendered through one shared reconciliation template, plus a per-app `<app>-workload-profile` ConfigMap carrying the profile's scheduling values (consumed by the HelmRelease via `valuesFrom`). The registration interface for `apps/*`: adding an app means adding a row. _Avoid_: "app list," "kustomization index"; and calling `main.yaml` the app registry — after the split it is the infra pivot only (infra Kustomizations + topology diagram), untouched by app adds.
 
 Implementation: `clusters/home/app-registry.yaml` — a flux-operator ResourceSet whose `inputs` are the rows; decryption is configured unconditionally in the template (a no-op for apps with no SOPS files).
 
