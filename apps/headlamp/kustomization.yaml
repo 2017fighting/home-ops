@@ -11,4 +11,6 @@ resources:
   - httproute.yaml
 
 components:
+  # Workload Profile proxy — scheduling injected via patch component
+  - ../../infrastructure/components/workload-profile-proxy
   - ../../infrastructure/components/edge-parentref

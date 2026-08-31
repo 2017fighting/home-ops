@@ -34,15 +34,6 @@ spec:
         # headlamp image runs as the named user `headlamp` (uid 100 / gid 101);
         # fsGroup matches so any writable mount is group-owned by it.
         fsGroup: 101
-      affinity:
-        nodeAffinity:
-          requiredDuringSchedulingIgnoredDuringExecution:
-            nodeSelectorTerms:
-              - matchExpressions:
-                  - key: proxy
-                    operator: In
-                    values:
-                      - "true"
     controllers:
       main:
         type: deployment
