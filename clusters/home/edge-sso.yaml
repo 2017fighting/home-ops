@@ -1,0 +1,57 @@
+---
+# Edge SSO (CONTEXT.md): the authelia forward-auth Middleware every SSO
+# namespace must carry LOCALLY (HTTPRoute extensionRef cannot reference a
+# Middleware cross-namespace — Traefik #11126). ONE template owns the spec;
+# membership is ONE input row per SSO namespace. Replaces the kustomize
+# component distribution, which forced `namespace:` onto app kustomizations
+# (the exact namespace-transformer mechanism of the 2026-08-21 SOPS
+# incident) and relied on hand copies elsewhere.
+#
+# Rendered by flux-operator. Objects are name-identical with the component
+# copies they replace, so adoption is an in-place no-op patch. They carry the
+# prune-disabled marker: app KS prune is inventory-driven (empirical
+# 2026-08-27, app-registry cutover) and only the live-object marker disarms
+# it — which is what makes the retire phase race-free. reconcileEvery bounds
+# self-heal (the operator does not watch rendered objects).
+#
+# Row removal runbook: deleting a row does NOT garbage-collect the rendered
+# Middleware — `kubectl -n <app> delete middleware authelia-forward-auth` by
+# hand, and drop the route's extensionRef filter (the route is unprotected
+# until it does).
+#
+# Known-unknown covered by the canary: operator RBAC for traefik.io
+# Middlewares. If the ResourceSet reports Forbidden, patch the operator
+# ClusterRole (flux-operator HelmRelease, clusters/home/flux-system/) and it
+# recovers on the next tick — same runbook as hardlink-substrate's PV/PVC
+# canary.
+apiVersion: fluxcd.controlplane.io/v1
+kind: ResourceSet
+metadata:
+  name: edge-sso
+  namespace: flux-system
+  annotations:
+    fluxcd.controlplane.io/reconcileEvery: "5m"
+spec:
+  inputs:
+    # SSO membership — alphabetical; one row per namespace carrying a local
+    # authelia-forward-auth Middleware
+    - name: lanraragi
+    - name: mdcng
+    - name: syncthing
+  resources:
+    - apiVersion: traefik.io/v1alpha1
+      kind: Middleware
+      metadata:
+        name: authelia-forward-auth
+        namespace: << inputs.name >>
+        annotations:
+          kustomize.toolkit.fluxcd.io/prune: disabled
+      spec:
+        forwardAuth:
+          address: http://authelia.authelia.svc:9091/api/authz/forward-auth?authelia_url=https%3A%2F%2Fauthelia.example.com%2F
+          trustForwardHeader: true
+          authResponseHeaders:
+            - Remote-User
+            - Remote-Groups
+            - Remote-Email
+            - Remote-Name

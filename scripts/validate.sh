@@ -46,9 +46,10 @@ done < <(find apps infrastructure clusters -name kustomization.yaml | sort)
 # Flux kustomize-controller also builds PLAIN directories: with no
 # kustomization.yaml it synthesizes one from the directory's YAML files
 # (non-recursive). The infra pivot relies on this for sources/, cilium/,
-# cert-manager/, cluster-issuers/, traefik/, traefik-config/ — replicate it
-# so those build roots get the same render + schema check.
-for d in infrastructure/*/; do
+# cert-manager/, cluster-issuers/, traefik/, traefik-config/ — and the Flux
+# sync.path (clusters/home) for the ResourceSets + infra pivot list.
+# Replicate so those build roots get the same render + schema check.
+for d in infrastructure/*/ clusters/home/; do
   [ -f "${d}kustomization.yaml" ] && continue
   compgen -G "${d}*.yaml" >/dev/null || continue
   echo ":: $d (plain dir, Flux-style synthesized kustomization)"
