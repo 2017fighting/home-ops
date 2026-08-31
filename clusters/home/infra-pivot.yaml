@@ -1,0 +1,175 @@
+---
+# Infra Pivot (CONTEXT.md): the infrastructure reconciliation chain — ONE input
+# row per infra Kustomization, rendered through ONE shared template that owns
+# the constants (interval/retryInterval/timeout/prune defaults, SOPS
+# decryption). Replaces the 20 hand-written blocks of clusters/home/main.yaml
+# (adopted in place by this canary; main.yaml retires in the next phase).
+#
+# Topology (dependencies; "K8tz" comment in original said upstream CRDs — keep):
+#   infra-sources ──┬─► gateway-api-crds ──┐
+#                   ├─► cert-manager ──► cluster-issuers ──┬─► traefik
+#                   ├─► k8tz                                └─(gateway-api-crds)
+#   storage ──► infra-database ──► infra-database-cluster
+#
+# Rendered by flux-operator. Objects are name-identical with the main.yaml
+# blocks they replace (sourceRef gains an explicit same-namespace field —
+# benign one-time touch), so adoption is an in-place patch. They carry the
+# prune-disabled marker: root-KS prune is inventory-driven (empirical
+# 2026-08-27, app-registry cutover) and only the live-object marker disarms
+# it — which is what makes the main.yaml retire phase race-free.
+# reconcileEvery bounds self-heal (the operator does not watch rendered
+# objects).
+#
+# Row removal runbook: deleting a row does NOT garbage-collect the rendered
+# Kustomization — `flux delete kustomization <name> -n flux-system` FIRST
+# (the KS deletion finalizer prunes that component's objects deliberately),
+# then remove the row. The marker is deliberate: KS deletion is too
+# destructive for row-driven GC.
+#
+# decryption renders UNCONDITIONALLY (app-registry precedent): a no-op for
+# paths with no *.sops.yaml, and the "row forgot the sops flag" failure mode
+# is unrepresentable.
+apiVersion: fluxcd.controlplane.io/v1
+kind: ResourceSet
+metadata:
+  name: infra-pivot
+  namespace: flux-system
+  annotations:
+    fluxcd.controlplane.io/reconcileEvery: "5m"
+spec:
+  inputs:
+    # chain root — every HelmRepository/OCIRepository lives in infrastructure/sources
+    - name: infra-sources
+      path: infrastructure/sources
+      wait: false
+    # CNI; LB IP pool 192.168.9.64-.79 (ippool.yaml)
+    - name: cilium
+      path: infrastructure/cilium
+      wait: false
+      deps:
+        - name: infra-sources
+    # policy engine — intercepts Pod creation (Harbor registry rewriting)
+    - name: kyverno
+      path: infrastructure/kyverno
+      deps:
+        - name: infra-sources
+    # metrics.k8s.io — kubectl top, HPA/VPA, dashboards
+    - name: metrics-server
+      path: infrastructure/metrics-server
+      wait: false
+      deps:
+        - name: infra-sources
+    # rebalances pods across nodes (cp-1 -> cp-0 imbalance); shipped dry-run first
+    - name: descheduler
+      path: infrastructure/descheduler
+      wait: false
+      deps:
+        - name: infra-sources
+    # ClusterPolicy: transparent image registry rewriting to Harbor
+    - name: kyverno-policies
+      path: infrastructure/kyverno-policies
+      deps:
+        - name: kyverno
+    # rolling-restarts annotated workloads on config/secret change
+    - name: reloader
+      path: infrastructure/reloader
+      deps:
+        - name: infra-sources
+    # cross-namespace Secret mirroring (CONTEXT.md "Role-Password Mirror")
+    - name: reflector
+      path: infrastructure/reflector
+      deps:
+        - name: infra-sources
+    # Gateway API CRDs — the ONE row not from this repo's flux-system source
+    - name: gateway-api-crds
+      path: config/crd/standard
+      source: gateway-api
+      wait: false
+      deps:
+        - name: infra-sources
+    - name: cert-manager
+      path: infrastructure/cert-manager
+      deps:
+        - name: infra-sources
+    # ClusterIssuers (ACME); issuers need cert-manager first
+    - name: cluster-issuers
+      path: infrastructure/cluster-issuers
+      wait: false
+      deps:
+        - name: cert-manager
+    # TZ=Asia/Shanghai injection webhook; webhook TLS from cluster-issuers
+    - name: k8tz
+      path: infrastructure/k8tz
+      deps:
+        - name: cluster-issuers
+        - name: infra-sources
+    # edge controller (ADR-0002): Traefik v3 in Gateway API mode
+    - name: traefik
+      path: infrastructure/traefik
+      deps:
+        - name: gateway-api-crds
+        - name: cluster-issuers
+    # VictoriaMetrics k8s-stack + Grafana (grafana.example.com, OIDC). SOPS.
+    - name: monitoring
+      path: infrastructure/monitoring
+      timeout: 15m
+      deps:
+        - name: infra-sources
+        - name: traefik
+    # GitHub push webhook receiver (flux-webhook.example.com). SOPS.
+    - name: flux-webhook
+      path: infrastructure/flux-webhook
+      wait: false
+      deps:
+        - name: traefik
+    - name: snapshot-controller
+      path: infrastructure/snapshot-controller
+      wait: false
+      deps:
+        - name: infra-sources
+    # truenas-csi driver + storage classes. SOPS.
+    - name: storage
+      path: infrastructure/storage
+      deps:
+        - name: snapshot-controller
+    # cloudnative-pg operator chart. SOPS.
+    - name: infra-database
+      path: infrastructure/database
+      deps:
+        - name: storage
+    # cnpg Cluster + Database CRs — split from infra-database: the
+    # postgresql.cnpg.io CRDs must exist before these apply. SOPS.
+    - name: infra-database-cluster
+      path: infrastructure/database/cnpg-cluster
+      deps:
+        - name: infra-database
+    # NVIDIA device-plugin/DCGM only — driver+toolkit come from the Talos
+    # schematic on cp-1. Inert until cp-1 is rebuilt (Phase 3).
+    - name: gpu-operator
+      path: infrastructure/gpu-operator
+      deps:
+        - name: infra-sources
+  resources:
+    - apiVersion: kustomize.toolkit.fluxcd.io/v1
+      kind: Kustomization
+      metadata:
+        name: << inputs.name >>
+        namespace: flux-system
+        annotations:
+          kustomize.toolkit.fluxcd.io/prune: disabled
+      spec:
+        path: ./<< inputs.path >>
+        sourceRef:
+          kind: GitRepository
+          name: << inputs.source | default "flux-system" >>
+          namespace: flux-system
+        interval: 1h
+        retryInterval: 10s
+        timeout: << inputs.timeout | default "5m" >>
+        prune: true
+        wait: << inputs.wait | default true >>
+        dependsOn: << inputs.deps | default list | toJson >>
+        decryption:
+          provider: sops
+          secretRef:
+            name: sops-age
