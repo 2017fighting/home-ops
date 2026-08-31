@@ -1,7 +1,8 @@
 ---
 # yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/service-v1.json
 # Chart-independent alias Service: authelia.authelia.svc:9091
-# The existing Middleware/authelia-forward-auth (ns networking) points at
+# The Edge SSO forward-auth Middlewares (rendered per-namespace by
+# clusters/home/edge-sso.yaml) point at
 # http://authelia.authelia.svc:9091/api/authz/forward-auth; this guarantees
 # that name resolves even if the bjw-s chart's Service naming ever shifts.
 # releaseName: authelia on the HelmRelease already makes the chart-managed

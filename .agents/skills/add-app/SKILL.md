@@ -24,7 +24,7 @@ Ask the user (AskUserQuestion) for anything not already given:
 
 1. **App name** — becomes the namespace, release name, service name, and `<app>.example.com`.
 2. **Image** repository + tag — pull the current tag from upstream's release page; **do not copy a tag from memory**.
-3. **Port** the app listens on, and the **hostname** (→ HTTPRoute). Whether it needs SSO (→ CONTEXT.md "Edge SSO"; copy `apps/mdcng` — three pieces: `namespace:`, the component line, the route filter).
+3. **Port** the app listens on, and the **hostname** (→ HTTPRoute). Whether it needs SSO (→ CONTEXT.md "Edge SSO"; TWO pieces: a row in `clusters/home/edge-sso.yaml` + the route filter — copy `apps/mdcng`).
 4. **Workload Profile** — `proxy` (default, most apps, egress via the router tunnel), `gpu` (Tesla P4 on cp-1; jellyfin/immich), or `no-proxy` (direct internet, MAC-filtered; hath/qbittorrent). See `CONTEXT.md` → Workload Profile. Expressed as one `components:` line in kustomization.yaml (Step 2) — do **not** put nodeSelector/tolerations inline in the HelmRelease; the component patch owns `spec.values.defaultPodOptions`.
 5. **State** — does it store data? Which volumes, sizes, and storageClass (`truenas-nfs-retain` for per-app state; a hardlink-substrate registry row — `clusters/home/hardlink-substrate.yaml` — for the shared media mount).
 6. **Database** — CNPG postgres? Then THREE pieces, none of them app-local: (a) a `Database` CR in `infrastructure/database/cnpg-cluster/` (see the moviepilot/openlist migration memories); (b) a `role-password-<app>.sops.yaml` in the same dir — type `kubernetes.io/basic-auth`, `stringData: username/password`, label `cnpg.io/reload: "true"`, plus the three reflector annotations with `reflection-auto-namespaces: "^<app>$"` (CONTEXT.md "Role-Password Mirror"); (c) registry deps `infra-database-cluster` AND `reflector`. The DB password NEVER goes into `<app>-secret.sops.yaml` — the app reads the mirror via env `secretKeyRef` (name `<app>-role-password`, key `password`; URL-style apps compose `DATABASE_URL` with `$(VAR)` expansion instead).
@@ -75,10 +75,9 @@ resources:
   - httproute.yaml # only if ingress
 components:
   # Workload Profile <proxy|no-proxy|gpu> — scheduling injected via patch component.
-  # NO `namespace:` here by default — the kustomize namespace transformer rewrites
-  # SOPS metadata pre-decryption (2026-08-21 incident). The ONE exception is Edge
-  # SSO apps (httproute section): they set `namespace: <app>` and therefore must
-  # keep NO *.sops.yaml in this kustomization.
+  # NEVER add `namespace:` to this file — the kustomize namespace transformer
+  # rewrites SOPS metadata pre-decryption (2026-08-21 incident). Nothing needs
+  # it: Edge SSO Middlewares are rendered by clusters/home/edge-sso.yaml.
   - ../../infrastructure/components/workload-profile-<proxy|no-proxy|gpu>
 ```
 
@@ -259,7 +258,7 @@ spec:
 
 A route needing a different edge owns its `parentRefs` by hand and does NOT include the component.
 
-For **Edge SSO** (CONTEXT.md), copy `apps/mdcng` — cross-namespace Middleware refs do NOT work (Traefik #11126), so each SSO app carries a namespace-local copy of the `authelia-forward-auth` Middleware, rendered by the component. Three pieces: (1) `namespace: <app>` at the top of kustomization.yaml, (2) `- ../../infrastructure/components/authelia-forward-auth` in `components:`, (3) the route's `extensionRef` filter (`apps/mdcng/httproute.yaml:18-22`). Constraint: `namespace:` runs the kustomize namespace transformer, which corrupts SOPS files (2026-08-21) — an SSO app must keep NO `*.sops.yaml` in its kustomization (all three SSO apps comply; an app needing both SSO and app-local secrets hand-copies the Middleware instead, as `infrastructure/monitoring/middleware.yaml` does).
+For **Edge SSO** (CONTEXT.md), copy `apps/mdcng` — cross-namespace Middleware refs do NOT work (Traefik #11126), so each SSO namespace carries a local `authelia-forward-auth` Middleware, rendered from a membership row. TWO pieces: (1) one row in `clusters/home/edge-sso.yaml` (`- name: <app>`, alphabetical), (2) the route's `extensionRef` filter (`apps/mdcng/httproute.yaml:18-22`). Nothing in the app's kustomization changes — no `namespace:`, no component (the retired component distribution needed both; the ResourceSet needs neither). Row removal runbook: drop the row AND the filter, then `kubectl -n <app> delete middleware authelia-forward-auth` (prune-disabled marker blocks GC).
 
 ### configmap.yaml (only if non-secret env)
 
@@ -360,7 +359,8 @@ Show the user the created files and the registry row, and get confirmation befor
 - **Removing a registry row without `flux delete kustomization <app> -n flux-system`** — the prune-disabled marker prevents automatic GC; the rendered Kustomization lingers.
 - **Missing `releaseName: <app>`** — app-template names the service `<release>-main` and the HTTPRoute `backendRef.name: <app>` 404s.
 - **Missing the `prune: disabled` namespace label** — risks namespace deletion on prune.
-- **Adding `namespace:` while the kustomization has SOPS files** — the namespace transformer rewrites the encrypted metadata block pre-decryption (2026-08-21). `namespace:` is Edge-SSO-only, and SSO apps are SOPS-free in kustomization.yaml by construction.
+- **Adding `namespace:` to kustomization.yaml** — nothing needs it since Edge SSO became ResourceSet rows (2026-08-31); the namespace transformer rewrites the encrypted metadata block pre-decryption (2026-08-21).
+- **Adding the route's SSO filter without an edge-sso row** — no Middleware gets rendered into the namespace; the filter 404s the whole route.
 - **Copying the image tag from this skill** — pull it from upstream's release page. (No chart version to copy: `chartRef` + the one shared OCIRepository pin it fleet-wide.)
 - **Guessing SOPS/env field names** — a wrong key renders empty with no error. Get exact names from upstream or leave `<FIXME: field name>` placeholders and flag them.
 - **Adding `readOnlyRootFilesystem: true` without a tmpfs** — apps that write `/tmp` crash.

@@ -22,10 +22,10 @@ data:
       # The kubernetesGateway provider follows Gateway API's native cross-namespace
       # rules (ReferenceGrant for backendRefs/TLS, parentRefs for route→gateway).
       # But HTTPRoute ExtensionRef filters reference Traefik Middleware CRs, which
-      # are discovered by the kubernetesCRD provider. allowCrossNamespace on the CRD
-      # provider lets app HTTPRoutes (in other namespaces) reference
-      # Middleware/authelia-forward-auth in `networking`. The kubernetesGateway
-      # provider itself has no cross-namespace toggle in Traefik v3.
+      # are discovered by the kubernetesCRD provider. allowCrossNamespace was for
+      # cross-ns Middleware refs (retired); since Edge SSO renders same-ns copies
+      # (2026-08-31) nothing known needs it — flip off after a soak if desired.
+      # The kubernetesGateway provider itself has no cross-namespace toggle in v3.
       kubernetesCRD:
         allowCrossNamespace: true
     # GatewayClass + Gateway are managed as explicit manifests (gatewayclass.yaml,

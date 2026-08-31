@@ -8,8 +8,7 @@ metadata:
 spec:
   # releaseName makes the Helm release `authelia` (not `authelia-authelia`),
   # so bjw-s app-template names its Service `authelia` — matching the
-  # `authelia.authelia.svc:9091` the existing
-  # Middleware/authelia-forward-auth points at.
+  # `authelia.authelia.svc:9091` the Edge SSO forward-auth Middlewares point at.
   releaseName: authelia
   interval: 30m
   targetNamespace: authelia

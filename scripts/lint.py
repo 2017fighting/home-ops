@@ -10,8 +10,8 @@ Checks the invariants that today hold only by convention:
   5. Workload Profile: exactly one profile component per app
   6. Edge ParentRef contract: httproute.yaml <=> edge-parentref component;
      hand-written parentRefs only without the component
-  7. Edge SSO: namespace: <=> authelia-forward-auth component; a namespaced
-     kustomization must reference no *.sops.yaml (2026-08-21 incident)
+  7. Edge SSO: no `namespace:` in ANY app kustomization (retired with the
+     component 2026-08-31); route authelia-forward-auth filter <=> edge-sso row
   8. Chart source uniformity: chartRef -> OCIRepository app-template; no
      per-app chart/version blocks
   9. No hand-rolled scheduling under defaultPodOptions (the profile component
@@ -163,6 +163,27 @@ for name, d in APPS.items():
     if "nvidia.com/gpu" in text and "gpu-operator" not in deps_of(name):
         fail("deps", f"apps/{name} requests GPUs but no 'gpu-operator' dep")
 
+# ------------------------------------------------------------- 4b. Edge SSO
+edge_sso_doc = first_doc(os.path.join(REPO, "clusters/home/edge-sso.yaml"))
+edge_sso = {r["name"] for r in edge_sso_doc.get("spec", {}).get("inputs", [])}
+
+sso_routes: set[str] = set()
+route_files = glob.glob(os.path.join(REPO, "apps", "*", "httproute.yaml")) + glob.glob(
+    os.path.join(REPO, "infrastructure", "*", "httproute.yaml")
+)
+for rf in route_files:
+    doc = first_doc(rf)
+    ns = str((doc.get("metadata") or {}).get("namespace") or "<no-namespace>")
+    for rule in (doc.get("spec") or {}).get("rules") or []:
+        for flt in rule.get("filters") or []:
+            ref = flt.get("extensionRef") or {}
+            if ref.get("name") == "authelia-forward-auth":
+                sso_routes.add(ns)
+for ns in sorted(edge_sso - sso_routes):
+    fail("sso", f"edge-sso row {ns} but no route there attaches the authelia-forward-auth filter")
+for ns in sorted(sso_routes - edge_sso):
+    fail("sso", f"route in {ns} attaches authelia-forward-auth but no edge-sso row renders the Middleware")
+
 # ------------------------------------------- 5-9. per-app kustomization rules
 PROFILES = (
     "workload-profile-proxy",
@@ -172,7 +193,6 @@ PROFILES = (
 for name, d in APPS.items():
     ks = first_doc(os.path.join(d, "kustomization.yaml"))
     comps = [os.path.basename(c) for c in ks.get("components", [])]
-    resources = ks.get("resources", [])
     has_route = os.path.exists(os.path.join(d, "httproute.yaml"))
 
     profiles = [c for c in comps if c in PROFILES]
@@ -197,19 +217,10 @@ for name, d in APPS.items():
                 f"apps/{name}: hand-written parentRefs WITH edge-parentref component (a route wanting its own edge must drop the component)",
             )
 
-    ns_set = "namespace" in ks
-    sso_comp = "authelia-forward-auth" in comps
-    if ns_set != sso_comp:
-        ns_state = "set" if ns_set else "unset"
-        comp = "included" if sso_comp else "missing"
+    if "namespace" in ks:
         fail(
             "sso",
-            f"apps/{name}: kustomization namespace: {ns_state} but authelia-forward-auth component {comp} (Edge SSO needs both)",
-        )
-    if ns_set and any(str(r).endswith(".sops.yaml") for r in resources):
-        fail(
-            "sso",
-            f"apps/{name}: namespace: set while kustomization references *.sops.yaml — namespace transformer corrupts SOPS (2026-08-21)",
+            f"apps/{name}: kustomization sets namespace: — nothing needs it since Edge SSO rows (2026-08-31); the namespace transformer corrupts SOPS (2026-08-21)",
         )
 
     for f in helmreleases(d):

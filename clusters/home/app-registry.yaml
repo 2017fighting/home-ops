@@ -46,7 +46,6 @@ spec:
         - name: infra-database-cluster
         - name: reflector
         - name: traefik
-        - name: traefik-config
     - name: autosubs
       path: apps/autosubs
       deps:

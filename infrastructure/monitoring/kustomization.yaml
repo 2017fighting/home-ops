@@ -10,7 +10,6 @@ resources:
   - vmrule-flux.yaml
   - vmrule-volumeattachment.yaml
   - httproute.yaml
-  - middleware.yaml
   - traefik-vmpodscrape.yaml
   - vmagent-configsecret-rbac.yaml
 

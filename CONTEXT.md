@@ -42,7 +42,7 @@ Implementation: `infrastructure/components/edge-parentref` (strategic-merge patc
 
 **Edge SSO**: How an app behind the edge requires an Authelia login: a namespace-local copy of the `authelia-forward-auth` Middleware, attached by the route's `extensionRef` filter. Local because HTTPRoute cannot reference a Middleware in another namespace. _Avoid_: cross-namespace Middleware references (the retired pattern — never worked); "auth middleware" (vague — and distinct from app-native OIDC, which outline and grafana use instead of Edge SSO).
 
-Implementation: `infrastructure/components/authelia-forward-auth` — a kustomize component that drops the Middleware into whichever namespace includes it; the consuming kustomization sets `namespace:` for that to land, so SSO apps carry no SOPS files in that kustomization (namespace-transformer incident, 2026-08-21). Consumers: mdcng, syncthing, lanraragi; monitoring carries a hand copy (its kustomization has SOPS files).
+Implementation: `clusters/home/edge-sso.yaml` — a flux-operator ResourceSet (substrate twin): one input row per SSO namespace renders the namespace-local `authelia-forward-auth` Middleware, carrying the prune-disabled marker (row removal needs a manual `kubectl -n <app> delete middleware authelia-forward-auth` — then drop the route's filter). Consumers: mdcng, syncthing, lanraragi. Retired 2026-08-31: the kustomize-component distribution (forced `namespace:` onto app kustomizations — the namespace-transformer mechanism of the 2026-08-21 SOPS incident) and the idle Middleware copies in traefik-config / monitoring.
 
 ## Secrets
 
