@@ -21,7 +21,7 @@ jobs:
         # renovatebot/github-action 不会自己 checkout。默认 fetch-depth=1 即可。
         uses: actions/checkout@v7 # Node 24 运行时（v4 用 Node 20，已废弃）
       - name: Renovate
-        uses: renovatebot/github-action@v46.2.3 # 完整版本 pin（此 action 无 v46 移动 tag）；github-actions 管理器会升级
+        uses: renovatebot/github-action@v46.2.5 # 完整版本 pin（此 action 无 v46 移动 tag）；github-actions 管理器会升级
         with:
           configurationFile: renovate.json5
           token: ${{ secrets.RENOVATE_TOKEN }}
