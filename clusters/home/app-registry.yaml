@@ -1,4 +1,19 @@
 ---
+# Bootstrap bridge (multica first deploy): a brand-new app's namespace must exist
+# BEFORE the app-registry render pass applies the <app>-workload-profile ConfigMap
+# into it — the ResourceSet apply is all-or-nothing, so without this doc the row's
+# rendered Kustomization is never created either (app-registry reports
+# `namespaces "<app>" not found`; see add-app skill). root-sync applies this doc
+# directly; the app's own Kustomization then applies its identical namespace.yaml
+# and remains the durable owner. The prune-disabled label protects the live ns
+# when this bridge doc is removed.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: multica
+  labels:
+    kustomize.toolkit.fluxcd.io/prune: disabled
+---
 # App Registry (CONTEXT.md): every registered app is ONE input row; the
 # shared template below owns all reconciliation constants + SOPS config.
 # Adding an app = adding a row here (see add-app skill). Rows are
