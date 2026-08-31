@@ -101,3 +101,7 @@ spec:
         login: true
         passwordSecret:
           name: peerbanhelper-role-password
+      - name: multica
+        login: true
+        passwordSecret:
+          name: multica-role-password
