@@ -210,7 +210,9 @@ for name, d in APPS.items():
             "profile",
             f"apps/{name}: workload-profile component {profiles} — retired; profile is the registry-row field rendered via valuesFrom",
         )
-    vf_refs = [v for hr in hr_docs for v in (hr.get("spec", {}).get("valuesFrom") or [])]
+    vf_refs = [
+        v for hr in hr_docs for v in (hr.get("spec", {}).get("valuesFrom") or [])
+    ]
     if not any((v or {}).get("name") == f"{name}-workload-profile" for v in vf_refs):
         fail(
             "profile",
