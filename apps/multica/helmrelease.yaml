@@ -1,0 +1,169 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/bjw-s-labs/helm-charts/main/charts/other/app-template/schemas/helmrelease-helm-v2.schema.json
+# Multica — AI-agent work-board (assign issues to agent CLIs running on laptops;
+# agents pick up, comment, and hand back PRs). Server only: backend (Go API+WS)
+# + frontend (Next.js runtime-proxies /v1 /api /auth /uploads /ws to the backend
+# service). Agent daemons run on user machines and dial IN to
+# https://multica-api.example.com. Upstream ships an OCI chart, but it reads
+# DATABASE_URL verbatim from its own Secret — incompatible with the
+# Role-Password Mirror — so this is hand-rolled app-template (immich two-controller
+# precedent). DB: cnpg pg-multica (vector/pgcrypto/pg_trgm) via DATABASE_URL
+# composed from the reflector mirror of multica-role-password. Email codes via
+# the fleet smtp.qiye.aliyun.com relay. No SSO (multica has no OIDC; forward-auth
+# would break daemon/CLI traffic) — lockdown is multica-native:
+# ALLOWED_EMAILS + the DISABLE_WORKSPACE_CREATION flip in configmap.yaml.
+# GitHub PR-linking: the four GITHUB_APP_* keys in multica-secret start EMPTY
+# (connect button safely disabled) — create the GitHub App, then
+# `sops edit apps/multica/multica-secret.sops.yaml` to fill them.
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: multica
+  namespace: multica
+spec:
+  releaseName: multica
+  interval: 30m
+  targetNamespace: multica
+  chartRef: # the ONE fleet-wide source; version pinned in infrastructure/sources/app-template.yaml
+    kind: OCIRepository
+    name: app-template
+    namespace: flux-system
+  # Workload Profile — scheduling values rendered from the registry row
+  # (app-registry ResourceSet, clusters/home/app-registry.yaml).
+  valuesFrom:
+    - kind: ConfigMap
+      name: multica-workload-profile
+      valuesKey: values.yaml
+  values:
+    controllers:
+      backend:
+        annotations:
+          reloader.stakater.com/auto: "true" # rolling-restart on config/secret change
+        type: deployment
+        containers:
+          app:
+            image:
+              repository: ghcr.io/multica-ai/multica-backend # Harbor ghcr proxy via Kyverno rewrite
+              tag: "v0.4.36"
+              pullPolicy: IfNotPresent
+            resources:
+              requests:
+                cpu: 100m
+                memory: 256Mi
+              limits:
+                memory: 1Gi
+            env:
+              - name: MULTICA_DB_PASSWORD # ordered: defined before the URL that references it
+                valueFrom:
+                  secretKeyRef:
+                    name: multica-role-password # reflector mirror of the database-ns source
+                    key: password
+              - name: DATABASE_URL # kubelet expands $(MULTICA_DB_PASSWORD) from the earlier env entry
+                value: "postgresql://multica:$(MULTICA_DB_PASSWORD)@pg-cluster-rw.database.svc:5432/multica"
+            envFrom:
+              - configMapRef:
+                  name: multica-env
+              - secretRef:
+                  name: multica-secret # JWT_SECRET SMTP_PASSWORD GITHUB_APP_*
+            probes:
+              liveness:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /healthz
+                    port: &port 8080
+                  periodSeconds: 30
+                  failureThreshold: 5
+              readiness:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /healthz
+                    port: *port
+                  periodSeconds: 10
+              startup:
+                enabled: true
+                custom: true
+                spec: # generous: first boot runs postgres migrations (upstream startupProbe does the same)
+                  httpGet:
+                    path: /healthz
+                    port: *port
+                  failureThreshold: 60
+                  periodSeconds: 10
+      frontend:
+        annotations:
+          reloader.stakater.com/auto: "true"
+        type: deployment
+        containers:
+          app:
+            image:
+              repository: ghcr.io/multica-ai/multica-web
+              tag: "v0.4.36"
+              pullPolicy: IfNotPresent
+            resources:
+              requests:
+                cpu: 100m
+                memory: 256Mi
+              limits:
+                memory: 1Gi
+            env: # inline ONLY — envFrom multica-env would repoint Next.js via PORT=8080
+              - name: REMOTE_API_URL # runtime backend upstream (server-side proxy of /v1 /api /auth /uploads /ws)
+                value: http://multica-backend:8080
+            probes:
+              liveness:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /
+                    port: &fport 3000
+                  periodSeconds: 30
+                  failureThreshold: 5
+              readiness:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /
+                    port: *fport
+                  periodSeconds: 10
+              startup:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /
+                    port: *fport
+                  failureThreshold: 30
+                  periodSeconds: 10
+    service:
+      backend:
+        controller: backend
+        ports:
+          http:
+            port: 8080
+            protocol: TCP
+      frontend:
+        controller: frontend
+        annotations:
+          glance/name: Multica
+          glance/icon: 🤖 # no dashboard-icons entry yet
+          glance/url: https://multica.example.com
+          glance/same-tab: "true"
+          glance/description: AI agent work board
+        ports:
+          http:
+            port: 3000
+            protocol: TCP
+    persistence:
+      uploads:
+        type: persistentVolumeClaim
+        accessMode: ReadWriteOnce
+        storageClass: truenas-nfs-retain
+        size: 10Gi
+        advancedMounts:
+          backend:
+            app:
+              - path: /app/data/uploads

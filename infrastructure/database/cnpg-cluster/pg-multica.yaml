@@ -1,0 +1,21 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/postgresql.cnpg.io/database_v1.json
+apiVersion: postgresql.cnpg.io/v1
+kind: Database
+metadata:
+  name: pg-multica
+  namespace: database
+spec:
+  name: "multica"
+  owner: "multica"
+  cluster:
+    name: pg-cluster
+  databaseReclaimPolicy: delete
+  # Multica (agent work-board) migrations expect pgvector for embeddings plus
+  # the pgcrypto/pg_trgm contrib modules (upstream bundles pgvector/pgvector:pg17).
+  # The fleet's cnpg-postgres-vectorchord image ships all three
+  # (pg-immich precedent for vector; contrib for the other two).
+  extensions:
+    - name: vector
+    - name: pgcrypto
+    - name: pg_trgm

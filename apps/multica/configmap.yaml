@@ -1,0 +1,28 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/configmap-v1.json
+# Non-secret multica BACKEND env (consumed via envFrom by the backend container
+# only — the frontend must NOT envFrom this: PORT=8080 would repoint Next.js).
+# Secrets (JWT_SECRET, SMTP_PASSWORD, GITHUB_APP_*) live in multica-secret.sops.yaml;
+# the DB password never lands here — it comes from the reflector mirror
+# multica-role-password and is composed into DATABASE_URL in the HelmRelease.
+# POST-BOOTSTRAP: after the first workspace exists, flip DISABLE_WORKSPACE_CREATION
+# to "true" (reloader rolls the pod) so strangers can only join by invitation.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: multica-env
+  namespace: multica
+data:
+  TZ: Asia/Shanghai
+  PORT: "8080"
+  APP_ENV: production
+  MULTICA_APP_URL: https://multica.example.com
+  FRONTEND_ORIGIN: https://multica.example.com
+  LOCAL_UPLOAD_BASE_URL: https://multica-api.example.com
+  ALLOW_SIGNUP: "true"
+  ALLOWED_EMAILS: hello@example.com
+  DISABLE_WORKSPACE_CREATION: "false"
+  SMTP_HOST: smtp.qiye.aliyun.com
+  SMTP_PORT: "465"
+  SMTP_USERNAME: noreply@example.com
+  SMTP_TLS: implicit
