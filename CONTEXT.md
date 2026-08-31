@@ -14,7 +14,7 @@ The design language for rebuilding the homelab Kubernetes cluster from bare-meta
 
 - **proxy** — egress via the router's transparent tunnel (192.168.9.1); runs the general app catalog. (squid was planned, then dropped 2026-07-09 — never deployed.)
 - **no-proxy** — MAC-filtered by the router for direct internet; runs hath / qbittorrent / qbittorrent-private / lancache.
-- **GPU** — (deferred) carries the NVIDIA Tesla P4; emby + immich require it. _Avoid_: "node type," "role" (overloaded with Kubernetes Role).
+- **GPU** — (deferred) carries the NVIDIA Tesla P4; jellyfin + immich require it. _Avoid_: "node type," "role" (overloaded with Kubernetes Role).
 
 Implementation: three Kustomize components `infrastructure/components/workload-profile-*` patch `spec.values.defaultPodOptions` directly (no ConfigMap / kustomization `namespace:` — kept SOPS-compatible after the 2026-08-21 incident; see spec 2026-08-22).
 
@@ -26,7 +26,7 @@ Implementation: `clusters/home/app-registry.yaml` — a flux-operator ResourceSe
 
 ## Storage
 
-**Hardlink Substrate**: The single shared `data/media` ZFS dataset that qbt + emby + moviepilot + mdcng + iyuu must co-mount so cross-app hardlinks work. Hardlinks cannot cross ZFS datasets, so this dataset is deliberately _not_ split per app. (See ADR-0001.) _Avoid_: "media volume," "media share."
+**Hardlink Substrate**: The single shared `data/media` ZFS dataset that qbittorrent-private + jellyfin + moviepilot + mdcng + iyuu + autosubs + neokikoeru must co-mount so cross-app hardlinks work. Hardlinks cannot cross ZFS datasets, so this dataset is deliberately _not_ split per app. (See ADR-0001.) _Avoid_: "media volume," "media share."
 
 Implementation: `clusters/home/hardlink-substrate.yaml` — a flux-operator ResourceSet whose `inputs` are the membership rows (one per media app); the NFS facts and the PV+PVC pair template live once in the shared template. Membership ≠ registration: an app can exist without mounting media.
 
@@ -39,6 +39,10 @@ Implementation: `clusters/home/hardlink-substrate.yaml` — a flux-operator Reso
 **Edge ParentRef**: The shared edge identity every HTTPRoute attaches to — Gateway `traefik` in `networking`, listener `websecure` — owned by ONE kustomize component that patches it into every HTTPRoute of the consuming kustomization (workload-profile patch shape). Route files carry hostnames/rules only and must not hand-write `parentRefs`; a route needing a different edge owns its parentRefs by hand and does not include the component. _Avoid_: hand-copying the parentRef block per app (the retired pattern — edge topology changes then require touching every route).
 
 Implementation: `infrastructure/components/edge-parentref` (strategic-merge patch, target kind HTTPRoute).
+
+**Edge SSO**: How an app behind the edge requires an Authelia login: a namespace-local copy of the `authelia-forward-auth` Middleware, attached by the route's `extensionRef` filter. Local because HTTPRoute cannot reference a Middleware in another namespace. _Avoid_: cross-namespace Middleware references (the retired pattern — never worked); "auth middleware" (vague — and distinct from app-native OIDC, which outline and grafana use instead of Edge SSO).
+
+Implementation: `infrastructure/components/authelia-forward-auth` — a kustomize component that drops the Middleware into whichever namespace includes it; the consuming kustomization sets `namespace:` for that to land, so SSO apps carry no SOPS files in that kustomization (namespace-transformer incident, 2026-08-21). Consumers: mdcng, syncthing, lanraragi; monitoring carries a hand copy (its kustomization has SOPS files).
 
 ## Secrets
 

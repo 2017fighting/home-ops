@@ -8,14 +8,15 @@ description: >
 
 Scaffolds `apps/<app>/` (flat — one dir per app, the app IS its own namespace) with an app-template `HelmRelease`, then registers it in the App Registry (`clusters/home/app-registry.yaml`). **Every value below comes from current repo conventions — when in doubt, mirror a recent real app instead of inventing structure.**
 
-Our model differs from upstream bjw-s in three deliberate ways: we register apps as input rows in the App Registry (`clusters/home/app-registry.yaml` — a flux-operator ResourceSet renders the per-app Kustomization from a shared template; no hand-written blocks, not per-app `ks.yaml`), we source app-template via a `HelmRepository` (helm-controller can't consume an `OCIRepository` as a HelmRelease source), and **`metadata.namespace` IS set** on every namespaced resource.
+Our model differs from upstream bjw-s in three deliberate ways: we register apps as input rows in the App Registry (`clusters/home/app-registry.yaml` — a flux-operator ResourceSet renders the per-app Kustomization from a shared template; no hand-written blocks, not per-app `ks.yaml`), we source app-template from ONE fleet-wide `OCIRepository` (`infrastructure/sources/app-template.yaml`) that every HelmRelease references via `chartRef` — the chart version is pinned in that one file, never per-app, and **`metadata.namespace` IS set** on every namespaced resource.
 
 | Reference app | Shows |
 | --- | --- |
 | `apps/whoami` | Minimal stateless app: namespace + HelmRelease + HTTPRoute, no secrets/persistence |
 | `apps/moviepilot` | envFrom both ConfigMap + SOPS secret, media persistence, multi-app `dependsOn`, glance dashboard annotations |
-| `apps/jellyfin` | GPU nodeSelector, CNPG (postgres) + SOPS, initContainer chown, multi-PVC, custom media volume |
-| `apps/vaultwarden` | CNPG + SOPS, the simplest stateful+DB pattern |
+| `apps/jellyfin` | GPU profile component, CNPG via Role-Password Mirror (no SOPS), multi-PVC + shared media mount |
+| `apps/vaultwarden` | URL-style DB: mirror env + `$(VAR)`-composed `DATABASE_URL`, stateful PVC |
+| `apps/mdcng` | Edge SSO: `namespace:` + authelia-forward-auth component + route extensionRef filter |
 
 ## Step 1: Gather details
 
@@ -23,7 +24,7 @@ Ask the user (AskUserQuestion) for anything not already given:
 
 1. **App name** — becomes the namespace, release name, service name, and `<app>.example.com`.
 2. **Image** repository + tag — pull the current tag from upstream's release page; **do not copy a tag from memory**.
-3. **Port** the app listens on, and the **hostname** (→ HTTPRoute). Whether it needs SSO (→ authelia forward-auth; copy `apps/mdcng/httproute.yaml` for the filter).
+3. **Port** the app listens on, and the **hostname** (→ HTTPRoute). Whether it needs SSO (→ CONTEXT.md "Edge SSO"; copy `apps/mdcng` — three pieces: `namespace:`, the component line, the route filter).
 4. **Workload Profile** — `proxy` (default, most apps, egress via the router tunnel), `gpu` (Tesla P4 on cp-1; jellyfin/immich), or `no-proxy` (direct internet, MAC-filtered; hath/qbittorrent). See `CONTEXT.md` → Workload Profile. Expressed as one `components:` line in kustomization.yaml (Step 2) — do **not** put nodeSelector/tolerations inline in the HelmRelease; the component patch owns `spec.values.defaultPodOptions`.
 5. **State** — does it store data? Which volumes, sizes, and storageClass (`truenas-nfs-retain` for per-app state; a hardlink-substrate registry row — `clusters/home/hardlink-substrate.yaml` — for the shared media mount).
 6. **Database** — CNPG postgres? Then THREE pieces, none of them app-local: (a) a `Database` CR in `infrastructure/database/cnpg-cluster/` (see the moviepilot/openlist migration memories); (b) a `role-password-<app>.sops.yaml` in the same dir — type `kubernetes.io/basic-auth`, `stringData: username/password`, label `cnpg.io/reload: "true"`, plus the three reflector annotations with `reflection-auto-namespaces: "^<app>$"` (CONTEXT.md "Role-Password Mirror"); (c) registry deps `infra-database-cluster` AND `reflector`. The DB password NEVER goes into `<app>-secret.sops.yaml` — the app reads the mirror via env `secretKeyRef` (name `<app>-role-password`, key `password`; URL-style apps compose `DATABASE_URL` with `$(VAR)` expansion instead).
@@ -74,7 +75,10 @@ resources:
   - httproute.yaml # only if ingress
 components:
   # Workload Profile <proxy|no-proxy|gpu> — scheduling injected via patch component.
-  # NEVER add `namespace:` to this file (breaks SOPS decryption — 2026-08-21 incident).
+  # NO `namespace:` here by default — the kustomize namespace transformer rewrites
+  # SOPS metadata pre-decryption (2026-08-21 incident). The ONE exception is Edge
+  # SSO apps (httproute section): they set `namespace: <app>` and therefore must
+  # keep NO *.sops.yaml in this kustomization.
   - ../../infrastructure/components/workload-profile-<proxy|no-proxy|gpu>
 ```
 
@@ -93,14 +97,10 @@ spec:
   releaseName: <app> # so app-template's sole service is named <app> (HTTPRoute backendRef)
   interval: 30m
   targetNamespace: <app>
-  chart:
-    spec:
-      chart: app-template
-      version: "4.2.0" # read the current version — see command below; don't trust memory
-      sourceRef:
-        kind: HelmRepository
-        name: app-template
-        namespace: flux-system
+  chartRef: # the ONE fleet-wide source; version pinned in infrastructure/sources/app-template.yaml
+    kind: OCIRepository
+    name: app-template
+    namespace: flux-system
   values:
     # NO defaultPodOptions.nodeSelector here — the workload-profile component
     # (kustomization.yaml components:) injects it. Other defaultPodOptions keys
@@ -157,10 +157,10 @@ spec:
             protocol: TCP
 ```
 
-**Read the current chart version from the repo (don't hardcode from memory):**
+**Chart version lives in ONE place** — `spec.ref.tag` in `infrastructure/sources/app-template.yaml` (a bump upgrades the whole fleet; no app HelmRelease carries a version). To check the pin:
 
 ```bash
-grep -h 'version:' apps/*/helmrelease.yaml | sort | uniq -c | sort -rn | head -1
+grep -A1 'ref:' infrastructure/sources/app-template.yaml
 ```
 
 **Optional value blocks** (siblings under `values`; prettier does not sort keys, so order by hand — convention is `controllers`, `defaultPodOptions`, `persistence`, `service`):
@@ -259,7 +259,7 @@ spec:
 
 A route needing a different edge owns its `parentRefs` by hand and does NOT include the component.
 
-For **SSO via authelia forward-auth**, copy `apps/mdcng/httproute.yaml` — it adds an `extensionRef` filter referencing the cross-namespace `authelia-forward-auth` Middleware (enabled by `allowCrossNamespace` on the traefik Gateway provider).
+For **Edge SSO** (CONTEXT.md), copy `apps/mdcng` — cross-namespace Middleware refs do NOT work (Traefik #11126), so each SSO app carries a namespace-local copy of the `authelia-forward-auth` Middleware, rendered by the component. Three pieces: (1) `namespace: <app>` at the top of kustomization.yaml, (2) `- ../../infrastructure/components/authelia-forward-auth` in `components:`, (3) the route's `extensionRef` filter (`apps/mdcng/httproute.yaml:18-22`). Constraint: `namespace:` runs the kustomize namespace transformer, which corrupts SOPS files (2026-08-21) — an SSO app must keep NO `*.sops.yaml` in its kustomization (all three SSO apps comply; an app needing both SSO and app-local secrets hand-copies the Middleware instead, as `infrastructure/monitoring/middleware.yaml` does).
 
 ### configmap.yaml (only if non-secret env)
 
@@ -360,7 +360,8 @@ Show the user the created files and the registry row, and get confirmation befor
 - **Removing a registry row without `flux delete kustomization <app> -n flux-system`** — the prune-disabled marker prevents automatic GC; the rendered Kustomization lingers.
 - **Missing `releaseName: <app>`** — app-template names the service `<release>-main` and the HTTPRoute `backendRef.name: <app>` 404s.
 - **Missing the `prune: disabled` namespace label** — risks namespace deletion on prune.
-- **Copying the chart version or image tag from this skill** — read the current version (`version:` grep above) and upstream's release page.
+- **Adding `namespace:` while the kustomization has SOPS files** — the namespace transformer rewrites the encrypted metadata block pre-decryption (2026-08-21). `namespace:` is Edge-SSO-only, and SSO apps are SOPS-free in kustomization.yaml by construction.
+- **Copying the image tag from this skill** — pull it from upstream's release page. (No chart version to copy: `chartRef` + the one shared OCIRepository pin it fleet-wide.)
 - **Guessing SOPS/env field names** — a wrong key renders empty with no error. Get exact names from upstream or leave `<FIXME: field name>` placeholders and flag them.
 - **Adding `readOnlyRootFilesystem: true` without a tmpfs** — apps that write `/tmp` crash.
 - **Forgetting `reloader.stakater.com/auto: "true"`** — config/secret changes won't restart the pod.
