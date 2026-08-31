@@ -4,7 +4,6 @@ kind: Kustomization
 resources:
   - namespace.yaml
   - grafana-admin-secret.sops.yaml
-  - grafana-db-secret.sops.yaml
   - grafana-oauth-secret.sops.yaml
   - vmalertmanager-config.sops.yaml
   - helmrelease.yaml
