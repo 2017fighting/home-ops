@@ -364,6 +364,7 @@ data:
             require_pkce: true
             pkce_challenge_method: 'S256'
             redirect_uris:
+              - 'https://headscale.example.com/admin/oidc/callback'
               - 'https://headscale.example.com/oidc/callback'
             scopes:
               - 'openid'
