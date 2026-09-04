@@ -58,6 +58,15 @@ data:
       websecure:
         port: 8443
         exposedPort: 443
+        # Real client IPs from the edge (cloud Caddy -> frps -> frp tunnel) arrive
+        # in X-Forwarded-For; the source is PROXY-protocol-announced as 127.0.0.1
+        # (cloud Caddy dials frps over loopback). Trust only that source so the
+        # XFF chain survives; every other source keeps the default strip-and-
+        # rewrite (anti-spoof). Completes the real-IP chain alongside ADR-0002.
+        forwardedHeaders:
+          trustedIPs:
+            - 127.0.0.1
+            - "::1"
         http3:
           enabled: true
     resources:
