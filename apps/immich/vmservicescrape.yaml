@@ -1,0 +1,32 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/operator.victoriametrics.com/vmservicescrape_v1beta1.json
+# Scrapes immich's Prometheus telemetry, enabled via IMMICH_TELEMETRY_INCLUDE=all
+# on the server container (the official immich-charts "metrics" feature, adapted
+# from its prometheus-operator ServiceMonitor to our VM operator stack — same
+# shape as the dcgm/traefik/hath scrapes). Both ports live on the merged server
+# container: 8081 = api, 8082 = microservices worker. machine-learning (python)
+# exposes no metrics.
+#
+# Selector targets the Service by app-template's app.kubernetes.io/service label:
+# both controllers share name/instance=immich, so that label is the precise
+# discriminator for the server's Service immich-main (the one HTTPRoute fronts).
+# vmagent runs selectAllByDefault and auto-discovers this CR — no inline scrape
+# config in monitoring/helmrelease.yaml.
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMServiceScrape
+metadata:
+  name: immich
+  namespace: immich
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/service: immich-main
+  endpoints:
+    - port: metrics-api
+      path: /metrics
+      interval: 30s
+      scrapeTimeout: 10s
+    - port: metrics-ms
+      path: /metrics
+      interval: 30s
+      scrapeTimeout: 10s

@@ -8,5 +8,6 @@ resources:
   - immich-redis-secret.sops.yaml
   - helmrelease.yaml
   - httproute.yaml
+  - vmservicescrape.yaml
 components:
   - ../../infrastructure/components/edge-parentref

@@ -59,39 +59,43 @@ spec:
                   secretKeyRef:
                     name: immich-role-password # reflector mirror of the database-ns source
                     key: password
+              # Prometheus telemetry (borrowed from official immich-charts metrics
+              # feature): `all` exposes /metrics on 8081 (api) + 8082 (microservices
+              # worker, same container since the merge). Scraped by vmservicescrape.yaml.
+              - name: IMMICH_TELEMETRY_INCLUDE
+                value: all
             envFrom:
               - configMapRef:
                   name: immich-env
               - secretRef:
                   name: immich-redis-secret # REDIS_PASSWORD (shared Valkey auth)
+            # Probe shape borrowed from official immich-charts: the lightweight
+            # /api/server/ping endpoint (NOT `/`, which drags the whole web app into
+            # the probe) with timeoutSeconds 1 so slow requests can't pile up.
+            # initialDelay dropped — the startup probe owns the slow boot (migrations
+            # can run minutes on NFS + pg), liveness/readiness only see a warm pod.
             probes:
-              liveness:
+              liveness: &probes
                 enabled: true
                 custom: true
                 spec:
                   httpGet:
-                    path: /
+                    path: /api/server/ping
                     port: &port 2283
-                  initialDelaySeconds: 60
-                  periodSeconds: 30
-                  failureThreshold: 5
-              readiness:
-                enabled: true
-                custom: true
-                spec:
-                  httpGet:
-                    path: /
-                    port: *port
                   periodSeconds: 10
+                  timeoutSeconds: 1
+                  failureThreshold: 3
+              readiness: *probes
               startup:
                 enabled: true
                 custom: true
                 spec:
                   httpGet:
-                    path: /
+                    path: /api/server/ping
                     port: *port
-                  failureThreshold: 60
                   periodSeconds: 10
+                  timeoutSeconds: 1
+                  failureThreshold: 60
       machine-learning:
         annotations:
           reloader.stakater.com/auto: "true"
@@ -102,9 +106,47 @@ spec:
               repository: ghcr.io/immich-app/immich-machine-learning
               tag: release-cuda@sha256:82d3f6a093455964508052e0b3bc55a91075b48b65be35e78b40774a72c1ebb3 # pin digest (same reason as server): Harbor ghcr proxy served a stale `release-cuda` (cad0c6c3); 0d66acce is current upstream and aligns ML with the server version
               pullPolicy: IfNotPresent
+            env:
+              # Pin every ML cache to the /cache PVC (official chart values.yaml).
+              # Without HF_XET_CACHE the xet-backed huggingface_hub writes to
+              # ~/.cache on the container FS — re-downloading models every restart.
+              # Scoped here, NOT in the shared immich-env ConfigMap: the server pod
+              # doesn't mount /cache.
+              - name: TRANSFORMERS_CACHE
+                value: /cache
+              - name: HF_XET_CACHE
+                value: /cache/huggingface-xet
+              - name: MPLCONFIGDIR
+                value: /cache/matplotlib-config
             envFrom:
               - configMapRef:
                   name: immich-env
+            # Official-chart ML probe shape (/ping on 3003). Without a readiness
+            # gate the pod counts Ready the moment it's Running — the server then
+            # 500s smart-search jobs until the model finishes loading. Startup
+            # threshold 60 × 10s = 10min budget for first model load.
+            probes:
+              liveness: &mlProbes
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /ping
+                    port: &mlPort 3003
+                  periodSeconds: 10
+                  timeoutSeconds: 1
+                  failureThreshold: 3
+              readiness: *mlProbes
+              startup:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /ping
+                    port: *mlPort
+                  periodSeconds: 10
+                  timeoutSeconds: 1
+                  failureThreshold: 60
             resources:
               requests:
                 memory: 1200Mi # steady ~260M, 7d peak ~1.0G; was 2560Mi (over-reserved on the GPU node). Limit stays 4Gi for model-load peaks
@@ -123,6 +165,15 @@ spec:
         ports:
           http:
             port: 2283
+            protocol: TCP
+          # Prometheus telemetry ports (env IMMICH_TELEMETRY_INCLUDE above) —
+          # scraped via vmservicescrape.yaml. targetPort defaults to the same
+          # numeric port (app-template), matching the container's listeners.
+          metrics-api:
+            port: 8081
+            protocol: TCP
+          metrics-ms:
+            port: 8082
             protocol: TCP
       machine-learning:
         controller: machine-learning
