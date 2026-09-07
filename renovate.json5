@@ -51,9 +51,11 @@
   // 要求文件名以 helmrelease 开头，glance 一直漏检（v0.8.5 停更即此故）。
   // terraform/cilium-values.yaml 不加：镜像行只有 repository 没有 tag（版本随
   // chart defaults），且 values 包在 ConfigMap 字符串里，无可追踪之物。
-  // 注：两个体系两套语法（44.x 实测）：内置管理器的 managerFilePatterns 用
-  // 斜杠定界 /pattern/（migrator 输出的规范形式）；customManagers 只认裸
-  // regex 的 fileMatch，新字段会被静默忽略。
+  // 注（44.x 实测，两种字段两套语义）：managerFilePatterns 的模式用斜杠
+  // 定界 /pattern/（migrator 输出的规范形式，斜杠会被剥掉）；而旧字段
+  // fileMatch 把模式当裸 regex（首尾斜杠是字面量，/.*/ 会漏浅路径文件）。
+  // 2026-09 手动完成 fileMatch→managerFilePatterns 迁移（保留注释，拒绝
+  // renovate/migrate-config PR 的整文件无注释重写），两种写法提取结果等价。
   "helm-values": {
     managerFilePatterns: ["/(^|/)values\\.ya?ml$/", "/helmrelease\\.ya?ml$/"]
   },
@@ -65,12 +67,11 @@
       // 下一行赋值即被追踪。用于 terraform variables.tf 的 talos_version /
       // k8s_version——installer 镜像 tag 是 ${talos_version} 插值，单一变量才是
       // 真源，镜像级 preset（talosFactory）反而不适用。
-      // 注：customManagers 里字段名是 fileMatch（44.x 实测 managerFilePatterns 不生效），
-      // 且首尾 / 不会被剥掉（/.*/ 实为“字面量斜杠”匹配，会漏掉浅路径文件）——
-      // 模式一律写裸 regex。
+      // 注：模式用 managerFilePatterns + 斜杠定界（同上，规范形式）；裸模式
+      // 会被当 glob 静默不匹配，斜杠在旧字段 fileMatch 里则是字面量。
       customType: "regex",
       description: "# renovate: 注释管理的任意版本 pin（variables.tf 等）",
-      fileMatch: [".*"],
+      managerFilePatterns: ["/.*/"],
       matchStrings: [
         "datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\n.+(:\\s|=)(&\\S+\\s)?\\s*[\"']?(?<currentValue>[^\"'\\s]+)[\"']?"
       ],
@@ -85,7 +86,7 @@
       // registry.k8s.io；文件替换只动 tag 字符，harbor 前缀原样保留。
       customType: "regex",
       description: "Talos .tpl 字面量镜像（coredns）",
-      fileMatch: ["\\.tpl$"],
+      managerFilePatterns: ["/\\.tpl$/"],
       matchStrings: ["image:\\s*[\"']?(?<depName>[^\"'\\s]+):(?<currentValue>v[0-9][^\"'\\s/]*)[\"']?"],
       depNameTemplate: "registry.k8s.io/coredns/coredns",
       datasourceTemplate: "docker"
@@ -102,9 +103,9 @@
       // （借自 home-operations/renovate-presets apps/cnpg，按本仓库引号/tag 形状改写）
       customType: "regex",
       description: "CNPG vectorchord 镜像（imageName + DEFAULT_IMAGE_NAME）",
-      fileMatch: [
-        "infrastructure/database/cnpg-cluster/cluster\\.ya?ml$",
-        "infrastructure/database/cnpg/helmrelease\\.ya?ml$"
+      managerFilePatterns: [
+        "/infrastructure/database/cnpg-cluster/cluster\\.ya?ml$/",
+        "/infrastructure/database/cnpg/helmrelease\\.ya?ml$/"
       ],
       matchStrings: [
         "imageName:\\s*[\"']?(?<depName>[^@\"'\\s]+):(?<currentValue>[^@\"'\\s/]+)[\"']?",
