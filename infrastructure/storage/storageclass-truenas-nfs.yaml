@@ -15,12 +15,6 @@ parameters:
   sync: STANDARD
   nfs.mountOptions: "hard,nfsvers=4.1,noatime"
   nfs.networks: "192.168.9.0/24,10.244.0.0/16"
-  # Per-volume TrueNAS periodic snapshot task, created by the driver at volume
-  # provisioning time (existing PVCs are NOT retrofitted — TrueNAS-side task on
-  # the parent dataset covers those). Retention is enforced by TrueNAS itself.
-  snapshot.schedule: "0 */6 * * *" # every 6h
-  snapshot.retention: "7"
-  snapshot.retentionUnit: "DAY" # keep 7 days
 mountOptions:
   - hard
   - nfsvers=4.1
