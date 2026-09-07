@@ -1,0 +1,75 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/configmap-v1.json
+# Cluster DNS Corefile, mounted at /etc/coredns/Corefile (helmrelease.yaml
+# persistence.corefile). The `reload` plugin picks up edits in-place; the
+# reloader annotation additionally rolls pods. See ADR-0005 for the design.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: dns-corefile
+  namespace: dns
+data:
+  Corefile: |-
+    # Cluster DNS Corefile (ADR-0005). Three server groups on :53, routed by zone:
+    #
+    #   example.com      k8s_gateway — answers derived LIVE from cluster state:
+    #                   HTTPRoute hostnames -> parent Gateway LB (.64 traefik),
+    #                   LB Services carrying coredns.io/hostname (gitea-ssh -> .65).
+    #                   No record store, no external-dns: add an HTTPRoute and the
+    #                   name resolves; delete it and the name stops resolving.
+    #   lancache zones  template — every name -> cache VIP 192.168.9.67. Zone list
+    #                   from uklans/cache-domains (regen runbook in ADR-0005);
+    #                   single line — the Caddyfile parser does not accept
+    #                   line-wrapped server-block zone labels (verified 1.8.2).
+    #   .               catch-all forward for clients pointed at .68 directly.
+    #
+    # LOOP RULE (ADR-0005): upstreams here are PUBLIC resolvers, never the router
+    # (192.168.9.1) — the router conditionally forwards example.com + the lancache
+    # zones back to this server, so asking it about any of them is a resolution
+    # loop. Cluster never asks the router, therefore no loop is possible.
+    #
+    # Upstream transport is DoT (853/TLS), shared via the public-upstream snippet.
+    # AliDNS + DNSPod, both dialed by IP whose certs carry matching IP SANs, so no
+    # SNI is sent or needed (verified 2026-09-07). DoH is NOT available here: the
+    # fork's coredns base v1.14.4 has no DoH client in `forward` (upstream master
+    # only, `doh_method`) — swap to https:// endpoints when the fork rebases.
+
+    (public-upstream) {
+        forward . tls://223.5.5.5 tls://120.53.53.53 {
+            health_check 5s
+        }
+        loop
+    }
+
+    example.com:53 {
+        errors
+        k8s_gateway example.com {
+            resources Ingress Service HTTPRoute
+            ttl 30
+            apex dns.dns
+            fallthrough
+        }
+        # names with no cluster resource -> public (split-horizon remainder)
+        import public-upstream
+    }
+
+    # lancache: all queries under these zones -> the monolithic cache LB (.67)
+    amupdatedl.microsoft.com amupdatedl2.microsoft.com amupdatedl3.microsoft.com amupdatedl4.microsoft.com amupdatedl5.microsoft.com assetcdn.101.arenanetworks.com assetcdn.102.arenanetworks.com assetcdn.103.arenanetworks.com assets1.xboxlive.com assets1.xboxlive.com.nsatc.net assets2.xboxlive.com blizzard.vo.llnwd.net blzddist1-a.akamaihd.net blzddist2-a.akamaihd.net blzddist3-a.akamaihd.net ccs.cdn.wup.shop.nintendo.net.edgesuite.net cdn-11.eft-store.com cdn-eu1.homecomingservers.com cdn-na1.homecomingservers.com cdn-na2.homecomingservers.com cdn-na3.homecomingservers.com cdn-patch.swtor.com cdn.blizzard.com cdn.ubi.com cdn.unrealengine.com cdn.zaonce.net cdn1.epicgames.com cdn1.unrealengine.com cdn2.epicgames.com cdn2.unrealengine.com cdn3.unrealengine.com cl-453343cd.gcdn.co cloudflare.epicgamescdn.com cod-assets.cdn.callofduty.com cod-assets.cdn.callofduty.com.edgesuite.net content.warframe.com d1.xboxlive.com dist.blizzard.com dist.blizzard.com.edgesuite.net dl-wot-ak.wargaming.net dl-wot-cdx.wargaming.net dl-wot-gc.wargaming.net dl-wot-se.wargaming.net dl-wowp-ak.wargaming.net dl-wowp-cdx.wargaming.net dl-wowp-gc.wargaming.net dl-wowp-se.wargaming.net dl-wows-ak.wargaming.net dl-wows-cdx.wargaming.net dl-wows-gc.wargaming.net dl-wows-se.wargaming.net dl.delivery.mp.microsoft.com dl2.wargaming.net do.dsp.mp.microsoft.com download.epicgames.com download2.epicgames.com download3.epicgames.com download4.epicgames.com dyn.riotcdn.net ecs-lp1.hac.shop.nintendo.net edge.blizzard.top.comcast.net egdownload.fastly-edge.com epicgames-download1.akamaized.net fastly-download.epicgames.com filedelivery.nexusmods.com geisha-wup.cdn.nintendo.net geisha-wup.cdn.nintendo.net.edgekey.net gs-sec.ww.np.dl.playstation.net gs2-ww-prod.psn.akadns.net gs2.sonycoment.loris-e.llnwd.net gs2.ww.prod.dl.playstation.net gs2.ww.prod.dl.playstation.net.edgesuite.net gst.prod.dl.playstation.net hac.lp1.d4c.nintendo.net hac.lp1.eshop.nintendo.net idbe-wup.cdn.nintendo.net idbe-wup.cdn.nintendo.net.edgekey.net l3cdn.riotgames.com lancache.steamcontent.com level3.blizzard.com level3.nwhttppatch.crypticstudios.com live.patcher.elderscrollsonline.com lvlt.cdn.ea.com microsoft.com.edgesuite.net nydus.battle.net officecdn.microsoft.com origin-a.akamaihd.net patch-dl.ffxiv.com patchcdn.pathofexile.com patches.rockstargames.com patches.totemarts.games patches.totemarts.services playstation4.sony.akadns.net pls.patch.daybreakgames.com psnobj.prod.dl.playstation.net receive-lp1.dg.srv.nintendo.net riotgamespatcher-a.akamaihd.net riotgamespatcher-a.akamaihd.net.edgesuite.net sgst.prod.dl.playstation.net theia.dl.playstation.net tmdb.np.dl.playstation.net uef.np.dl.playstation.net update.microsoft.com vulcan.dl.playstation.net wg.gcdn.co wgus-wotasia.wargaming.net wgus-woteu.wargaming.net windowsupdate.com wup.eshop.nintendo.net wup.shop.nintendo.net xbox-mbr.xboxlive.com xvcf1.xboxlive.com xvcf2.xboxlive.com:53 {
+        errors
+        template IN A {
+            answer "{{ .Name }} 30 IN A 192.168.9.67"
+        }
+        # AAAA/HTTPS/etc -> NODATA (dnsmasq-equivalent), never SERVFAIL
+        template ANY ANY {
+            rcode NOERROR
+        }
+    }
+
+    .:53 {
+        errors
+        import public-upstream
+        cache 30
+        health
+        ready
+        reload
+    }

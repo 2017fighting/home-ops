@@ -108,6 +108,13 @@ spec:
       deps:
         - name: gateway-api-crds
         - name: cluster-issuers
+    # Cluster DNS (ADR-0005): k8s_gateway CoreDNS on LB .68 — serves
+    # example.com live from HTTPRoute/Service state + lancache zones -> .67
+    - name: dns
+      path: infrastructure/dns
+      deps:
+        - name: infra-sources
+        - name: gateway-api-crds
     # VictoriaMetrics k8s-stack + Grafana (grafana.example.com, OIDC). SOPS.
     - name: monitoring
       path: infrastructure/monitoring

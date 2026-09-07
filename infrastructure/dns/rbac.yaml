@@ -1,0 +1,79 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/serviceaccount-v1.json
+# Pod identity for the k8s_gateway CoreDNS server (helmrelease.yaml
+# defaultPodOptions.serviceAccount.name). Read-only cluster-wide watch on the
+# resource kinds the plugin resolves (configmap-corefile.yaml `resources`):
+# Ingress, LoadBalancer Services, HTTPRoutes — mirroring the upstream chart's
+# ClusterRole (k8s-gateway/k8s_gateway chart/templates/rbac.yaml).
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: dns
+  namespace: dns
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/clusterrole-rbac.authorization.k8s.io-v1.json
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: dns-k8s-gateway
+rules:
+  # plugin startup checks CRDs exist (Gateway API discovery)
+  - apiGroups:
+      - apiextensions.k8s.io
+    resources:
+      - customresourcedefinitions
+    verbs:
+      - get
+      - list
+      - watch
+  # Service lookups: `name.namespace` form + coredns.io/hostname annotations
+  # (gitea-ssh.example.com). namespaces needed for informer mapping.
+  - apiGroups:
+      - ""
+    resources:
+      - services
+      - namespaces
+    verbs:
+      - list
+      - watch
+  # resolve-endpoints opt-in is unused today (answers are LB IPs), but the
+  # informer is created whenever Service is watched — grant to keep logs clean.
+  - apiGroups:
+      - discovery.k8s.io
+    resources:
+      - endpointslices
+    verbs:
+      - list
+      - watch
+  # Ingress lookups (unused today — edge is HTTPRoute — kept for the
+  # occasional plain-Ingress exception).
+  - apiGroups:
+      - extensions
+      - networking.k8s.io
+    resources:
+      - ingresses
+    verbs:
+      - list
+      - watch
+  # HTTPRoute hostnames -> parent Gateway status.addresses (.64)
+  - apiGroups:
+      - gateway.networking.k8s.io
+    resources:
+      - "*"
+    verbs:
+      - list
+      - watch
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/clusterrolebinding-rbac.authorization.k8s.io-v1.json
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: dns-k8s-gateway
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: dns-k8s-gateway
+subjects:
+  - kind: ServiceAccount
+    name: dns
+    namespace: dns

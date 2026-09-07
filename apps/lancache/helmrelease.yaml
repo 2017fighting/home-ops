@@ -14,10 +14,12 @@
 # forward works — flipping to Local would drop cp-2 traffic. LANCACHE_IP in the
 # configmap is pinned to this VIP.
 #
-# REMAINING TODO (not yet functional): monolithic is inert without lancachenet/dns
-# resolving *.steamcontent.com (etc.) to the cache VIP, plus clients/router
-# pointed at it. Until that companion DNS is deployed the pod runs and is
-# reachable on .67:80/443, but no client traffic is redirected to it.
+# REMAINING TODO (2026-09-04: the DNS half landed as infrastructure/dns,
+# ADR-0005): the companion zone answers now exist (all uklans/cache-domains
+# zones -> this VIP, .68 serves them) — what's still missing is the ROUTER
+# side: conditional-forward those zones to 192.168.9.68 and retire the
+# steamcontent-only hosts hack. Until then the pod runs and is reachable on
+# .67:80/443, but no client traffic is redirected to it.
 #
 # Scheduling: no-proxy node (cp-2) for direct-internet egress on fetch-on-miss;
 # proxy=false:NoSchedule toleration required (mirror hath). Runs as root to bind
