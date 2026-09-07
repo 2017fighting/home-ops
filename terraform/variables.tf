@@ -4,11 +4,13 @@ variable "cluster_name" {
   default = "home"
 }
 variable "talos_version" {
-  type    = string
+  type = string
+  # renovate: datasource=github-releases depName=siderolabs/talos
   default = "v1.13.5" # latest stable
 }
 variable "k8s_version" {
-  type    = string
+  type = string
+  # renovate: datasource=github-releases depName=kubernetes/kubernetes
   default = "v1.33.3" # matches kubectl 1.33.3
 }
 

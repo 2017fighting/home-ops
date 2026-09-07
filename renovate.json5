@@ -21,33 +21,108 @@
   // 不设 schedule：节奏完全由 workflow cron 控制，手动 dispatch 也能立即开 PR。
   // 避免出现 "workflow 跑了但不在 schedule 窗口内导致不开 PR" 的双时钟对齐陷阱。
 
+  // 语义化提交：启用后下面 packageRules 的 semanticCommitType/Scope 才生效，
+  // PR 标题形如 feat(container): image cilium (v1.18.6 ➔ v1.19.1)。
+  semanticCommits: "enabled",
+
+  // ===== registryAliases：harbor 硬编码镜像从"排除"翻转为"查上游" =====
+  //
+  // harbor.example.com:8443 是 LAN pull-through 缓存，项目名按上游 registry 分前缀
+  // （taxonomy 与 kyverno registry-proxy-cache policy、CONTEXT.md "Registry Mirror"
+  // 词条三方一致）。alias 只改 lookup：文件里继续写 harbor 前缀，GHA runner 永远
+  // 不碰 LAN harbor（旧方案因"runner 不可达 harbor"只能 enabled:false 全排除），
+  // 查询却打到上游公网 registry——cilium / cnpg operator / snapshot-controller /
+  // vectorchord 等基础设施镜像由此从"永远手工升级"变成 Renovate 开 PR。
+  //
+  // 注意 key 是"端口+路径"形式（harbor.example.com:8443/dockerio），依赖 Renovate
+  // 的前缀字符串匹配；升级 Renovate 版本后若 dashboard 出现 harbor 查询失败，
+  // 先怀疑这里（退路：按前缀拆条或恢复排除）。
+  registryAliases: {
+    "harbor.example.com:8443/dockerio": "docker.io",
+    "harbor.example.com:8443/ghcr": "ghcr.io",
+    "harbor.example.com:8443/k8s": "registry.k8s.io",
+    "harbor.example.com:8443/quay": "quay.io",
+    // 仓库暂无 nvcr 镜像，纯为 taxonomy 对称而配（gpu validator 镜像将来落地即生效）
+    "harbor.example.com:8443/nvcrio": "nvcr.io"
+  },
+
+  // 用内置 helm-values 管理器（结构化 YAML 解析）替代从前的自写 regex 配对：
+  // 结尾匹配同时覆盖 helmrelease.yaml 与 glance-helmrelease.yaml——旧 pattern
+  // 要求文件名以 helmrelease 开头，glance 一直漏检（v0.8.5 停更即此故）。
+  // terraform/cilium-values.yaml 不加：镜像行只有 repository 没有 tag（版本随
+  // chart defaults），且 values 包在 ConfigMap 字符串里，无可追踪之物。
+  // 注：两个体系两套语法（44.x 实测）：内置管理器的 managerFilePatterns 用
+  // 斜杠定界 /pattern/（migrator 输出的规范形式）；customManagers 只认裸
+  // regex 的 fileMatch，新字段会被静默忽略。
+  "helm-values": {
+    managerFilePatterns: ["/(^|/)values\\.ya?ml$/", "/helmrelease\\.ya?ml$/"]
+  },
+
   customManagers: [
     {
-      // bjw-s app-template 的镜像以 repository + tag 两个键内联在 Flux HelmRelease
-      // 的 spec.values 里。内置的 helm-values 管理器只扫名为 values.yaml 的文件
-      // （debug 确认 fileMatch=/(^|/)values\.ya?ml$/），不碰 helmrelease.yaml，所以
-      // apps/*/helmrelease.yaml 里的 16 个镜像全漏检。用正则自定义管理器补上：
-      // 匹配 "repository: <img>\n <空格>tag: <ver>" 配对，docker 数据源。
+      // 通用注释管理器（借自 home-operations/renovate-presets，正则按 HCL 的
+      // ` = ` 赋值形状加了 \s*）：上一行写 `# renovate: datasource=… depName=…`，
+      // 下一行赋值即被追踪。用于 terraform variables.tf 的 talos_version /
+      // k8s_version——installer 镜像 tag 是 ${talos_version} 插值，单一变量才是
+      // 真源，镜像级 preset（talosFactory）反而不适用。
+      // 注：customManagers 里字段名是 fileMatch（44.x 实测 managerFilePatterns 不生效），
+      // 且首尾 / 不会被剥掉（/.*/ 实为“字面量斜杠”匹配，会漏掉浅路径文件）——
+      // 模式一律写裸 regex。
       customType: "regex",
-      description: "Flux HelmRelease 内联 values 里的 bjw-s app-template 镜像",
+      description: "# renovate: 注释管理的任意版本 pin（variables.tf 等）",
+      fileMatch: [".*"],
+      matchStrings: [
+        "datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\n.+(:\\s|=)(&\\S+\\s)?\\s*[\"']?(?<currentValue>[^\"'\\s]+)[\"']?"
+      ],
+      datasourceTemplate: "{{#if datasource}}{{{datasource}}}{{else}}github-releases{{/if}}"
+    },
+    {
+      // Talos machine-config 模板（.tpl）里的字面量镜像：目前只有 coredns
+      // （kube-apiserver 等已 ${k8s_version} 插值，installer 是 ${talos_version}，
+      // 两者天然不匹配 currentValue 的 v 开头要求）。
+      // depNameTemplate：registryAliases 只在提取阶段由内置 manager 生效，regex
+      // 自定义管理器不参与——改用 depNameTemplate 把“查询身份”指到上游
+      // registry.k8s.io；文件替换只动 tag 字符，harbor 前缀原样保留。
+      customType: "regex",
+      description: "Talos .tpl 字面量镜像（coredns）",
+      fileMatch: ["\\.tpl$"],
+      matchStrings: ["image:\\s*[\"']?(?<depName>[^\"'\\s]+):(?<currentValue>v[0-9][^\"'\\s/]*)[\"']?"],
+      depNameTemplate: "registry.k8s.io/coredns/coredns",
+      datasourceTemplate: "docker"
+    },
+    {
+      // CNPG：Cluster.spec.imageName（cluster.yaml，带引号）与 operator 的
+      // DEFAULT_IMAGE_NAME（helmrelease.yaml，整串 env 值）是同一镜像的两种写法，
+      // 同名 depName → Renovate 同一个 PR 里两处一起 bump，杜绝漂移。depNameTemplate
+      // 同上：regex 管理器不吃 registryAliases，查询身份直指 docker.io 上游，
+      // 文件里两个写法都保留 harbor 前缀。
+      // versioning：pg major 提为 major；发行版流（minimal-bookworm）和 vc major
+      // 冻进 compatibility——17→18 出 major PR，bookworm→trixie、vc0→vc1 不自动提
+      // （dashboard 静默即"上游有但不在流内"，人工确认后手动放开）。
+      // （借自 home-operations/renovate-presets apps/cnpg，按本仓库引号/tag 形状改写）
+      customType: "regex",
+      description: "CNPG vectorchord 镜像（imageName + DEFAULT_IMAGE_NAME）",
+      fileMatch: [
+        "infrastructure/database/cnpg-cluster/cluster\\.ya?ml$",
+        "infrastructure/database/cnpg/helmrelease\\.ya?ml$"
+      ],
+      matchStrings: [
+        "imageName:\\s*[\"']?(?<depName>[^@\"'\\s]+):(?<currentValue>[^@\"'\\s/]+)[\"']?",
+        "DEFAULT_IMAGE_NAME:\\s*[\"']?(?<depName>[^@\"'\\s]+):(?<currentValue>[^@\"'\\s/]+)[\"']?"
+      ],
+      depNameTemplate: "docker.io/272567571/cnpg-postgres-vectorchord",
       datasourceTemplate: "docker",
-      fileMatch: ["(^|/)helmrelease.*\\.ya?ml$"],
-      matchStrings: ["\\s*repository:\\s*(?<depName>[^\\s\"'#]+)\\n\\s*tag:\\s*[\"']?(?<currentValue>[^\\s\"'#]+)"]
+      versioningTemplate: "regex:^(?<major>\\d+)-(?<compatibility>minimal-bookworm-vc\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)$"
     }
   ],
 
   packageRules: [
     {
-      // harbor.example.com 是 LAN pull-through 缓存。本仓库的 app 用原始 upstream
-      // 名，Kyverno webhook 在 admission 时改写到 harbor——Renovate 对它们根本不
-      // 见 harbor。少数硬编码 harbor 名的是已固定基础设施镜像（cilium /
-      // snapshot-controller / cnpg / gpu-operator 等），且 GHA runner 不可达 LAN harbor，
-      // 故排除。
-      description: "排除硬编码 harbor 基础设施镜像",
-      // matchPackageNames 的 pattern 语法（{/,}** = 后跟 / 或结尾）。
-      // 注意 harbor URL 带 :8443 端口，旧 pattern harbor.example.com{/,}** 不匹配带端口的，
-      // 导致 cnpg 等的 harbor 镜像没被排除、去查 LAN harbor 失败。这里同时覆盖带/不带端口。
-      matchPackageNames: ["harbor.example.com:8443{/,}**", "harbor.example.com{/,}**"],
+      // factory.talos.dev 的 installer（schematic）无公网 registry 可 alias 查询，
+      // 保留排除。其真实引用在 .tpl 的 ${talos_version} 插值里，由 variables.tf
+      // 的注释管理器追踪，这里只是防字面量写法漏网的安全网。
+      description: "排除 factory talos installer 镜像",
+      matchPackageNames: ["harbor.example.com:8443/talos{/,}**"],
       enabled: false
     },
     {
@@ -60,9 +135,66 @@
     },
     {
       // minor/patch/pin 合并成一个周 PR；major 仍各自单独（破坏性变更需逐一看）。
+      // 0.x 例外见下一条（zer0ver）。
       description: "minor/patch 合并为一个周 PR",
       matchUpdateTypes: ["minor", "patch", "pin"],
       groupName: "all minor/patch"
+    },
+    {
+      // zer0ver：0.x 的 minor 随时可能破坏（semver 不保证），从稳定版周 PR 里
+      // 分流成独立的"高风险"PR。放在上一条之后，靠规则顺序覆盖 groupName。
+      // 不抄 presets 的 `!` 前缀 / major- 分支前缀——那是给 automerge + major
+      // 分组用的，本仓库不 automerge。
+      description: "0.x minor/patch 单独分组（zer0ver）",
+      matchUpdateTypes: ["minor", "patch"],
+      matchCurrentVersion: "/^v?0\\./",
+      groupName: "0.x minor/patch"
+    },
+    // ===== 语义化提交（借自 home-operations/renovate-presets 的一套组合） =====
+    {
+      description: "major 提交带 breaking 标记",
+      matchUpdateTypes: ["major"],
+      semanticCommitType: "feat",
+      commitMessagePrefix: "{{semanticCommitType}}({{semanticCommitScope}})!:",
+      commitMessageExtra: "({{currentVersion}} ➔ {{newVersion}})"
+    },
+    {
+      description: "minor 记 feat",
+      matchUpdateTypes: ["minor"],
+      semanticCommitType: "feat",
+      commitMessageExtra: "({{currentVersion}} ➔ {{newVersion}})"
+    },
+    {
+      description: "patch 记 fix",
+      matchUpdateTypes: ["patch"],
+      semanticCommitType: "fix",
+      commitMessageExtra: "({{currentVersion}} ➔ {{newVersion}})"
+    },
+    {
+      description: "容器镜像 → container scope",
+      matchDatasources: ["docker"],
+      semanticCommitScope: "container",
+      commitMessageTopic: "image {{depName}}"
+    },
+    {
+      description: "helm chart → helm scope",
+      matchDatasources: ["helm"],
+      semanticCommitScope: "helm",
+      commitMessageTopic: "chart {{depName}}"
+    },
+    {
+      description: "GitHub Actions → ci scope",
+      matchManagers: ["github-actions"],
+      semanticCommitType: "ci",
+      semanticCommitScope: "github-action",
+      commitMessageTopic: "action {{depName}}"
+    },
+    {
+      description: "github releases（talos/k8s 版本 pin 等）→ github-release scope",
+      matchDatasources: ["github-releases", "github-tags"],
+      semanticCommitType: "chore",
+      semanticCommitScope: "github-release",
+      commitMessageTopic: "release {{depName}}"
     }
   ]
 }

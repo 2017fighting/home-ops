@@ -38,6 +38,12 @@ Implementation: `clusters/home/hardlink-substrate.yaml` — a flux-operator Reso
 
 **Shared dataset**: A ZFS dataset mounted by multiple apps via a static NFS PersistentVolume — used only where a data relationship (hardlinks, a common library) requires a single filesystem. The Hardlink Substrate is the case in point. _Avoid_: "common volume" (vague).
 
+## Registry
+
+**Registry Mirror**: How any manifest references an upstream image through the LAN pull-through cache — the image keeps its mirrored name in git (`harbor.example.com:8443/<project>/<repo>:<tag>`), and exactly one project prefix exists per upstream registry: `dockerio/`→docker.io, `ghcr/`→ghcr.io, `k8s/`→registry.k8s.io, `quay/`→quay.io, `nvcrio/`→nvcr.io, `talos/`→factory.talos.dev. Workload images are written with their upstream names and rewritten to the mirror at admission; infrastructure manifests hardcode the mirrored name. _Avoid_: inventing new project prefixes per app (one taxonomy, not per-app choices); "harbor proxy" as a noun for the layout (the Mirror is the prefix taxonomy + the rewrite, not just the host).
+
+Implementation: the taxonomy is load-bearing in two places — `infrastructure/kyverno-policies/registry-proxy-cache.yaml` (admission rewrite for workload namespaces) and the `registryAliases` block in `renovate.json5` (upstream lookup for hardcoded mirrored names; Renovate keeps the mirrored name when writing back). A new upstream registry needs BOTH a Kyverno rule and an alias, or it silently stays unmapped.
+
 ## Edge ingress
 
 **Edge ParentRef**: The shared edge identity every HTTPRoute attaches to — Gateway `traefik` in `networking`, listener `websecure` — owned by ONE kustomize component that patches it into every HTTPRoute of the consuming kustomization (workload-profile patch shape). Route files carry hostnames/rules only and must not hand-write `parentRefs`; a route needing a different edge owns its parentRefs by hand and does not include the component. _Avoid_: hand-copying the parentRef block per app (the retired pattern — edge topology changes then require touching every route).

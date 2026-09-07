@@ -29,18 +29,21 @@ machine:
 cluster:
   allowSchedulingOnControlPlanes: ${allow_scheduling}
   coreDNS:
+    # coredns 版本由 Talos 打包决定（独立于 k8s_version），保持字面量、由
+    # Renovate 经 registryAliases 查 registry.k8s.io 上游来追踪；kube-* 组件镜像
+    # 与 k8s_version 同版，故直接插值（单一事实源，无漂移可能）。
     image: harbor.example.com:8443/k8s/coredns/coredns:v1.14.2
   apiServer:
-    image: harbor.example.com:8443/k8s/kube-apiserver:v1.33.3
+    image: harbor.example.com:8443/k8s/kube-apiserver:${k8s_version}
     extraArgs:
       oidc-issuer-url: https://authelia.example.com
       oidc-client-id: headlamp
       oidc-username-claim: email
       oidc-groups-claim: groups
   controllerManager:
-    image: harbor.example.com:8443/k8s/kube-controller-manager:v1.33.3
+    image: harbor.example.com:8443/k8s/kube-controller-manager:${k8s_version}
   scheduler:
-    image: harbor.example.com:8443/k8s/kube-scheduler:v1.33.3
+    image: harbor.example.com:8443/k8s/kube-scheduler:${k8s_version}
   network:
     cni:
       name: none # disable flannel; Cilium installed via inlineManifests below
