@@ -45,7 +45,7 @@ spec:
           app:
             image:
               repository: ghcr.io/immich-app/immich-server
-              tag: release@sha256:c716dc20f957aafd89fa9d284a2ec63e25c9e2d8d8e87c6197d540a3dce237db # pin digest: Harbor ghcr proxy served a stale `release` (14390f3d, lacked migration 1782500000000-RestoreLivePhotoStillVisibility) -> crashloop. c716dc20 is current release and ships it.
+              tag: release@sha256:b434cb9287eea1471c9974845914d4dd328c9c2d652e446ed4930f99944f0ceb # pin digest: Harbor ghcr proxy served a stale `release` (14390f3d, lacked migration 1782500000000-RestoreLivePhotoStillVisibility) -> crashloop. c716dc20 is current release and ships it.
               pullPolicy: IfNotPresent
             resources:
               requests:
