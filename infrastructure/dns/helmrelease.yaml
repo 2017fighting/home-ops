@@ -37,12 +37,11 @@ spec:
     name: app-template
     namespace: flux-system
   values:
-    defaultPodOptions:
-      serviceAccount:
-        name: dns # rbac.yaml — cluster-wide watch for k8s_gateway
     controllers:
       main:
         replicas: 2
+        serviceAccount:
+          name: dns # rbac.yaml — cluster-wide watch for k8s_gateway
         annotations:
           reloader.stakater.com/auto: "true"
         containers:
@@ -68,7 +67,7 @@ spec:
                 spec:
                   httpGet:
                     path: /health
-                    port: &healthPort 8080
+                    port: 8080
                   periodSeconds: 30
                   timeoutSeconds: 2
                   failureThreshold: 5
@@ -80,7 +79,7 @@ spec:
                     # `ready` gate: only answers once the k8s_gateway informers
                     # have synced, so the LB never routes to a blind replica
                     path: /ready
-                    port: &readyPort 8181
+                    port: 8181
                   periodSeconds: 10
                   timeoutSeconds: 2
               startup:
