@@ -11,6 +11,13 @@ machine:
     kubePrism:
       enabled: true
       port: 7445
+  # kubelet: mount ImageVolume volumes (K8s 1.33 alpha feature gate — needed
+  # by CNPG's `spec.extensions` operand-extension mechanism, which mounts e.g.
+  # vchord-scratch as a volume[].image). Default-on in K8s 1.35+; drop both
+  # this and the apiServer gate below when the cluster reaches 1.35.
+  kubelet:
+    featureGates:
+      ImageVolume: true
   network:
     # Native control-plane VIP: Talos networkd ARPs <vip_ip> on ens18 and floats
     # it across CP nodes via leader election (replaces kube-vip static pods).
@@ -35,6 +42,10 @@ cluster:
     image: harbor.example.com:8443/k8s/coredns/coredns:v1.14.2
   apiServer:
     image: harbor.example.com:8443/k8s/kube-apiserver:${k8s_version}
+    # API-server half of the ImageVolume gate (see machine.kubelet above):
+    # without it the API server rejects pods carrying volumes[].image.
+    featureGates:
+      ImageVolume: true
     extraArgs:
       oidc-issuer-url: https://authelia.example.com
       oidc-client-id: headlamp
