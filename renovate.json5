@@ -135,6 +135,16 @@
       enabled: false
     },
     {
+      // lanraragi 上游 tag 形如 v.0.9.81（v 后带点，非 semver），docker versioning
+      // 解析失败 → 比当前新的 release 全被当无效版本丢弃，Renovate 永远不开 PR
+      // （dashboard 里 detected 有它、pending 没有它即此故）。regex versioning 同时
+      // 兼容现钉的 v0.9.31（上游 0.6 之后唯一一次没打点的手滑 tag）与 v.0.9.x；
+      // latest / nightly / .EX 后缀 tag 依旧解析失败，被正确排除。
+      description: "lanraragi v.0.9.x tag 兼容解析",
+      matchPackageNames: ["difegue/lanraragi"],
+      versioning: "regex:^v\\.?(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)$"
+    },
+    {
       // minor/patch/pin 合并成一个周 PR；major 仍各自单独（破坏性变更需逐一看）。
       // 0.x 例外见下一条（zer0ver）。
       description: "minor/patch 合并为一个周 PR",
@@ -148,7 +158,9 @@
       // 分组用的，本仓库不 automerge。
       description: "0.x minor/patch 单独分组（zer0ver）",
       matchUpdateTypes: ["minor", "patch"],
-      matchCurrentVersion: "/^v?0\\./",
+      // \\.? 兼容 lanraragi 的 v.0.9.x 形态：首跳到 v.0.9.81 后，无此通配它的
+      // 0.x 补丁会漏进上面的稳定版周 PR 分组。
+      matchCurrentVersion: "/^v?\\.?0\\./",
       groupName: "0.x minor/patch"
     },
     // ===== 语义化提交（借自 home-operations/renovate-presets 的一套组合） =====
