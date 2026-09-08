@@ -24,17 +24,16 @@ One node at a time (cp-0 → cp-1 → cp-2), waiting for `Ready` + etcd health b
 
 ```bash
 for n in 192.168.9.10 192.168.9.11 192.168.9.12; do
-  talosctl -n $n patch mc --mode=auto -p '[
-    {"op":"add","path":"/machine/kubelet/featureGates","value":{"ImageVolume":true}},
-    {"op":"add","path":"/cluster/apiServer/featureGates","value":{"ImageVolume":true}}]'
+  talosctl -n $n patch mc --mode=auto -p '[{"op":"add","path":"/machine/kubelet/featureGates","value":{"ImageVolume":true}}]'
 done
 ```
 
-(terraform `apply` against the updated template is the declarative alternative; the talosctl patch above matches it exactly.)
+Kubelet-only: the API server accepts `volumes[].image` ungated on 1.33 (verified via server dry-run) — only the kubelet mount side is feature-gated, so no apiserver restart is involved.
+(terraform `apply` against the updated template is the declarative alternative; the patch above matches it.)
 
 Verify (agent side): server dry-run accepts `volumes[].image`, then a real test pod mounts `vchord-scratch` and reads `vchord.so`.
 
-- [ ] gate applied on 3 nodes, apiserver rolling restarted
+- [ ] gate applied on 3 nodes (kubelet restarts; no apiserver restart needed)
 - [ ] test pod Running with the extension image mounted
 
 ## Phase 2 — window: drain immich, drop vchord, snapshot
