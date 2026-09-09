@@ -45,24 +45,26 @@ Verify (agent side): server dry-run accepts `volumes[].image`, then a real test 
 
 ## Phase 2 — window: drain immich, drop vchord, snapshot
 
-- [ ] `kubectl -n immich scale deploy --all --replicas=0`
-- [ ] Commit A: remove the vchord row from `infrastructure/database/cnpg-cluster/pg-immich.yaml`; push; `flux reconcile`; verify `kubectl -n database get database pg-immich` applied
-- [ ] `kubectl exec pg-cluster-1 -- psql -U postgres -d immich -c 'DROP EXTENSION vchord CASCADE;'` → `clip_index`/`face_index` gone
-- [ ] Manual `VolumeSnapshot` (`truenas-csi`, online) of the pg-cluster PVC → **rollback point**
+- [x] `kubectl -n immich scale deploy --all --replicas=0` (immich-main + immich-machine-learning)
+- [x] Commit A: remove the vchord row from `infrastructure/database/cnpg-cluster/pg-immich.yaml`; push; `flux reconcile`; verify `kubectl -n database get database pg-immich` applied
+- [x] `DROP EXTENSION vchord CASCADE` ran clean (cascaded to face_index + clip_index) → `clip_index`/`face_index` gone
+- [x] `pg-cluster-pre-pg18-20260908` snapshot ready (rollback point)
 
 ## Phase 3 — flip (single commit) → in-place pg_upgrade
 
-- [ ] Commit B: `cluster.yaml` (imageName digest-pinned, `postgresGID` 999 **kept** — the cnpg webhook rejects GID changes on live clusters: "GID is an immutable field in the spec"; add `spec.postgresql.extensions` vchord block with upstream-validated paths), `cnpg/helmrelease.yaml` `DEFAULT_IMAGE_NAME` synced, `renovate.json5` vectorchord manager retired
-- [ ] push + `flux reconcile` — operator detects major 17→18 → offline `pg_upgrade --link` Job
-- [ ] Watch: `kubectl -n database get jobs -w`, cluster events, `.status.conditions`; (GID stays 999 — no chown event, mount time unchanged)
+- [x] Commit B: `cluster.yaml` (imageName digest-pinned, `postgresGID` 999 **kept** — the cnpg webhook rejects GID changes on live clusters: "GID is an immutable field in the spec"; add `spec.postgresql.extensions` vchord block with upstream-validated paths), `cnpg/helmrelease.yaml` `DEFAULT_IMAGE_NAME` synced, `renovate.json5` vectorchord manager retired
+- [x] push + `flux reconcile` — upgrade Job `pg-cluster-1-major-upgrade` ran `pg_upgrade --link`; whole upgrade healthy-in ~3.5 min
+- [x] Watched: cluster healthy on 18.6, `SHOW server_version` = 18.6, vchord.so mounted at /extensions/vchord/…
 - [ ] Cluster healthy on 18: `kubectl get cluster pg-cluster` + `SHOW server_version`
 
 Rollback (off-plan): revert commit B → operator deletes the failed upgrade Job and restarts on the old image.
 
 ## Phase 4 — post-upgrade
 
-- [ ] Commit C: restore the vchord row in `pg-immich.yaml` → Database CR runs `CREATE EXTENSION vchord` (1.1.1)
-- [ ] `ALTER EXTENSION vector UPDATE;` in immich + multica (pgvector minor catch-up), then `ANALYZE` each database
-- [ ] `kubectl -n immich scale deploy --all --replicas=1`; immich Admin → Jobs → **Re-index clips** (minutes at 506 assets)
-- [ ] Fresh truenas-csi snapshot = new backup baseline (pre-upgrade snapshot cannot serve PITR across the major boundary)
-- [ ] (k8s 1.35, later) remove both ImageVolume gates from the Talos template + nodes
+- [x] Commit C: vchord row restored → Database CR created vchord 1.1.1 in immich
+- [x] `ALTER EXTENSION vector UPDATE` immich + multica (0.8.0 → 0.8.6); `vacuumdb --analyze-in-stages -a`
+- [x] immich scaled back (v3.1.0 clean start) — it rebuilt clip_index + face_index itself on vchord 1.1.1; smart_search was empty pre-migration (nothing lost), embeddings fill via the Smart Search job
+- [x] `pg-cluster-post-pg18-baseline-20260908` ready (new baseline; pre-upgrade snapshot does not serve PITR across the boundary)
+- [ ] (k8s 1.35, later) remove both ImageVolume gates (kubelet + apiServer extraArgs) from the Talos template + nodes
+
+**Result (2026-09-08):** PG 17.6 → 18.6 in ~3.5 min total DB downtime; vchord 0.4.3 → 1.1.1; operand = official digest-pinned image; GID stays 999 (immutable); 13 app DBs verified connectable.
