@@ -17,12 +17,8 @@ spec:
   # imageVolume extension mount (ADR-0006). Immich release migrations
   # create/use earthdistance; pre-create it here with cube because the app
   # role is not superuser.
-  # NOTE (ADR-0006 cutover): the vchord row is removed FIRST (this commit) so
-  # the reconciler stops re-asserting it, then DROP EXTENSION vchord CASCADE
-  # runs before the 17→18 flip; the row returns post-upgrade to CREATE the
-  # fresh 1.1.1. Removing a row does NOT drop a live extension (ensure-present
-  # semantics are create-only).
   extensions:
     - name: vector
+    - name: vchord
     - name: cube
     - name: earthdistance
