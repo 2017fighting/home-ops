@@ -25,8 +25,7 @@ data:
   # karakeep /configuration). Key lives in karakeep-secret.sops.yaml as
   # OPENAI_API_KEY. InferenceClientFactory builds ONLY when OPENAI_API_KEY is
   # set, so auto-tagging/summarization of text bookmarks is driven by
-  # deepseek-chat below (alias → served by deepseek-v4-flash). NOTE: DeepSeek
-  # has NO embeddings endpoint, so semantic/hybrid search stays off. The default
+  # deepseek-chat below (alias → served by deepseek-v4-flash). The default
   # INFERENCE_IMAGE_MODEL is gpt-4o-mini (OpenAI naming) — image-bookmark AI
   # tagging needs INFERENCE_IMAGE_MODEL: deepseek-v4-flash-vision-exp here
   # instead (leave unset to skip vision tagging; local Tesseract OCR unaffected).
@@ -37,6 +36,18 @@ data:
   # every tagging/summarization job fails. json -> response_format json_object
   # (supported; karakeep's prompt builders request JSON output).
   INFERENCE_OUTPUT_SCHEMA: json
+  # Vector embeddings for semantic/hybrid search — separate provider: DeepSeek
+  # has no /embeddings (404), so karakeep's embedding client points at
+  # SiliconFlow (OpenAI-compatible /embeddings). EMBEDDING_OPENAI_API_KEY lives
+  # in karakeep-secret.sops.yaml. The vectorstore-meilisearch plugin auto-manages
+  # the bookmarks_vectors index on the main meilisearch instance (needs meili
+  # >=1.13; userProvided embedder, dims = EMBEDDING_DIMENSIONS below).
+  EMBEDDING_OPENAI_BASE_URL: https://api.siliconflow.cn/v1
+  EMBEDDING_TEXT_MODEL: "Qwen/Qwen3-Embedding-8B"
+  EMBEDDING_DIMENSIONS: "4096" # must equal provider output dims (validated at runtime)
+  # Explicitly on: the "auto-default" path only fires for stock-OpenAI configs
+  # (no OPENAI_BASE_URL), which isn't us.
+  EMBEDDING_ENABLE_AUTO_INDEXING: "true"
   # Crawler defaults we deliberately keep on (mirrors upstream docker compose)
   CRAWLER_STORE_SCREENSHOT: "true"
   CRAWLER_DOWNLOAD_BANNER_IMAGE: "true"
