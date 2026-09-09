@@ -25,9 +25,11 @@ data:
   # karakeep /configuration). Key lives in karakeep-secret.sops.yaml as
   # OPENAI_API_KEY. InferenceClientFactory builds ONLY when OPENAI_API_KEY is
   # set, so auto-tagging/summarization of text bookmarks is driven by
-  # deepseek-chat below. NOTE: DeepSeek has no embeddings endpoint (semantic/
-  # hybrid search stays off) and no vision model (image-bookmark AI tagging
-  # errors — pick a vision-capable OPENAI provider if you want it).
+  # deepseek-chat below (alias → served by deepseek-v4-flash). NOTE: DeepSeek
+  # has NO embeddings endpoint, so semantic/hybrid search stays off. The default
+  # INFERENCE_IMAGE_MODEL is gpt-4o-mini (OpenAI naming) — image-bookmark AI
+  # tagging needs INFERENCE_IMAGE_MODEL: deepseek-v4-flash-vision-exp here
+  # instead (leave unset to skip vision tagging; local Tesseract OCR unaffected).
   OPENAI_BASE_URL: https://api.deepseek.com/
   INFERENCE_TEXT_MODEL: deepseek-chat # INFERENCE_LANG defaults to english (kept)
   # Crawler defaults we deliberately keep on (mirrors upstream docker compose)
