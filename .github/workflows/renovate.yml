@@ -15,13 +15,17 @@ concurrency:
 jobs:
   renovate:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read # Renovate 走 RENOVATE_TOKEN PAT，GITHUB_TOKEN 只需读
     steps:
       - name: Checkout
         # 必须显式拉取仓库：configurationFile (renovate.json5) 从 workspace 本地读取，
         # renovatebot/github-action 不会自己 checkout。默认 fetch-depth=1 即可。
-        uses: actions/checkout@v7 # Node 24 运行时（v4 用 Node 20，已废弃）
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7（Node 24 运行时）
+        with:
+          persist-credentials: false # Renovate 用自己的 PAT，不碰 checkout 凭证
       - name: Renovate
-        uses: renovatebot/github-action@v46.2.6 # 完整版本 pin（此 action 无 v46 移动 tag）；github-actions 管理器会升级
+        uses: renovatebot/github-action@37beffda261423addd537c33f2d126df7f6ffbab # v46.2.6
         with:
           configurationFile: renovate.json5
           token: ${{ secrets.RENOVATE_TOKEN }}

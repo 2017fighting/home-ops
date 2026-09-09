@@ -14,21 +14,30 @@ on:
 jobs:
   validate:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - name: Checkout
-        uses: actions/checkout@v7 # Node 24 运行时（与 renovate.yml 一致）
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false # 后续步骤不用 git 凭证（zizmor artipacked）
       - name: Setup python
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
         with:
           python-version: "3.14"
-      - name: Install kustomize + kubeconform (完整版本 pin，renovate 升级)
+      - name: Install kustomize + kubeconform (完整版本 pin，与 .mise/config.toml 同源； env 赋值形状让 renovate 的通用注释管理器能跟踪，PR 会分别提)
+        env:
+          # renovate: datasource=github-releases depName=kubernetes-sigs/kustomize
+          KUSTOMIZE_VERSION: "5.7.1"
+          # renovate: datasource=github-releases depName=yannh/kubeconform
+          KUBECONFORM_VERSION: "0.6.7"
         run: |
           pip install pyyaml
           curl -sSfL --retry 3 \
-            "https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize%2Fv5.7.1/kustomize_v5.7.1_linux_amd64.tar.gz" \
+            "https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize%2Fv${KUSTOMIZE_VERSION}/kustomize_v${KUSTOMIZE_VERSION}_linux_amd64.tar.gz" \
             | tar -xz -C /usr/local/bin kustomize
           curl -sSfL --retry 3 \
-            "https://github.com/yannh/kubeconform/releases/download/v0.6.7/kubeconform-linux-amd64.tar.gz" \
+            "https://github.com/yannh/kubeconform/releases/download/v${KUBECONFORM_VERSION}/kubeconform-linux-amd64.tar.gz" \
             | tar -xz -C /usr/local/bin kubeconform
           kustomize version
           kubeconform -v
