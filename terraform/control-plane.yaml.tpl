@@ -43,7 +43,7 @@ cluster:
     # coredns 版本由 Talos 打包决定（独立于 k8s_version），保持字面量、由
     # Renovate 经 registryAliases 查 registry.k8s.io 上游来追踪；kube-* 组件镜像
     # 与 k8s_version 同版，故直接插值（单一事实源，无漂移可能）。
-    image: harbor.example.com:8443/k8s/coredns/coredns:v1.14.2
+    image: harbor.example.com:8443/k8s/coredns/coredns:v1.14.7
   apiServer:
     image: harbor.example.com:8443/k8s/kube-apiserver:${k8s_version}
     extraArgs:
