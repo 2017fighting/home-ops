@@ -3,9 +3,9 @@
 # ADR-0007.
 [tools]
 actionlint = "1.7.12"
-kubeconform = "0.8.0"  # parity with CI (validate.yml curl pin)
+kubeconform = "0.8.0"
 kubectl = "1.33.3"     # match cluster minor (terraform/variables.tf k8s_version); skew ±1
-kustomize = "5.8.1"    # parity with CI (validate.yml curl pin)
+kustomize = "5.8.1"
 lefthook = "2.1.12"
 node = "26.8.1"        # runtime for npm:oxfmt
 "npm:oxfmt" = "0.67.0"

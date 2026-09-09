@@ -30,7 +30,8 @@ pre-commit:
     # yaml instead; both tools discover .github/workflows/ themselves.
     actionlint:
       glob: ["*.yaml", "*.yml"]
-      run: actionlint
+      run: >-
+        files="$(ls .github/workflows/*.yaml .github/workflows/*.yml 2>/dev/null)"; if [ -n "$files" ]; then actionlint $files; fi # guard: zero-workflow repos make actionlint exit 3 ("no project found") # — skip instead; real failures still propagate through if/fi
 
     shellcheck:
       glob: ["*.sh"]
@@ -38,7 +39,8 @@ pre-commit:
 
     zizmor:
       glob: ["*.yaml", "*.yml"]
-      run: zizmor --offline .
+      run: >-
+        ls .github/workflows/*.yaml .github/workflows/*.yml >/dev/null 2>&1 || exit 0; zizmor --offline . # guard: zizmor exits 3 ("no inputs collected") with zero workflows
 
 # Full local test surface before anything reaches git/CI/Flux — same script
 # CI runs on push (kustomize render + kubeconform + consistency lint).
