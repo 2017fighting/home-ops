@@ -161,6 +161,11 @@ data:
             id_token: ['groups', 'email', 'email_verified', 'preferred_username', 'name']
           openlist:
             id_token: ['groups', 'email', 'email_verified', 'alt_emails', 'preferred_username', 'name']
+          karakeep:
+            # Auth.js reads the profile from the ID token (no userinfo call) —
+            # email must ride in the id_token or sign-in fails with "Provider
+            # didn't provide an email".
+            id_token: ['email', 'email_verified', 'preferred_username', 'name']
 
         lifespans:
           refresh_token: '7 days'
@@ -404,6 +409,7 @@ data:
             client_secret: '$pbkdf2-sha512$310000$W7FID9vT.O8RE3DEkdTNVw$z2qaomevhgh5Q5RtEc18EgAzMQetBlLOgHFo1LRGpPF3zoKnIA7UJ4ByyUQJhaJxPSRncTaD9SDABo.UDOc/rA'
             public: false
             authorization_policy: 'two_factor'
+            claims_policy: 'karakeep' # email/preferred_username/name in the id_token
             redirect_uris:
               - 'https://karakeep.example.com/api/auth/callback/custom'
             scopes:
