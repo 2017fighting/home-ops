@@ -32,6 +32,11 @@ data:
   # instead (leave unset to skip vision tagging; local Tesseract OCR unaffected).
   OPENAI_BASE_URL: https://api.deepseek.com/
   INFERENCE_TEXT_MODEL: deepseek-chat # INFERENCE_LANG defaults to english (kept)
+  # DeepSeek rejects response_format json_schema ("type is unavailable now", 400) —
+  # karakeep's default INFERENCE_OUTPUT_SCHEMA=structured sends exactly that and
+  # every tagging/summarization job fails. json -> response_format json_object
+  # (supported; karakeep's prompt builders request JSON output).
+  INFERENCE_OUTPUT_SCHEMA: json
   # Crawler defaults we deliberately keep on (mirrors upstream docker compose)
   CRAWLER_STORE_SCREENSHOT: "true"
   CRAWLER_DOWNLOAD_BANNER_IMAGE: "true"
