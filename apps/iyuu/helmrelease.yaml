@@ -33,6 +33,11 @@ spec:
         containers:
           app:
             image:
+              # `latest` on purpose: upstream (iyuucn/iyuuplus-dev) publishes only a
+              # single `latest` tag — no version tags exist, so there is nothing to
+              # pin. The image is just the runtime scaffold; iyuu clones and
+              # self-updates its scripts into /iyuu on boot, so following latest is
+              # the intended update path.
               repository: iyuucn/iyuuplus-dev
               tag: latest
               pullPolicy: IfNotPresent

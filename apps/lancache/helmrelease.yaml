@@ -61,6 +61,10 @@ spec:
         containers:
           app:
             image:
+              # `latest` on purpose: upstream (lancachenet/monolithic) publishes only
+              # `latest` (+ experimental ps5_test/stream branch tags) — no version
+              # tags exist, so there is nothing to pin. Cache data is disposable
+              # (see cache-pvc.yaml): a bad latest is a re-pull, not a data-loss event.
               repository: lancachenet/monolithic
               tag: "latest"
               pullPolicy: IfNotPresent
