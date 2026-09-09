@@ -125,8 +125,13 @@ spec:
             # gate the pod counts Ready the moment it's Running — the server then
             # 500s smart-search jobs until the model finishes loading. Startup
             # threshold 60 × 10s = 10min budget for first model load.
+            # Liveness timeout is 5s (not 1s like readiness): loading the big
+            # visual model (XLM-Roberta-Large-ViT-H-14) blocks the event loop for
+            # minutes — with 1s the kubelet killed the container mid-load (restart
+            # loops on 2026-09-09). Readiness stays strict so a busy ML is still
+            # pulled from endpoints.
             probes:
-              liveness: &mlProbes
+              liveness:
                 enabled: true
                 custom: true
                 spec:
@@ -134,9 +139,18 @@ spec:
                     path: /ping
                     port: &mlPort 3003
                   periodSeconds: 10
+                  timeoutSeconds: 5
+                  failureThreshold: 3
+              readiness: &mlProbes
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /ping
+                    port: *mlPort
+                  periodSeconds: 10
                   timeoutSeconds: 1
                   failureThreshold: 3
-              readiness: *mlProbes
               startup:
                 enabled: true
                 custom: true
