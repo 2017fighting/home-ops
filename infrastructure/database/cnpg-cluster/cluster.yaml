@@ -26,6 +26,14 @@ spec:
   # FROM postgres:18-bookworm). Digest-pinned: Harbor's ghcr proxy has served
   # stale tags before (see apps/immich digest pins for the precedent).
   imageName: "harbor.example.com:8443/ghcr/cloudnative-pg/postgresql:18-standard-bookworm@sha256:cdb5c283a473507f7c597ea7e045d1a5e8efcbc4c5101aada013af9bd37ccc43"
+  # postgresGID is IMMUTABLE (cnpg webhook: "GID is an immutable field in the
+  # spec") — the 999 inherited from the retired self-build image cannot be
+  # dropped in-place. Harmless to keep: it's a pod-level fsGroup number (uid
+  # stays 26); the official image runs fine under it, and the existing PGDATA
+  # on iSCSI is already owned by 999 (fsGroupPolicy: File re-applies it every
+  # mount). Reset to the default 26 only if the cluster is ever recreated
+  # (blue-green / restore) — see ADR-0006 amendment.
+  postgresGID: 999
   postgresql:
     # cnpg 1.30.0 blocks `shared_preload_libraries` inside `.parameters`
     # ("Can't set fixed configuration parameter"). Use the dedicated
@@ -59,9 +67,8 @@ spec:
     storageClass: truenas-iscsi-retain
     size: 20Gi
   # WAL lives on the same iSCSI volume as the data. iSCSI raw-block + the
-  # CSIDriver fsGroupPolicy: File means kubelet applies the Cluster's gid
-  # (default postgresGID 26 since ADR-0006 retired the gid-999 self-build;
-  # the 999→26 flip was a one-time recursive chown at first mount) natively —
+  # CSIDriver fsGroupPolicy: File means kubelet applies the Cluster's
+  # postgresGID (999 — see the immutable-field note above) natively —
   # postgres owns /var/lib/postgresql/data with NO mapAll and NO manual chown.
   # In cnpg 1.30.0 `walStorage` has no `enabled` field — omitting it disables
   # separate WAL storage (WAL shares this volume).

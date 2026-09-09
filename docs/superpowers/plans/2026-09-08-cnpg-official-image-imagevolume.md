@@ -52,9 +52,9 @@ Verify (agent side): server dry-run accepts `volumes[].image`, then a real test 
 
 ## Phase 3 — flip (single commit) → in-place pg_upgrade
 
-- [ ] Commit B: `cluster.yaml` (imageName digest-pinned, drop `postgresGID`, add `spec.extensions` vchord block with upstream-validated paths), `cnpg/helmrelease.yaml` `DEFAULT_IMAGE_NAME` synced, `renovate.json5` vectorchord manager retired
+- [ ] Commit B: `cluster.yaml` (imageName digest-pinned, `postgresGID` 999 **kept** — the cnpg webhook rejects GID changes on live clusters: "GID is an immutable field in the spec"; add `spec.postgresql.extensions` vchord block with upstream-validated paths), `cnpg/helmrelease.yaml` `DEFAULT_IMAGE_NAME` synced, `renovate.json5` vectorchord manager retired
 - [ ] push + `flux reconcile` — operator detects major 17→18 → offline `pg_upgrade --link` Job
-- [ ] Watch: `kubectl -n database get jobs -w`, cluster events, `.status.conditions`; first new-image start includes the kubelet recursive chown 999→26 (slower mount, minutes on 20Gi)
+- [ ] Watch: `kubectl -n database get jobs -w`, cluster events, `.status.conditions`; (GID stays 999 — no chown event, mount time unchanged)
 - [ ] Cluster healthy on 18: `kubectl get cluster pg-cluster` + `SHOW server_version`
 
 Rollback (off-plan): revert commit B → operator deletes the failed upgrade Job and restarts on the old image.
