@@ -3,7 +3,7 @@
 # ADR-0007.
 [tools]
 actionlint = "1.7.12"
-kubeconform = "0.6.7"  # parity with CI (validate.yml curl pin)
+kubeconform = "0.8.0"  # parity with CI (validate.yml curl pin)
 kubectl = "1.33.3"     # match cluster minor (terraform/variables.tf k8s_version); skew ±1
 kustomize = "5.7.1"    # parity with CI (validate.yml curl pin)
 lefthook = "2.1.12"

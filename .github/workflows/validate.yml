@@ -30,7 +30,7 @@ jobs:
           # renovate: datasource=github-releases depName=kubernetes-sigs/kustomize
           KUSTOMIZE_VERSION: "5.7.1"
           # renovate: datasource=github-releases depName=yannh/kubeconform
-          KUBECONFORM_VERSION: "0.6.7"
+          KUBECONFORM_VERSION: "0.8.0"
         run: |
           pip install pyyaml
           curl -sSfL --retry 3 \
