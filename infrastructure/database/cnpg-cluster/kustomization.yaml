@@ -26,8 +26,6 @@ resources:
   - pg-immich.yaml
   - role-password-vaultwarden.sops.yaml
   - pg-vaultwarden.yaml
-  - role-password-hapi.sops.yaml
-  - pg-hapi.yaml
   - role-password-moviepilot.sops.yaml
   - pg-moviepilot.yaml
   - role-password-openlist.sops.yaml

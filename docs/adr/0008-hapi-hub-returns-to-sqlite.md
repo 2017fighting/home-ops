@@ -23,6 +23,10 @@ hapi-hub (image `ghcr.io/2017fighting/hapi-hub`, the user's fork of tiann/hapi) 
 - **Role-Password Mirror membership**: hapi-hub stops consuming (helmrelease env refs removed; the `reflector` dep is dropped). The `infra-database-cluster` dep stays through the grace window — the repo consistency lint requires every live `pg-*` Database CR to map to a registry DB app — and leaves together with `pg-hapi` at Stage B.
 - **Stage B ordering (≈1 month out)**: drop the `pg-hapi` Database CR first (cnpg drops the database), then remove the role row from `cluster.yaml` `spec.managed.roles` + `role-password-hapi.sops.yaml` + their `kustomization.yaml` refs (reflector auto-cleans the mirrored secret in `hapi-hub`). Fork-side deletion of the `postgres` branch and `-pg.*` GHCR tags comes only after Stage B — they are the last rollback artifact.
 
+## Update (2026-09-09)
+
+The grace window was compressed to the same day: the sqlite cutover verified clean, so the PG archive was retired immediately rather than after ~1 month. Executed in the ADR's own order: `pg-hapi` Database CR dropped (cnpg `DROP DATABASE`, `databaseReclaimPolicy: delete`), then the `hapi` role row + `role-password-hapi.sops.yaml` + kustomization refs removed, then the hapi-hub `infra-database-cluster` registry dep dropped (the repo lint moves pg-* / role-password-* / registry DB deps together). The stale sqlite files in `/data` (`hapi.db{,-shm,-wal}.stale-20260909`) were deleted once the new store was confirmed writing.
+
 ## Consequences
 
 - Upstream feature/security flow resumes for the hub (the 0.20.2 → 0.29.1 gap closes by construction).

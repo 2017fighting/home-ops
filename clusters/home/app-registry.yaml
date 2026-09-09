@@ -87,7 +87,6 @@ spec:
       path: apps/hapi-hub
       profile: proxy
       deps:
-        - name: infra-database-cluster
         - name: traefik
     - name: hath
       path: apps/hath

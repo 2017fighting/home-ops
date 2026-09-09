@@ -104,10 +104,6 @@ spec:
         login: true
         passwordSecret:
           name: vaultwarden-role-password
-      - name: hapi
-        login: true
-        passwordSecret:
-          name: hapi-role-password
       - name: moviepilot
         login: true
         passwordSecret:
