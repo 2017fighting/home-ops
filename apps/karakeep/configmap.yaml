@@ -21,6 +21,15 @@ data:
   BROWSER_WEB_URL: http://karakeep-chrome:9222 # chrome sidecar, same namespace
   DISABLE_NEW_RELEASE_CHECK: "true" # Renovate owns image updates
   LOG_LEVEL: notice # upstream default debug is noisy in prod
+  # AI inference — OpenAI-compatible API (DeepSeek, provider guide: docs
+  # karakeep /configuration). Key lives in karakeep-secret.sops.yaml as
+  # OPENAI_API_KEY. InferenceClientFactory builds ONLY when OPENAI_API_KEY is
+  # set, so auto-tagging/summarization of text bookmarks is driven by
+  # deepseek-chat below. NOTE: DeepSeek has no embeddings endpoint (semantic/
+  # hybrid search stays off) and no vision model (image-bookmark AI tagging
+  # errors — pick a vision-capable OPENAI provider if you want it).
+  OPENAI_BASE_URL: https://api.deepseek.com/
+  INFERENCE_TEXT_MODEL: deepseek-chat # INFERENCE_LANG defaults to english (kept)
   # Crawler defaults we deliberately keep on (mirrors upstream docker compose)
   CRAWLER_STORE_SCREENSHOT: "true"
   CRAWLER_DOWNLOAD_BANNER_IMAGE: "true"
