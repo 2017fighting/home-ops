@@ -172,6 +172,17 @@
       versioning: "regex:^v\\.?(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)$"
     },
     {
+      // hath-rust fork（同账号 hapi-hub/autosubs/neokikoeru 皆公开，唯它私有）：
+      // 私有包 hosted Renovate 匿名查询 → no-result 每日报错；转公开后还有第二
+      // 个坑——sync-publish.yml 每日推日期 tag（20260908），docker versioning 把
+      // 裸数字补零成 20260908.0.0（巨型 major）→ 每天一个 major PR。allowedVersions
+      // 只放行 docker-publish.yml 按语义化 git tag 构建的 v1.x.y：日期 tag /
+      // nightly / latest / *-tiny 全出局，fork 打新 v-tag 才提 PR。
+      description: "hath-rust fork 只追踪 v semver tag（日期/nightly 不提）",
+      matchPackageNames: ["ghcr.io/2017fighting/hath-rust"],
+      allowedVersions: "/^v\\d+\\.\\d+\\.\\d+$/"
+    },
+    {
       // minor/patch/pin 合并成一个周 PR；major 仍各自单独（破坏性变更需逐一看）。
       // 0.x 例外见下一条（zer0ver）。
       description: "minor/patch 合并为一个周 PR",
