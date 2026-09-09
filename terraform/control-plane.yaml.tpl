@@ -13,12 +13,15 @@ machine:
       port: 7445
   # kubelet: mount ImageVolume volumes (K8s 1.33 alpha feature gate — needed
   # by CNPG's `spec.extensions` operand-extension mechanism, which mounts e.g.
-  # vchord-scratch as a volumes[].image). The API server accepts the field
-  # ungated (verified via server dry-run on 1.33.3); only the kubelet gates the
-  # actual mount. Default-on in K8s 1.35+; drop this when the cluster reaches 1.35.
+  # vchord-scratch as a volumes[].image). Set via extraArgs: Talos v1.13 has no
+  # machine.kubelet.featureGates key (unknown-key decode error) — the CLI flag
+  # is the supported form (same pattern as cp-2's register-with-taints).
+  # The API server accepts volumes[].image ungated (verified via server dry-run
+  # on 1.33.3); only the kubelet mount side is gated. Default-on in K8s 1.35+;
+  # drop this when the cluster reaches 1.35.
   kubelet:
-    featureGates:
-      ImageVolume: true
+    extraArgs:
+      feature-gates: ImageVolume=true
   network:
     # Native control-plane VIP: Talos networkd ARPs <vip_ip> on ens18 and floats
     # it across CP nodes via leader election (replaces kube-vip static pods).
@@ -44,6 +47,12 @@ cluster:
   apiServer:
     image: harbor.example.com:8443/k8s/kube-apiserver:${k8s_version}
     extraArgs:
+      # apiserver half of the ImageVolume gate (see machine.kubelet above):
+      # WITHOUT it the apiserver PRUNES volumes[].image on persist — a server
+      # dry-run accepts the field but the stored Pod silently loses the volume
+      # (verified empirically on 1.33.3). kind clusters enable it cluster-wide,
+      # which is why upstream immich-charts' example works there.
+      feature-gates: ImageVolume=true
       oidc-issuer-url: https://authelia.example.com
       oidc-client-id: headlamp
       oidc-username-claim: email
