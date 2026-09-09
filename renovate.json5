@@ -99,6 +99,13 @@
       // 特殊操作，本来就要人工窗口，见 ADR-0006），bookworm→trixie 不自动提。
       // depNameTemplate：regex 管理器不吃 registryAliases，查询身份直指 ghcr 上游，
       // 文件里保留 harbor 前缀（Renovate 只替换 digest 字符）。
+      // currentValue 排除 `/`（issue #18 根因）：镜像串里有 host:port/path 两个冒号，
+      // depName 懒匹配停在第一个（端口）冒号上，currentValue 就吞进
+      // `8443/ghcr/.../postgresql:18-standard-bookworm` → 按它查 tag 必 404 →
+      // dashboard 报 "Could not determine new digest for update" 且 versioning 永远
+      // 解析失败（大版本 PR 也永远不提）。排除 `/` 后端口冒号处失配回溯到 tag
+      // 冒号，currentValue 正确捕获 `18-standard-bookworm`（vchord 管理器靠
+      // currentValue 锚定 `pg\d+-` 前缀天然免疫此坑，故同文件它不报错）。
       customType: "regex",
       description: "CNPG operand 官方镜像（imageName + DEFAULT_IMAGE_NAME，digest pin）",
       managerFilePatterns: [
@@ -106,8 +113,8 @@
         "/infrastructure/database/cnpg/helmrelease\\.ya?ml$/"
       ],
       matchStrings: [
-        "imageName:\\s*[\"']?(?<depName>[^\"'\\s]+?):(?<currentValue>[^@\"'\\s]+?)@(?<currentDigest>sha256:[a-f0-9]{64})[\"']?",
-        "DEFAULT_IMAGE_NAME:\\s*[\"']?(?<depName>[^\"'\\s]+?):(?<currentValue>[^@\"'\\s]+?)@(?<currentDigest>sha256:[a-f0-9]{64})[\"']?"
+        "imageName:\\s*[\"']?(?<depName>[^\"'\\s]+?):(?<currentValue>[^@\"'\\s/]+?)@(?<currentDigest>sha256:[a-f0-9]{64})[\"']?",
+        "DEFAULT_IMAGE_NAME:\\s*[\"']?(?<depName>[^\"'\\s]+?):(?<currentValue>[^@\"'\\s/]+?)@(?<currentDigest>sha256:[a-f0-9]{64})[\"']?"
       ],
       depNameTemplate: "ghcr.io/cloudnative-pg/postgresql",
       datasourceTemplate: "docker",
