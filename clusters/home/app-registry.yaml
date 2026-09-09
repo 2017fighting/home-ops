@@ -114,6 +114,14 @@ spec:
       deps:
         - name: traefik
         - name: qbittorrent-private
+    - name: karakeep
+      path: apps/karakeep
+      profile: proxy
+      deps:
+        - name: authelia # app-native OIDC client
+        - name: meilisearch # MEILI_ADDR + mirrored meilisearch-secret
+        - name: reflector # mirror of the meilisearch master key
+        - name: traefik
     - name: jellyfin
       path: apps/jellyfin
       profile: gpu
@@ -148,6 +156,10 @@ spec:
         - name: traefik
         - name: authelia
         - name: storage
+    - name: meilisearch
+      path: apps/meilisearch
+      profile: proxy
+      deps: []
     - name: moviepilot
       path: apps/moviepilot
       profile: proxy

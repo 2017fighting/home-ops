@@ -1,0 +1,93 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/bjw-s-labs/helm-charts/main/charts/other/app-template/schemas/helmrelease-helm-v2.schema.json
+# Meilisearch — full-text search engine for the karakeep app (apps/karakeep
+# points MEILI_ADDR here and reads MEILI_MASTER_KEY from the reflector mirror of
+# meilisearch-secret, same name, in its own namespace). No HTTPRoute — internal
+# service only. Image docker.io/getmeili/meilisearch -> Harbor `dockerio` proxy.
+# Index data on a per-app truenas-nfs-retain PVC at /meili_data.
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: meilisearch
+  namespace: meilisearch
+spec:
+  releaseName: meilisearch # `main` Service -> `meilisearch`
+  interval: 30m
+  targetNamespace: meilisearch
+  chartRef:
+    kind: OCIRepository
+    name: app-template
+    namespace: flux-system
+  # Workload Profile — scheduling values rendered from the registry row
+  # (app-registry ResourceSet, clusters/home/app-registry.yaml).
+  valuesFrom:
+    - kind: ConfigMap
+      name: meilisearch-workload-profile
+      valuesKey: values.yaml
+  values:
+    controllers:
+      main:
+        annotations:
+          reloader.stakater.com/auto: "true"
+        containers:
+          app:
+            image:
+              repository: getmeili/meilisearch
+              tag: "v1.53.2"
+              pullPolicy: IfNotPresent
+            env:
+              - name: MEILI_MASTER_KEY
+                valueFrom:
+                  secretKeyRef:
+                    name: meilisearch-secret
+                    key: master_key
+              - name: MEILI_NO_ANALYTICS
+                value: "true"
+            resources:
+              requests:
+                cpu: 100m
+                memory: 512Mi
+              limits:
+                memory: 2Gi
+            probes:
+              liveness:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /health
+                    port: &port 7700
+                  periodSeconds: 30
+                  failureThreshold: 5
+              readiness:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /health
+                    port: *port
+                  periodSeconds: 10
+              startup:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /health
+                    port: *port
+                  failureThreshold: 60
+                  periodSeconds: 10
+    service:
+      main:
+        controller: main
+        ports:
+          http:
+            port: 7700
+            protocol: TCP
+    persistence:
+      data:
+        type: persistentVolumeClaim
+        accessMode: ReadWriteOnce
+        storageClass: truenas-nfs-retain
+        size: 5Gi
+        globalMounts:
+          - path: /meili_data

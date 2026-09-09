@@ -398,3 +398,21 @@ data:
               - 'authorization_code'
             userinfo_signed_response_alg: 'none'
             token_endpoint_auth_method: 'client_secret_post'
+
+          - client_id: 'karakeep'
+            client_name: 'Karakeep'
+            client_secret: '$pbkdf2-sha512$310000$W7FID9vT.O8RE3DEkdTNVw$z2qaomevhgh5Q5RtEc18EgAzMQetBlLOgHFo1LRGpPF3zoKnIA7UJ4ByyUQJhaJxPSRncTaD9SDABo.UDOc/rA'
+            public: false
+            authorization_policy: 'two_factor'
+            redirect_uris:
+              - 'https://karakeep.example.com/api/auth/callback/custom'
+            scopes:
+              - 'openid'
+              - 'profile'
+              - 'email'
+            response_types:
+              - 'code'
+            grant_types:
+              - 'authorization_code'
+            userinfo_signed_response_alg: 'none'
+            token_endpoint_auth_method: 'client_secret_post'

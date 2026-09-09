@@ -1,0 +1,32 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/configmap-v1.json
+# Non-secret karakeep env. Secrets (NEXTAUTH_SECRET, OAUTH_CLIENT_SECRET) live in
+# karakeep-secret.sops.yaml; the MEILI_MASTER_KEY comes from the reflector mirror
+# of the meilisearch-ns source secret (secretKeyRef in the HelmRelease) — never
+# copied into this file or the app SOPS secret.
+# Search = the separate meilisearch app (apps/meilisearch). Crawler screenshots
+# need the chrome sidecar (BROWSER_WEB_URL). Auth: app-native OIDC via authelia
+# (client `karakeep`, apps/authelia/configmap.yaml) — DISABLE_PASSWORD_AUTH hides
+# local email+password login; the HTTPRoute is plain (no forward-auth middleware).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: karakeep-env
+  namespace: karakeep
+data:
+  TZ: Asia/Shanghai
+  NEXTAUTH_URL: https://karakeep.example.com
+  DATA_DIR: /data # sqlite db + assets live here (persistence.data PVC)
+  MEILI_ADDR: http://meilisearch.meilisearch.svc:7700
+  BROWSER_WEB_URL: http://karakeep-chrome:9222 # chrome sidecar, same namespace
+  DISABLE_NEW_RELEASE_CHECK: "true" # Renovate owns image updates
+  LOG_LEVEL: notice # upstream default debug is noisy in prod
+  # Crawler defaults we deliberately keep on (mirrors upstream docker compose)
+  CRAWLER_STORE_SCREENSHOT: "true"
+  CRAWLER_DOWNLOAD_BANNER_IMAGE: "true"
+  CRAWLER_ENABLE_ADBLOCKER: "true"
+  # OIDC via authelia
+  DISABLE_PASSWORD_AUTH: "true" # pure SSO — authelia outage blocks new logins (sessions survive)
+  OAUTH_PROVIDER_NAME: Authelia
+  OAUTH_WELLKNOWN_URL: https://authelia.example.com/.well-known/openid-configuration
+  OAUTH_CLIENT_ID: karakeep

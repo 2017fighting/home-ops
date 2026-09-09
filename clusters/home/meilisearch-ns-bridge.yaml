@@ -1,0 +1,12 @@
+---
+# One-time bridge: pre-creates the meilisearch namespace so the app-registry
+# ResourceSet's <app>-workload-profile ConfigMap apply doesn't race the app's
+# own Kustomization (which is the only thing that normally creates the ns).
+# REMOVE once meilisearch reconciles healthy (root-sync prune spares the live
+# ns via the prune-disabled label).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: meilisearch
+  labels:
+    kustomize.toolkit.fluxcd.io/prune: disabled
