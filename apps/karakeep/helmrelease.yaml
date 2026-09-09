@@ -2,9 +2,9 @@
 # yaml-language-server: $schema=https://raw.githubusercontent.com/bjw-s-labs/helm-charts/main/charts/other/app-template/schemas/helmrelease-helm-v2.schema.json
 # Karakeep (ex-Hoarder) — self-hosted bookmark manager / read-it-later with
 # full-text search. Monolith `karakeep` image runs web + background workers
-# (crawler, search indexing); the chrome sidecar (zenika alpine-chrome, digest-
-# pinned — the mutable `release` float tag bit us on the Harbor mirror before,
-# immich) serves crawler screenshots on :9222.
+# (crawler, search indexing); the chrome sidecar (official ghcr
+# karakeep-app/karakeep-chrome, chromium-version tag — immutable) serves crawler
+# screenshots on :9222.
 # No postgres: SQLite + assets in /data (per-app truenas-nfs-retain PVC). Full-
 # text search lives in the separate apps/meilisearch; MEILI_MASTER_KEY is read
 # from the reflector-mirrored meilisearch-secret (source in meilisearch ns).
@@ -90,23 +90,21 @@ spec:
         containers:
           app:
             image:
-              repository: gcr.io/zenika-hub/alpine-chrome
-              tag: "124@sha256:1a0046448e0bb6c275c88f86e01faf0de62b02ec8572901256ada0a8c08be23f" # pinned; see header comment
+              # Official karakeep chrome (chromedp headless-shell, runs as uid 65534) —
+              # mirrors via the ghcr/ Harbor project. gcr.io/zenika-hub/alpine-chrome has
+              # NO Harbor mirror project in this repo's taxonomy (dockerio/ghcr/k8s/quay/
+              # nvcrio/talos), so admission rewrote it to dockerio/gcr.io/... and the pull
+              # 404'd. Tag = immutable chromium version, matching the Dockerfile
+              # HEADLESS_SHELL_VERSION this image builds from.
+              repository: ghcr.io/karakeep-app/karakeep-chrome
+              tag: "151.0.7922.47-r1"
               pullPolicy: IfNotPresent
-            command:
-              - chromium-browser
-            args:
-              - --headless
-              - --no-sandbox
+            args: # exact upstream k8s manifest flag set
               - --disable-gpu
               - --disable-dev-shm-usage
-              - --remote-debugging-address=0.0.0.0
-              - --remote-debugging-port=9222
               - --hide-scrollbars
-            securityContext:
-              capabilities:
-                drop:
-                  - ALL
+              - --disable-blink-features=AutomationControlled
+              - --window-size=1440,900
             resources:
               requests:
                 cpu: 10m
