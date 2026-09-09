@@ -30,7 +30,6 @@ spec:
           expr: >-
             (kube_volumeattachment_status_attached == 0) * on (volumeattachment) group_left (volumename) kube_volumeattachment_spec_source_persistentvolume
 
-
           for: 15m
           labels:
             severity: warning
@@ -38,4 +37,3 @@ spec:
             summary: "VolumeAttachment stuck unattached for {{ $labels.volumeattachment }}"
             description: >-
               Volume {{ $labels.volumename }} has failed to attach for 15m. Check `kubectl describe volumeattachment {{ $labels.volumeattachment }}` and the CSI controller logs for ENOTAUTHENTICATED (truenas-csi auth-session expiry — restart the controller pod) or multi-attach conflicts.
-

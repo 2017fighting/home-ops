@@ -20,9 +20,13 @@ All secrets are **SOPS**-encrypted (`.sops.yaml`). Flux decrypts in-cluster via 
 There is no build/test step — this is IaC. The useful checks are:
 
 ```bash
-# Format (pre-commit hook runs this too; prettier is the canonical formatter,
-# NOT yamlfmt — yamlfmt strips the leading `---` convention)
-prettier --check .
+# Bootstrap the toolchain on a fresh clone (installs tools + lefthook git hooks)
+mise install
+python3 -m pip install --user pyyaml   # one-time, for scripts/lint.py
+
+# Format (oxfmt is the canonical formatter — style migrated from prettier,
+# see docs/adr/0007)
+oxfmt --check .
 
 # Render/validate manifests locally (kustomize builds the same way Flux does)
 kustomize build infrastructure/<component> | kubectl apply --dry-run=client -f -
@@ -43,6 +47,6 @@ Mutating cluster operations (`kubectl apply`, `flux reconcile`, `flux suspend`, 
 
 ## Conventions
 
-- YAML formatter is **prettier** (`.prettierrc.yaml`), enforced by `.githooks/pre-commit`. Run `prettier --write .` if the hook fails.
+- Canonical formatter is **oxfmt** (`.oxfmtrc.json`, printWidth 120 carried over from the prettier era — ADR-0007); markdown and `.mise/` are excluded, `*.sops.yaml` is intentionally included (decrypt byte-identity verified, see ADR). Hooks are **lefthook** (`lefthook.yml`): pre-commit formats + lints (actionlint/shellcheck/zizmor), pre-push runs `scripts/validate.sh`. Run `oxfmt --write .` if a hook fails; `LEFTHOOK=0` skips hooks in a hurry.
 - Leading `---` document marker is a convention here — don't let tools strip it.
 - New app needing the shared media mount: add a row to `clusters/home/hardlink-substrate.yaml` (the substrate ResourceSet) — never copy a PV+PVC file. Row removal needs manual `kubectl -n <app> delete pvc media && kubectl delete pv media-hardlink-substrate-<app>` (the prune-disabled marker blocks automatic GC; NFS data on TrueNAS is never touched).

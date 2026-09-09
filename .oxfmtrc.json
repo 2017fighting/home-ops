@@ -1,0 +1,21 @@
+{
+  "tabWidth": 2,
+  "useTabs": false,
+  "printWidth": 120,
+  "singleQuote": false,
+  "trailingComma": "none",
+  "proseWrap": "never",
+  "sortPackageJson": false,
+  "ignorePatterns": [
+    "**/*.md",
+    ".mise/",
+    ".agents/skills/",
+    ".claude/skills/ecc/",
+    ".claude/ecc/",
+    ".kubeconform-cache/",
+    ".pi/",
+    "*.tgz",
+    "*.tar.gz",
+    ".superpowers/"
+  ]
+}

@@ -1,0 +1,49 @@
+# Self-contained hook config (shape borrowed from home-operations/.github
+# lefthook.common.toml, trimmed to this repo's tool surface). All binaries are
+# guaranteed by mise (.mise/config.toml) — bootstrap for a fresh clone is just
+# `mise install`. Formatter switch from prettier: ADR-0007. Note: *.sops.yaml
+# files are intentionally formatted — oxfmt, like prettier before it, never
+# re-wraps quoted ENC[...] payload strings (byte-identity of `sops -d` output
+# verified 2026-09-09, see ADR-0007).
+pre-commit:
+  parallel: true
+  skip: [merge, rebase]
+
+  commands:
+    format-yaml:
+      glob: ["*.yaml", "*.yml"]
+      run: oxfmt --write {staged_files}
+      stage_fixed: true
+
+    format-json:
+      glob: ["*.json", "*.json5", "*.jsonc"]
+      run: oxfmt --write {staged_files}
+      stage_fixed: true
+
+    format-mise:
+      glob: [".mise/config.toml"]
+      run: mise fmt
+      stage_fixed: true
+
+    # Note: lefthook v2 globs match basenames only — path patterns like
+    # ".github/workflows/*.yaml" silently never match. Gate on any staged
+    # yaml instead; both tools discover .github/workflows/ themselves.
+    actionlint:
+      glob: ["*.yaml", "*.yml"]
+      run: actionlint
+
+    shellcheck:
+      glob: ["*.sh"]
+      run: shellcheck {staged_files}
+
+    zizmor:
+      glob: ["*.yaml", "*.yml"]
+      run: zizmor --offline .
+
+# Full local test surface before anything reaches git/CI/Flux — same script
+# CI runs on push (kustomize render + kubeconform + consistency lint).
+# Escape hatch for urgent pushes: LEFTHOOK=0 git push
+pre-push:
+  commands:
+    validate:
+      run: bash scripts/validate.sh
