@@ -381,7 +381,7 @@ data:
 
           - client_id: 'qui'
             client_name: 'Qui'
-            client_secret: '$pbkdf2-sha512$310000$el7LQJXzGlIf4Kj8wF75VQ==$TBEs7AKY/IAAitu0RkENaCeo/+zUWUlH+x7R5jYbkPltGHwMIUfTAQxedCnlwylUBwAPzLqCvdG482eb9oLKig=='
+            client_secret: '$pbkdf2-sha512$310000$el7LQJXzGlIf4Kj8wF75VQ$TBEs7AKY/IAAitu0RkENaCeo/+zUWUlH+x7R5jYbkPltGHwMIUfTAQxedCnlwylUBwAPzLqCvdG482eb9oLKig'
             public: false
             authorization_policy: 'two_factor'
             require_pkce: true

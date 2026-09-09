@@ -22,4 +22,7 @@ zizmor = "1.30.0"
 # machines that follow the terraform outputs' ~/.kube/config convention).
 
 [hooks]
-postinstall = "lefthook install"
+# --reset-hooks-path: self-heal clones that still carry the legacy
+# core.hooksPath=.githooks local config from the pre-lefthook era (see ADR-0007);
+# no-op when no custom hooksPath is set
+postinstall = "lefthook install --reset-hooks-path"
