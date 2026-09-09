@@ -39,7 +39,7 @@ spec:
           main:
             image:
               repository: authelia/authelia
-              tag: "4.39.20"
+              tag: "4.39.23"
               pullPolicy: IfNotPresent
             env:
               X_AUTHELIA_CONFIG: /config/configuration.yml
