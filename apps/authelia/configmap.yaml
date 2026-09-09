@@ -415,4 +415,7 @@ data:
             grant_types:
               - 'authorization_code'
             userinfo_signed_response_alg: 'none'
-            token_endpoint_auth_method: 'client_secret_post'
+            # Auth.js (karakeep) authenticates at the token endpoint with the secret in the
+            # Authorization header (client_secret_basic) — it has no env knob to switch to
+            # client_secret_post. Registered accordingly.
+            token_endpoint_auth_method: 'client_secret_basic'
