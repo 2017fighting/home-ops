@@ -8,9 +8,11 @@
 # DB: cnpg pg-qui via QUI__DATABASE_DSN composed from the reflector mirror of
 # qui-role-password (sqlite rejected — qui's WAL mode is unsafe on NFS, and the
 # engine choice is one-way). Image entrypoint honors PUID/PGID with a full-tree
-# chown of /config — no fix-permissions init needed. Auth: qui's built-in login
-# (no edge-sso row, no OIDC; QUI__SESSION_SECRET pinned via SOPS so stored
-# instance passwords survive restarts). SSE at /api/stream — Traefik streams by
+# chown of /config — no fix-permissions init needed. Auth: app-native OIDC via
+# authelia (client `qui`; QUI__OIDC_* in qui-env + secret) with the built-in
+# login HIDDEN — authelia.example.com is the only login path (no edge-sso row,
+# no forward-auth). QUI__SESSION_SECRET pinned via SOPS so stored
+# instance passwords survive restarts. SSE at /api/stream — Traefik streams by
 # default, no buffering middleware must attach to this route.
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease

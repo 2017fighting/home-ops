@@ -202,6 +202,7 @@ spec:
       path: apps/qui
       profile: proxy
       deps:
+        - name: authelia # OIDC issuer — must be up before qui (outline precedent)
         - name: infra-database-cluster
         - name: qbittorrent-private
         - name: reflector
