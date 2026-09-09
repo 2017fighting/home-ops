@@ -7,12 +7,29 @@
 # objects against Kubernetes core schemas plus the datree CRDs catalog
 # (the same catalog the repo's yaml-language-server $schema comments use).
 #
+# Speed (2026-09-09): the original serial per-dir loop took ~50s. Two fixes:
+#   1. Schema sources. kubeconform's built-in 'default' alias points at
+#      kubernetesjsonschema.dev, which is dead — every schema lookup paid a
+#      connect timeout there. Core-k8s schemas now come explicitly from
+#      yannh/kubernetes-json-schema (the repo the 'default' alias was
+#      supposed to serve; flattened {{.ResourceKind}}{{.KindSuffix}}.json
+#      layout under master-standalone/), CRDs still from the datree catalog.
+#      Everything 200s once, lands in .kubeconform-cache, and only 404s
+#      (kinds missing from datree) re-hit the network per run.
+#   2. Parallelism. Kustomize renders run in bounded batches (JOBS, default
+#      nproc) into temp files, then ONE kubeconform pass validates them all
+#      with internal concurrency (-n) — a single process so concurrent cache
+#      writes can't race. Rendered files are named NNN__<root-path>.yaml, so the
+#      sorted output stays deterministic and maps summaries back to roots.
+#
 # Local:   bash scripts/validate.sh            (needs kustomize + kubeconform + pyyaml)
+#          JOBS=1 ... to force serial rendering while debugging
 # Override kubeconform path: KUBECONFORM=/tmp/kubeconform bash scripts/validate.sh
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 KUBECONFORM="${KUBECONFORM:-kubeconform}"
+JOBS="${JOBS:-$(nproc)}"
 CACHE="$PWD/.kubeconform-cache"
 mkdir -p "$CACHE"
 command -v kustomize >/dev/null || {
@@ -28,22 +45,18 @@ command -v python3 >/dev/null || {
     exit 2
 }
 
-fails=0
+CORE_SCHEMAS='https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/{{.ResourceKind}}{{.KindSuffix}}.json'
+CRD_SCHEMAS='https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json'
+
+# Collect build roots in deterministic order: every kustomization.yaml except
+# Components (those are includes, not build roots — kustomize build refuses
+# them), then Flux-style plain dirs (below).
+roots=()
 while IFS= read -r kf; do
-    dir="$(dirname "$kf")"
-    # Component kustomizations are includes, not build roots — kustomize build refuses them.
     if grep -q '^kind: Component' "$kf"; then
         continue
     fi
-    echo ":: $dir"
-    if ! kustomize build "$dir" | "$KUBECONFORM" \
-        -summary \
-        -ignore-missing-schemas \
-        -schema-location 'default' \
-        -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' \
-        -cache "$CACHE"; then
-        fails=$((fails + 1))
-    fi
+    roots+=("k|$(dirname "$kf")")
 done < <(find apps infrastructure clusters -name kustomization.yaml | sort)
 
 # Flux kustomize-controller also builds PLAIN directories: with no
@@ -51,31 +64,84 @@ done < <(find apps infrastructure clusters -name kustomization.yaml | sort)
 # (non-recursive). The infra pivot relies on this for sources/, cilium/,
 # cert-manager/, cluster-issuers/, traefik/, traefik-config/ — and the Flux
 # sync.path (clusters/home) for the ResourceSets + infra pivot list.
-# Replicate so those build roots get the same render + schema check.
 for d in infrastructure/*/ clusters/home/; do
     [ -f "${d}kustomization.yaml" ] && continue
     compgen -G "${d}*.yaml" >/dev/null || continue
-    echo ":: $d (plain dir, Flux-style synthesized kustomization)"
-    tmp=$(mktemp -d)
-    {
-        printf 'apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources:\n'
-        for f in "$d"*.yaml; do printf '  - %s\n' "$(realpath "$f")"; done
-    } >"$tmp/kustomization.yaml"
-    if ! kustomize build --load-restrictor LoadRestrictionsNone "$tmp" | "$KUBECONFORM" \
-        -summary \
-        -ignore-missing-schemas \
-        -schema-location 'default' \
-        -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' \
-        -cache "$CACHE"; then
+    roots+=("p|${d%/}")
+done
+
+WORK=$(mktemp -d)
+trap 'rm -rf "$WORK"' EXIT
+RDIR="$WORK/rendered"
+mkdir -p "$RDIR"
+
+# Render one root: kustomize build -> $RDIR/NNN__<root-path>.yaml. On failure
+# the stderr is kept as NNN__...yaml.buildfail and the output file removed so
+# the kubeconform pass never sees a partial render. Runs in a background
+# subshell, one per root, batched to $JOBS.
+render_root() { # $1=index $2=k|p (kustomization dir | plain dir) $3=root path
+    local idx="$1" kind="$2" dir="$3" out build_dir
+    local -a extra=()
+    out="$RDIR/$(printf '%03d' "$idx")__${dir//\//__}.yaml"
+    build_dir="$dir"
+    if [ "$kind" = p ]; then
+        build_dir=$(mktemp -d "$WORK/plain.XXXXXX")
+        extra=(--load-restrictor LoadRestrictionsNone)
+        {
+            printf 'apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources:\n'
+            for f in "$dir"/*.yaml; do printf '  - %s\n' "$(realpath "$f")"; done
+        } >"$build_dir/kustomization.yaml"
+    fi
+    if ! kustomize build "${extra[@]}" "$build_dir" >"$out" 2>"$out.err"; then
+        rm -f "$out"
+        mv "$out.err" "$out.buildfail"
+    else
+        rm -f "$out.err"
+    fi
+    [ "$kind" = p ] && rm -rf "$build_dir"
+}
+
+idx=0
+echo ":: rendering ${#roots[@]} build roots on $JOBS workers"
+for r in "${roots[@]}"; do
+    render_root "$idx" "${r%%|*}" "${r#*|}" &
+    if (( (idx + 1) % JOBS == 0 )); then wait; fi
+    idx=$((idx + 1))
+done
+wait
+
+fails=0
+
+# Report render failures (stderr captured above) in root order.
+shopt -s nullglob
+for bf in "$RDIR"/*.buildfail; do
+    label=${bf##*/}
+    label=${label#*__}
+    label=${label%.buildfail}
+    label=${label%.yaml}
+    label=${label//__//}
+    echo ":: $label — kustomize build FAILED" >&2
+    sed 's/^/    /' "$bf" >&2
+    fails=$((fails + 1))
+done
+
+# One kubeconform pass over every render (internal -workers = $JOBS). Output
+# lines carry the NNN__<root>.yaml filename, so | sort regroups each root's
+# details before its Summary deterministically.
+renders=("$RDIR"/*.yaml)
+if [ "${#renders[@]}" -gt 0 ]; then
+    if ! (cd "$RDIR" && "$KUBECONFORM" -summary -ignore-missing-schemas \
+        -schema-location "$CORE_SCHEMAS" \
+        -schema-location "$CRD_SCHEMAS" \
+        -cache "$CACHE" -n "$JOBS" ./*.yaml | sort); then
         fails=$((fails + 1))
     fi
-    rm -rf "$tmp"
-done
+fi
 
 python3 scripts/lint.py
 
 if [ "$fails" -ne 0 ]; then
-    echo "VALIDATE: $fails kustomization dir(s) failed to render or conform" >&2
+    echo "VALIDATE: $fails build root(s) failed to render or conform" >&2
     exit 1
 fi
 echo "VALIDATE: all kustomizations render + conform, consistency lint green"
