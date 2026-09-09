@@ -126,10 +126,15 @@ locals {
   # Per-node machine config patch: install target, native VIP, kubePrism,
   # flannel disabled, and Cilium (values + install job) as inline manifests so
   # Talos brings up CNI at bootstrap — no extra provider/helm step.
+  # NOTE: k8s_version was missing from this vars map from 81729cf (2026-09-07,
+  # when ${k8s_version} interpolation entered the tpl for the kube-* images)
+  # until 2026-09-09 — plan/apply failed with "vars map does not contain key
+  # k8s_version" in between.
   cp_configs = {
     for k, v in var.nodes : k => templatefile("${path.module}/control-plane.yaml.tpl", {
       install_disk     = var.install_disk
       talos_version    = var.talos_version
+      k8s_version      = var.k8s_version
       vip_ip           = var.control_plane_vip
       allow_scheduling = var.allow_scheduling_on_control_planes
       cilium_values    = file("${path.module}/cilium-values.yaml")
