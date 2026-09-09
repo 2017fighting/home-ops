@@ -88,7 +88,6 @@ spec:
       profile: proxy
       deps:
         - name: infra-database-cluster
-        - name: reflector
         - name: traefik
     - name: hath
       path: apps/hath

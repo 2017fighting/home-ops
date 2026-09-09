@@ -1,16 +1,17 @@
 ---
 # yaml-language-server: $schema=https://raw.githubusercontent.com/bjw-s-labs/helm-charts/main/charts/other/app-template/schemas/helmrelease-helm-v2.schema.json
 # Wave 2 migration from homelab-ops/apps/hapi-hub. Self-hosted hub (user's app).
-# Image ghcr.io/2017fighting/hapi-hub -> Harbor `ghcr` proxy. Pinned to the `-pg`
-# variant (0.20.2-pg.4, from the ~/clone/hapi PG branch): the hub now persists
-# sessions/messages in PostgreSQL via cnpg (Database pg-hapi, role hapi) instead
-# of node:sqlite. DATABASE_URL is composed from the reflector mirror of
-# hapi-role-password (role 'hapi', ns hapi-hub). (pg.4 ships
-# schema.sql in the image; pg.3 crashed on initSchema with ENOENT.) /data keeps
-# identity files (CLI_API_TOKEN, JWT/VAPID keys, settings.json); the stale
-# hapi.db is left in place as a rollback safety net (the pg image never reads
-# it). Runs as root because /data is root-owned (700) and the pg image's default
-# UID 1000 could neither read nor write it. ELEVENLABS_API_KEY in the SOPS secret.
+# Image ghcr.io/2017fighting/hapi-hub -> Harbor `ghcr` proxy. Fork main is
+# upstream (tiann/hapi) + a docker-only overlay (fork ADR 0001) that tracks
+# upstream releases via tag-sync CI, so the tag is a plain upstream version
+# (0.29.1), never a `-pg` build. Store is SQLite (node:sqlite) at /data/hapi.db
+# (schema migrations v1->v26 auto-run at open); /data keeps identity files
+# (settings.json with CLI_API_TOKEN + VAPID keys, jwt-secret.json, owner-id.json)
+# so existing clients survive pod rebuilds. The PostgreSQL era (0.20.2-pg.*,
+# cnpg Database pg-hapi) is over and the pre-PG hapi.db was moved aside at
+# cutover — see ADR-0008. Runs as root because /data is root-owned (700) and the
+# image's default UID 1000 could neither read nor write it. ELEVENLABS_API_KEY in
+# the SOPS secret.
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:
@@ -51,16 +52,8 @@ spec:
           app:
             image:
               repository: ghcr.io/2017fighting/hapi-hub
-              tag: 0.20.2-pg.4
+              tag: 0.29.1
               pullPolicy: IfNotPresent
-            env:
-              - name: HAPI_DB_PASSWORD # ordered: defined before the URL that references it
-                valueFrom:
-                  secretKeyRef:
-                    name: hapi-role-password # reflector mirror of the database-ns source (role is 'hapi')
-                    key: password
-              - name: DATABASE_URL # kubelet expands $(HAPI_DB_PASSWORD) from the earlier env entry
-                value: "postgres://hapi:$(HAPI_DB_PASSWORD)@pg-cluster-rw.database.svc:5432/hapi"
             envFrom:
               - configMapRef:
                   name: hapi-env
