@@ -4,8 +4,11 @@
 # old k3s cluster is down, hath is the last app needing a home). H@H CDN node.
 # First no-proxy app on the cluster.
 #
-# Image docker.io/272567571/hath-rust:natmap-sync -> Harbor `dockerio` proxy.
-# natmap port-sync is built into the image (driven by HATH_* env); no sidecar.
+# Image: own fork ghcr.io/2017fighting/hath-rust (v-tag pinned; Renovate tracks the
+# v semver stream only — daily date/nightly tags excluded, see renovate.json5).
+# Pulls are rewritten by the Kyverno ghcr→Harbor policy
+# (harbor.example.com:8443/ghcr/2017fighting/…).
+# natmap port-sync is baked into the fork image (driven by HATH_* env); no sidecar.
 #
 # Scheduling: no-proxy node (home-cp-2, .12). cp-2 is tainted proxy=false:NoSchedule
 # → toleration required. cp-2 is LAN-unreachable for ingress (l2-policy), so inbound
@@ -14,7 +17,8 @@
 # Storage: cache → hath-cache PVC (truenas-nfs-retain, 512 GiB; CDN cache data
 # pre-copied to the PVC root, mounted directly at /hath/cache).
 # download / data / log / tmp → PVC (truenas-nfs-retain, 200 GiB).
-# Outbound control API still goes via the router squid (--proxy 192.168.9.1:8080).
+# Outbound control API goes via the router proxy (--proxy 192.168.9.1:7893, basic
+# auth — creds in the args below).
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:
@@ -72,10 +76,9 @@ spec:
             image:
               repository: ghcr.io/2017fighting/hath-rust
               tag: v1.19.2
-              # IfNotPresent (not Always): Harbor is currently unreachable (it lived
-              # on the old k3s cluster, now down). The image is cached on cp-2 from
-              # the first deploy; Always would force a pull and time out. Flip back
-              # to Always once Harbor is restored.
+              # IfNotPresent: immutable v-tag — Always would add a registry
+              # round-trip per restart for no benefit (pull path: Kyverno
+              # ghcr→Harbor rewrite, see header).
               pullPolicy: IfNotPresent
             # Declare the client port so kubernetes_sd (vmagent VMPodScrape) can
             # discover it — without a declared containerPort, the pod emits no
