@@ -42,3 +42,5 @@ resources:
   - pg-peerbanhelper.yaml
   - role-password-multica.sops.yaml
   - pg-multica.yaml
+  - role-password-qui.sops.yaml
+  - pg-qui.yaml

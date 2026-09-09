@@ -1,0 +1,115 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/bjw-s-labs/helm-charts/main/charts/other/app-template/schemas/helmrelease-helm-v2.schema.json
+# qui — fast multi-instance qBittorrent web UI (autobrr/qui; cross-seed search,
+# automations, backups). Talks to clients purely over their API — the managed
+# qBittorrent is qbittorrent-private (registered in qui's UI at
+# http://qbittorrent-private.qbittorrent-private.svc.cluster.local:8082), so NO
+# hardlink-substrate row and no storage dep: torrent data is never touched.
+# DB: cnpg pg-qui via QUI__DATABASE_DSN composed from the reflector mirror of
+# qui-role-password (sqlite rejected — qui's WAL mode is unsafe on NFS, and the
+# engine choice is one-way). Image entrypoint honors PUID/PGID with a full-tree
+# chown of /config — no fix-permissions init needed. Auth: qui's built-in login
+# (no edge-sso row, no OIDC; QUI__SESSION_SECRET pinned via SOPS so stored
+# instance passwords survive restarts). SSE at /api/stream — Traefik streams by
+# default, no buffering middleware must attach to this route.
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: qui
+  namespace: qui
+spec:
+  releaseName: qui
+  interval: 30m
+  targetNamespace: qui
+  chartRef: # the ONE fleet-wide source; version pinned in infrastructure/sources/app-template.yaml
+    kind: OCIRepository
+    name: app-template
+    namespace: flux-system
+  # Workload Profile — scheduling values rendered from the registry row
+  # (app-registry ResourceSet, clusters/home/app-registry.yaml).
+  valuesFrom:
+    - kind: ConfigMap
+      name: qui-workload-profile
+      valuesKey: values.yaml
+  values:
+    controllers:
+      main:
+        annotations:
+          reloader.stakater.com/auto: "true" # rolling-restart on config/secret change
+        containers:
+          app:
+            image:
+              repository: ghcr.io/autobrr/qui # Harbor ghcr proxy via Kyverno rewrite
+              tag: "v1.28.0"
+              pullPolicy: IfNotPresent
+            resources:
+              requests:
+                cpu: 50m
+                memory: 256Mi
+              limits:
+                memory: 1Gi
+            env:
+              - name: QUI_DB_PASSWORD # ordered: defined before the DSN that references it
+                valueFrom:
+                  secretKeyRef:
+                    name: qui-role-password # reflector mirror of the database-ns source
+                    key: password
+              - name: QUI__DATABASE_DSN # kubelet expands $(QUI_DB_PASSWORD) from the earlier env entry
+                value: "postgres://qui:$(QUI_DB_PASSWORD)@pg-cluster-rw.database.svc:5432/qui"
+              - name: PUID # entrypoint chowns /config to 1000:1000 (per-app PVC norm)
+                value: "1000"
+              - name: PGID
+                value: "1000"
+            envFrom:
+              - configMapRef:
+                  name: qui-env
+              - secretRef:
+                  name: qui-secret # QUI__SESSION_SECRET
+            probes:
+              liveness:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /healthz/liveness
+                    port: &port 7476
+                  periodSeconds: 30
+                  failureThreshold: 5
+              readiness:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /healthz/readiness
+                    port: *port
+                  periodSeconds: 10
+              startup:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /healthz/liveness
+                    port: *port
+                  failureThreshold: 60
+                  periodSeconds: 10
+    service:
+      main:
+        controller: main
+        annotations:
+          glance/name: Qui
+          glance/icon: di:qui
+          glance/url: https://qui.example.com
+          glance/same-tab: "true"
+          glance/description: qBittorrent web UI
+        ports:
+          http:
+            port: 7476
+            protocol: TCP
+    persistence:
+      config:
+        type: persistentVolumeClaim
+        accessMode: ReadWriteOnce
+        storageClass: truenas-nfs-retain
+        size: 2Gi # config.toml + tracker-icon cache + backups (incl. cached .torrent files)
+        globalMounts:
+          - path: /config

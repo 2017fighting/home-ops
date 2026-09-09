@@ -136,3 +136,7 @@ spec:
         login: true
         passwordSecret:
           name: multica-role-password
+      - name: qui
+        login: true
+        passwordSecret:
+          name: qui-role-password

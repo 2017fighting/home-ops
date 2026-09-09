@@ -198,6 +198,14 @@ spec:
       deps:
         - name: traefik
         - name: storage
+    - name: qui
+      path: apps/qui
+      profile: proxy
+      deps:
+        - name: infra-database-cluster
+        - name: qbittorrent-private
+        - name: reflector
+        - name: traefik
     - name: speedtest
       path: apps/speedtest
       profile: proxy

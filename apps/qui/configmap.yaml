@@ -1,0 +1,17 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/configmap-v1.json
+# Non-secret qui env. The DB password never lands here — it comes from the
+# reflector mirror qui-role-password and is composed into QUI__DATABASE_DSN in
+# the HelmRelease. QUI__SESSION_SECRET lives in qui-secret.sops.yaml (pinned:
+# an auto-generated secret is per-process, and a changed value breaks
+# decryption of the stored qBittorrent instance passwords).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: qui-env
+  namespace: qui
+data:
+  TZ: Asia/Shanghai
+  QUI__DATABASE_ENGINE: postgres
+  QUI__CHECK_FOR_UPDATES: "false" # Renovate owns image updates
+  QUI__LOG_LEVEL: INFO # upstream default DEBUG is noisy

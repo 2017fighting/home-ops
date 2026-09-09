@@ -1,0 +1,18 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/postgresql.cnpg.io/database_v1.json
+# qui — torrent-client manager UI (autobrr/qui). Plain postgres: no vector or
+# contrib extensions; upstream uses none (SQLite-equivalent schema on pg).
+# sqlite was rejected: qui runs SQLite in WAL mode, whose shared-memory file
+# locking is unreliable over the truenas-nfs-retain storageClass — and the
+# engine choice is one-way (pg -> sqlite unsupported upstream).
+apiVersion: postgresql.cnpg.io/v1
+kind: Database
+metadata:
+  name: pg-qui
+  namespace: database
+spec:
+  name: "qui"
+  owner: "qui"
+  cluster:
+    name: pg-cluster
+  databaseReclaimPolicy: delete
