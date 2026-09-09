@@ -15,5 +15,6 @@ spec:
             type: PathPrefix
             value: /
       backendRefs:
-        - name: karakeep # single-service release → service name is just `karakeep`
+        # multi-service release (main+chrome) → Service is named `karakeep-main`
+        - name: karakeep-main
           port: 3000
