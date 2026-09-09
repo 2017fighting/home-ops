@@ -71,7 +71,7 @@ spec:
           app:
             image:
               repository: ghcr.io/2017fighting/hath-rust
-              tag: v1.19.1
+              tag: v1.19.2
               # IfNotPresent (not Always): Harbor is currently unreachable (it lived
               # on the old k3s cluster, now down). The image is cached on cp-2 from
               # the first deploy; Always would force a pull and time out. Flip back
