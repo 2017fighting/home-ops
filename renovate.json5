@@ -92,28 +92,42 @@
       datasourceTemplate: "docker"
     },
     {
-      // CNPG：Cluster.spec.imageName（cluster.yaml，带引号）与 operator 的
-      // DEFAULT_IMAGE_NAME（helmrelease.yaml，整串 env 值）是同一镜像的两种写法，
-      // 同名 depName → Renovate 同一个 PR 里两处一起 bump，杜绝漂移。depNameTemplate
-      // 同上：regex 管理器不吃 registryAliases，查询身份直指 docker.io 上游，
-      // 文件里两个写法都保留 harbor 前缀。
-      // versioning：pg major 提为 major；发行版流（minimal-bookworm）和 vc major
-      // 冻进 compatibility——17→18 出 major PR，bookworm→trixie、vc0→vc1 不自动提
-      // （dashboard 静默即"上游有但不在流内"，人工确认后手动放开）。
-      // （借自 home-operations/renovate-presets apps/cnpg，按本仓库引号/tag 形状改写）
+      // CNPG operand（ADR-0006）：Cluster.spec.imageName 与 operator 的
+      // DEFAULT_IMAGE_NAME 是同一镜像的两种写法，同名 depName → 同一个 PR 两处
+      // 一起 bump。digest 钉法（Harbor ghcr proxy 出过 stale tag，见 immich 先例）：
+      // rolling tag（18-standard-bookworm）只进 digest 更新；versioning 把发行版流
+      // 冻进 compatibility——19-standard-bookworm 出 major PR（pg 大版本升级是
+      // 特殊操作，本来就要人工窗口，见 ADR-0006），bookworm→trixie 不自动提。
+      // depNameTemplate：regex 管理器不吃 registryAliases，查询身份直指 ghcr 上游，
+      // 文件里保留 harbor 前缀（Renovate 只替换 digest 字符）。
       customType: "regex",
-      description: "CNPG vectorchord 镜像（imageName + DEFAULT_IMAGE_NAME）",
+      description: "CNPG operand 官方镜像（imageName + DEFAULT_IMAGE_NAME，digest pin）",
       managerFilePatterns: [
         "/infrastructure/database/cnpg-cluster/cluster\\.ya?ml$/",
         "/infrastructure/database/cnpg/helmrelease\\.ya?ml$/"
       ],
       matchStrings: [
-        "imageName:\\s*[\"']?(?<depName>[^@\"'\\s]+):(?<currentValue>[^@\"'\\s/]+)[\"']?",
-        "DEFAULT_IMAGE_NAME:\\s*[\"']?(?<depName>[^@\"'\\s]+):(?<currentValue>[^@\"'\\s/]+)[\"']?"
+        "imageName:\\s*[\"']?(?<depName>[^\"'\\s]+?):(?<currentValue>[^@\"'\\s]+?)@(?<currentDigest>sha256:[a-f0-9]{64})[\"']?",
+        "DEFAULT_IMAGE_NAME:\\s*[\"']?(?<depName>[^\"'\\s]+?):(?<currentValue>[^@\"'\\s]+?)@(?<currentDigest>sha256:[a-f0-9]{64})[\"']?"
       ],
-      depNameTemplate: "docker.io/272567571/cnpg-postgres-vectorchord",
+      depNameTemplate: "ghcr.io/cloudnative-pg/postgresql",
       datasourceTemplate: "docker",
-      versioningTemplate: "regex:^(?<major>\\d+)-(?<compatibility>minimal-bookworm-vc\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)$"
+      versioningTemplate: "regex:^(?<major>\\d+)-(?<compatibility>standard-bookworm)$"
+    },
+    {
+      // vchord-scratch（ADR-0006 的 imageVolume 扩展镜像，Cluster 的
+      // postgresql.extensions[].image.reference，digest 钉法同上）。versioning：
+      // pg major 冻进 compatibility（pg19-v1.x 出 major PR——跨 pg 大版本要跟着
+      // operand 升级窗口走）；v1.x 的 minor/patch 正常自动提。
+      customType: "regex",
+      description: "CNPG imageVolume 扩展镜像 vchord-scratch（digest pin）",
+      managerFilePatterns: ["/infrastructure/database/cnpg-cluster/cluster\\.ya?ml$/"],
+      matchStrings: [
+        "reference:\\s*[\"']?(?<depName>[^\"'\\s]+?):(?<currentValue>pg\\d+-[^@\"'\\s]+?)@(?<currentDigest>sha256:[a-f0-9]{64})[\"']?"
+      ],
+      depNameTemplate: "ghcr.io/tensorchord/vchord-scratch",
+      datasourceTemplate: "docker",
+      versioningTemplate: "regex:^pg(?<compatibility>\\d+)-v(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)$"
     }
   ],
 

@@ -18,27 +18,51 @@ spec:
               - key: proxy
                 operator: In
                 values: ["true"]
-  imageName: "harbor.example.com:8443/dockerio/272567571/cnpg-postgres-vectorchord:17-minimal-bookworm-vc0.4.3"
-  # The vectorchord image's postgres user is uid=26 (matches cnpg default) but
-  # gid=999 (cnpg defaults postgresGID to 26). Without this override the initdb
-  # data-directory ownership check fails on NFS-backed PVCs. Verified via
-  # `kubectl run --rm --image=<img> id` -> uid=26(postgres) gid=999(postgres).
-  postgresGID: 999
+  # Official CNPG operand (ADR-0006): the `standard` flavor ships pgvector
+  # (immich + multica) + contrib; vchord arrives via the imageVolume extension
+  # mount below. bookworm — not upstream immich-charts' trixie — keeps the
+  # same-OS-distro invariant CNPG requires for in-place pg_upgrade from the
+  # retired 17-minimal-bookworm self-build (vchord-scratch is itself built
+  # FROM postgres:18-bookworm). Digest-pinned: Harbor's ghcr proxy has served
+  # stale tags before (see apps/immich digest pins for the precedent).
+  imageName: "harbor.example.com:8443/ghcr/cloudnative-pg/postgresql:18-standard-bookworm@sha256:cdb5c283a473507f7c597ea7e045d1a5e8efcbc4c5101aada013af9bd37ccc43"
   postgresql:
     # cnpg 1.30.0 blocks `shared_preload_libraries` inside `.parameters`
     # ("Can't set fixed configuration parameter"). Use the dedicated
     # `.postgresql.shared_preload_libraries` list field instead — the operator
-    # merges it with the ones it auto-manages.
+    # merges it with the ones it auto-manages. vchord stays listed across the
+    # 17→18 upgrade: the old server loads 0.4.3 from the old image (the major-
+    # upgrade Job runs it as an initContainer), the new server loads 1.1.1 from
+    # the mounted scratch volume.
     shared_preload_libraries:
       - vchord
     parameters: {}
+    # imageVolume extension mount (CNPG 1.30; needs the kubelet ImageVolume
+    # feature gate — see terraform/control-plane.yaml.tpl). NOTE the schema:
+    # ExtensionConfiguration lives under spec.postgresql.extensions (verified
+    # against the live CRD; NOT top-level spec.extensions). tensorchord's
+    # scratch image lays files out in the postgres system paths, NOT CNPG's
+    # /extensions/<name>/{lib,share} convention, hence the explicit path
+    # overrides (shape copied from the upstream immich-charts reference
+    # deployment, validated in their tilt CI):
+    #   /usr/lib/postgresql/18/lib/vchord.so
+    #   /usr/share/postgresql/18/extension/vchord.control (+ 0.4.3→1.1.1 chain)
+    extensions:
+      - name: vchord
+        image:
+          reference: "harbor.example.com:8443/ghcr/tensorchord/vchord-scratch:pg18-v1.1.1@sha256:bdea43bed2a414e21bbf71767bf6f0739747ac480b267b51772dc214ac28dcb3"
+        dynamic_library_path:
+          - /usr/lib/postgresql/18/lib
+        extension_control_path:
+          - /usr/share/postgresql/18/
   storage:
     storageClass: truenas-iscsi-retain
     size: 20Gi
   # WAL lives on the same iSCSI volume as the data. iSCSI raw-block + the
-  # CSIDriver fsGroupPolicy: File means kubelet applies gid 999 natively —
-  # postgres owns /var/lib/postgresql/data with NO mapAll and NO manual chown
-  # (the truenas-nfs-pg-retain workaround + its chown step are retired).
+  # CSIDriver fsGroupPolicy: File means kubelet applies the Cluster's gid
+  # (default postgresGID 26 since ADR-0006 retired the gid-999 self-build;
+  # the 999→26 flip was a one-time recursive chown at first mount) natively —
+  # postgres owns /var/lib/postgresql/data with NO mapAll and NO manual chown.
   # In cnpg 1.30.0 `walStorage` has no `enabled` field — omitting it disables
   # separate WAL storage (WAL shares this volume).
   backup:
