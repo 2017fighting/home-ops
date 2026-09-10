@@ -103,13 +103,8 @@ spec:
       # P2P listener + discovery on this Service's own VIP (address: the ownership
       # table in infrastructure/cilium/ippool.yaml). Drops the old NodePort (§5.2).
       # Peers connect to the L4 name below over 22000 — never to a bare IP, so a VIP
-      # move costs zero peer edits.
-      #
-      # MIGRATION LEFTOVER: the two lbipam sharing annotations exist because this VIP
-      # was shared with gitea-ssh; ADR-0010 retires the shared-VIP pattern. They are
-      # removed in the migration's LAST step, after this Service has left the shared
-      # address — removing them earlier leaves two Services claiming one address with
-      # no permission, and Cilium may revoke one of them.
+      # move costs zero peer edits. No lbipam sharing key: one Service VIP per
+      # Service (ADR-0010).
       p2p:
         controller: main
         type: LoadBalancer
@@ -119,8 +114,6 @@ spec:
         # runs as a DaemonSet (infrastructure/traefik/values.yaml).
         externalTrafficPolicy: Cluster
         annotations:
-          lbipam.cilium.io/sharing-key: homelab
-          lbipam.cilium.io/sharing-cross-namespace: "*"
           # Cluster DNS (ADR-0005): k8s_gateway serves this name from the Service's
           # LB IP. Declaring it here is what lets every peer hold one permanent
           # address instead of an IP that has to be edited on each VIP move.

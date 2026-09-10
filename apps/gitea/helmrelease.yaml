@@ -6,8 +6,10 @@
 # PASSWD from the reflector mirror of gitea-role-password (database ns
 # source). DB + repos migrated at Wave 3 (pg_dump/restore + ZFS clone).
 # hostNetwork dropped (§5.2): web (3000) via HTTPRoute on the shared traefik
-# web LB; SSH (22) via a shared Cilium L4 LB (gitea-ssh, 192.168.9.65) alongside
-# `git push` over ssh:// keeps working. SSH_DOMAIN=gitea-ssh.example.com.
+# web LB, SSH (22) on this Service's own Cilium L4 VIP, so `git push` over ssh://
+# keeps working. SSH_DOMAIN=gitea-ssh.example.com, served by Cluster DNS from the
+# Service's LB IP (ADR-0005); the VIP literal lives in the ownership table in
+# infrastructure/cilium/ippool.yaml (ADR-0010), not here.
 # Local auth (REQUIRE_SIGNIN_VIEW) — no authelia forward-auth.
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
@@ -141,8 +143,6 @@ spec:
         controller: main
         type: LoadBalancer
         annotations:
-          lbipam.cilium.io/sharing-key: homelab
-          lbipam.cilium.io/sharing-cross-namespace: "*"
           # Cluster DNS (ADR-0005): k8s_gateway serves this hostname from the
           # Service's LB IP — replaces the router's static hosts line.
           coredns.io/hostname: gitea-ssh.example.com
