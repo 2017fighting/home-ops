@@ -160,10 +160,11 @@ spec:
         nodeSelector:
           proxy: "true"
 
-    # ── VMAlertmanager (email alerts → hello@example.com via Aliyun SMTP 587) ──
-    # configSecret points at the SOPS-encrypted vmalertmanager-config Secret in this
-    # dir (key: alertmanager.yaml) so the SMTP password stays out of plaintext git.
-    # The chart skips its own managed config when spec.configSecret is set
+    # ── VMAlertmanager (email alerts → hello@example.com via the Mail Relay,
+    # CONTEXT.md — plaintext unauth :25, From alertmanager@example.com) ──
+    # configSecret points at the SOPS-encrypted vmalertmanager-config Secret in
+    # this dir (key: alertmanager.yaml); the chart skips its own managed config
+    # when spec.configSecret is set
     # (templates/victoria-metrics-operator/vmalertmanager/vmalertmanager.yaml).
     alertmanager:
       enabled: true
