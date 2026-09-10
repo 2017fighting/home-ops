@@ -33,10 +33,13 @@ data:
   OIDC_DISPLAY_NAME: Authelia
   OIDC_SCOPES: openid profile email offline_access
   # Mail Relay (CONTEXT.md): plaintext unauth :25. SMTP_SECURE=false +
-  # SMTP_DISABLE_STARTTLS=true (maddy has tls off). Envelope rewritten to
-  # noreply@ by the relay; per-app From below.
+  # SMTP_DISABLE_STARTTLS=true (maddy has tls off; SMTP_SECURE defaults to
+  # true upstream and would TLS-handshake against the plaintext port -
+  # 'wrong version number'). Envelope rewritten to noreply@ by the relay.
   SMTP_HOST: smtp-relay.smtp-relay.svc
   SMTP_PORT: "25"
+  SMTP_SECURE: "false"
+  SMTP_DISABLE_STARTTLS: "true"
   SMTP_FROM_EMAIL: "Outline <outline@example.com>"
   RATE_LIMITER_ENABLED: "true"
   RATE_LIMITER_REQUESTS: "1000"
