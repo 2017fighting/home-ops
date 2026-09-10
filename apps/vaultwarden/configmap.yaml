@@ -1,6 +1,6 @@
 ---
 # yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/configmap-v1.json
-# Non-secret vaultwarden env. Secrets (DATABASE_URL, SMTP_PASSWORD, PUSH_*_KEY) live
+# Non-secret vaultwarden env. Secrets (DATABASE_URL, PUSH_*_KEY) live
 # in vaultwarden-secret.sops.yaml. vaultwarden uses postgres via DATABASE_URL (the
 # sqlite db.sqlite is NOT used — migrated to cnpg pg-vaultwarden).
 apiVersion: v1
@@ -10,11 +10,13 @@ metadata:
   namespace: vaultwarden
 data:
   DOMAIN: https://vaultwarden.example.com
-  SMTP_HOST: smtp.qiye.aliyun.com
-  SMTP_FROM: noreply@example.com
-  SMTP_PORT: "465"
-  SMTP_SECURITY: force_tls
-  SMTP_USERNAME: noreply@example.com
+  # Mail Relay (CONTEXT.md): plaintext unauth :25 - SMTP_SECURITY=off is
+  # vaultwarden's no-TLS mode (25 default). Envelope rewritten to noreply@
+  # by the relay; per-app From below.
+  SMTP_HOST: smtp-relay.smtp-relay.svc
+  SMTP_FROM: vaultwarden@example.com
+  SMTP_PORT: "25"
+  SMTP_SECURITY: off
   SMTP_DEBUG: "false"
   PUSH_ENABLED: "true"
   SIGNUPS_ALLOWED: "false"

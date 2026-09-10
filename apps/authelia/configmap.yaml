@@ -1,7 +1,7 @@
 # yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/configmap-v1.json
 # Authelia configuration. All credential material lives in SOPS Secrets, NOT
 # this ConfigMap:
-#   - JWT/session/storage/SMTP/PG/Redis/HMAC secrets → AUTHELIA_* env vars from
+#   - JWT/session/storage/PG/Redis/HMAC secrets → AUTHELIA_* env vars from
 #     Secret/authelia-secret (env maps AUTHELIA_<PATH> onto config keys; env
 #     wins over file values, so those keys stay ABSENT below).
 #   - LDAP bind password → AUTHELIA_AUTHENTICATION_BACKEND_LDAP_PASSWORD env
@@ -111,14 +111,12 @@ data:
 
     notifier:
       smtp:
-        address: 'submissions://smtp.qiye.aliyun.com:465'
-        username: 'noreply@example.com'
-        sender: 'Authelia <noreply@example.com>'
-        identifier: 'authelia.example.com'
-        # password supplied via AUTHELIA_NOTIFIER_SMTP_PASSWORD
-        tls:
-          server_name: 'smtp.qiye.aliyun.com'
-          minimum_version: 'TLS1.2'
+        # Mail Relay (CONTEXT.md) - plaintext, no auth, no STARTTLS (maddy has
+        # tls off; gomail.NoTLS via disable_starttls). Envelope sender is
+        # rewritten to noreply@ by the relay; header From is per-app.
+        address: 'smtp://smtp-relay.smtp-relay.svc:25'
+        sender: 'Authelia <authelia@example.com>'
+        disable_starttls: true
 
     # OIDC Identity Provider. hmac_secret + jwks migrated from the old k3s cluster
     # (same key bytes — signed tokens stay consistent). Both now live in SOPS

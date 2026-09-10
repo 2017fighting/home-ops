@@ -94,11 +94,12 @@ data:
 
     [mailer]
     ENABLED = true
-    SMTP_ADDR = smtp.qiye.aliyun.com
+    # Mail Relay (CONTEXT.md): plaintext unauth; maddy rewrites the envelope to
+    # noreply@. PROTOCOL=smtp explicit (port-25 inference would agree, but pin it).
+    PROTOCOL = smtp
+    SMTP_ADDR = smtp-relay.smtp-relay.svc
     SMTP_PORT = 25
-    FROM = Gitea <noreply@example.com>
-    USER = noreply@example.com
-    PASSWD =
+    FROM = Gitea <gitea@example.com>
 
     [openid]
     ENABLE_OPENID_SIGNIN = false

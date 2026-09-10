@@ -58,6 +58,7 @@ spec:
       deps:
         - name: infra-database-cluster
         - name: reflector
+        - name: smtp-relay # Mail Relay (CONTEXT.md)
         - name: traefik
     - name: autosubs
       path: apps/autosubs
@@ -77,6 +78,7 @@ spec:
       deps:
         - name: infra-database-cluster
         - name: reflector
+        - name: smtp-relay # Mail Relay (CONTEXT.md)
         - name: traefik
     - name: glance
       path: apps/glance
@@ -173,6 +175,7 @@ spec:
       deps:
         - name: infra-database-cluster
         - name: reflector
+        - name: smtp-relay # Mail Relay (CONTEXT.md)
         - name: traefik
     - name: neokikoeru
       path: apps/neokikoeru
@@ -192,6 +195,7 @@ spec:
       deps:
         - name: infra-database-cluster
         - name: reflector
+        - name: smtp-relay # Mail Relay (CONTEXT.md)
         - name: traefik
         - name: authelia
     - name: peerbanhelper
@@ -238,6 +242,7 @@ spec:
       deps:
         - name: infra-database-cluster
         - name: reflector
+        - name: smtp-relay # Mail Relay (CONTEXT.md)
         - name: traefik
     - name: whoami
       path: apps/whoami

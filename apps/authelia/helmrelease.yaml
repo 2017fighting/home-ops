@@ -75,10 +75,6 @@ spec:
                 secretKeyRef:
                   name: authelia-role-password # reflector mirror of the database-ns source
                   key: password
-              AUTHELIA_NOTIFIER_SMTP_PASSWORD:
-                secretKeyRef:
-                  name: authelia-secret
-                  key: AUTHELIA_NOTIFIER_SMTP_PASSWORD
               AUTHELIA_IDENTITY_PROVIDERS_OIDC_HMAC_SECRET:
                 secretKeyRef:
                   name: authelia-secret
