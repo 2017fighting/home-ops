@@ -39,6 +39,10 @@ data:
     }
 
     target.smtp remote_smtp {
+        # starttls defaults to YES in 0.9 and is checked even on tls://
+        # (implicit-TLS) endpoints - the server never advertises STARTTLS after
+        # SMTPS handshake, so leave it off or every delivery 5xx-fails.
+        starttls off
         auth plain {env:SMTP_RELAY_USERNAME} {env:SMTP_RELAY_PASSWORD}
         targets tls://smtp.qiye.aliyun.com:465
     }
