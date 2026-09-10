@@ -64,6 +64,14 @@ Implementation: `infrastructure/dns/` — k8s_gateway CoreDNS (fork `k8s-gateway
 
 Implementation: `infrastructure/database/cnpg-cluster/role-password-<app>.sops.yaml` (three reflection annotations; the namespace regex IS the membership) + `infrastructure/reflector` (the mirror controller). URL-style consumers (lldap / outline / vaultwarden) store no URL: the HelmRelease composes `DATABASE_URL` via kubelet ordered `$(VAR)` expansion from a preceding password env entry. Naming guard: the consuming namespace must not already hold a secret named `<app>-role-password` — reflector skips conflicts (only hapi-hub ever diverged — role `hapi` mirroring into `^hapi-hub$` — and it is no longer a mirror consumer, ADR-0008).
 
+## Mail
+
+**Mail Relay**: The single in-cluster SMTP exit that every app's outbound mail submits to — plaintext, unauthenticated, port 25. The relay holds the only upstream credential and rewrites every envelope sender to the auth account; header From stays per-app. _Avoid_: per-app smarthost config; per-app copies of the mail credential; calling the upstream provider "the relay".
+
+Implementation: `apps/smtp-relay` (maddy, 2 replicas, ClusterIP-only). Consumers submit to `smtp-relay.smtp-relay.svc:25` with any `@example.com` header From and carry the `smtp-relay` registry dep. (See ADR-0009.)
+
+**Upstream Smarthost**: The external provider the Mail Relay relays to with the single credential (qiye enterprise mail, authenticated as `noreply@example.com`). Its sender policy is load-bearing: envelope sender must equal the auth account; header From may be any `@example.com` address (probed live, ADR-0009). _Avoid_: "the relay" (that's the in-cluster Mail Relay); per-app direct connections to it.
+
 ## Migration
 
 **Cutover**: The manual DNS flip that repoints non-GPU app subdomains from the old cluster's Traefik to the new cluster's Traefik VIP. Performed once, for all non-GPU apps at once. (See ADR-0003.) _Avoid_: "migration" (broader — also covers data replication and the whole rebuild), "switchover."
