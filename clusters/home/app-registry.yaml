@@ -222,6 +222,10 @@ spec:
       profile: proxy
       deps:
         - name: traefik
+    - name: smtp-relay
+      path: apps/smtp-relay
+      profile: proxy
+      deps: [] # ClusterIP-only; no traefik/DB/storage
     - name: syncthing
       path: apps/syncthing
       profile: proxy

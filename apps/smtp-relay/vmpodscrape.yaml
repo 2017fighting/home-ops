@@ -1,0 +1,23 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/operator.victoriametrics.com/vmpodscrape_v1beta1.json
+# Scrapes maddy's openmetrics endpoint (:8080/metrics - delivery queue depth,
+# failed transactions, ratelimit deferrals). vmagent selectAllByDefault picks
+# this up automatically (hath precedent). HTTP, not Service-based: metrics
+# ride the same Service but pod scrape keeps it independent of service port
+# renames.
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMPodScrape
+metadata:
+  name: smtp-relay
+  namespace: smtp-relay
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: smtp-relay
+      app.kubernetes.io/instance: smtp-relay
+  podMetricsEndpoints:
+    - port: metrics
+      path: /metrics
+      scheme: http
+      interval: 30s
+      scrapeTimeout: 10s

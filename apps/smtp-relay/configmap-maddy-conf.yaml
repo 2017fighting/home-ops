@@ -1,0 +1,44 @@
+---
+# maddy config (CONTEXT.md "Mail Relay"). Image expects it at /data/maddy.conf
+# (docs/docker.md); state/queue deliberately on the emptyDir /cache, not /data.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: smtp-relay-config
+  namespace: smtp-relay
+data:
+  maddy.conf: |
+    # Mail Relay (CONTEXT.md): the single outbound SMTP exit for the cluster.
+    # Apps submit plaintext + unauthenticated on :25 (single-tenant trusted
+    # cluster - no NetworkPolicy by design, ADR-0009). maddy rewrites EVERY
+    # envelope sender to noreply@example.com (qiye 503s unless envelope == the
+    # authenticated account - ADR-0009 probe evidence) and relays to the
+    # Upstream Smarthost with the single credential from smtp-relay-secret.
+    # Header From passes through untouched: qiye accepts any @example.com
+    # header From under the noreply@ auth (probed 2026-10), so apps use
+    # per-app From addresses (gitea@, authelia@, ...).
+    state_dir /cache/state
+    runtime_dir /cache/run
+
+    openmetrics tcp://0.0.0.0:8080 { }
+
+    tls off
+    hostname smtp-relay.smtp-relay.svc.cluster.local
+
+    smtp tcp://0.0.0.0:25 {
+        default_source {
+            modify {
+                replace_sender regexp "(.+)" "noreply@example.com"
+            }
+            deliver_to &remote_queue
+        }
+    }
+
+    target.queue remote_queue {
+        target &remote_smtp
+    }
+
+    target.smtp remote_smtp {
+        auth plain {env:SMTP_RELAY_USERNAME} {env:SMTP_RELAY_PASSWORD}
+        targets tls://smtp.qiye.aliyun.com:465
+    }

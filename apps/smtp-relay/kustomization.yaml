@@ -1,0 +1,12 @@
+---
+# yaml-language-server: $schema=https://json.schemastore.org/kustomization
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - namespace.yaml
+  - configmap-maddy-conf.yaml
+  - smtp-relay-secret.sops.yaml
+  - helmrelease.yaml
+  - vmpodscrape.yaml
+# No components: no HTTPRoute (ClusterIP-only), so no edge-parentref.
+# No `namespace:` ever (2026-08-21 SOPS incident).
