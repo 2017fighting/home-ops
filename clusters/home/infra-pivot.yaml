@@ -122,7 +122,6 @@ spec:
       deps:
         - name: infra-sources
         - name: traefik
-        - name: smtp-relay # Mail Relay (CONTEXT.md) — vmalertmanager email receiver
     # GitHub push webhook receiver (flux-webhook.example.com). SOPS.
     - name: flux-webhook
       path: infrastructure/flux-webhook
