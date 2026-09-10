@@ -2,6 +2,19 @@
 # IP pool Cilium allocates LoadBalancer service IPs from. Range 192.168.9.64-.79
 # sits below the router's DHCP pool (.100-.250) and clear of statics (gw .1, nodes
 # .10/.11/.12, kubePrism VIP .20). Expand by editing the block, or add more blocks.
+#
+# Static ownership table — the ONE place VIP addresses are written down; other files'
+# prose must not repeat them (a stale .67 in two comment blocks is what triggered the
+# 2026-09-10 review behind ADR-0010). Change a row only with ADR-0010 in hand.
+#   .64  Edge VIP     networking-traefik  pinned; the only answer an HTTP name gets
+#   .65  Service VIP  gitea-ssh           L4 name gitea-ssh.example.com
+#   .66  Service VIP  syncthing-p2p       L4 name syncthing-p2p.example.com
+#                                         published: frps 22000 tcp+udp -> VPS
+#   .67  Service VIP  lancache            the 113 templated lancache zones, no name
+#   .68  Service VIP  dns                 Cluster DNS itself
+#   .69-.79           free
+#
+# One Service VIP per Service — lbipam.cilium.io/sharing-key is retired (ADR-0010).
 apiVersion: cilium.io/v2alpha1
 kind: CiliumLoadBalancerIPPool
 metadata:

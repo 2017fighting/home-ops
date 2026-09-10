@@ -37,6 +37,13 @@ data:
       spec:
         type: LoadBalancer
         externalTrafficPolicy: Local   # ADR-0002: preserve real client IP (Cilium honors, no SNAT)
+        # Edge VIP (ADR-0010): every HTTPRoute hostname in the cluster resolves to
+        # this Service's LB IP through Cluster DNS (ADR-0005), so it is pinned. Left
+        # unpinned, the address was only ever .64 by first-allocation luck — a
+        # re-created Service taking another pool address would silently repoint every
+        # HTTP name with no error anywhere. DaemonSet + externalTrafficPolicy=Local is
+        # what makes the pin safe: the L2 leader always has a local Traefik pod.
+        loadBalancerIP: 192.168.9.64
     ingressRoute:
       dashboard:
         enabled: false   # edge is Gateway API; expose dashboard via HTTPRoute later if wanted
