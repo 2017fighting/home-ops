@@ -125,7 +125,7 @@ spec:
           # LB IP. Declaring it here is what lets every peer hold one permanent
           # address instead of an IP that has to be edited on each VIP move.
           coredns.io/hostname: syncthing-p2p.example.com
-        loadBalancerIP: 192.168.9.65
+        loadBalancerIP: 192.168.9.66
         ports:
           listen-tcp:
             port: 22000
