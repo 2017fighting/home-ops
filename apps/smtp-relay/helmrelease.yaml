@@ -49,6 +49,16 @@ spec:
             envFrom:
               - secretRef:
                   name: smtp-relay-secret # SMTP_RELAY_USERNAME / SMTP_RELAY_PASSWORD
+            # Declared so pods emit named-port metadata: the VMPodScrape targets
+            # `metrics` by name — without containerPorts the scrape pool finds 0
+            # targets (hath precedent / same gotcha).
+            ports:
+              - name: smtp
+                containerPort: 25
+                protocol: TCP
+              - name: metrics
+                containerPort: 8080
+                protocol: TCP
             securityContext: # satisfy restricted PodSecurity
               allowPrivilegeEscalation: false
               capabilities:
