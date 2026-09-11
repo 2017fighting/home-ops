@@ -45,7 +45,7 @@ spec:
             resources:
               requests:
                 cpu: 100m
-                memory: 512Mi # steady ~360M, 7d peak ~513M
+                memory: 384Mi # 7d peak ~341M (working_set)
               limits:
                 memory: 1Gi
             env:

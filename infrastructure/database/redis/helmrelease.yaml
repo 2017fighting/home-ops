@@ -31,5 +31,5 @@ spec:
         storageClass: truenas-nfs-retain
         size: 8Gi
       resources:
-        requests: { cpu: 100m, memory: 256Mi }
+        requests: { cpu: 100m, memory: 128Mi } # 7d peak ~43M; RDB-fork COW covered by limit
         limits: { memory: 512Mi }

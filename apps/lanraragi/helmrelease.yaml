@@ -48,7 +48,7 @@ spec:
             resources:
               requests:
                 cpu: 200m # was 1000m — a Perl reader needn't reserve a whole core; let it burst
-                memory: 512Mi # actual RSS ~0.4G; reserve less for scheduling (limit stays 2Gi)
+                memory: 384Mi # 7d peak ~370M; limit stays 2Gi for library rescans
               limits:
                 memory: 2Gi
             probes:

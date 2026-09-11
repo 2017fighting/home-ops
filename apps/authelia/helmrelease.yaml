@@ -99,7 +99,7 @@ spec:
             resources:
               requests:
                 cpu: 100m
-                memory: 256Mi
+                memory: 128Mi # 7d peak ~92M
               limits:
                 memory: 1Gi
     service:

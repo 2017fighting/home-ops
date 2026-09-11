@@ -14,7 +14,7 @@ data:
     resources: # cert-manager controller
       requests:
         cpu: 100m
-        memory: 256Mi
+        memory: 192Mi # 7d peak ~44M; renewal-storm headroom
       limits:
         memory: 512Mi
     global:

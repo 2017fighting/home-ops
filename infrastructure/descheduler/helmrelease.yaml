@@ -45,6 +45,16 @@ spec:
     # Every 30 min is plenty for a 3-node homelab (chart default */2 is noisy).
     schedule: "*/30 * * * *"
 
+    # Completed runs leave Job objects behind whose pod requests still count
+    # toward the cluster memory-overcommit alert (kube-state-metrics reports
+    # them until GC) — 3 × 256Mi of phantom requests was tripping it. Keep none.
+    successfulJobsHistoryLimit: 0
+    failedJobsHistoryLimit: 0
+    # Runs ~1 min every 30 min; usage is tens of Mi (7d peak <10M).
+    resources:
+      requests:
+        memory: 128Mi
+
     # Live mode. Dry-run was validated 2026-07-18: it proposes evicting only
     # proxy=true workloads from cp-1 (whoami/headlamp/grafana/...), capped at
     # maxNoOfPodsToEvictPerNode, and nothing from the excluded namespaces.

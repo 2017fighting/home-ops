@@ -58,7 +58,7 @@ spec:
             resources:
               requests:
                 cpu: 100m
-                memory: 128Mi
+                memory: 64Mi # 7d peak ~13M
               limits:
                 memory: 512Mi
             env:

@@ -175,7 +175,7 @@ spec:
         resources:
           requests:
             cpu: 50m
-            memory: 128Mi
+            memory: 64Mi # 7d peak ~34M incl config-reloader sidecar
           limits:
             memory: 256Mi
         # Persistent storage so silences + the notification/dedup log (nflog) survive
