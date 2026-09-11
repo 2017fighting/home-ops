@@ -9,6 +9,7 @@ resources:
   - helmrelease.yaml
   - vmrule-flux.yaml
   - vmrule-volumeattachment.yaml
+  - vmrule-pod-stuck.yaml
   - httproute.yaml
   - traefik-vmpodscrape.yaml
   - vmagent-configsecret-rbac.yaml

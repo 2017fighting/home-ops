@@ -1,0 +1,41 @@
+---
+# Container stuck in ContainerCreating — the mount/pull stage. Backstop for the
+# 2026-09-11 host-DNS incident: the router's mihomo DNS mishandled home-cp-2, so
+# mount.nfs (truenas-csi node plugin, hostNetwork) could not resolve
+# truenas.example.com and the config-backup pod sat in ContainerCreating for 68m.
+# VolumeAttachmentStuck never fired — the CSI attach phase had succeeded and the
+# failure was in NodePublishVolume (mount), invisible to the attachment series.
+# The built-in KubeContainerWaiting alert only fires after 1h; this rule cuts
+# that to 15m.
+#
+# Series (verified live in VMSingle before writing this rule — per repo
+# convention, series shape is learned from the cluster, not docs):
+#   kube_pod_container_status_waiting_reason{namespace, pod, container, reason}
+#     — gauge, 1 while the container waits with that reason
+#   kube_pod_info{namespace, pod, node} — 1 per pod, carries the node label
+#
+# group_left-joining in the node makes the email actionable (same pattern as
+# vmrule-volumeattachment). kube_pod_info is unique per (namespace, pod), so the
+# join stays many-to-one. Normal ContainerCreating (image cached, NFS mount)
+# completes in seconds; even a cold pull takes minutes — 15m means something is
+# wedged: FailedMount (CSI/host DNS) or image pull (mirror miss).
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMRule
+metadata:
+  name: pod-stuck
+  namespace: monitoring
+spec:
+  groups:
+    - name: pod-stuck
+      rules:
+        - alert: PodStuckContainerCreating
+          expr: >-
+            (kube_pod_container_status_waiting_reason{reason="ContainerCreating"} == 1) * on (namespace, pod) group_left (node) kube_pod_info
+
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Pod {{ $labels.namespace }}/{{ $labels.pod }} stuck in ContainerCreating on {{ $labels.node }}"
+            description: >-
+              Container {{ $labels.container }} of {{ $labels.namespace }}/{{ $labels.pod }} has been in ContainerCreating for 15m on {{ $labels.node }}. Check `kubectl -n {{ $labels.namespace }} describe pod {{ $labels.pod }}` events: FailedMount points at volume mounting (truenas-csi node plugin logs, host DNS resolving the NFS server name), ErrImagePull at the registry mirror.
