@@ -104,7 +104,7 @@ spec:
           app:
             image:
               repository: ghcr.io/immich-app/immich-machine-learning
-              tag: release-cuda@sha256:82d3f6a093455964508052e0b3bc55a91075b48b65be35e78b40774a72c1ebb3 # pin digest (same reason as server): Harbor ghcr proxy served a stale `release-cuda` (cad0c6c3); 0d66acce is current upstream and aligns ML with the server version
+              tag: release-cuda@sha256:2ae48a3234d153a4c8a90abc490e069fa16f8d8da7e16aee5339b96f3ad750d4 # pin digest (same reason as server): Harbor ghcr proxy served a stale `release-cuda` (cad0c6c3); 0d66acce is current upstream and aligns ML with the server version
               pullPolicy: IfNotPresent
             env:
               # Pin every ML cache to the /cache PVC (official chart values.yaml).
