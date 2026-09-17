@@ -1,26 +1,63 @@
 # terraform/
 
-Provisions the 3 Talos VMs on Proxmox VE and bootstraps the cluster.
+Provisions the 3 Talos VMs on Proxmox VE and bootstraps the cluster. Runs from
+**either** workstation — state lives in Cloudflare R2, not in this directory
+(ADR-0011).
 
 ## Layout
 
-- `versions.tf` — provider pins (bpg/proxmox, siderolabs/talos).
-- `variables.tf` — inputs (cluster, PVE, network, node map, sizing).
+- `versions.tf` — provider pins (bpg/proxmox, siderolabs/talos, hashicorp/random).
+- `backend.tf` — the R2 `s3` backend + `use_lockfile`; the only authoritative state.
+- `variables.tf` — inputs, all with defaults (cluster, network, node map, sizing).
 - `main.tf` — the resources: cluster secrets → machine config → 3 VMs → apply config → bootstrap → kubeconfig.
 - `outputs.tf` — kubeconfig / talosconfig.
-- `terraform.tfvars.example` — template; copy to `terraform.tfvars` (gitignored) and fill.
+- `control-plane.yaml.tpl` — the per-node machine config template.
+
+There is deliberately **no `terraform.tfvars`** (ADR-0011): the three credential
+inputs that used to have no default are gone as variables, and bpg/proxmox reads
+`PROXMOX_VE_ENDPOINT` / `PROXMOX_VE_API_TOKEN` / `PROXMOX_VE_INSECURE` from the
+environment instead. Everything else already has a working default in
+`variables.tf`.
 
 ## Run
 
+From an **interactive shell** (the credentials arrive as environment variables):
+
 ```bash
-cp terraform.tfvars.example terraform.tfvars   # then edit (or the real .tfvars is already on disk)
-terraform init
-terraform plan                                 # sanity-check what gets created
-terraform apply                                # creates VMs 110/111/112 + bootstraps Talos
+mise run tf-apply        # git pull --ff-only → clean tree → plan gate → confirm → apply (+ snapshot)
+mise run tf-snapshot     # encrypt the current state into the R2 archive prefix (after an apply, or before anything risky)
+terraform -chdir=terraform plan    # read-only; do this from either machine freely
+terraform -chdir=terraform output -raw kubeconfig > ~/.kube/config   # no apply needed
 ```
+
+`mise run tf-apply` refuses to run when: the worktree is dirty, the tree is not
+`--ff-only` up to date, `terraform version` is not the mise-pinned one, the
+credential environment is missing, or the plan wants to replace/destroy anything.
 
 ## Notes
 
-- PVE token lives in `terraform.tfvars` (gitignored). Never commit it.
-- VMs boot from the Talos metal ISO (`local` storage), then `talos_machine_configuration_apply` installs Talos to `local` (dir-backed, fast for etcd) and reboots. GPU/nvidia arrives later via `talosctl upgrade` to an Image Factory schematic (see ADR-0001 area + plan).
-- TODO before apply: confirm `control_plane_vip` (ARP'd on ens18), `gateway`, `dns_servers`, `install_disk`.
+- **State is the authority, not a backup.** Losing it loses the record of the VMs
+  and the cluster CA; it is not regenerable from git (ADR-0011).
+- **R2 has no object versioning**, so the recoverable copy is
+  `scripts/tf-snapshot.sh`: it `terraform state pull`s, SOPS-encrypts the whole
+  file, and pushes a timestamped key under the `archive/` prefix. That prefix
+  carries an R2 bucket-lock rule (indefinite) which **refuses overwrite and
+  delete** — verified: R2 answers `Delete complete` and keeps the object. So
+  snapshots must always get fresh keys; never re-upload to one.
+- **Never put a bucket-lock rule on a prefix covering a key Terraform writes**
+  (the state key or any `.tflock`). Lock rules match by plain string prefix, so a
+  rule on `…/terraform.tfstate` also covers `…/terraform.tfstate.tflock`, blocks
+  the delete that releases the lock, and wedges every later run with a 409 that
+  never mentions the lock rule (ADR-0011).
+- Both machines may apply. The remote backend locks (R2 conditional writes) so two
+  concurrent applies cannot interleave, and it hands out the newest state on every
+  command — there is no "pull the state first" step to forget.
+- The remaining way to get this wrong is a **stale checkout**: Talos
+  `apply-config` reconciles in place with no reboot and no error, so an old
+  template converges the cluster silently. Hence the `tf-apply` gate.
+- VMs boot from the Talos metal ISO (`local` storage), then
+  `talos_machine_configuration_apply` installs Talos to `local` (dir-backed, fast
+  for etcd). GPU/nvidia arrives later via `talosctl upgrade` to an Image Factory
+  schematic (see the cnpg-iscsi migration plan + ADR-0001 area).
+- The state file carries cluster-admin material (CA + Talos client key). It is
+  never committed; git history has never contained one.

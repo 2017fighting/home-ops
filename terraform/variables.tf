@@ -30,18 +30,6 @@ variable "allow_scheduling_on_control_planes" {
 }
 
 # ---------- proxmox ----------
-variable "proxmox_api_url" {
-  type      = string
-  sensitive = true
-}
-variable "proxmox_api_token_id" {
-  type      = string
-  sensitive = true
-}
-variable "proxmox_api_token_secret" {
-  type      = string
-  sensitive = true
-}
 variable "proxmox_node" {
   type    = string
   default = "pve"

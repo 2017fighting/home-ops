@@ -3,10 +3,14 @@
 #  needs you.
 # ============================================================================
 
+# Endpoint / token / insecure come from the environment (ADR-0011): the bpg
+# provider reads PROXMOX_VE_ENDPOINT, PROXMOX_VE_API_TOKEN and
+# PROXMOX_VE_INSECURE. They are deliberately NOT declared as variables — deleting
+# the declarations is what makes a missing environment fail loudly instead of
+# silently picking up some other spelling. Sources: the chezmoi-managed
+# dot_config/zsh/env.d/private_proxmox.zsh.age file, so terraform runs from an
+# interactive shell. `mise run tf-apply` asserts they are present.
 provider "proxmox" {
-  endpoint  = var.proxmox_api_url
-  api_token = "${var.proxmox_api_token_id}=${var.proxmox_api_token_secret}"
-  insecure  = var.proxmox_insecure
   ssh {
     agent    = true
     username = "root"

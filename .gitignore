@@ -1,8 +1,11 @@
 # secrets — never commit
-**/terraform.tfvars
+# (no *.tfvars rule: terraform.tfvars no longer exists — provider credentials come
+# from the shell env, see ADR-0011)
 
 # terraform state & plugins
 .terraform/
+tfplan
+tfplan.json
 
 *.tfstate
 *.tfstate.*

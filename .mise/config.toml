@@ -26,3 +26,67 @@ zizmor = "1.30.1"
 # core.hooksPath=.githooks local config from the pre-lefthook era (see ADR-0007);
 # no-op when no custom hooksPath is set
 postinstall = "lefthook install --reset-hooks-path"
+
+[tasks.tf-apply]
+# Gated Terraform apply (ADR-0011). The state backend locks concurrent applies,
+# and `plan` always reads the newest state — but neither can see a stale
+# checkout, and Talos apply-config converges in place with no reboot and no
+# error. So: fast-forward only, clean tree, pinned terraform, credentials
+# present, and a human has to look at the plan before anything is applied.
+description = "Terraform plan gate + apply (state lives in R2 — ADR-0011)"
+dir = "terraform"
+run = """
+set -euo pipefail
+
+die() { printf 'tf-apply: %s\n' "$1" >&2; exit 1; }
+
+# apply-config is silent, so an out-of-date template is the one failure the
+# backend cannot catch. Refuse to run from anything but a current main.
+git -C .. diff --quiet && git -C .. diff --cached --quiet || die "dirty worktree — commit or stash first"
+git -C .. pull --ff-only || die "cannot fast-forward — resolve divergence before applying"
+
+# mise pins terraform in this file; `terraform` here resolves through mise.
+want=$(mise current terraform)
+got=$(terraform version | head -1 | awk '{print $2}')
+[ "$want" = "$got" ] || die "terraform $got but mise pins $want — run 'mise install'"
+
+for v in AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY PROXMOX_VE_ENDPOINT PROXMOX_VE_API_TOKEN PROXMOX_VE_INSECURE; do
+  [ -n "${!v:-}" ] || die "$v is unset — run this from an interactive shell (chezmoi env.d)"
+done
+
+# -detailed-exitcode: 0 = no changes, 2 = changes proposed, 1 = error.
+set +e
+terraform plan -input=false -detailed-exitcode -out=tfplan
+code=$?
+set -e
+case $code in
+  0) rm -f tfplan; echo "tf-apply: no changes."; exit 0 ;;
+  2) : ;;
+  *) rm -f tfplan; die "plan failed ($code)" ;;
+esac
+
+# Replacement/destruction here means someone is about to touch the VMs
+# themselves — never a routine config edit.
+if terraform show -json tfplan | grep -qF '"actions":["delete"'; then
+  echo "tf-apply: plan destroys something; inspect it, then apply by hand if intended" >&2
+  exit 1
+fi
+
+echo
+printf 'Apply the plan above? [y/N] '
+read -r answer
+case "$answer" in
+  y|Y) terraform apply tfplan ;;
+  *) rm -f tfplan; echo "tf-apply: aborted."; exit 1 ;;
+esac
+
+# Snapshot what was just applied. R2 has no object versioning (ADR-0011), so
+# this encrypted copy in the append-only archive prefix is the only recoverable
+# record of the previous state's successor. Never fatal: the apply already
+# succeeded, and the authority is the live object, not this copy.
+mise run tf-snapshot || echo "tf-apply: WARNING snapshot failed (apply succeeded)" >&2
+"""
+
+[tasks.tf-snapshot]
+description = "Encrypt the current Terraform state into the R2 archive prefix (ADR-0011)"
+run = "bash scripts/tf-snapshot.sh"

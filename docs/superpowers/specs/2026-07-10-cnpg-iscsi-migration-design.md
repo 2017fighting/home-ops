@@ -51,7 +51,7 @@ customization:
 
 The factory returns a schematic ID; the installer image becomes `factory.talos.dev/installer/<schematic-id>:v1.13.5`.
 
-- **IaC (fresh installs / rebuilds):** change `terraform/control-plane.yaml.tpl` `install.image` from `ghcr.io/siderolabs/installer:${talos_version}` to the factory schematic image, and persist the schematic id in `terraform.tfvars`.
+- **IaC (fresh installs / rebuilds):** change `terraform/control-plane.yaml.tpl` `install.image` from `ghcr.io/siderolabs/installer:${talos_version}` to the factory schematic image. (Originally "persist the schematic id in `terraform.tfvars`" — that file was retired 2026-09-17, ADR-0011; the id lives in `outputs.tf` and the template.)
 - **Live nodes:** rolling `talosctl upgrade --image factory.talos.dev/installer/<schematic-id>:v1.13.5` on each CP node, **one at a time**, order cp-0 → cp-1 → cp-2. Before advancing to the next node, gate on: node `Ready`, etcd member healthy, and the upgraded node's `talosctl get extensions` listing `iscsi-tools`. Quorum (2/3) is preserved throughout because only one node is down at a time.
 
 **cp-2 egress pre-check:** confirm cp-2 can pull the factory installer image before starting its upgrade. Low risk — DaemonSets (cilium, truenas-csi node) already pull images on cp-2 today, so the router MAC-filter is inbound-only.

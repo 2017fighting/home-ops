@@ -15,6 +15,8 @@ Flux GitOps repo for a bare-metal **Talos Linux** homelab (3 nodes, Cilium CNI, 
 
 All secrets are **SOPS**-encrypted (`.sops.yaml`). Flux decrypts in-cluster via its SOPS key. To view one locally: `sops -d <file>.sops.yaml`. Never commit plaintext secrets. Database passwords follow the **Role-Password Mirror** (CONTEXT.md): apps read the reflector-mirrored `<app>-role-password` Secret via env `secretKeyRef` — never copy the cnpg password into an app-local SOPS file. Rotation = edit the one source SOPS file; propagation (cnpg reload → mirror → reloader) is automatic.
 
+The sops age private key is chezmoi-managed (`dot_config/sops/age/encrypted_private_keys.txt.age` → `~/.config/sops/age/keys.txt`). Terraform has **no `terraform.tfvars`** (ADR-0011): the PVE token and the R2 state-backend credentials arrive as environment variables from `~/.config/zsh/env.d/private_*.zsh.age`, so `terraform` runs from an interactive shell.
+
 ## Commands
 
 There is no build/test step — this is IaC. The useful checks are:
@@ -37,13 +39,15 @@ flux check
 flux get kustomizations -A
 flux get helmreleases -A
 
-# Terraform (PVE/Talos provisioning only)
+# Terraform (PVE/Talos provisioning only) — state is in R2, credentials come from
+# the shell env, so run these from an interactive shell (ADR-0011)
 terraform -chdir=terraform validate
 terraform -chdir=terraform fmt -check
 terraform -chdir=terraform plan
+mise run tf-apply                          # gated apply: clean tree + ff-only pull + plan review
 ```
 
-Mutating cluster operations (`kubectl apply`, `flux reconcile`, `flux suspend`, `terraform apply`) change live state — run them deliberately, not as a formatter.
+Mutating cluster operations (`kubectl apply`, `flux reconcile`, `flux suspend`, `terraform apply`) change live state — run them deliberately, not as a formatter. Apply Terraform through `mise run tf-apply`, not bare `terraform apply` (ADR-0011): the gate is what stops a stale checkout from silently converging the cluster, since Talos `apply-config` reconciles in place without a reboot or an error.
 
 ## Conventions
 
