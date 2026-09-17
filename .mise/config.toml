@@ -46,8 +46,11 @@ git -C .. diff --quiet && git -C .. diff --cached --quiet || die "dirty worktree
 git -C .. pull --ff-only || die "cannot fast-forward — resolve divergence before applying"
 
 # mise pins terraform in this file; `terraform` here resolves through mise.
-want=$(mise current terraform)
-got=$(terraform version | head -1 | awk '{print $2}')
+# Both sides are stripped of a leading "v" before comparing: `terraform version`
+# prints "Terraform v1.16.3" while `mise current` prints "1.16.3", so comparing raw
+# strings fails on every correct setup (this gate shipped broken once).
+want=$(mise current terraform | sed 's/^v//')
+got=$(terraform version | head -1 | awk '{print $2}' | sed 's/^v//')
 [ "$want" = "$got" ] || die "terraform $got but mise pins $want — run 'mise install'"
 
 for v in AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY PROXMOX_VE_ENDPOINT PROXMOX_VE_API_TOKEN PROXMOX_VE_INSECURE; do
