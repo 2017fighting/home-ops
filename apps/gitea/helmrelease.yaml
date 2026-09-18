@@ -102,30 +102,33 @@ spec:
                 custom: true
                 spec:
                   httpGet:
-                    path: /
+                    path: /api/healthz
                     port: &port 3000
                   initialDelaySeconds: 60
                   periodSeconds: 30
-                  timeoutSeconds: 2
+                  timeoutSeconds: 5
                   failureThreshold: 5
               readiness:
                 enabled: true
                 custom: true
                 spec:
                   httpGet:
-                    path: /
+                    path: /api/healthz
                     port: *port
                   initialDelaySeconds: 10
                   periodSeconds: 10
+                  timeoutSeconds: 5
+                  failureThreshold: 3
               startup:
                 enabled: true
                 custom: true
                 spec:
                   httpGet:
-                    path: /
+                    path: /api/healthz
                     port: *port
                   failureThreshold: 60
                   periodSeconds: 10
+                  timeoutSeconds: 5
     service:
       main:
         controller: main
