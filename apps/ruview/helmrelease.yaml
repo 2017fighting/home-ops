@@ -51,13 +51,20 @@ spec:
             # NEVER pass --source/--http-port here (argparse rejects duplicates;
             # first crash-loop lesson 2026-09-19). Source comes via CSI_SOURCE.
             args:
+              - --udp-bind
+              - 0.0.0.0 # ADR-296: routable bind requires an allowlist
+              - --udp-allow
+              - 192.168.9.0/24 # LAN only (node SNAT IPs live here too)
               - --udp-port
               - "5005"
               - --mqtt
               - --mqtt-host
               - 192.168.9.108
+              - --mqtt-tls # ADR-115 §3.9: plaintext to non-localhost brokers is hard-banned
               - --mqtt-port
-              - "1883"
+              - "8883"
+              - --mqtt-ca-file
+              - /certs/ca.crt # self-signed PKI, see ruview-ca.yaml
               - --mqtt-username
               - ruview
               - --mqtt-password-env
@@ -107,6 +114,14 @@ spec:
                 memory: 256Mi
               limits:
                 memory: 1Gi
+    persistence:
+      # CA for the MQTT TLS pinned trust store (public ConfigMap — not a secret)
+      ca:
+        type: configMap
+        name: ruview-ca
+        globalMounts:
+          - path: /certs/ca.crt
+            subPath: ca.crt
     service:
       main:
         controller: main
