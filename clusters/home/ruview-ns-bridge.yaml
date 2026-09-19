@@ -1,0 +1,14 @@
+---
+# First-deploy registry render race (add-app skill, "Common mistakes"): the
+# ruview-workload-profile ConfigMap renders into a namespace that only the
+# ruview Kustomization creates — and that Kustomization is rendered in the
+# SAME app-registry pass, so the operator aborts with namespaces "ruview" not
+# found. This bridge lets root-sync's synthetic kustomization create the
+# namespace first; DELETE THIS FILE once `kubectl -n ruview get pods` is
+# healthy (root-sync prune spares the live ns via the prune-disabled label).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ruview
+  labels:
+    kustomize.toolkit.fluxcd.io/prune: disabled

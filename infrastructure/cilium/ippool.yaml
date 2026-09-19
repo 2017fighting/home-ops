@@ -12,7 +12,9 @@
 #                                         published: frps 22000 tcp+udp -> VPS
 #   .67  Service VIP  lancache            the 113 templated lancache zones, no name
 #   .68  Service VIP  dns                 Cluster DNS itself
-#   .69-.79           free
+#   .69  Service VIP  ruview-ingest       L4 name ruview-ingest.example.com
+#                                         ESP32 CSI UDP :5005, LAN-only
+#   .70-.79           free
 #
 # One Service VIP per Service — lbipam.cilium.io/sharing-key is retired (ADR-0010).
 apiVersion: cilium.io/v2alpha1

@@ -1,0 +1,139 @@
+---
+# RuView sensing server: the bedroom ESP32-S3 (N16R8, self-built devkitc+16mb
+# firmware) streams WiFi-CSI ADR-018 frames over UDP to this Service's own VIP
+# (ownership table in infrastructure/cilium/ippool.yaml, L4 name
+# ruview-ingest.example.com); the server republishes 21 entities (11 raw + 10
+# semantic) to the Mosquitto broker on home-assistant (192.168.9.108:1883) via
+# HA-DISCO MQTT auto-discovery. Image docker hub → Harbor dockerio proxy.
+# Stateless — no CNPG, no PVC; presence runs on the phase-variance fallback
+# until a .rvf model gets mounted later (13 KB docker/wifi-densepose-v1.rvf).
+# Auth: the image entrypoint fail-closes (issue #864) on 0.0.0.0 bind without
+# RUVIEW_API_TOKEN — both secrets in ruview-secret. privacy-mode deliberately
+# OFF: evaluating experimental vitals first (2026-09-19); one line to strip
+# HR/BR/pose from MQTT later.
+# KNOWN LIMIT for future multi-node: the server keys node identity by UDP
+# source IP; a LoadBalancer with externalTrafficPolicy: Cluster may SNAT node
+# sources together — revisit (DSR / nodePort / per-node LB) before node #2.
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: ruview
+  namespace: ruview
+spec:
+  releaseName: ruview # sole service named `ruview` (HTTPRoute backendRef)
+  interval: 30m
+  targetNamespace: ruview
+  chartRef: # fleet-wide pin — infrastructure/sources/app-template.yaml
+    kind: OCIRepository
+    name: app-template
+    namespace: flux-system
+  # Workload Profile — scheduling values rendered from the registry row
+  # (app-registry ResourceSet, clusters/home/app-registry.yaml). proxy: the
+  # L2 announcement policy only announces VIPs from proxy nodes (cp-0/cp-1),
+  # and MQTT egress to 192.168.9.108 rides the same path.
+  valuesFrom:
+    - kind: ConfigMap
+      name: ruview-workload-profile
+      valuesKey: values.yaml
+  values:
+    controllers:
+      main:
+        annotations:
+          reloader.stakater.com/auto: "true" # rolling-restart on secret change
+        containers:
+          app:
+            image:
+              repository: ruvnet/wifi-densepose
+              tag: "v0.8.8-esp32"
+              pullPolicy: IfNotPresent
+            # Entry point passes args straight to sensing-server when present
+            # (docker-entrypoint.sh pattern 2).
+            args:
+              - --source
+              - esp32
+              - --udp-port
+              - "5005"
+              - --http-port
+              - "3000"
+              - --mqtt
+              - --mqtt-host
+              - 192.168.9.108
+              - --mqtt-port
+              - "1883"
+              - --mqtt-username
+              - ruview
+              - --mqtt-password-env
+              - MQTT_PASSWORD
+            env:
+              - name: MQTT_PASSWORD
+                valueFrom:
+                  secretKeyRef:
+                    name: ruview-secret
+                    key: MQTT_PASSWORD
+              - name: RUVIEW_API_TOKEN # fail-closed gate, issue #864
+                valueFrom:
+                  secretKeyRef:
+                    name: ruview-secret
+                    key: RUVIEW_API_TOKEN
+            probes:
+              liveness:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /
+                    port: &port 3000
+                  periodSeconds: 30
+                  failureThreshold: 5
+              readiness:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /
+                    port: *port
+                  periodSeconds: 10
+              startup:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /
+                    port: *port
+                  failureThreshold: 60
+                  periodSeconds: 10
+            resources: # compose caps at 1G; sensing DSP is light for one node
+              requests:
+                memory: 256Mi
+              limits:
+                memory: 1Gi
+    service:
+      main:
+        controller: main
+        annotations:
+          glance/name: RuView
+          glance/icon: di:wifi
+          glance/url: https://ruview.example.com
+          glance/same-tab: "true"
+          glance/description: WiFi CSI sensing — bedroom node
+        ports:
+          http:
+            port: 3000
+            protocol: TCP
+      # ESP32 CSI ingest on this Service's own VIP. externalTrafficPolicy
+      # Cluster — syncthing's lesson: under Local, an L2-announcer leader that
+      # isn't the pod's node blackholes UDP while the web UI stays green.
+      ingest:
+        controller: main
+        type: LoadBalancer
+        externalTrafficPolicy: Cluster
+        annotations:
+          # Cluster DNS (ADR-0005): k8s_gateway serves this name from the
+          # Service's LB IP — one permanent address instead of an editable IP.
+          coredns.io/hostname: ruview-ingest.example.com
+        loadBalancerIP: 192.168.9.69
+        ports:
+          csi-udp:
+            port: 5005
+            targetPort: 5005
+            protocol: UDP

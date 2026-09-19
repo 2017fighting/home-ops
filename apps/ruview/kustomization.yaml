@@ -1,0 +1,14 @@
+---
+# yaml-language-server: $schema=https://json.schemastore.org/kustomization
+# NO `namespace:` here — the kustomize namespace transformer rewrites SOPS
+# metadata pre-decryption (2026-08-21 incident). Edge SSO Middleware is
+# rendered by clusters/home/edge-sso.yaml (membership row), not by us.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - namespace.yaml
+  - ruview-secret.sops.yaml
+  - helmrelease.yaml
+  - httproute.yaml
+components:
+  - ../../infrastructure/components/edge-parentref
