@@ -221,12 +221,6 @@ spec:
         - name: qbittorrent-private
         - name: reflector
         - name: traefik
-    - name: ruview
-      path: apps/ruview
-      profile: proxy
-      deps:
-        - name: traefik
-        - name: authelia # forward-auth Middleware rendered by edge-sso membership
     - name: speedtest
       path: apps/speedtest
       profile: proxy

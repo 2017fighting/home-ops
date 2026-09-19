@@ -37,7 +37,6 @@ spec:
     # authelia-forward-auth Middleware
     - name: lanraragi
     - name: mdcng
-    - name: ruview
     - name: syncthing
   resources:
     - apiVersion: traefik.io/v1alpha1
