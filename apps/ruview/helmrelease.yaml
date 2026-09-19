@@ -46,15 +46,13 @@ spec:
               repository: ruvnet/wifi-densepose
               tag: "v0.8.8-esp32"
               pullPolicy: IfNotPresent
-            # Entry point passes args straight to sensing-server when present
-            # (docker-entrypoint.sh pattern 2).
+            # Entry point prepends its own defaults (--source $CSI_SOURCE,
+            # --http-port 3000, --ui-path, --bind-addr) in front of flag-args —
+            # NEVER pass --source/--http-port here (argparse rejects duplicates;
+            # first crash-loop lesson 2026-09-19). Source comes via CSI_SOURCE.
             args:
-              - --source
-              - esp32
               - --udp-port
               - "5005"
-              - --http-port
-              - "3000"
               - --mqtt
               - --mqtt-host
               - 192.168.9.108
@@ -65,6 +63,8 @@ spec:
               - --mqtt-password-env
               - MQTT_PASSWORD
             env:
+              - name: CSI_SOURCE
+                value: esp32
               - name: MQTT_PASSWORD
                 valueFrom:
                   secretKeyRef:
