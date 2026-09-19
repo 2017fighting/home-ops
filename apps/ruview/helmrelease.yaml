@@ -72,6 +72,12 @@ spec:
             env:
               - name: CSI_SOURCE
                 value: esp32
+              # host_validation.rs: default allowlist is loopback-only; Traefik
+              # forwards Host: ruview.example.com → would 421 without this.
+              # Probes stay tcpSocket because kubelet sends Host: <podIP>, which
+              # is dynamic and cannot be allowlisted.
+              - name: SENSING_ALLOWED_HOSTS
+                value: ruview.example.com,ruview.ruview.svc,ruview.ruview.svc.cluster.local
               - name: MQTT_PASSWORD
                 valueFrom:
                   secretKeyRef:
@@ -87,8 +93,7 @@ spec:
                 enabled: true
                 custom: true
                 spec:
-                  httpGet:
-                    path: /
+                  tcpSocket:
                     port: &port 3000
                   periodSeconds: 30
                   failureThreshold: 5
@@ -96,16 +101,14 @@ spec:
                 enabled: true
                 custom: true
                 spec:
-                  httpGet:
-                    path: /
+                  tcpSocket:
                     port: *port
                   periodSeconds: 10
               startup:
                 enabled: true
                 custom: true
                 spec:
-                  httpGet:
-                    path: /
+                  tcpSocket:
                     port: *port
                   failureThreshold: 60
                   periodSeconds: 10
