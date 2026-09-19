@@ -138,9 +138,12 @@ spec:
           http:
             port: 3000
             protocol: TCP
-      # ESP32 CSI ingest on this Service's own VIP. externalTrafficPolicy
-      # Cluster — syncthing's lesson: under Local, an L2-announcer leader that
-      # isn't the pod's node blackholes UDP while the web UI stays green.
+      # ESP32 CSI ingest. NOTE 2026-09-19: the L2 VIP (192.168.9.69) silently
+      # drops UDP (verified: crafted valid vitals packets delivered via NodePort
+      # register nodes; via VIP they vanish; TCP on VIPs is fine — syncthing).
+      # Until root-caused, the node targets the pinned NodePort on cp-0
+      # (192.168.9.10:31552, provisioned in NVS). The LB stays for the L4 name.
+      # externalTrafficPolicy Cluster — syncthing's silent-blackhole lesson.
       ingest:
         controller: main
         type: LoadBalancer
@@ -155,3 +158,4 @@ spec:
             port: 5005
             targetPort: 5005
             protocol: UDP
+            nodePort: 31552 # pinned — ESP32 NVS target_ip 192.168.9.10:31552
