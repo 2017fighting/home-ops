@@ -169,14 +169,6 @@ spec:
         - name: traefik
         - name: qbittorrent-private
         - name: jellyfin
-    - name: multica
-      path: apps/multica
-      profile: proxy
-      deps:
-        - name: infra-database-cluster
-        - name: reflector
-        - name: smtp-relay # Mail Relay (CONTEXT.md)
-        - name: traefik
     - name: neokikoeru
       path: apps/neokikoeru
       profile: proxy

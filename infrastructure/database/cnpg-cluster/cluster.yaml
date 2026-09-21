@@ -19,7 +19,7 @@ spec:
                 operator: In
                 values: ["true"]
   # Official CNPG operand (ADR-0006): the `standard` flavor ships pgvector
-  # (immich + multica) + contrib; vchord arrives via the imageVolume extension
+  # (immich) + contrib; vchord arrives via the imageVolume extension
   # mount below. bookworm — not upstream immich-charts' trixie — keeps the
   # same-OS-distro invariant CNPG requires for in-place pg_upgrade from the
   # retired 17-minimal-bookworm self-build (vchord-scratch is itself built
@@ -128,10 +128,6 @@ spec:
         login: true
         passwordSecret:
           name: peerbanhelper-role-password
-      - name: multica
-        login: true
-        passwordSecret:
-          name: multica-role-password
       - name: qui
         login: true
         passwordSecret:
