@@ -55,3 +55,17 @@ Mutating cluster operations (`kubectl apply`, `flux reconcile`, `flux suspend`, 
 - Canonical formatter is **oxfmt** (`.oxfmtrc.json`, printWidth 120 carried over from the prettier era — ADR-0007); markdown and `.mise/` are excluded, `*.sops.yaml` is intentionally included (decrypt byte-identity verified, see ADR). Hooks are **lefthook** (`lefthook.yml`): pre-commit formats + lints (actionlint/shellcheck/zizmor), pre-push runs `scripts/validate.sh`. Run `oxfmt --write .` if a hook fails; `LEFTHOOK=0` skips hooks in a hurry.
 - Leading `---` document marker is a convention here — don't let tools strip it.
 - New app needing the shared media mount: add a row to `clusters/home/hardlink-substrate.yaml` (the substrate ResourceSet) — never copy a PV+PVC file. Row removal needs manual `kubectl -n <app> delete pvc media && kubectl delete pv media-hardlink-substrate-<app>` (the prune-disabled marker blocks automatic GC; NFS data on TrueNAS is never touched).
+
+## Agent skills
+
+### Issue tracker
+
+Issues live as GitHub issues on `2017fighting/home-ops`, driven by the `gh` CLI. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+The default five-role vocabulary, each label string equal to its role name. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: root `CONTEXT.md` + `docs/adr/`. See `docs/agents/domain.md`.
