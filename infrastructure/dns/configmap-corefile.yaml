@@ -10,23 +10,39 @@ metadata:
   namespace: dns
 data:
   Corefile: |-
-    # Cluster DNS Corefile (ADR-0005). Three server groups on :53, routed by zone:
+    # Cluster DNS Corefile (ADR-0005). Four server groups, routed by zone and port:
     #
-    #   example.com      k8s_gateway — answers derived LIVE from cluster state:
+    #   example.com:53   k8s_gateway — answers derived LIVE from cluster state:
     #                   HTTPRoute hostnames -> parent Gateway LB (.64 traefik),
     #                   LB Services carrying coredns.io/hostname (gitea-ssh -> .65).
     #                   No record store, no external-dns: add an HTTPRoute and the
     #                   name resolves; delete it and the name stops resolving.
-    #   lancache zones  template — every name -> cache VIP 192.168.9.67. Zone list
-    #                   from uklans/cache-domains (regen runbook in ADR-0005);
-    #                   single line — the Caddyfile parser does not accept
-    #                   line-wrapped server-block zone labels (verified 1.8.2).
-    #   .               catch-all forward for clients pointed at .68 directly.
+    #   zones:53        template — every name under the 113 lancache zones -> cache
+    #                   VIP 192.168.9.67. Zone list from uklans/cache-domains
+    #                   (regen runbook in ADR-0005); single line — the Caddyfile
+    #                   parser does not accept line-wrapped server-block zone
+    #                   labels (verified 1.8.2).
+    #   .:53            catch-all forward for clients pointed at .68 directly.
+    #   .:5353          the SAME public-only forward, with NO zone template — for
+    #                   in-cluster consumers that must not see .67. Reached by the
+    #                   ClusterIP-only `resolver` Service; see that block's comment.
     #
     # LOOP RULE (ADR-0005): upstreams here are PUBLIC resolvers, never the router
-    # (192.168.9.1) — the router conditionally forwards example.com + the lancache
-    # zones back to this server, so asking it about any of them is a resolution
-    # loop. Cluster never asks the router, therefore no loop is possible.
+    # (192.168.9.1). The lancache zones are resolved by LAN clients via the ROUTER
+    # PROFILE of mihomo (mihomo-headless-worker), whose nameserver-policy sends
+    # these names to this server's .68:53 — so asking the router about any of them
+    # is a resolution loop. Cluster never asks the router, therefore no loop is
+    # possible.
+    #
+    # CORRECTION (2026-09-21, verified from inside the cluster): ADR-0005 assumed
+    # the router would gain dnsmasq *conditional forwards* for these zones. It did
+    # not, and that shape is not reachable: mihomo INTERCEPTS :53 on the router, so
+    # dnsmasq forwards never see the query. Proof — a query sent from a pod to
+    # 8.8.8.8 (and to the dead 192.0.2.99) for an in-cluster-only name came back
+    # with mihomo's answer, i.e. the path rewrites :53 regardless of destination.
+    # The zone routing therefore lives in the mihomo router profile, not in a
+    # router DNS forward, and is a second reason this server must never be pointed
+    # at the router: it would loop and it would not resolve either.
     #
     # Upstream transport is DoT (853/TLS), shared via the public-upstream snippet.
     # AliDNS + DNSPod, both dialed by IP whose certs carry matching IP SANs, so no
@@ -72,4 +88,20 @@ data:
         health
         ready
         reload
+    }
+
+    # Public-only view, for in-cluster consumers that must NOT see the cache's own
+    # VIP. Same upstreams as .:53, but deliberately WITHOUT the lancache template
+    # above: that template is what answers a CDN name with .67, so any consumer
+    # that both resolves CDN names AND serves .67 would resolve its own upstream
+    # back to itself. The lancache container is exactly that consumer (nginx
+    # `resolver` on fetch-on-miss), so it points here — see apps/lancache.
+    #
+    # Exposed on the ClusterIP-only `resolver` Service (helmrelease.yaml, port
+    # 5353) — never on the .68 LAN VIP, so this adds no LAN-reachable surface.
+    # Not :53 either: that view is the LAN one, template included.
+    .:5353 {
+        errors
+        import public-upstream
+        cache 30
     }

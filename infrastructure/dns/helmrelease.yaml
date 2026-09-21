@@ -60,6 +60,14 @@ spec:
               - name: dns-tcp
                 containerPort: 53
                 protocol: TCP
+              # Public-only view (.:5353 in configmap-corefile) — the lancache
+              # cache's fetch-on-miss resolver. ClusterIP-only, never the VIP.
+              - name: resolver-udp
+                containerPort: 5353
+                protocol: UDP
+              - name: resolver-tcp
+                containerPort: 5353
+                protocol: TCP
             probes:
               liveness:
                 enabled: true
@@ -93,6 +101,12 @@ spec:
     service:
       main:
         controller: main
+        # forceRename is load-bearing, not cosmetic. With two services defined,
+        # app-template appends the identifier whenever itemCount > 1 (see
+        # bjw-s.common.lib.determineResourceNameFromValues) — so without this the
+        # existing `dns` Service would be renamed to `dns-main`, replacing the
+        # object that holds the .68 VIP and breaking every LAN DNS client.
+        forceRename: dns
         type: LoadBalancer
         loadBalancerIP: 192.168.9.68
         ports:
@@ -101,6 +115,20 @@ spec:
             protocol: UDP
           dns-tcp:
             port: 53
+            protocol: TCP
+      # Public-only resolver view (.:5353), for in-cluster consumers only.
+      # ClusterIP on purpose: consumers reach it by Service name
+      # (dns-resolver.dns.svc.cluster.local:5353), so it must not be announced on
+      # the LAN and must not consume a Cilium LB address from the pool.
+      resolver:
+        controller: main
+        type: ClusterIP
+        ports:
+          resolver-udp:
+            port: 5353
+            protocol: UDP
+          resolver-tcp:
+            port: 5353
             protocol: TCP
     persistence:
       corefile:

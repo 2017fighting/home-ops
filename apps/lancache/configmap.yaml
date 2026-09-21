@@ -18,9 +18,28 @@ metadata:
 data:
   USE_GENERIC_CACHE: "true"
   # The cache VIP — matches the LoadBalancer IP in the helmrelease (Cilium
-  # default-pool). lancachenet/dns (once deployed) advertises this to clients.
+  # default-pool).
   LANCACHE_IP: 192.168.9.67
-  UPSTREAM_DNS: 192.168.9.1
+  # NOT 192.168.9.1 (the router). Two reasons, both verified from inside the
+  # cluster 2026-09-21:
+  #   1. The router's :53 is intercepted (mihomo), and the plan is for those
+  #      zones to answer .67 — i.e. this cache's OWN vip. nginx substitutes this
+  #      value into `resolver` in three places (10_root.conf,
+  #      upstream.conf.d/10_resolver.conf, stream-available/10_sni.conf) and
+  #      resolves the upstream on every fetch-on-miss, so a .67 answer makes the
+  #      cache proxy to itself.
+  #   2. Plain UDP/53 is untrustworthy anyway: a query for an in-cluster-only
+  #      name sent to 8.8.8.8 (and to the dead 192.0.2.99) came back with
+  #      mihomo's answer, so the path rewrites :53.
+  # This service name is the dns component's ClusterIP-only public view
+  # (Corefile `.:5353` — same DoT upstreams, NO lancache template, so CDN names
+  # resolve to real public IPs and a .67 loop is unrepresentable). ClusterIP
+  # rather than the .68 VIP because the VIP is the template view that WOULD
+  # answer .67. Port 5353, not 53: :53 is the LAN view.
+  # nginx 1.24 cannot speak DoT itself (`resolver tls://` is a 1.27.3 feature —
+  # it fails config test here), but it accepts `host:port`, so the encryption
+  # happens upstream in coredns.
+  UPSTREAM_DNS: dns-resolver.dns.svc.cluster.local:5353
   CACHE_ROOT: /data/cache
   CACHE_DISK_SIZE: 1000g
   MIN_FREE_DISK: 10g
