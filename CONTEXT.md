@@ -86,7 +86,7 @@ Implementation: `apps/smtp-relay` (maddy, 2 replicas, ClusterIP-only). Consumers
 
 **Terraform State**: The authoritative record of what the PVE VMs and the Talos machine configs are — one S3 object on Cloudflare R2, locked per run, never in git and never a per-machine file. Distinct from a backup: a copy of it is a recovery artifact, the object itself is the truth. _Avoid_: "the tfstate file" (there is no local one — the default workspace maps straight to the remote key), treating a `.backup` sibling as a version, and "state" as a synonym for "the cluster's real state" (LIVE is the cluster; the State is what Terraform *believes*, and Talos reconciles live toward it silently).
 
-Implementation: `terraform/backend.tf` (R2 `s3` backend, `use_lockfile`); credentials for it and for PVE come from `~/.config/zsh/env.d/private_*.zsh.age` (ADR-0011).
+Implementation: `terraform/backend.tf` (R2 `s3` backend, `use_lockfile`); PVE credentials come from `~/.config/zsh/env.d/private_*.zsh.age`, the R2 backend pair from `~/.config/tfbackend/env` via the repo `.envrc` (direnv) (ADR-0011).
 
 ## Migration
 

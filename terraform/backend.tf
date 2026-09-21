@@ -2,11 +2,12 @@
 # the default workspace maps to the `key` below, and `use_lockfile` takes an R2
 # conditional write on `<key>.tflock`, so two machines cannot apply at once.
 #
-# Credentials are AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY from the chezmoi env
-# file dot_config/zsh/env.d/private_tfbackend.zsh.age (never in git; there is no
-# terraform.tfvars any more). `endpoints` is written explicitly rather than
-# relying on AWS_ENDPOINT_URL, so the backend cannot be silently retargeted by an
-# unrelated variable in the shell.
+# Credentials: the s3 backend reads only the AWS-standard pair, but those exist
+# nowhere except inside this repo — the root .envrc (direnv) maps them from the
+# TF_BACKEND_* pair in the chezmoi-managed ~/.config/tfbackend/env (not global,
+# never in git; there is no terraform.tfvars any more). `endpoints` is written
+# explicitly rather than relying on AWS_ENDPOINT_URL, so the backend cannot be
+# silently retargeted by an unrelated variable in the shell.
 terraform {
   backend "s3" {
     bucket = "home-ops-tfstate"

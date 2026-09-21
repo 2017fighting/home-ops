@@ -21,7 +21,9 @@ environment instead. Everything else already has a working default in
 
 ## Run
 
-From an **interactive shell** (the credentials arrive as environment variables):
+From an **interactive shell inside the repo** (PVE creds come from the global
+chezmoi env.d; the R2 state-backend pair is mapped by the repo `.envrc` —
+`direnv allow` on first use):
 
 ```bash
 mise run tf-apply        # git pull --ff-only → clean tree → plan gate → confirm → apply (+ snapshot)

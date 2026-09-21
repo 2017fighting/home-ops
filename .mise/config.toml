@@ -53,7 +53,14 @@ want=$(mise current terraform | sed 's/^v//')
 got=$(terraform version | head -1 | awk '{print $2}' | sed 's/^v//')
 [ "$want" = "$got" ] || die "terraform $got but mise pins $want — run 'mise install'"
 
-for v in AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY PROXMOX_VE_ENDPOINT PROXMOX_VE_API_TOKEN PROXMOX_VE_INSECURE; do
+# R2 backend pair: mapped by the repo's root .envrc (direnv) from the
+# chezmoi-managed ~/.config/tfbackend/env (ADR-0011). Its presence proves
+# direnv is loaded in this shell, i.e. actually inside a checkout.
+for v in AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY; do
+  [ -n "${!v:-}" ] || die "$v is unset — cd into the repo and 'direnv allow' (mapped via .envrc, ADR-0011)"
+done
+# PVE provider trio: still global, chezmoi env.d, interactive shell only.
+for v in PROXMOX_VE_ENDPOINT PROXMOX_VE_API_TOKEN PROXMOX_VE_INSECURE; do
   [ -n "${!v:-}" ] || die "$v is unset — run this from an interactive shell (chezmoi env.d)"
 done
 
