@@ -127,7 +127,7 @@ data:
         "allow_headers": ["*"]
       },
       "s3": {
-        "enable": false,
+        "enable": true,
         "port": 5246,
         "ssl": false
       },
