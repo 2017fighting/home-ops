@@ -75,7 +75,7 @@ spec:
               - name: HTTP_PORT # image default is 80; see header
                 value: "8080"
               - name: CHUNK_SIZE # KB per randomBytes() — 64 leaves headroom against the CPU bound; re-measured after first deploy
-                value: "64"
+                value: "256"
               - name: DEFAULT_SIZE # MB when ?size= is omitted — 1 GB ≈ 4 s at the 260 MB/s baseline
                 value: "1024"
             probes:
