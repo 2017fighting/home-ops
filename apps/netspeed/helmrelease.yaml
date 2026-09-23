@@ -1,0 +1,113 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/bjw-s-labs/helm-charts/main/charts/other/app-template/schemas/helmrelease-helm-v2.schema.json
+# netspeed — raw HTTP download stream (ravshansbox/speed-test) for LAN bandwidth
+# measurement. Deliberately RUNTIME-ONLY: repository + digest, NO tag. The upstream
+# publishes exactly ONE tag (`latest`, last pushed 2025-10-26) and no releases, so
+# there is nothing version-shaped to track; writing `tag: latest` would let Harbor
+# hand back a different image at pull time (immich was bitten by exactly that —
+# a stale `release` served from the Harbor proxy → crashloop) while the image string
+# in git still read the same. `repository@digest` has no movable part at all.
+# Renovate sees no mutable tag here — refreshing the digest is a hand edit:
+#   crane digest harbor.example.com:8443/dockerio/ravshansbox/speed-test:latest
+# (the Harbor-prefixed form above resolves through the dockerio proxy cache; the
+#  index digest is architecture-independent — amd64 + arm64 + 2 attestations).
+#
+# Coexists on purpose with the librespeed instance at speedtest.example.com: measured
+# from the LAN through Traefik, librespeed tops out at ~260 MB/s (~2 Gbit/s), which
+# is the baseline this app is A/B'd against — same link, two generators (PHP script
+# vs raw crypto.randomBytes stream).
+#
+# NO SSO, NO ConfigMap, NO persistence, NO DB. The three env vars are inline on
+# purpose (the speedtest precedent — two env vars inline): they are behavioural
+# knobs of the benchmark, not shared config, and inline env changes roll the pod via
+# the helm upgrade itself, so the reloader annotation below is convention only here.
+# HTTP_PORT=8080 rather than the image default 80: the image runs as ROOT (no USER
+# in its Dockerfile), so it could bind 80 — but nothing here wants to exercise a
+# privileged port, and 8080 keeps the container unprivileged-capable if that changes.
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: netspeed
+  namespace: netspeed
+spec:
+  releaseName: netspeed # so app-template names the sole service `netspeed` (HTTPRoute backendRef)
+  interval: 30m
+  targetNamespace: netspeed
+  chartRef: # the ONE fleet-wide source; version pinned in infrastructure/sources/app-template.yaml
+    kind: OCIRepository
+    name: app-template
+    namespace: flux-system
+  # Workload Profile — scheduling values rendered from the registry row
+  # (app-registry ResourceSet, clusters/home/app-registry.yaml).
+  valuesFrom:
+    - kind: ConfigMap
+      name: netspeed-workload-profile
+      valuesKey: values.yaml
+  values:
+    controllers:
+      main:
+        annotations:
+          reloader.stakater.com/auto: "true"
+        containers:
+          app:
+            image:
+              repository: ravshansbox/speed-test # Harbor dockerio proxy via Kyverno rewrite
+              digest: sha256:6dacfc0644349270f4676d2043367c8867fdc41bb448277c76726c0eeeb4bfd5
+              pullPolicy: IfNotPresent # `latest` never rededupes a tag-created pod; a digest-created one has no tag to rededupe — this is the plain default
+            resources:
+              # NO CPU LIMIT on purpose: this app IS the load generator, so a CFS
+              # throttle would measure the quota instead of the link and quietly
+              # mis-attribute the ceiling. Memory is a real cap — it streams 64 KB
+              # chunks and never buffers a whole `size`, so the RSS stays at node
+              # baseline. Request 100m is scheduling weight only, not a ceiling.
+              requests:
+                cpu: 100m
+                memory: 32Mi
+              limits:
+                memory: 512Mi
+            env:
+              - name: HTTP_PORT # image default is 80; see header
+                value: "8080"
+              - name: CHUNK_SIZE # KB per randomBytes() — 64 leaves headroom against the CPU bound; re-measured after first deploy
+                value: "64"
+              - name: DEFAULT_SIZE # MB when ?size= is omitted — 1 GB ≈ 4 s at the 260 MB/s baseline
+                value: "1024"
+            probes:
+              # /health is the app's only other route (plain "Status: OK", no
+              # stream touched). Liveness is OFF: a pod saturated by its own
+              # benchmark is the expected state, and a liveness timeout that
+              # restarts it would corrupt the very measurement. A dead Node
+              # process exits and the container restarts on its own.
+              startup:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /health
+                    port: &port 8080
+                  failureThreshold: 30
+                  periodSeconds: 5
+              readiness:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /health
+                    port: *port
+                  periodSeconds: 10
+    service:
+      main:
+        controller: main
+        annotations:
+          # Hidden like speedtest: these cards link to the app URL, and opening a
+          # bare download endpoint in a browser silently starts pulling 1 GB.
+          glance/name: NetSpeed
+          glance/icon: di:speedometer
+          glance/url: https://netspeed.example.com
+          glance/same-tab: "true"
+          glance/description: Raw LAN download stream
+          glance/hide: "true"
+        ports:
+          http:
+            port: 8080
+            protocol: TCP

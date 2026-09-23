@@ -1,0 +1,17 @@
+---
+# First-deploy registry render race (add-app skill, "Common mistakes"): the
+# netspeed-workload-profile ConfigMap renders into a namespace that only the
+# netspeed Kustomization creates — and that Kustomization is rendered in the
+# SAME app-registry pass, so the operator aborts the whole apply with
+# namespaces "netspeed" not found (the rendered Kustomization is not created at
+# all). This bridge lets root-sync's synthetic kustomization create the
+# namespace first, then `flux reconcile resourceset app-registry -n flux-system
+# --force` completes the pass. DELETE THIS FILE once `kubectl -n netspeed get
+# pods` is healthy — root-sync prune spares the live namespace via its
+# prune-disabled label. Precedent: ruview-ns-bridge.yaml (2026-09-19).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: netspeed
+  labels:
+    kustomize.toolkit.fluxcd.io/prune: disabled

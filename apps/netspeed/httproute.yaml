@@ -1,0 +1,24 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/gateway.networking.k8s.io/httproute_v1.json
+# LAN-only by design: an HTTPRoute makes the name resolve from the Cluster DNS
+# (192.168.9.68) to the Edge VIP (192.168.9.64) — and nothing else. There is no
+# matching route on the tunnel's public Caddy, so the same name 404s from the
+# internet (verified 2026-09-23: an unrouted *.example.com name answers
+# `HTTP/2 404 / via: 2.0 Caddy`). Publishing an arbitrary-size stream endpoint is
+# a decision to take on its own, never as a side effect of adding an app.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: netspeed
+  namespace: netspeed
+spec:
+  hostnames:
+    - netspeed.example.com
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /
+      backendRefs:
+        - name: netspeed
+          port: 8080
