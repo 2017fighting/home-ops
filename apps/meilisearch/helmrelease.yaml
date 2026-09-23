@@ -33,7 +33,7 @@ spec:
           app:
             image:
               repository: getmeili/meilisearch
-              tag: "v1.53.2"
+              tag: "v1.54.0"
               pullPolicy: IfNotPresent
             env:
               - name: MEILI_MASTER_KEY
@@ -42,6 +42,20 @@ spec:
                     name: meilisearch-secret
                     key: master_key
               - name: MEILI_NO_ANALYTICS
+                value: "true"
+              # Dumpless upgrade (`--upgrade-db`): the on-disk DB format is tied
+              # to the binary version, so v1.54.0 refuses to open a v1.53.2
+              # `data.ms` (fails to start, `VersionMismatch`) — there is no
+              # "delete the index and let karakeep reindex" soft path. With this
+              # set, startup migrates the DB in place and rewrites
+              # `data.ms/VERSION`. Idempotent once migrated (a re-run just
+              # enqueues another no-op upgradeDatabase task); the migration is
+              # NOT rollback-proof (a v1.53.2 binary cannot reopen a migrated
+              # DB), hence the pre-upgrade snapshot in the runbook below.
+              # KEEP ON FUTURE BUMPS: it makes a Renovate minor/major merge a
+              # self-migrating deploy instead of a CrashLoop. Remove it to force
+              # a deliberate human window (the tf-apply / talos gate style).
+              - name: MEILI_UPGRADE_DB
                 value: "true"
             resources:
               requests:
