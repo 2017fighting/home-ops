@@ -42,7 +42,7 @@ spec:
           app:
             image:
               repository: ghcr.io/autobrr/qui # Harbor ghcr proxy via Kyverno rewrite
-              tag: "v1.29.0"
+              tag: "v1.30.0"
               pullPolicy: IfNotPresent
             resources:
               requests:
