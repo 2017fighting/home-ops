@@ -1,16 +1,22 @@
 ---
 # yaml-language-server: $schema=https://raw.githubusercontent.com/bjw-s-labs/helm-charts/main/charts/other/app-template/schemas/helmrelease-helm-v2.schema.json
 # netspeed — raw HTTP download stream (ravshansbox/speed-test) for LAN bandwidth
-# measurement. Deliberately RUNTIME-ONLY: repository + digest, NO tag. The upstream
-# publishes exactly ONE tag (`latest`, last pushed 2025-10-26) and no releases, so
-# there is nothing version-shaped to track; writing `tag: latest` would let Harbor
-# hand back a different image at pull time (immich was bitten by exactly that —
-# a stale `release` served from the Harbor proxy → crashloop) while the image string
-# in git still read the same. `repository@digest` has no movable part at all.
-# Renovate sees no mutable tag here — refreshing the digest is a hand edit:
+# measurement. Deliberately DIGEST-PINNED: the digest rides inside `tag` as
+# `<tag>@<digest>` (immich precedent) so the pull resolves by digest and nothing
+# movable is left in the image string. The upstream publishes exactly ONE tag
+# (`latest`, last pushed 2025-10-26) and no releases, so there is no version-shaped
+# thing to track; writing a bare `tag: latest` would let Harbor hand back a different
+# image at pull time (immich was bitten by exactly that — a stale `release` served
+# from the Harbor proxy → crashloop) while the string in git still read the same.
+# The trailing `latest` documents which upstream tag the digest was observed at —
+# it is not what gets pulled. NOT written as a separate `digest:` key: app-template's
+# image schema is `additionalProperties: false` (repository/tag/pullPolicy only), so
+# helm install fails schema validation — the first attempt did exactly that, and
+# `tag` is the one slot that accepts it. Renovate sees no mutable tag here —
+# refreshing the digest is a hand edit:
 #   crane digest harbor.example.com:8443/dockerio/ravshansbox/speed-test:latest
-# (the Harbor-prefixed form above resolves through the dockerio proxy cache; the
-#  index digest is architecture-independent — amd64 + arm64 + 2 attestations).
+# (the Harbor-prefixed form resolves through the dockerio proxy cache; the index
+#  digest is architecture-independent — amd64 + arm64 + 2 attestations).
 #
 # Coexists on purpose with the librespeed instance at speedtest.example.com: measured
 # from the LAN through Traefik, librespeed tops out at ~260 MB/s (~2 Gbit/s), which
@@ -52,7 +58,7 @@ spec:
           app:
             image:
               repository: ravshansbox/speed-test # Harbor dockerio proxy via Kyverno rewrite
-              digest: sha256:6dacfc0644349270f4676d2043367c8867fdc41bb448277c76726c0eeeb4bfd5
+              tag: "latest@sha256:6dacfc0644349270f4676d2043367c8867fdc41bb448277c76726c0eeeb4bfd5" # pulled by digest; see header
               pullPolicy: IfNotPresent # `latest` never rededupes a tag-created pod; a digest-created one has no tag to rededupe — this is the plain default
             resources:
               # NO CPU LIMIT on purpose: this app IS the load generator, so a CFS
