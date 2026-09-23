@@ -6,6 +6,13 @@
 # both). DB password via the reflector mirror of moviepilot-role-password.
 # Uses iyuu as AUTH_SITE — build after iyuu. Single controller/service → service
 # name is just `moviepilot`.
+#
+# V3 cutover (issue #43): image moves to the independent `moviepilot-v3` line.
+# V3 migrates the DB FORWARD and is one-way — from alembic a8c4e2f6b1d9 (2_2_15)
+# to c8e4a1f7b2d6 (3_0_39) is 43 hops, and V3's media identity / music / event
+# tables do not convert back to V2. Rollback = restore the pre-flip pg_dump.
+# A rolling update cannot put V2 and V3 on the DB at once: app-template defaults
+# every controller to `strategy: Recreate` (confirmed on the live Deployment).
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:
@@ -14,7 +21,7 @@ metadata:
 spec:
   releaseName: moviepilot
   interval: 30m
-  timeout: 15m # outlasts the 10m startup probe (cloak browser cache + first boot)
+  timeout: 20m # outlasts the 15m startup probe (43-hop migration + first-boot kernel install)
   targetNamespace: moviepilot
   install:
     strategy:
@@ -42,9 +49,12 @@ spec:
         containers:
           app:
             image:
-              repository: jxxghp/moviepilot-v2
-              tag: "2.15.6"
-              pullPolicy: Always
+              # Upstream name; kyverno rewrites to the LAN mirror per the Registry
+              # Mirror taxonomy (harbor.example.com:8443/dockerio/...). IfNotPresent
+              # because the tag is pinned — `Always` only re-fetches a mutable tag.
+              repository: jxxghp/moviepilot-v3
+              tag: "3.0.7"
+              pullPolicy: IfNotPresent
             env:
               - name: DB_POSTGRESQL_PASSWORD
                 valueFrom:
@@ -77,8 +87,11 @@ spec:
                 custom: true
                 spec:
                   httpGet:
-                    path: /
-                    port: *port
+                    # V3's own readiness endpoint, straight to uvicorn. nginx has no
+                    # /health location, so a `:3000/` probe only proves nginx serves
+                    # index.html — not that the DB migrated and the app is live.
+                    path: /health/ready
+                    port: &backendPort 3001
                   initialDelaySeconds: 15
                   periodSeconds: 10
               startup:
@@ -86,9 +99,12 @@ spec:
                 custom: true
                 spec:
                   httpGet:
-                    path: /
-                    port: *port
-                  failureThreshold: 60
+                    path: /health/ready
+                    port: *backendPort
+                  # 15 min: the pod serves nothing until BOTH the 43-hop alembic
+                  # migration (2_2_15 -> 3_0_39) and the first-boot CloakBrowser
+                  # kernel install have finished.
+                  failureThreshold: 90
                   periodSeconds: 10
     service:
       main:
@@ -112,13 +128,18 @@ spec:
         globalMounts:
           - path: /config
       cloakbrowser:
-        # Cloak Browser kernel cache (replaces Playwright)
+        # Cloak Browser kernel cache (replaces Playwright). Kept on its own PVC —
+        # ~700MB does not belong on the 1Gi config volume — but remounted at V3's
+        # native cache path. V3's browser.sh prefers /config/.browser/cloakbrowser
+        # and only falls back to $HOME/.cloakbrowser (our old mount) as a
+        # "pre-release V3 compatible cache"; mounting at the native path avoids
+        # depending on that fallback. Costs one fresh kernel download.
         type: persistentVolumeClaim
         accessMode: ReadWriteOnce
         storageClass: truenas-nfs-retain
         size: 2Gi
         globalMounts:
-          - path: /moviepilot/.cloakbrowser
+          - path: /config/.browser
       media:
         type: custom
         volumeSpec:

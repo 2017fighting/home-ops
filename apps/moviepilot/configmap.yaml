@@ -2,6 +2,11 @@
 # yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/configmap-v1.json
 # moviepilot non-secret env. Secret values (API_TOKEN, IYUU_SIGN, GITHUB_TOKEN)
 # live in moviepilot-secret.sops.yaml, pulled via envFrom in the HelmRelease.
+#
+# Keys here WIN over /config/app.env: docker/entrypoint.sh resolves each variable
+# as process env -> app.env -> built-in default, so an injected value outranks the
+# one V3 itself writes back. The trade-off is that any key set here becomes
+# UI-immutable (editing it in the web UI writes app.env, which then loses).
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -13,6 +18,16 @@ data:
   PUID: "1000"
   PGID: "1500"
   UMASK: "22"
+  # In-image updater stays OFF: this deployment is upgraded by changing the pinned
+  # image tag, never by the container rewriting itself.
+  MOVIEPILOT_AUTO_UPDATE: "false"
+  # V3 replaced Playwright with CloakBrowser; pin the emulation so a stale value in
+  # /config/app.env cannot select the wrong (or an unsupported) engine.
+  BROWSER_EMULATION: cloakbrowser
+  # V3 takes its own pg_dump before running a migration. Defensive depth, NOT the
+  # rollback artifact: the real one is the off-cluster pg_dump taken before the flip
+  # (the cnpg ScheduledBackup is suspended cluster-wide — see issue #44).
+  DB_BACKUP_ENABLE: "true"
   SUPERUSER: admin
   AUTH_SITE: iyuu
   SUBSCRIBE_STATISTIC_SHARE: "true"
