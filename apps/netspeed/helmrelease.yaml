@@ -27,6 +27,21 @@
 # purpose (the speedtest precedent — two env vars inline): they are behavioural
 # knobs of the benchmark, not shared config, and inline env changes roll the pod via
 # the helm upgrade itself, so the reloader annotation below is convention only here.
+#
+# CHUNK_SIZE=2048 is MEASURED, not upstream default (64). The image calls
+# `crypto.randomBytes()` synchronously per chunk on a single-threaded Node, so
+# chunk count is the throughput ceiling long before the network is: benchmarks run
+# INSIDE a netspeed pod over loopback (network removed, 4 concurrent streams,
+# 200 MB each) gave 64 KB → 350 MB/s, 256 KB → 430, 1024 KB → 450-614,
+# 2048 KB → 663, 4096 KB → 682. Same pod, same process, only the env var changed.
+# The whole-fleet alternative would be a larger chunk than the process can ever
+# move, but 4096 buys ~3% over 2048 while quadrupling per-request RAM and the
+# first-byte stall. Effect on the real path (through Traefik, from a LAN client)
+# was +15% aggregate at 4 streams (476 → 548 MB/s) — the remaining gap to
+# librespeed (~776 MB/s, PHP workers in parallel, i.e. one process per stream) is
+# this app's single-threaded design, NOT the LAN. Read results accordingly: this
+# app measures a link for ONE stream well, and its own aggregate is a floor.
+#
 # HTTP_PORT=8080 rather than the image default 80: the image runs as ROOT (no USER
 # in its Dockerfile), so it could bind 80 — but nothing here wants to exercise a
 # privileged port, and 8080 keeps the container unprivileged-capable if that changes.
@@ -74,8 +89,8 @@ spec:
             env:
               - name: HTTP_PORT # image default is 80; see header
                 value: "8080"
-              - name: CHUNK_SIZE # KB per randomBytes() — 64 leaves headroom against the CPU bound; re-measured after first deploy
-                value: "256"
+              - name: CHUNK_SIZE # KB per randomBytes() — measured, not guessed: see header
+                value: "2048"
               - name: DEFAULT_SIZE # MB when ?size= is omitted — 1 GB ≈ 4 s at the 260 MB/s baseline
                 value: "1024"
             probes:
