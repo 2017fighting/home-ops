@@ -98,9 +98,26 @@ The env var is the whole point: a tag-only bump is a guaranteed `CrashLoopBackOf
 
 - [x] Snapshot taken (Task 1)
 - [x] Branch `chore/meili-1-54-upgrade`; tag + env in one commit
-- [ ] Merge to `main`; Flux reconciles within 30m (or force it)
+- [x] Merged to `main` as PR #42 (`ce4ec6f`); Flux reconciled the KS to that revision
+
+> The Renovate `all minor/patch` PR (#41) also carries a `v1.53.2 → v1.54.0` line for this file. It is now stale — drop it (or let the next Renovate run rebase it away) rather than merging a tag-only change on top.
 
 ## Task 3 — Verify (and the only rollback that exists)
+
+**Executed 2026-09-23, all green:**
+
+| Check | Result |
+| --- | --- |
+| Rollout | `deployment "meilisearch" successfully rolled out` (image `v1.54.0`) |
+| `upgradeDatabase` task | `succeeded`, `v1.53.2 → v1.54.0`, duration 0.47s |
+| `data.ms/VERSION` | `1.54.0` |
+| `/version` | `pkgVersion 1.54.0` |
+| Counts | 18 bookmarks + 18 vectors, 18 embeddings — unchanged |
+| `/stats` | indexes and field distributions intact |
+| HR / KS | both `Ready`; pod `0` restarts |
+| karakeep | 0 restarts, no search errors in logs |
+
+End-to-end through karakeep's own `meilisearch` 0.58.0 client against the live cluster (11/11 pass): full-text, keyword, sort, `!=`, `IN`, vector/hybrid search, search + vector settings, live **add → search → delete** round-trips on both indexes, `health`. The top vector score came back `0.5242384` — identical to the pre-flight measurement, confirming the index migrated rather than rebuilt.
 
 ```bash
 flux reconcile kustomization meilisearch --with-source
