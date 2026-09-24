@@ -1,6 +1,13 @@
 # Database backups: the scheduled snapshot is dead, so recovery is a manual `pg_dump` before irreversible migrations
 
-Status: Accepted (2026-09-23)
+Status: Superseded by ADR-0013 (2026-09-24).
+
+> **This ADR is retained for the record but its conclusions no longer stand.** ADR-0013
+> re-examined the same incident and found that (a) the pause was mostly caused by the
+> instance manager being unreachable, not by the snapshot path, (b) 22 recovery points were
+> destroyed by a file move because of `snapshotOwnerReference: cluster`, and (c) the actual
+> defect was that nothing consumed the freshness metrics CNPG was already exporting. The
+> scheduled backup is un-suspended as of ADR-0013; read that instead.
 
 `ScheduledBackup/pg-cluster-daily` (namespace `database`) has been `suspend: true` since **2026-07-18** — 66 days at the time of writing. It ran as designed from 2026-07-09 to 2026-07-18 (~164 snapshots of `pg-cluster-1`) and was paused once `truenas-csi` VolumeSnapshots of the cluster's PVC began failing with `DeadlineExceeded … stream terminated by RST_STREAM with error code: CANCEL`. The pause was pragmatic and became permanent; nothing has re-enabled it, and no replacement mechanism was stood up. The shared `pg-cluster` therefore carries 13 application databases (440 MB total) with **no recurring backup**.
 
