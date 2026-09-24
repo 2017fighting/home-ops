@@ -8,7 +8,8 @@
 #
 # Answers are derived live from cluster state — no record store, no
 # external-dns, no secrets. The router conditionally forwards example.com and
-# the lancache zones to this VIP; see ADR-0005 for the loop-avoidance rule.
+# the lancache zone (Steam only, see the Corefile's SCOPE note) to this VIP;
+# see ADR-0005 for the loop-avoidance rule.
 #
 # Image ghcr.io/k8s-gateway/k8s_gateway -> Harbor `ghcr` proxy (Kyverno
 # rewrite). Runs as root (scratch image) so it can bind :53 directly.

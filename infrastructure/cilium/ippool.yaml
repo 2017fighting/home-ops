@@ -10,7 +10,7 @@
 #   .65  Service VIP  gitea-ssh           L4 name gitea-ssh.example.com
 #   .66  Service VIP  syncthing-p2p       L4 name syncthing-p2p.example.com
 #                                         published: frps 22000 tcp+udp -> VPS
-#   .67  Service VIP  lancache            the 113 templated lancache zones, no name
+#   .67  Service VIP  lancache            the templated lancache zone (Steam only), no name
 #   .68  Service VIP  dns                 Cluster DNS itself
 #   .69-.79           free
 #

@@ -140,10 +140,11 @@ fi
 
 python3 scripts/lint.py
 
-# The lancache zone list is a regenerated artifact (ADR-0005), so it can silently
-# fall behind uklans/cache-domains — which it did for ~2 weeks. Only run when the
-# upstream clone is present (it is external to this repo); a missing clone
-# prints SKIP and is not a failure.
+# The lancache zone list is a regenerated artifact (ADR-0005) and is scoped to
+# the services this cache actually serves (Steam — see ENABLED_SERVICES in the
+# script), so it can silently fall behind uklans/cache-domains — which it did for
+# ~2 weeks. Only run when the upstream clone is present (it is external to this
+# repo); a missing clone prints SKIP and is not a failure.
 if ! python3 scripts/lancache-zones.py; then
     fails=$((fails + 1))
 fi

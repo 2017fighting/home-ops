@@ -1,6 +1,6 @@
 # Cluster DNS: k8s_gateway CoreDNS serving example.com + lancache zones
 
-Status: Accepted (2026-09-04)
+Status: Accepted (2026-09-04). **Amended 2026-09-21** (the zones ship via the mihomo router profile, plus a second public-only DNS view for the cache container) and **2026-09-24** (scope narrowed to Steam only — see the updates at the end of this file; the "113 zones" framing below is the original, now superseded).
 
 The router's hand-written hosts table (gitea-ssh.example.com → .65, domain:lancache.steamcontent.com → .67, wildcard example.com → .64) is replaced by an in-cluster DNS server on a Cilium L2 LoadBalancer VIP (192.168.9.68) that the router conditionally forwards to. Records are never stored: the `k8s_gateway` CoreDNS plugin derives answers live from cluster state — every HTTPRoute hostname resolves to its parent Gateway's LB (.64), and LoadBalancer Services carrying `coredns.io/hostname` resolve to their own VIP (gitea-ssh → .65). Adding an app is adding its HTTPRoute; deleting it stops the name resolving. The wildcard example.com → .64 catch-all is deliberately dropped: names with no cluster resource now fall through to public resolvers (example.com lives on Cloudflare), so NXDOMAIN means "does not exist" again.
 
@@ -47,3 +47,13 @@ Fixed by giving this component a **public-only second view**: `.:5353` in `confi
 **Encryption, not a different plain-IP.** Repointing at another plain `:53` resolver would not have worked: UDP/53 is intercepted on that path (see the `192.0.2.99` probe), so any plain target inherits the same problem — including a 光猫 that answers `192.168.1.1` for everything. The `:5353` view speaks real DoT (`tls://223.5.5.5`, `tls://120.53.53.53`) to public resolvers, which the interception does not touch. nginx 1.24 cannot do DoT itself (`resolver tls://` is a 1.27.3 feature; the image's own `nginx -t` rejects it), but it accepts `host:port`, so the encryption lives in CoreDNS upstream — the same choice, and the same upstream pair, as the existing `public-upstream` snippet.
 
 **Operational note for future edits to this component: `forceRename: dns` on the main Service must stay.** With a second service defined, app-template appends the identifier whenever `itemCount > 1`, which renames the existing `dns` Service to `dns-main` — that object holds the `.68` VIP, so the rename is a recreate and every LAN DNS client breaks at once. The rendered `dns` Service is byte-identical before and after this change; only the new `dns-resolver` Service and two container ports are added.
+
+## Update (2026-09-24): scope narrowed to Steam — the zone list is now Steam-only
+
+The cache exists to serve **Steam game downloads**, and nothing else was ever asked of it. The 113-zone list was a faithful mirror of `uklans/cache-domains`, but that is a list of *everything lancache can cache*, not of what *this* cache should: every additional zone answers `.67` for another platform's CDN, which pulls that platform's downloads through a cache that exists for Steam — filling a disk and a link that were sized for Steam with traffic nobody opted into.
+
+The zone list is therefore regenerated from the **`steam` service only** (`cache_domains.json` → `steam.txt` = `lancache.steamcontent.com`). Concretely: `scripts/lancache-zones.py` gained `ENABLED_SERVICES = {"steam"}` (the one curated choice; the list stays regenerated), `configmap-corefile.yaml`'s zone label is now that single name, and `mihomo-headless-worker/src/data.ts`'s `lancacheZones` payload is `+.lancache.steamcontent.com` alone. The `+.`-prefix rule above is unchanged and still load-bearing: the real traffic is subdomains (`*.steamcontent.com`), which a bare entry would not match.
+
+Widening back out is a deliberate scope change, not a regen: edit `ENABLED_SERVICES`, re-run `--write`, and mirror the result into the mihomo ruleset — the two are the same list in two repos, as ADR-0005 already required. The drift check is now scope-aware (`OK: 1 zones match upstream (services: steam)`), so it can no longer quietly re-widen the list behind a "matches upstream" message.
+
+One consequence worth stating plainly: the ADR-0005 framing of "all 113 zones, kept in sync automatically" is retired. This is now **one curated decision plus a generated list**, and the curated part lives in `ENABLED_SERVICES` where a reader will see it.
