@@ -75,7 +75,34 @@ spec:
   backup:
     volumeSnapshot:
       className: truenas-csi
-      snapshotOwnerReference: cluster
+      # `backup`, NOT `cluster` (was `cluster` from 2026-07-10 to 2026-09-24).
+      # This is the difference between a recovery point surviving its cluster and
+      # not. Verified against CNPG 1.30 source: the operator finds snapshots by
+      # LABEL (cnpg.io/cluster, in volumesnapshot/catalog.go), never by ownerRef,
+      # and nothing in the operator deletes Backup or VolumeSnapshot objects — so
+      # ownership decides exactly one thing, and it is the catastrophic one:
+      #   cluster -> every VolumeSnapshot is a descendant of the Cluster, so
+      #              DELETING OR REPLACING the Cluster garbage-collects all of
+      #              them. Not hypothetical: the file was MOVED into this
+      #              directory at 2026-07-10T00:27 +0800 (commit 5f7229e), the
+      #              Cluster CR was recreated with a new uid at
+      #              2026-07-11T13:06:42Z, and 22 snapshots taken in the
+      #              intervening window are gone from BOTH k8s and TrueNAS. The
+      #              `Retain` deletionPolicy did not save them: Retain protects a
+      #              VolumeSnapshotContent from the CSI deletion path, not a ZFS
+      #              snapshot from a recursive dataset delete, and the driver's
+      #              DeleteVolume passes {recursive: true, force: true}.
+      #   backup  -> the snapshot is owned by the operator-created Backup, which
+      #              the ScheduledBackup owns (backupOwnerReference: self), which
+      #              nothing GCs. Deleting the Cluster now leaves the Backups and
+      #              their VolumeSnapshots in place, and a NEW Cluster can be
+      #              bootstrapped from one by name
+      #              (spec.bootstrap.recovery.volumeSnapshots.storage references
+      #              the VolumeSnapshot directly — no Backup/Cluster needed).
+      #              Renaming or moving this file can no longer destroy recovery
+      #              points, which is precisely the bug it caused once.
+      # See docs/adr/0013.
+      snapshotOwnerReference: backup
       online: true
   # Application login roles. The Database CRs (pg-<app>.yaml) create a DB per
   # app with `owner: <app>`; cnpg requires the owner role to pre-exist, so each

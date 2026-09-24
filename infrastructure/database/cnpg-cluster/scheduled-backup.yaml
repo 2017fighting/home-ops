@@ -4,10 +4,39 @@ kind: ScheduledBackup
 metadata:
   name: pg-cluster-daily
   namespace: database
+  annotations:
+    # The snapshot deadline is the ONLY retry budget a volumeSnapshot backup has.
+    # CNPG treats a CSI "deadline exceeded"/"timed out" message as retryable and
+    # re-drives the backup every 10s until this annotation's window elapses
+    # (default: 10 minutes — see GetVolumeSnapshotDeadline in CNPG api/v1).
+    # 20 minutes, i.e. wider than any snapshot we have ever taken (worst observed:
+    # 1024s = 17.1 min on 2026-07-16, which would have been killed by the default
+    # 10m). The backstop is that a failed attempt keeps its operator-created
+    # VolumeSnapshot, and that snapshot keeps completing on TrueNAS even after the
+    # operator gives up — so the data is captured, it is the k8s->CSI handshake
+    # that times out. See docs/adr/0013.
+    cnpg.io/volumeSnapshotDeadline: "20"
 spec:
-  schedule: "0 17 3 * * *" # daily 03:17 — CNPG cron is 6-field (sec min hour dom mon dow); the 5-field form fired hourly
+  schedule: "0 17 3,15 * * *" # twice daily, 03:17 and 15:17 — CNPG cron is 6-field (sec min hour dom mon dow)
   backupOwnerReference: self
+  # Deliberate override of the Cluster default (which is prefer-standby):
+  # pg-cluster has instances: 1, so prefer-standby degrades to the primary
+  # anyway; stating it here makes the single-instance fact explicit and keeps
+  # the ScheduledBackup legible on its own. Asserted behaviourally by the
+  # CNPGOverrideMutation alert (infrastructure/monitoring/vmrule-cnpg-backup.yaml),
+  # which fires if any Backup's spec drifts from this and the Cluster's config.
+  target: primary
   method: volumeSnapshot
-  suspend: true # paused: truenas-csi volumeSnapshot of pg-cluster-1 was timing out (RST_STREAM/CANCEL DeadlineExceeded)
+  online: true
+  onlineConfiguration:
+    immediateCheckpoint: false # don't force a checkpoint at t=0; measure first, tighten only if the cap bites
+    waitForArchive: true
+  # suspend deliberately ABSENT: this line was `suspend: true` from 2026-07-18 to
+  # 2026-09-24 and is the whole of issue #44. A paused ScheduledBackup does not
+  # fail, does not alert, and does not age — nothing in the repo was watching
+  # recovery-point freshness, so the pause read as "healthy" for 68 days. Do not
+  # re-add it by hand; if the path has to be stopped, that is a decision that
+  # needs a ticket, not a one-line edit. The suspended-state alert
+  # (VMRule/cnpg-backup) exists precisely to catch a recurrence.
   cluster:
     name: pg-cluster
