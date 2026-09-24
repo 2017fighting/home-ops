@@ -10,8 +10,10 @@ resources:
   - vmrule-flux.yaml
   - vmrule-volumeattachment.yaml
   - vmrule-pod-stuck.yaml
+  - vmrule-cnpg-backup.yaml
   - httproute.yaml
   - traefik-vmpodscrape.yaml
+  - cnpg-vmpodscrape.yaml
   - vmagent-configsecret-rbac.yaml
 
 components:

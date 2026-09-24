@@ -371,6 +371,85 @@ spec:
                         list: ["True", "False", "Unknown"]
                         labelsFromPath:
                           condition: [type]
+              # CNPG backup policy fields, so VMRule/cnpg-backup can assert that
+              # what the operator actually ran still matches
+              # infrastructure/database/cnpg-cluster/ (docs/adr/0013). Three
+              # separate mechanisms because the source fields differ in type:
+              #   - spec.suspend / spec.online are booleans → Gauge. KSM's
+              #     toFloat64 maps bool (and the strings "true"/"false") to 1/0,
+              #     verified in kube-state-metrics
+              #     pkg/customresourcestate/registry_factory.go.
+              #   - spec.target is an enum string → StateSet, which emits one
+              #     series per list entry with 1 on the match. An UNSET field
+              #     ("") matches no entry and yields 0 everywhere, so
+              #     "unspecified" is legible rather than invisible.
+              #   - snapshotOwnerReference is also an enum string → StateSet.
+              # A path that does not resolve emits no series rather than an error
+              # (verified in the same file), which is why the Backup kind is NOT
+              # configured here: live Backups carry no spec.target/online — those
+              # are resolved at creation from the Cluster/ScheduledBackup — so a
+              # Backup-level policy metric would be absent for every backup taken
+              # before this change and would read as drift that is not drift. NOR is
+              # a per-Backup phase metric configured: "the newest Backup is not
+              # completed" is not expressible in PromQL over KSM series without a
+              # per-object ordering, and the timestamp comparison in
+              # VMRule/cnpg-backup already answers the same question with the one
+              # number that matters. Policy is asserted where it is declared.
+              #
+              # NAMING IS LOAD-BEARING: KSM builds the series as
+              # `kube_customresource_<metric.name>`; the kind is NOT part of the
+              # name, only the customresource_kind label. So the metric name must
+              # carry its own kind prefix — without it, spec_target on
+              # ScheduledBackup and spec_target on Backup collide into one series
+              # and VMRule/cnpg-backup's selectors match nothing at all.
+              # Convention below: <kind>_<field path>. Compare the pre-existing
+              # Flux entries, which can share the bare name status_condition
+              # because they are disambiguated by the customresource_kind label at
+              # query time (FluxSourceNotReady matches kinds by regex).
+              - groupVersionKind:
+                  group: postgresql.cnpg.io
+                  version: v1
+                  kind: ScheduledBackup
+                labelsFromPath:
+                  namespace: [metadata, namespace]
+                  name: [metadata, name]
+                metrics:
+                  - name: scheduledbackup_spec_suspend
+                    help: Whether the ScheduledBackup is suspended (1=suspended, 0=active)
+                    each:
+                      type: Gauge
+                      gauge:
+                        path: [spec, suspend]
+                  - name: scheduledbackup_spec_target
+                    help: Backup target policy declared on the ScheduledBackup
+                    each:
+                      type: StateSet
+                      stateSet:
+                        labelName: target
+                        path: [spec, target]
+                        list: ["primary", "prefer-standby"]
+              - groupVersionKind:
+                  group: postgresql.cnpg.io
+                  version: v1
+                  kind: Cluster
+                labelsFromPath:
+                  namespace: [metadata, namespace]
+                  name: [metadata, name]
+                metrics:
+                  - name: cluster_spec_online
+                    help: Whether volumeSnapshot backups default to online/hot (1=online)
+                    each:
+                      type: Gauge
+                      gauge:
+                        path: [spec, backup, volumeSnapshot, online]
+                  - name: cluster_spec_snapshot_owner
+                    help: The snapshotOwnerReference that decides what a recovery point is owned by
+                    each:
+                      type: StateSet
+                      stateSet:
+                        labelName: owner
+                        path: [spec, backup, volumeSnapshot, snapshotOwnerReference]
+                        list: ["backup", "cluster"]
       rbac:
         extraRules:
           - apiGroups: ["source.toolkit.fluxcd.io"]
@@ -381,6 +460,9 @@ spec:
             verbs: ["list", "watch"]
           - apiGroups: ["helm.toolkit.fluxcd.io"]
             resources: ["helmreleases"]
+            verbs: ["list", "watch"]
+          - apiGroups: ["postgresql.cnpg.io"]
+            resources: ["clusters", "scheduledbackups", "backups"]
             verbs: ["list", "watch"]
       resources:
         requests:

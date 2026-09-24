@@ -1,0 +1,47 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/operator.victoriametrics.com/vmpodscrape_v1beta1.json
+# Scrapes the CNPG instance metrics endpoint (9187/metrics) into VictoriaMetrics.
+#
+# CRITICAL — this file is the actual fix for issue #44, more than any manifest it
+# monitors. The instance manager exposes exactly the signals needed to answer
+# "how old is my newest recovery point?":
+#   cnpg_collector_last_available_backup_timestamp
+#   cnpg_collector_last_failed_backup_timestamp
+#   cnpg_collector_first_recoverability_point
+# (Verified live against pg-cluster-1:9187 — the CNPG docs carry a warning that
+# these are deprecated for plugin-based backups, but they are populated normally
+# for volumeSnapshot, which is what this cluster uses.)
+#
+# The failure behind #44 was not a broken backup path, it was that NOTHING
+# consumed these numbers. This cluster had three VMPodScrapes in total
+# (hath, traefik, smtp-relay) and none in `database`, so a ScheduledBackup could
+# be — and was — suspended for 68 days with no symptom anywhere.
+#
+# Lives in infrastructure/monitoring (not infrastructure/database) because the
+# VMPodScrape CRD is installed by this Kustomization's victoria-metrics-k8s-stack
+# release. Same reasoning and same namespace-scoped selection as
+# traefik-vmpodscrape.yaml: VMPodScrape selects pods in its OWN namespace, so
+# metadata.namespace is `database` (where the CNPG pods are) and vmagent's
+# selectAllByDefault picks it up cluster-wide.
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMPodScrape
+metadata:
+  name: cnpg-pg-cluster
+  namespace: database
+spec:
+  selector:
+    matchLabels:
+      # Set by CNPG on every instance pod (verified live on pg-cluster-1).
+      # The pair matches only pg-cluster's instances, not arbitrary postgres pods.
+      app.kubernetes.io/name: postgresql
+      app.kubernetes.io/instance: pg-cluster
+  podMetricsEndpoints:
+    # Port name, not number: the instance container names 9187 `metrics`, so this
+    # survives a port renumber in a future CNPG release.
+    - port: metrics
+      path: /metrics
+      interval: 60s
+      # The collector queries PostgreSQL live; on this 90%-full pool a slow query
+      # is possible, and a truncated scrape would silently zero the backup
+      # timestamps and false-fire CNPGRecoveryPointStale.
+      scrapeTimeout: 30s
