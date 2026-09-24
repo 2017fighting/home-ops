@@ -99,17 +99,34 @@ spec:
         # Asserted against docs/adr/0013: ScheduledBackup target=primary with
         # suspend unset; Cluster online=true, snapshotOwnerReference=backup.
         #
-        # `count(...) == 0` rather than `absent(...)`: absent() is true only when
-        # NO series matches the selector, so on a multi-series metric (one per
-        # object) it stays silent while SOME objects have drifted — the exact
-        # failure this alert exists to catch. Each clause is an independent
-        # failure, so the alert survives the deletion of any single object.
-        # Deliberately label-free in the summary: the `count(...) == 0` clauses
-        # evaluate to an unlabelled series and the comparison clauses do not, so
-        # a $labels reference would render empty for half the occurrences.
+        # EVERY clause here is one of exactly two shapes, and both were chosen by
+        # querying VMSingle rather than by reasoning about PromQL:
+        #
+        #  `X > 0` where X is a Gauge that KSM omits when the field is unset.
+        #      `spec.suspend` absent is the HEALTHY state, so the drift signal is
+        #      "the field came back", not "the field is missing".
+        #
+        #  `absent(M{...}) or M{...} <cmps> v` for StateSets.
+        #      A StateSet emits one series per enum member, so on a healthy cluster
+        #      `scheduledbackup_spec_target{name=...}` has TWO series
+        #      (target="primary"=1, target="prefer-standby"=0). Two wrong
+        #      formulations were tried and rejected against live data:
+        #        `count(M{...}) == 0`  -> returns an EMPTY vector, not 0, so the
+        #                                 clause can never fire (a silent no-op —
+        #                                 it was in the first version of this file;
+        #                                 caught by querying VMSingle after deploy)
+        #        `M{...} != 1`         -> matches the target="prefer-standby"=0
+        #                                 series and false-fires on a healthy cluster
+        #      `absent(...)` is the correct primitive: silent when the expected
+        #      series exists, 1 when it does not — which covers both "the field
+        #      was unset/reverted" and "the object is gone".
+        #
+        # Deliberately label-free in the summary: the absent() clauses evaluate to
+        # an unlabelled series while the comparisons carry labels, and `or` keeps
+        # both, so $labels would render empty for half the occurrences.
         - alert: CNPGOverrideMutation
           expr: >-
-            count(kube_customresource_scheduledbackup_spec_suspend{name="pg-cluster-daily"}) == 0 or kube_customresource_scheduledbackup_spec_suspend{name="pg-cluster-daily"} > 0 or count(kube_customresource_scheduledbackup_spec_target{name="pg-cluster-daily",target="primary"}) == 0 or count(kube_customresource_cluster_spec_online{name="pg-cluster"}) == 0 or kube_customresource_cluster_spec_online{name="pg-cluster"} < 1 or count(kube_customresource_cluster_spec_snapshot_owner{name="pg-cluster",owner="backup"}) == 0
+            kube_customresource_scheduledbackup_spec_suspend > 0 or absent(kube_customresource_scheduledbackup_spec_target{name="pg-cluster-daily",target="primary"}) or absent(kube_customresource_cluster_spec_online{name="pg-cluster"}) or kube_customresource_cluster_spec_online{name="pg-cluster"} < 1 or absent(kube_customresource_cluster_spec_snapshot_owner{name="pg-cluster",owner="backup"}) or kube_customresource_cluster_spec_snapshot_owner{name="pg-cluster",owner="cluster"} > 0
 
           for: 1h
           labels:
