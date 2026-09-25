@@ -38,6 +38,7 @@ spec:
     - name: moviepilot
     - name: neokikoeru
     - name: qbittorrent-private
+    - name: qui # orphaned-project scan stats torrent files on disk — needs qbittorrent-private's view
   resources:
     - apiVersion: v1
       kind: PersistentVolume

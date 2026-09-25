@@ -1,10 +1,13 @@
 ---
 # yaml-language-server: $schema=https://raw.githubusercontent.com/bjw-s-labs/helm-charts/main/charts/other/app-template/schemas/helmrelease-helm-v2.schema.json
 # qui — fast multi-instance qBittorrent web UI (autobrr/qui; cross-seed search,
-# automations, backups). Talks to clients purely over their API — the managed
+# automations, backups). Talks to clients over their API — the managed
 # qBittorrent is qbittorrent-private (registered in qui's UI at
-# http://qbittorrent-private.qbittorrent-private.svc.cluster.local:8082), so NO
-# hardlink-substrate row and no storage dep: torrent data is never touched.
+# http://qbittorrent-private.qbittorrent-private.svc.cluster.local:8082). Media:
+# hardlink-substrate member (same NFS export as qbittorrent-private) — the
+# orphaned-project scan compares torrent entries against files on disk, which
+# only works when qui sees the identical /media tree. No storage dep needed for
+# that mount: the substrate pair is static (storageClassName "").
 # DB: cnpg pg-qui via QUI__DATABASE_DSN composed from the reflector mirror of
 # qui-role-password (sqlite rejected — qui's WAL mode is unsafe on NFS, and the
 # engine choice is one-way). Image entrypoint honors PUID/PGID with a full-tree
@@ -115,3 +118,15 @@ spec:
         size: 2Gi # config.toml + tracker-icon cache + backups (incl. cached .torrent files)
         globalMounts:
           - path: /config
+      media:
+        # hardlink-substrate pair (clusters/home/hardlink-substrate.yaml); mounted
+        # RWX at /media — same path as qbittorrent-private so torrents' recorded
+        # save paths resolve for the orphaned-project scan.
+        type: custom
+        volumeSpec:
+          persistentVolumeClaim:
+            claimName: media
+        advancedMounts:
+          main:
+            app:
+              - path: /media
