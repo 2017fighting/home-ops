@@ -1,18 +1,60 @@
 ---
-# Flux CD resource health alerts (KSM custom-resource-state series, configured
-# on the kube-state-metrics subchart in helmrelease.yaml). Replaces the retired
-# flux-notifier event pipeline: transient router flakes (the EOF/NXDOMAIN
-# bursts) self-heal in <1m and never trip the for: clauses; sustained failures
-# alert once via alertmanager grouping (group_wait 30s, group_interval 5m,
-# repeat 12h) and email on resolve. Suspended objects report status=Unknown,
-# deliberately not alerted.
+# Flux convergence + source health (ADR-0014). Answers two questions the
+# operator asked for, and stops answering a third that was pure noise:
 #
-# Series shape (learned by scraping KSM post-deploy, not from docs):
+#   1. "a commit landed"        → FluxConverged (one email per revision)
+#   2. "a commit did not land"  → FluxKustomizationNotConverged for: 15m
+#   X  "the router flapped"     → nothing (was: 44 cascaded Kustomizations)
+#
+# THE LOAD-BEARING FACT: kustomize-controller records status.lastAppliedRevision
+# only AFTER apply AND health checks both pass — the "Set last applied revisions"
+# assignment sits after the checkHealth block and its early return
+# (kustomize-controller internal/controller/kustomization_controller.go v1.9.3).
+# So `lastAppliedRevision != source revision` is ONE fact covering "blocked by
+# dependsOn", "controller has not caught up", "build/apply failed" and "health
+# check failed" alike. That is why the success signal can be a plain revision
+# comparison, and why the old Ready=False-on-Kustomization alert is not needed
+# for those cases.
+#
+# WHY NO CASCADE STORM (measured: 7 days of ALERTS history, 2026-09-21..28 — 44
+# Kustomizations fired at once, plus 9 HelmRepository + 5 OCIRepository + 2
+# GitRepository; the 44 `Ready=False` Kustomizations were NOT de-converged, both
+# sides held the same revision, because source-controller keeps serving its last
+# artifact through an outage). Two mechanisms replace that, and neither is an
+# inhibitor — it falls out of the semantics:
+#   - a source outage leaves every Kustomization converged (same revision on both
+#     sides) → flux:kustomization_not_converged stays empty;
+#   - FluxKustomizationNotReady is gated on "not *also* not-converged" AND "its
+#     source is not the one that is down", so each problem produces exactly one
+#     alert instead of two overlapping ones.
+#
+# SERIES SHAPE (learned by scraping KSM post-deploy, not from docs — repeat that
+# verification after any KSM or CRD bump):
 #   kube_customresource_status_condition{condition="Ready",status="True|False|Unknown",
-#     customresource_group="source.toolkit.fluxcd.io", customresource_kind=...,
-#     name=..., namespace=...} — value 1 on the ACTIVE status, 0 on the others
-#   (metav1.Condition statuses are capitalized; a lowercase StateSet list
-#   matches nothing and every series stays 0 = silent blindness).
+#     customresource_kind=...,namespace=...,name=...} — value 1 on the ACTIVE
+#     status, 0 on the others (metav1.Condition statuses are capitalized; a
+#     lowercase StateSet list matches nothing and every series stays 0 = silent
+#     blindness).
+#   kube_customresource_kustomization_status_lastappliedrevision_info{...,revision,source_kind,source_name}
+#   kube_customresource_gitrepository_status_artifact_revision_info{...,revision}
+# The `suspended` label is ABSENT (not "false") when spec.suspend is unset: KSM's
+# addPathLabels skips nil paths, so the filter must be suspended!="true". That
+# filter is load-bearing, not defensive: kustomize-controller returns early on a
+# suspended object WITHOUT touching its conditions (kustomization_controller.go,
+# "Skip reconciliation if the object is suspended" — before any MarkUnknown), so a
+# Kustomization suspended while Ready=False keeps Ready=False and would otherwise
+# alert forever.
+#
+# WHY THE RECORDING RULES AGGREGATE: raw KSM series carry job/instance/pod/
+# container/endpoint/service/prometheus/customresource_group/version. Those enter
+# the alert fingerprint, so a KSM rollout (every Renovate bump of this stack)
+# re-notifies every already-firing alert. `sum by (...)` drops them.
+#
+# SCOPE (ADR-0014): convergence is only evaluated for GitRepository-sourced
+# Kustomizations. A Kustomization on any other source kind is not silently
+# skipped — FluxKustomizationSourceUncovered says so out loud, because a monitor
+# that covers nothing and says nothing is the failure mode this file exists to
+# avoid.
 apiVersion: operator.victoriametrics.com/v1beta1
 kind: VMRule
 metadata:
@@ -22,26 +64,233 @@ spec:
   groups:
     - name: flux
       rules:
-        - alert: FluxSourceNotReady
+        # ── Recording rules ────────────────────────────────────────────
+        # The right-hand side of every comparison below: the revision each
+        # source currently holds, addressed by the same key the Kustomizations
+        # carry (source_kind + source_name). The {revision!=""} filter lives HERE,
+        # not at each use site: a source that has never fetched holds no revision,
+        # and if its series survived with an empty revision label it would match a
+        # Kustomization that has no revision label either (absent == "" for
+        # matching purposes) and the pair would read as CONVERGED — the exact
+        # false-negative this whole file exists to prevent. Enforcing it once, in
+        # the definition, means no future rule can forget it.
+        - record: flux:source_revision_info
           expr: >-
-            kube_customresource_status_condition{condition="Ready",status="False",customresource_kind=~"HelmRepository|GitRepository|OCIRepository|Kustomization"} == 1
+            sum by (namespace, source_name, source_kind, revision) (
+              label_replace(
+                label_replace(
+                  kube_customresource_gitrepository_status_artifact_revision_info{revision!=""},
+                  "source_kind", "$1", "customresource_kind", "(.+)"
+                ),
+                "source_name", "$1", "name", "(.+)"
+              )
+            )
 
+        # Sources whose Ready condition is False — the gate the Kustomization
+        # alerts use, and the alert about the root cause itself. Carrying the same
+        # join keys as the Kustomizations (source_kind + source_name) is what makes
+        # the gate one line instead of a repeated label_replace chain at each use
+        # site; HelmRepository is included because the alert reports on it, and a
+        # Kustomization can never source from one, so including it cannot match.
+        - record: flux:source_not_ready
+          expr: >-
+            label_replace(
+              label_replace(
+                sum by (namespace, name, customresource_kind) (
+                  kube_customresource_status_condition{
+                    condition="Ready",
+                    status="False",
+                    customresource_kind=~"GitRepository|OCIRepository|HelmRepository"
+                  } == 1
+                ),
+                "source_kind", "$1", "customresource_kind", "(.+)"
+              ),
+              "source_name", "$1", "name", "(.+)"
+            )
+
+        # Per-Kustomization applied revision. GitRepository-only by the selector
+        # below; the metric name carries the kind only so KSM cannot collide series
+        # across kinds (see the naming rule in helmrelease.yaml).
+        - record: flux:kustomization_revision_info
+          expr: >-
+            sum by (namespace, name, source_name, source_kind, revision) (
+              kube_customresource_kustomization_status_lastappliedrevision_info{
+                source_kind="GitRepository", suspended!="true"
+              }
+            )
+
+        # Kustomizations whose applied revision is not the one their source holds.
+        # `unless on(source_kind, source_name, revision)` drops the matches; a
+        # Kustomization with no revision label at all (never applied) matches
+        # nothing and is kept — deliberately, because "never converged" is the
+        # strongest form of "not converged". Named so both branches below share it.
+        - record: flux:kustomization_unmatched_revision
+          expr: >-
+            flux:kustomization_revision_info
+              unless on(source_kind, source_name, revision)
+              flux:source_revision_info
+
+        # TWO BRANCHES, because the group_left join below is an INNER join: a
+        # Kustomization whose sourceRef names a GitRepository that does not exist
+        # (or has never fetched, so it holds no revision) matches nothing on the
+        # right and would be silently dropped from this set — a Kustomization that
+        # can never converge, reported as fine. Branch 1 is "source known, revision
+        # attached"; branch 2 re-adds exactly the sourceless remainder. The two are
+        # disjoint (the second requires the absence of the source the first
+        # requires), so there are no duplicate series.
+        #
+        # source_revision rides in a LABEL (operator's choice): it changes on every
+        # push, so each push that fails to land re-fires this alert as a new
+        # instance instead of being absorbed by the previous fingerprint. NOTE the
+        # consequence: because the alert's identity changes, vmalert's `for:`
+        # pending window restarts on every push (it tracks alerts by a hash of the
+        # label set — app/vmalert/rule/alerting.go), so `for:` must stay SHORTER
+        # than the push cadence or a run of pushes starves the alert entirely. 5m
+        # is the ceiling that keeps that window narrow AND is not arbitrary: the
+        # registry templates' reconcile timeout default is 5m, so a Kustomization
+        # that has not converged 5m after a push has already blown its own deadline.
+        - record: flux:kustomization_not_converged
+          expr: >-
+            (
+              flux:kustomization_unmatched_revision
+                * on(source_kind, source_name) group_left(source_revision)
+                label_replace(
+                  flux:source_revision_info, "source_revision", "$1", "revision", "(.+)"
+                )
+            ) or (
+              flux:kustomization_unmatched_revision
+                unless on(source_kind, source_name)
+                flux:source_revision_info
+            )
+
+        # Denominator for "has anything converged at all". Without it, a wedged
+        # KSM (no series) yields an empty not_converged set, and "0 laggards"
+        # would read as success.
+        - record: flux:kustomization_count
+          expr: count(flux:kustomization_revision_info)
+
+        # ── Alerts ─────────────────────────────────────────────────────
+        # Root cause first. Sources only (the recording rule above excludes
+        # Kustomizations, which the old regex did not — that is why the alertname
+        # used to describe something it did not mean).
+        # for: 15m is the anti-blip filter: a failed fetch clears on the next
+        # poll (5m for the repo, 10m for OCI charts), so only a real outage
+        # survives it. Measured: ~60 of the 7-day history's episodes were <15m.
+        - alert: FluxSourceNotReady
+          expr: flux:source_not_ready
+
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Flux source {{ $labels.source_kind }} {{ $labels.namespace }}/{{ $labels.source_name }} not ready"
+            description: >-
+              {{ $labels.source_kind }} {{ $labels.namespace }}/{{ $labels.source_name }} has been Ready=False for 15m: the artifact could not be fetched. This is the root cause of any dependent Kustomization that is also unhappy — dependents are not alerted separately, because a source outage leaves them converged on their last revision rather than de-converged. Check `kubectl -n {{ $labels.namespace }} describe {{ $labels.source_kind }} {{ $labels.source_name }}`.
+
+        # Requirement 2: a commit that has not landed. Mutually exclusive with
+        # FluxKustomizationNotReady by construction. `for: 5m` and not 15m — see the
+        # identity note on the recording rule above.
+        - alert: FluxKustomizationNotConverged
+          expr: flux:kustomization_not_converged
           for: 5m
           labels:
             severity: warning
           annotations:
-            summary: "Flux {{ $labels.customresource_kind }} {{ $labels.namespace }}/{{ $labels.name }} not ready"
+            summary: "Kustomization {{ $labels.namespace }}/{{ $labels.name }} not converged"
             description: >-
-              {{ $labels.customresource_kind }} {{ $labels.namespace }}/{{ $labels.name }} has been Ready=False for 5m. Check `kubectl -n {{ $labels.namespace }} describe {{ $labels.customresource_kind }} {{ $labels.name }}` for the reconcile error.
+              {{ $labels.namespace }}/{{ $labels.name }} has not applied the revision its Git source now holds for 5m. Applied: {{ if $labels.revision }}{{ $labels.revision }}{{ else }}nothing yet{{ end }}; source has {{ if $labels.source_revision }}{{ $labels.source_revision }}{{ else }}no revision at all — the sourceRef may not resolve, so this cannot converge until that is fixed{{ end }}. This covers every way of not getting there — blocked on dependsOn, the controller has not caught up, build/apply/prune failed, or health checks failed — because Flux only records a revision as applied once apply AND health checks both pass. Check `kubectl -n {{ $labels.namespace }} describe kustomization {{ $labels.name }}`.
 
+        # The other half of the partition: converged on the source's revision, but
+        # unhealthy at it. Gated twice — NOT also not-converged (no double alert for
+        # one failure) and the source must not be the thing that is down (no cascade
+        # when the network blips) — plus the suspended filter, which is required
+        # because a Kustomization suspended while Ready=False stays Ready=False
+        # (kustomize-controller never rewrites conditions on suspend).
+        - alert: FluxKustomizationNotReady
+          expr: >-
+            sum by (namespace, name, source_name, source_kind) (
+              kube_customresource_status_condition{
+                customresource_kind="Kustomization",
+                condition="Ready",
+                status="False",
+                suspended!="true"
+              } == 1
+            )
+              unless on(namespace, name)
+              sum by (namespace, name) (flux:kustomization_not_converged)
+              unless on(source_kind, source_name)
+              flux:source_not_ready
+
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Kustomization {{ $labels.namespace }}/{{ $labels.name }} not ready"
+            description: >-
+              {{ $labels.namespace }}/{{ $labels.name }} is Ready=False while converged on its source revision and with its source serving, so this is a failure at the current revision — not a source fetch problem and not a reconciliation lag (both of those are reported by their own alert). Check `kubectl -n {{ $labels.namespace }} describe kustomization {{ $labels.name }}`.
+
+        # Requirement 1: the commit landed. The revision rides in a LABEL, so each
+        # commit is a new alert instance (new fingerprint) and therefore a new
+        # notification, even though the previous instance never resolved — an
+        # alert that means "everything is fine" cannot rely on resolve/re-fire.
+        # severity: none is load-bearing twice over: the alert is not a problem,
+        # and severity=info would make the mixin's InfoInhibitor fire in this
+        # namespace and then inhibit the very alert that caused it, silencing the
+        # notification exactly in the steady state it is meant to report.
+        # The resolve (every new commit) is dropped by the alertmanager route in
+        # vmalertmanager-config; without it every commit mails twice.
+        - alert: FluxConverged
+          expr: >-
+            flux:source_revision_info{source_name="flux-system"}
+              and on() (flux:kustomization_count > 0)
+              and on() ((count(flux:kustomization_not_converged) or vector(0)) == 0)
+
+          labels:
+            severity: none
+          annotations:
+            summary: "Flux converged on {{ $labels.revision }}"
+            description: >-
+              No Kustomization is behind its own source, and GitRepository/flux-system now holds this revision — so this push has landed everywhere it needed to. Each Kustomization is compared against its own sourceRef, so one fed by a different GitRepository contributes to the condition without being expected to carry this revision. Sent once per revision; the matching resolve is suppressed. If this stops arriving, the next push's FluxKustomizationNotConverged is what will say why.
+
+        # Kept from the previous rule set, relaxed to 30m. Measured: this fired once
+        # in 7 days, including through a 10-hour network degradation — HelmReleases
+        # keep their last release state and only flip on a failed release attempt.
+        # It overlaps with the Kustomization alerts (the registry's KSs carry
+        # wait: true, so an unhealthy HelmRelease holds its Kustomization back), but
+        # it is the earlier signal for chart-fetch and values-render failures.
         - alert: FluxHelmReleaseNotReady
           expr: >-
-            kube_customresource_status_condition{condition="Ready",status="False",customresource_kind="HelmRelease"} == 1
+            sum by (namespace, name) (
+              kube_customresource_status_condition{
+                customresource_kind="HelmRelease", condition="Ready", status="False"
+              } == 1
+            )
 
-          for: 10m
+          for: 30m
           labels:
             severity: warning
           annotations:
             summary: "HelmRelease {{ $labels.namespace }}/{{ $labels.name }} not ready"
             description: >-
-              HelmRelease {{ $labels.namespace }}/{{ $labels.name }} has been Ready=False for 10m. Check `kubectl -n {{ $labels.namespace }} describe helmrelease {{ $labels.name }}` — chart fetch or install failure.
+              HelmRelease {{ $labels.namespace }}/{{ $labels.name }} has been Ready=False for 30m. Check `kubectl -n {{ $labels.namespace }} describe helmrelease {{ $labels.name }}` — chart fetch, values rendering, or install/upgrade failure.
+
+        # Coverage, not health: says "the convergence rules above do not apply to
+        # this object", so a future Kustomization on a non-GitRepository source is
+        # a stated blind spot rather than an invisible one. severity: none for the
+        # same InfoInhibitor reason as FluxConverged. 1h, because it never
+        # self-heals — it is cleared by fixing the config or deleting the rule.
+        - alert: FluxKustomizationSourceUncovered
+          expr: >-
+            sum by (namespace, name, source_kind) (
+              kube_customresource_kustomization_status_lastappliedrevision_info{
+                suspended!="true", source_kind!="GitRepository"
+              }
+            )
+
+          for: 1h
+          labels:
+            severity: none
+          annotations:
+            summary: "Kustomization {{ $labels.namespace }}/{{ $labels.name }} is outside convergence monitoring"
+            description: >-
+              {{ $labels.namespace }}/{{ $labels.name }} takes its artifacts from a source of kind "{{ $labels.source_kind }}", and the convergence rules only join GitRepository-sourced Kustomizations (ADR-0014). It is therefore monitored neither as converged nor as lagging. Either add a revision Info metric for that source kind in the kube-state-metrics customResourceState config, or delete the Kustomization.

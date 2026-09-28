@@ -266,10 +266,16 @@ spec:
       enabled: true
       # Flux CR metrics via KSM custom-resource-state (chart renders the config
       # into a ConfigMap, mounts it, and sets --custom-resource-state-config-file).
-      # Emits kube_<crd>_status_condition{condition,status="true|false|unknown"}
-      # per object — the series the FluxSourceNotReady / FluxHelmReleaseNotReady
-      # VMRules alert on. Replaces the flux-notifier event pipeline (retired
-      # 2026-08): alertmanager grouping handles burst/noise suppression.
+      # Two metric families, both the series VMRule/flux alerts on:
+      #   kube_<crd>_status_condition{condition,status="True|False|Unknown"}
+      #   kube_customresource_<kind>_..._info{revision=...} for the *revision*
+      # The revision Info metrics are what make "has this Kustomization converged"
+      # answerable at all: lastAppliedRevision is only recorded after apply AND
+      # health checks pass (kustomize-controller internal/controller/
+      # kustomization_controller.go, "Set last applied revisions" comes after the
+      # checkHealth block), so revision equality is the single fact that covers
+      # "blocked", "not yet reconciled" and "tried and failed" alike. See
+      # ADR-0014. Replaces the flux-notifier event pipeline (retired 2026-08).
       customResourceState:
         enabled: true
         config:
@@ -314,6 +320,21 @@ spec:
                         list: ["True", "False", "Unknown"]
                         labelsFromPath:
                           condition: [type]
+                  # Right-hand side of the convergence comparison. Info (value is
+                  # always 1, the revision rides in a label) because a revision is
+                  # an arbitrary string; a Gauge would strconv.ParseFloat it and
+                  # yield an error. A GitRepository that has never fetched has no
+                  # status.artifact.revision, and KSM SKIPS a label whose path is
+                  # nil (registry_factory.go addPathLabels) rather than writing
+                  # "<nil>" — so the series simply lacks the label, which is the
+                  # correct "nothing to converge to yet".
+                  - name: gitrepository_status_artifact_revision_info
+                    help: Revision of the artifact the GitRepository currently holds
+                    each:
+                      type: Info
+                      info:
+                        labelsFromPath:
+                          revision: [status, artifact, revision]
               - groupVersionKind:
                   group: source.toolkit.fluxcd.io
                   version: v1
@@ -340,6 +361,26 @@ spec:
                 labelsFromPath:
                   namespace: [metadata, namespace]
                   name: [metadata, name]
+                  # The convergence join keys. sourceRef is required on every
+                  # Kustomization, so both are always present — and matching on
+                  # the KS's OWN sourceRef is what keeps gateway-api-crds (sourced
+                  # from GitRepository/gateway-api) from reading as permanently
+                  # not-converged against the flux-system source.
+                  source_name: [spec, sourceRef, name]
+                  source_kind: [spec, sourceRef, kind]
+                  # Absent (not "false") when spec.suspend is unset: addPathLabels
+                  # skips nil paths. So the VMRule's filter must be
+                  # suspended!="true", never suspended=="false". Go %v renders
+                  # the bool as exactly "true"; a suspended Kustomization would
+                  # otherwise read as permanently not-converged, because the
+                  # controller skips it and its revision stops advancing. It is
+                  # ALSO the only thing that keeps a suspended Kustomization out of
+                  # the Ready=False alert: kustomize-controller returns early on
+                  # suspend without rewriting conditions (kustomization_controller.go,
+                  # "Skip reconciliation if the object is suspended", before any
+                  # MarkUnknown), so one suspended while Ready=False keeps that
+                  # condition indefinitely.
+                  suspended: [spec, suspend]
                 metrics:
                   - name: status_condition
                     help: Ready condition status of the Kustomization
@@ -352,6 +393,19 @@ spec:
                         list: ["True", "False", "Unknown"]
                         labelsFromPath:
                           condition: [type]
+                  # Last revision that was successfully applied, i.e. applied AND
+                  # health-checked. Absent until the first successful reconcile,
+                  # which correctly reads as "never converged" rather than as an
+                  # error. Kind-prefixed name per the naming rule documented
+                  # below: KSM does not put the kind in the metric name, only in
+                  # the customresource_kind label.
+                  - name: kustomization_status_lastappliedrevision_info
+                    help: Revision the Kustomization last applied successfully
+                    each:
+                      type: Info
+                      info:
+                        labelsFromPath:
+                          revision: [status, lastAppliedRevision]
               - groupVersionKind:
                   group: helm.toolkit.fluxcd.io
                   version: v2
