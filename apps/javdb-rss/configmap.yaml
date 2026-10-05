@@ -25,7 +25,7 @@ data:
       # The HUMAN surface (the SSO'd hostname), not the address the feeds are
       # fetched from. This value is only the channel's <link>: qbittorrent-private
       # fetches http://javdb-rss.javdb-rss.svc.cluster.local:8080/rss/... instead,
-      # and that split is the whole point of the two surfaces (ADR-0002).
+      # and that split is the whole point of the two surfaces (javdb_rss ADR-0002).
       base_url: "https://javdb-rss.example.com"
     app_api:
       host: "https://jdforrepam.com"
@@ -38,7 +38,7 @@ data:
       # declared TrueNAS snapshot task covers, and the cluster has no generic PVC
       # backup (cnpg's recovery points are the database volume only). Losing it
       # re-selects magnets for ~1/4 of works → new guids → qBittorrent downloads
-      # them again, silently. See ADR-0002.
+      # them again, silently. See javdb_rss ADR-0002.
       pin_file: "/state/pin.json"
       lang: "zh-CN"
       # Empty uses the transport's built-in fixed UUID — a stable identity per

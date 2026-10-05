@@ -6,7 +6,7 @@
 #
 # The machine consumer does NOT come through here: qbittorrent-private fetches
 # http://javdb-rss.javdb-rss.svc.cluster.local:8080/rss/... — the ClusterIP name —
-# so forward-auth can cover the whole hostname without breaking it (ADR-0002).
+# so forward-auth can cover the whole hostname without breaking it (javdb_rss ADR-0002).
 #
 # No parentRefs: the edge identity is owned by the edge-parentref component.
 apiVersion: gateway.networking.k8s.io/v1

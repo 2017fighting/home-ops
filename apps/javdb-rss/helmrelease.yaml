@@ -2,7 +2,7 @@
 # yaml-language-server: $schema=https://raw.githubusercontent.com/bjw-s-labs/helm-charts/main/charts/other/app-template/schemas/helmrelease-helm-v2.schema.json
 # javdb-rss renders the JavDB app's subscriptions as RSS feeds for qBittorrent.
 #
-# TWO SURFACES, deliberately different (ADR-0002):
+# TWO SURFACES, deliberately different (javdb_rss ADR-0002):
 #   · humans   → https://javdb-rss.example.com, behind Edge SSO (authelia). This is
 #                the subscription builder page plus every /rss/* feed.
 #   · machines → http://javdb-rss.javdb-rss.svc.cluster.local:8080/rss/... — the
@@ -37,6 +37,18 @@ spec:
       name: javdb-rss-workload-profile
       valuesKey: values.yaml
   values:
+    # Pod-level identity. runAsUser is what the image already uses; fsGroup is
+    # what makes the freshly provisioned NFS-backed /state writable by that UID
+    # (lldap carries the same pair for the same reason).
+    defaultPodOptions:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
     controllers:
       main:
         # app-template's default strategy is Recreate (verified live on bark and
@@ -70,9 +82,6 @@ spec:
                 drop:
                   - ALL
               readOnlyRootFilesystem: true
-              runAsNonRoot: true
-              seccompProfile:
-                type: RuntimeDefault
             resources:
               requests:
                 cpu: 10m

@@ -118,7 +118,7 @@ spec:
       path: apps/javdb-rss
       profile: proxy
       deps:
-        - name: authelia # Edge SSO on the human surface — the feed consumer is in-cluster (ADR-0002)
+        - name: authelia # Edge SSO on the human surface — the feed consumer is in-cluster (javdb_rss ADR-0002)
         - name: traefik
     - name: karakeep
       path: apps/karakeep
