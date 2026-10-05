@@ -22,11 +22,18 @@ data:
       title: "JavDB RSS"
       description: "由 JavDB 官方 App 私有 API 生成的订阅源"
       language: "zh-CN"
-      # The HUMAN surface (the SSO'd hostname), not the address the feeds are
-      # fetched from. This value is only the channel's <link>: qbittorrent-private
-      # fetches http://javdb-rss.javdb-rss.svc.cluster.local:8080/rss/... instead,
-      # and that split is the whole point of the two surfaces (javdb_rss ADR-0002).
-      base_url: "https://javdb-rss.example.com"
+      # The address this feed calls itself in the channel's <link> — deliberately
+      # the SAME string qbittorrent-private subscribes with, so the feed does not
+      # claim a name its machine consumer cannot resolve.
+      #
+      # Consequence, accepted: clicking that link in a browser dead-ends — a LAN
+      # browser cannot resolve `.svc.cluster.local` (the router's mihomo only
+      # forwards example.com). The human entry point is the SSO'd page, and that is
+      # a bookmark, not this link.
+      #
+      # Nothing but the channel <link> depends on base_url: item links are magnets,
+      # guids are infohashes, and fetching uses whatever URL the client was given.
+      base_url: "http://javdb-rss.javdb-rss.svc.cluster.local:8080"
     app_api:
       host: "https://jdforrepam.com"
       # Empty on purpose: the token arrives as the JAVDB_TOKEN env var from the
