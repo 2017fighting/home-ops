@@ -1,0 +1,22 @@
+---
+# ⚠️ TEMPORARY FILE — first-deploy bridge for the App Registry render race.
+#
+# The `<app>-workload-profile` ConfigMap (rendered by the app-registry ResourceSet)
+# applies into a namespace that only the app's own Kustomization creates — and that
+# Kustomization is rendered in the SAME operator pass. The operator therefore aborts
+# the whole apply with `namespaces "javdb-rss" not found`, and the rendered
+# Kustomization is never created.
+#
+# root-sync's synthetic kustomization picks this file up first, so the operator's
+# next pass finds the namespace and succeeds. Delete this file once javdb-rss is
+# healthy: root-sync prune spares the live namespace through its prune-disabled
+# marker.
+#
+# Do NOT inline this namespace document into app-registry.yaml —
+# scripts/lint.py asserts that file is exactly the one ResourceSet document.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: javdb-rss
+  labels:
+    kustomize.toolkit.fluxcd.io/prune: disabled

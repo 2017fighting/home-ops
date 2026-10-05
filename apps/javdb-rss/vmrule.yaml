@@ -1,0 +1,37 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/operator.victoriametrics.com/vmrule_v1beta1.json
+# The signature constants are this service's only known failure input: they are
+# derived from an access key inside the JavDB app, so an app upgrade or a
+# server-side rotation rejects every upstream request. Retrying and restarting are
+# useless — the remedy is a code change (THIRD_PARTY_NOTICES.md → javdb-cli).
+#
+# ⭐ Alert on `signature_broken == 1`, NOT on `ok == 0`: "never checked yet" is also
+# 0, so ok==0 would page on every restart. The `checked` series is what separates
+# "no evidence yet" from "really broken" — see the javdb_rss ADR-0003.
+#
+# No absent() clause on purpose: if the pod goes away the series disappears and this
+# rule simply stops firing. PodStuckContainerCreating / KubeContainerWaiting / the
+# Flux alerts own "the pod is gone", and this service redeploys with `Recreate`, so
+# an absent() rule here would mostly fire on its own restarts (same trade-off as
+# apps/hath/vmrule.yaml).
+#
+# vmalert has selectAllByDefault and picks this VMRule up automatically; alerts are
+# routed to the `email` receiver (vmalertmanager-config.sops.yaml).
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMRule
+metadata:
+  name: javdb-rss
+  namespace: javdb-rss
+spec:
+  groups:
+    - name: javdb-rss
+      rules:
+        - alert: JavdbRssSignatureBroken
+          expr: javdb_rss_upstream_signature_broken == 1
+          for: 1h
+          labels:
+            severity: warning
+          annotations:
+            summary: "javdb-rss: the upstream signature is no longer accepted"
+            description: >-
+              Every javdb-rss feed is stale: the jdsignature constants no longer work against the upstream ({{ $labels.instance }}). Retrying and restarting are useless — this needs a code change. First check whether javdb-cli has already followed the change (https://github.com/FlanChanXwO/javdb-cli); if not, the reverse-engineering fallback checklist is in the javdb_rss repo (.scratch/javdb-rss/notes/dart-toolchain-probe.md).

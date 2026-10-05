@@ -1,0 +1,18 @@
+---
+# yaml-language-server: $schema=https://json.schemastore.org/kustomization
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - namespace.yaml
+  - configmap.yaml
+  - javdb-rss-secret.sops.yaml
+  - helmrelease.yaml
+  - httproute.yaml
+  - vmpodscrape.yaml
+  - vmrule.yaml
+components:
+  - ../../infrastructure/components/edge-parentref
+# No `namespace:` ever — the kustomize namespace transformer rewrites SOPS
+# metadata before decryption (2026-08-21 incident). Nothing needs it here: Edge
+# SSO is a ResourceSet row (clusters/home/edge-sso.yaml), and the Workload
+# Profile lives on the App Registry row (consumed via valuesFrom).

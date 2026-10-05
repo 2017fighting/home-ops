@@ -1,0 +1,150 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/bjw-s-labs/helm-charts/main/charts/other/app-template/schemas/helmrelease-helm-v2.schema.json
+# javdb-rss renders the JavDB app's subscriptions as RSS feeds for qBittorrent.
+#
+# TWO SURFACES, deliberately different (ADR-0002):
+#   · humans   → https://javdb-rss.example.com, behind Edge SSO (authelia). This is
+#                the subscription builder page plus every /rss/* feed.
+#   · machines → http://javdb-rss.javdb-rss.svc.cluster.local:8080/rss/... — the
+#                ClusterIP name, used by qbittorrent-private. It never crosses the
+#                edge, which is why forward-auth can protect the whole hostname
+#                without breaking the one consumer that cannot authenticate.
+# The service does NO authentication of its own, so the edge is what keeps the
+# collection and the builder page off every other device on the LAN (a new
+# HTTPRoute resolves inside the LAN only — there is no route for it on the
+# tunnel's public Caddy, so the internet still answers 404).
+#
+# Image: ghcr.io/2017fighting/javdb-rss → Harbor `ghcr` proxy (Kyverno rewrite).
+# Pinned to the full-precision tag; Renovate tracks it through the built-in
+# helm-values manager, so the upgrade is a PR with one changed line.
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: javdb-rss
+  namespace: javdb-rss
+spec:
+  releaseName: javdb-rss # app-template names the Service after it (HTTPRoute backendRef)
+  interval: 30m
+  targetNamespace: javdb-rss
+  chartRef:
+    kind: OCIRepository
+    name: app-template
+    namespace: flux-system
+  # Workload Profile — scheduling values rendered from the registry row
+  # (app-registry ResourceSet, clusters/home/app-registry.yaml).
+  valuesFrom:
+    - kind: ConfigMap
+      name: javdb-rss-workload-profile
+      valuesKey: values.yaml
+  values:
+    controllers:
+      main:
+        # app-template's default strategy is Recreate (verified live on bark and
+        # moviepilot), which is load-bearing here: the pin file uses flock for
+        # single-writer semantics, so two pods must never hold it at once.
+        annotations:
+          reloader.stakater.com/auto: "true" # rolling-restart on config/secret change
+        containers:
+          app:
+            image:
+              repository: ghcr.io/2017fighting/javdb-rss
+              tag: "1.0.0"
+              pullPolicy: IfNotPresent # full-precision tag: the content never changes
+            # The image's own CMD is exactly this; written out so the deployment's
+            # config path is visible where the ConfigMap is mounted.
+            args: ["-config", "/config/config.yaml"]
+            envFrom:
+              - secretRef:
+                  name: javdb-rss-secret # JAVDB_TOKEN (the exported phone session)
+            ports:
+              # MUST be declared and named: the readiness/liveness probes and the
+              # VMPodScrape all target `http` by name, and app-template does not
+              # derive containerPorts from the Service (smtp-relay precedent —
+              # without this the scrape pool finds 0 targets, silently).
+              - name: http
+                containerPort: 8080
+                protocol: TCP
+            securityContext: # satisfy the restricted PodSecurity standard
+              allowPrivilegeEscalation: false
+              capabilities:
+                drop:
+                  - ALL
+              readOnlyRootFilesystem: true
+              runAsNonRoot: true
+              seccompProfile:
+                type: RuntimeDefault
+            resources:
+              requests:
+                cpu: 10m
+                memory: 16Mi
+              limits:
+                memory: 128Mi
+            probes:
+              # ⚠️ liveness MUST hit /healthz, never /readyz: the one input known
+              # to fail is the upstream signature, and restarting cannot fix that —
+              # folding upstream state into liveness only buys a restart loop.
+              # No startup probe: the binary serves its first response in
+              # milliseconds (that is why deploy/k8s.yaml has none either).
+              liveness:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /healthz
+                    port: http
+                  initialDelaySeconds: 3
+                  periodSeconds: 30
+                  timeoutSeconds: 5
+                  failureThreshold: 3
+              readiness:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /readyz
+                    port: http
+                  initialDelaySeconds: 3
+                  periodSeconds: 30
+                  timeoutSeconds: 5
+                  failureThreshold: 2
+    persistence:
+      config:
+        type: configMap
+        name: javdb-rss-config
+        globalMounts:
+          - path: /config/config.yaml
+            subPath: config.yaml
+            readOnly: true
+      # ⭐ The pin file — this service's only persistent state.
+      #
+      # A per-app fenio dataset (truenas-nfs-retain), NOT the shared NFS path.
+      # It has NO recovery point: the CSI provisioner puts datasets under
+      # nova/k8s, which neither declared TrueNAS snapshot task covers
+      # (nova/data, nova/important/app), and this cluster has no VolSync/restic
+      # equivalent for app PVCs. Losing pin.json re-selects magnets for ~1/4 of
+      # works, changes their guids, and makes qBittorrent download them again —
+      # with no alert. 64Mi is generous for a few hundred KB.
+      state:
+        type: persistentVolumeClaim
+        accessMode: ReadWriteOnce
+        storageClass: truenas-nfs-retain
+        size: 64Mi
+        globalMounts:
+          - path: /state
+      tmp:
+        type: emptyDir
+        globalMounts:
+          - path: /tmp
+    service:
+      main:
+        controller: main
+        annotations:
+          glance/name: JavDB RSS
+          glance/icon: di:rss
+          glance/url: https://javdb-rss.example.com
+          glance/same-tab: "true"
+          glance/description: JavDB App subscriptions as RSS
+        ports:
+          http:
+            port: 8080
+            protocol: TCP

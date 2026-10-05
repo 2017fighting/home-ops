@@ -35,6 +35,7 @@ spec:
   inputs:
     # SSO membership — alphabetical; one row per namespace carrying a local
     # authelia-forward-auth Middleware
+    - name: javdb-rss
     - name: lanraragi
     - name: mdcng
     - name: syncthing

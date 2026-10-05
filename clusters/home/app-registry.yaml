@@ -114,6 +114,12 @@ spec:
       deps:
         - name: traefik
         - name: qbittorrent-private
+    - name: javdb-rss
+      path: apps/javdb-rss
+      profile: proxy
+      deps:
+        - name: authelia # Edge SSO on the human surface — the feed consumer is in-cluster (ADR-0002)
+        - name: traefik
     - name: karakeep
       path: apps/karakeep
       profile: proxy
