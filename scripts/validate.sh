@@ -16,8 +16,9 @@
 #      layout under master-standalone/), CRDs still from the datree catalog.
 #      Everything 200s once, lands in .kubeconform-cache, and only 404s
 #      (kinds missing from datree) re-hit the network per run.
-#   2. Parallelism. Kustomize renders run in bounded batches (JOBS, default
-#      nproc) into temp files, then ONE kubeconform pass validates them all
+#   2. Parallelism. Kustomize renders run in bounded batches (JOBS, default:
+#      nproc or getconf — see detect_jobs for why not just nproc) into temp
+#      files, then ONE kubeconform pass validates them all
 #      with internal concurrency (-n) — a single process so concurrent cache
 #      writes can't race. Rendered files are named NNN__<root-path>.yaml, so the
 #      sorted output stays deterministic and maps summaries back to roots.
@@ -29,7 +30,28 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 KUBECONFORM="${KUBECONFORM:-kubeconform}"
-JOBS="${JOBS:-$(nproc)}"
+
+# 核数要**便携地**取。原写法是 `JOBS="${JOBS:-$(nproc)}"`，而 nproc 来自 coreutils ——
+# macOS 自带的那份里没有（实测 /bin/bash 3.2.57），于是 `set -e` 直接以 127 退出：
+# 在这类机器上**整条闸门是哑的**（pre-push 只会说 "failed to push some refs"，
+# 看不见真正的原因）。getconf 是 POSIX 的，两边都有；取不到就退回 4
+# —— 一个不会把机器打满的值。
+detect_jobs() {
+    local n=""
+    if command -v nproc >/dev/null 2>&1; then
+        n=$(nproc 2>/dev/null || true)
+    fi
+    if [ -z "$n" ] && command -v getconf >/dev/null 2>&1; then
+        n=$(getconf _NPROCESSORS_ONLN 2>/dev/null || true)
+    fi
+    case "$n" in
+        "" | *[!0-9]*) n=4 ;;
+        *) if [ "$n" -lt 1 ]; then n=4; fi ;;
+    esac
+    printf '%s\n' "$n"
+}
+
+JOBS="${JOBS:-$(detect_jobs)}"
 CACHE="$PWD/.kubeconform-cache"
 mkdir -p "$CACHE"
 command -v kustomize >/dev/null || {
@@ -92,7 +114,11 @@ render_root() { # $1=index $2=k|p (kustomization dir | plain dir) $3=root path
             for f in "$dir"/*.yaml; do printf '  - %s\n' "$(realpath "$f")"; done
         } >"$build_dir/kustomization.yaml"
     fi
-    if ! kustomize build "${extra[@]}" "$build_dir" >"$out" 2>"$out.err"; then
+    # ⚠️ `${extra[@]+"${extra[@]}"}` 不是啰嗦：bash 3.2（macOS 自带）在 `set -u` 下
+    # 把**空数组**的 `"${extra[@]}"` 当成未绑定变量（每个 build root 报一次
+    # "extra[@]: unbound variable"，而结论照旧 —— 噪声掩盖真问题）。
+    # 别“简化”回 `"${extra[@]}"`。
+    if ! kustomize build ${extra[@]+"${extra[@]}"} "$build_dir" >"$out" 2>"$out.err"; then
         rm -f "$out"
         mv "$out.err" "$out.buildfail"
     else
@@ -103,7 +129,7 @@ render_root() { # $1=index $2=k|p (kustomization dir | plain dir) $3=root path
 
 idx=0
 echo ":: rendering ${#roots[@]} build roots on $JOBS workers"
-for r in "${roots[@]}"; do
+for r in ${roots[@]+"${roots[@]}"}; do # 同上：空数组在 bash 3.2 + set -u 下会报错
     render_root "$idx" "${r%%|*}" "${r#*|}" &
     if (( (idx + 1) % JOBS == 0 )); then wait; fi
     idx=$((idx + 1))
