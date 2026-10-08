@@ -33,7 +33,7 @@ spec:
           app:
             image:
               repository: getmeili/meilisearch
-              tag: "v1.54.2"
+              tag: "v1.54.3"
               pullPolicy: IfNotPresent
             env:
               - name: MEILI_MASTER_KEY
