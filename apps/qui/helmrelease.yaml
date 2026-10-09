@@ -44,8 +44,8 @@ spec:
         containers:
           app:
             image:
-              repository: ghcr.io/autobrr/qui # Harbor ghcr proxy via Kyverno rewrite
-              tag: "v1.31.0"
+              repository: ghcr.io/2017fighting/qui # Harbor ghcr proxy via Kyverno rewrite
+              tag: "v1.31.1"
               pullPolicy: IfNotPresent
             resources:
               requests:
