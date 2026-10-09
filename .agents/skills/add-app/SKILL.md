@@ -337,11 +337,11 @@ The row's `deps` are the only hand-written registration facts — a missing dep 
 ## Step 4: Verify
 
 ```bash
-prettier --check apps/<app>                          # repo formatter; --write to fix
+oxfmt --check apps/<app>                             # repo formatter; --write to fix
 kustomize build apps/<app> >/dev/null                # must render cleanly
 # workload-profile valuesFrom present (scheduling itself is rendered
 # cluster-side by the app-registry ResourceSet, not by kustomize):
-python3 -c "import yaml; d=yaml.safe_load(open('apps/<app>/helmrelease.yaml')); assert any(v.get('name')=='<app>-workload-profile' for v in d['spec']['valuesFrom']), 'profile valuesFrom missing'"
+uv run --with pyyaml python -c "import yaml; d=yaml.safe_load(open('apps/<app>/helmrelease.yaml')); assert any(v.get('name')=='<app>-workload-profile' for v in d['spec']['valuesFrom']), 'profile valuesFrom missing'"
 flux build kustomization <app> --path apps/<app>     # if flux CLI available
 sops -d apps/<app>/<app>-secret.sops.yaml >/dev/null # if secrets
 ```

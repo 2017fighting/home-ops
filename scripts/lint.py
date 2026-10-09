@@ -1,4 +1,8 @@
 #!/usr/bin/env python3
+# /// script
+# requires-python = ">=3.11"
+# dependencies = ["pyyaml"]
+# ///
 """Consistency lint: the repo's seams, cross-checked (CONTEXT.md vocabulary).
 
 Checks the invariants that today hold only by convention:
@@ -20,6 +24,8 @@ Checks the invariants that today hold only by convention:
 Exit 0 = repo consistent; 1 = violations listed; 2 = unreadable input.
 Stdlib + PyYAML only — same dependency posture as the add-app skill's verify
 step (kislyuk yq chokes on multi-doc; python yaml is the repo-blessed parser).
+pyyaml itself is declared in the PEP 723 header above: `uv run --script
+scripts/lint.py` (validate.sh does) provisions and caches it — no pip install.
 """
 
 import glob

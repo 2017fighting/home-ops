@@ -23,7 +23,7 @@
 #      writes can't race. Rendered files are named NNN__<root-path>.yaml, so the
 #      sorted output stays deterministic and maps summaries back to roots.
 #
-# Local:   bash scripts/validate.sh            (needs kustomize + kubeconform + pyyaml)
+# Local:   bash scripts/validate.sh            (needs kustomize + kubeconform + uv)
 #          JOBS=1 ... to force serial rendering while debugging
 # Override kubeconform path: KUBECONFORM=/tmp/kubeconform bash scripts/validate.sh
 set -euo pipefail
@@ -64,6 +64,12 @@ command -v "$KUBECONFORM" >/dev/null || {
 }
 command -v python3 >/dev/null || {
     echo "python3 not found in PATH" >&2
+    exit 2
+}
+# lint.py carries its own pyyaml (PEP 723 header); uv resolves + caches it on
+# first run, so unlike python3 there is no manual install step to forget.
+command -v uv >/dev/null || {
+    echo "uv not found in PATH (mise install)" >&2
     exit 2
 }
 
@@ -164,7 +170,7 @@ if [ "${#renders[@]}" -gt 0 ]; then
     fi
 fi
 
-python3 scripts/lint.py
+uv run --script scripts/lint.py
 
 # The lancache zone list is a regenerated artifact (ADR-0005) and is scoped to
 # the services this cache actually serves (Steam — see ENABLED_SERVICES in the

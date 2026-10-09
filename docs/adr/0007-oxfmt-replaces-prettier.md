@@ -17,12 +17,12 @@ The repo's formatter was prettier, run by a 80-line `.githooks/pre-commit` shell
 - **Leading `---` document markers survive** (spot-checked; the yamlfmt-era warning that motivated `.yamlfmt.yaml`'s retirement does not apply).
 - **Markdown is excluded from formatting** (`**/*.md` in ignorePatterns): docs are Chinese prose with hand-broken lines (prettier-era `proseWrap: never`); a line-width reflow would produce permanent diff noise for zero benefit.
 - **`.mise/` is excluded from oxfmt** — `mise fmt` (its own `format-mise` hook job) is authoritative there. One file, one formatter.
-- **`python` needs a one-time `python3 -m pip install --user pyyaml`** for `scripts/lint.py` (mise's venv directive dropped `create_with_packages` support in this version; CI installs its own).
+- **`python` needs a one-time `python3 -m pip install --user pyyaml`** for `scripts/lint.py` (mise's venv directive dropped `create_with_packages` support in this version; CI installs its own). *(Superseded 2026-10-09: pyyaml now rides a PEP 723 inline header in lint.py, run by mise-pinned `uv` — `mise install` is the entire bootstrap, no pip step.)*
 - **kubectl pinned 1.33.x**, matching `terraform/variables.tf` `k8s_version` (skew ±1); the previous client 1.36.4 was +3 minors off. kustomize/kubeconform pinned to CI's `validate.yml` versions for local↔CI parity.
 
 ## Consequences
 
-- Fresh clone bootstrap: `mise install` (tools + `lefthook install` via postinstall hook) + one pip install. No global tool assumptions.
+- Fresh clone bootstrap: `mise install` (tools + `lefthook install` via postinstall hook) + one pip install. No global tool assumptions. *(2026-10-09: the "one pip install" is gone — lint.py's pyyaml is PEP 723-declared and uv-run.)*
 - pre-commit: format (yaml/json/mise) + lint (actionlint/shellcheck/zizmor). pre-push: full `scripts/validate.sh` (kustomize render + kubeconform + consistency lint) — CI's exact test surface, now caught before anything reaches git/Flux. Escape hatch: `LEFTHOOK=0 git push`.
 - Renovate's mise manager now owns tool versions in `.mise/config.toml` (the drift that motivated this ADR can't recur silently).
 - Reverting to prettier means a second repo-wide reformat plus re-verifying SOPS safety for prettier — cheap in words, noisy in diffs; that friction is the lock-in, and it is acceptable.

@@ -24,7 +24,6 @@ There is no build/test step — this is IaC. The useful checks are:
 ```bash
 # Bootstrap the toolchain on a fresh clone (installs tools + lefthook git hooks)
 mise install
-python3 -m pip install --user pyyaml   # one-time, for scripts/lint.py
 
 # Format (oxfmt is the canonical formatter — style migrated from prettier,
 # see docs/adr/0007)
