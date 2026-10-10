@@ -2,10 +2,12 @@
 # Render + schema-validate every kustomization in the repo, then run the
 # consistency lint. This is the repo's test surface (architecture review
 # 2026-08-31, candidate D): kustomize builds exactly what Flux would apply —
-# minus in-cluster SOPS decryption and ResourceSet template expansion, both
-# of which are structure-neutral — and kubeconform checks the rendered
+# minus in-cluster SOPS decryption — and kubeconform checks the rendered
 # objects against Kubernetes core schemas plus the datree CRDs catalog
 # (the same catalog the repo's yaml-language-server $schema comments use).
+#
+# ResourceSet templates (clusters/home/*.yaml) are rendered too — see the
+# "ResourceSet render" section below for why kustomize cannot cover them.
 #
 # Speed (2026-09-09): the original serial per-dir loop took ~50s. Two fixes:
 #   1. Schema sources. kubeconform's built-in 'default' alias points at
@@ -23,13 +25,15 @@
 #      writes can't race. Rendered files are named NNN__<root-path>.yaml, so the
 #      sorted output stays deterministic and maps summaries back to roots.
 #
-# Local:   bash scripts/validate.sh            (needs kustomize + kubeconform + uv)
+# Local:   bash scripts/validate.sh            (needs kustomize + kubeconform + uv
+#                                              + flux-operator)
 #          JOBS=1 ... to force serial rendering while debugging
 # Override kubeconform path: KUBECONFORM=/tmp/kubeconform bash scripts/validate.sh
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 KUBECONFORM="${KUBECONFORM:-kubeconform}"
+FLUX_OPERATOR="${FLUX_OPERATOR:-flux-operator}"
 
 # 核数要**便携地**取。原写法是 `JOBS="${JOBS:-$(nproc)}"`，而 nproc 来自 coreutils ——
 # macOS 自带的那份里没有（实测 /bin/bash 3.2.57），于是 `set -e` 直接以 127 退出：
@@ -70,6 +74,13 @@ command -v python3 >/dev/null || {
 # first run, so unlike python3 there is no manual install step to forget.
 command -v uv >/dev/null || {
     echo "uv not found in PATH (mise install)" >&2
+    exit 2
+}
+# flux-operator renders the ResourceSet templates below. It is NOT the same
+# binary as `flux` — the core CLI has no `operator` subcommand
+# (flux2 2.9.6 `flux build` knows only kustomization + artifact).
+command -v "$FLUX_OPERATOR" >/dev/null || {
+    echo "flux-operator not found (set FLUX_OPERATOR=<path>); mise install provides it" >&2
     exit 2
 }
 
@@ -142,9 +153,48 @@ for r in ${roots[@]+"${roots[@]}"}; do # 同上：空数组在 bash 3.2 + set -u
 done
 wait
 
+# ---------------------------------------------------------------------------
+# ResourceSet render (clusters/home/*.yaml)
+# ---------------------------------------------------------------------------
+# The four ResourceSets are the ONE place where a row of data becomes real
+# objects, and kustomize cannot see inside them: it renders the ResourceSet CR
+# itself, never the `<< ... >>` template. So a bad sprig filter or a missing
+# input field was previously unrepresentable here and first executed in-cluster,
+# where the operator's error is the first anyone hears of it. Rendering the
+# templates offline turns that interface into part of the test surface — the
+# same treatment kustomize output already gets.
+#
+# Offline by construction: `build resourceset` reads the manifest and evaluates
+# the templates in-process (no cluster, no kubeconfig read). It writes to
+# stdout, so each render lands beside the kustomize renders and rides the same
+# kubeconform pass below — schema sources, cache and -n workers included.
+#
+# Inputs are the ResourceSet's OWN `spec.inputs`; the operator runs templates
+# with missingkey=error, so a row that omits a field the template reads fails
+# here exactly as it would in-cluster.
+#
+# This MUST run before the .buildfail scan and the kubeconform pass below, so
+# its failures are reported and its objects validated like any other render.
+# Sequential, not batched: four files is ~40ms total, and it keeps idx
+# monotonic with the sorted kustomize renders.
+shopt -s nullglob
+for rset in clusters/home/*.yaml; do
+    grep -q '^kind: ResourceSet$' "$rset" || continue
+    name="$(basename "$rset" .yaml)"
+    out="$RDIR/$(printf '%03d' "$idx")__rset__${name}.yaml"
+    if ! "$FLUX_OPERATOR" build resourceset -f "$rset" >"$out" 2>"$out.err"; then
+        rm -f "$out"
+        mv "$out.err" "$out.buildfail"
+    else
+        rm -f "$out.err"
+    fi
+    idx=$((idx + 1))
+done
+
 fails=0
 
-# Report render failures (stderr captured above) in root order.
+# Report render failures (stderr captured above) in root order, and attribute
+# each to the renderer that produced it.
 shopt -s nullglob
 for bf in "$RDIR"/*.buildfail; do
     label=${bf##*/}
@@ -152,7 +202,10 @@ for bf in "$RDIR"/*.buildfail; do
     label=${label%.buildfail}
     label=${label%.yaml}
     label=${label//__//}
-    echo ":: $label — kustomize build FAILED" >&2
+    case "$label" in
+        rset/*) echo ":: ${label#rset/} — ResourceSet render FAILED" >&2 ;;
+        *) echo ":: $label — kustomize build FAILED" >&2 ;;
+    esac
     sed 's/^/    /' "$bf" >&2
     fails=$((fails + 1))
 done
