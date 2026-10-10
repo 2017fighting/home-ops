@@ -42,9 +42,10 @@ pre-commit:
       run: >-
         ls .github/workflows/*.yaml .github/workflows/*.yml >/dev/null 2>&1 || exit 0; zizmor --offline . # guard: zizmor exits 3 ("no inputs collected") with zero workflows
 
-# Full local test surface before anything reaches git/CI/Flux — same script
-# CI runs on push (kustomize render + kubeconform + consistency lint).
-# Escape hatch for urgent pushes: LEFTHOOK=0 git push
+# Full local test surface before anything reaches git/CI/Flux — same script the
+# Validate workflow runs on push/PR (.github/workflows/validate.yml), so a local
+# pass and a green CI run mean the same thing. Escape hatch for urgent pushes:
+# LEFTHOOK=0 git push (CI still gates main).
 pre-push:
   commands:
     validate:

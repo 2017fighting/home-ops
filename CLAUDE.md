@@ -25,6 +25,11 @@ There is no build/test step — this is IaC. The useful checks are:
 # Bootstrap the toolchain on a fresh clone (installs tools + lefthook git hooks)
 mise install
 
+# The whole test surface — run this before pushing. Identical to what the
+# Validate workflow runs on push/PR (.github/workflows/validate.yml), and to the
+# pre-push hook, so a local pass and a green CI run mean the same thing.
+bash scripts/validate.sh
+
 # Format (oxfmt is the canonical formatter — style migrated from prettier,
 # see docs/adr/0007)
 oxfmt --check .

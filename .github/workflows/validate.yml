@@ -1,0 +1,81 @@
+---
+# The repo's test surface as a repository property, not a workstation one.
+#
+# History: validate.yml was RETIRED in 31043b7 (2026-09-09) when the pass moved
+# to the lefthook pre-push hook — that commit recorded the cost openly ("Known
+# gap accepted: web edits on GitHub and pushes from hookless machines have no
+# validation gate until Flux reconcile surfaces the failure"). This restores it,
+# so the gap closes for a contributor who never ran `mise install`.
+#
+# The pass runs through `scripts/validate.sh` — the SAME script the pre-push hook
+# runs, so there is one definition of the test surface and no drift between what
+# blocks a local push and what blocks a PR.
+#
+# Tools come from mise (`.mise/config.toml`), NOT from versions re-pinned here.
+# The retired workflow pinned kustomize/kubeconform as env vars because it had no
+# toolchain manager; by the time it was deleted those pins had already drifted
+# from the local ones (5.7.1 vs 5.4.3) — the exact class of drift ADR-0007 exists
+# to remove. One pin file, one source.
+#
+# No cluster access and no secrets: validate.sh renders and schema-validates
+# offline. The lancache drift check SKIPs (exit 0) without the external
+# uklans/cache-domains clone, which CI does not have.
+name: Validate
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# Least privilege: the pass only reads the repository. No write scope is needed
+# for any step, so none is granted.
+permissions:
+  contents: read
+
+# A superseded run tells you nothing: cancel it so a rapid series of pushes does
+# not queue identical work.
+concurrency:
+  group: validate-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      # SHA-pinned, not tag-pinned: a moved tag would silently change what runs
+      # with this repo's token. zizmor enforces this (see the pre-commit hook).
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false # no step here needs git credentials
+
+      # Installs every pinned tool (kustomize, kubeconform, python, uv,
+      # flux-operator, plus the formatters/linters) from .mise/config.toml.
+      # cache: true keys the mise download cache on the tool versions, so a bump
+      # is a cache miss rather than a stale hit.
+      - name: Provision toolchain
+        uses: jdx/mise-action@2d8d4cafcbd33be2ea37d2b6f5ad595363d1f1ca # v5
+        with:
+          cache: true
+
+      # Render + schema-validate + consistency lint, plus the ResourceSet render.
+      # Fails the job on any finding; validate.sh prints which root or check
+      # failed and exits non-zero.
+      - name: Render, validate and lint
+        run: bash scripts/validate.sh
+
+      # ---------------------------------------------------------------- CI-only
+      # Checks that need no local hook and are cheap here. These are deliberately
+      # NOT in validate.sh: the pre-push hook already covers the ones that matter
+      # locally, and CI is the right place for whole-repo sweeps.
+      - name: Formatting (oxfmt)
+        run: oxfmt --check .
+
+      # actionlint and zizmor only inspect workflow files — they are vacuous
+      # without them (both exit 3 on zero inputs, which is why the local hook
+      # guards on file presence). Now that this repo HAS workflows, run them for
+      # real here rather than only on a contributor's commit.
+      - name: Lint workflows (actionlint + zizmor)
+        run: |
+          actionlint
+          zizmor --offline .github/workflows
