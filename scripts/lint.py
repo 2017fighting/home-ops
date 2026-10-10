@@ -26,6 +26,10 @@ Checks the invariants that today hold only by convention:
      referenced by it or marked `# hand-applied` — an unlisted manifest never
      applies and nothing else can see it (walked recursively, stopping at
      nested roots)
+ 11. App namespace protection: every apps/<app>/namespace.yaml carries the
+     prune-disabled LABEL (label, not annotation — the auditable form) and names
+     the app dir — the app IS its namespace, and without the marker a prune cycle
+     may delete it and everything in it
 
 Check 3 compares role names against the DB-side sets (pg-<stem>.yaml /
 role-password-<stem>.sops.yaml), never against app namespaces: role name and
@@ -494,6 +498,81 @@ for kf in sorted(glob.glob(os.path.join(REPO, "**", "kustomization.yaml"), recur
                 f"{rel}: in a build root but not listed in its kustomization resources "
                 f"(so it never applies) — add it, delete it, or mark it `# hand-applied: <why>`",
             )
+
+# ---------------------------------------- 11. app namespace prune protection
+# Every app namespace must carry the prune-disabled marker. The app IS its own
+# namespace, and this marker is what keeps it alive through root-sync prune —
+# without it the namespace is a legitimate GC target, which would take the app's
+# PVCs and secrets with it.
+#
+# The marker is a LABEL on app namespaces. The rendered Kustomizations use an
+# ANNOTATION for the same key, and the split is principled rather than drift: the
+# operator stamps its OWN labels on those Kustomizations
+# (resourceset.fluxcd.controlplane.io/*), so the marker has to ride the annotation
+# there — whereas an app namespace is author-owned, so a label is available. Labels
+# are also the only AUDITABLE form: `kubectl get ns -l
+# kustomize.toolkit.fluxcd.io/prune=disabled` matches 39 namespaces today, and a
+# label selector cannot see annotations at all. Enforcing the label keeps one
+# `kubectl -l` answering "is anything unprotected?".
+#
+# (kustomize-controller itself accepts either — fluxcd/pkg ssa/utils/meta.go
+# AnyInMetadata reads GetLabels() AND GetAnnotations() case-insensitively. So this
+# is a repo-convention check, not a correctness one: an annotated namespace WOULD
+# work, which is exactly why the convention needs asserting rather than assuming.)
+#
+# Scoped to apps/ by design (the ticket asks for app namespaces): the app dir IS
+# the app's namespace, so the mapping is structural. Infrastructure namespaces
+# are excluded — several legitimately lack the marker and are owned by their own
+# kustomization, where the operator's lifecycle (not a prune cycle) is what
+# governs. Sweeping them in would flag namespaces nobody asked about.
+PRUNE_DISABLED_KEY = "kustomize.toolkit.fluxcd.io/prune"
+PRUNE_DISABLED_VALUE = "disabled"
+
+for name, d in sorted(APPS.items()):
+    ns_file = os.path.join(d, "namespace.yaml")
+    # A MISSING manifest is a consistency violation, not an I/O error. Calling
+    # first_doc() on an absent path runs die() -> exit 2, which the docstring
+    # reserves for unreadable input AND which aborts before the report block — so
+    # one missing file would suppress every other finding in the run. (Verified:
+    # removing apps/qui/namespace.yaml exited 2 and printed nothing else.)
+    if not os.path.isfile(ns_file):
+        fail("namespace", f"apps/{name}/namespace.yaml: missing (the app dir IS the namespace)")
+        continue
+    ns_doc = first_doc(ns_file)
+    if not isinstance(ns_doc, dict) or ns_doc.get("kind") != "Namespace":
+        fail(
+            "namespace",
+            f"apps/{name}/namespace.yaml: not a Namespace document (the app dir IS the namespace)",
+        )
+        continue
+    md = ns_doc.get("metadata") or {}
+    # The name must match the directory: CONTEXT.md has the app dir BE the
+    # namespace, so a mismatch means the manifest declares some other namespace
+    # while the app's resources are still emitted into `name`. Verified reachable
+    # and silent — renaming apps/qui's namespace to `totally-different` passed
+    # lint and kustomize both, and would have applied the app into a namespace
+    # nothing creates.
+    if md.get("name") != name:
+        fail(
+            "namespace",
+            f"apps/{name}/namespace.yaml: metadata.name {md.get('name')!r} != the app dir {name!r} "
+            f"(the app dir IS the namespace)",
+        )
+    # Accept the marker under EITHER key because kustomize-controller does: see
+    # the section comment. The repo's own namespaces use labels, so labels are the
+    # convention, but the check reads the outcome rather than the spelling.
+    # Labels only: see the section comment. An annotation would protect too (Flux
+    # accepts both) but would vanish from a label-selector audit, and the repo's
+    # convention is labels for app namespaces.
+    val = (md.get("labels") or {}).get(PRUNE_DISABLED_KEY)
+    if not (isinstance(val, str) and val.lower() == PRUNE_DISABLED_VALUE):
+        fail(
+            "namespace",
+            f"apps/{name}/namespace.yaml: Namespace {name!r} lacks label "
+            f"{PRUNE_DISABLED_KEY}: {PRUNE_DISABLED_VALUE} — without it Flux's pruner "
+            f"may delete the namespace and everything in it. Use a label, not an "
+            f"annotation, so `kubectl get ns -l {PRUNE_DISABLED_KEY}=disabled` sees it",
+        )
 
 # ------------------------------------------------------------------ report
 if FAILURES:
