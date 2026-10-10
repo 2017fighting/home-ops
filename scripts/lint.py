@@ -22,6 +22,10 @@ Checks the invariants that today hold only by convention:
      per-app chart/version blocks
   9. No hand-rolled scheduling under defaultPodOptions (the profile component
      owns nodeSelector/tolerations)
+ 10. Build-root boundary: every manifest in a kustomization root is either
+     referenced by it or marked `# hand-applied` — an unlisted manifest never
+     applies and nothing else can see it (walked recursively, stopping at
+     nested roots)
 
 Check 3 compares role names against the DB-side sets (pg-<stem>.yaml /
 role-password-<stem>.sops.yaml), never against app namespaces: role name and
@@ -372,6 +376,124 @@ for name, d in APPS.items():
                     "scheduling",
                     f"apps/{name}/{base}: hand-rolled defaultPodOptions.{key} — the workload-profile component owns scheduling",
                 )
+
+# ------------------------------------------- 10. build-root file boundaries
+# A build root can contain a manifest its kustomization never lists. Nothing
+# applies that file, and nothing goes red: the validation pass checks what
+# RENDERS, not what exists on disk, so an unlisted manifest is invisible to it.
+# One sat unapplied for hundreds of commits (a one-time data-copy Job whose own
+# header said to delete it once run) — no check could see it.
+#
+# Treat each build root as a module with a boundary: every manifest in it is
+# either referenced by the kustomization, or declares itself hand-applied. The
+# walk is RECURSIVE — a manifest in a subdirectory that has no kustomization of
+# its own is just as unapplied as one at the top level, and just as invisible
+# (verified: an orphan placed in infrastructure/database/<newdir>/ went unflagged
+# while the check was top-level-only). Subdirectories that DO carry a
+# kustomization are build roots in their own right, so the walk stops there and
+# leaves them to their own pass.
+#
+# Root discovery mirrors validate.sh (kustomization.yaml dirs, minus Components).
+# PLAIN dirs (no kustomization.yaml) need no check by construction: Flux
+# synthesizes a kustomization from the directory's YAML files, so every manifest
+# there applies and there is nothing to omit.
+#
+# References are read from the keys that can name a FILE. Explicit rather than a
+# blanket string scan: `patches` holds inline patch bodies (no filename), and a
+# blanket scan would silently start treating some future unrelated string as a
+# file reference. Only `resources`, `configMapGenerator[].files` and
+# `secretGenerator[].files` name files in this repo (verified across all roots).
+#
+# References are matched as PATHS relative to the root, never by basename.
+# `infrastructure/database` references `redis/helmrelease.yaml`, so a basename
+# comparison let an unrelated unlisted top-level `helmrelease.yaml` in that root
+# pass as referenced (verified reachable — that exact file went unflagged before
+# this was fixed). Matching the full relative path means a reference vouches only
+# for the one path it names.
+REFERENCE_KEYS = ("resources",)  # list[str], each a file path
+GENERATOR_KEYS = ("configMapGenerator", "secretGenerator")  # list[{files:[...]}]
+# Marker: a manifest that is deliberately applied by hand, not by Flux. A comment
+# rather than a kustomization field because kustomize REJECTS unknown top-level
+# keys (`unknown field "handApplied"` — verified), so the marker cannot live
+# there. Self-describing and greppable.
+# Case-insensitive: a directive that only works in one casing is a trap, and the
+# marker exists to capture human intent, not to test typography.
+HAND_APPLIED_RE = re.compile(r"^\s*#\s*hand-applied\b", re.M | re.IGNORECASE)
+
+
+def referenced_files(kdoc):
+    """Paths the kustomization references, normalised relative to its own root.
+
+    A reference names a PATH, so it vouches for that path and nothing else.
+    """
+    if not isinstance(kdoc, dict):
+        return set()
+    raw = []
+    for key in REFERENCE_KEYS:
+        for entry in kdoc.get(key) or []:
+            if isinstance(entry, str):
+                raw.append(entry)
+    for key in GENERATOR_KEYS:
+        for gen in kdoc.get(key) or []:
+            if not isinstance(gen, dict):
+                continue
+            for f in gen.get("files") or []:
+                # Kustomize's `files` entry is `[key=]source`: the RIGHT side is the
+                # file, the left is the ConfigMap/Secret key it is stored under.
+                # Verified against kustomize itself — `mykey=realfile.txt` stores
+                # the contents OF realfile.txt under key `mykey`, and the repo's
+                # `traefik-official.json=dashboards/traefik-official.json` only
+                # resolves because the right side is the path. Taking the LEFT side
+                # (as this first did) extracts the key, which both false-positives
+                # (a key rarely matches a file) and false-negatives (a key that
+                # happens to equal some filename vouches for it).
+                # split("=", 1) — a filename may itself contain "=".
+                entry = str(f)
+                raw.append(entry.split("=", 1)[1] if "=" in entry else entry)
+    # `./name` and `name` are the same reference; normpath settles both plus any
+    # redundant separators, so the comparison below is a plain path equality.
+    return {os.path.normpath(str(e).strip().removeprefix("./")) for e in raw}
+
+
+for kf in sorted(glob.glob(os.path.join(REPO, "**", "kustomization.yaml"), recursive=True)):
+    root = os.path.dirname(kf)
+    kdoc = first_doc(kf)
+    # This check now reads EVERY kustomization, so a malformed one reaches it
+    # before any other check would. Report it as a violation rather than dying on
+    # a traceback: the file's contract is exit 1 with a [check] message, and a
+    # crash here would take the whole lint — and the pre-push gate — with it.
+    if not isinstance(kdoc, dict):
+        fail(
+            "root",
+            f"{os.path.relpath(kf, REPO)}: not a mapping (a kustomization must be a "
+            "single YAML document with apiVersion/kind/resources)",
+        )
+        continue
+    # Components are includes, not build roots — kustomize build refuses them
+    # (same exclusion validate.sh makes).
+    if kdoc.get("kind") == "Component":
+        continue
+    refs = referenced_files(kdoc)
+    for dirpath, dirnames, filenames in os.walk(root):
+        # A nested kustomization is a build root of its own: stop here so its tree
+        # is judged by its own pass, not treated as an orphan of this one.
+        if dirpath != root and os.path.isfile(os.path.join(dirpath, "kustomization.yaml")):
+            dirnames[:] = []
+            continue
+        for name in filenames:
+            if name == "kustomization.yaml" or not name.endswith((".yaml", ".yml")):
+                continue
+            path = os.path.join(dirpath, name)
+            if os.path.normpath(os.path.relpath(path, root)) in refs:
+                continue
+            if HAND_APPLIED_RE.search(read_text(path)):
+                continue
+            rel = os.path.relpath(path, REPO)
+            fail(
+                "root",
+                f"{rel}: in a build root but not listed in its kustomization resources "
+                f"(so it never applies) — add it, delete it, or mark it `# hand-applied: <why>`",
+            )
 
 # ------------------------------------------------------------------ report
 if FAILURES:
