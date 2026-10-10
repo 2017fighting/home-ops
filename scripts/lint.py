@@ -10,6 +10,8 @@ Checks the invariants that today hold only by convention:
   1. App Registry rows <-> apps/ dirs                    (1:1, path shape)
   2. Hardlink Substrate rows ⊆ app dirs; media claim => row
   3. Database sets: pg-* <-> role-password-* <-> registry DB deps
+     <-> Cluster spec.managed.roles (the leg no other check can see, and the
+     one whose absence fails only in-cluster: `role "<app>" does not exist`)
   4. deps matrix: route => traefik; GPU => gpu-operator
   5. Workload Profile: exactly one profile component per app
   6. Edge ParentRef contract: httproute.yaml <=> edge-parentref component;
@@ -20,6 +22,11 @@ Checks the invariants that today hold only by convention:
      per-app chart/version blocks
   9. No hand-rolled scheduling under defaultPodOptions (the profile component
      owns nodeSelector/tolerations)
+
+Check 3 compares role names against the DB-side sets (pg-<stem>.yaml /
+role-password-<stem>.sops.yaml), never against app namespaces: role name and
+namespace are allowed to differ — CONTEXT.md Role-Password Mirror documents the
+override pattern, where hapi-hub's namespace holds role `hapi`.
 
 Exit 0 = repo consistent; 1 = violations listed; 2 = unreadable input.
 Stdlib + PyYAML only — same dependency posture as the add-app skill's verify
@@ -166,6 +173,74 @@ for name in sorted(pg_apps - INFRA_DB_APPS - set(DB_STEM_OVERRIDES.values())):
         )
     if "reflector" not in d:
         fail("db", f"pg-{name}.yaml exists but registry row lacks dep reflector")
+
+# The Cluster's managed roles are the third leg of the same fact, and the ONLY
+# one no other check can see. A Database CR names an `owner` role that cnpg will
+# NOT create — the role must pre-exist from `spec.managed.roles` in the Cluster,
+# or the CR fails in-cluster with `role "<app>" does not exist`. That is not
+# hypothetical: it broke multica's first deploy (commit 2f86a0d). Nothing
+# asserted it, so a missing role passed render + kubeconform + this lint and
+# surfaced only in the cluster.
+#
+# Compared on the DB side (role name <-> pg-<stem>.yaml) rather than against app
+# namespaces, deliberately: role name and namespace are allowed to differ
+# (CONTEXT.md Role-Password Mirror documents the override pattern — hapi-hub's
+# namespace holds role `hapi`), so the invariant must not assume they match.
+cluster_doc = first_doc(os.path.join(cnpg_dir, "cluster.yaml"))
+role_list = (cluster_doc.get("spec", {}).get("managed", {}) or {}).get("roles", [])
+# A malformed role entry must fail the lint, not traceback: this file's contract is
+# exit 2 for unreadable input and exit 1 with a named violation for a broken
+# invariant, never a KeyError. Both shapes below were reachable — a role with no
+# `name` raised KeyError, and `passwordSecret: <string>` (the scalar form, which
+# YAML accepts) raised AttributeError on `.get`.
+malformed = [
+    r
+    for r in role_list
+    if not isinstance(r, dict)
+    or not isinstance(r.get("name"), str)
+    or not isinstance(r.get("passwordSecret"), dict)
+    or not isinstance(r["passwordSecret"].get("name"), str)
+]
+if malformed:
+    fail(
+        "db",
+        "Cluster spec.managed.roles entry malformed (each needs name + "
+        f"passwordSecret.name as strings): {[r.get('name') if isinstance(r, dict) else r for r in malformed]}",
+    )
+else:
+    # Only reached when every entry has the shape the checks below walk, so a
+    # malformed file reports ONE violation instead of cascading into a misleading
+    # 'only-pg=<all of them>' on top of it.
+    if len(role_list) != len({r["name"] for r in role_list}):
+        dupes = sorted(
+            n for n in {r["name"] for r in role_list} if [r["name"] for r in role_list].count(n) > 1
+        )
+        fail("db", f"Cluster spec.managed.roles has duplicate role name(s): {dupes}")
+    role_specs = {r["name"]: r["passwordSecret"]["name"] for r in role_list}
+    managed_roles = set(role_specs)
+    if managed_roles != pg_apps:
+        fail(
+            "db",
+            "Cluster spec.managed.roles != pg-* set: "
+            f"only-role={sorted(managed_roles - pg_apps)} only-pg={sorted(pg_apps - managed_roles)}",
+        )
+    # Each role must point at its OWN password Secret, and that Secret must be one
+    # the cluster actually ships. A typo here is invisible at render time and
+    # surfaces as a failed role sync.
+    for role in sorted(managed_roles):
+        declared = role_specs[role]
+        if declared != f"{role}-role-password":
+            fail(
+                "db",
+                f"Cluster role {role!r} declares passwordSecret {declared!r}, "
+                f"expected {role + '-role-password'!r}",
+            )
+        elif role not in rp_apps:
+            fail(
+                "db",
+                f"Cluster role {role!r} declares Secret {declared!r} but no "
+                f"role-password-{role}.sops.yaml exists to create it",
+            )
 
 # ------------------------------------------------------------ 4. infra pivot
 pivot_doc = first_doc(os.path.join(REPO, "clusters/home/infra-pivot.yaml"))
