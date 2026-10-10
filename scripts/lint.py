@@ -624,11 +624,27 @@ for kf in sorted(glob.glob(os.path.join(REPO, "**", "kustomization.yaml"), recur
 # its own kustomization's lifecycle"; that is true of the Kustomization, not of the
 # namespace, which the pruner treats like any other object it once applied.
 PRUNE_DISABLED_KEY = "kustomize.toolkit.fluxcd.io/prune"
+# The operator's OWN prune marker, a different key on a different API group.
+# Two controllers read two keys: kustomize-controller prunes what a Flux
+# Kustomization applied (PRUNE_DISABLED_KEY above), while flux-operator garbage
+# collects what IT owns and filters on this one (verified in the operator source:
+# `PruneAnnotation = <group>/prune`). A namespace rendered BY the operator needs
+# this one to survive the operator's GC — the ownership trap ADR-0013 documents
+# for recovery points, in a different guise.
+OPERATOR_PRUNE_KEY = "fluxcd.controlplane.io/prune"
 PRUNE_DISABLED_VALUE = "disabled"
 
 
 def has_prune_marker(ns_doc) -> bool:
-    """True when a Namespace document disables pruning via the LABEL.
+    """True when a Namespace document carries a prune-disabling LABEL.
+
+    Either key counts, because they protect against different controllers and a
+    namespace may be owned by either: the kustomize key guards against
+    kustomize-controller (anything a Flux Kustomization once applied), the
+    operator key against flux-operator's GC (anything a ResourceSet renders).
+    Both are accepted here so the check tests the OUTCOME — is this namespace
+    protected from what can delete it? — rather than which controller happens to
+    own it. A namespace rendered by the registry carries BOTH.
 
     Labels only, deliberately. kustomize-controller itself accepts a label OR an
     annotation (fluxcd/pkg ssa/utils/meta.go AnyInMetadata reads both), so an
@@ -645,8 +661,10 @@ def has_prune_marker(ns_doc) -> bool:
     labels = md.get("labels")
     if not isinstance(labels, dict):
         return False
-    val = labels.get(PRUNE_DISABLED_KEY)
-    return isinstance(val, str) and val.lower() == PRUNE_DISABLED_VALUE
+    return any(
+        isinstance(labels.get(k), str) and labels[k].lower() == PRUNE_DISABLED_VALUE
+        for k in (PRUNE_DISABLED_KEY, OPERATOR_PRUNE_KEY)
+    )
 
 
 # Every Namespace this repo declares, mapped to the file(s) declaring it.
@@ -669,43 +687,108 @@ for _kf in manifest_files():
                     f"({type(_name).__name__}) — cannot tell which namespace it declares",
                 )
 
+# App namespaces are no longer a file in the app dir: the App Registry renders
+# them, in its own step, so that a first deploy has a namespace to apply the
+# workload-profile ConfigMap into. That is WHY the file is gone — assert the new
+# ownership rather than the old shape, or this check would describe a mechanism
+# the repo no longer uses (the same trap the add-app guidance had).
+#
+# What is asserted HERE is the registry's structure: every app row must render
+# a namespace for its own name, in the step that runs before the profile
+# ConfigMap. NOTE: the declared-namespaces loop below does NOT cover these —
+# PyYAML parses the registry as one ResourceSet document and does not evaluate
+# the Go template inside spec.steps, so no kind: Namespace docs are collected
+# from it (verified: safe_load_all returns exactly one ResourceSet). Their
+# protection is instead asserted HERE, via the template's unconditional marker
+# lines — which is why those literals are load-bearing, not cosmetic.
+pool_doc_registry = first_doc(os.path.join(REPO, "clusters/home/app-registry.yaml"))
+_reg_steps = (pool_doc_registry.get("spec") or {}).get("steps")
+if not isinstance(_reg_steps, list) or not _reg_steps:
+    fail(
+        "namespace",
+        "clusters/home/app-registry.yaml: spec.steps is missing — app namespaces are rendered "
+        "from it, and a flat `resources` list cannot order the namespace before the "
+        "workload-profile ConfigMap that targets it",
+    )
+else:
+    _step_names = [s.get("name") for s in _reg_steps if isinstance(s, dict)]
+    for _required in ("namespace", "workload-profile", "app"):
+        if _required not in _step_names:
+            fail(
+                "namespace",
+                f"clusters/home/app-registry.yaml: no {_required!r} step (found {_step_names}) — "
+                f"the three steps exist so the namespace is created before the ConfigMap that "
+                f"needs it, and before the app's own Kustomization",
+            )
+    _ns_step = next((s for s in _reg_steps if isinstance(s, dict) and s.get("name") == "namespace"), None)
+    if _ns_step is not None:
+        _tpl = _ns_step.get("resourcesTemplate")
+        if not isinstance(_tpl, str):
+            fail(
+                "namespace",
+                "clusters/home/app-registry.yaml: the 'namespace' step must use resourcesTemplate — "
+                "the template owns the mandatory prune labels so a row cannot omit them",
+            )
+        else:
+            # The markers must be UNCONDITIONAL literal lines in the template, not
+            # merged from row data: `merge` is unavailable in metadata.labels
+            # (verified against the pinned operator), so a row-supplied label map
+            # would be the only source and a row that omitted it would render an
+            # unprotected namespace.
+            for _key in (PRUNE_DISABLED_KEY, OPERATOR_PRUNE_KEY):
+                if f"{_key}: {PRUNE_DISABLED_VALUE}" not in _tpl:
+                    fail(
+                        "namespace",
+                        f"clusters/home/app-registry.yaml: the namespace template lacks the literal "
+                        f"`{_key}: {PRUNE_DISABLED_VALUE}` line — both markers are required, and "
+                        f"they must be unconditional so no row can render an unprotected namespace",
+                    )
+    # The rendered Kustomization must carry BOTH prune annotations, or row
+    # removal misbehaves in opposite directions: without the operator key the
+    # operator's GC DELETES it (empirically verified 2026-10-10 — the kustomize
+    # key does not stay the operator's GC) and the KS deletion finalizer prunes
+    # the app's objects, the exact destruction the manual-runbook documents exist
+    # to prevent; without the kustomize key, root-sync-era prune is rearmed.
+    _app_step = next((s for s in _reg_steps if isinstance(s, dict) and s.get("name") == "app"), None)
+    if _app_step is not None:
+        _found_ks = False
+        for _res in _app_step.get("resources") or []:
+            if not (isinstance(_res, dict) and _res.get("kind") == "Kustomization"):
+                continue
+            _found_ks = True
+            _ann = ((_res.get("metadata") or {}).get("annotations")) or {}
+            for _key in (PRUNE_DISABLED_KEY, OPERATOR_PRUNE_KEY):
+                if _ann.get(_key) != PRUNE_DISABLED_VALUE:
+                    fail(
+                        "namespace",
+                        f"clusters/home/app-registry.yaml: the 'app' step's Kustomization lacks "
+                        f"annotation {_key}: {PRUNE_DISABLED_VALUE} — without BOTH, removing a row "
+                        f"either GCs the Kustomization and prunes the app (operator key missing) or "
+                        f"rearms kustomize-controller prune (kustomize key missing)",
+                    )
+        if not _found_ks:
+            fail(
+                "namespace",
+                "clusters/home/app-registry.yaml: the 'app' step renders no Kustomization — every "
+                "row's Kustomization is rendered here, and an empty or reshaped resources list "
+                "would silently stop asserting the prune annotations",
+            )
+
+# A bridge file back in an app dir is the exact regression this layout removed:
+# the registry renders the namespace, so a second declaration in the app build
+# means two owners of one namespace (and, before the registry did it, was the
+# hand-written workaround for the first-deploy race). Verified silent: a bridge
+# file passes kustomize, passes kubeconform, and only the DIFFERENCE between two
+# declarations drifts — nothing else notices.
 for name, d in sorted(APPS.items()):
-    ns_file = os.path.join(d, "namespace.yaml")
-    # A MISSING manifest is a consistency violation, not an I/O error. Calling
-    # first_doc() on an absent path runs die() -> exit 2, which the docstring
-    # reserves for unreadable input AND which aborts before the report block — so
-    # one missing file would suppress every other finding in the run. (Verified:
-    # removing apps/qui/namespace.yaml exited 2 and printed nothing else.)
-    if not os.path.isfile(ns_file):
-        fail("namespace", f"apps/{name}/namespace.yaml: missing (the app dir IS the namespace)")
-        continue
-    ns_doc = first_doc(ns_file)
-    if not isinstance(ns_doc, dict) or ns_doc.get("kind") != "Namespace":
+    _bridge = os.path.join(d, "namespace.yaml")
+    if os.path.isfile(_bridge):
         fail(
             "namespace",
-            f"apps/{name}/namespace.yaml: not a Namespace document (the app dir IS the namespace)",
-        )
-        continue
-    md = ns_doc.get("metadata") or {}
-    # The name must match the directory: CONTEXT.md has the app dir BE the
-    # namespace, so a mismatch means the manifest declares some other namespace
-    # while the app's resources are still emitted into `name`. Verified reachable
-    # and silent — renaming apps/qui's namespace to `totally-different` passed
-    # lint and kustomize both, and would have applied the app into a namespace
-    # nothing creates.
-    if md.get("name") != name:
-        fail(
-            "namespace",
-            f"apps/{name}/namespace.yaml: metadata.name {md.get('name')!r} != the app dir {name!r} "
-            f"(the app dir IS the namespace)",
-        )
-    if not has_prune_marker(ns_doc):
-        fail(
-            "namespace",
-            f"apps/{name}/namespace.yaml: Namespace {name!r} lacks label "
-            f"{PRUNE_DISABLED_KEY}: {PRUNE_DISABLED_VALUE} — without it Flux's pruner "
-            f"may delete the namespace and everything in it. Use a label, not an "
-            f"annotation, so `kubectl get ns -l {PRUNE_DISABLED_KEY}=disabled` sees it",
+            f"apps/{name}/namespace.yaml: bridge file — app namespaces are rendered by the App "
+            f"Registry (clusters/home/app-registry.yaml, 'namespace' step), not declared in the "
+            f"app build. Delete this file and its kustomization.yaml entry; the registry already "
+            f"applies the namespace before this app's Kustomization exists",
         )
 
 # Every OTHER namespace this repo declares must carry the marker too. No directory
@@ -719,14 +802,17 @@ for name, d in sorted(APPS.items()):
 # already covered, so nothing is missed by construction.
 # EVERY declared Namespace document, individually. The first version skipped any
 # name that was also an app, on the assumption that the app loop covered it — but
-# the app loop only reads `apps/<name>/namespace.yaml`, so a SECOND declaration of
-# the same name elsewhere went unchecked (verified: an unlabelled `qui` Namespace
-# dropped into clusters/ passed green). Every declaring file is now judged on its
-# own, and a name declared in two places is reported per file.
+# the app check only read `apps/<name>/namespace.yaml`, so a SECOND declaration
+# of the same name elsewhere went unchecked (verified: an unlabelled `qui`
+# Namespace dropped into clusters/ passed green). Every declaring file is now
+# judged on its own, and a name declared in two places is reported per file.
+# App namespaces themselves live in the registry's template string (invisible
+# here — see the registry-structure check above); the app-dir half of this loop
+# only fires if a bridge file reappears.
 for _ns_name in sorted(declared_namespaces):
     for _src, _doc in declared_namespaces[_ns_name]:
         if _src == os.path.join("apps", _ns_name, "namespace.yaml"):
-            continue  # already checked above, with the stricter name-match rule
+            continue  # already failed above as a bridge file; don't double-report
         if not has_prune_marker(_doc):
             fail(
                 "namespace",

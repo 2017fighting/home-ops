@@ -6,10 +6,11 @@
 #
 # `profile` is the app's Workload Profile (CONTEXT.md) — a UNIVERSAL per-app
 # attribute like deps, hence a row field (subset memberships like media/SSO
-# live in their own ResourceSets). The template renders TWO objects per row:
-# the Flux Kustomization, and a `<app>-workload-profile` ConfigMap in the
-# app's namespace carrying the profile's scheduling values as Helm values —
-# the app HelmRelease consumes it via `valuesFrom` (the components-to-inputs
+# live in their own ResourceSets). The template renders THREE objects per row,
+# in dependency order (`spec.steps`): the app's Namespace, a
+# `<app>-workload-profile` ConfigMap in that namespace carrying the profile's
+# scheduling values as Helm values, and the Flux Kustomization —
+# the app HelmRelease consumes the ConfigMap via `valuesFrom` (the components-to-inputs
 # gap: kustomize components take no inputs, so the rendered Kustomization
 # cannot inject one; helm-controller's deep valuesFrom merge covers the
 # defaultPodOptions siblings apps set themselves). The three profiles render
@@ -29,7 +30,9 @@
 # through the same incident). Runbook consequence: removing a row from
 # this registry does NOT garbage-collect the rendered Kustomization —
 # `flux delete kustomization <app> -n flux-system` by hand, then remove
-# the app dir.
+# the app dir. Since 2026-10-10 the Kustomization carries the operator's
+# own marker too — see the `app` step comment for the empirical test that
+# showed the kustomize key alone does NOT stay the operator's GC.
 #
 # reconcileEvery: the operator does NOT watch rendered objects — without
 # this tick, an externally-deleted/modified Kustomization stays gone
@@ -93,6 +96,10 @@ spec:
     - name: hath
       path: apps/hath
       profile: no-proxy
+      extraNsLabels:
+        pod-security.kubernetes.io/enforce: privileged
+        pod-security.kubernetes.io/audit: privileged
+        pod-security.kubernetes.io/warn: privileged
       deps:
         - name: storage
     - name: headlamp
@@ -111,6 +118,8 @@ spec:
     - name: iyuu
       path: apps/iyuu
       profile: proxy
+      extraNsLabels:
+        pod-security.kubernetes.io/enforce: privileged
       deps:
         - name: traefik
         - name: qbittorrent-private
@@ -140,6 +149,10 @@ spec:
     - name: lancache
       path: apps/lancache
       profile: no-proxy
+      extraNsLabels:
+        pod-security.kubernetes.io/enforce: privileged
+        pod-security.kubernetes.io/audit: privileged
+        pod-security.kubernetes.io/warn: privileged
       deps:
         - name: storage
     - name: lanraragi
@@ -212,6 +225,8 @@ spec:
     - name: qbittorrent-private
       path: apps/qbittorrent-private
       profile: no-proxy
+      extraNsLabels:
+        pod-security.kubernetes.io/enforce: privileged
       deps:
         - name: traefik
         - name: storage
@@ -253,48 +268,124 @@ spec:
       deps:
         - name: traefik
 
-  resources:
-    - apiVersion: kustomize.toolkit.fluxcd.io/v1
-      kind: Kustomization
-      metadata:
-        name: << inputs.name >>
-        namespace: flux-system
-        annotations:
-          kustomize.toolkit.fluxcd.io/prune: disabled
-      spec:
-        path: ./<< inputs.path >>
-        sourceRef:
-          kind: GitRepository
-          name: flux-system
-        interval: 1h
-        retryInterval: 10s
-        timeout: 5m
-        prune: true
-        wait: true
-        dependsOn: << inputs.deps | toJson >>
-        decryption:
-          provider: sops
-          secretRef:
-            name: sops-age
-    - apiVersion: v1
-      kind: ConfigMap
-      metadata:
-        name: << inputs.name >>-workload-profile
-        namespace: << inputs.name >>
-      data:
-        # JSON is valid YAML — helm-controller parses values.yaml as YAML.
-        # Fresh objects owned solely by this ResourceSet: NO prune-disabled
-        # marker, so row removal garbage-collects them (drop the HelmRelease's
-        # valuesFrom in the same change or it errors on the missing source).
-        values.yaml: |-
-          << get
-            (dict
-              "proxy" (dict "nodeSelector" (dict "proxy" "true"))
-              "no-proxy" (dict
-                "nodeSelector" (dict "proxy" "false")
-                "tolerations" (list (dict "key" "proxy" "operator" "Equal" "value" "false" "effect" "NoSchedule"))
-              )
-              "gpu" (dict "nodeSelector" (dict "gpu" "true"))
-            )
-            inputs.profile
-            | dict "defaultPodOptions" | toJson >>
+  # Ordered steps, because the two objects this row renders have a real
+  # dependency the flat `resources` list could not express: the workload-profile
+  # ConfigMap targets the app's namespace, and before this change that namespace
+  # did not exist yet — only the app's own Kustomization created it, in the same
+  # pass — so the operator aborted the apply and the app's Kustomization was never
+  # created. The workaround was a hand-written bridge file duplicating the
+  # Namespace doc, repeated for every app added since the registry landed.
+  #
+  # Steps are applied and health-checked in order (flux-operator
+  # waitForStep -> WaitForSetWithContext), which is what makes a first deploy need
+  # no manual step:
+  #
+  #   1. namespace        — created here now, not by the app's own build
+  #   2. workload-profile — can target a namespace that already exists
+  #   3. app              — spec.wait is safe: its HelmRelease's valuesFrom source
+  #                         was applied by step 2
+  #
+  # Putting the Kustomization FIRST would deadlock: wait:true means the step waits
+  # for the HelmRelease, whose valuesFrom needs the ConfigMap from the later step.
+  steps:
+    # The Namespace is a resourcesTemplate rather than a resources entry because
+    # `merge` is NOT available in the operator's metadata template (verified
+    # against the pinned operator: it fails with `function "merge" not defined`
+    # in `metadata.labels` while working in a ConfigMap). So the mandatory marker
+    # is an unconditional literal line that CANNOT be omitted, and a row's extras
+    # are ranged in separately — a row that forgets the marker cannot render an
+    # unprotected namespace, because the template owns that line.
+    - name: namespace
+      timeout: 2m
+      resourcesTemplate: |
+        ---
+        apiVersion: v1
+        kind: Namespace
+        metadata:
+          name: << inputs.name >>
+          labels:
+            # BOTH markers, deliberately. They are read by different controllers:
+            #   kustomize.toolkit.fluxcd.io/prune — kustomize-controller, which
+            #     prunes whatever a Flux Kustomization once applied. The app's own
+            #     Kustomization used to own this Namespace, so this key is what
+            #     protects it against that history (and against any future KS).
+            #   fluxcd.controlplane.io/prune — flux-operator, which garbage
+            #     collects objects IT owns. Now that this ResourceSet renders the
+            #     Namespace, the operator's own GC is the mechanism that could
+            #     delete it, and it reads this key (verified against the operator
+            #     source: `PruneAnnotation = .../prune` on its own API group, and
+            #     the GC path filters on it).
+            # Only the kustomize key would leave the Namespace unprotected from
+            # the mechanism that now owns it — the same ownership trap ADR-0013
+            # documents for recovery points.
+            kustomize.toolkit.fluxcd.io/prune: disabled
+            fluxcd.controlplane.io/prune: disabled
+            <<- range $k, $v := inputs | dig "extraNsLabels" (dict) >>
+            << $k >>: << $v | quote >>
+            <<- end >>
+    # JSON is valid YAML — helm-controller parses values.yaml as YAML.
+    # Fresh objects owned solely by this ResourceSet: NO prune-disabled marker, so
+    # row removal garbage-collects them. Safe now that they are applied in their
+    # own step, after the namespace exists.
+    - name: workload-profile
+      timeout: 2m
+      resources:
+        - apiVersion: v1
+          kind: ConfigMap
+          metadata:
+            name: << inputs.name >>-workload-profile
+            namespace: << inputs.name >>
+          data:
+            values.yaml: |-
+              << get
+                (dict
+                  "proxy" (dict "nodeSelector" (dict "proxy" "true"))
+                  "no-proxy" (dict
+                    "nodeSelector" (dict "proxy" "false")
+                    "tolerations" (list (dict "key" "proxy" "operator" "Equal" "value" "false" "effect" "NoSchedule"))
+                  )
+                  "gpu" (dict "nodeSelector" (dict "gpu" "true"))
+                )
+                inputs.profile
+                | dict "defaultPodOptions" | toJson >>
+    # The app's own Kustomization, unchanged from the flat list except for its
+    # place in the order. Rendered Kustomizations carry BOTH prune markers:
+    #   - kustomize.toolkit.fluxcd.io/prune — root-sync/kustomize-controller
+    #     prune is inventory-driven and only the live-object marker disarms it
+    #     (the 2026-08-27 canary, header above).
+    #   - fluxcd.controlplane.io/prune — the operator's OWN GC. Empirically
+    #     verified 2026-10-10 with a throwaway ResourceSet: dropping an object
+    #     whose only marker is the kustomize key DELETES it (the kustomize key
+    #     does not stay the operator's GC), and the KS deletion finalizer then
+    #     prunes the app's objects — exactly the "too destructive for row-driven
+    #     GC" the runbook exists to prevent. With both markers, removing a row
+    #     requires `flux delete kustomization <app> -n flux-system` by hand, as
+    #     documented (header comment). The workload-profile ConfigMap above
+    #     deliberately carries NO marker: it has no deletion finalizer, so row
+    #     removal GCs it cleanly.
+    - name: app
+      timeout: 5m
+      resources:
+        - apiVersion: kustomize.toolkit.fluxcd.io/v1
+          kind: Kustomization
+          metadata:
+            name: << inputs.name >>
+            namespace: flux-system
+            annotations:
+              kustomize.toolkit.fluxcd.io/prune: disabled
+              fluxcd.controlplane.io/prune: disabled
+          spec:
+            path: ./<< inputs.path >>
+            sourceRef:
+              kind: GitRepository
+              name: flux-system
+            interval: 1h
+            retryInterval: 10s
+            timeout: 5m
+            prune: true
+            wait: true
+            dependsOn: << inputs.deps | toJson >>
+            decryption:
+              provider: sops
+              secretRef:
+                name: sops-age

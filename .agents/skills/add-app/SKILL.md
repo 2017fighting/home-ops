@@ -37,7 +37,6 @@ Layout (flat — only create the optional files you actually need):
 
 ```
 apps/<app>/
-├── namespace.yaml
 ├── kustomization.yaml
 ├── helmrelease.yaml
 ├── httproute.yaml            # only if ingress
@@ -45,19 +44,31 @@ apps/<app>/
 ├── <app>-secret.sops.yaml    # only if secrets (SOPS-encrypted)
 ```
 
-### namespace.yaml
+### The namespace — NOT a file here
+
+The App Registry renders it, in its own ordered step BEFORE the workload-profile
+ConfigMap and the app's Kustomization (`spec.steps`: `namespace` → `workload-profile`
+→ `app`), so a first deploy needs no manual unblock and no bridge file. A row is
+all the namespace needs; do NOT create `apps/<app>/namespace.yaml` — lint fails
+on it as a bridge file (two owners of one namespace). The template stamps BOTH
+prune markers (`kustomize.toolkit.fluxcd.io/prune` for kustomize-controller,
+`fluxcd.controlplane.io/prune` for the operator's own GC) unconditionally, so no
+row can render an unprotected namespace.
+
+Privileged apps (privileged pods: hath, iyuu, lancache, qbittorrent-private)
+add `extraNsLabels` to their registry row instead — the template ranges them
+into the namespace labels alongside the markers:
 
 ```yaml
----
-apiVersion: v1
-kind: Namespace
-metadata:
-  name: <app>
-  labels:
-    kustomize.toolkit.fluxcd.io/prune: disabled
+    - name: <app>
+      path: apps/<app>
+      profile: no-proxy
+      extraNsLabels:
+        pod-security.kubernetes.io/enforce: privileged
 ```
 
-The `prune: disabled` label is mandatory — without it Flux could delete the namespace on a future prune cycle. The namespace is created here (in this app's Kustomization). Media mounts add NO file here — they are one row in `clusters/home/hardlink-substrate.yaml` (see "Media mount" below).
+Media mounts add NO file here either — they are one row in
+`clusters/home/hardlink-substrate.yaml` (see "Media mount" below).
 
 ### kustomization.yaml
 
@@ -68,7 +79,6 @@ Resources are listed in creation order; keep this ordering:
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
-  - namespace.yaml
   - configmap.yaml # only if non-secret env
   - <app>-secret.sops.yaml # only if secrets
   - helmrelease.yaml
@@ -359,11 +369,11 @@ Show the user the created files and the registry row, and get confirmation befor
 
 - **Copying a PV+PVC file for the media mount** — the pair is a row in `clusters/home/hardlink-substrate.yaml`; no media-pvc.yaml exists to copy.
 - **Forgetting a `deps` entry** in the registry row (traefik/DB/storage/GPU) — the row is the only hand-written registration fact; a missing dep reintroduces the apply race. (Decryption needs no flag — the template renders it unconditionally.)
-- **First deploy of a brand-new app: the registry render race** — the `<app>-workload-profile` ConfigMap applies into a namespace that doesn't exist yet (only the app's own Kustomization creates it, and that Kustomization is rendered in the SAME pass); the operator aborts the whole apply — the rendered Kustomization is NOT created and app-registry reports `namespaces "<app>" not found`. One-time unblock, GitOps-native: add a bridge file `clusters/home/<app>-ns-bridge.yaml` containing the Namespace doc (name + prune-disabled label, identical to the app's namespace.yaml) — root-sync's synthetic kustomization picks it up before the operator's next pass — then `flux reconcile resourceset app-registry -n flux-system --force`. Do NOT inline the doc into app-registry.yaml: `scripts/lint.py` asserts that file is exactly the one ResourceSet doc. Remove the bridge file once the app is healthy (root-sync prune spares the live ns via the label). Only existing namespaces dodge this — multica was the first app born under the registry.
+- **First deploy of a brand-new app: no longer a thing** — the registry's ordered `spec.steps` renders the namespace BEFORE the workload-profile ConfigMap and the app's Kustomization, so the operator applies them in dependency order and health-checks between steps. The old failure mode (ConfigMap targeting a namespace that doesn't exist yet → operator aborts the whole apply → hand-written bridge file) is gone; do NOT write a bridge file — lint fails on `apps/<app>/namespace.yaml`, and inlining a Namespace doc into app-registry.yaml also fails (that file is asserted to be exactly the one ResourceSet doc). If a first deploy still stalls, look at the row's `deps` first.
 - **Removing a registry row without `flux delete kustomization <app> -n flux-system`** — the prune-disabled marker prevents automatic GC; the rendered Kustomization lingers.
 - **Missing `releaseName: <app>`** — app-template names the service `<release>-main` and the HTTPRoute `backendRef.name: <app>` 404s.
 - **Leaving a manifest in the app dir without listing it** — the app dir IS a build root, so a file the kustomization does not reference is never applied and nothing else can see it (the validation pass checks what renders, not what is on disk). `scripts/lint.py` now fails on it. Add it to `resources:`, delete it, or — for something genuinely applied by hand, like a one-time data-copy Job — mark it with a `# hand-applied: <why>` comment on its own line.
-- **Missing the `prune: disabled` namespace label** — risks namespace deletion on prune.
+- **Putting pod-security labels anywhere but the row's `extraNsLabels`** — the registry template renders the namespace, so labels set elsewhere (or nowhere) drift; only `extraNsLabels` lands on it.
 - **Adding `namespace:` to kustomization.yaml** — nothing needs it since Edge SSO became ResourceSet rows (2026-08-31); the namespace transformer rewrites the encrypted metadata block pre-decryption (2026-08-21).
 - **Adding the route's SSO filter without an edge-sso row** — no Middleware gets rendered into the namespace; the filter 404s the whole route.
 - **Copying the image tag from this skill** — pull it from upstream's release page. (No chart version to copy: `chartRef` + the one shared OCIRepository pin it fleet-wide.)

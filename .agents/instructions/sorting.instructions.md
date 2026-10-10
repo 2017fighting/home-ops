@@ -56,7 +56,7 @@ Apps register as ONE input row in `spec.inputs`, alphabetical; the shared templa
     - name: <dep>
 ```
 
-Row removal runbook: delete the row, then `flux delete kustomization <app> -n flux-system` (rendered KSs carry `kustomize.toolkit.fluxcd.io/prune: disabled` — no automatic GC). The workload-profile ConfigMap IS garbage-collected (no marker) — drop the HelmRelease's `valuesFrom` entry in the same change or it errors on the missing source.
+Row removal runbook: delete the row, then `flux delete kustomization <app> -n flux-system`, then `kubectl delete ns <app>` (rendered KSs and Namespaces carry BOTH `kustomize.toolkit.fluxcd.io/prune` and `fluxcd.controlplane.io/prune` disabled — the operator's GC honors only its own key, so neither is auto-GC'd; empirically verified 2026-10-10). The workload-profile ConfigMap IS garbage-collected (no marker) — drop the HelmRelease's `valuesFrom` entry in the same change or it errors on the missing source.
 
 ## Infra Kustomization — `clusters/home/infra-pivot.yaml` (ResourceSet rows)
 
@@ -72,21 +72,21 @@ Infra components register as ONE input row; the shared template owns interval (1
     - name: <dep>
 ```
 
-Row removal runbook: `flux delete kustomization <name> -n flux-system` FIRST (the KS deletion finalizer prunes that component's objects deliberately), then drop the row — rendered KSs carry `kustomize.toolkit.fluxcd.io/prune: disabled`.
+Row removal runbook: `flux delete kustomization <name> -n flux-system` FIRST (the KS deletion finalizer prunes that component's objects deliberately), then drop the row. CAUTION (issue #70): these rendered KSs carry only `kustomize.toolkit.fluxcd.io/prune: disabled`, which does NOT stop the operator's GC — dropping a row without the manual delete GCs the KS and prunes its objects. Delete FIRST, always.
 
 ## Kustomize kustomization.yaml
 
 ```yaml
-resources # first; namespace.yaml first within the list
+resources # first
 configMapGenerator # if used
 generatorOptions # if used
 ```
 
-Resource list order (creation order): `namespace.yaml` → `configmap.yaml` → `<app>-secret.sops.yaml` → `helmrelease.yaml` → `httproute.yaml` (only the ones that exist for the app).
+Resource list order (creation order): `configmap.yaml` → `<app>-secret.sops.yaml` → `helmrelease.yaml` → `httproute.yaml` (only the ones that exist for the app). No `namespace.yaml` — the App Registry renders the namespace; a file here is a lint failure (bridge file).
 
 ## Other kinds
 
-- **Namespace**: `metadata.name` → `metadata.labels` (with `kustomize.toolkit.fluxcd.io/prune: disabled`).
+- **Namespace** (non-registry only — app namespaces come from the registry template): `metadata.name` → `metadata.labels` (with `kustomize.toolkit.fluxcd.io/prune: disabled`).
 - **HTTPRoute**: `parentRefs` → `hostnames` → `rules` (`rules[].matches` before `rules[].backendRefs`).
 - **ConfigMap / Secret**: `metadata` → `data` (Secrets use `stringData`).
 - **PersistentVolume / PersistentVolumeClaim**: never hand-written — rendered by the substrate ResourceSet (`clusters/home/hardlink-substrate.yaml`).

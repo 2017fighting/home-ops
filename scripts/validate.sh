@@ -86,6 +86,19 @@ command -v "$FLUX_OPERATOR" >/dev/null || {
 
 CORE_SCHEMAS='https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/{{.ResourceKind}}{{.KindSuffix}}.json'
 CRD_SCHEMAS='https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json'
+# The datree catalog lags the flux-operator this repo pins: its resourceset_v1.json
+# lacks `spec.steps` (supported and rendered by operator 0.61.0, and by the
+# flux-operator CLI this repo pins for the ResourceSet render pass), so a stale
+# catalog rejects manifests the operator accepts. This local copy is extracted
+# verbatim from the operator's own CRD and takes precedence for that one kind;
+# every other kind still resolves against the two network catalogs above.
+# Regenerate when bumping the operator pin:
+#   curl -fsSL https://raw.githubusercontent.com/controlplaneio-fluxcd/flux-operator/v<TAG>/config/crd/bases/fluxcd.controlplane.io_resourcesets.yaml \
+#     | uv run --with pyyaml python -c 'import sys,yaml,json; json.dump(yaml.safe_load(sys.stdin)["spec"]["versions"][0]["schema"]["openAPIV3Schema"], sys.stdout)' \
+#     | oxfmt --stdin-filepath resourceset_v1.json > scripts/schemas/fluxcd.controlplane.io/resourceset_v1.json
+# (pyyaml, not yq: yq is not in the mise toolchain and its Go variant emits YAML
+# for JSON-filepaths, which oxfmt then rejects — see scripts/lint.py's parser note.)
+LOCAL_CRD_SCHEMAS="$PWD/scripts/schemas/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json"
 
 # Collect build roots in deterministic order: every kustomization.yaml except
 # Components (those are includes, not build roots — kustomize build refuses
@@ -249,6 +262,7 @@ renders=("$RDIR"/*.yaml)
 if [ "${#renders[@]}" -gt 0 ]; then
     if ! (cd "$RDIR" && "$KUBECONFORM" -summary -ignore-missing-schemas \
         -schema-location "$CORE_SCHEMAS" \
+        -schema-location "$LOCAL_CRD_SCHEMAS" \
         -schema-location "$CRD_SCHEMAS" \
         -cache "$CACHE" -n "$JOBS" ./*.yaml | sort); then
         fails=$((fails + 1))
