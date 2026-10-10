@@ -40,10 +40,20 @@ Checks the invariants that today hold only by convention:
      declared in the pool file's table, the pool file's own prose table agrees
      with its machine-readable one, and no two owners claim one address
 
+ 14. Storage class references: every `storageClass` / `storageClassName` value
+     names a StorageClass the repository actually declares — a typo there is a
+     structurally valid object that never binds, which no schema check can see
+
 Check 3 compares role names against the DB-side sets (pg-<stem>.yaml /
 role-password-<stem>.sops.yaml), never against app namespaces: role name and
 namespace are allowed to differ — CONTEXT.md Role-Password Mirror documents the
 override pattern, where hapi-hub's namespace holds role `hapi`.
+
+Check 14 walks the PARSED yaml rather than the text, so a class name mentioned
+in a COMMENT is not treated as a reference. A ConfigMap payload consumed via
+`valuesFrom` IS checked, by re-parsing the embedded YAML rather than by matching
+text. It also covers `className` under a `volumeSnapshot` block, which references
+a VolumeSnapshotClass — the same silence, one resource kind over.
 
 Check 12 encodes app-template's service-naming rule (verified against the live
 cluster, not inferred): ONE service => the service is named `<releaseName>`;
@@ -988,6 +998,175 @@ else:
                         f"{sorted(allowed_by_addr.get(addr, set()))} — this file is not one "
                         f"of its pinned_in/consumers entries (ADR-0010: one owner per address)",
                     )
+
+# --------------------------------- 14. Storage class references resolve
+# A PVC may name a storage class that does not exist. Kubernetes accepts the
+# object — it is structurally perfect — and the claim simply never binds, so the
+# workload mounts nothing and no check goes red. Verified: misspelling
+# `truenas-nfs-retain` as `truenas-nfs-retian` left this lint reporting success
+# and the schema validation reporting the manifest valid.
+#
+# The classes are DISCOVERED from their definitions (every `kind: StorageClass`
+# in the tree), not hardcoded, so renaming a class updates what is accepted
+# without touching this check.
+#
+# The scan walks PARSED documents rather than text, so a storage class named in a
+# COMMENT is not mistaken for a reference — the hardlink-substrate template
+# mentions `storageClassName` in prose. Payloads consumed via `valuesFrom` ARE
+# checked, but by re-parsing the embedded YAML rather than by matching text; see
+# the note below.
+#
+# `""` is a legitimate value, not a typo: it selects the static/no-provisioner
+# path, which the hardlink-substrate PV/PVC pair relies on. Empty is skipped by
+# construction rather than by a special case.
+#
+# ConfigMap PAYLOADS consumed as Helm values are checked too. Three HelmReleases
+# here read their values from a ConfigMap (`valuesFrom`), so a storageClass
+# inside one of those payloads is a real reference that a walk over the
+# ConfigMap's own keys cannot see — the reference lives in the embedded YAML
+# string, not in a field. Verified absent in all three today (no persistence in
+# cert-manager, gpu-operator or traefik), which is exactly why it is worth
+# covering before it appears: the failure would be silent, and the chart's own
+# PVCs would not exist until someone enabled them.
+# The same silence applies one resource-kind over: a `className` referencing a
+# VolumeSnapshotClass that does not exist is equally valid-looking and equally
+# unchecked. Verified by typo — renaming the snapshot class in the database
+# Cluster's backup spec left this lint green AND kubeconform Valid. That one
+# guards the backup path ADR-0013 depends on, so a broken reference means
+# recovery points quietly stop being created.
+STORAGE_CLASS_KEYS = ("storageClass", "storageClassName")
+# `className` is deliberately NOT merged into the tuple above: it is a generic
+# name that other CRDs use for unrelated purposes, so it is matched only where the
+# schema says it IS a snapshot class — under a `volumeSnapshot` block.
+SNAPSHOT_CLASS_KEYS = ("className",)
+SNAPSHOT_CLASS_PARENT = "volumeSnapshot"
+
+# Scoped to the MANIFEST directories, not the whole repo: this walks every match
+# through load(), which calls die() on a YAML syntax error, so one stray
+# unparseable file anywhere would abort the lint instead of reporting a
+# violation. The manifest dirs are the ones the validation pass renders.
+MANIFEST_GLOBS = (
+    os.path.join(REPO, "apps", "**", "*.y*ml"),
+    os.path.join(REPO, "infrastructure", "**", "*.y*ml"),
+    os.path.join(REPO, "clusters", "**", "*.y*ml"),
+)
+
+
+def manifest_files():
+    return sorted(f for g in MANIFEST_GLOBS for f in glob.glob(g, recursive=True))
+
+
+declared_classes: set[str] = set()
+for _f in manifest_files():
+    for _doc in load(_f):
+        if isinstance(_doc, dict) and _doc.get("kind") == "StorageClass":
+            # `metadata` may be a scalar in a malformed file; guard rather than
+            # crash, per this file's exit-1-not-a-traceback contract.
+            _md = _doc.get("metadata")
+            _name = _md.get("name") if isinstance(_md, dict) else None
+            if isinstance(_name, str) and _name:
+                declared_classes.add(_name)
+
+def _storage_refs(node, path="", parent_key="", in_configmap_data=False):
+    """Yield (dotted-path, value, kind) for every class reference in a parsed doc.
+
+    `kind` is "storage" or "snapshot" so the caller can check the value against
+    the right set of declared classes — a storage class and a snapshot class are
+    different resources that happen to share the name `truenas-csi` here.
+
+    `in_configmap_data` suppresses the key match inside a ConfigMap's own `data`:
+    those keys are ARBITRARY user content, not Kubernetes fields, so a config that
+    happens to use the key `storageClass` is not a claim about storage — verified
+    that matching it produced a false "the claim would never bind". Genuine
+    references inside a ConfigMap are in the embedded YAML payload, which the
+    caller re-parses separately with this flag reset.
+    """
+    if isinstance(node, dict):
+        for k, v in node.items():
+            here = f"{path}.{k}" if path else str(k)
+            if in_configmap_data:
+                # Still descend: a payload may be nested, but keys here are user data.
+                yield from _storage_refs(v, here, str(k), True)
+            elif k in STORAGE_CLASS_KEYS and isinstance(v, str) and v:
+                yield here, v, "storage"
+            elif k in SNAPSHOT_CLASS_KEYS and parent_key == SNAPSHOT_CLASS_PARENT and isinstance(v, str) and v:
+                yield here, v, "snapshot"
+            else:
+                yield from _storage_refs(v, here, str(k), False)
+    elif isinstance(node, list):
+        for i, item in enumerate(node):
+            yield from _storage_refs(item, f"{path}[{i}]", parent_key, in_configmap_data)
+
+
+declared_snapshot_classes: set[str] = set()
+for _f in manifest_files():
+    for _doc in load(_f):
+        if isinstance(_doc, dict) and _doc.get("kind") == "VolumeSnapshotClass":
+            _md = _doc.get("metadata")
+            _name = _md.get("name") if isinstance(_md, dict) else None
+            if isinstance(_name, str) and _name:
+                declared_snapshot_classes.add(_name)
+
+_DECLARED_BY_KIND = {"storage": declared_classes, "snapshot": declared_snapshot_classes}
+_LABEL_BY_KIND = {"storage": "storage class", "snapshot": "VolumeSnapshotClass"}
+
+# A kind with NO declaration at all is itself a finding, not a reason to skip.
+# The first version guarded every comparison with `if _declared and ...`, so
+# destroying the VolumeSnapshotClass manifest silently DISABLED the check for
+# every className reference (verified: rc=0 with no findings). An empty declared
+# set means either the declaration was removed or is unreadable — both worth
+# failing on, and never a licence to stop checking.
+for _kind, _declared in _DECLARED_BY_KIND.items():
+    if not _declared:
+        fail(
+            "storage",
+            f"no {_LABEL_BY_KIND[_kind]} is declared anywhere in the repo, yet references to "
+            f"one exist — the declaration was removed or is unreadable, so this check cannot "
+            f"validate {_LABEL_BY_KIND[_kind]} references",
+        )
+for _f in manifest_files():
+    _rel = os.path.relpath(_f, REPO)
+    # Skip the class definitions themselves; they do not reference one.
+    for _doc in load(_f):
+        if not isinstance(_doc, dict) or _doc.get("kind") in ("StorageClass", "VolumeSnapshotClass"):
+            continue
+        # A ConfigMap's `data` holds user content, so its keys are not fields.
+        _refs = list(_storage_refs(_doc, in_configmap_data=(_doc.get("kind") == "ConfigMap")))
+        for _where, _value, _kind in _refs:
+            _declared = _DECLARED_BY_KIND[_kind]
+            if _value not in _declared:
+                fail(
+                    "storage",
+                    f"{_rel}: {_where} names {_LABEL_BY_KIND[_kind]} {_value!r}, which the repo "
+                    f"does not declare (declared: {sorted(_declared)}) — "
+                    + (
+                        "the claim would never bind"
+                        if _kind == "storage"
+                        else "recovery points would silently not be created"
+                    ),
+                )
+        # A ConfigMap consumed via `valuesFrom` carries Helm values as an embedded
+        # YAML STRING, so a reference inside it is invisible to the key walk above.
+        # Re-parse those payloads and check them the same way.
+        if _doc.get("kind") == "ConfigMap":
+            for _key, _payload in ((_doc.get("data") or {}).items()):
+                if not isinstance(_payload, str) or not any(
+                    k in _payload for k in STORAGE_CLASS_KEYS + SNAPSHOT_CLASS_KEYS
+                ):
+                    continue
+                try:
+                    _embedded = yaml.safe_load(_payload)
+                except yaml.YAMLError:
+                    continue  # not YAML — the render pass owns that failure
+                for _where, _value, _kind in _storage_refs(_embedded, f"data.{_key}", in_configmap_data=False):
+                    _declared = _DECLARED_BY_KIND[_kind]
+                    if _value not in _declared:
+                        fail(
+                            "storage",
+                            f"{_rel}: {_where} (a ConfigMap value consumed via valuesFrom) "
+                            f"names {_LABEL_BY_KIND[_kind]} {_value!r}, which the repo does not "
+                            f"declare (declared: {sorted(_declared)})",
+                        )
 
 # ------------------------------------------------------------------ report
 if FAILURES:
