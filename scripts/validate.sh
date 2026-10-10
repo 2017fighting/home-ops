@@ -114,12 +114,32 @@ trap 'rm -rf "$WORK"' EXIT
 RDIR="$WORK/rendered"
 mkdir -p "$RDIR"
 
+# Promote one render's result: on failure keep the captured stderr as
+# <out>.buildfail and drop the partial stdout, so the kubeconform pass never
+# sees a half-rendered file. Shared by both renderers (kustomize and
+# flux-operator) — the .buildfail convention and the scan below are one
+# mechanism, so the promotion belongs in one place.
+#
+# Callers MUST capture the exit code as `cmd || rc=$?` and pass it in. Under
+# `set -e` a bare `cmd` followed by `save_render "$out" "$?"` never reaches this
+# function — the shell exits first and no .buildfail is ever written, which
+# loses the diagnostic AND the failure attribution. Verified: with `|| rc=$?`
+# the capture happens, without it the script dies beforehand.
+save_render() { # $1=out path  $2=exit status of the render that produced $1.err
+    if [ "$2" -ne 0 ]; then
+        rm -f "$1"
+        mv "$1.err" "$1.buildfail"
+    else
+        rm -f "$1.err"
+    fi
+}
+
 # Render one root: kustomize build -> $RDIR/NNN__<root-path>.yaml. On failure
 # the stderr is kept as NNN__...yaml.buildfail and the output file removed so
 # the kubeconform pass never sees a partial render. Runs in a background
 # subshell, one per root, batched to $JOBS.
 render_root() { # $1=index $2=k|p (kustomization dir | plain dir) $3=root path
-    local idx="$1" kind="$2" dir="$3" out build_dir
+    local idx="$1" kind="$2" dir="$3" out build_dir rc=0
     local -a extra=()
     out="$RDIR/$(printf '%03d' "$idx")__${dir//\//__}.yaml"
     build_dir="$dir"
@@ -135,12 +155,8 @@ render_root() { # $1=index $2=k|p (kustomization dir | plain dir) $3=root path
     # 把**空数组**的 `"${extra[@]}"` 当成未绑定变量（每个 build root 报一次
     # "extra[@]: unbound variable"，而结论照旧 —— 噪声掩盖真问题）。
     # 别“简化”回 `"${extra[@]}"`。
-    if ! kustomize build ${extra[@]+"${extra[@]}"} "$build_dir" >"$out" 2>"$out.err"; then
-        rm -f "$out"
-        mv "$out.err" "$out.buildfail"
-    else
-        rm -f "$out.err"
-    fi
+    kustomize build ${extra[@]+"${extra[@]}"} "$build_dir" >"$out" 2>"$out.err" || rc=$?
+    save_render "$out" "$rc"
     [ "$kind" = p ] && rm -rf "$build_dir"
 }
 
@@ -152,6 +168,8 @@ for r in ${roots[@]+"${roots[@]}"}; do # 同上：空数组在 bash 3.2 + set -u
     idx=$((idx + 1))
 done
 wait
+
+fails=0
 
 # ---------------------------------------------------------------------------
 # ResourceSet render (clusters/home/*.yaml)
@@ -177,21 +195,35 @@ wait
 # its failures are reported and its objects validated like any other render.
 # Sequential, not batched: four files is ~40ms total, and it keeps idx
 # monotonic with the sorted kustomize renders.
+#
+# The `kind:` match is deliberately loose — `[[:space:]]*"?ResourceSet"?[[:space:]]*$`
+# — after a CRLF copy of a ResourceSet with a BROKEN template passed this whole
+# pass GREEN: `grep -q '^kind: ResourceSet$'` did not match `kind: ResourceSet\r`,
+# the file was skipped instead of rendered, and nothing said so. A silent skip is
+# the exact failure this section exists to prevent, so skipping silently is not an
+# option: the matched count is asserted non-zero below and printed, and a file
+# that is skipped for any other reason is reported rather than passed over.
+rset_files=()
 shopt -s nullglob
 for rset in clusters/home/*.yaml; do
-    grep -q '^kind: ResourceSet$' "$rset" || continue
+    grep -qE '^kind:[[:space:]]*"?ResourceSet"?[[:space:]]*$' "$rset" || continue
+    rset_files+=("$rset")
+done
+# Zero matches means the selector itself broke (regex edited, files moved) —
+# fail loudly rather than sail through having rendered nothing.
+if [ "${#rset_files[@]}" -eq 0 ]; then
+    echo ":: no ResourceSets matched in clusters/home — refine this selector's regex" >&2
+    fails=$((fails + 1))
+fi
+echo ":: ResourceSet render: ${#rset_files[@]} file(s)"
+for rset in ${rset_files[@]+"${rset_files[@]}"}; do
     name="$(basename "$rset" .yaml)"
     out="$RDIR/$(printf '%03d' "$idx")__rset__${name}.yaml"
-    if ! "$FLUX_OPERATOR" build resourceset -f "$rset" >"$out" 2>"$out.err"; then
-        rm -f "$out"
-        mv "$out.err" "$out.buildfail"
-    else
-        rm -f "$out.err"
-    fi
+    rc=0
+    "$FLUX_OPERATOR" build resourceset -f "$rset" >"$out" 2>"$out.err" || rc=$?
+    save_render "$out" "$rc"
     idx=$((idx + 1))
 done
-
-fails=0
 
 # Report render failures (stderr captured above) in root order, and attribute
 # each to the renderer that produced it.
