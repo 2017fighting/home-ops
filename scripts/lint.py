@@ -82,9 +82,59 @@ def load(path):
         die(path, e)
 
 
+# Paths already reported as shape-invalid, so a file read by several checks
+# (checks 5 and 8 each walk helmreleases) is named once, not once per reader.
+# Keyed on the REAL path: callers reach the same file through different strings
+# (os.path.join in one check, a glob in another), and those compare unequal as
+# written — verified: qui's helmrelease is read twice and the first version of
+# this set reported the same file twice.
+SHAPE_REPORTED: set[str] = set()
+
+
 def first_doc(path):
-    docs = [d for d in load(path) if d]
-    return docs[0] if docs else {}
+    """The file's first document, GUARANTEED to be a mapping.
+
+    Returns {} when the file holds no document at all (empty, comment-only).
+
+    A first document that parses to something other than a mapping — a list, a
+    scalar, a bare number, or an explicit `null` — cannot be read as a manifest,
+    so it is reported as a shape violation and {} is returned. Reporting rather
+    than dying is deliberate, and it is what check 10 already decided for the
+    same situation: a process that exits on the first malformed file takes the
+    whole lint — and the pre-push gate — down with it, hiding every other
+    finding in the run. The run continues, so nothing else is masked.
+
+    Cost of that choice, measured rather than guessed: because the other checks
+    keep reading, one malformed file also provokes their complaints about the now
+    empty result (app-registry.yaml: 83 findings, infra-pivot.yaml: 59, versus
+    3-8 for the app-level files). The shape violation is reported FIRST via check
+    order, so the cause is findable above the noise. Reporting once per path
+    keeps that from doubling when two checks read the same file.
+
+    Validating the RAW first document, not the post-filter one, is what lets
+    `null` be named: `[d for d in docs if d]` turns an explicit `null` into zero
+    documents, indistinguishable from an empty file, which is exactly the shape
+    this function exists to catch.
+
+    History: all eight call sites used to crash here with
+    `AttributeError: 'list' object has no attribute 'get'`; the guard belongs at
+    this one seam rather than repeated at every caller.
+    """
+    docs = list(load(path))
+    if not docs:
+        return {}
+    doc = docs[0]
+    if not isinstance(doc, dict):
+        key = os.path.realpath(path)
+        if key not in SHAPE_REPORTED:
+            SHAPE_REPORTED.add(key)
+            fail(
+                "shape",
+                f"{os.path.relpath(path, REPO)}: first document is {type(doc).__name__}, "
+                f"not a mapping — a manifest must be a YAML mapping",
+            )
+        return {}
+    return doc
 
 
 def read_text(path):
