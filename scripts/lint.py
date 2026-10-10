@@ -31,10 +31,21 @@ Checks the invariants that today hold only by convention:
      the app dir — the app IS its namespace, and without the marker a prune cycle
      may delete it and everything in it
 
+ 12. HTTPRoute backend: the route's service name and port are derived from the
+     HelmRelease (releaseName + the service keys), so a route naming a service
+     the app does not declare — or the wrong port — fails here instead of
+     surfacing as a 404/503 when traffic arrives
+
 Check 3 compares role names against the DB-side sets (pg-<stem>.yaml /
 role-password-<stem>.sops.yaml), never against app namespaces: role name and
 namespace are allowed to differ — CONTEXT.md Role-Password Mirror documents the
 override pattern, where hapi-hub's namespace holds role `hapi`.
+
+Check 12 encodes app-template's service-naming rule (verified against the live
+cluster, not inferred): ONE service => the service is named `<releaseName>`;
+MORE than one => `<releaseName>-<key>`. So qbittorrent-private's single service is
+`qbittorrent` (its releaseName, not its directory), while gitea's two are
+`gitea-main` and `gitea-ssh`.
 
 Exit 0 = repo consistent; 1 = violations listed; 2 = unreadable input.
 Stdlib + PyYAML only — same dependency posture as the add-app skill's verify
@@ -573,6 +584,139 @@ for name, d in sorted(APPS.items()):
             f"may delete the namespace and everything in it. Use a label, not an "
             f"annotation, so `kubectl get ns -l {PRUNE_DISABLED_KEY}=disabled` sees it",
         )
+
+# --------------------------------------- 12. HTTPRoute backend vs HelmRelease
+# A route names the service and port its traffic reaches. Neither is free-form:
+# app-template derives the service name from the release, so a route can name a
+# service that does not exist and nothing notices until traffic arrives as a
+# 404/503 with no hint that the manifest was wrong.
+#
+# The naming rule, verified against the LIVE cluster rather than inferred from
+# docs or the chart source:
+#   ONE service  => `<releaseName>`            (qbittorrent-private's is
+#                                               `qbittorrent`, its releaseName,
+#                                               NOT its directory)
+#   TWO or more  => `<releaseName>-<key>`      (gitea-main + gitea-ssh,
+#                                               immich-main + immich-machine-learning,
+#                                               karakeep-main + karakeep-chrome,
+#                                               syncthing-main + syncthing-p2p)
+# `kubectl get svc -A` was the ground truth: every service name in this repo is
+# what the cluster actually created, not what the chart docs suggested.
+#
+# Both sides of the disagreement are reported (the route's claim and what the
+# release declares), because "service not found" alone sends the reader hunting.
+#
+# Three shape facts taken from authority rather than assumed:
+#  - `enabled: false` on a service key means it does NOT render. Verified against
+#    the chart's own instance schema (bjw-s-labs/helm-charts common-5.2.1
+#    charts/library/common/schemas/service.json, $ref'd by app-template 4.2.0's
+#    values.schema.json): `enabled`, boolean, default true, "Set to false to
+#    disable the Service". So disabled keys are excluded BEFORE the
+#    single-vs-multi decision — otherwise one disabled service would rename the
+#    rendered one to `<rel>-<key>` and flag a route that is actually correct.
+#  - an OMITTED backendRef `port` is asserted here, because nothing downstream
+#    catches it: the Gateway API schema treats `port` as optional, and kubeconform
+#    answers "HTTPRoute ... is valid" with the port deleted (verified).
+#  - EVERY helmrelease.yaml in the app dir contributes, not just the first: an app
+#    with a second release would otherwise be checked against an incomplete set of
+#    names. No app has two today; aggregating costs one loop and the failure mode
+#    it prevents is a false accusation.
+for name, d in sorted(APPS.items()):
+    route_file = os.path.join(d, "httproute.yaml")
+    if not os.path.isfile(route_file):
+        continue
+    route = first_doc(route_file)
+    if not isinstance(route, dict):
+        fail("route", f"apps/{name}/httproute.yaml: not a mapping")
+        continue
+    hr_files = helmreleases(d)
+    if not hr_files:
+        fail("route", f"apps/{name}: has an HTTPRoute but no *helmrelease.yaml to derive its service from")
+        continue
+    declared: dict[str, set[int]] = {}
+    for hr_file in hr_files:
+        hr = first_doc(hr_file)
+        hr_spec = hr.get("spec", {}) if isinstance(hr, dict) else {}
+        release = hr_spec.get("releaseName")
+        # The derivation depends on releaseName existing at all; without it the
+        # service name is whatever the chart defaults to, which is not `name`.
+        if not isinstance(release, str) or not release:
+            fail(
+                "route",
+                f"apps/{name}/{os.path.basename(hr_file)}: missing spec.releaseName — the "
+                f"route's backend service name is derived from it",
+            )
+            continue
+        services = ((hr_spec.get("values") or {}).get("service") or {})
+        global_vals = (hr_spec.get("values") or {}).get("global") or {}
+        if isinstance(global_vals, dict) and global_vals.get("alwaysAppendIdentifierToResourceName"):
+            fail(
+                "route",
+                f"apps/{name}/{os.path.basename(hr_file)}: global.alwaysAppendIdentifierToResourceName "
+                f"is set, which appends the identifier to EVERY service name — check 12 derives "
+                f"bare `<releaseName>` for single-service releases and would be wrong",
+            )
+            continue
+        active = {
+            k: v
+            for k, v in (services.items() if isinstance(services, dict) else [])
+            if isinstance(v, dict) and v.get("enabled", True) is not False
+        }
+        if not active:
+            fail(
+                "route",
+                f"apps/{name}/{os.path.basename(hr_file)}: no enabled values.service, so the "
+                f"route's backend cannot be derived",
+            )
+            continue
+        for key, svc in active.items():
+            # The chart's naming function (determineResourceNameFromValues) has
+            # escape hatches that OVERRIDE the release-name derivation:
+            # forceRename, prefix, suffix, and the global
+            # alwaysAppendIdentifierToResourceName flag. None is used in this repo
+            # today (verified across all apps), but if one appears the expected
+            # name below would be wrong and the check would accuse a correct
+            # route. Refuse to guess instead.
+            for field in ("forceRename", "prefix", "suffix"):
+                if svc.get(field):
+                    fail(
+                        "route",
+                        f"apps/{name}/{os.path.basename(hr_file)}: service.{key}.{field} is set, "
+                        f"which overrides the `<releaseName>` name rule this check derives from — "
+                        f"teach check 12 the override before relying on it",
+                    )
+            svc_name = release if len(active) == 1 else f"{release}-{key}"
+            ports = {
+                p.get("port")
+                for p in ((svc.get("ports") or {}).values())
+                if isinstance(p, dict) and isinstance(p.get("port"), int)
+            }
+            declared[svc_name] = ports
+    if not declared:
+        continue
+    for rule in ((route.get("spec") or {}).get("rules") or []):
+        for ref in rule.get("backendRefs") or []:
+            if not isinstance(ref, dict):
+                continue
+            ref_name, ref_port = ref.get("name"), ref.get("port")
+            if ref_name not in declared:
+                fail(
+                    "route",
+                    f"apps/{name}/httproute.yaml: backendRef names service {ref_name!r}, "
+                    f"but the release declares {sorted(declared)}",
+                )
+            elif ref_port is None:
+                fail(
+                    "route",
+                    f"apps/{name}/httproute.yaml: backendRef {ref_name!r} has no port, "
+                    f"but that service exposes {sorted(declared[ref_name])}",
+                )
+            elif isinstance(ref_port, int) and ref_port not in declared[ref_name]:
+                fail(
+                    "route",
+                    f"apps/{name}/httproute.yaml: backendRef {ref_name!r} uses port {ref_port}, "
+                    f"but that service exposes {sorted(declared[ref_name])}",
+                )
 
 # ------------------------------------------------------------------ report
 if FAILURES:
