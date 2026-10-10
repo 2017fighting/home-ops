@@ -18,7 +18,7 @@ This is a **single-context** repo:
 /
 ├── CONTEXT.md                  ← glossary + the Rebuild design language
 ├── docs/
-│   ├── adr/                    ← 0001–0011, system-wide decisions
+│   ├── adr/                    ← numbered ADRs, system-wide decisions
 │   └── agents/                 ← this skill-set's per-repo config
 ├── apps/<namespace>/           ← self-hosted apps, one dir per app
 ├── infrastructure/<component>/ ← cluster infra, one dir per component
