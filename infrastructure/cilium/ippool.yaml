@@ -6,6 +6,13 @@
 # Static ownership table — the ONE place VIP addresses are written down; other files'
 # prose must not repeat them (a stale .67 in two comment blocks is what triggered the
 # 2026-09-10 review behind ADR-0010). Change a row only with ADR-0010 in hand.
+#
+# This comment block is the human-readable RENDERING of the machine-readable table
+# in the `home-ops.example.com/vip-ownership` annotation below. Both live in this
+# file so that "the pool file is the one place" stays literally true, and
+# scripts/lint.py check 13 cross-checks the two against each other and against
+# every VIP literal in the repo — so this block can no longer go stale in
+# silence, which is the exact failure the ADR was written about.
 #   .64  Edge VIP     networking-traefik  pinned; the only answer an HTTP name gets
 #   .65  Service VIP  gitea-ssh           L4 name gitea-ssh.example.com
 #   .66  Service VIP  syncthing-p2p       L4 name syncthing-p2p.example.com
@@ -19,6 +26,49 @@ apiVersion: cilium.io/v2alpha1
 kind: CiliumLoadBalancerIPPool
 metadata:
   name: default-pool
+  annotations:
+    # The table as DATA (ADR-0010). Kept in this file, not a separate ConfigMap,
+    # so AC1 ("no VIP literal outside the pool file") holds and there is exactly
+    # one source. Must agree with the comment table above — check 13 enforces it.
+    home-ops.example.com/vip-ownership: |
+      # `pinned_in` is the ONE file that pins this address on its Service;
+      # `consumers` are the other files that legitimately reference it. Check 13
+      # rejects any VIP use that is not in this row's file set, which is what
+      # makes "the pin, the DNS answer and the consumer cannot disagree" (AC4)
+      # checkable — a consumer repointed at a DIFFERENT declared address is
+      # caught even though that address is itself valid.
+      - address: 192.168.9.64
+        kind: Edge VIP
+        owner: networking-traefik
+        note: pinned; the only answer an HTTP name gets
+        pinned_in: infrastructure/traefik/values.yaml
+        consumers: []
+      - address: 192.168.9.65
+        kind: Service VIP
+        owner: gitea-ssh
+        note: L4 name gitea-ssh.example.com
+        pinned_in: apps/gitea/helmrelease.yaml
+        consumers: []
+      - address: 192.168.9.66
+        kind: Service VIP
+        owner: syncthing-p2p
+        note: L4 name syncthing-p2p.example.com; published frps 22000 tcp+udp
+        pinned_in: apps/syncthing/helmrelease.yaml
+        consumers: []
+      - address: 192.168.9.67
+        kind: Service VIP
+        owner: lancache
+        note: the templated lancache zone (Steam only), no name
+        pinned_in: apps/lancache/helmrelease.yaml
+        consumers:
+          - apps/lancache/configmap.yaml
+          - infrastructure/dns/configmap-corefile.yaml
+      - address: 192.168.9.68
+        kind: Service VIP
+        owner: dns
+        note: Cluster DNS itself
+        pinned_in: infrastructure/dns/helmrelease.yaml
+        consumers: []
 spec:
   allowFirstLastIPs: "No"
   blocks:

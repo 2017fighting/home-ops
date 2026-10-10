@@ -36,6 +36,10 @@ Checks the invariants that today hold only by convention:
      the app does not declare — or the wrong port — fails here instead of
      surfacing as a 404/503 when traffic arrives
 
+ 13. VIP ownership (ADR-0010): every VIP literal in an applyable manifest is
+     declared in the pool file's table, the pool file's own prose table agrees
+     with its machine-readable one, and no two owners claim one address
+
 Check 3 compares role names against the DB-side sets (pg-<stem>.yaml /
 role-password-<stem>.sops.yaml), never against app namespaces: role name and
 namespace are allowed to differ — CONTEXT.md Role-Password Mirror documents the
@@ -767,6 +771,223 @@ for name, d in sorted(APPS.items()):
                     f"apps/{name}/httproute.yaml: backendRef {ref_name!r} uses port {ref_port}, "
                     f"but that service exposes {sorted(declared[ref_name])}",
                 )
+
+# ------------------------------------- 13. VIP ownership (ADR-0010)
+# ADR-0010 requires every VIP in the pool to have exactly one owner and to be
+# written down in ONE place, and the incident behind it was a STALE ADDRESS LEFT
+# IN A COMMENT after the address had moved — which made an operator misread their
+# own cluster. That failure mode is invisible to every other check here, because
+# prose was never parsed and nothing compared an address against a declared one.
+#
+# The table now exists twice in the pool file, deliberately:
+#   - the comment block, which humans read;
+#   - the `home-ops.example.com/vip-ownership` annotation, which this check reads.
+# Both live in ippool.yaml so "the pool file is the one place" stays literally
+# true (AC1), and this check keeps them agreeing so the human copy cannot go
+# stale in silence. A separate ConfigMap was tried first and rejected: it would
+# have been an APPLYABLE manifest outside the pool file carrying VIP literals,
+# which is what AC1 forbids, and a second place to edit.
+#
+# THREE things are asserted, and the third is the one that catches the original
+# incident:
+#   1. the comment table and the annotation list the same addresses and owners
+#   2. every VIP literal in any applyable manifest is a DECLARED address
+#   3. every VIP literal appearing in a COMMENT (outside the pool file) is either
+#      declared or explicitly marked as illustrative — a comment naming an
+#      address that is not in the table is how the last outage of confidence
+#      happened
+VIP_TABLE_ANNOTATION = "home-ops.example.com/vip-ownership"
+POOL_FILE = os.path.join("infrastructure", "cilium", "ippool.yaml")
+
+pool_doc = first_doc(os.path.join(REPO, POOL_FILE))
+
+# Scope: ADR-0010 governs the LOADBALANCER POOL, not every address on the LAN.
+# The pool's own start/stop bound what counts as a VIP, so the router (.1), the
+# nodes (.10-.12), kubePrism (.20) and the TrueNAS box (.163) are correctly out
+# of scope — an earlier revision flagged all of those by scanning for any
+# 192.168.9.x, which is not what the ADR is about.
+#
+# Bounds are read FROM the blocks, with no hardcoded fallback. The first version
+# seeded pool_lo/pool_hi with 64/79 and min/max'd the real values against them,
+# which silently pinned the range: the pool could never shrink, and a malformed
+# or absent blocks list fell back to a guess instead of failing. Every other
+# check in this file reports malformed input rather than inventing a default.
+_block_list = pool_doc.get("spec", {}).get("blocks")
+if not isinstance(_block_list, list) or not _block_list:
+    fail("vip", f"{POOL_FILE}: spec.blocks is missing or empty — cannot bound the pool")
+pool_bounds = []
+for _b in _block_list if isinstance(_block_list, list) else []:
+    if not (isinstance(_b, dict) and "start" in _b and "stop" in _b):
+        fail("vip", f"{POOL_FILE}: block {_b!r} is not a mapping with start/stop")
+        continue
+    try:
+        pool_bounds.append((int(str(_b["start"]).rsplit(".", 1)[1]), int(str(_b["stop"]).rsplit(".", 1)[1])))
+    except (ValueError, IndexError):
+        fail("vip", f"{POOL_FILE}: block {_b!r} has non-numeric start/stop")
+POOL_PREFIX = "192.168.9."
+
+
+def in_pool(addr: str) -> bool:
+    """True when addr is one of the pool's own addresses (a VIP)."""
+    if not addr.startswith(POOL_PREFIX):
+        return False
+    try:
+        last = int(addr[len(POOL_PREFIX):])
+    except ValueError:
+        return False
+    return any(lo <= last <= hi for lo, hi in pool_bounds)
+
+# Comment rows are written as `#   .67  Service VIP  lancache  ...` — a LEADING
+# dot. Matching a bare `\.(\d+)` anywhere in a comment also matched the `.168`
+# inside `192.168.x` and the `.9` inside `192.168.9`, inventing addresses that
+# appear nowhere; anchor on the row shape instead. The optional range form
+# (`#   .69-.79  free`) is matched separately so the bounds row is recognised as
+# a marker rather than a claim about every address in it.
+COMMENT_ROW_RE = re.compile(r"^\s*#\s*\.(\d{1,3})\s+(?:-\s*\.?(\d{1,3})\s+)?(.*)$")
+# `#   .65  Service VIP  gitea-ssh   L4 name gitea-ssh.example.com` — the owner is
+# a POSITIONAL column: after the kind ("Edge VIP" / "Service VIP"), before the
+# free-text note. A containment test is too loose — renaming the owner to
+# `someone-else` still leaves `gitea-ssh` in the note, so the row would look
+# consistent (verified: that exact mutation passed).
+COMMENT_OWNER_RE = re.compile(r"^(\S+ VIP)\s+(\S+)\b")
+
+pool_rows = []
+annot = (pool_doc.get("metadata") or {}).get("annotations") or {}
+raw_table = annot.get(VIP_TABLE_ANNOTATION)
+if not isinstance(raw_table, str):
+    fail(
+        "vip",
+        f"{POOL_FILE}: missing the {VIP_TABLE_ANNOTATION} annotation — the ownership "
+        f"table must exist as data for this check to read (ADR-0010)",
+    )
+else:
+    try:
+        parsed = yaml.safe_load(raw_table)
+    except yaml.YAMLError as e:
+        fail("vip", f"{POOL_FILE}: {VIP_TABLE_ANNOTATION} is not valid YAML: {e}")
+        parsed = None
+    if not isinstance(parsed, list):
+        fail("vip", f"{POOL_FILE}: {VIP_TABLE_ANNOTATION} must be a list of rows")
+        parsed = []
+    for row in parsed:
+        if not isinstance(row, dict) or not isinstance(row.get("address"), str):
+            fail("vip", f"{POOL_FILE}: table row is not a mapping with an `address`: {row!r}")
+            continue
+        pool_rows.append(row)
+    declared = {r["address"]: r for r in pool_rows}
+    if len(declared) != len(pool_rows):
+        dupes = sorted(a for a in declared if [r["address"] for r in pool_rows].count(a) > 1)
+        fail("vip", f"{POOL_FILE}: address declared more than once in the table: {dupes}")
+    for addr in sorted(a for a in declared if not in_pool(a)):
+        fail(
+            "vip",
+            f"{POOL_FILE}: table declares {addr}, outside the pool range(s) {pool_bounds} — "
+            f"not a VIP the pool can hand out",
+        )
+
+    # (1) the human comment table must agree with the data table on BOTH the
+    # address and the owner, so the readable copy cannot drift from the enforced
+    # one. Comparing addresses alone (the first version) let an owner change
+    # slip through while the check still claimed to verify owners.
+    comment_rows = {}
+    for line in read_text(os.path.join(REPO, POOL_FILE)).splitlines():
+        m = COMMENT_ROW_RE.match(line)
+        if m:
+            comment_rows[f"{POOL_PREFIX}{m.group(1)}"] = m.group(3).strip()
+    # Rows whose text marks a free range are markers, not claims about owners.
+    free_rows = {a for a, txt in comment_rows.items() if "free" in txt.lower()}
+    for addr in sorted(set(comment_rows) - set(declared) - free_rows):
+        fail(
+            "vip",
+            f"{POOL_FILE}: the comment table names {addr}, which is not in the "
+            f"{VIP_TABLE_ANNOTATION} data table ({sorted(declared)})",
+        )
+    for addr in sorted(set(declared) - set(comment_rows)):
+        fail(
+            "vip",
+            f"{POOL_FILE}: the {VIP_TABLE_ANNOTATION} table declares {addr}, which the "
+            f"comment table above it does not render — the two must agree",
+        )
+    for addr in sorted(set(declared) & set(comment_rows) - free_rows):
+        row = declared[addr]
+        owner = row.get("owner")
+        m = COMMENT_OWNER_RE.match(comment_rows[addr])
+        if not m:
+            fail(
+                "vip",
+                f"{POOL_FILE}: comment row for {addr} does not carry a "
+                f"`<kind> VIP  <owner>` column pair: {comment_rows[addr]!r}",
+            )
+            continue
+        c_owner = m.group(2)
+        if isinstance(owner, str) and c_owner != owner:
+            fail(
+                "vip",
+                f"{POOL_FILE}: {addr} is owned by {owner!r} in the data table, but its "
+                f"comment row says {c_owner!r} — the two must agree",
+            )
+
+    # (2) and (3): every VIP use elsewhere in the repo, data or comment, must not
+    # only be a DECLARED address but one this file is allowed to use. A consumer
+    # repointed at another component's (valid!) address is the failure AC4 names,
+    # and set-membership alone cannot see it.
+    scan_files = sorted(
+        glob.glob(os.path.join(REPO, "apps", "**", "*.y*ml"), recursive=True)
+        + glob.glob(os.path.join(REPO, "infrastructure", "**", "*.y*ml"), recursive=True)
+        + glob.glob(os.path.join(REPO, "clusters", "**", "*.y*ml"), recursive=True)
+        # Markdown is scanned too: the incident this ADR responds to was a stale
+        # address in PROSE, and docs are where addresses go stale unnoticed.
+        + glob.glob(os.path.join(REPO, "docs", "adr", "*.md"))
+        + [os.path.join(REPO, "CONTEXT.md")]
+    )
+    for path in scan_files:
+        rel = os.path.relpath(path, REPO)
+        if rel == POOL_FILE or not os.path.isfile(path):
+            continue
+        # Per-ADDRESS ownership, not a union across the table. The first version
+        # built one `allowed` set from every row, so every file was permitted for
+        # every address and the branch below could never fire (verified: pointing
+        # lancache at syncthing's .66 passed).
+        allowed_by_addr = {}
+        for r in pool_rows:
+            files = {r.get("pinned_in")} | set(r.get("consumers") or [])
+            allowed_by_addr[r["address"]] = {f for f in files if f}
+        for lineno, line in enumerate(read_text(path).splitlines(), 1):
+            # Markdown is prose by construction: there is no "data" in a .md file
+            # for a VIP to be configured in, so an address there is documentation
+            # and only has to be a declared one. (Treating it as data flagged every
+            # ADR that explains the scheme, which is the opposite of useful.)
+            is_markdown = rel.endswith(".md")
+            code = line.split("#", 1)[0]
+            found = {a for a in re.findall(r"\b192\.168\.9\.\d{1,3}\b", line) if in_pool(a)}
+            for addr in sorted(found):
+                owner = (declared.get(addr) or {}).get("owner")
+                in_comment = is_markdown or not re.search(r"\b192\.168\.9\.\d{1,3}\b", code)
+                if addr not in declared:
+                    fail(
+                        "vip",
+                        f"{rel}:{lineno}: {'comment names' if in_comment else 'uses'} VIP {addr}, "
+                        f"which the ownership table ({POOL_FILE}) does not declare — "
+                        + (
+                            "this is how a stale address misleads a reader (ADR-0010)"
+                            if in_comment
+                            else "declare it or correct it (ADR-0010)"
+                        ),
+                    )
+                elif not in_comment and rel not in allowed_by_addr.get(addr, set()):
+                    # Ownership applies to VALUES, not prose. AC4 is about the pin,
+                    # the DNS answer and consumer configuration disagreeing — a
+                    # comment or an ADR explaining the scheme is not a
+                    # configuration that can disagree, so requiring an ownership
+                    # entry for every prose mention would flag the documentation
+                    # instead of the drift. Prose is still held to "must be a
+                    # declared address", above.
+                    fail(
+                        "vip",
+                        f"{rel}:{lineno}: VIP {addr} is owned by {owner!r} and belongs to "
+                        f"{sorted(allowed_by_addr.get(addr, set()))} — this file is not one "
+                        f"of its pinned_in/consumers entries (ADR-0010: one owner per address)",
+                    )
 
 # ------------------------------------------------------------------ report
 if FAILURES:
