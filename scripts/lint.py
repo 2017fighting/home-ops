@@ -26,10 +26,12 @@ Checks the invariants that today hold only by convention:
      referenced by it or marked `# hand-applied` — an unlisted manifest never
      applies and nothing else can see it (walked recursively, stopping at
      nested roots)
- 11. App namespace protection: every apps/<app>/namespace.yaml carries the
-     prune-disabled LABEL (label, not annotation — the auditable form) and names
-     the app dir — the app IS its namespace, and without the marker a prune cycle
-     may delete it and everything in it
+ 11. Namespace protection: EVERY namespace this repo declares — app and
+     infrastructure alike — carries the prune-disabled LABEL (label, not
+     annotation — the auditable form); app namespaces must also name their own
+     directory. Without the marker a prune cycle may delete the namespace and
+     everything in it. Found by what a manifest DECLARES, so a namespace living
+     inside a component's manifest is in scope
 
  12. HTTPRoute backend: the route's service name and port are derived from the
      HelmRelease (releaseName + the service keys), so a route naming a service
@@ -174,6 +176,21 @@ APP_DIRS = sorted(
     d for d in glob.glob(os.path.join(REPO, "apps", "*")) if os.path.isdir(d)
 )
 APPS = {os.path.basename(d): d for d in APP_DIRS}
+
+# Scoped to the MANIFEST directories, not the whole repo: every walk through
+# load() calls die() on a YAML syntax error, so one stray unparseable file
+# anywhere would abort the lint instead of reporting a violation. The manifest
+# dirs are the ones the validation pass renders. Shared by checks 11 and 14 —
+# defined here rather than beside either of them because both need it.
+MANIFEST_GLOBS = (
+    os.path.join(REPO, "apps", "**", "*.y*ml"),
+    os.path.join(REPO, "infrastructure", "**", "*.y*ml"),
+    os.path.join(REPO, "clusters", "**", "*.y*ml"),
+)
+
+
+def manifest_files():
+    return sorted(f for g in MANIFEST_GLOBS for f in glob.glob(g, recursive=True))
 
 
 def helmreleases(app_dir):
@@ -574,34 +591,83 @@ for kf in sorted(glob.glob(os.path.join(REPO, "**", "kustomization.yaml"), recur
                 f"(so it never applies) — add it, delete it, or mark it `# hand-applied: <why>`",
             )
 
-# ---------------------------------------- 11. app namespace prune protection
-# Every app namespace must carry the prune-disabled marker. The app IS its own
-# namespace, and this marker is what keeps it alive through root-sync prune —
-# without it the namespace is a legitimate GC target, which would take the app's
-# PVCs and secrets with it.
+# -------------------------------------- 11. namespace prune protection
+# Every namespace this repo declares — app and infrastructure alike — must carry
+# the prune-disabled marker. Without it the namespace is a legitimate GC target,
+# and deleting one takes everything inside it: the app's PVCs and secrets, or for
+# `database` the shared cluster and every role password.
 #
-# The marker is a LABEL on app namespaces. The rendered Kustomizations use an
-# ANNOTATION for the same key, and the split is principled rather than drift: the
-# operator stamps its OWN labels on those Kustomizations
-# (resourceset.fluxcd.controlplane.io/*), so the marker has to ride the annotation
-# there — whereas an app namespace is author-owned, so a label is available. Labels
-# are also the only AUDITABLE form: `kubectl get ns -l
-# kustomize.toolkit.fluxcd.io/prune=disabled` matches 39 namespaces today, and a
-# label selector cannot see annotations at all. Enforcing the label keeps one
-# `kubectl -l` answering "is anything unprotected?".
+# The marker is a LABEL here. The rendered Kustomizations use an ANNOTATION for the
+# same key, and the split is principled rather than drift: the operator stamps its
+# OWN labels on those Kustomizations (resourceset.fluxcd.controlplane.io/*), so the
+# marker has to ride the annotation there — whereas a namespace is author-owned, so
+# a label is available. Labels are also the only AUDITABLE form: `kubectl get ns -l
+# kustomize.toolkit.fluxcd.io/prune=disabled` is the one query that answers "is
+# anything unprotected?", and a label selector cannot see annotations at all.
 #
 # (kustomize-controller itself accepts either — fluxcd/pkg ssa/utils/meta.go
 # AnyInMetadata reads GetLabels() AND GetAnnotations() case-insensitively. So this
 # is a repo-convention check, not a correctness one: an annotated namespace WOULD
 # work, which is exactly why the convention needs asserting rather than assuming.)
 #
-# Scoped to apps/ by design (the ticket asks for app namespaces): the app dir IS
-# the app's namespace, so the mapping is structural. Infrastructure namespaces
-# are excluded — several legitimately lack the marker and are owned by their own
-# kustomization, where the operator's lifecycle (not a prune cycle) is what
-# governs. Sweeping them in would flag namespaces nobody asked about.
+# Scoped to namespaces THIS REPO DECLARES, found by what a manifest says rather
+# than by filename. The app side is structural (the app dir IS its namespace), but
+# infrastructure has no such mapping: two of the protected namespaces are not
+# `namespace.yaml` at all — `truenas-csi` is declared inside the storage driver's
+# manifest, and `networking` lives with the edge component's. A check that globbed
+# for a conventional filename would have missed both.
+#
+# History: the app-only scope was deliberate in the ticket that introduced this
+# check, and it left six infrastructure namespaces unprotected — including
+# `database`, which holds the shared database cluster and every application's role
+# password. The reasoning then was that an infrastructure namespace "is governed by
+# its own kustomization's lifecycle"; that is true of the Kustomization, not of the
+# namespace, which the pruner treats like any other object it once applied.
 PRUNE_DISABLED_KEY = "kustomize.toolkit.fluxcd.io/prune"
 PRUNE_DISABLED_VALUE = "disabled"
+
+
+def has_prune_marker(ns_doc) -> bool:
+    """True when a Namespace document disables pruning via the LABEL.
+
+    Labels only, deliberately. kustomize-controller itself accepts a label OR an
+    annotation (fluxcd/pkg ssa/utils/meta.go AnyInMetadata reads both), so an
+    annotated namespace WOULD be protected — but it would be invisible to
+    `kubectl get ns -l <key>=disabled`, which is the single query that answers
+    "is anything unprotected?". A first version of this helper accepted either
+    and therefore let an annotation-only namespace pass; verified, and it silently
+    broke that audit. Labels are the convention here because they are the only
+    SELECTABLE form.
+    """
+    md = ns_doc.get("metadata")
+    if not isinstance(md, dict):
+        return False
+    labels = md.get("labels")
+    if not isinstance(labels, dict):
+        return False
+    val = labels.get(PRUNE_DISABLED_KEY)
+    return isinstance(val, str) and val.lower() == PRUNE_DISABLED_VALUE
+
+
+# Every Namespace this repo declares, mapped to the file(s) declaring it.
+# name -> [(declaring file, the document)] so the loop below needs no re-parse.
+declared_namespaces: dict[str, list[tuple[str, dict]]] = {}
+for _kf in manifest_files():
+    _kr = os.path.relpath(_kf, REPO)
+    for _kdoc in load(_kf):
+        if isinstance(_kdoc, dict) and _kdoc.get("kind") == "Namespace":
+            _kmd = _kdoc.get("metadata")
+            _name = _kmd.get("name") if isinstance(_kmd, dict) else None
+            if isinstance(_name, str) and _name:
+                declared_namespaces.setdefault(_name, []).append((_kr, _kdoc))
+            else:
+                # A Namespace with no usable name is a malformed declaration, not
+                # something to drop silently — it would otherwise escape the check.
+                fail(
+                    "namespace",
+                    f"{_kr}: Namespace document has no usable metadata.name "
+                    f"({type(_name).__name__}) — cannot tell which namespace it declares",
+                )
 
 for name, d in sorted(APPS.items()):
     ns_file = os.path.join(d, "namespace.yaml")
@@ -633,14 +699,7 @@ for name, d in sorted(APPS.items()):
             f"apps/{name}/namespace.yaml: metadata.name {md.get('name')!r} != the app dir {name!r} "
             f"(the app dir IS the namespace)",
         )
-    # Accept the marker under EITHER key because kustomize-controller does: see
-    # the section comment. The repo's own namespaces use labels, so labels are the
-    # convention, but the check reads the outcome rather than the spelling.
-    # Labels only: see the section comment. An annotation would protect too (Flux
-    # accepts both) but would vanish from a label-selector audit, and the repo's
-    # convention is labels for app namespaces.
-    val = (md.get("labels") or {}).get(PRUNE_DISABLED_KEY)
-    if not (isinstance(val, str) and val.lower() == PRUNE_DISABLED_VALUE):
+    if not has_prune_marker(ns_doc):
         fail(
             "namespace",
             f"apps/{name}/namespace.yaml: Namespace {name!r} lacks label "
@@ -648,6 +707,34 @@ for name, d in sorted(APPS.items()):
             f"may delete the namespace and everything in it. Use a label, not an "
             f"annotation, so `kubectl get ns -l {PRUNE_DISABLED_KEY}=disabled` sees it",
         )
+
+# Every OTHER namespace this repo declares must carry the marker too. No directory
+# mapping exists here, so the finding names the DECLARING FILE.
+#
+# NOT scoped to a directory: an earlier version skipped anything outside
+# infrastructure/, which was a fail-open guard — a Namespace declared under
+# clusters/ (the ResourceSets) would have been silently unchecked, because the app
+# loop cannot see it either. Verified: dropping an unlabelled Namespace into
+# clusters/home/ passed green. The only exclusion is a namespace the app loop
+# already covered, so nothing is missed by construction.
+# EVERY declared Namespace document, individually. The first version skipped any
+# name that was also an app, on the assumption that the app loop covered it — but
+# the app loop only reads `apps/<name>/namespace.yaml`, so a SECOND declaration of
+# the same name elsewhere went unchecked (verified: an unlabelled `qui` Namespace
+# dropped into clusters/ passed green). Every declaring file is now judged on its
+# own, and a name declared in two places is reported per file.
+for _ns_name in sorted(declared_namespaces):
+    for _src, _doc in declared_namespaces[_ns_name]:
+        if _src == os.path.join("apps", _ns_name, "namespace.yaml"):
+            continue  # already checked above, with the stricter name-match rule
+        if not has_prune_marker(_doc):
+            fail(
+                "namespace",
+                f"{_src}: Namespace {_ns_name!r} lacks the {PRUNE_DISABLED_KEY}: "
+                f"{PRUNE_DISABLED_VALUE} label — this repo declares it, so the pruner may "
+                f"delete it and cascade. Use a label, not an annotation, so "
+                f"`kubectl get ns -l {PRUNE_DISABLED_KEY}=disabled` sees it",
+            )
 
 # --------------------------------------- 12. HTTPRoute backend vs HelmRelease
 # A route names the service and port its traffic reaches. Neither is free-form:
@@ -1040,20 +1127,6 @@ STORAGE_CLASS_KEYS = ("storageClass", "storageClassName")
 # schema says it IS a snapshot class — under a `volumeSnapshot` block.
 SNAPSHOT_CLASS_KEYS = ("className",)
 SNAPSHOT_CLASS_PARENT = "volumeSnapshot"
-
-# Scoped to the MANIFEST directories, not the whole repo: this walks every match
-# through load(), which calls die() on a YAML syntax error, so one stray
-# unparseable file anywhere would abort the lint instead of reporting a
-# violation. The manifest dirs are the ones the validation pass renders.
-MANIFEST_GLOBS = (
-    os.path.join(REPO, "apps", "**", "*.y*ml"),
-    os.path.join(REPO, "infrastructure", "**", "*.y*ml"),
-    os.path.join(REPO, "clusters", "**", "*.y*ml"),
-)
-
-
-def manifest_files():
-    return sorted(f for g in MANIFEST_GLOBS for f in glob.glob(g, recursive=True))
 
 
 declared_classes: set[str] = set()

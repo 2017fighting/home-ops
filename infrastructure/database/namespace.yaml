@@ -3,3 +3,7 @@ apiVersion: v1
 kind: Namespace
 metadata:
   name: database
+  labels:
+    # Mandatory: this namespace is declared by this repository, and without the
+    # marker Flux's pruner may delete it and cascade. It holds the shared database cluster and every application's role password.
+    kustomize.toolkit.fluxcd.io/prune: disabled
