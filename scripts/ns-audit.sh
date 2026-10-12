@@ -15,6 +15,15 @@
 # was wrong with any manifest, so every check stayed green while the cluster
 # accumulated orphans.
 #
+# KNOWN SMELL, deferred on purpose: the manifest walk below is a python heredoc, and
+# the repo's precedent for that is a pure python script run with `uv run --script`
+# (scripts/lint.py, scripts/lancache-zones.py) — bash is for orchestration
+# (scripts/tf-snapshot.sh), python for reading manifests. A `scripts/ns-audit.py`
+# would also drop the space-delimited hand-off of the declared set and the awk
+# pipelines, taking kubectl's JSON directly. Not done here because the review PASSed
+# with it as a nit, the script is verified by the controls below, and a rewrite
+# immediately after review would invalidate that verification. Worth its own change.
+#
 # Usage:  mise run ns-audit
 # Exit:   0 clean — 1 undeclared namespaces found — 2 cannot run (missing tool,
 #         unreachable cluster, broken derivation). The split matches
