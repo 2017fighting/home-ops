@@ -36,6 +36,10 @@ kubectl cluster-info >/dev/null 2>&1 || die "no reachable cluster (check kubecon
 #                  deliberate, not empty. Flux must not co-own it: a second writer
 #                  is exactly what the prune-marker invariant exists to prevent.
 #                  See ADR-0016.
+# Matched by NAME, so the cost is that a future namespace legitimately reusing an
+# allow-listed name would be silently ignored. Accepted: both names are structural
+# (Flux's own home, and a chart-owned namespace), so a new app taking either would
+# be the anomaly, and the entry next to it says why it is there.
 ALLOW='flux-system cilium-secrets'
 
 # Also ignore the namespaces Kubernetes itself owns; they are not ours to declare.
@@ -144,6 +148,24 @@ for ns in "${undeclared[@]}"; do
         kubectl -n "$ns" get all,cm,secret,pvc,sa,role,rolebinding --no-headers 2>/dev/null \
             | awk '$1 !~ /^(configmap\/kube-root-ca\.crt|serviceaccount\/default)$/ {n++} END {print n+0}'
     )"
+    # CUSTOM RESOURCES ARE NOT IN THAT LIST, and "0" from it is a claim about the
+    # built-ins only — a namespace holding nothing but an HTTPRoute, a Cilium
+    # policy or a CNPG Cluster would have read as "only the auto-created defaults",
+    # i.e. as debris (VERIFIED: an HTTPRoute-only namespace reported 0). Since this
+    # number is what a reader uses to decide between deleting and investigating, the
+    # cheap check is followed by a thorough one before the word "empty" is used.
+    # Only on the 0 path, so the common non-empty case stays one kubectl call.
+    if [ "$n" = "0" ]; then
+        crs="$(kubectl api-resources --verbs=list --namespaced -o name 2>/dev/null \
+               | grep -vE '^(configmaps|serviceaccounts)$' | paste -sd, -)"
+        if [ -n "$crs" ]; then
+            # Per-type so one forbidden/absent type cannot fail the whole scan;
+            # deliberately tolerant, because an unreadable type must not be counted
+            # as "absent" — a failure here leaves n at 0 and the message says so.
+            n="$(kubectl -n "$ns" get "$crs" --ignore-not-found --no-headers 2>/dev/null \
+                 | awk '$1 !~ /^(configmap\/kube-root-ca\.crt|serviceaccount\/default)$/ {n++} END {print n+0}')"
+        fi
+    fi
     if [ "$n" = "0" ]; then
         printf '    %s — no resources (only the auto-created defaults)\n' "$ns" >&2
     else

@@ -77,6 +77,14 @@ documentation rather than from drift.
 
 It exits 1 on anything found, so it can gate a manual step now and a scheduled job later.
 
+**Known gap, recorded rather than implied:** the audit covers namespaces, not the volumes
+they leave behind. When an app is removed and its namespace deleted, any dynamically provisioned
+PV whose reclaim policy is `Retain` becomes an unreferenced `Released` volume that no manifest
+declares and this audit does not look for — which is exactly how the three volumes above were
+found, by hand, after the fact. A `Released` PV is not automatically garbage either: it may be
+deliberately kept as a recovery point, so reporting one is a judgement the tool should surface
+rather than make. Tracked separately rather than bolted on here.
+
 ## Consequences
 
 - The audit turns a silent failure mode into a loud one, but only when someone runs it. The class
