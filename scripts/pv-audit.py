@@ -29,6 +29,12 @@ Usage:  mise run pv-audit
 Exit:   0 clean — 1 orphaned volumes found — 2 cannot run (missing tool, unreachable
         cluster, unreadable manifest). The split matches scripts/lint.py and
         scripts/ns-audit.sh so a caller can tell a finding from a broken run.
+
+Streams, following the sibling audit rather than lint.py: findings and the closing
+advice go to stderr, the clean/OK line and the informational "unclaimed but
+declared" notes go to stdout. The repo is already split on this (lint.py prints its
+violations to stdout, ns-audit.sh to stderr); the two audits agree with each other,
+which is the pair a reader is most likely to compare.
 """
 
 import glob
@@ -37,6 +43,21 @@ import os
 import re
 import subprocess
 import sys
+from typing import NoReturn
+
+# Top-level, matching the PEP 723 header that declares it — but guarded, because the
+# contract here is "never a traceback": a missing pyyaml should name the fix, not
+# print an ImportError stack. (lint.py imports pyyaml bare and is always run through
+# `uv run --script`; this keeps the same guarantee for a direct `./pv-audit.py`.)
+try:
+    import yaml
+except ImportError:  # pragma: no cover - depends on how the script was invoked
+    print(
+        "pv-audit: pyyaml is not available — run this via 'mise run pv-audit' "
+        "(uv run --script provisions it from the PEP 723 header)",
+        file=sys.stderr,
+    )
+    sys.exit(2)
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -51,7 +72,7 @@ RESOURCE_SET_GLOBS = (
 ROW_TOKEN = re.compile(r"<<\s*inputs\.name\s*>>")
 
 
-def die(msg: str) -> "None":
+def die(msg: str) -> NoReturn:
     print(f"pv-audit: {msg}", file=sys.stderr)
     sys.exit(2)
 
@@ -82,8 +103,6 @@ def declared_pv_names() -> set[str]:
     ResourceSet is covered without touching this file. Anything that is not a
     PersistentVolume template is ignored.
     """
-    import yaml
-
     names: set[str] = set()
     for pattern in RESOURCE_SET_GLOBS:
         for path in glob.glob(pattern, recursive=True):
