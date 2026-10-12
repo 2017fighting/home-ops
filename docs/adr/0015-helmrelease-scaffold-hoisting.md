@@ -109,3 +109,11 @@ The `values:` block stays exactly where it is, comments included.
 - The 681 comment lines remain the file's substance. Any future proposal to shrink these files
   further should start from the fact that they are 70% values and 18% comments, neither of which
   the scaffold hoist touches.
+
+## Why this is not linked from CONTEXT.md yet
+
+Every ADR reference in `CONTEXT.md` points at a shipped mechanism. This one describes a
+proposal, so adding a pointer would read as "the repo works this way" — the exact failure
+(superseded prose) that several tickets in this repo exist to repair. The link belongs there
+in the change that implements the hoist, together with the lint assertion that rejects the
+scaffold reappearing, so the glossary and the enforcement land together.
