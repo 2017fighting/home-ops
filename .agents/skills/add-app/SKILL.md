@@ -1,7 +1,7 @@
 ---
 name: add-app
 description: >
-  Use when deploying a NEW application to the Talos/Flux cluster — scaffolding a flat apps/<app>/ dir (namespace, kustomization, app-template HelmRelease, optional HTTPRoute/ConfigMap/SOPS secret) and registering it in the App Registry (clusters/home/app-registry.yaml). Covers our nodeSelector profiles (proxy/gpu/no-proxy), CNPG + SOPS wiring, and the hardlink-substrate membership row for media apps. Triggers: "add X to the cluster", "deploy <app>", "new app", "scaffold <app>".
+  Use when deploying a NEW application to the Talos/Flux cluster — scaffolding a flat apps/<app>/ dir (app-template HelmRelease, optional HTTPRoute/ConfigMap/SOPS secret — no kustomization.yaml: the dir is a plain build root, and the namespace comes from the App Registry) and registering it in the App Registry (clusters/home/app-registry.yaml). Covers our nodeSelector profiles (proxy/gpu/no-proxy), CNPG + SOPS wiring, and the hardlink-substrate membership row for media apps. Triggers: "add X to the cluster", "deploy <app>", "new app", "scaffold <app>".
 ---
 
 # Add a New Application

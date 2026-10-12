@@ -86,6 +86,8 @@ generatorOptions # if used
 
 Resource list order (creation order): `configmap.yaml` → `<app>-secret.sops.yaml` → `helmrelease.yaml` → `httproute.yaml` (only the ones that exist for the app). No `namespace.yaml` — the App Registry renders the namespace; a file here is a lint failure (bridge file).
 
+**Scope:** this section is for the kustomization ROOTS that still carry the file (`infrastructure/*`, `clusters/*`). An APP directory has none (2026-10-12) — app dirs are plain build roots that Flux autodetects, so there is no `resources:` list to order: every `*.yaml` in the directory applies. Lint fails on a `kustomization.yaml` reappearing, on a `.yml`, on a subdirectory, and on a non-manifest `*.yaml` (which autodetection would silently DROP).
+
 ## Other kinds
 
 - **Namespace** (non-registry only — app namespaces come from the registry template): `metadata.name` → `metadata.labels` (with `kustomize.toolkit.fluxcd.io/prune: disabled`).

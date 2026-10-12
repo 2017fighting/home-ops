@@ -670,7 +670,19 @@ for name, d in sorted(APPS.items()):
     for f in sorted(glob.glob(os.path.join(d, "*.yaml")) + glob.glob(os.path.join(d, "*.yml"))):
         base = os.path.basename(f)
         if base == "kustomization.yaml":
-            continue  # reported by the per-app loop above, with the reason
+            # NOT a `continue`: the per-app loop that used to report this had its
+            # duplicate block removed, so nothing else asserts it. Leaving the skip
+            # here made this the single silent hole in the plain-root rules — a
+            # realistic reappearing kustomization.yaml (listing exactly the real
+            # manifests, so check 10 sees a satisfied root) exited 0 with no
+            # finding at all. Verified reachable and silent before fixing.
+            fail(
+                "root",
+                f"apps/{name}/{base}: a kustomization.yaml reappeared — app dirs are PLAIN build "
+                f"roots now (no such file; Flux autodetects every *.yaml). If one is genuinely "
+                f"needed that is a change of mechanism, not a local fix",
+            )
+            continue
         # Parse with yaml directly, NOT via load(): load() calls die() -> exit 2 on bad
         # YAML, and exit 2 aborts before the report block, hiding every other finding
         # (the trap documented at the top of this file). SystemExit derives from
@@ -952,7 +964,7 @@ for name, d in sorted(APPS.items()):
             "namespace",
             f"apps/{name}/namespace.yaml: bridge file — app namespaces are rendered by the App "
             f"Registry (clusters/home/app-registry.yaml, 'namespace' step), not declared in the "
-            f"app build. Delete this file and its kustomization.yaml entry; the registry already "
+            f"app build. Delete this file; the registry already "
             f"applies the namespace before this app's Kustomization exists",
         )
 
