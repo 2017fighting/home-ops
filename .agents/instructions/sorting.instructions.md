@@ -18,7 +18,7 @@ Every manifest starts with a `#` comment block (after the leading `---`) describ
 
 ```yaml
 spec:
-  releaseName # always set, = <app> (so the service is named <app>)
+  releaseName # always set, = <app> (drives the service name — see the naming rule below)
   interval
   timeout # optional
   targetNamespace
@@ -34,7 +34,7 @@ spec:
 ```
 
 - `values` siblings go: `defaultPodOptions` → `controllers` → `service` → `persistence` (persistence is last, not alphabetical).
-- `controllers.main`: `annotations` → `type` → controller-specific (`statefulset`/ `cronjob`) → `pod` → `initContainers` → `containers` (initContainers before containers). The controller key is `main`; `releaseName: <app>` makes the deployment `<app>-main` and the service `<app>`.
+- `controllers.main`: `annotations` → `type` → controller-specific (`statefulset`/ `cronjob`) → `pod` → `initContainers` → `containers` (initContainers before containers). The controller key is `main`; `releaseName: <app>` makes the deployment `<app>-main`, and the SERVICE `<app>` only when the release declares one service — with more than one it is `<app>-<serviceKey>` (gitea: `gitea-main`, `gitea-ssh`). The route's `backendRef.name` must match that derived name.
 - `containers.app`: `image` → `securityContext` → `env` → `envFrom` → `resources` → `probes`. (`image` first within the container; `env` before `envFrom` — explicit entries are ordered and win over `envFrom` keys.)
 - `image`: `repository` → `tag` → `pullPolicy`.
 - `resources`: `requests` → `limits`.
@@ -52,9 +52,11 @@ Apps register as ONE input row in `spec.inputs`, alphabetical; the shared templa
 - name: <app>
   path: apps/<app>
   profile: <proxy|no-proxy|gpu> # universal attribute — explicit on every row, no default
-  deps: # objects, not bare strings; omit nothing — every app has ≥1 dep
+  deps: # objects, not bare strings; write `deps: []` when the app needs none
     - name: <dep>
 ```
+
+`deps` is CONDITIONAL, not universal — it is derived from what the app consumes. The lint enforces these mechanically (re-run `uv run --script scripts/lint.py` to check rather than trusting this list, which can drift): a dep name must resolve to an infra-pivot row or a registered app; an app with an `httproute.yaml` must depend on `traefik`; an app whose HelmRelease requests `nvidia.com/gpu` must depend on `gpu-operator`; a `pg-<app>.yaml` Database CR exists if and only if the row depends on `infra-database-cluster`; and such a row must also depend on `reflector`. Left unchecked: media → `storage`, SSO → `authelia`, another app's API → that app. Two rows legitimately carry NONE: `meilisearch` and `smtp-relay` (`deps: []`) — both are cluster-internal with no HTTPRoute, no GPU, no DB, no media, each with a comment saying so.
 
 Row removal runbook: delete the row, then `flux delete kustomization <app> -n flux-system`, then `kubectl delete ns <app>` (rendered KSs and Namespaces carry BOTH `kustomize.toolkit.fluxcd.io/prune` and `fluxcd.controlplane.io/prune` disabled — the operator's GC honors only its own key, so neither is auto-GC'd; empirically verified 2026-10-10). The workload-profile ConfigMap IS garbage-collected (no marker) — drop the HelmRelease's `valuesFrom` entry in the same change or it errors on the missing source.
 

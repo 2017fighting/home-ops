@@ -14,9 +14,9 @@ Our model differs from upstream bjw-s in three deliberate ways: we register apps
 | --- | --- |
 | `apps/whoami` | Minimal stateless app: namespace + HelmRelease + HTTPRoute, no secrets/persistence |
 | `apps/moviepilot` | envFrom both ConfigMap + SOPS secret, media persistence, multi-app `dependsOn`, glance dashboard annotations |
-| `apps/jellyfin` | GPU profile component, CNPG via Role-Password Mirror (no SOPS), multi-PVC + shared media mount |
+| `apps/jellyfin` | GPU profile (`profile: gpu` on its registry row — not a component), CNPG via Role-Password Mirror (no SOPS), multi-PVC + shared media mount |
 | `apps/vaultwarden` | URL-style DB: mirror env + `$(VAR)`-composed `DATABASE_URL`, stateful PVC |
-| `apps/mdcng` | Edge SSO: `namespace:` + authelia-forward-auth component + route extensionRef filter |
+| `apps/mdcng` | Edge SSO: a row in `clusters/home/edge-sso.yaml` + the route's extensionRef filter (no `namespace:`, no component — lint rejects both) |
 
 ## Step 1: Gather details
 
@@ -117,8 +117,10 @@ spec:
       name: <app>-workload-profile
       valuesKey: values.yaml
   values:
-    # NO defaultPodOptions.nodeSelector here — the workload-profile component
-    # (kustomization.yaml components:) injects it. Other defaultPodOptions keys
+    # NO defaultPodOptions.nodeSelector here — the `<app>-workload-profile`
+    # ConfigMap consumed above carries it (rendered from this row's `profile`
+    # by the app-registry ResourceSet). The old workload-profile kustomize
+    # COMPONENT is retired and lint rejects it. Other defaultPodOptions keys
     # (securityContext, hostNetwork, …) go here if needed.
     controllers:
       main:
@@ -331,7 +333,7 @@ Add ONE input row to `spec.inputs` in `clusters/home/app-registry.yaml` (alphabe
     - name: traefik
 ```
 
-**deps matrix** — start from `traefik` (any app with an HTTPRoute) and add:
+**deps matrix** — `deps` is conditional, not universal (lint enforces route⇒`traefik`, GPU⇒`gpu-operator`, and the Database-CR⇔`infra-database-cluster`⇔`reflector` link; `meilisearch` and `smtp-relay` legitimately have none). Start from what the app actually consumes and add:
 
 | The app needs…                  | add a dep                                         |
 | ------------------------------- | ------------------------------------------------- |
@@ -342,11 +344,13 @@ Add ONE input row to `spec.inputs` in `clusters/home/app-registry.yaml` (alphabe
 | GPU                             | `gpu-operator`                                    |
 | another app's API               | that app (e.g. `jellyfin`, `qbittorrent-private`) |
 
-The row's `deps` are the only hand-written registration facts — a missing dep reintroduces the apply race the old blocks encoded. (App removal runbook: delete the row, then `flux delete kustomization <app> -n flux-system` — the prune-disabled marker that protects adopted Kustomizations also prevents automatic GC.)
+`deps` has no completeness check beyond the four lint-enforced links (traefik, gpu-operator, and the Database-CR pair) — a missing media/SSO/app dep reintroduces the apply race the old blocks encoded. (App removal runbook: delete the row, then `flux delete kustomization <app> -n flux-system`, then `kubectl delete ns <app>` — both rendered objects carry the prune-disabled markers, so neither is auto-GC'd.)
 
 ## Step 4: Verify
 
 ```bash
+uv run --script scripts/lint.py                      # the authority for every rule below:
+                                                    # namespace:/components/deps/service-name
 oxfmt --check apps/<app>                             # repo formatter; --write to fix
 kustomize build apps/<app> >/dev/null                # must render cleanly
 # workload-profile valuesFrom present (scheduling itself is rendered
@@ -368,10 +372,10 @@ Show the user the created files and the registry row, and get confirmation befor
 ## Common mistakes
 
 - **Copying a PV+PVC file for the media mount** — the pair is a row in `clusters/home/hardlink-substrate.yaml`; no media-pvc.yaml exists to copy.
-- **Forgetting a `deps` entry** in the registry row (traefik/DB/storage/GPU) — the row is the only hand-written registration fact; a missing dep reintroduces the apply race. (Decryption needs no flag — the template renders it unconditionally.)
+- **Forgetting a `deps` entry** in the registry row (traefik/DB/storage/GPU) — lint catches the traefik/GPU/Database links but NOT a missing media, SSO or app dep; a missing dep reintroduces the apply race. (Decryption needs no flag — the template renders it unconditionally.)
 - **First deploy of a brand-new app: no longer a thing** — the registry's ordered `spec.steps` renders the namespace BEFORE the workload-profile ConfigMap and the app's Kustomization, so the operator applies them in dependency order and health-checks between steps. The old failure mode (ConfigMap targeting a namespace that doesn't exist yet → operator aborts the whole apply → hand-written bridge file) is gone; do NOT write a bridge file — lint fails on `apps/<app>/namespace.yaml`, and inlining a Namespace doc into app-registry.yaml also fails (that file is asserted to be exactly the one ResourceSet doc). If a first deploy still stalls, look at the row's `deps` first.
-- **Removing a registry row without `flux delete kustomization <app> -n flux-system`** — the prune-disabled marker prevents automatic GC; the rendered Kustomization lingers.
-- **Missing `releaseName: <app>`** — app-template names the service `<release>-main` and the HTTPRoute `backendRef.name: <app>` 404s.
+- **Removing a registry row without `flux delete kustomization <app> -n flux-system` and `kubectl delete ns <app>`** — the rendered Kustomization and Namespace both carry prune-disabled markers, so neither is auto-GC'd; they linger and the Kustomization keeps reconciling. Delete both by hand.
+- **Missing `releaseName: <app>`** — the service name is derived from it, and the route's `backendRef.name` must match. app-template names the service exactly `<releaseName>` when the release declares ONE service, and `<releaseName>-<key>` when it declares more than one (verified against the live cluster; `enabled: false` keys do not count). So `releaseName: qui` gives a single service `qui`, while gitea's two are `gitea-main` + `gitea-ssh` — do not assume a `-main` suffix.
 - **Leaving a manifest in the app dir without listing it** — the app dir IS a build root, so a file the kustomization does not reference is never applied and nothing else can see it (the validation pass checks what renders, not what is on disk). `scripts/lint.py` now fails on it. Add it to `resources:`, delete it, or — for something genuinely applied by hand, like a one-time data-copy Job — mark it with a `# hand-applied: <why>` comment on its own line.
 - **Putting pod-security labels anywhere but the row's `extraNsLabels`** — the registry template renders the namespace, so labels set elsewhere (or nowhere) drift; only `extraNsLabels` lands on it.
 - **Adding `namespace:` to kustomization.yaml** — nothing needs it since Edge SSO became ResourceSet rows (2026-08-31); the namespace transformer rewrites the encrypted metadata block pre-decryption (2026-08-21).

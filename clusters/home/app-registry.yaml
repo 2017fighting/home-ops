@@ -178,7 +178,7 @@ spec:
     - name: meilisearch
       path: apps/meilisearch
       profile: proxy
-      deps: []
+      deps: [] # internal search backend for karakeep/openlist; no traefik/DB/storage
     - name: moviepilot
       path: apps/moviepilot
       profile: proxy
