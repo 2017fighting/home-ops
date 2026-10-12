@@ -9,8 +9,3 @@ resources:
   - httproute.yaml
   - vmpodscrape.yaml
   - vmrule.yaml
-
-# No `namespace:` ever — the kustomize namespace transformer rewrites SOPS
-# metadata before decryption (2026-08-21 incident). Nothing needs it here: Edge
-# SSO is a ResourceSet row (clusters/home/edge-sso.yaml), and the Workload
-# Profile lives on the App Registry row (consumed via valuesFrom).
