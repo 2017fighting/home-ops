@@ -13,14 +13,16 @@ is, for the scaffold; **not** for `values`.
 
 ## What the investigation actually found
 
-Measured across all 30 files (3,717 lines):
+Measured across all 30 files (3,717 lines). Each figure is a count over those files — the
+`values:` share is the number of lines below each file's `values:` key, and the scaffold share
+is the lines whose key is fixed across all 30 or derived from the app's name:
 
 | | lines | share |
 |---|---|---|
 | inline comments | 681 | 18% |
 | strictly fixed, identical in all 30 files (`interval: 30m`, `chartRef`, `valuesFrom`) | ~192 | 5% |
 | name-derivable scalars and the rest of the top-level scaffold | ~90 | 2% |
-| **everything under `values:`** | **~2,750** | **74%** |
+| **everything under `values:`** | **2,615** | **70%** |
 
 The candidate for hoisting is therefore **~7-8% of the file mass**, not the 1,126-of-7,122
 skeleton that the parent ticket originally estimated — that figure predated the removal of the
@@ -28,7 +30,7 @@ namespace files and the edge-parentref component lines.
 
 Three findings decided the boundary:
 
-1. **The bulk is not duplication, and it is not the scaffold.** 74% of the lines live under
+1. **The bulk is not duplication, and it is not the scaffold.** 70% of the lines live under
    `values:`, and the parts of it that *are* shared are shared only partially. 23 leaf paths
    appear with an identical value in ≥10 apps (`image.pullPolicy` in 28, `service.main.controller`
    in 27, the reloader annotation in 27, four probe settings in 20-23, Glance tab annotations in
@@ -105,5 +107,5 @@ The `values:` block stays exactly where it is, comments included.
 - `qbittorrent-private` needs its `releaseName: qbittorrent` kept as an explicit override, or
   the row needs a field for it. Its `values` are unaffected either way.
 - The 681 comment lines remain the file's substance. Any future proposal to shrink these files
-  further should start from the fact that they are 74% values and 18% comments, neither of which
+  further should start from the fact that they are 70% values and 18% comments, neither of which
   the scaffold hoist touches.
