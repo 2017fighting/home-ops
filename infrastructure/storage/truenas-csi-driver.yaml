@@ -164,6 +164,18 @@ data:
   iscsiPortal: "192.168.9.163:3260" # TrueNAS LAN IP, NOT hostname: the node plugin finds the /dev/disk/by-path device by matching the portal string, and that link is keyed by resolved IP (ip-192.168.9.163:3260-iscsi-…). A hostname portal makes the driver look for ip-<host>:… which never exists -> "failed to find device path".
   nvmeofPortal: "truenas.example.com:4420" # Optional: NVMe-oF portal; auto-derived from truenasURL host if omitted
   iscsiIQNBase: "iqn.2005-10.org.freenas.ctl" # TrueNAS SCALE default target IQN prefix (NOT the driver's iqn.2000-01.io.truenas default)
+  # Optional: Prometheus metrics. Uncomment to serve /metrics on this address in
+  # the controller, then apply deploy/monitoring/. Disabled while absent.
+  # metricsAddr: ":8080"
+  # Optional: the same for the node plugin, which runs with hostNetwork, so the
+  # address it binds is a port on every node. See docs/metrics.md.
+  # nodeMetricsAddr: ":8080"
+  # Optional: an outbound HTTP proxy for the connection to the TrueNAS API, for
+  # clusters whose egress has to go through one. With a proxy set, list the
+  # TrueNAS host in noProxy to keep reaching it directly. See docs/proxy.md.
+  # httpsProxy: "http://proxy.example:3128"
+  # httpProxy: "http://proxy.example:3128"
+  # noProxy: "10.0.0.0/8,.example.internal"
 
 ---
 # Controller Deployment
@@ -186,7 +198,7 @@ spec:
       containers:
         # CSI Controller
         - name: csi-controller
-          image: ghcr.io/truenas/truenas-csi:v1.1.1
+          image: ghcr.io/truenas/truenas-csi:v1.4.0
           imagePullPolicy: IfNotPresent
           args:
             - "--endpoint=$(CSI_ENDPOINT)"
@@ -240,6 +252,32 @@ spec:
                   name: truenas-csi-config
                   key: truenasInsecure
                   optional: true
+            # Prometheus metrics listen address, disabled when the key is absent
+            - name: TRUENAS_METRICS_ADDR
+              valueFrom:
+                configMapKeyRef:
+                  name: truenas-csi-config
+                  key: metricsAddr
+                  optional: true
+            # Outbound proxy for the TrueNAS API, unset while the keys are absent
+            - name: HTTP_PROXY
+              valueFrom:
+                configMapKeyRef:
+                  name: truenas-csi-config
+                  key: httpProxy
+                  optional: true
+            - name: HTTPS_PROXY
+              valueFrom:
+                configMapKeyRef:
+                  name: truenas-csi-config
+                  key: httpsProxy
+                  optional: true
+            - name: NO_PROXY
+              valueFrom:
+                configMapKeyRef:
+                  name: truenas-csi-config
+                  key: noProxy
+                  optional: true
             - name: NODE_ID
               valueFrom:
                 fieldRef:
@@ -269,11 +307,15 @@ spec:
           args:
             - "--csi-address=$(ADDRESS)"
             - "--v=5"
-            - "--feature-gates=Topology=true"
+            # No Topology feature gate: the driver reports no accessible topology,
+            # so there is nothing for the provisioner to constrain PVs by.
             - "--extra-create-metadata"
             - "--leader-election=true"
             - "--default-fstype=ext4"
             - "--timeout=60s"
+            # Sidecar metrics (csi_sidecar_operations_seconds). Each sidecar in
+            # this pod needs its own port; see docs/metrics.md for the map.
+            - "--http-endpoint=:8081"
           env:
             - name: ADDRESS
               value: /csi/csi.sock
@@ -289,6 +331,7 @@ spec:
             - "--v=5"
             - "--leader-election=true"
             - "--timeout=60s"
+            - "--http-endpoint=:8082"
           env:
             - name: ADDRESS
               value: /csi/csi.sock
@@ -304,6 +347,7 @@ spec:
             - "--v=5"
             - "--leader-election=true"
             - "--timeout=60s"
+            - "--http-endpoint=:8083"
           env:
             - name: ADDRESS
               value: /csi/csi.sock
@@ -319,6 +363,7 @@ spec:
             - "--v=5"
             - "--leader-election=true"
             - "--timeout=60s"
+            - "--http-endpoint=:8084"
           env:
             - name: ADDRESS
               value: /csi/csi.sock
@@ -366,16 +411,23 @@ spec:
       containers:
         # CSI Node Driver
         - name: csi-node
-          image: ghcr.io/truenas/truenas-csi:v1.1.1
+          image: ghcr.io/truenas/truenas-csi:v1.4.0
           imagePullPolicy: IfNotPresent
           lifecycle:
             postStart:
               exec:
+                # The shim replaces the container's bundled iscsiadm and re-execs the
+                # host's copy in the host mount namespace. The host binary is looked
+                # up on PATH, not at an absolute path: distributions disagree on where
+                # iscsiadm lives (/usr/sbin on Debian and RHEL, /usr/local/sbin on
+                # Talos), and naming a path makes execvp skip the search and fail with
+                # a bare exit 127. The modprobes are non-fatal because NVMe-oF is
+                # optional, so the hook's verdict is gated on the shim instead.
                 command:
                   [
                     "/bin/sh",
                     "-c",
-                    "mkdir -p /run/lock/iscsi && mv /usr/sbin/iscsiadm /usr/sbin/iscsiadm.orig 2>/dev/null; printf '#!/bin/sh\\nnsenter --mount=/host/proc/1/ns/mnt -- /usr/local/sbin/iscsiadm \"$@\"\\n' > /usr/sbin/iscsiadm && chmod +x /usr/sbin/iscsiadm; modprobe nvme_tcp 2>/dev/null; modprobe nvme_fabrics 2>/dev/null"
+                    "mkdir -p /run/lock/iscsi && mv /usr/sbin/iscsiadm /usr/sbin/iscsiadm.orig 2>/dev/null; printf '#!/bin/sh\\nexport PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\\nexec nsenter --mount=/host/proc/1/ns/mnt -- iscsiadm \"$@\"\\n' > /usr/sbin/iscsiadm && chmod +x /usr/sbin/iscsiadm; nsenter --mount=/host/proc/1/ns/mnt -- modprobe nvme_tcp 2>/dev/null || true; nsenter --mount=/host/proc/1/ns/mnt -- modprobe nvme_fabrics 2>/dev/null || true; test -x /usr/sbin/iscsiadm"
                   ]
           securityContext:
             privileged: true
@@ -431,6 +483,34 @@ spec:
                   name: truenas-csi-config
                   key: truenasInsecure
                   optional: true
+            # Prometheus metrics listen address. This pod runs with hostNetwork,
+            # so its key is deliberately separate from the controller's: setting
+            # it opens the port on every node.
+            - name: TRUENAS_METRICS_ADDR
+              valueFrom:
+                configMapKeyRef:
+                  name: truenas-csi-config
+                  key: nodeMetricsAddr
+                  optional: true
+            # Outbound proxy for the TrueNAS API, unset while the keys are absent
+            - name: HTTP_PROXY
+              valueFrom:
+                configMapKeyRef:
+                  name: truenas-csi-config
+                  key: httpProxy
+                  optional: true
+            - name: HTTPS_PROXY
+              valueFrom:
+                configMapKeyRef:
+                  name: truenas-csi-config
+                  key: httpsProxy
+                  optional: true
+            - name: NO_PROXY
+              valueFrom:
+                configMapKeyRef:
+                  name: truenas-csi-config
+                  key: noProxy
+                  optional: true
             - name: NODE_ID
               valueFrom:
                 fieldRef:
@@ -452,6 +532,8 @@ spec:
             - name: iscsi-lib
               mountPath: /var/lib/iscsi
               mountPropagation: Bidirectional
+            - name: connector-dir
+              mountPath: /var/lib/truenas-csi
             - name: host-root
               mountPath: /host
               mountPropagation: Bidirectional
@@ -526,6 +608,13 @@ spec:
         - name: iscsi-lib
           hostPath:
             path: /var/lib/iscsi
+            type: DirectoryOrCreate
+        # Per-volume connector files record the protocol and target of each staged
+        # volume. NodeUnstageVolume gets no publish context, so this state has to
+        # outlive the container.
+        - name: connector-dir
+          hostPath:
+            path: /var/lib/truenas-csi
             type: DirectoryOrCreate
         - name: host-root
           hostPath:

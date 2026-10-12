@@ -134,6 +134,25 @@
       depNameTemplate: "ghcr.io/tensorchord/vchord-scratch",
       datasourceTemplate: "docker",
       versioningTemplate: "regex:^pg(?<compatibility>\\d+)-v(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)$"
+    },
+    {
+      // 存储驱动（truenas-csi）：它此前**没有任何 manager 覆盖** —— Renovate 内置的
+      // kubernetes manager 只扫 `k8s/` 目录下的清单，而这份 vendored 清单在
+      // infrastructure/storage/。后果是 2026-10-12 才发现 driver 停在 v1.1.1，落后
+      // v1.1.2 / v1.2.0 / v1.3.0 / v1.4.0 四个版本，且 Dependency Dashboard 里连
+      // "detected" 都没有，等于没有任何提醒渠道（缺的 v1.2.0 恰好修了那次事故的成因）。
+      // 文件里写的是上游镜像名（ghcr.io / registry.k8s.io），Kyverno 在 admission
+      // 才改写成 harbor 前缀，所以 depName 直接用完整镜像串：正则管理器不吃
+      // registryAliases，这里也不需要 depNameTemplate。
+      // 不带 `v` 的 tag（latest）不匹配，正是想要的：vendored 清单必须锁版本。
+      customType: "regex",
+      description: "truenas-csi vendored 清单：driver + 5 个 sidecar 镜像",
+      managerFilePatterns: ["/infrastructure/storage/truenas-csi-driver\\.ya?ml$/"],
+      matchStrings: [
+        "image:\\s*(?<depName>ghcr\\.io/truenas/truenas-csi):(?<currentValue>v[0-9][^\"'\\s]*)",
+        "image:\\s*(?<depName>registry\\.k8s\\.io/sig-storage/[a-z0-9-]+):(?<currentValue>v[0-9][^\"'\\s]*)"
+      ],
+      datasourceTemplate: "docker"
     }
   ],
 
@@ -207,6 +226,16 @@
       // 0.x 补丁会漏进上面的稳定版周 PR 分组。
       matchCurrentVersion: "/^v?\\.?0\\./",
       groupName: "0.x minor/patch"
+    },
+    {
+      // truenas-csi 驱动单独成一个 PR，并从上面的周合并里分流：它一条改动就能让全集群
+      // 48 个 PVC 的挂载 / 扩容 / 快照三条路径同时换行为（2026-10-12 的会话过期事故
+      // 就是这一类），不应该混在每周的应用镜像里被顺手合并。
+      // 故意**不**写 enabled: false：与 talos/k8s 版本不同，驱动的小版本升级是常规操作，
+      // 要的是可见但独立，而不是禁止提议。
+      description: "truenas-csi 驱动与 sidecar 单独成 PR",
+      matchPackageNames: ["ghcr.io/truenas/truenas-csi", "registry.k8s.io/sig-storage/**"],
+      groupName: "truenas-csi driver"
     },
     // ===== 语义化提交（借自 home-operations/renovate-presets 的一套组合） =====
     {

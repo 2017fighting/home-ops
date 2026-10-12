@@ -1,7 +1,26 @@
 # yaml-language-server: $schema=https://json.schemastore.org/kustomization
-# truenas-csi driver (vendored from truenas/truenas-csi master f75fe3ea, image v1.1.1)
-# + SOPS-encrypted TrueNAS API key. Decrypted by Flux via the `storage`
-# Kustomization's spec.decryption (sops-age secret).
+# truenas-csi driver, vendored from truenas/truenas-csi tag v1.4.0
+# (deploy/truenas-csi-driver.yaml) + SOPS-encrypted TrueNAS API key. Decrypted by
+# Flux via the `storage` Kustomization's spec.decryption (sops-age secret).
+#
+# Why v1.4.0 rather than the v1.1.1 this file pinned until 2026-10-12: the driver's
+# TrueNAS websocket session dies silently, and before v1.2.0 (upstream #54, commit
+# d9689e6) nothing re-authenticated it — `core.ping` kept succeeding (it needs no
+# session) while every authenticated call failed, wrapped as the misleading
+# `NotFound: volume not found`. That broke a PVC resize AND a scheduled cnpg Backup
+# before anyone noticed. See docs/adr/0017.
+#
+# Re-vendoring = diff the tag against the pinned one, then re-apply these SEVEN local
+# deviations, which are the only differences from upstream's file:
+#   1. namespace `truenas-csi` carries the prune-disabled marker + PodSecurity privileged
+#   2. upstream's plaintext Secret is REMOVED (ours is truenas-csi-secret.sops.yaml)
+#   3. real config values in ConfigMap truenas-csi-config (upstream ships placeholders)
+#   4. driver image pinned to the release tag, not `:latest` (2 places)
+#   5. csi-provisioner cpu request lowered to 25m
+#   6. hostPath /lib/modules and /etc/iscsi as DirectoryOrCreate (Talos has neither)
+#   7. two whitespace-only lines dropped (this repo carries no trailing whitespace)
+# Deviation 5 of the v1.1.1 copy (shim calling /usr/local/sbin/iscsiadm, the Talos
+# path) is GONE: v1.4.0 generalised it into a PATH search in the same shim.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
