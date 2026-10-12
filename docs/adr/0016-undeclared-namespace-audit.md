@@ -83,7 +83,7 @@ PV whose reclaim policy is `Retain` becomes an unreferenced `Released` volume th
 declares and this audit does not look for — which is exactly how the three volumes above were
 found, by hand, after the fact. A `Released` PV is not automatically garbage either: it may be
 deliberately kept as a recovery point, so reporting one is a judgement the tool should surface
-rather than make. Tracked separately rather than bolted on here.
+rather than make. Tracked separately as issue #75 rather than bolted on here.
 
 ## Consequences
 
