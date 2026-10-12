@@ -348,7 +348,7 @@ Add ONE input row to `spec.inputs` in `clusters/home/app-registry.yaml` (alphabe
 | GPU                             | `gpu-operator`                                    |
 | another app's API               | that app (e.g. `jellyfin`, `qbittorrent-private`) |
 
-`deps` has no completeness check beyond the four lint-enforced links (traefik, gpu-operator, and the Database-CR pair) — a missing media/SSO/app dep reintroduces the apply race the old blocks encoded. (App removal runbook: delete the row, then `flux delete kustomization <app> -n flux-system`, then `kubectl delete ns <app>` — both rendered objects carry the prune-disabled markers, so neither is auto-GC'd.)
+`deps` has no completeness check beyond the four lint-enforced links (traefik, gpu-operator, and the Database-CR pair) — a missing media/SSO/app dep reintroduces the apply race the old blocks encoded. (App removal runbook: delete the row, then `flux delete kustomization <app> -n flux-system`, then `kubectl delete ns <app>` — both rendered objects carry the prune-disabled markers, so neither is auto-GC'd. The namespace surviving is exactly why removal needs its own step: skipping it leaves a namespace nothing declares, which is invisible to lint. `mise run ns-audit` reports that class — see ADR-0016.)
 
 ## Step 4: Verify
 

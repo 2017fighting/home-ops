@@ -70,6 +70,16 @@ kustomize build --load-restrictor LoadRestrictionsNone "$tmp"
 ' _ "$@"
 '''
 
+[tasks.ns-audit]
+# Report namespaces that exist in the cluster but are declared nowhere in the repo
+# (#74). scripts/lint.py cannot do this: it is the offline pre-push gate and never
+# touches the cluster, so an invariant about objects that only exist in the cluster
+# has to be checked deliberately, here.
+#
+# Exits 1 when it finds anything, so it can gate a manual step or a future CI job.
+description = "Audit the cluster for namespaces no manifest declares (#74)"
+run = "bash scripts/ns-audit.sh"
+
 [tasks.tf-apply]
 # Gated Terraform apply (ADR-0011). The state backend locks concurrent applies,
 # and `plan` always reads the newest state — but neither can see a stale

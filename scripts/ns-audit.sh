@@ -1,0 +1,140 @@
+#!/usr/bin/env bash
+# Audit the cluster for namespaces no manifest declares (#74).
+#
+# WHY THIS IS NOT IN scripts/lint.py: lint is the offline pre-push gate — it never
+# touches the cluster, which is what lets it run in CI and on a laptop with no
+# kubeconfig. An invariant about objects THAT ONLY EXIST IN THE CLUSTER cannot live
+# there, so it lives here and is run deliberately (`mise run ns-audit`).
+#
+# The gap this closes: scripts/lint.py asserts that every namespace the repo
+# DECLARES carries the prune-disabled marker. That check is correct but has a blind
+# spot one level out — a namespace that exists in the cluster and is declared
+# NOWHERE is invisible to it. Four such namespaces had accumulated (dls, drawio,
+# multica, paseo — all debris from app removals whose protected namespaces
+# outlived their apps), and the failure mode was silent by construction: nothing
+# was wrong with any manifest, so every check stayed green while the cluster
+# accumulated orphans.
+#
+# Usage:  mise run ns-audit        (exits 1 if anything undeclared is found)
+set -euo pipefail
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+die() { printf 'ns-audit: %s\n' "$1" >&2; exit 1; }
+
+command -v kubectl >/dev/null || die "kubectl not found in PATH"
+kubectl cluster-info >/dev/null 2>&1 || die "no reachable cluster (check kubeconfig)"
+
+# Namespaces that are legitimately undeclared, with the reason. ANY exception must
+# be recorded here or it becomes indistinguishable from drift — the allow-list IS
+# the documentation for why these are not bugs.
+#
+#   flux-system  — bootstrapped before Flux exists; it is the namespace Flux itself
+#                  runs in, so nothing Flux manages could create it.
+#   cilium-secrets — created by the Cilium chart, which Terraform installs
+#                  (terraform/cilium-values.yaml), not Flux. It holds real RBAC
+#                  (2 Roles + 2 RoleBindings for TLS interception), so it is
+#                  deliberate, not empty. Flux must not co-own it: a second writer
+#                  is exactly what the prune-marker invariant exists to prevent.
+#                  See ADR-0016.
+ALLOW='flux-system cilium-secrets'
+
+# Also ignore the namespaces Kubernetes itself owns; they are not ours to declare.
+is_kube_owned() { case "$1" in kube-*|default) return 0;; *) return 1;; esac; }
+
+# Declared = a Namespace document anywhere in the manifest tree, OR an App Registry
+# row (the registry renders namespaces for its rows through spec.steps). Read with
+# python+yaml rather than grep so a comment mentioning a name does not count as a
+# declaration — the same reasoning lint.py uses for its own scans.
+declared="$(
+    uv run --with pyyaml python - "$REPO_ROOT" <<'PY'
+import glob, os, sys, yaml
+root = sys.argv[1]
+names = set()
+
+def docs(path):
+    with open(path, encoding="utf-8") as fh:
+        for d in yaml.safe_load_all(fh):
+            if d is not None:
+                yield d
+
+def walk(dirname):
+    for p in glob.glob(os.path.join(root, dirname, "**", "*.y*ml"), recursive=True):
+        try:
+            for d in docs(p):
+                if isinstance(d, dict) and d.get("kind") == "Namespace":
+                    n = (d.get("metadata") or {}).get("name")
+                    if isinstance(n, str) and n:
+                        names.add(n)
+        except (OSError, yaml.YAMLError):
+            # A file this script cannot read is lint's problem, not the audit's.
+            # Skipping keeps the audit from failing for an unrelated reason.
+            continue
+
+for d in ("apps", "infrastructure", "clusters", "terraform"):
+    walk(d)
+
+# App Registry rows: the registry renders one namespace per row, so the row IS the
+# declaration even though no Namespace document exists on disk for it.
+reg = os.path.join(root, "clusters/home/app-registry.yaml")
+try:
+    for d in docs(reg):
+        if isinstance(d, dict) and d.get("kind") == "ResourceSet":
+            for row in ((d.get("spec") or {}).get("inputs") or []):
+                n = row.get("name")
+                if isinstance(n, str) and n:
+                    names.add(n)
+except (OSError, yaml.YAMLError, AttributeError) as e:
+    sys.stderr.write(f"ns-audit: cannot read the registry ({e})\n")
+    sys.exit(3)
+
+print(" ".join(sorted(names)))
+PY
+)"
+
+live="$(kubectl get ns -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}')"
+[ -n "$live" ] || die "the cluster returned no namespaces — refusing to report an empty audit"
+
+undeclared=()
+while IFS= read -r ns; do
+    [ -n "$ns" ] || continue
+    is_kube_owned "$ns" && continue
+    case " $ALLOW " in *" $ns "*) continue;; esac
+    case " $declared " in *" $ns "*) continue;; esac
+    undeclared+=("$ns")
+done <<<"$live"
+
+total=$(grep -c . <<<"$live" || true)
+if [ "${#undeclared[@]}" -eq 0 ]; then
+    printf 'ns-audit: OK — %s live namespaces, all accounted for (%s declared, %s allow-listed, kube-* ignored)\n' \
+        "$total" "$(wc -w <<<"$declared")" "$(wc -w <<<"$ALLOW")"
+    exit 0
+fi
+
+printf 'ns-audit: %s namespace(s) exist in the cluster and are declared nowhere:\n' "${#undeclared[@]}" >&2
+for ns in "${undeclared[@]}"; do
+    # Summarise what is inside, so the reader can tell debris from something
+    # deliberate. A COUNT, not a listing: a namespace like flux-system holds
+    # hundreds of objects, and dumping them buries the finding (it did, verified).
+    # Everything Kubernetes itself creates in every namespace — the CA bundle and
+    # the default ServiceAccount — is excluded, so "0" really means "only defaults"
+    # and the reader can act on it without opening the namespace.
+    #
+    # Counted with --no-headers over an explicit kind list rather than `get all`,
+    # which omits ConfigMaps, Secrets, PVCs and RBAC.
+    n="$(
+        kubectl -n "$ns" get all,cm,secret,pvc,sa,role,rolebinding --no-headers 2>/dev/null \
+            | awk '$1 !~ /^(configmap\/kube-root-ca\.crt|serviceaccount\/default)$/ {n++} END {print n+0}'
+    )"
+    if [ "$n" = "0" ]; then
+        printf '    %s — no resources (only the auto-created defaults)\n' "$ns" >&2
+    else
+        printf '    %s — %s resource(s), needs a human: not obviously debris\n' "$ns" "$n" >&2
+    fi
+done
+cat >&2 <<'EOM'
+
+  Each is either debris from a removed app (delete it, and any Released PVs it
+  left behind) or deliberate and missing from the allow-list at the top of
+  scripts/ns-audit.sh (add it with the reason). See ADR-0016.
+EOM
+exit 1

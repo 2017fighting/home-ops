@@ -47,6 +47,11 @@ flux check
 flux get kustomizations -A
 flux get helmreleases -A
 
+# Namespace audit: namespaces that exist in the cluster but are declared nowhere
+# (ADR-0016). Not part of validate.sh — that pass is offline by design, and this
+# one needs a cluster. Exits 1 on anything found.
+mise run ns-audit
+
 # Terraform (PVE/Talos provisioning only) — state is in R2. PVE creds come from
 # the global chezmoi env.d (interactive shell); the R2 backend pair is mapped by
 # the repo .envrc (direnv) — so run from an interactive shell inside the repo (ADR-0011)
