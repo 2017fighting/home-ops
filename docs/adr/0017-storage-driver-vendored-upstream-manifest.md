@@ -100,6 +100,15 @@ found again.
   its tag, the answer is `pinDigests` and `@sha256:…` in this file.
 - Deliberately not adopted this round: the driver's Prometheus metrics (`--http-endpoint` on the
   sidecars, `deploy/monitoring/` upstream). Separate change, separate blast radius.
-- The pre-upgrade recovery point `pg-cluster-pre-csi-v140-20261012` is a hand-made `Backup` CR that
-  exists in the cluster and in no manifest (it completed in 21s). One-off ops artifact, recorded here
-  because ADR-0016's audits only cover namespaces and volumes.
+- Two hazards that cost time during the *upgrade* itself, both benign, both worth recognising next time:
+  the mirror's **first** pull of a new tag can show `ImagePullBackOff` while Harbor fetches it
+  upstream (the digest then matches ghcr exactly — verified `sha256:f388c67b…` for v1.4.0 — so the
+  tag is not stale, the pull is just slow; deleting the stuck pod re-pulls immediately), and an
+  iSCSI `DeleteVolume` can answer `EBUSY: cannot destroy …` until the reference drains and then
+  succeed on a provisioner retry (5 retries, ~3 min). That second one is ADR-0013's "dataset is
+  busy" under a different name — the answer is to let the retries run, not to clean by hand.
+- Recovery points taken on the day: `pg-cluster-pre-csi-v140-20261012` (before the re-vendor,
+  hand-made `Backup` CR, completed in 21s) and `pg-cluster-post-csi-v140-20261012` (after it, 26s,
+  which is also what proves `CreateSnapshot` works at v1.4.0 — the call that failed silently all
+  day). Neither exists in a manifest: one-off ops artifacts, recorded here because ADR-0016's audits
+  only cover namespaces and volumes.
