@@ -135,5 +135,13 @@ spec:
         accessMode: ReadWriteOnce
         storageClass: truenas-nfs-retain
         size: 10Gi
-        globalMounts:
-          - path: /data
+        # Mounted into `main` ONLY via advancedMounts — never globalMounts. The
+        # PVC is RWO, so a globalMount would also put it in the chrome sidecar
+        # and the two pods would have to land on the SAME node forever: chrome
+        # only serves CDP on :9222 (all state lives in `main`, DATA_DIR=/data),
+        # so any reschedule onto another node = "Multi-Attach error for volume
+        # ... already used by pod(s) karakeep-main" and chrome never starts.
+        advancedMounts:
+          main:
+            app:
+              - path: /data
