@@ -103,6 +103,13 @@ print(" ".join(sorted(names)))
 PY
 )"
 
+# An empty declared set is a BUG IN THIS SCRIPT, not 44 orphans. Fail loudly with
+# that message instead of flooding the reader: verified that without this guard an
+# empty derivation reports every namespace as undeclared and exits 1 — the right
+# DIRECTION (nothing passes silently) but the wrong diagnosis, and the reader would
+# go looking for orphans that do not exist.
+[ -n "$declared" ] || die "the declared-namespace derivation produced nothing — this script is broken, not the cluster"
+
 live="$(kubectl get ns -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}')"
 [ -n "$live" ] || die "the cluster returned no namespaces — refusing to report an empty audit"
 
