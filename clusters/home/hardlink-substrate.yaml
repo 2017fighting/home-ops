@@ -13,10 +13,23 @@
 # and only the live-object marker disarms it. reconcileEvery bounds
 # self-heal (the operator does not watch rendered objects).
 #
-# Row removal runbook: deleting a row does NOT garbage-collect the pair —
-# `kubectl -n <app> delete pvc media && kubectl delete pv
+# BOTH prune markers on every rendered object, deliberately — they answer to
+# different controllers (README pattern, app-registry precedent):
+#   kustomize.toolkit.fluxcd.io/prune — kustomize-controller, disarm the
+#     inventory-driven root-KS prune described above (the 2026-08-27 canary).
+#   fluxcd.controlplane.io/prune — flux-operator's OWN GC, which is what now
+#     owns these objects. Empirically verified 2026-10-10 (throwaway
+#     ResourceSet): an object protected only by the kustomize key IS deleted
+#     when it drops out of the render, and a kustomize-only Flux Kustomization
+#     is deleted too — its finalizer then prunes everything it applied. Do not
+#     "simplify" either marker away: the kustomize one alone does not stop the
+#     controller that renders these objects.
+#
+# Row removal runbook: deleting a row does NOT garbage-collect the pair (both
+# markers above) — `kubectl -n <app> delete pvc media && kubectl delete pv
 # media-hardlink-substrate-<app>` by hand (NFS data on TrueNAS is never
-# touched: static PV, Retain).
+# touched: static PV, Retain). The PVC must go first: the operator does not
+# watch, but a lingering PVC bound to a deleted PV is the messy order.
 #
 # Known-unknown covered by the canary: operator RBAC for PV/PVC. If the
 # ResourceSet reports Forbidden, patch the operator ClusterRole in
@@ -46,6 +59,7 @@ spec:
         name: media-hardlink-substrate-<< inputs.name >>
         annotations:
           kustomize.toolkit.fluxcd.io/prune: disabled
+          fluxcd.controlplane.io/prune: disabled
       spec:
         capacity:
           storage: 100Ti # cosmetic — real dataset ~60Ti on TrueNAS; static PV enforces no quota
@@ -63,6 +77,7 @@ spec:
         namespace: << inputs.name >>
         annotations:
           kustomize.toolkit.fluxcd.io/prune: disabled
+          fluxcd.controlplane.io/prune: disabled
       spec:
         accessModes: ["ReadWriteMany"]
         storageClassName: ""

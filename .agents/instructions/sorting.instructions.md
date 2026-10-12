@@ -74,7 +74,7 @@ Infra components register as ONE input row; the shared template owns interval (1
     - name: <dep>
 ```
 
-Row removal runbook: `flux delete kustomization <name> -n flux-system` FIRST (the KS deletion finalizer prunes that component's objects deliberately), then drop the row. CAUTION (issue #70): these rendered KSs carry only `kustomize.toolkit.fluxcd.io/prune: disabled`, which does NOT stop the operator's GC — dropping a row without the manual delete GCs the KS and prunes its objects. Delete FIRST, always.
+Row removal runbook: `flux delete kustomization <name> -n flux-system` FIRST (the KS deletion finalizer prunes that component's objects deliberately), then drop the row. These rendered KSs carry BOTH prune markers (`kustomize.toolkit.fluxcd.io/prune` + `fluxcd.controlplane.io/prune`), so the row drop itself GCs nothing — and that is exactly why the manual delete stays FIRST: with the operator marker absent (as it was before #70) the row drop would have performed that destructive deletion for you.
 
 ## Kustomize kustomization.yaml
 

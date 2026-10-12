@@ -26,13 +26,13 @@ Implementation: `clusters/home/app-registry.yaml` — a flux-operator ResourceSe
 
 **Infra Pivot**: The infrastructure reconciliation chain — the App Registry's infra-side twin. One input row per infra Kustomization (name, path, deps, plus only the true variance: source / timeout / wait), rendered through one shared template that owns the constants — interval, retryInterval, timeout default, prune, wait default, and SOPS decryption rendered unconditionally. _Avoid_: "main.yaml" (the retired hand-written block list); mixing apps into the pivot (apps register in the App Registry, never here).
 
-Implementation: `clusters/home/infra-pivot.yaml` — a flux-operator ResourceSet (registry twin). Rendered Kustomizations carry the prune-disabled marker; row removal = `flux delete kustomization <name> -n flux-system` FIRST (the KS deletion finalizer prunes that component's objects deliberately — too destructive for row-driven GC), then drop the row.
+Implementation: `clusters/home/infra-pivot.yaml` — a flux-operator ResourceSet (registry twin). Rendered Kustomizations carry BOTH prune-disabled markers (`kustomize.toolkit.fluxcd.io/prune` for kustomize-controller, `fluxcd.controlplane.io/prune` for the operator's own GC); row removal = `flux delete kustomization <name> -n flux-system` FIRST (the KS deletion finalizer prunes that component's objects deliberately — too destructive for row-driven GC), then drop the row.
 
 ## Storage
 
 **Hardlink Substrate**: The single shared `data/media` ZFS dataset that qbittorrent-private + jellyfin + moviepilot + mdcng + iyuu + autosubs + neokikoeru must co-mount so cross-app hardlinks work. Hardlinks cannot cross ZFS datasets, so this dataset is deliberately _not_ split per app. (See ADR-0001.) _Avoid_: "media volume," "media share."
 
-Implementation: `clusters/home/hardlink-substrate.yaml` — a flux-operator ResourceSet whose `inputs` are the membership rows (one per media app); the NFS facts and the PV+PVC pair template live once in the shared template. Membership ≠ registration: an app can exist without mounting media.
+Implementation: `clusters/home/hardlink-substrate.yaml` — a flux-operator ResourceSet whose `inputs` are the membership rows (one per media app); the NFS facts and the PV+PVC pair template live once in the shared template, each rendered object carrying BOTH prune-disabled markers (the operator's GC honors only its own key). Membership ≠ registration: an app can exist without mounting media.
 
 **Per-app dataset**: A ZFS dataset provisioned by fenio/k8s-truenas for one app's isolated state (config / db / cache); individually snapshotted and quota'd. _Avoid_: shared subdir.
 
@@ -58,7 +58,7 @@ Implementation: `infrastructure/components/edge-parentref` (strategic-merge patc
 
 **Edge SSO**: How an app behind the edge requires an Authelia login: a namespace-local copy of the `authelia-forward-auth` Middleware, attached by the route's `extensionRef` filter. Local because HTTPRoute cannot reference a Middleware in another namespace. _Avoid_: cross-namespace Middleware references (the retired pattern — never worked); "auth middleware" (vague — and distinct from app-native OIDC, which outline and grafana use instead of Edge SSO).
 
-Implementation: `clusters/home/edge-sso.yaml` — a flux-operator ResourceSet (substrate twin): one input row per SSO namespace renders the namespace-local `authelia-forward-auth` Middleware, carrying the prune-disabled marker (row removal needs a manual `kubectl -n <app> delete middleware authelia-forward-auth` — then drop the route's filter). Consumers: mdcng, syncthing, lanraragi, javdb-rss. Retired 2026-08-31: the kustomize-component distribution (forced `namespace:` onto app kustomizations — the namespace-transformer mechanism of the 2026-08-21 SOPS incident) and the idle Middleware copies in traefik-config / monitoring.
+Implementation: `clusters/home/edge-sso.yaml` — a flux-operator ResourceSet (substrate twin): one input row per SSO namespace renders the namespace-local `authelia-forward-auth` Middleware, carrying BOTH prune-disabled markers (row removal needs a manual `kubectl -n <app> delete middleware authelia-forward-auth` — then drop the route's filter). Consumers: mdcng, syncthing, lanraragi, javdb-rss. Retired 2026-08-31: the kustomize-component distribution (forced `namespace:` onto app kustomizations — the namespace-transformer mechanism of the 2026-08-21 SOPS incident) and the idle Middleware copies in traefik-config / monitoring.
 
 **Edge VIP**: The shared edge's own LoadBalancer address — the only address an HTTPRoute hostname ever resolves to inside the LAN, and therefore pinned in git. One per cluster; no app owns it. _Avoid_: "traefik's IP", treating it as an app's address.
 

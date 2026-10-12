@@ -19,11 +19,30 @@
 # and only the live-object marker disarms it. reconcileEvery bounds
 # self-heal (the operator does not watch rendered objects).
 #
+# BOTH prune markers on every rendered object, deliberately — they answer to
+# different controllers (README pattern, app-registry precedent):
+#   kustomize.toolkit.fluxcd.io/prune — kustomize-controller, disarm the
+#     inventory-driven root-KS prune described above (the 2026-08-27 canary).
+#   fluxcd.controlplane.io/prune — flux-operator's OWN GC, which is what now
+#     owns these objects. Empirically verified 2026-10-10 (throwaway
+#     ResourceSet): an object protected only by the kustomize key IS deleted
+#     when it drops out of the render, and a kustomize-only Flux Kustomization
+#     is deleted too — its finalizer then prunes everything it applied. Do not
+#     "simplify" either marker away: the kustomize one alone does not stop the
+#     controller that renders these objects.
+#
 # Row removal runbook: deleting a row does NOT garbage-collect the rendered
-# Kustomization — `flux delete kustomization <name> -n flux-system` FIRST
-# (the KS deletion finalizer prunes that component's objects deliberately),
-# then remove the row. The marker is deliberate: KS deletion is too
-# destructive for row-driven GC.
+# Kustomization (both markers above) — `flux delete kustomization <name>
+# -n flux-system` FIRST (the KS deletion finalizer prunes that component's
+# objects deliberately), then remove the row. Both markers are deliberate:
+# KS deletion is too destructive for row-driven GC, and without the operator
+# key a row drop would perform exactly that deletion.
+#
+# The markers disarm the GCs that would delete the Kustomization; they do NOT
+# neutralize the Kustomization's OWN finalizer. So the `flux delete` above is
+# still genuine, destructive decommissioning — deleting the KS prunes what it
+# applied. Do not "clean up" an orphaned pivot Kustomization while auditing
+# unless that component is actually being retired.
 #
 # decryption renders UNCONDITIONALLY (app-registry precedent): a no-op for
 # paths with no *.sops.yaml, and the "row forgot the sops flag" failure mode
@@ -163,6 +182,7 @@ spec:
         namespace: flux-system
         annotations:
           kustomize.toolkit.fluxcd.io/prune: disabled
+          fluxcd.controlplane.io/prune: disabled
       spec:
         path: ./<< inputs.path >>
         sourceRef:

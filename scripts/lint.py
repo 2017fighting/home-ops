@@ -774,6 +774,50 @@ else:
                 "would silently stop asserting the prune annotations",
             )
 
+# Every object a ResourceSet renders, and whether it MUST carry both prune
+# markers. The rule is not "all rendered objects": the workload-profile ConfigMap
+# deliberately carries neither (it has no deletion finalizer, so row-driven GC of
+# it is clean), while everything with a documented "survives for manual cleanup"
+# runbook must disarm BOTH controllers — the kustomize key for
+# kustomize-controller's inventory-driven prune, the operator key for the GC of
+# the ResourceSet that renders it. Verified 2026-10-10: an object protected only
+# by the kustomize key is deleted when it drops out of a render, and a
+# kustomize-only rendered Kustomization is deleted too — its finalizer then
+# prunes every object it applied, which for the infra pivot means databases and
+# networking. This check exists so the two-key rule cannot silently regress to
+# one key the way it did in the three files this was written for.
+# (category, what a row-driven GC would take with it). The object's own kind is
+# reported from the document, so no shape is recorded here — an unused tuple
+# element was tried and removed (review NIT).
+_PROTECTED_RESOURCE_SETS = {
+    "clusters/home/infra-pivot.yaml": ("pivot", "the KS deletion finalizer holds databases/networking"),
+    "clusters/home/hardlink-substrate.yaml": ("substrate", "bound claims and Retain volumes"),
+    "clusters/home/edge-sso.yaml": ("sso", "SSO protection for every route referencing it"),
+}
+for _rs_path, (_cat, _stake) in _PROTECTED_RESOURCE_SETS.items():
+    _rs_doc = first_doc(os.path.join(REPO, _rs_path))
+    _rs_res = (_rs_doc.get("spec") or {}).get("resources")
+    if not isinstance(_rs_res, list) or not _rs_res:
+        fail(
+            _cat,
+            f"{_rs_path}: no spec.resources to assert prune markers on — if this ResourceSet was "
+            f"reshaped, extend this check rather than dropping the assertion",
+        )
+        continue
+    for _obj in _rs_res:
+        if not isinstance(_obj, dict):
+            continue
+        _ann = ((_obj.get("metadata") or {}).get("annotations")) or {}
+        for _key in (PRUNE_DISABLED_KEY, OPERATOR_PRUNE_KEY):
+            if _ann.get(_key) != PRUNE_DISABLED_VALUE:
+                fail(
+                    _cat,
+                    f"{_rs_path}: rendered {_obj.get('kind')} lacks {_key}: {PRUNE_DISABLED_VALUE} — "
+                    f"both markers are required: the kustomize key disarms kustomize-controller's "
+                    f"inventory prune, the operator key disarms the GC of this very ResourceSet. "
+                    f"Without the operator key a row drop deletes the object and runs {_stake}",
+                )
+
 # A bridge file back in an app dir is the exact regression this layout removed:
 # the registry renders the namespace, so a second declaration in the app build
 # means two owners of one namespace (and, before the registry did it, was the

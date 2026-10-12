@@ -14,10 +14,24 @@
 # it — which is what makes the retire phase race-free. reconcileEvery bounds
 # self-heal (the operator does not watch rendered objects).
 #
+# BOTH prune markers on every rendered object, deliberately — they answer to
+# different controllers (README pattern, app-registry precedent):
+#   kustomize.toolkit.fluxcd.io/prune — kustomize-controller, disarm the
+#     inventory-driven root-KS prune described above (the 2026-08-27 canary).
+#   fluxcd.controlplane.io/prune — flux-operator's OWN GC, which is what now
+#     owns these objects. Empirically verified 2026-10-10 (throwaway
+#     ResourceSet): an object protected only by the kustomize key IS deleted
+#     when it drops out of the render, and a kustomize-only Flux Kustomization
+#     is deleted too — its finalizer then prunes everything it applied. Do not
+#     "simplify" either marker away: the kustomize one alone does not stop the
+#     controller that renders these objects.
+#
 # Row removal runbook: deleting a row does NOT garbage-collect the rendered
-# Middleware — `kubectl -n <app> delete middleware authelia-forward-auth` by
-# hand, and drop the route's extensionRef filter (the route is unprotected
-# until it does).
+# Middleware (both markers above) — `kubectl -n <app> delete middleware
+# authelia-forward-auth` by hand, and drop the route's extensionRef filter
+# (the route is unprotected until it does). Do the manual delete BEFORE
+# dropping the row: the deliberate linger keeps the guard in place, whereas a
+# GC'd Middleware 404s every route still referencing it.
 #
 # Known-unknown covered by the canary: operator RBAC for traefik.io
 # Middlewares. If the ResourceSet reports Forbidden, patch the operator
@@ -47,6 +61,7 @@ spec:
         namespace: << inputs.name >>
         annotations:
           kustomize.toolkit.fluxcd.io/prune: disabled
+          fluxcd.controlplane.io/prune: disabled
       spec:
         forwardAuth:
           address: http://authelia.authelia.svc:9091/api/authz/forward-auth?authelia_url=https%3A%2F%2Fauthelia.example.com%2F
