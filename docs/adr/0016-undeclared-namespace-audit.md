@@ -90,6 +90,12 @@ carries the `volumeHandle`, because that is what names the backing dataset once 
 and it flags a `claimRef` whose namespace no longer exists. Like this audit it reports and never
 deletes — a `Released` volume may be a deliberate recovery point.
 
+Because that judgement is the human's, the volume audit also carries a `KEEP` map: the place a
+deliberate recovery point is recorded, with its reason. Without it, keeping a volume would mean
+failing the audit with exit 1 forever, which pressures the next reader into deleting the very
+thing someone chose to keep. It is a list in the repo rather than an annotation on the object
+(the shape this audit uses for the same reason) so the decision is reviewable and versioned.
+
 ## Volumes removed on 2026-10-12
 
 The first `pv-audit` run found five, not the three this ADR originally recorded. All five were

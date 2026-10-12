@@ -9,13 +9,14 @@ The sibling of scripts/ns-audit.sh, and the same class of gap: an object that st
 exists in the cluster while nothing in the repo declares it any more. That script
 covers namespaces; this one covers PersistentVolumes.
 
-Why it exists at all: four Released PVs and one Available PV were found by hand in
-the cluster, all of them invisible to every check the repo has —
+Why it exists at all: volumes kept turning up by hand. The namespace audit's first
+run found three (`paseo` x2, `multica`) while looking inside the namespaces that still
+held their claimRef. This audit's first run then found five more, none of which any
+check in the repo could see:
 
-  - three left by `paseo` and `multica` when those apps were removed;
   - `jellyfin/jellyfin`, `default/gitea`, `emby/emby` and
-    `moviepilot/moviepilot-shadow-config`, superseded volumes whose PVCs are gone
-    while the apps moved on;
+    `moviepilot/moviepilot-shadow-config` — superseded volumes whose PVCs are gone
+    while the apps moved on or were removed;
   - `zz-marker-pv-zz-sso`, which the #70 verification created and its own cleanup
     missed — its prune-disabled annotation is exactly what kept it alive, so the
     check that proved the marker works also produced the debris.
@@ -23,18 +24,24 @@ the cluster, all of them invisible to every check the repo has —
 `Retain` means the backing dataset survives the object, so none of this is data
 loss. It is invisible storage: a real dataset on TrueNAS that nothing in the repo
 names. This reports them; it does not delete anything. A Released PV may be a
-deliberate recovery point, so the judgement stays with a human.
+deliberate recovery point, so the judgement stays with a human — and the KEEP map
+below is where that human records it, so keeping one does not mean failing this
+audit forever.
 
 Usage:  mise run pv-audit
-Exit:   0 clean — 1 orphaned volumes found — 2 cannot run (missing tool, unreachable
-        cluster, unreadable manifest). The split matches scripts/lint.py and
-        scripts/ns-audit.sh so a caller can tell a finding from a broken run.
+Exit:   0 clean — 1 orphaned volumes found — 2 cannot run. The split matches
+        scripts/lint.py and scripts/ns-audit.sh so a caller can tell a finding from
+        a broken run. 2 means: kubectl or pyyaml missing, the cluster unreachable or
+        returning no PVs, or the declared set deriving empty. An individual manifest
+        that cannot be parsed is NOT in that list — it is skipped on purpose (a file
+        this script cannot read is lint's problem, and lint fails the push over it),
+        which is why the declared set is also asserted non-empty below.
 
-Streams, following the sibling audit rather than lint.py: findings and the closing
-advice go to stderr, the clean/OK line and the informational "unclaimed but
-declared" notes go to stdout. The repo is already split on this (lint.py prints its
-violations to stdout, ns-audit.sh to stderr); the two audits agree with each other,
-which is the pair a reader is most likely to compare.
+Streams: everything is diagnostic except the single OK line, which is the only thing
+on stdout — so `mise run pv-audit > /dev/null` still shows the report and a caller can
+read stdout as one line. This matches scripts/ns-audit.sh (whose stdout is likewise
+only its OK line) rather than scripts/lint.py (which prints violations to stdout); the
+two audits agreeing with each other is the pair a reader is most likely to compare.
 """
 
 import glob
@@ -71,6 +78,28 @@ RESOURCE_SET_GLOBS = (
 )
 ROW_TOKEN = re.compile(r"<<\s*inputs\.name\s*>>")
 
+# Reported volumes this repo has decided to KEEP. The audit's answer to a Released PV
+# is "a human judges", so the human needs somewhere to record that judgement — without
+# it, a deliberate recovery point fails the audit with exit 1 forever, which pressures
+# the next reader into deleting the very thing someone chose to keep. Deliberately a
+# repo list rather than a cluster annotation (the shape scripts/ns-audit.sh uses for
+# the same reason): the decision is reviewable and versioned, and it is what the
+# remove-app runbook can point at. Each entry needs the reason, or it is drift.
+#
+#   name: why it is kept, and anything a reader must know before deleting it
+KEEP: dict[str, str] = {}
+
+# Extra context for a finding, so a reader does not have to go back to the cluster for
+# it. The AC requires the fields needed to ACT on a finding; for a static volume the
+# volumeHandle is absent (there is no CSI handle), so the NFS coordinates are what name
+# the backing storage instead.
+def _backing(spec: dict) -> str:
+    nfs = spec.get("nfs") or {}
+    if nfs:
+        return f"{nfs.get('server')}:{nfs.get('path')}"
+    return "-"
+
+
 
 def die(msg: str) -> NoReturn:
     print(f"pv-audit: {msg}", file=sys.stderr)
@@ -89,7 +118,8 @@ def kubectl_json(*args: str):
         # The cluster being unreachable is exit 2, not a finding — the same
         # distinction scripts/ns-audit.sh had to learn (a failing inspection that
         # exited 1 read as a detection).
-        die(f"kubectl {' '.join(args)} failed: {out.stderr.strip().splitlines()[0] if out.stderr.strip() else 'no stderr'}")
+        first = out.stderr.strip().splitlines()[0] if out.stderr.strip() else "no stderr"
+        die(f"kubectl {' '.join(args)} failed: {first}")
     try:
         return json.loads(out.stdout)
     except json.JSONDecodeError as e:
@@ -106,26 +136,36 @@ def declared_pv_names() -> set[str]:
     names: set[str] = set()
     for pattern in RESOURCE_SET_GLOBS:
         for path in glob.glob(pattern, recursive=True):
+            # safe_load_all, NOT safe_load: a file with more than one document makes
+            # safe_load raise ComposerError, which the except below would swallow —
+            # silently dropping that ResourceSet's declared names and reporting every PV
+            # it renders as an orphan. VERIFIED that safe_load raises on a two-document
+            # file while safe_load_all parses both. (The globs span
+            # infrastructure/**/*.yaml, so this is not hypothetical.)
             try:
                 with open(path, encoding="utf-8") as fh:
-                    doc = yaml.safe_load(fh)
+                    docs = list(yaml.safe_load_all(fh))
             except (OSError, yaml.YAMLError):
                 continue  # a manifest this script cannot read is lint's problem
-            if not isinstance(doc, dict) or doc.get("kind") != "ResourceSet":
-                continue
-            rows = [r.get("name") for r in ((doc.get("spec") or {}).get("inputs") or [])
-                    if isinstance(r, dict) and r.get("name")]
-            for res in (doc.get("spec") or {}).get("resources") or []:
-                if not isinstance(res, dict) or res.get("kind") != "PersistentVolume":
+            for doc in docs:
+                if not isinstance(doc, dict) or doc.get("kind") != "ResourceSet":
                     continue
-                template = ((res.get("metadata") or {}).get("name") or "")
-                if not template:
-                    continue
-                if ROW_TOKEN.search(template):
-                    for row in rows:
-                        names.add(ROW_TOKEN.sub(row, template))
-                else:
-                    names.add(template)
+                rows = [
+                    r.get("name")
+                    for r in ((doc.get("spec") or {}).get("inputs") or [])
+                    if isinstance(r, dict) and r.get("name")
+                ]
+                for res in (doc.get("spec") or {}).get("resources") or []:
+                    if not isinstance(res, dict) or res.get("kind") != "PersistentVolume":
+                        continue
+                    template = (res.get("metadata") or {}).get("name") or ""
+                    if not template:
+                        continue
+                    if ROW_TOKEN.search(template):
+                        for row in rows:
+                            names.add(ROW_TOKEN.sub(row, template))
+                    else:
+                        names.add(template)
 
     # A PV declared as a literal document anywhere in the tree (none today — every
     # PV in this repo comes from a template — but the check should not depend on
@@ -158,7 +198,7 @@ def main() -> int:
 
     live_ns = {ns["metadata"]["name"] for ns in (kubectl_json("get", "ns").get("items") or [])}
 
-    orphans, unclaimed_declared = [], []
+    orphans, unclaimed_declared, kept = [], [], []
     for pv in items:
         name = pv["metadata"]["name"]
         spec = pv.get("spec") or {}
@@ -174,23 +214,40 @@ def main() -> int:
             "reclaim": spec.get("persistentVolumeReclaimPolicy"),
             "driver": csi.get("driver") or ("static" if spec.get("nfs") else "unknown"),
             "handle": csi.get("volumeHandle") or "-",
+            "backing": _backing(spec),
             "claim_ns": claim_ref.get("namespace"),
             "claim": claim_ref.get("name"),
             "claim_ns_gone": bool(claim_ref.get("namespace")) and claim_ref.get("namespace") not in live_ns,
         }
-        (unclaimed_declared if name in declared else orphans).append(record)
+        if name in KEEP:
+            # Deliberate: recorded in this file with its reason. Reported as such so a
+            # reader sees it is a decision, not something the audit failed to notice.
+            kept.append(record)
+        elif name in declared:
+            unclaimed_declared.append(record)
+        else:
+            orphans.append(record)
 
+    # Diagnostics first (stderr), so stdout ends up holding exactly the OK line and
+    # nothing else — the contract the docstring states.
+    for r in kept:
+        print(
+            f"  kept by decision: {r['name']} (phase {r['phase']}) — {KEEP[r['name']]}",
+            file=sys.stderr,
+        )
     for r in unclaimed_declared:
         print(
             f"  unclaimed but declared: {r['name']} (phase {r['phase']}) — a substrate PV "
-            f"whose claim is absent; not an orphan, see ADR-0016"
+            f"whose claim is absent; not an orphan, see ADR-0016",
+            file=sys.stderr,
         )
 
     if not orphans:
         print(
             f"pv-audit: OK — {len(items)} PersistentVolumes, "
-            f"{len(items) - len(unclaimed_declared)} in use, {len(unclaimed_declared)} declared-but-unclaimed, "
-            f"no orphans"
+            f"{len(items) - len(unclaimed_declared) - len(kept)} in use, "
+            f"{len(unclaimed_declared)} declared-but-unclaimed, "
+            f"{len(kept)} kept by decision, no orphans"
         )
         return 0
 
@@ -199,6 +256,10 @@ def main() -> int:
         print(f"    {r['name']}", file=sys.stderr)
         print(f"      phase={r['phase']} reclaim={r['reclaim']} driver={r['driver']}", file=sys.stderr)
         print(f"      volumeHandle={r['handle']}", file=sys.stderr)
+        if r["handle"] == "-":
+            # No CSI handle: for a static volume the NFS coordinates are what name the
+            # backing storage, and the AC asks for the fields needed to act.
+            print(f"      backing={r['backing']}", file=sys.stderr)
         if r["claim"]:
             gone = "  <- that namespace NO LONGER EXISTS" if r["claim_ns_gone"] else ""
             print(f"      claimRef={r['claim_ns']}/{r['claim']}{gone}", file=sys.stderr)
