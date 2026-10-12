@@ -131,7 +131,10 @@ spec:
         type: persistentVolumeClaim
         accessMode: ReadWriteOnce
         storageClass: truenas-nfs-retain
-        size: 10Gi
+        # 10Gi → 50Gi: one 4K transcode session blew the old refquota twice mid-playback.
+        # /cache is scratch (transcodes + trickplay/chapter images), so the room is cheap;
+        # NFS volumes expand in place — csi-resizer grows the dataset's refquota, no data loss.
+        size: 50Gi
         globalMounts:
           - path: /cache # JELLYFIN_CACHE_DIR; transcode/cache kept off /config
       fonts:
