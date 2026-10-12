@@ -70,6 +70,18 @@ def walk(dirname):
             # Skipping keeps the audit from failing for an unrelated reason.
             continue
 
+# SCOPE, and why it deliberately differs from lint's: this walk includes
+# `terraform/`, which lint's MANIFEST_GLOBS does not. The two answer different
+# questions and should NOT be aligned:
+#   - lint asks "does each namespace declared in a FLUX-MANAGED manifest carry the
+#     prune marker?" — so its scope is what Flux applies.
+#   - this asks "is each live namespace declared SOMEWHERE, i.e. deliberate?" — and
+#     a namespace Terraform declares (it installs Cilium via Talos inline manifests)
+#     is deliberate even though no Flux marker protects it, because nothing in Flux
+#     owns it to prune it.
+# Aligning them would make this report Terraform-declared namespaces as orphans
+# forever. Both currently yield the same 44 names, so the difference is latent
+# rather than live — but it is a decision, not an accident.
 for d in ("apps", "infrastructure", "clusters", "terraform"):
     walk(d)
 
