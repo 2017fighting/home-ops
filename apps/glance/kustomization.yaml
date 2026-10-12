@@ -6,5 +6,3 @@ resources:
   - configmap.yaml
   - glance-helmrelease.yaml
   - httproute.yaml
-components:
-  - ../../infrastructure/components/edge-parentref

@@ -9,5 +9,3 @@ resources:
   - helmrelease.yaml
   - service.yaml
   - httproute.yaml
-components:
-  - ../../infrastructure/components/edge-parentref

@@ -8,6 +8,3 @@ resources:
   - headlamp-oidc-secret.sops.yaml
   - helmrelease.yaml
   - httproute.yaml
-
-components:
-  - ../../infrastructure/components/edge-parentref

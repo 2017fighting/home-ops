@@ -7,5 +7,3 @@ resources:
   - lldap-secret.sops.yaml
   - helmrelease.yaml
   - httproute.yaml
-components:
-  - ../../infrastructure/components/edge-parentref

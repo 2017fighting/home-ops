@@ -52,9 +52,9 @@ Implementation: the taxonomy is load-bearing in two places — `infrastructure/k
 
 ## Edge ingress
 
-**Edge ParentRef**: The shared edge identity every HTTPRoute attaches to — Gateway `traefik` in `networking`, listener `websecure` — owned by ONE kustomize component that patches it into every HTTPRoute of the consuming kustomization (workload-profile patch shape). Route files carry hostnames/rules only and must not hand-write `parentRefs`; a route needing a different edge owns its parentRefs by hand and does not include the component. _Avoid_: hand-copying the parentRef block per app (the retired pattern — edge topology changes then require touching every route).
+**Edge ParentRef**: The shared edge identity every HTTPRoute attaches to — Gateway `traefik` in `networking`, listener `websecure` — applied by the App Registry TEMPLATE's `spec.patches` (a target-kind HTTPRoute strategic-merge). Route files carry hostnames/rules only and must never hand-write `parentRefs`: the template patch owns `spec.parentRefs` wholesale (the field has no merge key), so a hand-written list would be silently overwritten. There is no per-app edge override. _Avoid_: hand-copying the parentRef block per app (the retired-original pattern), and re-introducing a per-app component (retired 2026-10-12, #69 — it was 26 identical one-line references).
 
-Implementation: `infrastructure/components/edge-parentref` (strategic-merge patch, target kind HTTPRoute).
+Implementation: the `app` step's `spec.patches` in `clusters/home/app-registry.yaml`. The `infrastructure/components/edge-parentref` component still exists for the TWO infrastructure consumers that build their own routes (`infrastructure/flux-webhook`, `infrastructure/monitoring`) — app dirs must not reference it (lint rejects it).
 
 **Edge SSO**: How an app behind the edge requires an Authelia login: a namespace-local copy of the `authelia-forward-auth` Middleware, attached by the route's `extensionRef` filter. Local because HTTPRoute cannot reference a Middleware in another namespace. _Avoid_: cross-namespace Middleware references (the retired pattern — never worked); "auth middleware" (vague — and distinct from app-native OIDC, which outline and grafana use instead of Edge SSO).
 

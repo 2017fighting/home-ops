@@ -7,5 +7,5 @@ resources:
   - smtp-relay-secret.sops.yaml
   - helmrelease.yaml
   - vmpodscrape.yaml
-# No components: no HTTPRoute (ClusterIP-only), so no edge-parentref.
+# No edge needed: no HTTPRoute (ClusterIP-only).
 # No `namespace:` ever (2026-08-21 SOPS incident).

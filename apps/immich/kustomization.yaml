@@ -8,5 +8,3 @@ resources:
   - helmrelease.yaml
   - httproute.yaml
   - vmservicescrape.yaml
-components:
-  - ../../infrastructure/components/edge-parentref

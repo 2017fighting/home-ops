@@ -83,12 +83,11 @@ resources:
   - <app>-secret.sops.yaml # only if secrets
   - helmrelease.yaml
   - httproute.yaml # only if ingress
-components:
-  # NEVER add `namespace:` to this file — the kustomize namespace transformer
-  # rewrites SOPS metadata pre-decryption (2026-08-21 incident). Nothing needs
-  # it: Edge SSO Middlewares are rendered by clusters/home/edge-sso.yaml.
-  # Workload Profile lives on the registry row (valuesFrom), NOT here.
-  - ../../infrastructure/components/edge-parentref # with an httproute.yaml
+# (No `components:` section.) NEVER add `namespace:` to this file — the kustomize
+# namespace transformer rewrites SOPS metadata pre-decryption (2026-08-21
+# incident). Workload Profile lives on the registry row (valuesFrom). The edge
+# identity is applied by the registry template's HTTPRoute patch, not by a
+# component — lint rejects an edge-parentref reference here.
 ```
 
 ### helmrelease.yaml
@@ -268,9 +267,7 @@ spec:
           port: <port>
 ```
 
-**No `parentRefs` here** — the edge identity (Gateway `traefik` in `networking`, listener `websecure`) is owned by the `edge-parentref` component (CONTEXT.md "Edge ParentRef"). It is the ONE component line in the kustomization's `components:` (already present in the Step 2 template).
-
-A route needing a different edge owns its `parentRefs` by hand and does NOT include the component.
+**No `parentRefs` here** — the edge identity (Gateway `traefik` in `networking`, listener `websecure`) is applied by the App Registry template's `spec.patches` (CONTEXT.md "Edge ParentRef"), so the route file carries hostnames/rules/filters only. Do NOT add a `parentRefs` block and do NOT add a component: the template patch owns `spec.parentRefs` wholesale (no merge key) and would silently overwrite a hand-written list — lint rejects both.
 
 For **Edge SSO** (CONTEXT.md), copy `apps/mdcng` — cross-namespace Middleware refs do NOT work (Traefik #11126), so each SSO namespace carries a local `authelia-forward-auth` Middleware, rendered from a membership row. TWO pieces: (1) one row in `clusters/home/edge-sso.yaml` (`- name: <app>`, alphabetical), (2) the route's `extensionRef` filter (`apps/mdcng/httproute.yaml:18-22`). Nothing in the app's kustomization changes — no `namespace:`, no component (the retired component distribution needed both; the ResourceSet needs neither). Row removal runbook: drop the row AND the filter, then `kubectl -n <app> delete middleware authelia-forward-auth` (prune-disabled marker blocks GC).
 

@@ -6,5 +6,3 @@ resources:
   - httproute.yaml
   - qbt-config-pvc.yaml
   - backup-cronjob.yaml
-components:
-  - ../../infrastructure/components/edge-parentref

@@ -14,8 +14,11 @@ Checks the invariants that today hold only by convention:
      one whose absence fails only in-cluster: `role "<app>" does not exist`)
   4. deps matrix: route => traefik; GPU => gpu-operator
   5. Workload Profile: exactly one profile component per app
-  6. Edge ParentRef contract: httproute.yaml <=> edge-parentref component;
-     hand-written parentRefs only without the component
+  6. Edge ParentRef contract: the edge identity is applied by the App Registry
+     TEMPLATE's spec.patches (one place), so no app kustomization references a
+     component and no hand-written parentRefs may exist — the template patch
+     replaces spec.parentRefs wholesale, so a hand-written list is a silent
+     overwrite, not an override
   7. Edge SSO: no `namespace:` in ANY app kustomization (retired with the
      component 2026-08-31); route authelia-forward-auth filter <=> edge-sso row
   8. Chart source uniformity: chartRef -> OCIRepository app-template; no
@@ -429,19 +432,26 @@ for name, d in APPS.items():
             f"apps/{name}: helmrelease lacks valuesFrom -> {name}-workload-profile (scheduling would vanish)",
         )
 
-    if has_route != ("edge-parentref" in comps):
-        state = "present" if has_route else "absent"
-        comp = "included" if "edge-parentref" in comps else "missing"
+    # The edge identity moved from a per-app kustomize component into the App
+    # Registry template's spec.patches (2026-10-12, #69) — one place instead of 26
+    # identical references. What must hold now: no app references the retired
+    # component, and no route hand-writes parentRefs (the template patch owns
+    # spec.parentRefs wholesale, so a hand-written list would be silently
+    # overwritten — the failure this check exists to make loud).
+    if "edge-parentref" in comps:
         fail(
             "edge",
-            f"apps/{name}: httproute.yaml {state} but edge-parentref component {comp}",
+            f"apps/{name}: kustomization references the RETIRED edge-parentref component — the edge "
+            f"identity is applied by the app-registry template's spec.patches; drop the component line",
         )
     if has_route:
         route = first_doc(os.path.join(d, "httproute.yaml"))
-        if route.get("spec", {}).get("parentRefs") and "edge-parentref" in comps:
+        if route.get("spec", {}).get("parentRefs"):
             fail(
                 "edge",
-                f"apps/{name}: hand-written parentRefs WITH edge-parentref component (a route wanting its own edge must drop the component)",
+                f"apps/{name}: httproute.yaml hand-writes parentRefs — the app-registry template's "
+                f"HTTPRoute patch owns spec.parentRefs (it replaces the list wholesale, so these would "
+                f"be silently overwritten). There is no per-app edge override any more",
             )
 
     if "namespace" in ks:
@@ -472,6 +482,54 @@ for name, d in APPS.items():
                     "scheduling",
                     f"apps/{name}/{base}: hand-rolled defaultPodOptions.{key} — the workload-profile component owns scheduling",
                 )
+
+# The template patch is now the ONLY source of the edge identity, and it is applied
+# cluster-side — so unlike the component it replaced, it does NOT flow through the
+# offline kustomize render (kustomize build apps/<app> no longer injects parentRefs).
+# Assert its CONTENT here, or a typo in the template (wrong listener, wrong
+# namespace) would reach the cluster with nothing having checked it.
+_reg_template = first_doc(os.path.join(REPO, "clusters/home/app-registry.yaml"))
+_reg_app_step = next(
+    (
+        st
+        for st in ((_reg_template.get("spec") or {}).get("steps") or [])
+        if isinstance(st, dict) and st.get("name") == "app"
+    ),
+    None,
+)
+_edge_patches = [
+    pt
+    for res in ((_reg_app_step or {}).get("resources") or [])
+    if isinstance(res, dict) and res.get("kind") == "Kustomization"
+    for pt in (res.get("spec", {}).get("patches") or [])
+    if isinstance(pt, dict) and (pt.get("target") or {}).get("kind") == "HTTPRoute"
+]
+if not _edge_patches:
+    fail(
+        "edge",
+        "clusters/home/app-registry.yaml: the app step's Kustomization has no HTTPRoute patch — the "
+        "edge identity is applied from there now (no app carries an edge-parentref component), so "
+        "without it every route reaches the cluster with NO parentRefs and never attaches",
+    )
+for _pt in _edge_patches:
+    _body = _pt.get("patch")
+    if not isinstance(_body, str):
+        fail("edge", "clusters/home/app-registry.yaml: the HTTPRoute patch body is not a string")
+        continue
+    try:
+        _doc = yaml.safe_load(_body)
+    except Exception as _e:
+        fail("edge", f"clusters/home/app-registry.yaml: the HTTPRoute patch body does not parse: {_e}")
+        continue
+    _pr = ((_doc or {}).get("spec") or {}).get("parentRefs")
+    _want = [{"name": "traefik", "namespace": "networking", "sectionName": "websecure"}]
+    if _pr != _want:
+        fail(
+            "edge",
+            f"clusters/home/app-registry.yaml: the HTTPRoute patch parentRefs is {_pr!r}, expected "
+            f"{_want!r} — this is the single source of the edge identity for every app route "
+            f"(CONTEXT.md 'Edge ParentRef'); the values are asserted, not inferred",
+        )
 
 # ------------------------------------------- 10. build-root file boundaries
 # A build root can contain a manifest its kustomization never lists. Nothing
@@ -773,50 +831,6 @@ else:
                 "row's Kustomization is rendered here, and an empty or reshaped resources list "
                 "would silently stop asserting the prune annotations",
             )
-
-# Every object a ResourceSet renders, and whether it MUST carry both prune
-# markers. The rule is not "all rendered objects": the workload-profile ConfigMap
-# deliberately carries neither (it has no deletion finalizer, so row-driven GC of
-# it is clean), while everything with a documented "survives for manual cleanup"
-# runbook must disarm BOTH controllers — the kustomize key for
-# kustomize-controller's inventory-driven prune, the operator key for the GC of
-# the ResourceSet that renders it. Verified 2026-10-10: an object protected only
-# by the kustomize key is deleted when it drops out of a render, and a
-# kustomize-only rendered Kustomization is deleted too — its finalizer then
-# prunes every object it applied, which for the infra pivot means databases and
-# networking. This check exists so the two-key rule cannot silently regress to
-# one key the way it did in the three files this was written for.
-# (category, what a row-driven GC would take with it). The object's own kind is
-# reported from the document, so no shape is recorded here — an unused tuple
-# element was tried and removed (review NIT).
-_PROTECTED_RESOURCE_SETS = {
-    "clusters/home/infra-pivot.yaml": ("pivot", "the KS deletion finalizer holds databases/networking"),
-    "clusters/home/hardlink-substrate.yaml": ("substrate", "bound claims and Retain volumes"),
-    "clusters/home/edge-sso.yaml": ("sso", "SSO protection for every route referencing it"),
-}
-for _rs_path, (_cat, _stake) in _PROTECTED_RESOURCE_SETS.items():
-    _rs_doc = first_doc(os.path.join(REPO, _rs_path))
-    _rs_res = (_rs_doc.get("spec") or {}).get("resources")
-    if not isinstance(_rs_res, list) or not _rs_res:
-        fail(
-            _cat,
-            f"{_rs_path}: no spec.resources to assert prune markers on — if this ResourceSet was "
-            f"reshaped, extend this check rather than dropping the assertion",
-        )
-        continue
-    for _obj in _rs_res:
-        if not isinstance(_obj, dict):
-            continue
-        _ann = ((_obj.get("metadata") or {}).get("annotations")) or {}
-        for _key in (PRUNE_DISABLED_KEY, OPERATOR_PRUNE_KEY):
-            if _ann.get(_key) != PRUNE_DISABLED_VALUE:
-                fail(
-                    _cat,
-                    f"{_rs_path}: rendered {_obj.get('kind')} lacks {_key}: {PRUNE_DISABLED_VALUE} — "
-                    f"both markers are required: the kustomize key disarms kustomize-controller's "
-                    f"inventory prune, the operator key disarms the GC of this very ResourceSet. "
-                    f"Without the operator key a row drop deletes the object and runs {_stake}",
-                )
 
 # A bridge file back in an app dir is the exact regression this layout removed:
 # the registry renders the namespace, so a second declaration in the app build

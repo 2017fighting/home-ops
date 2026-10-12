@@ -7,9 +7,3 @@ resources:
   - qui-secret.sops.yaml
   - helmrelease.yaml
   - httproute.yaml
-components:
-  # NEVER add `namespace:` to this file — the kustomize namespace transformer
-  # rewrites SOPS metadata pre-decryption (2026-08-21 incident). Nothing needs
-  # it: Edge SSO Middlewares are rendered by clusters/home/edge-sso.yaml.
-  # Workload Profile lives on the registry row (valuesFrom), NOT here.
-  - ../../infrastructure/components/edge-parentref
