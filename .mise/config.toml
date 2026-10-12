@@ -80,6 +80,18 @@ kustomize build --load-restrictor LoadRestrictionsNone "$tmp"
 description = "Audit the cluster for namespaces no manifest declares (#74)"
 run = "bash scripts/ns-audit.sh"
 
+[tasks.pv-audit]
+# Report PersistentVolumes that are unclaimed and declared nowhere (#75) — the
+# volume half of the same gap `ns-audit` covers for namespaces: an object that
+# outlives the manifest that created it. Retain means the backing dataset still
+# exists, so these are invisible storage rather than data loss; the report includes
+# each volumeHandle so the dataset can be found once the claim is gone.
+#
+# Reports only — never deletes. A Released volume may be a deliberate recovery
+# point, so the judgement stays with a human (ADR-0016).
+description = "Report PersistentVolumes no manifest declares any more (#75)"
+run = "uv run --script scripts/pv-audit.py"
+
 [tasks.tf-apply]
 # Gated Terraform apply (ADR-0011). The state backend locks concurrent applies,
 # and `plan` always reads the newest state — but neither can see a stale

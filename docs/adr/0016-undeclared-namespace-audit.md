@@ -77,13 +77,36 @@ documentation rather than from drift.
 
 It exits 1 on anything found, so it can gate a manual step now and a scheduled job later.
 
-**Known gap, recorded rather than implied:** the audit covers namespaces, not the volumes
-they leave behind. When an app is removed and its namespace deleted, any dynamically provisioned
-PV whose reclaim policy is `Retain` becomes an unreferenced `Released` volume that no manifest
-declares and this audit does not look for — which is exactly how the three volumes above were
-found, by hand, after the fact. A `Released` PV is not automatically garbage either: it may be
-deliberately kept as a recovery point, so reporting one is a judgement the tool should surface
-rather than make. Tracked separately as issue #75 rather than bolted on here.
+**The volumes are covered separately**, by `scripts/pv-audit.py` (`mise run pv-audit`), which is
+the same idea one object kind over: a PersistentVolume that still exists while no manifest declares
+it. It exists because this audit could not see them — the three volumes above were found by hand,
+only because the namespaces still held their `claimRef`. Once a namespace is gone even that trace
+is gone.
+
+A PV is reported when it is not `Bound` and no ResourceSet template would render its name. The
+`hardlink-substrate` volumes are therefore never reported: they are declared by template even while
+unclaimed, which is the distinction that makes the check useful rather than noisy. Each finding
+carries the `volumeHandle`, because that is what names the backing dataset once the claim is gone,
+and it flags a `claimRef` whose namespace no longer exists. Like this audit it reports and never
+deletes — a `Released` volume may be a deliberate recovery point.
+
+## Volumes removed on 2026-10-12
+
+The first `pv-audit` run found five, not the three this ADR originally recorded. All five were
+removed, and the handles are kept here for the same reason as above:
+
+| claim | phase | volumeHandle |
+|---|---|---|
+| `jellyfin/jellyfin` | Released | `nova/k8s/pvc-4da342ce-06b5-4bb8-884f-80425ab19718` |
+| `default/gitea` | Released | `nova/k8s/pvc-8efeaeb2-a406-47fd-bfd1-3d232572e03a` |
+| `emby/emby` | Released | `nova/k8s/pvc-962ba8c1-53b7-4eab-b47e-8366f1d9bb16` |
+| `moviepilot/moviepilot-shadow-config` | Released | `nova/k8s/pvc-e2c0ef74-258c-4734-aef6-e6c9c6be950e` |
+| `zz-marker-pv-zz-sso` | Available | — (static NFS; never claimed) |
+
+The last one was this repo's own debris: the #70 verification created it, and its own cleanup
+missed it. It survived *because* the check was proving that a prune-disabled annotation keeps an
+object alive — the annotation worked, and nothing then noticed the object. That is the failure
+mode this whole ADR is about, reproduced by the work that found it.
 
 ## Consequences
 
