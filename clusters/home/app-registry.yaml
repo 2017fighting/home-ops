@@ -386,17 +386,21 @@ spec:
             wait: true
             dependsOn: << inputs.deps | toJson >>
             # The edge identity, applied HERE instead of by a kustomize component
-            # in every app's kustomization.yaml. The retired
-            # infrastructure/components/edge-parentref component was referenced by
-            # 27 files that were otherwise identical; a Flux Kustomization's own
-            # spec.patches does the same strategic-merge in one place. Verified
-            # byte-identical parentRefs for all 26 route-bearing apps before the
-            # component was deleted. The target selects by kind only, so it owns
+            # reference in every app's kustomization.yaml. 26 byte-identical
+            # component lines became this one block; a Flux Kustomization's own
+            # spec.patches does the same strategic-merge. Verified byte-identical
+            # parentRefs for all 26 route-bearing apps before the app-side
+            # references were removed. The target selects by kind only, so it owns
             # spec.parentRefs of each HTTPRoute in the build (parentRefs has no
             # merge key — the list is replaced wholesale), and it is a no-op for
             # the apps that render no HTTPRoute at all.
-            # A route needing a DIFFERENT edge still must not use this: it owns
-            # its parentRefs by hand, and this patch would overwrite them.
+            # There is NO per-app edge override: a route needing a different edge
+            # cannot hand-write parentRefs (lint check 6 rejects it) because this
+            # patch would silently overwrite the list. Adding an exception means
+            # changing this template, not the app.
+            # The infrastructure/components/edge-parentref component still exists
+            # — it is infrastructure-only now (flux-webhook, monitoring build their
+            # own routes); apps must not reference it.
             patches:
               - target:
                   kind: HTTPRoute

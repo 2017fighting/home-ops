@@ -2,18 +2,22 @@
 # of the consuming kustomization — the single place the edge topology facts
 # (Gateway name / namespace / listener) live. CONTEXT.md "Edge ParentRef".
 #
+# INFRASTRUCTURE-ONLY since 2026-10-12. App routes get the same identity from
+# the App Registry template's `spec.patches` (clusters/home/app-registry.yaml),
+# so this component has exactly two consumers left:
+#   infrastructure/flux-webhook, infrastructure/monitoring
+# DO NOT add it to an app's kustomization.yaml — lint check 6 rejects an
+# `edge-parentref` reference in any app, and an app route must not hand-write
+# parentRefs either (the template patch replaces spec.parentRefs wholesale, so
+# a hand-written list is a silent overwrite, not an override).
+#
 # Strategic-merge patch (workload-profile shape): target selects by kind only,
 # so it owns spec.parentRefs of each HTTPRoute in the build — parentRefs has
-# no merge key, the list is replaced wholesale. Apps must not hand-write
-# parentRefs in their httproute.yaml.
+# no merge key, the list is replaced wholesale.
 #
-# EXCEPTION MODEL: a route that needs a different edge (another Gateway,
-# listener, or a second parentRef) does NOT include this component and owns
-# its parentRefs by hand. No such route exists today.
-#
-# Usage — in the app's kustomization.yaml:
+# Usage — in an INFRASTRUCTURE kustomization.yaml (never an app):
 #   components:
-#     - ../../infrastructure/components/edge-parentref
+#     - ../components/edge-parentref
 apiVersion: kustomize.config.k8s.io/v1alpha1
 kind: Component
 patches:
