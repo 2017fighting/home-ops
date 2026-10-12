@@ -444,44 +444,6 @@ for name, d in APPS.items():
             f"apps/{name}: helmrelease lacks valuesFrom -> {name}-workload-profile (scheduling would vanish)",
         )
 
-    # The two facts the deleted file used to be checked for. Each is now a fact
-    # about the DIRECTORY, which autodetection makes authoritative: autodetect adds
-    # every *.yaml in the directory, so a component file or a stray namespace-
-    # bearing file would be pulled in silently — the failure mode this replaces.
-    for extra in sorted(glob.glob(os.path.join(d, "*.yaml"))):
-        base = os.path.basename(extra)
-        if base == "namespace.yaml":
-            fail(
-                "sso",
-                f"apps/{name}/{base}: a namespace manifest in an app dir — app namespaces are rendered "
-                f"by the App Registry's 'namespace' step, and autodetection would apply this second "
-                f"declaration into the same namespace (two owners, silent drift)",
-            )
-        if base in ("kustomization.yaml",):
-            fail(
-                "root",
-                f"apps/{name}/{base}: a kustomization.yaml reappeared — app dirs build as PLAIN "
-                f"directories now (Flux autodetects every *.yaml). If one is needed, that is a "
-                f"change of mechanism, not a local fix",
-            )
-        # A Component or a namespace-transformer in an app dir is the retired shape.
-        doc = first_doc(extra)
-        if isinstance(doc, dict):
-            if doc.get("kind") == "Component":
-                fail(
-                    "profile",
-                    f"apps/{name}/{base}: a kustomize Component in an app dir — the app dir is now a "
-                    f"plain directory (no components list at all); the retired workload-profile and "
-                    f"edge-parentref components are gone from apps",
-                )
-            if doc.get("kind") == "Kustomization" and "namespace" in doc:
-                fail(
-                    "sso",
-                    f"apps/{name}/{base}: a kustomization setting namespace: — autodetection would "
-                    f"apply it, and the kustomize namespace transformer corrupts SOPS metadata "
-                    f"pre-decryption (2026-08-21 incident)",
-                )
-
     # The edge identity is applied by the App Registry template's spec.patches, so no
     # app may carry the component or hand-write parentRefs (the template patch owns
     # spec.parentRefs wholesale — a hand-written list is a silent overwrite, not an
@@ -709,10 +671,26 @@ for name, d in sorted(APPS.items()):
         base = os.path.basename(f)
         if base == "kustomization.yaml":
             continue  # reported by the per-app loop above, with the reason
+        # Parse with yaml directly, NOT via load(): load() calls die() -> exit 2 on bad
+        # YAML, and exit 2 aborts before the report block, hiding every other finding
+        # (the trap documented at the top of this file). SystemExit derives from
+        # BaseException, so `except Exception` would NOT have caught it.
+        #
+        # In practice check 11 below reaches these same files first via
+        # manifest_files() and dies there, so an unparseable app-dir YAML still
+        # exits 2 rather than reporting — VERIFIED pre-existing on the commit before
+        # this change, not introduced here. Parsing locally anyway keeps this check
+        # correct on its own terms and makes that ordering the only remaining reason;
+        # the `except Exception` is deliberately NOT relied on.
         try:
-            docs = [doc for doc in load(f) if doc is not None]
-        except Exception as e:
-            fail("root", f"apps/{name}/{base}: unreadable as YAML ({e}) — autodetection would drop it")
+            with open(f, encoding="utf-8") as fh:
+                docs = [doc for doc in yaml.safe_load_all(fh) if doc is not None]
+        except (OSError, yaml.YAMLError) as e:
+            fail(
+                "root",
+                f"apps/{name}/{base}: unreadable as YAML ({str(e).splitlines()[0]}) — autodetection "
+                f"would DROP it, and the validation pass cannot render the directory either",
+            )
             continue
         if not docs:
             fail("root", f"apps/{name}/{base}: empty YAML — autodetection would drop it silently")
@@ -726,6 +704,26 @@ for name, d in sorted(APPS.items()):
                     f"nor be reported. Move it out of the app dir, or name it so it is not a .yaml",
                 )
                 break
+            # A Component IS a manifest as far as autodetection is concerned (it has
+            # apiVersion+kind), so it gets listed — and kustomize then refuses the
+            # build with "cannot be absolute" (verified). validate.sh catches that,
+            # but lint is the fast authority and must too. Same reasoning for a
+            # Kustomization or a namespace-transformer reappearing as its own file.
+            if doc.get("kind") == "Component":
+                fail(
+                    "root",
+                    f"apps/{name}/{base}: a kustomize Component in an app dir — app dirs are PLAIN "
+                    f"build roots (no components list), so autodetection lists this file and kustomize "
+                    f"refuses the build; the retired workload-profile and edge-parentref components "
+                    f"are gone from apps",
+                )
+            if doc.get("kind") == "Kustomization" and "namespace" in doc:
+                fail(
+                    "root",
+                    f"apps/{name}/{base}: a kustomization setting namespace: — autodetection would "
+                    f"apply it, and the kustomize namespace transformer corrupts SOPS metadata "
+                    f"pre-decryption (2026-08-21 incident)",
+                )
         if HAND_APPLIED_RE.search(read_text(f)):
             fail(
                 "root",
@@ -733,6 +731,30 @@ for name, d in sorted(APPS.items()):
                 f"not apply this\", but autodetection applies every manifest in the directory, so "
                 f"the file applies regardless and the marker only misleads. Move it out of the app dir",
             )
+
+    # Two divergences between what Flux autodetects and what this repo's tooling
+    # renders, both currently empty but silent if they ever appear (a file the
+    # cluster applies and the offline pass never sees, or vice versa):
+    #   - Flux accepts .yml; validate.sh and `mise run render` glob only *.yaml.
+    #   - Flux autodetects with --recursive; both renderers list flat. A nested
+    #     directory would be applied in-cluster and ignored offline.
+    # Asserted as findings rather than "fixed" by widening the globs: the repo is
+    # deliberately all-.yaml and flat, so an exception should be a decision someone
+    # makes on purpose (and the renderers updated with it), not drift that passes.
+    for f in sorted(glob.glob(os.path.join(d, "*.yml"))):
+        fail(
+            "root",
+            f"apps/{name}/{os.path.basename(f)}: .yml in an app dir — Flux autodetects .yml but the "
+            f"validation pass and `mise run render` glob only *.yaml, so this file would apply in the "
+            f"cluster and never be rendered offline. Rename it to .yaml",
+        )
+    for sub in sorted(p for p in glob.glob(os.path.join(d, "*")) if os.path.isdir(p)):
+        fail(
+            "root",
+            f"apps/{name}/{os.path.basename(sub)}/: subdirectory in an app dir — Flux autodetects "
+            f"--recursive (it would apply manifests inside), while the validation pass and "
+            f"`mise run render` list the directory flat and would ignore them. Keep app dirs flat",
+        )
 
 # -------------------------------------- 11. namespace prune protection
 # Every namespace this repo declares — app and infrastructure alike — must carry
