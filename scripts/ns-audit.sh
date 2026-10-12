@@ -15,13 +15,24 @@
 # was wrong with any manifest, so every check stayed green while the cluster
 # accumulated orphans.
 #
-# Usage:  mise run ns-audit        (exits 1 if anything undeclared is found)
+# Usage:  mise run ns-audit
+# Exit:   0 clean — 1 undeclared namespaces found — 2 cannot run (missing tool,
+#         unreachable cluster, broken derivation). The split matches
+#         scripts/lint.py so a caller can distinguish "found something" from
+#         "could not look"; both were 1 before, and a broken environment read as
+#         a real finding.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-die() { printf 'ns-audit: %s\n' "$1" >&2; exit 1; }
+# Exit codes, following scripts/lint.py's split so a caller can tell a broken
+# environment from a real finding: 0 = clean, 1 = undeclared namespaces found,
+# 2 = cannot run (missing tool, unreachable cluster, broken derivation).
+die() { printf 'ns-audit: %s\n' "$1" >&2; exit 2; }
 
 command -v kubectl >/dev/null || die "kubectl not found in PATH"
+# uv runs the manifest walker (pyyaml is not available to bash). Checked up front
+# so a missing uv is a named error and not `line 49: uv: command not found` + 127.
+command -v uv >/dev/null || die "uv not found in PATH — run 'mise install'"
 kubectl cluster-info >/dev/null 2>&1 || die "no reachable cluster (check kubeconfig)"
 
 # Namespaces that are legitimately undeclared, with the reason. ANY exception must
@@ -42,8 +53,8 @@ kubectl cluster-info >/dev/null 2>&1 || die "no reachable cluster (check kubecon
 # be the anomaly, and the entry next to it says why it is there.
 ALLOW='flux-system cilium-secrets'
 
-# Also ignore the namespaces Kubernetes itself owns; they are not ours to declare.
-is_kube_owned() { case "$1" in kube-*|default) return 0;; *) return 1;; esac; }
+# The namespaces Kubernetes itself owns are ignored inline in the loop below
+# (`case` rather than a helper plus `&&`, which reads ambiguously under `set -e`).
 
 # Declared = a Namespace document anywhere in the manifest tree, OR an App Registry
 # row (the registry renders namespaces for its rows through spec.steps). Read with
@@ -100,8 +111,9 @@ try:
                 if isinstance(n, str) and n:
                     names.add(n)
 except (OSError, yaml.YAMLError, AttributeError) as e:
+    # Same contract as the shell side: 2 = cannot run, never a finding code.
     sys.stderr.write(f"ns-audit: cannot read the registry ({e})\n")
-    sys.exit(3)
+    sys.exit(2)
 
 print(" ".join(sorted(names)))
 PY
@@ -120,7 +132,7 @@ live="$(kubectl get ns -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}
 undeclared=()
 while IFS= read -r ns; do
     [ -n "$ns" ] || continue
-    is_kube_owned "$ns" && continue
+    case "$ns" in kube-*|default) continue;; esac
     case " $ALLOW " in *" $ns "*) continue;; esac
     case " $declared " in *" $ns "*) continue;; esac
     undeclared+=("$ns")
@@ -129,7 +141,7 @@ done <<<"$live"
 total=$(grep -c . <<<"$live" || true)
 if [ "${#undeclared[@]}" -eq 0 ]; then
     printf 'ns-audit: OK — %s live namespaces, all accounted for (%s declared, %s allow-listed, kube-* ignored)\n' \
-        "$total" "$(wc -w <<<"$declared")" "$(wc -w <<<"$ALLOW")"
+        "$total" "$(wc -w <<<"$declared" | tr -d ' ')" "$(wc -w <<<"$ALLOW" | tr -d ' ')"
     exit 0
 fi
 
@@ -144,9 +156,16 @@ for ns in "${undeclared[@]}"; do
     #
     # Counted with --no-headers over an explicit kind list rather than `get all`,
     # which omits ConfigMaps, Secrets, PVCs and RBAC.
+    # `|| true` INSIDE the substitution is load-bearing: under `set -e` with
+    # `pipefail` a non-zero kubectl (RBAC denial, a Terminating namespace) bubbles
+    # out of the assignment and aborts the whole run — VERIFIED: a namespace whose
+    # inspection failed killed the audit after the header, printing neither the
+    # per-namespace lines nor the footer, and exiting 1 as though it had found
+    # something. Degrading to 0 keeps the report complete and the wording honest.
     n="$(
         kubectl -n "$ns" get all,cm,secret,pvc,sa,role,rolebinding --no-headers 2>/dev/null \
-            | awk '$1 !~ /^(configmap\/kube-root-ca\.crt|serviceaccount\/default)$/ {n++} END {print n+0}'
+            | awk '$1 !~ /^(configmap\/kube-root-ca\.crt|serviceaccount\/default)$/ {n++} END {print n+0}' \
+            || true
     )"
     # CUSTOM RESOURCES ARE NOT IN THAT LIST, and "0" from it is a claim about the
     # built-ins only — a namespace holding nothing but an HTTPRoute, a Cilium
@@ -163,7 +182,8 @@ for ns in "${undeclared[@]}"; do
             # deliberately tolerant, because an unreadable type must not be counted
             # as "absent" — a failure here leaves n at 0 and the message says so.
             n="$(kubectl -n "$ns" get "$crs" --ignore-not-found --no-headers 2>/dev/null \
-                 | awk '$1 !~ /^(configmap\/kube-root-ca\.crt|serviceaccount\/default)$/ {n++} END {print n+0}')"
+                 | awk '$1 !~ /^(configmap\/kube-root-ca\.crt|serviceaccount\/default)$/ {n++} END {print n+0}' \
+                 || true)"
         fi
     fi
     if [ "$n" = "0" ]; then
