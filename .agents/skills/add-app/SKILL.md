@@ -37,12 +37,19 @@ Layout (flat — only create the optional files you actually need):
 
 ```
 apps/<app>/
-├── kustomization.yaml
 ├── helmrelease.yaml
 ├── httproute.yaml            # only if ingress
 ├── configmap.yaml            # only if non-secret env / config
 ├── <app>-secret.sops.yaml    # only if secrets (SOPS-encrypted)
 ```
+
+There is deliberately **no `kustomization.yaml`**: the app dir is a PLAIN build
+root, and kustomize-controller generates the file itself from every `*.yaml` in
+the directory (2026-10-12). So everything here applies automatically and
+nothing can be held back — a file you do not want applied must not sit in this
+directory. Lint fails on a `kustomization.yaml` reappearing, on a non-manifest
+`*.yaml` (autodetection would silently DROP it), and on a `# hand-applied:` marker
+(meaningless here).
 
 ### The namespace — NOT a file here
 
@@ -70,24 +77,24 @@ into the namespace labels alongside the markers:
 Media mounts add NO file here either — they are one row in
 `clusters/home/hardlink-substrate.yaml` (see "Media mount" below).
 
-### kustomization.yaml
+### The directory IS the kustomization
 
-Resources are listed in creation order; keep this ordering:
+No manifest to write — the controller autodetects the directory. Two rules that
+used to live in the (now deleted) `kustomization.yaml` still hold, and lint
+enforces both:
 
-```yaml
----
-apiVersion: kustomize.config.k8s.io/v1beta1
-kind: Kustomization
-resources:
-  - configmap.yaml # only if non-secret env
-  - <app>-secret.sops.yaml # only if secrets
-  - helmrelease.yaml
-  - httproute.yaml # only if ingress
-# (No `components:` section.) NEVER add `namespace:` to this file — the kustomize
-# namespace transformer rewrites SOPS metadata pre-decryption (2026-08-21
-# incident). Workload Profile lives on the registry row (valuesFrom). The edge
-# identity is applied by the registry template's HTTPRoute patch, not by a
-# component — lint rejects an edge-parentref reference here.
+- **NEVER add a `namespace:` directive.** It would have to live in a
+  `kustomization.yaml` you must not create, and the kustomize namespace
+  transformer rewrites SOPS metadata pre-decryption (2026-08-21 incident).
+- **No `components:`.** The retired `workload-profile-*` and `edge-parentref`
+  components are gone from apps: Workload Profile is the registry row's
+  `profile` (consumed via `valuesFrom`), and the edge identity is applied by the
+  registry template's HTTPRoute patch. Lint rejects a Component file in an app dir.
+
+Rendering one locally (there is no `kustomize build apps/<app>` any more):
+
+```bash
+mise run render apps/<app>        # synthesises the same file list Flux builds
 ```
 
 ### helmrelease.yaml
@@ -349,7 +356,7 @@ Add ONE input row to `spec.inputs` in `clusters/home/app-registry.yaml` (alphabe
 uv run --script scripts/lint.py                      # the authority for every rule below:
                                                     # namespace:/components/deps/service-name
 oxfmt --check apps/<app>                             # repo formatter; --write to fix
-kustomize build apps/<app> >/dev/null                # must render cleanly
+mise run render apps/<app> >/dev/null                # must render cleanly (plain dir)
 # workload-profile valuesFrom present (scheduling itself is rendered
 # cluster-side by the app-registry ResourceSet, not by kustomize):
 uv run --with pyyaml python -c "import yaml; d=yaml.safe_load(open('apps/<app>/helmrelease.yaml')); assert any(v.get('name')=='<app>-workload-profile' for v in d['spec']['valuesFrom']), 'profile valuesFrom missing'"

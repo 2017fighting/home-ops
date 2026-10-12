@@ -13,22 +13,33 @@ Checks the invariants that today hold only by convention:
      <-> Cluster spec.managed.roles (the leg no other check can see, and the
      one whose absence fails only in-cluster: `role "<app>" does not exist`)
   4. deps matrix: route => traefik; GPU => gpu-operator
-  5. Workload Profile: exactly one profile component per app
+  5. Workload Profile: the rendered valuesFrom must reference the registry's
+     ConfigMap (the old per-app profile COMPONENT is gone from apps entirely —
+     app dirs are plain directories now, so a Component file would be autodetected)
   6. Edge ParentRef contract: the edge identity is applied by the App Registry
-     TEMPLATE's spec.patches (one place), so no app kustomization references a
-     component and no hand-written parentRefs may exist — the template patch
-     replaces spec.parentRefs wholesale, so a hand-written list is a silent
-     overwrite, not an override
-  7. Edge SSO: no `namespace:` in ANY app kustomization (retired with the
-     component 2026-08-31); route authelia-forward-auth filter <=> edge-sso row
+     TEMPLATE's spec.patches (one place), so no app dir carries a component and no
+     hand-written parentRefs may exist — the template patch replaces
+     spec.parentRefs wholesale, so a hand-written list is a silent overwrite,
+     not an override
+  7. App dirs are PLAIN build roots: no kustomization.yaml (Flux autodetects the
+     directory), no namespace manifest (the registry renders it — a second
+     declaration would be applied into the same namespace), and no Component
   8. Chart source uniformity: chartRef -> OCIRepository app-template; no
      per-app chart/version blocks
   9. No hand-rolled scheduling under defaultPodOptions (the profile component
      owns nodeSelector/tolerations)
- 10. Build-root boundary: every manifest in a kustomization root is either
+ 10. Build-root boundary for KUSTOMIZATION roots: every manifest is either
      referenced by it or marked `# hand-applied` — an unlisted manifest never
-     applies and nothing else can see it (walked recursively, stopping at
-     nested roots)
+     applies and nothing else can see it (walked recursively, stopping at nested
+     roots). App dirs are no longer kustomization roots (see 10b): they are PLAIN
+     roots where Flux autodetects every *.yaml, so "unlisted" cannot happen there
+     and this rule does not apply to them
+ 10b. Plain build roots (app dirs): every *.yaml must be a Kubernetes manifest
+     (autodetection silently DROPS a file with no apiVersion/kind), no
+     kustomization.yaml may reappear, no namespace manifest may sit there (the
+     registry renders the namespace, and a second declaration would be applied
+     into it), and `# hand-applied` is rejected because autodetection applies
+     every manifest regardless — the marker would only mislead
  11. Namespace protection: EVERY namespace this repo declares — app and
      infrastructure alike — carries the prune-disabled LABEL (label, not
      annotation — the auditable form); app namespaces must also name their own
@@ -412,17 +423,18 @@ for ns in sorted(sso_routes - edge_sso):
 
 # ------------------------------------------- 5-9. per-app kustomization rules
 for name, d in APPS.items():
-    ks = first_doc(os.path.join(d, "kustomization.yaml"))
-    comps = [os.path.basename(c) for c in ks.get("components", [])]
+    # There is no app kustomization.yaml any more (2026-10-12, #72): the file held
+    # only boilerplate plus a list of the directory's own files, so it was deleted
+    # and Flux's directory autodetection supplies the equivalent. The two facts it
+    # used to carry are asserted differently now — see the component and namespace
+    # checks below, which read the DIRECTORY rather than a manifest.
+    #
+    # Reading the old path here would call die() -> exit 2 on a missing file, which
+    # aborts before the report block and hides every other finding in the run (the
+    # trap #64 documented). So nothing in this loop opens it.
     has_route = os.path.exists(os.path.join(d, "httproute.yaml"))
     hr_docs = [first_doc(f) for f in helmreleases(d)]
 
-    profiles = [c for c in comps if c.startswith("workload-profile")]
-    if profiles:
-        fail(
-            "profile",
-            f"apps/{name}: workload-profile component {profiles} — retired; profile is the registry-row field rendered via valuesFrom",
-        )
     vf_refs = [
         v for hr in hr_docs for v in (hr.get("spec", {}).get("valuesFrom") or [])
     ]
@@ -432,18 +444,48 @@ for name, d in APPS.items():
             f"apps/{name}: helmrelease lacks valuesFrom -> {name}-workload-profile (scheduling would vanish)",
         )
 
-    # The edge identity moved from a per-app kustomize component into the App
-    # Registry template's spec.patches (2026-10-12, #69) — one place instead of 26
-    # identical references. What must hold now: no app references the retired
-    # component, and no route hand-writes parentRefs (the template patch owns
-    # spec.parentRefs wholesale, so a hand-written list would be silently
-    # overwritten — the failure this check exists to make loud).
-    if "edge-parentref" in comps:
-        fail(
-            "edge",
-            f"apps/{name}: kustomization references the RETIRED edge-parentref component — the edge "
-            f"identity is applied by the app-registry template's spec.patches; drop the component line",
-        )
+    # The two facts the deleted file used to be checked for. Each is now a fact
+    # about the DIRECTORY, which autodetection makes authoritative: autodetect adds
+    # every *.yaml in the directory, so a component file or a stray namespace-
+    # bearing file would be pulled in silently — the failure mode this replaces.
+    for extra in sorted(glob.glob(os.path.join(d, "*.yaml"))):
+        base = os.path.basename(extra)
+        if base == "namespace.yaml":
+            fail(
+                "sso",
+                f"apps/{name}/{base}: a namespace manifest in an app dir — app namespaces are rendered "
+                f"by the App Registry's 'namespace' step, and autodetection would apply this second "
+                f"declaration into the same namespace (two owners, silent drift)",
+            )
+        if base in ("kustomization.yaml",):
+            fail(
+                "root",
+                f"apps/{name}/{base}: a kustomization.yaml reappeared — app dirs build as PLAIN "
+                f"directories now (Flux autodetects every *.yaml). If one is needed, that is a "
+                f"change of mechanism, not a local fix",
+            )
+        # A Component or a namespace-transformer in an app dir is the retired shape.
+        doc = first_doc(extra)
+        if isinstance(doc, dict):
+            if doc.get("kind") == "Component":
+                fail(
+                    "profile",
+                    f"apps/{name}/{base}: a kustomize Component in an app dir — the app dir is now a "
+                    f"plain directory (no components list at all); the retired workload-profile and "
+                    f"edge-parentref components are gone from apps",
+                )
+            if doc.get("kind") == "Kustomization" and "namespace" in doc:
+                fail(
+                    "sso",
+                    f"apps/{name}/{base}: a kustomization setting namespace: — autodetection would "
+                    f"apply it, and the kustomize namespace transformer corrupts SOPS metadata "
+                    f"pre-decryption (2026-08-21 incident)",
+                )
+
+    # The edge identity is applied by the App Registry template's spec.patches, so no
+    # app may carry the component or hand-write parentRefs (the template patch owns
+    # spec.parentRefs wholesale — a hand-written list is a silent overwrite, not an
+    # override). Both are asserted on the documents that DO exist in the dir.
     if has_route:
         route = first_doc(os.path.join(d, "httproute.yaml"))
         if route.get("spec", {}).get("parentRefs"):
@@ -453,12 +495,6 @@ for name, d in APPS.items():
                 f"HTTPRoute patch owns spec.parentRefs (it replaces the list wholesale, so these would "
                 f"be silently overwritten). There is no per-app edge override any more",
             )
-
-    if "namespace" in ks:
-        fail(
-            "sso",
-            f"apps/{name}: kustomization sets namespace: — nothing needs it since Edge SSO rows (2026-08-31); the namespace transformer corrupts SOPS (2026-08-21)",
-        )
 
     for f in helmreleases(d):
         base = os.path.basename(f)
@@ -647,6 +683,55 @@ for kf in sorted(glob.glob(os.path.join(REPO, "**", "kustomization.yaml"), recur
                 "root",
                 f"{rel}: in a build root but not listed in its kustomization resources "
                 f"(so it never applies) — add it, delete it, or mark it `# hand-applied: <why>`",
+            )
+
+# -------------------------------------- 10b. plain build roots (app dirs)
+# App directories are PLAIN build roots since 2026-10-12 (#72): their
+# kustomization.yaml held only boilerplate plus a list of the directory's own
+# files, so the 31 files were deleted and Flux's directory autodetection supplies
+# the equivalent.
+#
+# That INVERTS check 10's rule above. There, an unlisted file "never applies" and
+# is a finding. Here nothing can be unlisted — Flux applies every *.yaml it
+# recognises — so the boundary has to be asserted the other way round:
+#   * a *.yaml that is NOT a Kubernetes manifest is silently DROPPED by autodetect
+#     (verified: `kustomize create --autodetect` excludes a file with no
+#     apiVersion/kind, and excludes every non-.yaml file too). Silently dropped is
+#     exactly the failure check 10 exists to prevent, so it is a finding here.
+#   * a *.yaml that IS a manifest is applied unconditionally, so anything that must
+#     not apply has no way to opt out — the `# hand-applied:` escape hatch is
+#     meaningless in a plain root and is therefore rejected.
+# Note validate.sh renders these roots by listing every *.yaml explicitly, which is
+# STRICTER than Flux (Flux skips non-manifests; kustomize errors on them) — so a
+# non-manifest .yaml fails the validation pass as well as this check, not instead.
+for name, d in sorted(APPS.items()):
+    for f in sorted(glob.glob(os.path.join(d, "*.yaml")) + glob.glob(os.path.join(d, "*.yml"))):
+        base = os.path.basename(f)
+        if base == "kustomization.yaml":
+            continue  # reported by the per-app loop above, with the reason
+        try:
+            docs = [doc for doc in load(f) if doc is not None]
+        except Exception as e:
+            fail("root", f"apps/{name}/{base}: unreadable as YAML ({e}) — autodetection would drop it")
+            continue
+        if not docs:
+            fail("root", f"apps/{name}/{base}: empty YAML — autodetection would drop it silently")
+            continue
+        for doc in docs:
+            if not isinstance(doc, dict) or "apiVersion" not in doc or "kind" not in doc:
+                fail(
+                    "root",
+                    f"apps/{name}/{base}: not a Kubernetes manifest (no apiVersion/kind) — this is a "
+                    f"PLAIN build root now, so autodetection DROPS the file: it would neither apply "
+                    f"nor be reported. Move it out of the app dir, or name it so it is not a .yaml",
+                )
+                break
+        if HAND_APPLIED_RE.search(read_text(f)):
+            fail(
+                "root",
+                f"apps/{name}/{base}: `# hand-applied:` in a plain build root — the marker means \"do "
+                f"not apply this\", but autodetection applies every manifest in the directory, so "
+                f"the file applies regardless and the marker only misleads. Move it out of the app dir",
             )
 
 # -------------------------------------- 11. namespace prune protection

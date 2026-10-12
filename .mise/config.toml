@@ -32,6 +32,44 @@ zizmor = "1.30.1"
 # no-op when no custom hooksPath is set
 postinstall = "lefthook install --reset-hooks-path"
 
+[tasks.render]
+# Render one build root the way Flux will. App dirs are PLAIN directories since
+# #72 (no kustomization.yaml — Flux autodetects every *.yaml there), so the plain
+# `kustomize build apps/<app>` that used to work now fails with "unable to find
+# one of 'kustomization.yaml'...". This task synthesises the list Flux derives
+# and builds that instead — the same thing scripts/validate.sh does for these roots.
+#
+# The `bash -c '...' _ "$@"` wrapper is load-bearing: mise runs the string through
+# sh and APPENDS the arguments, so a bare `$1` in the task body is empty (verified:
+# `run = 'echo $1'` with `mise run x apps/qui` prints an empty $1). The wrapper
+# makes the arguments real positional parameters.
+#
+# Usage: mise run render apps/qui      (any build root path works)
+description = "Render a build root as Flux would (handles plain dirs)"
+run = '''
+bash -c '
+set -euo pipefail
+dir="${1:?usage: mise run render <build-root-dir>}"
+dir="${dir%/}"
+if [ ! -d "$dir" ]; then printf "render: no such directory: %s\n" "$dir" >&2; exit 1; fi
+if [ -f "$dir/kustomization.yaml" ]; then
+    # A normal kustomize root (infrastructure/, clusters/): build it directly.
+    exec kustomize build "$dir"
+fi
+# A plain root: list every *.yaml by absolute path, exactly as validate.sh does.
+# Flux autodetection skips non-manifests, whereas this listing makes kustomize
+# error on them — stricter on purpose, so a stray file is loud locally rather
+# than silently dropped in the cluster.
+tmp=$(mktemp -d)
+trap "rm -rf $tmp" EXIT
+{
+    printf "apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources:\n"
+    for f in "$dir"/*.yaml; do printf "  - %s\n" "$(realpath "$f")"; done
+} >"$tmp/kustomization.yaml"
+kustomize build --load-restrictor LoadRestrictionsNone "$tmp"
+' _ "$@"
+'''
+
 [tasks.tf-apply]
 # Gated Terraform apply (ADR-0011). The state backend locks concurrent applies,
 # and `plan` always reads the newest state — but neither can see a stale

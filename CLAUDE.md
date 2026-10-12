@@ -35,6 +35,10 @@ bash scripts/validate.sh
 oxfmt --check .
 
 # Render/validate manifests locally (kustomize builds the same way Flux does)
+mise run render apps/<app>                  # app dirs are PLAIN roots (no
+                                            # kustomization.yaml — Flux autodetects
+                                            # every *.yaml), so `kustomize build
+                                            # apps/<app>` no longer works
 kustomize build infrastructure/<component> | kubectl apply --dry-run=client -f -
 flux build kustomization <name>             # from the path Flux would sync
 

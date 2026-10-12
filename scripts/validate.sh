@@ -116,7 +116,14 @@ done < <(find apps infrastructure clusters -name kustomization.yaml | sort)
 # (non-recursive). The infra pivot relies on this for sources/, cilium/,
 # cert-manager/, cluster-issuers/, traefik/, traefik-config/ — and the Flux
 # sync.path (clusters/home) for the ResourceSets + infra pivot list.
-for d in infrastructure/*/ clusters/home/; do
+#
+# App directories are plain too (2026-10-12): their kustomization.yaml held
+# nothing but the boilerplate + a list of the directory's own files, so the 31
+# files were deleted and the app dirs now build the same way the infra ones do.
+# The synthesised list is flat and non-recursive, which matches Flux here: no app
+# dir has a subdirectory, and a nested kustomization would be its own root anyway
+# (flux-system/ under clusters/home is exactly that case, and is listed above).
+for d in apps/*/ infrastructure/*/ clusters/home/; do
     [ -f "${d}kustomization.yaml" ] && continue
     compgen -G "${d}*.yaml" >/dev/null || continue
     roots+=("p|${d%/}")
