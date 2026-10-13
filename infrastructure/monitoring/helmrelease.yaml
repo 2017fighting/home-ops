@@ -12,12 +12,8 @@ spec:
   releaseName: victoria-metrics-k8s-stack
   interval: 30m
   targetNamespace: monitoring
-  chartRef:
-    kind: OCIRepository
-    name: victoriametrics
-    namespace: flux-system
-  # RetryOnFailure rather than the default RemediateOnFailure, which is what
-  # this stack needed the day a post-upgrade hook's image stalled on the registry
+  # RetryOnFailure rather than the default RemediateOnFailure, which is what this
+  # stack needed the day a post-upgrade hook's image stalled on the registry
   # mirror's first pull (ADR-0017): one failed attempt parked the release in
   # `Stalled`, and the only way out was `flux reconcile … --reset`.
   #
@@ -27,10 +23,11 @@ spec:
   # failure that retrying cannot fix keeps retrying instead of escalating to
   # `Stalled`, which means `Stalled`/`RetriesExceeded` stops being a signal anyone
   # can key on. What still fires is what already fired: this HelmRelease going
-  # Ready=False (`FluxHelmReleaseNotReady`, 30m) and the Kustomization that
-  # health-checks it never going Ready (`FluxKustomizationNotReady`, 5m). A
-  # transient failure that heals inside those windows now pages nobody, which is
-  # the entire point.
+  # Ready=False (`FluxHelmReleaseNotReady`, 30m), and the Kustomization that
+  # health-checks it never converging on the revision that failed
+  # (`FluxKustomizationNotConverged`, 5m — NOT `FluxKustomizationNotReady`, which is
+  # suppressed by `unless … not_converged` and so does not fire here). A transient
+  # failure that heals inside those windows now pages nobody, which is the point.
   install:
     crds: Create
     strategy:
@@ -41,6 +38,10 @@ spec:
     strategy:
       name: RetryOnFailure
       retryInterval: 5m
+  chartRef:
+    kind: OCIRepository
+    name: victoriametrics
+    namespace: flux-system
   values:
     global:
       clusterLabel: home
