@@ -28,6 +28,18 @@ data:
         type: vector
         address: 0.0.0.0:6000
         version: "2"
+      # The Log Intake (ADR-0018). The router sends syslog here, and the same
+      # port family carries the Talos machines later. Both transports on one
+      # port because the router's config is a manual, out-of-band step: whichever
+      # transport it ends up using, the receiving side is already listening.
+      syslog_tcp:
+        type: syslog
+        mode: tcp
+        address: 0.0.0.0:6001
+      syslog_udp:
+        type: syslog
+        mode: udp
+        address: 0.0.0.0:6001
 
     transforms:
       normalize:
@@ -59,6 +71,31 @@ data:
           del(.file)
           del(.source_type)
 
+      normalize_syslog:
+        type: remap
+        inputs:
+          - syslog_tcp
+          - syslog_udp
+        source: |-
+          # The same field model, from a different kind of source (ADR-0018) —
+          # which is the whole reason the model exists: one query must be able
+          # to span a pod and the router that feeds it.
+          #
+          # `host`/`node` are the machine that emitted the line, taken from the
+          # syslog HOSTNAME header. This deliberately overwrites the source's own
+          # `host`, which is Vector's host, not the sender's; `source_ip` keeps
+          # the sender's address for when the two disagree.
+          .source_stream = "openwrt"
+          .node = .hostname || "unknown"
+          .host = .node
+          .msg = .message || ""
+          .app = .appname || "unknown"
+
+          # Folded into the model above; `severity`, `facility`, `procid` and
+          # `source_ip` are kept as queryable fields.
+          del(.message)
+          del(.source_type)
+
     sinks:
       vlsingle:
         type: elasticsearch
@@ -84,6 +121,32 @@ data:
           _msg_field: msg
           _time_field: timestamp
           _stream_fields: source_stream,node,namespace,app,container_name
+        batch:
+          max_bytes: 1048576
+          max_events: 1000
+          timeout_secs: 2
+
+      # A second sink rather than a second input on the one above, because
+      # `_stream_fields` is a property of the request: the router's logs have no
+      # namespace and no container, and folding them into the Kubernetes stream
+      # identity would mint streams whose labels are empty for half their events.
+      vlsingle_syslog:
+        type: elasticsearch
+        inputs:
+          - normalize_syslog
+        endpoints:
+          - http://vlsingle-victoria-metrics-k8s-stack.monitoring.svc.cluster.local:9428/insert/elasticsearch/
+        api_version: v8
+        mode: bulk
+        compression: zstd
+        healthcheck:
+          enabled: false
+        bulk:
+          index: vector-logs
+        query:
+          _msg_field: msg
+          _time_field: timestamp
+          _stream_fields: source_stream,node,app
         batch:
           max_bytes: 1048576
           max_events: 1000

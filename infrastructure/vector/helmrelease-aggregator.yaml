@@ -39,12 +39,19 @@ spec:
     replicas: 1
 
     # With existingConfigMaps the chart cannot derive ports from the config, so
-    # they are declared: 6000 is the vector protocol the agent writes to, 8686
-    # is the API the probes below use (and the future metrics endpoint).
+    # they are declared: 6000 is the vector protocol the agent writes to, 6001
+    # the syslog intake both transports listen on, 8686 the API the probes below
+    # use (and the future metrics endpoint).
     containerPorts:
       - name: vector
         containerPort: 6000
         protocol: TCP
+      - name: syslog-tcp
+        containerPort: 6001
+        protocol: TCP
+      - name: syslog-udp
+        containerPort: 6001
+        protocol: UDP
       - name: api
         containerPort: 8686
         protocol: TCP
@@ -74,16 +81,36 @@ spec:
     nodeSelector:
       proxy: "true"
 
-    # In-cluster only. The LAN-facing intake — its own declared address and the
-    # syslog port the router will use — is a separate, later step; nothing
-    # outside the cluster talks to this yet.
+    # The Log Intake (ADR-0018): the one address outside the cluster writes to,
+    # and the reason this Service is a LoadBalancer rather than a ClusterIP. The
+    # address is declared in the pool file's ownership table (ADR-0010) and
+    # pinned here; the pin, the L4 Name and the pool row are the three things
+    # that must agree, and check 13 is what makes them.
+    #
+    # The store stays in-cluster: what the LAN reaches is this write-only front
+    # door — the vector protocol on 6000 for the agent, syslog on 6001 for the
+    # router — never VictoriaLogs itself.
     service:
       enabled: true
-      type: ClusterIP
+      type: LoadBalancer
+      loadBalancerIP: 192.168.9.69
+      annotations:
+        # Cluster DNS (ADR-0005) answers this name from the Service's LB IP, so
+        # the router holds a name instead of an address.
+        coredns.io/hostname: logs.example.com
       ports:
         - name: vector
           port: 6000
           protocol: TCP
+        # Both transports on one port. The router's config is a manual,
+        # out-of-band step, and it should not have to come back here to pick a
+        # protocol; whichever it uses, the receiving side is already listening.
+        - name: syslog-tcp
+          port: 6001
+          protocol: TCP
+        - name: syslog-udp
+          port: 6001
+          protocol: UDP
     serviceHeadless:
       enabled: false
 

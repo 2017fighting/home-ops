@@ -19,7 +19,9 @@
 #                                         published: frps 22000 tcp+udp -> VPS
 #   .67  Service VIP  lancache            the templated lancache zone (Steam only), no name
 #   .68  Service VIP  dns                 Cluster DNS itself
-#   .69-.79           free
+#   .69  Service VIP  vector-aggregator   the Log Intake (ADR-0018): router syslog
+#                                         now, the Talos machines later; write-only
+#   .70-.79           free
 #
 # One Service VIP per Service — lbipam.cilium.io/sharing-key is retired (ADR-0010).
 apiVersion: cilium.io/v2alpha1
@@ -68,6 +70,12 @@ metadata:
         owner: dns
         note: Cluster DNS itself
         pinned_in: infrastructure/dns/helmrelease.yaml
+        consumers: []
+      - address: 192.168.9.69
+        kind: Service VIP
+        owner: vector-aggregator
+        note: the Log Intake (ADR-0018) — router syslog now, the Talos machines later
+        pinned_in: infrastructure/vector/helmrelease-aggregator.yaml
         consumers: []
 spec:
   allowFirstLastIPs: "No"
