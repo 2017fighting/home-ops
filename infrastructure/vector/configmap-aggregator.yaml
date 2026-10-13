@@ -91,6 +91,23 @@ data:
           .msg = .message || ""
           .app = .appname || "unknown"
 
+          # The router timestamps with its own local time and no zone, and unlike
+          # `kubernetes_logs` the syslog source has no `timezone` option, so Vector
+          # reads "17:13:24" as UTC: the line lands eight hours in the future and is
+          # invisible in any Grafana range that ends at now — which reads as "the
+          # router's logs never arrived". Corrected here, once, because this is
+          # where the field model lives. Asia/Shanghai is UTC+8 with no DST, so the
+          # offset is one constant; if the router's zone ever changes, it is this
+          # line and nothing else.
+          #
+          # The `??` guards are VRL's error-coalescing, not logic: converting and
+          # subtracting are both fallible by type, and a line whose timestamp does
+          # not parse keeps the source's own instead of being dropped.
+          unix_ts = to_unix_timestamp(.timestamp) ?? null
+          if unix_ts != null {
+            .timestamp = from_unix_timestamp!((unix_ts - 28800) ?? 0)
+          }
+
           # Folded into the model above; `severity`, `facility`, `procid` and
           # `source_ip` are kept as queryable fields.
           del(.message)

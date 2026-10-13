@@ -379,6 +379,11 @@ else
   pause "Paste that block into the router, then press Enter."
 fi
 
+# logd has just been restarted and is re-opening its remote socket; a line sent
+# into that window is the one thing most likely to go missing.
+step "Waiting a few seconds for logd to reconnect before the test line…"
+sleep 6
+
 # ── Stage 4: prove it end-to-end ──────────────────────────────────────────
 stage "Prove it end-to-end"
 
@@ -387,21 +392,25 @@ say "One line, sent from the router, then looked for in the store."
 printf '\n'
 
 if (( SSH_OK )); then
-  step "Sending: logger -t raenzo-intake '${marker}'"
+  step "Sending: logger -t raenzo-intake '${marker}' (twice — UDP is lossy)"
   router_run "logger -t raenzo-intake '${marker}'" >/dev/null 2>&1 || warn "logger failed on the router"
+  sleep 2
+  router_run "logger -t raenzo-intake '${marker}'" >/dev/null 2>&1 || true
 else
-  step "On the router, run:  logger -t raenzo-intake '${marker}'"
+  step "On the router, run twice:  logger -t raenzo-intake '${marker}'"
   pause "Press Enter once you have run it."
 fi
 printf '\n'
 
 step "Looking for it in VictoriaLogs (port-forward, up to 30s)…"
+note "  by appname — that part is stable even if the message text is mangled"
 kubectl -n monitoring port-forward svc/vlsingle-victoria-metrics-k8s-stack 19428:9428 >/dev/null 2>&1 &
 pf_pid=$!
 found=""
 for _try in $(seq 1 10); do
   found=$(curl -s "http://127.0.0.1:19428/select/logsql/query" \
-            --data-urlencode "query=${marker}" --data-urlencode "limit=1" 2>/dev/null || true)
+            --data-urlencode 'query=source_stream:openwrt AND app:raenzo-intake' \
+            --data-urlencode "limit=1" 2>/dev/null || true)
   if [[ -n "$found" ]]; then break; fi
   sleep 3
 done
@@ -413,6 +422,8 @@ if [[ -n "$found" ]]; then
   note "  $found"
   say "  That line carries source_stream=openwrt, so it is already distinguishable"
   say "  from the Kubernetes streams — and one query spans both."
+  say "  The aggregator corrects the router's local-time stamps to UTC; if these"
+  say "  ever look eight hours off in Grafana, that correction is what to check."
 else
   warn "not in the store yet. In order of likelihood:"
   note "  1. did logd actually restart? on the router: logread | tail -5"
