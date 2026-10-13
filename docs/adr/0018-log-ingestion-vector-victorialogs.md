@@ -80,7 +80,7 @@ Recorded now because each row was decided now; the mechanism column is the part 
 
 | phase | source | mechanism | why then, not now |
 |---|---|---|---|
-| **next: OpenWrt** | router `logd` syslog | `log_ip`/`log_remote` → the Log Intake VIP, port `6001` (non-privileged, one port family: `6000` k8s vector, `6001` syslog, `6002`/`6003` Talos) | the router config lives **outside this repo** — a manual, out-of-band step, which is exactly why the receiving side is finished first |
+| **next: OpenWrt** | router `logd` syslog | `log_ip` → `logs.example.com`, `log_port` `6001`, `log_proto` udp or tcp (the intake listens on both) | a router change is manual and out-of-band, which is why the receiving side was finished first; `scripts/wizard-openwrt-log-intake.sh` walks it — pre-check, apply, prove the line landed, and how to undo |
 | **later: Talos service logs** | `machined`, kubelet, etcd, containerd | `machine.logging.destinations` (`json_lines` over UDP) → Log Intake, port `6003` | applies via `apply-config`, but it is a Talos machine-config change and deserves its own window |
 | **later: Talos kernel logs** | `kmsg` | `talos.logging.kernel` in `machine.install.extraKernelArgs` → Log Intake, port `6002` | Talos documents that kernel command-line changes take effect **only on an upgrade**, not on `apply-config` — so this rides the already-planned Talos/Kubernetes upgrade that CNPG's ImageVolume extension and `truenas-csi` are also waiting on, and costs nothing extra there |
 
