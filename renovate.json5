@@ -281,34 +281,6 @@
       matchCurrentVersion: "/^v?\\.?0\\./",
       groupName: "0.x minor/patch"
     },
-    {
-      // truenas-csi 驱动与它的 CSI sidecar 单独成一个 PR，并从上面的周合并里分流：一条
-      // 改动就能让全集群 49 个 PVC 的挂载 / 扩容 / 快照三条路径同时换行为（2026-10-12
-      // 的会话过期事故就是这一类），不应该混在每周的应用镜像里被顺手合并。
-      // 故意**不**写 enabled: false：与 talos/k8s 版本不同，驱动的小版本升级是常规操作，
-      // 要的是可见但独立，而不是禁止提议。
-      // `registry.k8s.io/sig-storage/**` 这条 glob 也把 snapshot-controller 拉进同组：它与
-      // csi-snapshotter 同属一个 external-snapshotter 发布物，上游从不把两半分开组合（现在
-      // 跑的是 snapshotter v8.5.0 对 controller v8.0.1，一次 sidecar 变更就能让 snapshotter
-      // 领先六个 minor），同组保证两半一起被看到。2026-10-13 起这条 glob 真的命中了
-      // snapshot-controller（此前它没有任何 manager 覆盖），见上面 customManagers 里那条。
-      // 同组还收了 `kubernetes-csi/external-snapshotter` 本身（github-releases，即
-      // snapshot-controller/ 里那条 re-vendor target 注释 pin）：那一半的信号是"上游发了新
-      // tag"，落地方式是重新 copy CRD 清单，不是改个号——把它和镜像放在同一个 PR 里，
-      // 看的人才会把两半当一件事处理。
-      // 注：不要因为怕噪声把它设成 enabled: false——实测那个开关会让依赖在 Dependency
-      // Dashboard 里连条目都不剩（terraform/variables.tf 下的 talos/k8s 两个 pin 就是空列表），
-      // 等于把 ADR-0017 那个"没有任何提醒渠道"的故障又演一遍。
-      // groupName 现在是个部分失真的名字（组里不只有 truenas-csi driver），保留它是为了
-      // 分支名 / PR 标题的稳定性，不去改动既有 PR 的追踪身份。
-      description: "csi 存储栈（truenas-csi 驱动/sidecar + snapshot-controller + CRD 重 vendor）单独成 PR",
-      matchPackageNames: [
-        "ghcr.io/truenas/truenas-csi",
-        "registry.k8s.io/sig-storage/**",
-        "kubernetes-csi/external-snapshotter"
-      ],
-      groupName: "truenas-csi driver"
-    },
     // ===== 语义化提交（借自 home-operations/renovate-presets 的一套组合） =====
     {
       description: "major 提交带 breaking 标记",
@@ -354,6 +326,43 @@
       semanticCommitType: "chore",
       semanticCommitScope: "github-release",
       commitMessageTopic: "release {{depName}}"
+    },
+    // ⚠ 本条必须**排在最后**：packageRules 里后面的规则覆盖前面的，而上面的语义规则是按
+    // datasource 铺开的（docker → container、github-releases → github-release）。本组里
+    // 既有 docker 镜像、又有 external-snapshotter 那个 github-releases pin，所以只要本规则
+    // 排在它们之前，scope 就会输给最后命中的那条，PR 标题变成
+    // `feat(github-release): update truenas-csi driver`——既没说清是整个存储栈，又把 scope
+    // 指到了一个与内容无关的 datasource 上（Renovate 的 #80 就是这个标题）。放最后并显式写
+    // semanticCommitScope，标题才是 `feat(storage): update csi storage stack`。
+    {
+      // truenas-csi 驱动与它的 CSI sidecar 单独成一个 PR，并从上面的周合并里分流：一条
+      // 改动就能让全集群 49 个 PVC 的挂载 / 扩容 / 快照三条路径同时换行为（2026-10-12
+      // 的会话过期事故就是这一类），不应该混在每周的应用镜像里被顺手合并。
+      // 故意**不**写 enabled: false：与 talos/k8s 版本不同，驱动的小版本升级是常规操作，
+      // 要的是可见但独立，而不是禁止提议。
+      // `registry.k8s.io/sig-storage/**` 这条 glob 也把 snapshot-controller 拉进同组：它与
+      // csi-snapshotter 同属一个 external-snapshotter 发布物，上游从不把两半分开组合（现在
+      // 跑的是 snapshotter v8.5.0 对 controller v8.0.1，一次 sidecar 变更就能让 snapshotter
+      // 领先六个 minor），同组保证两半一起被看到。2026-10-13 起这条 glob 真的命中了
+      // snapshot-controller（此前它没有任何 manager 覆盖），见上面 customManagers 里那条。
+      // 同组还收了 `kubernetes-csi/external-snapshotter` 本身（github-releases，即
+      // snapshot-controller/ 里那条 re-vendor target 注释 pin）：那一半的信号是"上游发了新
+      // tag"，落地方式是重新 copy CRD 清单，不是改个号——把它和镜像放在同一个 PR 里，
+      // 看的人才会把两半当一件事处理。
+      // 注：不要因为怕噪声把它设成 enabled: false——实测那个开关会让依赖在 Dependency
+      // Dashboard 里连条目都不剩（terraform/variables.tf 下的 talos/k8s 两个 pin 就是空列表），
+      // 等于把 ADR-0017 那个"没有任何提醒渠道"的故障又演一遍。
+      // groupName 曾经叫 "truenas-csi driver"，但组里早就不只有它，标题里那句 "update
+      // truenas-csi driver" 于是成了误述；2026-10-13 改名（当时组内没有任何开着的 PR，
+      // 换分支名零成本）。
+      description: "csi 存储栈（truenas-csi 驱动/sidecar + snapshot-controller + CRD 重 vendor）单独成 PR",
+      matchPackageNames: [
+        "ghcr.io/truenas/truenas-csi",
+        "registry.k8s.io/sig-storage/**",
+        "kubernetes-csi/external-snapshotter"
+      ],
+      groupName: "csi storage stack",
+      semanticCommitScope: "storage"
     }
   ]
 }

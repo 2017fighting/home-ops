@@ -91,10 +91,11 @@ found again.
 - Renovate now extracts the driver and its five sidecar images from the vendored file (custom regex
   manager, own group so a driver bump is never merged as a rider on the weekly app-image PR). The
   pin still needs a human window: it touches all 49 volumes' paths.
-- Verification after a re-vendor, in order: workloads Ready at the new tag, every PVC `Bound`, both
-  cnpg clusters healthy, and a real `Backup` completing end to end. **Not** a PVC resize — expansion
-  is irreversible. Throwaway NFS and iSCSI PVCs exercised through provision → attach → mount → delete
-  are the reversible smoke test.
+- Verification after a re-vendor, in order: workloads Ready at the new tag, every PVC `Bound`, the
+  cnpg cluster (`database/pg-cluster` — singular; this phase said "both clusters" until 2026-10-13,
+  when a run of the protocol found the second one does not exist) healthy, and a real `Backup`
+  completing end to end. **Not** a PVC resize — expansion is irreversible. Throwaway NFS and iSCSI PVCs
+  exercised through provision → attach → mount → delete are the reversible smoke test.
 - Open knob: tag vs digest. Harbor's ghcr proxy has served stale tags before (the reason
   `ADR-0006`'s operands are digest-pinned), so if a re-vendor ever lands a binary that does not match
   its tag, the answer is `pinDigests` and `@sha256:…` in this file.
@@ -181,6 +182,11 @@ Four things about that split are worth keeping, because they are not obvious fro
   it, with no `--feature-gates` passed here. Note also that upstream's own `v8.6.0` deploy manifest
   still pins the v8.5.0 image: the manifest tag is not the release tag, so a re-vendor that copies it
   verbatim gets a binary older than the tag it thinks it vendored.
-And the bump #78 proposed still has to happen, now against the override, and it still owes the verification
-protocol above: `scripts/validate.sh` is offline by design and proves nothing about the provision / attach /
-expand / snapshot paths these six sidecars own.
+The bump #78 proposed landed on 2026-10-13 as the first run of this protocol against the override:
+seven deps on one release, merged as `1772cc2` (PR #82). It went through
+clean: the eight image lines rolled with no restarts and **the documented Harbor first-pull stall did
+not occur**, so that hazard is a "may", not a "will". The reversible smoke test round-tripped the same
+token through both an NFS and an iSCSI throwaway volume and removed both, and the two recovery points
+of the day are `pg-cluster-pre-csi-v860-20261013` (70s) and `pg-cluster-post-csi-v860-20261013` (20s) —
+the latter being the end-to-end proof that `CreateSnapshot` works at v8.6.0. `scripts/validate.sh`
+remained offline-only throughout and proved none of it.
