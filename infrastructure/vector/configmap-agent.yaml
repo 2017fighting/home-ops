@@ -1,0 +1,64 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/configmap-v1.json
+# Vector Log Agent config (ADR-0018), mounted at /etc/vector/ by the chart's
+# existingConfigMaps projected volume. The chart's default args are
+# `--config-dir /etc/vector/`, so the KEY below is the file name it reads.
+#
+# The agent is deliberately thin: read pod logs, ship them to the aggregator,
+# and let the aggregator own the normalized field model. It does not parse
+# levels or reshape messages — that is a query-time concern in VictoriaLogs
+# (ADR-0018), and keeping the agent dumb means a change to the field model is
+# one file to review rather than two.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: vector-agent-configmap
+  namespace: monitoring
+data:
+  agent.yaml: |-
+    data_dir: /var/lib/vector
+
+    sources:
+      kubernetes_logs:
+        type: kubernetes_logs
+        # Read pod metadata through the API server's watch cache instead of
+        # re-listing it. The chart's Agent ClusterRole grants exactly
+        # namespaces/nodes/pods list+watch, which is what this needs.
+        use_apiserver_cache: true
+        # Pod annotations and namespace/node labels are maps that would ride on
+        # every event and bloat the store while never being queried. Suppressed
+        # here; the fields that ARE queried are mapped by the aggregator.
+        pod_annotation_fields:
+          pod_annotations: ""
+        namespace_annotation_fields:
+          namespace_labels: ""
+        node_annotation_fields:
+          node_labels: ""
+
+    sinks:
+      aggregator:
+        type: vector
+        inputs:
+          - kubernetes_logs
+        # `routing.endpoints` rather than the deprecated single `address`, and an
+        # explicit compression string (the enum is none/gzip/zstd — a bare `true`
+        # is the older form and 0.59.0 rejects it). Both were caught by running
+        # `vector validate` against this file before it reached the cluster.
+        routing:
+          endpoints:
+            - http://vector-aggregator.monitoring.svc.cluster.local:6000
+        compression: zstd
+        # The disk buffer is the answer to "what happens when the aggregator or
+        # the store restarts" (ADR-0018). It lives on the Node's disk through
+        # the chart's hostPath persistence, so a restart does not punch a hole
+        # in the record, and `block` means backpressure reaches the source
+        # instead of new logs being silently dropped. 1GiB is a deliberate
+        # ceiling on a 50GB Node disk, not a default.
+        buffer:
+          type: disk
+          max_size: 1073741824
+          when_full: block
+        batch:
+          max_bytes: 1048576
+          max_events: 1000
+          timeout_secs: 2

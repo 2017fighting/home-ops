@@ -1,0 +1,90 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/configmap-v1.json
+# Vector aggregator config (ADR-0018), mounted at /etc/vector/ by the chart's
+# existingConfigMaps projected volume (the chart's default args read that
+# directory, so the KEY below is the file name).
+#
+# This is the one place every log source lands — Kubernetes today, the router's
+# syslog next, the Talos machines after that — and the reason it exists from the
+# first source rather than being added with the second: it owns the normalized
+# field model, so one query can span a pod and the Node it ran on.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: vector-aggregator-configmap
+  namespace: monitoring
+data:
+  aggregator.yaml: |-
+    data_dir: /var/lib/vector
+
+    # The health endpoint the HelmRelease's probes hit, and the metrics endpoint
+    # a future scrape would use. Nothing else talks to the aggregator.
+    api:
+      enabled: true
+      address: 0.0.0.0:8686
+
+    sources:
+      kubernetes:
+        type: vector
+        address: 0.0.0.0:6000
+        version: "2"
+
+    transforms:
+      normalize:
+        type: remap
+        inputs:
+          - kubernetes
+        source: |-
+          # One field model for every source (ADR-0018). The four names below
+          # are the contract the router's syslog and the Talos machines will
+          # also land on, which is what makes a single query able to span a pod
+          # and the machine it ran on.
+          .source_stream = "kubernetes"
+          .node = .kubernetes.pod_node_name || "unknown"
+          .host = .node
+          .msg = .message || ""
+
+          # What makes a pod log findable. `pod_name` deliberately stays a plain
+          # field rather than joining the stream identity: it is unique per pod,
+          # so a stream field would mint a new stream on every rollout.
+          .namespace = .kubernetes.pod_namespace || "unknown"
+          .pod_name = .kubernetes.pod_name || "unknown"
+          .container_name = .kubernetes.container_name || "unknown"
+          .app = .kubernetes.pod_labels."app.kubernetes.io/name" || .kubernetes.pod_labels.app || .kubernetes.pod_labels."k8s-app" || "unknown"
+
+          # Everything above is folded into the normalized model; what is left
+          # of the source envelope is either duplicated or high-cardinality.
+          del(.message)
+          del(.kubernetes)
+          del(.file)
+          del(.source_type)
+
+    sinks:
+      vlsingle:
+        type: elasticsearch
+        inputs:
+          - normalize
+        endpoints:
+          - http://vlsingle-victoria-metrics-k8s-stack.monitoring.svc.cluster.local:9428/insert/elasticsearch/
+        api_version: v8
+        mode: bulk
+        compression: zstd
+        # VictoriaLogs implements the bulk API but not the health endpoint this
+        # sink would probe, so the probe is off rather than permanently failing.
+        healthcheck:
+          enabled: false
+        bulk:
+          index: vector-logs
+        # `_msg_field`/`_time_field` tell VictoriaLogs which fields carry the
+        # message and the timestamp; `_stream_fields` is the low-cardinality set
+        # that becomes the stream identity. Everything else (pod_name, stream,
+        # container_image) stays a per-record field: queryable, but not a new
+        # stream every time a pod is replaced.
+        query:
+          _msg_field: msg
+          _time_field: timestamp
+          _stream_fields: source_stream,node,namespace,app,container_name
+        batch:
+          max_bytes: 1048576
+          max_events: 1000
+          timeout_secs: 2

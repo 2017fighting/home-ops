@@ -1,0 +1,13 @@
+---
+# yaml-language-server: $schema=https://json.schemastore.org/kustomization
+# Vector in two roles (ADR-0018): the agent DaemonSet and the aggregator. The
+# configs are hand-written ConfigMaps rather than configMapGenerator output,
+# because the HelmReleases reference them by name through the chart's
+# `existingConfigMaps` and a name hash would have to be pinned off anyway.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - configmap-agent.yaml
+  - configmap-aggregator.yaml
+  - helmrelease-agent.yaml
+  - helmrelease-aggregator.yaml

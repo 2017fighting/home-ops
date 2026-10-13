@@ -1,0 +1,73 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/helm.toolkit.fluxcd.io/helmrelease_v2.json
+# Vector Log Agent (ADR-0018) — a DaemonSet on EVERY Node that reads pod logs
+# and ships them to the aggregator. Its config is the hand-written ConfigMap
+# beside this file, not chart values, so what it reads is reviewable as a diff.
+#
+# NOT privileged, and exactly one host path mounted (read-only): the pod log
+# directory is all `kubernetes_logs` needs. The reference design's privileged
+# agent with /var/lib, /proc and /sys exists for sources (journald, host
+# metrics) this repo does not use, and a per-Node privileged DaemonSet is
+# something a future reader has to be able to justify.
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: vector-agent
+  namespace: monitoring
+spec:
+  interval: 30m
+  # The first pull of a chart's image through the registry mirror can stall
+  # while Harbor fetches it upstream (ADR-0017), and three Nodes pull at once.
+  timeout: 10m
+  targetNamespace: monitoring
+  install:
+    strategy:
+      name: RetryOnFailure
+      retryInterval: 5m
+  upgrade:
+    strategy:
+      name: RetryOnFailure
+      retryInterval: 5m
+  chartRef:
+    kind: OCIRepository
+    name: vector
+    namespace: flux-system
+  values:
+    role: Agent
+
+    resources:
+      requests:
+        cpu: 25m
+        memory: 128Mi
+      limits:
+        memory: 384Mi
+
+    # The buffer's home: a hostPath, so it survives a pod restart and does not
+    # consume a PVC. The size lives in the config above.
+    persistence:
+      hostPath:
+        enabled: true
+        path: /var/lib/vector
+
+    # Nothing talks to the agent: no Service, and no headless Service either.
+    service:
+      enabled: false
+    serviceHeadless:
+      enabled: false
+
+    # Hand-written config; requires dataDir (the chart mounts it at that path).
+    existingConfigMaps:
+      - vector-agent-configmap
+    dataDir: /var/lib/vector
+
+    # Replaces the chart's four default host mounts (also /var/lib, /proc and
+    # /sys) with the one this source needs. Read-only: the agent never writes to
+    # the host except into its own data dir.
+    defaultVolumes:
+      - name: var-log
+        hostPath:
+          path: /var/log
+    defaultVolumeMounts:
+      - name: var-log
+        mountPath: /var/log
+        readOnly: true

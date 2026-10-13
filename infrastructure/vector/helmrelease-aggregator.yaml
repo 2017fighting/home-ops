@@ -1,0 +1,88 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/helm.toolkit.fluxcd.io/helmrelease_v2.json
+# Vector aggregator (ADR-0018) — the single place every log source lands, and
+# the owner of the normalized field model. Its config is the hand-written
+# ConfigMap beside this file.
+#
+# ONE replica is the decision rather than a limitation: this is a 3-Node
+# homelab, and what covers an aggregator restart is the agent's disk buffer, not
+# a second copy here. For the same reason this role keeps no persistent state —
+# its data volume is an emptyDir, and the durability layer is the agent side.
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: vector-aggregator
+  namespace: monitoring
+spec:
+  interval: 30m
+  # See the agent's HelmRelease: the mirror's first pull can stall (ADR-0017).
+  timeout: 10m
+  targetNamespace: monitoring
+  install:
+    strategy:
+      name: RetryOnFailure
+      retryInterval: 5m
+  upgrade:
+    strategy:
+      name: RetryOnFailure
+      retryInterval: 5m
+  chartRef:
+    kind: OCIRepository
+    name: vector
+    namespace: flux-system
+  values:
+    role: Stateless-Aggregator
+    replicas: 1
+
+    # With existingConfigMaps the chart cannot derive ports from the config, so
+    # they are declared: 6000 is the vector protocol the agent writes to, 8686
+    # is the API the probes below use (and the future metrics endpoint).
+    containerPorts:
+      - name: vector
+        containerPort: 6000
+        protocol: TCP
+      - name: api
+        containerPort: 8686
+        protocol: TCP
+
+    resources:
+      requests:
+        cpu: 50m
+        memory: 256Mi
+      limits:
+        memory: 512Mi
+
+    livenessProbe:
+      httpGet:
+        path: /health
+        port: 8686
+      initialDelaySeconds: 10
+      periodSeconds: 10
+    readinessProbe:
+      httpGet:
+        path: /health
+        port: 8686
+      initialDelaySeconds: 5
+      periodSeconds: 10
+
+    # Proxy Nodes, like the rest of monitoring: the no-proxy Node carries the
+    # media workload, and nothing here needs direct WAN access.
+    nodeSelector:
+      proxy: "true"
+
+    # In-cluster only. The LAN-facing intake — its own declared address and the
+    # syslog port the router will use — is a separate, later step; nothing
+    # outside the cluster talks to this yet.
+    service:
+      enabled: true
+      type: ClusterIP
+      ports:
+        - name: vector
+          port: 6000
+          protocol: TCP
+    serviceHeadless:
+      enabled: false
+
+    existingConfigMaps:
+      - vector-aggregator-configmap
+    dataDir: /var/lib/vector

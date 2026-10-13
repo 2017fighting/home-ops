@@ -141,6 +141,17 @@ spec:
       deps:
         - name: infra-sources
         - name: traefik
+    # Vector (ADR-0018): the agent DaemonSet on every Node plus the one-replica
+    # aggregator, writing into the monitoring store above — which is also why
+    # this waits for it. timeout raised for the same reason as the HelmReleases:
+    # three Nodes pull the chart's image at once, and the mirror's first pull of
+    # a tag can stall while Harbor fetches it upstream (ADR-0017).
+    - name: vector
+      path: infrastructure/vector
+      timeout: 10m
+      deps:
+        - name: infra-sources
+        - name: monitoring
     # GitHub push webhook receiver (flux-webhook.example.com). SOPS.
     - name: flux-webhook
       path: infrastructure/flux-webhook
