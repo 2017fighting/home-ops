@@ -15,6 +15,12 @@ metadata:
   name: vector-agent
   namespace: monitoring
 spec:
+  # Declared rather than derived. Without it helm-controller names the release
+  # `<namespace>-<HelmRelease>` (`monitoring-vector-agent`), and the agent's
+  # config hardcodes the aggregator's Service name — a name another manifest
+  # depends on should be one this repo declares, not one helm-controller infers
+  # from the namespace it happens to live in.
+  releaseName: vector-agent
   interval: 30m
   # The first pull of a chart's image through the registry mirror can stall
   # while Harbor fetches it upstream (ADR-0017), and three Nodes pull at once.
@@ -41,6 +47,17 @@ spec:
         memory: 128Mi
       limits:
         memory: 384Mi
+
+    # The no-proxy Node carries a `proxy=false:NoSchedule` taint (Workload
+    # Profile, CONTEXT.md), and a cluster-wide DaemonSet that does not tolerate
+    # it silently covers two Nodes out of three — which is exactly how this
+    # shipped the first time. `Exists` rather than `Equal`+value, because the
+    # agent belongs on every Node whatever the taint's value is; the aggregator,
+    # pinned to proxy Nodes, needs no toleration.
+    tolerations:
+      - key: proxy
+        operator: Exists
+        effect: NoSchedule
 
     # The buffer's home: a hostPath, so it survives a pod restart and does not
     # consume a PVC. The size lives in the config above.

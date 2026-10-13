@@ -14,6 +14,10 @@ metadata:
   name: vector-aggregator
   namespace: monitoring
 spec:
+  # See the agent's HelmRelease: declared so the Service the agent's config
+  # points at is a name this repo owns, not helm-controller's
+  # `<namespace>-<name>` default.
+  releaseName: vector-aggregator
   interval: 30m
   # See the agent's HelmRelease: the mirror's first pull can stall (ADR-0017).
   timeout: 10m
