@@ -158,10 +158,15 @@ Four things about that split are worth keeping, because they are not obvious fro
   made that a one-file change rather than a second vendored-manifest special case.
 - **The CRD half's signal is a work item, not a version bump — the one place this repo wants a
   comment-only dependency.** `00-crds.yaml` has no version field, so the only thing Renovate can hold
-  is the tag the bundle was copied from, recorded as a `re-vendor-target` line in that directory's
-  `kustomization.yaml`. A PR against it therefore *does not* deploy anything: it says "upstream
-  released <tag>", and the work is to copy the CRDs from that tag **and** move the controller image to
-  the same release, because the two halves are one release upstream and are validated together. It is
+  is the last tag the bundle has been **reconciled** with, recorded as a `re-vendor-target` line in
+  that directory's `kustomization.yaml`. A PR against it therefore *does not* deploy anything: it says
+  "upstream released <tag>", and the work is to reconcile the CRDs with that tag's — copy them if they
+  changed **and** move the controller image to the same release, because the two halves are one release
+  upstream and are validated together. The first run of that procedure, v8.2.0 → v8.6.0, resolved as a
+  **no-op**: all three `snapshot.storage.k8s.io` CRDs are md5-identical between the two tags upstream,
+  so the bundle was already at the newer content. Worth knowing for the next one — the comparison has to
+  be *parsed* YAML, because this repo's formatter re-indents YAML sequences and a raw diff against
+  upstream therefore shows every line as changed while meaning nothing. It is
   grouped with the rest of the storage stack so the person reading it sees that. Two design notes
   worth keeping: the obvious alternative — `enabled: false` to keep it quiet — is a trap, because a
   disabled dependency disappears from the Dependency Dashboard entirely (`terraform/variables.tf`

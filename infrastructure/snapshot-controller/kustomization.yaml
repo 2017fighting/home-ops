@@ -2,26 +2,31 @@
 # Vendored from kubernetes-csi/external-snapshotter (immutable tag).
 #
 # The CRDs (00-crds.yaml) and the controller (20-controller.yaml) ship as ONE upstream
-# release, but are pinned separately here — and are currently OUT OF STEP, the controller
-# lagging the bundle it belongs to.
-#
-# Two pins, one per half, each written in exactly ONE place. Do not repeat either number in
-# prose: a duplicated tag is a second source of truth that goes stale the first time it is
-# bumped, and a tag written in a comment still matches a naive `image:…:vX` regex (that is
-# how this header once fed a bogus `v8.0.1.` into the manager).
+# release but are pinned separately here. Do not repeat either number in prose: a duplicated
+# tag is a second source of truth that goes stale the first time it is bumped, and a tag
+# written in a comment still matches a naive `image:…:vX` regex (that is how this header once
+# fed a bogus `v8.0.1.` into the manager).
 #   - controller image tag: on the container in 20-controller.yaml, watched by the
 #     "snapshot-controller" manager in renovate.json5.
-#   - CRD bundle tag: the tracked line below. Read what a bump there means before merging it.
+#   - CRD bundle tag: the tracked line below — the last upstream tag whose CRDs have been
+#     RECONCILED with 00-crds.yaml. A bump there is a procedure, not a version change.
 #
 # renovate: datasource=github-releases depName=kubernetes-csi/external-snapshotter
-# re-vendor-target: v8.2.0
+# re-vendor-target: v8.6.0
 #
 # The CRD pin is a WORK ITEM, not a version of anything installed: Renovate bumps only this
 # comment — the CRDs in 00-crds.yaml are the artifact, and nothing regenerates them. So a
-# Renovate PR touching it says "upstream released <tag>", and the work is to copy
-# 00-crds.yaml from that tag and move the controller image to the same release, because the
-# two halves are one release upstream and are validated together (docs/adr/0017). Do not
-# merge such a PR on its own: that would leave this line claiming a tag the CRDs are not from.
+# Renovate PR touching it says "upstream released <tag>", and the work is to diff that tag's
+# client/config/crd/snapshot.storage.k8s.io_*.yaml against this file, then move this line and
+# move the controller image to the same release — the two halves are one release upstream and
+# are validated together (docs/adr/0017). Two outcomes, and the first one is the easy one:
+#   - IDENTICAL: the bump IS the whole change; record in the commit body that it reconciled
+#     as a no-op. **Compare parsed YAML, not raw text**: this repo's formatter re-indents YAML
+#     sequences, so a raw diff against upstream shows every line as changed and tells you
+#     nothing. (v8.2.0 → v8.6.0 reconciled this way: all three CRDs md5-identical upstream,
+#     and this file already semantically equal to v8.6.0's.)
+#   - DIFFERS: copy them in, keeping the formatter's indentation, and merge only then —
+#     otherwise this line claims a tag the CRDs are not from.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
