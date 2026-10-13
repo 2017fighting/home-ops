@@ -21,6 +21,20 @@
 #   7. two whitespace-only lines dropped (this repo carries no trailing whitespace)
 # Deviation 5 of the v1.1.1 copy (shim calling /usr/local/sbin/iscsiadm, the Talos
 # path) is GONE: v1.4.0 generalised it into a PATH search in the same shim.
+#
+# ---- the six CSI sidecar tags are NOT on that list ----
+# The copy carries upstream's sidecar tags, and this kustomization builds over them
+# (see `images:` below). They are deliberately not copies we own: a Renovate PR
+# bumping them *inside* the copy (PR #78, 2026-10-13) leaves the file disagreeing
+# with upstream at a tag upstream never wrote — upstream's master IS the v1.4.0 tree
+# (`git diff v1.4.0 master -- deploy/` is empty) — which is an eighth deviation on a
+# file whose whole premise is "upstream + seven". The next three-way merge would
+# then either conflict on those lines or silently keep ours. Overriding here instead
+# keeps the copy mechanical to re-vendor: the sidecar lines need no attention at all,
+# and the versions live in a file this repo owns outright. Renovate tracks THESE
+# lines (renovate.json5, manager "truenas-csi CSI sidecar"), so hand-editing the copy's
+# tags would change nothing but the diff — and a re-vendor bringing upstream's newer
+# sidecar tags into the copy is likewise a no-op here, needing no merge decision.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
@@ -28,3 +42,21 @@ resources:
   - truenas-csi-secret.sops.yaml
   - storageclass-truenas-nfs.yaml
   - volumesnapshotclass.yaml
+# Authoritative sidecar pins, replacing whatever the vendored file says. In the
+# file's order. These own the same paths as the driver itself (provision, attach,
+# expand, snapshot, node registration), so a bump here still owes the verification
+# protocol in docs/adr/0017 — a green `scripts/validate.sh` proves nothing about
+# them, it is offline by design.
+images:
+  - name: registry.k8s.io/sig-storage/csi-provisioner
+    newTag: v6.1.1
+  - name: registry.k8s.io/sig-storage/csi-attacher
+    newTag: v4.11.0
+  - name: registry.k8s.io/sig-storage/csi-snapshotter
+    newTag: v8.5.0
+  - name: registry.k8s.io/sig-storage/csi-resizer
+    newTag: v2.1.0
+  - name: registry.k8s.io/sig-storage/livenessprobe
+    newTag: v2.18.0
+  - name: registry.k8s.io/sig-storage/csi-node-driver-registrar
+    newTag: v2.16.0

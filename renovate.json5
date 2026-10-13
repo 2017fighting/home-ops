@@ -136,7 +136,7 @@
       versioningTemplate: "regex:^pg(?<compatibility>\\d+)-v(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)$"
     },
     {
-      // 存储驱动（truenas-csi）：它此前**没有任何 manager 覆盖** —— Renovate 内置的
+      // 存储驱动本体（truenas-csi）：它此前**没有任何 manager 覆盖** —— Renovate 内置的
       // kubernetes manager 只扫 `k8s/` 目录下的清单，而这份 vendored 清单在
       // infrastructure/storage/。后果是 2026-10-12 才发现 driver 停在 v1.1.1，落后
       // v1.1.2 / v1.2.0 / v1.3.0 / v1.4.0 四个版本，且 Dependency Dashboard 里连
@@ -145,12 +145,29 @@
       // 才改写成 harbor 前缀，所以 depName 直接用完整镜像串：正则管理器不吃
       // registryAliases，这里也不需要 depNameTemplate。
       // 不带 `v` 的 tag（latest）不匹配，正是想要的：vendored 清单必须锁版本。
+      // 只认 driver：sidecar 自 2026-10-13 起归下一条管理器（kustomization.yaml 的
+      // `images:` 覆盖）。清单里那 7 行 sig-storage 是上游原值、会被覆盖赢掉，继续在
+      // 这里追踪它们只会再开一个"改了等于没改、却污染 vendored 文件"的 PR（PR #78）。
       customType: "regex",
-      description: "truenas-csi vendored 清单：driver + 5 个 sidecar 镜像",
+      description: "truenas-csi vendored 清单：driver 镜像",
       managerFilePatterns: ["/infrastructure/storage/truenas-csi-driver\\.ya?ml$/"],
+      matchStrings: ["image:\\s*(?<depName>ghcr\\.io/truenas/truenas-csi):(?<currentValue>v[0-9][^\"'\\s]*)"],
+      datasourceTemplate: "docker"
+    },
+    {
+      // truenas-csi 的 6 个 CSI sidecar：版本真源是 kustomization.yaml 的 `images:`
+      // 覆盖，不是 vendored 清单。分家的理由见该文件头部：在副本里单独 bump sidecar
+      // 会让文件与上游 tag 不一致（上游 master == v1.4.0 树，`git diff v1.4.0 master --
+      // deploy/` 为空），把"上游 + 七条偏差"变成八条，下一次 re-vendor 的三方合并就得
+      // 处理这些行。放进覆盖里，副本保持机械可 re-vendor，版本则落在一个我们完全拥有、
+      // Renovate 改了也不会碰坏别人东西的文件上。
+      // 只扫这一个文件、且只认 `name:` 紧跟 `newTag:` 的两行形状：清单里那些同名的
+      // 上游原值行因此永远不会被当版本源。
+      customType: "regex",
+      description: "truenas-csi CSI sidecar（kustomization.yaml images: 覆盖）",
+      managerFilePatterns: ["/infrastructure/storage/kustomization\\.ya?ml$/"],
       matchStrings: [
-        "image:\\s*(?<depName>ghcr\\.io/truenas/truenas-csi):(?<currentValue>v[0-9][^\"'\\s]*)",
-        "image:\\s*(?<depName>registry\\.k8s\\.io/sig-storage/[a-z0-9-]+):(?<currentValue>v[0-9][^\"'\\s]*)"
+        "name:\\s*(?<depName>registry\\.k8s\\.io/sig-storage/[a-z0-9-]+)\\n\\s*newTag:\\s*(?<currentValue>v[0-9][^\"'\\s]*)"
       ],
       datasourceTemplate: "docker"
     }
@@ -228,12 +245,18 @@
       groupName: "0.x minor/patch"
     },
     {
-      // truenas-csi 驱动单独成一个 PR，并从上面的周合并里分流：它一条改动就能让全集群
-      // 48 个 PVC 的挂载 / 扩容 / 快照三条路径同时换行为（2026-10-12 的会话过期事故
-      // 就是这一类），不应该混在每周的应用镜像里被顺手合并。
+      // truenas-csi 驱动与它的 CSI sidecar 单独成一个 PR，并从上面的周合并里分流：一条
+      // 改动就能让全集群 49 个 PVC 的挂载 / 扩容 / 快照三条路径同时换行为（2026-10-12
+      // 的会话过期事故就是这一类），不应该混在每周的应用镜像里被顺手合并。
       // 故意**不**写 enabled: false：与 talos/k8s 版本不同，驱动的小版本升级是常规操作，
       // 要的是可见但独立，而不是禁止提议。
-      description: "truenas-csi 驱动与 sidecar 单独成 PR",
+      // `registry.k8s.io/sig-storage/**` 这条 glob 的本意是把 snapshot-controller 也拉进同组：
+      // 它与 csi-snapshotter 同属一个 external-snapshotter 发布物，上游从不把两半分开
+      // 组合（现在跑的是 snapshotter v8.5.0 对 controller v8.0.1，一条 sidecar 变更就能让
+      // snapshotter 领先六个 minor）。但目前这只是意图：snapshot-controller 在 Dependency
+      // Dashboard 里根本没有条目（没有任何 manager 覆盖 infrastructure/snapshot-controller/
+      // 的清单），所以它暂时不会被本规则命中——这是独立于本条的缺口。
+      description: "truenas-csi 驱动/sidecar（+ 未来的 snapshot-controller）单独成 PR",
       matchPackageNames: ["ghcr.io/truenas/truenas-csi", "registry.k8s.io/sig-storage/**"],
       groupName: "truenas-csi driver"
     },

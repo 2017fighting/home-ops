@@ -112,3 +112,49 @@ found again.
   which is also what proves `CreateSnapshot` works at v1.4.0 — the call that failed silently all
   day). Neither exists in a manifest: one-off ops artifacts, recorded here because ADR-0016's audits
   only cover namespaces and volumes.
+
+## Amendment (2026-10-13): the sidecar tags moved out of the vendored file
+
+The Consequences bullet above says Renovate "extracts the driver and its five sidecar images from
+the vendored file". The driver still lives there — it *is* the re-vendor pin. The sidecars no longer
+do, and that is what this amendment records. ("Five" was wrong anyway: it is six,
+`livenessprobe` appearing in both the controller Deployment and the node DaemonSet.)
+
+Renovate did exactly what it was configured to do and opened PR #78, bumping six sidecar tags
+*inside* the copy: `csi-provisioner` v6.1.1→v6.4.0, `csi-attacher` v4.11.0→v4.13.0,
+`csi-snapshotter` v8.5.0→v8.6.0, `csi-resizer` v2.1.0→v2.3.0, `livenessprobe` v2.18.0→v2.20.0,
+`csi-node-driver-registrar` v2.16.0→v2.18.0. Merging it would have left the file disagreeing with
+upstream's `deploy/truenas-csi-driver.yaml` at a tag upstream never wrote — upstream's `master` *is*
+the v1.4.0 tree (`git diff v1.4.0 master -- deploy/` is empty) — i.e. an **eighth** deviation on the
+one file whose premise is "upstream + seven, and the seven are the merge conflicts". The next
+re-vendor's three-way merge would then either conflict on those lines or silently keep ours, and the
+deviation table would be wrong either way.
+
+So the sidecar versions moved to a kustomize `images:` override in
+`infrastructure/storage/kustomization.yaml`, and the copy keeps upstream's tags as dead weight.
+Renovate tracks the override instead — a file this repo owns outright, so a bump can never dirty the
+copy. The deviation count stays seven, and sidecar lines need no attention when re-vendoring.
+
+Three things about that split are worth keeping, because they are not obvious from either file:
+
+- **The override wins in the rendered output, and that is checked, not assumed.** Rendering with the
+  override set to upstream's tags reproduces the pre-change output byte for byte (a pure refactor),
+  and raising a tag *only* in the override changes the rendered image while the copy still shows the
+  old one. The second check is the one that matters: had the `name:` strings been mistyped, the
+  transformer would silently no-op and the copy's tags would quietly have stayed authoritative.
+- **`renovate.json5` now carries two managers with disjoint file patterns** — driver in the copy,
+  sidecars in the override. The copy's seven sig-storage lines are still present and still match the
+  sidecar regex, so a single manager spanning both files would have proposed PRs against images the
+  override ignores: green CI, no behaviour change, and a dirty vendored file. That is the trap this
+  split exists to avoid.
+- **The open question this amendment does NOT settle: the snapshotter/controller pair.**
+  `csi-snapshotter` is one half of an `external-snapshotter` release whose other half is
+  `snapshot-controller`, pinned at v8.0.1 here with CRDs vendored from v8.2.0. Upstream never ships
+  those halves six minors apart. The packageRule grouping `registry.k8s.io/sig-storage/**` was
+  written expecting both halves to be tracked, but the Dependency Dashboard shows
+  `infrastructure/snapshot-controller/` is not detected by any manager — so the pair is currently
+  **half-watched**, and any bump of the snapshotter sidecar lands with it ahead of its controller
+  until that gap is closed.
+- **PR #78's bump still has to happen**, now against the override, and it still owes the verification
+  protocol above: `scripts/validate.sh` is offline by design and proves nothing about the provision /
+  attach / expand / snapshot paths these six sidecars own.
