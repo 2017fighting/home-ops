@@ -111,6 +111,49 @@ spec:
         nodeSelector:
           proxy: "true"
 
+    # ── VLSingle (single-node log store, no HA) ────────────────────
+    # The Log Store of ADR-0018. Declared as values like VMSingle above; the
+    # chart owns the rest, and "the rest" is not optional — enabling this block
+    # means all four of: the VictoriaLogs datasource is appended to the SAME
+    # datasource ConfigMap that carries the VictoriaMetrics/Alertmanager entries
+    # (hand-writing grafana.datasources would replace those working entries, not
+    # add to them), the upstream VictoriaLogs dashboard and the store-health
+    # rules arrive via the sync-job, and — because a VM and a VL read endpoint
+    # now both exist — vmalert's datasource is rewired through an internal VMAuth
+    # the chart renders for exactly that purpose. That vmalert's rules still
+    # evaluate after the rewiring is part of this change's verification.
+    vlsingle:
+      enabled: true
+      spec:
+        # 14d, not the chart's one month: logs are a debugging asset with bounded
+        # retention, not a system of record (CONTEXT.md "Logs"), and a month would
+        # also silently outgrow the 25Gi below.
+        retentionPeriod: "14d"
+        # One replica is the decision rather than a limitation (ADR-0018):
+        # truenas-iscsi-retain is RWO iSCSI, and losing logs is not a data-loss
+        # incident. What covers an aggregator or store restart is the agent's disk
+        # buffer, not a second copy here.
+        replicaCount: 1
+        # A starting point, not a measurement: ~30 apps on three nodes, and the
+        # store-health rules that arrive with this block are what will say whether
+        # it is wrong. Deliberately below VMSingle's 1Gi/2Gi — a log store's
+        # working set is its query cache, not a TSDB holding ~200k series.
+        resources:
+          requests:
+            cpu: 50m
+            memory: 512Mi
+          limits:
+            memory: 1Gi
+        storage:
+          accessModes:
+            - ReadWriteOnce
+          storageClassName: truenas-iscsi-retain
+          resources:
+            requests:
+              storage: 25Gi
+        nodeSelector:
+          proxy: "true"
+
     # ── VMAgent (scrape metrics) ───────────────────────────────────
     vmagent:
       enabled: true
@@ -553,8 +596,6 @@ spec:
     vmauth:
       enabled: false
     vmcluster:
-      enabled: false
-    vlsingle:
       enabled: false
     vlcluster:
       enabled: false
