@@ -135,7 +135,7 @@ So the sidecar versions moved to a kustomize `images:` override in
 Renovate tracks the override instead — a file this repo owns outright, so a bump can never dirty the
 copy. The deviation count stays seven, and sidecar lines need no attention when re-vendoring.
 
-Three things about that split are worth keeping, because they are not obvious from either file:
+Four things about that split are worth keeping, because they are not obvious from either file:
 
 - **The override wins in the rendered output, and that is checked, not assumed.** Rendering with the
   override set to upstream's tags reproduces the pre-change output byte for byte (a pure refactor),
@@ -147,14 +147,35 @@ Three things about that split are worth keeping, because they are not obvious fr
   sidecar regex, so a single manager spanning both files would have proposed PRs against images the
   override ignores: green CI, no behaviour change, and a dirty vendored file. That is the trap this
   split exists to avoid.
-- **The open question this amendment does NOT settle: the snapshotter/controller pair.**
-  `csi-snapshotter` is one half of an `external-snapshotter` release whose other half is
-  `snapshot-controller`, pinned at v8.0.1 here with CRDs vendored from v8.2.0. Upstream never ships
-  those halves six minors apart. The packageRule grouping `registry.k8s.io/sig-storage/**` was
-  written expecting both halves to be tracked, but the Dependency Dashboard shows
-  `infrastructure/snapshot-controller/` is not detected by any manager — so the pair is currently
-  **half-watched**, and any bump of the snapshotter sidecar lands with it ahead of its controller
-  until that gap is closed.
-- **PR #78's bump still has to happen**, now against the override, and it still owes the verification
-  protocol above: `scripts/validate.sh` is offline by design and proves nothing about the provision /
-  attach / expand / snapshot paths these six sidecars own.
+- **The snapshotter/controller pair — both halves now watched, the same day.** `csi-snapshotter` is
+  one half of an `external-snapshotter` release whose other half is `snapshot-controller`, pinned at
+  v8.0.1 here with CRDs vendored from v8.2.0 — halves upstream never ships apart, and here it is the
+  controller that lags its own bundle. The packageRule grouping `registry.k8s.io/sig-storage/**` was
+  written expecting both halves to be tracked, but the Dependency Dashboard showed
+  `infrastructure/snapshot-controller/` detected by **no** manager: the built-in `kubernetes` manager
+  scans `k8s/` dirs only, which is precisely how the same gap produced the driver outage this ADR
+  records. Both halves were brought in the same day, and the `images:`-override split above is what
+  made that a one-file change rather than a second vendored-manifest special case.
+- **The CRD half's signal is a work item, not a version bump — the one place this repo wants a
+  comment-only dependency.** `00-crds.yaml` has no version field, so the only thing Renovate can hold
+  is the tag the bundle was copied from, recorded as a `re-vendor-target` line in that directory's
+  `kustomization.yaml`. A PR against it therefore *does not* deploy anything: it says "upstream
+  released <tag>", and the work is to copy the CRDs from that tag **and** move the controller image to
+  the same release, because the two halves are one release upstream and are validated together. It is
+  grouped with the rest of the storage stack so the person reading it sees that. Two design notes
+  worth keeping: the obvious alternative — `enabled: false` to keep it quiet — is a trap, because a
+  disabled dependency disappears from the Dependency Dashboard entirely (`terraform/variables.tf`
+  lists its two `enabled: false` pins as an empty file entry), which would reproduce this ADR's
+  original failure mode; and adding the pin exposed a latent fragility in the shared
+  `# renovate:` comment manager, whose `\n.+` captured across lines under multiline semantics
+  (`siderolabs/talos` captured `/dev/sda`, and `kubernetes/kubernetes` was captured not at all).
+  `[^\n]+` is provably identical under the current semantics and correct under either, so the fix
+  came with the pin.
+- An image-only bump of the controller is tolerable meanwhile only because `CSIVolumeGroupSnapshot`
+  defaults to `false` in that release's feature-gate table and the VGS CRD existence check is gated on
+  it, with no `--feature-gates` passed here. Note also that upstream's own `v8.6.0` deploy manifest
+  still pins the v8.5.0 image: the manifest tag is not the release tag, so a re-vendor that copies it
+  verbatim gets a binary older than the tag it thinks it vendored.
+And the bump #78 proposed still has to happen, now against the override, and it still owes the verification
+protocol above: `scripts/validate.sh` is offline by design and proves nothing about the provision / attach /
+expand / snapshot paths these six sidecars own.
