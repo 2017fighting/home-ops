@@ -215,6 +215,12 @@ TOTAL_STAGES=5
 # applied to it — an out-of-band step (ADR-0018's deferred phases) whose facts
 # belong to the operator, not to the cluster's manifests.
 ENV_FILE="${HOME}/.config/home-ops/openwrt-log-intake.env"
+# write_env creates the file but not its directory (the library assumes a repo
+# root, where `.env` just appears), and this path is nested.
+if ! mkdir -p "$(dirname "$ENV_FILE")"; then
+  warn "cannot create $(dirname "$ENV_FILE") — set HOME somewhere writable and re-run."
+  exit 1
+fi
 
 SSH_OK=0        # 1 once ssh to the router works non-interactively
 LOG_PROTO_OK=0  # 1 when this OpenWrt supports logd's log_proto option
