@@ -56,9 +56,9 @@ WHAT THIS DOES NOT CATCH, deliberately, so nobody mistakes it for more than it i
 
 Usage:  mise run pvc-audit
 Exit:   0 clean — 1 unexplained claims found — 2 cannot run (missing kubectl,
-        unreachable cluster, unparseable response). Same split as scripts/lint.py,
-        ns-audit.sh, pv-audit.py and va-audit.py so a caller can tell a finding from a
-        broken run.
+        unreachable cluster, unparseable response). Why the split exists, and what each
+        number promises a caller, is in scripts/audit_common.py — once for the family
+        rather than retold here.
 Streams: everything diagnostic on stderr except the single OK line, which is the only
         thing on stdout — so `mise run pvc-audit > /dev/null` still shows the report.
 
@@ -66,11 +66,10 @@ Tests: scripts/tests/test_audits.py holds the CLI contract against a stubbed kub
 including the three StatefulSet-shaped claims that must NOT be reported.
 """
 
-import json
 import re
-import subprocess
 import sys
-from typing import NoReturn
+
+from audit_common import die, kubectl_json, ok_line, report
 
 # A label whose key ends in one of these is a Flux controller recording what it applied
 # into its inventory. Suffix-matched rather than enumerated: helm, kustomize and
@@ -92,30 +91,6 @@ FLUX_INVENTORY_LABEL = re.compile(r"\.fluxcd\.(?:io|controlplane\.io)/name$")
 # decision nobody made. The first genuine "keep this claim" is what covers this path.
 # (pv-audit's map is in the same state for the same reason.)
 KEEP: dict[str, str] = {}
-
-
-def die(msg: str) -> NoReturn:
-    print(f"pvc-audit: {msg}", file=sys.stderr)
-    sys.exit(2)
-
-
-def kubectl_json(*args: str):
-    """kubectl ... -o json, or die with the reason. Never returns a partial parse."""
-    try:
-        out = subprocess.run(
-            ["kubectl", *args, "-o", "json"], capture_output=True, text=True, check=False
-        )
-    except FileNotFoundError:
-        die("kubectl not found in PATH")
-    if out.returncode != 0:
-        # An unreachable cluster is exit 2, not a finding — see ns-audit.sh's header for
-        # why that split exists (a failed inspection that exited 1 read as a detection).
-        first = out.stderr.strip().splitlines()[0] if out.stderr.strip() else "no stderr"
-        die(f"kubectl {' '.join(args)} failed: {first}")
-    try:
-        return json.loads(out.stdout)
-    except json.JSONDecodeError as e:
-        die(f"kubectl {' '.join(args)} returned unparseable JSON: {e}")
 
 
 def statefulset_claim_prefixes(items: list) -> set[str]:
@@ -207,18 +182,15 @@ def main() -> int:
         print(f"  kept by decision: {r['name']} — {r['reason']}", file=sys.stderr)
 
     if not unexplained:
-        print(
-            f"pvc-audit: OK — {len(claims)} PersistentVolumeClaims: "
+        ok_line(
+            f"OK — {len(claims)} PersistentVolumeClaims: "
             f"{counts['flux']} applied by Flux, {counts['owned']} owned by a controller, "
             f"{counts['sts']} from a StatefulSet template, {counts['kept']} kept by decision, "
             f"0 unexplained"
         )
         return 0
 
-    print(
-        f"pvc-audit: {len(unexplained)} PersistentVolumeClaim(s) nothing accounts for:",
-        file=sys.stderr,
-    )
+    report(f"{len(unexplained)} PersistentVolumeClaim(s) nothing accounts for:")
     for r in sorted(unexplained, key=lambda x: x["name"]):
         print(f"    {r['name']}", file=sys.stderr)
         print(

@@ -26,10 +26,9 @@
 #
 # Usage:  mise run ns-audit
 # Exit:   0 clean — 1 undeclared namespaces found — 2 cannot run (missing tool,
-#         unreachable cluster, broken derivation). The split matches
-#         scripts/lint.py so a caller can distinguish "found something" from
-#         "could not look"; both were 1 before, and a broken environment read as
-#         a real finding.
+#         unreachable cluster, broken derivation). Why the split exists, and the history
+#         of getting it wrong, is in scripts/audit_common.py — once for the family
+#         rather than retold here.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

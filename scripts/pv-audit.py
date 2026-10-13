@@ -29,13 +29,13 @@ below is where that human records it, so keeping one does not mean failing this
 audit forever.
 
 Usage:  mise run pv-audit
-Exit:   0 clean — 1 orphaned volumes found — 2 cannot run. The split matches
-        scripts/lint.py and scripts/ns-audit.sh so a caller can tell a finding from
-        a broken run. 2 means: kubectl or pyyaml missing, the cluster unreachable or
-        returning no PVs, or the declared set deriving empty. An individual manifest
-        that cannot be parsed is NOT in that list — it is skipped on purpose (a file
-        this script cannot read is lint's problem, and lint fails the push over it),
-        which is why the declared set is also asserted non-empty below.
+Exit:   0 clean — 1 orphaned volumes found — 2 cannot run. 2 means: kubectl or pyyaml
+        missing, the cluster unreachable or returning no PVs, or the declared set deriving
+        empty. An individual manifest that cannot be parsed is NOT in that list — it is
+        skipped on purpose (a file this script cannot read is lint's problem, and lint fails
+        the push over it), which is why the declared set is also asserted non-empty below.
+        Why the split exists at all, and what each number promises, is in
+        scripts/audit_common.py — once for the family rather than retold here.
 
 Streams: everything is diagnostic except the single OK line, which is the only thing
 on stdout — so `mise run pv-audit > /dev/null` still shows the report and a caller can
@@ -45,12 +45,11 @@ two audits agreeing with each other is the pair a reader is most likely to compa
 """
 
 import glob
-import json
 import os
 import re
-import subprocess
 import sys
-from typing import NoReturn
+
+from audit_common import die, kubectl_json, ok_line, report
 
 # Top-level, matching the PEP 723 header that declares it — but guarded, because the
 # contract here is "never a traceback": a missing pyyaml should name the fix, not
@@ -59,12 +58,12 @@ from typing import NoReturn
 try:
     import yaml
 except ImportError:  # pragma: no cover - depends on how the script was invoked
-    print(
-        "pv-audit: pyyaml is not available — run this via 'mise run pv-audit' "
-        "(uv run --script provisions it from the PEP 723 header)",
-        file=sys.stderr,
+    # Through die() like every other cannot-run path, so the message carries the audit's
+    # own name without this file repeating it.
+    die(
+        "pyyaml is not available — run this via 'mise run pv-audit' "
+        "(uv run --script provisions it from the PEP 723 header)"
     )
-    sys.exit(2)
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -99,31 +98,6 @@ def _backing(spec: dict) -> str:
         return f"{nfs.get('server')}:{nfs.get('path')}"
     return "-"
 
-
-
-def die(msg: str) -> NoReturn:
-    print(f"pv-audit: {msg}", file=sys.stderr)
-    sys.exit(2)
-
-
-def kubectl_json(*args: str):
-    """kubectl ... -o json, or die with the reason. Never returns a partial parse."""
-    try:
-        out = subprocess.run(
-            ["kubectl", *args, "-o", "json"], capture_output=True, text=True, check=False
-        )
-    except FileNotFoundError:
-        die("kubectl not found in PATH")
-    if out.returncode != 0:
-        # The cluster being unreachable is exit 2, not a finding — the same
-        # distinction scripts/ns-audit.sh had to learn (a failing inspection that
-        # exited 1 read as a detection).
-        first = out.stderr.strip().splitlines()[0] if out.stderr.strip() else "no stderr"
-        die(f"kubectl {' '.join(args)} failed: {first}")
-    try:
-        return json.loads(out.stdout)
-    except json.JSONDecodeError as e:
-        die(f"kubectl {' '.join(args)} returned unparseable JSON: {e}")
 
 
 def declared_pv_names() -> set[str]:
@@ -243,15 +217,15 @@ def main() -> int:
         )
 
     if not orphans:
-        print(
-            f"pv-audit: OK — {len(items)} PersistentVolumes, "
+        ok_line(
+            f"OK — {len(items)} PersistentVolumes, "
             f"{len(items) - len(unclaimed_declared) - len(kept)} in use, "
             f"{len(unclaimed_declared)} declared-but-unclaimed, "
             f"{len(kept)} kept by decision, no orphans"
         )
         return 0
 
-    print(f"pv-audit: {len(orphans)} PersistentVolume(s) are unclaimed and declared nowhere:", file=sys.stderr)
+    report(f"{len(orphans)} PersistentVolume(s) are unclaimed and declared nowhere:")
     for r in sorted(orphans, key=lambda x: x["name"]):
         print(f"    {r['name']}", file=sys.stderr)
         print(f"      phase={r['phase']} reclaim={r['reclaim']} driver={r['driver']}", file=sys.stderr)

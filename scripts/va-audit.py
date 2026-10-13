@@ -48,9 +48,9 @@ than a false "clean".
 
 Usage:  mise run va-audit
 Exit:   0 clean — 1 attachments found — 2 cannot run (missing kubectl, unreachable
-        cluster, unparseable response, a timestamp that cannot be read). The split
-        matches scripts/lint.py, ns-audit.sh and pv-audit.py so a caller can tell a
-        finding from a broken run.
+        cluster, unparseable response, a timestamp that cannot be read). Why the split
+        exists, and what each number promises a caller, is in scripts/audit_common.py —
+        once for the family rather than retold here.
 Streams: everything diagnostic on stderr except the single OK line, which is the only
         thing on stdout — so `mise run va-audit > /dev/null` still shows the report.
 
@@ -58,40 +58,14 @@ Tests: scripts/tests/test_audits.py holds the CLI contract (exit codes, the OK l
 what a finding says) against a stubbed kubectl, so those hold offline in validate.sh.
 """
 
-import json
-import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
-from typing import NoReturn
+
+from audit_common import die, kubectl_json, ok_line
 
 # A terminating attachment older than this is not progressing. The attacher resyncs
 # every 5 minutes, so a live detach is finished long before this — see the docstring.
 STUCK_AFTER = timedelta(minutes=15)
-
-
-def die(msg: str) -> NoReturn:
-    print(f"va-audit: {msg}", file=sys.stderr)
-    sys.exit(2)
-
-
-def kubectl_json(*args: str):
-    """kubectl ... -o json, or die with the reason. Never returns a partial parse."""
-    try:
-        out = subprocess.run(
-            ["kubectl", *args, "-o", "json"], capture_output=True, text=True, check=False
-        )
-    except FileNotFoundError:
-        die("kubectl not found in PATH")
-    if out.returncode != 0:
-        # An unreachable cluster is exit 2, not a finding — the distinction
-        # ns-audit.sh and pv-audit.py both had to learn (a failed inspection that
-        # exited 1 read as a detection).
-        first = out.stderr.strip().splitlines()[0] if out.stderr.strip() else "no stderr"
-        die(f"kubectl {' '.join(args)} failed: {first}")
-    try:
-        return json.loads(out.stdout)
-    except json.JSONDecodeError as e:
-        die(f"kubectl {' '.join(args)} returned unparseable JSON: {e}")
 
 
 def age_of(timestamp: str, name: str) -> timedelta:
@@ -137,8 +111,8 @@ def main() -> int:
             dangling.append(record)
 
     if not stuck and not dangling:
-        print(
-            f"va-audit: OK — {len(attachments)} VolumeAttachments: "
+        ok_line(
+            f"OK — {len(attachments)} VolumeAttachments: "
             f"no dangling PersistentVolume reference, no stuck detach"
         )
         return 0
