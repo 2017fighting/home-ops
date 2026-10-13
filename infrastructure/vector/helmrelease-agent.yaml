@@ -41,6 +41,16 @@ spec:
   values:
     role: Agent
 
+    # The config is a hand-written ConfigMap, and a ConfigMap change alone does NOT
+    # roll these pods: helm-controller re-renders only when the HelmRelease itself
+    # changes, so the chart's checksum annotation is never recomputed, and Vector
+    # does not watch its config file. Without this, editing the config changes
+    # nothing until something else restarts the pod. Reloader watches the ConfigMaps
+    # this workload mounts and rolls it — the same mechanism the DNS component and a
+    # dozen apps already rely on.
+    podAnnotations:
+      reloader.stakater.com/auto: "true"
+
     resources:
       requests:
         cpu: 25m

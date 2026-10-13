@@ -38,6 +38,12 @@ spec:
     role: Stateless-Aggregator
     replicas: 1
 
+    # See the agent's HelmRelease: the config is a hand-written ConfigMap, and a
+    # ConfigMap change does not roll these pods by itself — reloader is what makes
+    # an edit here reach the running aggregator.
+    podAnnotations:
+      reloader.stakater.com/auto: "true"
+
     # With existingConfigMaps the chart cannot derive ports from the config, so
     # they are declared: 6000 is the vector protocol the agent writes to, 6001
     # the syslog intake both transports listen on, 8686 the API the probes below
