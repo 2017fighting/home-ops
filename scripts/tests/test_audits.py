@@ -21,23 +21,31 @@ actually had is in that last category:
     read is not a fact about the cluster.
 
 None of those need a cluster to catch. All three need a *stub*, which is what
-kubectl-stub.sh provides: the audits reach the cluster only through `kubectl ... -o json`,
-and the seam tested here is an audit's whole public interface — the exit code, the single OK
-line on stdout, and what a finding says on stderr. Nothing inside any script is touched, so
-these tests survive a rewrite of the internals.
+kubectl-stub.py provides: the audits reach the cluster only through `kubectl`, in the handful of
+shapes that stub serves — a JSON list for the Python members, and for the shell member also a
+jsonpath name list, a `--no-headers` table, `api-resources` and the `cluster-info` preflight. The
+seam tested here is an audit's whole public interface — the exit code, the single OK line on
+stdout, and what a finding says on stderr. Nothing inside any script is touched, so these tests
+survive a rewrite of the internals.
 
-EVERY PYTHON MEMBER IS COVERED, and that is deliberate. The contract has three independent
-implementations, and until this file covered all three the only *untested* one was the
-original the other two were copied from — so the tests pinned the copies and left the source
-free to drift. A member is a row in MEMBERS plus a subclass that names it and holds whatever
-that member has to assert for itself; the shared contract is stated once, in SharedContract,
-and is never repeated per member. Collapsing the three implementations into one is issue #88,
-and it happens under these tests.
+EVERY MEMBER IS COVERED, and the shell one was the reason to keep going. The contract had
+three independent implementations, and until this file covered all of them the only *untested*
+one was the original the others were copied from — so the tests pinned the copies and left the
+source free to drift. `ns-audit.sh` was last because it can never share the Python helpers: its
+exit helper is a fourth implementation in another language, so for it these tests are the only
+thing that can pin the contract. Covering it found a live violation of that contract, which is
+the argument for the whole file in one example — see its own test.
+
+A member is a row in MEMBERS plus a subclass that names it and holds whatever that member has
+to assert for itself; the shared contract is stated once, in SharedContract, and is never
+repeated per member. Collapsing the Python implementations into one was issue #88, and it
+happened under these tests.
 
 DELIBERATELY OUT OF SCOPE: whether the invariants are the right ones, and whether the live
-cluster satisfies them. The fixtures are a snapshot; `mise run pv-audit` / `va-audit` /
-`pvc-audit` are what answer those. The bash member of the family (ns-audit.sh) is issue #89 —
-it needs the stub taught more output formats than the Python members ask for.
+cluster satisfies them. The fixtures are a snapshot; `mise run ns-audit` / `pv-audit` /
+`va-audit` / `pvc-audit` are what answer those. What is *not* out of scope is the contract they
+all answer in — exit codes, which stream carries what, and whether a finding names its object —
+and that is what every assertion below is about.
 
 Usage:   uv run --script scripts/tests/test_audits.py        (also run by validate.sh)
 Fixtures: scripts/tests/fixtures/README.md says where they came from and how to refresh.
@@ -54,7 +62,7 @@ from datetime import datetime, timezone
 
 TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(TESTS_DIR))
-STUB = os.path.join(TESTS_DIR, "kubectl-stub.sh")
+STUB = os.path.join(TESTS_DIR, "kubectl-stub.py")
 FIXTURES = os.path.join(TESTS_DIR, "fixtures")
 
 
@@ -82,6 +90,20 @@ def unclaim(obj: dict, phase: str = "Released") -> dict:
     return obj
 
 
+def in_namespace(obj: dict, namespace: str) -> dict:
+    """A copy of a captured object, relocated to a namespace no real cluster has.
+
+    Constructed rather than captured, like the undeclared namespace itself: the point of that
+    namespace is that nothing real lives in it, so its contents have to be invented. Used for
+    the case where the audit's count must be non-zero *for that namespace* rather than because
+    objects from elsewhere leaked in — the stub scopes a `-n` request, so this is what makes
+    the "needs a human" wording mean what it says.
+    """
+    obj = json.loads(json.dumps(obj))
+    obj["metadata"]["namespace"] = namespace
+    return obj
+
+
 def terminating(obj: dict, when: str) -> dict:
     """A copy of a captured attachment, marked for deletion at `when`.
 
@@ -100,7 +122,19 @@ def now_rfc3339() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-@dataclass(frozen=True)
+# A namespace name nothing in this repo declares and nothing allow-lists, so the namespace
+# audit has to report it. Deliberately one no real cluster would have, so a fixture that ever
+# gains it is a mistake rather than a coincidence.
+UNDECLARED = "zz-audit-test-declared-nowhere"
+
+# A custom resource kind for the namespace audit's second pass: it counts the built-in kinds
+# first, and only if that comes out zero does it ask api-resources what else exists. Any
+# namespaced custom kind would do; a Gateway API route is one this cluster really has, so the
+# shape is not invented. See the member's own test for why that path needs exercising.
+CUSTOM_RESOURCE = "httproutes.gateway.networking.k8s.io"
+
+
+@dataclass(frozen=True, kw_only=True)
 class Member:
     """One audit, plus everything the shared contract needs to exercise it.
 
@@ -109,10 +143,12 @@ class Member:
     of the table: the contract is stated once, and a member's own rules live in its own
     class rather than in the shared one.
 
-    Fields, all of which a member must supply:
+    Fields, all of which a member must supply except `runner` and `empty_expects`:
       program       the prefix its messages carry, e.g. "pv-audit"
       script        the file to run
-      primary       the resource whose read failing stands for "the cluster is unreachable"
+      runner        how to run it — defaulted to `uv run --script` because that is how `mise`
+                    runs the Python members; the shell member overrides it with bash
+      primary       the call whose failure stands for "the cluster is unreachable"
       clean         fixtures for a cluster it must call clean
       finding       fixtures for a cluster it must report on
       finding_name  something that finding must name, i.e. the object it is about
@@ -124,6 +160,7 @@ class Member:
 
     program: str
     script: str
+    runner: tuple[str, ...] = ("uv", "run", "--quiet", "--script")
     primary: str
     clean: dict
     finding: dict
@@ -191,6 +228,38 @@ MEMBERS = {
         empty_exit=2,
         empty_expects="no PersistentVolumeClaims",
     ),
+    # ns-audit.sh is the one member that can never share the Python helpers — its exit helper
+    # is bash — so for it these tests are the only thing that can pin the contract. It is also
+    # the only member that reads the cluster in more than one shape, which is why the stub
+    # serves a jsonpath name list, a --no-headers table and api-resources as well as JSON.
+    #
+    # Its `finding` case carries a namespace that nothing declares plus the built-in kinds a
+    # namespace's contents are counted from: the count is what the audit uses to tell debris
+    # from something needing a human, so the fixtures for those kinds are the input to that
+    # judgement, not decoration. `api-resources` is constructed rather than captured — the
+    # real call returns text, and this is the one shape with no JSON to capture.
+    "ns": Member(
+        program="ns-audit",
+        script=os.path.join(REPO, "scripts", "ns-audit.sh"),
+        runner=("bash",),
+        primary="cluster-info",
+        clean={"ns": library("ns")["items"]},
+        finding={
+            "ns": library("ns")["items"]
+            + [{"apiVersion": "v1", "kind": "Namespace", "metadata": {"name": UNDECLARED}}],
+            "all": [],
+            "cm": [],
+            "secret": [],
+            "pvc": [in_namespace(library("pvc")["items"][0], UNDECLARED)],
+            "sa": [],
+            "role": [],
+            "rolebinding": [],
+        },
+        finding_name=UNDECLARED,
+        empty_read={"ns": []},
+        empty_exit=2,
+        empty_expects="no namespaces",
+    ),
 }
 
 
@@ -228,10 +297,11 @@ class AuditCase(unittest.TestCase):
         env["PATH"] = bindir + os.pathsep + env["PATH"]
         env["STUB_FIXTURES"] = fixture_dir
         env["STUB_FAIL"] = ",".join(fail)
-        # uv is how these scripts are meant to be run (PEP 723 header); running them any
-        # other way would test an invocation nobody uses.
+        # How the member is meant to be run: `uv run --script` for the Python ones (their PEP
+        # 723 headers are what provision them), bash for the shell one. Using the declared
+        # runner rather than a fixed invocation is what makes the harness member-agnostic.
         return subprocess.run(
-            ["uv", "run", "--quiet", "--script", member.script],
+            [*member.runner, member.script],
             capture_output=True,
             text=True,
             env=env,
@@ -279,7 +349,13 @@ class SharedContract:
 
         self.assertEqual(proc.returncode, 2, proc.stdout)
         self.assertEqual(proc.stdout, "")
-        self.assertIn("failed", proc.stderr)
+        # Not "failed": each member words its own reason ("kubectl … failed" for the Python
+        # ones, "no reachable cluster" for the shell one). What they share is that the message
+        # says who could not look — which is also what makes interleaved logs readable.
+        self.assertTrue(proc.stderr.strip(), "a cannot-run message must say why")
+        self.assertTrue(
+            proc.stderr.startswith(f"{self.member.program}: "), proc.stderr
+        )
 
     def test_an_empty_read_is_never_reported_as_clean(self):
         """An empty read is never OK — but what a member does instead is its own call.
@@ -424,6 +500,109 @@ class VaAuditContract(SharedContract, AuditCase):
 
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("va-audit: OK", proc.stdout)
+
+class StubContract(AuditCase):
+    """The test double's own contract, because every other test's honesty rests on it.
+
+    If the stub answered a resource it has no fixture for with an empty list, several tests
+    above would still pass — and pass for the wrong reason, because an audit cannot tell "the
+    cluster has nothing" from "the double invented nothing". That distinction is what every
+    header in this family is written about, so the double keeps it too.
+    """
+
+    def test_a_missing_fixture_is_an_error_not_an_empty_cluster(self):
+        # Only ns is provided, so pv-audit's first read has nowhere to come from.
+        proc = self.run_audit(MEMBERS["pv"], {"ns": library("ns")["items"]})
+
+        self.assertEqual(proc.returncode, 2, proc.stdout)
+        self.assertEqual(proc.stdout, "")
+        self.assertIn("no fixture for pv", proc.stderr)
+
+
+class NsAuditContract(SharedContract, AuditCase):
+    member = MEMBERS["ns"]
+
+    def test_a_failed_namespace_read_is_exit_2_not_a_finding(self):
+        """Found by this test existing, and fixed in ns-audit.sh alongside it.
+
+        The preflight was guarded but the read it guards was not: under `set -e` with
+        `pipefail`, a failed `kubectl get ns` aborted the script with kubectl's own status —
+        1, which is the code that means "undeclared namespaces found". A broken read read as
+        a real finding, which is the exact confusion the family's three codes exist to
+        prevent, and which this script's own header records as the reason they exist. The
+        same file already guarded its content-count call for that reason; this was the one
+        that got missed.
+        """
+        proc = self.run_audit(self.member, self.member.clean, fail=("ns",))
+
+        self.assertEqual(proc.returncode, 2, proc.stdout)
+        self.assertEqual(proc.stdout, "")
+
+    def test_ok_line_names_the_live_count(self):
+        """The shape is the shared test's business; this pins what the line has to say.
+
+        The declared count is deliberately NOT asserted: it moves with the repo's app list,
+        so pinning it would make this test fail on the day someone adds an app — a false
+        alarm about the audit. The live count comes from the fixture and is stable.
+        """
+        proc = self.run_audit(self.member, self.member.clean)
+
+        self.assertIn("50 live namespaces, all accounted for", proc.stdout)
+
+    def test_an_undeclared_namespace_with_contents_needs_a_human(self):
+        """One half of the judgement the content count exists for.
+
+        The count is what a reader uses to decide between deleting a namespace and
+        investigating it, so both halves of the wording are pinned rather than one.
+        """
+        proc = self.run_audit(self.member, self.member.finding)
+
+        self.assertIn(UNDECLARED, proc.stderr)
+        self.assertIn("resource(s), needs a human", proc.stderr)
+
+    def test_a_custom_resource_in_the_namespace_also_counts(self):
+        """The second pass's *effect*, not just its execution.
+
+        The audit counts the built-in kinds first, and only when that comes out zero does it
+        ask api-resources for the custom ones and count those too. The debris case below
+        proves that pass runs; this proves it counts — a namespace holding only an HTTPRoute
+        is not debris, and before that pass existed it reported zero (the script's own comment
+        records the verification).
+        """
+        fixtures = {
+            **self.member.finding,
+            "pvc": [],  # nothing built-in
+            "api-resources": [{"metadata": {"name": CUSTOM_RESOURCE}}],
+            CUSTOM_RESOURCE: [in_namespace(library("pvc")["items"][0], UNDECLARED)],
+        }
+
+        proc = self.run_audit(self.member, fixtures)
+
+        self.assertEqual(proc.returncode, 1, proc.stdout)
+        self.assertIn("resource(s), needs a human", proc.stderr)
+
+    def test_an_undeclared_namespace_holding_only_defaults_is_called_debris(self):
+        """The other half, and the case that exercises the last two call shapes.
+
+        With the built-in kinds coming back empty, the audit asks api-resources for the
+        custom ones and counts those too — so this is the only case that drives the
+        resource-name list and the per-custom-kind table. Before that second pass existed, a
+        namespace holding nothing but an HTTPRoute reported zero and read as debris (the
+        script's own comment records the verification), which is exactly the judgement this
+        wording carries.
+        """
+        fixtures = {
+            **self.member.finding,
+            "pvc": [],  # nothing in it beyond the auto-created defaults
+            "api-resources": [{"metadata": {"name": CUSTOM_RESOURCE}}],
+            CUSTOM_RESOURCE: [],
+        }
+
+        proc = self.run_audit(self.member, fixtures)
+
+        self.assertEqual(proc.returncode, 1, proc.stdout)
+        self.assertIn("no resources (only the auto-created defaults)", proc.stderr)
+
 
 class PvcAuditContract(SharedContract, AuditCase):
     member = MEMBERS["pvc"]

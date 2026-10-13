@@ -134,7 +134,14 @@ PY
 # go looking for orphans that do not exist.
 [ -n "$declared" ] || die "the declared-namespace derivation produced nothing — this script is broken, not the cluster"
 
-live="$(kubectl get ns -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}')"
+# `|| true` INSIDE the substitution, for the same reason the content-count call below uses it:
+# under `set -e` with `pipefail`, a kubectl that fails here aborts this script with kubectl's
+# own status — which is 1, the code that means "undeclared namespaces found". A broken read
+# would read as a real finding, the exact confusion the three codes exist to prevent (and the
+# reason they exist at all, per the header). Degrading to empty lets the guard below speak,
+# and it says "cannot run". VERIFIED by the contract test that found this: the preflight was
+# guarded and the read it guards was not.
+live="$(kubectl get ns -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' || true)"
 [ -n "$live" ] || die "the cluster returned no namespaces — refusing to report an empty audit"
 
 undeclared=()
