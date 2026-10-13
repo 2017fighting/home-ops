@@ -1,0 +1,358 @@
+{
+  "apiVersion": "v1",
+  "kind": "List",
+  "items": [
+    {
+      "apiVersion": "v1",
+      "kind": "PersistentVolumeClaim",
+      "metadata": {
+        "annotations": {
+          "fluxcd.controlplane.io/prune": "disabled",
+          "kustomize.toolkit.fluxcd.io/prune": "disabled",
+          "pv.kubernetes.io/bind-completed": "yes"
+        },
+        "creationTimestamp": "2026-08-10T16:12:11Z",
+        "finalizers": ["kubernetes.io/pvc-protection"],
+        "labels": {
+          "resourceset.fluxcd.controlplane.io/name": "hardlink-substrate",
+          "resourceset.fluxcd.controlplane.io/namespace": "flux-system"
+        },
+        "name": "media",
+        "namespace": "autosubs",
+        "resourceVersion": "84579375",
+        "uid": "333a0235-63ef-406c-9c7f-340c7b4ecc87"
+      },
+      "spec": {
+        "accessModes": ["ReadWriteMany"],
+        "resources": {
+          "requests": {
+            "storage": "1Ti"
+          }
+        },
+        "storageClassName": "",
+        "volumeMode": "Filesystem",
+        "volumeName": "media-hardlink-substrate-autosubs"
+      },
+      "status": {
+        "accessModes": ["ReadWriteMany"],
+        "capacity": {
+          "storage": "100Ti"
+        },
+        "phase": "Bound"
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "PersistentVolumeClaim",
+      "metadata": {
+        "annotations": {
+          "cnpg.io/nodeSerial": "1",
+          "cnpg.io/operatorVersion": "1.30.1",
+          "cnpg.io/pvcStatus": "ready",
+          "pv.kubernetes.io/bind-completed": "yes",
+          "pv.kubernetes.io/bound-by-controller": "yes",
+          "volume.beta.kubernetes.io/storage-provisioner": "csi.truenas.io",
+          "volume.kubernetes.io/storage-provisioner": "csi.truenas.io"
+        },
+        "creationTimestamp": "2026-07-11T13:06:43Z",
+        "finalizers": ["kubernetes.io/pvc-protection"],
+        "labels": {
+          "app.kubernetes.io/component": "database",
+          "app.kubernetes.io/managed-by": "cloudnative-pg",
+          "app.kubernetes.io/name": "postgresql",
+          "cnpg.io/cluster": "pg-cluster",
+          "cnpg.io/instanceName": "pg-cluster-1",
+          "cnpg.io/instanceRole": "primary",
+          "cnpg.io/pvcRole": "PG_DATA",
+          "role": "primary"
+        },
+        "name": "pg-cluster-1",
+        "namespace": "database",
+        "ownerReferences": [
+          {
+            "apiVersion": "postgresql.cnpg.io/v1",
+            "controller": true,
+            "kind": "Cluster",
+            "name": "pg-cluster",
+            "uid": "02f481b9-a790-4892-80e8-882abafe9ea7"
+          }
+        ],
+        "resourceVersion": "85539069",
+        "uid": "5fbaf10f-3841-4969-b9e1-d86c9316f992"
+      },
+      "spec": {
+        "accessModes": ["ReadWriteOnce"],
+        "resources": {
+          "requests": {
+            "storage": "20Gi"
+          }
+        },
+        "storageClassName": "truenas-iscsi-retain",
+        "volumeMode": "Filesystem",
+        "volumeName": "pvc-5fbaf10f-3841-4969-b9e1-d86c9316f992"
+      },
+      "status": {
+        "accessModes": ["ReadWriteOnce"],
+        "capacity": {
+          "storage": "20Gi"
+        },
+        "phase": "Bound"
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "PersistentVolumeClaim",
+      "metadata": {
+        "annotations": {
+          "pv.kubernetes.io/bind-completed": "yes",
+          "pv.kubernetes.io/bound-by-controller": "yes",
+          "volume.beta.kubernetes.io/storage-provisioner": "csi.truenas.io",
+          "volume.kubernetes.io/storage-provisioner": "csi.truenas.io"
+        },
+        "creationTimestamp": "2026-07-09T16:11:28Z",
+        "finalizers": ["kubernetes.io/pvc-protection"],
+        "labels": {
+          "app.kubernetes.io/component": "primary",
+          "app.kubernetes.io/instance": "database-redis",
+          "app.kubernetes.io/name": "valkey"
+        },
+        "name": "valkey-data-database-redis-valkey-primary-0",
+        "namespace": "database",
+        "resourceVersion": "357639",
+        "uid": "d87c8cd8-cf46-4992-bf81-d4ad0e74b0e3"
+      },
+      "spec": {
+        "accessModes": ["ReadWriteOnce"],
+        "resources": {
+          "requests": {
+            "storage": "8Gi"
+          }
+        },
+        "storageClassName": "truenas-nfs-retain",
+        "volumeMode": "Filesystem",
+        "volumeName": "pvc-d87c8cd8-cf46-4992-bf81-d4ad0e74b0e3"
+      },
+      "status": {
+        "accessModes": ["ReadWriteOnce"],
+        "capacity": {
+          "storage": "8Gi"
+        },
+        "phase": "Bound"
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "PersistentVolumeClaim",
+      "metadata": {
+        "annotations": {
+          "meta.helm.sh/release-name": "gitea",
+          "meta.helm.sh/release-namespace": "gitea",
+          "pv.kubernetes.io/bind-completed": "yes",
+          "pv.kubernetes.io/bound-by-controller": "yes",
+          "volume.beta.kubernetes.io/storage-provisioner": "csi.truenas.io",
+          "volume.kubernetes.io/storage-provisioner": "csi.truenas.io"
+        },
+        "creationTimestamp": "2026-07-11T04:22:30Z",
+        "finalizers": ["kubernetes.io/pvc-protection"],
+        "labels": {
+          "app.kubernetes.io/instance": "gitea",
+          "app.kubernetes.io/managed-by": "Helm",
+          "app.kubernetes.io/name": "gitea",
+          "helm.sh/chart": "app-template-4.2.0_1ef75c09a8b9",
+          "helm.toolkit.fluxcd.io/name": "gitea",
+          "helm.toolkit.fluxcd.io/namespace": "gitea"
+        },
+        "name": "gitea",
+        "namespace": "gitea",
+        "resourceVersion": "7881565",
+        "uid": "76d970bf-23a5-4eea-a2a4-1710b5cba53c"
+      },
+      "spec": {
+        "accessModes": ["ReadWriteOnce"],
+        "resources": {
+          "requests": {
+            "storage": "20Gi"
+          }
+        },
+        "storageClassName": "truenas-nfs-retain",
+        "volumeMode": "Filesystem",
+        "volumeName": "pvc-76d970bf-23a5-4eea-a2a4-1710b5cba53c"
+      },
+      "status": {
+        "accessModes": ["ReadWriteOnce"],
+        "capacity": {
+          "storage": "20Gi"
+        },
+        "phase": "Bound"
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "PersistentVolumeClaim",
+      "metadata": {
+        "annotations": {
+          "pv.kubernetes.io/bind-completed": "yes",
+          "pv.kubernetes.io/bound-by-controller": "yes",
+          "volume.beta.kubernetes.io/storage-provisioner": "csi.truenas.io",
+          "volume.kubernetes.io/storage-provisioner": "csi.truenas.io"
+        },
+        "creationTimestamp": "2026-07-16T11:53:33Z",
+        "finalizers": ["kubernetes.io/pvc-protection"],
+        "labels": {
+          "kustomize.toolkit.fluxcd.io/name": "hath",
+          "kustomize.toolkit.fluxcd.io/namespace": "flux-system"
+        },
+        "name": "hath-cache",
+        "namespace": "hath",
+        "resourceVersion": "5497813",
+        "uid": "1c49ea3a-1a09-45c6-920a-7cad240ac59f"
+      },
+      "spec": {
+        "accessModes": ["ReadWriteOnce"],
+        "resources": {
+          "requests": {
+            "storage": "512Gi"
+          }
+        },
+        "storageClassName": "truenas-nfs-retain",
+        "volumeMode": "Filesystem",
+        "volumeName": "pvc-1c49ea3a-1a09-45c6-920a-7cad240ac59f"
+      },
+      "status": {
+        "accessModes": ["ReadWriteOnce"],
+        "capacity": {
+          "storage": "512Gi"
+        },
+        "phase": "Bound"
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "PersistentVolumeClaim",
+      "metadata": {
+        "annotations": {
+          "pv.kubernetes.io/bind-completed": "yes",
+          "pv.kubernetes.io/bound-by-controller": "yes",
+          "volume.beta.kubernetes.io/storage-provisioner": "csi.truenas.io",
+          "volume.kubernetes.io/storage-provisioner": "csi.truenas.io"
+        },
+        "creationTimestamp": "2026-07-22T14:38:28Z",
+        "finalizers": ["kubernetes.io/pvc-protection"],
+        "labels": {
+          "app.kubernetes.io/component": "monitoring",
+          "app.kubernetes.io/instance": "victoria-metrics-k8s-stack",
+          "app.kubernetes.io/name": "vmalertmanager",
+          "managed-by": "vm-operator"
+        },
+        "name": "vmalertmanager-victoria-metrics-k8s-stack-db-vmalertmanager-victoria-metrics-k8s-stack-0",
+        "namespace": "monitoring",
+        "resourceVersion": "10659312",
+        "uid": "89fe3189-bf27-4c84-a19a-80efb9e3486b"
+      },
+      "spec": {
+        "accessModes": ["ReadWriteOnce"],
+        "resources": {
+          "requests": {
+            "storage": "2Gi"
+          }
+        },
+        "storageClassName": "truenas-iscsi-retain",
+        "volumeMode": "Filesystem",
+        "volumeName": "pvc-89fe3189-bf27-4c84-a19a-80efb9e3486b"
+      },
+      "status": {
+        "accessModes": ["ReadWriteOnce"],
+        "capacity": {
+          "storage": "2Gi"
+        },
+        "phase": "Bound"
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "PersistentVolumeClaim",
+      "metadata": {
+        "annotations": {
+          "pv.kubernetes.io/bind-completed": "yes",
+          "pv.kubernetes.io/bound-by-controller": "yes",
+          "volume.beta.kubernetes.io/storage-provisioner": "csi.truenas.io",
+          "volume.kubernetes.io/storage-provisioner": "csi.truenas.io"
+        },
+        "creationTimestamp": "2026-07-15T16:10:14Z",
+        "finalizers": ["kubernetes.io/pvc-protection"],
+        "labels": {
+          "app.kubernetes.io/component": "monitoring",
+          "app.kubernetes.io/instance": "victoria-metrics-k8s-stack",
+          "app.kubernetes.io/name": "vmsingle",
+          "managed-by": "vm-operator"
+        },
+        "name": "vmsingle-victoria-metrics-k8s-stack",
+        "namespace": "monitoring",
+        "ownerReferences": [
+          {
+            "apiVersion": "operator.victoriametrics.com/v1beta1",
+            "blockOwnerDeletion": true,
+            "controller": true,
+            "kind": "VMSingle",
+            "name": "victoria-metrics-k8s-stack",
+            "uid": "e8c27028-66d5-4f53-bd3d-7540d13c2e26"
+          }
+        ],
+        "resourceVersion": "4785452",
+        "uid": "762c6add-0643-475b-a371-39fbda0be4bf"
+      },
+      "spec": {
+        "accessModes": ["ReadWriteOnce"],
+        "resources": {
+          "requests": {
+            "storage": "20Gi"
+          }
+        },
+        "storageClassName": "truenas-iscsi-retain",
+        "volumeMode": "Filesystem",
+        "volumeName": "pvc-762c6add-0643-475b-a371-39fbda0be4bf"
+      },
+      "status": {
+        "accessModes": ["ReadWriteOnce"],
+        "capacity": {
+          "storage": "20Gi"
+        },
+        "phase": "Bound"
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "PersistentVolumeClaim",
+      "metadata": {
+        "annotations": {
+          "kubectl.kubernetes.io/last-applied-configuration": "{\"apiVersion\":\"v1\",\"kind\":\"PersistentVolumeClaim\",\"metadata\":{\"annotations\":{},\"name\":\"openlist-old-data\",\"namespace\":\"openlist\"},\"spec\":{\"accessModes\":[\"ReadWriteOnce\"],\"resources\":{\"requests\":{\"storage\":\"1Gi\"}},\"storageClassName\":\"truenas-nfs-retain\",\"volumeName\":\"pvc-b68281cb-65b7-4bbc-aa37-77d5851c8ed6\"}}\n",
+          "pv.kubernetes.io/bind-completed": "yes"
+        },
+        "creationTimestamp": "2026-07-15T17:22:37Z",
+        "finalizers": ["kubernetes.io/pvc-protection"],
+        "name": "openlist-old-data",
+        "namespace": "openlist",
+        "resourceVersion": "4832402",
+        "uid": "b1ea435f-6a4f-4b76-9159-e544589ee129"
+      },
+      "spec": {
+        "accessModes": ["ReadWriteOnce"],
+        "resources": {
+          "requests": {
+            "storage": "1Gi"
+          }
+        },
+        "storageClassName": "truenas-nfs-retain",
+        "volumeMode": "Filesystem",
+        "volumeName": "pvc-b68281cb-65b7-4bbc-aa37-77d5851c8ed6"
+      },
+      "status": {
+        "accessModes": ["ReadWriteOnce"],
+        "capacity": {
+          "storage": "1Gi"
+        },
+        "phase": "Bound"
+      }
+    }
+  ]
+}

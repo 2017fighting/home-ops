@@ -9,6 +9,13 @@
 # ResourceSet templates (clusters/home/*.yaml) are rendered too — see the
 # "ResourceSet render" section below for why kustomize cannot cover them.
 #
+# The cluster-side audits' CLI contracts (scripts/tests/test_audits.py) run here too.
+# They belong in this offline pass *because* kubectl is stubbed: the audits' exit codes,
+# their single OK line on stdout and what a finding says are all observable without a
+# cluster, and every regression this family has had was in exactly that surface (see
+# that file's header). What they cannot check is anything about the live cluster — that
+# is what `mise run ns-audit|pv-audit|va-audit|pvc-audit` are for.
+#
 # Speed (2026-09-09): the original serial per-dir loop took ~50s. Two fixes:
 #   1. Schema sources. kubeconform's built-in 'default' alias points at
 #      kubernetesjsonschema.dev, which is dead — every schema lookup paid a
@@ -278,6 +285,12 @@ fi
 
 uv run --script scripts/lint.py
 
+# The cluster-side audits' CLI contracts, against a stubbed kubectl — offline by
+# construction (see this script's header, and scripts/tests/test_audits.py).
+if ! uv run --quiet --script scripts/tests/test_audits.py; then
+    fails=$((fails + 1))
+fi
+
 # The lancache zone list is a regenerated artifact (ADR-0005) and is scoped to
 # the services this cache actually serves (Steam — see ENABLED_SERVICES in the
 # script), so it can silently fall behind uklans/cache-domains — which it did for
@@ -288,7 +301,12 @@ if ! python3 scripts/lancache-zones.py; then
 fi
 
 if [ "$fails" -ne 0 ]; then
-    echo "VALIDATE: $fails build root(s) failed to render or conform" >&2
+    # "check(s)", not "build root(s)": the counter carries the lancache zone list and the
+    # audit contract tests as well as render/conform failures, so the old wording
+    # under-reported which kind of failure a reader was looking at. (lint.py is NOT in
+    # the counter — it runs bare under `set -e`, so its failure exits with lint's own
+    # status and the counter is never reached.)
+    echo "VALIDATE: $fails check(s) failed" >&2
     exit 1
 fi
-echo "VALIDATE: all kustomizations render + conform, consistency lint green"
+echo "VALIDATE: all kustomizations render + conform, consistency lint green, audit contracts hold"

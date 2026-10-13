@@ -131,3 +131,65 @@ mode this whole ADR is about, reproduced by the work that found it.
   `namespace` step) and the audit sees the row. Removing an app is where this class comes from, and
   the removal runbook in the app-registry guidance is the place to point at this ADR — the
   namespace survives by design (it is prune-protected), so the removal is what has to clean up.
+
+## Amendment (2026-10-13): two more members, and the claims invariant
+
+The class this ADR names did not stop at namespaces and volumes. Two more objects turned out to be
+invisible the same way, and each is now a sibling sharing the family's contract: exit 0 clean /
+1 found / 2 cannot run, stdout carrying only the OK line, and a report that never deletes. The
+`KEEP` escape hatch is per-script, and belongs where a human judgement can legitimately outweigh
+the finding — a volume someone decided to keep, a claim someone decided to keep. `va-audit.py`
+deliberately has none: an attachment left behind is never something to preserve, so there is no
+judgement for it to record. That is the distinction, not an oversight:
+
+- **`scripts/va-audit.py` (#84) — VolumeAttachments.** `pv-audit` cannot see them for two separate
+  reasons: it steps over claimed volumes by design, and an attachment is not a volume at all. It
+  looks for one stuck mid-detach (a `deletionTimestamp` its finalizer is not progressing past) and
+  one whose `persistentVolumeName` no longer exists while it is *not* terminating — the "not
+  terminating" guard is what keeps the ordinary teardown path, PV deleted first and attachment
+  released moments later, from firing on every volume removal. Two had been stuck since
+  2026-07-14/15; the attacher logged `failed to detach: persistentvolume not found` about ten times
+  per object per 20 minutes, which is how they went unnoticed for three months, and
+  `kubectl delete volumeattachment` (the obvious remedy) hangs on them, so the finding prints the
+  finalizer removal instead.
+- **`scripts/pvc-audit.py` (#85) — PersistentVolumeClaims.** This is the side `pv-audit` skips by
+  construction (`if phase == "Bound": continue  # in use by a claim; not this audit's business`).
+  **The invariant is not "is this name declared in a manifest", and that is the substance of this
+  amendment.** Claim names come from four generators — PVC documents, ResourceSet rows, HelmRelease
+  `persistence` blocks (where the *chart* picks the name), and operator/StatefulSet templates — so a
+  name-matching audit would have to model three charts' and several operators' naming rules, and
+  would report all of them the day a rule changed. Instead it asks what this ADR already asks of
+  namespaces: does the live object carry evidence of a declaring source? Accepted: a Flux inventory
+  label (suffix-matched against `*.fluxcd.{io,controlplane.io}/name`, because three families already
+  exist and enumerating them is how the fourth slips through), an `ownerReferences` entry, or a live
+  StatefulSet's `volumeClaimTemplates`. Deliberately not caught, so nobody mistakes it for more: a
+  claim Flux applied and then stopped managing keeps its label, and a hand-made StatefulSet
+  legitimises the claims it owns.
+
+**The Consequence above — "only when someone runs it" — is now half-addressed.** The audits' CLI
+contracts run offline in `scripts/validate.sh`, against a stubbed `kubectl` (`scripts/tests/`). That
+scope is deliberate: exit codes, the single OK line, and what a finding says are exactly where every
+regression in this family has been (pv-audit's `safe_load`/`safe_load_all` swallowing a declaration
+set, ns-audit's failed inspection reading as a detection, pv-audit refusing an empty read). What it
+cannot cover is the cluster, which is still what `mise run ns-audit|pv-audit|va-audit|pvc-audit` is
+for. The claim audit's first live run reported exactly one claim and no false positives across the
+other 47 — and that one was resolved the same day (the table below records what was inside it).
+
+First live findings, recorded with their handles for the reason the tables above give — `Retain`
+means the dataset survives the object, and the PV is the only thing naming it:
+
+| claim | state | volumeHandle |
+|---|---|---|
+| `openlist/openlist-old-data` | removed 2026-10-13, after being inspected read-only first: a **pre-migration data directory**, not debris — `config.json` (it holds a `jwt_secret`, so it was inspected by key only), a 72 KB SQLite `data.db`, `local/cc-switch-sync/v2`, logs | `nova/k8s/pvc-b68281cb-65b7-4bbc-aa37-77d5851c8ed6` |
+| `default/storage-test` | removed 2026-10-13; contents were one 19-byte `probe` file from an earlier smoke test | `nova/k8s/pvc-92e585f0-b486-434b-b307-9f56f0d989bb` |
+
+Both were counted by `pv-audit` among "in use" — they were `Bound`, so it stepped over them — which
+is precisely why this audit had to exist for the count to mean anything. Removing the first took the
+count from 48 to 47.
+
+The `openlist` one is worth keeping as the worked example of the contract, because it is the case
+where the audit had to *not* act: it was reported for a while with nothing touching it, and the
+inspection that decided the outcome found a real database where a simpler assumption would have
+said "unused claim, delete it". The report-only rule and the inspection-before-deletion habit are
+what kept a one-way door from being opened on a guess — and the deletion, once a human had seen what
+was inside, is what turned `mise run pvc-audit` green again.
