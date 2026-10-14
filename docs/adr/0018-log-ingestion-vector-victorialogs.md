@@ -1,11 +1,12 @@
 # Logs are one ingestion path (Vector) into a single-replica VictoriaLogs
 
-Status: Accepted (2026-10-13). **Amended 2026-10-14**, twice: first when the OpenWrt phase turned out to carry a
+Status: Accepted (2026-10-13). **Amended 2026-10-14**, three times: first when the OpenWrt phase turned out to carry a
 second source — the router's proxy stack, whose row and query contract are below — then when that source's first
 measurement window settled the filtering and alerting questions this ADR had left open (the measured section at the
-end carries the numbers and both decisions). It records the third observability leg (CONTEXT.md **Logs**) together
-with the **contract the deferred phases execute** — the Kubernetes path lands now, the OpenWrt and Talos sources ride
-later — so that those phases are *executed* rather than redesigned.
+end carries the numbers and both decisions), and finally when the silence watch that measurement pointed at was built
+(#107 — the mechanism, and the threshold it inherited from the numbers, close this record). It records the third
+observability leg (CONTEXT.md **Logs**) together with the **contract the deferred phases execute** — the Kubernetes
+path lands now, the OpenWrt and Talos sources ride later — so that those phases are *executed* rather than redesigned.
 
 This repo could answer *whether* something is up (**Status monitoring**) and *why* it is slow (**Metrics**), but not
 *what was actually said at the time*. Pod logs lived only in `kubectl logs`, which is to say only while the pod that
@@ -251,3 +252,29 @@ What *is* worth waking someone for is the condition the measurement found nothin
 forwarder has no `respawn`, the restart edge above dropped six lines with nothing to show for it, and from the
 cluster "the router is quiet" and "the router's log path is dead" are the same observation. That is not log-content
 alerting, so it is filed as its own ticket (#107) rather than folded in here.
+
+### The silence watch, and the mechanism it landed on
+
+#107 was that paragraph's follow-up, and it is built: `VMRule/router-log-freshness` fires when
+`source_stream:openwrt` has carried no line for 10 minutes. Three things about it belong in this record rather than
+only in the rule's own header, because they are decisions about the ingestion path and not about one rule:
+
+- **The threshold is measured, and it is the measurement's number.** Over the 18 hours ending 2026-10-14T07:23Z the
+  stream carried 38,977 lines (~33/min) and the longest gap between two consecutive lines was **14 seconds** (median
+  gap: under a second). Ten minutes is therefore ~43× the worst gap the healthy stream has ever shown, and it sits
+  comfortably inside the ring's ~3.2-hour wrap — which is the property that matters, because a gap noticed while the
+  ring still holds it is a gap whose evidence can still be read back.
+- **The mechanism is vmalert's VictoriaLogs datasource, not a CronJob probe.** #107 offered both shapes. vmalert
+  v1.147.0 — the version this chart pins — evaluates `type: vlogs` groups, whose `expr` is LogsQL and which fire when
+  the query returns a row; and the internal VMAuth this ADR already had the chart render for the *store*
+  (`/select/logsql/.*` → VLSingle, everything else → VMSingle) turns out to be, path for path, the routing
+  VictoriaMetrics documents for one vmalert serving both datasources at once. The watch therefore costs one VMRule:
+  no new component, image, script or metric — and, unlike a probe, nothing new to keep alive, which matters here
+  precisely because the failure this watch exists to catch is a silent death of exactly that kind.
+- **It covers the whole path by construction, which is the point of a freshness rule.** The expr reads the store, so
+  the ring, the forwarder, the intake, the aggregator and the store are one signal, and the alert deliberately does
+  not name which hop died. The forwarder's missing `respawn` is still not fixed — that is a router-side init change
+  in another repository, so recovery stays manual (`/etc/init.d/log restart` on the router) and this ticket is only
+  that the operator *learns* it fired. The alert was proven that way end to end: the forwarder was killed on the
+  router, the last line in the store was 07:27:12Z, the alert went active at 07:38:00Z and was mailed at 07:38:54Z,
+  and after `/etc/init.d/log restart` a line landed at 07:40:17Z and the alert cleared by itself at 07:41:54Z.

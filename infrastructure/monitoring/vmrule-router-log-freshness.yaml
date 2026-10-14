@@ -1,0 +1,100 @@
+---
+# The router's log path, watched for SILENCE (ADR-0018's measurement; #107).
+#
+# WHY SILENCE IS THE ONLY CONDITION FROM THIS SOURCE WORTH WAKING SOMEONE FOR.
+# ADR-0018 measured the router's stream and decided against log-content alerting:
+# the one recurring error line repeats every few minutes for as long as the origin
+# is broken while the proxy keeps serving from its cached node list, so a line
+# match would page continuously for a non-outage. The measurement's other finding
+# is the condition nothing watches — the opposite one. The router's remote
+# forwarder is a procd instance in /etc/init.d/log (`logread -f -h … -r …`) that
+# carries NO `respawn`, unlike the `logd` instance beside it (verified on the
+# router: `start_service_daemon` sets `procd_set_param respawn`, `start_service_remote`
+# does not), so it can die and take the whole source with it while nothing says so.
+# From the cluster, "the router has nothing to say" and "the router's log path is
+# dead" are the same observation; this rule is what makes them different ones.
+#
+# IT COVERS THE WHOLE PATH AT ONCE, deliberately. The expr reads the STORE
+# (source_stream:openwrt in VictoriaLogs), so the router's ring buffer, the remote
+# forwarder, the Log Intake, the aggregator and the store all sit inside a single
+# signal. That is the property a freshness rule has and a per-hop check does not:
+# it does not need to know which hop died, and it is the only instrument that can
+# catch a failure at a hop nothing else watches.
+#
+# THE THRESHOLD IS MEASURED, NOT CHOSEN. Over the 18h ending 2026-10-14T07:23Z the
+# stream carried 38,977 lines (~33 lines/min) and the LARGEST GAP BETWEEN TWO
+# CONSECUTIVE LINES WAS 14 SECONDS (median gap: under a second). So 10 minutes is
+# ~43x the worst gap the healthy stream has ever shown — 330 lines of missing
+# traffic, comfortably outside normal variation rather than a guess. 10m and not an
+# hour because of the ring: at the measured 5.5 KB/min it wraps in ~3.2h, so a gap
+# caught at 10m still has its evidence in the ring to read back once the forwarder
+# is restarted, whereas a gap caught later may not.
+#
+# MECHANISM: vmalert's own VictoriaLogs datasource — the ticket's second shape —
+# rather than a CronJob probe pushing a freshness metric. vmalert v1.147.0 (the
+# version the monitoring chart pins) evaluates groups with `type: vlogs`, whose expr
+# is LogsQL and which fire when the query returns a row; and the chart ALREADY
+# renders the internal VMAuth that routes /select/logsql/.* to VLSingle and
+# everything else to VMSingle — the exact routing VictoriaMetrics' own "one vmalert
+# for both datasources" recipe prescribes, down to the url_map. So the cost is one
+# VMRule: no new component, no new image, no probe script, no metric to push, and
+# nothing new to keep alive. A CronJob probe would have needed supervision of its
+# own, which is the very failure class this ticket is about.
+#
+# VERIFIED LIVE, per repo convention (the mechanism is learned from the cluster,
+# not from docs). Two checks, both against the running stack:
+#   1. THE MECHANISM. A probe group with type: vlogs evaluated with
+#      datasourceType=vlogs, lastSamples=1, state=firing, value=341 — the LogsQL
+#      expr reached VLSingle through VMAuth and its result became an alert.
+#   2. THE WHOLE PATH. The forwarder was killed on the router (PID 1293,
+#      `/sbin/logread -f -h ImmortalWrt -r logs.example.com 6001 -u`); it has no
+#      respawn, so it stayed dead. The last line in the store was 07:27:12Z, this
+#      alert went active at 07:38:00Z (10m48s of silence — the threshold plus one
+#      evaluation interval, i.e. no `for:` in the way) and the Mail Relay logged
+#      the notification at 07:38:54Z. `/etc/init.d/log restart` on the router put a
+#      line back in the store at 07:40:17Z and the alert cleared by itself at
+#      07:41:54Z, with no intervention. The store's own per-minute counts across the
+#      window read 16, then zero for eleven minutes, then 2 — the gap this alert is
+#      about, still in the ring to be read back, which is the reason the threshold
+#      is 10m and not an hour.
+#
+# THE QUERY INVERTS THE USUAL SHAPE. vmalert fires when the expr returns a row, so
+# the expr has to return a row when there are NO logs: `count()` over the window,
+# then `filter n:0` keeps it only while the window is empty. `count()` is what makes
+# this expressible at all — unlike `stats max(_time)`, which returns NO row when
+# nothing matches (verified against the store), `count()` always returns one, with
+# n=0. A missing row would be indistinguishable from a failed evaluation, which
+# vmalert treats as a rule error rather than as a firing condition.
+#
+# NO `for:`. The 10m window IS the debounce: the healthy stream's worst gap is 14s,
+# so the condition cannot be true for a blip, and a `for:` on top would only push
+# the first notification past the threshold the measurement justified.
+#
+# OUT OF SCOPE, stated rather than implied: the forwarder's missing supervision is
+# a router-side init change in another repository, so recovery is a manual restart
+# and this rule is only that the operator LEARNS it fired. A dead vmalert would
+# silence every rule in the stack, not just this one, and is not covered here.
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMRule
+metadata:
+  name: router-log-freshness
+  namespace: monitoring
+spec:
+  groups:
+    - name: router-log-freshness
+      # Load-bearing, and not silently forgettable: the operator's admission
+      # webhook parses every rule against its group's type, so dropping this line
+      # makes the VMRule un-appliable (verified — `validation failed for VMRule:
+      # invalid expression … bad MetricsQL expr … cannot recognize "| count() as n
+      # | filter n:0"`) rather than letting a LogsQL expr reach vmalert as PromQL.
+      type: vlogs
+      rules:
+        - alert: RouterLogStreamSilent
+          expr: "source_stream:openwrt AND _time:10m | count() as n | filter n:0"
+
+          labels:
+            severity: warning
+          annotations:
+            summary: "No line from the router has reached the log store in 10m"
+            description: >-
+              The router's log stream (source_stream=openwrt) has been empty for 10 minutes. The measured rate is ~33 lines/min with a worst observed gap of 14s, so this is silence rather than a quiet moment. The rule reads the STORE, so the break is somewhere on the whole path and it deliberately does not guess where: the router's logd ring buffer, the remote syslog forwarder in /etc/init.d/log (the procd instance with no respawn, ADR-0018), the Log Intake, the aggregator, or the store itself. The ring holds ~3.2h at the measured rate, so the gap is still readable if this is acted on soon. Recovery is a manual restart of the router's log service (`/etc/init.d/log restart` on 192.168.9.1); the alert clears by itself on the next line that lands.
