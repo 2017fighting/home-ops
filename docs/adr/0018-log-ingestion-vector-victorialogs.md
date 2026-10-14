@@ -1,9 +1,11 @@
 # Logs are one ingestion path (Vector) into a single-replica VictoriaLogs
 
-Status: Accepted (2026-10-13); amended (2026-10-14) when the OpenWrt phase turned out to carry a second source — the
-router's proxy stack, whose row and query contract are below. It records the third observability leg (CONTEXT.md
-**Logs**) together with the **contract the deferred phases execute** — the Kubernetes path lands now, the OpenWrt and
-Talos sources ride later — so that those phases are *executed* rather than redesigned.
+Status: Accepted (2026-10-13). **Amended 2026-10-14**, twice: first when the OpenWrt phase turned out to carry a
+second source — the router's proxy stack, whose row and query contract are below — then when that source's first
+measurement window settled the filtering and alerting questions this ADR had left open (the measured section at the
+end carries the numbers and both decisions). It records the third observability leg (CONTEXT.md **Logs**) together
+with the **contract the deferred phases execute** — the Kubernetes path lands now, the OpenWrt and Talos sources ride
+later — so that those phases are *executed* rather than redesigned.
 
 This repo could answer *whether* something is up (**Status monitoring**) and *why* it is slow (**Metrics**), but not
 *what was actually said at the time*. Pod logs lived only in `kubectl logs`, which is to say only while the pod that
@@ -57,7 +59,8 @@ The decision is one ingestion path and a deliberately non-HA store:
   VMRules, and — because a VM *and* a VL read endpoint now both exist — rewires vmalert's datasource through an
   internal VMAuth the chart renders for exactly that purpose. The health alerting that arrives this way is about the
   *store* (memory, ingestion errors); it is not log-content alerting, which stays out of scope until a specific log
-  line is worth waking someone for.
+  line is worth waking someone for — the measurement at the end answers that question with *no*, and with the silence
+  watch the answer implies (#107).
 - **Losing logs is an accepted outcome**, and the two bounds are deliberate: the agent's 1GiB disk buffer covers a
   store or aggregator restart, and the store itself is one replica whose PVC carries `reclaimPolicy: Retain` — so
   deleting the PVC does **not** clean up; the ZVOL outlives it on TrueNAS. Logs are not a **Recovery point** (ADR-0013)
@@ -120,7 +123,9 @@ Two things about it are recorded here so a future reader does not have to redisc
   `/etc/init.d/log` (`logread -f -h <hostname> -r <log_ip> <port>`) which, unlike the `logd` instance beside it,
   carries **no `respawn`** — the OpenWrt "remote logging stops after reboot" class of silent death. A supervised
   follower does not help: it hands lines to a syslog ring whose remote subscriber may already be gone. This is
-  recorded, not fixed here; watching the pipeline for silence is separate work.
+  recorded, not fixed here; watching the ingestion path for silence is separate work, and once the measurement at the
+  end showed silence is the *only* condition from this source worth waking someone for, it became its own ticket
+  (#107).
 
 The query that proves the source landed — LogsQL, in Grafana or against the store's `/select/logsql/query`
 (`source_stream:openwrt` is the same stream the router's own syslog lands in, so the two can be queried together):
@@ -135,3 +140,114 @@ Both files at once, and the level filter that the absent severity mapping leaves
 source_stream:openwrt AND app:in(nikki-core,nikki-app) | stats by (app) count() as n
 source_stream:openwrt AND app:nikki-core | extract "level=<lvl> " | filter lvl:error
 ```
+
+## The measurement: the volume, the loss, the churn, and the two questions they settle
+
+The proxy source's row above deferred two questions — whether the router should filter or cap its own log volume, and
+whether any of its lines is worth waking someone for — and deferred them *to a measurement* rather than to taste,
+because both candidates were close enough that preference would have decided them. This is that measurement, and the
+two answers.
+
+**The window.** Mirroring was switched on at 2026-10-14T01:20Z. The proxy source's own numbers come from the 4.5
+hours that followed; the router's syslog stream as a whole (the same intake, the same `source_stream`) is quoted over
+the 22 hours 2026-10-13T08:00Z–2026-10-14T06:00Z, which is the window with a full day's traffic in it.
+
+**Lines per day per `app`.** The router's stream carried 43,424 lines in those 22 hours — ~47,400/day (the two
+`nikki` rows only exist for the last 4.5 of those hours, which is why their per-day column says "see below"):
+
+| `app` | lines in the window | per day | what it is |
+|---|---|---|---|
+| `tailscaled` | 34,167 | ~37,300 | 78% of the stream |
+| `frpc` | 7,458 | ~8,100 | the tunnel's own chatter |
+| `dropbear` | 548 | ~600 | ssh sessions |
+| `hook` | 477 | — | one burst: the 00:00-local `acme renew` |
+| `nikki-app` | 309 | see below | the proxy package's lifecycle log |
+| `crond` | 276 | ~300 | |
+| `nikki-core` | 77 | see below | the proxy core's own log |
+| probe/selftest tags | 98 | — | #102/#103's own verification lines, not traffic |
+
+`tailscaled`'s ~37k/day is not traffic either: ~90% of it is `magicsock … removing route` for a single peer plus the
+rate-limiter notices that follow each one.
+
+The two proxy apps need their own denominator, because they only exist inside the 4.5-hour window and are
+restart-driven rather than traffic-driven: six core starts and five app starts in it, three of them inside the
+#102/#103 test session, and 65 of the core's 75 timestamped lines and 128 of the app's 144 unique ones fall within 90
+seconds of a start — ~11 core lines and ~26 app lines per start that reach the store. Deduplicated by (own timestamp,
+text) the app log is 144
+unique lines, still inflated by the follower's `tail -F -n 30` replay, which re-sends the previous 30 lines on every
+start (60 duplicate lines in the window: the price of making sure the startup block lands at all, since the follower
+attaches after the app has already written it). Outside those start blocks the core produced **7** lines in the whole
+window, every one the same shape — `[Provider] 自建香港 pull error: 530`, a subscription refresh failing against a
+self-hosted origin and retrying on a growing backoff — and the app log 16, fourteen of them a single pre-start block
+(a start attempt that never reached its `[App] Start.` line) and two of them test artifacts.
+
+So the package's own steady cost is one scheduled restart a day, ~37 lines. That steady figure is not the one that
+matters, though: this source's volume is **incident-driven**. #101 measured the same core log at ~2,500 lines/day over
+two days, 3,397 of them failures dialing a single endpoint. A quiet day is ~40 lines; a bad one is thousands. Against
+~47,400/day for the router stream and ~3.2M/day for the store as a whole, the proxy source is **under 0.1% of the
+store's ingest even on the two days #101 counted**.
+
+Its window is also the short one, which is worth stating plainly: a longer one would move these absolute figures
+without moving the conclusion, because the decisions below turn on orders of magnitude, not on the second digit.
+
+**Loss.** Three checks, each with ground truth rather than a sample:
+
+- The router's own ring buffer was dumped and diffed against the store over the ~113 minutes the ring holds (4,009
+  ring lines against 4,003 stored). The only ring-only lines are six, all in the first second after the log service
+  was restarted, one of them `logread`'s own `Failed to send log data … via udp`. Steady-state loss over that window:
+  **zero**.
+- A 200-line burst pushed through the router's syslog in one go: 200/200 arrived.
+- One line a minute for 45 minutes, logged on the router and counted in the store: 45/45 arrived.
+
+So the loss this source actually has is not transport loss but a **restart edge** — the ~1 second in which the
+forwarder is reconnecting, costing a handful of lines and invisible to anyone not diffing the ring. That edge is
+exactly what a silence watch would see, which is why the alerting answer below points at one.
+
+One design gap looks like loss and is not: the core follower uses `tail -F -n 0`, so the core's config-test block
+(~5 lines, written before the follower attaches) is never mirrored. The startup story is carried by the *app* log
+instead, which is why that follower uses `-n 30`; the split is deliberate.
+
+**Ring churn.** `log_size` is 1024 KiB. Measured ingress is 55,039 bytes / 10 min — ~5.5 KB/min, ~355 lines / 10 min
+— so the 1 MiB ring **wraps every ~3.2 hours**. The forwarder keeps up with the ring rather than falling behind it
+(no loss across the window above; a 200-line burst arrived whole; and a line logged on the router is queryable in the
+store 1.5–3 s later, measured over three markers), so a wrap only matters if it stalls — and that 3.2-hour interval
+is the window in which a stalled forwarder is still fully recoverable. The ring's ingress (~51k lines/day) agrees with
+the store's 47.4k/day to within the difference between a daytime sample and a 22-hour window.
+
+**Retention.** The store keeps 14 days on a 25 GiB volume and is nowhere near either bound. It holds 4,125,563 rows
+over the full 14 days in ~119 MB on disk (~29 bytes/row after compression) — but that history is not a rate: pod logs
+only started flowing on 2026-10-13, and the thirteen days before it averaged 31k–122k rows/day against the last day's
+~3.2M. The rate the bound is measured against is therefore the current one, and it projects to ~1.3 GB over 14 days —
+about 5% of the volume. The router's whole stream is ~1.5% of those rows and the proxy source under 0.1%. Nothing
+here threatens retention, and pod logs would reach the 14-day bound long before the router's.
+
+### Decision: no router-side filter, and no volume cap
+
+The numbers make this one-sided. Capping the proxy source would save ~40 lines on a quiet day and a few thousand on
+an incident day, out of ~3.2M: nothing measurable in the store, and nothing at all at the ring, which is the only
+place the router's volume has a real cost.
+
+It would also destroy the thing the ingestion path exists for. #101's evidence was 3,397 failures dialing one endpoint
+and 164 fallback-group events inside two days — for this source the *volume is the signal*, and a filter that keeps
+the stream comfortable keeps it comfortable precisely during the incident it was built to record.
+
+The number to watch instead is the ring's wrap interval, because that is the router-side budget that can actually run
+out. At the measured 5.5 KB/min it is ~3.2 hours. **Tripwire:** if a source ever pushes it below ~1 hour — a
+threshold chosen so a stalled forwarder still has an hour of slack before the ring eats the evidence, not a measured
+boundary — cap *that* source (`tailscaled` is 78% of the stream and the obvious candidate), never the proxy logs.
+Nothing else here justifies a cap.
+
+### Decision: no log-content alert
+
+The bar this ADR set is "a specific log line is worth waking someone for". Measured against it, the only recurring
+error line in the window is `[Provider] 自建香港 pull error: 530` (17 occurrences, plus five of its startup sibling
+`initial proxy provider … error: 530`), and it fails the bar for a reason worth writing down: the proxy keeps working
+from its cached node list, so the line is not an outage — and because it repeats every few minutes for as long as the
+origin is broken, a line-match alert on it would page continuously for a non-outage, which is the opposite of what
+the bar asks for. If that condition is ever wanted, the right instrument is a staleness threshold ("no successful
+provider refresh in N hours"), which is metric-shaped, not a line match. It is not built here.
+
+What *is* worth waking someone for is the condition the measurement found nothing watching: **silence**. The
+forwarder has no `respawn`, the restart edge above dropped six lines with nothing to show for it, and from the
+cluster "the router is quiet" and "the router's log path is dead" are the same observation. That is not log-content
+alerting, so it is filed as its own ticket (#107) rather than folded in here.
