@@ -1,8 +1,9 @@
 # Logs are one ingestion path (Vector) into a single-replica VictoriaLogs
 
-Status: Accepted (2026-10-13). It records the third observability leg (CONTEXT.md **Logs**) together with the
-**contract the deferred phases execute** — the Kubernetes path lands now, the OpenWrt and Talos sources ride later —
-so that those phases are *executed* rather than redesigned.
+Status: Accepted (2026-10-13); amended (2026-10-14) when the OpenWrt phase turned out to carry a second source — the
+router's proxy stack, whose row and query contract are below. It records the third observability leg (CONTEXT.md
+**Logs**) together with the **contract the deferred phases execute** — the Kubernetes path lands now, the OpenWrt and
+Talos sources ride later — so that those phases are *executed* rather than redesigned.
 
 This repo could answer *whether* something is up (**Status monitoring**) and *why* it is slow (**Metrics**), but not
 *what was actually said at the time*. Pod logs lived only in `kubectl logs`, which is to say only while the pod that
@@ -81,9 +82,56 @@ Recorded now because each row was decided now; the mechanism column is the part 
 | phase | source | mechanism | why then, not now |
 |---|---|---|---|
 | **next: OpenWrt** | router `logd` syslog | `log_ip` → `logs.example.com`, `log_port` `6001`, `log_proto` udp or tcp (the intake listens on both) | a router change is manual and out-of-band, which is why the receiving side was finished first; `scripts/wizard-openwrt-log-intake.sh` walks it — pre-check, apply, prove the line landed, and how to undo |
+| **next: OpenWrt proxy stack** | the `nikki` package's core log and app log (`/var/log/nikki/{app,core}.log`) | `log.mirror_to_syslog` (default off) runs two supervised `tail -F` followers that hand lines to the router's syslog under tags `nikki-core` / `nikki-app`; the router's remote syslog forwarder carries them in on the row above's channel — same intake, same field model | the router's syslog needed no code; this source needed a package change and a release through the feed, and it was found missing only after a proxy/DNS incident had nothing left to read back |
 | **later: Talos service logs** | `machined`, kubelet, etcd, containerd | `machine.logging.destinations` (`json_lines` over UDP) → Log Intake, port `6003` | applies via `apply-config`, but it is a Talos machine-config change and deserves its own window |
 | **later: Talos kernel logs** | `kmsg` | `talos.logging.kernel` in `machine.install.extraKernelArgs` → Log Intake, port `6002` | Talos documents that kernel command-line changes take effect **only on an upgrade**, not on `apply-config` — so this rides the already-planned Talos/Kubernetes upgrade that CNPG's ImageVolume extension and `truenas-csi` are also waiting on, and costs nothing extra there |
 
 The Talos rows also fix an expectation: both destinations carry `msg`, `talos-level`, `talos-service` and `talos-time`,
 so the aggregator normalizes Talos streams onto the same `msg` / `node` / `source_stream` shape as the Kubernetes
 streams. Cross-source querying is the reason the aggregator exists at all.
+
+## The second OpenWrt source: the router's proxy stack
+
+The OpenWrt row above is the router's *syslog*, which is not everything the machine has to say. The proxy stack
+(`nikki`) writes its lifecycle log and the proxy core's own log to two files under `/var/log` — on tmpfs, with a
+scheduled in-place clear at 1 MB that at the measured rate erases each about every two days. Those files were the one
+source on the router the syslog could not carry, and the 2026-09-11 host-DNS incident is why that mattered: the
+evidence that would have explained a 68-minute `ContainerCreating` was in exactly this file, and by the time anyone
+looked it was gone.
+
+So the package gained one opt-in switch — `log.mirror_to_syslog`, **default off**, in its own log view, and recorded
+as an ADR in that repository. With it on, two supervised followers read the files by name (so the in-place clear does
+not end them) and hand each new line to the router's syslog under a distinct tag, `nikki-core` and `nikki-app`; the
+router's existing remote forwarder carries them here. The followers read files rather than sitting in the proxy's
+stdout path, deliberately: an inline pipe would let a dead syslog writer kill a Go program with SIGPIPE, turning a log
+shipper's failure into a proxy outage. The files stay the source of truth and the package's log view is unchanged.
+
+Two things about it are recorded here so a future reader does not have to rediscover them:
+
+- **The field model is unchanged, and level stays a query-time concern.** Mirrored lines land on the same `msg` /
+  `node` / `host` / `source_stream` / `app` shape as every other source — `source_stream=openwrt`, `app` from the tag,
+  `msg` the raw line — which is what lets one query span a pod and the router that fed it. The tag is the whole of the
+  contract: `nikki-core` and `nikki-app` are the cluster-side `app` values, so renaming one is a change in two
+  repositories at once. The followers deliberately do **not** map the core's own `level=` onto the syslog priority:
+  every mirrored line goes out at one priority, and the level the core printed stays inside the message. Honest
+  mapping would cost a `fork` per line on the router to produce a field the message already carries, and this ADR
+  already says level is a query-time concern.
+- **The record inherits the remote forwarder's fragility.** That forwarder is a separate instance in
+  `/etc/init.d/log` (`logread -f -h <hostname> -r <log_ip> <port>`) which, unlike the `logd` instance beside it,
+  carries **no `respawn`** — the OpenWrt "remote logging stops after reboot" class of silent death. A supervised
+  follower does not help: it hands lines to a syslog ring whose remote subscriber may already be gone. This is
+  recorded, not fixed here; watching the pipeline for silence is separate work.
+
+The query that proves the source landed — LogsQL, in Grafana or against the store's `/select/logsql/query`
+(`source_stream:openwrt` is the same stream the router's own syslog lands in, so the two can be queried together):
+
+```
+source_stream:openwrt AND app:nikki-core
+```
+
+Both files at once, and the level filter that the absent severity mapping leaves to query time:
+
+```
+source_stream:openwrt AND app:in(nikki-core,nikki-app) | stats by (app) count() as n
+source_stream:openwrt AND app:nikki-core | extract "level=<lvl> " | filter lvl:error
+```
