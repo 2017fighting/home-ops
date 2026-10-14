@@ -57,3 +57,37 @@ data:
       # constants are still accepted. Feeds the readiness probe, /healthz/upstream
       # and /metrics.
       probe_interval: "15m"
+    # Second data source: M-Team (a private PT site). v1.2.0 feature.
+    #
+    # It applies ONLY to the "want to watch" feed (/rss/want.xml): a work you
+    # marked there is served as the M-Team torrent FILE when the site has it
+    # (a private tracker's bare magnet is a dead link), otherwise the upstream
+    # magnet is still what goes out.
+    #
+    # No enable flag: "is api_key set" IS the flag. It arrives as the
+    # MTEAM_API_KEY env var from the SOPS Secret (env wins over this file), so
+    # the second source is live as soon as that Secret carries the key.
+    mteam:
+      api_key: "" # empty on purpose — the env var is the source of truth
+      # ⭐ The mount point, NOT the default. Leaving this out means "next to the
+      # config file" = /config/mteam — and /config is a read-only ConfigMap
+      # mount, so the service REFUSES TO START (fail fast, same as pin_file):
+      #   打开 M-Team 判定表: 创建判定表目录 /config/mteam: mkdir /config/mteam:
+      #   read-only file system
+      # 🔴 Same volume as pin_file (the `state` PVC below, mounted at /state),
+      # so both writable states live on one NFS dataset.
+      # ⚠️ torrents/ under it carries the ACCOUNT credential (mode 0600) and the
+      # service does no auth of its own — whoever can read this volume gets it.
+      state_dir: "/state/mteam"
+      # Background judging loop period. 0 disables it (a real no-op).
+      # Judging is "search + download torrent", minutes for hundreds of works,
+      # and /rss/want.xml already takes ~20s to render — qBittorrent hangs up
+      # after 30s without bytes, so this cannot happen on the request path.
+      scan_interval: "15m"
+      # Torrent downloads per hour. 0 = the site's own suggested 100 — the only
+      # real bottleneck here (search quota is 1000/24h). Raising it risks the
+      # account; the site says third-party abuse can get you banned.
+      max_downloads_per_hour: 0
+      # Configurable because the site's domain rotates (kp/xp/ob/tp/io …) and
+      # the API entry point is derived from it.
+      api_base: "https://api.m-team.cc"

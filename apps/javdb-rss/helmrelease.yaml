@@ -124,7 +124,10 @@ spec:
           - path: /config/config.yaml
             subPath: config.yaml
             readOnly: true
-      # ⭐ The pin file — this service's only persistent state.
+      # ⭐ The pin file — this service's only persistent state — plus, since
+      # v1.2.0, the M-Team verdict table and its torrent bytes (both states live
+      # on this one volume: config points pin_file at /state/pin.json and
+      # mteam.state_dir at /state/mteam).
       #
       # A per-app fenio dataset (truenas-nfs-retain), NOT the shared NFS path.
       # It has NO recovery point: the CSI provisioner puts datasets under
@@ -132,12 +135,21 @@ spec:
       # (nova/data, nova/important/app), and this cluster has no VolSync/restic
       # equivalent for app PVCs. Losing pin.json re-selects magnets for ~1/4 of
       # works, changes their guids, and makes qBittorrent download them again —
-      # with no alert. 64Mi is generous for a few hundred KB.
+      # with no alert.
+      #
+      # Size: pin.json is only a few hundred KB, but the M-Team side is not —
+      # torrents/<infohash>.torrent is one file per judged work and the service
+      # NEVER prunes them (store.go has no removal path), so the volume grows
+      # monotonically with the want-list. ~234 works is a few MB today, but the
+      # failure mode of a full refquota is a refused write, not a graceful
+      # degradation. 1Gi is cheap insurance on NFS; the driver grows the
+      # dataset's refquota in place (jellyfin /cache did 10Gi → 50Gi the same
+      # way), so this is a one-line edit whenever it needs to grow again.
       state:
         type: persistentVolumeClaim
         accessMode: ReadWriteOnce
         storageClass: truenas-nfs-retain
-        size: 64Mi
+        size: 1Gi
         globalMounts:
           - path: /state
       tmp:
