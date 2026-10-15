@@ -252,6 +252,36 @@
       versioning: "regex:^v\\.?(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)$"
     },
     {
+      // 2017fighting fork 镜像（qui/hapi-hub/autosubs/neokikoeru/javdb-rss/hath-rust
+      // 共六个）的 tag 语法是「上游 semver（可带 v 前缀）+ 偶发的 -rN 重构建」
+      // （如 v1.32.0-r1）。docker versioning 看不见重构建：它把首个连字符后的内容当
+      // 平台/兼容性后缀（-alpine 惯例），带后缀的 tag 与裸 tag 互不兼容也不更新 →
+      // -rN 永远不会被提议——ADR-0017 记录的「无版本信号」故障形态。
+      // 为什么是 regex 而不是 #108 原定的 apk（2026-10-15 对照 Renovate main 实测
+      // 改道）：apk 的排序确实对（-r1 > 裸 tag、-r2 > -r1 按数字比），但它的
+      // getNewValue 在 currentValue 不带 revision 时会把 newVersion 的 -rN 剥掉
+      // （Alpine 钉版语义：保留用户书写的精度）→ newValue === currentValue → 更新
+      // 被 stripNoopUpdates 当 no-op 丢弃。六个 pin 全是裸 tag、fork 发的也是裸上游
+      // tag，等于「看似修好、实则依旧无 PR」。regex versioning 的 getNewValue 原样
+      // 写回 newVersion，裸 pin → -rN 真正开 PR；`(?<build>\d+)` 落进 release 数组
+      // （缺位补 0）实现 -r1 > 裸、-r2 > -r1 的数字比较，Bitnami 的 -r 模式正是
+      // Renovate regex versioning 源码注释里的示例。日期/nightly/latest/*-tiny 不
+      // 匹配 → 无效版本，天然不会被提议。
+      // glob 故意包含 hath-rust：它与下一条 allowedVersions 规则合并的是**不同字段**
+      // （versioning vs allowedVersions），互不覆盖；hath-rust 的日期 tag 在本 regex
+      // 下本就解析失败，allowedVersions 继续兜底，那条规则不能删。
+      // 本规则只设 versioning（无 groupName/semanticCommitScope），对 packageRules
+      // 末尾记录的「后规则覆盖前规则」次序坑免疫；-rN 重构建归类为 patch，搭上面
+      // 的 minor/patch 周 PR 组，无需单独分组（hapi-hub 0.x 例外：zer0ver 规则把它
+      // 的 patch 分流进 "0.x minor/patch" 组——既有分組语义，同样不受本规则影响）。
+      // 注：hath-rust 若真发布 -rN 重构建 tag，会被它的 allowedVersions（纯 v semver）
+      // 拦下不提 PR——AC3 要求该规则不动，且其日期 tag 风险大过漏掉重构建；将来想放行
+      // 再把 allowedVersions 放宽为 (?:-r\d+)? 即可。
+      description: "2017fighting fork 镜像用 regex versioning（-rN 重构建才可见）",
+      matchPackageNames: ["ghcr.io/2017fighting/**"],
+      versioning: "regex:^v?(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)(?:-r(?<build>\\d+))?$"
+    },
+    {
       // hath-rust fork（同账号 hapi-hub/autosubs/neokikoeru 皆公开，唯它私有）：
       // 私有包 hosted Renovate 匿名查询 → no-result 每日报错；转公开后还有第二
       // 个坑——sync-publish.yml 每日推日期 tag（20260908），docker versioning 把
