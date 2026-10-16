@@ -164,6 +164,12 @@ data:
             # email must ride in the id_token or sign-in fails with "Provider
             # didn't provide an email".
             id_token: ['email', 'email_verified', 'preferred_username', 'name']
+          omniroute:
+            # Same reason as karakeep: OmniRoute reads the ID token only (no
+            # userinfo call) and matches oidcAllowedSubjects against `sub` or a
+            # VERIFIED email — so email/email_verified must ride in the id_token,
+            # because authelia's default id_token carries neither.
+            id_token: ['email', 'email_verified', 'preferred_username', 'name']
 
         lifespans:
           refresh_token: '7 days'
@@ -423,3 +429,32 @@ data:
             # Authorization header (client_secret_basic) — it has no env knob to switch to
             # client_secret_post. Registered accordingly.
             token_endpoint_auth_method: 'client_secret_basic'
+
+          # Dashboard SSO for the AI gateway. The OIDC settings themselves live in
+          # OmniRoute's sqlite (there is NO settings UI for them in 3.8.51 — see
+          # docs/architecture/AUTHZ_GUIDE.md and PATCH /api/settings); this row plus
+          # the claims_policy above are the repo-visible half. The plaintext secret
+          # is recorded as OIDC_CLIENT_SECRET in apps/omniroute/omniroute-secret.sops.yaml
+          # (`sops -d` it to paste into the PATCH call) — the hash below is of that value.
+          - client_id: 'omniroute'
+            client_name: 'OmniRoute'
+            client_secret: '$pbkdf2-sha512$310000$uAxzBu0kCuk1LcizubN67w$3nJu8iqNpVwy/FghR1I7d7mgVdB7b.jgEFLAY1xwVnPAj.g5Jv.bxNfeIx7J5N.SNgw3gVzjuTFoas/IJ7LZSA'
+            public: false
+            authorization_policy: 'two_factor'
+            claims_policy: 'omniroute'
+            redirect_uris:
+              - 'https://omniroute.example.com/api/auth/oidc/callback'
+            scopes:
+              - 'openid'
+              - 'profile'
+              - 'email'
+            response_types:
+              - 'code'
+            grant_types:
+              - 'authorization_code'
+            userinfo_signed_response_alg: 'none'
+            # OmniRoute posts client_id/client_secret in the token request's form
+            # BODY, and authelia's default is client_secret_basic — so this must be
+            # explicit (outline/movipilot precedent). No refresh token is used: the
+            # callback only exchanges the code for an id_token.
+            token_endpoint_auth_method: 'client_secret_post'

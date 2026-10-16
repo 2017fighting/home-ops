@@ -7,6 +7,13 @@
 # copied into this file or the app SOPS secret.
 # Provider credentials and every other dashboard setting are NOT here: OmniRoute
 # stores them in sqlite under DATA_DIR (/app/data), i.e. in the PVC, not in git.
+# That includes OIDC: 3.8.51 ships NO settings UI for it (AUTHZ_GUIDE.md's
+# "Settings → Auth" is doc drift — no dashboard component references oidc*), so
+# it is configured with `PATCH /api/settings` + currentPassword (all oidc* keys
+# are security-impacting) and the authelia client lives in
+# apps/authelia/configmap.yaml. The client secret is recorded as
+# OIDC_CLIENT_SECRET in omniroute-secret.sops.yaml; import-json cannot set these
+# keys — it strips every SECURITY_IMPACTING_SETTINGS_KEYS entry.
 apiVersion: v1
 kind: ConfigMap
 metadata:
