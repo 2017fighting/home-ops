@@ -1,0 +1,158 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/bjw-s-labs/helm-charts/main/charts/other/app-template/schemas/helmrelease-helm-v2.schema.json
+# OmniRoute — self-hosted OpenAI-compatible AI gateway (one endpoint, many
+# providers, auto-fallback). The dashboard and the /v1 API share ONE listener
+# (20128); the realtime dashboard socket is a second listener (20132) reached
+# through the same hostname on /live-ws (see httproute.yaml).
+# Image docker.io/diegosouzapw/omniroute -> Harbor `dockerio` proxy-cache.
+#   Tag 3.8.51 is the newest tag PUBLISHED to Docker Hub (multi-arch) while
+#   upstream source sits at 3.8.52 — do not "fix" this to 3.8.52, there is no
+#   such image. The `-web` variant (Playwright/Chromium) is deliberately NOT
+#   used: web-cookie providers (gemini-web, claude-web, claude-turnstile) stay
+#   unavailable, keeping the pod browser-free.
+# Auth is app-native only: REQUIRE_API_KEY=true gates /v1 and the dashboard
+#   password is pre-seeded from INITIAL_PASSWORD (omniroute-secret). There is NO
+#   authelia forward-auth, because this same hostname serves the /v1 API that
+#   CLI agents (Claude Code, Codex, Cursor, ...) call with a bearer key — a
+#   browser SSO gate would block every one of them. OIDC via authelia is
+#   configured in the dashboard UI and stored in sqlite, not by env, so it
+#   stays a manual post-boot step (nothing in git to drift).
+# State: /app/data (DATA_DIR) on a per-app fenio PVC — sqlite DB, settings,
+#   PROVIDER CREDENTIALS, logs, MITM CA, sqlite auto-backups. That directory is
+#   this app's drift surface: everything configured through the dashboard lives
+#   in the PVC, NOT in git, and is covered by TrueNAS snapshots of the dataset
+#   rather than by this repo. STORAGE_ENCRYPTION_KEY encrypts the sqlite DB at
+#   rest — losing that key means losing the data.
+# Redis: the cluster's shared valkey (redis.database.svc:6379) via the
+#   reflector mirror of database/redis-secret (annotations live on
+#   infrastructure/database/redis/redis-secret.sops.yaml). Redis is a SOFT
+#   dependency — rate limiter, API-key auth cache, quota store, warmup circuit
+#   breaker — with in-memory fallbacks, so an outage degrades rather than fails.
+# Runs as the image's own non-root uid/gid 1000 (`node`). fsGroup 1000 +
+#   OnRootMismatch is what makes the freshly provisioned NFS-backed /app/data
+#   writable by that uid (truenas-csi honors fsGroup; same pair as javdb-rss).
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: omniroute
+  namespace: omniroute
+spec:
+  # releaseName: omniroute so app-template names the sole Service `omniroute`
+  # (matches both HTTPRoute backendRefs). Without this Flux would prefix it.
+  releaseName: omniroute
+  interval: 30m
+  targetNamespace: omniroute
+  chartRef:
+    kind: OCIRepository
+    name: app-template
+    namespace: flux-system
+  # Workload Profile — scheduling values rendered from the registry row
+  # (app-registry ResourceSet, clusters/home/app-registry.yaml).
+  valuesFrom:
+    - kind: ConfigMap
+      name: omniroute-workload-profile
+      valuesKey: values.yaml
+  values:
+    # Pod-level identity. runAsUser/runAsGroup are what the image already uses
+    # (it drops to `node` itself); fsGroup is what makes the freshly provisioned
+    # NFS-backed /app/data writable by that uid, with OnRootMismatch skipping the
+    # kubelet's recursive group-chown once the root already matches.
+    defaultPodOptions:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+    controllers:
+      main:
+        annotations:
+          reloader.stakater.com/auto: "true" # rolling-restart on config/secret change
+        containers:
+          app:
+            image:
+              repository: diegosouzapw/omniroute
+              tag: "3.8.51"
+              pullPolicy: IfNotPresent
+            # Order matters: REDIS_PASSWORD is defined before the URL that
+            # expands it — kubelet $(VAR) expansion only reads earlier entries.
+            env:
+              # Next's standalone server binds `process.env.HOSTNAME || 0.0.0.0`,
+              # and Kubernetes sets HOSTNAME to the POD NAME. Pin it so the bind
+              # is "every interface" rather than the pod name/IP (the same trap
+              # the upstream compose notes under #12568).
+              - name: HOSTNAME
+                value: "0.0.0.0"
+              - name: REDIS_PASSWORD
+                valueFrom:
+                  secretKeyRef:
+                    name: redis-secret # reflector mirror of the database-ns source
+                    key: redis-password
+              - name: REDIS_URL
+                value: "redis://:$(REDIS_PASSWORD)@redis.database.svc:6379"
+            envFrom:
+              - configMapRef:
+                  name: omniroute-env
+              - secretRef:
+                  name: omniroute-secret
+            resources:
+              requests:
+                cpu: 100m
+                memory: 384Mi
+              limits:
+                # Container limit must exceed OMNIROUTE_MEMORY_MB (1536, V8
+                # old-space) with room for native/stack — see omniroute-env.
+                memory: 2Gi
+            probes:
+              liveness:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /healthz
+                    port: &port 20128
+                  periodSeconds: 30
+                  failureThreshold: 5
+              readiness:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /healthz
+                    port: *port
+                  periodSeconds: 10
+              startup:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /healthz
+                    port: *port
+                  failureThreshold: 60 # 10m — first boot builds the sqlite DB
+                  periodSeconds: 10
+    service:
+      main:
+        controller: main
+        annotations:
+          glance/name: OmniRoute
+          glance/icon: di:openai
+          glance/url: https://omniroute.example.com
+          glance/same-tab: "true"
+          glance/description: AI gateway — one endpoint, many providers.
+        ports:
+          http:
+            port: 20128 # dashboard + /v1 API (the Next server)
+            protocol: TCP
+          livews:
+            port: 20132 # realtime dashboard socket, routed at /live-ws
+            protocol: TCP
+    persistence:
+      data:
+        type: persistentVolumeClaim
+        accessMode: ReadWriteOnce
+        storageClass: truenas-nfs-retain
+        size: 5Gi
+        globalMounts:
+          - path: /app/data

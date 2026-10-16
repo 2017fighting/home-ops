@@ -198,6 +198,13 @@ spec:
       profile: proxy
       deps:
         - name: traefik
+    - name: omniroute
+      path: apps/omniroute
+      profile: proxy
+      deps:
+        - name: infra-database # shared valkey (REDIS_URL); the app reads the reflector mirror of redis-secret
+        - name: reflector # creates that redis-secret mirror in this namespace
+        - name: traefik
     - name: openlist
       path: apps/openlist
       profile: proxy
