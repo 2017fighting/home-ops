@@ -267,30 +267,22 @@
       // （缺位补 0）实现 -r1 > 裸、-r2 > -r1 的数字比较，Bitnami 的 -r 模式正是
       // Renovate regex versioning 源码注释里的示例。日期/nightly/latest/*-tiny 不
       // 匹配 → 无效版本，天然不会被提议。
-      // glob 故意包含 hath-rust：它与下一条 allowedVersions 规则合并的是**不同字段**
-      // （versioning vs allowedVersions），互不覆盖；hath-rust 的日期 tag 在本 regex
-      // 下本就解析失败，allowedVersions 继续兜底，那条规则不能删。
+      // 六个镜像现在同由本规则治理，hath-rust 不再有例外（2026-10-19 删掉它原先那条
+      // allowedVersions 兜底）：那条规则是为两个已消失的前提加的——①私有包被 hosted
+      // Renovate 匿名查询报 no-result（包已转公开）；②sync-publish.yml 每日推日期 tag
+      // （20260908，docker versioning 补零成 20260908.0.0 巨型 major → 每天一个 major
+      // PR）。fork 的 publish.yml 已在 2026-09 退休日期 tag（源码注释 "Retired
+      // (2026-09…): daily date-stamped tags"，只按手动打的 v-tag 出图；ghcr 现存
+      // latest / latest-tiny / v1.17.0 / v1.17.0-tiny 四个 tag），兜底失去对象：日期 /
+      // latest / *-tiny 在本 regex 下本就解析失败 → 无效版本，不需要第二道闸；而 hath-rust
+      // 真发 -rN 重构建 tag 时，从此与其余五个一样可见——正是本规则的初衷。
       // 本规则只设 versioning（无 groupName/semanticCommitScope），对 packageRules
       // 末尾记录的「后规则覆盖前规则」次序坑免疫；-rN 重构建归类为 patch，搭上面
       // 的 minor/patch 周 PR 组，无需单独分组（hapi-hub 0.x 例外：zer0ver 规则把它
       // 的 patch 分流进 "0.x minor/patch" 组——既有分組语义，同样不受本规则影响）。
-      // 注：hath-rust 若真发布 -rN 重构建 tag，会被它的 allowedVersions（纯 v semver）
-      // 拦下不提 PR——AC3 要求该规则不动，且其日期 tag 风险大过漏掉重构建；将来想放行
-      // 再把 allowedVersions 放宽为 (?:-r\d+)? 即可。
       description: "2017fighting fork 镜像用 regex versioning（-rN 重构建才可见）",
       matchPackageNames: ["ghcr.io/2017fighting/**"],
       versioning: "regex:^v?(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)(?:-r(?<build>\\d+))?$"
-    },
-    {
-      // hath-rust fork（同账号 hapi-hub/autosubs/neokikoeru 皆公开，唯它私有）：
-      // 私有包 hosted Renovate 匿名查询 → no-result 每日报错；转公开后还有第二
-      // 个坑——sync-publish.yml 每日推日期 tag（20260908），docker versioning 把
-      // 裸数字补零成 20260908.0.0（巨型 major）→ 每天一个 major PR。allowedVersions
-      // 只放行 docker-publish.yml 按语义化 git tag 构建的 v1.x.y：日期 tag /
-      // nightly / latest / *-tiny 全出局，fork 打新 v-tag 才提 PR。
-      description: "hath-rust fork 只追踪 v semver tag（日期/nightly 不提）",
-      matchPackageNames: ["ghcr.io/2017fighting/hath-rust"],
-      allowedVersions: "/^v\\d+\\.\\d+\\.\\d+$/"
     },
     {
       // minor/patch/pin 合并成一个周 PR；major 仍各自单独（破坏性变更需逐一看）。
