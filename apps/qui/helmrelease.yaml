@@ -17,6 +17,11 @@
 # no forward-auth). QUI__SESSION_SECRET pinned via SOPS so stored
 # instance passwords survive restarts. SSE at /api/stream — Traefik streams by
 # default, no buffering middleware must attach to this route.
+# timeout is NOT the 5m helm-controller default: on 2026-10-17 the first pull of
+# a fresh tag through the Harbor proxy hit `tls: bad record MAC`, ImagePullBackOff
+# ate ~8m, and the upgrade timed out mid-rollout — leaving the release failed and
+# Stalled (upgrade retries default to 0, so it never self-heals) while the pod was
+# actually Ready 3m later.
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:
@@ -25,6 +30,7 @@ metadata:
 spec:
   releaseName: qui
   interval: 30m
+  timeout: 15m # outlasts the 10m startup probe + a cold image pull through the registry proxy
   targetNamespace: qui
   chartRef: # the ONE fleet-wide source; version pinned in infrastructure/sources/app-template.yaml
     kind: OCIRepository
