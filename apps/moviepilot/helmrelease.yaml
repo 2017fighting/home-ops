@@ -53,7 +53,7 @@ spec:
               # Mirror taxonomy (harbor.example.com:8443/dockerio/...). IfNotPresent
               # because the tag is pinned — `Always` only re-fetches a mutable tag.
               repository: jxxghp/moviepilot-v3
-              tag: "3.1.7"
+              tag: "3.1.8"
               pullPolicy: IfNotPresent
             env:
               - name: DB_POSTGRESQL_PASSWORD
