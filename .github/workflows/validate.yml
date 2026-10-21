@@ -54,7 +54,7 @@ jobs:
       # cache: true keys the mise download cache on the tool versions, so a bump
       # is a cache miss rather than a stale hit.
       - name: Provision toolchain
-        uses: jdx/mise-action@9b200bcecbfd6303e69a4a261b2e09e3757440a7 # v5
+        uses: jdx/mise-action@fc42bcc7ddbf51124c30f95a877a0c5168a3bfde # v5
         with:
           cache: true
 
