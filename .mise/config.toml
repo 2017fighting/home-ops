@@ -20,7 +20,7 @@ ruff = "0.17.1"        # python linter (lefthook pre-commit) — the repo has th
 # explicitly instead of inheriting whatever a bump brings.
 talos = "1.13.5"     # talosctl — match Talos server minor
 terraform = "1.17.0"
-uv = "0.13.4"        # runs scripts/lint.py in its PEP 723 ephemeral env (pyyaml declared in-script)
+uv = "0.13.5"        # runs scripts/lint.py in its PEP 723 ephemeral env (pyyaml declared in-script)
 flux2 = "2.9.6"      # provides `flux`
 # NOT the same binary as flux2: this is the one that renders ResourceSet
 # templates offline (`flux-operator build resourceset`), which scripts/validate.sh
