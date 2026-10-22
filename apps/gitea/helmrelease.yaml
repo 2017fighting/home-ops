@@ -52,9 +52,9 @@ spec:
         initContainers:
           render-config:
             image:
-              # Same pinned build as the main container (see comment there).
+              # Same version as the main container (see comment there).
               repository: gitea/gitea
-              tag: main-nightly@sha256:8e8915aba3b01f7c048da6c5a987f4fd808f97278c0893900e8c2b670ab7a799
+              tag: "28.2.0"
               pullPolicy: IfNotPresent
             env:
               - name: GITEA__database__PASSWD
@@ -78,14 +78,15 @@ spec:
           app:
             image:
               repository: gitea/gitea
-              # Nightly branch, but digest-pinned (immich convention): the DB sits at
-              # migration 353 — stable 1.27.3 only knows 342 and fatal-exits ("database
-              # for a newer Gitea"). First stable that can read it is 1.28.0 (unreleased).
-              # Pinned to the build already running and verified for 11d
-              # (1.28.0+dev-425-g453c38d7d6), NOT today's moving main-nightly: a fresh
-              # nightly could be a broken build and rollback is impossible (DB).
-              # TODO: when 1.28.0 ships, switch to the stable `1.28.x` tag and drop the pin.
-              tag: main-nightly@sha256:8e8915aba3b01f7c048da6c5a987f4fd808f97278c0893900e8c2b670ab7a799
+              # Stable 28.x since 2026-10-22 — Gitea dropped the "1." prefix
+              # from version numbers (28.0.0 == 1.28.0, released 2026-09-30),
+              # so the main-nightly pin is obsolete: 453c38d7d6 (DB migration
+              # 352 / ver 353) is an ancestor of v28.2.0 (ver 358) — a pure
+              # forward migration. Repo convention: plain version tag, no
+              # digest pin for stable releases (only latest-only upstreams get
+              # pinned, see 8a894f2). Nightly digest PRs (e.g. #26) became
+              # obsolete with this switch.
+              tag: "28.2.0"
               pullPolicy: IfNotPresent
             resources:
               requests:
