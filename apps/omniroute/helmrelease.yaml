@@ -70,6 +70,41 @@ spec:
       main:
         annotations:
           reloader.stakater.com/auto: "true" # rolling-restart on config/secret change
+        # qodercli 注入（Qoder PAT 路径需要本地 qodercli 二进制做 WASM 签名的
+        # Cosy 认证；官方 Docker Hub 镜像只构建 runner-base target，不带任何
+        # CLI —— docker-publish.yml 只推 runner-base/runner-web）。
+        # initContainer 用与镜像同源的 node:26-trixie-slim 把
+        # @qoder-ai/qodercli@1.1.63（与上游 Dockerfile runner-cli 的 pin 一致）
+        # 装进共享 emptyDir；主容器通过 CLI_QODER_BIN 指向它。emptyDir 每次 pod
+        # 重建重装一次（~30s），版本随此 pin 升级，不碰镜像。
+        initContainers:
+          install-qodercli:
+            image:
+              repository: harbor.example.com:8443/dockerio/library/node
+              tag: 26-trixie-slim
+              pullPolicy: IfNotPresent
+            command:
+              - sh
+              - -c
+              - |
+                # HOME is /root in the node image but we run as uid 1000 —
+                # redirect the npm cache or install fails on a denied write.
+                export npm_config_cache=/tmp/npm-cache
+                npm install -g --no-audit --no-fund --prefix /opt/qoder-cli \
+                  @qoder-ai/qodercli@1.1.63
+                ls -l /opt/qoder-cli/bin/
+            securityContext:
+              runAsNonRoot: true
+              runAsUser: 1000
+              runAsGroup: 1000
+              seccompProfile:
+                type: RuntimeDefault
+            resources:
+              requests:
+                cpu: 100m
+                memory: 128Mi
+              limits:
+                memory: 512Mi
         containers:
           app:
             image:
@@ -79,6 +114,12 @@ spec:
             # Order matters: REDIS_PASSWORD is defined before the URL that
             # expands it — kubelet $(VAR) expansion only reads earlier entries.
             env:
+              # initContainer 注入的 qodercli 绝对路径（见上方
+              # controllers.main.initContainers 注释）。CLI_QODER_BIN 是
+              # qoderCliResolve.ts ::getQoderCliCommand 的显式覆盖键，
+              # 优先于 PATH 搜索。
+              - name: CLI_QODER_BIN
+                value: /opt/qoder-cli/bin/qodercli
               # Next's standalone server binds `process.env.HOSTNAME || 0.0.0.0`,
               # and Kubernetes sets HOSTNAME to the POD NAME. Pin it so the bind
               # is "every interface" rather than the pod name/IP (the same trap
@@ -104,7 +145,10 @@ spec:
               limits:
                 # Container limit must exceed OMNIROUTE_MEMORY_MB (1536, V8
                 # old-space) with room for native/stack — see omniroute-env.
-                memory: 2Gi
+                # 3Gi (was 2Gi): qodercli PAT 运行时每次 spawn 一个 ~750MB 的
+                # Node 子进程（.env.example ::QODER_CLI_MAX_CONCURRENCY 注释），
+                # 2Gi 下并发即 OOMKill。
+                memory: 3Gi
             probes:
               liveness:
                 enabled: true
@@ -156,3 +200,10 @@ spec:
         size: 5Gi
         globalMounts:
           - path: /app/data
+      # initContainer 装的 qodercli 树（bin/ + lib/）。Memory 而非 PVC：
+      # ~120MB、每次 pod 重建重装一次即可，不值得长期占用 NFS，也避免
+      # fsGroup chown 扫描拖慢启动（OnRootMismatch 只豁免 data 卷）。
+      qoder-cli:
+        type: emptyDir
+        globalMounts:
+          - path: /opt/qoder-cli
