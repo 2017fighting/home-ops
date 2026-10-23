@@ -97,7 +97,7 @@ spec:
               # 404'd. Tag = immutable chromium version, matching the Dockerfile
               # HEADLESS_SHELL_VERSION this image builds from.
               repository: ghcr.io/karakeep-app/karakeep-chrome
-              tag: "154.0.8037.57-r1"
+              tag: "156.0.8078.47-r1"
               pullPolicy: IfNotPresent
             args: # exact upstream k8s manifest flag set
               - --disable-gpu
