@@ -149,6 +149,16 @@ bash -c 'exec uv run --script scripts/prompts-drift.py "$@"' _ "$@"
 description = "Contract tests for the cluster-side audits (offline)"
 run = "uv run --script scripts/tests/test_audits.py"
 
+[tasks.prompts-drift-test]
+# The prompts drift check's CLI contract (#132): fixture checkouts plus a local bare repo for the
+# clone-at-pin path, so it needs no network and rides scripts/validate.sh — while the check
+# itself cannot, which is why it has its own workflow.
+#
+# Deliberately a sibling of audit-test rather than a step inside it: same shape (one task, one
+# contract test file, run by validate.sh), different subject.
+description = "Contract tests for the prompts drift check (offline)"
+run = "uv run --script scripts/tests/test_prompts_drift.py"
+
 [tasks.tf-apply]
 # Gated Terraform apply (ADR-0011). The state backend locks concurrent applies,
 # and `plan` always reads the newest state — but neither can see a stale

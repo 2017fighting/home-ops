@@ -9,7 +9,7 @@
 #
 # PROVENANCE — the text below is COPIED VERBATIM from `prompts/` in
 # github.com/2017fighting/remote-agent at tag v0.1.0
-# (commit 86216b983c5753985c92c3bccfdeeba3c9babbef). Do not edit the prose here:
+# (commit 893eedb38fcc953229ea7b958ea6d9f63db30c56). Do not edit the prose here:
 # this repo is not its home, and an edit makes the running prompts differ from
 # the ones the app's tests assert. To re-sync, copy the files again and update
 # this table:
@@ -22,15 +22,19 @@
 #   review-standards    173d7c7f72b8c073f06496754bb2ab7a    4419
 #
 # Drift between this copy and that repo is checked by CI (#132):
-# `.github/workflows/prompts-drift.yml` runs `scripts/prompts-drift.py`, which
-# clones `prompts/` at the tag pinned in helmrelease.yaml and compares all five
-# keys BYTE FOR BYTE — including the trailing newline a YAML literal block keeps.
-# It is a separate workflow, not part of validate.sh, because it needs the
-# network and a token for that private repo; validate.sh stays offline and runs
-# the check's own contract tests instead. Run it locally against an existing
-# clone with `uv run --script scripts/prompts-drift.py --source <checkout>`.
-# A drift failure prints both md5s and byte counts per differing key, so the
-# fix is mechanical: copy the file, then update the row above.
+# `.github/workflows/prompts-drift.yml` runs `mise run prompts-drift` →
+# `scripts/prompts-drift.py`, which clones `prompts/` at the tag pinned in
+# helmrelease.yaml and compares THREE things BYTE FOR BYTE: the five data keys
+# (including the trailing newline a YAML literal block keeps), the md5/bytes
+# table above, and the commit named in this header. It is a separate workflow,
+# not part of validate.sh, because it needs the network and a token for that
+# private repo; validate.sh stays offline and runs the check's own contract
+# tests instead. Run it locally against an existing clone with
+# `mise run prompts-drift --source <checkout>` (which checks the values and the
+# table, but cannot check the commit — only the resolved pin can).
+# A drift failure prints both md5s and byte counts per differing record, so the
+# fix is mechanical: copy the file, then update the row above (and the commit
+# line, if the pin moved).
 apiVersion: v1
 kind: ConfigMap
 metadata:
