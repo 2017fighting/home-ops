@@ -246,6 +246,16 @@ spec:
         - name: qbittorrent-private
         - name: reflector
         - name: traefik
+    # Remote Agent: the App creates Ticket PVCs against truenas-iscsi-delete,
+    # declared by the `storage` root — so that dep is the class's apply ordering,
+    # even though no manifest in this app dir names a StorageClass (the class is
+    # chosen in remote-agent's Job template, ADR-0011).
+    - name: remote-agent
+      path: apps/remote-agent
+      profile: proxy
+      deps:
+        - name: storage
+        - name: traefik
     - name: speedtest
       path: apps/speedtest
       profile: proxy

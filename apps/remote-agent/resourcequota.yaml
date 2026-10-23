@@ -1,0 +1,26 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/resourcequota-v1.json
+# Object-count guardrail ONLY (remote-agent docs/deployment.md §7). It exists to
+# stop "the App's logic is wrong and starts Jobs without bound" — nothing more.
+#
+# It deliberately carries NO `requests.*` or `limits.*` key. Any such key makes
+# the API server demand that every Pod in the namespace declare it, which would
+# turn resource declarations into a hard prerequisite for the App pod, the Job
+# pods and any one-off Debug pod alike. Concurrency is NOT this quota's job: it
+# is the App's own Slot arithmetic (MAX_JOBS_GLOBAL / MAX_JOBS_PER_REPO), which
+# can say no per repo, and degrade silently by design (a quota refusal would
+# instead stall the whole namespace).
+#
+# The App treats `403 quota exceeded` as a normal branch: no Job this pass, no
+# label change, no comment, retry next pass. So hitting these numbers is a
+# slowdown, never an error state — 10 Jobs / 20 pods sits comfortably above
+# 3 concurrent Jobs (each is 1 pod, plus the App's own 1).
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: remote-agent-guardrail
+  namespace: remote-agent
+spec:
+  hard:
+    count/jobs.batch: "10"
+    pods: "20"

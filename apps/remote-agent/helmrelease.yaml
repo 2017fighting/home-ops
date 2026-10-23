@@ -1,0 +1,167 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/bjw-s-labs/helm-charts/main/charts/other/app-template/schemas/helmrelease-helm-v2.schema.json
+# remote-agent — the control plane that turns a labelled GitHub issue into a
+# Kubernetes Job (remote-agent spec #33). Stateless single-replica Deployment
+# (ADR-0001: no database, no PVC for the App itself — safe to restart at any
+# moment), serving ONE route: POST /webhook. It owns the per-ticket lifecycle
+# (Ticket PVC → per-Job Secret → Job → outcome → reclamation), always in this
+# namespace, under the `remote-agent` ServiceAccount below.
+#
+# Image ghcr.io/2017fighting/remote-agent -> Harbor `ghcr` proxy (Kyverno
+#   registry-proxy-cache rewrites it; no pull secret, no whitelist). The tag here
+#   is the SINGLE tag truth for the whole system: CI bakes this same version into
+#   the App image as a compile constant so the App can never start a Job from a
+#   different runner version, and the Job image tag is NOT configured anywhere in
+#   this repo (docs/deployment.md §6). Bump it here only, to a tag that
+#   `push-images` actually published (main or a v* tag → 0.1.0 today).
+#
+# Probes are tcpSocket, NOT httpGet, and that is deliberate: the App serves only
+#   POST /webhook (app/src/server.ts — every other method/path answers 404), and
+#   a kubelet httpGet probe treats 4xx as a failure, so an httpGet on / would
+#   leave the pod permanently unready. A tcpSocket probe asserts the only thing
+#   that is true without a signed payload: the listener is bound on 8080. The
+#   proper fix (a GET /healthz in the App) is a remote-agent change, tracked in
+#   the rollout issue — do not "fix" this to httpGet here.
+#
+# env: non-secret keys from ConfigMap remote-agent-env; exactly TWO secrets via
+#   explicit secretKeyRef, never envFrom — the same Secret also holds
+#   OMNIROUTE_API_KEY, which the App does not read and which only each Job pulls
+#   by exact key (docs/deployment.md §3). GITHUB_APP_PRIVATE_KEY is required at
+#   startup (the octokit adapter throws without it); GITHUB_WEBHOOK_SECRET empty
+#   is silent — it would verify signatures against an empty key, so a missing
+#   value shows up as every webhook being rejected, not as a boot error.
+#
+# RBAC lives in rbac.yaml (SA + Role + RoleBinding), the Job's own SA + Role in
+#   agent-job-rbac.yaml, the guardrail ResourceQuota in resourcequota.yaml, and
+#   the five agent prompts in prompts-configmap.yaml (ADR-0004: they are inputs,
+#   not image defaults). The Deployment runs as that SA so the in-cluster client
+#   gets a token (automountServiceAccountToken true, like autosubs).
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: remote-agent
+  namespace: remote-agent
+spec:
+  # releaseName: remote-agent so app-template names the sole Service
+  # `remote-agent` — the one service in this release, so no `-main` suffix
+  # (lint derives the route's backendRef from this).
+  releaseName: remote-agent
+  interval: 30m
+  targetNamespace: remote-agent
+  install:
+    strategy:
+      name: RetryOnFailure
+      retryInterval: 5m
+  upgrade:
+    strategy:
+      name: RetryOnFailure
+      retryInterval: 5m
+  chartRef: # the ONE fleet-wide source; version pinned in infrastructure/sources/app-template.yaml
+    kind: OCIRepository
+    name: app-template
+    namespace: flux-system
+  # Workload Profile — scheduling values rendered from the registry row
+  # (app-registry ResourceSet, clusters/home/app-registry.yaml).
+  valuesFrom:
+    - kind: ConfigMap
+      name: remote-agent-workload-profile
+      valuesKey: values.yaml
+  values:
+    defaultPodOptions:
+      automountServiceAccountToken: true
+      securityContext:
+        # The image is USER 1000 and declares nothing else; runAsNonRoot makes
+        # that explicit so the pod still satisfies `restricted` if the namespace
+        # is ever switched — the App writes nothing outside its own API calls.
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
+    controllers:
+      main:
+        # Single replica, never scaled: the App is the only reconciler for a
+        # deterministic set of Job/PVC names, and two replicas would race on
+        # create-if-absent (ADR-0001). `strategy: Recreate` makes a rollout
+        # replace rather than overlap for the same reason.
+        replicas: 1
+        strategy: Recreate
+        serviceAccount:
+          name: remote-agent
+        annotations:
+          reloader.stakater.com/auto: "true" # rolling-restart on config/secret change
+        containers:
+          app:
+            image:
+              repository: ghcr.io/2017fighting/remote-agent
+              tag: "0.1.0"
+              pullPolicy: IfNotPresent
+            envFrom:
+              - configMapRef:
+                  name: remote-agent-env
+            env:
+              # Order matters only for $(VAR) expansion, which nothing here
+              # uses — both entries are exact key references (never envFrom: the
+              # same Secret's OMNIROUTE_API_KEY is a Job credential, not the
+              # App's, and §3 of deployment.md says so).
+              - name: GITHUB_APP_PRIVATE_KEY
+                valueFrom:
+                  secretKeyRef:
+                    name: remote-agent-secret
+                    key: GITHUB_APP_PRIVATE_KEY
+              - name: GITHUB_WEBHOOK_SECRET
+                valueFrom:
+                  secretKeyRef:
+                    name: remote-agent-secret
+                    key: GITHUB_WEBHOOK_SECRET
+            resources:
+              # Over-subscribed cluster: the App is an HTTP listener plus one
+              # reconcile pass every 5 min (plus a webhook-triggered one). Idle
+              # footprint is a few tens of MiB; the limit covers a pass that
+              # renders a 512KB work item.
+              requests:
+                cpu: 50m
+                memory: 128Mi
+              limits:
+                memory: 512Mi
+            probes:
+              liveness:
+                enabled: true
+                custom: true
+                spec:
+                  tcpSocket:
+                    port: &port 8080
+                  periodSeconds: 30
+                  failureThreshold: 5
+              readiness:
+                enabled: true
+                custom: true
+                spec:
+                  tcpSocket:
+                    port: *port
+                  periodSeconds: 10
+                  failureThreshold: 3
+              startup:
+                enabled: true
+                custom: true
+                spec:
+                  tcpSocket:
+                    port: *port
+                  # One list + one trigger=startup pass runs before the listener
+                  # count is final (main.ts arms the tick after start()), so
+                  # allow a slow first boot against a busy API server.
+                  failureThreshold: 30
+                  periodSeconds: 5
+    service:
+      main:
+        controller: main
+        annotations:
+          glance/name: Remote Agent
+          glance/icon: di:github
+          glance/url: https://remote-agent.example.com
+          glance/same-tab: "true"
+          glance/description: Turns labelled GitHub issues into agent Jobs.
+        ports:
+          http:
+            port: 8080
+            protocol: TCP
