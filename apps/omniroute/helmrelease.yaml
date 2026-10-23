@@ -41,6 +41,15 @@ spec:
   # (matches both HTTPRoute backendRefs). Without this Flux would prefix it.
   releaseName: omniroute
   interval: 30m
+  # timeout is NOT the 5m helm-controller default: the qodercli initContainer
+  # installs @qoder-ai/qodercli from npm (~30s, but it is a cold pull of
+  # node:26-trixie-slim through the Harbor proxy on a fresh pod) and the
+  # Deployment uses strategy Recreate on a RWO NFS PVC, so the upgrade window is
+  # startup probe (up to 10m) + init + image pull. On 2026-10-22 that exceeded 5m
+  # (`timeout waiting for: [Deployment/omniroute/omniroute status: 'InProgress']`),
+  # leaving the release failed and Stalled — upgrade retries default to 0, so it
+  # never self-heals even though the pod was Ready 5m later. Same precedent as qui.
+  timeout: 15m # outlasts the 10m startup probe + a cold pull through the registry proxy
   targetNamespace: omniroute
   chartRef:
     kind: OCIRepository
@@ -159,6 +168,12 @@ spec:
                     port: &port 20128
                   periodSeconds: 30
                   failureThreshold: 5
+                  # /healthz answers in ~65ms idle, but this Next server serves
+                  # long POST /v1/responses bodies on the same listener — with
+                  # the 1s default the probe hit `context deadline exceeded`
+                  # while the app was fine. failureThreshold 5 still covers a
+                  # real hang.
+                  timeoutSeconds: 3
               readiness:
                 enabled: true
                 custom: true
@@ -167,6 +182,7 @@ spec:
                     path: /healthz
                     port: *port
                   periodSeconds: 10
+                  timeoutSeconds: 3 # same reason as liveness
               startup:
                 enabled: true
                 custom: true
