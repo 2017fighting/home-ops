@@ -1,0 +1,55 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/storageclass-storage-v1.json
+# The Delete-policy twin of `truenas-iscsi-retain` (declared in
+# infrastructure/database/cnpg-cluster/, not here — that root exists because the
+# CNPG Cluster CRs need the operator's CRDs applied first, and the class came
+# along with them; a StorageClass is driver configuration, so every OTHER class
+# lives under this root). Two variants, one driver, one divergence: reclaimPolicy
+# plus `sparse`, documented below.
+#
+# WHY `Delete` AT ALL (remote-agent ADR-0011): under `Retain` the
+# external-provisioner never calls `DeleteVolume`, so deleting a PVC frees nothing
+# on TrueNAS — the PV goes `Released` and the zvol stays in the pool, invisible to
+# every audit in this repo (pv-audit skips `Bound`, and a Released PV names no
+# claim). That is the right posture for state a human might need back (cnpg's
+# `pg-cluster` volume); it is the wrong one for a per-ticket scratch volume whose
+# whole lifetime is one agent run, because the leak has no ceiling.
+#
+# WHY `sparse: "true"` (thin provisioning): truenas-csi provisions thick unless
+# `sparse` is explicitly set (driver `controller.go`; the parameter table in its
+# README says the same, and that its default is `false`). Without it a `8Gi`
+# request occupies 8Gi of `nova` the moment it binds; with it, actual usage is
+# what gets written (~1-2Gi). Consequence for capacity accounting: the request is
+# a FILESYSTEM ceiling, not a pool reservation — the pool can still fill, and the
+# volume-usage line remote-agent logs each pass is the only signal of that.
+#
+# WHY WaitForFirstConsumer and not the sibling's `Immediate`: consumers here
+# create the claim BEFORE the pod that uses it (remote-agent creates Ticket PVC →
+# per-Job Secret → Job, and never waits for `Bound`), so an `Immediate` class
+# provisions a zvol for a claim whose pod may never schedule (guardrail quota
+# refused that pass; `agent:implement` removed mid-pass). WFFC moves provisioning
+# to the scheduler's decision and drops that class of orphan entirely. The visible
+# consequence is a PVC sitting `Pending` while nothing is scheduled — that is this
+# class working as intended, NOT a provisioning failure. (`ReadWriteOncePod`
+# claims and WFFC are independent; the access mode is the App's choice.)
+#
+# `allowVolumeExpansion: true` matches the retain class — remote-agent never
+# expands a ticket volume today (JOB_PVC_SIZE is fixed at claim time), but the
+# class should not be the thing that blocks it later.
+# Requires the Talos iscsi-tools system extension on every mounting node, same as
+# the retain class (installed via the Image Factory schematic —
+# terraform/control-plane.yaml.tpl install.image).
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: truenas-iscsi-delete
+provisioner: csi.truenas.io
+reclaimPolicy: Delete
+allowVolumeExpansion: true
+volumeBindingMode: WaitForFirstConsumer
+parameters:
+  protocol: iscsi
+  pool: nova
+  compression: LZ4
+  volblocksize: "16K"
+  iscsi.blocksize: "4096"
+  sparse: "true"

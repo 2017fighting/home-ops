@@ -41,6 +41,10 @@ resources:
   - truenas-csi-driver.yaml
   - truenas-csi-secret.sops.yaml
   - storageclass-truenas-nfs.yaml
+  # Delete-policy iSCSI class for per-run scratch volumes (remote-agent Ticket
+  # PVCs). Its Retain twin lives in infrastructure/database/cnpg-cluster/ — see
+  # the file's header for why the two are apart and why they differ.
+  - storageclass-truenas-iscsi-delete.yaml
   - volumesnapshotclass.yaml
 # Authoritative sidecar pins, replacing whatever the vendored file says. In the
 # file's order. These own the same paths as the driver itself (provision, attach,
