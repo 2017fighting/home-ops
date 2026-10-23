@@ -75,7 +75,7 @@ spec:
           app:
             image:
               repository: ghcr.io/2017fighting/hath-rust
-              tag: v1.17.0
+              tag: v1.18.0
               # IfNotPresent: immutable v-tag — Always would add a registry
               # round-trip per restart for no benefit (pull path: Kyverno
               # ghcr→Harbor rewrite, see header).
