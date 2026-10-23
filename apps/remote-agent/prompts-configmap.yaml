@@ -21,10 +21,16 @@
 #   review-spec         d1f6ec7e29b4e37a554a6719e351f842    1913
 #   review-standards    173d7c7f72b8c073f06496754bb2ab7a    4419
 #
-# Nothing in home-ops can detect drift between these keys and that repo (it has
-# no build step and cannot fetch). A CI comparison against a checked-out
-# remote-agent at the tag pinned in helmrelease.yaml is the tracked follow-up —
-# until it exists, re-check the md5s by hand whenever image.tag is bumped.
+# Drift between this copy and that repo is checked by CI (#132):
+# `.github/workflows/prompts-drift.yml` runs `scripts/prompts-drift.py`, which
+# clones `prompts/` at the tag pinned in helmrelease.yaml and compares all five
+# keys BYTE FOR BYTE — including the trailing newline a YAML literal block keeps.
+# It is a separate workflow, not part of validate.sh, because it needs the
+# network and a token for that private repo; validate.sh stays offline and runs
+# the check's own contract tests instead. Run it locally against an existing
+# clone with `uv run --script scripts/prompts-drift.py --source <checkout>`.
+# A drift failure prints both md5s and byte counts per differing key, so the
+# fix is mechanical: copy the file, then update the row above.
 apiVersion: v1
 kind: ConfigMap
 metadata:

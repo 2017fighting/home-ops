@@ -123,6 +123,24 @@ run = "uv run --script scripts/va-audit.py"
 description = "Report PersistentVolumeClaims nothing accounts for (#85)"
 run = "uv run --script scripts/pvc-audit.py"
 
+[tasks.prompts-drift]
+# The prompts ConfigMap's drift check (#132). NOT part of validate.sh: it needs the network and,
+# for the clone-at-pin path, a token for the private source repo — which is why it has its own
+# workflow (.github/workflows/prompts-drift.yml) and why validate.sh only runs its contract
+# tests. Deliberately NOT a lefthook hook either: a pre-push network call would make `git push`
+# depend on GitHub's availability.
+#
+# Usage:
+#   mise run prompts-drift --source ../remote-agent      # existing clone, offline, no token
+#   REMOTE_AGENT_READ_TOKEN=... mise run prompts-drift   # clone the tag pinned in helmrelease.yaml
+#
+# The `bash -c '...' _ "$@"` wrapper is load-bearing for the same reason as tasks.render: mise
+# appends the arguments to the sh string, so they must become real positional parameters.
+description = "Check the deployed prompts ConfigMap against the pinned remote-agent tag (#132)"
+run = '''
+bash -c 'exec uv run --script scripts/prompts-drift.py "$@"' _ "$@"
+'''
+
 [tasks.audit-test]
 # The audits' CLI contracts (exit codes, the single OK line, what a finding says),
 # against a stubbed kubectl — so they run offline and also ride scripts/validate.sh.

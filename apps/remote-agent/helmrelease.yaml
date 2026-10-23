@@ -15,6 +15,11 @@
 #   this repo (docs/deployment.md §6). Bump it here only, to a tag that
 #   `push-images` actually published (main or a v* tag → 0.1.0 today).
 #
+#   The prompts drift check reads THIS tag as its pin (.github/workflows/
+#   prompts-drift.yml → scripts/prompts-drift.py), so a bump must come with a
+#   re-sync of prompts-configmap.yaml: the check resolves the docker tag against
+#   the source's `v*` git tags (0.1.0 → v0.1.0) and fails on any byte that differs.
+#
 # Probes are tcpSocket, NOT httpGet, and that is deliberate: the App serves only
 #   POST /webhook (app/src/server.ts — every other method/path answers 404), and
 #   a kubelet httpGet probe treats 4xx as a failure, so an httpGet on / would
