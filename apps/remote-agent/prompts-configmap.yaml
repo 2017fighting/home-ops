@@ -8,8 +8,8 @@
 # the model as a literal).
 #
 # PROVENANCE — the text below is COPIED VERBATIM from `prompts/` in
-# github.com/2017fighting/remote-agent at tag v0.1.0
-# (commit 893eedb38fcc953229ea7b958ea6d9f63db30c56). Do not edit the prose here:
+# github.com/2017fighting/remote-agent at tag v0.2.0
+# (commit 4f5458079659711a689d4f9c24d227b75a63f2ff). Do not edit the prose here:
 # this repo is not its home, and an edit makes the running prompts differ from
 # the ones the app's tests assert. To re-sync, copy the files again and update
 # this table:
