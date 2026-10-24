@@ -5,6 +5,12 @@
 # DB: CNPG PostgreSQL via pg-cluster. Config: ConfigMap + Secret merged by init
 # container into /opt/openlist/data/config.json. At cutover: migrate SQLite data
 # to CNPG (see MCP docs / stored memory).
+# timeout is NOT the 5m helm-controller default: on 2026-10-24 the first pull of
+# v4.2.8 through the Harbor dockerio proxy failed for ~50m (`context canceled`,
+# `tls: bad record MAC`) and the upgrade timed out mid-rollout — the release went
+# Stalled while the pod was Ready minutes later. Same incident and same value as
+# qui/omniroute. The fleet-wide retry default (#136) is what self-heals this;
+# 15m keeps the cold pull from consuming an attempt in the first place.
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:
@@ -13,6 +19,7 @@ metadata:
 spec:
   releaseName: openlist
   interval: 30m
+  timeout: 15m # outlasts a cold pull through the registry proxy
   targetNamespace: openlist
   chartRef:
     kind: OCIRepository

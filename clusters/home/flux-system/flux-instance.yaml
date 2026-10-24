@@ -36,18 +36,47 @@ spec:
     networkPolicy: true
     domain: "cluster.local"
     size: medium
-  # Preserve the --requeue-dependency=3s controller args, migrated here from the
-  # old flux-system/kustomization.yaml `patches:` block (commit 9a0f412). dependsOn
-  # is a gate, not a push trigger: a dependent blocked on a not-yet-Ready dependency
-  # requeues at this controller-level interval (default 30s), so this bounds how
-  # fast it's picked up once the dependency becomes Ready. The patches target the
-  # Deployments the operator generates (same names as bootstrap).
+  # Controller args, migrated here from the old flux-system/kustomization.yaml
+  # `patches:` block (commit 9a0f412) and extended for #136.
+  #
+  # TARGETS MUST NOT SET `namespace`. The distribution manifests carry no namespace
+  # when these patches run — the operator's own `namespace: flux-system` transformer
+  # applies afterwards — so a target naming one matches nothing and kustomize drops
+  # the patch SILENTLY. That is not theory: with `namespace: flux-system` here, the
+  # 3s below never reached the cluster from 2026-07-19 to 2026-10-24 (live ran the
+  # `size: medium` profile's 5s), and `flux-operator build instance` on the
+  # as-committed file reproduces the drop. Every patch the operator ships itself
+  # omits namespace for the same reason.
+  #
+  # --requeue-dependency=3s: dependsOn is a gate, not a push trigger — a dependent
+  # blocked on a not-yet-Ready dependency requeues at this interval, so this bounds
+  # how fast it is picked up once the dependency turns Ready. Appended AFTER the
+  # profile's 5s, and pflag takes the last occurrence, so 3s wins.
+  #
+  # --feature-gates=DefaultToRetryOnFailure=true (#136): helm-controller-only gate
+  # (v1.6.5) that flips the install/upgrade strategy default from RemediateOnFailure
+  # to RetryOnFailure for every HelmRelease that declares none. Without it a single
+  # failed attempt is terminal (`Stalled`/`RetriesExceeded`, upgrade retries default
+  # to 0) and only `flux reconcile … --reset` clears it — the cold-Harbor-pull trap
+  # behind #97 (monitoring), qui, omniroute and openlist. One line here covers all
+  # apps and infra, and every future app, instead of 34 files a new app can omit.
+  #
+  # The trade-off, on the record: a failure retrying cannot fix now retries forever
+  # instead of escalating to `Stalled`, so `Stalled`/`RetriesExceeded` stops being a
+  # signal anywhere. What still fires is `FluxHelmReleaseNotReady` and
+  # `FluxKustomizationNotConverged` — the same answer #97 recorded for the stack that
+  # pages, now fleet-wide.
+  #
+  # Appending a second --feature-gates is safe: k8s component-base MapStringBool.Set
+  # MERGES across repeated flags (it clears only on the first call), so this composes
+  # with the operator's own --feature-gates=ObjectLevelWorkloadIdentity=false rather
+  # than replacing it. Target helm-controller ONLY — kustomize-controller does not
+  # register the gate and exits on an unsupported one.
   kustomize:
     patches:
       - target:
           kind: Deployment
           name: kustomize-controller
-          namespace: flux-system
         patch: |-
           - op: add
             path: /spec/template/spec/containers/0/args/-
@@ -55,11 +84,13 @@ spec:
       - target:
           kind: Deployment
           name: helm-controller
-          namespace: flux-system
         patch: |-
           - op: add
             path: /spec/template/spec/containers/0/args/-
             value: --requeue-dependency=3s
+          - op: add
+            path: /spec/template/spec/containers/0/args/-
+            value: --feature-gates=DefaultToRetryOnFailure=true
   sync:
     kind: GitRepository
     url: "ssh://git@ssh.github.com:443/2017fighting/home-ops"
