@@ -158,6 +158,27 @@ spec:
                 # Node 子进程（.env.example ::QODER_CLI_MAX_CONCURRENCY 注释），
                 # 2Gi 下并发即 OOMKill。
                 memory: 3Gi
+            # Probe timeouts are sized to this app's OWN event-loop stalls, not
+            # to "a slow HTTP handler". OmniRoute logs every one of them
+            # (`[HEALTHZ] event loop stalled Ns`), and the distribution measured
+            # over 2026-10-21..25 (229 samples) is: median 6.7s, p90 10.9s,
+            # p99 23.5s, max 29.0s — i.e. EVERY stall exceeded the 3s timeout
+            # this block used to carry, so a stall of any size killed the probe.
+            # `/healthz` is honest about it: it answers 200 with
+            # "event loop lag Nms (HTTP 200 is not healthy)", but under a stall
+            # the request is not served at all, so kubelet reports
+            # `context deadline exceeded` — a client-side timeout, not a status
+            # code. Raising only failureThreshold would not help; the timeout has
+            # to clear the stall itself.
+            #
+            # Why a restart here is worse than useless: the stall is a function
+            # of how much work is queued, and the pod is the single gateway every
+            # agent in the cluster calls. Killing it mid-request turns a slow
+            # answer into a dropped connection — on 2026-10-24 and again on
+            # 10-25 that cut remote-agent's in-flight model calls, and its 14s
+            # retry budget could not outlast the restart, failing two tickets
+            # whose volumes then needed manual repair. Liveness must therefore
+            # fire only on a hang it can actually fix.
             probes:
               liveness:
                 enabled: true
@@ -167,13 +188,13 @@ spec:
                     path: /healthz
                     port: &port 20128
                   periodSeconds: 30
-                  failureThreshold: 5
-                  # /healthz answers in ~65ms idle, but this Next server serves
-                  # long POST /v1/responses bodies on the same listener — with
-                  # the 1s default the probe hit `context deadline exceeded`
-                  # while the app was fine. failureThreshold 5 still covers a
-                  # real hang.
-                  timeoutSeconds: 3
+                  # 30s clears the 29.0s worst observed stall, so a stall — any
+                  # stall — cannot fail a liveness probe at all.
+                  timeoutSeconds: 30
+                  # 4 consecutive failures at a 30s period = 2m of a server that
+                  # answers nothing. That is the shape a real hang has, and it is
+                  # far outside the stall distribution above.
+                  failureThreshold: 4
               readiness:
                 enabled: true
                 custom: true
@@ -182,7 +203,14 @@ spec:
                     path: /healthz
                     port: *port
                   periodSeconds: 10
-                  timeoutSeconds: 3 # same reason as liveness
+                  # 10s against a 10s period: a 29s stall fails ~2-3 probes and
+                  # recovers on its own, while failureThreshold 6 keeps it from
+                  # flapping the pod out of its own Service. Readiness only
+                  # removes endpoints, but with a single replica that turns a
+                  # slow answer into `connection refused` for every caller —
+                  # worse than the latency it was reacting to.
+                  timeoutSeconds: 10
+                  failureThreshold: 6
               startup:
                 enabled: true
                 custom: true
@@ -192,6 +220,9 @@ spec:
                     port: *port
                   failureThreshold: 60 # 10m — first boot builds the sqlite DB
                   periodSeconds: 10
+                  # Same reasoning as liveness: the default 1s cannot survive a
+                  # first-boot event loop that is busy building the sqlite DB.
+                  timeoutSeconds: 10
     service:
       main:
         controller: main
