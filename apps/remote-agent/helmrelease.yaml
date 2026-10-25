@@ -13,12 +13,17 @@
 #   the App image as a compile constant so the App can never start a Job from a
 #   different runner version, and the Job image tag is NOT configured anywhere in
 #   this repo (docs/deployment.md §6). Bump it here only, to a tag that
-#   `push-images` actually published (main or a v* tag → 0.1.0 today).
+#   `push-images` actually published (a `v*` git tag → `0.4.0` today). A plain
+#   push to main publishes only `main` and `sha-<short>`, which this pin must NOT
+#   use: the prompts drift check resolves the pin as a `v*` tag and would report
+#   exit 2 (cannot look) for a moving or uncheckoutable ref.
 #
 #   The prompts drift check reads THIS tag as its pin (.github/workflows/
 #   prompts-drift.yml → scripts/prompts-drift.py), so a bump must come with a
 #   re-sync of prompts-configmap.yaml: the check resolves the docker tag against
-#   the source's `v*` git tags (0.1.0 → v0.1.0) and fails on any byte that differs.
+#   the source's `v*` git tags (0.4.0 → v0.4.0) and fails on any byte that differs.
+#   0.3.0 → 0.4.0 changed nothing under `prompts/` (`git diff 9a7a4aa..v0.4.0 --
+#   prompts/` is empty), so the ConfigMap is unchanged.
 #
 # Probes are tcpSocket, NOT httpGet, and that is deliberate: the App serves only
 #   POST /webhook (app/src/server.ts — every other method/path answers 404), and
@@ -99,7 +104,7 @@ spec:
           app:
             image:
               repository: ghcr.io/2017fighting/remote-agent
-              tag: "0.3.0"
+              tag: "0.4.0"
               pullPolicy: IfNotPresent
             envFrom:
               - configMapRef:
