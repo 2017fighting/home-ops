@@ -1,0 +1,56 @@
+---
+# Per-node memory request headroom — the replacement for the upstream
+# KubeMemoryOvercommit that is disabled in ../helmrelease.yaml (read that comment
+# for why the cluster-wide "lose one node" question was the wrong one here).
+#
+# What this asks instead: is any single node so packed with requests that it can no
+# longer accept another pod? That has an action behind it (move a workload off, or
+# right-size its requests), and it is the question that decides whether cp-1 — the
+# only gpu=true node — or cp-2 — the taint-isolated media node — can absorb anything
+# new. Neither of those can be drained, so their headroom is the thing worth watching.
+#
+# requests, not usage, deliberately: host-level pressure is already covered by
+# NodeMemoryHighUtilization (node-exporter group, MemAvailable < 10% for 15m). This
+# rule covers the SCHEDULING view, which nothing else does — a node at 100% requests
+# has pods going Pending while its memory sits half empty.
+#
+# Series shape verified live before writing (repo convention — learn the series from
+# the cluster, not the docs):
+#   kube_pod_container_resource_requests{resource="memory",job="kube-state-metrics"}
+#     — per (namespace, pod, container), carries `node`; the label is EMPTY until the
+#       pod is scheduled, so `sum by (node)` drops unscheduled requests rather than
+#       attributing them to a node. That is the correct reading for a per-node ratio.
+#   kube_node_status_allocatable{resource="memory",job="kube-state-metrics"} — per node;
+#     allocatable, not capacity, so kubelet/system reservations are already excluded.
+#
+# No phase filter on the numerator: KSM keeps reporting requests for Succeeded pods
+# until they are GC'd, but the three that exist on 2026-10-26 carry zero requests —
+# measured both with and without a kube_pod_status_phase{phase=~"Running|Pending"}
+# join and the sums were byte-identical. History limits on the Job-producing
+# controllers (e.g. infrastructure/descheduler) are what keep that true.
+#
+# Baseline 2026-10-26: cp-0 9.19/13.98 GiB (66%), cp-1 8.25/13.98 (59%), cp-2
+# 4.86/7.10 (68%) — comfortably under the threshold, so this rule is silent in the
+# steady state. The 7d peak worth knowing about is cp-1 at 30.13 GiB requests (215% of
+# its allocatable) during descheduler churn: a real overcommit, but one that lasted
+# far less than `for: 30m`, which is exactly what the duration is there to swallow.
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMRule
+metadata:
+  name: node-memory-requests
+  namespace: monitoring
+spec:
+  groups:
+    - name: node-memory-requests
+      rules:
+        - alert: NodeMemoryRequestsHigh
+          expr: >-
+            (sum by (node) (kube_pod_container_resource_requests{resource="memory", job="kube-state-metrics"})
+             / sum by (node) (kube_node_status_allocatable{resource="memory", job="kube-state-metrics"})) * 100 > 90
+          for: 30m
+          labels:
+            severity: warning
+          annotations:
+            summary: '{{ $labels.node }} memory requests at {{ printf "%.0f" $value }}% of allocatable'
+            description: >-
+              Pods scheduled on {{ $labels.node }} request {{ printf "%.1f" $value }}% of its allocatable memory and have done so for 30m. New pods for this node will go Pending once requests pass 100%; the fix is to move a workload off it or right-size the requests that got it here. `kubectl describe node {{ $labels.node }}` lists the top requesters under Allocated resources. Nothing here is being OOM-killed — actual usage is what NodeMemoryHighUtilization watches.

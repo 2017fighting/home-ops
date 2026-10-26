@@ -91,6 +91,27 @@ spec:
         # on a single-replica home cluster.
         TooManyRestarts:
           enabled: false
+        # KubeMemoryOvercommit asks "can this cluster survive losing ONE node":
+        # requests vs (sum(allocatable) - max(allocatable)). That question has no
+        # useful answer here. cp-1 is the only node with gpu=true (GPU workloads have
+        # nowhere else to go) and cp-2 is the taint-isolated proxy=false node running
+        # the media stack — neither can be drained, so their loss is not a scenario we
+        # would act on. cp-0 is the only node that can be taken down, and its loss is
+        # a maintenance decision, not a thing to be reminded of every 12h.
+        #
+        # It also reads as a false alarm: nothing on this cluster is actually tight
+        # (2026-10-26: cp-0 66%, cp-1 59%, cp-2 68% of their own allocatable), yet the
+        # rule fired permanently at a 1.2 GiB deficit against the LARGEST node's
+        # allocatable — 22.3 GiB of requests vs 21.08 GiB left after losing it.
+        #
+        # Replaced by VMRule/node-memory-requests (./vmrule-node-memory.yaml): per-node
+        # request headroom, which is the question that has an action behind it. Host-level
+        # memory pressure is already covered by NodeMemoryHighUtilization (node-exporter,
+        # >90% for 15m), so nothing is lost on the usage side. KubeCPUOvercommit in the
+        # same group is left alone — it is not firing and CPU requests are not the
+        # binding constraint on this cluster.
+        KubeMemoryOvercommit:
+          enabled: false
       groups:
         # Talos doesn't expose kube-scheduler / kube-controller-manager metrics to
         # the pod network (their scrapes are disabled above). These two rule groups

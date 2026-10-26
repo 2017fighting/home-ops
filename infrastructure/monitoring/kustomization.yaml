@@ -11,6 +11,7 @@ resources:
   - vmrule-volumeattachment.yaml
   - vmrule-pod-stuck.yaml
   - vmrule-cnpg-backup.yaml
+  - vmrule-node-memory.yaml
   - vmrule-router-log-freshness.yaml
   - httproute.yaml
   - traefik-vmpodscrape.yaml
