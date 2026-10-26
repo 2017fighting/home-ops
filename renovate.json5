@@ -242,6 +242,23 @@
       enabled: false
     },
     {
+      // openlist 锁 v4.2.8（2026-10-26 事故）：v4.2.9 在 PostgreSQL 上**每次启动必崩**，
+      // 不是拉取抖动。该版本新增 internal/db/webdav_property_migrate.go（#3259），把旧的
+      // (path, namespace, name) 唯一索引迁到 key_hash，途中调用 migrator.DropIndex；而
+      // v4.2.9 依赖的 gorm.io/driver/postgres v1.6.2 在没有显式 schema 时把
+      // CURRENT_SCHEMA() 当标识符拼进去，生成 `DROP INDEX CURRENT_SCHEMA()."…"` ——
+      // Postgres 报 SQLSTATE 42601（go-gorm/postgres#350）。迁移跑在 AutoMigrate 之前且用
+      // log.Fatalf，于是容器 exit 1、CrashLoopBackOff（stdout 上什么都看不到：log.enable=true
+      // 把 logrus 写进 /opt/openlist/data/log/log.log）。上游 OpenList#3266 已确认，修复是驱动升
+      // v1.6.3（#3269），但它目前只在 main 上，没有任何 release tag 带它。
+      // 解除条件：v4.2.10（或任何带 gorm v1.6.3 的 tag）发布后删掉本规则即可恢复自动升级——
+      // 与 qbittorrent 那条同理，enabled: false 会让它在 Dependency Dashboard 里也不留条目，
+      // 所以别把它当"忘了升"，它是刻意锁的（pin 的完整背景在 apps/openlist/helmrelease.yaml 头部）。
+      description: "openlist 锁 v4.2.8，等上游发带 gorm v1.6.3 的版本",
+      matchPackageNames: ["openlistteam/openlist"],
+      enabled: false
+    },
+    {
       // lanraragi 上游 tag 形如 v.0.9.81（v 后带点，非 semver），docker versioning
       // 解析失败 → 比当前新的 release 全被当无效版本丢弃，Renovate 永远不开 PR
       // （dashboard 里 detected 有它、pending 没有它即此故）。regex versioning 同时

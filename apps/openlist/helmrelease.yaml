@@ -11,6 +11,21 @@
 # Stalled while the pod was Ready minutes later. Same incident and same value as
 # qui/omniroute. The fleet-wide retry default (#136) is what self-heals this;
 # 15m keeps the cold pull from consuming an attempt in the first place.
+# ⚠ PINNED to v4.2.8 (2026-10-26): v4.2.9 is not a transient failure, it is a
+# guaranteed crashloop on PostgreSQL. The release adds
+# internal/db/webdav_property_migrate.go (#3259), which calls migrator.DropIndex
+# on the old (path, namespace, name) index — and its gorm.io/driver/postgres
+# v1.6.2 renders that as `DROP INDEX CURRENT_SCHEMA()."idx_webdav_property"`, a
+# syntax error (SQLSTATE 42601, go-gorm/postgres#350). The migration runs before
+# AutoMigrate and log.Fatalf's, so the container exits 1 on every boot with
+# nothing on stdout — log.enable=true sends logrus to
+# /opt/openlist/data/log/log.log, which is where the real message lives. Fixed
+# upstream by the driver bump to v1.6.3 (#3269), which today exists only on main:
+# no release tag carries it yet. Unpin when one does; the Renovate lock rule in
+# renovate.json5 is what holds it at v4.2.8 in the meantime.
+# DB state after the failed boots: key_hash column added, old index still in
+# place, x_web_dav_properties empty — v4.2.8 ignores the extra column, and the
+# fixed version will finish the migration on its own.
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:
@@ -44,7 +59,7 @@ spec:
           merge-config:
             image:
               repository: openlistteam/openlist
-              tag: "v4.2.9"
+              tag: "v4.2.8" # see the pin note in the header comment
               pullPolicy: IfNotPresent
             command:
               - /bin/sh
@@ -70,7 +85,7 @@ spec:
           app:
             image:
               repository: openlistteam/openlist
-              tag: "v4.2.9"
+              tag: "v4.2.8" # see the pin note in the header comment
               pullPolicy: IfNotPresent
             resources:
               requests:
