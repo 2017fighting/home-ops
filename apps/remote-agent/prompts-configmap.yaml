@@ -8,14 +8,14 @@
 # the model as a literal).
 #
 # PROVENANCE — the text below is COPIED VERBATIM from `prompts/` in
-# github.com/2017fighting/remote-agent at tag v0.6.0
-# (commit 42bb34d5356b670e45b03de28c5bc12e45c32e07). Do not edit the prose here:
+# github.com/2017fighting/remote-agent at tag v0.7.0
+# (commit 728240541b9c80f5159340fe742ea0f24d516b6b). Do not edit the prose here:
 # this repo is not its home, and an edit makes the running prompts differ from
 # the ones the app's tests assert. To re-sync, copy the files again and update
 # this table:
 #
 #   key                 md5 (of the source file)          bytes
-#   _common             68913def7f6363c7ce1388cf6f70ea8f    5941
+#   _common             d3d773e7aa5757d4acd31f3900f4300d    6901
 #   implement-spec      443659499ffc16a1648c9490431f395e    2249
 #   implement-ticket    be54c06788485d28a473fcacb5a76e11    1611
 #   review-spec         d1f6ec7e29b4e37a554a6719e351f842    1913
@@ -71,6 +71,8 @@ data:
     The working copy is in place at your current directory; the branch is already checked out; the model, credentials, and session storage are provided by the environment. None of these are yours to set or change: do not checkout/pull/push, do not switch branches, do not pick models or thinking levels, do not touch credentials, storage paths, or volume layout.
 
     You also have no channel to any of these, and **must not improvise one**: no pushing, no opening PRs, no closing issues, no changing labels, no `gh`, no `kubectl`. Every write to GitHub is done by the control plane.
+
+    **The one exception: a conflict handed to you.** If a message in this conversation says the push of this run stopped on a rebase conflict, the control plane has handed you a stopped rebase, and then — only then — the working copy is yours to rewrite. Resolve every conflicted path so that **both** intents hold: the commits already on the branch belong to other tickets of this spec, and `git log` on the branch says what they were after. Then `git add` them, `git rebase --continue` until it finishes, run the full test suite and typecheck once, and report with the same Result tool. Never `git rebase --abort`, never `--skip` a commit, never take one side wholesale (`-X ours` / `-X theirs`), and do not call `code_review` again — this run's review round is already taken. A wrong automatic resolution costs more than stopping: if the two intents genuinely cannot both hold, call `blocked` with the decision a human has to make. You still never push.
 
     # The order of work
 
