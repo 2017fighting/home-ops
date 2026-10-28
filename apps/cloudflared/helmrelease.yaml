@@ -9,7 +9,7 @@
 # (upstream #633, #1029). So this app carries a credentials-JSON Secret from SOPS
 # and NO TUNNEL_TOKEN; `apps/cloudflared/configmap.yaml` is the allowlist.
 #
-# Origin: the Traefik Service by cluster DNS, over HTTPS, with TLS terminated at
+# Origin: the Traefik Service (`networking-traefik` — Flux's default releaseName) by cluster DNS, over HTTPS, with TLS terminated at
 # Traefik as it is for LAN clients (the `*.example.com` certificate covers the SNI
 # the connector sets). Not the Edge VIP: the public path then needs no Cilium L2
 # announcement, and a VIP move cannot cut the tunnel.

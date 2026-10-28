@@ -34,13 +34,18 @@ the *preserved behaviour* of cloud Caddy, not a placeholder — which is also wh
 typo and a policy decision look identical from the outside, and the offline lint cannot see the
 cluster to catch it. Convention: a new app with a route adds a line here.
 
-**3. Origin is the Traefik Service, not the Edge VIP.** The connector dials
-`https://traefik.networking.svc.cluster.local` with `originServerName: edge.example.com` (the wildcard
-certificate covers it) and `http2Origin: true`. The public path therefore does not depend on Cilium
+**3. Origin is the Traefik Service, not the Edge VIP — and its name is `networking-traefik`.** The
+connector dials `https://networking-traefik.networking.svc.cluster.local` with
+`originServerName: edge.example.com` (the wildcard certificate covers it) and `http2Origin: true`. The
+first attempt used `traefik.networking.svc…` — the *Gateway*'s name, not the Service's — and every
+request answered 502 with `lookup traefik.networking.svc.cluster.local: no such host`, because Flux
+leaves helm-controller's default `releaseName` as `<namespace>-<name>` and app-template names the
+Service after the release. (This cluster's app offers carry an explicit `releaseName: <app>` for
+exactly that reason; the infrastructure chart does not.) The public path therefore does not depend on Cilium
 L2 announcing the Edge VIP from inside a pod, and moving that VIP cannot cut the tunnel.
 
 **4. The client-IP trust chain moved with the tunnel.** `forwardedHeaders.trustedIPs` is now
-`10.42.0.0/16` (the pod CIDR) instead of `127.0.0.1`, so Cloudflare's `CF-Connecting-IP` survives into
+`10.244.0.0/16` (the pod CIDR) instead of `127.0.0.1`, so Cloudflare's `CF-Connecting-IP` survives into
 `X-Forwarded-For` and Authelia's per-IP bans and the access log still see the real client. In the same
 change the frp-era `--entryPoints.{web,websecure}.proxyProtocol.trustedIPs=0.0.0.0/0` arguments are
 **deleted**: they existed because cloud Caddy dialled frps over loopback, and with frp gone they
@@ -107,6 +112,20 @@ tunnel-of-a-different-kind alive, not adding a line to the allowlist.
   *regardless of destination* (ADR-0005's loop rule, from the other side) — a TCP/53 query straight at
   Cloudflare's authoritative nameserver is answered by Cluster DNS, so app names appeared to have
   public records pointing at the LAN VIP. Public truth required DoH (`cloudflare-dns.com` / `dns.google`).
+- **The first real failure looked like a firewall and was DNS.** The connector came up and dialled
+  `104.17.168.107:7844` until it timed out — CDN addresses, not tunnel endpoints, even though the true
+  answer (`198.41.192.x`/`198.41.200.x`) is what every DoH resolver returns. Cause: the router's mihomo
+  enables the fork's `preferred-ip`, which rewrites **any** answer inside a Cloudflare CIDR to the top
+  CDN IP from its preferred pool — and the tunnel endpoints live in those CIDRs. TCP 7844 was open the
+  whole time (`nc 198.41.192.167 7844` from a pod succeeds), so no router port policy was ever involved.
+  The fix is a `hosts` pin for `region1/region2.v2.argotunnel.com` in `mihomo-headless-worker`
+  (`hosts` is the only layer that runs *before* the rewrite; `nameserver-policy` cannot help). Recorded
+  there as ADR-0005, with the rotation cost. Corollary for this repo: verifying tunnel connectivity with
+  a name lookup is meaningless here — probe the literal endpoint IP.
+- **The pod CIDR is `10.244.0.0/16`, not `10.42.0.0/16`.** `terraform/variables.tf`'s `pod_cidr` default
+  is not what the running cluster uses (the nodes report `10.244.{0,1,2}.0/24`); an XFF trust list built
+  from the Terraform default fails silently — traffic still flows, but Authelia sees one pod address for
+  every request.
 
 ## Cutover runbook (manual, once)
 
@@ -130,10 +149,12 @@ flux get kustomizations -A | grep cloudflared
 kubectl -n cloudflared get pods            # both Ready
 kubectl -n cloudflared logs deploy/cloudflared | grep -i "registered tunnel connection"
 
-# 4. Prove the egress path before publishing anything (proxy-profile egress is the router tunnel)
+# 4. Prove the egress path before publishing anything. The trap: asking for the name
+#    over plain :53 returns CDN addresses (see the second verification note below),
+#    where 7844 is closed — probe a REAL tunnel endpoint instead.
 kubectl -n cloudflared run probe --rm -it --image=nicolaka/netshoot --restart=Never -- \
-  nc -vz region1.v2.argotunnel.com 7844
-#    If 7844 is unreachable, stop: the tunnel cannot work from this network and frp stays.
+  nc -zv -w 5 198.41.192.167 7844            # must succeed
+#    If that fails too, the connector cannot run from this network and frp stays.
 
 # 5. explicit records: the wildcard only catches names that have no record of their own.
 #    Live zone at cutover time carried three grey A records -> vps-hk:

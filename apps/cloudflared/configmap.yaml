@@ -11,6 +11,11 @@
 # reads ingress from the Cloudflare API in that mode (upstream #633, #1029), which
 # is why the credentials JSON lives in SOPS and no TUNNEL_TOKEN is set.
 #
+# The origin is the Traefik Service by its REAL name: `networking-traefik`, not
+# `traefik` — Flux sets helm-controller's default releaseName `<namespace>-<name>`,
+# and the Service is named after the release. Asking for `traefik.networking.svc`
+# resolves to nothing and Cloudflare returns 502 ("no such host") for every name.
+#
 # `originRequest` is declared once at the TOP level so it applies to every rule:
 #   - originServerName: any name the edge's `*.example.com` certificate covers —
 #     the connector dials the Traefik Service by cluster DNS, so without an
@@ -42,64 +47,64 @@ data:
       http2Origin: true
     ingress:
       - hostname: authelia.example.com
-        service: https://traefik.networking.svc.cluster.local
+        service: https://networking-traefik.networking.svc.cluster.local
       - hostname: bark.example.com
-        service: https://traefik.networking.svc.cluster.local
+        service: https://networking-traefik.networking.svc.cluster.local
       - hostname: download.example.com
-        service: https://traefik.networking.svc.cluster.local
+        service: https://networking-traefik.networking.svc.cluster.local
       - hostname: flux-webhook.example.com
-        service: https://traefik.networking.svc.cluster.local
+        service: https://networking-traefik.networking.svc.cluster.local
       - hostname: gitea.example.com
-        service: https://traefik.networking.svc.cluster.local
+        service: https://networking-traefik.networking.svc.cluster.local
       - hostname: grafana.example.com
-        service: https://traefik.networking.svc.cluster.local
+        service: https://networking-traefik.networking.svc.cluster.local
       - hostname: hapi.example.com
-        service: https://traefik.networking.svc.cluster.local
+        service: https://networking-traefik.networking.svc.cluster.local
       - hostname: headlamp.example.com
-        service: https://traefik.networking.svc.cluster.local
+        service: https://networking-traefik.networking.svc.cluster.local
       - hostname: home.example.com
-        service: https://traefik.networking.svc.cluster.local
+        service: https://networking-traefik.networking.svc.cluster.local
       - hostname: immich.example.com
-        service: https://traefik.networking.svc.cluster.local
+        service: https://networking-traefik.networking.svc.cluster.local
       - hostname: iyuu.example.com
-        service: https://traefik.networking.svc.cluster.local
+        service: https://networking-traefik.networking.svc.cluster.local
       - hostname: javdb-rss.example.com
-        service: https://traefik.networking.svc.cluster.local
+        service: https://networking-traefik.networking.svc.cluster.local
       - hostname: jellyfin.example.com
-        service: https://traefik.networking.svc.cluster.local
+        service: https://networking-traefik.networking.svc.cluster.local
       - hostname: karakeep.example.com
-        service: https://traefik.networking.svc.cluster.local
+        service: https://networking-traefik.networking.svc.cluster.local
       - hostname: lanraragi.example.com
-        service: https://traefik.networking.svc.cluster.local
+        service: https://networking-traefik.networking.svc.cluster.local
       - hostname: lldap.example.com
-        service: https://traefik.networking.svc.cluster.local
+        service: https://networking-traefik.networking.svc.cluster.local
       - hostname: mdcng.example.com
-        service: https://traefik.networking.svc.cluster.local
+        service: https://networking-traefik.networking.svc.cluster.local
       - hostname: moviepilot.example.com
-        service: https://traefik.networking.svc.cluster.local
+        service: https://networking-traefik.networking.svc.cluster.local
       - hostname: neokikoeru.example.com
-        service: https://traefik.networking.svc.cluster.local
+        service: https://networking-traefik.networking.svc.cluster.local
       - hostname: netspeed.example.com
-        service: https://traefik.networking.svc.cluster.local
+        service: https://networking-traefik.networking.svc.cluster.local
       - hostname: omniroute.example.com
-        service: https://traefik.networking.svc.cluster.local
+        service: https://networking-traefik.networking.svc.cluster.local
       - hostname: openlist.example.com
-        service: https://traefik.networking.svc.cluster.local
+        service: https://networking-traefik.networking.svc.cluster.local
       - hostname: outline.example.com
-        service: https://traefik.networking.svc.cluster.local
+        service: https://networking-traefik.networking.svc.cluster.local
       - hostname: peerbanhelper.example.com
-        service: https://traefik.networking.svc.cluster.local
+        service: https://networking-traefik.networking.svc.cluster.local
       - hostname: qui.example.com
-        service: https://traefik.networking.svc.cluster.local
+        service: https://networking-traefik.networking.svc.cluster.local
       - hostname: remote-agent.example.com
-        service: https://traefik.networking.svc.cluster.local
+        service: https://networking-traefik.networking.svc.cluster.local
       - hostname: speedtest.example.com
-        service: https://traefik.networking.svc.cluster.local
+        service: https://networking-traefik.networking.svc.cluster.local
       - hostname: syncthing.example.com
-        service: https://traefik.networking.svc.cluster.local
+        service: https://networking-traefik.networking.svc.cluster.local
       - hostname: vaultwarden.example.com
-        service: https://traefik.networking.svc.cluster.local
+        service: https://networking-traefik.networking.svc.cluster.local
       - hostname: whoami.example.com
-        service: https://traefik.networking.svc.cluster.local
+        service: https://networking-traefik.networking.svc.cluster.local
       # Not in the allowlist -> 404, exactly like cloud Caddy's filter.
       - service: http_status:404

@@ -69,6 +69,14 @@ data:
         # real client; every source outside it keeps the default strip-and-rewrite
         # (anti-spoof).
         #
+        # The pod CIDR is 10.244.0.0/16 as the nodes actually report it
+        # (`kubectl get nodes -o jsonpath='{.spec.podCIDR}'` => 10.244.{0,1,2}.0/24),
+        # NOT the `pod_cidr` default in terraform/variables.tf (10.42.0.0/16) — that
+        # variable is not what the running cluster uses. A wrong value here fails
+        # silently: the connector still serves traffic, but Authelia sees one pod
+        # address for every request, so per-IP bans and rate limits collapse into a
+        # single global bucket.
+        #
         # The trust domain is the whole pod network on purpose: a single-tenant
         # homelab cluster has no east-west policy on the edge, so "any pod may
         # forge XFF" was already true (any pod can reach this listener at all).
@@ -82,7 +90,7 @@ data:
         # retired they would have been a LAN-wide PROXY-protocol spoofing hole.
         forwardedHeaders:
           trustedIPs:
-            - 10.42.0.0/16
+            - 10.244.0.0/16
         http3:
           enabled: true
     resources:
