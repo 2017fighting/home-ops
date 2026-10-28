@@ -16,12 +16,6 @@
 # that file's header). What they cannot check is anything about the live cluster — that
 # is what `mise run ns-audit|pv-audit|va-audit|pvc-audit` are for.
 #
-# The prompts drift check (#132) splits the same way, and for the same reason. The check
-# itself lives in its own workflow (.github/workflows/prompts-drift.yml) because it needs
-# the network and a token for the private source repo; its CONTRACT — exit codes, the
-# md5s a mismatch must print, and the refusal to pass on a pin it cannot check out — is
-# offline against a fixture checkout, so it runs here (scripts/tests/test_prompts_drift.py).
-#
 # Speed (2026-09-09): the original serial per-dir loop took ~50s. Two fixes:
 #   1. Schema sources. kubeconform's built-in 'default' alias points at
 #      kubernetesjsonschema.dev, which is dead — every schema lookup paid a
@@ -294,12 +288,6 @@ uv run --script scripts/lint.py
 # The cluster-side audits' CLI contracts, against a stubbed kubectl — offline by
 # construction (see this script's header, and scripts/tests/test_audits.py).
 if ! uv run --quiet --script scripts/tests/test_audits.py; then
-    fails=$((fails + 1))
-fi
-
-# The prompts drift check's contract (#132): fixture checkouts, a local bare repo for the
-# clone-at-pin path, no network. The check itself is NOT here — it needs a private repo.
-if ! uv run --quiet --script scripts/tests/test_prompts_drift.py; then
     fails=$((fails + 1))
 fi
 

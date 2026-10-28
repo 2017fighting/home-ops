@@ -13,17 +13,14 @@
 #   the App image as a compile constant so the App can never start a Job from a
 #   different runner version, and the Job image tag is NOT configured anywhere in
 #   this repo (docs/deployment.md §6). Bump it here only, to a tag that
-#   `push-images` actually published — a `v*` release tag, e.g. `0.7.1` → `v0.7.1`.
+#   `push-images` actually published — a `v*` release tag, e.g. `0.8.0` → `v0.8.1`.
 #   A plain push to main publishes only `main` and `sha-<short>`, which this pin must NOT
-#   use: the prompts drift check resolves the pin as a `v*` tag and would report
-#   exit 2 (cannot look) for a moving or uncheckoutable ref.
+#   use: the App bakes this version in as a compile constant and can never start a
+#   Job from a different runner version.
 #
-#   The prompts drift check reads THIS tag as its pin (.github/workflows/
-#   prompts-drift.yml → scripts/prompts-drift.py), so a bump must come with a
-#   re-sync of prompts-configmap.yaml: the check resolves the docker tag against
-#   the source's `v*` git tags and fails on any byte that differs. 0.7.0 → 0.7.1
-#   changed nothing under `prompts/`, so the five keys keep their md5s; the
-#   provenance header (tag + commit) still moves with every bump.
+# Prompts now travel with the Job image (remote-agent ADR-0020): there is no prompts
+#   copy in this repo any more, and changing a prompt is a remote-agent release, not
+#   an edit here — the incident override hatch is docs/deployment.md §8 there.
 #
 # Probes are tcpSocket, NOT httpGet, and that is deliberate: the App serves only
 #   POST /webhook (app/src/server.ts — every other method/path answers 404), and
@@ -42,10 +39,9 @@
 #   value shows up as every webhook being rejected, not as a boot error.
 #
 # RBAC lives in rbac.yaml (SA + Role + RoleBinding), the Job's own SA + Role in
-#   agent-job-rbac.yaml, the guardrail ResourceQuota in resourcequota.yaml, and
-#   the five agent prompts in prompts-configmap.yaml (ADR-0004: they are inputs,
-#   not image defaults). The Deployment runs as that SA so the in-cluster client
-#   gets a token (automountServiceAccountToken true, like autosubs).
+#   agent-job-rbac.yaml, and the guardrail ResourceQuota in resourcequota.yaml.
+#   The Deployment runs as that SA so the in-cluster client gets a token
+#   (automountServiceAccountToken true, like autosubs).
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:
@@ -104,7 +100,7 @@ spec:
           app:
             image:
               repository: ghcr.io/2017fighting/remote-agent
-              tag: "0.7.1"
+              tag: "0.8.1"
               pullPolicy: IfNotPresent
             envFrom:
               - configMapRef:

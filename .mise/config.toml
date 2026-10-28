@@ -21,7 +21,7 @@ ruff = "0.17.3"        # python linter (lefthook pre-commit) — the repo has th
 talos = "1.13.5"     # talosctl — match Talos server minor
 terraform = "1.17.0"
 uv = "0.13.5"        # runs scripts/lint.py in its PEP 723 ephemeral env (pyyaml declared in-script)
-flux2 = "2.10.0"      # provides `flux`
+flux2 = "2.10.0"     # provides `flux`
 # NOT the same binary as flux2: this is the one that renders ResourceSet
 # templates offline (`flux-operator build resourceset`), which scripts/validate.sh
 # now runs on clusters/home/*.yaml. `flux build` has no resourceset subcommand.
@@ -123,24 +123,6 @@ run = "uv run --script scripts/va-audit.py"
 description = "Report PersistentVolumeClaims nothing accounts for (#85)"
 run = "uv run --script scripts/pvc-audit.py"
 
-[tasks.prompts-drift]
-# The prompts ConfigMap's drift check (#132). NOT part of validate.sh: it needs the network and,
-# for the clone-at-pin path, a token for the private source repo — which is why it has its own
-# workflow (.github/workflows/prompts-drift.yml) and why validate.sh only runs its contract
-# tests. Deliberately NOT a lefthook hook either: a pre-push network call would make `git push`
-# depend on GitHub's availability.
-#
-# Usage:
-#   mise run prompts-drift --source ../remote-agent      # existing clone, offline, no token
-#   REMOTE_AGENT_READ_TOKEN=... mise run prompts-drift   # clone the tag pinned in helmrelease.yaml
-#
-# The `bash -c '...' _ "$@"` wrapper is load-bearing for the same reason as tasks.render: mise
-# appends the arguments to the sh string, so they must become real positional parameters.
-description = "Check the deployed prompts ConfigMap against the pinned remote-agent tag (#132)"
-run = '''
-bash -c 'exec uv run --script scripts/prompts-drift.py "$@"' _ "$@"
-'''
-
 [tasks.audit-test]
 # The audits' CLI contracts (exit codes, the single OK line, what a finding says),
 # against a stubbed kubectl — so they run offline and also ride scripts/validate.sh.
@@ -148,16 +130,6 @@ bash -c 'exec uv run --script scripts/prompts-drift.py "$@"' _ "$@"
 # derivation that silently came out empty, stdout that leaked.
 description = "Contract tests for the cluster-side audits (offline)"
 run = "uv run --script scripts/tests/test_audits.py"
-
-[tasks.prompts-drift-test]
-# The prompts drift check's CLI contract (#132): fixture checkouts plus a local bare repo for the
-# clone-at-pin path, so it needs no network and rides scripts/validate.sh — while the check
-# itself cannot, which is why it has its own workflow.
-#
-# Deliberately a sibling of audit-test rather than a step inside it: same shape (one task, one
-# contract test file, run by validate.sh), different subject.
-description = "Contract tests for the prompts drift check (offline)"
-run = "uv run --script scripts/tests/test_prompts_drift.py"
 
 [tasks.tf-apply]
 # Gated Terraform apply (ADR-0011). The state backend locks concurrent applies,

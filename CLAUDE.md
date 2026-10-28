@@ -30,13 +30,6 @@ mise install
 # pre-push hook, so a local pass and a green CI run mean the same thing.
 bash scripts/validate.sh
 
-# Prompts drift (#132) is NOT in validate.sh — it needs the network and a token
-# for the private source repo, so it has its own workflow. Locally, compare
-# against an existing clone (no token), or clone the pinned tag (needs
-# REMOTE_AGENT_READ_TOKEN). Exit 0 prints the five md5s, 1 names each differing
-# key with both md5s + byte counts, 2 means it could not look.
-mise run prompts-drift --source ../remote-agent
-
 # Format (oxfmt is the canonical formatter — style migrated from prettier,
 # see docs/adr/0007)
 oxfmt --check .
