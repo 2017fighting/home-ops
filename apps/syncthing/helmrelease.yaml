@@ -14,9 +14,10 @@
 # announce is off -> peers will NOT auto-find this host: the L4 name below IS the
 # discovery mechanism. Every peer's static device address is
 # `syncthing-p2p.example.com:22000`, which resolves per location (ADR-0010) — inside
-# the LAN to this Service's VIP via Cluster DNS (ADR-0005), outside it to the frp
-# tunnel entry on the VPS. Published endpoint: frps carries 22000 tcp+udp ONLY; 21027
-# is LAN-local discovery and is deliberately never forwarded.
+# the LAN to this Service's VIP via Cluster DNS (ADR-0005), outside it only over the
+# tailnet (headscale): the public 22000 forward died with frp (ADR-0019), because a
+# Cloudflare Tunnel publishes HTTP(S) only without Spectrum. Remote peers therefore
+# join the tailnet; 21027 is LAN-local discovery and is published nowhere.
 #
 # VIP addresses appear in exactly one place — the ownership table in
 # infrastructure/cilium/ippool.yaml. This file used to carry .67 and .65 for the same

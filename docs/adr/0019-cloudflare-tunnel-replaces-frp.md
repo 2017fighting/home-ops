@@ -1,0 +1,160 @@
+# The public HTTP edge is a Cloudflare Tunnel; nothing public carries L4 any more
+
+Status: Accepted (2026-10-28). **Amends ADR-0010** (its published-endpoints table had two rows; one is
+rewritten, the other deleted) and completes ADR-0003's cutover story, which had left `example.com`
+reachable from outside through a chain this repo did not own.
+
+Outside access used to be two paths: `cloud Caddy → frps → frpc → the Edge VIP` for HTTP, and
+`headscale → tailnet` for everything else. Caddy held the hostname allowlist and answered `404` for
+everything it did not know. The HTTP path is now a **Cloudflare Tunnel connector running in this
+cluster** (`apps/cloudflared`, App Registry row `cloudflared`, Workload Profile `proxy`), with the
+allowlist in `apps/cloudflared/configmap.yaml`, and `frps`/`frpc`/Caddy are retired: vps-hk keeps
+headscale and nothing else.
+
+Three facts made this cheap rather than a migration: the zone is **already on Cloudflare** (the same
+account whose API token signs every certificate via DNS-01, so no ACME path depended on Caddy), the
+edge already terminates TLS on a `example.com` + `*.example.com` certificate (so the connector has a
+valid origin to talk HTTPS to), and the zone already carried two `cfargotunnel.com` CNAMEs — the
+account had a working tunnel before this ADR existed.
+
+## What is load-bearing, and what a future reader would otherwise break
+
+**1. The tunnel is locally-managed, and that is why the allowlist is real.** A token-based
+(remotely-managed) tunnel ignores the mounted configuration file's `ingress` entirely — cloudflared
+reads routing from the Cloudflare API in that mode (upstream `cloudflare/cloudflared` #633, #1029).
+So this app carries a **credentials JSON Secret** (SOPS) and no `TUNNEL_TOKEN`, and
+`apps/cloudflared/configmap.yaml` is the source of truth. "Simplify to `TUNNEL_TOKEN`" would leave
+that file looking authoritative while every request was routed by whatever the dashboard last said.
+(The pattern this repo *copied* the shape from — a sibling homelab repo's `cloudflared` app — runs on
+`TUNNEL_TOKEN` with a wildcard ingress in its config file, so its committed routing is decorative.)
+
+**2. Explicit hostnames, then `http_status:404`.** All 30 in-cluster HTTPRoute hostnames are listed
+in v1 at the operator's request (curation comes later); a name that is not listed 404s. That 404 is
+the *preserved behaviour* of cloud Caddy, not a placeholder — which is also why it is a weak gate: a
+typo and a policy decision look identical from the outside, and the offline lint cannot see the
+cluster to catch it. Convention: a new app with a route adds a line here.
+
+**3. Origin is the Traefik Service, not the Edge VIP.** The connector dials
+`https://traefik.networking.svc.cluster.local` with `originServerName: edge.example.com` (the wildcard
+certificate covers it) and `http2Origin: true`. The public path therefore does not depend on Cilium
+L2 announcing the Edge VIP from inside a pod, and moving that VIP cannot cut the tunnel.
+
+**4. The client-IP trust chain moved with the tunnel.** `forwardedHeaders.trustedIPs` is now
+`10.42.0.0/16` (the pod CIDR) instead of `127.0.0.1`, so Cloudflare's `CF-Connecting-IP` survives into
+`X-Forwarded-For` and Authelia's per-IP bans and the access log still see the real client. In the same
+change the frp-era `--entryPoints.{web,websecure}.proxyProtocol.trustedIPs=0.0.0.0/0` arguments are
+**deleted**: they existed because cloud Caddy dialled frps over loopback, and with frp gone they
+would have been a LAN-wide header-spoofing hole.
+
+**5. DNS is one wildcard plus one exception.** `*.example.com` becomes a proxied `CNAME →
+<tunnel-id>.cfargotunnel.com` (proxied wildcard records have been available on every plan since
+2024-03, so this is Free-plan-legal). `headscale.example.com` gets an **explicit** `A` to vps-hk
+*before* the wildcard moves, because it lived off the wildcard and nothing else serves it. Explicit
+records win over the wildcard, so mail (`imap`/`pop3`/`smtp`), `assets` (R2) and the two existing
+tunnels are untouched.
+
+**6. The public L4 surface is gone, deliberately.** A Cloudflare Tunnel publishes HTTP(S); arbitrary
+public TCP/UDP needs Spectrum (paid) or a client-side `cloudflared`, and the free plan drops UDP
+either way. Syncthing's `22000 tcp+udp` forward was frp's only non-HTTP job, so it retires: remote
+peers reach `syncthing-p2p.example.com` over the tailnet (the router's tailscale node routes
+`192.168.9.0/24`), and the L4 name keeps working inside the LAN from Cluster DNS. **This is the part
+of the change someone will want back** — restoring public P2P means paying for Spectrum or keeping a
+tunnel-of-a-different-kind alive, not adding a line to the allowlist.
+
+## Considered Options
+
+- **Keep frp** — two extra hosts (vps-hk's frps, the router's frpc) in the path of every request, an
+  allowlist in a config file outside this repo with no diff and no review, and a PROXY-protocol trust
+  rule wide enough to be a spoofing hole. Rejected: the zone was already on Cloudflare, so the tunnel
+  costs one connector instead of three moving parts.
+- **Remotely-managed tunnel (`TUNNEL_TOKEN`) with ingress in the dashboard** — the least code, and how
+  the zone's existing tunnels appear to run. Rejected: it contradicts the allowlist-in-git decision
+  outright (see point 1), and the "config in git" would be a lie a reviewer could not detect.
+- **Remotely-managed with ingress managed by Terraform** — keeps git authoritative and the connector
+  dumb, but puts the public edge behind `mise run tf-apply` and outside Flux self-healing. Rejected as
+  more new surface than the credentials file it replaces.
+- **Per-name CNAMEs instead of the wildcard, with external-dns** — the shape ADR-0010 writes down, and
+  the honest one if non-HTTP names were still published. Rejected for now: this repo has no
+  external-dns by design (ADR-0005 derives DNS from cluster state), so it would mean ~30 hand-kept
+  records. ADR-0010's wildcard hazard is about a wildcard *answering* a non-HTTP port; with the public
+  surface HTTP-only, an undeclared name now gets a 404 rather than a wrong service.
+- **Cloudflare Access in front of the allowlist** — real defence in depth at the CF edge. Rejected:
+  a second identity system beside Authelia, an Access application per hostname, and service tokens for
+  every non-browser consumer (webhooks, Gatus, API clients).
+- **hostNetwork connectors, trusting the three node addresses** — a tighter XFF trust domain (three
+  pinned literals instead of the pod CIDR). Rejected: hostNetwork, three connector slots and a second
+  pinned address list, for a trust domain that is already "any pod can talk to the edge" — this
+  cluster carries no east-west policy on the Gateway.
+
+## Consequences
+
+- **Cloudflare is now an actor in every public request**: it terminates TLS at its edge, sees
+  plaintext, and may cache static assets. Authelia still authorizes; CF is not a second gate.
+- **Free-plan limits are now the edge's limits**: a 100 MB request-body cap, and ToS 2.8 forbids
+  proxying video for non-Enterprise accounts. `jellyfin` and `immich` are on the v1 allowlist at the
+  operator's request, so that exposure is known and accepted — not an oversight to "discover" later.
+- **Off-cluster rollback is not a CNAME flip**: with frps and Caddy deleted, going back means
+  reinstalling a tunnel entry and a reverse proxy on the VPS. The DNS record is the only fast lever.
+- **`tunnel:` is a hand edit**, so a fresh cluster crashes the connector until `cloudflared tunnel
+  create` prints the UUID. It is loud and it is before the DNS flip, which is the right ordering.
+- **Metrics exist but nothing scrapes them yet** (Service `cloudflared` :8080); a `VMPodScrape` in
+  `infrastructure/monitoring/` is the follow-up, not part of this change.
+- **A config edit blips the public edge for a few seconds**: app-template renders `strategy: Recreate`
+  and exposes no strategy field, so both connectors are replaced at once. Accepted because the
+  allowlist changes rarely; the fix would be a hand-patched Deployment, which is worse than a rare 502.
+- One more verification trap, recorded because it produced a wrong answer here first: querying the
+  zone **cannot be done with a plain `dig`** on this network. The router's mihomo intercepts `:53`
+  *regardless of destination* (ADR-0005's loop rule, from the other side) — a TCP/53 query straight at
+  Cloudflare's authoritative nameserver is answered by Cluster DNS, so app names appeared to have
+  public records pointing at the LAN VIP. Public truth required DoH (`cloudflare-dns.com` / `dns.google`).
+
+## Cutover runbook (manual, once)
+
+Ordered so that nothing public depends on a step that has not happened yet.
+
+```bash
+# 1. Create the tunnel (needs a browser login; run anywhere with cloudflared installed)
+cloudflared login                                   # one-time cert.pem
+cloudflared tunnel create homelab-edge              # prints the UUID + writes ~/.cloudflared/<uuid>.json
+
+# 2. Put the credentials into git
+#    - replace the four placeholders in apps/cloudflared/cloudflared-credentials.sops.yaml
+#      with that JSON, then:  sops --encrypt --in-place <that file>
+#    - replace REPLACE_WITH_TUNNEL_UUID in apps/cloudflared/configmap.yaml with the UUID
+sops -d apps/cloudflared/cloudflared-credentials.sops.yaml >/dev/null   # round-trip check
+bash scripts/validate.sh && oxfmt --check .
+git add -A && git commit && git push
+
+# 3. Confirm the connector is up and reached Cloudflare
+flux get kustomizations -A | grep cloudflared
+kubectl -n cloudflared get pods            # both Ready
+kubectl -n cloudflared logs deploy/cloudflared | grep -i "registered tunnel connection"
+
+# 4. Prove the egress path before publishing anything (proxy-profile egress is the router tunnel)
+kubectl -n cloudflared run probe --rm -it --image=nicolaka/netshoot --restart=Never -- \
+  nc -vz region1.v2.argotunnel.com 7844
+#    If 7844 is unreachable, stop: the tunnel cannot work from this network and frp stays.
+
+# 5. explicit records: the wildcard only catches names that have no record of their own.
+#    Live zone at cutover time carried three grey A records -> vps-hk:
+#      headscale     KEEP  (the tailnet control plane stays on the VPS)
+#      flux-webhook  DELETE (in-cluster app, in the allowlist: an explicit record would
+#                           keep it pointed at the VPS and it dies with Caddy)
+#      frps          DELETE (names the retired tunnel server)
+
+# 6. Flip the wildcard: *.example.com  A 156.238.232.31 (DNS-only)
+#                   -> CNAME <tunnel-id>.cfargotunnel.com (proxied / orange cloud)
+#    Then prove it end-to-end from outside the LAN, on a client whose DNS is NOT the router:
+curl -sI https://whoami.example.com | head -1      # 200 (or the app's own status)
+curl -sI https://not-declared.example.com | head -1 # nothing -> 404 from the tunnel allowlist
+curl -sI https://flux-webhook.example.com | head -1 # reaches the receiver, not the VPS
+curl -sI https://headscale.example.com | head -1    # still the VPS, unchanged
+
+# 7. Only after step 6 holds: retire the old path
+#    router:  remove the frpc container/unit
+#    vps-hk:  systemctl disable --now frps caddy  (then uninstall; Caddy's cert renewals die with it)
+```
+
+Verification note for step 6: run the curls from a network that does not resolve through the router —
+inside the LAN the names answer from Cluster DNS (ADR-0005) and every check passes while the tunnel is
+still broken.

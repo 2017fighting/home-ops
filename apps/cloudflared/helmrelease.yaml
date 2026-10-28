@@ -1,0 +1,146 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/bjw-s-labs/helm-charts/main/charts/other/app-template/schemas/helmrelease-helm-v2.schema.json
+# Cloudflare Tunnel connector — the public HTTP edge (ADR-0019). Replaces the
+# cloud Caddy -> frps -> frpc chain that published example.com from outside.
+#
+# LOCALLY-MANAGED tunnel, deliberately: the ingress allowlist must live in git,
+# and a token-based (remotely-managed) tunnel ignores the mounted config file's
+# ingress entirely — cloudflared reads it from the Cloudflare API in that mode
+# (upstream #633, #1029). So this app carries a credentials-JSON Secret from SOPS
+# and NO TUNNEL_TOKEN; `apps/cloudflared/configmap.yaml` is the allowlist.
+#
+# Origin: the Traefik Service by cluster DNS, over HTTPS, with TLS terminated at
+# Traefik as it is for LAN clients (the `*.example.com` certificate covers the SNI
+# the connector sets). Not the Edge VIP: the public path then needs no Cilium L2
+# announcement, and a VIP move cannot cut the tunnel.
+#
+# Scheduling: `proxy` profile (registry row) — the connector egresses TCP/7844 to
+# Cloudflare's regional tunnel endpoints through the router's transparent tunnel
+# like every other proxy-profile app. Two replicas, best-effort spread (no
+# anti-affinity: same as smtp-relay, and a single-node outage is not what this
+# component guards against — either connector carries all traffic).
+#
+# Rollout caveat: app-template renders `strategy: Recreate` (it exposes no
+# strategy field), so a config or credentials change drops BOTH connectors before
+# the replacements start — the public edge returns 502 for a few seconds. Accepted
+# because the allowlist is edited rarely; the alternative is a hand-patched
+# Deployment, which is worse than a rare blip.
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: cloudflared
+  namespace: cloudflared
+spec:
+  releaseName: cloudflared
+  interval: 30m
+  targetNamespace: cloudflared
+  install:
+    strategy:
+      name: RetryOnFailure
+      retryInterval: 5m
+  upgrade:
+    strategy:
+      name: RetryOnFailure
+      retryInterval: 5m
+  chartRef:
+    kind: OCIRepository
+    name: app-template
+    namespace: flux-system
+  # Workload Profile — scheduling values rendered from the registry row
+  # (app-registry ResourceSet, clusters/home/app-registry.yaml).
+  valuesFrom:
+    - kind: ConfigMap
+      name: cloudflared-workload-profile
+      valuesKey: values.yaml
+  values:
+    # The connector talks to Cloudflare and to the Traefik Service; it needs no
+    # API access, so no service-account token is mounted (app-template mounts one
+    # by default).
+    defaultPodOptions:
+      automountServiceAccountToken: false
+    controllers:
+      main:
+        annotations:
+          reloader.stakater.com/auto: "true" # config/credentials edit -> rollout (ingress is read at start)
+        replicas: 2
+        containers:
+          app:
+            image:
+              repository: cloudflare/cloudflared # docker.io; Kyverno rewrites -> Harbor dockerio proxy
+              tag: "2026.10.5"
+              pullPolicy: IfNotPresent
+            # readOnlyRootFilesystem is safe here: cloudflared writes nothing outside
+            # the mounted config/credentials, and the metrics listener is in-memory.
+            securityContext:
+              allowPrivilegeEscalation: false
+              readOnlyRootFilesystem: true
+              capabilities:
+                drop:
+                  - ALL
+            # `tunnel run` with no --config flag: the default search path includes
+            # /etc/cloudflared/config.yaml, which is where the ConfigMap mounts.
+            args:
+              - tunnel
+              - run
+            env:
+              # HTTP/2 (TCP 7844) rather than QUIC (UDP 7844): the proxy-profile
+              # egress path is the router's transparent tunnel, and UDP through it
+              # is the part that has never been exercised. QUIC is a later switch,
+              # not a default.
+              TUNNEL_TRANSPORT_PROTOCOL: http2
+              TUNNEL_POST_QUANTUM: "false"
+            resources:
+              requests:
+                cpu: 100m
+                memory: 128Mi
+              limits:
+                memory: 128Mi
+            probes:
+              startup:
+                enabled: true
+                custom: true
+                spec:
+                  tcpSocket:
+                    port: &metricsPort 8080
+                  periodSeconds: 10
+                  failureThreshold: 30
+              liveness:
+                enabled: true
+                custom: true
+                spec:
+                  tcpSocket:
+                    port: *metricsPort
+                  periodSeconds: 10
+                  timeoutSeconds: 1
+                  failureThreshold: 3
+              readiness:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /ready
+                    port: *metricsPort
+                  periodSeconds: 10
+                  timeoutSeconds: 1
+                  failureThreshold: 3
+    service:
+      main:
+        controller: main
+        ports:
+          metrics:
+            port: 8080
+            protocol: TCP
+    persistence:
+      config:
+        type: configMap
+        name: cloudflared-config
+        globalMounts:
+          - path: /etc/cloudflared/config.yaml
+            subPath: config.yaml
+            readOnly: true
+      credentials:
+        type: secret
+        name: cloudflared-credentials
+        globalMounts:
+          - path: /etc/cloudflared/creds
+            readOnly: true

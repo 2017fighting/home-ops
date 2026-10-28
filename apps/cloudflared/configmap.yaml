@@ -1,0 +1,105 @@
+---
+# Cloudflare Tunnel ingress rules — the PUBLIC allowlist (CONTEXT.md "Tunnel
+# Allowlist", ADR-0019). One explicit line per name: a name that is not listed
+# here falls through to the final `http_status:404`, which is exactly what cloud
+# Caddy did before frp was retired (that 404 is the behaviour being preserved,
+# not a placeholder).
+#
+# READ THIS BEFORE EDITING the tunnel UUID: this is a LOCALLY-MANAGED tunnel, so
+# THIS FILE (mounted into the connector) is the source of truth. A token-based
+# (remotely-managed) tunnel would silently ignore every line below — cloudflared
+# reads ingress from the Cloudflare API in that mode (upstream #633, #1029), which
+# is why the credentials JSON lives in SOPS and no TUNNEL_TOKEN is set.
+#
+# `originRequest` is declared once at the TOP level so it applies to every rule:
+#   - originServerName: any name the edge's `*.example.com` certificate covers —
+#     the connector dials the Traefik Service by cluster DNS, so without an
+#     explicit SNI Traefik would be asked for `traefik.networking.svc...` and fail
+#     TLS verification.
+#   - http2Origin: Traefik's websecure listener is HTTP/2-capable; cloudflared
+#     then multiplexes over one upstream connection per connector.
+#
+# CATALOG OWNERSHIP: this list mirrors the in-cluster HTTPRoute hostnames, and
+# keeps mirroring them only by convention — nothing asserts the two agree (the
+# offline lint cannot see the cluster, and a tunnel ingress typo fails at request
+# time with a 404 that looks like the policy working). Adding an app with a route
+# means adding a line here; that is the deliberate cost of an explicit allowlist.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: cloudflared-config
+  namespace: cloudflared
+data:
+  config.yaml: |-
+    # The tunnel UUID is required in this file and is NOT a secret — it is also
+    # the public CNAME target (`*.example.com -> <uuid>.cfargotunnel.com`).
+    tunnel: 644ca439-6836-455f-ae8b-359ce5881aa7
+    credentials-file: /etc/cloudflared/creds/credentials.json
+    metrics: 0.0.0.0:8080
+    no-autoupdate: true
+    originRequest:
+      originServerName: edge.example.com
+      http2Origin: true
+    ingress:
+      - hostname: authelia.example.com
+        service: https://traefik.networking.svc.cluster.local
+      - hostname: bark.example.com
+        service: https://traefik.networking.svc.cluster.local
+      - hostname: download.example.com
+        service: https://traefik.networking.svc.cluster.local
+      - hostname: flux-webhook.example.com
+        service: https://traefik.networking.svc.cluster.local
+      - hostname: gitea.example.com
+        service: https://traefik.networking.svc.cluster.local
+      - hostname: grafana.example.com
+        service: https://traefik.networking.svc.cluster.local
+      - hostname: hapi.example.com
+        service: https://traefik.networking.svc.cluster.local
+      - hostname: headlamp.example.com
+        service: https://traefik.networking.svc.cluster.local
+      - hostname: home.example.com
+        service: https://traefik.networking.svc.cluster.local
+      - hostname: immich.example.com
+        service: https://traefik.networking.svc.cluster.local
+      - hostname: iyuu.example.com
+        service: https://traefik.networking.svc.cluster.local
+      - hostname: javdb-rss.example.com
+        service: https://traefik.networking.svc.cluster.local
+      - hostname: jellyfin.example.com
+        service: https://traefik.networking.svc.cluster.local
+      - hostname: karakeep.example.com
+        service: https://traefik.networking.svc.cluster.local
+      - hostname: lanraragi.example.com
+        service: https://traefik.networking.svc.cluster.local
+      - hostname: lldap.example.com
+        service: https://traefik.networking.svc.cluster.local
+      - hostname: mdcng.example.com
+        service: https://traefik.networking.svc.cluster.local
+      - hostname: moviepilot.example.com
+        service: https://traefik.networking.svc.cluster.local
+      - hostname: neokikoeru.example.com
+        service: https://traefik.networking.svc.cluster.local
+      - hostname: netspeed.example.com
+        service: https://traefik.networking.svc.cluster.local
+      - hostname: omniroute.example.com
+        service: https://traefik.networking.svc.cluster.local
+      - hostname: openlist.example.com
+        service: https://traefik.networking.svc.cluster.local
+      - hostname: outline.example.com
+        service: https://traefik.networking.svc.cluster.local
+      - hostname: peerbanhelper.example.com
+        service: https://traefik.networking.svc.cluster.local
+      - hostname: qui.example.com
+        service: https://traefik.networking.svc.cluster.local
+      - hostname: remote-agent.example.com
+        service: https://traefik.networking.svc.cluster.local
+      - hostname: speedtest.example.com
+        service: https://traefik.networking.svc.cluster.local
+      - hostname: syncthing.example.com
+        service: https://traefik.networking.svc.cluster.local
+      - hostname: vaultwarden.example.com
+        service: https://traefik.networking.svc.cluster.local
+      - hostname: whoami.example.com
+        service: https://traefik.networking.svc.cluster.local
+      # Not in the allowlist -> 404, exactly like cloud Caddy's filter.
+      - service: http_status:404

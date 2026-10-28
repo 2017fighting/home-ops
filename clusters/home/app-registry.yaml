@@ -75,6 +75,11 @@ spec:
       profile: proxy
       deps:
         - name: traefik
+    - name: cloudflared
+      path: apps/cloudflared
+      profile: proxy
+      deps:
+        - name: traefik # origin is the traefik Service; a connector with no Gateway behind it answers 503
     - name: gitea
       path: apps/gitea
       profile: proxy

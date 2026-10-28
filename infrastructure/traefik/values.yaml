@@ -55,9 +55,6 @@ data:
         defaultMode: keep
         headers:
           defaultMode: keep
-    additionalArguments:
-      - "--entryPoints.web.proxyProtocol.trustedIPs=0.0.0.0/0"
-      - "--entryPoints.websecure.proxyProtocol.trustedIPs=0.0.0.0/0"
     ports:
       web:
         port: 8000
@@ -65,15 +62,27 @@ data:
       websecure:
         port: 8443
         exposedPort: 443
-        # Real client IPs from the edge (cloud Caddy -> frps -> frp tunnel) arrive
-        # in X-Forwarded-For; the source is PROXY-protocol-announced as 127.0.0.1
-        # (cloud Caddy dials frps over loopback). Trust only that source so the
-        # XFF chain survives; every other source keeps the default strip-and-
-        # rewrite (anti-spoof). Completes the real-IP chain alongside ADR-0002.
+        # Real client IPs now arrive from the Cloudflare Tunnel connector, which
+        # sets X-Forwarded-For (Cloudflare hands it CF-Connecting-IP) and dials
+        # this Service from a pod address. Trusting the pod CIDR keeps the XFF
+        # chain intact so Authelia's per-IP bans and the access log still see the
+        # real client; every source outside it keeps the default strip-and-rewrite
+        # (anti-spoof).
+        #
+        # The trust domain is the whole pod network on purpose: a single-tenant
+        # homelab cluster has no east-west policy on the edge, so "any pod may
+        # forge XFF" was already true (any pod can reach this listener at all).
+        # Tightening it means either hostNetwork connectors with the three node
+        # addresses pinned, or a Cilium policy on the Gateway — both were
+        # considered and declined in ADR-0019.
+        #
+        # Parallel cleanup that shipped with this: the frp-era
+        # `--entryPoints.*.proxyProtocol.trustedIPs=0.0.0.0/0` arguments are gone.
+        # They existed because cloud Caddy dialled frps over loopback; with frp
+        # retired they would have been a LAN-wide PROXY-protocol spoofing hole.
         forwardedHeaders:
           trustedIPs:
-            - 127.0.0.1
-            - "::1"
+            - 10.42.0.0/16
         http3:
           enabled: true
     resources:
