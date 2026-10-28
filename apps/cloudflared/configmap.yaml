@@ -1,9 +1,15 @@
 ---
 # Cloudflare Tunnel ingress rules — the PUBLIC allowlist (CONTEXT.md "Tunnel
-# Allowlist", ADR-0019). One explicit line per name: a name that is not listed
-# here falls through to the final `http_status:404`, which is exactly what cloud
-# Caddy did before frp was retired (that 404 is the behaviour being preserved,
-# not a placeholder).
+# Allowlist", ADR-0019). One explicit line per name.
+#
+# WHAT AN UNLISTED NAME ACTUALLY SEES (measured 2026-10-28): NOT the
+# `http_status:404` below. A locally-managed connector uploads its ingress to
+# Cloudflare, so a hostname absent from this list is rejected at the EDGE — the
+# TLS handshake is aborted (`curl: (35) unexpected eof`) and the request never
+# reaches the cluster. The trailing catch-all is the fallback for requests that
+# do arrive unowned (plain-HTTP/80 probes land on it and do get a 404). Practical
+# consequence: a real app whose name you forgot to list here does not look like a
+# 404 — it looks like the site is down, with a TLS error instead of a page.
 #
 # READ THIS BEFORE EDITING the tunnel UUID: this is a LOCALLY-MANAGED tunnel, so
 # THIS FILE (mounted into the connector) is the source of truth. A token-based

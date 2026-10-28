@@ -28,11 +28,16 @@ that file looking authoritative while every request was routed by whatever the d
 (The pattern this repo *copied* the shape from — a sibling homelab repo's `cloudflared` app — runs on
 `TUNNEL_TOKEN` with a wildcard ingress in its config file, so its committed routing is decorative.)
 
-**2. Explicit hostnames, then `http_status:404`.** All 30 in-cluster HTTPRoute hostnames are listed
-in v1 at the operator's request (curation comes later); a name that is not listed 404s. That 404 is
-the *preserved behaviour* of cloud Caddy, not a placeholder — which is also why it is a weak gate: a
-typo and a policy decision look identical from the outside, and the offline lint cannot see the
-cluster to catch it. Convention: a new app with a route adds a line here.
+**2. Explicit hostnames, closed by `http_status:404` — and the edge enforces the list first.** All 30
+in-cluster HTTPRoute hostnames are listed in v1 at the operator's request (curation comes later). A
+locally-managed connector uploads its ingress to Cloudflare, so a name that is not listed is refused
+**at Cloudflare's edge**: the TLS handshake is aborted (`curl: (35) unexpected eof`) and nothing
+reaches the cluster. The trailing catch-all only serves requests that do arrive unowned — plain-HTTP
+(port 80) probes get a 404 from it, HTTPS does not get that far. So the gate is real and one layer
+earlier than expected, but it is a *weak* gate in one specific way: a forgotten name looks like a
+dead site with a TLS error, not like a policy decision, and the offline lint cannot see the cluster to
+catch it. Convention: a new app with a route adds a line here, and if a public name "suddenly breaks",
+check this list before the app.
 
 **3. Origin is the Traefik Service, not the Edge VIP — and its name is `networking-traefik`.** The
 connector dials `https://networking-traefik.networking.svc.cluster.local` with
