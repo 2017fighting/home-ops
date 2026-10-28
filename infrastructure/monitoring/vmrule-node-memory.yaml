@@ -23,17 +23,48 @@
 #   kube_node_status_allocatable{resource="memory",job="kube-state-metrics"} — per node;
 #     allocatable, not capacity, so kubelet/system reservations are already excluded.
 #
-# No phase filter on the numerator: KSM keeps reporting requests for Succeeded pods
-# until they are GC'd, but the three that exist on 2026-10-26 carry zero requests —
-# measured both with and without a kube_pod_status_phase{phase=~"Running|Pending"}
-# join and the sums were byte-identical. History limits on the Job-producing
-# controllers (e.g. infrastructure/descheduler) are what keep that true.
+# Phase filter on the numerator: the question is the SCHEDULER's view, and the
+# scheduler does not count terminal pods. KSM does — it reports requests for
+# Succeeded/Failed pods until they are GC'd.
+#
+# Leaving it unfiltered was a deliberate bet (2026-10-26) that no terminal pod ever
+# carries requests, policed by Job history limits (infrastructure/descheduler sets both
+# to 0 for exactly this reason) — the live check then found the sums byte-identical with
+# and without a join, because the only terminal pods in existence were request-less
+# CronJob ones. A request-bearing terminal pod breaks the bet, and remote-agent is one
+# home-ops cannot police: it creates its Jobs from its own code with
+# ttlSecondsAfterFinished: 1800, so up to backoffLimit+1 attempts of 2Gi each linger for
+# 30 min after a run ends.
+#
+# 2026-10-28, the false positive that forced the filter: one remote-agent Job
+# (agent-2017fighting-pi-web-1, 3 Error + 1 Completed, 2Gi each) held cp-1 at 116.3% for
+# 30m while its REAL requests were 59.0%. Two independent checks said the alert, not
+# describe node, was wrong: the Job's 4th attempt was scheduled onto cp-1 at 02:04:10
+# while the unfiltered ratio was already 101.9% — a node the alert called full accepted
+# a pod — and `kubectl describe node`, the command the annotation tells the operator to
+# run, printed 59%.
+#
+# The peak that justified `for: 30m` was phantom too: the 7d peak on cp-1 was 245.9%
+# unfiltered at 2026-10-24T16:50, and that was not a descheduler overcommit but 11
+# leaked terminal remote-agent Job pods (22 GiB) from four concurrent runs — 74.2%
+# once filtered. Filtered, the 7d peak is 88.5% (2026-10-27): under the threshold, i.e.
+# this rule has been silent on real pressure all week.
+#
+# `kube_pod_status_phase{phase=~"Running|Pending"} == 1` is the filter — KSM emits one
+# series per phase, so `== 1` selects the pod's current one. Pending stays on purpose: a
+# pod already assigned a node does hold headroom, and unscheduled ones carry no `node`
+# label, so `sum by (node)` drops them anyway. Verified live before writing (2026-10-28):
+# cp-0 65.70% / cp-1 116.25% / cp-2 68.43% unfiltered → 65.70 / 59.03 / 68.43 filtered —
+# only the node holding the phantom moves, and to exactly what `kubectl describe node`
+# prints.
+#
+# Residual, accepted: a pod with deletionTimestamp set keeps phase Running until it is
+# gone, so churn still overcounts briefly. `for: 30m` is what covers that, rather than a
+# second join.
 #
 # Baseline 2026-10-26: cp-0 9.19/13.98 GiB (66%), cp-1 8.25/13.98 (59%), cp-2
 # 4.86/7.10 (68%) — comfortably under the threshold, so this rule is silent in the
-# steady state. The 7d peak worth knowing about is cp-1 at 30.13 GiB requests (215% of
-# its allocatable) during descheduler churn: a real overcommit, but one that lasted
-# far less than `for: 30m`, which is exactly what the duration is there to swallow.
+# steady state. (Still true on 2026-10-28: the 59% above is the same 8.25 GiB.)
 apiVersion: operator.victoriametrics.com/v1beta1
 kind: VMRule
 metadata:
@@ -45,8 +76,13 @@ spec:
       rules:
         - alert: NodeMemoryRequestsHigh
           expr: >-
-            (sum by (node) (kube_pod_container_resource_requests{resource="memory", job="kube-state-metrics"})
-             / sum by (node) (kube_node_status_allocatable{resource="memory", job="kube-state-metrics"})) * 100 > 90
+            (sum by (node) (
+              kube_pod_container_resource_requests{resource="memory", job="kube-state-metrics"}
+              * on(namespace, pod) group_left()
+              (kube_pod_status_phase{phase=~"Running|Pending", job="kube-state-metrics"} == 1)
+            ) / sum by (node) (
+              kube_node_status_allocatable{resource="memory", job="kube-state-metrics"}
+            )) * 100 > 90
           for: 30m
           labels:
             severity: warning
