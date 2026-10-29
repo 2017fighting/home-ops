@@ -176,7 +176,7 @@ set -e
 case $code in
   0) rm -f tfplan; echo "tf-apply: no changes."; exit 0 ;;
   2) : ;;
-  *) rm -f tfplan; die "plan failed ($code)" ;;
+  *) rm -f tfplan; die "plan failed ($code) — if the output above names a state lock, either another run is active or an INTERRUPTED one (timeout/SIGTERM) left it: verify nobody else is applying, then run 'terraform force-unlock <ID>'. use_lockfile keeps the lock as an object in R2 and killing terraform does NOT remove it" ;;
 esac
 
 # Replacement/destruction here means someone is about to touch the VMs
@@ -245,7 +245,7 @@ set -e
 case $code in
   0) rm -f tfplan; echo "tf-cloudflare-apply: no changes."; exit 0 ;;
   2) : ;;
-  *) rm -f tfplan; die "plan failed ($code)" ;;
+  *) rm -f tfplan; die "plan failed ($code) — if the output above names a state lock, either another run is active or an INTERRUPTED one (timeout/SIGTERM) left it: verify nobody else is applying, then run 'terraform force-unlock <ID>'. use_lockfile keeps the lock as an object in R2 and killing terraform does NOT remove it" ;;
 esac
 
 # A delete/replace here means the tunnel is being recreated (config_src is
