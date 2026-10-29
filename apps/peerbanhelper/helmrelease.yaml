@@ -46,7 +46,7 @@ spec:
             # restarts and password rotations both converge.
             image:
               repository: ghostchu/peerbanhelper
-              tag: "v9.5.1"
+              tag: "v9.5.3"
               pullPolicy: IfNotPresent
             command:
               - /bin/sh
@@ -71,7 +71,7 @@ spec:
           app:
             image:
               repository: ghostchu/peerbanhelper
-              tag: "v9.5.1"
+              tag: "v9.5.3"
               pullPolicy: IfNotPresent
             resources:
               requests:
