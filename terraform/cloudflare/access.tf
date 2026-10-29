@@ -25,6 +25,12 @@ resource "cloudflare_zero_trust_access_identity_provider" "authelia" {
     scopes           = ["openid", "profile", "email", "groups"]
     email_claim_name = "email"
     pkce_enabled     = true
+    # Cloudflare has to be TOLD which claims to read: its OIDC client does not follow
+    # the spec's userinfo flow (see the Authelia integration guide's "Known Bugs"), and
+    # with an empty list it failed the login with "user email was not returned" after a
+    # successful authentication. The Authelia side answers these from the
+    # `cloudflare` claims_policy, which is why both halves must list them.
+    claims = ["email", "email_verified", "preferred_username"]
   }
 }
 
