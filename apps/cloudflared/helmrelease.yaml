@@ -1,13 +1,17 @@
 ---
 # yaml-language-server: $schema=https://raw.githubusercontent.com/bjw-s-labs/helm-charts/main/charts/other/app-template/schemas/helmrelease-helm-v2.schema.json
-# Cloudflare Tunnel connector — the public HTTP edge (ADR-0019). Replaces the
-# cloud Caddy -> frps -> frpc chain that published example.com from outside.
+# Cloudflare Tunnel connector — the public HTTP edge (ADR-0019, amended by ADR-0020).
+# Replaces the cloud Caddy -> frps -> frpc chain that published example.com from outside.
 #
-# LOCALLY-MANAGED tunnel, deliberately: the ingress allowlist must live in git,
-# and a token-based (remotely-managed) tunnel ignores the mounted config file's
-# ingress entirely — cloudflared reads it from the Cloudflare API in that mode
-# (upstream #633, #1029). So this app carries a credentials-JSON Secret from SOPS
-# and NO TUNNEL_TOKEN; `apps/cloudflared/configmap.yaml` is the allowlist.
+# REMOTELY MANAGED: the tunnel's routing lives in Cloudflare and is owned by
+# terraform/cloudflare/tunnel.tf (one `*.example.com` rule + an `http_status:404`
+# fallback), so this app carries only the credential — a `TUNNEL_TOKEN` Secret (SOPS)
+# — and no config file. Two consequences are load-bearing:
+#   - A routing change is a `mise run tf-cloudflare-apply` and does NOT restart this
+#     Deployment: the config is pulled from the edge, not mounted at start.
+#   - A token names exactly ONE tunnel. `config_src` changes are RequiresReplace, so
+#     swapping tunnels means a new token here — and the old tunnel keeps serving
+#     until the wildcard CNAME moves. Order: terraform/cloudflare/README.md.
 #
 # Origin: the Traefik Service (`networking-traefik` — Flux's default releaseName) by cluster DNS, over HTTPS, with TLS terminated at
 # Traefik as it is for LAN clients (the `*.example.com` certificate covers the SNI
@@ -21,10 +25,9 @@
 # component guards against — either connector carries all traffic).
 #
 # Rollout caveat: app-template renders `strategy: Recreate` (it exposes no
-# strategy field), so a config or credentials change drops BOTH connectors before
-# the replacements start — the public edge returns 502 for a few seconds. Accepted
-# because the allowlist is edited rarely; the alternative is a hand-patched
-# Deployment, which is worse than a rare blip.
+# strategy field), so a token change drops BOTH connectors before the replacements
+# start — the public edge returns 502 for a few seconds. That is now the only
+# reason this Deployment ever rolls: routing changes do not touch it.
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:
@@ -77,16 +80,23 @@ spec:
               capabilities:
                 drop:
                   - ALL
-            # `tunnel run` with no --config flag: the default search path includes
-            # /etc/cloudflared/config.yaml, which is where the ConfigMap mounts.
+            # `tunnel run` reads TUNNEL_TOKEN from the environment (no --token flag,
+            # so the value never shows up in the pod spec). `--metrics` is a flag of
+            # the `run` subcommand, hence its position.
             args:
               - tunnel
+              - --no-autoupdate
               - run
+              - --metrics
+              - 0.0.0.0:8080
             env:
+              TUNNEL_TOKEN:
+                secretKeyRef:
+                  name: cloudflared-tunnel-token
+                  key: TUNNEL_TOKEN
               # HTTP/2 (TCP 7844) rather than QUIC (UDP 7844): the proxy-profile
               # egress path is the router's transparent tunnel, and UDP through it
-              # is the part that has never been exercised. QUIC is a later switch,
-              # not a default.
+              # has never been exercised. QUIC is a later switch, not a default.
               TUNNEL_TRANSPORT_PROTOCOL: http2
               TUNNEL_POST_QUANTUM: "false"
             resources:
@@ -130,17 +140,3 @@ spec:
           metrics:
             port: 8080
             protocol: TCP
-    persistence:
-      config:
-        type: configMap
-        name: cloudflared-config
-        globalMounts:
-          - path: /etc/cloudflared/config.yaml
-            subPath: config.yaml
-            readOnly: true
-      credentials:
-        type: secret
-        name: cloudflared-credentials
-        globalMounts:
-          - path: /etc/cloudflared/creds
-            readOnly: true
