@@ -57,21 +57,20 @@ variable "authelia_oidc_client_secret" {
   sensitive   = true
 }
 
-# --- two staged switches, because both of these change live traffic ------------
-# `enable_access` creates the Access applications, i.e. it starts ENFORCING the gate
-# on every `*.example.com` request the moment it is applied. Apply it only once the
-# Authelia IdP has been tested, and apply it when you are at the keyboard.
+# --- two switches that were staged during the 2026-10-29 cutover --------------
+# Both default to TRUE now that the cutover is done: a future plan must not silently
+# DISABLE the gate or DELETE the wildcard record because someone forgot a -var flag.
+# The staging was needed because each changes live traffic — `enable_access` starts
+# enforcing (a broken IdP behind it locks out every gated name), `manage_dns` moves
+# traffic to whichever tunnel the connector is attached to. Flip one back to unwind.
 variable "enable_access" {
-  description = "Create/enforce the Access applications (the Edge Gate). Off = the root only manages the IdP."
+  description = "Create/enforce the Access applications (the Edge Gate). False = the root manages only the IdP and policies."
   type        = bool
-  default     = false
+  default     = true
 }
 
-# `manage_dns` takes over the wildcard CNAME. Separate from the tunnel on purpose:
-# the CNAME is what sends traffic to the NEW tunnel, and the connector can only
-# serve one tunnel at a time — so the order is create → switch connector → flip DNS.
 variable "manage_dns" {
-  description = "Adopt and own `*.<zone>` (needs a token with DNS Write AND the zone in its resource scope)."
+  description = "Own `*.<zone>`. False = the CNAME is left alone (prevent_destroy blocks an accidental delete either way)."
   type        = bool
-  default     = false
+  default     = true
 }
