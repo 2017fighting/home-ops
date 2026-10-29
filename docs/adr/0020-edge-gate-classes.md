@@ -94,6 +94,16 @@ zero isolation for a whole duplicate DaemonSet.
 **7. Cloudflare is in the path of every public request and its ToS/limits did not change** (100 MB
 body cap, no video proxying off-Enterprise) — `jellyfin` and `immich` remain knowingly exposed.
 
+**8. Cloudflare's OIDC client does not fetch claims — Authelia must hand them over in the id_token.**
+Access authenticated the user and then failed with "user email was not returned", because
+`claims_policies.cloudflare` existed with its comment block and **no `id_token:` list**: Authelia
+emitted only the required claims, so `email` never left the provider. Authelia's integration guide
+files this client under "Known Bugs" (it ignores the spec's userinfo flow) and prescribes exactly
+that escape hatch, while the Cloudflare side additionally needs
+`config.claims = [email, email_verified, preferred_username]` because it does not discover them.
+The two lists are ONE contract — changing one without the other re-breaks login with the same opaque
+message, and neither side logs the claim it was missing.
+
 ## Considered Options
 
 - **Keep the per-name allowlist, add Access only for named apps** — the shape recommended at first:
@@ -134,7 +144,11 @@ body cap, no video proxying off-Enterprise) — `jellyfin` and `immich` remain k
   zone-scoped `DNS Write` policy with the zone in its resources (the existing
   `cert-manager-cloudflare-secret` is DNS-01 only, and an account-only scope reads no DNS records).
   Both land in `terraform/cloudflare/secrets.sops.yaml`, not in `env.d` — a `cfut_` user token is
-  already exported there under `CLOUDFLARE_API_TOKEN` for wrangler.
+  already exported there under `CLOUDFLARE_API_TOKEN` for wrangler, so a shell value would silently
+  authenticate terraform as the wrong identity. Both were rotated right after the cutover (the
+  setup transcript held them); a rotation again touches two halves, and the Authelia half only
+  reaches the cluster once it is PUSHED — a rotation that is committed but not pushed leaves the
+  IdP holding a secret the provider rejects.
 - **Verification must run from outside the LAN, and on both paths:** a public browser check passes
   through two gates that Cloud DNS can hide; `whoami`, `jellyfin` (native bypass) and `flux-webhook`
   (machine bypass) each need one check, or a class is silently unenforced.
