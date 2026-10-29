@@ -542,7 +542,7 @@ data:
           # first, then the var, then `terraform apply` re-writes the IdP).
           - client_id: 'cloudflare-access'
             client_name: 'Cloudflare Access'
-            client_secret: '$pbkdf2-sha512$310000$GrmulAvJNq60C3qLhqkXRQ$IfdMOFsCmmU6/NYzoyqbPnHWJP0inu42/KjbDwE23Nph/Okw/Ud3N0kEQJxJVvNblQMQZv30e+lGxQvkZuQQkg'
+            client_secret: '$pbkdf2-sha512$310000$ja9qeRB19p3Pt1U45TJi8A$9eHcItwzY9QtLOKg5q01CyAAPEhtdp76b9fC7ZCO6h4bGSB.a8H83exdl2HNAu7dUAWuZNgXiQExTqXMMOILXg'
             public: false
             # one_factor, not two_factor: the Access session lasts 24h, and a TOTP
             # prompt per Access session would land on every friend, not just the
