@@ -81,14 +81,16 @@ spec:
                 drop:
                   - ALL
             # `tunnel run` reads TUNNEL_TOKEN from the environment (no --token flag,
-            # so the value never shows up in the pod spec). `--metrics` is a flag of
-            # the `run` subcommand, hence its position.
+            # so the value never shows up in the pod spec). `--metrics` belongs to
+            # the PARENT `tunnel` command, not to `run` — after `run` it fails as
+            # "flag provided but not defined: -metrics" and the container exits 0
+            # after printing usage, which looks like a healthy-but-unready pod.
             args:
               - tunnel
               - --no-autoupdate
-              - run
               - --metrics
               - 0.0.0.0:8080
+              - run
             env:
               TUNNEL_TOKEN:
                 secretKeyRef:
