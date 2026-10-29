@@ -25,23 +25,32 @@ apps own, so the rows stay the single input.
 Two staged switches exist because both change live traffic: `enable_access` starts
 **enforcing** the gate, `manage_dns` **moves traffic** onto the new tunnel.
 
-## Prerequisites (once)
+## Credentials
 
 The token needs two policies: account-scoped `Access: *` / `Cloudflare Tunnel: Edit`,
 **and** a zone-scoped policy with `DNS Write` whose resource includes the zone
-(`com.cloudflare.api.account.zone.<zone_id> = "*"` — account-only scope cannot read
-DNS records, which fails with a misleading `Authentication error`).
+(`com.cloudflare.api.account.zone.<zone_id> = "*"` — an account-only scope cannot
+read DNS records, and it fails as a bare `Authentication error` that looks like a
+bad token).
 
-Both secrets arrive from the environment, never from git (ADR-0011):
+Both secrets live in `secrets.sops.yaml` **beside this root**, not in the shell:
 
 ```bash
-# ~/.config/zsh/env.d/private_cloudflare.zsh.age (chezmoi-managed, interactive shell)
-export CLOUDFLARE_API_TOKEN='…'
-export TF_VAR_authelia_oidc_client_secret='…'   # plaintext half of the `cloudflare-access` client
+sops edit terraform/cloudflare/secrets.sops.yaml
+#  CLOUDFLARE_API_TOKEN               account token described above
+#  TF_VAR_authelia_oidc_client_secret plaintext half of the `cloudflare-access` client
+#                                     (its pbkdf2 hash lives in apps/authelia/configmap.yaml)
 ```
 
-The token currently in that file was pasted into a chat transcript during setup —
-rotate it once this root is applied.
+`mise run tf-cloudflare-apply` decrypts them into the terraform process only. That is
+deliberate: `~/.config/zsh/env.d/cloudflare.zsh` already exports a `cfut_` user token
+for wrangler under the same name, so a shell-sourced value would make terraform
+authenticate as the wrong identity — and the resulting failure names no cause.
+
+Rotating the edge token: refresh it in the dashboard (same two policies, zone
+included), `sops edit` the new value in, and the next `tf-cloudflare-apply` picks it
+up. Rotating the OIDC secret needs both halves: update the hash in
+`apps/authelia/configmap.yaml`, push, then the `TF_VAR_` value here.
 
 ## Cutover (once), in this order
 

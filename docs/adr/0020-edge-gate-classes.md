@@ -130,8 +130,11 @@ body cap, no video proxying off-Enterprise) — `jellyfin` and `immich` remain k
   (→ `TUNNEL_TOKEN`), `clusters/home/edge-sso.yaml`, the five `authelia-forward-auth` Middleware
   copies, and CONTEXT.md's **Tunnel Allowlist** / **Edge SSO** terms.
 - **Two facts only the operator can supply:** the Zero Trust team name (`<team>.cloudflareaccess.com`
-  — the OIDC redirect URI and the tunnel's `origin_request.access.team_name`) and an API token with
-  Access + Tunnel + DNS scope (the existing `cert-manager-cloudflare-secret` is DNS-01 only).
+  — the OIDC redirect URI) and the API token's scope: Access + Tunnel account-wide, **plus** a
+  zone-scoped `DNS Write` policy with the zone in its resources (the existing
+  `cert-manager-cloudflare-secret` is DNS-01 only, and an account-only scope reads no DNS records).
+  Both land in `terraform/cloudflare/secrets.sops.yaml`, not in `env.d` — a `cfut_` user token is
+  already exported there under `CLOUDFLARE_API_TOKEN` for wrangler.
 - **Verification must run from outside the LAN, and on both paths:** a public browser check passes
   through two gates that Cloud DNS can hide; `whoami`, `jellyfin` (native bypass) and `flux-webhook`
   (machine bypass) each need one check, or a class is silently unenforced.

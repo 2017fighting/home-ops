@@ -1,11 +1,19 @@
-# No terraform.tfvars and no secret in git (ADR-0011's pattern, applied to the edge):
-#   CLOUDFLARE_API_TOKEN                 → chezmoi ~/.config/zsh/env.d/private_*.zsh.age
-#   TF_VAR_authelia_oidc_client_secret   → same file (the plaintext half of the
-#                                          `cloudflare-access` client in
-#                                          apps/authelia/configmap.yaml)
+# No terraform.tfvars and no secret in git in the clear (ADR-0011's pattern, applied
+# to the edge). The two credentials this root needs live in `secrets.sops.yaml`
+# beside it, decrypted by `mise run tf-cloudflare-apply` into that process only:
+#   CLOUDFLARE_API_TOKEN               — account-scoped Access + Tunnel, plus a
+#                                        zone-scoped DNS policy (the zone must be in
+#                                        its resources or record calls answer 403)
+#   TF_VAR_authelia_oidc_client_secret — plaintext half of the `cloudflare-access`
+#                                        client; Authelia keeps only its pbkdf2 hash
+# Why not chezmoi env.d like the PVE token: `CLOUDFLARE_API_TOKEN` is ALREADY
+# exported there (a cfut_ user token for wrangler). An env var loses to whichever
+# file sourced last, so terraform would authenticate as the wrong identity and fail
+# with a permission error that names no cause.
+# Bare `terraform plan` therefore needs them supplied by hand:
+#   eval "$(sops -d --output-type dotenv secrets.sops.yaml | sed 's/^/export /')"
 # The provider reads CLOUDFLARE_API_TOKEN from the environment by itself; it is
-# deliberately NOT declared as a variable, so a missing token fails loudly instead
-# of silently picking up another credential (same reasoning as terraform/main.tf).
+# deliberately NOT declared as a variable.
 
 variable "account_id" {
   description = "Cloudflare account id (also the R2 endpoint's subdomain in ../backend.tf)."

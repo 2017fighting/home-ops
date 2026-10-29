@@ -226,9 +226,17 @@ got=$(terraform version | head -1 | awk '{print $2}' | sed 's/^v//')
 for v in AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY; do
   [ -n "${!v:-}" ] || die "$v is unset — cd into the repo and 'direnv allow' (ADR-0011)"
 done
-# Cloudflare credentials come from chezmoi env.d (interactive shell), never git.
-[ -n "${CLOUDFLARE_API_TOKEN:-}" ] || die "CLOUDFLARE_API_TOKEN is unset — chezmoi env.d, interactive shell"
-[ -n "${TF_VAR_authelia_oidc_client_secret:-}" ] || die "TF_VAR_authelia_oidc_client_secret is unset (plaintext half of the cloudflare-access client)"
+# Cloudflare credentials live in secrets.sops.yaml beside this root and are
+# decrypted into THIS process only. Deliberately not the shell environment:
+# `CLOUDFLARE_API_TOKEN` is already exported there as a cfut_ user token for
+# wrangler, terraform would happily use it, and the failure would read as a
+# permission error naming no cause. Rotation = `sops edit secrets.sops.yaml`, then
+# the matching pbkdf2 hash in apps/authelia/configmap.yaml for the OIDC secret.
+[ -r secrets.sops.yaml ] || die "secrets.sops.yaml missing — it holds the edge token (ADR-0020)"
+CLOUDFLARE_API_TOKEN=$(sops -d --extract '["CLOUDFLARE_API_TOKEN"]' secrets.sops.yaml) || die "cannot decrypt CLOUDFLARE_API_TOKEN"
+TF_VAR_authelia_oidc_client_secret=$(sops -d --extract '["TF_VAR_authelia_oidc_client_secret"]' secrets.sops.yaml) || die "cannot decrypt the Authelia OIDC secret"
+[ -n "$CLOUDFLARE_API_TOKEN" ] || die "CLOUDFLARE_API_TOKEN decrypted empty"
+export CLOUDFLARE_API_TOKEN TF_VAR_authelia_oidc_client_secret
 
 set +e
 terraform plan -input=false -detailed-exitcode -out=tfplan
