@@ -1,0 +1,53 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/operator.victoriametrics.com/vmpodscrape_v1beta1.json
+# Scrapes the Tunnel Connector's own /metrics (ADR-0019, amended 2026-10-29).
+#
+# Why: the connector always exposed these series, but nothing scraped them, so
+# "the tunnel cannot connect" and "the tunnel is fine" rendered identical
+# dashboards — the outage was found by hand with the metric sitting on the pod.
+# The scope of this file is queryability; no VMRule accompanies it.
+#
+# The load-bearing change is in apps/cloudflared/helmrelease.yaml, not here: a
+# pod scrape targets a container port BY NAME, the connector declared no
+# container ports at all (its probes used a bare 8080), and app-template derives
+# none from the Service. Naming `metrics` there is what makes this file find 2
+# targets instead of 0 — silently, the failure mode the ticket warns about
+# (javdb-rss precedent).
+#
+# Series, confirmed against both live pods before this file was written:
+#   cloudflared_tunnel_ha_connections                   gauge. Each connector
+#       reports the TUNNEL-WIDE connection count — both pods read 4 on a
+#       2-replica tunnel — so `count()` = connector replicas (2) and `max()` =
+#       the live pool (0 is the outage). `sum()` would double-count it to 8.
+#   cloudflared_tunnel_total_requests                   counter, per pod
+#   cloudflared_tunnel_request_errors                   counter, per pod
+#   cloudflared_tunnel_concurrent_requests_per_tunnel   gauge, in flight
+#
+# Placement: the argument traefik-vmpodscrape.yaml records — the CRD is installed
+# by THIS Kustomization, while apps/cloudflared's Flux Kustomization depends on
+# `traefik` only, so a CR there could be applied before the CRD exists. Pinning
+# `instance` is safe here where traefik's is not: that chart generates its
+# release name, and this HelmRelease sets `releaseName: cloudflared` explicitly
+# (the live pods carry both labels).
+#
+# Exposure is unchanged: pods are scraped over the pod network, the Service of
+# the same name is ClusterIP, no HTTPRoute covers it, and Tunnel Ingress still
+# routes only `*.example.com` at Traefik. vmagent's selectAllByDefault picks this
+# CR up from any namespace, and its config-reloader Role
+# (vmagent-configsecret-rbac.yaml) is what makes a NEW scrape take effect without
+# bouncing vmagent.
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMPodScrape
+metadata:
+  name: cloudflared
+  namespace: cloudflared
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: cloudflared
+      app.kubernetes.io/instance: cloudflared
+  podMetricsEndpoints:
+    - port: metrics
+      path: /metrics
+      interval: 30s
+      scrapeTimeout: 10s

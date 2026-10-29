@@ -80,6 +80,16 @@ spec:
               capabilities:
                 drop:
                   - ALL
+            # The metrics listener (`--metrics` below) is declared as a NAMED
+            # container port because a VMPodScrape targets a port by name and
+            # app-template derives no container ports from the Service — without
+            # this, `infrastructure/monitoring/cloudflared-vmpodscrape.yaml` finds
+            # 0 targets and says nothing (javdb-rss / smtp-relay precedent). The
+            # number lives on this anchor so the probes below share it.
+            ports:
+              - name: metrics
+                containerPort: &metricsPort 8080
+                protocol: TCP
             # `tunnel run` reads TUNNEL_TOKEN from the environment (no --token flag,
             # so the value never shows up in the pod spec). `--metrics` belongs to
             # the PARENT `tunnel` command, not to `run` — after `run` it fails as
@@ -113,7 +123,7 @@ spec:
                 custom: true
                 spec:
                   tcpSocket:
-                    port: &metricsPort 8080
+                    port: *metricsPort
                   periodSeconds: 10
                   failureThreshold: 30
               liveness:

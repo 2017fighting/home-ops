@@ -1,6 +1,7 @@
 # The public HTTP edge is a Cloudflare Tunnel; nothing public carries L4 any more
 
-Status: Accepted (2026-10-28). **Amends ADR-0010** (its published-endpoints table had two rows; one is
+Status: Accepted (2026-10-28). **Amended 2026-10-29**: the connector's metrics are now scraped (see the
+amendment at the end). **Amends ADR-0010** (its published-endpoints table had two rows; one is
 rewritten, the other deleted) and completes ADR-0003's cutover story, which had left `example.com`
 reachable from outside through a chain this repo did not own.
 
@@ -136,7 +137,8 @@ tunnel-of-a-different-kind alive, not adding a line to the allowlist.
 - **`tunnel:` is a hand edit**, so a fresh cluster crashes the connector until `cloudflared tunnel
   create` prints the UUID. It is loud and it is before the DNS flip, which is the right ordering.
 - **Metrics exist but nothing scrapes them yet** (Service `cloudflared` :8080); a `VMPodScrape` in
-  `infrastructure/monitoring/` is the follow-up, not part of this change.
+  `infrastructure/monitoring/` is the follow-up, not part of this change. (Closed 2026-10-29 — see the
+  amendment at the end.)
 - **A config edit blips the public edge for a few seconds**: app-template renders `strategy: Recreate`
   and exposes no strategy field, so both connectors are replaced at once. Accepted because the
   allowlist changes rarely; the fix would be a hand-patched Deployment, which is worse than a rare 502.
@@ -212,3 +214,27 @@ curl -sI https://headscale.example.com | head -1    # still the VPS, unchanged
 Verification note for step 6: run the curls from a network that does not resolve through the router —
 inside the LAN the names answer from Cluster DNS (ADR-0005) and every check passes while the tunnel is
 still broken.
+
+## Amendment (2026-10-29): the tunnel's metrics are scraped
+
+The consequence above ("metrics exist but nothing scrapes them yet") is closed by
+`VMPodScrape/cloudflared` in `infrastructure/monitoring/` — pod-targeted, named port, 30s, the same
+shape as `traefik-vmpodscrape.yaml`. Nothing public is added: the pods are scraped over the pod
+network, the Service of the same name stays ClusterIP, and Tunnel Ingress still routes only
+`*.example.com` at Traefik.
+
+The prerequisite was the port name, not the CR. The `--metrics 0.0.0.0:8080` listener arrived with the
+remotely-managed switch (ADR-0020's token migration), but the container declared **no ports at all** —
+its probes used a bare `8080` — and a pod scrape matches a container port BY NAME, while app-template
+derives none from the Service. So the `metrics` port was named in
+`apps/cloudflared/helmrelease.yaml` first; without that the CR would look configured and find 0
+targets, silently (`javdb-rss` precedent).
+
+Series, read off both live connectors rather than from the docs: `cloudflared_tunnel_ha_connections`
+(each connector reports the **tunnel-wide** count — both pods read 4 on a 2-replica tunnel, so
+`count()` = replicas and `max()` = the live pool; `sum()` double-counts to 8),
+`cloudflared_tunnel_total_requests`, `cloudflared_tunnel_request_errors`, and
+`cloudflared_tunnel_concurrent_requests_per_tunnel`.
+
+Scope: this makes the tunnel **queryable**. No `VMRule` was added, so the tunnel still has no alert —
+that remains open work, and it is the half of the original complaint that dashboards alone do not fix.

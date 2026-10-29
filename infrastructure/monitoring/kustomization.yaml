@@ -15,6 +15,7 @@ resources:
   - vmrule-router-log-freshness.yaml
   - httproute.yaml
   - traefik-vmpodscrape.yaml
+  - cloudflared-vmpodscrape.yaml
   - cnpg-vmpodscrape.yaml
   - vmagent-configsecret-rbac.yaml
 
