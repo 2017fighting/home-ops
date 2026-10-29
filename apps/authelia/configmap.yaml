@@ -550,6 +550,14 @@ data:
             # access_control.
             authorization_policy: 'one_factor'
             claims_policy: 'cloudflare'
+            # No consent screen. Authelia's consent page is an HTML form, and it sits
+            # in the MIDDLE of Cloudflare's authorization_code flow: the authorize
+            # request redirected to /consent/openid/decision instead of returning a
+            # code, the user's approval raced itself ("consent session has already
+            # been responded to"), and the token that eventually came back carried no
+            # email claim — which Access surfaced as "user email was not returned"
+            # AFTER a successful login. Pre-configured consent removes the step.
+            pre_configured_consent_duration: '1 month'
             redirect_uris:
               - 'https://raenzo.cloudflareaccess.com/cdn-cgi/access/callback'
             scopes:
