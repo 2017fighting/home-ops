@@ -13,6 +13,12 @@ Checks the invariants that today hold only by convention:
      <-> Cluster spec.managed.roles (the leg no other check can see, and the
      one whose absence fails only in-cluster: `role "<app>" does not exist`)
   4. deps matrix: route => traefik; GPU => gpu-operator
+  4b. Gate Classes (ADR-0020): every route-bearing app declares `edge:`, the
+     Authelia forward-auth bypass list equals the derived set (native/machine
+     rows + the portal + the infrastructure routes), the entrypoint middleware
+     is actually attached, and no route hand-mounts the retired per-route
+     forward-auth filter. This is the assertion the retired per-name tunnel
+     allowlist could never make — it mirrored 30 hostnames by convention alone
   5. Workload Profile: the rendered valuesFrom must reference the registry's
      ConfigMap (the old per-app profile COMPONENT is gone from apps entirely —
      app dirs are plain directories now, so a Component file would be autodetected)
@@ -213,6 +219,7 @@ def helmreleases(app_dir):
 
 # ---------------------------------------------------------------- 1. registry
 VALID_PROFILES = {"proxy", "no-proxy", "gpu"}
+VALID_EDGE = {"gated", "sso", "native", "machine"}
 registry_doc = first_doc(os.path.join(REPO, "clusters/home/app-registry.yaml"))
 rows = registry_doc.get("spec", {}).get("inputs", [])
 reg_apps = {r["name"]: r for r in rows}
@@ -225,6 +232,13 @@ for name, row in reg_apps.items():
         fail(
             "profile",
             f"registry row {name}: profile must be one of {sorted(VALID_PROFILES)}, got {prof!r}",
+        )
+    # `edge` is required only where a route exists (checked in 4b), so a
+    # route-less app (hath, autosubs, ...) may omit it — but never misspell it.
+    if "edge" in row and row["edge"] not in VALID_EDGE:
+        fail(
+            "edge",
+            f"registry row {name}: edge must be one of {sorted(VALID_EDGE)}, got {row['edge']!r}",
         )
 for name in sorted(set(APPS) - set(reg_apps)):
     fail("registry", f"apps/{name} exists but has no App Registry row")
@@ -394,32 +408,101 @@ for name, d in APPS.items():
     if "nvidia.com/gpu" in text and "gpu-operator" not in deps_of(name):
         fail("deps", f"apps/{name} requests GPUs but no 'gpu-operator' dep")
 
-# ------------------------------------------------------------- 4b. Edge SSO
-edge_sso_doc = first_doc(os.path.join(REPO, "clusters/home/edge-sso.yaml"))
-edge_sso = {r["name"] for r in edge_sso_doc.get("spec", {}).get("inputs", [])}
+# ------------------------------------------------------- 4b. Gate Classes
+# ADR-0020. Two gates: Cloudflare Access (Edge Gate, owned by Terraform) and
+# Authelia's entrypoint forward-auth. Which of them applies is per app, and that is
+# the `edge:` field on the App Registry row — CONTEXT.md "Gate Class".
+#
+# The Authelia side is checkable HERE; the Cloudflare side is not. Terraform derives
+# its bypass applications from the same rows, so the rows stay the one input, and
+# this check is what keeps the hand-written bypass list honest against them.
+AUTHELIA_CONFIG = os.path.join(REPO, "apps/authelia/configmap.yaml")
+# Rules that bypass forward-auth without being an app row: the portal itself (a
+# forward-auth in front of the page that issues forward-auth sessions is a redirect
+# loop) and the routes that are not App Registry rows at all.
+NON_APP_BYPASS = {"authelia.example.com", "flux-webhook.example.com", "grafana.example.com"}
 
-sso_routes: set[str] = set()
-route_files = glob.glob(os.path.join(REPO, "apps", "*", "httproute.yaml")) + glob.glob(
+route_hosts: dict[str, set[str]] = {}  # app name -> hostnames on its route(s)
+legacy_filter: set[str] = set()
+for rf in glob.glob(os.path.join(REPO, "apps", "*", "httproute.yaml")) + glob.glob(
     os.path.join(REPO, "infrastructure", "*", "httproute.yaml")
-)
-for rf in route_files:
+):
     doc = first_doc(rf)
-    ns = str((doc.get("metadata") or {}).get("namespace") or "<no-namespace>")
-    for rule in (doc.get("spec") or {}).get("rules") or []:
+    spec = doc.get("spec") or {}
+    owner = os.path.basename(os.path.dirname(rf))
+    route_hosts.setdefault(owner, set()).update(spec.get("hostnames") or [])
+    for rule in spec.get("rules") or []:
         for flt in rule.get("filters") or []:
-            ref = flt.get("extensionRef") or {}
-            if ref.get("name") == "authelia-forward-auth":
-                sso_routes.add(ns)
-for ns in sorted(edge_sso - sso_routes):
+            if (flt.get("extensionRef") or {}).get("name") == "authelia-forward-auth":
+                legacy_filter.add(os.path.relpath(rf, REPO))
+
+# Every route-bearing app says which gates it passes through.
+for name in sorted(APPS):
+    if route_hosts.get(name) and "edge" not in reg_apps.get(name, {}):
+        fail(
+            "edge",
+            f"apps/{name} has an HTTPRoute but its registry row declares no `edge:` "
+            f"Gate Class (gated | sso | native | machine)",
+        )
+
+# The Authelia bypass list, read from the single policy table.
+_config_text = first_doc(AUTHELIA_CONFIG).get("data", {}).get("configuration.yml", "")
+try:
+    authelia_cfg = yaml.safe_load(_config_text) or {}
+except yaml.YAMLError as e:
+    die(AUTHELIA_CONFIG, e)
+bypass_domains: set[str] = set()
+for rule in (authelia_cfg.get("access_control") or {}).get("rules") or []:
+    if rule.get("policy") != "bypass" or rule.get("networks"):
+        continue  # a network-scoped bypass is the LAN carve-out, not an app gate
+    dom = rule.get("domain")
+    for d in [dom] if isinstance(dom, str) else (dom or []):
+        bypass_domains.add(str(d))
+
+derived = set(NON_APP_BYPASS)
+# Everything except `gated` bypasses forward-auth — `sso` because the app runs its
+# own OIDC login, `native`/`machine` because the client cannot answer a browser
+# gate at all. (The Cloudflare side is narrower: only native/machine get an Access
+# bypass application, which is Terraform's derivation, not checkable here.)
+for name, row in reg_apps.items():
+    if row.get("edge") in {"sso", "native", "machine"}:
+        derived.update(route_hosts.get(name, set()))
+for host in sorted(bypass_domains - derived):
     fail(
-        "sso",
-        f"edge-sso row {ns} but no route there attaches the authelia-forward-auth filter",
+        "edge",
+        f"authelia bypasses {host} but no registry row classifies it sso/native/machine "
+        f"(and it is not a non-app route) — a `gated` app listed here is ungated",
     )
-for ns in sorted(sso_routes - edge_sso):
+for host in sorted(derived - bypass_domains):
     fail(
-        "sso",
-        f"route in {ns} attaches authelia-forward-auth but no edge-sso row renders the Middleware",
+        "edge",
+        f"{host} is sso/native/machine but authelia has no bypass rule for it — "
+        f"forward-auth will block a client that cannot answer it",
     )
+
+# The gate itself: the middleware object exists and the entrypoint attaches it.
+MW_NAME, MW_NS = "authelia-forward-auth", "networking"
+_mw_meta = first_doc(os.path.join(REPO, "infrastructure/traefik/middleware.yaml")).get(
+    "metadata"
+) or {}
+if _mw_meta.get("name") != MW_NAME or _mw_meta.get("namespace") != MW_NS:
+    fail("edge", f"infrastructure/traefik/middleware.yaml must declare {MW_NS}/{MW_NAME}")
+_traefik_values = (
+    first_doc(os.path.join(REPO, "infrastructure/traefik/values.yaml"))
+    .get("data", {})
+    .get("values.yaml", "")
+)
+if f"{MW_NS}-{MW_NAME}@kubernetescrd" not in _traefik_values:
+    fail(
+        "edge",
+        f"traefik values.yaml does not attach {MW_NS}-{MW_NAME}@kubernetescrd on the "
+        f"websecure entrypoint — every app is ungated",
+    )
+
+# The per-route distribution is retired (2026-10-29): a leftover filter names a
+# Middleware that no longer exists in any namespace, which Traefik answers with 500.
+for rf in sorted(legacy_filter):
+    fail("edge", f"{rf} still mounts the retired per-route authelia-forward-auth filter")
 
 # ------------------------------------------- 5-9. per-app kustomization rules
 for name, d in APPS.items():

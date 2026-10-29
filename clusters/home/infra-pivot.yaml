@@ -135,8 +135,12 @@ spec:
         - name: infra-sources
         - name: gateway-api-crds
     # VictoriaMetrics k8s-stack + Grafana (grafana.example.com, OIDC). SOPS.
+    # edge: sso — Grafana is an Authelia OIDC client, and its route is not an App
+    # Registry row, so its Gate Class is declared here (lint's NON_APP_BYPASS in
+    # scripts/lint.py is the other half of that contract).
     - name: monitoring
       path: infrastructure/monitoring
+      edge: sso
       timeout: 15m
       deps:
         - name: infra-sources
@@ -153,8 +157,10 @@ spec:
         - name: infra-sources
         - name: monitoring
     # GitHub push webhook receiver (flux-webhook.example.com). SOPS.
+    # edge: machine — GitHub is the caller and cannot answer a browser gate.
     - name: flux-webhook
       path: infrastructure/flux-webhook
+      edge: machine
       wait: false
       deps:
         - name: traefik

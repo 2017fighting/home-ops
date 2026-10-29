@@ -5,8 +5,19 @@
 # alphabetical; topology lives ONLY in deps (no profile grouping).
 #
 # `profile` is the app's Workload Profile (CONTEXT.md) — a UNIVERSAL per-app
-# attribute like deps, hence a row field (subset memberships like media/SSO
-# live in their own ResourceSets). The template renders THREE objects per row,
+# attribute like deps, hence a row field (subset memberships like media keep
+# their own ResourceSets; the SSO subset is gone — see `edge` below).
+#
+# `edge` is the app's Gate Class (CONTEXT.md, ADR-0020). Required on every app
+# that has an HTTPRoute, ignored on the rest: `gated` (Edge Gate + forward-auth),
+# `sso` (Edge Gate only — the app logs in itself, incl. lldap's own admin login),
+# `native` (neither — its clients cannot speak browser auth), `machine` (neither —
+# no human, the credential is a token in the URL). It renders nothing in
+# Kubernetes: the K8s side follows from the absence of a bypass rule in
+# authelia's `access_control`, and Terraform derives its Cloudflare Access bypass
+# applications from these rows. scripts/lint.py asserts the two agree — so a row
+# that loses its `native`/`machine` marking becomes an app nobody can reach.
+# The template renders THREE objects per row,
 # in dependency order (`spec.steps`): the app's Namespace, a
 # `<app>-workload-profile` ConfigMap in that namespace carrying the profile's
 # scheduling values as Helm values, and the Flux Kustomization —
@@ -58,6 +69,7 @@ spec:
     - name: authelia
       path: apps/authelia
       profile: proxy
+      edge: native
       deps:
         - name: infra-database-cluster
         - name: reflector
@@ -73,6 +85,7 @@ spec:
     - name: bark
       path: apps/bark
       profile: proxy
+      edge: machine
       deps:
         - name: traefik
     - name: cloudflared
@@ -83,6 +96,7 @@ spec:
     - name: gitea
       path: apps/gitea
       profile: proxy
+      edge: native
       deps:
         - name: infra-database-cluster
         - name: reflector
@@ -91,11 +105,13 @@ spec:
     - name: glance
       path: apps/glance
       profile: proxy
+      edge: gated
       deps:
         - name: traefik
     - name: hapi-hub
       path: apps/hapi-hub
       profile: proxy
+      edge: machine
       deps:
         - name: traefik
     - name: hath
@@ -110,11 +126,13 @@ spec:
     - name: headlamp
       path: apps/headlamp
       profile: proxy
+      edge: sso
       deps:
         - name: traefik
     - name: immich
       path: apps/immich
       profile: gpu
+      edge: native
       deps:
         - name: gpu-operator
         - name: infra-database-cluster
@@ -123,6 +141,7 @@ spec:
     - name: iyuu
       path: apps/iyuu
       profile: proxy
+      edge: machine
       extraNsLabels:
         pod-security.kubernetes.io/enforce: privileged
       deps:
@@ -131,12 +150,14 @@ spec:
     - name: javdb-rss
       path: apps/javdb-rss
       profile: proxy
+      edge: gated
       deps:
         - name: authelia # Edge SSO on the human surface — the feed consumer is in-cluster (javdb_rss ADR-0002)
         - name: traefik
     - name: karakeep
       path: apps/karakeep
       profile: proxy
+      edge: native
       deps:
         - name: authelia # app-native OIDC client
         - name: meilisearch # MEILI_ADDR + mirrored meilisearch-secret
@@ -145,6 +166,7 @@ spec:
     - name: jellyfin
       path: apps/jellyfin
       profile: gpu
+      edge: native
       deps:
         - name: gpu-operator
         - name: infra-database-cluster
@@ -163,12 +185,14 @@ spec:
     - name: lanraragi
       path: apps/lanraragi
       profile: proxy
+      edge: gated
       deps:
         - name: traefik
         - name: authelia
     - name: lldap
       path: apps/lldap
       profile: proxy
+      edge: sso
       deps:
         - name: infra-database-cluster
         - name: reflector
@@ -176,6 +200,7 @@ spec:
     - name: mdcng
       path: apps/mdcng
       profile: proxy
+      edge: gated
       deps:
         - name: traefik
         - name: authelia
@@ -187,6 +212,7 @@ spec:
     - name: moviepilot
       path: apps/moviepilot
       profile: proxy
+      edge: sso
       deps:
         - name: infra-database-cluster # 补缺:pg-moviepilot 存在但行里漏了 DB 依赖
         - name: reflector
@@ -196,16 +222,19 @@ spec:
     - name: neokikoeru
       path: apps/neokikoeru
       profile: proxy
+      edge: gated
       deps:
         - name: traefik
     - name: netspeed
       path: apps/netspeed
       profile: proxy
+      edge: gated
       deps:
         - name: traefik
     - name: omniroute
       path: apps/omniroute
       profile: proxy
+      edge: sso
       deps:
         - name: infra-database # shared valkey (REDIS_URL); the app reads the reflector mirror of redis-secret
         - name: reflector # creates that redis-secret mirror in this namespace
@@ -213,6 +242,7 @@ spec:
     - name: openlist
       path: apps/openlist
       profile: proxy
+      edge: sso
       deps:
         - name: infra-database-cluster
         - name: reflector
@@ -220,6 +250,7 @@ spec:
     - name: outline
       path: apps/outline
       profile: proxy
+      edge: sso
       deps:
         - name: infra-database-cluster
         - name: reflector
@@ -229,6 +260,7 @@ spec:
     - name: peerbanhelper
       path: apps/peerbanhelper
       profile: proxy
+      edge: gated
       deps:
         - name: infra-database-cluster
         - name: reflector
@@ -237,6 +269,7 @@ spec:
     - name: qbittorrent-private
       path: apps/qbittorrent-private
       profile: no-proxy
+      edge: gated
       extraNsLabels:
         pod-security.kubernetes.io/enforce: privileged
       deps:
@@ -245,6 +278,7 @@ spec:
     - name: qui
       path: apps/qui
       profile: proxy
+      edge: sso
       deps:
         - name: authelia # OIDC issuer — must be up before qui (outline precedent)
         - name: infra-database-cluster
@@ -258,12 +292,14 @@ spec:
     - name: remote-agent
       path: apps/remote-agent
       profile: proxy
+      edge: machine
       deps:
         - name: storage
         - name: traefik
     - name: speedtest
       path: apps/speedtest
       profile: proxy
+      edge: gated
       deps:
         - name: traefik
     - name: smtp-relay
@@ -273,12 +309,14 @@ spec:
     - name: syncthing
       path: apps/syncthing
       profile: proxy
+      edge: gated
       deps:
         - name: traefik
         - name: authelia
     - name: vaultwarden
       path: apps/vaultwarden
       profile: proxy
+      edge: native
       deps:
         - name: infra-database-cluster
         - name: reflector
@@ -287,6 +325,7 @@ spec:
     - name: whoami
       path: apps/whoami
       profile: proxy
+      edge: gated
       deps:
         - name: traefik
 

@@ -1,0 +1,137 @@
+# The public edge has two gates and three gate classes; the tunnel routes every name
+
+Status: Accepted (2026-10-29). **Amends ADR-0019** (its point 1 "locally-managed because that is
+what makes the allowlist real" and its rejected-option "Cloudflare Access in front of the allowlist"),
+one day after that ADR was accepted. DNS (ADR-0010), Cluster DNS (ADR-0005) and the single-Gateway
+edge (ADR-0002) are unchanged.
+
+`apps/cloudflared/configmap.yaml` carried one explicit `hostname:` line per public name — 30 of them,
+mirroring the 28 in-cluster HTTPRoute hostnames plus `grafana` and `flux-webhook`, held in agreement
+by convention alone (nothing could assert it offline). It was also the *only* thing gating most of
+them: 23 of the 28 routes were behind nothing but each app's own login page. So the list was both
+unmaintainable and not the protection it looked like. This ADR replaces the per-name list with two
+gates, one wildcard, and one per-app classification.
+
+- **Edge Gate** = Cloudflare Access, with **Authelia as its only IdP** (generic OIDC). It answers one
+  question — "is this a person whose account exists in lldap?" — for *one* wildcard application
+  (`*.example.com`), so adding an app never touches Cloudflare. Authorization stays where it already
+  was: `access_control` in `apps/authelia/configmap.yaml`.
+- **Forward Auth** = Authelia's forward-auth middleware attached to the Traefik `websecure`
+  **entrypoint** (`--entryPoints.websecure.http.middlewares=networking-authelia-forward-auth@kubernetescrd`),
+  so every router is challenged by default. `clusters/home/edge-sso.yaml` and the five per-namespace
+  Middleware copies are retired; exceptions are `access_control` rules and nothing else.
+- **Tunnel Ingress** = one `*.example.com` rule (+ `http_status:404` fallback), owned by Terraform
+  (`cloudflare_zero_trust_tunnel_cloudflared_config`) so the tunnel is **remotely managed**, the
+  connector runs on `TUNNEL_TOKEN`, and the SOPS credentials JSON is retired. Publication is no
+  longer something this repo expresses: an undeclared name is Traefik's own 404.
+
+## The load-bearing part: three of the four gate classes are "not both gates"
+
+The gates are browser-shaped, and a chunk of the catalog is not a browser. Every app therefore
+carries one field on its App Registry row — `edge: gated | sso | native | machine` — and it is the
+only thing that drives both sides:
+
+| `edge` | Edge Gate (Access) | Forward Auth | why |
+|---|---|---|---|
+| `gated` | yes | yes | the app has no SSO of its own (`lanraragi`, `mdcng`, `javdb-rss`) |
+| `sso` | yes | **no** | the app *is* an Authelia OIDC client; a forward-auth in front of its own login is a second gate with no second answer (`outline`, `gitea`, `grafana`, `headlamp`, `qui`, `karakeep`, `openlist`, `moviepilot`, `omniroute`) |
+| `native` | **no** | **no** | a human-facing app whose own clients cannot speak browser auth — Jellyfin's TV app, the Bitwarden and Karakeep mobile apps; the app's own login is the only real gate |
+| `machine` | **no** | **no** | no human at all — `flux-webhook`, `bark`, `hapi`, `iyuu`, `remote-agent`; a token in the URL is the credential |
+
+`native` and `machine` are mechanically identical (both bypass both gates); they are separate values
+because one of them has a person signing in, and that is what decides whether the app needs
+`lldap`-backed credentials (**jellyfin** gets the Jellyfin LDAP plugin against `lldap.lldap.svc:3890`
+— that is the "friends are created once" mechanism, and it is the only way a TV app can use an lldap
+account).
+
+Terraform derives the Cloudflare side from the rows: `yamldecode(file("clusters/home/app-registry.yaml"))`,
+filter `edge ∈ {native, machine}`, emit one `decision: bypass` application per name. The Authelia side
+stays hand-written — but it is a *policy table*, not a topology copy — and `scripts/lint.py` gains a
+check that the two sets agree (every non-`gated`/`sso` row has a matching bypass rule and vice versa).
+That assertion is the actual cure for the disease this ADR is about: the old list could not be checked.
+
+## What a future reader would otherwise break
+
+**1. The Edge Gate is not a second identity system — Authelia is its only IdP, and lldap is the only
+account store.** Cloudflare users, `email_domain` allowlists and one-time PIN are deliberately unused:
+the policy is a single `login_method` include on the Authelia IdP, so "who may exist" is answered by
+lldap and "who may enter *this* app" by `access_control`. Adding a friend = one lldap account, no
+Cloudflare change.
+
+**2. `authelia.example.com` must bypass Access, and it is the one bypass that is not derived from a
+registry row.** Without it the IdP is behind the gate that needs the IdP — a login loop. This is also
+why the Edge Gate is a *hard* SPOF for public access: Authelia down = no new Access sessions. Accepted,
+because Authelia was already the only authorizer; the LAN path (Cluster DNS → Edge VIP → Traefik → no
+Access) stays as the way in.
+
+**3. Forward Auth attaches to the entrypoint, so Authelia is now the gate for all of `websecure`,
+LAN included.** One middleware, one rules file, no per-route filters — and the failure mode is the
+whole edge 302ing to the portal. Client IP truth is *Traefik's*, not Authelia's: Authelia has no
+trusted-proxy option (v4.39) and simply takes the **first `X-Forwarded-For` entry unvalidated**, so
+`forwardedHeaders.trustedIPs` (the pod CIDR, §4 above) is the entire boundary — and every `networks:`
+rule inherits both its correctness and its spoofability (a client-supplied XFF prefix surviving
+Cloudflare is the way to forge one). No public decision depends on a network rule today; the sidecar
+names have no route, so they are unreachable from the edge either way.
+
+**4. Stale facts this change has to fix on the way through.** `access_control`'s LAN bypass rules
+still list `10.42.0.0/16` / `10.43.0.0/16`; the running pod CIDR is **`10.244.0.0/16`** (ADR-0019 §4),
+so those rules match nothing today. `subject: user:zhao` also assumes lldap's username is `zhao` —
+verify it against the account (`apps/headlamp/oidc-rbac.yaml` records the *email* `hello@example.com`)
+before trusting the 2FA rule for `traefik.example.com`.
+
+**5. Session budget: Access 24h, Authelia 12h with 30min inactivity.** Two gates with mismatched
+clocks means "Access thinks you are in, Authelia asks again"; the Authelia cookie is the one the apps'
+OIDC clients sit behind, so it is the longer-lived of the two after Access. `session.cookies[].domain`
+is already `example.com`, so no per-app client changes.
+
+**6. "Never public" is an Authelia rule, not a mechanism.** No name is LAN-only today. If one ever
+must be, it is one `access_control` rule (`domain` + `networks` + `policy`) — *not* a second Gateway.
+Envoy-shaped homelabs get structural isolation because Envoy Gateway materializes a Service per
+Gateway (see the zariel comparison below); this cluster runs ONE Traefik instance = one Service = one
+`websecure` socket, so a second Gateway here would be a second set of listeners on the same socket —
+zero isolation for a whole duplicate DaemonSet.
+
+**7. Cloudflare is in the path of every public request and its ToS/limits did not change** (100 MB
+body cap, no video proxying off-Enterprise) — `jellyfin` and `immich` remain knowingly exposed.
+
+## Considered Options
+
+- **Keep the per-name allowlist, add Access only for named apps** — the shape recommended at first:
+  narrow Access in front of the identity/admin names, Authelia for the rest. Rejected after the gate
+  classes surfaced: the 23 ungated names needed a real gate anyway, and a narrow Access would have
+  been a third user store to explain to the friends it was meant for.
+- **A second Traefik instance (reproducing zariel's Envoy split)** — `gatewayClass`-filtered instances,
+  two Services/VIPs, routes published by which Gateway they attach to. Genuinely gives "unreachable"
+  instead of "rejected", and it does work in Traefik v3.8+. Rejected: a second DaemonSet, a second
+  values file and a second GatewayClass, for a distinction nothing in the catalog currently needs.
+- **Path-scoped exemptions (`/api/*`) for native clients** — more precise than host-level bypass.
+  Rejected: every app's login and API paths differ, so the matrix becomes a new hand-kept table —
+  the very thing being deleted. Host-level bypass puts the gate where the app's own login already is.
+- **Terraform inside the existing `terraform/` root** — one state, no extra wiring. Rejected: an
+  Access policy edit would share a state lock and a plan review with node provisioning; the CF root
+  gets its own key in the same R2 bucket (`terraform/cloudflare/`).
+- **Keeping the tunnel locally managed** (ADR-0019 §1) — rejected as a consequence, not on its merits:
+  once the ingress is one wildcard line there is no per-name data left to keep in git, and remote
+  management buys the thing §1 could not: a routing change no longer restarts the connector (no more
+  "the public edge blips for a few seconds" on every edit).
+
+## Consequences
+
+- **The public edge is no longer self-healed by Flux.** Access applications, the tunnel config and the
+  wildcard DNS record live in Terraform; a dashboard edit is invisible until someone runs `terraform
+  plan`. That is the price of putting the edge where a declarative API exists at all — and it is why
+  the derivation (registry rows → both sides) matters: one file is still the truth.
+- **A new app is public the moment its route merges** (wildcard ingress, wildcard Access app). The
+  compensating control is that the gates are on by default: `gated`/`sso` are challenged without any
+  per-app work, and only an explicit `native`/`machine` row opens a host.
+- **Authelia's `access_control` becomes the only policy table in the cluster** — one file to read when
+  "why can X reach Y?" is asked, and one file for lint to check against the registry.
+- **Retirements:** `apps/cloudflared/configmap.yaml`'s ingress block, `cloudflared-credentials.sops.yaml`
+  (→ `TUNNEL_TOKEN`), `clusters/home/edge-sso.yaml`, the five `authelia-forward-auth` Middleware
+  copies, and CONTEXT.md's **Tunnel Allowlist** / **Edge SSO** terms.
+- **Two facts only the operator can supply:** the Zero Trust team name (`<team>.cloudflareaccess.com`
+  — the OIDC redirect URI and the tunnel's `origin_request.access.team_name`) and an API token with
+  Access + Tunnel + DNS scope (the existing `cert-manager-cloudflare-secret` is DNS-01 only).
+- **Verification must run from outside the LAN, and on both paths:** a public browser check passes
+  through two gates that Cloud DNS can hide; `whoami`, `jellyfin` (native bypass) and `flux-webhook`
+  (machine bypass) each need one check, or a class is silently unenforced.

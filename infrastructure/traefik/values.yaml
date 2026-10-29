@@ -21,13 +21,22 @@ data:
         experimentalChannel: false
       # The kubernetesGateway provider follows Gateway API's native cross-namespace
       # rules (ReferenceGrant for backendRefs/TLS, parentRefs for route→gateway).
-      # But HTTPRoute ExtensionRef filters reference Traefik Middleware CRs, which
-      # are discovered by the kubernetesCRD provider. allowCrossNamespace was for
-      # cross-ns Middleware refs (retired); since Edge SSO renders same-ns copies
-      # (2026-08-31) nothing known needs it — flip off after a soak if desired.
-      # The kubernetesGateway provider itself has no cross-namespace toggle in v3.
+      # kubernetesCRD is what discovers Middleware CRs — the entrypoint forward-auth
+      # middleware lives in `networking` while Authelia's own Middleware-era copies
+      # are gone, so cross-namespace refs are the only shape left (ADR-0020).
       kubernetesCRD:
         allowCrossNamespace: true
+    # Forward Auth on the ENTRYPOINT, not per route (ADR-0020): every router on
+    # websecure is challenged by Authelia, and the exemptions are `access_control`
+    # rules in apps/authelia/configmap.yaml — the cluster's single policy table.
+    # The middleware object is infrastructure/traefik/middleware.yaml, referenced
+    # cross-namespace through allowCrossNamespace above.
+    #
+    # This one line IS the gate. Delete it and every app quietly becomes ungated,
+    # with nothing else in the repo able to notice — which is why lint check 4b
+    # asserts it exists and that the rule table agrees with the App Registry.
+    additionalArguments:
+      - --entryPoints.websecure.http.middlewares=networking-authelia-forward-auth@kubernetescrd
     # GatewayClass + Gateway are managed as explicit manifests (gatewayclass.yaml,
     # gateway.yaml) so the TLS certificateRefs are fully under our control.
     gateway:

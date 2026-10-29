@@ -32,6 +32,16 @@ data:
     ---
     server:
       address: 'tcp4://0.0.0.0:9091'
+      # NO `trusted_proxies` key here: Authelia has no such option (v4.39). What it
+      # actually does is take the FIRST X-Forwarded-For entry and not validate the
+      # peer at all (internal/middlewares/types.go: RequestCtxRemoteIP), so the trust
+      # boundary is Traefik's: `forwardedHeaders.trustedIPs` (values.yaml) keeps the
+      # chain only from the pod CIDR and rewrites it for everyone else, and no
+      # external client can reach this Service's ClusterIP directly. Consequence for
+      # the `networks:` rules below — they are only as good as that boundary, and a
+      # client-supplied XFF prefix surviving Cloudflare is the way to forge them
+      # (nothing public relies on a network rule today: the sidecar names have no
+      # route, so they are unreachable from the edge either way).
     log:
       level: info
     telemetry:
@@ -60,37 +70,95 @@ data:
 
     access_control:
       default_policy: 'deny'
+      # ORDER MATTERS — first match wins, so the exemption list sits above the
+      # operator fallback. Every name below is a Gate Class from the App Registry
+      # (`edge:` field, CONTEXT.md "Gate Class"); scripts/lint.py asserts this list
+      # and those rows agree. A name missing here stops at the entrypoint
+      # forward-auth and its own login never runs (ADR-0020).
       rules:
-        # Sensitive admin UIs require 2FA for the operator.
-        - domain: 'traefik.example.com'
-          subject: 'user:zhao'
-          policy: 'two_factor'
+        # (1) The portal itself: a forward-auth in front of the page that hands out
+        #     forward-auth sessions is a redirect loop.
+        # (2) `sso` — the app authenticates on its own: an Authelia OIDC client, or
+        #     lldap's own admin login (forward-auth there would be circular: the
+        #     directory UI gated by a service that binds the directory).
+        # (3) `native` — a human signs in, but the client cannot speak browser auth
+        #     (a TV Jellyfin app, the Bitwarden/Immich/Karakeep mobile apps). The
+        #     app's own login is the only gate; jellyfin and immich read lldap, so
+        #     the account is still created in one place.
+        # (4) `machine` — no human at all; the credential is a token in the URL.
+        - domain:
+            - 'authelia.example.com'
+            - 'headlamp.example.com'
+            - 'grafana.example.com'
+            - 'gitea.example.com'
+            - 'outline.example.com'
+            - 'openlist.example.com'
+            - 'moviepilot.example.com'
+            - 'omniroute.example.com'
+            - 'qui.example.com'
+            - 'lldap.example.com'
+            - 'jellyfin.example.com'
+            - 'immich.example.com'
+            - 'vaultwarden.example.com'
+            - 'karakeep.example.com'
+            - 'flux-webhook.example.com'
+            - 'bark.example.com'
+            - 'hapi.example.com'
+            - 'iyuu.example.com'
+            - 'remote-agent.example.com'
+          policy: 'bypass'
 
         # LAN/k8s sidecar apps bypass forward-auth when reached from the
         # cluster or the immortal router — mirrors the old-cluster carve-out.
+        # CIDRs corrected 2026-10-29: the pod network here is 10.244.0.0/16, so the
+        # frp-era 10.42/10.43 entries matched nothing at all.
         - domain:
             - 'sidecar-hath.example.com'
             - 'sidecar-qbittorrent.example.com'
             - 'sidecar-qbittorrent-private.example.com'
             - 'cfst-result.example.com'
           networks:
-            - '10.42.0.0/16'
-            - '10.43.0.0/16'
+            - '10.244.0.0/16'
             - '192.168.9.1/32'
           policy: 'bypass'
 
-        # Fallback one_factor for any other self-hosted domain.
+        # Sensitive admin UIs require 2FA for the operator. `traefik.example.com`
+        # has no HTTPRoute today (the dashboard is disabled in the chart), so this
+        # rule is inert until one exists; the `user:` subject assumes lldap's
+        # username is `zhao` — verify it against the account before relying on it
+        # (apps/headlamp/oidc-rbac.yaml records the EMAIL hello@example.com).
+        - domain: 'traefik.example.com'
+          subject: 'user:zhao'
+          policy: 'two_factor'
+
+        # Operator fallback: everything else that gets past the gate needs zhao's
+        # session at one factor (2FA stays on the admin surface above).
         - domain_regex: '^.*\.raenzo\.com$'
           subject: 'user:zhao'
           policy: 'one_factor'
+
+        # Friends (lldap group). To open ONE gated app to them, add the domain
+        # here — the account already exists in lldap, so nothing else changes:
+        #   - domain: ['<app>.example.com']
+        #     subject: 'group:friends'
+        #     policy: 'one_factor'
+        # A `native`/`machine` name never reaches this rule (it is exempted above);
+        # friends reach those with their own app credentials — for jellyfin and
+        # immich that IS their lldap account.
 
     session:
       cookies:
         - name: 'authelia_session'
           domain: 'example.com'
           authelia_url: 'https://authelia.example.com'
-          expiration: '1 hour'
-          inactivity: '5 minutes'
+          # Two gates, two clocks (ADR-0020 §5): Cloudflare Access holds 24h, and
+          # the Authelia session — the one every app's OIDC client and the
+          # entrypoint forward-auth sit behind — is deliberately the shorter of the
+          # two. The frp-era 1h/5min budget was written when Authelia was the ONLY
+          # gate for four apps; under a global forward-auth it would re-prompt on
+          # every idle tab.
+          expiration: '12 hours'
+          inactivity: '30 minutes'
           # default_redirection_url intentionally omitted: authelia forbids it
           # being equal to authelia_url, and no other landing page exists on
           # this cluster yet. Re-add (e.g. a portal page) when one exists.

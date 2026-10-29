@@ -1,8 +1,13 @@
 ---
 # yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/gateway.networking.k8s.io/httproute_v1.json
-# javdb-rss's human surface: the subscription builder page. Behind Edge SSO on
-# purpose — the service ships no authentication, and this page (like every /rss/*
-# feed) exposes the watchlist and the collection.
+# javdb-rss's human surface: the subscription builder page. Gated (CONTEXT.md
+# "Gate Class"): the service ships no authentication, and this page (like every
+# /rss/* feed) exposes the watchlist and the collection.
+#
+# No filter any more — since ADR-0020 every router on websecure is challenged by the
+# entrypoint forward-auth, and THIS app opts in simply by having no bypass rule. The
+# consequence to remember: an opt-OUT now lives in apps/authelia/configmap.yaml,
+# not here (scripts/lint.py keeps the two in step).
 #
 # The machine consumer does NOT come through here: qbittorrent-private fetches
 # http://javdb-rss.javdb-rss.svc.cluster.local:8080/rss/... — the ClusterIP name —
@@ -22,12 +27,6 @@ spec:
         - path:
             type: PathPrefix
             value: /
-      filters:
-        - type: ExtensionRef
-          extensionRef:
-            group: traefik.io
-            kind: Middleware
-            name: authelia-forward-auth
       backendRefs:
         # single-service release → the service is named just `javdb-rss`
         - name: javdb-rss

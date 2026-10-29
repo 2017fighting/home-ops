@@ -1,0 +1,38 @@
+---
+# Forward Auth, attached ONCE to the entrypoint instead of per route (ADR-0020;
+# CONTEXT.md "Forward Auth"). Static config in values.yaml references this object
+# as `networking-authelia-forward-auth@kubernetescrd`, which is why it lives in the
+# networking namespace and why the CRD provider needs allowCrossNamespace: true
+# (already set there).
+#
+# It replaces `clusters/home/edge-sso.yaml` and its five per-namespace copies: an
+# entrypoint middleware applies to EVERY router on websecure, so an app no longer
+# opts in — it opts out, with an `access_control` rule in apps/authelia/configmap.yaml.
+# That file is the single policy table, and scripts/lint.py asserts its bypass list
+# agrees with the `edge:` field on the App Registry rows.
+#
+# ORDERING IS LOAD-BEARING: this object must exist BEFORE the additionalArguments
+# line that references it. Traefik resolves the reference at config load; a missing
+# middleware there is not a silent no-op. Land this file (and the Authelia bypass
+# rules) in one commit, verify `kubectl -n networking get middleware
+# authelia-forward-auth`, and only then flip the entrypoint argument.
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: authelia-forward-auth
+  namespace: networking
+spec:
+  forwardAuth:
+    # Authelia answers 200 for a valid session, 302 to the portal otherwise, and
+    # 200 immediately for a `bypass` policy (that is how a Gate Class other than
+    # `gated` gets past this middleware).
+    address: http://authelia.authelia.svc:9091/api/authz/forward-auth?authelia_url=https%3A%2F%2Fauthelia.example.com%2F
+    # Cloudflare/Traefik already established who the client is; Authelia's
+    # `server.trusted_proxies` (10.244.0.0/16) is what makes the XFF chain
+    # trustworthy rather than spoofable.
+    trustForwardHeader: true
+    authResponseHeaders:
+      - Remote-User
+      - Remote-Groups
+      - Remote-Email
+      - Remote-Name
