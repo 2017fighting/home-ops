@@ -19,6 +19,13 @@ Checks the invariants that today hold only by convention:
      is actually attached, and no route hand-mounts the retired per-route
      forward-auth filter. This is the assertion the retired per-name tunnel
      allowlist could never make — it mirrored 30 hostnames by convention alone
+  4c. Forward-auth SOURCE truth (#153): no `access_control` rule may name a
+     hostname no route serves or a CIDR this cluster does not have (the frp-era
+     sidecar carve-out named four routes that never existed), and the trust
+     boundary that makes those rules mean anything — Traefik
+     `forwardedHeaders.trustedIPs` — must stay configured and non-wildcard. A
+     wrong value here fails silently: every client collapses to the connector pod
+     and per-IP bans/rate limits become one global bucket
   5. Workload Profile: the rendered valuesFrom must reference the registry's
      ConfigMap (the old per-app profile COMPONENT is gone from apps entirely —
      app dirs are plain directories now, so a Component file would be autodetected)
@@ -452,7 +459,8 @@ try:
 except yaml.YAMLError as e:
     die(AUTHELIA_CONFIG, e)
 bypass_domains: set[str] = set()
-for rule in (authelia_cfg.get("access_control") or {}).get("rules") or []:
+ac_rules = (authelia_cfg.get("access_control") or {}).get("rules") or []
+for rule in ac_rules:
     if rule.get("policy") != "bypass" or rule.get("networks"):
         continue  # a network-scoped bypass is the LAN carve-out, not an app gate
     dom = rule.get("domain")
@@ -503,6 +511,97 @@ if f"{MW_NS}-{MW_NAME}@kubernetescrd" not in _traefik_values:
 # Middleware that no longer exists in any namespace, which Traefik answers with 500.
 for rf in sorted(legacy_filter):
     fail("edge", f"{rf} still mounts the retired per-route authelia-forward-auth filter")
+
+# ------------------------------------ 4c. forward-auth source truth (#153)
+# Every rule above is decided from a CLIENT IP, and Authelia never validates it:
+# v4.39 has no trusted-proxy option (the image's binary has no `trusted_proxies`
+# key — grepped, not assumed), it takes the FIRST X-Forwarded-For entry and trusts
+# it. Traefik is therefore the whole boundary: `forwardedHeaders.trustedIPs`
+# decides whose XFF survives, and every other peer has XFF rewritten with the
+# address Traefik saw (ADR-0019 §4, measured 2026-10-29). Three assertions keep
+# that from rotting offline:
+#   a) no rule names a hostname the cluster cannot serve — the deleted sidecar
+#      carve-out listed four names with no HTTPRoute, so it gated nothing while
+#      reading like policy, and would have bypassed SILENTLY had a route appeared;
+#   b) the LAN-carve-out shape (domain + networks) may only use a network this
+#      cluster actually has — `10.42.0.0/16` matched nothing and said nothing;
+#   c) the boundary itself stays configured and non-wildcard — an empty
+#      trustedIPs collapses every client to the connector pod, and `insecure`
+#      lets any LAN client forge its own source address.
+# This set is the ONE place a network may be named. It is measured, never derived:
+# terraform/variables.tf's `pod_cidr` default is 10.42.0.0/16, which is NOT what the
+# Nodes report, and reading it is how the dead rule got its value.
+KNOWN_NETWORKS = {
+    "10.244.0.0/16": "pod network — `kubectl get nodes -o jsonpath='{.spec.podCIDR}'`",
+    "192.168.9.1/32": "the router — the one LAN host that is never a client",
+}
+ROUTE_HOSTS_ALL = {h for hosts in route_hosts.values() for h in hosts}
+SERVABLE_NAMES = ROUTE_HOSTS_ALL | NON_APP_BYPASS
+for _idx, _rule in enumerate(ac_rules, 1):
+    _dom = _rule.get("domain")
+    _domains = [_dom] if isinstance(_dom, str) else [str(x) for x in (_dom or [])]
+    _nets = [str(n) for n in (_rule.get("networks") or [])]
+    for _host in _domains:
+        if _host not in SERVABLE_NAMES:
+            fail(
+                "edge",
+                f"authelia access_control rule #{_idx} ({_rule.get('policy')}) names "
+                f"{_host}, which no HTTPRoute serves (and is not one of the non-route "
+                f"names in NON_APP_BYPASS) — it guards no real object today, and the day "
+                f"a route with that name appears it exempts it without a word",
+            )
+    if _nets and not _domains:
+        fail(
+            "edge",
+            f"authelia access_control rule #{_idx} scopes a policy to {_nets} but names no "
+            f"domain — every rule must name the object it guards",
+        )
+    for _net in _nets:
+        if _net not in KNOWN_NETWORKS:
+            fail(
+                "edge",
+                f"authelia access_control rule #{_idx} scopes a policy to {_net}, which is "
+                f"not a network this cluster has (KNOWN_NETWORKS: {sorted(KNOWN_NETWORKS)}); "
+                f"a CIDR that matches nothing fails silently — authelia logs no unmatched rule",
+            )
+
+# The boundary the rules above are only as good as.
+try:
+    _tv_doc = yaml.safe_load(_traefik_values) or {}
+except yaml.YAMLError as e:
+    die(os.path.join(REPO, "infrastructure/traefik/values.yaml"), e)
+_fwd = (((_tv_doc.get("ports") or {}).get("websecure") or {}).get("forwardedHeaders")) or {}
+_trusted = [str(n) for n in (_fwd.get("trustedIPs") or [])]
+if not _trusted:
+    fail(
+        "edge",
+        "infrastructure/traefik/values.yaml: entryPoints.websecure.forwardedHeaders.trustedIPs "
+        "is empty or absent — Traefik then rewrites X-Forwarded-For from the peer, so every request "
+        "reaches Authelia as the cloudflared pod's address (per-IP bans, rate limits and every "
+        "`networks:` rule collapse into one global bucket) with nothing red anywhere",
+    )
+if _fwd.get("insecure") is True:
+    fail(
+        "edge",
+        "infrastructure/traefik/values.yaml: forwardedHeaders.insecure: true trusts "
+        "X-Forwarded-For from ANY peer, so any LAN client can forge its own source address — "
+        "that header is the entire boundary Authelia has (it takes the first XFF entry unvalidated)",
+    )
+for _net in _trusted:
+    if _net in {"0.0.0.0/0", "::/0"}:
+        fail(
+            "edge",
+            f"infrastructure/traefik/values.yaml: forwardedHeaders.trustedIPs contains {_net} — "
+            f"every peer may then forge X-Forwarded-For (the frp-era PROXY-protocol rule this repo "
+            f"deleted for exactly that reason)",
+        )
+    if _net not in KNOWN_NETWORKS:
+        fail(
+            "edge",
+            f"infrastructure/traefik/values.yaml: forwardedHeaders.trustedIPs contains {_net}, "
+            f"which is not a network this cluster has (KNOWN_NETWORKS: {sorted(KNOWN_NETWORKS)}) — "
+            f"add the network (and its justification) there first, or the trust chain is guesswork",
+        )
 
 # ------------------------------------------- 5-9. per-app kustomization rules
 for name, d in APPS.items():

@@ -53,9 +53,30 @@ data:
         # HTTP name with no error anywhere. DaemonSet + externalTrafficPolicy=Local is
         # what makes the pin safe: the L2 leader always has a local Traefik pod.
         loadBalancerIP: 192.168.9.64
+    # --- Dashboard / API (traefik.example.com) ---
+    # Served on the INTERNAL `traefik` entrypoint (:8080 in the pod) and reached only
+    # through one HTTPRoute (httproute.yaml) + the ClusterIP Service that fronts it
+    # (dashboard-service.yaml) — the LB Service below deliberately carries no 8080
+    # port, so the dashboard is not a LAN-side bypass of the forward-auth gate: the
+    # only path in is websecure -> access_control rule for traefik.example.com -> 2FA.
+    #
+    # `insecure: true` is what creates that :8080 entrypoint the chart's IngressRoute
+    # shape expects (the flag means "serve the API on the traefik entrypoint without
+    # the middlewares", NOT "expose it"). Its blast radius is the 8080 socket inside
+    # the pod, which any pod can already reach — the same trust domain that can forge
+    # X-Forwarded-For on websecure (apps/authelia/configmap.yaml records that trade-off).
+    # `dashboard: true` is the chart default; stated here because the access_control
+    # 2FA rule for this name now guards it and a silent default is not a decision.
+    api:
+      dashboard: true
+      insecure: true
     ingressRoute:
       dashboard:
-        enabled: false   # edge is Gateway API; expose dashboard via HTTPRoute later if wanted
+        # The chart's own dashboard IngressRoute would attach to the unexposed `traefik`
+        # entrypoint and carry its own parentRefs-free CRD shape; the route is an
+        # HTTPRoute instead so Cluster DNS derives the name (ADR-0005) and the edge
+        # parentRef stays in one place (CONTEXT.md "Edge ParentRef").
+        enabled: false
     log:
       level: INFO
     accessLog:
@@ -93,11 +114,23 @@ data:
         # addresses pinned, or a Cilium policy on the Gateway — both were
         # considered and declined in ADR-0019.
         #
+        # MEASURED 2026-10-29 (the four probes are recorded in ADR-0019 §4 and
+        # re-runnable from apps/authelia/configmap.yaml's `server:` block):
+        #   - off-LAN client -> tunnel -> here: XFF keeps the public IP, Authelia
+        #     logs it (156.238.232.31), the LAN gets its own address (192.168.9.1);
+        #   - an UNtrusted peer sending its own X-Forwarded-For is overridden here
+        #     (the spoof is dropped); a POD sending one is believed.
+        # `insecure: false` is the default, asserted explicitly (and by lint check 4c)
+        # because `true` would honour XFF from every peer, including a LAN client —
+        # the header is the entire boundary Authelia has, since v4.39 has no
+        # trusted-proxy option and simply takes the first XFF entry.
+        #
         # Parallel cleanup that shipped with this: the frp-era
         # `--entryPoints.*.proxyProtocol.trustedIPs=0.0.0.0/0` arguments are gone.
         # They existed because cloud Caddy dialled frps over loopback; with frp
         # retired they would have been a LAN-wide PROXY-protocol spoofing hole.
         forwardedHeaders:
+          insecure: false
           trustedIPs:
             - 10.244.0.0/16
         http3:

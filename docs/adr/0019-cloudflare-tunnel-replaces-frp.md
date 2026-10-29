@@ -56,6 +56,30 @@ change the frp-era `--entryPoints.{web,websecure}.proxyProtocol.trustedIPs=0.0.0
 **deleted**: they existed because cloud Caddy dialled frps over loopback, and with frp gone they
 would have been a LAN-wide header-spoofing hole.
 
+**4a. That chain is now measured, not argued** (#153). Until 2026-10-29 the sentence above was the
+only evidence it worked; the probes below were run against the live cluster and are re-runnable from
+the `server:` block of `apps/authelia/configmap.yaml`. Authelia v4.39 has no trusted-proxy option (the
+image's binary has no `trusted_proxies` key), so it takes the **first** `X-Forwarded-For` entry and
+never looks at the peer — which makes Traefik's pair the entire boundary, and makes "is the first
+entry the client?" the only question worth asking:
+
+| client | how it reached the cluster | Traefik logged | Authelia `remote_ip` |
+|---|---|---|---|
+| off-LAN host `156.238.232.31` | `*.example.com` → tunnel → connector pod | 156.238.232.31 | **156.238.232.31** |
+| the router `192.168.9.1` (LAN) | Cluster DNS → Edge VIP → Traefik | 192.168.9.1 | **192.168.9.1** |
+| a LAN client sending `X-Forwarded-For: 1.1.1.1` | Edge VIP → Traefik | 100.64.0.4 (its real address) | 100.64.0.4 — spoof dropped |
+| **a pod** sending `X-Forwarded-For: 1.1.1.1` | in-cluster → Edge VIP → Traefik | 1.1.1.1 | **1.1.1.1** — believed |
+
+The last row is the price of the trust domain being the whole pod network, and it is why a
+`networks:` rule is a shape filter, not an authorization boundary (ADR-0020 §6). Note too what the
+probes do *not* cover: a public request to a `gated` app is intercepted by the Cloudflare Access gate
+before forward-auth, so the end-to-end public forward-auth decision needs a logged-in Access session —
+the off-LAN row above exercises the identical entrypoint, middleware and header chain on the name that
+bypasses Access (`authelia.example.com`). Two failure modes are now asserted offline by `scripts/lint.py`
+check 4c instead of trusted: an empty/wildcard `trustedIPs` (every client collapses to the connector
+pod) and `forwardedHeaders.insecure: true` (any LAN client forges its own address).
+
+
 **5. DNS is one wildcard plus one exception.** `*.example.com` becomes a proxied `CNAME →
 <tunnel-id>.cfargotunnel.com` (proxied wildcard records have been available on every plan since
 2024-03, so this is Free-plan-legal). `headscale.example.com` gets an **explicit** `A` to vps-hk

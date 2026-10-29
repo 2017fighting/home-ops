@@ -9,7 +9,8 @@
 # entrypoint middleware applies to EVERY router on websecure, so an app no longer
 # opts in — it opts out, with an `access_control` rule in apps/authelia/configmap.yaml.
 # That file is the single policy table, and scripts/lint.py asserts its bypass list
-# agrees with the `edge:` field on the App Registry rows.
+# agrees with the `edge:` field on the App Registry rows, and that every rule names a
+# hostname a route actually serves (check 4c).
 #
 # ORDERING IS LOAD-BEARING: this object must exist BEFORE the additionalArguments
 # line that references it. Traefik resolves the reference at config load; a missing
@@ -27,9 +28,14 @@ spec:
     # 200 immediately for a `bypass` policy (that is how a Gate Class other than
     # `gated` gets past this middleware).
     address: http://authelia.authelia.svc:9091/api/authz/forward-auth?authelia_url=https%3A%2F%2Fauthelia.example.com%2F
-    # Cloudflare/Traefik already established who the client is; Authelia's
-    # `server.trusted_proxies` (10.244.0.0/16) is what makes the XFF chain
-    # trustworthy rather than spoofable.
+    # trustForwardHeader hands the auth server the X-Forwarded-* chain the REQUEST
+    # arrived with instead of a freshly written one, so the identity Authelia decides
+    # on is the one the entrypoint already resolved. That resolution is Traefik's
+    # `entryPoints.websecure.forwardedHeaders` (values.yaml: trustedIPs = the pod CIDR,
+    # insecure = false) — the only place the client-IP trust decision exists, since
+    # Authelia v4.39 has NO `trusted_proxies` key and reads the first XFF entry without
+    # validating the peer (ADR-0019 §4a has the four measured probes; lint check 4c
+    # fails the build if that pair is blanked or widened to a wildcard).
     trustForwardHeader: true
     authResponseHeaders:
       - Remote-User

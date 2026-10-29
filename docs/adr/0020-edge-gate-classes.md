@@ -70,14 +70,33 @@ whole edge 302ing to the portal. Client IP truth is *Traefik's*, not Authelia's:
 trusted-proxy option (v4.39) and simply takes the **first `X-Forwarded-For` entry unvalidated**, so
 `forwardedHeaders.trustedIPs` (the pod CIDR, §4 above) is the entire boundary — and every `networks:`
 rule inherits both its correctness and its spoofability (a client-supplied XFF prefix surviving
-Cloudflare is the way to forge one). No public decision depends on a network rule today; the sidecar
-names have no route, so they are unreachable from the edge either way.
+Cloudflare is the way to forge one).
+
+That boundary is no longer a chain of assumptions: it was **measured 2026-10-29** and the four probes
+(off-LAN public, LAN, untrusted spoof rejected, in-pod spoof believed) live in ADR-0019 §4a. The two
+decisions the measurement produced are written down where they can rot loudly rather than silently:
+`insecure: false` is stated explicitly in `infrastructure/traefik/values.yaml` (it is the default, but
+a default is not a decision), and `scripts/lint.py` check 4c fails the build if `trustedIPs` goes
+empty/wildcard or `insecure` flips to true. Nothing public depends on a network rule today: the one
+such rule that existed was **deleted in #153** — the frp-era sidecar carve-out named four hostnames no
+HTTPRoute served and two CIDRs from the previous cluster, so it gated nothing while reading like policy
+and would have bypassed silently the day a route appeared under one of those names. A re-introduced
+network rule must now name a name a route actually serves and a CIDR from lint's `KNOWN_NETWORKS`.
 
 **4. Stale facts this change has to fix on the way through.** `access_control`'s LAN bypass rules
 still list `10.42.0.0/16` / `10.43.0.0/16`; the running pod CIDR is **`10.244.0.0/16`** (ADR-0019 §4),
 so those rules match nothing today. `subject: user:zhao` also assumes lldap's username is `zhao` —
 verify it against the account (`apps/headlamp/oidc-rbac.yaml` records the *email* `hello@example.com`)
 before trusting the 2FA rule for `traefik.example.com`.
+
+*Resolved in #153 (2026-10-29).* The stale CIDRs are gone with the rule that carried them (replaced by
+the `KNOWN_NETWORKS` assertion described in §3). The `user:zhao` assumption is **confirmed**: Authelia's
+own OIDC log lines record `username=zhao` for the account that logs in through the Cloudflare client,
+so the 2FA rule matches. And `traefik.example.com` stopped being a rule about nothing: the chart
+Dashboard is now served (`api.dashboard: true`, `insecure: true` on the internal `traefik` entrypoint)
+and routed by `infrastructure/traefik/httproute.yaml` through a ClusterIP-only Service — the chart's
+public Service still carries no 8080 port, so the ONLY path to the dashboard is websecure → forward-auth
+→ 2FA, LAN and public alike.
 
 **5. Session budget: Access 24h, Authelia 12h with 30min inactivity.** Two gates with mismatched
 clocks means "Access thinks you are in, Authelia asks again"; the Authelia cookie is the one the apps'
