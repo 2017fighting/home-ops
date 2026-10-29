@@ -562,6 +562,11 @@ data:
             grant_types:
               - 'authorization_code'
             userinfo_signed_response_alg: 'none'
-            # Cloudflare posts the secret in the token request body (it does not
-            # read the Authorization header), matching the outline/omniroute shape.
-            token_endpoint_auth_method: 'client_secret_post'
+            # BASIC, not post: learned from authelia's own log — Cloudflare puts the
+            # client credentials in the Authorization header at the token endpoint
+            # ("determined to be using ... 'client_secret_basic', however the
+            # registered client with id 'cloudflare-access' is only
+            # 'client_secret_post'"), and the mismatch surfaced to the browser as
+            # "failed to fetch user/group information from the identity provider"
+            # AFTER the user had already logged in. Same shape as gitea/grafana.
+            token_endpoint_auth_method: 'client_secret_basic'
