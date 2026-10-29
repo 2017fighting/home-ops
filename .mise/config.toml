@@ -201,6 +201,61 @@ esac
 mise run tf-snapshot || echo "tf-apply: WARNING snapshot failed (apply succeeded)" >&2
 """
 
+[tasks.tf-cloudflare-apply]
+# Gated apply for the Cloudflare edge root (ADR-0020) — the same gate as tf-apply,
+# for the same reason: this root rewrites the PUBLIC edge, and a stale checkout
+# would converge Access/tunnel/DNS toward yesterday's intent with no diff on screen.
+# Two switches stay manual because they change live traffic: `enable_access` starts
+# ENFORCING the gate, `manage_dns` MOVES traffic onto the new tunnel. The order is
+# in terraform/cloudflare/README.md; do not improvise it.
+description = "Cloudflare edge plan gate + apply (own state, ADR-0020)"
+dir = "terraform/cloudflare"
+run = """
+set -euo pipefail
+
+die() { printf 'tf-cloudflare-apply: %s\n' "$1" >&2; exit 1; }
+
+git -C ../.. diff --quiet && git -C ../.. diff --cached --quiet || die "dirty worktree — commit or stash first"
+git -C ../.. pull --ff-only || die "cannot fast-forward — resolve divergence before applying"
+
+want=$(mise current terraform | sed 's/^v//')
+got=$(terraform version | head -1 | awk '{print $2}' | sed 's/^v//')
+[ "$want" = "$got" ] || die "terraform $got but mise pins $want — run 'mise install'"
+
+# R2 backend pair, mapped by the repo root .envrc (direnv) — ADR-0011.
+for v in AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY; do
+  [ -n "${!v:-}" ] || die "$v is unset — cd into the repo and 'direnv allow' (ADR-0011)"
+done
+# Cloudflare credentials come from chezmoi env.d (interactive shell), never git.
+[ -n "${CLOUDFLARE_API_TOKEN:-}" ] || die "CLOUDFLARE_API_TOKEN is unset — chezmoi env.d, interactive shell"
+[ -n "${TF_VAR_authelia_oidc_client_secret:-}" ] || die "TF_VAR_authelia_oidc_client_secret is unset (plaintext half of the cloudflare-access client)"
+
+set +e
+terraform plan -input=false -detailed-exitcode -out=tfplan
+code=$?
+set -e
+case $code in
+  0) rm -f tfplan; echo "tf-cloudflare-apply: no changes."; exit 0 ;;
+  2) : ;;
+  *) rm -f tfplan; die "plan failed ($code)" ;;
+esac
+
+# A delete/replace here means the tunnel is being recreated (config_src is
+# RequiresReplace) or an Access object is going away — never a routine edit.
+if terraform show -json tfplan | grep -qF '"actions":["delete"'; then
+  echo "tf-cloudflare-apply: plan destroys or replaces something; inspect it, then apply by hand if intended" >&2
+  exit 1
+fi
+
+echo
+printf 'Apply the plan above? [y/N] '
+read -r answer
+case "$answer" in
+  y|Y) terraform apply tfplan ;;
+  *) rm -f tfplan; echo "tf-cloudflare-apply: aborted."; exit 1 ;;
+esac
+"""
+
 [tasks.tf-snapshot]
 description = "Encrypt the current Terraform state into the R2 archive prefix (ADR-0011)"
 run = "bash scripts/tf-snapshot.sh"

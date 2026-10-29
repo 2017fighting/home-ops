@@ -61,6 +61,9 @@ terraform -chdir=terraform validate
 terraform -chdir=terraform fmt -check
 terraform -chdir=terraform plan
 mise run tf-apply                          # gated apply: clean tree + ff-only pull + plan review
+# Cloudflare edge (Access + tunnel) — its OWN root and state (ADR-0020), same gate:
+terraform -chdir=terraform/cloudflare validate
+mise run tf-cloudflare-apply               # read terraform/cloudflare/README.md BEFORE the first run
 ```
 
 Mutating cluster operations (`kubectl apply`, `flux reconcile`, `flux suspend`, `terraform apply`) change live state — run them deliberately, not as a formatter. Apply Terraform through `mise run tf-apply`, not bare `terraform apply` (ADR-0011): the gate is what stops a stale checkout from silently converging the cluster, since Talos `apply-config` reconciles in place without a reboot or an error.

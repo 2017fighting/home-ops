@@ -227,6 +227,12 @@ data:
             id_token: ['groups', 'email', 'email_verified', 'preferred_username', 'name']
           openlist:
             id_token: ['groups', 'email', 'email_verified', 'alt_emails', 'preferred_username', 'name']
+          cloudflare:
+            # Cloudflare Access is the only client whose claims are read OFF-cluster
+            # (ADR-0020): the IdP in terraform/cloudflare/ matches on `email` and
+            # advertises `groups`, so both must ride in the id_token — Cloudflare
+            # reads the token it is handed, and a missing email claim fails the
+            # login with only "invalid claims" to go on.
           karakeep:
             # Auth.js reads the profile from the ID token (no userinfo call) —
             # email must ride in the id_token or sign-in fails with "Provider
@@ -525,4 +531,37 @@ data:
             # BODY, and authelia's default is client_secret_basic — so this must be
             # explicit (outline/movipilot precedent). No refresh token is used: the
             # callback only exchanges the code for an id_token.
+            token_endpoint_auth_method: 'client_secret_post'
+
+          # Cloudflare Access federates to this client (ADR-0020): it is the ONLY
+          # IdP of the public edge, so `lldap` stays the single account store — a
+          # friend is created once, in lldap, and can then log in at the Cloudflare
+          # gate. The plaintext secret is NOT here; the pbkdf2 hash below is of the
+          # value in TF_VAR_authelia_oidc_client_secret (chezmoi env.d, ADR-0011).
+          # Rotating it means updating both halves, in that order (this hash lands
+          # first, then the var, then `terraform apply` re-writes the IdP).
+          - client_id: 'cloudflare-access'
+            client_name: 'Cloudflare Access'
+            client_secret: '$pbkdf2-sha512$310000$GrmulAvJNq60C3qLhqkXRQ$IfdMOFsCmmU6/NYzoyqbPnHWJP0inu42/KjbDwE23Nph/Okw/Ud3N0kEQJxJVvNblQMQZv30e+lGxQvkZuQQkg'
+            public: false
+            # one_factor, not two_factor: the Access session lasts 24h, and a TOTP
+            # prompt per Access session would land on every friend, not just the
+            # operator. Operator-only 2FA stays on the admin surface via
+            # access_control.
+            authorization_policy: 'one_factor'
+            claims_policy: 'cloudflare'
+            redirect_uris:
+              - 'https://raenzo.cloudflareaccess.com/cdn-cgi/access/callback'
+            scopes:
+              - 'openid'
+              - 'profile'
+              - 'email'
+              - 'groups'
+            response_types:
+              - 'code'
+            grant_types:
+              - 'authorization_code'
+            userinfo_signed_response_alg: 'none'
+            # Cloudflare posts the secret in the token request body (it does not
+            # read the Authorization header), matching the outline/omniroute shape.
             token_endpoint_auth_method: 'client_secret_post'

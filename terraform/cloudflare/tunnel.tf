@@ -1,0 +1,71 @@
+# The tunnel is REMOTELY managed from here on (ADR-0020): this root owns its
+# ingress, so `apps/cloudflared` carries a `TUNNEL_TOKEN` and no config file. The
+# provider marks `config_src` as RequiresReplace, which is why this is a NEW tunnel
+# rather than an edit of the existing locally-managed one — see README for the
+# cutover order (create → switch connector → flip DNS → delete the old tunnel).
+resource "cloudflare_zero_trust_tunnel_cloudflared" "edge" {
+  account_id = var.account_id
+  name       = var.tunnel_name
+  config_src = "cloudflare"
+}
+
+# One wildcard rule, not 30 hostname lines. The retired allowlist decided which
+# names could be served; nothing needed that decision — an undeclared name is
+# answered by Traefik's own 404, and who may enter is Edge Gate + Forward Auth.
+#
+# `origin_request.access` (JWT enforcement at the connector) is deliberately OFF:
+# it would reject every request to a bypass application, because a bypass decision
+# issues no Cf-Access-Jwt-Assertion — and those are exactly the native/machine
+# clients this design exists to let through.
+resource "cloudflare_zero_trust_tunnel_cloudflared_config" "edge" {
+  account_id = var.account_id
+  tunnel_id  = cloudflare_zero_trust_tunnel_cloudflared.edge.id
+
+  config = {
+    ingress = [
+      {
+        hostname = "*.${var.zone_name}"
+        service  = "https://networking-traefik.networking.svc.cluster.local"
+        origin_request = {
+          http2_origin       = true
+          origin_server_name = "edge.${var.zone_name}"
+        }
+      },
+      {
+        service = "http_status:404"
+      },
+    ]
+  }
+}
+
+data "cloudflare_zero_trust_tunnel_cloudflared_token" "edge" {
+  account_id = var.account_id
+  tunnel_id  = cloudflare_zero_trust_tunnel_cloudflared.edge.id
+}
+
+# The wildcard CNAME. Gated by `manage_dns` because it is the step that moves live
+# traffic onto the new tunnel — the connector has to be serving the new tunnel
+# BEFORE this flips, or the public edge answers 1033 until it does.
+#
+# The record already exists (created by hand during the ADR-0019 cutover), so the
+# first run is an import, not a create:
+#   terraform import -var='manage_dns=true' \
+#     'cloudflare_dns_record.wildcard[0]' '<zone_id>/<record_id>'
+resource "cloudflare_dns_record" "wildcard" {
+  count = var.manage_dns ? 1 : 0
+
+  zone_id = var.zone_id
+  name    = "*.${var.zone_name}"
+  type    = "CNAME"
+  content = "${cloudflare_zero_trust_tunnel_cloudflared.edge.id}.cfargotunnel.com"
+  proxied = true
+  ttl     = 1
+  comment = "public edge (ADR-0020) — terraform/cloudflare owns this"
+
+  lifecycle {
+    # `proxied` + `ttl=1` are the two fields whose drift silently turns the edge
+    # into a DNS-only record pointing at cfargotunnel.com (which resolves to
+    # nothing), so a change here is worth a plan warning rather than a shrug.
+    prevent_destroy = true
+  }
+}
