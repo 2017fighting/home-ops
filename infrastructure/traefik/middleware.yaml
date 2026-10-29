@@ -34,8 +34,8 @@ spec:
     # `entryPoints.websecure.forwardedHeaders` (values.yaml: trustedIPs = the pod CIDR,
     # insecure = false) — the only place the client-IP trust decision exists, since
     # Authelia v4.39 has NO `trusted_proxies` key and reads the first XFF entry without
-    # validating the peer (ADR-0019 §4a has the four measured probes; lint check 4c
-    # fails the build if that pair is blanked or widened to a wildcard).
+    # validating the peer (measured: ADR-0019 §4a; lint check 4c fails the build if
+    # that pair is blanked or widened to a wildcard).
     trustForwardHeader: true
     authResponseHeaders:
       - Remote-User

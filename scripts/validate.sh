@@ -121,7 +121,8 @@ done < <(find apps infrastructure clusters -name kustomization.yaml | sort)
 # Flux kustomize-controller also builds PLAIN directories: with no
 # kustomization.yaml it synthesizes one from the directory's YAML files
 # (non-recursive). The infra pivot relies on this for sources/, cilium/,
-# cert-manager/, cluster-issuers/, traefik/, traefik-config/ — and the Flux
+# cert-manager/, cluster-issuers/ (infrastructure/traefik is NOT one: it carries
+# a kustomization.yaml to use the edge-parentref component) — and the Flux
 # sync.path (clusters/home) for the ResourceSets + infra pivot list.
 #
 # App directories are plain too (2026-10-12): their kustomization.yaml held

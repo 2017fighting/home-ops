@@ -32,43 +32,31 @@ data:
     ---
     server:
       address: 'tcp4://0.0.0.0:9091'
-      # CLIENT IP — the explicit trust chain (verified on the live cluster, not inferred;
-      # ADR-0019 §4, ADR-0020 §3, re-check with the commands at the end of this block).
+      # CLIENT IP — THERE IS NO KEY TO SET HERE. v4.39 has no trusted-proxy option at
+      # all (the image's binary contains no `trusted_proxies` key — grepped), and it
+      # takes the FIRST X-Forwarded-For entry without looking at the peer
+      # (internal/middlewares/types.go: RequestCtxRemoteIP). So "which proxy do I
+      # believe" is answered entirely upstream, and the operator's decision is written
+      # where it is configured: Traefik's `entryPoints.websecure.forwardedHeaders`
+      # (infrastructure/traefik/values.yaml — trustedIPs 10.244.0.0/16, insecure false),
+      # asserted by scripts/lint.py check 4c because BOTH failure modes are silent: an
+      # empty trustedIPs turns every client into the cloudflared pod's address (per-IP
+      # bans, rate limits and every `networks:` rule collapse into one global bucket),
+      # and `insecure` lets any peer forge the header outright.
       #
-      # THERE IS NO KEY TO SET HERE: v4.39 has no trusted-proxy option at all (the image's
-      # binary contains no `trusted_proxies` key — grepped). Authelia takes the FIRST
-      # X-Forwarded-For entry and never looks at the peer (internal/middlewares/types.go:
-      # RequestCtxRemoteIP), so "which proxy do I believe" is answered entirely by the
-      # proxy, and the operator's decision lives where it can be read: Traefik's
-      # `entryPoints.websecure.forwardedHeaders` (infrastructure/traefik/values.yaml) —
-      # trustedIPs=10.244.0.0/16, insecure=false. That pair is asserted by lint check 4c,
-      # because a blank or wildcard value here fails SILENTLY: every request would then
-      # arrive as the cloudflared pod's address, and per-IP bans, rate limits and every
-      # `networks:` rule below would collapse into one global bucket.
-      #
-      # The chain, as measured (2026-10-29):
-      #   public   client -> Cloudflare edge -> cloudflared pod (10.244.x, TRUSTED) ->
-      #            Traefik -> here: remote_ip = the client's public IP (probe from an
-      #            off-LAN host recorded 156.238.232.31).
-      #   LAN      client -> Edge VIP -> Traefik (peer is NOT in the pod CIDR, so Traefik
-      #            rewrites XFF with the address it saw) -> here: remote_ip = the LAN
-      #            address (probe from the router recorded 192.168.9.1).
-      #   forged   an UNtrusted peer sending its own X-Forwarded-For keeps nothing —
-      #            Traefik replaces the header, so the spoof is dropped (verified).
-      #   forged   a POD sending its own X-Forwarded-For is believed (verified: a probe
-      #            pod set 1.1.1.1 and this log recorded 1.1.1.1). Accepted deliberately
-      #            (single-tenant cluster; any pod can reach this Service anyway) — it is
-      #            the reason a `networks:` rule is a LAN-shape filter, NOT an
-      #            authorization boundary. Authorization is the subject/policy pair.
-      #
-      # Re-verify (needs the cluster + one off-LAN host; ~1 min):
+      # Verified on the live cluster 2026-10-29 — a public client arrives as its own IP,
+      # a LAN client as its own address, an untrusted peer's spoof is dropped, a pod's
+      # spoof is believed. ADR-0019 §4a is the record with the four probes; re-run it:
       #   ssh <off-LAN-host> "curl -sSk -H 'X-Forwarded-Method: GET' \
       #     -H 'X-Forwarded-Proto: https' -H 'X-Forwarded-Host: home.example.com' \
       #     -H 'X-Forwarded-Uri: /probe' -o /dev/null -w '%{http_code}\n' \
-      #     https://authelia.example.com/api/authz/forward-auth"   # expect 302
+      #     https://authelia.example.com/api/authz/forward-auth"          # expect 302
       #   kubectl -n authelia logs --tail=50 deploy/authelia | grep /probe
       #   # remote_ip must be that host's PUBLIC ip — not 10.244.x and not a 2a06:98c0::
-      #   # (Cloudflare) address. Repeat from a LAN host and expect its 192.168.9.x instead.
+      #   # (Cloudflare) address. Repeat from a LAN host: expect its 192.168.9.x.
+      # Keep the in-pod result in mind when writing a `networks:` rule: a pod can claim
+      # any source address it likes (measured), so those rules filter SHAPE, not
+      # authorization — the subject/policy pair is what authorizes.
     log:
       level: info
     telemetry:
@@ -135,22 +123,28 @@ data:
             - 'remote-agent.example.com'
           policy: 'bypass'
 
-        # Every rule below names an object the cluster actually serves, and lint check
-        # 4c enforces that: a rule for a hostname no HTTPRoute declares is a rule that
+        # Every explicit `domain:` below names an object the cluster actually serves,
+        # and lint check 4c enforces that: a rule for a hostname no HTTPRoute declares
         # guards nothing today while bypassing SILENTLY the day a route appears under
-        # that name. Deleted on 2026-10-29 for exactly that reason: the frp-era LAN
-        # carve-out (`sidecar-hath`, `sidecar-qbittorrent`, `sidecar-qbittorrent-private`,
-        # `cfst-result` + networks 10.42/10.43) — no route ever served those names, and
-        # the CIDRs were an older cluster's. Nothing took its place: no app is LAN-only
-        # today (ADR-0020 §6). If one ever must be, the shape is `domain` + `networks`
-        # with a CIDR from lint's KNOWN_NETWORKS — and a real route behind it.
+        # that name. (The `domain_regex` fallback further down is the deliberate
+        # exception — it guards "everything else" and takes no `networks`.) Deleted on
+        # 2026-10-29 for exactly that reason: the frp-era LAN carve-out (`sidecar-hath`,
+        # `sidecar-qbittorrent`, `sidecar-qbittorrent-private`, `cfst-result` + networks
+        # 10.42/10.43) — no route ever served those names, and the CIDRs were an older
+        # cluster's. Nothing took its place: no app is LAN-only today (ADR-0020 §6). If
+        # one ever must be, the shape is `domain` + `networks` with a CIDR added to
+        # lint's KNOWN_NETWORKS — and a real route behind it.
 
         # The edge controller's own dashboard, gated at two factors for the operator.
         # Route: infrastructure/traefik/httproute.yaml (traefik.example.com -> the
         # ClusterIP Service over the internal API entrypoint; the chart's public
-        # Service never exposes it, so the only way in is through this websecure router
-        # and the forward-auth in front of it). Subject is the lldap username — confirmed
-        # as `zhao` from authelia's own OIDC log lines (`username=zhao`).
+        # Service never exposes it, so the only way in from outside the pod network is
+        # this websecure router and the forward-auth in front of it).
+        # The subject IS the operator's username: authelia's own storage holds exactly
+        # `zhao` and `authelia` in `user_opaque_identifier` (read-only check:
+        #   kubectl -n database exec pg-cluster-1 -c postgres -- psql -U postgres \
+        #     -d authelia -c 'select username from user_opaque_identifier'
+        # ), so this rule matches instead of falling through to the one_factor fallback.
         - domain: 'traefik.example.com'
           subject: 'user:zhao'
           policy: 'two_factor'

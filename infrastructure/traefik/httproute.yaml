@@ -6,9 +6,10 @@
 # while bypassing silently the day a route appears).
 #
 # path prefixes are the dashboard's own two surfaces, and nothing else: `/dashboard`
-# (the UI) and `/api` (what that UI reads). Routing `/` here would hand the whole
-# internal API — raw data, version, entrypoint state — to anyone past the gate, which
-# is more than the dashboard needs.
+# (the UI) and `/api` (what that UI reads). Matching `/` instead would make this route
+# the catch-all for the name, so any future path under traefik.example.com would silently
+# belong to the dashboard backend — the internal entrypoint answers outside these two
+# prefixes anyway (its `/` is a 301 to `/dashboard/`, everything else 404).
 #
 # Client IP trust is unchanged by this route: it arrives on the same websecure
 # entrypoint and passes the same forward-auth middleware (Traefik attaches it to the

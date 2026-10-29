@@ -114,16 +114,18 @@ data:
         # addresses pinned, or a Cilium policy on the Gateway — both were
         # considered and declined in ADR-0019.
         #
-        # MEASURED 2026-10-29 (the four probes are recorded in ADR-0019 §4 and
-        # re-runnable from apps/authelia/configmap.yaml's `server:` block):
-        #   - off-LAN client -> tunnel -> here: XFF keeps the public IP, Authelia
-        #     logs it (156.238.232.31), the LAN gets its own address (192.168.9.1);
-        #   - an UNtrusted peer sending its own X-Forwarded-For is overridden here
-        #     (the spoof is dropped); a POD sending one is believed.
-        # `insecure: false` is the default, asserted explicitly (and by lint check 4c)
-        # because `true` would honour XFF from every peer, including a LAN client —
-        # the header is the entire boundary Authelia has, since v4.39 has no
-        # trusted-proxy option and simply takes the first XFF entry.
+        # What the pair below is worth was MEASURED, not assumed (2026-10-29): the
+        # four probes live in ADR-0019 §4a, the re-run commands in
+        # apps/authelia/configmap.yaml. In one line: a public client arrives as its
+        # own IP, a LAN client as its own address, an UNtrusted peer's
+        # X-Forwarded-For is overridden here, and a POD's is believed.
+        #
+        # `insecure: false` is Traefik's default AND the chart renders the flag only
+        # when it is true, so this line changes no rendered arg — it is here so the
+        # trust decision is reviewable where the trust is configured, and lint check
+        # 4c fails if the key disappears or flips (`true` honours XFF from every peer;
+        # Authelia v4.39 has no trusted-proxy option and takes the first XFF entry
+        # unseen, so this header is the entire boundary).
         #
         # Parallel cleanup that shipped with this: the frp-era
         # `--entryPoints.*.proxyProtocol.trustedIPs=0.0.0.0/0` arguments are gone.

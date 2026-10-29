@@ -5,9 +5,11 @@
 # route can only reach a Service, and the chart's own Service deliberately carries no
 # 8080 port (values.yaml): exposing it there would put the unauthenticated dashboard
 # on the Edge VIP, i.e. a LAN path that bypasses the forward-auth 2FA rule guarding
-# this name. With a ClusterIP-only Service the ONLY way in is websecure -> the edge
-# router -> the middleware, and the dashboard's blast radius stays inside the pod
-# network (which can already reach that socket directly).
+# this name. Without that port, reaching the dashboard from OUTSIDE the pod network
+# has exactly one route — websecure → the edge router → forward-auth → 2FA. Inside
+# the pod network it is reachable directly, like every in-cluster Service, which is
+# the same trust domain that can already forge X-Forwarded-For on websecure
+# (apps/authelia/configmap.yaml records that trade-off).
 #
 # Selector matches the chart's pods (verified live: `kubectl -n networking get svc
 # networking-traefik -o jsonpath='{.spec.selector}'`). The instance label carries the

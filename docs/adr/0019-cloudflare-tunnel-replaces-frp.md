@@ -67,18 +67,22 @@ entry the client?" the only question worth asking:
 |---|---|---|---|
 | off-LAN host `156.238.232.31` | `*.example.com` → tunnel → connector pod | 156.238.232.31 | **156.238.232.31** |
 | the router `192.168.9.1` (LAN) | Cluster DNS → Edge VIP → Traefik | 192.168.9.1 | **192.168.9.1** |
-| a LAN client sending `X-Forwarded-For: 1.1.1.1` | Edge VIP → Traefik | 100.64.0.4 (its real address) | 100.64.0.4 — spoof dropped |
+| a tailnet client `100.64.0.4` sending `X-Forwarded-For: 1.1.1.1` | Edge VIP → Traefik | 100.64.0.4 (its real address) | 100.64.0.4 — spoof dropped |
 | **a pod** sending `X-Forwarded-For: 1.1.1.1` | in-cluster → Edge VIP → Traefik | 1.1.1.1 | **1.1.1.1** — believed |
 
 The last row is the price of the trust domain being the whole pod network, and it is why a
-`networks:` rule is a shape filter, not an authorization boundary (ADR-0020 §6). Note too what the
-probes do *not* cover: a public request to a `gated` app is intercepted by the Cloudflare Access gate
-before forward-auth, so the end-to-end public forward-auth decision needs a logged-in Access session —
-the off-LAN row above exercises the identical entrypoint, middleware and header chain on the name that
-bypasses Access (`authelia.example.com`). Two failure modes are now asserted offline by `scripts/lint.py`
-check 4c instead of trusted: an empty/wildcard `trustedIPs` (every client collapses to the connector
-pod) and `forwardedHeaders.insecure: true` (any LAN client forges its own address).
+`networks:` rule is a shape filter, not an authorization boundary (ADR-0020 §6). The third row is the
+anti-spoof leg of the same boundary: the peer is outside the CIDR, so Traefik REPLACES its header
+rather than appending to it — which is also why "the first XFF entry is the client" holds for both real
+clients above.
 
+What the probes do *not* cover: a public request to a `gated` app is intercepted by the Cloudflare
+Access gate before forward-auth, so the end-to-end public forward-auth decision needs a logged-in
+Access session — the off-LAN row exercises the identical entrypoint, middleware and header chain on
+the name that bypasses Access (`authelia.example.com`). Two failure modes are now asserted offline by
+`scripts/lint.py` check 4c instead of trusted: an empty/wildcard `trustedIPs` (every client collapses to
+the connector pod) and `forwardedHeaders.insecure` left unstated or true (any peer forges its own
+address).
 
 **5. DNS is one wildcard plus one exception.** `*.example.com` becomes a proxied `CNAME →
 <tunnel-id>.cfargotunnel.com` (proxied wildcard records have been available on every plan since

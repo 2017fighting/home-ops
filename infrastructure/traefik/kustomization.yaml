@@ -6,19 +6,20 @@
 # and hand-writing parentRefs here would be the second copy of the edge topology that
 # component exists to prevent.
 #
-# Every manifest in this directory is listed: with a kustomization present, an unlisted
-# file never applies and nothing goes red (scripts/lint.py check 10 enforces the list).
+# Every manifest in this directory is listed, in creation order (sorting.instructions.md):
+# with a kustomization present, an unlisted file never applies and nothing goes red
+# (scripts/lint.py check 10 enforces the list).
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
-components:
-  - ../components/edge-parentref
 resources:
   - namespace.yaml
   - certificate.yaml
   - gatewayclass.yaml
   - gateway.yaml
   - middleware.yaml
+  - values.yaml # the helm-values ConfigMap — consumed by helmrelease.yaml below
   - helmrelease.yaml
-  - values.yaml
-  - dashboard-service.yaml
+  - dashboard-service.yaml # backend of httproute.yaml
   - httproute.yaml
+components:
+  - ../components/edge-parentref
