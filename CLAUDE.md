@@ -54,7 +54,7 @@ flux get helmreleases -A
 mise run ns-audit
 mise run pv-audit
 
-# Terraform (PVE/Talos provisioning only) — state is in R2. PVE creds come from
+# Terraform (PVE/Talos provisioning only) — state is in R2 (two roots, two keys in the same bucket: `terraform/terraform.tfstate` and `terraform/cloudflare/terraform.tfstate` — ADR-0020). PVE creds come from
 # the global chezmoi env.d (interactive shell); the R2 backend pair is mapped by
 # the repo .envrc (direnv) — so run from an interactive shell inside the repo (ADR-0011)
 terraform -chdir=terraform validate
