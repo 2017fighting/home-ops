@@ -233,6 +233,11 @@ data:
             # advertises `groups`, so both must ride in the id_token — Cloudflare
             # reads the token it is handed, and a missing email claim fails the
             # login with only "invalid claims" to go on.
+            # THE LIST IS THE WHOLE POINT: without it this policy is empty, Authelia
+            # emits only the required id_token claims, and Cloudflare reports "user
+            # email was not returned" after a *successful* login. The set matches the
+            # official Cloudflare Zero Trust integration guide verbatim.
+            id_token: ['rat', 'groups', 'email', 'email_verified', 'alt_emails', 'preferred_username', 'name']
           karakeep:
             # Auth.js reads the profile from the ID token (no userinfo call) —
             # email must ride in the id_token or sign-in fails with "Provider
@@ -569,6 +574,12 @@ data:
               - 'code'
             grant_types:
               - 'authorization_code'
+            # The official integration guide requires all three for this client:
+            # PKCE is enabled on Cloudflare's IdP, and Cloudflare parses a plain-JSON
+            # token/userinfo response — a signed one is not what it reads.
+            require_pkce: true
+            pkce_challenge_method: 'S256'
+            access_token_signed_response_alg: 'none'
             userinfo_signed_response_alg: 'none'
             # BASIC, not post: learned from authelia's own log — Cloudflare puts the
             # client credentials in the Authorization header at the token endpoint
