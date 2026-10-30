@@ -5,6 +5,21 @@ what makes the allowlist real" and its rejected-option "Cloudflare Access in fro
 one day after that ADR was accepted. DNS (ADR-0010), Cluster DNS (ADR-0005) and the single-Gateway
 edge (ADR-0002) are unchanged.
 
+> **Status 2026-10-30 (one day later) — AMENDED: the wildcard application is gone; Access gates
+> exactly the tunnel names.** The wildcard gate was intercepting zone-proxied names this repo has
+> no say over — workers custom domains (`cfst`, `mihomo`), the R2 bucket (`assets`), future Pages
+> names — which the only derivation there is (HTTPRoute hostnames) cannot see, so no bypass could
+> ever cover them without a hand-kept enumeration of things OUTSIDE the repo. Polarity inverted
+> instead: one Access application per `gated`/`sso` route hostname (`local.gated_hosts`,
+> `access.tf`), and the wildcard application + bypass applications + `bypass-edge` policy are
+> deleted. Cloudflare-edge names (workers/Pages/R2, the apex) are now open by construction, with
+> no list to maintain. Costs accepted knowingly: a new `gated` app is edge-open until the next
+> `tf-cloudflare-apply` runs (Forward Auth / the app's own OIDC hold the line meanwhile), and an
+> undeclared name is edge-open rather than edge-gated — the blast radius of a wildcard aimed at
+> the whole zone was the larger cost. Sessions are per-application now, but the binding session
+> was always Authelia's 12h, so the wildcard's 24h advantage was theoretical. The wildcard/bypass
+> wording below is the original, kept for the record.
+
 `apps/cloudflared/configmap.yaml` carried one explicit `hostname:` line per public name — 30 of them,
 mirroring the 28 in-cluster HTTPRoute hostnames plus `grafana` and `flux-webhook`, held in agreement
 by convention alone (nothing could assert it offline). It was also the *only* thing gating most of

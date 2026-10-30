@@ -7,9 +7,10 @@ own state (`terraform/cloudflare/terraform.tfstate`, same R2 bucket as `terrafor
 
 It is deliberately **outside Flux**: a Cloudflare dashboard edit is invisible until
 someone runs `terraform plan`. That is the price of having the edge declarative at
-all — and why nothing here is hand-copied: the bypass applications are DERIVED from
+all — and why nothing here is hand-copied: the applications are DERIVED from
 the App Registry rows (`edge:` / CONTEXT.md "Gate Class") and the HTTPRoutes those
-apps own, so the rows stay the single input.
+apps own — one application per `gated`/`sso` route hostname, nothing for anything
+else — so the rows stay the single input.
 
 ## What is created
 
@@ -17,8 +18,7 @@ apps own, so the rows stay the single input.
 |---|---|---|
 | `access_identity_provider.authelia` | — | the only IdP: lldap is the only account store |
 | `access_policy.allow_lldap` | — | "any identity Authelia accepted", not an email list |
-| `access_application.edge` | — | ONE wildcard `*.<zone>` app: adding an app never touches Cloudflare |
-| `access_application.bypass[*]` | `edge: native` / `edge: machine` rows | clients that cannot answer a browser gate |
+| `access_application.gated[*]` | `gated`/`sso` rows' HTTPRoute hostnames | one app per tunnel name; Cloudflare-edge names (workers/R2/apex) are open by construction |
 | `tunnel_cloudflared.edge` + `_config` | — | remotely managed ingress, one wildcard rule |
 | `dns_record.wildcard` | `manage_dns` | the `*.<zone>` CNAME → the tunnel |
 | `ruleset.zone_custom` | `edge: native` / `edge: machine` rows + two adopted dashboard rules | the zone's WAF: it is the gate BEFORE both gates — see below |
@@ -42,9 +42,11 @@ those clients the geo challenge is not a gate — it is an outage. It read as on
 only `CN`/`HK`/`JP` and the `$my_vps` list were reaching the origin at all.
 
 The fix is rule 1 of `ruleset.zone_custom`: `skip` for `http.host in {<native/machine
-hosts>}`, derived from the same App Registry rows as the Access bypass applications
-(`local.bypass_host_list`, sorted so the expression is stable). Adding a `machine` app
-is therefore still ONE edit — the row — and it lands the app in *both* exemptions.
+hosts>}`, derived from the App Registry's native/machine rows
+(`local.bypass_host_list`, sorted so the expression is stable) — the set's only
+Cloudflare surface since the Access bypass applications were retired with the
+wildcard gate (2026-10-30). Adding a `machine` app is still ONE edit — the row —
+and the class never sees the challenge (Access does not gate it at all).
 Keying it on `http.host` and not on GitHub's published IP ranges is deliberate: those
 ranges move, and a stale CIDR list fails silently in the direction nobody tests.
 
@@ -140,13 +142,14 @@ already carries the origin (`https://networking-traefik.networking.svc.cluster.l
 ## Verifying
 
 ```bash
-terraform output gated_hosts    # everything an lldap account may reach
-terraform output bypass_hosts   # native/machine names — one gate: the app's own
+terraform output gated_hosts    # tunnel names Access gates — everything an lldap account may reach
+terraform output bypass_hosts   # native/machine names — the WAF skip set; no Access gate at all
 
 # from OUTSIDE the LAN (inside, Cluster DNS answers and every check passes anyway):
-curl -sI https://jellyfin.<zone> | head -1        # 200 — bypass class
+curl -sI https://jellyfin.<zone> | head -1        # 200 — native class, no Access app
 curl -sI https://lanraragi.<zone> | head -1       # 302 to Cloudflare, then Authelia
 curl -sI https://flux-webhook.<zone> | head -1    # reaches the receiver, not vps-hk
+curl -sI https://<worker>.<zone> | head -1        # 200 — edge-surface name, open by construction
 ```
 
 And the one check the LAN cannot do, because Cloudflare is only in the path outside

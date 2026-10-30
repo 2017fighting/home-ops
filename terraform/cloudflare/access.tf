@@ -1,7 +1,10 @@
-# Edge Gate (CONTEXT.md, ADR-0020): ONE wildcard Access application for the whole
-# zone, federated to Authelia over generic OIDC. Adding an app therefore never
-# requires a Cloudflare change — the app only has to be reachable by an lldap
-# account, and *which* app it may enter is Authelia's `access_control` decision.
+# Edge Gate (CONTEXT.md, ADR-0020 as amended 2026-10-30): Cloudflare Access gates
+# EXACTLY the tunnel names — one application per route hostname the App Registry
+# classifies `gated` or `sso`, federated to Authelia over generic OIDC. Names that
+# are not tunnel routes (workers/Pages/R2 custom domains, the apex) are open by
+# construction: they have no application, and the wildcard application that used to
+# catch them no longer exists — it gated Cloudflare-edge names this repo has no say
+# over (the cfst/mihomo workers, the R2 bucket), which is what killed it.
 resource "cloudflare_zero_trust_access_identity_provider" "authelia" {
   account_id = var.account_id
   name       = "Authelia"
@@ -48,30 +51,29 @@ resource "cloudflare_zero_trust_access_policy" "allow_lldap" {
   }]
 }
 
-# The one reusable policy behind every bypass application. `bypass` is not "allow
-# without login by accident": it is the declared answer for a Gate Class whose
-# clients cannot answer a browser gate at all (CONTEXT.md "Gate Class").
-resource "cloudflare_zero_trust_access_policy" "bypass_edge" {
-  account_id = var.account_id
-  name       = "bypass-edge"
-  decision   = "bypass"
-  include = [{
-    everyone = {}
-  }]
-}
+# One application per gated/sso route hostname, derived — never a hand-written list.
+# The retired shape was the opposite polarity: ONE wildcard application plus a
+# derived bypass list for everything that must NOT be gated. That list could only
+# ever cover tunnel names (it derives from HTTPRoutes), so every zone-proxied name
+# outside the repo sat behind the gate with no way out. Gating the declared names
+# inverts the failure: an undeclared name is edge-open, and the gates behind the
+# edge (Forward Auth, the app's own OIDC) still hold.
+#
+# authelia.example.com needs no application either — its row is `edge: native`, so
+# the IdP stays reachable before any session exists (without that, the gate that
+# needs the IdP would sit behind the gate).
+resource "cloudflare_zero_trust_access_application" "gated" {
+  for_each = var.enable_access ? local.gated_hosts : toset([])
 
-resource "cloudflare_zero_trust_access_application" "edge" {
-  count = var.enable_access ? 1 : 0
-
   account_id = var.account_id
-  name       = "example.com edge"
+  name       = "gate ${each.key}"
   type       = "self_hosted"
 
-  # `destinations` (not the deprecated `self_hosted_domains`): the wildcard form is
-  # supported there and it is what the provider expects since v5.
+  # The exact hostname the app's HTTPRoute declares. `gated_hosts` is flattened
+  # per host, so an app with two hostnames simply gets two applications.
   destinations = [{
     type = "public"
-    uri  = "*.${var.zone_name}"
+    uri  = each.key
   }]
 
   # Exactly one IdP + auto_redirect_to_identity: the user never sees an IdP picker,
@@ -84,33 +86,6 @@ resource "cloudflare_zero_trust_access_application" "edge" {
 
   policies = [{
     id         = cloudflare_zero_trust_access_policy.allow_lldap.id
-    precedence = 1
-  }]
-}
-
-# Derived from the App Registry rows — never a hand-written list. Each of these
-# names is reachable from outside without any edge authentication because its
-# clients (a TV Jellyfin app, the Bitwarden mobile app, a webhook caller) cannot
-# perform a browser login; their own credential is the gate.
-#
-# `authelia.example.com` is in this set because its row is `edge: native`, which is
-# also what keeps the IdP reachable before any session exists.
-resource "cloudflare_zero_trust_access_application" "bypass" {
-  for_each = var.enable_access ? local.bypass_hosts : toset([])
-
-  account_id = var.account_id
-  name       = "bypass ${each.key}"
-  type       = "self_hosted"
-
-  destinations = [{
-    type = "public"
-    uri  = each.key
-  }]
-
-  skip_interstitial = true
-
-  policies = [{
-    id         = cloudflare_zero_trust_access_policy.bypass_edge.id
     precedence = 1
   }]
 }

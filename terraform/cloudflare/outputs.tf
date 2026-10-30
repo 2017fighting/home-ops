@@ -20,11 +20,11 @@ output "access_identity_provider_id" {
 }
 
 output "bypass_hosts" {
-  description = "Hostnames derived from the App Registry as native/machine — the clients that cannot answer a browser gate."
+  description = "Hostnames derived from the App Registry as native/machine — the WAF challenge-skip set (Access does not gate them at all; their own credential is)."
   value       = local.bypass_hosts
 }
 
 output "gated_hosts" {
-  description = "Hostnames that resolve into the wildcard application, i.e. everything an lldap account may reach (authorization stays in Authelia)."
+  description = "Tunnel hostnames with their own Access application (gated/sso rows) — everything an lldap account may reach; authorization stays in Authelia."
   value       = local.gated_hosts
 }

@@ -23,8 +23,9 @@
 # repos/…/hooks/<id>/deliveries`), and so does every `native`/`machine` name the
 # moment its user is outside China/HK/Japan — the whole class, not one host. The
 # `edge:` field on an App Registry row already means "this client cannot answer a
-# browser gate" (CONTEXT.md "Gate Class"), so the same set that generates the Access
-# bypass applications below generates this exemption.
+# browser gate" (CONTEXT.md "Gate Class"), so the native/machine set generates this
+# exemption — its only Cloudflare surface since the Access bypass applications were
+# retired with the wildcard gate (2026-10-30): Access gates gated/sso names only.
 #
 # WHY by hostname and not by GitHub's IP ranges. GitHub publishes them
 # (api.github.com/meta → `hooks`), but they change, they are per-service, and a
