@@ -141,7 +141,7 @@ spec:
     - name: iyuu
       path: apps/iyuu
       profile: proxy
-      edge: machine
+      edge: gated
       extraNsLabels:
         pod-security.kubernetes.io/enforce: privileged
       deps:
