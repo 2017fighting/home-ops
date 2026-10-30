@@ -37,6 +37,13 @@ locals {
     if contains(["native", "machine"], lookup(local.gate_class, owner, ""))
   ]))
 
+  # The SAME set feeds two different Cloudflare surfaces: the Access bypass
+  # applications (access.tf) and the zone WAF's "do not challenge this class" rule
+  # (waf.tf). WAF wants one expression string, so sort it here once — a toset has no
+  # defined iteration order, and an unsorted `join()` would rewrite the expression
+  # (and dirty the plan) between runs for no change of meaning.
+  bypass_host_list = sort(tolist(local.bypass_hosts))
+
   # Everything that is NOT bypassed is gated at the edge, i.e. the wildcard
   # application covers it. Kept as data so `terraform plan` shows the surface.
   gated_hosts = toset(flatten([

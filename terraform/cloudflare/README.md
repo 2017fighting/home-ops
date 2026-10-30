@@ -21,17 +21,47 @@ apps own, so the rows stay the single input.
 | `access_application.bypass[*]` | `edge: native` / `edge: machine` rows | clients that cannot answer a browser gate |
 | `tunnel_cloudflared.edge` + `_config` | — | remotely managed ingress, one wildcard rule |
 | `dns_record.wildcard` | `manage_dns` | the `*.<zone>` CNAME → the tunnel |
+| `ruleset.zone_custom` | `edge: native` / `edge: machine` rows + two adopted dashboard rules | the zone's WAF: it is the gate BEFORE both gates — see below |
 
 Two staged switches exist because both change live traffic: `enable_access` starts
 **enforcing** the gate, `manage_dns` **moves traffic** onto the new tunnel.
 
+## The zone's own WAF (`waf.tf`)
+
+There is a third gate, older than this root: the zone's custom-ruleset challenges
+**everything outside China/HK/Japan** (`managed_challenge`), plus skips the operator's
+own hosts from an IP list (`$my_vps`). Both rules were dashboard-written and are now
+adopted here — `ruleset.zone_custom` is the whole `default` ruleset, so **a plan diff
+is the only record of a WAF edit**, exactly like the rest of this root.
+
+Why it belongs here at all: that challenge is a browser-shaped answer, and three of
+the four Gate Classes are not a browser. A terminal Managed Challenge cannot be
+solved by GitHub's webhook POST, a Jellyfin TV app or the Bitwarden phone app, so for
+those clients the geo challenge is not a gate — it is an outage. It read as one: on
+2026-10-30 every GitHub delivery answered `403` with `Cf-Mitigated: challenge`, and
+only `CN`/`HK`/`JP` and the `$my_vps` list were reaching the origin at all.
+
+The fix is rule 1 of `ruleset.zone_custom`: `skip` for `http.host in {<native/machine
+hosts>}`, derived from the same App Registry rows as the Access bypass applications
+(`local.bypass_host_list`, sorted so the expression is stable). Adding a `machine` app
+is therefore still ONE edit — the row — and it lands the app in *both* exemptions.
+Keying it on `http.host` and not on GitHub's published IP ranges is deliberate: those
+ranges move, and a stale CIDR list fails silently in the direction nobody tests.
+
+`$my_vps` stays dashboard-managed (it is the operator's own VPS set, not an app
+property); the expression references the list by name, so a rename there makes the
+next apply fail loudly rather than quietly drop the exemption.
+
 ## Credentials
 
-The token needs two policies: account-scoped `Access: *` / `Cloudflare Tunnel: Edit`,
-**and** a zone-scoped policy with `DNS Write` whose resource includes the zone
+The token needs three policies: account-scoped `Access: *` / `Cloudflare Tunnel: Edit`,
+a zone-scoped `DNS Write` whose resource includes the zone
 (`com.cloudflare.api.account.zone.<zone_id> = "*"` — an account-only scope cannot
 read DNS records, and it fails as a bare `Authentication error` that looks like a
-bad token).
+bad token), **and** a zone-scoped `Zone WAF: Edit` on the same zone, which is what
+lets plan/apply read and rewrite `ruleset.zone_custom` (WAF read alone is not
+enough; `Edit` implies it). Missing the WAF policy fails the same opaque way as a
+missing DNS one.
 
 Both secrets live in `secrets.sops.yaml` **beside this root**, not in the shell:
 
@@ -86,10 +116,9 @@ terraform apply -var='manage_dns=true' \
 #    the VPS teardown (frps + Caddy) is still pending, so those two records go with
 #    it, in one deliberate pass — deleting them before the box is gone would only
 #    turn a working-by-accident path into a broken one with no upside.
-#    Until then, note that `flux-webhook.<zone>` is an explicit A record to vps-hk
-#    (ADR-0019's cutover meant to delete it), so it shadows the wildcard and GitHub
-#    webhooks do not reach the cluster; `terraform output gated_hosts` still lists it
-#    as a name the tunnel would serve. Both facts go away together with the VPS.
+#    `flux-webhook.<zone>`'s old A record to vps-hk is GONE (verified 2026-10-30: the
+#    zone holds only the wildcard CNAME, so the name resolves through the tunnel). The
+#    webhook's outage that day was the zone WAF, not DNS — see `waf.tf`.
 ```
 
 ## The connector commit (step 2)
@@ -119,3 +148,23 @@ curl -sI https://jellyfin.<zone> | head -1        # 200 — bypass class
 curl -sI https://lanraragi.<zone> | head -1       # 302 to Cloudflare, then Authelia
 curl -sI https://flux-webhook.<zone> | head -1    # reaches the receiver, not vps-hk
 ```
+
+And the one check the LAN cannot do, because Cloudflare is only in the path outside
+it: **a country that is not `CN`/`HK`/`JP`**. The geo challenge and its exemption are
+invisible from inside the zone's own geography, which is how the webhook stayed broken
+with every local probe passing:
+
+```bash
+# any non-CN/HK/JP vantage: expect the origin's answer (302/404), never 403
+curl -sI https://jellyfin.<zone> | head -1
+curl -sS -o /dev/null -D - -X POST -H 'User-Agent: GitHub-Hookshot/x' \
+  https://flux-webhook.<zone>/hook/<token> | grep -iE '^(HTTP|cf-mitigated)'
+
+# and the real thing: GitHub's own delivery log, plus a redelivery of an old one
+gh api repos/<owner>/<repo>/hooks --jq '.[].last_response'
+gh api -X POST repos/<owner>/<repo>/hooks/<hook_id>/deliveries/<delivery_id>/attempts
+```
+
+`Cf-Mitigated: challenge` in that output means the zone's WAF answered, not the
+cluster — the receiver itself answers `404` for a wrong token and `200` for a good
+one.

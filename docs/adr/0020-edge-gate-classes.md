@@ -126,6 +126,25 @@ that escape hatch, while the Cloudflare side additionally needs
 The two lists are ONE contract — changing one without the other re-breaks login with the same opaque
 message, and neither side logs the claim it was missing.
 
+**9. A third gate sits in front of both gates, and it is not in this ADR's model: the zone's own
+WAF challenges every request from outside China/HK/Japan.** It predates this root (a dashboard
+`managed_challenge` rule, plus a `skip` for the operator's `$my_vps` list) and it is browser-shaped
+in exactly the way the Gate Class table warns about: a terminal Managed Challenge cannot be solved
+by a webhook POST, a TV app or a phone app, so for `native`/`machine` clients the geo challenge is
+not a gate but an outage. Measured 2026-10-30: every GitHub delivery answered `403` with
+`Cf-Mitigated: challenge` (`gh api repos/…/hooks/<id>/deliveries`), `jellyfin` answered `403` from a
+US/SG vantage while `CN`/`HK`/`JP` and `$my_vps` reached the origin — i.e. the whole class was
+broken abroad, not one host. The fix lives in `terraform/cloudflare/waf.tf`, which now OWNS the whole
+zone custom ruleset (`default`, phase `http_request_firewall_custom`): one new `skip` rule whose
+expression is `http.host in {<native/machine hosts>}`, generated from the same rows as the Access
+bypass applications. Consequences a future reader must not undo: (a) the exemption is keyed on
+**hostname**, never on GitHub's published IP ranges — those move (`api.github.com/meta`) and a stale
+CIDR list fails where no local probe looks; (b) it skips the managed-rules and rate-limit phases too,
+so the class cannot be re-broken by a phase that is empty today; (c) adopting the ruleset means every
+WAF edit is now a plan diff — a dashboard edit shows up as drift and an apply reverts it, where before
+it was invisible — the same trade this ADR already made for Access and DNS; (d) the edge token
+therefore needs a fourth permission, zone-scoped `Zone WAF: Edit`.
+
 ## Considered Options
 
 - **Keep the per-name allowlist, add Access only for named apps** — the shape recommended at first:
@@ -142,10 +161,11 @@ message, and neither side logs the claim it was missing.
 - **Terraform inside the existing `terraform/` root** — one state, no extra wiring. Rejected: an
   Access policy edit would share a state lock and a plan review with node provisioning; the CF root
   gets its own key in the same R2 bucket (`terraform/cloudflare/`).
-- **Keeping the tunnel locally managed** (ADR-0019 §1) — rejected as a consequence, not on its merits:
-  once the ingress is one wildcard line there is no per-name data left to keep in git, and remote
-  management buys the thing §1 could not: a routing change no longer restarts the connector (no more
-  "the public edge blips for a few seconds" on every edit).
+- **A separate "webhook domain" (a second zone with no security features) or a DNS-only record
+  pointing at the VPS** — both move the webhook out from behind Cloudflare's WAF instead of
+  exempting it. Rejected: the second zone is a second state, a second certificate story and a second
+  Access story for one endpoint, and a grey-cloud record cannot reach a tunnel at all
+  (a tunnel only serves proxied CNAMEs), so it would resurrect the VPS the same ADR removed.
 
 ## Consequences
 
@@ -164,13 +184,16 @@ message, and neither side logs the claim it was missing.
 - **Two facts only the operator can supply:** the Zero Trust team name (`<team>.cloudflareaccess.com`
   — the OIDC redirect URI) and the API token's scope: Access + Tunnel account-wide, **plus** a
   zone-scoped `DNS Write` policy with the zone in its resources (the existing
-  `cert-manager-cloudflare-secret` is DNS-01 only, and an account-only scope reads no DNS records).
+  `cert-manager-cloudflare-secret` is DNS-01 only, and an account-only scope reads no DNS records),
+  **plus** a zone-scoped `Zone WAF: Edit` now that `waf.tf` owns the custom ruleset.
   Both land in `terraform/cloudflare/secrets.sops.yaml`, not in `env.d` — a `cfut_` user token is
   already exported there under `CLOUDFLARE_API_TOKEN` for wrangler, so a shell value would silently
   authenticate terraform as the wrong identity. Both were rotated right after the cutover (the
   setup transcript held them); a rotation again touches two halves, and the Authelia half only
   reaches the cluster once it is PUSHED — a rotation that is committed but not pushed leaves the
   IdP holding a secret the provider rejects.
-- **Verification must run from outside the LAN, and on both paths:** a public browser check passes
-  through two gates that Cloud DNS can hide; `whoami`, `jellyfin` (native bypass) and `flux-webhook`
-  (machine bypass) each need one check, or a class is silently unenforced.
+- **Verification must run from outside the LAN, and on both paths, and from outside the zone's own
+  geography:** a public browser check passes through two gates that Cloud DNS can hide; `whoami`,
+  `jellyfin` (native bypass) and `flux-webhook` (machine bypass) each need one check, or a class is
+  silently unenforced — and every one of those checks run from CN/HK/JP misses the WAF challenge
+  entirely, which is precisely how the 2026-10-30 webhook outage survived a day of local probing.
