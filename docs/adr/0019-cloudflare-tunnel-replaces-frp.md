@@ -323,3 +323,28 @@ suffices is the scheduling decision in `apps/cloudflared/helmrelease.yaml`, and 
 edge is a different incident from a dark one. Also outside this rule: a dead vmalert or a dead
 Alertmanager silences this like every other rule, and the notification path itself (Mail Relay → the
 external SMTP relay) is not observable from inside the tunnel it is reporting on.
+
+## Amendment (2026-10-30): preferred-ip now exempts `+.argotunnel.com` — the hosts pin is retired
+
+The DNS failure above is fixed where it lived: the fork's `preferred-ip` grew a per-entry
+`exclude-domain` (mihomo fork ADR-0005, commit `be1fa85b`; `mihomo-config` 0.3.0 carries the field),
+and the router profile ships `'exclude-domain': ['+.argotunnel.com']` — matched names pass through
+untouched, ahead of `ipv6: block`, on both rewrite paths (DNS server middleware and the internal
+`lookupIP` exit). Verified live: the router's A answer for both `region1/region2.v2.argotunnel.com`
+equals DoH, and a tunnel-served name answers 200 through the edge.
+
+`mihomo-headless-worker` deleted the `hosts` pin (its ADR-0005 is Superseded), so the endpoint list
+follows Cloudflare's rotation again and there is nothing left to drift-check — #155 closes as
+root-caused, not by shipping the drift check it asked for.
+
+What stays true from the original entry:
+
+- A dial timeout to 7844 **with a CDN address (104.17.x) in the connector log** still means the egress
+  path resolved wrong — but with the exemption in place that shape now indicates the exclusion config
+  is gone, or the router runs a build older than `be1fa85b` (the config decoder is non-strict: an old
+  binary silently ignores `exclude-domain`, so "shipped" ≠ "effective"; verify by comparing the
+  router's answer against DoH). AAAA cannot be judged on this network — the nikki package disables
+  IPv6 resolution router-wide.
+- The plain-`:53` dig trap and the "probe the literal endpoint IP" corollary are unchanged.
+- Runtime watching stays with the no-registered-connection alert (previous amendment); no separate
+  drift check was built.
