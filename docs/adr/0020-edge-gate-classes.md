@@ -19,6 +19,14 @@ edge (ADR-0002) are unchanged.
 > the whole zone was the larger cost. Sessions are per-application now, but the binding session
 > was always Authelia's 12h, so the wildcard's 24h advantage was theoretical. The wildcard/bypass
 > wording below is the original, kept for the record.
+>
+> **Status 2026-10-30 (later the same day) — `iyuu` reclassified `machine` → `gated`.** The `machine`
+> class means *no human*; iyuu is a web UI whose own login page is the account, so the token-in-URL
+> reading the table below gives it was wrong. The row now takes both gates (Access + Forward Auth) and
+> its hostname left the Authelia bypass list. Two derived surfaces moved with it: Terraform dropped
+> `iyuu.example.com` from the WAF `skip` rule and added an Access application for it, so the class change
+> only lands after `mise run tf-cloudflare-apply`. The `machine` example list below keeps its original
+> wording; read `iyuu` out of it.
 
 `apps/cloudflared/configmap.yaml` carried one explicit `hostname:` line per public name — 30 of them,
 mirroring the 28 in-cluster HTTPRoute hostnames plus `grafana` and `flux-webhook`, held in agreement

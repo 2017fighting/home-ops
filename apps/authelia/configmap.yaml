@@ -119,7 +119,6 @@ data:
             - 'flux-webhook.example.com'
             - 'bark.example.com'
             - 'hapi.example.com'
-            - 'iyuu.example.com'
             - 'remote-agent.example.com'
           policy: 'bypass'
 
