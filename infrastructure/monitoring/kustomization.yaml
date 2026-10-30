@@ -13,6 +13,7 @@ resources:
   - vmrule-cnpg-backup.yaml
   - vmrule-node-memory.yaml
   - vmrule-router-log-freshness.yaml
+  - vmrule-cloudflared-tunnel.yaml
   - httproute.yaml
   - traefik-vmpodscrape.yaml
   - cloudflared-vmpodscrape.yaml
