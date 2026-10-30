@@ -1,6 +1,6 @@
 ---
 # yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/operator.victoriametrics.com/vmrule_v1beta1.json
-# The public HTTP edge, watched for a connector that holds NO registered tunnel
+# The public HTTP edge, watched for a connector that has never registered a tunnel
 # connection (#156, closing the half of ADR-0019's amendment that metrics alone
 # could not: "the tunnel still has no alert").
 #
@@ -13,24 +13,37 @@
 #   dial timeout to 198.41.192.x:7844   cloudflared_tunnel_ha_connections = 1
 #   edge rejects the registration      cloudflared_tunnel_ha_connections = 1
 #                                       cloudflared_tunnel_tunnel_register_fail{…} += n
-# The gauge counts connection LOOPS, not live connections: four supervisors retrying
-# forever is still "4" (the healthy pods read 4 on a 2-replica tunnel, which is also
-# why the scrape-side comment records `sum()` as a double count). So a `== 0` rule
-# would have stayed green through the very incident that motivated this ticket — the
-# connector dialling CDN addresses until it timed out (ADR-0019, first-failure note).
+# The source says why (supervisor/tunnel.go: `haConnections.Inc()` / `defer Dec()`
+# around each `Serve` call, supervisor/metrics.go defines the gauge): it counts
+# serve ATTEMPTS in flight, not registered connections — 4 when all four connections
+# are being served, 1 when a single one is stuck retrying, and never 0 while the
+# process lives. So a `== 0` rule would have stayed green through the very incident
+# that motivated this ticket (the connector dialling CDN addresses until it timed
+# out — ADR-0019, first-failure note).
 #
 # WHAT IS LEFT IS ABSENCE, and it is exact. `cloudflared_tunnel_server_locations` is
-# the only series in that /metrics that means "this connector holds a live connection
-# to Cloudflare": one series per REGISTERED connection, labelled by connection_id and
-# edge_location, value 1 — 4 per pod, 8 across the two live connectors, and NOTHING
-# at all while either failure above is happening (verified on the probes: the series
-# is created on registration and deleted when that connection goes away). So the
-# rule fires on the absence of the series and covers, without a second expression:
+# written on one path only — a successful registration (`connection/observer.go`
+# logConnected → `connection/metrics.go` registerServerLocation) — as one series per
+# registered connection, labels connection_id + edge_location, value 1. Live: 4 per
+# pod, 8 across the two connectors; NOTHING at all on a connector that has not
+# registered since it started (both probes above), and nothing after the Deployment
+# was scaled to 0. So the rule fires on the absence of the series and covers, without
+# a second expression:
 #   · the connector cannot reach the edge at all (the outage mode above),
 #   · the edge refuses the registration (revoked/rotated token),
 #   · the Deployment is scaled to 0 / every pod is CrashLooping (no scrape target),
 #   · the scrape itself broke (silent-signal, same philosophy as
 #     vmrule-router-log-freshness: unknown is not healthy).
+#
+# WHAT IT CANNOT SEE, stated because the metric does not exist: a connector that DID
+# register and then loses its connections. registerServerLocation only ever Inc()s on
+# registration and Dec()s the series of a connection that re-registers at a DIFFERENT
+# edge location (the old one is left at 0, never deleted), so a lost connection keeps
+# its series at 1 and this rule stays silent — verified by reading that function, not
+# by hoping. Closing that hole needs a signal cloudflared does not publish (the
+# edge-side tunnel status behind the Cloudflare API), which is a different shape than
+# this ticket asked for; it is written down in ADR-0019's amendment instead of being
+# left for someone to assume this rule covers.
 #
 # `for: 5m` IS MEASURED, and the measured number is how long a LEGITIMATE gap lasts.
 # One of the two connectors was deleted (2026-10-30T01:24:48Z) and the registered
@@ -44,16 +57,21 @@
 # 502. Not longer: the tunnel IS the public edge, and 10m of unnoticed downtime is
 # most of what made the original incident expensive.
 #
-# NO ABSENCE LAG TO WAIT OUT. Deleting that pod's series did not linger for a 5m
-# lookback: it was gone within ~45s (vmagent writes staleness markers on target
-# disappearance — sampled above, `count(...{pod="…-njmht"})` went 1 → gone), so the
-# `for:` window is the whole delay rather than the sum of a lookback and a window.
+# NO ABSENCE LAG TO WAIT OUT. In the drill the last connection sample was 01:58:30
+# and the series were gone by the 01:59:00 evaluation — vmagent writes staleness
+# markers when a target disappears, so there is no 5m lookback stacked on top of the
+# `for:` window.
 #
 # THE NAMESPACE MATCHER IS NOT NOISE. absent() builds its result's label set from the
 # equality matchers in the selector (verified against this VMSingle: `absent(…{namespace="nonexistent"})`
 # returns `{namespace="nonexistent"} 1`), so matching namespace="cloudflared" is what
 # gives the resulting alert the namespace label Alertmanager groups by — and it keeps
 # a same-named metric somewhere else from silencing this rule.
+#
+# PLACEMENT: `infrastructure/monitoring`, not `apps/cloudflared` — the argument
+# cloudflared-vmpodscrape.yaml already records for the scrape: the VMRule CRD is
+# installed by THIS Kustomization, while apps/cloudflared depends on `traefik` only,
+# so a rule there could be applied before the CRD exists and would be swallowed.
 #
 # WHAT IS DELIBERATELY NOT COVERED: a PARTIAL outage. One live connector still holds
 # 4 registered connections and still carries all the traffic (each connector serves
@@ -62,10 +80,10 @@
 # apps/cloudflared/helmrelease.yaml, and a degraded-but-serving edge is not the
 # incident this ticket is about.
 #
-# Contrast with the rules that refuse absent() on purpose (apps/javdb-rss, apps/hath):
-# those subjects redeploy with `Recreate`, so absence would page on their own
-# restarts. Here the connector being gone IS the incident, and the 5m window above is
-# what pays for the difference.
+# Contrast with the rule that refuses absent() on purpose (apps/javdb-rss): that
+# subject redeploys with `Recreate`, so absence would page on its own restarts. Here
+# the connector being gone IS the incident, and the 5m window above is what pays for
+# the difference.
 #
 # AUTO-RESOLVE IS THE WHOLE POINT, and it comes free: the expression holds no state.
 # The first `cloudflared_tunnel_server_locations` sample written after a connector
@@ -91,4 +109,4 @@ spec:
           annotations:
             summary: "The Cloudflare Tunnel has no registered connection — the public edge is down"
             description: >-
-              No cloudflared connector has held a connection to Cloudflare's edge for 5 minutes, so every name on the *example.com wildcard (Tunnel Ingress → Traefik) is answering 502 or not answering at all — from outside the LAN only; Cluster DNS and the Edge VIP are a different path and still work. `kubectl -n cloudflared get pods` decides which of the two shapes this is: no pod (the Deployment was scaled, or it is CrashLooping) versus pods Running that cannot register — `kubectl -n cloudflared logs deploy/cloudflared` then shows either "Failed to get tunnel"/"Unauthorized" (the token no longer names this tunnel; a token is RequiresReplace, see terraform/cloudflare/README.md) or a dial timeout to a Cloudflare address on 7844 (egress path — check for CDN addresses like 104.17.x in the log, the router's mihomo `preferred-ip` rewrite of ADR-0019/ADR-0005). Note the connector's own `cloudflared_tunnel_ha_connections` reads 1-4 while this is happening and means nothing: it counts retry loops, not connections.
+              No cloudflared connector has registered a connection to Cloudflare's edge for 5 minutes, so nothing public can reach the cluster: every name on the `*.example.com` wildcard (Tunnel Ingress → Traefik) is unreachable from outside the LAN, while Cluster DNS and the Edge VIP — a different path — and `headscale.example.com` (an explicit A record to vps-hk) still work. `kubectl -n cloudflared get pods` decides which of the two shapes this is: no pod (the Deployment was scaled, or it is CrashLooping) versus pods Running that cannot register — `kubectl -n cloudflared logs deploy/cloudflared` then shows either "Failed to get tunnel"/"Unauthorized" (the token no longer names this tunnel; its `config_src` is RequiresReplace, see apps/cloudflared/helmrelease.yaml and terraform/cloudflare/README.md) or a dial timeout to a Cloudflare address on 7844 (egress path — check for CDN addresses like 104.17.x in the log, the router's mihomo `preferred-ip` rewrite of ADR-0019/ADR-0005). Note the connector's own `cloudflared_tunnel_ha_connections` reads 1 or 4 while this is happening and means nothing for liveness: it counts serve attempts in flight, not connections.

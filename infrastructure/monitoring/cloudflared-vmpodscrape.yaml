@@ -5,7 +5,8 @@
 # Why: the connector always exposed these series, but nothing scraped them, so
 # "the tunnel cannot connect" and "the tunnel is fine" rendered identical
 # dashboards — the outage was found by hand with the metric sitting on the pod.
-# The scope of this file is queryability; no VMRule accompanies it.
+# The alert built on this scrape is `vmrule-cloudflared-tunnel.yaml` (#156); that
+# rule reads ONE series, and it is not the gauge that looks like a connection count.
 #
 # The load-bearing change is in apps/cloudflared/helmrelease.yaml, not here: a
 # pod scrape targets a container port BY NAME, the connector declared no
@@ -15,10 +16,20 @@
 # (javdb-rss precedent).
 #
 # Series, confirmed against both live pods before this file was written:
-#   cloudflared_tunnel_ha_connections                   gauge. Each connector
-#       reports the TUNNEL-WIDE connection count — both pods read 4 on a
-#       2-replica tunnel — so `count()` = connector replicas (2) and `max()` =
-#       the live pool (0 is the outage). `sum()` would double-count it to 8.
+#   cloudflared_tunnel_server_locations                 gauge. One series per
+#       REGISTERED connection, labels connection_id + edge_location, value 1:
+#       4 per pod, 8 across the 2-replica tunnel, and nothing at all on a
+#       connector that has not registered since it started. This is the only
+#       liveness signal here and `vmrule-cloudflared-tunnel.yaml` alerts on its
+#       absence; note it is written ONLY on registration (connection/observer.go
+#       → connection/metrics.go), so a connection lost later keeps its series at 1
+#       — `count()` over it is the live pool, `max()` is just 1.
+#   cloudflared_tunnel_ha_connections                   gauge — NOT a connection
+#       count (corrected 2026-10-30, #156): both healthy pods read 4, but a
+#       connector that cannot reach the edge and one whose registration was
+#       rejected BOTH read 1. The source explains it — `Inc()`/`defer Dec()`
+#       around each `Serve` attempt (supervisor/tunnel.go) — so it counts attempts
+#       in flight and never reaches 0 while the process lives.
 #   cloudflared_tunnel_total_requests                   counter, per pod
 #   cloudflared_tunnel_request_errors                   counter, per pod
 #   cloudflared_tunnel_concurrent_requests_per_tunnel   gauge, in flight

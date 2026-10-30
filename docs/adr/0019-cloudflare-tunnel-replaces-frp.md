@@ -1,9 +1,11 @@
 # The public HTTP edge is a Cloudflare Tunnel; nothing public carries L4 any more
 
 Status: Accepted (2026-10-28). **Amended 2026-10-29**: the connector's metrics are now scraped (see the
-amendment at the end). **Amends ADR-0010** (its published-endpoints table had two rows; one is
-rewritten, the other deleted) and completes ADR-0003's cutover story, which had left `example.com`
-reachable from outside through a chain this repo did not own.
+amendment at the end). **Amended 2026-10-30**: the tunnel now has an alert on top of those metrics — a
+tunnel with no registered connection pages instead of waiting for a user to find the 502 (#156).
+**Amends ADR-0010** (its published-endpoints table had two rows; one is rewritten, the other deleted) and
+completes ADR-0003's cutover story, which had left `example.com` reachable from outside through a chain
+this repo did not own.
 
 Outside access used to be two paths: `cloud Caddy → frps → frpc → the Edge VIP` for HTTP, and
 `headscale → tailnet` for everything else. Caddy held the hostname allowlist and answered `404` for
@@ -232,9 +234,92 @@ targets, silently (`javdb-rss` precedent).
 
 Series, read off both live connectors rather than from the docs: `cloudflared_tunnel_ha_connections`
 (each connector reports the **tunnel-wide** count — both pods read 4 on a 2-replica tunnel, so
-`count()` = replicas and `max()` = the live pool; `sum()` double-counts to 8),
+`count()` = replicas and `max()` = the live pool; `sum()` double-counts to 8 — the reading of this gauge
+is **the original, now superseded**: see the 2026-10-30 amendment, it is not a connection count at all),
 `cloudflared_tunnel_total_requests`, `cloudflared_tunnel_request_errors`, and
 `cloudflared_tunnel_concurrent_requests_per_tunnel`.
 
 Scope: this makes the tunnel **queryable**. No `VMRule` was added, so the tunnel still has no alert —
 that remains open work, and it is the half of the original complaint that dashboards alone do not fix.
+
+## Amendment (2026-10-30): the tunnel is watched for having no registered connection
+
+The scope note above — "the tunnel still has no alert" — is closed by
+`infrastructure/monitoring/vmrule-cloudflared-tunnel.yaml`: one VMRule, one group (`cloudflared-tunnel`),
+one alert (`CloudflaredTunnelDown`, `severity: warning`), on the same path as every other rule in this
+repo (vmalert → the `email` receiver, `send_resolved: true`). No new route, no new notification channel,
+no new component.
+
+**The expression is `absent(cloudflared_tunnel_server_locations{namespace="cloudflared"})`, and the
+reason it is not `cloudflared_tunnel_ha_connections == 0` is measured.** The 2026-10-29 amendment read
+that gauge as "the live pool"; it is not one. Two throwaway connectors were started from the same image
+(2026.10.5) in a scratch namespace, one with a token whose tunnel cannot be registered and one with its
+egress to the edge blocked by a `CiliumNetworkPolicy`, and their `/metrics` read back in both cases:
+
+| probe (0 registered connections) | `cloudflared_tunnel_ha_connections` | `cloudflared_tunnel_server_locations` |
+|---|---|---|
+| egress blocked → dial timeout to `198.41.192.x:7844` (the first failure this ADR records) | **1** | no series |
+| edge rejects the registration (`Failed to get tunnel`, `tunnel_register_fail{error="server_error"}` climbing) | **1** | no series |
+| connector gone (Deployment scaled to 0) | no series | no series |
+
+The source explains the 1: `haConnections.Inc()` / `defer haConnections.Dec()` wrap each `Serve` call
+(`supervisor/tunnel.go`, gauge declared in `supervisor/metrics.go`), so the gauge counts serve attempts
+in flight — 4 when all four connections are being served, 1 when a single one is stuck retrying, and
+never 0 while the process lives. A `== 0` rule would have stayed green through exactly the incident that
+motivated this ticket.
+
+`cloudflared_tunnel_server_locations` is written on one path only — a successful registration
+(`connection/observer.go` → `connection/metrics.go` `registerServerLocation`) — as one series per
+registered connection, labelled by `connection_id` + `edge_location`, value 1: 4 per pod, 8 across the
+two live connectors, and **nothing at all** on a connector that has not registered since it started. So
+its **absence** covers every row above without a second expression, plus "the scrape itself broke" —
+unknown is not healthy, the same stance as `vmrule-router-log-freshness`.
+
+**What the rule cannot see, because the metric does not exist.** The same function only `Inc()`s on
+registration and `Dec()`s the series of a connection that re-registers at a *different* edge location
+(the old series is left at 0, never deleted). A connector that registered and *then* lost its
+connections therefore keeps its series at 1 and this rule stays silent — a mid-life partition is
+invisible in the pod's own metrics. Closing that gap needs the edge-side tunnel status behind the
+Cloudflare API (`GET /accounts/{account}/cfd_tunnel/{id}`), which is a different shape than the VMRule
+this ticket asked for and is recorded here rather than assumed to be covered.
+
+**One measurement that came out of testing the "block its egress" variant:** a `CiliumNetworkPolicy`
+dropping everything but the cluster and DNS, applied to the two running connectors on 2026-10-30T02:27Z,
+did **not** interrupt the tunnel — the registered-connection count stayed at 8 for the ~50 s it was in
+place, because the established TCP:7844 sessions survive a policy change (conntrack). The alertable
+state is reached when the connector cannot *register*, i.e. a restart under the block or a lost session,
+not by the block alone; the policy was deleted again and the edge never went down in that attempt.
+
+**`for: 5m` is calibrated against the legitimate gap, not chosen.** Deleting one of the two connectors
+(2026-10-30T01:24:48Z) and sampling the registered-connection count at 15s resolution: 8 up to 01:25:00,
+**4 at 01:25:15 and 01:25:30, back to 8 at 01:25:45** — a pod replacement costs at most ~45s, and that is
+also what an app-template `Recreate` rollout exposes. 5m is 6-10x that, so a rollout cannot page.
+
+**The drill (live, 2026-10-30, both directions of the acceptance criteria).** The public edge was down for
+the duration, deliberately: the cloudflared Kustomization and HelmRelease were suspended, the Deployment
+scaled to 0, and everything below read back from VMSingle (`ALERTS` + the connection series), except the
+two Mail Relay lines, which are its own log —
+
+| UTC | event |
+|---|---|
+| 01:58:29 | Deployment scaled to 0 → both connectors terminated; nothing at Cloudflare can reach the cluster any more |
+| 01:58:30 | last `cloudflared_tunnel_server_locations` sample (8 series); the count's last sample is 01:58:40 at 4, as the two pods' series are stale-marked one by one |
+| 01:59:00 | first `pending` evaluation of `CloudflaredTunnelDown` (so no lookback lag: the absence is visible at the first evaluation) |
+| 02:04:00 | `firing` — exactly 5m of `for` at vmalert's 60s `evaluationInterval` |
+| 02:04:49.29 | Mail Relay **accepts** the email (30s `group_wait` later), delivered 02:04:50 — i.e. **6m21s after the edge went dark** |
+| 02:06:35 | Deployment scaled back to 2 (the resumed HelmRelease alone did not: its stored manifest was unchanged, so there was no release diff to roll) |
+| 02:06:49 | connection series reappear — the first connector is registered again |
+| 02:07:00 | that evaluation clears the alert (`inactive` by itself — no silence to lift, no manual clear). It clears on the FIRST registered connector, which is the right boundary: one connector carries the whole tunnel |
+| 02:07:30 | all 8 series back: the second connector registered, edge fully serving again |
+| 02:09:49.28 | second email, the group's `group_interval` flush: the resolved notification |
+
+The quiet direction is validated too, if only briefly: the VMRule was created 01:57:35 and its first
+evaluation at 01:57:49, so it sat `inactive` with all 8 series present for the 40s before the drill
+started.
+
+**Still not covered, on purpose:** a PARTIAL outage. One live connector holds 4 registered connections
+and carries all the traffic, so "one of two replicas is down" does not fire — that the surviving replica
+suffices is the scheduling decision in `apps/cloudflared/helmrelease.yaml`, and a degraded-but-serving
+edge is a different incident from a dark one. Also outside this rule: a dead vmalert or a dead
+Alertmanager silences this like every other rule, and the notification path itself (Mail Relay → the
+external SMTP relay) is not observable from inside the tunnel it is reporting on.
