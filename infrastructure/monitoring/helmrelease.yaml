@@ -91,6 +91,25 @@ spec:
         # on a single-replica home cluster.
         TooManyRestarts:
           enabled: false
+        # Two recording-rule groups that can never produce data on this cluster:
+        #  - kube-scheduler.rules: every expr selects job="kube-scheduler", but the
+        #    scrape is deliberately off (see kubeScheduler.enabled: false below —
+        #    Talos binds the scheduler's metrics to node-local). Chart 0.86.0 does
+        #    NOT gate this group on kubeScheduler.enabled (upstream master since
+        #    added `enabled: '{{ .Values.kubeScheduler.enabled }}'`), so the four
+        #    cluster_quantile:scheduler_* recording rules evaluate to empty and
+        #    RecordingRulesNoData (info) fires forever. It only shows up as
+        #    InfoInhibitor traffic after the info-severity inhibition rule eats it,
+        #    but it is dead weight — disabled explicitly. Drop this override when
+        #    the chart ships the gating template.
+        #  - kube-prometheus-general.rules: count:up0 records count(up == 0); when
+        #    every target is up there is nothing to count and the rule returns an
+        #    empty vector — RecordingRulesNoData by design. Upstream acknowledged
+        #    this in the chart values comment and flipped the default to disabled.
+        kube-scheduler.rules:
+          enabled: false
+        kube-prometheus-general.rules:
+          enabled: false
         # KubeMemoryOvercommit asks "can this cluster survive losing ONE node":
         # requests vs (sum(allocatable) - max(allocatable)). That question has no
         # useful answer here. cp-1 is the only node with gpu=true (GPU workloads have

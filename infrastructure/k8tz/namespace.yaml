@@ -7,3 +7,10 @@ metadata:
     # Mandatory: this namespace is declared by this repository, and without the
     # marker Flux's pruner may delete it and cascade. It holds the timezone-injection webhook and its serving certificate.
     kustomize.toolkit.fluxcd.io/prune: disabled
+    # Excludes the namespace from k8tz's own injection webhook (the
+    # MutatingWebhookConfiguration namespaceSelector matches
+    # k8tz.io/controller-namespace NotIn ["true"]). Live since the 0.19 era but
+    # never declared here because the chart used to create this Namespace and
+    # apply the label itself; chart 0.21 no longer ships it (gated behind
+    # createNamespace, off by default), so the label moves into this file.
+    k8tz.io/controller-namespace: "true"

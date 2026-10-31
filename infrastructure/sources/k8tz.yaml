@@ -1,21 +1,18 @@
 ---
-# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/source.toolkit.fluxcd.io/ocirepository_v1.json
-# k8tz OCI chart — hosted as an OCI artifact with a Helm chart layer.
-# OCIRepository + layerSelector extracts the chart tarball so HelmRelease
-# can reference it via chartRef (kind: OCIRepository).
-#
-# Alternative (HelmRepository type: oci) doesn't work here because the
-# chart name gets appended to the URL path, producing a 403.
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/source.toolkit.fluxcd.io/helmrepository_v1.json
+# k8tz chart — the project's HTTP Helm repo (https://k8tz.github.io/k8tz/).
+# Upstream publishes NO OCI artifact; this previously pointed at the
+# home-operations/charts-mirror OCI mirror (oci://ghcr.io/home-operations/
+# charts-mirror/k8tz), which deprecated k8tz on 2026-03-07 (commit #445) and
+# finally deleted the package — every pull since then returns
+# "DENIED: requested access to the resource is denied", tripping
+# FluxSourceNotReady/FluxHelmReleaseNotReady/FluxKustomizationNotConverged.
+# Back on the official repo; the HelmRelease switched to chart.spec.sourceRef.
 apiVersion: source.toolkit.fluxcd.io/v1
-kind: OCIRepository
+kind: HelmRepository
 metadata:
   name: k8tz
   namespace: flux-system
 spec:
   interval: 10m
-  layerSelector:
-    mediaType: application/vnd.cncf.helm.chart.content.v1.tar+gzip
-    operation: copy
-  ref:
-    tag: 0.19.0
-  url: oci://ghcr.io/home-operations/charts-mirror/k8tz
+  url: https://k8tz.github.io/k8tz/

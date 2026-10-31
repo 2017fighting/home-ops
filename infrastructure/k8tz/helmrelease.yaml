@@ -6,8 +6,9 @@
 # The self-signed ClusterIssuer (k8tz-webhook-issuer) lives in
 # infrastructure/cluster-issuers so it exists before this HelmRelease.
 #
-# Uses chartRef (not chart.spec.sourceRef) because the chart is served
-# as an OCIRepository with a helm chart layerSelector.
+# Uses the project HelmRepository (flux-system/k8tz). Was chartRef → an
+# OCIRepository mirror that upstream deleted (see sources/k8tz.yaml),
+# now a plain chart.spec.sourceRef like every other HTTP-repo chart here.
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:
@@ -17,10 +18,16 @@ spec:
   releaseName: k8tz
   interval: 30m
   targetNamespace: k8tz
-  chartRef:
-    kind: OCIRepository
-    name: k8tz
-    namespace: flux-system
+  chart:
+    spec:
+      chart: k8tz
+      # 0.21.0 = latest on k8tz.github.io (2026-10-21, tzdata 2026e).
+      # The dead mirror served 0.19.0, so this is a two-version bump.
+      version: "0.21.0"
+      sourceRef:
+        kind: HelmRepository
+        name: k8tz
+        namespace: flux-system
   install:
     crds: Create
   upgrade:
