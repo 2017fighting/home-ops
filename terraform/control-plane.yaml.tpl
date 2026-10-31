@@ -12,23 +12,17 @@ machine:
     kubePrism:
       enabled: true
       port: 7445
-  # kubelet: mount ImageVolume volumes (K8s 1.33 alpha feature gate — needed
-  # by CNPG's `spec.extensions` operand-extension mechanism, which mounts e.g.
-  # vchord-scratch as a volumes[].image). Set via extraArgs: Talos v1.13 has no
-  # machine.kubelet.featureGates key (unknown-key decode error) — the CLI flag
-  # is the supported form (same pattern as cp-2's register-with-taints).
-  # The API server accepts volumes[].image ungated (verified via server dry-run
-  # on 1.33.3); only the kubelet mount side is gated. Default-on in K8s 1.35+;
-  # drop this when the cluster reaches 1.35.
+  # kubelet image is a SYSTEM pull (not covered by the kube-* pins below):
+  # un-pinned it defaults to ghcr.io/siderolabs/kubelet, which cp-2 (no WAN)
+  # cannot reach — pin it to the harbor ghcr proxy, version = k8s_version.
+  # (2026-10-31: un-pinned kubelet was the third system-image wedge of the
+  # 1.13→1.14 upgrade, after etcd and pause.)
+  # ImageVolume feature gate REMOVED 2026-10-31: beta default-on since k8s
+  # 1.35 (KEP-4639; GA in 1.36) — the explicit ImageVolume=true kubelet flag
+  # from the 1.33 era was retired with the 1.35.10 upgrade (plan Task 4,
+  # closes ADR-0006's trailing item).
   kubelet:
-    # Kubelet image is a SYSTEM pull (not covered by the kube-* pins below):
-    # un-pinned it defaults to ghcr.io/siderolabs/kubelet, which cp-2 (no WAN)
-    # cannot reach — pin it to the harbor ghcr proxy, version = k8s_version.
-    # (2026-10-31: un-pinned kubelet was the third system-image wedge of the
-    # 1.13→1.14 upgrade, after etcd and pause.)
     image: harbor.example.com:8443/ghcr/siderolabs/kubelet:${k8s_version}
-    extraArgs:
-      feature-gates: ImageVolume=true
   network:
     # Native control-plane VIP: Talos networkd ARPs <vip_ip> on ens18 and floats
     # it across CP nodes via leader election (replaces kube-vip static pods).
@@ -78,12 +72,9 @@ cluster:
   apiServer:
     image: harbor.example.com:8443/k8s/kube-apiserver:${k8s_version}
     extraArgs:
-      # apiserver half of the ImageVolume gate (see machine.kubelet above):
-      # WITHOUT it the apiserver PRUNES volumes[].image on persist — a server
-      # dry-run accepts the field but the stored Pod silently loses the volume
-      # (verified empirically on 1.33.3). kind clusters enable it cluster-wide,
-      # which is why upstream immich-charts' example works there.
-      feature-gates: ImageVolume=true
+      # ImageVolume apiserver gate removed 2026-10-31 (default-on since 1.35,
+      # same as the kubelet side above). Without it the apiserver used to PRUNE
+      # volumes[].image on persist (1.33-era behavior, ADR-0006).
       oidc-issuer-url: https://authelia.example.com
       oidc-client-id: headlamp
       oidc-username-claim: email
