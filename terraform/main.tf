@@ -141,8 +141,6 @@ locals {
       k8s_version      = var.k8s_version
       vip_ip           = var.control_plane_vip
       allow_scheduling = var.allow_scheduling_on_control_planes
-      cilium_values    = file("${path.module}/cilium-values.yaml")
-      cilium_install   = file("${path.module}/cilium-install.yaml")
     })
   }
 
@@ -177,14 +175,15 @@ EOT
   # cp-1 install boots straight into the proprietary driver (R580 LTS — the last
   # branch supporting Pascal; R595/production dropped it). The schematic bundles
   # iscsi-tools (truenas-csi-node on cp-1 needs iSCSI) + nonfree-kmod-nvidia-lts
-  # + nvidia-container-toolkit-lts. Schematic ID is content-addressed (stable +
-  # idempotent). Applied AFTER cp_configs so machine.install.image wins the
-  # strategic merge — on a fresh install the node boots this schematic directly,
-  # so no separate `talosctl upgrade` is needed.
+  # + nvidia-container-toolkit-lts. Schematic ids are content-addressed on the
+  # EXTENSION SET (stable across Talos version bumps — verified 2026-10-31:
+  # the same id serves :v1.14.5). Applied AFTER cp_configs so machine.install.image
+  # wins the strategic merge — on a fresh install the node boots this schematic
+  # directly, so no separate `talosctl upgrade` is needed.
   nvidia_patch = <<-EOT
 machine:
   install:
-    image: harbor.example.com:8443/talos/installer/4ba64c429e0aa252d716a668cf66b056b6ee3805f0ee0d7258a3a71e81df8e50:v1.13.5
+    image: harbor.example.com:8443/talos/installer/4ba64c429e0aa252d716a668cf66b056b6ee3805f0ee0d7258a3a71e81df8e50:${var.talos_version}
   kernel:
     modules:
       - name: nvidia

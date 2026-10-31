@@ -1,11 +1,12 @@
 machine:
   install:
     disk: ${install_disk}
-    # Image Factory schematic = Talos v1.13.5 + siderolabs/iscsi-tools extension,
-    # so freshly-built/rebuilt nodes have iscsiadm + iscsid for iSCSI storage
-    # (pg-cluster on truenas-iscsi-retain). The schematic id is also the
-    # `talos_schematic_id` terraform output. Existing nodes were upgraded to
-    # this image via `talosctl upgrade`.
+    # Image Factory schematic = siderolabs/iscsi-tools extension (content-
+    # addressed on the EXTENSION SET — version-independent; pick the tag per
+    # Talos release), so freshly-built/rebuilt nodes have iscsiadm + iscsid for
+    # iSCSI storage (pg-cluster on truenas-iscsi-retain). The schematic id is
+    # also the `talos_schematic_id` terraform output. Existing nodes were
+    # upgraded to this image via `talosctl upgrade`.
     image: harbor.example.com:8443/talos/installer/c9078f9419961640c712a8bf2bb9174933dfcf1da383fd8ea2b7dc21493f8bac:${talos_version}
   features:
     kubePrism:
@@ -20,6 +21,12 @@ machine:
   # on 1.33.3); only the kubelet mount side is gated. Default-on in K8s 1.35+;
   # drop this when the cluster reaches 1.35.
   kubelet:
+    # Kubelet image is a SYSTEM pull (not covered by the kube-* pins below):
+    # un-pinned it defaults to ghcr.io/siderolabs/kubelet, which cp-2 (no WAN)
+    # cannot reach — pin it to the harbor ghcr proxy, version = k8s_version.
+    # (2026-10-31: un-pinned kubelet was the third system-image wedge of the
+    # 1.13→1.14 upgrade, after etcd and pause.)
+    image: harbor.example.com:8443/ghcr/siderolabs/kubelet:${k8s_version}
     extraArgs:
       feature-gates: ImageVolume=true
   network:
@@ -30,20 +37,44 @@ machine:
         dhcp: true
         vip:
           ip: ${vip_ip}
-  # No registry mirrors: Talos v1alpha1 RegistryMirrorConfig exposes only
-  # `endpoints` + `config` (no `rewrite`), so Harbor's project-prefixed
-  # proxy-cache layout (harbor.../v2/<project>/repo) can't be mapped from a
-  # mirror endpoint — the path becomes harbor.../<project>/v2/... (404/text-html).
-  # Nodes pull upstream directly. cp-0/cp-1 are proxy nodes (full WAN); cp-2
-  # reaches quay/ghcr/registry.k8s.io directly and the factory.talos.dev
-  # iscsi-tools installer is already cached on all nodes.
+  # Registry mirror for the ONE registry whose layout allows it: harbor's
+  # project-prefixed proxy repos (…/v2/k8s/<repo>) CANNOT back a mirror — v1alpha1
+  # RegistryMirrorConfig has no `rewrite`, so the endpoint serves root paths.
+  # Instead the root-hosted copies (pause, etcd — pushed manually during the
+  # 2026-10-31 upgrade via `crane copy`) back this mirror: every registry.k8s.io
+  # ref that is NOT explicitly pinned (i.e. the pause sandbox image) resolves
+  # here. cp-2 (MAC-filtered, no WAN) depends on this — un-mirrored, its pods
+  # wedge in ContainerCreating forever. On a Talos bump that ships a new pause
+  # tag, re-push the new pause/etcd to the registry ROOT (upgrade plan preflight).
+  registries:
+    mirrors:
+      registry.k8s.io:
+        endpoints:
+          - https://harbor.example.com:8443
 cluster:
   allowSchedulingOnControlPlanes: ${allow_scheduling}
+  # kube-proxy OFF: Cilium runs kubeProxyReplacement=true (strict). This flag
+  # was historically MISSING — cilium-cli's install-time kube-proxy DS deletion
+  # masked the gap, until `talosctl upgrade-k8s` (2026-10-31) resurrected the DS
+  # from Talos's bundled manifests and it raced Cilium. Explicit beats deleted.
+  proxy:
+    disabled: true
+  etcd:
+    # Talos pairs an etcd minor with each release (1.14 → 3.7.x; NOT coupled to
+    # k8s_version). Un-pinned, a Talos bump makes every node pull the new etcd
+    # tag from registry.k8s.io directly — cp-2 (no WAN) wedged at etcd Preparing
+    # for 15+ min on exactly this during the 2026-10-31 upgrade. Bump WITH
+    # talos_version, and re-push the new etcd to the registry ROOT (the
+    # registry.k8s.io mirror above serves root paths).
+    image: harbor.example.com:8443/k8s/etcd:v3.7.3
   coreDNS:
     # coredns 版本由 Talos 打包决定（独立于 k8s_version），保持字面量、由
     # Renovate 经 registryAliases 查 registry.k8s.io 上游来追踪；kube-* 组件镜像
     # 与 k8s_version 同版，故直接插值（单一事实源，无漂移可能）。
-    image: harbor.example.com:8443/k8s/coredns/coredns:v1.15.0
+    # NOTE: Talos only consumes cluster.coreDNS.image at bootstrap; a config
+    # apply does NOT roll the live deployment — after bumping, converge with
+    # `kubectl -n kube-system set image deploy/coredns coredns=<new>`.
+    image: harbor.example.com:8443/k8s/coredns/coredns:v1.14.7
   apiServer:
     image: harbor.example.com:8443/k8s/kube-apiserver:${k8s_version}
     extraArgs:
@@ -63,17 +94,17 @@ cluster:
     image: harbor.example.com:8443/k8s/kube-scheduler:${k8s_version}
   network:
     cni:
-      name: none # disable flannel; Cilium installed via inlineManifests below
-  # Cilium is installed at bootstrap by Talos: a values ConfigMap + a one-shot
-  # `cilium install` Job. kubeProxyReplacement=true; the API is reached via
-  # kubePrism (localhost:7445) so Cilium doesn't depend on the VIP coming up.
-  inlineManifests:
-    - name: cilium-values
-      contents: |
-        ${indent(8, cilium_values)}
-    - name: cilium-bootstrap
-      contents: |
-        ${indent(8, cilium_install)}
+      name: none # disable flannel. Cilium is Flux-managed since 2026-10-31
+      # (infrastructure/cilium HelmRelease — upgrade plan Task 0), NOT an
+      # inlineManifest here anymore. Fresh-cluster bootstrap note: with no
+      # inline CNI, a terraform-from-scratch bootstrap must install Cilium
+      # manually BEFORE Flux can run any non-static pod (cilium's agent DS is
+      # hostNetwork, so it starts CNI-less):
+      #   helm upgrade --install cilium cilium/cilium --version 1.19.10 \
+      #     -n kube-system -f <values> --kubeconfig <(terraform ... kubeconfig)
+      # The old cilium-bootstrap inline Job would have re-run `cilium install`
+      # (v1.18.6) on every config re-apply and fought the Flux release — that
+      # is why it is gone.
 ---
 # NTP time sync. Talos v1.13 dropped `machine.time` from the v1alpha1 config,
 # so time servers live in their own TimeSyncConfig document. Primary

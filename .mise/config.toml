@@ -4,7 +4,7 @@
 [tools]
 actionlint = "1.7.12"
 kubeconform = "0.8.0"
-kubectl = "1.33.3"     # match cluster minor (terraform/variables.tf k8s_version); skew ±1
+kubectl = "1.35.10"    # match cluster minor (terraform/variables.tf k8s_version); skew ±1
 kustomize = "5.8.3"
 lefthook = "2.2.2"
 node = "26.13.0"       # runtime for npm:oxfmt
@@ -18,7 +18,7 @@ ruff = "0.17.3"        # python linter (lefthook pre-commit) — the repo has th
 # (0.17.0's default is broader than E4/E7/E9/F and flags
 # pre-existing style in lint.py), so the hook selects its rules
 # explicitly instead of inheriting whatever a bump brings.
-talos = "1.13.5"     # talosctl — match Talos server minor
+talos = "1.14.5"     # talosctl — one minor ahead of live 1.13.5 during the upgrade window (2026-10-31)
 terraform = "1.17.1"
 uv = "0.13.6"        # runs scripts/lint.py in its PEP 723 ephemeral env (pyyaml declared in-script)
 flux2 = "2.10.0"     # provides `flux`

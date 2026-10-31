@@ -6,12 +6,12 @@ variable "cluster_name" {
 variable "talos_version" {
   type = string
   # renovate: datasource=github-releases depName=siderolabs/talos
-  default = "v1.13.5" # latest stable
+  default = "v1.14.5" # 2026-10-31: 1.13.5 → 1.14.5 (upgrade plan executed)
 }
 variable "k8s_version" {
   type = string
   # renovate: datasource=github-releases depName=kubernetes/kubernetes
-  default = "v1.33.3" # matches kubectl 1.33.3
+  default = "v1.35.10" # 2026-10-31: 1.33.3 → 1.34.13 → 1.35.10 (two orchestrated steps; upgrade-k8s refuses 2-minor jumps)
 }
 
 # control-plane API VIP — Talos networkd ARPs this on ens18 (native VIP; no
