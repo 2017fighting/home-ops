@@ -65,6 +65,10 @@ Rollback (off-plan): revert commit B → operator deletes the failed upgrade Job
 - [x] `ALTER EXTENSION vector UPDATE` immich + multica (0.8.0 → 0.8.6); `vacuumdb --analyze-in-stages -a`
 - [x] immich scaled back (v3.1.0 clean start) — it rebuilt clip_index + face_index itself on vchord 1.1.1; smart_search was empty pre-migration (nothing lost), embeddings fill via the Smart Search job
 - [x] `pg-cluster-post-pg18-baseline-20260908` ready (new baseline; pre-upgrade snapshot does not serve PITR across the boundary)
-- [ ] (k8s 1.35, later) remove both ImageVolume gates (kubelet + apiServer extraArgs) from the Talos template + nodes
+- [x] (k8s 1.35, later) remove both ImageVolume gates (kubelet + apiServer extraArgs) from the Talos template + nodes
+  — done 2026-10-31 with the Talos 1.14.5 / k8s 1.35.10 upgrade (plan
+  `2026-09-09-k8s-1-35-talos-1-14-upgrade.md` Task 4); ImageVolume is beta
+  default-on since 1.35 (KEP-4639, GA 1.36); pg-cluster-1's ext-vchord mount
+  verified working gate-less after the apiserver/kubelet roll
 
 **Result (2026-09-08):** PG 17.6 → 18.6 in ~3.5 min total DB downtime; vchord 0.4.3 → 1.1.1; operand = official digest-pinned image; GID stays 999 (immutable); 13 app DBs verified connectable.
