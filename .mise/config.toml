@@ -180,8 +180,11 @@ case $code in
 esac
 
 # Replacement/destruction here means someone is about to touch the VMs
-# themselves — never a routine config edit.
-if terraform show -json tfplan | grep -qF '"actions":["delete"'; then
+# themselves — never a routine config edit. proxmox_download_file is exempt:
+# a version bump always replaces the ISO artifact (old file deleted, new one
+# downloaded) and nothing live depends on it — blocking there just forces the
+# manual escape hatch on every talos_version bump (2026-10-31).
+if terraform show -json tfplan | jq -e '[.resource_changes[] | select((.change.actions | index("delete")) != null and .type != "proxmox_download_file")] | length > 0' >/dev/null 2>&1; then
   echo "tf-apply: plan destroys something; inspect it, then apply by hand if intended" >&2
   exit 1
 fi
