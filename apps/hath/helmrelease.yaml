@@ -4,8 +4,14 @@
 # old k3s cluster is down, hath is the last app needing a home). H@H CDN node.
 # First no-proxy app on the cluster.
 #
-# Image: own fork ghcr.io/2017fighting/hath-rust (v-tag pinned; Renovate tracks the
-# v semver stream only — daily date/nightly tags excluded, see renovate.json5).
+# Image: own fork ghcr.io/2017fighting/hath-rust. Tag grammar: upstream vX.Y.Z
+# (synced upstream builds) and vX.Y.Z-rN (fork rebuild of that tag with our
+# fixes on top) — Renovate's regex versioning tracks both, date/nightly/-tiny
+# tags don't match (see renovate.json5). Tags are immutable by convention:
+# pullPolicy is IfNotPresent, so re-pointing an existing tag never reaches
+# nodes that already cached it — 2026-10-31 outage: a stale July build kept
+# serving under a re-pointed v1.18.0 (ghcr had the new digest; nodes didn't
+# re-pull). Ship rebuilds as -rN, never re-point.
 # Pulls are rewritten by the Kyverno ghcr→Harbor policy
 # (harbor.example.com:8443/ghcr/2017fighting/…).
 # natmap port-sync is baked into the fork image (driven by HATH_* env); no sidecar.
@@ -75,10 +81,14 @@ spec:
           app:
             image:
               repository: ghcr.io/2017fighting/hath-rust
-              tag: v1.18.0
-              # IfNotPresent: immutable v-tag — Always would add a registry
-              # round-trip per restart for no benefit (pull path: Kyverno
-              # ghcr→Harbor rewrite, see header).
+              # v1.18.0-r1 = v1.18.0 (9bed568) + natmap hardening: settings POST
+              # via router proxy (the July build under v1.18.0 went direct and
+              # died in transport), `submit` field name, and response
+              # verification (200 ≠ applied — the form re-renders on rejection).
+              tag: v1.18.0-r1
+              # IfNotPresent: immutable tags (see header) — Always would add a
+              # registry round-trip per restart for no benefit (pull path:
+              # Kyverno ghcr→Harbor rewrite, see header).
               pullPolicy: IfNotPresent
             # Declare the client port so kubernetes_sd (vmagent VMPodScrape) can
             # discover it — without a declared containerPort, the pod emits no
