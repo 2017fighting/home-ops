@@ -16,6 +16,12 @@
 # that file's header). What they cannot check is anything about the live cluster — that
 # is what `mise run ns-audit|pv-audit|va-audit|pvc-audit` are for.
 #
+# The shellcheck pass runs here over EVERY *.sh (2026-11-02, #166). The pre-commit
+# hook only lints the staged files, so a script added in a commit that touched no shell file,
+# or edited on GitHub, had never been linted anywhere — CI ran no shell lint at all.
+# Put beside the audit contracts above for the same reason: it is an offline check
+# that belongs to the repository, not to how a file reached it.
+#
 # Speed (2026-09-09): the original serial per-dir loop took ~50s. Two fixes:
 #   1. Schema sources. kubeconform's built-in 'default' alias points at
 #      kubernetesjsonschema.dev, which is dead — every schema lookup paid a
@@ -33,12 +39,11 @@
 #      sorted output stays deterministic and maps summaries back to roots.
 #
 # Local:   bash scripts/validate.sh            (needs kustomize + kubeconform + uv
-#                                              + flux-operator)
+#                                              + flux-operator + shellcheck)
 #          JOBS=1 ... to force serial rendering while debugging
 # Override kubeconform path: KUBECONFORM=/tmp/kubeconform bash scripts/validate.sh
 set -euo pipefail
 cd "$(dirname "$0")/.."
-
 KUBECONFORM="${KUBECONFORM:-kubeconform}"
 FLUX_OPERATOR="${FLUX_OPERATOR:-flux-operator}"
 
@@ -75,6 +80,12 @@ command -v "$KUBECONFORM" >/dev/null || {
 }
 command -v python3 >/dev/null || {
     echo "python3 not found in PATH" >&2
+    exit 2
+}
+# The pass below lints every *.sh in the tree (the pre-commit hook only sees the
+# staged ones). Pinned in .mise/config.toml, so a fresh clone has it.
+command -v shellcheck >/dev/null || {
+    echo "shellcheck not found in PATH (mise install)" >&2
     exit 2
 }
 # lint.py carries its own pyyaml (PEP 723 header); uv resolves + caches it on
@@ -285,6 +296,28 @@ if [ "${#renders[@]}" -gt 0 ]; then
 fi
 
 uv run --script scripts/lint.py
+
+# ---------------------------------------------------------------------------
+# Shell lint (shellcheck, whole tree)
+# ---------------------------------------------------------------------------
+# lefthook's pre-commit hook already runs shellcheck — but only on STAGED *.sh, so a
+# script edited on GitHub, or one added in a commit that touched no shell file, had
+# never been linted anywhere: CI ran no shellcheck at all. This is the same defect
+# floor over every script in the tree, which makes the gate independent of how a
+# file got here (the same reasoning that put the audits' contract tests below).
+#
+# nullglob is already on from the render section above, so a missing
+# scripts/tests/*.sh simply drops out instead of matching itself literally.
+shell_scripts=(scripts/*.sh scripts/tests/*.sh)
+if [ "${#shell_scripts[@]}" -eq 0 ]; then
+    echo ":: no shell scripts matched — refine this selector's glob" >&2
+    fails=$((fails + 1))
+else
+    echo ":: shellcheck ${#shell_scripts[@]} script(s)"
+    if ! shellcheck "${shell_scripts[@]}"; then
+        fails=$((fails + 1))
+    fi
+fi
 
 # The cluster-side audits' CLI contracts, against a stubbed kubectl — offline by
 # construction (see this script's header, and scripts/tests/test_audits.py).

@@ -54,6 +54,15 @@ flux get helmreleases -A
 mise run ns-audit
 mise run pv-audit
 
+# Registry warm-up before a Talos/k8s upgrade (#166): root pause/etcd copies, the
+# kube-*/kubelet set for EVERY k8s minor step between the cluster's current version
+# and the target, both Image Factory installer schematics — then a full pull of every
+# reference on every node. Not in validate.sh (it mutates the registry and needs the
+# cluster, like the audits); idempotent, so a run against the current versions
+# verifies instead of changing anything. --dry-run prints the plan.
+mise run warm-registry --dry-run
+mise run warm-registry --talos v1.14.5 --k8s v1.35.10
+
 # Terraform (PVE/Talos provisioning only) — state is in R2 (two roots, two keys in the same bucket: `terraform/terraform.tfstate` and `terraform/cloudflare/terraform.tfstate` — ADR-0020). PVE creds come from
 # the global chezmoi env.d (interactive shell); the R2 backend pair is mapped by
 # the repo .envrc (direnv) — so run from an interactive shell inside the repo (ADR-0011)

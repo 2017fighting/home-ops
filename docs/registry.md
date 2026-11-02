@@ -20,8 +20,9 @@ Everything an operator needs lives here; the prefix taxonomy lives in CONTEXT.md
   `registry.k8s.io` **mirror endpoint** on every node can only serve root paths:
   v1alpha1 `RegistryMirrorConfig` has no path rewrite, so the project-prefixed
   proxies can never back a mirror. A Talos bump that ships a new pause/etcd tag
-  requires re-pushing that tag to the ROOT (crane copy from upstream) or every
-  node wedges pulling it.
+  requires re-pushing that tag to the ROOT or every node wedges pulling it —
+  `scripts/warm-registry.sh` does it: pull-to-OCI-layout from the `k8s/` proxy,
+  then push to the root (`crane copy` is deliberately not used; see below).
 - **Nodes cannot pull upstreams directly.** registry.k8s.io and friends are
   DNS-poisoned or blocked from every node (yes, including the "proxy" nodes
   cp-0/cp-1; cp-2 has no WAN at all). This is why every system image is pinned
@@ -57,7 +58,9 @@ manifest requests return `INTERNAL_ERROR`, hang, or corrupt TLS
 per-node pulls (`talosctl -n <node> image pull <ref>`) never corrupted. Do not
 trust crane's `existing manifest` shortcut either — it skips blob upload when
 the manifest alone is cached; force a full copy via pull-to-OCI-layout → push,
-or verify with a real pull.
+or verify with a real pull. `scripts/warm-registry.sh` does both: the root copies
+are pull→push, and every warmed reference is then pulled completely on every
+node.
 
 ## Triage chain
 
@@ -75,7 +78,9 @@ dials to service IPs) are almost never Cilium policy — check in this order:
 ## Pointers
 
 - Prefix taxonomy + admission rewrite: CONTEXT.md "Registry Mirror".
-- Warm-up automation for upgrades: ticket #166.
+- Upgrade warm-up (root pause/etcd copies, every k8s minor step's image set, both
+  installer schematics, then a full pull on every node): `bash
+  scripts/warm-registry.sh` / `mise run warm-registry` — one command, #166.
 - Autostart + concurrent-wedge root cause: ticket #168.
 - The 2026-10-31 incident narrative (all three system-image wedges):
   `docs/superpowers/plans/2026-09-09-k8s-1-35-talos-1-14-upgrade.md`

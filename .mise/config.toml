@@ -3,6 +3,12 @@
 # ADR-0007.
 [tools]
 actionlint = "1.7.12"
+# go-containerregistry CLI: scripts/warm-registry.sh uses `crane pull --format=oci`
+# + `crane push` to put root pause/etcd into the registry (a proxy project cannot
+# back the registry.k8s.io mirror endpoint) and `crane digest` to stay idempotent.
+# `crane copy` is deliberately not used — its existing-manifest shortcut leaves
+# manifests without blobs behind (docs/registry.md).
+crane = "0.22.1"
 kubeconform = "0.8.0"
 kubectl = "1.35.10"    # match cluster minor (terraform/variables.tf k8s_version); skew ±1
 kustomize = "5.8.3"
@@ -130,6 +136,21 @@ run = "uv run --script scripts/pvc-audit.py"
 # derivation that silently came out empty, stdout that leaked.
 description = "Contract tests for the cluster-side audits (offline)"
 run = "uv run --script scripts/tests/test_audits.py"
+
+[tasks.warm-registry]
+# Registry warm-up for a Talos/k8s upgrade (#166): the root pause/etcd copies the
+# registry.k8s.io mirror endpoint needs, the kube-*/kubelet set for EVERY k8s minor
+# step between the cluster's current version and the target (upgrade-k8s refuses a
+# 2-minor jump), both Image Factory schematic installers — and then a FULL pull of
+# every reference on every node, serially. A manifest probe proves nothing: the
+# 2026-10-31 window kept finding images whose manifest answered 200 with blobs
+# missing (docs/registry.md).
+#
+# Not part of validate.sh: this mutates the registry and needs the live cluster, like
+# the audits. Idempotent, so running it against the current versions is a no-op that
+# still verifies everything is warm.
+description = "Warm the registry for a Talos/k8s upgrade, then verify every image on every node (#166)"
+run = "bash scripts/warm-registry.sh"
 
 [tasks.tf-apply]
 # Gated Terraform apply (ADR-0011). The state backend locks concurrent applies,
