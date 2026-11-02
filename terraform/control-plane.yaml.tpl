@@ -68,7 +68,7 @@ cluster:
     # NOTE: Talos only consumes cluster.coreDNS.image at bootstrap; a config
     # apply does NOT roll the live deployment — after bumping, converge with
     # `kubectl -n kube-system set image deploy/coredns coredns=<new>`.
-    image: harbor.example.com:8443/k8s/coredns/coredns:v1.14.7
+    image: harbor.example.com:8443/k8s/coredns/coredns:v1.15.0
   apiServer:
     image: harbor.example.com:8443/k8s/kube-apiserver:${k8s_version}
     extraArgs:

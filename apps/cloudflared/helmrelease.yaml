@@ -70,7 +70,7 @@ spec:
           app:
             image:
               repository: cloudflare/cloudflared # docker.io; Kyverno rewrites -> Harbor dockerio proxy
-              tag: "2026.10.6"
+              tag: "2026.10.7"
               pullPolicy: IfNotPresent
             # readOnlyRootFilesystem is safe here: cloudflared writes nothing outside
             # the mounted config/credentials, and the metrics listener is in-memory.
