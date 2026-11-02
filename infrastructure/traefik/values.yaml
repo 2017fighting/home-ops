@@ -100,12 +100,13 @@ data:
         # (anti-spoof).
         #
         # The pod CIDR is 10.244.0.0/16 as the nodes actually report it
-        # (`kubectl get nodes -o jsonpath='{.spec.podCIDR}'` => 10.244.{0,1,2}.0/24),
-        # NOT the `pod_cidr` default in terraform/variables.tf (10.42.0.0/16) — that
-        # variable is not what the running cluster uses. A wrong value here fails
-        # silently: the connector still serves traffic, but Authelia sees one pod
-        # address for every request, so per-IP bans and rate limits collapse into a
-        # single global bucket.
+        # (`kubectl get nodes -o jsonpath='{.spec.podCIDR}'` => 10.244.{0,1,2}.0/24) —
+        # Talos's default, since nothing in the machine config overrides cluster
+        # networking (#165 deleted the terraform `pod_cidr`/`service_cidr` variables
+        # that suggested 10.42/10.43 and were wired into nothing). A wrong value here
+        # fails silently: the connector still serves traffic, but Authelia sees one
+        # pod address for every request, so per-IP bans and rate limits collapse into
+        # a single global bucket.
         #
         # The trust domain is the whole pod network on purpose: a single-tenant
         # homelab cluster has no east-west policy on the edge, so "any pod may

@@ -160,9 +160,10 @@ tunnel-of-a-different-kind alive, not adding a line to the allowlist.
   there as ADR-0005, with the rotation cost. Corollary for this repo: verifying tunnel connectivity with
   a name lookup is meaningless here — probe the literal endpoint IP.
 - **The pod CIDR is `10.244.0.0/16`, not `10.42.0.0/16`.** `terraform/variables.tf`'s `pod_cidr` default
-  is not what the running cluster uses (the nodes report `10.244.{0,1,2}.0/24`); an XFF trust list built
-  from the Terraform default fails silently — traffic still flows, but Authelia sees one pod address for
-  every request.
+  was not what the running cluster uses (the nodes report `10.244.{0,1,2}.0/24`) — the variable was wired
+  into no template, and #165 deleted it and `service_cidr` rather than leave a declaration that lies; an
+  XFF trust list built from any declared default fails silently — traffic still flows, but Authelia sees
+  one pod address for every request.
 
 ## Cutover runbook (manual, once)
 

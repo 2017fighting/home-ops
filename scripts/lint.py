@@ -530,10 +530,11 @@ for rf in sorted(legacy_filter):
 #      forge its own source address.
 # KNOWN_NETWORKS is the ONE place a network may be named, for BOTH questions a CIDR
 # answers (which peer Traefik trusts, which network an Authelia rule may scope to).
-# It is measured, never derived: terraform/variables.tf's `pod_cidr` default is
-# 10.42.0.0/16, which is NOT what the Nodes report, and reading it is exactly how
-# the dead rule got its value. A LAN-only app (ADR-0020 §6) needs its client network
-# added here first — that friction is the point.
+# It is measured, never derived: the terraform root once declared `pod_cidr`
+# (10.42.0.0/16), which is NOT what the Nodes report, and reading a declared CIDR is
+# exactly how the dead rule got its value — #165 deleted those variables rather than
+# teach anyone to trust them again. A LAN-only app (ADR-0020 §6) needs its client
+# network added here first — that friction is the point.
 KNOWN_NETWORKS = {
     "10.244.0.0/16": "the pod network — `kubectl get nodes -o jsonpath='{.spec.podCIDR}'` reports 10.244.{0,1,2}.0/24",
 }

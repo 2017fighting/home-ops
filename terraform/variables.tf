@@ -56,14 +56,6 @@ variable "dns_servers" {
   type    = list(string)
   default = ["192.168.9.1"] # TODO set pihole if any
 }
-variable "pod_cidr" {
-  type    = string
-  default = "10.42.0.0/16"
-}
-variable "service_cidr" {
-  type    = string
-  default = "10.43.0.0/16"
-}
 
 # ---------- nodes (3× CP+worker) ----------
 variable "nodes" {
