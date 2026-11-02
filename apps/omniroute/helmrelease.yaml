@@ -90,11 +90,24 @@ spec:
         # (@qoder-ai/qodercli is the global one; both were at 1.1.81 when this
         # was swapped, ~72MB unpacked either way). It ships TWO bins of the same
         # bundle — `qodercn` (npm dispatcher, also tries to find a Qoder CN IDE)
-        # and `qoderclicn` (the bundle entry directly). CLI_QODER_BIN uses
-        # qoderclicn: every PAT call spawns a ~750MB node child and the pod is
-        # sized for exactly one, so there is no room for a wrapper that spawns
-        # node again. Consequence of the channel swap: provider credentials must
-        # now be a qoder.com.cn PAT, not a qoder.com one.
+        # and `qoderclicn` (the bundle entry directly). Consequence of the channel
+        # swap: provider credentials must now be a qoder.com.cn PAT, not a
+        # qoder.com one.
+        #
+        # Env-name shim (why CLI_QODER_BIN is NOT bin/qoderclicn): the bundle
+        # prefixes EVERY knob with its compiled-in channel, `Rp = "cn"==site ?
+        # "QODERCN_" : "QODER_"`, so the CN build reads
+        # QODERCN_PERSONAL_ACCESS_TOKEN and silently ignores the
+        # QODER_PERSONAL_ACCESS_TOKEN that OmniRoute's buildQoderCliEnv sets. The
+        # CLI then reports `[auth] Login method: none (no credentials found)` /
+        # `Not logged in. Run qoderclicn login`, validation exits 1, and the
+        # dashboard shows "Qoder rejected this Personal Access Token (not
+        # authorized). Check your token at https://qoder.com/account/integrations"
+        # — a fixed string that misattributes the failure to the token and to the
+        # global site. A valid CN PAT is rejected this way (verified 2026-11-02).
+        # The shim below only translates the env name and `exec`s the real bundle
+        # entry, so no extra node process survives (the ~750MB-per-call budget
+        # above still holds). Remove it once upstream sets the CN name too.
         initContainers:
           install-qodercn:
             image:
@@ -113,6 +126,18 @@ spec:
                 export npm_config_cache=/tmp/npm-cache
                 npm install -g --no-audit --no-fund --prefix /opt/qoder-cli \
                   @qodercn-ai/qoderclicn@1.1.81
+                # Channel env-name shim (see the long comment above). exec, not a
+                # child spawn, and the token is only copied when present — an
+                # empty QODERCN_PERSONAL_ACCESS_TOKEN would otherwise override a
+                # saved login with an invalid value.
+                cat > /opt/qoder-cli/bin/qoderclicn-shim <<'SHIM'
+                #!/bin/sh
+                if [ -n "${QODER_PERSONAL_ACCESS_TOKEN:-}" ]; then
+                  export QODERCN_PERSONAL_ACCESS_TOKEN="$QODER_PERSONAL_ACCESS_TOKEN"
+                fi
+                exec /opt/qoder-cli/lib/node_modules/@qodercn-ai/qoderclicn/bundle/qoderclicn.js "$@"
+                SHIM
+                chmod 0755 /opt/qoder-cli/bin/qoderclicn-shim
                 ls -l /opt/qoder-cli/bin/
             securityContext:
               runAsNonRoot: true
@@ -138,10 +163,11 @@ spec:
               # initContainer 注入的 qodercn 绝对路径（见上方
               # controllers.main.initContainers 注释）。CLI_QODER_BIN 是
               # qoderCliResolve.ts ::getQoderCliCommand 的显式覆盖键，
-              # 优先于 PATH 搜索。指向 qoderclicn 而非 qodercn：同一 bundle 的
-              # 直接入口，免得每次 spawn 多一层 node 包裹进程。
+              # 优先于 PATH 搜索。指向 shim 而非 qoderclicn/qodercn：CN 包只读
+              # QODERCN_ 前缀的 env，而 OmniRoute 只会传 QODER_PERSONAL_ACCESS_TOKEN，
+              # shim 做一次名字映射再 exec 真入口——不是多一层 node 包裹进程。
               - name: CLI_QODER_BIN
-                value: /opt/qoder-cli/bin/qoderclicn
+                value: /opt/qoder-cli/bin/qoderclicn-shim
               # Next's standalone server binds `process.env.HOSTNAME || 0.0.0.0`,
               # and Kubernetes sets HOSTNAME to the POD NAME. Pin it so the bind
               # is "every interface" rather than the pod name/IP (the same trap

@@ -61,4 +61,7 @@ data:
   # qoder.com.cn/account/integrations（pt- 开头）——qoder.com 的全球站
   # token 对不上这个渠道。浏览器 OAuth 上游已死（改 device-auth
   # + PKCE，OmniRoute 未实现），不要试图配 QODER_OAUTH_*。
+  # 注意：CN 包只读 QODERCN_PERSONAL_ACCESS_TOKEN，而 OmniRoute 固定传
+  # QODER_PERSONAL_ACCESS_TOKEN——所以 CLI_QODER_BIN 指向 initContainer 生成的
+  # qoderclicn-shim（改名前不认，dashboard 会报“token not authorized”）。
   QODER_CLI_MAX_CONCURRENCY: "1"
