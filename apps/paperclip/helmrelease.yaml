@@ -106,6 +106,45 @@ spec:
           name: paperclip
         annotations:
           reloader.stakater.com/auto: "true" # rolling-restart on config/secret change
+        # The lifecycle verify step probes the harness ON THE HOST (stage: "host"),
+        # and this image ships claude + codex but NOT pi — measured: a pi_local
+        # agent fails verification with `harness_test_failed` while claude_local
+        # passes, and `command -v pi` in the pod is empty. Installing the CLI here
+        # is what makes a Pi agent creatable; the sandbox runtime image
+        # (agent-runtime-pi) has its own copy, so this is the host half only.
+        # Idempotent and cached on the PVC, so restarts cost one `test -x`.
+        # Precedent: omniroute's qodercn initContainer installs a CLI the same way.
+        initContainers:
+          install-pi:
+            image:
+              repository: ghcr.io/paperclipai/paperclip
+              tag: "2026.1023.0"
+              pullPolicy: IfNotPresent
+            command:
+              - /bin/sh
+              - -c
+              - |
+                set -eu
+                if [ -x /paperclip/pi-cli/bin/pi ]; then
+                  echo "install-pi: already present: $(/paperclip/pi-cli/bin/pi --version 2>/dev/null || echo unknown)"
+                  exit 0
+                fi
+                echo "install-pi: installing @earendil-works/pi-coding-agent@0.74.0"
+                export npm_config_cache=/tmp/npm-cache
+                npm install -g --no-audit --no-fund --prefix /paperclip/pi-cli @earendil-works/pi-coding-agent@0.74.0
+                /paperclip/pi-cli/bin/pi --version
+            securityContext:
+              runAsNonRoot: true
+              runAsUser: 1000
+              runAsGroup: 1000
+              seccompProfile:
+                type: RuntimeDefault
+            resources:
+              requests:
+                cpu: 50m
+                memory: 256Mi
+              limits:
+                memory: 1Gi
         containers:
           app:
             image:
@@ -115,6 +154,11 @@ spec:
             # Order matters: PGPASSWORD is defined before the URL that expands it —
             # kubelet $(VAR) expansion reads only earlier entries.
             env:
+              # The pi CLI installed by the initContainer above — the lifecycle
+              # verify probe resolves `pi` from PATH, and the image's own dirs must
+              # stay on it.
+              - name: PATH
+                value: /paperclip/pi-cli/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
               - name: PGPASSWORD
                 valueFrom:
                   secretKeyRef:
