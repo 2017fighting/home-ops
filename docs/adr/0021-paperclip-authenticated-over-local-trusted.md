@@ -98,6 +98,30 @@ Three further accepted costs, recorded so nobody "fixes" them:
    (`egressMode: cilium` with `egressAllowCidrs: ["0.0.0.0/0"]`), because agent work needs GitHub, npm
    and the model gateway and this is a trusted homelab.
 
+## Addendum (2026-11-03, after the first login): the credential path is a gateway CONNECTION
+
+The onboarding wizard's "Connect a model" step offers only *Claude API key*, *OpenAI API key* and
+*subscription*, and it validates the key by POSTing it to a **hardcoded** provider endpoint —
+`https://api.anthropic.com/v1/models?limit=1` — with the comment that "credentials are never sent to a
+caller-supplied URL or through a redirect" (`server/src/services/ai-api-key-test.ts:8-13`). An
+OmniRoute key is therefore rejected there *by design*: "The provider rejected this API key" is real
+Anthropic answering. No adapter-registry or env change can fix that screen.
+
+The supported route is the **AI connection** outside the wizard: Company Settings → Connections → Add
+connection → provider **"Custom gateway"** (`ui/src/components/ai-connections/AiProviderSetup.tsx:54`),
+which carries exactly what OmniRoute needs — `baseUrl`, `protocol` (`messages` for Claude Code,
+`chat` for OpenAI-format harnesses), `auth: bearer`, and a free-form **model id list**
+(`ai-provider-routing.ts`, kind `gateway`). That list is what removes the "only Claude and OpenAI"
+appearance: the providers are a fixed six in code, but the gateway's models are whatever the operator
+writes.
+
+Consequence for this repo's env block: `defaultEnv` supplies the sandbox's **base URL**, not its
+credential — the run runtime clears every AI auth env key and injects the connected credential
+(`services/ai-connection-runtime.ts:346-368`). So the configmap cannot make runs authenticate on its
+own, and the connection is not optional bookkeeping. Note also that `kind: gateway` rejects a plain
+`http://` URL unless it is loopback, so the connection points at `https://omniroute.example.com` (the
+LAN path — Edge VIP → Traefik) rather than at `omniroute.omniroute.svc`.
+
 ## Rejected
 
 - **`local_trusted` + loopback-proxy sidecar** (above): inverts trust, needs a container that exists

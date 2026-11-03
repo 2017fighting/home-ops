@@ -91,11 +91,14 @@ data:
   PAPERCLIP_K8S_EGRESS_ALLOW_CIDRS: 0.0.0.0/0
   PAPERCLIP_K8S_NAMESPACE_PREFIX: paperclip-
   PAPERCLIP_K8S_ADAPTER_TYPE: claude_local
-  # THE ADAPTER REGISTRY — why sandbox runs get a model at all. The plugin forwards
-  # only these keys from this process env into each run's Secret, and it NEVER
-  # forwards a base URL: without `defaultEnv` below, Claude Code inside a sandbox
-  # pod falls back to api.anthropic.com with a key that belongs to OmniRoute, so
-  # every run 401s. Declaring a registry is authoritative (replace semantics) —
+  # THE ADAPTER REGISTRY — why sandbox runs get a base URL at all. The plugin
+  # forwards only these keys from this process env into each run's Secret, and it
+  # NEVER forwards a base URL: without `defaultEnv` below, Claude Code inside a
+  # sandbox pod falls back to api.anthropic.com. (`defaultEnv` supplies the
+  # ENDPOINT; the CREDENTIAL comes from an AI connection — the run runtime clears
+  # every AI auth env key and injects the connected credential, see ADR-0021 §2.
+  # The gateway connection is created in Company Settings → Connections → Add
+  # connection → "Custom gateway", which the onboarding wizard does not offer.) Declaring a registry is authoritative (replace semantics) —
   # an entry MUST carry runtimeImage, and only declared adapters are offered for
   # selection. Model ids are OmniRoute's, not Anthropic's: `auto/best-coding` is a
   # router combo (measured working through /v1/messages), and an agent that picks
