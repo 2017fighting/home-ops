@@ -137,11 +137,14 @@ spec:
               limits:
                 memory: 4Gi
             probes:
-              # /api/ready answers 503 until startup recovery reaches `ready`
-              # (routes/ready.ts), which is exactly the semantics a startup gate
-              # wants — it holds through the migration run instead of guessing.
-              # /api/health answers 200 with `status: starting|ok`, so it is the
-              # liveness target that will not restart a pod mid-migration.
+              # ONE probe target: /api/health. MEASURED on this pinned image
+              # (2026.1023.0): /api/ready and /api/liveness answer 404 while
+              # /ready and /health return the SPA's index.html — those routes exist
+              # in the repo's CURRENT source (server/src/app.ts:544-545) but not in
+              # this release, so do not "restore" them after reading master. The
+              # shipped endpoint is /api/health, and it is also what upstream's ECS
+              # task definition uses. Its 503 `database_unreachable` is the failure
+              # it should catch.
               liveness:
                 enabled: true
                 custom: true
@@ -164,7 +167,7 @@ spec:
                 custom: true
                 spec:
                   httpGet:
-                    path: /api/ready
+                    path: /api/health
                     port: *port
                     httpHeaders:
                       - name: Host
@@ -175,7 +178,7 @@ spec:
                 custom: true
                 spec:
                   httpGet:
-                    path: /api/ready
+                    path: /api/health
                     port: *port
                     httpHeaders:
                       - name: Host
