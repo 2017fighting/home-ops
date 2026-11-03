@@ -60,6 +60,16 @@
 # rewrite). Exact release tag, no floating tag (spec §10: a tag push is the
 # release action; Renovate's helm-values manager turns upgrades into a one-line
 # PR, zero new configuration).
+#
+# ⚠️ FIRST INSTALL ON A FRESH DATABASE — read before blaming the manifests: the
+# migrations run at BOOT only (spec §4.4: a migration failure must not abort the
+# process, the page stays up), so a pod that starts before cnpg's Database CR has
+# created the database fails every migration attempt, keeps serving `/readyz` 503,
+# and never retries. The registry dep on `infra-database-cluster` only orders the
+# APPLY, not cnpg's reconcile — measured 2026-11-03 on this app's own first
+# deploy. Recovery, once: `kubectl -n oh-my-mdc rollout restart deploy/oh-my-mdc`
+# (two restarts are harmless; nothing else is stateful). Every later restart —
+# reloader, image bump, Recreate — finds the database in place and needs no help.
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:
