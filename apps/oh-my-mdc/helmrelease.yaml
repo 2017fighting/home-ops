@@ -122,7 +122,7 @@ spec:
           app:
             image:
               repository: ghcr.io/2017fighting/oh-my-mdc
-              tag: "0.1.1" # release v0.1.1 — #36: refetch a missing private-torrent backup
+              tag: "0.1.2" # release v0.1.2 — #36 的重取 + qBittorrent 5.2.0 登录（204 空体 + QBT_SID_<port>）+ 向导选清单不再丢 id
               pullPolicy: IfNotPresent
             securityContext: # restricted PodSecurity
               allowPrivilegeEscalation: false
