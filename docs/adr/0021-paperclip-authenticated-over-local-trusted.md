@@ -122,6 +122,36 @@ own, and the connection is not optional bookkeeping. Note also that `kind: gatew
 `http://` URL unless it is loopback, so the connection points at `https://omniroute.example.com` (the
 LAN path — Edge VIP → Traefik) rather than at `omniroute.omniroute.svc`.
 
+## Addendum 2 (2026-11-03): the harness TEST gates runs, and pi cannot pass it in a sandbox
+
+Lifecycle verification probes the harness before an agent may run, so whatever the probe cannot
+reach, the agent cannot reach either. Two measured facts decide the harness choice:
+
+- **Claude Code verifies in a sandbox.** In a hand-built `Sandbox` pod with the plugin's exact
+  securityContext, `claude --version` → 2.1.238, and a prompt reaches OmniRoute through
+  `ANTHROPIC_BASE_URL` + the connected credential. The only friction is Claude Code's cosmetic
+  "unrecognized model" note for gateway model ids, silenced by
+  `CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT=1` in the adapter registry.
+- **pi does not.** Its provider registry is a FILE — `models.json` under `PI_CODING_AGENT_DIR` —
+  not an env var. `PAPERCLIP_PI_PROVIDERS` is a Paperclip-side contract that `execute.ts`
+  materializes and ships for a *run*; the harness **test** never materializes it for a remote
+  target. Measured inside a sandbox with `PAPERCLIP_PI_PROVIDERS` set: `pi --list-models` listed
+  only the builtin `anthropic` provider, `pi --provider omniroute` answered "Unknown provider", and
+  the builtin provider ignores `ANTHROPIC_BASE_URL` and 401s against api.anthropic.com. Because
+  verification gates every run, a `pi_local` agent stays in `verifying` forever.
+
+Consequences: `PAPERCLIP_K8S_ADAPTER_TYPE` is `claude_local` (the sandbox default, i.e. the probe
+image), and sandbox agents use Claude Code. `pi_local` stays declared in the registry because the
+package and its host CLI are useful outside a sandbox, but a Pi agent pointed at a sandbox
+environment cannot verify until upstream materializes the provider file in the test path. Do not
+"fix" this by loosening verification — the probe is the only thing that proves a run can reach a
+model.
+
+Also measured while debugging, both worth knowing: an exec WebSocket authorizes as **`get`** (then
+upgrades) on `pods/exec`, so `create` alone yields a 403 that `kubectl auth can-i create pods
+--subresource=exec` happily calls allowed; and the runtime test builds its pod from the
+environment's DEFAULT adapter, not from the agent's, so that default must be the harness under test.
+
 ## Rejected
 
 - **`local_trusted` + loopback-proxy sidecar** (above): inverts trust, needs a container that exists
