@@ -149,6 +149,14 @@ spec:
                   httpGet:
                     path: /api/health
                     port: &port 3100
+                    # The server validates the Host header against
+                    # PAPERCLIP_ALLOWED_HOSTNAMES and answers 403 for anything else
+                    # (measured: kubelet's default Host of <podIP>:3100 → "GET
+                    # /api/ready 403", so the startup probe could never pass). Send
+                    # the allowlisted name instead of loosening the allowlist.
+                    httpHeaders:
+                      - name: Host
+                        value: paperclip.example.com
                   periodSeconds: 30
                   failureThreshold: 5
               readiness:
@@ -158,6 +166,9 @@ spec:
                   httpGet:
                     path: /api/ready
                     port: *port
+                    httpHeaders:
+                      - name: Host
+                        value: paperclip.example.com
                   periodSeconds: 10
               startup:
                 enabled: true
@@ -166,6 +177,9 @@ spec:
                   httpGet:
                     path: /api/ready
                     port: *port
+                    httpHeaders:
+                      - name: Host
+                        value: paperclip.example.com
                   periodSeconds: 10
                   failureThreshold: 90 # 15m, matching spec.timeout
     service:
