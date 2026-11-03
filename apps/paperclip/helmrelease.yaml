@@ -120,6 +120,12 @@ spec:
               repository: ghcr.io/paperclipai/paperclip
               tag: "2026.1023.0"
               pullPolicy: IfNotPresent
+            # The key is needed HERE, not in the app container, because pi's
+            # provider registry lives in models.json (written below) rather than in
+            # an env var.
+            envFrom:
+              - secretRef:
+                  name: paperclip-secret
             command:
               - /bin/sh
               - -c
@@ -127,12 +133,24 @@ spec:
                 set -eu
                 if [ -x /paperclip/pi-cli/bin/pi ]; then
                   echo "install-pi: already present: $(/paperclip/pi-cli/bin/pi --version 2>/dev/null || echo unknown)"
-                  exit 0
+                else
+                  echo "install-pi: installing @earendil-works/pi-coding-agent@0.74.0"
+                  export npm_config_cache=/tmp/npm-cache
+                  npm install -g --no-audit --no-fund --prefix /paperclip/pi-cli @earendil-works/pi-coding-agent@0.74.0
+                  /paperclip/pi-cli/bin/pi --version
                 fi
-                echo "install-pi: installing @earendil-works/pi-coding-agent@0.74.0"
-                export npm_config_cache=/tmp/npm-cache
-                npm install -g --no-audit --no-fund --prefix /paperclip/pi-cli @earendil-works/pi-coding-agent@0.74.0
-                /paperclip/pi-cli/bin/pi --version
+                # Pi resolves models ONLY from models.json in its agent config dir —
+                # there is no base-url env var. PAPERCLIP_PI_PROVIDERS covers runs
+                # (the adapter materializes its own copy), but the harness TEST and
+                # the host probe read the dir named by PI_CODING_AGENT_DIR, so the
+                # same provider has to exist here or a pi agent can never pass
+                # verification ("Cannot resume an agent in state verifying").
+                # Rewritten every boot so a key rotation propagates.
+                mkdir -p /paperclip/pi-agent
+                umask 077
+                printf '{"providers":{"omniroute":{"baseUrl":"http://omniroute.omniroute.svc.cluster.local:20128","apiKey":"%s","api":"anthropic-messages","models":[{"id":"default","name":"OmniRoute default","reasoning":false,"input":["text"],"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0},"contextWindow":200000,"maxTokens":32000},{"id":"auto/best-coding","name":"auto/best-coding","reasoning":false,"input":["text"],"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0},"contextWindow":200000,"maxTokens":32000},{"id":"auto/best-reasoning","name":"auto/best-reasoning","reasoning":false,"input":["text"],"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0},"contextWindow":200000,"maxTokens":32000}]}}}\n' "${OMNIROUTE_API_KEY}" > /paperclip/pi-agent/models.json
+                chmod 600 /paperclip/pi-agent/models.json
+                /paperclip/pi-cli/bin/pi --list-models 2>/dev/null | grep -c '^omniroute' || echo "install-pi: WARNING no omniroute models listed"
             securityContext:
               runAsNonRoot: true
               runAsUser: 1000
@@ -159,6 +177,11 @@ spec:
               # stay on it.
               - name: PATH
                 value: /paperclip/pi-cli/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+              # Pi's provider registry, written by the initContainer above. Without
+              # this the harness test resolves `pi` but finds no `omniroute`
+              # provider, and the hello probe fails.
+              - name: PI_CODING_AGENT_DIR
+                value: /paperclip/pi-agent
               - name: PGPASSWORD
                 valueFrom:
                   secretKeyRef:
