@@ -1,0 +1,93 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/configmap-v1.json
+# Non-secret Paperclip env. Secrets (BETTER_AUTH_SECRET,
+# PAPERCLIP_TOOL_ACTION_SIGNING_SECRET, PAPERCLIP_SECRETS_MASTER_KEY,
+# OMNIROUTE_API_KEY, GH_TOKEN) live in paperclip-secret.sops.yaml; the CNPG
+# password is NEVER copied there — it arrives through the reflector mirror of
+# database/paperclip-role-password (CONTEXT.md "Role-Password Mirror").
+#
+# MODE — `authenticated` + `private`, NOT `local_trusted`. That is a deliberate
+# reversal of upstream's friction-free default, and it is the subject of
+# ADR-0021: `local_trusted` refuses to listen on anything but loopback
+# (server/src/index.ts:756), and the effective listen address IS this HOST value
+# (index.ts:1049), so behind an ingress it would need a second container whose
+# only job is to defeat that check — and while every request then arrives from
+# loopback, Paperclip treats every request as the machine OPERATOR
+# (services/setup-token-session.ts:557-579), leaving Authelia as the only
+# credential boundary. `authenticated`/`private` binds 0.0.0.0, and better-auth
+# is the app's own login — which is why the registry row says `edge: sso`.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: paperclip-env
+  namespace: paperclip
+data:
+  TZ: Asia/Shanghai
+  NODE_ENV: production
+  # Writable state root (workspaces, assets, the local secrets key file, plugin
+  # installs) — one truenas-nfs-retain PVC mounted here.
+  PAPERCLIP_HOME: /paperclip
+  HOST: 0.0.0.0
+  PORT: "3100"
+  SERVE_UI: "true"
+  PAPERCLIP_DEPLOYMENT_MODE: authenticated
+  PAPERCLIP_DEPLOYMENT_EXPOSURE: private
+  # Canonical origin: better-auth derives callbacks and cookie domains from it,
+  # and behind the edge the request's own host is not enough. The hostname is
+  # also allowlisted explicitly so a proxy that forwards the wrong Host header
+  # fails loudly instead of silently minting a session for another origin.
+  PAPERCLIP_PUBLIC_URL: https://paperclip.example.com
+  PAPERCLIP_ALLOWED_HOSTNAMES: paperclip.example.com
+  # EXACTLY one hop, and that hop is Traefik. Unset means Paperclip trusts no
+  # forwarding header, so every request looks like it came from the ingress pod —
+  # which collapses per-IP rate limiting and audit into one bucket. A malformed
+  # value refuses to start (middleware/trust-proxy.ts), a plain "1" does not.
+  TRUST_PROXY: "1"
+  # Upstream leaves this OFF in `private` mode to keep local repair loops from
+  # locking the operator out. This instance is reachable from the internet through
+  # the Edge Gate, and TRUST_PROXY above makes the limiter see real client IPs, so
+  # the default is wrong for this deployment.
+  PAPERCLIP_AUTH_RATE_LIMIT_ENABLED: "true"
+  # Without this the server REFUSES to boot against a schema with pending
+  # migrations (index.ts:375 — it prints "set PAPERCLIP_MIGRATION_AUTO_APPLY=true"
+  # and exits), so a fresh CNPG database would crash-loop forever. Every upgrade
+  # of the image also migrates, which is why the HelmRelease timeout is 15m.
+  PAPERCLIP_MIGRATION_AUTO_APPLY: "true"
+  # `authenticated` defaults this to true; stated so the intended posture is
+  # greppable from git alone: agent/project env values are stored encrypted via
+  # the local provider instead of inline plaintext in the database.
+  PAPERCLIP_SECRETS_STRICT_MODE: "true"
+  # Paperclip's own pg_dump timer writes into PAPERCLIP_HOME every 60m and keeps
+  # 7 days. Redundant here and harmful on an NFS PVC: the database is CNPG's
+  # (recovery points + WAL, ADR-0013), which is the surface the cluster actually
+  # restores from.
+  PAPERCLIP_DB_BACKUP_ENABLED: "false"
+  # Model gateway: the in-cluster OmniRoute Service, NOT the public hostname (no
+  # edge hop, no Authelia, nothing leaves the cluster). Claude-family adapters
+  # speak the Anthropic Messages API and want the ROOT url — Claude Code appends
+  # /v1/messages itself; OpenAI-family adapters want the /v1 root. Same key for
+  # both (paperclip-secret, OMNIROUTE_API_KEY), sent as a bearer token.
+  ANTHROPIC_BASE_URL: http://omniroute.omniroute.svc.cluster.local:20128
+  OPENAI_BASE_URL: http://omniroute.omniroute.svc.cluster.local:20128/v1
+  # SANDBOX EXECUTION — declared here, not in the UI. On every boot the server
+  # parses these and (a) persists `executionMode=kubernetes` into instance settings
+  # and (b) idempotently ensures a configured Kubernetes environment per company
+  # (services/execution-policy-bootstrap.ts:71-131). Two consequences, both
+  # intended:
+  #   * local subprocess runs are DENIED — the per-run heartbeat guard enforces the
+  #     persisted mode, so an agent can never quietly fall back to running inside
+  #     this pod. Until the sandbox plugin is installed every run fails instead
+  #     (ADR-0021 states the install step and why it cannot live in git).
+  #   * the two matching steps are MANDATORY: the plugin must be installed, or the
+  #     `environment` rows these vars create point at a driver nothing provides.
+  # Egress: cilium mode with one CIDR entry and NO FQDN list — agent pods may reach
+  # GitHub, npm and the model gateway; the DNS-proxy FQDN machinery stays unused
+  # (with both lists empty the policy would be DNS + server:3100 only, i.e. no
+  # model calls and no clone).
+  PAPERCLIP_EXECUTION_MODE: kubernetes
+  PAPERCLIP_K8S_IN_CLUSTER: "true"
+  PAPERCLIP_K8S_BACKEND: sandbox-cr
+  PAPERCLIP_K8S_EGRESS_MODE: cilium
+  PAPERCLIP_K8S_EGRESS_ALLOW_CIDRS: 0.0.0.0/0
+  PAPERCLIP_K8S_NAMESPACE_PREFIX: paperclip-
+  PAPERCLIP_K8S_ADAPTER_TYPE: claude_local

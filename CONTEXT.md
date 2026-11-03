@@ -98,6 +98,20 @@ Implementation: `infrastructure/dns/` — k8s_gateway CoreDNS (fork `k8s-gateway
 
 Implementation: `infrastructure/database/cnpg-cluster/role-password-<app>.sops.yaml` (three reflection annotations; the namespace regex IS the membership) + `infrastructure/reflector` (the mirror controller). URL-style consumers (lldap / outline / vaultwarden) store no URL: the HelmRelease composes `DATABASE_URL` via kubelet ordered `$(VAR)` expansion from a preceding password env entry. Naming guard: the consuming namespace must not already hold a secret named `<app>-role-password` — reflector skips conflicts (only hapi-hub ever diverged — role `hapi` mirroring into `^hapi-hub$` — and it is no longer a mirror consumer, ADR-0008).
 
+## Agent runtime
+
+**Loopback Wall**: The constraint that an app whose runtime mode only binds `127.0.0.1` cannot sit behind an ingress — ingress traffic arrives at the pod's own address, and a pod's loopback is reachable only from inside that pod. It is a property of the _mode_, not the app: Paperclip's `local_trusted` mode is the case that named it, and the only ways around it are a co-located proxy container or a different mode. _Avoid_: "bind problem", "network issue" (it is neither — the runtime refuses the bind deliberately, as a security stance).
+
+Implementation: ADR-0021. The proxy workaround is rejected there rather than merely avoided, because in a mode that binds loopback for safety, every request then arrives from loopback and is treated as the machine operator — the workaround inverts the very trust the mode was protecting.
+
+**Sandbox CR**: The per-run `agents.x-k8s.io` custom resource that the agent-sandbox controller turns into the pod an agent's commands execute in. It is the unit of lease and lifecycle — created on dispatch, deleted on release, with the pod as the controller's product. _Avoid_: "sandbox pod" (the pod is downstream of the CR and not what Paperclip talks to); "agent job" (the `job` backend is a one-shot `batch/v1` fallback this cluster does not use — it cannot do multi-command exec).
+
+Implementation: `infrastructure/agent-sandbox/` — controller + CRD vendored at **v0.5.6**, the last release serving the `v1alpha1` version Paperclip's plugin hardcodes; v1.0.x removed it (ADR-0021 records the upgrade gate, ADR-0017 the vendoring pattern).
+
+**Tenant Namespace**: The per-company namespace an agent platform creates for itself at runtime (`paperclip-<slug>`), holding that company's tenant ServiceAccount, Role, quota and network policy plus its Sandbox CRs. It is deliberately NOT a namespace declaration in git and NOT an app namespace — it is derived from rows in the platform's own database, so its membership is unknowable offline. _Avoid_: "agent namespace" (which of the two namespaces is meant?); "app namespace" (that is the App Registry's, one per `apps/<dir>`); "sandbox namespace".
+
+Implementation: rendered by the sandbox provider, never by Flux — which is why `scripts/ns-audit.sh` carries a documented `paperclip-` PREFIX exemption instead of the exact-name list ADR-0016 uses for chart-owned namespaces, and why `apps/paperclip/rbac.yaml` holds the only cluster-scoped grant an app in this repo has.
+
 ## Mail
 
 **Mail Relay**: The single in-cluster SMTP exit that every app's outbound mail submits to — plaintext, unauthenticated, port 25. The relay holds the only upstream credential and rewrites every envelope sender to the auth account; header From stays per-app. _Avoid_: per-app smarthost config; per-app copies of the mail credential; calling the upstream provider "the relay".

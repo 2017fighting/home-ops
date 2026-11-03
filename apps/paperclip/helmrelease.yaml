@@ -1,0 +1,191 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/bjw-s-labs/helm-charts/main/charts/other/app-template/schemas/helmrelease-helm-v2.schema.json
+# Paperclip — agent-team orchestration: a Node server (Express) + React UI on
+# :3100 that runs a company of AI agents from one dashboard (goals, budgets,
+# org chart, task history). "If OpenClaw is an employee, Paperclip is the
+# company."
+#
+# Image: ghcr.io/paperclipai/paperclip -> Harbor `ghcr` proxy. Tag 2026.1023.0 is
+#   the release v2026.1023.0 (2026-10-24) — upstream publishes NO semver tag
+#   other than the release-derived one; the registry's other tags are the moving
+#   channels (latest/beta/nightly/canary) plus per-commit sha-*. Renovate follows
+#   this tag because it parses as a version, and the alias in renovate.json5
+#   maps the rewritten harbor name back to ghcr.io for lookup.
+#
+# Auth: `authenticated` + `private` with better-auth's own login, and the App
+#   Registry row carries `edge: sso` (Edge Gate outside, no forward-auth). Why
+#   NOT `local_trusted` — the whole reason is ADR-0021: that mode refuses a
+#   non-loopback bind, so an ingress would need a proxy sidecar, and by then every
+#   request is a loopback peer, i.e. the machine operator
+#   (services/setup-token-session.ts:557-579). One login form beats a container
+#   whose only purpose is to defeat a bind check.
+#
+# Database: CNPG pg-cluster via the Role-Password Mirror (CONTEXT.md) — the
+#   password is read from the reflector-mirrored `paperclip-role-password`, never
+#   copied into the app SOPS secret, and DATABASE_URL composes it with kubelet
+#   $(VAR) expansion (vaultwarden precedent). The Database CR, the role-password
+#   source and the `managed.roles` row all live in
+#   infrastructure/database/cnpg-cluster/ — lint check 3 asserts all four legs.
+#
+# Agent runs: sandbox-only, and the CONFIG is in git. `PAPERCLIP_EXECUTION_MODE=
+#   kubernetes` + `PAPERCLIP_K8S_*` live in configmap.yaml; on every boot the
+#   server persists executionMode=kubernetes and ensures a configured environment
+#   per company (execution-policy-bootstrap.ts:71-131), so local subprocess runs
+#   are denied rather than being a silent fallback. That also means the instance
+#   FAILS CLOSED: the plugin PACKAGE is the one piece that cannot be declared here
+#   — the standard image bundles no sandbox provider (only the `cloud` Dockerfile
+#   target copies sandbox-providers in), and the boot-time auto-install of the
+#   `kubernetes` provider is fail-safe (it logs and continues when no bundle is on
+#   disk). So `paperclipai plugin install @paperclipai/plugin-kubernetes` — or
+#   PAPERCLIP_KUBERNETES_PLUGIN_PATH pointing at a mounted copy — is a one-time
+#   post-boot step, and until it runs every agent run fails (ADR-0021).
+#
+# Persistence: /paperclip holds agent workspaces, uploaded assets, the local
+#   secrets MASTER KEY file and plugin installs. PAPERCLIP_SECRETS_MASTER_KEY is
+#   pinned in SOPS so a database restore is not undecryptable (upstream
+#   DATABASE.md: "either artifact alone is insufficient") — the PVC copy is then
+#   a convenience, not the only key.
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: paperclip
+  namespace: paperclip
+spec:
+  releaseName: paperclip # `main` Service -> `paperclip` (HTTPRoute backendRef)
+  interval: 30m
+  # Not the 5m helm-controller default: the FIRST boot runs the whole migration
+  # history against an empty CNPG database (PAPERCLIP_MIGRATION_AUTO_APPLY=true)
+  # and the startup probe alone may legitimately take ten minutes through a cold
+  # image pull (~1GB through the Harbor proxy). A 5m timeout leaves the release
+  # Stalled with `upgrade retries: 0` and no self-heal — the failure mode
+  # omniroute and qui both hit (their headers record it).
+  timeout: 15m
+  targetNamespace: paperclip
+  chartRef: # the ONE fleet-wide source; version pinned in infrastructure/sources/app-template.yaml
+    kind: OCIRepository
+    name: app-template
+    namespace: flux-system
+  # Workload Profile — scheduling values rendered from the registry row
+  # (app-registry ResourceSet, clusters/home/app-registry.yaml).
+  valuesFrom:
+    - kind: ConfigMap
+      name: paperclip-workload-profile
+      valuesKey: values.yaml
+  values:
+    defaultPodOptions:
+      # The Kubernetes sandbox plugin labels its tenant pods `paperclip.io/role:
+      # agent` and then allows egress to the SERVER by selecting
+      # `app: paperclip-server` in this namespace (src/cilium-network-policy.ts
+      # + src/network-policy.ts). app-template's own labels do not include a bare
+      # `app` key, so without this line every agent pod's callback to the server
+      # is dropped by its own egress policy — a silent 100% run failure that looks
+      # like a plugin bug.
+      labels:
+        app: paperclip-server
+      # The plugin's `inCluster: true` mode authenticates with this pod's
+      # projected token, which RBAC then constrains (rbac.yaml).
+      automountServiceAccountToken: true
+      securityContext:
+        # The image runs as `node` (uid/gid 1000); fsGroup + OnRootMismatch is what
+        # makes the freshly provisioned NFS-backed /paperclip writable by that uid
+        # (truenas-csi honors fsGroup — same pair as omniroute/javdb-rss).
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
+    controllers:
+      main:
+        # Single replica, never scaled: one instance owns the agent runs, their
+        # workspaces on a ReadWriteOnce PVC, and the sandbox leases it holds.
+        # Two replicas would double-dispatch heartbeats and race on the same
+        # namespace/CR names (the plugin has no leader election of its own).
+        replicas: 1
+        strategy: Recreate
+        serviceAccount:
+          name: paperclip
+        annotations:
+          reloader.stakater.com/auto: "true" # rolling-restart on config/secret change
+        containers:
+          app:
+            image:
+              repository: ghcr.io/paperclipai/paperclip
+              tag: "2026.1023.0"
+              pullPolicy: IfNotPresent
+            # Order matters: PGPASSWORD is defined before the URL that expands it —
+            # kubelet $(VAR) expansion reads only earlier entries.
+            env:
+              - name: PGPASSWORD
+                valueFrom:
+                  secretKeyRef:
+                    name: paperclip-role-password # reflector mirror of the database-ns source
+                    key: password
+              - name: DATABASE_URL
+                value: "postgres://paperclip:$(PGPASSWORD)@pg-cluster-rw.database.svc:5432/paperclip"
+            envFrom:
+              - configMapRef:
+                  name: paperclip-env
+              - secretRef:
+                  name: paperclip-secret # BETTER_AUTH_SECRET, tool-action signing secret, master key, OmniRoute key, GH_TOKEN
+            resources:
+              # The limit has to cover the server PLUS every agent CLI it spawns as
+              # a child process (claude/codex/opencode are node processes of a few
+              # hundred MiB each) — the 4Gi ceiling is roughly "server + 3 runs".
+              requests:
+                cpu: 100m
+                memory: 512Mi
+              limits:
+                memory: 4Gi
+            probes:
+              # /api/ready answers 503 until startup recovery reaches `ready`
+              # (routes/ready.ts), which is exactly the semantics a startup gate
+              # wants — it holds through the migration run instead of guessing.
+              # /api/health answers 200 with `status: starting|ok`, so it is the
+              # liveness target that will not restart a pod mid-migration.
+              liveness:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /api/health
+                    port: &port 3100
+                  periodSeconds: 30
+                  failureThreshold: 5
+              readiness:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /api/ready
+                    port: *port
+                  periodSeconds: 10
+              startup:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /api/ready
+                    port: *port
+                  periodSeconds: 10
+                  failureThreshold: 90 # 15m, matching spec.timeout
+    service:
+      main:
+        controller: main
+        annotations:
+          glance/name: Paperclip
+          glance/icon: di:paperclip
+          glance/url: https://paperclip.example.com
+          glance/same-tab: "true"
+          glance/description: Agent-team orchestration — goals, budgets, org chart.
+        ports:
+          http:
+            port: 3100
+            protocol: TCP
+    persistence:
+      data:
+        type: persistentVolumeClaim
+        accessMode: ReadWriteOnce
+        storageClass: truenas-nfs-retain
+        size: 10Gi
+        globalMounts:
+          - path: /paperclip

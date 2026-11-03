@@ -191,6 +191,16 @@ spec:
       path: infrastructure/gpu-operator
       deps:
         - name: infra-sources
+    # kubernetes-sigs/agent-sandbox controller — the `sandboxes.agents.x-k8s.io`
+    # CRD that paperclip's kubernetes sandbox provider creates one CR per agent run
+    # on (ADR-0021). Vendored at v0.5.6, NOT the latest release: v1.0.x removed the
+    # v1alpha1 CRD version the plugin still hardcodes — read the header in
+    # infrastructure/agent-sandbox/kustomization.yaml BEFORE bumping the tag.
+    # Depends on nothing: it is CRD + controller only, no storage, no ingress.
+    - name: agent-sandbox
+      path: infrastructure/agent-sandbox
+      deps:
+        - name: infra-sources
   resources:
     - apiVersion: kustomize.toolkit.fluxcd.io/v1
       kind: Kustomization

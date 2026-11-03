@@ -1,0 +1,113 @@
+# Paperclip runs `authenticated`, not `local_trusted`: the loopback wall
+
+Status: Accepted.
+
+Paperclip (agent-team orchestration, `ghcr.io/paperclipai/paperclip`) ships two runtime modes.
+`local_trusted` is the friction-free one — no login at all — and it is the mode the docs recommend for
+a single-operator machine. It is unusable behind this cluster's ingress, and the reason is worth
+writing down because the name suggests the opposite: **`local_trusted` only listens on loopback**.
+`server/src/index.ts:756-761` throws `local_trusted mode requires loopback host binding` for any other
+`HOST`, `index.ts:1049` uses that same `config.host` as the bind address, and
+`packages/shared/src/network-bind.ts:41-46` rejects `bind != loopback` for the mode as well. Traefik
+runs in another pod, so it can only reach a pod's own IP — never `127.0.0.1` inside that pod.
+
+The obvious workaround — a second container in the same pod proxying `0.0.0.0:8080` to
+`127.0.0.1:3100` — works, and was rejected. Making it work means every request arrives from loopback,
+and in `local_trusted` a loopback peer IS the machine operator: `services/setup-token-session.ts:557-579`
+grants a setup-token session to a loopback peer, `routes/agents.ts:6514` reserves some actions for
+"a loopback peer in the local_trusted deployment mode". The app would then have no authentication of
+its own and no way to distinguish the operator from the agent processes it spawns — with Authelia's
+forward-auth as the only credential boundary in the entire stack. So: `PAPERCLIP_DEPLOYMENT_MODE=authenticated`,
+`PAPERCLIP_DEPLOYMENT_EXPOSURE=private`, `HOST=0.0.0.0`, better-auth's own login, no sidecar, one more
+login form.
+
+## Consequences
+
+- **Gate Class `sso`** (ADR-0020's vocabulary): Cloudflare's Edge Gate outside, the app's own login
+  behind, and `paperclip.example.com` added to the Authelia offset list in `apps/authelia/configmap.yaml`.
+  Not `gated` — a forward-auth prompt in front of the SPA's XHR and the agent bridge is the same
+  mistake omniroute's `/v1` already taught this repo. Terraform derives the Access application from
+  the row, so the class only lands after `mise run tf-cloudflare-apply`.
+- **Database**: CNPG `pg-cluster` via the Role-Password Mirror, like every other stateful app — the
+  Database CR, `role-password-paperclip.sops.yaml` and the `managed.roles` row all move together
+  (lint check 3). `PAPERCLIP_MIGRATION_AUTO_APPLY=true` is mandatory in the same breath: without it
+  the server refuses to boot against pending migrations (`index.ts:375`) and a fresh database
+  crash-loops.
+- **`PAPERCLIP_SECRETS_MASTER_KEY` is in SOPS, not generated onto the PVC.** Agent and project env
+  values are encrypted with it, and upstream's own `doc/DATABASE.md` says a restore needs the database
+  AND the key file. Since the database's recovery points are CNPG's (ADR-0013), the key being the only
+  thing outside them would make every restore undecryptable.
+- **Models go through OmniRoute**, in-cluster over ClusterIP: `ANTHROPIC_BASE_URL` at its ROOT
+  (Claude Code appends `/v1/messages`) and `OPENAI_BASE_URL` at `/v1`, both keyed by a dedicated
+  `OMNIROUTE_API_KEY` in the app secret — the same shape `apps/remote-agent` already uses. No provider
+  keys land in this repo, and per-app spend stays visible in OmniRoute.
+- **`PAPERCLIP_DB_BACKUP_ENABLED=false`**: Paperclip's own pg_dump timer would write hourly dumps into
+  `/paperclip` on an NFS PVC, duplicating — and being less restorable than — the CNPG recovery points.
+
+## Sandbox: the CRD version is a hard coupling, and the isolation is not free
+
+Paperclip's Kubernetes sandbox provider (`@paperclipai/plugin-kubernetes`, `sandbox-cr` backend)
+creates one `Sandbox` CR **`agents.x-k8s.io/v1alpha1`** per agent run
+(`src/sandbox-cr-builder.ts:43`) — so this cluster runs `kubernetes-sigs/agent-sandbox`, vendored at
+**v0.5.6**, not the latest release. agent-sandbox v1.0.0 **removed** the `v1alpha1` CRD version
+(v1.0.9 serves `v1beta1` only), which means a "routine" bump of that vendored copy silently breaks
+every agent run with "no matches for kind Sandbox in version v1alpha1". v0.5.6 is the last release
+serving both, and is therefore a deliberate pin, not staleness. **Upgrade gate: paperclip must ship a
+v1beta1 plugin before this copy moves to v1.0.x.** Renovate cannot see the tag inside a vendored
+manifest, which is exactly the silence ADR-0017 recorded for truenas-csi.
+
+Three further accepted costs, recorded so nobody "fixes" them:
+
+1. **The plugin package is the one thing that cannot be declared in git.** The standard image bundles
+   no sandbox provider — only the `cloud` Dockerfile target copies `packages/plugins/
+   sandbox-providers/` in — while a self-hosted instance *does* try to auto-install the `kubernetes`
+   provider at boot (`SELF_HOSTED_AUTO_INSTALL_KEYS`, `server/src/services/bundled-plugins.ts:127`).
+   That attempt is fail-safe: with no bundle on disk it logs and boots on, so the install itself is a
+   one-time `paperclipai plugin install @paperclipai/plugin-kubernetes` (or point
+   `PAPERCLIP_KUBERNETES_PLUGIN_PATH` at a mounted copy), and what it writes lands in `/paperclip` +
+   the database. Same shape as omniroute's OIDC step.
+
+   What is NOT a manual step any more — the reason this paragraph changed after the first draft — is
+   the sandbox *configuration*: `PAPERCLIP_EXECUTION_MODE=kubernetes` plus `PAPERCLIP_K8S_*` are
+   declared in `apps/paperclip/configmap.yaml`, and on every boot the server persists
+   `executionMode=kubernetes` and idempotently ensures a configured environment per company
+   (`services/execution-policy-bootstrap.ts:71-131`). Two consequences are deliberate: local
+   subprocess runs are **denied** (an agent can never quietly fall back to running inside the app
+   pod), and therefore the instance **fails closed** — until the plugin is installed, every run
+   fails instead of silently executing somewhere else.
+2. **Two names for the model key.** In-pod adapters accept `ANTHROPIC_AUTH_TOKEN` (Bearer) or
+   `ANTHROPIC_API_KEY` (`x-api-key`), but the sandbox plugin forwards only
+   `ANTHROPIC_API_KEY`/`OPENAI_API_KEY`/`GOOGLE_API_KEY`/`GEMINI_API_KEY`/`OPENROUTER_API_KEY` from
+   the server env into each run's Secret (`services/plugin-loader.ts:99-105`). The OmniRoute key is
+   therefore stored under both names; a sandbox run with only the auth-token name starts with no
+   model credential. Both names are verified against this cluster's OmniRoute (2026-11-03):
+   `POST /v1/messages` answers 200 with `Authorization: Bearer` **and** with `x-api-key`, so the two
+   execution paths authenticate as they are — the doubt came from probing `/v1/models`, the
+   OpenAI-style catalog, which is Bearer-only. `TRUST_PROXY=1` (one hop: Traefik) is set for the same
+   class of reason — without it every request looks like the ingress pod, and the per-IP limiter and
+   audit trail collapse.
+3. **Cluster-scoped RBAC on a pod that also holds a GitHub token** (`apps/paperclip/rbac.yaml`). The
+   plugin creates a namespace per company and a Sandbox CR per run, so the server needs cluster-wide
+   create/get/delete on namespaces and secrets. The grant is enumerated (no `*` verbs, no `*`
+   resources) but the honest blast radius is "secrets in any namespace" — Kubernetes RBAC cannot say
+   "only the namespaces you created".
+4. **`paperclip-*` namespaces are undeclared by construction** — they are derived from company slugs
+   in paperclip's database. `scripts/ns-audit.sh` therefore carries a documented PREFIX exemption
+   (ADR-0016's rule preserved: an exception with a reason, everything outside the prefix still
+   reported), and the tenant pods' egress is deliberately unrestricted
+   (`egressMode: cilium` with `egressAllowCidrs: ["0.0.0.0/0"]`), because agent work needs GitHub, npm
+   and the model gateway and this is a trusted homelab.
+
+## Rejected
+
+- **`local_trusted` + loopback-proxy sidecar** (above): inverts trust, needs a container that exists
+  only to defeat a validation, and makes Authelia the sole gate on an operator console.
+- **`authenticated` + forward auth (`gated`)**: two logins per session for no added boundary over the
+  Edge Gate + app login already in place.
+- **`edge: native`** (app login only, no Edge Gate): nothing would filter the public internet before a
+  hostname whose pod holds a GitHub push token.
+- **agent-sandbox `v1.0.9` with the plugin's `job` backend**: current CRD, but one-shot Jobs cannot do
+  multi-command exec, so paperclip's adapter-install path — the thing that makes an agent run work —
+  is documented as unsupported.
+- **A derived image with the sandbox plugin baked in**: fully declarative, but this repo would own an
+  image build pipeline it has no other use for.

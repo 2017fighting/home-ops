@@ -120,6 +120,11 @@ data:
             - 'bark.example.com'
             - 'hapi.example.com'
             - 'remote-agent.example.com'
+            # `sso` — paperclip runs better-auth's own login on this hostname, and
+            # the same origin serves the agent bridge + SPA XHR that a forward-auth
+            # prompt would break. Without this bypass the entrypoint gates it and
+            # better-auth's login never runs (ADR-0021).
+            - 'paperclip.example.com'
           policy: 'bypass'
 
         # Every explicit `domain:` below names an object the cluster actually serves,

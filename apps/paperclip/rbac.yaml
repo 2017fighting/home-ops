@@ -1,0 +1,111 @@
+---
+# ServiceAccount the pid runs as, plus the ONE cluster-scoped grant this app has.
+#
+# WHY THIS EXISTS AT ALL: Paperclip's Kubernetes sandbox provider
+# (@paperclipai/plugin-kubernetes, installed post-boot — ADR-0021) does its own
+# tenancy. For each company that runs an agent it creates the namespace
+# `paperclip-<slug>` holding a tenant ServiceAccount, a Role (get pods, get logs
+# only), a RoleBinding, a ResourceQuota, a LimitRange and a deny-all
+# NetworkPolicy; per run it then creates a `Sandbox` CR
+# (agents.x-k8s.io/v1alpha1) in that namespace, which the agent-sandbox
+# controller turns into a pod, and it execs into that pod. All of that is driven
+# from inside this Deployment's pod, so the pod's identity needs to be allowed to
+# do it (tenant-orchestrator.ts:62-268, sandbox-cr-orchestrator.ts:102,
+# pod-exec.ts:83).
+#
+# WHAT IS ABSENT IS AS LOAD-BEARING AS WHAT IS PRESENT (remote-agent's rbac.yaml
+# makes the same argument at namespace scope). Every grant below was read off the
+# plugin source, verb by verb, and NOTHING beyond it is granted:
+#   - no `*` verbs and no `*` resources — a future code path that tries something
+#     new fails loudly with 403 instead of quietly inheriting cluster authority.
+#   - `namespaces`: get + create only. DELETING a tenant namespace is not something
+#     the plugin does today (company deletion does not cascade), so the verb is
+#     withheld: a pod that can delete namespaces can delete ANY namespace.
+#   - `secrets`: create + delete only — the per-run Secret is written once and
+#     removed with the lease; no update/patch path exists (secret-manager.ts).
+#   - `pods`: get/list/delete, `pods/log`: get, `pods/exec`: create. No `watch`:
+#     the plugin polls a pod it named itself.
+#   - no deployments/statefulsets/daemonsets: the plugin never creates workloads,
+#     only Sandbox CRs and (in its `job` fallback) Jobs.
+#   - no persistentvolumes, no storage: agent workspaces are emptyDir inside the
+#     pod template; nothing here handles PVCs.
+#
+# THE HONEST BLAST RADIUS is still larger than this file looks: `secrets`
+# create/delete is cluster-scoped in effect because Kubernetes RBAC cannot say
+# "only the namespaces you created", and this pod also holds a GitHub push token.
+# That trade is recorded in ADR-0021; narrowing it would mean giving the plugin a
+# per-run credential instead of a pod identity, which upstream does not support
+# today.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: paperclip
+  namespace: paperclip
+automountServiceAccountToken: true
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: paperclip-sandbox
+rules:
+  # Tenant namespaces: created on first dispatch, reused afterwards. NO delete.
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    verbs: ["create", "get"]
+  # Per-namespace tenancy objects (tenant-orchestrator.ts).
+  - apiGroups: [""]
+    resources: ["serviceaccounts", "resourcequotas", "limitranges"]
+    verbs: ["create", "get"]
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["roles", "rolebindings"]
+    verbs: ["create", "get"]
+  # Baseline deny-all + per-run egress grants (network-policy.ts) and the Cilium
+  # variant used here — `egressMode: cilium` writes CiliumNetworkPolicy instead
+  # (cilium-network-policy.ts, scoped-network-egress.ts).
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["networkpolicies"]
+    verbs: ["create", "get"]
+  - apiGroups: ["cilium.io"]
+    resources: ["ciliumnetworkpolicies"]
+    verbs: ["create", "get"]
+  # The Sandbox CR and the pod behind it: create/release the CR, find the pod the
+  # controller made, exec the command stream into it, read its log tail.
+  - apiGroups: ["agents.x-k8s.io"]
+    resources: ["sandboxes"]
+    verbs: ["create", "get", "delete"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "delete"]
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["pods/exec"]
+    verbs: ["create"]
+  # Per-run bootstrap Secret (token + adapter keys): written once, deleted with the
+  # lease — there is no update path.
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["create", "delete"]
+  # `job` backend fallback only — unreachable while the environment declares
+  # backend: sandbox-cr, kept because that value now lives in a ConfigMap and a
+  # silent 403 here would look like a plugin bug.
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["create", "get", "delete"]
+  - apiGroups: ["batch"]
+    resources: ["jobs/status"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: paperclip-sandbox
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: paperclip-sandbox
+subjects:
+  - kind: ServiceAccount
+    name: paperclip
+    namespace: paperclip

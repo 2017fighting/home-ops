@@ -159,3 +159,7 @@ spec:
         login: true
         passwordSecret:
           name: qui-role-password
+      - name: paperclip
+        login: true
+        passwordSecret:
+          name: paperclip-role-password

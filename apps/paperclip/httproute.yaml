@@ -1,0 +1,25 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/gateway.networking.k8s.io/httproute_v1.json
+# Web UI + API for Paperclip. `edge: sso` (App Registry row): Cloudflare's Edge
+# Gate in front, better-auth's own login behind — no forward-auth, because the
+# same hostname serves the SPA's XHR and the agent bridge, neither of which can
+# answer a browser gate mid-request (same reasoning as omniroute's /v1).
+# Deliberately carries NO parentRefs: the edge identity is applied by the App
+# Registry template's spec.patches (CONTEXT.md "Edge ParentRef") and a
+# hand-written list would be silently overwritten.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: paperclip
+  namespace: paperclip
+spec:
+  hostnames:
+    - paperclip.example.com
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /
+      backendRefs:
+        - name: paperclip # single-service release => Service is exactly <releaseName>
+          port: 3100

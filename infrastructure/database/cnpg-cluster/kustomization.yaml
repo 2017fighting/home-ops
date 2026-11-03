@@ -40,3 +40,5 @@ resources:
   - pg-peerbanhelper.yaml
   - role-password-qui.sops.yaml
   - pg-qui.yaml
+  - role-password-paperclip.sops.yaml
+  - pg-paperclip.yaml
