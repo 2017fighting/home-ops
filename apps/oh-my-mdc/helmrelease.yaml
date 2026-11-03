@@ -28,16 +28,15 @@
 #     is what would silently break hardlink ownership.
 #   · fsGroup 1500 + OnRootMismatch is what makes the NFS mount writable at all.
 # /tmp is a transient emptyDir: M-Team serves .torrent FILES (not magnets), and
-# readOnlyRootFilesystem leaves /tmp as the only writable path (spec §10). The
-# consequence is NOT free, so read it before calling this harmless: the version
-# row stores the .torrent's PATH (internal/poll/torrents.go), the round that adds
-# it stores an unreadable path if the pod restarted in between, and FromPayload
-# then fails on every subsequent round — pending forever, one alert event per
-# poll interval, and (because each round ends in an error) the poll loop's
-# last_success freezes, so MdcLoopStalled fires 40m later and cannot self-clear.
-# Recovery for such a version is manual: delete its row, then let poll
-# re-candidate it as a fresh version. Spec §5.2 accepts the transient bytes; the
-# re-fetch-on-missing-payload fix is tracked upstream in the oh-my-mdc repo.
+# readOnlyRootFilesystem leaves /tmp as the only writable path (spec §10). Since
+# 0.1.1 that transience has a defined answer (spec §5.2, #36): a version whose
+# backup path no longer resolves re-fetches the .torrent from M-Team ONCE, by
+# number, and accepts it only if the infohash matches the row — a permanent miss
+# (torrent gone upstream, M-Team disabled, credential rejected) becomes
+# failed(downloading, reason) in the needs-human area instead of a poll loop that
+# errors every round, and a transient miss keeps add_pending for the next round.
+# 0.1.0 (this app's first release) retried the unreadable path forever and needed
+# a manual row delete — do not pin back below 0.1.1 without re-reading that.
 #
 # The wizard is configured ONCE, then never touched again (spec §8.1). The two
 # paths this mount serves, in the cluster's terms:
@@ -123,7 +122,7 @@ spec:
           app:
             image:
               repository: ghcr.io/2017fighting/oh-my-mdc
-              tag: "0.1.0" # release v0.1.0 (2026-11-03); exact, no floating tag
+              tag: "0.1.1" # release v0.1.1 — #36: refetch a missing private-torrent backup
               pullPolicy: IfNotPresent
             securityContext: # restricted PodSecurity
               allowPrivilegeEscalation: false
