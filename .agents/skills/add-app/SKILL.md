@@ -16,7 +16,8 @@ Our model differs from upstream bjw-s in three deliberate ways: we register apps
 | `apps/moviepilot` | envFrom both ConfigMap + SOPS secret, media persistence, multi-app `dependsOn`, glance dashboard annotations |
 | `apps/jellyfin` | GPU profile (`profile: gpu` on its registry row — not a component), CNPG via Role-Password Mirror (no SOPS), multi-PVC + shared media mount |
 | `apps/vaultwarden` | URL-style DB: mirror env + `$(VAR)`-composed `DATABASE_URL`, stateful PVC |
-| `apps/mdcng` | Edge SSO: a row in `clusters/home/edge-sso.yaml` + the route's extensionRef filter (no `namespace:`, no component — lint rejects both) |
+| `apps/lanraragi` | `edge: gated` — the registry row's `edge` field IS the whole auth wiring; the route carries nothing |
+| `apps/outline` | `edge: sso` — the app is an Authelia OIDC client and logs in itself; the route still carries nothing |
 
 ## Step 1: Gather details
 
@@ -24,7 +25,7 @@ Ask the user (AskUserQuestion) for anything not already given:
 
 1. **App name** — becomes the namespace, release name, service name, and `<app>.example.com`.
 2. **Image** repository + tag — pull the current tag from upstream's release page; **do not copy a tag from memory**.
-3. **Port** the app listens on, and the **hostname** (→ HTTPRoute). Whether it needs SSO (→ CONTEXT.md "Edge SSO"; TWO pieces: a row in `clusters/home/edge-sso.yaml` + the route filter — copy `apps/mdcng`).
+3. **Port** the app listens on, and the **hostname** (→ HTTPRoute). Whether a human signs in and how far it gets — the registry row's `edge:` class (CONTEXT.md "Gate Class"): `gated` (Edge Gate + forward-auth, for an app with no SSO of its own), `sso` (Edge Gate only — the app is an Authelia OIDC client), `native`/`machine` (neither, and say why). One field, nothing on the route.
 4. **Workload Profile** — `proxy` (default, most apps, egress via the router tunnel), `gpu` (Tesla P4 on cp-1; jellyfin/immich), or `no-proxy` (direct internet, MAC-filtered; hath/qbittorrent). See `CONTEXT.md` → Workload Profile. Expressed as the `profile` field on the App Registry row (Step 3); the template renders the `<app>-workload-profile` ConfigMap and the helmrelease template below consumes it via `valuesFrom` — do **not** put nodeSelector/tolerations inline in the HelmRelease.
 5. **State** — does it store data? Which volumes, sizes, and storageClass (`truenas-nfs-retain` for per-app state; a hardlink-substrate registry row — `clusters/home/hardlink-substrate.yaml` — for the shared media mount).
 6. **Database** — CNPG postgres? Then FOUR pieces, none of them app-local: (a) a `Database` CR in `infrastructure/database/cnpg-cluster/` (see the moviepilot/openlist migration memories); (b) a `role-password-<app>.sops.yaml` in the same dir — type `kubernetes.io/basic-auth`, `stringData: username/password`, label `cnpg.io/reload: "true"`, plus the three reflector annotations with `reflection-auto-namespaces: "^<app>$"` (CONTEXT.md "Role-Password Mirror"); (c) registry deps `infra-database-cluster` AND `reflector`; (d) a role row in `spec.managed.roles` in `infrastructure/database/cnpg-cluster/cluster.yaml` (`name: <app>`, `login: true`, `passwordSecret.name: <app>-role-password`) — the Database CR does NOT create its owner role; cnpg creates/syncs it from that row (hot-applied, no pod restart). Omitting (d) fails the Database CR with `role "<app>" does not exist` (multica first deploy). The DB password NEVER goes into `<app>-secret.sops.yaml` — the app reads the mirror via env `secretKeyRef` (name `<app>-role-password`, key `password`; URL-style apps compose `DATABASE_URL` with `$(VAR)` expansion instead).
@@ -276,7 +277,7 @@ spec:
 
 **No `parentRefs` here** — the edge identity (Gateway `traefik` in `networking`, listener `websecure`) is applied by the App Registry template's `spec.patches` (CONTEXT.md "Edge ParentRef"), so the route file carries hostnames/rules/filters only. Do NOT add a `parentRefs` block and do NOT add a component: the template patch owns `spec.parentRefs` wholesale (no merge key) and would silently overwrite a hand-written list — lint rejects both.
 
-For **Edge SSO** (CONTEXT.md), copy `apps/mdcng` — cross-namespace Middleware refs do NOT work (Traefik #11126), so each SSO namespace carries a local `authelia-forward-auth` Middleware, rendered from a membership row. TWO pieces: (1) one row in `clusters/home/edge-sso.yaml` (`- name: <app>`, alphabetical), (2) the route's `extensionRef` filter (`apps/mdcng/httproute.yaml:18-22`). Nothing in the app's kustomization changes — no `namespace:`, no component (the retired component distribution needed both; the ResourceSet needs neither). Row removal runbook: drop the row AND the filter, then `kubectl -n <app> delete middleware authelia-forward-auth` (prune-disabled marker blocks GC).
+For **authentication** (CONTEXT.md "Gate Class"), the row's `edge:` field and nothing else. Forward Auth is attached to the `websecure` **entrypoint** (`infrastructure/traefik/values.yaml`), so a `gated` app needs no per-app Middleware and no `extensionRef` filter on the route — what makes it gated is the ABSENCE of a bypass rule in `apps/authelia/configmap.yaml`, whose `access_control` is the cluster's one policy table. `sso` means the app is an Authelia OIDC client and carries the OIDC env/secret in its own HelmRelease (mirror `apps/outline`). The Cloudflare side is derived from the same rows by Terraform, and `scripts/lint.py` asserts the two agree — a row that loses its `native`/`machine` marking becomes an app nobody can reach.
 
 ### configmap.yaml (only if non-secret env)
 
@@ -333,6 +334,7 @@ Add ONE input row to `spec.inputs` in `clusters/home/app-registry.yaml` (alphabe
 - name: <app>
   path: apps/<app>
   profile: <proxy|no-proxy|gpu> # Workload Profile — universal attribute, explicit on every row
+  edge: <gated|sso|native|machine> # Gate Class — REQUIRED when the app has an HTTPRoute, ignored otherwise
   deps:
     - name: traefik
 ```
@@ -344,7 +346,7 @@ Add ONE input row to `spec.inputs` in `clusters/home/app-registry.yaml` (alphabe
 | an HTTPRoute (ingress)          | `traefik`                                         |
 | CNPG postgres (a `Database` CR) | `infra-database-cluster` **and** `reflector`      |
 | the shared media PV             | `storage`                                         |
-| SSO via authelia forward-auth   | `authelia`                                        |
+| session/auth at runtime (`gated` or `sso`) | `authelia`                   |
 | GPU                             | `gpu-operator`                                    |
 | another app's API               | that app (e.g. `jellyfin`, `qbittorrent-private`) |
 
@@ -382,8 +384,8 @@ Show the user the created files and the registry row, and get confirmation befor
 - **Missing `releaseName: <app>`** — the service name is derived from it, and the route's `backendRef.name` must match. app-template names the service exactly `<releaseName>` when the release declares ONE service, and `<releaseName>-<key>` when it declares more than one (verified against the live cluster; `enabled: false` keys do not count). So `releaseName: qui` gives a single service `qui`, while gitea's two are `gitea-main` + `gitea-ssh` — do not assume a `-main` suffix.
 - **Leaving a manifest in the app dir that should NOT apply** — the dir is a PLAIN build root, so autodetection applies every `*.yaml` that parses as a manifest. There is no opt-out: `# hand-applied:` means "do not apply", which a plain root cannot honour, and lint now REJECTS the marker in an app dir. A one-time or hand-run manifest (a data-copy Job, a migration) belongs OUTSIDE the app dir — put it in the infrastructure tree as its own kustomization root (where the marker still works) or run it and delete it. A `*.yaml` that is not a manifest is worse than useless here: Flux silently DROPS it, so it looks applied and is not.
 - **Putting pod-security labels anywhere but the row's `extraNsLabels`** — the registry template renders the namespace, so labels set elsewhere (or nowhere) drift; only `extraNsLabels` lands on it.
-- **Adding `namespace:` to kustomization.yaml** — nothing needs it since Edge SSO became ResourceSet rows (2026-08-31); the namespace transformer rewrites the encrypted metadata block pre-decryption (2026-08-21).
-- **Adding the route's SSO filter without an edge-sso row** — no Middleware gets rendered into the namespace; the filter 404s the whole route.
+- **Declaring a namespace yourself** — the registry template renders one per row, so a hand-written `apps/<app>/namespace.yaml` is a second declaration and lint rejects it.
+- **Setting `edge:` by copy-paste** — `gated` promises the app has no login of its own (forward-auth is the gate), `sso` promises it IS an Authelia OIDC client (mirror `apps/outline`), and `native`/`machine` remove both gates and owe a reason. The wrong class is a gate in front of an app that logs in itself, or a browser app nobody can reach.
 - **Copying the image tag from this skill** — pull it from upstream's release page. (No chart version to copy: `chartRef` + the one shared OCIRepository pin it fleet-wide.)
 - **Missing the `valuesFrom` ConfigMap ref** — scheduling silently vanishes (the pod schedules anywhere). The helmrelease must keep `valuesFrom: <app>-workload-profile`; lint catches it.
 - **Guessing SOPS/env field names** — a wrong key renders empty with no error. Get exact names from upstream or leave `<FIXME: field name>` placeholders and flag them.
