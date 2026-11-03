@@ -73,17 +73,12 @@ data:
   # parses these and (a) persists `executionMode=kubernetes` into instance settings
   # and (b) idempotently ensures a configured Kubernetes environment per company
   # (services/execution-policy-bootstrap.ts:71-131). Two consequences, both
-  # intended:
-  #   * local subprocess runs are DENIED — the per-run heartbeat guard enforces the
-  #     persisted mode, so an agent can never quietly fall back to running inside
-  #     this pod. Until the sandbox plugin is installed every run fails instead
-  #     (ADR-0021 states the install step and why it cannot live in git).
-  #   * the two matching steps are MANDATORY: the plugin must be installed, or the
-  #     `environment` rows these vars create point at a driver nothing provides.
+  # intended: local subprocess runs are DENIED (an agent can never quietly fall
+  # back to running inside this pod), and the instance FAILS CLOSED until the
+  # Kubernetes Sandbox plugin is installed.
   # Egress: cilium mode with one CIDR entry and NO FQDN list — agent pods may reach
   # GitHub, npm and the model gateway; the DNS-proxy FQDN machinery stays unused
-  # (with both lists empty the policy would be DNS + server:3100 only, i.e. no
-  # model calls and no clone).
+  # (with both lists empty the policy would be DNS + server:3100 only).
   PAPERCLIP_EXECUTION_MODE: kubernetes
   PAPERCLIP_K8S_IN_CLUSTER: "true"
   PAPERCLIP_K8S_BACKEND: sandbox-cr
@@ -91,17 +86,26 @@ data:
   PAPERCLIP_K8S_EGRESS_ALLOW_CIDRS: 0.0.0.0/0
   PAPERCLIP_K8S_NAMESPACE_PREFIX: paperclip-
   PAPERCLIP_K8S_ADAPTER_TYPE: claude_local
-  # THE ADAPTER REGISTRY — why sandbox runs get a base URL at all. The plugin
-  # forwards only these keys from this process env into each run's Secret, and it
-  # NEVER forwards a base URL: without `defaultEnv` below, Claude Code inside a
-  # sandbox pod falls back to api.anthropic.com. (`defaultEnv` supplies the
-  # ENDPOINT; the CREDENTIAL comes from an AI connection — the run runtime clears
-  # every AI auth env key and injects the connected credential, see ADR-0021 §2.
-  # The gateway connection is created in Company Settings → Connections → Add
-  # connection → "Custom gateway", which the onboarding wizard does not offer.) Declaring a registry is authoritative (replace semantics) —
-  # an entry MUST carry runtimeImage, and only declared adapters are offered for
-  # selection. Model ids are OmniRoute's, not Anthropic's: `auto/best-coding` is a
-  # router combo (measured working through /v1/messages), and an agent that picks
-  # its own model overrides ANTHROPIC_MODEL.
+  # THE ADAPTER REGISTRY — which harnesses the picker offers, and the endpoint each
+  # one talks to. Declaring a registry is AUTHORITATIVE (replace semantics): only
+  # these three are selectable, and every entry MUST carry runtimeImage.
+  #
+  # IMAGE TAGS: the plugin's built-in defaults say `:v1`, and `v1` does not exist —
+  # ghcr answers 404 for all five agent-runtime images (checked 2026-11-03).
+  # Upstream publishes only `git-<sha>` (newest 2026-08-21) plus signature tags, so
+  # these pins are that tag. Renovate cannot see a tag inside a ConfigMap string:
+  # re-check `gh api /orgs/paperclipai/packages/container/agent-runtime-claude/versions`
+  # when a run fails on image pull.
+  #
+  # ENDPOINTS: `defaultEnv` supplies each harness's base URL (the plugin never
+  # forwards one). The CREDENTIAL comes from an AI connection — the run runtime
+  # clears AI auth env keys and injects the connected credential (ADR-0021 §2).
+  #
+  # PI differs from the other two: it has NO base-url env var and resolves models
+  # from models.json, so PAPERCLIP_PI_PROVIDERS (a JSON object in that file's
+  # `providers` shape) is what points it at the gateway. `{env:VAR}` is expanded
+  # server-side from this process env, which keeps the key in paperclip-secret
+  # instead of git. A pi agent's model is `omniroute/<id>` — provider name plus one
+  # of the enumerated ids, matched exactly (pi-local/runtime-config.ts:92-160).
   PAPERCLIP_ADAPTERS: >-
-    [{"adapterType":"claude_local","runtimeImage":"ghcr.io/paperclipai/agent-runtime-claude:v1","envKeys":["ANTHROPIC_API_KEY","ANTHROPIC_AUTH_TOKEN"],"allowFqdns":["api.anthropic.com"],"probeCommand":["claude","--version"],"defaultEnv":{"ANTHROPIC_BASE_URL":"http://omniroute.omniroute.svc.cluster.local:20128","ANTHROPIC_MODEL":"auto/best-coding"}}, {"adapterType":"codex_local","runtimeImage":"ghcr.io/paperclipai/agent-runtime-codex:v1","envKeys":["OPENAI_API_KEY"],"allowFqdns":["api.openai.com"],"probeCommand":["codex","--version"],"defaultEnv":{"OPENAI_BASE_URL":"http://omniroute.omniroute.svc.cluster.local:20128/v1"}}]
+    [{"adapterType":"claude_local","runtimeImage":"ghcr.io/paperclipai/agent-runtime-claude:git-38d8f371722b315d2fb3bbaa512518742e33ce2f","envKeys":["ANTHROPIC_API_KEY","ANTHROPIC_AUTH_TOKEN"],"allowFqdns":["api.anthropic.com"],"probeCommand":["claude","--version"],"defaultEnv":{"ANTHROPIC_BASE_URL":"http://omniroute.omniroute.svc.cluster.local:20128","ANTHROPIC_MODEL":"auto/best-coding"}}, {"adapterType":"codex_local","runtimeImage":"ghcr.io/paperclipai/agent-runtime-codex:git-38d8f371722b315d2fb3bbaa512518742e33ce2f","envKeys":["OPENAI_API_KEY"],"allowFqdns":["api.openai.com"],"probeCommand":["codex","--version"],"defaultEnv":{"OPENAI_BASE_URL":"http://omniroute.omniroute.svc.cluster.local:20128/v1"}}, {"adapterType":"pi_local","runtimeImage":"ghcr.io/paperclipai/agent-runtime-pi:git-38d8f371722b315d2fb3bbaa512518742e33ce2f","envKeys":["ANTHROPIC_API_KEY"],"allowFqdns":["api.anthropic.com"],"probeCommand":["pi","--version"],"defaultEnv":{"ANTHROPIC_BASE_URL":"http://omniroute.omniroute.svc.cluster.local:20128","PAPERCLIP_PI_PROVIDERS":"{\"omniroute\":{\"baseUrl\":\"http://omniroute.omniroute.svc.cluster.local:20128\",\"apiKey\":\"{env:OMNIROUTE_API_KEY}\",\"api\":\"anthropic-messages\",\"models\":[{\"id\":\"default\",\"name\":\"OmniRoute default\",\"reasoning\":false,\"input\":[\"text\"],\"cost\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0},\"contextWindow\":200000,\"maxTokens\":32000},{\"id\":\"auto/best-coding\",\"name\":\"auto/best-coding\",\"reasoning\":false,\"input\":[\"text\"],\"cost\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0},\"contextWindow\":200000,\"maxTokens\":32000},{\"id\":\"auto/best-reasoning\",\"name\":\"auto/best-reasoning\",\"reasoning\":false,\"input\":[\"text\"],\"cost\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0},\"contextWindow\":200000,\"maxTokens\":32000}]}}"}}]
