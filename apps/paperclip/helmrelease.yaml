@@ -185,7 +185,20 @@ spec:
       data:
         type: persistentVolumeClaim
         accessMode: ReadWriteOnce
-        storageClass: truenas-nfs-retain
+        # iSCSI (block), NOT truenas-nfs-retain — this is the one app here that
+        # cannot live on the NFS class. Every NFS export from the driver is mounted
+        # with `mapall_user: root, mapall_group: wheel` (read off
+        # `sharing.nfs.query` 2026-11-03), so every write appears owned by uid 0
+        # whatever the writer's uid: a directory created by the app as 1000 shows
+        # up as `0:1000` (fsGroup supplies the group, never the owner). Paperclip
+        # asserts OWNERSHIP, not writability, before it will boot — "Decision
+        # signing secrets directory at /paperclip/instances/default/secrets must be
+        # owned by the Paperclip process user" (services/decision-signing.ts:18) —
+        # so on NFS it crash-loops forever, and no chown can fix it because the
+        # mapping happens on the NAS. iSCSI volumes are real filesystems, so
+        # uid 1000 stays uid 1000. `retain` matches every other stateful app here;
+        # snapshot support is the same VolumeSnapshotClass CNPG uses (ADR-0013).
+        storageClass: truenas-iscsi-retain
         size: 10Gi
         globalMounts:
           - path: /paperclip
