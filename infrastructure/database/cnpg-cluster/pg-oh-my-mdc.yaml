@@ -1,0 +1,28 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/postgresql.cnpg.io/database_v1.json
+# oh-my-mdc's database. The OWNER ROLE is not created here — it comes from the
+# `managed.roles` row in cluster.yaml (name: oh-my-mdc), which is why all four
+# legs of lint check 3 must move together: Database CR + role-password source +
+# the registry's DB deps (infra-database-cluster, reflector) + that role row.
+# Omitting the role row fails this CR in-cluster with
+# `role "oh-my-mdc" does not exist` on first apply.
+#
+# Role and database are both `oh-my-mdc` — the hyphenated app name, NOT the
+# spec sketch `oh_my_mdc`. Reason: the role's password Secret must be named
+# `<role>-role-password` (CONTEXT.md Role-Password Mirror) and a Kubernetes
+# object name cannot carry an underscore (DNS-1123), so the role name has to
+# follow the object name. The hyphen is harmless in Postgres: cnpg quotes
+# identifiers when it creates the role/database (pgx.Identifier.Sanitize), and
+# the connection startup packet carries the role name verbatim, so neither the
+# DDL nor the app's DSN needs quoting.
+apiVersion: postgresql.cnpg.io/v1
+kind: Database
+metadata:
+  name: pg-oh-my-mdc
+  namespace: database
+spec:
+  name: "oh-my-mdc"
+  owner: "oh-my-mdc"
+  cluster:
+    name: pg-cluster
+  databaseReclaimPolicy: delete

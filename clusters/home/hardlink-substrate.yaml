@@ -50,6 +50,7 @@ spec:
     - name: mdcng
     - name: moviepilot
     - name: neokikoeru
+    - name: oh-my-mdc # hardlinks completed downloads into the Jellyfin library — same filesystem required
     - name: qbittorrent-private
     - name: qui # orphaned-project scan stats torrent files on disk — needs qbittorrent-private's view
   resources:

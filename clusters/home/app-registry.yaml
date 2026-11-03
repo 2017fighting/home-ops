@@ -231,6 +231,20 @@ spec:
       edge: gated
       deps:
         - name: traefik
+    - name: oh-my-mdc
+      path: apps/oh-my-mdc
+      # DMM is reached through the router's mihomo Japan egress; a no-proxy node
+      # gets the geo-blocked variant (spec §10).
+      profile: proxy
+      edge: gated
+      deps:
+        - name: traefik
+        - name: authelia # forward-auth policy table = the gate this hostname relies on
+        - name: storage # apply ordering for the media PV/PVC the substrate row renders
+        - name: infra-database-cluster # pg-cluster + the pg-oh-my-mdc Database CR
+        - name: reflector # mirror of oh-my-mdc-role-password into this namespace
+        - name: qbittorrent-private # poll adds releases to it; its autorun hook calls back here
+        - name: jellyfin # side effects refresh its library after filing
     - name: omniroute
       path: apps/omniroute
       profile: proxy

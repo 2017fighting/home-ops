@@ -1,0 +1,29 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/operator.victoriametrics.com/vmpodscrape_v1beta1.json
+# Scrapes oh-my-mdc's /metrics — the four families spec §9 fixes (loop
+# last-success, loop iterations, upstream requests by result, stuck side
+# effects). The first and third are what the VMRule beside this file alerts on;
+# without a scrape target both rules are silently dead, so this file is not
+# optional dressing.
+#
+# The pod's container port must be named (`http`, declared in the HelmRelease):
+# the scrape pool targets it BY NAME, and app-template does not derive container
+# ports from the Service — without it the pool finds 0 targets and nothing says
+# so (smtp-relay / javdb-rss precedent).
+#
+# No Service scrape: vmagent has selectAllByDefault and picks this up directly.
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMPodScrape
+metadata:
+  name: oh-my-mdc
+  namespace: oh-my-mdc
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: oh-my-mdc
+      app.kubernetes.io/instance: oh-my-mdc
+  podMetricsEndpoints:
+    - port: http
+      path: /metrics
+      interval: 30s
+      scrapeTimeout: 10s

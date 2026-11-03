@@ -1,0 +1,45 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/gateway.networking.k8s.io/httproute_v1.json
+# The human surface: the wizard, the dashboard and the REST API under
+# https://mdc.example.com. `edge: gated` (App Registry row) — the service has no
+# authentication of its own and this page is where credentials are entered and
+# retries are pressed, so the Entrypoint forward-auth IS the gate.
+#
+# ⚠️ NO bypass entry in apps/authelia/configmap.yaml, and that is the whole
+# point: since ADR-0020 every router on websecure is challenged, and a `gated`
+# app opts IN by *not* appearing in that list. The spec's "add an access_control
+# entry" step predates the retirement of the per-name allowlist — what remains
+# is the assertion: scripts/lint.py check 4b keeps the bypass list equal to the
+# native/machine rows, so putting this hostname there would fail the lint.
+#
+# The machine consumer does not come through here: qBittorrent's autorun hook
+# posts to http://oh-my-mdc.oh-my-mdc.svc:8080/api/hooks/qbt?ih=… (the ClusterIP
+# name) — a hostname would be challenged and redirected by forward-auth, which
+# qbt reads as a failed callback.
+#
+# No parentRefs: the edge identity is applied by the app-registry template's
+# HTTPRoute patch (CONTEXT.md "Edge ParentRef"), and a hand-written list would be
+# silently overwritten.
+#
+# One step is OUTSIDE Flux and therefore not done by this commit: the Edge Gate
+# derives one Cloudflare Access application per `gated`/`sso` route hostname, so
+# `mdc.example.com` gets its Access application on the next
+# `mise run tf-cloudflare-apply` (the root is deliberately not self-healed —
+# terraform/cloudflare/README.md). Until then the name answers behind
+# forward-auth only.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: oh-my-mdc
+  namespace: oh-my-mdc
+spec:
+  hostnames:
+    - mdc.example.com
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /
+      backendRefs:
+        - name: oh-my-mdc # single-service release → the Service is exactly <releaseName>
+          port: 8080

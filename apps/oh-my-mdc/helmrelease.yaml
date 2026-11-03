@@ -1,0 +1,221 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/bjw-s-labs/helm-charts/main/charts/other/app-template/schemas/helmrelease-helm-v2.schema.json
+# oh-my-mdc — the JAV metadata scraper (oh-my-mdc repo, spec docs/spec.md as of
+# release tag v0.1.0): ONE Go binary with an embedded frontend plus Postgres,
+# owning three loops (poll / reconcile / sidefx) and a wizard for six
+# integrations.
+#
+# TWO SURFACES, deliberately different (the javdb-rss split):
+#   · humans   → https://mdc.example.com, `edge: gated` (App Registry row). The
+#                service ships NO authentication of its own (spec §8.4), and the
+#                page exposes every configured credential in masked form plus
+#                retry/force buttons, so the Entrypoint forward-auth is the gate.
+#   · machines → http://oh-my-mdc.oh-my-mdc.svc:8080 — qBittorrent's autorun hook
+#                (`GET /api/hooks/qbt?ih=…`, the `webhook_base_url` the wizard
+#                asks for) posts here. It never crosses the edge, which is why
+#                forward-auth can cover the whole hostname without breaking it.
+#
+# STORAGE — exactly ONE volume, and it is the shared one: the Hardlink Substrate
+# media PVC (membership row in clusters/home/hardlink-substrate.yaml) at /media.
+# Filing hardlinks {download_root}/{…} → {media_root}/{番号}/, and a hardlink
+# cannot cross a filesystem, so this app must co-mount the substrate: no app
+# PVC, no copy fallback (spec §7.2 — EXDEV is a task failure, never a silent
+# copy). The UID/GID pair is load-bearing for the same reason — on BOTH sides:
+#   · runAsUser 1000 / runAsGroup 1500 are qBittorrent's PUID/PGID and the owner
+#     of the media tree, so the hardlinks this process creates stay readable to
+#     qbt and Jellyfin. The image's own USER is 10001 (Dockerfile:87) and is
+#     deliberately overridden — do NOT "fix" this to match the image uid; that
+#     is what would silently break hardlink ownership.
+#   · fsGroup 1500 + OnRootMismatch is what makes the NFS mount writable at all.
+# /tmp is a transient emptyDir: M-Team serves .torrent FILES (not magnets), and
+# readOnlyRootFilesystem leaves /tmp as the only writable path (spec §10). The
+# consequence is NOT free, so read it before calling this harmless: the version
+# row stores the .torrent's PATH (internal/poll/torrents.go), the round that adds
+# it stores an unreadable path if the pod restarted in between, and FromPayload
+# then fails on every subsequent round — pending forever, one alert event per
+# poll interval, and (because each round ends in an error) the poll loop's
+# last_success freezes, so MdcLoopStalled fires 40m later and cannot self-clear.
+# Recovery for such a version is manual: delete its row, then let poll
+# re-candidate it as a fresh version. Spec §5.2 accepts the transient bytes; the
+# re-fetch-on-missing-payload fix is tracked upstream in the oh-my-mdc repo.
+#
+# The wizard is configured ONCE, then never touched again (spec §8.1). The two
+# paths this mount serves, in the cluster's terms:
+#   qBittorrent download_root = /media/downloads/completed/av
+#   Jellyfin     media_root   = /media/jellyfin/jav
+# Both exist on the dataset and are owned 1000:1500. The in-cluster addresses the
+# same wizard asks for: http://qbittorrent.qbittorrent-private.svc:8082 (the
+# Service name is `qbittorrent`, its web UI port is 8082, not 8080) and
+# http://jellyfin.jellyfin.svc:8096. `webhook_base_url` is this Service's
+# ClusterIP name above — anything with a hostname (mdc.example.com included) would
+# meet the forward-auth and 302 the webhook.
+#
+# DATABASE — shared pg-cluster via the Role-Password Mirror (CONTEXT.md). The DSN
+# is composed IN PROCESS: config.Load() splices MDC_DB_PASSWORD into
+# MDC_DATABASE_URL, so the password arrives as an env var from the
+# reflector-mirrored Secret and no URL literal ever carries it (spec §4.3 — env
+# is bootstrap only; user settings live in Postgres and have no second path).
+#
+# IMAGE — ghcr.io/2017fighting/oh-my-mdc → Harbor `ghcr` proxy (Kyverno
+# rewrite). Exact release tag, no floating tag (spec §10: a tag push is the
+# release action; Renovate's helm-values manager turns upgrades into a one-line
+# PR, zero new configuration).
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: oh-my-mdc
+  namespace: oh-my-mdc
+spec:
+  releaseName: oh-my-mdc # single service → the Service is exactly <releaseName>
+  interval: 30m
+  # Not the 5m default: a FIRST boot runs the whole goose history against an
+  # empty CNPG database, and the release cannot go Ready before /readyz answers
+  # 200 (the startup probe below is what holds it). A 5m timeout would leave the
+  # release Stalled with `upgrade retries: 0` — the failure mode omniroute, qui
+  # and paperclip all hit.
+  timeout: 15m
+  targetNamespace: oh-my-mdc
+  chartRef: # the ONE fleet-wide source; version pinned in infrastructure/sources/app-template.yaml
+    kind: OCIRepository
+    name: app-template
+    namespace: flux-system
+  # Workload Profile — scheduling values rendered from the registry row
+  # (app-registry ResourceSet, clusters/home/app-registry.yaml). `profile: proxy`
+  # is load-bearing here: DMM is reached through the router's mihomo Japan egress
+  # and a no-proxy node would see the geo-blocked variant.
+  valuesFrom:
+    - kind: ConfigMap
+      name: oh-my-mdc-workload-profile
+      valuesKey: values.yaml
+  values:
+    defaultPodOptions:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000 # qBittorrent's PUID — see the storage note above
+        runAsGroup: 1500 # qBittorrent's PGID
+        fsGroup: 1500
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+    controllers:
+      main:
+        # ONE replica, never scaled (spec §10): the three loops are guarded by
+        # per-loop pg advisory locks precisely so a rollout overlap cannot
+        # double-dispatch, but two long-lived instances would spend their time
+        # losing the lock — lost work, not a clean no-op. Recreate, not
+        # RollingUpdate, for the same reason: the loops must never be two
+        # containers deep, not even briefly.
+        replicas: 1
+        strategy: Recreate
+        annotations:
+          reloader.stakater.com/auto: "true" # config/secret change → restart (password rotation)
+        containers:
+          app:
+            image:
+              repository: ghcr.io/2017fighting/oh-my-mdc
+              tag: "0.1.0" # release v0.1.0 (2026-11-03); exact, no floating tag
+              pullPolicy: IfNotPresent
+            securityContext: # restricted PodSecurity
+              allowPrivilegeEscalation: false
+              capabilities:
+                drop:
+                  - ALL
+              readOnlyRootFilesystem: true
+            # The DSN carries NO password: config.Load() splices MDC_DB_PASSWORD
+            # into it at startup, which is why this pair needs no kubelet $(VAR)
+            # expansion and the password never appears in a URL.
+            env:
+              - name: MDC_DB_PASSWORD
+                valueFrom:
+                  secretKeyRef:
+                    name: oh-my-mdc-role-password # reflector mirror of the database-ns source
+                    key: password
+              - name: MDC_DATABASE_URL
+                value: "postgres://oh-my-mdc@pg-cluster-rw.database.svc:5432/oh-my-mdc"
+              - name: MDC_LISTEN
+                value: ":8080"
+            ports:
+              # MUST be declared and named: both probes and the VMPodScrape
+              # target it BY NAME, and app-template does not derive container
+              # ports from the Service — without it the scrape pool finds 0
+              # targets and says nothing (smtp-relay / javdb-rss gotcha).
+              - name: http
+                containerPort: 8080
+                protocol: TCP
+            resources:
+              requests:
+                cpu: 100m
+                memory: 128Mi
+              limits:
+                memory: 512Mi
+            probes:
+              # /healthz is process-only BY DESIGN (spec §9): the DB, Jellyfin and
+              # every upstream may be down while the process is perfectly
+              # restartable — folding upstream state into liveness only buys a
+              # restart loop.
+              liveness:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /healthz
+                    port: http
+                  initialDelaySeconds: 5
+                  periodSeconds: 30
+                  timeoutSeconds: 5
+                  failureThreshold: 3
+              # /readyz pings Postgres and reports the migration result: 503
+              # `db_unavailable` (with the reason) until goose finishes, which is
+              # exactly the signal that keeps traffic out of a half-migrated pod.
+              readiness:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /readyz
+                    port: http
+                  periodSeconds: 10
+                  timeoutSeconds: 5
+                  failureThreshold: 3
+              startup:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /readyz
+                    port: http
+                  periodSeconds: 10
+                  # 12m, deliberately BELOW spec.timeout (15m): the kubelet must give
+                  # up first, so a first boot that never becomes ready leaves a
+                  # probe-killed container and a visible reason, not merely a
+                  # Stalled release.
+                  failureThreshold: 72
+    service:
+      main:
+        controller: main
+        annotations:
+          glance/name: Oh My MDC
+          glance/icon: di:sonarr
+          glance/url: https://mdc.example.com
+          glance/same-tab: "true"
+          glance/description: JavDB watchlist → qBittorrent → Jellyfin, scraped and filed.
+        ports:
+          http:
+            port: 8080
+            protocol: TCP
+    persistence:
+      media:
+        # The Hardlink Substrate PVC (one per member namespace) — never a
+        # per-app PVC: hardlinks do not cross filesystems (CONTEXT.md
+        # "Hardlink Substrate", ADR-0001).
+        type: custom
+        volumeSpec:
+          persistentVolumeClaim:
+            claimName: media
+        globalMounts:
+          - path: /media
+      tmp:
+        # .torrent bytes and nothing else; gone with the pod on purpose.
+        type: emptyDir
+        globalMounts:
+          - path: /tmp

@@ -1,0 +1,70 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/operator.victoriametrics.com/vmrule_v1beta1.json
+# The two alerts spec §9 fixes for this service — the whole alerting surface of
+# v1 (no Grafana panels, no extra rules).
+#
+# Both read series only this service produces, and neither carries absent(): if
+# the pod is gone the series are gone and the rules stop firing by themselves.
+# "The pod is gone" is owned by the pod/flux alerts, and this app redeploys with
+# Recreate, so an absent() clause here would mostly fire on its own rollouts
+# (same trade-off as apps/hath/vmrule.yaml).
+#
+# vmalert has selectAllByDefault and picks this VMRule up automatically; alerts
+# route to the `email` receiver (vmalertmanager-config.sops.yaml).
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMRule
+metadata:
+  name: oh-my-mdc
+  namespace: oh-my-mdc
+spec:
+  groups:
+    - name: oh-my-mdc
+      rules:
+        # ONE alert for three loops, not three alerts: the thresholds differ, the
+        # incident does not. The three numbers are spec §9's, fixed there and
+        # measured against the loops' default intervals (poll 15m, reconcile 5m,
+        # sidefx 1m): 40m / 15m / 10m is 2.7, 3 and 10 missed iterations — i.e.
+        # "several consecutive iterations produced no success", never "one
+        # iteration is late". `loop` tells the reader which one.
+        #
+        # The metric is last SUCCESS, not last run (spec §9): a loop that runs
+        # every interval and fails every time is exactly the case this must catch
+        # — its failures show up as mdc_loop_iterations_total{result="error"}, and
+        # reading last_run instead would make such a loop look healthy forever.
+        #
+        # ⚠️ Thresholds have no `for`: the gauge only moves on success, so the
+        # comparison is monotone — a `for` would just add a second delay on top of
+        # an already time-based threshold. The gauge is baselined to PROCESS START
+        # when a loop has never succeeded, so a fresh pod is not paged for the
+        # migration/first-iteration window.
+        #
+        # ⚠️ A NOT-YET-INITIALIZED instance legitimately trips this: the three
+        # loops do not start until the wizard's three-piece gate is configured
+        # (spec §8.3), so a deployment that sits unconfigured for 40m looks
+        # exactly like a stalled one. If this fires within an hour of a deploy,
+        # finish the wizard before assuming a bug.
+        - alert: MdcLoopStalled
+          expr: |-
+            time() - mdc_loop_last_success_unix_seconds{loop="poll"} > 2400
+            or time() - mdc_loop_last_success_unix_seconds{loop="reconcile"} > 900
+            or time() - mdc_loop_last_success_unix_seconds{loop="sidefx"} > 600
+          labels:
+            severity: warning
+          annotations:
+            summary: "oh-my-mdc: the {{ $labels.loop }} loop has stopped completing successful iterations"
+            description: >-
+              The {{ $labels.loop }} loop has not succeeded once in its budget (poll 40m / reconcile 15m / sidefx 10m, instance {{ $labels.instance }}), so its work is piling up: unprocessed completions, unretried side effects, or a want-list that is not being polled. Read the loop's own health first — `curl -s localhost:8080/readyz` (a 503 `db_unavailable` means the database, and then NOTHING is running: fix that instead) and the panel's 循环健康 card (last run vs last success, and mdc_loop_iterations_total{result="error"} for how long it has been failing). The loop's own logs name the actual error; a single failing integration (JavDB, qBittorrent, Jellyfin) fails its loop every iteration without touching /healthz by design.
+        # `increase()` over a 15m window, so a single permanent failure is enough
+        # (a human has to act — retrying cannot fix a rejected credential) and the
+        # alert clears itself 15m after the credential is fixed. `permanent` is the
+        # clients' own classification (401/403-class: JavDB JWTVerificationError,
+        # M-Team auth code, Telegram 400/401/403, rejected Jellyfin API key) —
+        # transient network noise lands in result="transient" and does not fire this.
+        - alert: MdcUpstreamCredentialsInvalid
+          expr: increase(mdc_upstream_requests_total{result="permanent"}[15m]) > 0
+          labels:
+            severity: warning
+          annotations:
+            summary: "oh-my-mdc: the {{ $labels.upstream }} credential is being rejected"
+            description: >-
+              {{ $labels.upstream }} answered a permanent (401/403-class) error {{ $value | printf "%.0f" }} time(s) in the last 15 minutes, so the integration is dead until somebody replaces the credential — retrying and restarting are both useless (instance {{ $labels.instance }}). Remedy: open https://mdc.example.com → 集成设置, re-enter that integration's token/key/password (JavDB token, qBittorrent account, Jellyfin API key, M-Team key, Telegram bot token, or the OpenAI-compatible key), and press 测试连接 — a passing test clears this alert within 15 minutes. If the same upstream keeps coming back, the account/token was revoked rather than rotated.

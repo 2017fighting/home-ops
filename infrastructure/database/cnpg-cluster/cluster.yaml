@@ -163,3 +163,7 @@ spec:
         login: true
         passwordSecret:
           name: paperclip-role-password
+      - name: oh-my-mdc
+        login: true
+        passwordSecret:
+          name: oh-my-mdc-role-password
