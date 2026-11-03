@@ -79,9 +79,13 @@ rules:
   - apiGroups: [""]
     resources: ["pods/log"]
     verbs: ["get"]
+  # BOTH verbs: the exec WebSocket handshake authorizes as GET on this subresource
+  # and only then upgrades (measured: with `create` alone the handshake answers
+  # 403 `cannot get resource "pods/exec"`, while `kubectl auth can-i create
+  # pods --subresource=exec` happily says yes — which is why this was missed).
   - apiGroups: [""]
     resources: ["pods/exec"]
-    verbs: ["create"]
+    verbs: ["create", "get"]
   # Per-run bootstrap Secret (token + adapter keys): written once, deleted with the
   # lease — there is no update path.
   - apiGroups: [""]
