@@ -85,7 +85,18 @@ data:
   PAPERCLIP_K8S_EGRESS_MODE: cilium
   PAPERCLIP_K8S_EGRESS_ALLOW_CIDRS: 0.0.0.0/0
   PAPERCLIP_K8S_NAMESPACE_PREFIX: paperclip-
-  PAPERCLIP_K8S_ADAPTER_TYPE: claude_local
+  # The environment's DEFAULT adapter — which image its pods are built from when a
+  # run (or the runtime test) does not name its own. It is `pi_local` because the
+  # runtime test builds its probe pod from this value: with `claude_local` here, a
+  # Pi agent's test ran inside a claude-image pod where `pi` does not exist, and
+  # the test could never pass. Real runs pass their agent's adapter, so this only
+  # decides the default/probe image. Flip it back when the day's agents are Claude.
+  PAPERCLIP_K8S_ADAPTER_TYPE: pi_local
+  # The plugin's apiserver RPC budget (default 30s is not enough for the first exec
+  # into a freshly created Sandbox pod: the runtime test failed with "Timed out
+  # checking working directory on remote target: /workspace" while the pod was
+  # still starting, even though kubectl exec against an identical pod takes 0.25s).
+  PAPERCLIP_K8S_RPC_TIMEOUT_MS: "120000"
   # THE ADAPTER REGISTRY — which harnesses the picker offers, and the endpoint each
   # one talks to. Declaring a registry is AUTHORITATIVE (replace semantics): only
   # these three are selectable, and every entry MUST carry runtimeImage.
