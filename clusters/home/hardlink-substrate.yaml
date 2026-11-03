@@ -47,7 +47,6 @@ spec:
     - name: autosubs
     - name: iyuu
     - name: jellyfin
-    - name: mdcng
     - name: moviepilot
     - name: neokikoeru
     - name: oh-my-mdc # hardlinks completed downloads into the Jellyfin library — same filesystem required

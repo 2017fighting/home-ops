@@ -27,6 +27,12 @@ edge (ADR-0002) are unchanged.
 > `iyuu.example.com` from the WAF `skip` rule and added an Access application for it, so the class change
 > only lands after `mise run tf-cloudflare-apply`. The `machine` example list below keeps its original
 > wording; read `iyuu` out of it.
+>
+> **Status 2026-11-03 — `mdcng` decommissioned.** Its App Registry row, its Hardlink Substrate row and
+> `apps/mdcng` are gone, so no `gated` example it appears in below is live any more; read it out of the
+> `gated` row of the table. Nothing in the model moved: the class it sat in lost a member, not a meaning,
+> and the two derived surfaces (the Access application for `mdcng.example.com`, the WAF `skip` rule — of
+> which it was never part) follow on the next `mise run tf-cloudflare-apply`.
 
 `apps/cloudflared/configmap.yaml` carried one explicit `hostname:` line per public name — 30 of them,
 mirroring the 28 in-cluster HTTPRoute hostnames plus `grafana` and `flux-webhook`, held in agreement

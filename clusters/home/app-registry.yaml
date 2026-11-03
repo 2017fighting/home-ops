@@ -197,14 +197,6 @@ spec:
         - name: infra-database-cluster
         - name: reflector
         - name: traefik
-    - name: mdcng
-      path: apps/mdcng
-      profile: proxy
-      edge: gated
-      deps:
-        - name: traefik
-        - name: authelia
-        - name: storage
     - name: meilisearch
       path: apps/meilisearch
       profile: proxy
