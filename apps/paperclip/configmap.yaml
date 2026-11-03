@@ -97,6 +97,10 @@ data:
   # checking working directory on remote target: /workspace" while the pod was
   # still starting, even though kubectl exec against an identical pod takes 0.25s).
   PAPERCLIP_K8S_RPC_TIMEOUT_MS: "120000"
+  # Temporary: the plugin worker's stdout/stderr (where the Kubernetes provider
+  # reports why an exec failed) is forwarded to the server log, which only reaches
+  # those lines at debug. Remove once sandbox runs are understood.
+  PAPERCLIP_LOG_LEVEL: debug
   # THE ADAPTER REGISTRY — which harnesses the picker offers, and the endpoint each
   # one talks to. Declaring a registry is AUTHORITATIVE (replace semantics): only
   # these three are selectable, and every entry MUST carry runtimeImage.
