@@ -33,21 +33,30 @@ Everything an operator needs lives here; the prefix taxonomy lives in CONTEXT.md
 
 ## Operating zot (TrueNAS middleware API)
 
-The TrueNAS middleware API is WebSocket JSON-RPC at
-`wss://truenas.example.com/api/current` (plain REST endpoints answer 404).
-Protocol gotchas, each of which cost a debugging round once:
+The declaration lives in the repo — `truenas/zot/` (compose, zot configuration, SOPS-encrypted
+upstream credentials) — and `mise run tn-apply` is the one way it lands. Edit there, not in the
+appliance UI. `scripts/tn-api.py` also takes `query`, `start` and `stop` by app id, which is the
+hand-operated half of the incident recipe below. Why the repo owns this instead of Flux is spec
+#183, and the drift check that will compare the two (`tn-audit`) is #180 — it does not exist yet,
+so a UI edit is found by `tn-api.py query` reporting `declaration: DRIFTED`.
+
+The API is WebSocket JSON-RPC at `wss://truenas.example.com/api/current` (plain REST endpoints
+answer 404; file upload/download are the exception — they ride the HTTP side of the same
+server). Protocol gotchas, each of which cost a debugging round once, and each now handled in
+`scripts/tn-api.py` rather than rediscovered:
 
 - requests need a `"jsonrpc": "2.0"` member or the server rejects them;
-- the `Authorization: Bearer` header is IGNORED — authenticate with an
-  `auth.login_with_api_key` call (key: the `api-key` in the SOPS-encrypted
-  `infrastructure/storage/truenas-csi-secret.sops.yaml`);
-- mutating calls (`app.start` / `app.stop` / …) return a job id immediately —
-  poll the app's state afterwards, don't trust the call's return value;
-- method names: `app.query` (list + state), `app.start` / `app.stop` (by app id
-  like `zot`).
+- the `Authorization: Bearer` header is IGNORED on the websocket (RPC) side — authenticate
+  with an `auth.login_with_api_key` call (key: the `api-key` in the SOPS-encrypted
+  `infrastructure/storage/truenas-csi-secret.sops.yaml`). It IS honoured on the HTTP side;
+- mutating calls (`app.start` / `app.stop` / `app.update` / `app.create`) return a job id
+  immediately — poll `core.get_jobs`, then read the app's state; the reply is not the result;
+- `filesystem.put` / `filesystem.get` are pipe methods and fail with `Pipe … is not open` over
+  the websocket: write via a multipart `POST /_upload` (a `data` part naming the method, then
+  a `file` part), read via `core.download` + `GET /_download/<job>?auth_token=…`.
 
-Python `websockets` in a throwaway venv is enough; a reusable client
-(`scripts/tn-api.py`) is the follow-up ticket #168's acceptance item.
+The one allowed exception to "the UI is a read-only view": an incident that needs the app
+stopped or started. Do that through `tn-api.py`, then reconcile the declaration afterwards.
 
 ## Known flakiness (pending #168)
 

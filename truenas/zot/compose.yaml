@@ -1,0 +1,37 @@
+# zot — the LAN pull-through registry behind harbor.example.com:8443 (#168).
+#
+# This file is the DECLARATION. `mise run tn-apply` is the only thing that applies it, through
+# the TrueNAS middleware API. Edit here, never in the appliance's UI: that is drift the moment it
+# happens. Why the repo owns this instead of Flux is spec #183; the ADR for it lands with #182.
+#
+# Three properties below are load-bearing and easy to undo by accident:
+#
+#   * the image tag is a PIN, not `latest`. The catalog install reported version "1.4.7" while
+#     actually running v2.1.23 — a version number nobody could trust, on the one image every
+#     node in the cluster pulls.
+#   * `restart: unless-stopped` is what makes the registry come back by itself. It is stated
+#     here rather than inherited from an install wizard, so it survives a re-create.
+#   * the certificate directory is TrueNAS's own, mounted read-only — never a copy. ACME
+#     renewals rewrite the same file in place, and zot re-reads it (hot reload since 2.1.15), so
+#     a renewal needs no restart. A restart is expensive here: it triggers a full-tree GC sweep
+#     that queues every cold pull behind it (#175). A re-pointed symlink would NOT be noticed,
+#     which is why this is a bind mount of the real directory.
+services:
+  zot:
+    image: ghcr.io/project-zot/zot:v2.1.23
+    platform: linux/amd64
+    restart: unless-stopped
+    hostname: zot
+    group_add: ["568"] # the appliance's `apps` group, as the catalog install had it
+    environment:
+      TZ: Asia/Shanghai
+    ports:
+      - "8443:8443"
+    volumes:
+      # Declared by this repo; tn-apply writes config.json (0644) and credentials.json (0600)
+      # into the dataset this directory lives on.
+      - /mnt/nova/important/app/zot/config:/etc/zot:ro
+      # The registry's actual content. No tool here touches it — #166's warm-up does.
+      - /mnt/nova/data/cache/zot:/var/lib/registry
+      # TrueNAS's ACME material, read-only. Docs/registry.md has the "why not a copy" argument.
+      - /etc/certificates:/etc/certificates:ro
