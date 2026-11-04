@@ -421,11 +421,12 @@ def image_tag() -> str:
         image = yaml.safe_load(COMPOSE_FILE.read_text())["services"][APP]["image"]
     except (OSError, yaml.YAMLError, KeyError, TypeError) as e:
         raise CannotRun(f"{shown(COMPOSE_FILE)} has no services.{APP}.image") from e
-    if "@" in image:
-        # A digest pin is the better long-term choice, but then there is no tag to look the
-        # schema up by — say so instead of guessing which release the digest is.
-        raise CannotRun(f"{shown(COMPOSE_FILE)} pins {image} by digest; the schema is looked up by tag")
-    tag = image.rpartition(":")[2]
+    # `repo:tag@sha256:...` is the form this declaration uses: the tag names the release (so the
+    # config schema can be looked up by it) and the digest is what docker resolves locally. A
+    # bare digest would leave the schema unlookupable; a bare tag needs a pull this appliance
+    # cannot make.
+    named, _, _digest = image.partition("@")
+    tag = named.rpartition(":")[2]
     if not tag.startswith("v"):
         raise CannotRun(f"{shown(COMPOSE_FILE)} pins {image}: needs an explicit release tag (v2.1.23), not {tag!r}")
     return tag

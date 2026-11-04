@@ -24,10 +24,17 @@ JSON admits no comments, and these are the three settings that will be misread w
 repository's delete can remove content another repository links to), so the choice is visible
 next to the retention policy that depends on it.
 
-## The version pin
+## The version pin — tag AND digest, on purpose
 
-The image tag in `compose.yaml` is the only place the zot version is written. The config schema
+The image line is `repo:v2.1.23@sha256:9d3de…`. The tag names the release; the **digest** is what
+makes the line resolvable without a pull. That is not pedantry: the appliance's docker daemon has
+no proxy (`docker pull ghcr.io/...` answers `EOF`), so a tag-only pin turns its own re-create into
+an outage — it cost 8 minutes of downtime on 2026-11-04, at the first cutover attempt. A digest
+already on the box resolves locally; a bare tag does not (verified both ways).
+
+The tag in `compose.yaml` is the only place the zot version is written. The config schema
 that `tn-api.py` checks `config.json` against is looked up *by that tag*
-(`scripts/schemas/zot-schema-<tag>.json`), so a bump is two files — the tag and the re-vendored
+(`scripts/schemas/zot-schema-<tag>.json`, parsed out of
+that line), so a bump is two files — the tag and the re-vendored
 schema — and forgetting the second is a named error, not a silent check against the old release.
 zot's loader treats an unknown key as fatal at boot, which is why the check exists at all.

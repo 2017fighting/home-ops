@@ -23,7 +23,12 @@
 #     every cold pull behind it (#175). Before that window existed, it did.
 services:
   zot:
-    image: ghcr.io/project-zot/zot:v2.1.23
+    # Tag AND digest. The tag is what `scripts/tn-api.py` looks the config schema up by; the
+    # digest is what makes this line resolvable WITHOUT a pull. That is not pedantry: the
+    # appliance's docker daemon has no proxy (`docker pull ghcr.io/...` answers EOF), so a pin
+    # that needs a pull turns its own re-create into an outage — this one cost 8 minutes on
+    # 2026-11-04. A digest that is already on the box resolves locally; a tag alone does not.
+    image: ghcr.io/project-zot/zot:v2.1.23@sha256:9d3de83ac2099e6f4843045b4c9b65b7e8baf40f92d28f54906dee9d4d390fd7
     platform: linux/amd64
     restart: unless-stopped
     hostname: zot

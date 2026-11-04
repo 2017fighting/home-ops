@@ -412,11 +412,15 @@ class ComposeDrift(Audit):
         appliance = clean()
         appliance.app["config"]["services"]["zot"]["image"] = "ghcr.io/project-zot/zot:latest"
 
+        # The declared side is asserted by its tag, not by the whole `tag@digest` line: a finding
+        # is one greppable line, so `one_line` truncates long values and asserting the full string
+        # would make this test about the truncation width rather than about the drift.
+        declared = declared_compose()["services"]["zot"]["image"]
         self.assertFinding(
             self.audit(appliance),
             "services.zot.image",
             "ghcr.io/project-zot/zot:latest",  # live
-            declared_compose()["services"]["zot"]["image"],  # declared
+            declared.split("@")[0],  # declared, up to the digest
         )
 
     def test_a_key_only_the_appliance_has_is_named(self):
