@@ -308,7 +308,9 @@ uv run --script scripts/lint.py
 #
 # nullglob is already on from the render section above, so a missing
 # scripts/tests/*.sh simply drops out instead of matching itself literally.
-shell_scripts=(scripts/*.sh scripts/tests/*.sh)
+# scripts/bin/terraform is extensionless (it shadows the binary on PATH, ADR-0011),
+# so the *.sh glob never sees it — name it explicitly.
+shell_scripts=(scripts/*.sh scripts/tests/*.sh scripts/bin/terraform)
 if [ "${#shell_scripts[@]}" -eq 0 ]; then
     echo ":: no shell scripts matched — refine this selector's glob" >&2
     fails=$((fails + 1))

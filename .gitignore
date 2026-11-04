@@ -27,6 +27,10 @@ talosconfig
 # repo tooling (validate.sh / lint.py) — negate the common global
 # `[Ss]cripts` ignore pattern so the test surface is always tracked
 !scripts/
+# the `terraform` shim (ADR-0011) — negate the global `[Bb]in` pattern; a file
+# inside an ignored directory cannot be re-included, so the dir goes first
+!scripts/bin/
+!scripts/bin/*
 
 # kubeconform schema cache (validate.sh)
 .kubeconform-cache/

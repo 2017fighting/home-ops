@@ -178,10 +178,12 @@ want=$(mise current terraform | sed 's/^v//')
 got=$(terraform version | head -1 | awk '{print $2}' | sed 's/^v//')
 [ "$want" = "$got" ] || die "terraform $got but mise pins $want — run 'mise install'"
 
-# R2 backend pair: mapped by the repo's root .envrc (direnv) from the
-# chezmoi-managed ~/.config/tfbackend/env (ADR-0011). Its presence proves
-# direnv is loaded in this shell, i.e. actually inside a checkout.
-for v in AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY; do
+# R2 backend pair: exported under NON-AWS names by the repo's root .envrc
+# (direnv) from the chezmoi-managed ~/.config/tfbackend/env; scripts/bin/terraform
+# maps them to the AWS_* names the s3 backend reads, inside the terraform process
+# only (ADR-0011). Their presence proves direnv is loaded in this shell, i.e.
+# actually inside a checkout.
+for v in TF_BACKEND_ACCESS_KEY_ID TF_BACKEND_SECRET_ACCESS_KEY; do
   [ -n "${!v:-}" ] || die "$v is unset — cd into the repo and 'direnv allow' (mapped via .envrc, ADR-0011)"
 done
 # PVE provider trio: still global, chezmoi env.d, interactive shell only.
@@ -246,8 +248,10 @@ want=$(mise current terraform | sed 's/^v//')
 got=$(terraform version | head -1 | awk '{print $2}' | sed 's/^v//')
 [ "$want" = "$got" ] || die "terraform $got but mise pins $want — run 'mise install'"
 
-# R2 backend pair, mapped by the repo root .envrc (direnv) — ADR-0011.
-for v in AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY; do
+# R2 backend pair, exported under non-AWS names by the repo root .envrc (direnv)
+# and mapped to AWS_* by scripts/bin/terraform inside the terraform process only
+# — ADR-0011.
+for v in TF_BACKEND_ACCESS_KEY_ID TF_BACKEND_SECRET_ACCESS_KEY; do
   [ -n "${!v:-}" ] || die "$v is unset — cd into the repo and 'direnv allow' (ADR-0011)"
 done
 # Cloudflare credentials live in secrets.sops.yaml beside this root and are
