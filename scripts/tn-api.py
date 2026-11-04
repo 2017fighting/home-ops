@@ -648,8 +648,11 @@ async def apply(mw: Middleware, plan: bool) -> int:
 
     dataset = await ensure_dataset(mw, plan)
 
+    files = await sync_files(mw, plan)
+    written = [path for path, outcome in files if outcome.startswith("written")]
+
     note(f"dataset {CONFIG_DATASET}: {dataset}")
-    for path, outcome in await sync_files(mw, plan):
+    for path, outcome in files:
         note(f"{path}: {outcome}")
     note(f"app {APP}: {action}")
 
@@ -660,10 +663,19 @@ async def apply(mw: Middleware, plan: bool) -> int:
     live, line = registry_status()
     if action == "unchanged":
         note("declaration already applied")
+        if written:
+            # zot's runtime config reloader copies a SUBSET (storage GC/retention, auth, access
+            # control) — `extensions.sync` and `http` are load-time only. So a written config.json
+            # is not in force until the process restarts, and reporting "applied" without that
+            # restart is how a declaration silently does nothing (found on #181: retry tuning
+            # written, loaded only after a manual stop/start).
+            note(f"restarting {APP}: {len(written)} declared file(s) changed and zot loads them at start")
+            await restart(mw)
+        live, line = registry_status()
         note(f"registry: {line}")
         if not live:
             raise CannotRun("the declaration is applied but the registry does not answer /v2/")
-        ok_line(f"{APP} unchanged")
+        ok_line(f"{APP} unchanged" if not written else f"{APP} applied (restarted for the changed config)")
         return 0
 
     payload = {"custom_compose_config_string": compose_text}
@@ -682,6 +694,13 @@ async def apply(mw: Middleware, plan: bool) -> int:
         raise CannotRun(f"app {APP} is up but the registry does not answer /v2/")
     ok_line(f"{APP} applied from the declaration")
     return 0
+
+
+async def restart(mw: Middleware) -> None:
+    """Stop then start, because the middleware has no restart call (`app.stop` / `app.start`)."""
+    await mw.call_job("app.stop", APP)
+    await mw.call_job("app.start", APP)
+    await await_running(mw)
 
 
 async def await_running(mw: Middleware, timeout: float = 300.0) -> None:

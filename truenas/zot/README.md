@@ -20,6 +20,16 @@ JSON admits no comments, and these are the three settings that will be misread w
 - **`retention.delay` is blob age, not "last pulled".** `336h` means untagged manifests younger
   than 14 days are never considered; zot keeps no last-pull clock for this rule.
 
+## Upstream retries are tuned for a flaky path, not a dead one
+
+`maxRetries: 2` with `maxRetryDelay: 60s` (zot's defaults are 3 and 5m). The NAS reaches the
+registries through a proxied WAN that wobbles — on 2026-11-04 an upstream auth call answered
+`EOF` once, and the DEFAULT backoff held the client for ~7 minutes before failing, past
+containerd's own timeout, so the node saw a hang rather than an error. Failing in a minute or two
+is the better trade for a pull-through cache: kubelet retries on its own, and a fast failure names
+the upstream while a hang names nothing. Note the error text when this happens — zot reports an
+unreachable auth endpoint as `unauthorized access. check credentials`, which is misleading.
+
 `dedupe: true` is zot's default and is stated anyway: retention and deduplication interact (one
 repository's delete can remove content another repository links to), so the choice is visible
 next to the retention policy that depends on it.

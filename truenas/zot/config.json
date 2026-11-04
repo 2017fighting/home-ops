@@ -55,9 +55,9 @@
           "onDemand": true,
           "tlsVerify": true,
           "manifestCheckInterval": "5m",
-          "maxRetries": 3,
+          "maxRetries": 2,
           "retryDelay": "30s",
-          "maxRetryDelay": "5m",
+          "maxRetryDelay": "60s",
           "syncTimeout": "3h"
         },
         {
@@ -71,9 +71,9 @@
           "onDemand": true,
           "tlsVerify": true,
           "manifestCheckInterval": "5m",
-          "maxRetries": 3,
+          "maxRetries": 2,
           "retryDelay": "30s",
-          "maxRetryDelay": "5m",
+          "maxRetryDelay": "60s",
           "syncTimeout": "3h"
         },
         {
@@ -87,9 +87,9 @@
           "onDemand": true,
           "tlsVerify": true,
           "manifestCheckInterval": "5m",
-          "maxRetries": 3,
+          "maxRetries": 2,
           "retryDelay": "30s",
-          "maxRetryDelay": "5m",
+          "maxRetryDelay": "60s",
           "syncTimeout": "3h"
         },
         {
@@ -103,9 +103,9 @@
           "onDemand": true,
           "tlsVerify": true,
           "manifestCheckInterval": "5m",
-          "maxRetries": 3,
+          "maxRetries": 2,
           "retryDelay": "30s",
-          "maxRetryDelay": "5m",
+          "maxRetryDelay": "60s",
           "syncTimeout": "3h"
         },
         {
@@ -119,9 +119,9 @@
           "onDemand": true,
           "tlsVerify": true,
           "manifestCheckInterval": "5m",
-          "maxRetries": 3,
+          "maxRetries": 2,
           "retryDelay": "30s",
-          "maxRetryDelay": "5m",
+          "maxRetryDelay": "60s",
           "syncTimeout": "3h"
         },
         {
@@ -135,9 +135,9 @@
           "onDemand": true,
           "tlsVerify": true,
           "manifestCheckInterval": "5m",
-          "maxRetries": 3,
+          "maxRetries": 2,
           "retryDelay": "30s",
-          "maxRetryDelay": "5m",
+          "maxRetryDelay": "60s",
           "syncTimeout": "3h"
         }
       ]
