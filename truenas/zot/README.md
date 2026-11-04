@@ -2,8 +2,9 @@
 
 `compose.yaml`, `config.json` and `credentials.sops.yaml` are the whole definition of the zot
 registry behind `harbor.example.com:8443`. `mise run tn-apply` applies them through the TrueNAS
-middleware API; `scripts/tn-api.py query` says whether the appliance still agrees. Edit here —
-an appliance-side edit is drift, not a fix, and it disappears at the next cutover.
+middleware API; `mise run tn-audit` says whether the appliance still agrees (exit 1 = drift, and
+it names the field). Edit here — an appliance-side edit is drift, not a fix, and it disappears at
+the next cutover.
 
 ## Three things `config.json` cannot say for itself
 

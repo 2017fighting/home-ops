@@ -14,7 +14,9 @@
 # their single OK line on stdout and what a finding says are all observable without a
 # cluster, and every regression this family has had was in exactly that surface (see
 # that file's header). What they cannot check is anything about the live cluster — that
-# is what `mise run ns-audit|pv-audit|va-audit|pvc-audit` are for.
+# is what `mise run ns-audit|pv-audit|va-audit|pvc-audit` are for. The TrueNAS-side audit's
+# contract (scripts/tests/test_truenas_audit.py) rides the same pass with its middleware
+# client faked, for the same reason; `mise run tn-audit` is its live half.
 #
 # The shellcheck pass runs here over EVERY *.sh (2026-11-02, #166). The pre-commit
 # hook only lints the staged files, so a script added in a commit that touched no shell file,
@@ -324,6 +326,15 @@ fi
 # The cluster-side audits' CLI contracts, against a stubbed kubectl — offline by
 # construction (see this script's header, and scripts/tests/test_audits.py).
 if ! uv run --quiet --script scripts/tests/test_audits.py; then
+    fails=$((fails + 1))
+fi
+
+# The TrueNAS-side audit's CLI contract (scripts/tests/test_truenas_audit.py), offline for the
+# same reason and by the same means: argv, exit codes and both streams are observable with the
+# middleware client faked, so no appliance is needed to know that `tn-audit` still answers 0/1/2
+# and still names what drifted. What it cannot check is the live appliance — that is
+# `mise run tn-audit`, which needs the NAS (spec #183 keeps this pass laptop-runnable).
+if ! uv run --quiet --script scripts/tests/test_truenas_audit.py; then
     fails=$((fails + 1))
 fi
 

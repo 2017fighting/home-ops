@@ -151,6 +151,27 @@ run = "uv run --script scripts/tests/test_audits.py"
 description = "Apply the zot registry declaration to TrueNAS (#177)"
 run = "uv run --script scripts/tn-api.py apply"
 
+[tasks.tn-audit]
+# Report where the live zot app has drifted from its declaration (truenas/zot/) — the read-only
+# half of tn-apply (#180). Three things drift on this appliance, and each has cost the registry
+# before: the COMPOSE (which image, which mounts, which environment the app is actually running —
+# a catalog install's "1.4.7" was really v2.1.23, #168), the CERTIFICATE BINDING (a re-created cert
+# object moves the file the config names, and zot serves the old one until it expires — the day it
+# does, every node loses its only image source), and the GC/RETENTION settings (a toggle switched
+# by hand during an outage is exactly what #175 was, and nothing noticed).
+#
+# Reports only — it writes nothing and calls no mutating method, so running it against a live
+# registry is always safe, and the remedy is always a change in truenas/zot/ plus tn-apply. Why not
+# in validate.sh: it needs the appliance, and that pass stays offline by design (spec #183); its
+# CLI contract is what validate.sh runs instead (scripts/tests/test_truenas_audit.py).
+#
+# Exit contract, the audit family's: 0 clean (stdout is one OK line and nothing else), 1 drift
+# found (one finding per line on stderr, each naming its field or object, stdout empty), 2 could
+# not look — missing tool, unreachable appliance, unreadable response. A missing live file is
+# drift (1), not "could not look".
+description = "Report where the live zot app has drifted from truenas/zot/ (#180)"
+run = "uv run --script scripts/tn-api.py audit"
+
 [tasks.warm-registry]
 # Registry warm-up for a Talos/k8s upgrade (#166): the root pause/etcd copies the
 # registry.k8s.io mirror endpoint needs, the kube-*/kubelet set for EVERY k8s minor

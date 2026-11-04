@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["jsonschema", "pyyaml", "websockets"]
+# dependencies = ["cryptography", "jsonschema", "pyyaml", "websockets"]
 # ///
-"""Apply and inspect the zot registry app on TrueNAS through the middleware API (#177).
+"""Apply, inspect and audit the zot registry app on TrueNAS through the middleware API (#177, #180).
 
 THE PROBLEM THIS SOLVES. Until #168 the registry behind `harbor.example.com:8443` existed
 only inside TrueNAS: its compose, its zot configuration, its upstream credentials and its
@@ -38,10 +38,40 @@ them for operators, this header records them for whoever edits this file:
 WHAT `apply` GUARANTEES. It is idempotent by content, not by hope: each declared file is
 read back and compared before anything is written, and the compose is compared structurally
 before the app is touched, so a second run in a row changes nothing and reports nothing
-changed. It REFUSES (exit 1, no writes at all) when the app is still a catalog install,
+changed. It REFUSES (exit 3, no writes at all) when the app is still a catalog install,
 because `app.update` cannot replace a catalog app's parameters with a compose — that
 transition is the cutover ticket (#181), and half-applying around it would leave the
 registry in a state neither the repo nor the UI describes.
+
+WHAT `audit` ANSWERS, and why it is three checks rather than one comparison. The appliance
+drifts from `truenas/zot/` in three independent ways, and each has cost the registry before:
+
+  * COMPOSE — structural, never textual: the app could be running a different image, mount or
+    environment than the repo pins, and a live compose whose YAML happens to come back with
+    different indentation or key order is NOT drift. So both sides are parsed and walked, and a
+    finding names the path that differs (`services.zot.image`), never "the compose differs".
+  * CERTIFICATE BINDING — the config names a certificate FILE, while TrueNAS's store is keyed by
+    certificate OBJECT name. Creating a new object instead of renewing in place (2026-11-02)
+    moves the file, and zot keeps serving the old certificate until it expires — the day it does,
+    every node loses the cluster's only image source. Three things are checked: the file exists,
+    its certificate object has more than a week left, and the `.key` beside it is that
+    certificate's own key. The last one compares PUBLIC-KEY FINGERPRINTS (sha256 over the DER
+    SubjectPublicKeyInfo, which is the same bytes on both sides) — which is why `cryptography`
+    is a dependency here rather than a hand-rolled DER parse or an `openssl` subprocess: the
+    first is a bug waiting for the first unusual key, and the second would make an audit's answer
+    depend on a second binary being installed.
+  * GC / RETENTION — exactly the settings this repo owns, field by field: `storage.gc`,
+    `gcDelay`, `gcInterval`, `gcTimeWindow` and the whole `storage.retention` object. GC was
+    switched off by hand during #175's outage and nothing noticed; #179 is what makes these the
+    repo's settings instead. Everything else the live file holds (log level, sync intervals) is
+    deliberately NOT compared: a setting nothing declares cannot be drift, and reporting it
+    would train a reader to ignore this command.
+
+A MISSING live file is a FINDING (exit 1), not "could not look": the appliance really does not
+have the file the declaration names, which is a fact about the appliance rather than a failed
+inspection. `audit` WRITES NOTHING and calls no mutating method — the remedy is always a
+change here plus `mise run tn-apply`, and there is nothing it could do to the appliance that
+would be the right thing to do silently.
 
 WHY THE CONFIG IS SCHEMA-CHECKED IN THIS PROCESS. zot's own config loader is strict: an
 unknown key is fatal at boot. The boot that matters here is the cutover's (#181), where the
@@ -65,17 +95,21 @@ it from the pinned image (or the matching release binary) in the cutover window 
 someone is already watching the registry come up.
 
 Usage:  mise run tn-apply            (or: uv run --script scripts/tn-api.py apply)
+        mise run tn-audit            # read-only: does the appliance still agree?
         uv run --script scripts/tn-api.py apply --plan   # say what would change
         uv run --script scripts/tn-api.py query          # state, mounts, certificate
+        uv run --script scripts/tn-api.py audit          # compose, certificate, GC/retention
         uv run --script scripts/tn-api.py start|stop     # app lifecycle, by id
 
-Exit:   0 applied / nothing to do / query succeeded
+Exit:   0 applied / nothing to do / query succeeded / `audit` found no drift
+        1 drift found — `audit`'s answer: one finding per line on stderr, each naming the field
+          or object it is about, and stdout left empty.
         3 refused — the declaration cannot be applied to the live app as it stands
         2 cannot run — missing tool, unreadable secret, unreachable or unhappy TrueNAS
-        1 reserved for the drift audit (#180), where it means "drift found" — an applier that
-          also used 1 for "refused" would make one number mean two things to the same caller.
-        Codes 0 and 2 follow the audit family's (scripts/audit_common.py): a caller has to be
-        able to tell "nothing to do" from "I could not look".
+        0/1/2 are the audit family's codes (scripts/audit_common.py): a caller has to be able to
+        tell "nothing to report" from "I could not look". 3 stays outside that set for the same
+        reason 1 is `audit`'s alone: one number must not mean drift to one caller and refusal to
+        another.
 
 Secrets: the upstream registry credentials live in `credentials.sops.yaml` and are decrypted
 in-process through `sops -d` (a pipe, never a temporary file). No value and no digest of one
@@ -92,14 +126,17 @@ import subprocess
 import sys
 import urllib.request
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Self
 
 import jsonschema
 import websockets
 import yaml
-from audit_common import ok_line, report
+from audit_common import die, ok_line, report
+from cryptography import x509
+from cryptography.exceptions import UnsupportedAlgorithm
+from cryptography.hazmat.primitives import serialization
 
 # The audit family's labelling and its "one OK line on stdout" rule are reused rather than
 # re-implemented; `scripts/` is on sys.path because this file lives in it, which is also why
@@ -354,6 +391,19 @@ class Middleware:
         return certs[0] if certs else None
 
 
+def session() -> Middleware:
+    """The authenticated client `run` opens — the ONE seam the contract tests replace.
+
+    Not a factory for its own sake. The tests drive `main()` itself (so argv, exit codes and
+    both streams are the thing under test) with this swapped for a fake that answers from
+    fixtures. Replacing `Middleware` alone would not do: `api_key()` would stay in the path and
+    shell out to `sops`, so the offline gate would need the operator's age key to pass — i.e.
+    it would stop being offline. Everything below this line is the real client; nothing above
+    it knows which one it was given.
+    """
+    return Middleware(api_key())
+
+
 # --------------------------------------------------------------------------------------
 # The declaration in the repo
 # --------------------------------------------------------------------------------------
@@ -460,6 +510,50 @@ def digest(content: bytes) -> str:
     return hashlib.sha256(content).hexdigest()[:12]
 
 
+# A key that is not in a document AT ALL, as opposed to one whose value is null. Both the compose
+# comparison and the GC comparison need the distinction, because "the live config has no
+# `storage.retention`" and "it has one set to null" are different sentences — and a
+# `.get(field, None)` folds them into one, which is how a finding ends up saying "differs".
+ABSENT = object()
+
+
+def one_line(value: Any) -> str:
+    """A value as one short line, so every finding stays a single greppable line on stderr."""
+    if value is ABSENT:
+        return "absent"
+    text = json.dumps(value, sort_keys=True)
+    return text if len(text) <= 90 else text[:87] + "..."
+
+
+def drift(live: Any, declared: Any, path: str) -> list[tuple[str, Any, Any]]:
+    """`(dotted path, live, declared)` for every leaf where two parsed documents disagree.
+
+    Structural by construction — no text is ever compared, which is the property the ticket asks
+    for: the appliance hands the compose back as a parsed document whose key order, indentation
+    and quoting are its own, so a byte comparison would report a finding on every single run.
+
+    Objects are WALKED, so a finding names `services.zot.image` rather than `services`. Anything
+    else — lists included — is compared whole, because for a compose a reordered `volumes`,
+    `ports` or `environment` list IS a different app, and pretending otherwise would be the
+    audit inventing a semantic it cannot justify.
+    """
+    if isinstance(live, dict) and isinstance(declared, dict):
+        found: list[tuple[str, Any, Any]] = []
+        for key in sorted({*live, *declared}):
+            found += drift(live.get(key, ABSENT), declared.get(key, ABSENT), f"{path}.{key}" if path else str(key))
+        return found
+    # `type(...) is` and not `==`: `True == 1` is true in Python, and a live `gc: 1` is not a
+    # truthful match for a declared `gc: true`.
+    if live == declared and type(live) is type(declared):
+        return []
+    return [(path, live, declared)]
+
+
+def drift_finding(check: str, path: str, live: Any, declared: Any) -> str:
+    """One finding line: the check, the field, and both sides. "Differs" is never enough."""
+    return f"{check}: {path}: live {one_line(live)} — declared {one_line(declared)}"
+
+
 # --------------------------------------------------------------------------------------
 # Commands
 # --------------------------------------------------------------------------------------
@@ -544,11 +638,12 @@ async def apply(mw: Middleware, plan: bool) -> int:
         current = live_compose(app)
         if current is None:
             action = "update (live config is not a custom-app compose)"
-        elif current != compose:
-            differing = sorted(
-                {*current} ^ {*compose} | {k for k in current.keys() & compose.keys() if current[k] != compose[k]}
-            )
-            action = f"update ({', '.join(differing)})"
+        else:
+            differing = [path for path, _live, _declared in drift(current, compose, "")]
+            if differing:
+                # Same comparison the audit makes, so "apply says unchanged" and "audit says clean"
+                # can never disagree about the same app.
+                action = f"update ({', '.join(differing[:6])}{', …' if len(differing) > 6 else ''})"
 
     dataset = await ensure_dataset(mw, plan)
 
@@ -611,11 +706,61 @@ def registry_status() -> tuple[bool, str]:
 
 def expiry_note(certificate: dict) -> str:
     """` (88 days)` for a certificate object's `until`, which the API reports as a date string."""
-    try:
-        until = datetime.strptime(certificate["until"], "%a %b %d %H:%M:%S %Y").replace(tzinfo=timezone.utc)
-    except (KeyError, TypeError, ValueError):
+    until = cert_until(certificate)
+    if until is None:
         return ""
-    return f" ({(until - datetime.now(tz=timezone.utc)).days} days)"
+    return f" ({(until - now_utc()).days} days)"
+
+
+def now_utc() -> datetime:
+    """The clock the certificate checks compare against, in one named place."""
+    return datetime.now(tz=timezone.utc)
+
+
+def cert_until(certificate: dict) -> datetime | None:
+    """A certificate object's `until` as an aware datetime, or None when it cannot be read.
+
+    TrueNAS reports it as a date string (`Sun Jan 31 09:20:46 2027`), always in UTC — which is why
+    the parsed value is stamped rather than converted.
+    """
+    try:
+        return datetime.strptime(certificate["until"], "%a %b %d %H:%M:%S %Y").replace(tzinfo=timezone.utc)
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def public_key_fingerprint(key: Any) -> str:
+    """sha256 over the DER SubjectPublicKeyInfo — the same bytes for a key and for its cert.
+
+    Which is the whole comparison: an X.509 certificate carries the public half in exactly the
+    encoding `public_bytes` produces, so two matching fingerprints mean the `.crt` and the `.key`
+    are one pair. No DER is parsed by hand and no `openssl` is shelled out to — the module header
+    has those two arguments.
+    """
+    spki = key.public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+    return hashlib.sha256(spki).hexdigest()
+
+
+def certificate_fingerprint(pem: bytes, path: str) -> str:
+    """The public-key fingerprint of a PEM certificate FILE, or CannotRun if it is not one."""
+    try:
+        certificate = x509.load_pem_x509_certificate(pem)
+    except ValueError as e:
+        raise CannotRun(f"{path} on the appliance is not a PEM certificate: {e}") from e
+    return public_key_fingerprint(certificate.public_key())
+
+
+def private_key_fingerprint(pem: bytes, path: str) -> str:
+    """The public-key fingerprint of a PEM private key FILE, or CannotRun if it is not one.
+
+    PKCS#8 and the traditional PKCS#1/SEC1 envelopes are all accepted: which envelope TrueNAS'
+    ACME client writes is a property of the client, not of this check.
+    """
+    try:
+        key = serialization.load_pem_private_key(pem, password=None)
+    except (ValueError, TypeError, UnsupportedAlgorithm) as e:
+        raise CannotRun(f"{path} on the appliance is not an unencrypted PEM private key: {e}") from e
+    return public_key_fingerprint(key.public_key())
 
 
 async def query(mw: Middleware) -> int:
@@ -677,28 +822,203 @@ async def lifecycle(mw: Middleware, action: str) -> int:
     return 0
 
 
-async def audit(_mw: Middleware) -> int:
-    raise CannotRun("the drift audit is #180 — this command is declared so its contract is visible")
+# The audit's only threshold. ACME renews about a month out (#178 makes renewal unattended), so
+# anything inside a week means renewal has stopped — and the failure it is heading for is every
+# node losing the cluster's only image source at once, with no warning before it.
+CERT_HORIZON_DAYS = 7
+
+async def audit_compose(mw: Middleware) -> list[str]:
+    """Check A — the live app's compose, compared STRUCTURALLY with truenas/zot/compose.yaml."""
+    _text, declared = load_compose()
+    app = await mw.app()
+    if app is None:
+        return [f"compose: app {APP} is absent from the appliance — {shown(COMPOSE_FILE)} declares one"]
+    live = live_compose(app)
+    if live is None and app.get("custom_app"):
+        # A custom app whose config yields no compose is not a fact about the appliance, it is
+        # this audit failing to read it — and calling that "drift" would let a wrong key in
+        # `live_compose` masquerade as a finding forever. `user_config` vs `config` is unverified
+        # until the cutover (#181), which is exactly why this case must be loud.
+        raise CannotRun(
+            f"app {APP} is a custom app but its config carries no compose this audit can read — "
+            f"{shown(COMPOSE_FILE)} cannot be compared (see live_compose)"
+        )
+    if live is None:
+        # The appliance runs something this repo does not describe, which IS the question the
+        # audit answers. Named with the image it actually runs: "catalog install" alone does not
+        # say which zot, and the catalog's version number is not the answer either (#168).
+        images = ", ".join((app.get("active_workloads") or {}).get("images") or []) or "unknown"
+        message = (
+            f"compose: app {APP} is a catalog install (custom_app=False, images {images}), so there is no "
+            f"compose to compare with {shown(COMPOSE_FILE)} — giving it one is the cutover (#181)"
+        )
+        return [message]
+    return [
+        drift_finding("compose", path, live_value, declared_value)
+        for path, live_value, declared_value in drift(live, declared, "")
+    ]
+
+
+def certificate_not_after(pem: bytes, path: str) -> datetime:
+    """The `notAfter` of a PEM certificate FILE — the date zot will actually stop being trusted on."""
+    try:
+        return x509.load_pem_x509_certificate(pem).not_valid_after_utc
+    except ValueError as e:
+        raise CannotRun(f"{path} on the appliance is not a PEM certificate: {e}") from e
+
+
+async def audit_certificate(mw: Middleware, config: dict, source: str, live_config: bool) -> list[str]:
+    """Check B — the pair zot is configured with: present, not expiring, and its own key.
+
+    `config` is the LIVE config when the appliance has one, so the pair checked is the pair zot
+    would actually load; the declaration is only the fallback for an appliance that has not been
+    given its files yet. Checking the declaration while the live config points somewhere else
+    would answer a question nobody asked — and would have missed exactly the #168 failure this
+    check exists for (a re-created certificate object moving the path out from under zot).
+    """
+    try:
+        tls = config["http"]["tls"]
+        cert_path, key_path = tls["cert"], tls["key"]
+    except (KeyError, TypeError) as e:
+        if live_config:
+            # The appliance's own file, and it names no pair: zot is serving TLS from somewhere
+            # this repo does not describe. That is drift a reader can act on, not a failed look.
+            message = (
+                f"certificate: {source} names no http.tls.cert/key, so zot is not serving the pair "
+                f"{shown(CONFIG_FILE)} describes"
+            )
+            return [message]
+        raise CannotRun(f"{source} has no http.tls.cert/key for the audit to check") from e
+
+    findings = []
+    for path in (cert_path, key_path):
+        if not await mw.exists(path):
+            findings.append(f"certificate: {path} is not on the appliance — {source} points zot at it")
+    if findings:
+        # Nothing further can be said about a file that is not there, and a fingerprint comparison
+        # across one existing file and one missing one would be a second, invented finding.
+        return findings
+
+    if await mw.cert_object(cert_path) is None:
+        findings.append(
+            f"certificate: no certificate object named {Path(cert_path).stem} is in the appliance's store — "
+            "a re-created object (instead of an in-place renewal) moves this path, and zot serves the "
+            "old file until it expires"
+        )
+
+    cert_pem = await mw.read_file(cert_path)
+    key_pem = await mw.read_file(key_path)
+    if cert_pem is None or key_pem is None:
+        findings.append(f"certificate: {cert_path} or {key_path} vanished between the stat and the read")
+        return findings
+
+    # The FILE's expiry, not the certificate object's: the file is what zot serves, and the two
+    # can disagree (`certificate.query` reports the object TrueNAS holds).
+    not_after = certificate_not_after(cert_pem, cert_path)
+    left = not_after - now_utc()
+    if left <= timedelta(days=CERT_HORIZON_DAYS):
+        findings.append(
+            f"certificate: {cert_path} expires {not_after:%Y-%m-%d} with {left.days} days left — "
+            f"under the {CERT_HORIZON_DAYS}-day horizon, so renewal is not happening"
+        )
+
+    cert_fingerprint = certificate_fingerprint(cert_pem, cert_path)
+    key_fingerprint = private_key_fingerprint(key_pem, key_path)
+    if cert_fingerprint != key_fingerprint:
+        findings.append(
+            f"certificate: {key_path} is not the private key of {cert_path} "
+            f"(public-key fingerprints {cert_fingerprint[:16]} vs {key_fingerprint[:16]})"
+        )
+    return findings
+
+
+def audit_config(live: dict | None, declared: dict, live_path: str) -> list[str]:
+    """Check C — the live config document against the declared one, compared WHOLE.
+
+    Whole, not a list of interesting fields: `sync_files` writes this file as a unit, so any
+    difference at all means the appliance holds something the repo did not put there — including
+    a setting someone added by hand and including one this audit never learned about. Picking
+    fields would have left `log.level`, `storage.rootDirectory` and any future key unwatched while
+    the header claimed a declared file could not drift.
+    """
+    if live is None:
+        # A FINDING, not exit 2: the appliance really does not have the file the declaration
+        # names, which is a fact about the appliance rather than a failed inspection.
+        message = (
+            f"config: {live_path} is absent from the appliance, so the declared GC window, retention "
+            f"policy and every other setting in {shown(CONFIG_FILE)} are not in force"
+        )
+        return [message]
+    return [
+        drift_finding("config", path, live_value, declared_value)
+        for path, live_value, declared_value in drift(live, declared, "")
+    ]
+
+
+async def audit(mw: Middleware) -> int:
+    """Answer "does the appliance still agree with truenas/zot/?" — three checks, read-only.
+
+    Exit contract is the audit family's, and this file's header explains why 1 is `audit`'s alone:
+    0 = the three checks found nothing (stdout carries exactly one OK line), 1 = drift (one finding
+    per line on stderr, each naming its field or object, stdout empty), 2 = could not look.
+
+    A ROUTINE that writes nothing: no method it calls mutates, so running it against a live
+    registry is always safe, which is what makes it something to run on suspicion rather than
+    after an outage. `scripts/tests/test_truenas_audit.py` asserts that by construction — its fake
+    client raises on any method outside the three reads.
+    """
+    declared = json.loads(load_config())
+    live_path = f"{CONFIG_DIR}/config.json"
+    live_bytes = await mw.read_file(live_path)
+    live = None
+    if live_bytes is not None:
+        try:
+            live = json.loads(live_bytes)
+        except json.JSONDecodeError as e:
+            raise CannotRun(f"{live_path} on the appliance is not JSON: {e}") from e
+        if not isinstance(live, dict):
+            raise CannotRun(f"{live_path} on the appliance is not a JSON object")
+
+    # Check B follows the config zot would actually load (the live one when it exists) and names
+    # where that config came from, so a finding never implies the wrong file.
+    certificate_config = live if live is not None else declared
+    certificate_source = live_path if live is not None else shown(CONFIG_FILE)
+
+    findings = [
+        *await audit_compose(mw),
+        *audit_config(live, declared, live_path),
+        *await audit_certificate(mw, certificate_config, certificate_source, live is not None),
+    ]
+    if findings:
+        for finding in findings:
+            report(finding)
+        # Both remedies, because which one applies is not the audit's to guess: while the app is
+        # still a catalog install `tn-apply` refuses by design, and #181 comes first.
+        report(
+            f"{len(findings)} finding(s) — {shown(DECLARATION)}/ is the truth; `mise run tn-apply` lands it "
+            "once the app is a custom app (#181 is that cutover)"
+        )
+        return 1
+    ok_line(f"OK — {APP} matches {shown(DECLARATION)}/: compose, certificate binding, config document")
+    return 0
 
 
 async def run(args: argparse.Namespace) -> int:
-    # Refuse before touching the appliance or decrypting anything: `audit` is a reserved name
-    # (#180), and the honest answer offline is that answer, not a connection error.
-    if args.command == "audit":
-        return await audit(None)
-    # `apply` and `query` are the two commands that read the declaration, and a bad one has to
-    # be refused before a session is opened: a schema failure is not a reason to reach the
-    # appliance, and `apply` must not get far enough to write. Parsing it a second time inside
-    # those commands is deliberate — 3 KiB of JSON against a vendored 49 KiB schema costs
-    # milliseconds, and it keeps each command's own preconditions in the command.
-    if args.command in ("apply", "query"):
+    # `apply`, `query` and `audit` all read the declaration, and a bad one has to be refused
+    # before a session is opened: a schema failure is not a reason to reach the appliance, and
+    # `apply` must not get far enough to write. For `audit` the argument is different but the
+    # answer is the same — a declaration that does not pass its own schema is not appliance
+    # drift, so exit 2 (could not look) is the truthful code, not exit 1.
+    if args.command in ("apply", "query", "audit"):
         load_config()
-    async with Middleware(api_key()) as mw:
+    async with session() as mw:
         match args.command:
             case "apply":
                 return await apply(mw, args.plan)
             case "query":
                 return await query(mw)
+            case "audit":
+                return await audit(mw)
             case "start" | "stop" as action:
                 return await lifecycle(mw, action)
             case _:  # argparse's choices make this unreachable
@@ -706,7 +1026,7 @@ async def run(args: argparse.Namespace) -> int:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Apply and inspect the zot registry app on TrueNAS (#177).")
+    parser = argparse.ArgumentParser(description="Apply, inspect and audit the zot app on TrueNAS (#177, #180).")
     parser.add_argument("command", choices=("apply", "query", "audit", "start", "stop"))
     parser.add_argument("--plan", action="store_true", help="say what apply would change, write nothing")
     args = parser.parse_args()
@@ -716,8 +1036,11 @@ def main() -> int:
         note(str(e))
         return 3
     except CannotRun as e:
-        note(str(e))
-        return 2
+        # audit_common.die() is the family's ONLY producer of exit 2, and it is imported for that
+        # reason: a second `return 2` would be a second place "cannot run" could drift into
+        # "found something" (scripts/audit_common.py). `Refused` stays 3 — die() exits, so it
+        # cannot answer 3, and the header says why apply needs a code of its own.
+        die(str(e))
 
 
 if __name__ == "__main__":

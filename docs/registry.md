@@ -35,10 +35,11 @@ Everything an operator needs lives here; the prefix taxonomy lives in CONTEXT.md
 
 The declaration lives in the repo — `truenas/zot/` (compose, zot configuration, SOPS-encrypted
 upstream credentials) — and `mise run tn-apply` is the one way it lands. Edit there, not in the
-appliance UI. `scripts/tn-api.py` also takes `query`, `start` and `stop` by app id, which is the
-hand-operated half of the incident recipe below. Why the repo owns this instead of Flux is spec
-#183, and the drift check that will compare the two (`tn-audit`) is #180 — it does not exist yet,
-so a UI edit is found by `tn-api.py query` reporting `declaration: DRIFTED`.
+appliance UI. `scripts/tn-api.py` also takes `query`, `audit`, `start` and `stop` by app id, which
+is the hand-operated half of the incident recipe below. `mise run tn-audit` answers "does the
+appliance still agree?": compose, certificate binding (including that the key beside the cert is
+*its* key) and the whole declared `config.json`, exit 0 clean / 1 drift / 2 cannot look. Why the
+repo owns this instead of Flux is spec #183.
 
 The API is WebSocket JSON-RPC at `wss://truenas.example.com/api/current` (plain REST endpoints
 answer 404; file upload/download are the exception — they ride the HTTP side of the same
