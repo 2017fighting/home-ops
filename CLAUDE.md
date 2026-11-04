@@ -9,6 +9,9 @@ Flux GitOps repo for a bare-metal **Talos Linux** homelab (3 nodes, Cilium CNI, 
 - `clusters/<name>/` — Flux root sync (`flux-system/`) + infra pivot (`infra-pivot.yaml`) + App Registry (`app-registry.yaml`, a ResourceSet — app registration is one row there).
 - `infrastructure/<component>/` — cluster infra, one dir per component.
 - `apps/<namespace>/` — self-hosted apps by themed namespace.
+- `truenas/zot/` — the registry app's declaration (compose, zot config, SOPS credentials), applied
+  through the TrueNAS middleware API rather than Flux: it is the cluster's only image source, so a
+  workload would sit behind the images it serves. ADR-0022.
 - `terraform/` — PVE + Talos provisioning.
 
 ## Secrets
@@ -62,6 +65,15 @@ mise run pv-audit
 # verifies instead of changing anything. --dry-run prints the plan.
 mise run warm-registry --dry-run
 mise run warm-registry --talos v1.14.5 --k8s v1.35.10
+
+# The registry app itself: declared in `truenas/zot/`, applied and audited over the TrueNAS
+# middleware API (ADR-0022). `tn-apply` is idempotent by content and restarts the app when it
+# actually wrote a config file (zot loads only part of its config at runtime); `tn-audit` answers
+# 0 clean / 1 drift / 2 could not look, like the cluster-side audit family. Neither is in
+# validate.sh — both need the appliance. Neither fetches images: the daemon has no proxy, so a
+# zot version bump needs the image on the box first (docs/registry.md).
+mise run tn-apply
+mise run tn-audit
 
 # Terraform (PVE/Talos provisioning only) — state is in R2 (two roots, two keys in the same bucket: `terraform/terraform.tfstate` and `terraform/cloudflare/terraform.tfstate` — ADR-0020). PVE creds come from
 # the global chezmoi env.d (interactive shell); the R2 backend pair is mapped by

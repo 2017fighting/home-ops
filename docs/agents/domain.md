@@ -23,6 +23,8 @@ This is a **single-context** repo:
 ├── apps/<namespace>/           ← self-hosted apps, one dir per app
 ├── infrastructure/<component>/ ← cluster infra, one dir per component
 ├── clusters/<name>/            ← Flux root sync + App Registry + infra pivot
+├── truenas/zot/                ← the registry app's declaration (applied over the TrueNAS API,
+│                                 not Flux — ADR-0022); the one non-k8s build root
 └── terraform/                  ← PVE + Talos provisioning
 ```
 
