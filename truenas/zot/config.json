@@ -1,7 +1,22 @@
 {
   "storage": {
     "rootDirectory": "/var/lib/registry",
-    "gc": false
+    "dedupe": true,
+    "gc": true,
+    "gcDelay": "24h",
+    "gcInterval": "24h",
+    "gcTimeWindow": "18:00-22:00",
+    "retention": {
+      "delay": "336h",
+      "dryRun": true,
+      "policies": [
+        {
+          "repositories": ["**"],
+          "deleteReferrers": false,
+          "deleteUntagged": true
+        }
+      ]
+    }
   },
   "http": {
     "address": "0.0.0.0",

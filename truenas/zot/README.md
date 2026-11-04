@@ -1,0 +1,32 @@
+# truenas/zot — the registry's declaration
+
+`compose.yaml`, `config.json` and `credentials.sops.yaml` are the whole definition of the zot
+registry behind `harbor.example.com:8443`. `mise run tn-apply` applies them through the TrueNAS
+middleware API; `scripts/tn-api.py query` says whether the appliance still agrees. Edit here —
+an appliance-side edit is drift, not a fix, and it disappears at the next cutover.
+
+## Three things `config.json` cannot say for itself
+
+JSON admits no comments, and these are the three settings that will be misread without one:
+
+- **`gcTimeWindow` is UTC**, not the container's `Asia/Shanghai` (`TZ` in `compose.yaml` is a
+  red herring here — zot calls `now.UTC()`). `18:00-22:00` is **02:00–06:00 local**. Change the
+  window only by converting: `local − 8h`.
+- **`retention.dryRun: true` reclaims nothing, on purpose.** With it set, a GC pass deletes
+  nothing at all — not untagged manifests, not orphaned blobs, not stale uploads. It only logs
+  what it *would* delete (`docker logs zot | grep -i retention`). Flip it to `false` once that
+  list looks right; until then the store only grows (#175's known consequence).
+- **`retention.delay` is blob age, not "last pulled".** `336h` means untagged manifests younger
+  than 14 days are never considered; zot keeps no last-pull clock for this rule.
+
+`dedupe: true` is zot's default and is stated anyway: retention and deduplication interact (one
+repository's delete can remove content another repository links to), so the choice is visible
+next to the retention policy that depends on it.
+
+## The version pin
+
+The image tag in `compose.yaml` is the only place the zot version is written. The config schema
+that `tn-api.py` checks `config.json` against is looked up *by that tag*
+(`scripts/schemas/zot-schema-<tag>.json`), so a bump is two files — the tag and the re-vendored
+schema — and forgetting the second is a named error, not a silent check against the old release.
+zot's loader treats an unknown key as fatal at boot, which is why the check exists at all.

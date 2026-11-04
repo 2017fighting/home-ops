@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["pyyaml", "websockets"]
+# dependencies = ["jsonschema", "pyyaml", "websockets"]
 # ///
 """Apply and inspect the zot registry app on TrueNAS through the middleware API (#177).
 
@@ -43,6 +43,27 @@ because `app.update` cannot replace a catalog app's parameters with a compose �
 transition is the cutover ticket (#181), and half-applying around it would leave the
 registry in a state neither the repo nor the UI describes.
 
+WHY THE CONFIG IS SCHEMA-CHECKED IN THIS PROCESS. zot's own config loader is strict: an
+unknown key is fatal at boot. The boot that matters here is the cutover's (#181), where the
+cluster's only image source comes up on the file this script has just written — a typo caught
+there is caught too late, by every node at once. So `config.json` is validated against the
+schema published with the PINNED zot release, vendored at
+`scripts/schemas/zot-schema-v<version>.json` rather than fetched: the check has to work
+offline (no appliance, no network — the same property scripts/validate.sh keeps), and it has
+to be the schema of the version that will actually load the file. That makes the vendored
+file an APPENDAGE OF THE IMAGE PIN: bumping the tag in truenas/zot/compose.yaml means
+re-vendoring the schema in the same commit, with
+
+    curl -fsSL -o scripts/schemas/zot-schema-v<TAG>.json \
+        https://github.com/project-zot/zot/releases/download/v<TAG>/zot-schema.json
+    oxfmt --write scripts/schemas/zot-schema-v<TAG>.json   # ADR-0007: formatted, content kept
+
+What the schema cannot say: it is type-level. Duration strings (`gcDelay`, `retention.delay`)
+and the `HH:MM-HH:MM` window are all just "string" to it, so a `24 hours` typo still passes
+here and fails in the binary's loader. Those are the binary's own `zot verify <config>` — run
+it from the pinned image (or the matching release binary) in the cutover window (#181), where
+someone is already watching the registry come up.
+
 Usage:  mise run tn-apply            (or: uv run --script scripts/tn-api.py apply)
         uv run --script scripts/tn-api.py apply --plan   # say what would change
         uv run --script scripts/tn-api.py query          # state, mounts, certificate
@@ -75,6 +96,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Self
 
+import jsonschema
 import websockets
 import yaml
 from audit_common import ok_line, report
@@ -87,6 +109,10 @@ REPO = Path(__file__).resolve().parent.parent
 DECLARATION = REPO / "truenas/zot"
 COMPOSE_FILE = DECLARATION / "compose.yaml"
 CONFIG_FILE = DECLARATION / "config.json"
+# The schema of the zot release `truenas/zot/compose.yaml` pins — vendored, never fetched
+# (the header has the reasoning and the re-vendoring command). The version is in the name
+# because the file is only correct for that one release.
+SCHEMA_DIR = REPO / "scripts/schemas"
 CREDENTIALS_FILE = DECLARATION / "credentials.sops.yaml"
 API_KEY_SECRET = REPO / "infrastructure/storage/truenas-csi-secret.sops.yaml"
 
@@ -119,6 +145,19 @@ note = report
 # --------------------------------------------------------------------------------------
 
 
+def shown(path: Path) -> str:
+    """A path as it should appear in a message: repo-relative when it is in the repo.
+
+    `Path.relative_to` raises for anything else, and a message is the one place an exception
+    must never occur: a reader who is already looking at a broken declaration would get a
+    traceback instead of the sentence naming the field.
+    """
+    try:
+        return str(path.relative_to(REPO))
+    except ValueError:
+        return str(path)
+
+
 def sops_decrypt(path: Path, output_type: str) -> subprocess.CompletedProcess:
     """`sops -d` into this process. The one place the sops binary is assumed to exist."""
     try:
@@ -131,7 +170,7 @@ def sops_decrypt(path: Path, output_type: str) -> subprocess.CompletedProcess:
     except FileNotFoundError as e:
         raise CannotRun("sops not found in PATH — run 'mise install'") from e
     except subprocess.CalledProcessError as e:
-        raise CannotRun(f"cannot decrypt {path.relative_to(REPO)}: {e.stderr.strip()}") from e
+        raise CannotRun(f"cannot decrypt {shown(path)}: {e.stderr.strip()}") from e
 
 
 def api_key() -> str:
@@ -144,7 +183,7 @@ def api_key() -> str:
     try:
         return yaml.safe_load(sops_decrypt(API_KEY_SECRET, "yaml").stdout)["stringData"]["api-key"]
     except (yaml.YAMLError, KeyError, TypeError) as e:
-        raise CannotRun(f"{API_KEY_SECRET.relative_to(REPO)} has no stringData/api-key") from e
+        raise CannotRun(f"{shown(API_KEY_SECRET)} has no stringData/api-key") from e
 
 
 class Middleware:
@@ -320,16 +359,93 @@ class Middleware:
 # --------------------------------------------------------------------------------------
 
 
+def image_tag() -> str:
+    """The zot version this declaration pins, read from `compose.yaml` — the only place it is written.
+
+    ADR-0017's lesson, applied before it costs anything: a version recorded twice by hand is a
+    version nothing watches. The vendored config schema is therefore looked up BY this tag, so a
+    bump cannot leave the schema behind, and the failure when it does is a named error rather
+    than a schema check against the wrong release.
+    """
+    try:
+        image = yaml.safe_load(COMPOSE_FILE.read_text())["services"][APP]["image"]
+    except (OSError, yaml.YAMLError, KeyError, TypeError) as e:
+        raise CannotRun(f"{shown(COMPOSE_FILE)} has no services.{APP}.image") from e
+    if "@" in image:
+        # A digest pin is the better long-term choice, but then there is no tag to look the
+        # schema up by — say so instead of guessing which release the digest is.
+        raise CannotRun(f"{shown(COMPOSE_FILE)} pins {image} by digest; the schema is looked up by tag")
+    tag = image.rpartition(":")[2]
+    if not tag.startswith("v"):
+        raise CannotRun(f"{shown(COMPOSE_FILE)} pins {image}: needs an explicit release tag (v2.1.23), not {tag!r}")
+    return tag
+
+
+def config_schema() -> Path:
+    """The vendored schema for the pinned release — the file name carries the tag."""
+    return SCHEMA_DIR / f"zot-schema-{image_tag()}.json"
+
+
 def load_compose() -> tuple[str, dict]:
     text = COMPOSE_FILE.read_text()
     try:
         return text, yaml.safe_load(text)
     except yaml.YAMLError as e:
-        raise CannotRun(f"{COMPOSE_FILE.relative_to(REPO)} is not valid YAML: {e}") from e
+        raise CannotRun(f"{shown(COMPOSE_FILE)} is not valid YAML: {e}") from e
+
+
+def schema_error(error: jsonschema.ValidationError) -> str:
+    """`storage.retention.policies[0].bogus: Additional properties are not allowed (...)`.
+
+    The field path is the point: "config is invalid" would send the reader to a 130-line file
+    and a strict loader they cannot run. Note that jsonschema reports an unknown key against
+    the OBJECT holding it, so for `additionalProperties` the stray keys are appended to the
+    path — otherwise the message would name `storage` for a typo in `storage.gcDelay`.
+    """
+    parts = [str(part) for part in error.absolute_path]
+    if error.validator == "additionalProperties":
+        parts += sorted(set(error.instance) - set(error.schema.get("properties", {})))
+    path = ""
+    for part in parts:
+        path += f"[{part}]" if part.isdigit() else (f".{part}" if path else part)
+    return f"{path or '(root)'}: {error.message}"
 
 
 def load_config() -> bytes:
-    return CONFIG_FILE.read_bytes()
+    """The zot config, checked against the schema of the pinned release before it is used.
+
+    Offline and cheap by design: this is the check that must fail here rather than at zot's
+    boot (header). It runs before the appliance is dialled, so a typo costs a second.
+
+    The bytes returned are exactly the ones on disk — `sync_files` compares them byte-for-byte
+    against the live file, so re-serialising the parsed document here would make every apply
+    a write.
+    """
+    raw = CONFIG_FILE.read_bytes()
+    try:
+        config = json.loads(raw)
+        schema = json.loads(config_schema().read_text())
+    except json.JSONDecodeError as e:
+        raise CannotRun(f"{shown(CONFIG_FILE)} is not valid JSON: {e}") from e
+    except OSError as e:
+        raise CannotRun(f"cannot read the vendored schema {shown(config_schema())}: {e}") from e
+    try:
+        # Draft 7 is what the vendored document declares; naming the class keeps jsonschema
+        # from having to guess (and from resolving a remote metaschema to find out).
+        errors = sorted(
+            jsonschema.Draft7Validator(schema).iter_errors(config),
+            key=lambda e: [str(part) for part in e.absolute_path],
+        )
+    except jsonschema.exceptions.SchemaError as e:  # the vendored file itself is broken
+        raise CannotRun(f"{shown(config_schema())} is not a usable schema: {e.message}") from e
+    if errors:
+        details = "\n".join(f"  {schema_error(e)}" for e in errors[:5])
+        more = "" if len(errors) <= 5 else f"\n  ... and {len(errors) - 5} more"
+        raise CannotRun(
+            f"{shown(CONFIG_FILE)} does not match the schema of the pinned zot "
+            f"({config_schema().stem}):\n{details}{more}"
+        )
+    return raw
 
 
 def load_credentials() -> bytes:
@@ -337,7 +453,7 @@ def load_credentials() -> bytes:
     try:
         return json.dumps(json.loads(sops_decrypt(CREDENTIALS_FILE, "json").stdout), indent=2).encode() + b"\n"
     except json.JSONDecodeError as e:
-        raise CannotRun(f"{CREDENTIALS_FILE.relative_to(REPO)} does not decrypt to JSON: {e}") from e
+        raise CannotRun(f"{shown(CREDENTIALS_FILE)} does not decrypt to JSON: {e}") from e
 
 
 def digest(content: bytes) -> str:
@@ -519,6 +635,15 @@ async def query(mw: Middleware) -> int:
     else:
         note("declaration: DRIFTED from truenas/zot/compose.yaml")
 
+    for name, content in (("config.json", load_config()), ("credentials.json", load_credentials())):
+        live_file = await mw.read_file(f"{CONFIG_DIR}/{name}")
+        if live_file is None:
+            note(f"{name}: absent on the appliance — `mise run tn-apply` writes it")
+        elif live_file == content:
+            note(f"{name}: in sync with truenas/zot/")
+        else:
+            note(f"{name}: DRIFTED from truenas/zot/" + (" (declared " + digest(content) + ")" if name == "config.json" else ""))
+
     tls = json.loads(load_config())["http"]["tls"]
     note(f"certificate file: {tls['cert']}")
     note(f"key file: {tls['key']}")
@@ -561,6 +686,13 @@ async def run(args: argparse.Namespace) -> int:
     # (#180), and the honest answer offline is that answer, not a connection error.
     if args.command == "audit":
         return await audit(None)
+    # `apply` and `query` are the two commands that read the declaration, and a bad one has to
+    # be refused before a session is opened: a schema failure is not a reason to reach the
+    # appliance, and `apply` must not get far enough to write. Parsing it a second time inside
+    # those commands is deliberate — 3 KiB of JSON against a vendored 49 KiB schema costs
+    # milliseconds, and it keeps each command's own preconditions in the command.
+    if args.command in ("apply", "query"):
+        load_config()
     async with Middleware(api_key()) as mw:
         match args.command:
             case "apply":
