@@ -39,6 +39,15 @@ logs in through the Edge Gate before dropbear (key-only) sees anything. The LAN
 keeps its own paths untouched: `ssh root@192.168.9.1`, the `router` alias, and
 the frp :2022 path until the VPS teardown.
 
+On the client side this name is a **rescue path**: it resolves to a Cloudflare
+edge IP, not to `192.168.9.1`, so the roaming mihomo profile must not hand it to
+the `example.com → tailscale` suffix rule (that rule is the thing it exists to
+survive). It is exempt on both the routing and the DNS side — the「排障通道域名」
+ruleset plus its own「排障出口」select group, default `DIRECT` — see
+`mihomo-headless-worker` `docs/adr/0002` (2026-11-05 update). Nothing here has to
+change when that exemption does; this paragraph exists so a reader of the tunnel
+does not go looking for a route that is deliberately absent.
+
 > The unwind trap: `enable_access=false` is a documented legal apply — it deletes
 > the Access applications but leaves the WAF skip derived. For every HTTP name
 > that merely removes the SSO gate; for `router-ssh` it would leave a WAF-exempt,
