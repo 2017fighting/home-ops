@@ -26,6 +26,25 @@ else — so the rows stay the single input.
 Two staged switches exist because both change live traffic: `enable_access` starts
 **enforcing** the gate, `manage_dns` **moves traffic** onto the new tunnel.
 
+### The one non-route ingress rule
+
+`router-ssh.<zone>` → `ssh://192.168.9.1:22` (the router's dropbear) is the only
+rule not derived from an HTTPRoute: the router is not an app — no registry row,
+no route — so the rule in `tunnel.tf` is its whole declaration, and its Access
+gate + WAF skip come from the explicit `extra_gated_hosts` / `extra_bypass_hosts`
+sets in `locals.tf`. It is the first name that is gated **and** WAF-exempt at
+once: the client is `cloudflared access ssh` (ProxyCommand stanza, chezmoi
+`~/.ssh/config`) — no browser, so it must skip the geo challenge, yet it still
+logs in through the Edge Gate before dropbear (key-only) sees anything. The LAN
+keeps its own paths untouched: `ssh root@192.168.9.1`, the `router` alias, and
+the frp :2022 path until the VPS teardown.
+
+> The unwind trap: `enable_access=false` is a documented legal apply — it deletes
+> the Access applications but leaves the WAF skip derived. For every HTTP name
+> that merely removes the SSO gate; for `router-ssh` it would leave a WAF-exempt,
+> ungated, public name whose only gate is dropbear — which is why password auth
+> on the router is OFF (key-only, console as the fallback).
+
 ## The zone's own WAF (`waf.tf`)
 
 There is a third gate, older than this root: the zone's custom-ruleset challenges
@@ -143,11 +162,13 @@ already carries the origin (`https://networking-traefik.networking.svc.cluster.l
 
 ```bash
 terraform output gated_hosts    # tunnel names Access gates — everything an lldap account may reach
-terraform output bypass_hosts   # native/machine names — the WAF skip set; no Access gate at all
+terraform output bypass_hosts   # native/machine names + router-ssh — the WAF skip set; no Access gate on the native/machine half
 
 # from OUTSIDE the LAN (inside, Cluster DNS answers and every check passes anyway):
 curl -sI https://jellyfin.<zone> | head -1        # 200 — native class, no Access app
 curl -sI https://lanraragi.<zone> | head -1       # 302 to Cloudflare, then Authelia
+curl -sI https://router-ssh.<zone> | head -1      # 302 to Cloudflare — the gated SSH origin answers HTTP with the Access login, never dropbear
+ssh router-ssh                                    # end-to-end: ProxyCommand → browser Authelia (24h session) → dropbear (key-only)
 curl -sI https://flux-webhook.<zone> | head -1    # reaches the receiver, not vps-hk
 curl -sI https://<worker>.<zone> | head -1        # 200 — edge-surface name, open by construction
 ```

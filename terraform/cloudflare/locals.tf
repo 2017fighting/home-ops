@@ -37,6 +37,21 @@ locals {
     if contains(["native", "machine"], lookup(local.gate_class, owner, ""))
   ]))
 
+  # Non-HTTP tunnel origins (CONTEXT.md "Gate Class"): hostnames the tunnel
+  # serves that have NO HTTPRoute and NO App Registry row, so no derivation can
+  # reach them. Declared here explicitly, one set per Cloudflare surface they
+  # must join:
+  #   extra_gated_hosts  -> the Access application (same for_each as route-derived
+  #                         names, identical shape by construction)
+  #   extra_bypass_hosts -> the zone WAF skip — the client is `cloudflared access`,
+  #                         which has no browser and cannot solve the geo
+  #                         challenge (the 2026-10-30 flux-webhook failure class)
+  # A non-HTTP origin is the ONE legitimate case of a name in BOTH sets: an HTTP
+  # gated name keeps its challenge (a browser can solve it, then log in); an SSH
+  # client cannot, yet still logs in through the Edge Gate.
+  extra_gated_hosts  = toset(["router-ssh.${var.zone_name}"])
+  extra_bypass_hosts = toset(["router-ssh.${var.zone_name}"])
+
   # The ONE Cloudflare surface this set feeds is the zone WAF's "do not challenge
   # this class" rule (waf.tf) — since the wildcard Access application was retired
   # (2026-10-30) there is no Access bypass left to feed: Access gates `gated`/`sso`
@@ -44,14 +59,18 @@ locals {
   # WAF wants one expression string, so sort it here once — a toset has no
   # defined iteration order, and an unsorted `join()` would rewrite the expression
   # (and dirty the plan) between runs for no change of meaning.
-  bypass_host_list = sort(tolist(local.bypass_hosts))
+  bypass_host_list = sort(tolist(setunion(local.bypass_hosts, local.extra_bypass_hosts)))
 
   # Exactly the names Access gates — access.tf renders one application per member.
   # Tunnel names only: a Cloudflare-edge name (workers/Pages/R2) has no HTTPRoute in
   # this repo, so it is open by construction. Kept as data so `terraform plan` shows
-  # the surface.
-  gated_hosts = toset(flatten([
-    for owner, hosts in local.all_route_hosts : hosts
-    if !contains(["native", "machine"], lookup(local.gate_class, owner, ""))
-  ]))
+  # the surface. Route-derived names PLUS the explicit extra_gated_hosts (non-HTTP
+  # origins — see above).
+  gated_hosts = setunion(
+    toset(flatten([
+      for owner, hosts in local.all_route_hosts : hosts
+      if !contains(["native", "machine"], lookup(local.gate_class, owner, ""))
+    ])),
+    local.extra_gated_hosts,
+  )
 }

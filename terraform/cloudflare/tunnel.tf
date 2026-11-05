@@ -23,6 +23,18 @@ resource "cloudflare_zero_trust_tunnel_cloudflared_config" "edge" {
 
   config = {
     ingress = [
+      # The router's dropbear — the first NON-HTTP tunnel origin (CONTEXT.md
+      # "Gate Class"): no HTTPRoute, no App Registry row, so no derivation can
+      # reach it and this rule IS its declaration. The connector (proxy profile)
+      # reaches 192.168.9.1:22 directly over the LAN (verified 2026-11-05 from a
+      # proxy-profile node). Client is `cloudflared access ssh` via a ProxyCommand
+      # stanza (chezmoi) — a bare port-22 connection to the edge does not exist,
+      # Cloudflare proxies no SSH port. Its Access gate and WAF skip are the
+      # explicit `extra_*` sets in locals.tf — NOT this file.
+      {
+        hostname = "router-ssh.${var.zone_name}"
+        service  = "ssh://192.168.9.1:22"
+      },
       {
         hostname = "*.${var.zone_name}"
         service  = "https://networking-traefik.networking.svc.cluster.local"
