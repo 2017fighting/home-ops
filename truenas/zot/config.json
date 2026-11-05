@@ -8,7 +8,7 @@
     "gcTimeWindow": "18:00-22:00",
     "retention": {
       "delay": "336h",
-      "dryRun": true,
+      "dryRun": false,
       "policies": [
         {
           "repositories": ["**"],

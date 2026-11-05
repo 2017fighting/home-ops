@@ -564,10 +564,14 @@ class GcDrift(Audit):
         self.assertFinding(self.audit(with_storage(clean(), storage)), "storage.gcTimeWindow", "absent")
 
     def test_a_field_inside_retention_is_named_not_the_object(self):
-        """`dryRun` back to false is the flip #181 is going to make; either direction is drift
-        against the declaration, and "storage.retention differs" would not say which."""
+        """A flip in EITHER direction is drift, and "storage.retention differs" would not say which.
+
+        The fixture flips dryRun to the OPPOSITE of whatever the declaration says, so this test
+        survives the flag itself changing (it has: true at #179, false at the #179 follow-up) —
+        pinning the fixture to one value made the test fail the day the declaration flipped.
+        """
         storage = self.live_storage()
-        storage["retention"]["dryRun"] = False
+        storage["retention"]["dryRun"] = not declared_config()["storage"]["retention"]["dryRun"]
 
         self.assertFinding(self.audit(with_storage(clean(), storage)), "storage.retention.dryRun")
 

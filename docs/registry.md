@@ -118,10 +118,12 @@ itself — carries:
 - `gc: true` with `gcDelay`/`gcInterval` and a **`gcTimeWindow` in UTC**. `18:00-22:00` UTC is
   **02:00–06:00 Asia/Shanghai**; the window is evaluated with `now.UTC()`, so the container's `TZ`
   is a red herring. Convert before changing it (`local − 8h`).
-- `retention` in **dry-run**, so the first cycle deletes nothing at all — not untagged manifests,
-  not orphaned blobs, not stale uploads — and only logs candidates
-  (`docker logs zot | grep -i retention`). Until the flag is flipped the store only grows, which is
-  a known, recorded state rather than a surprise.
+- `retention` with `dryRun: false` (since 2026-11-05). The one dry-run night proved the sweep
+  stays in its window (02:00:01 start, 120 repos, 31 min), blocks nothing (zero elevated status
+  codes in the window) and had **no** manifest candidates — a pull-through cache keeps everything
+  tagged and the policy never deletes tags. Orphaned-blob reclaim is real from the first night
+  after that; `gcDelay` (24h) and `retention.delay` (14d) are the guard-rails. History and the
+  numbers: #179 and #168.
 - `retention.delay` is **blob age**, not "last pulled": untagged content younger than the delay is
   never considered.
 - No capacity cap, on purpose (ADR-0022): zot's caps are store-wide, push-path only, and `maxRepos`
