@@ -122,7 +122,7 @@ spec:
           app:
             image:
               repository: ghcr.io/2017fighting/oh-my-mdc
-              tag: "0.1.3" # release v0.1.3 — appapi 共享 Transport + 幂等 GET 有界重试：握手期阵发断链不再让整轮 poll 作废
+              tag: "0.2.0" # release v0.2.0 — 门禁升六判据（清单验读）与面板整轮重做：批量重试+快捷键、循环健康四样数据、向导提交模型重做
               pullPolicy: IfNotPresent
             securityContext: # restricted PodSecurity
               allowPrivilegeEscalation: false
