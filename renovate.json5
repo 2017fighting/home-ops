@@ -286,8 +286,8 @@
       versioning: "regex:^v\\.?(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)$"
     },
     {
-      // 2017fighting fork 镜像（qui/hapi-hub/autosubs/neokikoeru/javdb-rss/hath-rust
-      // 共六个）的 tag 语法是「上游 semver（可带 v 前缀）+ 偶发的 -rN 重构建」
+      // 2017fighting fork 镜像（qui/autosubs/neokikoeru/javdb-rss/hath-rust
+      // 共五个）的 tag 语法是「上游 semver（可带 v 前缀）+ 偶发的 -rN 重构建」
       // （如 v1.32.0-r1）。docker versioning 看不见重构建：它把首个连字符后的内容当
       // 平台/兼容性后缀（-alpine 惯例），带后缀的 tag 与裸 tag 互不兼容也不更新 →
       // -rN 永远不会被提议——ADR-0017 记录的「无版本信号」故障形态。
@@ -295,13 +295,13 @@
       // 改道）：apk 的排序确实对（-r1 > 裸 tag、-r2 > -r1 按数字比），但它的
       // getNewValue 在 currentValue 不带 revision 时会把 newVersion 的 -rN 剥掉
       // （Alpine 钉版语义：保留用户书写的精度）→ newValue === currentValue → 更新
-      // 被 stripNoopUpdates 当 no-op 丢弃。六个 pin 全是裸 tag、fork 发的也是裸上游
+      // 被 stripNoopUpdates 当 no-op 丢弃。五个 pin 全是裸 tag、fork 发的也是裸上游
       // tag，等于「看似修好、实则依旧无 PR」。regex versioning 的 getNewValue 原样
       // 写回 newVersion，裸 pin → -rN 真正开 PR；`(?<build>\d+)` 落进 release 数组
       // （缺位补 0）实现 -r1 > 裸、-r2 > -r1 的数字比较，Bitnami 的 -r 模式正是
       // Renovate regex versioning 源码注释里的示例。日期/nightly/latest/*-tiny 不
       // 匹配 → 无效版本，天然不会被提议。
-      // 六个镜像现在同由本规则治理，hath-rust 不再有例外（2026-10-19 删掉它原先那条
+      // 五个镜像现在同由本规则治理，hath-rust 不再有例外（2026-10-19 删掉它原先那条
       // allowedVersions 兜底）：那条规则是为两个已消失的前提加的——①私有包被 hosted
       // Renovate 匿名查询报 no-result（包已转公开）；②sync-publish.yml 每日推日期 tag
       // （20260908，docker versioning 补零成 20260908.0.0 巨型 major → 每天一个 major
@@ -309,11 +309,10 @@
       // (2026-09…): daily date-stamped tags"，只按手动打的 v-tag 出图；ghcr 现存
       // latest / latest-tiny / v1.17.0 / v1.17.0-tiny 四个 tag），兜底失去对象：日期 /
       // latest / *-tiny 在本 regex 下本就解析失败 → 无效版本，不需要第二道闸；而 hath-rust
-      // 真发 -rN 重构建 tag 时，从此与其余五个一样可见——正是本规则的初衷。
+      // 真发 -rN 重构建 tag 时，从此与其余四个一样可见——正是本规则的初衷。
       // 本规则只设 versioning（无 groupName/semanticCommitScope），对 packageRules
       // 末尾记录的「后规则覆盖前规则」次序坑免疫；-rN 重构建归类为 patch，搭上面
-      // 的 minor/patch 周 PR 组，无需单独分组（hapi-hub 0.x 例外：zer0ver 规则把它
-      // 的 patch 分流进 "0.x minor/patch" 组——既有分組语义，同样不受本规则影响）。
+      // 的 minor/patch 周 PR 组，无需单独分组。
       description: "2017fighting fork 镜像用 regex versioning（-rN 重构建才可见）",
       matchPackageNames: ["ghcr.io/2017fighting/**"],
       versioning: "regex:^v?(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)(?:-r(?<build>\\d+))?$"

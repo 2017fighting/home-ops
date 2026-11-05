@@ -57,7 +57,7 @@ per-object. It is also internally consistent on purpose: every `volumeattachment
   `home-cp-2` from `2026-07-15T13:52:49Z`, both holding
   `external-attacher/csi-truenas-io`), so the tests *derive* that shape from a captured
   attachment instead — `terminating()` in the test file says so.
-- `ns.json` (49) — **trimmed** to `metadata.name`, the only field `pv-audit.py` reads from
+- `ns.json` (48) — **trimmed** to `metadata.name`, the only field `pv-audit.py` reads from
   a namespace (it uses the live set to flag a `claimRef` whose namespace no longer exists).
   Kept because a missing fixture is an error in the stub, and that audit asks for
   namespaces: without this file its contract tests would fail for the wrong reason.
@@ -65,6 +65,9 @@ per-object. It is also internally consistent on purpose: every `volumeattachment
   repo's declarations as they are **now**, so removing an app from the repo can fail that test
   while the audit is behaving correctly — the leftover namespace really is undeclared. The
   failure means "re-capture, and expect the audit to report it", not "the audit broke".
+  ADR-0023 is that case: `hapi-hub` was dropped from this file in the same commit that removed
+  its App Registry row, so the capture follows the retirement rather than the pre-retirement
+  cluster (the namespace itself was deleted by hand, the registry's prune being disarmed).
 
 ## Constructed inputs, as opposed to captures
 

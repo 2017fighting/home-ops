@@ -108,12 +108,6 @@ spec:
       edge: gated
       deps:
         - name: traefik
-    - name: hapi-hub
-      path: apps/hapi-hub
-      profile: proxy
-      edge: machine
-      deps:
-        - name: traefik
     - name: hath
       path: apps/hath
       profile: no-proxy

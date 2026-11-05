@@ -118,7 +118,6 @@ data:
             - 'karakeep.example.com'
             - 'flux-webhook.example.com'
             - 'bark.example.com'
-            - 'hapi.example.com'
             - 'remote-agent.example.com'
             # `sso` — paperclip runs better-auth's own login on this hostname, and
             # the same origin serves the agent bridge + SPA XHR that a forward-auth

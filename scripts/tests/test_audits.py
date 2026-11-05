@@ -547,7 +547,7 @@ class NsAuditContract(SharedContract, AuditCase):
         """
         proc = self.run_audit(self.member, self.member.clean)
 
-        self.assertIn("49 live namespaces, all accounted for", proc.stdout)
+        self.assertIn("48 live namespaces, all accounted for", proc.stdout)
 
     def test_an_undeclared_namespace_with_contents_needs_a_human(self):
         """One half of the judgement the content count exists for.
