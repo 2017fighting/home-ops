@@ -20,8 +20,8 @@ output "access_identity_provider_id" {
 }
 
 output "bypass_hosts" {
-  description = "Hostnames derived from the App Registry as native/machine — the WAF challenge-skip set (Access does not gate them at all; their own credential is)."
-  value       = local.bypass_hosts
+  description = "The WAF challenge-skip set AS ENFORCED: route-derived native/machine names plus the explicit non-HTTP extras (locals.tf). router-ssh is in here AND in gated_hosts — gated and skipped at once: its client (`cloudflared access`) has no browser to solve the geo challenge, the Access application is its gate."
+  value       = toset(local.bypass_host_list)
 }
 
 output "gated_hosts" {
