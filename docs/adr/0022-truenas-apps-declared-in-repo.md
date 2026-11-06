@@ -94,8 +94,12 @@ nothing would ever update again.
   `sops -d` (a pipe, never a temp file) and written 0600. No value and no digest of one is printed.
 - **No capacity cap.** `maxRepos`/`maxRepoBytes` are store-wide and enforced only on the HTTP push
   path that on-demand sync never takes, and `maxRepos` refuses *new repositories* — a cap that
-  cannot fire here or fires at the worst moment. Growth is bounded by retention plus the pool's
-  headroom instead.
+  cannot fire here or fires at the worst moment. Growth is bounded by pool headroom alone, a
+  sharper statement than this ADR first made: the first real retention night (2026-11-06)
+  collected **zero** orphaned blobs across all 120 repositories and tags are never deleted
+  (`keepTags` unset), so old image versions accumulate by design. The lever, the day disk ever
+  matters, is a `keepTags` rule — deliberately not set, because a pull-through cache's whole value
+  is that the tag you ask for is already there.
 - **A new class of drift to audit.** Namespaces and volumes had an audit (ADR-0016); the appliance
   now has one too, and it is the same three-code contract, so `mise run tn-audit` can gate a manual
   step or a future job exactly as its siblings do.

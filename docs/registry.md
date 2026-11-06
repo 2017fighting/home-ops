@@ -127,7 +127,12 @@ itself — carries:
 - `retention.delay` is **blob age**, not "last pulled": untagged content younger than the delay is
   never considered.
 - No capacity cap, on purpose (ADR-0022): zot's caps are store-wide, push-path only, and `maxRepos`
-  refuses new repositories. Growth is bounded by retention plus the pool's headroom.
+  refuses new repositories. And be precise about what the retention policy bounds: **nothing, at
+  the store level**. Tags are never deleted (`keepTags` unset), the first real night collected
+  zero orphaned blobs across 120 repositories — so old image versions accumulate and growth is
+  bounded by pool headroom alone (43G of 15T free at 2026-11-06). The day that matters, the lever
+  is a `keepTags` rule; deliberately not set, because a cache's value is that the tag you ask for
+  is already there.
 
 ## The image pin, and why it is `tag@digest`
 
