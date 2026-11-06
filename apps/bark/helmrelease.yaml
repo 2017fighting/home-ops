@@ -35,7 +35,7 @@ spec:
           app:
             image:
               repository: finab/bark-server
-              tag: "v2.3.9"
+              tag: "v2.4.0"
               pullPolicy: IfNotPresent
             resources:
               requests:
