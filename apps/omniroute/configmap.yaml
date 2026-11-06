@@ -65,3 +65,5 @@ data:
   # QODER_PERSONAL_ACCESS_TOKEN——所以 CLI_QODER_BIN 指向 initContainer 生成的
   # qoderclicn-shim（改名前不认，dashboard 会报“token not authorized”）。
   QODER_CLI_MAX_CONCURRENCY: "1"
+  # 隐藏 /v1/models 中内置的 auto/* 虚拟组合模型
+  HIDE_AUTO_COMBOS: "true"
