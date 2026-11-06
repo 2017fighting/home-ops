@@ -1,0 +1,103 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/operator.victoriametrics.com/vmrule_v1beta1.json
+# egress-sync's whole alerting surface (ADR-0024; #194). Three rules, three different
+# questions, and each one is written against the image's own metric registry
+# (`egress_sync/metrics.py` — the fixed list of series that exist; a name outside it
+# raises instead of being scrape-only, so nothing here can reference a typo'd series).
+#
+# The failure direction this app protects is "publish nothing, keep the previous
+# revision, which keeps traffic direct". Every refusal therefore looks EXACTLY like a
+# healthy round in the logs of everything downstream; the only place it is visible is
+# the last-round series. That is why the two rules below read last-round state and not
+# a log line.
+#
+# vmalert has selectAllByDefault and picks this VMRule up automatically; alerts route
+# to the `email` receiver (vmalertmanager-config.sops.yaml).
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMRule
+metadata:
+  name: egress-sync
+  namespace: egress-sync
+spec:
+  groups:
+    - name: egress-sync
+      rules:
+        # THE MAIN RULE: "the sets have stopped being updated". 7200 = two intervals
+        # (INTERVAL_SECONDS is 3600 in the ConfigMap) — i.e. two consecutive rounds
+        # produced no successful publish, which is the acceptance criterion in #194.
+        # Two and not one because a single refused round is a legitimate, self-healing
+        # event (the shrink gate catching a one-round qbt hiccup); two in a row is a
+        # machine that is not doing its job.
+        #
+        # No `for:` — the gauge only moves on SUCCESS, so the comparison is monotone:
+        # once true it stays true until a round publishes, and a `for:` would only add
+        # a second delay on top of an already time-based threshold (oh-my-mdc's
+        # MdcLoopStalled makes the same call for the same metric shape).
+        #
+        # The `and` is the cold-start guard. `egress_sync_last_success_timestamp_seconds`
+        # is 0 until the FIRST success (it is always exported, at 0, so panels are not
+        # blank on a fresh process), which would make `time() - 0` true the instant the
+        # pod starts. `egress_sync_last_round_timestamp_seconds > 0` means one round has
+        # completed — the process runs its first round immediately and only then sleeps,
+        # so this keeps a freshly-started pod quiet for that one round while still
+        # reporting a process that has NEVER published (it trips right after the first
+        # failed round, which is the honest reading of "no success in two budgets").
+        #
+        # ⚠️ If INTERVAL_SECONDS is ever lowered (15m is the documented alternative in
+        # #191's Further Notes), this 7200 must be lowered with it — the number is the
+        # two-interval budget, not a chosen duration.
+        - alert: EgressSyncLastPublishStalled
+          expr: >-
+            time() - egress_sync_last_success_timestamp_seconds > 7200 and egress_sync_last_round_timestamp_seconds > 0
+          labels:
+            severity: warning
+          annotations:
+            summary: "egress-sync has not published the direct-egress rule-sets in over two rounds"
+            description: >-
+              The last fully published round was {{ $value | printf "%.0f" }}s ago (budget: two hourly rounds), so the worker still serves the previous revision. That is the designed failure direction — traffic for the old entry set stays DIRECT — but NEW trackers/RPC addresses are not covered, which is exactly the silent failure this app exists to prevent. Read `egress_sync_last_round_result` (which of the four classes the last round landed in) and `egress_sync_publish_rejected_total` (kind + reason: empty, invalid, shrink, upstream) on the pod's /metrics; the pod's own stdout names the offending entries.
+
+        # "THE LAST ROUND WAS NOT A PUBLISH" — the gate working, not the gate failing.
+        # #194's acceptance criteria land here: an upstream that returns an empty body
+        # (or one that shrank past the 60% floor) must keep the entry counts unchanged
+        # AND be visible; an unreachable/timing-out upstream must publish nothing at
+        # all (no half a rule-set) and be visible. Both are one class of incident, so
+        # they are one alert — `result` says which of `gate_rejected | source_error |
+        # publish_error` it was (all-or-nothing: one refusal cancels the round).
+        #
+        # Why the one-hot gauge and not the counters: the counters are per kind and
+        # per reason and only ever go up, so a rule over them cannot say "the CURRENT
+        # state is bad" — this one clears by itself the moment a round publishes, which
+        # is the only thing that makes a refusal stop mattering.
+        - alert: EgressSyncRoundNotPublished
+          expr: egress_sync_last_round_result{result!="published"} == 1
+          labels:
+            severity: warning
+          annotations:
+            summary: "egress-sync's last round was not published ({{ $labels.result }})"
+            description: >-
+              The most recent round ended as `{{ $labels.result }}` instead of publishing all four kinds, so the worker kept the previous revision. `gate_rejected` = the gate refused (empty set, invalid entry, or a shrink below MIN_ENTRY_RATIO — read `egress_sync_publish_rejected_total{kind,reason}`); `source_error` = a source could not be read (qbt API, cluster API, or the hath state file — nothing was published); `publish_error` = the worker answered non-2xx (`egress_sync_publish_failures_total{kind}`; check the worker's PUT /api/egress contract and WORKER_TOKEN). Clears by itself when a round publishes.
+
+        # ABSENCE, not failure — the same shape as vmrule-cloudflared-tunnel.yaml and
+        # vmrule-router-log-freshness.yaml: "nothing to say" and "the thing that talks
+        # died" are different observations, and this rule is what makes them different
+        # ones. It covers the pod being gone, CrashLooping, or the scrape itself
+        # breaking (a renamed container port silently yields zero targets — the reason
+        # the port name is called out in three files).
+        #
+        # 15m `for:` so a rollout cannot page: the Deployment replaces one pod at a
+        # time and the new one serves /metrics within seconds (cloudflared's rule uses
+        # the same margin for the same reason).
+        #
+        # ⚠️ EXPECTED TO FIRE until #196 lands: RPC_STATE_FILE is deliberately unset
+        # (helmrelease.yaml), the image lists it as required, so this pod will not start
+        # up at all. That is a loud, correct signal about the missing half, NOT a
+        # misconfiguration to fix here.
+        - alert: EgressSyncNotRunning
+          expr: absent(egress_sync_last_round_timestamp_seconds)
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "egress-sync is not reporting rounds"
+            description: >-
+              No `egress_sync_last_round_timestamp_seconds` series has been scraped for 15m, so nothing is deriving or publishing the direct-egress rule-sets: tracker announces and the hath RPC channel fall back to whatever the worker last stored (still DIRECT — the previous revision is not withdrawn — but frozen). Check `kubectl -n egress-sync get pods` first: a config error at startup (a missing required env var, e.g. RPC_STATE_FILE before #196) exits the process instead of refusing rounds.

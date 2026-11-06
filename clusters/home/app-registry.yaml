@@ -93,6 +93,11 @@ spec:
       profile: proxy
       deps:
         - name: traefik # origin is the traefik Service; a connector with no Gateway behind it answers 503
+    - name: egress-sync
+      path: apps/egress-sync
+      profile: proxy
+      deps:
+        - name: qbittorrent-private # reads its sync/maindata (no credentials — the pod CIDR is in qbt's whitelist, #193)
     - name: gitea
       path: apps/gitea
       profile: proxy

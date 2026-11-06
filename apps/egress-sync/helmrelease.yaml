@@ -1,0 +1,171 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/bjw-s-labs/helm-charts/main/charts/other/app-template/schemas/helmrelease-helm-v2.schema.json
+# egress-sync — derives the four mihomo direct-egress rule-sets from live state,
+# publishes them to the edge worker, then asks mihomo to re-pull them (ADR-0024;
+# spec #191; this app is #194).
+#
+# WHY RESIDENT AND NOT A CRONJOB. A resident process is what the cluster's existing
+# scrape covers, so "the last round succeeded" is a METRIC instead of something
+# discovered days later — vmrule.yaml is written entirely against the series below.
+# The hourly ticker lives inside the process (INTERVAL_SECONDS in the ConfigMap), so
+# the residual gap is one interval: a tracker added just after a round is uncovered
+# until the next one.
+#
+# WHAT IT READS, AND WHAT THAT COSTS IN GRANTS (rbac.yaml):
+#   · node InternalIPs → GET /api/v1/nodes with this pod's ServiceAccount token.
+#     The only cluster-scoped grant in this app: nodes get/list, nothing else.
+#   · qbt's tracker set → GET http://qbittorrent.qbittorrent-private.svc:8082/api/v2/sync/maindata,
+#     with NO credentials — the pod CIDR sits in qbt's runtime subnet whitelist (#193).
+#   · hath's RPC address list → DELIBERATELY NOT WIRED (see RPC_STATE_FILE below).
+#
+# Image: own repo ghcr.io/2017fighting/egress-sync; its README env table is the
+# contract this file is written from (every variable below appears there).
+# Digest rides inside `tag` as `<tag>@sha256:…` — the netspeed/immich precedent:
+# app-template's image schema has no separate `digest:` key, and a movable tag would
+# let the Harbor ghcr proxy hand back a different image at pull time while git still
+# read the same string. Kyverno rewrites ghcr → Harbor.
+#
+# SECRETS: WORKER_TOKEN + MIHOMO_SECRET only, in egress-sync-secret.sops.yaml (its
+# comments are encrypted with the values, so the provenance is recorded here, where
+# it stays readable):
+#   · WORKER_TOKEN — the Bearer the edge worker's publish endpoint compares against
+#     (#192). The SAME string has to be written on the worker side at deploy time —
+#     `wrangler secret put EGRESS_TOKEN` in mihomo-headless-worker; the endpoint
+#     answers 503 until that secret exists, and every round would be publish_error.
+#     Generated once with `openssl rand -hex 32`; nothing else uses it.
+#   · MIHOMO_SECRET — the router's mihomo external-controller secret
+#     (`nikki.mixin.api_secret`, read over ssh and never typed by hand). It only
+#     authorizes `PUT /providers/rules/<name>` (refresh-now); rotating it on the
+#     router means re-encrypting that file, the app follows the router and not the
+#     other way round.
+# Everything else is the egress-sync-env ConfigMap.
+#
+# ⚠️ RPC_STATE_FILE IS INTENTIONALLY UNSET — that is #196, not an oversight. The
+# image lists it as REQUIRED (egress_sync/config.py), so this pod refuses to start
+# until #196 either tolerates its absence or the hath fork's state file is mounted
+# here. Nothing in this file works around that: pointing it at a path that is not
+# mounted would only trade one loud startup error for hourly refusals in the metric,
+# and both the file (hath-rust) and the tolerance (egress-sync) are #196's to change.
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: egress-sync
+  namespace: egress-sync
+spec:
+  releaseName: egress-sync
+  interval: 30m
+  targetNamespace: egress-sync
+  chartRef:
+    kind: OCIRepository
+    name: app-template
+    namespace: flux-system
+  # Workload Profile — scheduling values rendered from the registry row
+  # (app-registry ResourceSet, clusters/home/app-registry.yaml).
+  valuesFrom:
+    - kind: ConfigMap
+      name: egress-sync-workload-profile
+      valuesKey: values.yaml
+  values:
+    defaultPodOptions:
+      # The node list comes from the cluster API, so the projected ServiceAccount
+      # token must be mounted (app-template mounts one by default — stated here
+      # because `infrastructure/monitoring`'s cloudflared sets it to false, and the
+      # difference is load-bearing rather than stylistic).
+      automountServiceAccountToken: true
+      securityContext:
+        # The image already runs as 65532:65532; pinning it here keeps the pod
+        # restricted-PodSecurity-shaped even if the image's USER line changes.
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+    controllers:
+      main:
+        annotations:
+          reloader.stakater.com/auto: "true" # env/secret edit → rollout (both are read once, at start)
+        serviceAccount:
+          name: egress-sync
+        containers:
+          app:
+            image:
+              repository: ghcr.io/2017fighting/egress-sync
+              # v0.1.0, pulled by digest; the tag documents what the digest was
+              # observed at (Renovate sees no mutable tag here — refreshing it is a
+              # hand edit: `crane digest ghcr.io/2017fighting/egress-sync:v0.1.0`).
+              tag: "v0.1.0@sha256:1c2db048c340c586e8fa92278ad038c644d39bbdb5db5ccf517bbfdad13d20b7"
+              pullPolicy: IfNotPresent
+            securityContext:
+              allowPrivilegeEscalation: false
+              # Safe: the image sets PYTHONDONTWRITEBYTECODE=1 and writes nothing
+              # outside LISTEN_ADDR's socket (no state file of its own — the shrink
+              # baseline is in memory on purpose, so a restart costs one round of
+              # protection instead of shared state to maintain).
+              readOnlyRootFilesystem: true
+              capabilities:
+                drop:
+                  - ALL
+            # A NAMED container port is what makes vmpodscrape.yaml find a target
+            # at all (the javdb-rss/smtp-relay/cloudflared precedent): VMPodScrape
+            # targets a port BY NAME, and app-template derives no container ports
+            # from the Service. /metrics and /healthz share LISTEN_ADDR's one port.
+            ports:
+              - name: http
+                containerPort: &port 8080
+                protocol: TCP
+            envFrom:
+              - configMapRef:
+                  name: egress-sync-env
+              - secretRef:
+                  name: egress-sync-secret
+            # Requests are the process; the limit is the payload. A round parses
+            # qbt's `sync/maindata` (~16 MB of JSON, of which `.trackers` is only
+            # ~633 KB) into Python objects, so the peak is a small multiple of the
+            # response rather than the response itself — 1Gi leaves room without
+            # inviting an OOM that looks like a network error.
+            resources:
+              requests:
+                cpu: 50m
+                memory: 256Mi
+              limits:
+                memory: 1Gi
+            # /healthz is LIVENESS ONLY (the image's own design): a failed round is a
+            # metric, not a health check, so a refused publish does not restart the
+            # pod and hide the evidence.
+            probes:
+              liveness:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /healthz
+                    port: *port
+                  periodSeconds: 30
+                  timeoutSeconds: 5
+                  failureThreshold: 3
+              readiness:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /healthz
+                    port: *port
+                  periodSeconds: 10
+                  timeoutSeconds: 3
+                  failureThreshold: 3
+              startup:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /healthz
+                    port: *port
+                  periodSeconds: 5
+                  failureThreshold: 30
+    persistence:
+      # Nothing is persisted; /tmp only because readOnlyRootFilesystem is on and no
+      # image change should be able to turn a tempfile into a CrashLoop.
+      tmp:
+        type: emptyDir
+        globalMounts:
+          - path: /tmp

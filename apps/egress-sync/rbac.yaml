@@ -1,0 +1,44 @@
+---
+# ServiceAccount + the ONE cluster-scoped grant this app has. Bound to the pod via
+# controllers.main.serviceAccount.name in helmrelease.yaml.
+#
+# WHY IT EXISTS AT ALL: one of the four derived kinds is `src` — "traffic leaving
+# from a cluster node" — which is the nodes' InternalIP list. That list is read from
+# the cluster API rather than copied into this repo, because a second hand-maintained
+# list of node addresses goes stale the day a node is rebuilt, and ADR-0024 rejects
+# every other source for it (the whole VLAN would send the owner's own browser to
+# the PT sites; node MACs and DSCP are the mechanisms being retired).
+#
+# WHAT IS ABSENT IS AS LOAD-BEARING AS WHAT IS PRESENT (paperclip/remote-agent's
+# rbac.yaml make the same argument at their scope): `nodes` get+list and NOTHING
+# else. No `watch` — a round is one HTTP GET per hour, not an informer. No pods, no
+# configmaps, no secrets: the pod reads its own projected token and the qbt API, and
+# neither needs an RBAC grant.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: egress-sync
+  namespace: egress-sync
+automountServiceAccountToken: true
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: egress-sync-nodes
+rules:
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: egress-sync-nodes
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: egress-sync-nodes
+subjects:
+  - kind: ServiceAccount
+    name: egress-sync
+    namespace: egress-sync

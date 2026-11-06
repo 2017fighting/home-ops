@@ -1,0 +1,48 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/configmap-v1.json
+# egress-sync's non-secret configuration. Every key here is a row of the image's
+# README env table (that table is the contract); the two SECRETS — WORKER_TOKEN and
+# MIHOMO_SECRET — are in egress-sync-secret.sops.yaml, and RPC_STATE_FILE is absent
+# on purpose (helmrelease.yaml explains why: it is #196's to decide).
+#
+# Defaults left implicit because the image's default is already right: KUBE_API_URL
+# (https://kubernetes.default.svc), the SA token/CA paths, QBT_API_KEY (empty sends
+# no Authorization header — the deployed qbt needs none, #193), MIHOMO_PROVIDERS
+# (empty = discover the rule-provider names from the controller, so renaming a
+# rule-set cannot leave a stale provider unrefreshed).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: egress-sync-env
+  namespace: egress-sync
+data:
+  TZ: Asia/Shanghai
+  # The edge worker that stores the four entry sets and renders them as `/r/*`
+  # providers (mihomo-headless-worker's custom domain; also where the router pulls
+  # its subscription from). Publish endpoint: PUT /api/egress/<kind>, #192.
+  WORKER_URL: "https://mihomo.example.com"
+  # qbt's WebUI, in-cluster, WITHOUT credentials: the pod CIDR is in its runtime
+  # subnet whitelist (#193). Rounds read `sync/maindata`'s `.trackers` dictionary —
+  # the only view that carries every announce URL of every torrent (#191 research 01).
+  QBT_URL: "http://qbittorrent.qbittorrent-private.svc:8082"
+  # The router's mihomo external-controller (nikki `mixin.api_listen = [::]:9090`,
+  # `allow_lan = 1`), reachable from the pod over the LAN. Port 9090 is outside the
+  # router's proxy port whitelist, so this hop is direct and cannot be re-entered by
+  # the very rules we are changing. Empty would disable the refresh trigger — the
+  # publish would still happen, one provider interval late, which is the delay #191
+  # explicitly refuses to accept.
+  MIHOMO_CONTROLLER_URL: "http://192.168.9.1:9090"
+  # The residual gap: a tracker added just after a round stays proxied for at most
+  # one interval. 3600 matches the subscription's own 3600s provider refresh.
+  INTERVAL_SECONDS: "3600"
+  # The RPC channel's startup hop. The 5 addresses the H@H server later pushes are
+  # the `rpc-ip` kind (state file, #196); this one cannot be derived from them.
+  RPC_DOMAIN: "rpc.hentaiathome.net"
+  # Shrink floor: a kind with fewer than 60% of the previous published count is
+  # refused and the previous revision stays live. Explicit rather than defaulted
+  # because it IS the "qbt returned nothing" safety net (#191 AC 3).
+  MIN_ENTRY_RATIO: "0.6"
+  # Not a small default, on purpose: `sync/maindata` is ~16 MB and takes seconds.
+  HTTP_TIMEOUT_SECONDS: "60"
+  LISTEN_ADDR: "0.0.0.0:8080"
+  LOG_LEVEL: INFO
