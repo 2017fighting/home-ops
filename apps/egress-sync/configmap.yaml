@@ -21,9 +21,10 @@ data:
   # providers (mihomo-headless-worker's custom domain; also where the router pulls
   # its subscription from). Publish endpoint: PUT /api/egress/<kind>, #192.
   WORKER_URL: "https://mihomo.example.com"
-  # qbt's WebUI, in-cluster, WITHOUT credentials: the pod CIDR is in its runtime
-  # subnet whitelist (#193). Rounds read `sync/maindata`'s `.trackers` dictionary —
-  # the only view that carries every announce URL of every torrent (#191 research 01).
+  # qbt's WebUI, in-cluster, WITHOUT credentials — which REQUIRES #193 (the pod
+  # CIDR appended to qbt's runtime subnet whitelist). Rounds read
+  # `sync/maindata`'s `.trackers` dictionary — the only view that carries every
+  # announce URL of every torrent (#191 research 01).
   QBT_URL: "http://qbittorrent.qbittorrent-private.svc:8082"
   # The router's mihomo external-controller (nikki `mixin.api_listen = [::]:9090`,
   # `allow_lan = 1`), reachable from the pod over the LAN. Port 9090 is outside the

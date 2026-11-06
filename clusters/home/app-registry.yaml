@@ -97,7 +97,16 @@ spec:
       path: apps/egress-sync
       profile: proxy
       deps:
-        - name: qbittorrent-private # reads its sync/maindata (no credentials — the pod CIDR is in qbt's whitelist, #193)
+        # RESOLVES INSIDE THIS REGISTRY — checked, do not "clean up". The
+        # template's `app` step renders `dependsOn: << inputs.deps | toJson >>`
+        # from the same input list that renders every Kustomization, and the
+        # `qbittorrent-private` row below renders the Kustomization of that
+        # name. (The same-named row in hardlink-substrate.yaml is NOT what this
+        # points at: that one renders a PV+PVC pair and no Kustomization.)
+        # It is an apply-order dep (wait: true) on the app that serves the API
+        # this one reads every round — the qui/peerbanhelper precedent for a
+        # runtime read.
+        - name: qbittorrent-private # reads its sync/maindata; needs #193's pod-CIDR entry in qbt's runtime subnet whitelist (no credentials)
     - name: gitea
       path: apps/gitea
       profile: proxy

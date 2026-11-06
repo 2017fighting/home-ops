@@ -15,7 +15,10 @@
 #   · node InternalIPs → GET /api/v1/nodes with this pod's ServiceAccount token.
 #     The only cluster-scoped grant in this app: nodes get/list, nothing else.
 #   · qbt's tracker set → GET http://qbittorrent.qbittorrent-private.svc:8082/api/v2/sync/maindata,
-#     with NO credentials — the pod CIDR sits in qbt's runtime subnet whitelist (#193).
+#     with NO credentials, which REQUIRES #193 (the pod CIDR appended to qbt's
+#     runtime subnet whitelist). Until that runtime change is applied in-cluster
+#     the API answers 403 and every round is `source_error` — a prerequisite,
+#     not a misconfiguration of this file.
 #   · hath's RPC address list → DELIBERATELY NOT WIRED (see RPC_STATE_FILE below).
 #
 # Image: own repo ghcr.io/2017fighting/egress-sync; its README env table is the
