@@ -1,0 +1,92 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/persistentvolume-v1.json
+# READ-ONLY MIRROR of hath's data volume, for the RPC state file only. The hath fork
+# writes it (`home-ops#195`), egress-sync reads it and turns it into the `rpc-ip`
+# rule-set (`home-ops#196`). It is the one input of this app that another app owns.
+#
+# WHY A STATIC MIRROR PV AND NOT `existingClaim: hath` — two independent reasons,
+# either of which alone rules that out:
+#   1. A PVC is namespaced. `hath/hath` can only be mounted by pods in namespace
+#      `hath`; Kubernetes has no cross-namespace claim reference.
+#   2. That claim is ReadWriteOnce and CSI-backed (`csi.truenas.io`, and the
+#      CSIDriver really is attachRequired: true — a VolumeAttachment for it exists on
+#      home-cp-2). The attach/detach controller then refuses to attach the volume to a
+#      second node ("Volume is already exclusively attached to one node and can't be
+#      attached to another"): `IsMultiAttachAllowed` only admits RWX/ROX. A pod on a
+#      proxy node would sit in ContainerCreating forever while hath keeps the
+#      attachment, and a stuck pod is not an event anybody reads.
+# An inline `nfs:` PV has no CSI attach at all and ReadOnlyMany is multi-node by
+# definition, so this pair mounts from any node — and it cannot be written to, in
+# three layers: ROX here, `ro` in mountOptions, `readOnly: true` on the pod's mount.
+#
+# THE PATH IS DERIVED FROM HATH'S OWN PV. That PV is dynamically provisioned, so its
+# path carries the claim's UID — this is the refresh procedure, not a typo:
+#   kubectl -n hath get pvc hath -o jsonpath='{.spec.volumeName}'
+#     -> pvc-286fc1dc-7e69-41c8-afd3-b2ec2429ce21
+#   kubectl get pv pvc-286fc1dc-7e69-41c8-afd3-b2ec2429ce21 \
+#     -o jsonpath='{.spec.csi.volumeAttributes.nfsPath}'
+#     -> /mnt/nova/k8s/pvc-286fc1dc-7e69-41c8-afd3-b2ec2429ce21
+# `/data` is appended because hath mounts that subPath at /hath/data, which is exactly
+# where the fork writes `rpc_servers` by default (no flag, no env: `home-ops#195`
+# landed the default on the path its own volume already had).
+#
+# Only the `data` subPath is mirrored on purpose. hath's cache volume (512Gi) is the
+# one volume this app must NOT touch: it is the CDN cache, it is large, and nothing
+# here reads it.
+#
+# WHAT BREAKS THIS, AND HOW IT SHOWS. Recreating hath's PVC (a Retain-policy data
+# migration — not a restart, which keeps the claim) mints a NEW uid path; this PV
+# would then point at the old dataset, and egress-sync would report `missing` /
+# `unreadable` in `egress_sync_skipped_total` while the tracker and source sets keep
+# publishing. That degrade path is #196's whole point (`vmrule.yaml`), so the failure
+# is visible instead of silent; the fix is to recompute the two commands above and
+# update this file.
+#
+# Read permission is a real dependency on a mode, not something Kubernetes can grant:
+# the fork writes the file with umask 022 in hath's container (`-rw-r--r--`, 0755
+# directory), which uid 65532 can read. NFS ignores fsGroup, so a future hath that
+# wrote 0640 would surface as `unreadable`, not as a silent empty set.
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: hath-rpc-state
+spec:
+  # Cosmetic, like the media substrate's 100Ti: a static PV enforces no quota, and
+  # this volume holds a few bytes of text. 1Gi is only enough to satisfy binding.
+  capacity:
+    storage: 1Gi
+  accessModes:
+    - ReadOnlyMany
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  mountOptions:
+    - hard
+    - nfsvers=4.1
+    - noatime
+    - ro
+  nfs:
+    server: truenas.example.com
+    path: /mnt/nova/k8s/pvc-286fc1dc-7e69-41c8-afd3-b2ec2429ce21/data
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/persistentvolumeclaim-v1.json
+# The claim that pairs with the PV above. `volumeName` + `storageClassName: ""` is how
+# a static pair binds deterministically: no dynamic provisioning, no binding race with
+# the CSI provisioner, and a PVC whose accessModes are a subset of the PV's.
+#
+# PRUNE ORDER, for the day this is removed: the PVC first, then the PV — a lingering
+# PVC bound to a deleted PV is the messy order (same runbook as the hardlink
+# substrate). No data is at stake either way: the NFS export belongs to hath, this is
+# a read-only mirror of it.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: hath-rpc-state
+  namespace: egress-sync
+spec:
+  accessModes:
+    - ReadOnlyMany
+  storageClassName: ""
+  volumeName: hath-rpc-state
+  resources:
+    requests:
+      storage: 1Gi

@@ -1,9 +1,10 @@
 ---
 # yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/operator.victoriametrics.com/vmrule_v1beta1.json
-# egress-sync's whole alerting surface (ADR-0024; #194). Three rules, three different
-# questions, and each one is written against the image's own metric registry
-# (`egress_sync/metrics.py` — the fixed list of series that exist; a name outside it
-# raises instead of being scrape-only, so nothing here can reference a typo'd series).
+# egress-sync's whole alerting surface (ADR-0024; #194, extended by #196). Three
+# rules, three different questions, and each one is written against the image's own
+# metric registry (`egress_sync/metrics.py` — the fixed list of series that exist; a
+# name outside it raises instead of being scrape-only, so nothing here can reference
+# a typo'd series).
 #
 # The failure direction this app protects is "publish nothing, keep the previous
 # revision, which keeps traffic direct". Every refusal therefore looks EXACTLY like a
@@ -34,6 +35,11 @@ spec:
         # a second delay on top of an already time-based threshold (oh-my-mdc's
         # MdcLoopStalled makes the same call for the same metric shape).
         #
+        # `partial` counts as success here (#196): those rounds did publish src and
+        # tracker, and the skipped RPC pair has its own visible state (the rule below
+        # + `egress_sync_skipped_total`). Letting a permanently missing hath state file
+        # hold this gauge down would make one known condition look like a dead pipeline.
+        #
         # The `and` is the cold-start guard. `egress_sync_last_success_timestamp_seconds`
         # is 0 until the FIRST success (it is always exported, at 0, so panels are not
         # blank on a fresh process), which would make `time() - 0` true the instant the
@@ -54,15 +60,26 @@ spec:
           annotations:
             summary: "egress-sync has not published the direct-egress rule-sets in over two rounds"
             description: >-
-              The last fully published round was {{ $value | printf "%.0f" }}s ago (budget: two hourly rounds), so the worker still serves the previous revision. That is the designed failure direction — traffic for the old entry set stays DIRECT — but NEW trackers/RPC addresses are not covered, which is exactly the silent failure this app exists to prevent. Read `egress_sync_last_round_result` (which of the four classes the last round landed in) and `egress_sync_publish_rejected_total` (kind + reason: empty, invalid, shrink, upstream) on the pod's /metrics; the pod's own stdout names the offending entries.
+              The last round whose publishes succeeded was {{ $value | printf "%.0f" }}s ago (budget: two hourly rounds), so the worker still serves the previous revision. That is the designed failure direction — traffic for the old entry set stays DIRECT — but NEW trackers/RPC addresses are not covered, which is exactly the silent failure this app exists to prevent. Read `egress_sync_last_round_result` (which of the five classes the last round landed in) and `egress_sync_publish_rejected_total` (kind + reason: empty, invalid, shrink, upstream) on the pod's /metrics; the pod's own stdout names the offending entries. A `partial` round moves this gauge (its publishes did succeed), so a stale RPC pair shows up in the rule above, not here.
 
         # "THE LAST ROUND WAS NOT A PUBLISH" — the gate working, not the gate failing.
         # #194's acceptance criteria land here: an upstream that returns an empty body
         # (or one that shrank past the 60% floor) must keep the entry counts unchanged
         # AND be visible; an unreachable/timing-out upstream must publish nothing at
         # all (no half a rule-set) and be visible. Both are one class of incident, so
-        # they are one alert — `result` says which of `gate_rejected | source_error |
-        # publish_error` it was (all-or-nothing: one refusal cancels the round).
+        # they are one alert — `result` says which it was (`gate_rejected` |
+        # `source_error` | `publish_error`, all-or-nothing: one refusal cancels the
+        # round).
+        #
+        # `partial` (#196) is the fourth case and it belongs here rather than in a rule
+        # of its own: the round DID publish (src + tracker, and the provider refresh
+        # ran), but the hath RPC state file was missing, unreadable or empty, so the two
+        # `rpc-*` kinds were skipped and the worker still serves the previous RPC sets.
+        # The reason in that case is not in this label — read
+        # `egress_sync_skipped_total{kind,reason}` on the pod's /metrics: `missing` (no
+        # file yet — hath has not shipped the feature, or the mirror volume is not
+        # mounted), `unreadable` (there, but uid 65532 cannot read it), `empty`
+        # (present, nothing usable, and the round's log names the bad lines).
         #
         # Why the one-hot gauge and not the counters: the counters are per kind and
         # per reason and only ever go up, so a rule over them cannot say "the CURRENT
@@ -75,7 +92,7 @@ spec:
           annotations:
             summary: "egress-sync's last round was not published ({{ $labels.result }})"
             description: >-
-              The most recent round ended as `{{ $labels.result }}` instead of publishing all four kinds, so the worker kept the previous revision. `gate_rejected` = the gate refused (empty set, invalid entry, or a shrink below MIN_ENTRY_RATIO — read `egress_sync_publish_rejected_total{kind,reason}`); `source_error` = a source could not be read (qbt API, cluster API, or the hath state file — nothing was published); `publish_error` = the worker answered non-2xx (`egress_sync_publish_failures_total{kind}`; check the worker's PUT /api/egress contract and WORKER_TOKEN). Clears by itself when a round publishes.
+              The most recent round ended as `{{ $labels.result }}` instead of publishing all four kinds, so the worker kept the previous revision. `gate_rejected` = the gate refused (empty set, invalid entry, or a shrink below MIN_ENTRY_RATIO — read `egress_sync_publish_rejected_total{kind,reason}`); `source_error` = a source could not be read (qbt API or the cluster API — nothing was published); `publish_error` = the worker answered non-2xx (`egress_sync_publish_failures_total{kind}`; check the worker's PUT /api/egress contract and WORKER_TOKEN); `partial` = everything that was derived published, but the two `rpc-*` kinds were skipped because the hath RPC state file was missing, unreadable or empty — read `egress_sync_skipped_total{kind,reason}` (and `kubectl -n egress-sync exec deploy/egress-sync -- ls -l /hath-data` for the mount; that file is written by hath, home-ops#195, so `missing` usually means hath has not shipped it yet). Clears by itself when the next round publishes everything it derived.
 
         # ABSENCE, not failure — the same shape as vmrule-cloudflared-tunnel.yaml and
         # vmrule-router-log-freshness.yaml: "nothing to say" and "the thing that talks
@@ -88,10 +105,13 @@ spec:
         # time and the new one serves /metrics within seconds (cloudflared's rule uses
         # the same margin for the same reason).
         #
-        # ⚠️ EXPECTED TO FIRE until #196 lands: RPC_STATE_FILE is deliberately unset
-        # (helmrelease.yaml), the image lists it as required, so this pod will not start
-        # up at all. That is a loud, correct signal about the missing half, NOT a
-        # misconfiguration to fix here.
+        # A SKIPPED RPC PAIR IS NOT THIS ALERT. Since #196 an empty/absent hath state
+        # file no longer stops the pod or the round: the two `rpc-*` kinds are skipped
+        # and the round is `partial` (rule above), while rounds keep being reported —
+        # so `egress_sync_last_round_timestamp_seconds` stays fresh and this rule stays
+        # quiet. What it fires on now is only the real thing: no process, a CrashLoop,
+        # or the scrape itself broken (a renamed container port silently yields zero
+        # targets — which is why the port name is called out in three files).
         - alert: EgressSyncNotRunning
           expr: absent(egress_sync_last_round_timestamp_seconds)
           for: 15m
@@ -100,4 +120,4 @@ spec:
           annotations:
             summary: "egress-sync is not reporting rounds"
             description: >-
-              No `egress_sync_last_round_timestamp_seconds` series has been scraped for 15m, so nothing is deriving or publishing the direct-egress rule-sets: tracker announces and the hath RPC channel fall back to whatever the worker last stored (still DIRECT — the previous revision is not withdrawn — but frozen). Check `kubectl -n egress-sync get pods` first: a config error at startup (a missing required env var, e.g. RPC_STATE_FILE before #196) exits the process instead of refusing rounds.
+              No `egress_sync_last_round_timestamp_seconds` series has been scraped for 15m, so nothing is deriving or publishing the direct-egress rule-sets: tracker announces and the hath RPC channel fall back to whatever the worker last stored (still DIRECT — the previous revision is not withdrawn — but frozen). Check `kubectl -n egress-sync get pods` first, then `kubectl -n egress-sync get pvc hath-rpc-state` (the read-only mirror of hath's data volume): a config error at startup exits the process instead of refusing rounds.

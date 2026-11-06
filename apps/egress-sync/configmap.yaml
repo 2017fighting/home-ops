@@ -2,8 +2,7 @@
 # yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/configmap-v1.json
 # egress-sync's non-secret configuration. Every key here is a row of the image's
 # README env table (that table is the contract); the two SECRETS — WORKER_TOKEN and
-# MIHOMO_SECRET — are in egress-sync-secret.sops.yaml, and RPC_STATE_FILE is absent
-# on purpose (helmrelease.yaml explains why: it is #196's to decide).
+# MIHOMO_SECRET — are in egress-sync-secret.sops.yaml.
 #
 # Defaults left implicit because the image's default is already right: KUBE_API_URL
 # (https://kubernetes.default.svc), the SA token/CA paths, QBT_API_KEY (empty sends
@@ -26,6 +25,17 @@ data:
   # `sync/maindata`'s `.trackers` dictionary — the only view that carries every
   # announce URL of every torrent (#191 research 01).
   QBT_URL: "http://qbittorrent.qbittorrent-private.svc:8082"
+  # The hath fork's RPC state file, through the read-only mirror of hath's data
+  # volume (hath-rpc-state-pv.yaml). `rpc_servers` is the fork's own default path
+  # (home-ops#195), so no flag is needed on hath's side.
+  #
+  # This path may be EMPTY for a while — the file appears with hath's next tag — and
+  # that is a supported state, not a misconfiguration: the two `rpc-*` kinds are
+  # skipped, `src`/`tracker` publish, the round is `partial`, and
+  # `egress_sync_skipped_total` climbs with `reason` = `missing` (no file),
+  # `unreadable` (there, but uid 65532 cannot read it) or `empty` (present, nothing
+  # usable in it) — #196.
+  RPC_STATE_FILE: "/hath-data/rpc_servers"
   # The router's mihomo external-controller (nikki `mixin.api_listen = [::]:9090`,
   # `allow_lan = 1`), reachable from the pod over the LAN. Port 9090 is outside the
   # router's proxy port whitelist, so this hop is direct and cannot be re-entered by

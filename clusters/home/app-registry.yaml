@@ -107,6 +107,12 @@ spec:
         # this one reads every round — the qui/peerbanhelper precedent for a
         # runtime read.
         - name: qbittorrent-private # reads its sync/maindata; needs #193's pod-CIDR entry in qbt's runtime subnet whitelist (no credentials)
+      # NO `hath` dep, deliberately (#196): the hath RPC state file arrives through a
+      # read-only mirror PV declared in apps/egress-sync/ (hath-rpc-state-pv.yaml), not
+      # through hath's Kustomization — no RBAC, no Service, no shared claim. Adding the
+      # dep would only make this Kustomization wait (wait: true) for an app whose
+      # output is explicitly optional: a missing/empty file is the `partial` round this
+      # app is designed to survive, and the mirror PV binds on its own.
     - name: gitea
       path: apps/gitea
       profile: proxy

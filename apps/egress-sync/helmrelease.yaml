@@ -2,7 +2,7 @@
 # yaml-language-server: $schema=https://raw.githubusercontent.com/bjw-s-labs/helm-charts/main/charts/other/app-template/schemas/helmrelease-helm-v2.schema.json
 # egress-sync — derives the four mihomo direct-egress rule-sets from live state,
 # publishes them to the edge worker, then asks mihomo to re-pull them (ADR-0024;
-# spec #191; this app is #194).
+# spec #191; the app is #194, its hath half is #196).
 #
 # WHY RESIDENT AND NOT A CRONJOB. A resident process is what the cluster's existing
 # scrape covers, so "the last round succeeded" is a METRIC instead of something
@@ -19,7 +19,13 @@
 #     runtime subnet whitelist). Until that runtime change is applied in-cluster
 #     the API answers 403 and every round is `source_error` — a prerequisite,
 #     not a misconfiguration of this file.
-#   · hath's RPC address list → DELIBERATELY NOT WIRED (see RPC_STATE_FILE below).
+#   · hath's RPC address list → the state file the hath fork writes
+#     (`rpc_servers`, home-ops#195), read through a READ-ONLY NFS mirror of hath's
+#     data volume. No RBAC, no API call: it is a file on a volume, hence
+#     hath-rpc-state-pv.yaml next to this file rather than a grant in rbac.yaml.
+#     The image tolerates that file being absent (`v0.2.0`): the two `rpc-*` kinds
+#     are then SKIPPED and the round is classified `partial` (#196) — never an
+#     empty rule-set, and the other two sets still publish.
 #
 # Image: own repo ghcr.io/2017fighting/egress-sync; its README env table is the
 # contract this file is written from (every variable below appears there).
@@ -43,12 +49,13 @@
 #     other way round.
 # Everything else is the egress-sync-env ConfigMap.
 #
-# ⚠️ RPC_STATE_FILE IS INTENTIONALLY UNSET — that is #196, not an oversight. The
-# image lists it as REQUIRED (egress_sync/config.py), so this pod refuses to start
-# until #196 either tolerates its absence or the hath fork's state file is mounted
-# here. Nothing in this file works around that: pointing it at a path that is not
-# mounted would only trade one loud startup error for hourly refusals in the metric,
-# and both the file (hath-rust) and the tolerance (egress-sync) are #196's to change.
+# ⚠️ RPC_STATE_FILE IS SET by the ConfigMap (egress-sync-env), pointing at
+# /hath-data/rpc_servers — the read-only mirror mounted below. It deliberately
+# points at a path that can be EMPTY for a while (hath's fork ships the feature in
+# its next tag): the image treats missing/unreadable/empty as "skip the two rpc
+# kinds, publish the rest" and counts it in `egress_sync_skipped_total` (#196).
+# Do not "fix" that by pointing it elsewhere — a path that is not mounted produces
+# the same `missing` reason, and vmrule.yaml reads exactly that.
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:
@@ -93,10 +100,14 @@ spec:
           app:
             image:
               repository: ghcr.io/2017fighting/egress-sync
-              # v0.1.0, pulled by digest; the tag documents what the digest was
+              # v0.2.0, pulled by digest; the tag documents what the digest was
               # observed at (Renovate sees no mutable tag here — refreshing it is a
-              # hand edit: `crane digest ghcr.io/2017fighting/egress-sync:v0.1.0`).
-              tag: "v0.1.0@sha256:1c2db048c340c586e8fa92278ad038c644d39bbdb5db5ccf517bbfdad13d20b7"
+              # hand edit: `crane digest ghcr.io/2017fighting/egress-sync:v0.2.0`).
+              # v0.2.0 = the release that tolerates a missing/empty RPC state file
+              # (#196) and adds `result="partial"` + `egress_sync_skipped_total`,
+              # which vmrule.yaml is written against. The previous pin, v0.1.0, could
+              # not even start without RPC_STATE_FILE.
+              tag: "v0.2.0@sha256:759bfdaf6fe04edf70c055e67f97ed1228a240f5152ea509e4b7beaf0a536205"
               pullPolicy: IfNotPresent
             securityContext:
               allowPrivilegeEscalation: false
@@ -166,7 +177,18 @@ spec:
                   periodSeconds: 5
                   failureThreshold: 30
     persistence:
-      # Nothing is persisted; /tmp only because readOnlyRootFilesystem is on and no
+      # The hath fork's RPC state file, READ-ONLY, from the mirror PV next door
+      # (hath-rpc-state-pv.yaml explains why it is not hath's own claim: PVCs are
+      # namespaced, and that claim is RWO+CSI so a second node could never attach
+      # it). ROX + `ro` mountOptions + `readOnly` here: three layers, because a
+      # write from this pod would land in another app's data.
+      hath-rpc-state:
+        type: persistentVolumeClaim
+        existingClaim: hath-rpc-state
+        globalMounts:
+          - path: /hath-data
+            readOnly: true
+      # Nothing else is persisted; /tmp only because readOnlyRootFilesystem is on and no
       # image change should be able to turn a tempfile into a CrashLoop.
       tmp:
         type: emptyDir
