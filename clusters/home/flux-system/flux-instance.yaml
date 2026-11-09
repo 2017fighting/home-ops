@@ -94,7 +94,10 @@ spec:
   sync:
     kind: GitRepository
     url: "ssh://git@ssh.github.com:443/2017fighting/home-ops"
-    ref: "refs/heads/main"
+    # TEMPORARY (spec #206 verification): the cluster runs the integration branch
+    # so each ticket can be verified live before it is merged. Reverted in the last
+    # commit of the branch — never merged to main in this state.
+    ref: "refs/heads/spec/206-egress-gateway"
     path: "clusters/home"
     pullSecret: "flux-system"
     # Poll cadence is a fallback, not the primary trigger: pushes land instantly
