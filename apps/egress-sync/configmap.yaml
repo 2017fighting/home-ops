@@ -44,6 +44,14 @@ data:
   # publish would still happen, one provider interval late, which is the delay #191
   # explicitly refuses to accept.
   MIHOMO_CONTROLLER_URL: "http://192.168.9.1:9090"
+  # The kube-vip control-plane VIP (terraform/variables.tf: control_plane_vip).
+  # It floats between the nodes, so `GET /api/v1/nodes` never lists it — but
+  # libtorrent enumerates interface addresses and binds this /32 as its source on
+  # whichever node currently holds the VIP. Measured 2026-11-09: qBittorrent was
+  # announcing from 192.168.9.20, and because only .10/.11/.12 were in the source
+  # set those announces took the proxy path — PT saw the VPS IP instead of the
+  # home one. This is the one source entry that cannot be derived.
+  EXTRA_SOURCE_ENTRIES: "192.168.9.20"
   # Set explicitly, because the empty default DISCOVERS every provider the
   # controller knows — measured on 2026-11-09: one round issued 53 refreshes,
   # each making the router re-pull a remote rule-set (geosite/geoip MRS files
