@@ -63,9 +63,18 @@ variable "nodes" {
     vmid = number
     ip   = string
     mac  = string
+    # Static address pinned on the node's ens18, IN ADDITION to DHCP (Talos
+    # networkd allows both). Only the egress gateway node has one: it is the
+    # `egressIP` of the CiliumEgressGatewayPolicy (spec #206, ADR-0025), i.e.
+    # the single source address every `egress: direct` pod leaves from. It must
+    # live HERE rather than as a hand-added address, or a rebuilt node silently
+    # loses direct egress — the policy then has no address to SNAT to and drops
+    # the traffic. Deliberately outside the router's DHCP pool (.100-.249) and
+    # outside the Cilium LB pool (.64-.79).
+    egress_ip = optional(string, "")
   }))
   default = {
-    "cp-0" = { vmid = 110, ip = "192.168.9.10", mac = "bc:24:11:09:00:0a" }
+    "cp-0" = { vmid = 110, ip = "192.168.9.10", mac = "bc:24:11:09:00:0a", egress_ip = "192.168.9.80" }
     "cp-1" = { vmid = 111, ip = "192.168.9.11", mac = "bc:24:11:09:00:0b" }
     "cp-2" = { vmid = 112, ip = "192.168.9.12", mac = "bc:24:11:09:00:0c" }
   }

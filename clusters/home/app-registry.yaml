@@ -93,6 +93,14 @@ spec:
       profile: proxy
       deps:
         - name: traefik # origin is the traefik Service; a connector with no Gateway behind it answers 503
+    - name: egress-canary
+      path: apps/egress-canary
+      profile: proxy
+      # Empty deps on purpose (the key is required by the template): the canary
+      # needs nothing but Cilium (always up — it is the CNI) and the router's
+      # natmap JSON over the LAN. What makes it interesting is the
+      # `egress: direct` label it carries; see apps/egress-canary/helmrelease.yaml.
+      deps: []
     - name: egress-sync
       path: apps/egress-sync
       profile: proxy
