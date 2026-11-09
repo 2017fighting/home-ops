@@ -1,0 +1,170 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/operator.victoriametrics.com/vmrule_v1beta1.json
+# egress-sync's whole alerting surface (ADR-0024; #194, extended by #196). Four rules,
+# four different questions, each written against the image's own metric registry
+# (`egress_sync/metrics.py` in 2017fighting/egress-sync — a fixed list of series; a name
+# outside it raises instead of being scrape-only, so nothing here can reference a typo'd
+# series. The README's metric table is the contract reproduced from it). Story 10 of spec
+# #191 is the constraint on all four: "only a FAILED publish alerts", so the routine
+# auto-add of a new tracker must stay silent, and so must a known-missing hath state file.
+#
+# The failure direction this app protects is "publish nothing, keep the previous revision,
+# which keeps traffic direct". Every refusal therefore looks EXACTLY like a healthy round in
+# everything downstream; the only place it is visible is the last-round series. That is why
+# the rules read last-round state rather than a log line.
+#
+# ⚠️ ONE TIME CONSTANT IS HAND-DERIVED and it is not the stalled rule's: `for: 6h` on
+# EgressSyncRpcStatePartial is an owner-chosen budget (see that rule), while the stalled
+# rule's 7200 is arithmetic — `2 × INTERVAL_SECONDS`, with INTERVAL_SECONDS = "3600" in
+# egress-sync-env (configmap.yaml). Lower the interval and that number must follow; the
+# comment on the rule names both numbers so the pair is greppable.
+#
+# No `absent()` rule, deliberately — the two app-local precedents refuse one
+# (apps/javdb-rss/vmrule.yaml: "an absent() rule here would mostly fire on its own
+# rollouts"). "The pod is gone" is already covered by PodStuckContainerCreating /
+# KubeContainerWaiting / the Flux alerts, and a missing series is the honest signal here.
+#
+# vmalert has selectAllByDefault and picks this VMRule up automatically; alerts route to
+# the `email` receiver (vmalertmanager-config.sops.yaml).
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMRule
+metadata:
+  name: egress-sync
+  namespace: egress-sync
+spec:
+  groups:
+    - name: egress-sync
+      rules:
+        # THE MAIN RULE: "the sets have stopped being updated". 7200s = TWO INTERVALS,
+        # and the two numbers live in two files: this 7200 and `INTERVAL_SECONDS: "3600"`
+        # in configmap.yaml (egress-sync-env). The relationship is "2 × the interval", not
+        # a chosen duration — lower the interval (15m is the documented alternative in
+        # #191's Further Notes) and this number must be lowered with it, or two consecutive
+        # refused rounds stop being two.
+        # Two and not one because a single refused round is a legitimate, self-healing
+        # event (the shrink gate catching a one-round qbt hiccup); two in a row is a
+        # machine that is not doing its job — #194's acceptance criterion.
+        #
+        # No `for:` — the gauge only moves on SUCCESS, so the comparison is monotone: once
+        # true it stays true until a round publishes, and a `for:` would only add a second
+        # delay on top of an already time-based threshold (oh-my-mdc's MdcLoopStalled makes
+        # the same call for the same metric shape).
+        #
+        # `partial` counts as success here (#196): those rounds did publish src and tracker
+        # and did fire the refresh, and the skipped RPC pair has its own visible state
+        # (EgressSyncRpcStatePartial + `egress_sync_skipped_total`). Letting a permanently
+        # missing hath state file hold this gauge down would make one known condition look
+        # like a dead pipeline.
+        #
+        # The `and` is the cold-start guard. `egress_sync_last_success_timestamp_seconds` is
+        # 0 until the FIRST success (always exported, at 0, so panels are not blank on a
+        # fresh process), which would make `time() - 0` true the instant the pod starts.
+        # `egress_sync_last_round_timestamp_seconds > 0` means one round has completed — the
+        # process runs its first round immediately and only then sleeps — so a freshly
+        # started pod stays quiet for that one round while a process that has NEVER
+        # published still trips right after its first failed round.
+        - alert: EgressSyncLastPublishStalled
+          expr: >-
+            time() - egress_sync_last_success_timestamp_seconds > 7200 and egress_sync_last_round_timestamp_seconds > 0
+          labels:
+            severity: warning
+          annotations:
+            summary: "egress-sync has not published the direct-egress rule-sets in over two rounds"
+            description: >-
+              The last round whose publishes succeeded was {{ $value | printf "%.0f" }}s ago (budget: two hourly rounds = 7200s), so the worker still serves the previous revision. That is the designed failure direction — traffic for the old entry set stays DIRECT — but NEW trackers/RPC addresses are not covered, which is exactly the silent failure this app exists to prevent. Read `egress_sync_last_round_result` (which of the five classes the last round landed in) and `egress_sync_publish_rejected_total` (kind + reason: empty, invalid, shrink, upstream) on the pod's /metrics; the pod's own stdout names the offending entries. A `partial` round DOES move this gauge (its publishes succeeded), so a stale RPC pair appears in `EgressSyncRpcStatePartial` below, not here — and a published-but-not-refreshed set appears in `EgressSyncRefreshFailed`.
+
+        # THE GATE WORKING, NOT THE GATE FAILING — one alert, because it is one class of
+        # incident: `result` says which one it was. All three are immediate,
+        # zero-published, and page-worthy — nothing of this round reached the worker, so
+        # the sets freeze at the previous revision (which stays DIRECT).
+        #   gate_rejected  → the gate refused: an empty derived set, an invalid entry, or a
+        #                    shrink below MIN_ENTRY_RATIO (#194 AC: "empty the upstream body
+        #                    → the entry counts must not change AND this must be visible").
+        #   source_error   → qbt or the cluster API could not be read: nothing published,
+        #                    not even half a rule-set (#194 AC).
+        #   publish_error  → the worker answered non-2xx: token/endpoint contract.
+        #
+        # `result!="partial"` is why this rule does not carry a `for:` and why it can stay a
+        # page: it clears by itself the moment a round publishes, and it can never be
+        # satisfied by the silently-long state #196 is allowed to sit in while hath has not
+        # shipped its state file (that one is the slower rule below).
+        #
+        # Why the one-hot gauge and not the counters: the counters are per kind and per
+        # reason and only ever go up, so a rule over them cannot say "the CURRENT state is
+        # bad" — this one clears by itself, which is the only thing that makes a refusal
+        # stop mattering.
+        - alert: EgressSyncRoundNotPublished
+          expr: egress_sync_last_round_result{result!="published",result!="partial"} == 1
+          labels:
+            severity: warning
+          annotations:
+            summary: "egress-sync's last round published nothing ({{ $labels.result }})"
+            description: >-
+              The most recent round ended as `{{ $labels.result }}` and nothing was published, so the worker kept the previous revision of all four sets. `gate_rejected` = the gate refused the whole round (an empty derived set, an invalid entry, or a shrink below MIN_ENTRY_RATIO — read `egress_sync_publish_rejected_total{kind,reason}`); `source_error` = a source could not be read (qbt's API or the cluster API), so no partial set was published either; `publish_error` = the worker answered non-2xx (`egress_sync_publish_failures_total{kind}`; check the worker's PUT /api/egress contract and WORKER_TOKEN). This alert names the three all-or-nothing classes only — `partial` (RPC pair skipped) is `EgressSyncRpcStatePartial`, and a healthy round is `published`. Clears by itself when the next round publishes.
+
+        # THE `partial` ROUND — a WARNING about a known-long condition, never a page. #196
+        # made "the hath state file is missing/unreadable/empty" a survivable state: the
+        # round publishes src + tracker, fires the refresh, and reports `partial`, keeping
+        # the previous RPC revision. That state is EXPECTED until hath ships the state file
+        # (#195 writes it), and while it persists it is true every hour, so anything with a
+        # `for:` shorter than a working day is noise — which is precisely what story 10 of
+        # #191 forbids ("only a failed publish alerts"). Hence 6h: six intervals of the SAME
+        # skip before anyone is told, which rule #194's rollout cannot trip (a cold start is
+        # `partial` for its first hours by design) and a forgotten #195 eventually does.
+        # 6h here is an OWNER BUDGET, not a derived constant (contrast the stalled rule's
+        # 7200 = 2 × INTERVAL_SECONDS).
+        #
+        # One alert per (kind,reason), so the summary names the skip reason it is looking at
+        # rather than making the reader open /metrics: `missing` (no file — hath's fork has
+        # not shipped it, or the mirror volume is not mounted), `unreadable` (there, but uid
+        # 65532 cannot read it — mount, permission, or a hath PVC recreated since the mirror
+        # path was derived), `empty` (present, nothing usable; the round's log names the bad
+        # lines). The two rpc kinds are always skipped together (one destination set), so
+        # expect two series with the same reason.
+        #
+        # No cold-start guard needed: `egress_sync_skipped_total` does not exist until the
+        # first skip, and `for: 6h` far outlasts a rollout — a restarted pod re-creates the
+        # same series hours before this could fire, and a truly fresh pod has no series at
+        # all, so the rule simply does not evaluate (that is the absent()-refusal above,
+        # working in our favour).
+        - alert: EgressSyncRpcStatePartial
+          expr: egress_sync_skipped_total > 0
+          for: 6h
+          labels:
+            severity: warning
+          annotations:
+            summary: "egress-sync is publishing without the hath RPC set ({{ $labels.kind }}: {{ $labels.reason }})"
+            description: >-
+              Every round for the last 6h skipped the `{{ $labels.kind }}` rule-set with reason `{{ $labels.reason }}`, so tracker and source sets keep updating while the H@H RPC channel's own set stays at its last published revision — the startup domain still works, the 5 pushed addresses may not. `missing` = no state file where RPC_STATE_FILE points: hath's fork writes it (home-ops#195) and until that ships this is expected, so check whether hath has the feature before anything else, then whether the mirror PVC is bound (`kubectl -n egress-sync get pvc hath-rpc-state`) and mounted (`kubectl -n egress-sync exec deploy/egress-sync -- ls -l /hath-rpc-state`); `unreadable` = the file is there but uid 65532 cannot read it (NFS ignores fsGroup: the writer must keep it world-readable, or hath's PVC was recreated and the mirror path now points at the old dataset — two commands to re-derive it, ADR-0001 §amendment 2026-11-06); `empty` = present with nothing usable, and the round's log lists the offending lines. This is a WARNING on purpose: it does not page, because nothing was silently left proxied and the previous RPC revision is still published. It stops once a round publishes the two rpc kinds again.
+
+        # THE REFRESH TRIGGER — the one failure with NO other symptom. Publishing writes
+        # the worker's D1 table; mihomo only re-pulls a provider when someone asks it to,
+        # so a failed `PUT /providers/rules/<name>` means the sets ARE updated on the edge
+        # and the router keeps serving the old ones until its own refresh interval. A
+        # rotated controller secret, an unreachable router, or a changed 9090 listener
+        # therefore looks like a healthy pipeline in every other series here — updates land
+        # in the worker and never reach the router, silently, forever. Spec #191 is explicit
+        # ("触发失败只告警,不阻塞下一轮") and so is ADR-0024 ("alert only when the refresh
+        # fails"): the round still counts as a success, so this cannot be folded into any
+        # rule above.
+        #
+        # The expression has two clauses on purpose. The counter clause
+        # (`increase(...[2h]) > 0`) is what makes a SINGLE failed attempt visible within the
+        # hour, because the next round retries and the failure may never accumulate; the
+        # time clause is the backstop for the case with no attempts at all (an empty
+        # MIHOMO_CONTROLLER_URL disables the trigger, and nothing else in the app says so).
+        # Same two-interval budget as the stalled rule, so one number explains both.
+        #
+        # Cold-start guard, same two conditions as the stalled rule and for the same reason:
+        # `last_refresh_success` is 0 until the first success (`time() - 0` would be true
+        # immediately), and `egress_sync_last_round_timestamp_seconds > 0` proves one round
+        # has completed.
+        - alert: EgressSyncRefreshFailed
+          expr: >-
+            (time() - egress_sync_last_refresh_success_timestamp_seconds > 7200 and egress_sync_last_round_timestamp_seconds > 0) or (increase(egress_sync_refresh_failures_total[2h]) > 0 and egress_sync_last_round_timestamp_seconds > 0)
+          labels:
+            severity: warning
+          annotations:
+            summary: "egress-sync's mihomo provider refresh is failing — the router may be serving an old rule-set"
+            description: >-
+              No successful `PUT /providers/rules/<name>` for over two intervals (7200s), or a refresh attempt failed in the last 2h (`egress_sync_refresh_failures_total`). The worker's D1 table IS updated — the publishes still count as success, which is why nothing else fires for this — so every fix here is on the controller hop: MIHOMO_CONTROLLER_URL (192.168.9.1:9090, reachable only over the LAN), MIHOMO_SECRET (the router's `nikki.mixin.api_secret`; rotating it on the router means re-encrypting egress-sync-secret.sops.yaml), and whether a rule-provider was renamed (MIHOMO_PROVIDERS is empty, so names are discovered from `GET /providers/rules`). Until it recovers the router serves the last rule-set mihomo pulled on its own schedule, so a newly added tracker stays proxied — the window #191 refuses to accept. Deliberately a warning and not an error: the round keeps running and the next one retries (spec #191 — a failed refresh alerts, it does not block the next round).

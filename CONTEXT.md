@@ -114,7 +114,7 @@ Implementation: `infrastructure/agent-sandbox/` — controller + CRD vendored at
 
 **Tenant Namespace**: The per-company namespace an agent platform creates for itself at runtime (`paperclip-<slug>`), holding that company's tenant ServiceAccount, Role, quota and network policy plus its Sandbox CRs. It is deliberately NOT a namespace declaration in git and NOT an app namespace — it is derived from rows in the platform's own database, so its membership is unknowable offline. _Avoid_: "agent namespace" (which of the two namespaces is meant?); "app namespace" (that is the App Registry's, one per `apps/<dir>`); "sandbox namespace".
 
-Implementation: rendered by the sandbox provider, never by Flux — which is why `scripts/ns-audit.sh` carries a documented `paperclip-` PREFIX exemption instead of the exact-name list ADR-0016 uses for chart-owned namespaces, and why `apps/paperclip/rbac.yaml` holds the only cluster-scoped grant an app in this repo has.
+Implementation: rendered by the sandbox provider, never by Flux — which is why `scripts/ns-audit.sh` carries a documented `paperclip-` PREFIX exemption instead of the exact-name list ADR-0016 uses for chart-owned namespaces, and why `apps/paperclip/rbac.yaml` carries the orchestration's cluster-scoped grants — one of only three app-local files in `apps/` that hold any (headlamp binds `cluster-admin` for its UI and its OIDC users; `apps/egress-sync/rbac.yaml` grants `nodes` get/list for its derived node-address set).
 
 ## Mail
 

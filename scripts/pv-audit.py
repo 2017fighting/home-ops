@@ -141,9 +141,13 @@ def declared_pv_names() -> set[str]:
                     else:
                         names.add(template)
 
-    # A PV declared as a literal document anywhere in the tree (none today — every
-    # PV in this repo comes from a template — but the check should not depend on
-    # that staying true).
+    # A PV declared as a literal document anywhere in the tree. NOT a theoretical branch:
+    # `apps/egress-sync/hath-rpc-state-pv.yaml` is a hand-written static PV (a read-only
+    # mirror of another app's volume, ADR-0001 §amendment 2026-11-06), and a static PV is
+    # precisely the kind that outlives the thing that needed it. Reading it as DECLARED is
+    # the point: it then reports as "unclaimed but declared" rather than as an orphan — the
+    # audit still catches every live volume this repo cannot account for, which is what it
+    # promises; the judgement about a literal PV nobody claims stays with a human.
     for pattern in ("apps/**/*.yaml", "infrastructure/**/*.yaml", "clusters/**/*.yaml"):
         for path in glob.glob(os.path.join(REPO, pattern), recursive=True):
             try:
@@ -211,8 +215,9 @@ def main() -> int:
         )
     for r in unclaimed_declared:
         print(
-            f"  unclaimed but declared: {r['name']} (phase {r['phase']}) — a substrate PV "
-            f"whose claim is absent; not an orphan, see ADR-0016",
+            f"  unclaimed but declared: {r['name']} (phase {r['phase']}) — bound to no claim "
+            f"while still declared here; not an orphan (ADR-0016 for a substrate row,"
+            f" ADR-0001 §amendment 2026-11-06 for the read-only mirror)",
             file=sys.stderr,
         )
 

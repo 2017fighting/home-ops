@@ -184,3 +184,13 @@ spec:
                 subPath: log
               - path: /hath/tmp
                 subPath: tmp
+      # ⚠️ `data` IS NOT OURS ALONE: egress-sync reads one file out of it — the RPC
+      # address list this fork writes to `data/rpc_servers` (home-ops#195) — through a
+      # read-only static NFS mirror (apps/egress-sync/hath-rpc-state-pv.yaml), because
+      # this claim is RWO + CSI-attached and cannot be mounted cross-namespace anyway.
+      # Recreating THIS claim (a Retain-policy data migration — a restart does not)
+      # mints a new PV uid, so that mirror points at the old dataset until its path is
+      # re-derived: two commands, in ADR-0001's 2026-11-06 amendment. It degrades to
+      # egress-sync's `missing`/`unreadable` skip, never to a silent empty rule-set.
+      # The file is read by uid 65532 in the other namespace: NFS ignores fsGroup, so
+      # keep it world-readable (umask 022), or the skip reason becomes `unreadable`.
