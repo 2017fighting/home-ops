@@ -44,7 +44,8 @@
 # an explicit router proxy (`--proxy http://***REMOVED***192.168.9.1:7893`). That flag
 # is gone (2026-11-09): the node is no longer MAC-bypassed, so its 80/443 already
 # traverse mihomo's rules, and e-hentai is reachable that way without any proxy
-# configured (measured from a test pod on the node: 200 OK, and a non-listed
+# configured (measured 2026-11-09 from a hostNetwork pod on the node, i.e. before
+# this ticket moved it off hostNetwork: 200 OK, and a non-listed
 # destination came back with a proxy chain). The RPC client never honoured the flag
 # anyway (`src/rpc.rs`: hardcoded `None` → `.no_proxy()`), so nothing that must
 # reach the H@H network was riding on it.
