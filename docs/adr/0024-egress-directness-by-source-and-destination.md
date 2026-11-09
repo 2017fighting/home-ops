@@ -136,3 +136,14 @@ the router's userspace data path.
   as `DST-PORT` rules (drafted in the research doc, `mihomo -t`-validated) or as tun's
   `exclude-dst-port-range`, which lowers to `ip rule … dport … goto nop` and is the structural
   equivalent.
+- **Unrotated credential, on purpose.** The router's `nikki.mixin.api_secret` (the value behind
+  `MIHOMO_SECRET`) was printed once in a build session while its SOPS round-trip was being checked.
+  It is deliberately **not** rotated: six characters, reachable only from the LAN, on a port
+  (`9090`) that is outside the proxy port whitelist and answers `401` without the secret; and
+  rotating it means editing router state for a credential the cluster merely reads. Recorded here so
+  a future reader does not rediscover it as an incident. Rotate it if the LAN boundary ever weakens
+  (e.g. the controller is tunneled or published).
+- **Decommissioning the mirror is manual.** Both prune markers are set on the `hath-rpc-state` PV and
+  PVC, so dropping the App Registry row GCs neither: delete the PVC first, then the PV, then the row
+  (same shape as the hardlink-substrate rows). A half-done teardown is caught by `mise run pv-audit`
+  as a declared-but-unclaimed PV — a finding, not a silent orphan.
