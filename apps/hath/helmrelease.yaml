@@ -81,11 +81,14 @@ spec:
           app:
             image:
               repository: ghcr.io/2017fighting/hath-rust
-              # v1.18.0-r1 = v1.18.0 (9bed568) + natmap hardening: settings POST
-              # via router proxy (the July build under v1.18.0 went direct and
-              # died in transport), `submit` field name, and response
-              # verification (200 ≠ applied — the form re-renders on rejection).
-              tag: v1.18.0-r1
+              # v1.19.0-r1 = v1.19.0 + the two natmap fixes carried over from
+              # -r1 (settings POST via the router proxy; 200 ≠ applied — the form
+              # re-renders on rejection, so the response is verified) + the RPC
+              # address list mirrored to /hath/data/rpc_servers. That file is what
+              # `apps/egress-sync` reads to build the direct-egress ruleset
+              # (spec #191, ADR-0024): the list lives only in memory and the only
+              # other trace is a debug line inside a ~3h log rotation window.
+              tag: v1.19.0-r1@sha256:227fd4df39bf4d6a8e18d7a6c22cd6a3474509b6988e544d01de35a2ec342864
               # IfNotPresent: immutable tags (see header) — Always would add a
               # registry round-trip per restart for no benefit (pull path:
               # Kyverno ghcr→Harbor rewrite, see header).
