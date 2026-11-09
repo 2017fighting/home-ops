@@ -109,6 +109,15 @@ the router's userspace data path.
    upstream and the second hop stops being `GEOIP,cn`.
 4. **The port whitelist is the reason peers never needed a rule.** Widening `proxy_dport` to high
    ports re-creates the original problem for every LAN client, not just the cluster.
+6. **The source set must include the kube-vip VIP.** `192.168.9.20` floats between
+   nodes (`terraform/variables.tf`), so `GET /api/v1/nodes` never lists it — but libtorrent
+   enumerates interface addresses and binds it as its source on whichever node holds the VIP.
+   Measured 2026-11-09, an hour after the MAC row was removed: qBittorrent was announcing from
+   `.20`, the AND rules required `.10/.11/.12`, and those announces took the proxy path — PT saw
+   the VPS IP. Fixed by `EXTRA_SOURCE_ENTRIES` (the one source entry that cannot be derived);
+   a future reader who deletes it as "redundant" reintroduces exactly that leak. Its tell is a
+   `/connections` row whose `sourceIP` is the VIP and whose chain is a proxy, not `DIRECT`.
+
 5. **hath's RPC is not DNS-addressable after startup.** It is plain HTTP on port 80 to raw IPs
    (`src/rpc.rs:136-138`, `:564-576`), and `rpc.hentaiathome.net` currently resolves to only 3 of the
    5 IPs the server pushes — so the derived ipcidr set, not `dig`, is the source of truth.
