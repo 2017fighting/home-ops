@@ -87,7 +87,7 @@ terraform -chdir=terraform/cloudflare validate
 mise run tf-cloudflare-apply               # read terraform/cloudflare/README.md BEFORE the first run
 ```
 
-Mutating cluster operations (`kubectl apply`, `flux reconcile`, `flux suspend`, `terraform apply`) change live state — run them deliberately, not as a formatter. Apply Terraform through `mise run tf-apply`, not bare `terraform apply` (ADR-0011): the gate is what stops a stale checkout from silently converging the cluster, since Talos `apply-config` reconciles in place without a reboot or an error.
+Mutating cluster operations (`kubectl apply`, `flux reconcile`, `flux suspend`, `terraform apply`) change live state — run them deliberately, not as a formatter. Resetting cp-1's Tesla P4 after a hard VM reset is a PVE-host operation with its own ordering rule — `docs/gpu.md`. Apply Terraform through `mise run tf-apply`, not bare `terraform apply` (ADR-0011): the gate is what stops a stale checkout from silently converging the cluster, since Talos `apply-config` reconciles in place without a reboot or an error.
 
 ## Conventions
 
