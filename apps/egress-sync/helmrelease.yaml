@@ -50,11 +50,12 @@
 # Everything else is the egress-sync-env ConfigMap.
 #
 # ⚠️ RPC_STATE_FILE IS SET by the ConfigMap (egress-sync-env), pointing at
-# /hath-data/rpc_servers — the read-only mirror mounted below. It deliberately
-# points at a path that can be EMPTY for a while (hath's fork ships the feature in
-# its next tag): the image treats missing/unreadable/empty as "skip the two rpc
-# kinds, publish the rest" and counts it in `egress_sync_skipped_total` (#196).
-# Do not "fix" that by pointing it elsewhere — a path that is not mounted produces
+# /hath-rpc-state/rpc_servers — the read-only mirror mounted below, named for what it is
+# (one file, not hath's data volume: the mirror holds the `data` subPath's tree, and only
+# `rpc_servers` is read). It deliberately points at a path that can be EMPTY for a while
+# (hath's fork ships the feature in its next tag): the image treats missing/unreadable/empty
+# as "skip the two rpc kinds, publish the rest" and counts it in `egress_sync_skipped_total`
+# (#196). Do not "fix" that by pointing it elsewhere — a path that is not mounted produces
 # the same `missing` reason, and vmrule.yaml reads exactly that.
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
@@ -77,11 +78,6 @@ spec:
       valuesKey: values.yaml
   values:
     defaultPodOptions:
-      # The node list comes from the cluster API, so the projected ServiceAccount
-      # token must be mounted (app-template mounts one by default — stated here
-      # because `infrastructure/monitoring`'s cloudflared sets it to false, and the
-      # difference is load-bearing rather than stylistic).
-      automountServiceAccountToken: true
       securityContext:
         # The image already runs as 65532:65532; pinning it here keeps the pod
         # restricted-PodSecurity-shaped even if the image's USER line changes.
@@ -143,9 +139,15 @@ spec:
                 memory: 256Mi
               limits:
                 memory: 1Gi
-            # /healthz is LIVENESS ONLY (the image's own design): a failed round is a
-            # metric, not a health check, so a refused publish does not restart the
-            # pod and hide the evidence.
+            # /healthz is LIVENESS ONLY (the image's own design: "a failed round is a metric,
+            # not a health check"), and a LIVENESS probe is the only one declared. Readiness
+            # would be the same URL on the same port asking the same question twice — and
+            # worse, once #193's qbt whitelist entry or hath's state file is missing the
+            # process is still doing its job (refusing rounds), so a probe that could fail
+            # for a *data* reason would restart-loop the evidence away. /metrics is scraped
+            # instead (vmpodscrape.yaml), which is what makes a bad round visible without a
+            # restart. No readiness also means no Service endpoint churn matters here: this
+            # pod serves no traffic.
             probes:
               liveness:
                 enabled: true
@@ -156,16 +158,6 @@ spec:
                     port: *port
                   periodSeconds: 30
                   timeoutSeconds: 5
-                  failureThreshold: 3
-              readiness:
-                enabled: true
-                custom: true
-                spec:
-                  httpGet:
-                    path: /healthz
-                    port: *port
-                  periodSeconds: 10
-                  timeoutSeconds: 3
                   failureThreshold: 3
               startup:
                 enabled: true
@@ -178,15 +170,17 @@ spec:
                   failureThreshold: 30
     persistence:
       # The hath fork's RPC state file, READ-ONLY, from the mirror PV next door
-      # (hath-rpc-state-pv.yaml explains why it is not hath's own claim: PVCs are
-      # namespaced, and that claim is RWO+CSI so a second node could never attach
-      # it). ROX + `ro` mountOptions + `readOnly` here: three layers, because a
-      # write from this pod would land in another app's data.
+      # (hath-rpc-state-pv.yaml explains why it is not hath's own claim; ADR-0001
+      # §amendment 2026-11-06 explains what that costs the storage model). ROX + `ro`
+      # mountOptions + `readOnly` here: three layers, because a write from this pod would
+      # land in another app's data. The mount path says "the RPC state mirror", not
+      # "/hath-data": it holds hath's whole `data` subPath tree but exactly one file in it
+      # is read, and a path named for the owner's volume invites reading the rest.
       hath-rpc-state:
         type: persistentVolumeClaim
         existingClaim: hath-rpc-state
         globalMounts:
-          - path: /hath-data
+          - path: /hath-rpc-state
             readOnly: true
       # Nothing else is persisted; /tmp only because readOnlyRootFilesystem is on and no
       # image change should be able to turn a tempfile into a CrashLoop.

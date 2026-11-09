@@ -4,10 +4,10 @@
 #
 # WHY IT EXISTS AT ALL: one of the four derived kinds is `src` — "traffic leaving
 # from a cluster node" — which is the nodes' InternalIP list. That list is read from
-# the cluster API rather than copied into this repo, because a second hand-maintained
-# list of node addresses goes stale the day a node is rebuilt, and ADR-0024 rejects
-# every other source for it (the whole VLAN would send the owner's own browser to
-# the PT sites; node MACs and DSCP are the mechanisms being retired).
+# the cluster API at runtime rather than copied into this repo, because a second
+# hand-maintained list of node addresses goes stale the day a node is rebuilt. The
+# argument for scoping the criterion to node addresses (rather than the whole VLAN,
+# node MACs or DSCP) is ADR-0024's Decision table; this file only implements the read.
 #
 # WHAT IS ABSENT IS AS LOAD-BEARING AS WHAT IS PRESENT (paperclip/remote-agent's
 # rbac.yaml make the same argument at their scope): `nodes` get+list and NOTHING
@@ -19,6 +19,12 @@ kind: ServiceAccount
 metadata:
   name: egress-sync
   namespace: egress-sync
+# ONE declaration, here, and it is load-bearing rather than cosmetic: every round reads
+# the projected ServiceAccount token to call the cluster API, so the token must be mounted.
+# app-template already mounts one by default, and the parallel in this repo sets it to
+# false (infrastructure/monitoring's cloudflared) — stating it once, at the object that
+# exists BECAUSE of it, keeps the reason next to the grant instead of a copy of the flag
+# in helmrelease.yaml that could drift away from it.
 automountServiceAccountToken: true
 ---
 apiVersion: rbac.authorization.k8s.io/v1

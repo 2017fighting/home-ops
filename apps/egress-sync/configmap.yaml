@@ -26,8 +26,10 @@ data:
   # announce URL of every torrent (#191 research 01).
   QBT_URL: "http://qbittorrent.qbittorrent-private.svc:8082"
   # The hath fork's RPC state file, through the read-only mirror of hath's data
-  # volume (hath-rpc-state-pv.yaml). `rpc_servers` is the fork's own default path
-  # (home-ops#195), so no flag is needed on hath's side.
+  # subPath (hath-rpc-state-pv.yaml). `rpc_servers` is the fork's own default path
+  # (home-ops#195), so no flag is needed on hath's side. The mount is named for this
+  # one file, not for hath's volume — the mirror happens to hold the whole subPath
+  # tree, and nothing else in it is read (ADR-0001 §amendment 2026-11-06).
   #
   # This path may be EMPTY for a while — the file appears with hath's next tag — and
   # that is a supported state, not a misconfiguration: the two `rpc-*` kinds are
@@ -35,7 +37,7 @@ data:
   # `egress_sync_skipped_total` climbs with `reason` = `missing` (no file),
   # `unreadable` (there, but uid 65532 cannot read it) or `empty` (present, nothing
   # usable in it) — #196.
-  RPC_STATE_FILE: "/hath-data/rpc_servers"
+  RPC_STATE_FILE: "/hath-rpc-state/rpc_servers"
   # The router's mihomo external-controller (nikki `mixin.api_listen = [::]:9090`,
   # `allow_lan = 1`), reachable from the pod over the LAN. Port 9090 is outside the
   # router's proxy port whitelist, so this hop is direct and cannot be re-entered by
