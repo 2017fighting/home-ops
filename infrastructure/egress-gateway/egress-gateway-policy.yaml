@@ -2,6 +2,18 @@
 # CiliumEgressGatewayPolicy — the judge for "direct egress", moved from an
 # address list to a label (spec #206, ADR-0025; amends ADR-0024).
 #
+# WHY ITS OWN BUILD ROOT, NOT infrastructure/cilium/. The CRD does not exist in
+# this cluster yet: `egressGateway.enabled` in the Cilium HelmRelease installs
+# CiliumEgressGatewayPolicy itself. kustomize-controller server-side-dry-runs
+# every object of a Kustomization before applying ANY of them, so a policy file
+# sitting beside the HelmRelease that creates its CRD deadlocks: the policy
+# fails the dry-run, therefore the HelmRelease is never applied, therefore the
+# CRD never appears. A fresh bootstrap hits the same wall, so this is structure,
+# not a one-off. `deps: [cilium]` in the infra pivot (kyverno-policies → kyverno
+# precedent) orders it after the CNI; the CRD itself arrives a few seconds later
+# when helm-controller finishes the upgrade, and the row's retryInterval covers
+# that window.
+#
 # A workload declares intent with `home-ops.example.com/egress: direct`. Cilium
 # then steers every flow from that pod's endpoint to home-cp-0, SNATs it to
 # 192.168.9.80, and home-cp-0 puts it on the wire. The router therefore sees ONE
