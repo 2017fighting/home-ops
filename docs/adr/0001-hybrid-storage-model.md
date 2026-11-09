@@ -21,3 +21,57 @@ We provision per-app ZFS datasets (fenio/k8s-truenas) for each app's config / db
 ## Amendment (2026-11-03)
 
 **Membership is no longer stated here — it is the substrate's rows.** `mdcng` was decommissioned (App Registry row, substrate row and `apps/mdcng` removed together), which leaves the co-mount set at qbittorrent-private, jellyfin, moviepilot, iyuu, autosubs, neokikoeru, oh-my-mdc and qui. The two names in the paragraph above (`qbt`, `emby`) are the 2026-07-07 catalog and stay for the record; `clusters/home/hardlink-substrate.yaml` is the live answer, and the model itself — one shared dataset because hardlinks cannot cross ZFS datasets — is unchanged.
+
+## Amendment (2026-11-06) — cross-app read-only mirror, added to the model rather than beside it
+
+**A second shape of sharing, for one file.** `egress-sync` needs the RPC address list `hath`'s
+fork writes into hath's own `data` volume (spec #191, tickets #195/#196), so it mounts that
+subPath **read-only** through a static inline-`nfs:` PV of its own
+(`apps/egress-sync/hath-rpc-state-pv.yaml`: ReadOnlyMany, `ro` mountOptions, `readOnly: true`
+on the pod's mount). Nothing is written; the dataset, its lifecycle and its snapshots stay
+hath's, and the only thing that moved into git is a path.
+
+**Why hath's claim cannot simply be referenced.** Two independent blockers, either sufficient:
+
+1. A PVC is namespaced. `hath/hath` is mountable only by pods in namespace `hath`, and
+   Kubernetes has no cross-namespace claim reference.
+2. hath's claim is **ReadWriteOnce** on `csi.truenas.io`, whose `CSIDriver` is
+   `attachRequired: true`, and the volume is already exclusively attached on the node hath
+   runs. `IsMultiAttachAllowed` admits only RWX/ROX, so a second attachment is refused
+   ("Volume is already exclusively attached to one node") — and since `egress-sync` is a
+   proxy-profile app on a **different** node, its pod would sit in `ContainerCreating`
+   forever. A wedged pod is not an event anyone reads, which is the worst kind of failure.
+
+An inline `nfs:` PV has no attach step at all and ReadOnlyMany is multi-node by definition,
+so the pair mounts from any node. That is what makes this compatible with ADR-0024's whole
+point (those apps are schedulable anywhere).
+
+**The cost, stated plainly: the path is another app's dynamic-PV UID, in git.**
+`/mnt/nova/k8s/pvc-<uid>/data` is the `data` subPath of hath's dynamically provisioned
+volume, and `apps/hath/` owns both the layout and the mirroring relationship (this ADR owns
+the model). If hath's **PVC is ever recreated** — a Retain-policy data migration; a restart
+keeps the claim — the new claim mints a new uid path and the mirror keeps pointing at the
+old dataset. The symptom is **`missing`/`unreadable` in `egress_sync_skipped_total`, with the
+round classified `partial`** — never a silent empty rule-set, because the publish gate skips
+the two `rpc-*` kinds instead of publishing them empty, and the worker keeps the previous
+RPC revision. Repair is re-deriving the path with these two commands and updating
+`spec.nfs.path` (and re-reading `apps/hath/helmrelease.yaml` for the subPath, which is
+`data` today):
+
+```bash
+kubectl -n hath get pvc hath -o jsonpath='{.spec.volumeName}'
+kubectl get pv <that volumeName> -o jsonpath='{.spec.csi.volumeAttributes.nfsPath}'
+```
+
+**Read permission is part of the contract, and NFS cannot be granted it by Kubernetes**
+(fsGroup is ignored). The writer must keep the file world-readable (umask 022, as today); a
+future hath that wrote 0640 surfaces as `unreadable`, not as an empty set.
+
+**Why this is not the rejected `nfs-csi shared-subdirs` model above.** That rejection is about
+*many writers* into shared datasets with no isolation and no per-app snapshots. This is one
+file, one direction, read-only, with the dataset's owner unchanged — and if it ever needs a
+write path, that is a signal the design is being replaced, not extended.
+
+Cross-referenced from: `apps/egress-sync/hath-rpc-state-pv.yaml` (the object), ADR-0024
+(whose apps this unblocks), and `apps/hath/helmrelease.yaml` (the owner's side of the
+contract).
