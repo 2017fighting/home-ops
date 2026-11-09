@@ -29,6 +29,7 @@ data:
     """
     import configparser
     import os
+    import shutil
     import sys
 
     CONF_PATH = os.environ.get(
@@ -75,6 +76,16 @@ data:
             log(f"Ensured Session\\Port={FIXED_LISTEN_PORT}")
 
         os.makedirs(os.path.dirname(CONF_PATH), exist_ok=True)
+        # One-file insurance. This container rewrites the WHOLE file through
+        # configparser to change two keys, and that file holds every setting
+        # qBittorrent has (the torrents' fastresume data lives elsewhere, in
+        # /config/qBittorrent/data). If a rewrite ever goes wrong, the previous
+        # bytes are right here, next to it, and the next pod start has not
+        # touched them.
+        try:
+            shutil.copy2(CONF_PATH, CONF_PATH + ".pre-init.bak")
+        except Exception as e:  # noqa: BLE001 - a missing backup must not block boot
+            log(f"WARN could not write {CONF_PATH}.pre-init.bak: {e}")
         try:
             with open(CONF_PATH, "w", encoding="utf-8") as f:
                 parser.write(f, space_around_delimiters=False)
