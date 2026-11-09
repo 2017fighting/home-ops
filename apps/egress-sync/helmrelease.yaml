@@ -23,7 +23,7 @@
 #     (`rpc_servers`, home-ops#195), read through a READ-ONLY NFS mirror of hath's
 #     data volume. No RBAC, no API call: it is a file on a volume, hence
 #     hath-rpc-state-pv.yaml next to this file rather than a grant in rbac.yaml.
-#     The image tolerates that file being absent (`v0.2.0`): the two `rpc-*` kinds
+#     The image tolerates that file being absent (`v0.2.0`+): the two `rpc-*` kinds
 #     are then SKIPPED and the round is classified `partial` (#196) — never an
 #     empty rule-set, and the other two sets still publish.
 #
@@ -96,14 +96,17 @@ spec:
           app:
             image:
               repository: ghcr.io/2017fighting/egress-sync
-              # v0.2.0, pulled by digest; the tag documents what the digest was
+              # v0.2.1, pulled by digest; the tag documents what the digest was
               # observed at (Renovate sees no mutable tag here — refreshing it is a
-              # hand edit: `crane digest ghcr.io/2017fighting/egress-sync:v0.2.0`).
+              # hand edit: `crane digest ghcr.io/2017fighting/egress-sync:v0.2.1`).
               # v0.2.0 = the release that tolerates a missing/empty RPC state file
               # (#196) and adds `result="partial"` + `egress_sync_skipped_total`,
               # which vmrule.yaml is written against. The previous pin, v0.1.0, could
-              # not even start without RPC_STATE_FILE.
-              tag: "v0.2.0@sha256:759bfdaf6fe04edf70c055e67f97ed1228a240f5152ea509e4b7beaf0a536205"
+              # not even start without RPC_STATE_FILE. v0.2.1 = the same, plus a TLS
+              # trust store: python:alpine ships no ca-certificates, so v0.2.0 died
+              # on CERTIFICATE_VERIFY_FAILED at its first real publish (the worker is
+              # https). Derivation itself was already correct there.
+              tag: "v0.2.1@sha256:a00e6b11c2d662d9139ca845c00ec4c77f2c75ae05a43c81c402e18d6e2e0e09"
               pullPolicy: IfNotPresent
             securityContext:
               allowPrivilegeEscalation: false
