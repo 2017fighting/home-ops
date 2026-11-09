@@ -5,9 +5,9 @@
 # is TLS-only — H@H serves content over TLS on the same port using the client's
 # self-signed cert, hence insecureSkipVerify.
 #
-# No Service is defined: the pod runs hostNetwork (bound to the node IP), so
-# VMPodScrape targets the pod directly. vmagent has selectAllByDefault and picks
-# this up automatically; it runs on proxy nodes and reaches home-cp-2 over the LAN.
+# Under standard pod networking, VMPodScrape targets the pod directly via the
+# named containerPort `main`. vmagent has selectAllByDefault and picks this up
+# automatically across nodes.
 apiVersion: operator.victoriametrics.com/v1beta1
 kind: VMPodScrape
 metadata:

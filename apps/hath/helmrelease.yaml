@@ -16,9 +16,26 @@
 # (harbor.example.com:8443/ghcr/2017fighting/…).
 # natmap port-sync is baked into the fork image (driven by HATH_* env); no sidecar.
 #
-# Scheduling: no-proxy node (home-cp-2, .12). cp-2 is tainted proxy=false:NoSchedule
-# → toleration required. cp-2 is LAN-unreachable for ingress (l2-policy), so inbound
-# 44388 uses hostNetwork to bind directly to the node IP.
+# Ingress: Cilium L4 LoadBalancer on 192.168.9.71 (default-pool .64-.79),
+# announced from cp-0/cp-1 and forwarded cross-node to the pod on cp-2. cp-2
+# is NOT an L2 announce candidate (l2-policy nodeSelector matches proxy=true
+# nodes only), so externalTrafficPolicy stays Cluster (the default) so the
+# cross-node forward works — flipping to Local would drop cp-2 traffic.
+# The client serves its own TLS on 44388, so terminate nothing.
+#
+# Egress: the pod carries `home-ops.example.com/egress: direct`, so
+# CiliumEgressGatewayPolicy (infrastructure/egress-gateway/) sends its egress
+# through home-cp-0 and SNATs it to 192.168.9.80 — the address the router matches
+# to send traffic straight out (spec #206, ADR-0025). The label, not the node, is
+# what makes egress direct. Leaving hostNetwork is a precondition: Cilium policies
+# select endpoints, and hostNetwork pods have no Cilium endpoint (ADR-0025).
+# Outbound to e-hentai domains is routed through the proxy by mihomo's upfront rule,
+# while RPC traffic to other H@H nodes hits the .80 direct rule.
+#
+# Scheduling: no-proxy node (home-cp-2, .12); proxy=false:NoSchedule toleration
+# required. The `no-proxy` profile is no longer needed for egress or inbound
+# correctness (both are handled by the egress gateway and LB VIP); hath stays on
+# this profile only until #199 retires it across the cluster.
 #
 # Storage: cache → hath-cache PVC (truenas-nfs-retain, 512 GiB; CDN cache data
 # pre-copied to the PVC root, mounted directly at /hath/cache).
@@ -27,7 +44,7 @@
 # an explicit router proxy (`--proxy http://***REMOVED***192.168.9.1:7893`). That flag
 # is gone (2026-11-09): the node is no longer MAC-bypassed, so its 80/443 already
 # traverse mihomo's rules, and e-hentai is reachable that way without any proxy
-# configured (measured from a hostNetwork pod on the node: 200 OK, and a non-listed
+# configured (measured from a test pod on the node: 200 OK, and a non-listed
 # destination came back with a proxy chain). The RPC client never honoured the flag
 # anyway (`src/rpc.rs`: hardcoded `None` → `.no_proxy()`), so nothing that must
 # reach the H@H network was riding on it.
@@ -60,7 +77,12 @@ spec:
       valuesKey: values.yaml
   values:
     defaultPodOptions:
-      hostNetwork: true
+      labels:
+        # The egress-identity label (spec #206, ADR-0025). Without it, egress
+        # would leave from whichever node runs the pod without being SNATed to
+        # .80. Leaving hostNetwork is a precondition: CiliumEgressGatewayPolicy
+        # selects endpoints, and hostNetwork pods have none.
+        home-ops.example.com/egress: direct
     controllers:
       main:
         annotations:
@@ -156,6 +178,15 @@ spec:
                   initialDelaySeconds: 5
                   periodSeconds: 60
                   failureThreshold: 60
+    service:
+      main:
+        controller: main
+        type: LoadBalancer
+        loadBalancerIP: 192.168.9.71
+        ports:
+          main:
+            port: 44388
+            protocol: TCP
     persistence:
       # cache on the dedicated hath-cache PVC (data pre-copied to the PVC root,
       # so it mounts directly with no subPath). Declared in cache-pvc.yaml.
