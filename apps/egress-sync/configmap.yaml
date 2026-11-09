@@ -7,8 +7,7 @@
 # Defaults left implicit because the image's default is already right: KUBE_API_URL
 # (https://kubernetes.default.svc), the SA token/CA paths, QBT_API_KEY (empty sends
 # no Authorization header — the deployed qbt needs none, #193), MIHOMO_PROVIDERS
-# (empty = discover the rule-provider names from the controller, so renaming a
-# rule-set cannot leave a stale provider unrefreshed).
+# (see below: discovery is deliberately NOT used).
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -45,6 +44,15 @@ data:
   # publish would still happen, one provider interval late, which is the delay #191
   # explicitly refuses to accept.
   MIHOMO_CONTROLLER_URL: "http://192.168.9.1:9090"
+  # Set explicitly, because the empty default DISCOVERS every provider the
+  # controller knows — measured on 2026-11-09: one round issued 53 refreshes,
+  # each making the router re-pull a remote rule-set (geosite/geoip MRS files
+  # from GitHub). Only these four can have changed; the rest are other rules'
+  # concern. Names must match the rule-sets in the router profile exactly
+  # (mihomo-headless-worker src/data.ts), or the rename leaves them stale —
+  # which is what the discovery default was protecting against, at a cost this
+  # deployment cannot pay.
+  MIHOMO_PROVIDERS: "直连来源,PT tracker 域名,hath RPC 域名,hath RPC 地址"
   # The residual gap: a tracker added just after a round stays proxied for at most
   # one interval. 3600 matches the subscription's own 3600s provider refresh.
   INTERVAL_SECONDS: "3600"
