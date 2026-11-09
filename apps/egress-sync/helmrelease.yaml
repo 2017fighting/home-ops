@@ -96,17 +96,20 @@ spec:
           app:
             image:
               repository: ghcr.io/2017fighting/egress-sync
-              # v0.2.1, pulled by digest; the tag documents what the digest was
+              # v0.2.2, pulled by digest; the tag documents what the digest was
               # observed at (Renovate sees no mutable tag here — refreshing it is a
-              # hand edit: `crane digest ghcr.io/2017fighting/egress-sync:v0.2.1`).
+              # hand edit: `crane digest ghcr.io/2017fighting/egress-sync:v0.2.2`).
               # v0.2.0 = the release that tolerates a missing/empty RPC state file
               # (#196) and adds `result="partial"` + `egress_sync_skipped_total`,
               # which vmrule.yaml is written against. The previous pin, v0.1.0, could
               # not even start without RPC_STATE_FILE. v0.2.1 = the same, plus a TLS
-              # trust store: python:alpine ships no ca-certificates, so v0.2.0 died
-              # on CERTIFICATE_VERIFY_FAILED at its first real publish (the worker is
-              # https). Derivation itself was already correct there.
-              tag: "v0.2.1@sha256:a00e6b11c2d662d9139ca845c00ec4c77f2c75ae05a43c81c402e18d6e2e0e09"
+              # trust store (python:alpine ships no ca-certificates). v0.2.2 = the
+              # real fix for the publish failure: v0.2.1 still built every context
+              # from the kube-apiserver CA alone, which signs nothing else, so the
+              # https worker call kept dying on "unable to get local issuer
+              # certificate". Now system store + cluster CA. Derivation was correct
+              # throughout (src 3 / tracker 63 / rpc-ip 5 / rpc-domain 1).
+              tag: "v0.2.2@sha256:5781f33713226533c746c6bb9d87184291f819ea83603f1cbedcaa27deac21fa"
               pullPolicy: IfNotPresent
             securityContext:
               allowPrivilegeEscalation: false
