@@ -23,8 +23,14 @@
 # Storage: cache → hath-cache PVC (truenas-nfs-retain, 512 GiB; CDN cache data
 # pre-copied to the PVC root, mounted directly at /hath/cache).
 # download / data / log / tmp → PVC (truenas-nfs-retain, 200 GiB).
-# Outbound control API goes via the router proxy (--proxy 192.168.9.1:7893, basic
-# auth — creds in the args below).
+# Outbound control API (e-hentai settings POST / gallery fetch) used to go through
+# an explicit router proxy (`--proxy http://***REMOVED***192.168.9.1:7893`). That flag
+# is gone (2026-11-09): the node is no longer MAC-bypassed, so its 80/443 already
+# traverse mihomo's rules, and e-hentai is reachable that way without any proxy
+# configured (measured from a hostNetwork pod on the node: 200 OK, and a non-listed
+# destination came back with a proxy chain). The RPC client never honoured the flag
+# anyway (`src/rpc.rs`: hardcoded `None` → `.no_proxy()`), so nothing that must
+# reach the H@H network was riding on it.
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:
@@ -104,8 +110,6 @@ spec:
             args:
               - --port=44388
               - --disable-ip-origin-check
-              - --proxy
-              - http://***REMOVED***192.168.9.1:7893
               # Expose Prometheus metrics at GET /metrics on the main port. The
               # client port is TLS-only (H@H serves content over TLS on it), so the
               # scrape is https with insecureSkipVerify — see vmpodscrape.yaml.
