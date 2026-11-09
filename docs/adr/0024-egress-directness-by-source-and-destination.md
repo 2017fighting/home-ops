@@ -41,7 +41,10 @@ Directness is `SRC-IP-CIDR,<cluster source set> AND <destination is in the egres
 expressed entirely in mihomo rule syntax, with the destination lists **derived from live state**:
 
 ```
-egress-src      ipcidr  → the three node IPs (terraform/variables.tf is the source of truth)
+egress-src      ipcidr  → the nodes' InternalIPs, read at runtime from GET /api/v1/nodes
+                          (terraform/variables.tf stays the source of truth for the
+                          PROVISIONED addresses; the app reads the live ones, so a node
+                          rebuilt or re-IPed cannot leave a stale copy in git)
 egress-trackers domain  → hosts from qbt `GET /api/v2/sync/maindata` → `.trackers`
 egress-rpc      domain  → `rpc.hentaiathome.net`
 egress-rpc      ipcidr  → `rpc_server_ip` as written by our hath fork to `/hath/data/rpc_servers`
@@ -49,8 +52,10 @@ egress-rpc      ipcidr  → `rpc_server_ip` as written by our hath fork to `/hat
 
 A new app, `egress-sync`, runs hourly: read → diff → write the worker's D1 table → `PUT
 /providers/rules/<name>` on mihomo's external-controller so the change lands without waiting for the
-provider interval → alert only when the refresh fails. An empty or degraded list is **refused**
-(previous revision stays published), so the failure direction is "still direct".
+provider interval → alert only when the refresh fails (`egress_sync_last_refresh_success_timestamp_seconds`
+/ `egress_sync_refresh_failures_total`: a rotated controller secret or an unreachable router would
+otherwise leave the sets published but never re-pulled, silently and forever). An empty or degraded
+list is **refused** (previous revision stays published), so the failure direction is "still direct".
 
 Retired by this: the cp-2 MAC row, the `no-proxy` profile (and its `proxy=false` taint), and with
 them the "node ⇒ egress" coupling. `lancache` needs **no new rule**: its zone entry
@@ -115,6 +120,15 @@ the router's userspace data path.
   (`WebUI\AuthSubnetWhitelist += 10.244.0.0/16`, so an unprivileged pod may read the API without
   credentials — accepted exposure, and the existing `.209/.210/.212` entries are stale leftovers that
   this does not touch).
+- New Kubernetes objects, all inside `apps/egress-sync/`: a **ClusterRole + ClusterRoleBinding** for
+  `nodes` get/list (the source set; no other cluster-scoped grant in this app, no `watch`); a
+  **read-only static NFS PV + PVC pair** (`hath-rpc-state`) because the hath state file is another
+  app's dynamically provisioned RWO volume and cannot be mounted cross-namespace or off its node —
+  a storage-model amendment, recorded in [ADR-0001](0001-hybrid-storage-model.md) §amendment
+  2026-11-06, not a second storage model; a **VMPodScrape** (the app exists to be scraped: a resident
+  ticker is what makes "last success" a series); and one **VMRule** set covering a stalled publish,
+  an all-or-nothing refusal, the slow `partial` (skipped RPC pair), and the provider-refresh failure.
+  None of these are optional packaging: they are the four ways this app can be wrong quietly.
 - Removed: the MAC row in the router, the `no-proxy` profile, the `proxy=false` taint. After that,
   any node can host these apps, and `pool.ntp.org`-style "which machine" reasoning stops applying to
   egress.

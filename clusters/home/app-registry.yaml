@@ -97,22 +97,9 @@ spec:
       path: apps/egress-sync
       profile: proxy
       deps:
-        # RESOLVES INSIDE THIS REGISTRY — checked, do not "clean up". The
-        # template's `app` step renders `dependsOn: << inputs.deps | toJson >>`
-        # from the same input list that renders every Kustomization, and the
-        # `qbittorrent-private` row below renders the Kustomization of that
-        # name. (The same-named row in hardlink-substrate.yaml is NOT what this
-        # points at: that one renders a PV+PVC pair and no Kustomization.)
-        # It is an apply-order dep (wait: true) on the app that serves the API
-        # this one reads every round — the qui/peerbanhelper precedent for a
-        # runtime read.
-        - name: qbittorrent-private # reads its sync/maindata; needs #193's pod-CIDR entry in qbt's runtime subnet whitelist (no credentials)
-      # NO `hath` dep, deliberately (#196): the hath RPC state file arrives through a
-      # read-only mirror PV declared in apps/egress-sync/ (hath-rpc-state-pv.yaml), not
-      # through hath's Kustomization — no RBAC, no Service, no shared claim. Adding the
-      # dep would only make this Kustomization wait (wait: true) for an app whose
-      # output is explicitly optional: a missing/empty file is the `partial` round this
-      # app is designed to survive, and the mirror PV binds on its own.
+        - name: qbittorrent-private # reads its sync/maindata without credentials (#193); resolves to THIS registry's row, not the substrate's
+        # No `hath` dep on purpose (#196): the RPC state file arrives through a read-only mirror PV in
+        # apps/egress-sync/, so waiting on hath would turn an optional input into an apply-order gate.
     - name: gitea
       path: apps/gitea
       profile: proxy
