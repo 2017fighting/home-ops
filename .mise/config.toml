@@ -226,6 +226,15 @@ for v in PROXMOX_VE_ENDPOINT PROXMOX_VE_API_TOKEN PROXMOX_VE_INSECURE; do
   [ -n "${!v:-}" ] || die "$v is unset — run this from an interactive shell (chezmoi env.d)"
 done
 
+# A Renovate lock bump names a provider version this checkout has never
+# installed, and plan answers "Required plugins are not installed" (seen on
+# the cloudflare root's 5.29.0 bump, 2026-11-12). init is idempotent — a
+# no-op beyond a backend ping when the cache already matches — and stdout is
+# discarded so a clean run stays quiet while terraform's error boxes (stderr)
+# still show. It cannot rewrite the lock unless a platform hash is missing,
+# which Renovate records anyway.
+terraform init -input=false >/dev/null || die "terraform init failed — provider download (registry) or R2 backend unreachable"
+
 # -detailed-exitcode: 0 = no changes, 2 = changes proposed, 1 = error.
 set +e
 terraform plan -input=false -detailed-exitcode -out=tfplan
@@ -300,6 +309,12 @@ CLOUDFLARE_API_TOKEN=$(sops -d --extract '["CLOUDFLARE_API_TOKEN"]' secrets.sops
 TF_VAR_authelia_oidc_client_secret=$(sops -d --extract '["TF_VAR_authelia_oidc_client_secret"]' secrets.sops.yaml) || die "cannot decrypt the Authelia OIDC secret"
 [ -n "$CLOUDFLARE_API_TOKEN" ] || die "CLOUDFLARE_API_TOKEN decrypted empty"
 export CLOUDFLARE_API_TOKEN TF_VAR_authelia_oidc_client_secret
+
+# Same papercut as tf-apply: a Renovate lock bump outdates the plugin cache
+# and plan fails with "Required plugins are not installed" — this exact root
+# hit it on the 5.29.0 bump (2026-11-12). init here needs the R2 backend pair
+# (already checked above), not the Cloudflare token — plan is its first consumer.
+terraform init -input=false >/dev/null || die "terraform init failed — provider download (registry) or R2 backend unreachable"
 
 set +e
 terraform plan -input=false -detailed-exitcode -out=tfplan
