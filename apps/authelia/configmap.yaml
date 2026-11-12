@@ -224,9 +224,10 @@ data:
     # (same key bytes — signed tokens stay consistent). Both now live in SOPS
     # Secrets, NOT this ConfigMap: hmac_secret via Secret/authelia-secret
     # (AUTHELIA_IDENTITY_PROVIDERS_OIDC_HMAC_SECRET env), RSA issuer key injected
-    # by the file filter from Secret/authelia-oidc-jwks (see jwks below). 7
+    # by the file filter from Secret/authelia-oidc-jwks (see jwks below). 6
     # old-cluster OIDC clients carried over: outline, immich,
-    # proxmox, openlist, home-assistant, gitea, newapi. client_secret values are
+    # proxmox, openlist, home-assistant, gitea (newapi removed 2026-11: no route in
+    # this cluster — old-cluster leftover). client_secret values are
     # pbkdf2 hashes, NOT plaintext — the plaintext lives in each app's SOPS secret.
     #
     # To generate a new OIDC client entry:
@@ -400,25 +401,6 @@ data:
             access_token_signed_response_alg: 'none'
             userinfo_signed_response_alg: 'none'
             token_endpoint_auth_method: 'client_secret_basic'
-
-          - client_id: 'newapi'
-            client_name: 'NewAPI'
-            client_secret: '$pbkdf2-sha512$310000$bHgqjew/4698dFKePc0dcA$3XTbF5AsxJPnPHnLeExjSlf2mFMq4hGZxguYaWdtaQ7cnxrHFdtC/9MjmVah3rRhY2HgFK03BbIHlwsswHNlDA'
-            public: false
-            authorization_policy: 'two_factor'
-            redirect_uris:
-              - 'https://newapi.example.com/oauth/oidc'
-            scopes:
-              - 'openid'
-              - 'email'
-              - 'profile'
-            response_types:
-              - 'code'
-            grant_types:
-              - 'authorization_code'
-            access_token_signed_response_alg: 'none'
-            userinfo_signed_response_alg: 'none'
-            token_endpoint_auth_method: 'client_secret_post'
 
           - client_id: 'headlamp'
             client_name: 'Headlamp'
