@@ -41,11 +41,9 @@ spec:
   # (matches both HTTPRoute backendRefs). Without this Flux would prefix it.
   releaseName: omniroute
   interval: 30m
-  # timeout is NOT the 5m helm-controller default: the qodercn initContainer
-  # installs @qodercn-ai/qoderclicn from npm (~30s, but it is a cold pull of
-  # node:26-trixie-slim through the Harbor proxy on a fresh pod) and the
-  # Deployment uses strategy Recreate on a RWO NFS PVC, so the upgrade window is
-  # startup probe (up to 10m) + init + image pull. On 2026-10-22 that exceeded 5m
+  # timeout is NOT the 5m helm-controller default: the Deployment uses strategy
+  # Recreate on a RWO NFS PVC, so the upgrade window is startup probe (up to
+  # 10m) + image pull. On 2026-10-22 that exceeded 5m
   # (`timeout waiting for: [Deployment/omniroute/omniroute status: 'InProgress']`),
   # leaving the release failed and Stalled — upgrade retries default to 0, so it
   # never self-heals even though the pod was Ready 5m later. Same precedent as qui.
@@ -73,78 +71,6 @@ spec:
       main:
         annotations:
           reloader.stakater.com/auto: "true" # rolling-restart on config/secret change
-        # qodercn 注入（Qoder PAT 路径需要本地 CLI 二进制做 WASM 签名的 Cosy
-        # 认证；官方 Docker Hub 镜像只构建 runner-base target，不带任何 CLI ——
-        # docker-publish.yml 只推 runner-base/runner-web）。
-        # initContainer 用与镜像同源的 node:26-trixie-slim 把
-        # @qodercn-ai/qoderclicn@1.1.81 装进共享 emptyDir；主容器通过
-        # CLI_QODER_BIN 指向它。emptyDir 每次 pod 重建重装一次（~30s），版本随
-        # 此 pin 升级，不碰镜像。
-        # CN channel: this package is the qoder.com.cn build of the same CLI
-        # (@qoder-ai/qodercli is the global one; both were at 1.1.81 when this
-        # was swapped, ~72MB unpacked either way). It ships TWO bins of the same
-        # bundle — `qodercn` (npm dispatcher, also tries to find a Qoder CN IDE)
-        # and `qoderclicn` (the bundle entry directly). Consequence of the channel
-        # swap: provider credentials must now be a qoder.com.cn PAT, not a
-        # qoder.com one.
-        #
-        # Env-name shim (why CLI_QODER_BIN is NOT bin/qoderclicn): the bundle
-        # prefixes EVERY knob with its compiled-in channel, `Rp = "cn"==site ?
-        # "QODERCN_" : "QODER_"`, so the CN build reads
-        # QODERCN_PERSONAL_ACCESS_TOKEN and silently ignores the
-        # QODER_PERSONAL_ACCESS_TOKEN that OmniRoute's buildQoderCliEnv sets. The
-        # CLI then reports `[auth] Login method: none (no credentials found)` /
-        # `Not logged in. Run qoderclicn login`, validation exits 1, and the
-        # dashboard shows "Qoder rejected this Personal Access Token (not
-        # authorized). Check your token at https://qoder.com/account/integrations"
-        # — a fixed string that misattributes the failure to the token and to the
-        # global site. A valid CN PAT is rejected this way (verified 2026-11-02).
-        # The shim below only translates the env name and `exec`s the real bundle
-        # entry, so no extra node process survives (the ~750MB-per-call budget
-        # above still holds). Remove it once upstream sets the CN name too.
-        initContainers:
-          install-qodercn:
-            image:
-              repository: harbor.example.com:8443/dockerio/library/node
-              tag: 26-trixie-slim
-              pullPolicy: IfNotPresent
-            command:
-              - sh
-              - -c
-              - |
-                # HOME is /root in the node image but we run as uid 1000 —
-                # redirect the npm cache or install fails on a denied write.
-                # The package's postinstall `configure-path` step writes
-                # ~/.qoder/entry and cannot (same HOME); it swallows the error,
-                # and nothing here reads PATH — CLI_QODER_BIN is absolute.
-                export npm_config_cache=/tmp/npm-cache
-                npm install -g --no-audit --no-fund --prefix /opt/qoder-cli \
-                  @qodercn-ai/qoderclicn@1.1.81
-                # Channel env-name shim (see the long comment above). exec, not a
-                # child spawn, and the token is only copied when present — an
-                # empty QODERCN_PERSONAL_ACCESS_TOKEN would otherwise override a
-                # saved login with an invalid value.
-                cat > /opt/qoder-cli/bin/qoderclicn-shim <<'SHIM'
-                #!/bin/sh
-                if [ -n "${QODER_PERSONAL_ACCESS_TOKEN:-}" ]; then
-                  export QODERCN_PERSONAL_ACCESS_TOKEN="$QODER_PERSONAL_ACCESS_TOKEN"
-                fi
-                exec /opt/qoder-cli/lib/node_modules/@qodercn-ai/qoderclicn/bundle/qoderclicn.js "$@"
-                SHIM
-                chmod 0755 /opt/qoder-cli/bin/qoderclicn-shim
-                ls -l /opt/qoder-cli/bin/
-            securityContext:
-              runAsNonRoot: true
-              runAsUser: 1000
-              runAsGroup: 1000
-              seccompProfile:
-                type: RuntimeDefault
-            resources:
-              requests:
-                cpu: 100m
-                memory: 128Mi
-              limits:
-                memory: 512Mi
         containers:
           app:
             image:
@@ -154,14 +80,6 @@ spec:
             # Order matters: REDIS_PASSWORD is defined before the URL that
             # expands it — kubelet $(VAR) expansion only reads earlier entries.
             env:
-              # initContainer 注入的 qodercn 绝对路径（见上方
-              # controllers.main.initContainers 注释）。CLI_QODER_BIN 是
-              # qoderCliResolve.ts ::getQoderCliCommand 的显式覆盖键，
-              # 优先于 PATH 搜索。指向 shim 而非 qoderclicn/qodercn：CN 包只读
-              # QODERCN_ 前缀的 env，而 OmniRoute 只会传 QODER_PERSONAL_ACCESS_TOKEN，
-              # shim 做一次名字映射再 exec 真入口——不是多一层 node 包裹进程。
-              - name: CLI_QODER_BIN
-                value: /opt/qoder-cli/bin/qoderclicn-shim
               # Next's standalone server binds `process.env.HOSTNAME || 0.0.0.0`,
               # and Kubernetes sets HOSTNAME to the POD NAME. Pin it so the bind
               # is "every interface" rather than the pod name/IP (the same trap
@@ -187,9 +105,7 @@ spec:
               limits:
                 # Container limit must exceed OMNIROUTE_MEMORY_MB (1536, V8
                 # old-space) with room for native/stack — see omniroute-env.
-                # 3Gi (was 2Gi): qodercli PAT 运行时每次 spawn 一个 ~750MB 的
-                # Node 子进程（.env.example ::QODER_CLI_MAX_CONCURRENCY 注释），
-                # 2Gi 下并发即 OOMKill。
+                # 3Gi also absorbs a burst of concurrent upstream requests.
                 memory: 3Gi
             # Probe timeouts are sized to this app's OWN event-loop stalls, not
             # to "a slow HTTP handler". OmniRoute logs every one of them
@@ -280,10 +196,3 @@ spec:
         size: 5Gi
         globalMounts:
           - path: /app/data
-      # initContainer 装的 qodercn 树（bin/ + lib/）。Memory 而非 PVC：
-      # ~120MB、每次 pod 重建重装一次即可，不值得长期占用 NFS，也避免
-      # fsGroup chown 扫描拖慢启动（OnRootMismatch 只豁免 data 卷）。
-      qoder-cli:
-        type: emptyDir
-        globalMounts:
-          - path: /opt/qoder-cli

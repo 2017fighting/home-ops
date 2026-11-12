@@ -107,7 +107,6 @@ spec:
         # is what makes a Pi agent creatable; the sandbox runtime image
         # (agent-runtime-pi) has its own copy, so this is the host half only.
         # Idempotent and cached on the PVC, so restarts cost one `test -x`.
-        # Precedent: omniroute's qodercn initContainer installs a CLI the same way.
         initContainers:
           install-pi:
             image:

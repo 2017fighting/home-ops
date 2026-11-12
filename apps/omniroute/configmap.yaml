@@ -47,23 +47,12 @@ data:
   LIVE_WS_ALLOWED_HOSTS: omniroute.example.com
   LIVE_WS_ALLOWED_ORIGINS: https://omniroute.example.com
   # V8 old-space ceiling. 1536 covers the dashboard plus coding-agent traffic
-  # (long POST /v1/responses bodies); the container limit (2Gi) leaves headroom
+  # (long POST /v1/responses bodies); the container limit (3Gi) leaves headroom
   # above it. Upstream's 2048 is the "safe" figure for heavy single-user agent
   # use — raise both together if requests start getting OOM-killed.
   OMNIROUTE_MEMORY_MB: "1536"
   # Namespace this instance's valkey keys under (default is already omniroute:,
   # set explicitly because we share the cluster's valkey with other apps).
   REDIS_KEY_PREFIX: "omniroute:"
-  # qodercn 并发上限：每次 PAT 请求 spawn 一个 ~750MB Node 子进程（上限
-  # 3Gi 下最多容纳 1 个并发子进程 + OmniRoute 本体）。FIFO 排队，超出即
-  # 429 qodercli_busy + Retry-After。initContainer 装的是 CN 通道
-  # @qodercn-ai/qoderclicn（helmrelease.yaml），因此 PAT 必须来自
-  # qoder.com.cn/account/integrations（pt- 开头）——qoder.com 的全球站
-  # token 对不上这个渠道。浏览器 OAuth 上游已死（改 device-auth
-  # + PKCE，OmniRoute 未实现），不要试图配 QODER_OAUTH_*。
-  # 注意：CN 包只读 QODERCN_PERSONAL_ACCESS_TOKEN，而 OmniRoute 固定传
-  # QODER_PERSONAL_ACCESS_TOKEN——所以 CLI_QODER_BIN 指向 initContainer 生成的
-  # qoderclicn-shim（改名前不认，dashboard 会报“token not authorized”）。
-  QODER_CLI_MAX_CONCURRENCY: "1"
   # 隐藏 /v1/models 中内置的 auto/* 虚拟组合模型
   HIDE_AUTO_COMBOS: "true"
