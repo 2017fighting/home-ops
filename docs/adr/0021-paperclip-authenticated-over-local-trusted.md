@@ -152,6 +152,53 @@ upgrades) on `pods/exec`, so `create` alone yields a 403 that `kubectl auth can-
 --subresource=exec` happily calls allowed; and the runtime test builds its pod from the
 environment's DEFAULT adapter, not from the agent's, so that default must be the harness under test.
 
+## Addendum 3 (2026-11-12): the sandbox path could never verify — two plugin defects, and the model nobody set
+
+First real attempt to run an agent on this instance. Every agent sat in `verifying` with
+`harness_test_failed`, the retry counter reached five figures, and the diagnosis required reading
+the plugin's own error out of a JSON-RPC frame (the adapter deliberately logs only
+`spawn_error`/`JsonRpcCallError` and redacts the message). Measured by wrapping the plugin worker's
+`dist/worker.js` on the PVC for one cycle, then restored.
+
+1. **Native file sync had no root.** `resolveSyncRemoteDir()` needs `lease.metadata.remoteCwd` and
+   throws `Kubernetes file sync requires a workspace remote dir on the lease metadata.` The plugin's
+   own `realizeWorkspace` returns `{cwd, metadata:{remoteCwd}}`, but the server files that under
+   `workspaceRealization.remote.path` and never flattens it onto the lease — while the same lease
+   reports `nativeFileSyncUnsupported: false`, so native sync is selected and can never run. The
+   harness TEST is the worst case: it uploads the managed Claude config **before** any realization,
+   so it fails unconditionally (`claude_managed_config_dir_failed`). Upstream: issue #13864, fixes
+   #13733 (runs) and #14769 (probes), both still open as of this date and absent from image
+   `2026.1106.0` and plugin `2026.1023.0`.
+2. **The unrestricted egress policy was not unrestricted.** `egressAllowCidrs: ["0.0.0.0/0"]` renders
+   as `toCIDRSet`, which Cilium matches against WORLD traffic only. Measured from a real sandbox pod:
+   github.com and `192.168.9.163` (zot) answer, while both the model gateway's ClusterIP
+   (`10.105.207.40:20128`) and the edge VIP in front of it (`192.168.9.64`) time out — every
+   destination that ends at a cluster endpoint is dropped, so the probe can never reach a model and
+   fails as `harness_probe_timed_out`. Narrower CIDRs do not help (`10.244.0.0/16` +
+   `10.105.0.0/16` measured: still denied); only `toEntities: ["cluster"]` works.
+
+Both are fixed locally by `scripts/patch-k8s-plugin-sync-root.sh` (`mise run patch-k8s-plugin`),
+which installs a wrapper as the plugin's `dist/worker.js` — the write side of #14769 plus an extra,
+additive `CiliumNetworkPolicy` (`paperclip-egress-cluster`) created only when the operator's
+declared intent really is `0.0.0.0/0`, so a restricted policy is never widened. `--check`
+compares the installed wrapper against the copy in git by hash; `--revert` restores the upstream
+file. **Removal trigger: when the image ships #13733 and the plugin honours cluster destinations,
+delete the script, its shim, its mise task, reinstall the plugin, and drop the extra policy from each
+`paperclip-*` namespace.**
+
+Third finding, and the one that needed no patch: with both defects fixed the probe still timed out,
+because the agent's `adapter_config.model` was the literal `default`. The probe passes it as
+`--model default`; the gateway answers **401** and Claude Code retries with exponential backoff
+(10 attempts), which burns the entire 90 s probe budget. The same command with `--model`
+OmniRoute's real id (`auto/best-coding`) returns immediately. So the AI connection of Addendum 1 is
+not optional bookkeeping — without it the model is never resolved to a gateway id, and verification
+fails for a reason no amount of network debugging will explain.
+
+Footgun worth knowing before blaming the plugin for a stuck probe: a retained `Sandbox` CR keeps its
+pod, and the tenant `ResourceQuota` counts it. Five leftover CRs (4 CPU / 8Gi limits each) exhausted
+the 20 CPU quota of a namespace and every later probe failed with "Sandbox pod did not become Ready"
+— `kubectl -n <tenant> delete sandbox --all` is the reset.
+
 ## Rejected
 
 - **`local_trusted` + loopback-proxy sidecar** (above): inverts trust, needs a container that exists
