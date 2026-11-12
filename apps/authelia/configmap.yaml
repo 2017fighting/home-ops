@@ -460,6 +460,10 @@ data:
             userinfo_signed_response_alg: 'none'
             token_endpoint_auth_method: 'client_secret_basic'
 
+          # LIVE off-cluster client: headscale (the tailnet control plane) runs on
+          # vps-hk, not in this cluster — headscale.example.com has an explicit A
+          # record to the VPS (ADR-0019), so it will NEVER have an HTTPRoute here.
+          # Not a leftover; do not "clean it up" in a client audit.
           - client_id: 'headscale'
             client_name: 'Headscale'
             client_secret: '$pbkdf2-sha512$310000$ZLJfJXPSCPCrNweC.sGiiA$1OK3t9mP2bS4PeNVIRtdwhNQ9OAXfYiBfeU5Tetf.YbSdz1ZHZg52Ylewx0ivuRNWbpSRTHAS1gSpRNo9jlGyw'
