@@ -1,10 +1,17 @@
 # yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/cilium.io/ciliuml2announcementpolicy_v2alpha1.json
-# Announce LoadBalancer IPs over L2 (ARP/NDP) so the LAN can reach them. Only
-# proxy=true nodes (cp-0/cp-1) are eligible: cp-2 is the no-proxy node, MAC-filtered
-# by the router for direct internet, and is NOT reachable from the LAN for ingress
-# (verified 2026-07-10: nodeport on .12:32419 → unreachable while .10:32419 → 404).
-# If cp-2 were elected leader for a LB IP, traffic to that IP would die at the
-# isolated node. Cilium elects one leader per service among the matching nodes.
+# Announce LoadBalancer IPs over L2 (ARP/NDP) so the LAN can reach them.
+#
+# Every node is eligible. That was NOT always true: cp-2 used to be MAC-filtered by
+# the router for direct internet and was measured unreachable from the LAN for
+# ingress (2026-07-10: nodePort on .12 dead, .10 answering), so announcing a VIP from
+# it would have killed that address. The filter was removed (issue #198) and the
+# `no-proxy` profile with it (#199, ADR-0025), and cp-2 answers a NodePort like any
+# other node — measured 2026-11-12 before this selector was widened.
+#
+# `proxy: "true"` stays the selector because it is the label every node now carries;
+# eligibility here is "is a normal node", which is what that label means since #199.
+# Cilium elects one leader per Service among the matching nodes, so a second eligible
+# node changes the leader, not the behaviour.
 apiVersion: cilium.io/v2alpha1
 kind: CiliumL2AnnouncementPolicy
 metadata:

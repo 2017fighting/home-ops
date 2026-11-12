@@ -1,0 +1,29 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/persistentvolumeclaim-v1.json
+# qBittorrent's state: config, BT_backup (one .fastresume per torrent — ~10.6k),
+# GeoDB, logs. It was a hostPath on cp-2 until 2026-11-12, and that single fact was
+# the last thing keeping any app pinned to a machine (spec #191's `no-proxy` profile
+# outlived its egress reason; #199 removed it). State on a cluster volume is what
+# makes "schedulable anywhere" true rather than nominal: with a hostPath, a
+# reschedule is a silent config wipe, so the profile could never actually be retired.
+#
+# ReadWriteMany because the same export is mounted read-only from another namespace
+# (iyuu reads the config for cross-seeding) through a static PV pair — a namespaced
+# claim cannot be referenced across namespaces, so a second claim over the same NFS
+# path is the only way to share it. The CSI driver's NFS export is multi-writer.
+#
+# truenas-nfs-retain: the same class as hath's data/cache and iyuu's own volumes —
+# these are per-app datasets on the NAS, snapshotted there, not disposable caches.
+# 10Gi is the size of the old hostPath rounded up 3×: measured 3.1 GiB on 2026-11-12.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: qbittorrent-config
+  namespace: qbittorrent-private
+spec:
+  accessModes:
+    - ReadWriteMany
+  storageClassName: truenas-nfs-retain
+  resources:
+    requests:
+      storage: 10Gi

@@ -156,9 +156,12 @@ spec:
             port: 6881
             protocol: TCP
     persistence:
+      # Config + BT_backup on a cluster volume, NOT a hostPath on cp-2 (see
+      # config-pvc.yaml): state that lives on one node is state that a reschedule
+      # erases, and that was the last pin holding this app to a machine.
       config:
-        type: hostPath
-        hostPath: /var/qbittorrent-private
+        type: persistentVolumeClaim
+        existingClaim: qbittorrent-config
         advancedMounts:
           main:
             check:

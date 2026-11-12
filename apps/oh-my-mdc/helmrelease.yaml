@@ -91,7 +91,7 @@ spec:
   # Workload Profile — scheduling values rendered from the registry row
   # (app-registry ResourceSet, clusters/home/app-registry.yaml). `profile: proxy`
   # is load-bearing here: DMM is reached through the router's mihomo Japan egress
-  # and a no-proxy node would see the geo-blocked variant.
+  # and a directly-egressing pod would see the geo-blocked variant (#199 removed the profile that used to decide this; today it would take the egress label).
   valuesFrom:
     - kind: ConfigMap
       name: oh-my-mdc-workload-profile

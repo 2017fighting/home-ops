@@ -1,10 +1,12 @@
 ---
 # yaml-language-server: $schema=https://raw.githubusercontent.com/bjw-s-labs/helm-charts/main/charts/other/app-template/schemas/helmrelease-helm-v2.schema.json
 # Wave 4 migration from homelab-ops/apps/iyuu. Cross-seeding tool (qbt helper).
-# Proxy node. PV/PVC media (hardlink substrate). Cross-mounts both qbt
-# config dirs read-only so its cross-seed logic sees the same qbt state as on
-# k3s. No SOPS — qbt connection creds live in iyuu's own db (migrated in place
-# via the db mount). Single controller/service → service name is just `iyuu`.
+# Any node (#199 retired the profile that used to pin its neighbours). PV/PVC media
+# (hardlink substrate). Reads qBittorrent's config directory read-only, straight from
+# qbt's own dataset (qbt-config-pv.yaml) — the nightly rsync copy that used to feed it
+# is gone with qbt's hostPath. No SOPS — qbt connection creds live in iyuu's own db
+# (migrated in place via the db mount). Single controller/service → service name is
+# just `iyuu`.
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:
@@ -115,6 +117,10 @@ spec:
             claimName: media
         globalMounts:
           - path: /media
+      # qbt's config directory, read straight from qbt's own dataset (static
+      # read-only NFS view — qbt-config-pv.yaml). Same layout iyuu has always read
+      # (qBittorrent/, BT_backup/, GeoDB/ at the root), so no subPath: the copy step
+      # that used to wrap it in `qbittorrent-private/` is retired.
       qbittorrent-private-config:
         type: custom
         volumeSpec:
@@ -122,5 +128,4 @@ spec:
             claimName: qbt-config
         globalMounts:
           - path: /opt/qbittorrent-private-config
-            subPath: qbittorrent-private
             readOnly: true

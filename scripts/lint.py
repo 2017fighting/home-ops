@@ -225,7 +225,11 @@ def helmreleases(app_dir):
 
 
 # ---------------------------------------------------------------- 1. registry
-VALID_PROFILES = {"proxy", "no-proxy", "gpu"}
+# `no-proxy` was removed with the taint and node pin it described (#199; the egress
+# mechanism it existed for is a pod label now — ADR-0025). A row naming it again is a
+# typo or a design reversal, and either way it must fail here rather than render a
+# ConfigMap with empty values.
+VALID_PROFILES = {"proxy", "gpu"}
 VALID_EDGE = {"gated", "sso", "native", "machine"}
 registry_doc = first_doc(os.path.join(REPO, "clusters/home/app-registry.yaml"))
 rows = registry_doc.get("spec", {}).get("inputs", [])

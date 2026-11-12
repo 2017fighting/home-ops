@@ -82,8 +82,10 @@ spec:
       initialDelaySeconds: 5
       periodSeconds: 10
 
-    # Proxy Nodes, like the rest of monitoring: the no-proxy Node carries the
-    # media workload, and nothing here needs direct WAN access.
+    # Like the rest of monitoring: no particular node, and nothing here needs direct
+    # WAN access. Since #199 every node carries `proxy: "true"` (the `no-proxy` pin is
+    # gone), so this selector no longer narrows anything — it is kept as the statement
+    # "a normal node", which is what that label means now.
     nodeSelector:
       proxy: "true"
 

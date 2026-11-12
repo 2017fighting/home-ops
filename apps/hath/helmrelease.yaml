@@ -2,7 +2,8 @@
 # yaml-language-server: $schema=https://raw.githubusercontent.com/bjw-s-labs/helm-charts/main/charts/other/app-template/schemas/helmrelease-helm-v2.schema.json
 # Wave 5 migration from homelab-ops/apps/hath (pulled forward ahead of Wave 4 —
 # old k3s cluster is down, hath is the last app needing a home). H@H CDN node.
-# First no-proxy app on the cluster.
+# First app that ever needed direct egress — and, since #199, a workload that can be
+# scheduled anywhere: its state is on PVCs and its identity is a label (ADR-0025).
 #
 # Image: own fork ghcr.io/2017fighting/hath-rust. Tag grammar: upstream vX.Y.Z
 # (synced upstream builds) and vX.Y.Z-rN (fork rebuild of that tag with our
@@ -32,10 +33,10 @@
 # Outbound to e-hentai domains is routed through the proxy by mihomo's upfront rule,
 # while RPC traffic to other H@H nodes hits the .80 direct rule.
 #
-# Scheduling: no-proxy node (home-cp-2, .12); proxy=false:NoSchedule toleration
-# required. The `no-proxy` profile is no longer needed for egress or inbound
-# correctness (both are handled by the egress gateway and LB VIP); hath stays on
-# this profile only until #199 retires it across the cluster.
+# Scheduling: none of its own — the `proxy` Workload Profile places it, which since
+# #199 means "any node". Nothing about this app needs a particular machine any more:
+# egress identity is the label above (ADR-0025) and inbound is the LB VIP, so a
+# reschedule is a restart rather than an outage.
 #
 # Storage: cache → hath-cache PVC (truenas-nfs-retain, 512 GiB; CDN cache data
 # pre-copied to the PVC root, mounted directly at /hath/cache).

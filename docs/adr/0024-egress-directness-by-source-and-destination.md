@@ -72,7 +72,11 @@ otherwise leave the sets published but never re-pulled, silently and forever). A
 list is **refused** (previous revision stays published), so the failure direction is "still direct".
 
 Retired by this: the cp-2 MAC row, the `no-proxy` profile (and its `proxy=false` taint), and with
-them the "node ⇒ egress" coupling. `lancache` needs **no new rule**: its zone entry
+them the "node ⇒ egress" coupling. **Completion note (2026-11-12, #199):** the MAC row went first
+(#198), then ADR-0025 replaced this ADR's own judge, and the profile + taint — the last of the three —
+were deleted last, because until qbt's state moved off cp-2's disk the pin was still doing real work
+(a reschedule would have wiped its config). The `no-proxy` profile no longer exists; `proxy: "true"`
+is on every node. `lancache` needs **no new rule**: its zone entry
 (`mihomo-headless-worker/src/data.ts:175-184`, `+.lancache.steamcontent.com → DIRECT`) is what makes
 its upstream direct — Valve resolves that name to **Hong Kong** (`103.28.54.137/.146`, AS32590), so
 `GEOIP,cn` never saves it — and its second hop (the 302 target, e.g. `st.dl.eccdnx.com` →

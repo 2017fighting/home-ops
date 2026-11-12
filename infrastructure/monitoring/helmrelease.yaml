@@ -112,11 +112,12 @@ spec:
         # 'applied vmrule ... kube-scheduler-rules (9 rules)'.
         # KubeMemoryOvercommit asks "can this cluster survive losing ONE node":
         # requests vs (sum(allocatable) - max(allocatable)). That question has no
-        # useful answer here. cp-1 is the only node with gpu=true (GPU workloads have
-        # nowhere else to go) and cp-2 is the taint-isolated proxy=false node running
-        # the media stack — neither can be drained, so their loss is not a scenario we
-        # would act on. cp-0 is the only node that can be taken down, and its loss is
-        # a maintenance decision, not a thing to be reminded of every 12h.
+        # useful answer here. cp-1 is the only node with gpu=true and GPU workloads
+        # have nowhere else to go, so its loss is not a scenario we would act on. (Until
+        # #199 cp-2 was a second such node — the taint-isolated `no-proxy` node holding
+        # the media stack — but that workload is movable now: its state is on PVCs and
+        # every node is schedulable.) What remains is a maintenance decision rather than
+        # something to be reminded of every 12h.
         #
         # It also reads as a false alarm: nothing on this cluster is actually tight
         # (2026-10-26: cp-0 66%, cp-1 59%, cp-2 68% of their own allocatable), yet the

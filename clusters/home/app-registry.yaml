@@ -118,7 +118,7 @@ spec:
         - name: traefik
     - name: hath
       path: apps/hath
-      profile: no-proxy
+      profile: proxy
       extraNsLabels:
         pod-security.kubernetes.io/enforce: privileged
         pod-security.kubernetes.io/audit: privileged
@@ -177,7 +177,7 @@ spec:
         - name: traefik
     - name: lancache
       path: apps/lancache
-      profile: no-proxy
+      profile: proxy
       extraNsLabels:
         pod-security.kubernetes.io/enforce: privileged
         pod-security.kubernetes.io/audit: privileged
@@ -227,8 +227,9 @@ spec:
         - name: traefik
     - name: oh-my-mdc
       path: apps/oh-my-mdc
-      # DMM is reached through the router's mihomo Japan egress; a no-proxy node
-      # gets the geo-blocked variant (spec §10).
+      # DMM is reached through the router's mihomo Japan egress. A pod that egresses
+      # directly (i.e. one carrying the `egress: direct` label, ADR-0025) gets the
+      # geo-blocked variant instead — this app must never take that label.
       profile: proxy
       edge: gated
       deps:
@@ -286,7 +287,7 @@ spec:
         - name: qbittorrent-private
     - name: qbittorrent-private
       path: apps/qbittorrent-private
-      profile: no-proxy
+      profile: proxy
       edge: gated
       extraNsLabels:
         pod-security.kubernetes.io/enforce: privileged
@@ -415,14 +416,16 @@ spec:
             name: << inputs.name >>-workload-profile
             namespace: << inputs.name >>
           data:
+            # `no-proxy` lived here until 2026-11-12 (#199): nodeSelector proxy=false
+            # plus a toleration, i.e. "pin this app to the one machine the router
+            # MAC-filtered for direct internet". Spec #206 replaced that judgement (a
+            # pod label + the egress gateway, ADR-0025), so the profile became a pin
+            # with no reason left and was deleted rather than kept as a shape nobody
+            # should reach for again. A row naming it now fails lint (VALID_PROFILES).
             values.yaml: |-
               << get
                 (dict
                   "proxy" (dict "nodeSelector" (dict "proxy" "true"))
-                  "no-proxy" (dict
-                    "nodeSelector" (dict "proxy" "false")
-                    "tolerations" (list (dict "key" "proxy" "operator" "Equal" "value" "false" "effect" "NoSchedule"))
-                  )
                   "gpu" (dict "nodeSelector" (dict "gpu" "true"))
                 )
                 inputs.profile

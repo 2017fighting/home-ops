@@ -149,35 +149,32 @@ locals {
     })
   }
 
-  # Per-node workload-profile + egress-identity labels (CONTEXT.md; spec #206).
-  # cp-2 is the no-proxy node (router MAC-filters 192.168.9.12 for direct
-  # internet); cp-0/cp-1 are general proxy nodes. Strategic-merge patches:
-  # nodeLabels reconcile live (no reboot); cp-2 ALSO registers the
-  # proxy=false:NoSchedule taint via kubelet extraArgs so it persists across
-  # rebuilds (the kubectl-taint one-shot would be lost on terraform re-apply, and
-  # cp-2 is LAN-isolated — the taint is the only thing keeping arbitrary
-  # no-nodeSelector pods off it).
+  # Per-node labels: workload-profile eligibility + egress-gateway identity.
   #
-  # A node with `egress_ip` also gets `home-ops.example.com/egress-gateway: "true"`,
-  # the CiliumEgressGatewayPolicy's gatewayNode selector (ADR-0025). Rendered with
-  # yamlencode rather than a heredoc: the label is CONDITIONAL, and a heredoc
-  # cannot express "this line only for one node" without an empty-string
-  # interpolation that reads as a typo. The whole patch is YAML either way, and
-  # anything that starts routing by label order instead of by content would be a
-  # bug in Talos, not here.
+  # TWO facts, deliberately not one:
+  #   · `proxy: "true"` — every node is schedulable. It used to be "false" on cp-2
+  #     plus a `proxy=false:NoSchedule` taint, i.e. the `no-proxy` Workload Profile,
+  #     whose only job was "keep the media apps on the node the router MAC-filtered
+  #     for direct internet". Spec #206 moved that judgement into Cilium (a pod label
+  #     + the egress gateway, ADR-0025) and #199 removed the pin, so the label
+  #     changed meaning rather than disappearing: media pods can now land anywhere,
+  #     and their state had to move off cp-2's disk for that to be true (qbt's
+  #     config is a PVC since 2026-11-12).
+  #   · `home-ops.example.com/egress-gateway: "true"` — the CiliumEgressGatewayPolicy's
+  #     gatewayNode selector (ADR-0025), on the node that has `egress_ip`. Rendered
+  #     with yamlencode rather than a heredoc: the label is CONDITIONAL, and a
+  #     heredoc cannot express "this line only for one node" without an empty-string
+  #     interpolation that reads as a typo.
+  # Talos reconciles `machine.nodeLabels` continuously (patching a node label by hand
+  # is reverted within seconds), which is why both facts live here.
   node_label_patches = {
     for k, v in var.nodes : k => yamlencode({
-      machine = merge(
-        {
-          nodeLabels = merge(
-            { proxy = k == "cp-2" ? "false" : "true" },
-            v.egress_ip == "" ? {} : { "home-ops.example.com/egress-gateway" = "true" },
-          )
-        },
-        k == "cp-2" ? {
-          kubelet = { extraArgs = { "register-with-taints" = "proxy=false:NoSchedule" } }
-        } : {},
-      )
+      machine = {
+        nodeLabels = merge(
+          { proxy = "true" },
+          v.egress_ip == "" ? {} : { "home-ops.example.com/egress-gateway" = "true" },
+        )
+      }
     })
   }
 

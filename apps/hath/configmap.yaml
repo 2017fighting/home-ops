@@ -1,7 +1,8 @@
 ---
 # yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/configmap-v1.json
 # Wave 5 migration from homelab-ops/apps/hath. H@H CDN node (e-hentai distributed
-# cache; earns credits by serving content). First no-proxy app on the cluster.
+# cache; earns credits by serving content). First app on the cluster that needed
+# direct egress (the profile that used to express it is retired, #199).
 # Non-secret env. Credentials (HATH_KEY, HATH_IPB_PASS_HASH) live in
 # hath-secret.sops.yaml. natmap-sync reads the router's current public NAT mapping
 # from HATH_NATMAP_API_ENDPOINT/HATH_NATMAP_INSTANCE and tells hath what to

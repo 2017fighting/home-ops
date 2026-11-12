@@ -31,12 +31,11 @@
 # so CiliumEgressGatewayPolicy (infrastructure/egress-gateway/) sends its egress
 # through home-cp-0 and SNATs it to 192.168.9.80 — the address the router matches
 # to send traffic straight out (spec #206, ADR-0025). The label, not the node, is
-# what makes it direct: the pod could be scheduled anywhere and still egress from
-# the same address. It stays on the no-proxy node for now only because that
-# profile is still the app's row in the App Registry (retired by #199, not by this).
+# what makes it direct: this pod can be scheduled anywhere (and since #199 it is)
+# and still egresses from the same address.
 #
-# Scheduling: no-proxy node (cp-2); proxy=false:NoSchedule toleration required
-# (mirror hath). Runs as root to bind :80/:443 (PSA privileged on the namespace).
+# Scheduling: none of its own — the `proxy` Workload Profile places it, which means
+# any node. Runs as root to bind :80/:443 (PSA privileged on the namespace).
 # Image is on docker.io; Kyverno rewrites -> Harbor dockerio proxy. Storage: 1 TiB
 # truenas-nfs-retain PVC at /data/cache (disposable; see cache-pvc.yaml); logs on
 # an emptyDir.

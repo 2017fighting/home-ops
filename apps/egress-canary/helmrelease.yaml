@@ -14,8 +14,10 @@
 # A Deployment with 2 replicas would need podAntiAffinity to say the same thing,
 # and per-app `affinity` belongs to the Workload Profile (scripts/lint.py check
 # `scheduling`) — a DaemonSet expresses the same intent as a chart primitive, so
-# no scheduling values are hand-rolled here at all. cp-2 is the `proxy=false`
-# no-proxy node and is correctly excluded by the profile.
+# no scheduling values are hand-rolled here at all. Every node carries
+# `proxy: "true"` since #199 retired the `no-proxy` profile, so the DaemonSet
+# covers all three — which is what proves cross-node steering (a canary that only
+# ever ran on the gateway node would prove nothing).
 #
 # THE LABEL IS THE FEATURE. `home-ops.example.com/egress: direct` is what
 # CiliumEgressGatewayPolicy selects (infrastructure/cilium/egress-gateway-policy.yaml);
