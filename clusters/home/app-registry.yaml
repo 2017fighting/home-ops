@@ -113,7 +113,9 @@ spec:
     - name: glance
       path: apps/glance
       profile: proxy
-      edge: gated
+      # Public landing page (empty today — a Google search box): nothing to protect,
+      # and the planned multi-account/anonymous portal will live on this hostname.
+      edge: native
       deps:
         - name: traefik
     - name: hath
@@ -222,7 +224,10 @@ spec:
     - name: netspeed
       path: apps/netspeed
       profile: proxy
-      edge: gated
+      # Edge Gate only (no in-cluster auth): public traffic logs in at Cloudflare
+      # Access, LAN traffic arrives direct — a no-auth utility surface, speedtest
+      # precedent.
+      edge: sso
       deps:
         - name: traefik
     - name: oh-my-mdc
@@ -318,7 +323,10 @@ spec:
     - name: speedtest
       path: apps/speedtest
       profile: proxy
-      edge: gated
+      # Edge Gate only (no in-cluster auth): public traffic logs in at Cloudflare
+      # Access, LAN traffic arrives direct — a no-auth utility surface, nothing
+      # left to gate inside the cluster.
+      edge: sso
       deps:
         - name: traefik
     - name: smtp-relay
@@ -344,7 +352,10 @@ spec:
     - name: whoami
       path: apps/whoami
       profile: proxy
-      edge: gated
+      # Edge Gate only (no in-cluster auth): a public debug echo server — it echoes
+      # only the requester's own headers, so the Edge Gate on the public path is
+      # the whole gate (its httproute comment has always said as much).
+      edge: sso
       deps:
         - name: traefik
 

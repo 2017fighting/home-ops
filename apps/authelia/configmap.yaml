@@ -93,13 +93,17 @@ data:
       rules:
         # (1) The portal itself: a forward-auth in front of the page that hands out
         #     forward-auth sessions is a redirect loop.
-        # (2) `sso` — the app authenticates on its own: an Authelia OIDC client, or
+        # (2) `sso` — the app authenticates on its own: an Authelia OIDC client,
         #     lldap's own admin login (forward-auth there would be circular: the
-        #     directory UI gated by a service that binds the directory).
+        #     directory UI gated by a service that binds the directory), or a
+        #     no-auth utility surface (speedtest/netspeed/whoami): the public path
+        #     still logs in at the Edge Gate, the LAN path arrives direct, and
+        #     there is nothing left to gate inside the cluster.
         # (3) `native` — a human signs in, but the client cannot speak browser auth
         #     (a TV Jellyfin app, the Bitwarden/Immich/Karakeep mobile apps). The
         #     app's own login is the only gate; jellyfin and immich read lldap, so
-        #     the account is still created in one place.
+        #     the account is still created in one place. Also a deliberately
+        #     public page with nothing to protect — the landing page (glance).
         # (4) `machine` — no human at all; the credential is a token in the URL.
         - domain:
             - 'authelia.example.com'
@@ -124,6 +128,15 @@ data:
             # prompt would break. Without this bypass the entrypoint gates it and
             # better-auth's login never runs (ADR-0021).
             - 'paperclip.example.com'
+            # `sso` — no-auth utility surfaces: the Edge Gate on the public path is
+            # the whole gate, LAN arrives direct. speedtest/netspeed for network
+            # checks, whoami the public debug echo (its own headers only).
+            - 'speedtest.example.com'
+            - 'netspeed.example.com'
+            - 'whoami.example.com'
+            # `native` — glance, the landing page: public by intent (empty today;
+            # the planned multi-account/anonymous portal lives here).
+            - 'home.example.com'
           policy: 'bypass'
 
         # Every explicit `domain:` below names an object the cluster actually serves,
