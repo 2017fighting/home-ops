@@ -101,13 +101,6 @@ spec:
       # natmap JSON over the LAN. What makes it interesting is the
       # `egress: direct` label it carries; see apps/egress-canary/helmrelease.yaml.
       deps: []
-    - name: egress-sync
-      path: apps/egress-sync
-      profile: proxy
-      deps:
-        - name: qbittorrent-private # reads its sync/maindata without credentials (#193); resolves to THIS registry's row, not the substrate's
-        # No `hath` dep on purpose (#196): the RPC state file arrives through a read-only mirror PV in
-        # apps/egress-sync/, so waiting on hath would turn an optional input into an apply-order gate.
     - name: gitea
       path: apps/gitea
       profile: proxy
