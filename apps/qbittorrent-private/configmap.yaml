@@ -93,6 +93,31 @@ data:
             log(f"ERROR writing {CONF_PATH}: {e}")
             sys.exit(1)
 
+        # Runtime leftovers from the PREVIOUS container, which share this hostPath.
+        # A stale lockfile/ipc-socket makes qbittorrent-nox exit silently with code 0
+        # the moment it starts, and s6's supervisor then restarts it forever: the
+        # container log says nothing after "custom-init", the process is up for
+        # milliseconds, and the WebUI never listens (observed 2026-11-09, twice, after
+        # pod restarts during the #211 rollout). The pod always begins with a fresh
+        # process space, so nothing is entitled to hold these across a restart.
+        conf_dir = os.path.dirname(CONF_PATH)
+        for leftover in ("lockfile", "ipc-socket"):
+            path = os.path.join(conf_dir, leftover)
+            try:
+                if os.path.isdir(path) and not os.path.islink(path):
+                    shutil.rmtree(path)
+                elif os.path.exists(path) or os.path.islink(path):
+                    os.remove(path)
+                log(f"Cleared stale {path}")
+            except FileNotFoundError:
+                pass
+            except OSError as e:  # noqa: BLE001 - best effort, qbt decides
+                log(f"WARN could not clear {path}: {e}")
+        runtime_dir = os.path.join(conf_dir, "config")
+        if os.path.isdir(runtime_dir):
+            shutil.rmtree(runtime_dir, ignore_errors=True)
+            log(f"Cleared stale {runtime_dir}")
+
         try:
             os.chown(CONF_PATH, 1000, 1500)
         except Exception:
