@@ -25,9 +25,6 @@ spec:
   upgrade:
     crds: CreateReplace
   values:
-    # Run on proxy nodes only
-    nodeSelector:
-      proxy: "true"
     tolerations: []
     # Resource requests — lightweight sidecar
     resources:

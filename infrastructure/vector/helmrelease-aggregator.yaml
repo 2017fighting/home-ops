@@ -83,11 +83,8 @@ spec:
       periodSeconds: 10
 
     # Like the rest of monitoring: no particular node, and nothing here needs direct
-    # WAN access. Since #199 every node carries `proxy: "true"` (the `no-proxy` pin is
-    # gone), so this selector no longer narrows anything — it is kept as the statement
-    # "a normal node", which is what that label means now.
-    nodeSelector:
-      proxy: "true"
+    # WAN access (the `proxy: "true"` selector that used to say "a normal node"
+    # went with the Workload Profile purge, #217).
 
     # The Log Intake (ADR-0018): the one address outside the cluster writes to,
     # and the reason this Service is a LoadBalancer rather than a ClusterIP. The
