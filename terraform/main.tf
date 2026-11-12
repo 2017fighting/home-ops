@@ -149,31 +149,23 @@ locals {
     })
   }
 
-  # Per-node labels: workload-profile eligibility + egress-gateway identity.
+  # Per-node labels: the egress-gateway identity only — the workload-profile
+  # `proxy: "true"` label ("is a normal node") was purged with the whole
+  # vocabulary (#217): since #199 it sat on every node, so nothing it selected
+  # was ever excluded, and GPU apps are pinned by their nvidia.com/gpu resource
+  # request, not by a label.
   #
-  # TWO facts, deliberately not one:
-  #   · `proxy: "true"` — every node is schedulable. It used to be "false" on cp-2
-  #     plus a `proxy=false:NoSchedule` taint, i.e. the `no-proxy` Workload Profile,
-  #     whose only job was "keep the media apps on the node the router MAC-filtered
-  #     for direct internet". Spec #206 moved that judgement into Cilium (a pod label
-  #     + the egress gateway, ADR-0025) and #199 removed the pin, so the label
-  #     changed meaning rather than disappearing: media pods can now land anywhere,
-  #     and their state had to move off cp-2's disk for that to be true (qbt's
-  #     config is a PVC since 2026-11-12).
   #   · `home-ops.example.com/egress-gateway: "true"` — the CiliumEgressGatewayPolicy's
   #     gatewayNode selector (ADR-0025), on the node that has `egress_ip`. Rendered
   #     with yamlencode rather than a heredoc: the label is CONDITIONAL, and a
   #     heredoc cannot express "this line only for one node" without an empty-string
   #     interpolation that reads as a typo.
   # Talos reconciles `machine.nodeLabels` continuously (patching a node label by hand
-  # is reverted within seconds), which is why both facts live here.
+  # is reverted within seconds), which is why it lives here.
   node_label_patches = {
     for k, v in var.nodes : k => yamlencode({
       machine = {
-        nodeLabels = merge(
-          { proxy = "true" },
-          v.egress_ip == "" ? {} : { "home-ops.example.com/egress-gateway" = "true" },
-        )
+        nodeLabels = v.egress_ip == "" ? {} : { "home-ops.example.com/egress-gateway" = "true" }
       }
     })
   }

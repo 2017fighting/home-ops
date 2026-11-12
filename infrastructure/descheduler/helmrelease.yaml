@@ -37,11 +37,6 @@ spec:
   upgrade:
     crds: CreateReplace
   values:
-    # Run the descheduler pod itself on the proxy scheduling pool (cp-0/cp-1),
-    # keeping it off the taint-isolated cp-2.
-    nodeSelector:
-      proxy: "true"
-
     # Every 30 min is plenty for a 3-node homelab (chart default */2 is noisy).
     schedule: "*/30 * * * *"
 

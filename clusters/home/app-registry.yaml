@@ -4,9 +4,14 @@
 # Adding an app = adding a row here (see add-app skill). Rows are
 # alphabetical; topology lives ONLY in deps (no profile grouping).
 #
-# `profile` is the app's Workload Profile (CONTEXT.md) — a UNIVERSAL per-app
-# attribute like deps, hence a row field (subset memberships like media keep
-# their own ResourceSets; the SSO subset is gone — see `edge` below).
+# `profile` (the Workload Profile, CONTEXT.md) is RETIRED (2026-11-12, #217) —
+# the whole vocabulary went at once: `no-proxy` first (#199 — it was the egress
+# mechanism wearing a profile's clothes), then `proxy` (since #199 every node
+# carries the label, so its selector matched everything — a no-op), and `gpu`
+# (a duplicate of the `nvidia.com/gpu` resource limit that already hard-pins
+# GPU apps to the only node with the device plugin). Scheduling is now expressed
+# where it is felt — resource limits — and GPU coupling stays visible per row via
+# deps: gpu-operator. A row naming `profile` now fails lint.
 #
 # `edge` is the app's Gate Class (CONTEXT.md, ADR-0020). Required on every app
 # that has an HTTPRoute, ignored on the rest: `gated` (Edge Gate + forward-auth),
@@ -17,15 +22,9 @@
 # authelia's `access_control`, and Terraform derives its Cloudflare Access bypass
 # applications from these rows. scripts/lint.py asserts the two agree — so a row
 # that loses its `native`/`machine` marking becomes an app nobody can reach.
-# The template renders THREE objects per row,
-# in dependency order (`spec.steps`): the app's Namespace, a
-# `<app>-workload-profile` ConfigMap in that namespace carrying the profile's
-# scheduling values as Helm values, and the Flux Kustomization —
-# the app HelmRelease consumes the ConfigMap via `valuesFrom` (the components-to-inputs
-# gap: kustomize components take no inputs, so the rendered Kustomization
-# cannot inject one; helm-controller's deep valuesFrom merge covers the
-# defaultPodOptions siblings apps set themselves). The three profiles render
-# byte-identical scheduling to the retired kustomize components.
+# The template renders TWO objects per row,
+# in dependency order (`spec.steps`): the app's Namespace and the Flux
+# Kustomization.
 #
 # Rendered by flux-operator (ResourceSet is operator-reconciled — no
 # FluxInstance change). Rendered Kustomizations REUSE the names of the
@@ -68,7 +67,6 @@ spec:
   inputs:
     - name: authelia
       path: apps/authelia
-      profile: proxy
       edge: native
       deps:
         - name: infra-database-cluster
@@ -77,25 +75,21 @@ spec:
         - name: traefik
     - name: autosubs
       path: apps/autosubs
-      profile: proxy
       deps:
         - name: storage
         - name: gpu-operator
         - name: jellyfin
     - name: bark
       path: apps/bark
-      profile: proxy
       edge: machine
       deps:
         - name: traefik
     - name: cloudflared
       path: apps/cloudflared
-      profile: proxy
       deps:
         - name: traefik # origin is the traefik Service; a connector with no Gateway behind it answers 503
     - name: egress-canary
       path: apps/egress-canary
-      profile: proxy
       # Empty deps on purpose (the key is required by the template): the canary
       # needs nothing but Cilium (always up — it is the CNI) and the router's
       # natmap JSON over the LAN. What makes it interesting is the
@@ -103,7 +97,6 @@ spec:
       deps: []
     - name: gitea
       path: apps/gitea
-      profile: proxy
       edge: native
       deps:
         - name: infra-database-cluster
@@ -112,7 +105,6 @@ spec:
         - name: traefik
     - name: glance
       path: apps/glance
-      profile: proxy
       # Public landing page (empty today — a Google search box): nothing to protect,
       # and the planned multi-account/anonymous portal will live on this hostname.
       edge: native
@@ -120,7 +112,6 @@ spec:
         - name: traefik
     - name: hath
       path: apps/hath
-      profile: proxy
       extraNsLabels:
         pod-security.kubernetes.io/enforce: privileged
         pod-security.kubernetes.io/audit: privileged
@@ -129,13 +120,11 @@ spec:
         - name: storage
     - name: headlamp
       path: apps/headlamp
-      profile: proxy
       edge: sso
       deps:
         - name: traefik
     - name: immich
       path: apps/immich
-      profile: gpu
       edge: native
       deps:
         - name: gpu-operator
@@ -144,7 +133,6 @@ spec:
         - name: traefik
     - name: iyuu
       path: apps/iyuu
-      profile: proxy
       edge: gated
       extraNsLabels:
         pod-security.kubernetes.io/enforce: privileged
@@ -153,14 +141,12 @@ spec:
         - name: qbittorrent-private
     - name: javdb-rss
       path: apps/javdb-rss
-      profile: proxy
       edge: gated
       deps:
         - name: authelia # Edge SSO on the human surface — the feed consumer is in-cluster (javdb_rss ADR-0002)
         - name: traefik
     - name: karakeep
       path: apps/karakeep
-      profile: proxy
       edge: native
       deps:
         - name: authelia # app-native OIDC client
@@ -169,7 +155,6 @@ spec:
         - name: traefik
     - name: jellyfin
       path: apps/jellyfin
-      profile: gpu
       edge: native
       deps:
         - name: gpu-operator
@@ -179,7 +164,6 @@ spec:
         - name: traefik
     - name: lancache
       path: apps/lancache
-      profile: proxy
       extraNsLabels:
         pod-security.kubernetes.io/enforce: privileged
         pod-security.kubernetes.io/audit: privileged
@@ -188,14 +172,12 @@ spec:
         - name: storage
     - name: lanraragi
       path: apps/lanraragi
-      profile: proxy
       edge: gated
       deps:
         - name: traefik
         - name: authelia
     - name: lldap
       path: apps/lldap
-      profile: proxy
       edge: sso
       deps:
         - name: infra-database-cluster
@@ -203,11 +185,9 @@ spec:
         - name: traefik
     - name: meilisearch
       path: apps/meilisearch
-      profile: proxy
       deps: [] # internal search backend for karakeep/openlist; no traefik/DB/storage
     - name: moviepilot
       path: apps/moviepilot
-      profile: proxy
       edge: sso
       deps:
         - name: infra-database-cluster # 补缺:pg-moviepilot 存在但行里漏了 DB 依赖
@@ -217,13 +197,11 @@ spec:
         - name: jellyfin
     - name: neokikoeru
       path: apps/neokikoeru
-      profile: proxy
       edge: gated
       deps:
         - name: traefik
     - name: netspeed
       path: apps/netspeed
-      profile: proxy
       # Edge Gate only (no in-cluster auth): public traffic logs in at Cloudflare
       # Access, LAN traffic arrives direct — a no-auth utility surface, speedtest
       # precedent.
@@ -235,7 +213,6 @@ spec:
       # DMM is reached through the router's mihomo Japan egress. A pod that egresses
       # directly (i.e. one carrying the `egress: direct` label, ADR-0025) gets the
       # geo-blocked variant instead — this app must never take that label.
-      profile: proxy
       edge: gated
       deps:
         - name: traefik
@@ -247,7 +224,6 @@ spec:
         - name: jellyfin # side effects refresh its library after filing
     - name: omniroute
       path: apps/omniroute
-      profile: proxy
       edge: sso
       deps:
         - name: infra-database # shared valkey (REDIS_URL); the app reads the reflector mirror of redis-secret
@@ -255,7 +231,6 @@ spec:
         - name: traefik
     - name: openlist
       path: apps/openlist
-      profile: proxy
       edge: sso
       deps:
         - name: infra-database-cluster
@@ -263,7 +238,6 @@ spec:
         - name: traefik
     - name: outline
       path: apps/outline
-      profile: proxy
       edge: sso
       deps:
         - name: infra-database-cluster
@@ -273,7 +247,6 @@ spec:
         - name: authelia
     - name: paperclip
       path: apps/paperclip
-      profile: proxy
       edge: sso # better-auth is the app's own login (ADR-0021) — no forward-auth
       deps:
         - name: agent-sandbox # its sandbox plugin creates Sandbox CRs; runs fail without the CRD
@@ -283,7 +256,6 @@ spec:
         - name: traefik
     - name: peerbanhelper
       path: apps/peerbanhelper
-      profile: proxy
       edge: gated
       deps:
         - name: infra-database-cluster
@@ -292,7 +264,6 @@ spec:
         - name: qbittorrent-private
     - name: qbittorrent-private
       path: apps/qbittorrent-private
-      profile: proxy
       edge: gated
       extraNsLabels:
         pod-security.kubernetes.io/enforce: privileged
@@ -301,7 +272,6 @@ spec:
         - name: storage
     - name: qui
       path: apps/qui
-      profile: proxy
       edge: sso
       deps:
         - name: authelia # OIDC issuer — must be up before qui (outline precedent)
@@ -315,14 +285,12 @@ spec:
     # chosen in remote-agent's Job template, ADR-0011).
     - name: remote-agent
       path: apps/remote-agent
-      profile: proxy
       edge: machine
       deps:
         - name: storage
         - name: traefik
     - name: speedtest
       path: apps/speedtest
-      profile: proxy
       # Edge Gate only (no in-cluster auth): public traffic logs in at Cloudflare
       # Access, LAN traffic arrives direct — a no-auth utility surface, nothing
       # left to gate inside the cluster.
@@ -331,18 +299,15 @@ spec:
         - name: traefik
     - name: smtp-relay
       path: apps/smtp-relay
-      profile: proxy
       deps: [] # ClusterIP-only; no traefik/DB/storage
     - name: syncthing
       path: apps/syncthing
-      profile: proxy
       edge: gated
       deps:
         - name: traefik
         - name: authelia
     - name: vaultwarden
       path: apps/vaultwarden
-      profile: proxy
       edge: native
       deps:
         - name: infra-database-cluster
@@ -351,7 +316,6 @@ spec:
         - name: traefik
     - name: whoami
       path: apps/whoami
-      profile: proxy
       # Edge Gate only (no in-cluster auth): a public debug echo server — it echoes
       # only the requester's own headers, so the Edge Gate on the public path is
       # the whole gate (its httproute comment has always said as much).
@@ -360,24 +324,22 @@ spec:
         - name: traefik
 
   # Ordered steps, because the two objects this row renders have a real
-  # dependency the flat `resources` list could not express: the workload-profile
-  # ConfigMap targets the app's namespace, and before this change that namespace
-  # did not exist yet — only the app's own Kustomization created it, in the same
-  # pass — so the operator aborted the apply and the app's Kustomization was never
-  # created. The workaround was a hand-written bridge file duplicating the
-  # Namespace doc, repeated for every app added since the registry landed.
+  # dependency the flat `resources` list could not express: the app's Kustomization
+  # builds objects into the app's namespace, and kustomize-controller does not
+  # create namespaces — before the registry did, only each app's own Kustomization
+  # did, in the same pass. The workaround back then was a hand-written bridge file
+  # duplicating the Namespace doc, repeated for every app added since.
   #
   # Steps are applied and health-checked in order (flux-operator
   # waitForStep -> WaitForSetWithContext), which is what makes a first deploy need
   # no manual step:
   #
-  #   1. namespace        — created here now, not by the app's own build
-  #   2. workload-profile — can target a namespace that already exists
-  #   3. app              — spec.wait is safe: its HelmRelease's valuesFrom source
-  #                         was applied by step 2
+  #   1. namespace — created here, not by the app's own build
+  #   2. app       — spec.wait is safe: the HelmRelease's namespace has existed
+  #                  since step 1
   #
-  # Putting the Kustomization FIRST would deadlock: wait:true means the step waits
-  # for the HelmRelease, whose valuesFrom needs the ConfigMap from the later step.
+  # (Until 2026-11-12, #217, a third step between them rendered a
+  # `<app>-workload-profile` ConfigMap; it died with the Workload Profile.)
   steps:
     # The Namespace is a resourcesTemplate rather than a resources entry because
     # `merge` is NOT available in the operator's metadata template (verified
@@ -414,33 +376,6 @@ spec:
             <<- range $k, $v := inputs | dig "extraNsLabels" (dict) >>
             << $k >>: << $v | quote >>
             <<- end >>
-    # JSON is valid YAML — helm-controller parses values.yaml as YAML.
-    # Fresh objects owned solely by this ResourceSet: NO prune-disabled marker, so
-    # row removal garbage-collects them. Safe now that they are applied in their
-    # own step, after the namespace exists.
-    - name: workload-profile
-      timeout: 2m
-      resources:
-        - apiVersion: v1
-          kind: ConfigMap
-          metadata:
-            name: << inputs.name >>-workload-profile
-            namespace: << inputs.name >>
-          data:
-            # `no-proxy` lived here until 2026-11-12 (#199): nodeSelector proxy=false
-            # plus a toleration, i.e. "pin this app to the one machine the router
-            # MAC-filtered for direct internet". Spec #206 replaced that judgement (a
-            # pod label + the egress gateway, ADR-0025), so the profile became a pin
-            # with no reason left and was deleted rather than kept as a shape nobody
-            # should reach for again. A row naming it now fails lint (VALID_PROFILES).
-            values.yaml: |-
-              << get
-                (dict
-                  "proxy" (dict "nodeSelector" (dict "proxy" "true"))
-                  "gpu" (dict "nodeSelector" (dict "gpu" "true"))
-                )
-                inputs.profile
-                | dict "defaultPodOptions" | toJson >>
     # The app's own Kustomization, unchanged from the flat list except for its
     # place in the order. Rendered Kustomizations carry BOTH prune markers:
     #   - kustomize.toolkit.fluxcd.io/prune — root-sync/kustomize-controller
@@ -453,9 +388,7 @@ spec:
     #     prunes the app's objects — exactly the "too destructive for row-driven
     #     GC" the runbook exists to prevent. With both markers, removing a row
     #     requires `flux delete kustomization <app> -n flux-system` by hand, as
-    #     documented (header comment). The workload-profile ConfigMap above
-    #     deliberately carries NO marker: it has no deletion finalizer, so row
-    #     removal GCs it cleanly.
+    #     documented (header comment).
     - name: app
       timeout: 5m
       resources:

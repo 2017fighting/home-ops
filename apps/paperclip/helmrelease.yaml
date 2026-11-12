@@ -65,12 +65,6 @@ spec:
     kind: OCIRepository
     name: app-template
     namespace: flux-system
-  # Workload Profile — scheduling values rendered from the registry row
-  # (app-registry ResourceSet, clusters/home/app-registry.yaml).
-  valuesFrom:
-    - kind: ConfigMap
-      name: paperclip-workload-profile
-      valuesKey: values.yaml
   values:
     defaultPodOptions:
       # The Kubernetes sandbox plugin labels its tenant pods `paperclip.io/role:

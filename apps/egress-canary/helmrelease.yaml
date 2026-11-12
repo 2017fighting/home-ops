@@ -12,11 +12,10 @@
 #   · when home-cp-0 dies, ITS canary dies with it, and the surviving one is
 #     exactly the pod that can still see the leak.
 # A Deployment with 2 replicas would need podAntiAffinity to say the same thing,
-# and per-app `affinity` belongs to the Workload Profile (scripts/lint.py check
+# and hand-rolled `affinity` is rejected by lint (scripts/lint.py check
 # `scheduling`) — a DaemonSet expresses the same intent as a chart primitive, so
-# no scheduling values are hand-rolled here at all. Every node carries
-# `proxy: "true"` since #199 retired the `no-proxy` profile, so the DaemonSet
-# covers all three — which is what proves cross-node steering (a canary that only
+# no scheduling values are hand-rolled here at all. The DaemonSet
+# covers all three nodes — which is what proves cross-node steering (a canary that only
 # ever ran on the gateway node would prove nothing).
 #
 # THE LABEL IS THE FEATURE. `home-ops.example.com/egress: direct` is what
@@ -42,12 +41,6 @@ spec:
     kind: OCIRepository
     name: app-template
     namespace: flux-system
-  # Workload Profile — scheduling values rendered from the registry row
-  # (app-registry ResourceSet, clusters/home/app-registry.yaml).
-  valuesFrom:
-    - kind: ConfigMap
-      name: egress-canary-workload-profile
-      valuesKey: values.yaml
   values:
     defaultPodOptions:
       labels:

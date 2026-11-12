@@ -16,12 +16,6 @@ spec:
     kind: OCIRepository
     name: app-template
     namespace: flux-system
-  # Workload Profile — scheduling values rendered from the registry row
-  # (app-registry ResourceSet, clusters/home/app-registry.yaml).
-  valuesFrom:
-    - kind: ConfigMap
-      name: authelia-workload-profile
-      valuesKey: values.yaml
   values:
     defaultPodOptions:
       # Don't run as root — Authelia's entrypoint tries to chown /config/* which

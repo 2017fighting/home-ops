@@ -49,12 +49,6 @@ spec:
     kind: OCIRepository
     name: app-template
     namespace: flux-system
-  # Workload Profile — scheduling values rendered from the registry row
-  # (app-registry ResourceSet, clusters/home/app-registry.yaml).
-  valuesFrom:
-    - kind: ConfigMap
-      name: cloudflared-workload-profile
-      valuesKey: values.yaml
   values:
     # The connector talks to Cloudflare and to the Traefik Service; it needs no
     # API access, so no service-account token is mounted (app-template mounts one

@@ -30,12 +30,6 @@ spec:
     kind: OCIRepository
     name: app-template
     namespace: flux-system
-  # Workload Profile — scheduling values rendered from the registry row
-  # (app-registry ResourceSet, clusters/home/app-registry.yaml).
-  valuesFrom:
-    - kind: ConfigMap
-      name: javdb-rss-workload-profile
-      valuesKey: values.yaml
   values:
     # Pod-level identity. runAsUser is what the image already uses; fsGroup is
     # what makes the freshly provisioned NFS-backed /state writable by that UID

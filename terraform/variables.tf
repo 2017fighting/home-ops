@@ -87,8 +87,10 @@ variable "vm_cpu" {
 }
 variable "vm_memory" {
   type = map(number)
-  # Per-node MiB. cp-2 is the only no-proxy node and carries the media workload
-  # (qbt + qbt-private ~10.6k torrents + hath). 2026-07-18: pinned to the live
+  # Per-node MiB. cp-2 is sized for the media workload it historically carried
+  # (qbt + qbt-private ~10.6k torrents + hath, pinned there by the retired
+  # `no-proxy` profile — the workload floats since #199/#217). 2026-07-18: pinned
+  # to the live
   # PVE allocation (cp-0/cp-1 = 15 GB, cp-2 = 8 GB) — the operator-confirmed
   # desired sizing. This supersedes the earlier 8/20/10 right-sizing targets,
   # which were never applied to PVE; the live values are the source of truth so

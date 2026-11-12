@@ -26,9 +26,10 @@ Checks the invariants that today hold only by convention:
      `forwardedHeaders.trustedIPs` — must stay configured and non-wildcard. A
      wrong value here fails silently: every client collapses to the connector pod
      and per-IP bans/rate limits become one global bucket
-  5. Workload Profile: the rendered valuesFrom must reference the registry's
-     ConfigMap (the old per-app profile COMPONENT is gone from apps entirely —
-     app dirs are plain directories now, so a Component file would be autodetected)
+  5. Workload Profile retirement: no App Registry row may carry `profile` —
+     the field and its whole vocabulary are gone (#217: `proxy` had matched
+     every node since #199, `gpu` duplicated the nvidia.com/gpu limit that
+     already pins GPU apps). Scheduling is expressed by resource limits alone
   6. Edge ParentRef contract: the edge identity is applied by the App Registry
      TEMPLATE's spec.patches (one place), so no app dir carries a component and no
      hand-written parentRefs may exist — the template patch replaces
@@ -39,8 +40,9 @@ Checks the invariants that today hold only by convention:
      declaration would be applied into the same namespace), and no Component
   8. Chart source uniformity: chartRef -> OCIRepository app-template; no
      per-app chart/version blocks
-  9. No hand-rolled scheduling under defaultPodOptions (the profile component
-     owns nodeSelector/tolerations)
+  9. No hand-rolled scheduling under defaultPodOptions — scheduling is
+     expressed by resource limits alone (nvidia.com/gpu is the GPU pin); no
+     nodeSelector/tolerations mechanism exists to override
  10. Build-root boundary for KUSTOMIZATION roots: every manifest is either
      referenced by it or marked `# hand-applied` — an unlisted manifest never
      applies and nothing else can see it (walked recursively, stopping at nested
@@ -229,7 +231,6 @@ def helmreleases(app_dir):
 # mechanism it existed for is a pod label now — ADR-0025). A row naming it again is a
 # typo or a design reversal, and either way it must fail here rather than render a
 # ConfigMap with empty values.
-VALID_PROFILES = {"proxy", "gpu"}
 VALID_EDGE = {"gated", "sso", "native", "machine"}
 registry_doc = first_doc(os.path.join(REPO, "clusters/home/app-registry.yaml"))
 rows = registry_doc.get("spec", {}).get("inputs", [])
@@ -238,11 +239,12 @@ reg_apps = {r["name"]: r for r in rows}
 for name, row in reg_apps.items():
     if row.get("path") != f"apps/{name}":
         fail("registry", f"row {name}: path {row.get('path')!r} != 'apps/{name}'")
-    prof = row.get("profile")
-    if prof not in VALID_PROFILES:
+    if "profile" in row:
         fail(
             "profile",
-            f"registry row {name}: profile must be one of {sorted(VALID_PROFILES)}, got {prof!r}",
+            f"registry row {name}: `profile` is retired (#217, with the whole Workload Profile "
+            f"vocabulary) — scheduling is expressed by resource limits alone (nvidia.com/gpu "
+            f"is the GPU pin); remove the field",
         )
     # `edge` is required only where a route exists (checked in 4b), so a
     # route-less app (hath, autosubs, ...) may omit it — but never misspell it.
@@ -637,16 +639,6 @@ for name, d in APPS.items():
     # aborts before the report block and hides every other finding in the run (the
     # trap #64 documented). So nothing in this loop opens it.
     has_route = os.path.exists(os.path.join(d, "httproute.yaml"))
-    hr_docs = [first_doc(f) for f in helmreleases(d)]
-
-    vf_refs = [
-        v for hr in hr_docs for v in (hr.get("spec", {}).get("valuesFrom") or [])
-    ]
-    if not any((v or {}).get("name") == f"{name}-workload-profile" for v in vf_refs):
-        fail(
-            "profile",
-            f"apps/{name}: helmrelease lacks valuesFrom -> {name}-workload-profile (scheduling would vanish)",
-        )
 
     # The edge identity is applied by the App Registry template's spec.patches, so no
     # app may carry the component or hand-write parentRefs (the template patch owns
@@ -1069,14 +1061,13 @@ for _kf in manifest_files():
                 )
 
 # App namespaces are no longer a file in the app dir: the App Registry renders
-# them, in its own step, so that a first deploy has a namespace to apply the
-# workload-profile ConfigMap into. That is WHY the file is gone — assert the new
+# them, in its own step, so that a first deploy has a namespace to build into.
+# That is WHY the file is gone — assert the new
 # ownership rather than the old shape, or this check would describe a mechanism
 # the repo no longer uses (the same trap the add-app guidance had).
 #
 # What is asserted HERE is the registry's structure: every app row must render
-# a namespace for its own name, in the step that runs before the profile
-# ConfigMap. NOTE: the declared-namespaces loop below does NOT cover these —
+# a namespace for its own name, in the step that runs before the app. NOTE: the declared-namespaces loop below does NOT cover these —
 # PyYAML parses the registry as one ResourceSet document and does not evaluate
 # the Go template inside spec.steps, so no kind: Namespace docs are collected
 # from it (verified: safe_load_all returns exactly one ResourceSet). Their
@@ -1088,18 +1079,18 @@ if not isinstance(_reg_steps, list) or not _reg_steps:
     fail(
         "namespace",
         "clusters/home/app-registry.yaml: spec.steps is missing — app namespaces are rendered "
-        "from it, and a flat `resources` list cannot order the namespace before the "
-        "workload-profile ConfigMap that targets it",
+        "from it, and a flat `resources` list cannot order the namespace before the app's "
+        "own Kustomization builds into it",
     )
 else:
     _step_names = [s.get("name") for s in _reg_steps if isinstance(s, dict)]
-    for _required in ("namespace", "workload-profile", "app"):
+    for _required in ("namespace", "app"):
         if _required not in _step_names:
             fail(
                 "namespace",
                 f"clusters/home/app-registry.yaml: no {_required!r} step (found {_step_names}) — "
-                f"the three steps exist so the namespace is created before the ConfigMap that "
-                f"needs it, and before the app's own Kustomization",
+                f"the steps exist so the namespace is created before the app's own "
+                f"Kustomization builds into it",
             )
     _ns_step = next((s for s in _reg_steps if isinstance(s, dict) and s.get("name") == "namespace"), None)
     if _ns_step is not None:

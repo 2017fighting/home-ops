@@ -88,14 +88,9 @@ spec:
     kind: OCIRepository
     name: app-template
     namespace: flux-system
-  # Workload Profile — scheduling values rendered from the registry row
-  # (app-registry ResourceSet, clusters/home/app-registry.yaml). `profile: proxy`
-  # is load-bearing here: DMM is reached through the router's mihomo Japan egress
-  # and a directly-egressing pod would see the geo-blocked variant (#199 removed the profile that used to decide this; today it would take the egress label).
-  valuesFrom:
-    - kind: ConfigMap
-      name: oh-my-mdc-workload-profile
-      valuesKey: values.yaml
+  # No scheduling pin: DMM is reached through the router's mihomo Japan egress,
+  # and this app must never carry the `egress: direct` pod label (ADR-0025) —
+  # a directly-egressing pod would see the geo-blocked variant instead.
   values:
     defaultPodOptions:
       securityContext:

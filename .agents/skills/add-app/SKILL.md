@@ -1,7 +1,7 @@
 ---
 name: add-app
 description: >
-  Use when deploying a NEW application to the Talos/Flux cluster — scaffolding a flat apps/<app>/ dir (app-template HelmRelease, optional HTTPRoute/ConfigMap/SOPS secret — no kustomization.yaml: the dir is a plain build root, and the namespace comes from the App Registry) and registering it in the App Registry (clusters/home/app-registry.yaml). Covers our nodeSelector profiles (proxy/gpu/no-proxy), CNPG + SOPS wiring, and the hardlink-substrate membership row for media apps. Triggers: "add X to the cluster", "deploy <app>", "new app", "scaffold <app>".
+  Use when deploying a NEW application to the Talos/Flux cluster — scaffolding a flat apps/<app>/ dir (app-template HelmRelease, optional HTTPRoute/ConfigMap/SOPS secret — no kustomization.yaml: the dir is a plain build root, and the namespace comes from the App Registry) and registering it in the App Registry (clusters/home/app-registry.yaml). Covers scheduling-by-resource-limits (nvidia.com/gpu is the GPU pin), CNPG + SOPS wiring, and the hardlink-substrate membership row for media apps. Triggers: "add X to the cluster", "deploy <app>", "new app", "scaffold <app>".
 ---
 
 # Add a New Application
@@ -14,7 +14,7 @@ Our model differs from upstream bjw-s in three deliberate ways: we register apps
 | --- | --- |
 | `apps/whoami` | Minimal stateless app: namespace + HelmRelease + HTTPRoute, no secrets/persistence |
 | `apps/moviepilot` | envFrom both ConfigMap + SOPS secret, media persistence, multi-app `dependsOn`, glance dashboard annotations |
-| `apps/jellyfin` | GPU profile (`profile: gpu` on its registry row — not a component), CNPG via Role-Password Mirror (no SOPS), multi-PVC + shared media mount |
+| `apps/jellyfin` | GPU via the `nvidia.com/gpu` resource limit (the limit IS the cp-1 pin), CNPG via Role-Password Mirror (no SOPS), multi-PVC + shared media mount |
 | `apps/vaultwarden` | URL-style DB: mirror env + `$(VAR)`-composed `DATABASE_URL`, stateful PVC |
 | `apps/lanraragi` | `edge: gated` — the registry row's `edge` field IS the whole auth wiring; the route carries nothing |
 | `apps/outline` | `edge: sso` — the app is an Authelia OIDC client and logs in itself; the route still carries nothing |
@@ -26,7 +26,7 @@ Ask the user (AskUserQuestion) for anything not already given:
 1. **App name** — becomes the namespace, release name, service name, and `<app>.example.com`.
 2. **Image** repository + tag — pull the current tag from upstream's release page; **do not copy a tag from memory**.
 3. **Port** the app listens on, and the **hostname** (→ HTTPRoute). Whether a human signs in and how far it gets — the registry row's `edge:` class (CONTEXT.md "Gate Class"): `gated` (Edge Gate + forward-auth, for an app with no SSO of its own), `sso` (Edge Gate only — the app is an Authelia OIDC client), `native`/`machine` (neither, and say why). One field, nothing on the route.
-4. **Workload Profile** — `proxy` (default, most apps, egress via the router tunnel), `gpu` (Tesla P4 on cp-1; jellyfin/immich), or `no-proxy` (direct internet, MAC-filtered; hath/qbittorrent). See `CONTEXT.md` → Workload Profile. Expressed as the `profile` field on the App Registry row (Step 3); the template renders the `<app>-workload-profile` ConfigMap and the helmrelease template below consumes it via `valuesFrom` — do **not** put nodeSelector/tolerations inline in the HelmRelease.
+4. **Scheduling** — nothing to declare by default: the Workload Profile vocabulary is retired (#217). A GPU app pins itself with a `nvidia.com/gpu` resource limit (only cp-1 has the device plugin — the limit IS the pin, and `deps: gpu-operator` + the limit are all the row needs); never put nodeSelector/tolerations inline (lint rejects them).
 5. **State** — does it store data? Which volumes, sizes, and storageClass (`truenas-nfs-retain` for per-app state; a hardlink-substrate registry row — `clusters/home/hardlink-substrate.yaml` — for the shared media mount).
 6. **Database** — CNPG postgres? Then FOUR pieces, none of them app-local: (a) a `Database` CR in `infrastructure/database/cnpg-cluster/` (see the moviepilot/openlist migration memories); (b) a `role-password-<app>.sops.yaml` in the same dir — type `kubernetes.io/basic-auth`, `stringData: username/password`, label `cnpg.io/reload: "true"`, plus the three reflector annotations with `reflection-auto-namespaces: "^<app>$"` (CONTEXT.md "Role-Password Mirror"); (c) registry deps `infra-database-cluster` AND `reflector`; (d) a role row in `spec.managed.roles` in `infrastructure/database/cnpg-cluster/cluster.yaml` (`name: <app>`, `login: true`, `passwordSecret.name: <app>-role-password`) — the Database CR does NOT create its owner role; cnpg creates/syncs it from that row (hot-applied, no pod restart). Omitting (d) fails the Database CR with `role "<app>" does not exist` (multica first deploy). The DB password NEVER goes into `<app>-secret.sops.yaml` — the app reads the mirror via env `secretKeyRef` (name `<app>-role-password`, key `password`; URL-style apps compose `DATABASE_URL` with `$(VAR)` expansion instead).
 7. **Secrets** — which env vars are secret (→ SOPS `<app>-secret.sops.yaml`) vs non-secret (→ `<app>-env` ConfigMap). DB password excluded — see step 6. Get exact env var names from upstream — never guess.
@@ -54,9 +54,7 @@ directory. Lint fails on a `kustomization.yaml` reappearing, on a non-manifest
 
 ### The namespace — NOT a file here
 
-The App Registry renders it, in its own ordered step BEFORE the workload-profile
-ConfigMap and the app's Kustomization (`spec.steps`: `namespace` → `workload-profile`
-→ `app`), so a first deploy needs no manual unblock and no bridge file. A row is
+The App Registry renders it, in its own ordered step BEFORE the app's Kustomization (`spec.steps`: `namespace` → `app`), so a first deploy needs no manual unblock and no bridge file. A row is
 all the namespace needs; do NOT create `apps/<app>/namespace.yaml` — lint fails
 on it as a bridge file (two owners of one namespace). The template stamps BOTH
 prune markers (`kustomize.toolkit.fluxcd.io/prune` for kustomize-controller,
@@ -70,7 +68,6 @@ into the namespace labels alongside the markers:
 ```yaml
     - name: <app>
       path: apps/<app>
-      profile: no-proxy
       extraNsLabels:
         pod-security.kubernetes.io/enforce: privileged
 ```
@@ -88,8 +85,8 @@ enforces both:
   `kustomization.yaml` you must not create, and the kustomize namespace
   transformer rewrites SOPS metadata pre-decryption (2026-08-21 incident).
 - **No `components:`.** The retired `workload-profile-*` and `edge-parentref`
-  components are gone from apps: Workload Profile is the registry row's
-  `profile` (consumed via `valuesFrom`), and the edge identity is applied by the
+  components are gone from apps: the Workload Profile vocabulary is retired
+  entirely (#217 — scheduling is resource limits), and the edge identity is applied by the
   registry template's HTTPRoute patch. Lint rejects a Component file in an app dir.
 
 Rendering one locally (there is no `kustomize build apps/<app>` any more):
@@ -102,8 +99,8 @@ mise run render apps/<app>        # synthesises the same file list Flux builds
 
 ```yaml
 ---
-# <one-line what the app is; note anything unusual — image variant, node profile,
-#  deps, what's SOPS'd>. Mirror the comment-header style of apps/moviepilot.
+# <one-line what the app is; note anything unusual — image variant, deps,
+#  what's SOPS'd>. Mirror the comment-header style of apps/moviepilot.
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:
@@ -117,17 +114,11 @@ spec:
     kind: OCIRepository
     name: app-template
     namespace: flux-system
-  # Workload Profile — scheduling values rendered from the registry row
-  # (app-registry ResourceSet, clusters/home/app-registry.yaml).
-  valuesFrom:
-    - kind: ConfigMap
-      name: <app>-workload-profile
-      valuesKey: values.yaml
   values:
-    # NO defaultPodOptions.nodeSelector here — the `<app>-workload-profile`
-    # ConfigMap consumed above carries it (rendered from this row's `profile`
-    # by the app-registry ResourceSet). The old workload-profile kustomize
-    # COMPONENT is retired and lint rejects it. Other defaultPodOptions keys
+    # NO defaultPodOptions.nodeSelector/tolerations here — scheduling is expressed
+    # by resource limits alone (a GPU app adds `nvidia.com/gpu: 1` under
+    # resources.limits, which pins it to the only node with the device plugin);
+    # lint rejects hand-rolled scheduling. Other defaultPodOptions keys
     # (securityContext, hostNetwork, …) go here if needed.
     controllers:
       main:
@@ -333,7 +324,6 @@ Add ONE input row to `spec.inputs` in `clusters/home/app-registry.yaml` (alphabe
 ```yaml
 - name: <app>
   path: apps/<app>
-  profile: <proxy|no-proxy|gpu> # Workload Profile — universal attribute, explicit on every row
   edge: <gated|sso|native|machine> # Gate Class — REQUIRED when the app has an HTTPRoute, ignored otherwise
   deps:
     - name: traefik
@@ -359,9 +349,6 @@ uv run --script scripts/lint.py                      # the authority for every r
                                                     # namespace:/components/deps/service-name
 oxfmt --check apps/<app>                             # repo formatter; --write to fix
 mise run render apps/<app> >/dev/null                # must render cleanly (plain dir)
-# workload-profile valuesFrom present (scheduling itself is rendered
-# cluster-side by the app-registry ResourceSet, not by kustomize):
-uv run --with pyyaml python -c "import yaml; d=yaml.safe_load(open('apps/<app>/helmrelease.yaml')); assert any(v.get('name')=='<app>-workload-profile' for v in d['spec']['valuesFrom']), 'profile valuesFrom missing'"
 flux build kustomization <app> --path apps/<app>     # if flux CLI available
 sops -d apps/<app>/<app>-secret.sops.yaml >/dev/null # if secrets
 ```
@@ -379,7 +366,7 @@ Show the user the created files and the registry row, and get confirmation befor
 
 - **Copying a PV+PVC file for the media mount** — the pair is a row in `clusters/home/hardlink-substrate.yaml`; no media-pvc.yaml exists to copy.
 - **Forgetting a `deps` entry** in the registry row (traefik/DB/storage/GPU) — lint catches the traefik/GPU/Database links but NOT a missing media, SSO or app dep; a missing dep reintroduces the apply race. (Decryption needs no flag — the template renders it unconditionally.)
-- **First deploy of a brand-new app: no longer a thing** — the registry's ordered `spec.steps` renders the namespace BEFORE the workload-profile ConfigMap and the app's Kustomization, so the operator applies them in dependency order and health-checks between steps. The old failure mode (ConfigMap targeting a namespace that doesn't exist yet → operator aborts the whole apply → hand-written bridge file) is gone; do NOT write a bridge file — lint fails on `apps/<app>/namespace.yaml`, and inlining a Namespace doc into app-registry.yaml also fails (that file is asserted to be exactly the one ResourceSet doc). If a first deploy still stalls, look at the row's `deps` first.
+- **First deploy of a brand-new app: no longer a thing** — the registry's ordered `spec.steps` renders the namespace BEFORE the app's Kustomization, so the operator applies them in dependency order and health-checks between steps. The old failure mode (a build targeting a namespace that doesn't exist yet → operator aborts the whole apply → hand-written bridge file) is gone; do NOT write a bridge file — lint fails on `apps/<app>/namespace.yaml`, and inlining a Namespace doc into app-registry.yaml also fails (that file is asserted to be exactly the one ResourceSet doc). If a first deploy still stalls, look at the row's `deps` first.
 - **Removing a registry row without `flux delete kustomization <app> -n flux-system` and `kubectl delete ns <app>`** — the rendered Kustomization and Namespace both carry prune-disabled markers, so neither is auto-GC'd; they linger and the Kustomization keeps reconciling. Delete both by hand.
 - **Missing `releaseName: <app>`** — the service name is derived from it, and the route's `backendRef.name` must match. app-template names the service exactly `<releaseName>` when the release declares ONE service, and `<releaseName>-<key>` when it declares more than one (verified against the live cluster; `enabled: false` keys do not count). So `releaseName: qui` gives a single service `qui`, while gitea's two are `gitea-main` + `gitea-ssh` — do not assume a `-main` suffix.
 - **Leaving a manifest in the app dir that should NOT apply** — the dir is a PLAIN build root, so autodetection applies every `*.yaml` that parses as a manifest. There is no opt-out: `# hand-applied:` means "do not apply", which a plain root cannot honour, and lint now REJECTS the marker in an app dir. A one-time or hand-run manifest (a data-copy Job, a migration) belongs OUTSIDE the app dir — put it in the infrastructure tree as its own kustomization root (where the marker still works) or run it and delete it. A `*.yaml` that is not a manifest is worse than useless here: Flux silently DROPS it, so it looks applied and is not.
@@ -387,7 +374,7 @@ Show the user the created files and the registry row, and get confirmation befor
 - **Declaring a namespace yourself** — the registry template renders one per row, so a hand-written `apps/<app>/namespace.yaml` is a second declaration and lint rejects it.
 - **Setting `edge:` by copy-paste** — `gated` promises the app has no login of its own (forward-auth is the gate), `sso` promises it IS an Authelia OIDC client (mirror `apps/outline`), and `native`/`machine` remove both gates and owe a reason. The wrong class is a gate in front of an app that logs in itself, or a browser app nobody can reach.
 - **Copying the image tag from this skill** — pull it from upstream's release page. (No chart version to copy: `chartRef` + the one shared OCIRepository pin it fleet-wide.)
-- **Missing the `valuesFrom` ConfigMap ref** — scheduling silently vanishes (the pod schedules anywhere). The helmrelease must keep `valuesFrom: <app>-workload-profile`; lint catches it.
+- **Hand-rolling scheduling under defaultPodOptions** — nodeSelector/affinity/tolerations are rejected by lint; scheduling is resource limits alone (a GPU app's `nvidia.com/gpu` limit IS the pin).
 - **Guessing SOPS/env field names** — a wrong key renders empty with no error. Get exact names from upstream or leave `<FIXME: field name>` placeholders and flag them.
 - **Adding `readOnlyRootFilesystem: true` without a tmpfs** — apps that write `/tmp` crash.
 - **Forgetting `reloader.stakater.com/auto: "true"`** — config/secret changes won't restart the pod.
