@@ -24,6 +24,14 @@ We provision per-app ZFS datasets (fenio/k8s-truenas) for each app's config / db
 
 ## Amendment (2026-11-06) — cross-app read-only mirror, added to the model rather than beside it
 
+> **Retired 2026-11-09 (spec #206, ADR-0025).** The consumer is gone: direct egress is now decided by a
+> pod label matched by Cilium, so the app that published the derived rule-sets — and with it the
+> read-only mirror PV, its PVC, its RBAC and the path-in-git coupling this amendment accepted — was
+> deleted rather than repaired. The model below is kept as the record of a *shape* (one file, one
+> direction, read-only, owner unchanged) that a future case may legitimately need again; the mitigation
+> for "the path is another app's PV UID" is worth reading before inventing a second way to do it. What
+> did **not** survive: the `egress_sync_skipped_total` symptom named at the end, which no longer exists.
+
 **A second shape of sharing, for one file.** `egress-sync` needs the RPC address list `hath`'s
 fork writes into hath's own `data` volume (spec #191, tickets #195/#196), so it mounts that
 subPath **read-only** through a static inline-`nfs:` PV of its own

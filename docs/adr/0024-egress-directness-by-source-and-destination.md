@@ -1,6 +1,20 @@
 # Egress directness is decided by source address and destination, not by the machine's identity
 
-Status: Accepted (2026-11-06). Supersedes the implicit rule behind `CONTEXT.md`'s **no-proxy**
+Status: **Amended by [ADR-0025](0025-egress-identity-from-the-cni.md) (2026-11-09, spec #206) — read
+that one for the current mechanism.** What survives from this ADR is the *judge* ("where does it leave
+from") and the traps that outlive any particular way of answering it: rule order in the router, the
+port whitelist, the fact that identity does not survive the hop. What this ADR decided and ADR-0025
+replaced: the derived `(source ∈ set) ∧ (destination ∈ derived list)` pair (now a pod label matched by
+Cilium), the per-node source address(es) (now one gateway address, `192.168.9.80`), the `egress-sync`
+app with its D1 registry and publish endpoint (deleted), the four rule-sets and three `AND` rules in
+`mihomo-headless-worker` (deleted, replaced by one e-hentai family rule plus one source rule), and the
+qbt subnet whitelist added by #193 (reverted). The `hostNetwork` precondition, the libtorrent
+`announce_port` floor and the "gateway is a single point" shape moved into ADR-0025's own trap list.
+
+History below is unchanged: it is what was decided on 2026-11-06, and why the parts that are gone
+existed at all.
+
+Original status: Accepted (2026-11-06). Supersedes the implicit rule behind `CONTEXT.md`'s **no-proxy**
 profile — "this machine is MAC-filtered by the router, therefore everything on it egresses direct".
 Spec: #191. Research (all claims below are measured, not assumed):
 `docs/research/egress-split/0{1,2,3}-*.md`.
