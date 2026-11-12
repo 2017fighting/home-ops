@@ -1,10 +1,30 @@
 ---
 # yaml-language-server: $schema=https://raw.githubusercontent.com/bjw-s-labs/helm-charts/main/charts/other/app-template/schemas/helmrelease-helm-v2.schema.json
-# Wave 4 migration from homelab-ops/apps/qbittorrent-private. Private BT client.
-# Mirror of apps/qbittorrent (webui 8082, NATMAP_INSTANCE=qb-private, subPath
-# qbittorrent-private) — see that file for the hostNetwork rationale (dynamic
-# STUN BT port, cp-2 inbound-reachable). Keeps the 90min startup probe + 8Gi mem
-# limit for loading ~10.6k torrents over NFS.
+# Private BT client (spec #206, ticket #211, ADR-0025).
+#
+# Egress identity & hostNetwork precondition:
+# Leaving hostNetwork is a strict precondition for CiliumEgressGatewayPolicy (ADR-0025):
+# Cilium policies match endpoints, and hostNetwork pods have no Cilium endpoint.
+# Pod label `home-ops.example.com/egress: direct` steers outbound traffic through
+# the egress gateway node (home-cp-0) SNATed to 192.168.9.80 for direct internet routing.
+#
+# Inbound & Port design (fixed-listen / dynamic-announce):
+# Inbound BitTorrent traffic arrives via the Cilium LoadBalancer VIP 192.168.9.70
+# on fixed port 6881/TCP (plus WebUI 8082/TCP for HTTPRoute backend resolution).
+# The router natmap forwards public STUN port -> 192.168.9.70:6881.
+# - Listen port is fixed to 6881: the stdlib-Python initContainer `check` rewrites
+#   qBittorrent.conf before qbt starts, enforcing Session\Port=6881 and removing
+#   stale Session\AnnouncePort entries.
+# - Announce port is dynamic: the resident sidecar container `announce` polls natmap
+#   every 30s and pushes public port changes via WebUI API (setPreferences announce_port).
+#
+# libtorrent 2 migration & startup probe budget:
+# qBittorrent image bumped to 5.2.0_v2.0.12-ls458 (libtorrent 2.0.12). qbt only
+# forwards announce_port to libtorrent when LIBTORRENT_VERSION_NUM >= 20011, so
+# the previous 1.2.20 image ignored announce_port. Moving from lt1 to lt2 invalidates
+# libtorrent 1.x fastresume data, causing a one-time full recheck of ~6900 torrents
+# over NFS. The 90m startup probe (540 × 10s = 5400s) and 100m HelmRelease timeout
+# remain the right budget to absorb this recheck window before marking the container ready.
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:
@@ -13,7 +33,7 @@ metadata:
 spec:
   releaseName: qbittorrent
   interval: 30m
-  timeout: 100m # outlasts the 90m startup probe (~10.6k torrents over NFS)
+  timeout: 100m # outlasts the 90m startup probe (full recheck of ~6900 torrents over NFS)
   targetNamespace: qbittorrent-private
   chartRef:
     kind: OCIRepository
@@ -27,7 +47,9 @@ spec:
       valuesKey: values.yaml
   values:
     defaultPodOptions:
-      hostNetwork: true
+      labels:
+        # CiliumEgressGatewayPolicy selector — ADR-0025
+        home-ops.example.com/egress: direct
     controllers:
       main:
         annotations:
@@ -35,19 +57,29 @@ spec:
         initContainers:
           check:
             image:
-              repository: 272567571/sidecar
-              tag: qbittorrent
-              pullPolicy: Always
+              repository: library/python
+              tag: "3.13-alpine"
+              pullPolicy: IfNotPresent
+            command:
+              - python3
+              - /scripts/init_conf.py
+            env:
+              PYTHONDONTWRITEBYTECODE: "1"
+              PYTHONUNBUFFERED: "1"
             envFrom:
               - configMapRef:
                   name: sidecar-env
-            args:
-              - check
+            resources:
+              requests:
+                cpu: 10m
+                memory: 32Mi
+              limits:
+                memory: 64Mi
         containers:
           app:
             image:
               repository: linuxserver/qbittorrent
-              tag: 5.2.0-libtorrentv1
+              tag: 5.2.0_v2.0.12-ls458@sha256:eeea9f8a8cdde23555186843d26e8ded1222421f31f98a5cc1b50c2882ebcf4e
               pullPolicy: IfNotPresent
             env:
               PUID: "1000"
@@ -87,16 +119,41 @@ spec:
                   httpGet:
                     path: /
                     port: *webui
-                  # 90min window: 540 × 10s = 5400s (~10.6k torrents over NFS)
+                  # 90min window: 540 × 10s = 5400s (absorbs lt2 recheck of ~6900 torrents over NFS)
                   periodSeconds: 10
                   timeoutSeconds: 5
                   failureThreshold: 540
+          announce:
+            image:
+              repository: library/python
+              tag: "3.13-alpine"
+              pullPolicy: IfNotPresent
+            command:
+              - python3
+              - /scripts/announce.py
+            env:
+              PYTHONDONTWRITEBYTECODE: "1"
+              PYTHONUNBUFFERED: "1"
+            envFrom:
+              - configMapRef:
+                  name: sidecar-env
+            resources:
+              requests:
+                cpu: 10m
+                memory: 32Mi
+              limits:
+                memory: 64Mi
     service:
       main:
         controller: main
+        type: LoadBalancer
+        loadBalancerIP: 192.168.9.70
         ports:
           http:
             port: 8082
+            protocol: TCP
+          bittorrent:
+            port: 6881
             protocol: TCP
     persistence:
       config:
@@ -108,6 +165,17 @@ spec:
               - path: /config
             app:
               - path: /config
+      scripts:
+        type: configMap
+        name: sidecar-env
+        advancedMounts:
+          main:
+            check:
+              - path: /scripts
+                readOnly: true
+            announce:
+              - path: /scripts
+                readOnly: true
       media:
         type: custom
         volumeSpec:

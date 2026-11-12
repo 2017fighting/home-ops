@@ -12,11 +12,55 @@ The design language for rebuilding the homelab Kubernetes cluster from bare-meta
 
 **Workload Profile**: A scheduling role assigned to a Node, expressed as labels + taints controlling which pods land there. Three values:
 
-- **proxy** — egress via the router's transparent tunnel (192.168.9.1); runs the general app catalog. (squid was planned, then dropped 2026-07-09 — never deployed.)
-- **no-proxy** — MAC-filtered by the router for direct internet; runs hath / qbittorrent / qbittorrent-private / lancache.
+- **proxy** — runs the general app catalog. Says nothing about egress: since ADR-0025 a pod's egress path is decided by its **Egress Identity** label, not by the machine it landed on (squid was planned, then dropped 2026-07-09 — never deployed).
+- **no-proxy** — the pin that used to *be* the egress mechanism: the router MAC-filtered this one machine, so everything on it went out direct. That job is now the **Egress Gateway**'s, and inbound no longer depends on the machine either (**Egress VIP**), so this profile is a leftover — retired by #199, not by the spec that removed its reason. Until then it still runs hath / qbittorrent-private / lancache.
 - **GPU** — (deferred) carries the NVIDIA Tesla P4; jellyfin + immich require it. Before operating, restarting, or debugging cp-1's GPU: [`docs/gpu.md`](docs/gpu.md) (passthrough wiring, the "fallen off the bus" failure and its reset runbook). _Avoid_: "node type," "role" (overloaded with Kubernetes Role).
 
 Implementation: the `profile` field on the App Registry row (a universal per-app attribute, unlike subset memberships — media/SSO — which keep their own ResourceSets). The registry template renders a `<app>-workload-profile` ConfigMap into the app namespace carrying the profile's scheduling values; the app HelmRelease consumes it via `valuesFrom` (helm-controller deep-merges it with the app's own `defaultPodOptions` siblings). Retired 2026-08-31: the three `infrastructure/components/workload-profile-*` kustomize components (components take no inputs, so membership lived scattered across 25 kustomization files; two apps had already drifted).
+
+## Egress
+
+**Egress Identity**: The label a workload carries to say "my outbound traffic must leave from the home
+line": `home-ops.example.com/egress: direct` on the pod. It is the whole interface — Cilium's
+`CiliumEgressGatewayPolicy` selects it cluster-wide, so adding a direct-egress workload is a value in
+its own HelmRelease, not a row in any list. This replaced ADR-0024's derived
+`(source ∈ set) ∧ (destination ∈ derived list)` judgement; the trap that made the old shape necessary
+(identity does not survive the hop — a `hostNetwork` pod is its node IP, a normal pod is the node IP
+after masquerade) is also why **`hostNetwork` pods can never be direct**: the policy selects Cilium
+endpoints, and a `hostNetwork` pod has none. _Avoid_: "no-proxy app" (that was the node pin),
+"whitelist" (nothing is enumerated).
+
+Implementation: `infrastructure/egress-gateway/egress-gateway-policy.yaml` (its own build root — the
+CRD is installed by the `cilium` HelmRelease, and kustomize-controller dry-runs a whole Kustomization
+before applying any of it), `egressGateway.enabled` + `bpf.masquerade` in
+`infrastructure/cilium/helmrelease.yaml`, and the label itself in each app's `defaultPodOptions.labels`.
+
+**Egress Gateway**: The one node whose `egressIP` every gated flow is SNATed to — `home-cp-0` at
+`192.168.9.80`, a static address in the Talos machine config (`terraform/variables.tf`), deliberately
+outside the router's DHCP pool and outside the Cilium LB pool. The router therefore sees a single
+source address for all direct traffic and needs exactly one rule for it. It is a **single point of
+egress**, and its failure mode is the design's one silent leak: gated pods fall back to their node IP,
+stop matching the router's `.80` rule and are **proxied**, so a PT announce would report the VPS IP.
+That is why the gateway is production and why the canary exists. _Avoid_: "the no-proxy node" (that is
+cp-2, a different thing), "the VIP" (`.80` is a node address, not a pool address — it must never get a
+VIP ownership row).
+
+Implementation: label `home-ops.example.com/egress-gateway: "true"` rendered from the same Terraform
+node table entry that pins `.80`; the canary + alerts in `apps/egress-canary/`
+(`egress_canary_exit_is_direct`, `EgressCanaryNotDirect` / `EgressCanaryBlind`).
+
+**Egress VIP**: A Cilium LB address that makes an app's *inbound* independent of the node it runs on —
+`.70` for qBittorrent's fixed BT port, `.71` for hath's client port. The router's `natmap` forwards the
+STUN-discovered public port to the VIP and a **constant** port, so moving a pod between nodes no longer
+means editing the router. Declared once in `infrastructure/cilium/ippool.yaml` (ADR-0010's ownership
+table). _Avoid_: pointing `natmap`'s `forward_target` at a node address — that is exactly the coupling
+this removed.
+
+**Port Whitelist**: The router's `proxy_dport` set (tcp 21,22,80,110,143,194,443,465,853,993,995,8080,8443
++ udp 123,443,8443): only those destination ports ever entered the tunnel, which is *why* BT peers were
+never at risk even while the egress judgement was wrong. Untouched by ADR-0025; widening it re-creates
+that risk for every LAN client, and the todo is to mirror it when nikki is replaced by a bare mihomo
+core. _Avoid_: confusing it with the egress judgement (it was never the mechanism).
 
 ## GitOps registration
 
@@ -114,7 +158,7 @@ Implementation: `infrastructure/agent-sandbox/` — controller + CRD vendored at
 
 **Tenant Namespace**: The per-company namespace an agent platform creates for itself at runtime (`paperclip-<slug>`), holding that company's tenant ServiceAccount, Role, quota and network policy plus its Sandbox CRs. It is deliberately NOT a namespace declaration in git and NOT an app namespace — it is derived from rows in the platform's own database, so its membership is unknowable offline. _Avoid_: "agent namespace" (which of the two namespaces is meant?); "app namespace" (that is the App Registry's, one per `apps/<dir>`); "sandbox namespace".
 
-Implementation: rendered by the sandbox provider, never by Flux — which is why `scripts/ns-audit.sh` carries a documented `paperclip-` PREFIX exemption instead of the exact-name list ADR-0016 uses for chart-owned namespaces, and why `apps/paperclip/rbac.yaml` carries the orchestration's cluster-scoped grants — one of only three app-local files in `apps/` that hold any (headlamp binds `cluster-admin` for its UI and its OIDC users; `apps/egress-sync/rbac.yaml` grants `nodes` get/list for its derived node-address set).
+Implementation: rendered by the sandbox provider, never by Flux — which is why `scripts/ns-audit.sh` carries a documented `paperclip-` PREFIX exemption instead of the exact-name list ADR-0016 uses for chart-owned namespaces, and why `apps/paperclip/rbac.yaml` carries the orchestration's cluster-scoped grants — one of only two app-local files in `apps/` that hold any (the other is headlamp, which binds `cluster-admin` for its UI and its OIDC users).
 
 ## Mail
 

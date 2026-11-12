@@ -84,6 +84,20 @@ spec:
           image:
             repository: harbor.example.com:8443/quay/cilium/hubble-ui
     # priority 2, 1st priority is opentelemetry ebpf
+    #
+    # Egress gateway (spec #206, ADR-0025). Two settings, both required:
+    #   egressGateway.enabled — installs the CiliumEgressGatewayPolicy CRD and
+    #     turns on the agent-side manager. Without bpf.masquerade the manager
+    #     refuses to programme anything, so the pair is not optional.
+    #   bpf.masquerade — SNAT in the BPF datapath instead of iptables. This is
+    #     the ONE datapath change of the whole spec (egress gateway implements
+    #     its SNAT there), which is why ticket #207 proves it with a canary
+    #     before any app is migrated: if the pair breaks this cluster's
+    #     masquerading, every pod loses its route to the internet, not just the
+    #     gated ones. Flip both back to revert.
+    egressGateway:
+      enabled: true
     bpf:
+      masquerade: true
       tc:
         priority: 2

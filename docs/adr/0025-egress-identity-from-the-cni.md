@@ -1,6 +1,7 @@
 # Egress identity comes from the CNI, not from an address list
 
-Status: Accepted (2026-11-09). **Amends [ADR-0024](0024-egress-directness-by-source-and-destination.md)**:
+Status: Accepted (2026-11-09) and **implemented in full** the same day. **Amends
+[ADR-0024](0024-egress-directness-by-source-and-destination.md)**:
 the judge is still "where does it leave from", but *how* a workload acquires that identity changes from
 "an address somebody derived and published" to "a label the CNI matches". Spec #206. Supersedes #191's
 derivation chain; the ADR-0024 traps that still apply (rule order, the kube-vip VIP, port whitelist) are
@@ -110,3 +111,41 @@ address of *everything else* that node sends — the filter would stop distingui
   label. All three keep their existing inbound VIPs / get new ones.
 - The `no-proxy` Workload Profile keeps its meaning only until #199 retires it: after this change no app
   needs to be *pinned to a machine* to get direct egress.
+
+## Implementation record (2026-11-09)
+
+Everything above was built and verified against the live cluster, ticket by ticket (#207 gate first). What
+the ADR could not predict, kept here because each one cost an hour:
+
+1. **`egressGateway.enabled` does nothing to a running cluster on its own.** The CRD is created by
+   `cilium-operator` at *startup*, and the agent reads the flag from `cilium-config` at *startup*; a Helm
+   upgrade rewrites the ConfigMap and rolls neither. Necessary step, every time:
+   `kubectl -n kube-system rollout restart deploy/cilium-operator ds/cilium`. Without the operator restart,
+   the policy fails with `no matches for kind "CiliumEgressGatewayPolicy"` and its Kustomization sits
+   applying a manifest whose CRD does not exist.
+2. **The policy must not share a Kustomization with the HelmRelease that installs its CRD.**
+   kustomize-controller server-side-dry-runs every object before applying any of them, so the policy blocks
+   its own CRD from ever being installed — a deadlock a fresh bootstrap would hit too. Its own build root
+   (`infrastructure/egress-gateway/`, `deps: [cilium]`) is structure, not tidiness.
+3. **The acceptance drill "remove the node label" cannot be run on Talos.** `machine.nodeLabels` is
+   reconciled continuously, so `kubectl label node home-cp-0 <key>-` is reverted within seconds. The
+   equivalent (and more realistic) reproduction is to remove the *policy*
+   (`flux suspend kustomization egress-gateway` + `kubectl delete cegp direct-egress`): the canary's exit
+   IP falls back to the proxy's within one probe interval and `EgressCanaryNotDirect` fires within 5m.
+4. **Cross-node steering is observable but the `egressIP` is not visible on the source node.**
+   `cilium-dbg bpf egress list` on a non-gateway node shows the pod's flow mapped to the gateway's node IP
+   with a `0.0.0.0` egress IP; the SNAT itself is programmed on the gateway node, where the same entry reads
+   `192.168.9.80`. Reading only the foreign node makes the feature look half-configured.
+5. **`natmap` validates `clt_script` and `clt_url` as a pair.** Dropping either makes the whole instance
+   disappear from `procd` with no log line — only `NATMAP_DEBUG=1 /etc/init.d/natmap start` says
+   `cannot be empty`. The `qb-private` instance now carries `clt_script=/bin/true` and keeps `clt_url`: the
+   router writes no client config any more, because the client decides its own announce port.
+6. **The port whitelist todo survives this ADR unchanged** — mirror `proxy_dport` when nikki is replaced by
+   a bare mihomo core. Nothing here widens or narrows it.
+7. **qBittorrent's `announce_port` is only half the contract.** The other half is that the *listen* port is
+   now the constant `6881` and the pod's inbound is a VIP, so a STUN-discovered public port may differ from
+   it without breaking peers. Verified on `5.2.0_v2.0.12-ls458` (libtorrent 2.0.12): the value reaches
+   libtorrent at runtime (`configureDeferred`) and an announce carries the discovered port.
+8. **The single point is real and alarmed, not theoretical.** With the policy gone, the canary's exit IP
+   became the VPS's (`137.175.62.211`) while the home line's WAN stayed `120.244.156.146`; the alert
+   arrived through the existing email route with no new wiring.

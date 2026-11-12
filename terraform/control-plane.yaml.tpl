@@ -26,9 +26,21 @@ machine:
   network:
     # Native control-plane VIP: Talos networkd ARPs <vip_ip> on ens18 and floats
     # it across CP nodes via leader election (replaces kube-vip static pods).
+    #
+    # DHCP stays on: the node keeps the address the router leases it. The
+    # `addresses` block requested by a node (only the egress gateway has one)
+    # is ADDITIONAL — Talos networkd configures both. That is the whole reason
+    # the egress IP can live in the machine config instead of being a hand-added
+    # `ip addr add` that a rebuild erases (spec #206, ADR-0025).
     interfaces:
       - interface: ens18
         dhcp: true
+%{ if length(interface_addresses) > 0 ~}
+        addresses:
+%{ for address in interface_addresses ~}
+          - ${address}
+%{ endfor ~}
+%{ endif ~}
         vip:
           ip: ${vip_ip}
   # Registry mirror for the ONE registry whose layout allows it: harbor's

@@ -16,9 +16,26 @@
 # (harbor.example.com:8443/ghcr/2017fighting/…).
 # natmap port-sync is baked into the fork image (driven by HATH_* env); no sidecar.
 #
-# Scheduling: no-proxy node (home-cp-2, .12). cp-2 is tainted proxy=false:NoSchedule
-# → toleration required. cp-2 is LAN-unreachable for ingress (l2-policy), so inbound
-# 44388 uses hostNetwork to bind directly to the node IP.
+# Ingress: Cilium L4 LoadBalancer on 192.168.9.71 (default-pool .64-.79),
+# announced from cp-0/cp-1 and forwarded cross-node to the pod on cp-2. cp-2
+# is NOT an L2 announce candidate (l2-policy nodeSelector matches proxy=true
+# nodes only), so externalTrafficPolicy stays Cluster (the default) so the
+# cross-node forward works — flipping to Local would drop cp-2 traffic.
+# The client serves its own TLS on 44388, so terminate nothing.
+#
+# Egress: the pod carries `home-ops.example.com/egress: direct`, so
+# CiliumEgressGatewayPolicy (infrastructure/egress-gateway/) sends its egress
+# through home-cp-0 and SNATs it to 192.168.9.80 — the address the router matches
+# to send traffic straight out (spec #206, ADR-0025). The label, not the node, is
+# what makes egress direct. Leaving hostNetwork is a precondition: Cilium policies
+# select endpoints, and hostNetwork pods have no Cilium endpoint (ADR-0025).
+# Outbound to e-hentai domains is routed through the proxy by mihomo's upfront rule,
+# while RPC traffic to other H@H nodes hits the .80 direct rule.
+#
+# Scheduling: no-proxy node (home-cp-2, .12); proxy=false:NoSchedule toleration
+# required. The `no-proxy` profile is no longer needed for egress or inbound
+# correctness (both are handled by the egress gateway and LB VIP); hath stays on
+# this profile only until #199 retires it across the cluster.
 #
 # Storage: cache → hath-cache PVC (truenas-nfs-retain, 512 GiB; CDN cache data
 # pre-copied to the PVC root, mounted directly at /hath/cache).
@@ -27,7 +44,8 @@
 # an explicit router proxy (`--proxy http://***REMOVED***192.168.9.1:7893`). That flag
 # is gone (2026-11-09): the node is no longer MAC-bypassed, so its 80/443 already
 # traverse mihomo's rules, and e-hentai is reachable that way without any proxy
-# configured (measured from a hostNetwork pod on the node: 200 OK, and a non-listed
+# configured (measured 2026-11-09 from a hostNetwork pod on the node, i.e. before
+# this ticket moved it off hostNetwork: 200 OK, and a non-listed
 # destination came back with a proxy chain). The RPC client never honoured the flag
 # anyway (`src/rpc.rs`: hardcoded `None` → `.no_proxy()`), so nothing that must
 # reach the H@H network was riding on it.
@@ -60,7 +78,12 @@ spec:
       valuesKey: values.yaml
   values:
     defaultPodOptions:
-      hostNetwork: true
+      labels:
+        # The egress-identity label (spec #206, ADR-0025). Without it, egress
+        # would leave from whichever node runs the pod without being SNATed to
+        # .80. Leaving hostNetwork is a precondition: CiliumEgressGatewayPolicy
+        # selects endpoints, and hostNetwork pods have none.
+        home-ops.example.com/egress: direct
     controllers:
       main:
         annotations:
@@ -90,10 +113,12 @@ spec:
               # v1.19.0-r1 = v1.19.0 + the two natmap fixes carried over from
               # -r1 (settings POST via the router proxy; 200 ≠ applied — the form
               # re-renders on rejection, so the response is verified) + the RPC
-              # address list mirrored to /hath/data/rpc_servers. That file is what
-              # `apps/egress-sync` reads to build the direct-egress ruleset
-              # (spec #191, ADR-0024): the list lives only in memory and the only
-              # other trace is a debug line inside a ~3h log rotation window.
+              # address list mirrored to /hath/data/rpc_servers. The list lives
+              # only in memory and the only other trace is a debug line inside a
+              # ~3h log rotation window, so the file stays as the one durable
+              # answer to "which H@H nodes is this client talking to" — nothing
+              # consumes it any more (spec #206 deleted the consumer), which is
+              # exactly why it must not be mistaken for state something owns.
               tag: v1.19.0-r1@sha256:227fd4df39bf4d6a8e18d7a6c22cd6a3474509b6988e544d01de35a2ec342864
               # IfNotPresent: immutable tags (see header) — Always would add a
               # registry round-trip per restart for no benefit (pull path:
@@ -156,6 +181,15 @@ spec:
                   initialDelaySeconds: 5
                   periodSeconds: 60
                   failureThreshold: 60
+    service:
+      main:
+        controller: main
+        type: LoadBalancer
+        loadBalancerIP: 192.168.9.71
+        ports:
+          main:
+            port: 44388
+            protocol: TCP
     persistence:
       # cache on the dedicated hath-cache PVC (data pre-copied to the PVC root,
       # so it mounts directly with no subPath). Declared in cache-pvc.yaml.
@@ -188,13 +222,10 @@ spec:
                 subPath: log
               - path: /hath/tmp
                 subPath: tmp
-      # ⚠️ `data` IS NOT OURS ALONE: egress-sync reads one file out of it — the RPC
-      # address list this fork writes to `data/rpc_servers` (home-ops#195) — through a
-      # read-only static NFS mirror (apps/egress-sync/hath-rpc-state-pv.yaml), because
-      # this claim is RWO + CSI-attached and cannot be mounted cross-namespace anyway.
-      # Recreating THIS claim (a Retain-policy data migration — a restart does not)
-      # mints a new PV uid, so that mirror points at the old dataset until its path is
-      # re-derived: two commands, in ADR-0001's 2026-11-06 amendment. It degrades to
-      # egress-sync's `missing`/`unreadable` skip, never to a silent empty rule-set.
-      # The file is read by uid 65532 in the other namespace: NFS ignores fsGroup, so
-      # keep it world-readable (umask 022), or the skip reason becomes `unreadable`.
+      # `data` holds the RPC address list this fork writes to `data/rpc_servers`
+      # (home-ops#195). Nothing reads it any more — spec #206 deleted the consumer
+      # together with the whole derived-rule-set chain (ADR-0025) — but it is the
+      # only durable record of which H@H nodes this client was talking to, so it
+      # stays where the fork puts it. Keep it world-readable (umask 022): reading
+      # it needs no elevated uid, and ADR-0001's 2026-11-06 amendment (the
+      # cross-namespace mirror) is retired with the consumer.

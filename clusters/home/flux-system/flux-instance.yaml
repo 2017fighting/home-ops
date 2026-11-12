@@ -94,7 +94,14 @@ spec:
   sync:
     kind: GitRepository
     url: "ssh://git@ssh.github.com:443/2017fighting/home-ops"
-    ref: "refs/heads/main"
+    # TEMPORARY — spec #206 verification. The live cluster runs this branch so each
+    # ticket is verified before merge, and the operator renders the GitRepository
+    # from this field, so the branch is the only way to keep the cluster on it.
+    # **Change this back to `refs/heads/main` in the merge commit** (or revert this
+    # commit right after merging): the branch is deleted afterwards and a
+    # GitRepository pointed at a missing branch silently stops updating. The content
+    # is identical either way — this is a pure pointer change, not a behavioural one.
+    ref: "refs/heads/spec/206-egress-gateway"
     path: "clusters/home"
     pullSecret: "flux-system"
     # Poll cadence is a fallback, not the primary trigger: pushes land instantly

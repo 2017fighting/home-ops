@@ -93,13 +93,14 @@ spec:
       profile: proxy
       deps:
         - name: traefik # origin is the traefik Service; a connector with no Gateway behind it answers 503
-    - name: egress-sync
-      path: apps/egress-sync
+    - name: egress-canary
+      path: apps/egress-canary
       profile: proxy
-      deps:
-        - name: qbittorrent-private # reads its sync/maindata without credentials (#193); resolves to THIS registry's row, not the substrate's
-        # No `hath` dep on purpose (#196): the RPC state file arrives through a read-only mirror PV in
-        # apps/egress-sync/, so waiting on hath would turn an optional input into an apply-order gate.
+      # Empty deps on purpose (the key is required by the template): the canary
+      # needs nothing but Cilium (always up — it is the CNI) and the router's
+      # natmap JSON over the LAN. What makes it interesting is the
+      # `egress: direct` label it carries; see apps/egress-canary/helmrelease.yaml.
+      deps: []
     - name: gitea
       path: apps/gitea
       profile: proxy

@@ -1,0 +1,135 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/bjw-s-labs/helm-charts/main/charts/other/app-template/schemas/helmrelease-helm-v2.schema.json
+# egress-canary — the permanent signal that "direct egress really left from the
+# gateway address" (spec #206, ADR-0025 §"What a future reader would otherwise
+# break" 1). Resident, not a CronJob: the series must exist between probes, and
+# the alert is written against a gauge, not against a job's last exit code.
+#
+# A DaemonSet, one pod per `proxy=true` node. Two things follow, and both are
+# load-bearing rather than decorative:
+#   · the pod on home-cp-1 (NOT the gateway node) proves Cilium steers a foreign
+#     node's pod through home-cp-0 — the cross-node half of the proof;
+#   · when home-cp-0 dies, ITS canary dies with it, and the surviving one is
+#     exactly the pod that can still see the leak.
+# A Deployment with 2 replicas would need podAntiAffinity to say the same thing,
+# and per-app `affinity` belongs to the Workload Profile (scripts/lint.py check
+# `scheduling`) — a DaemonSet expresses the same intent as a chart primitive, so
+# no scheduling values are hand-rolled here at all. cp-2 is the `proxy=false`
+# no-proxy node and is correctly excluded by the profile.
+#
+# THE LABEL IS THE FEATURE. `home-ops.example.com/egress: direct` is what
+# CiliumEgressGatewayPolicy selects (infrastructure/cilium/egress-gateway-policy.yaml);
+# with no label this app is an ordinary pod and the canary would report the
+# proxy's exit IP — which is precisely the failure it must not be able to hide.
+#
+# Image: docker.io/library/python (alpine — the program is stdlib-only Python,
+# see configmap.yaml). `library/` is load-bearing: Kyverno rewrites the docker.io
+# prefix to the Harbor `dockerio` proxy project, whose upstream path is
+# docker.io/library/python (hath's `library/busybox` does the same).
+# No CA bundle is needed because every probe is plain HTTP, by design.
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: egress-canary
+  namespace: egress-canary
+spec:
+  releaseName: egress-canary
+  interval: 30m
+  targetNamespace: egress-canary
+  chartRef:
+    kind: OCIRepository
+    name: app-template
+    namespace: flux-system
+  # Workload Profile — scheduling values rendered from the registry row
+  # (app-registry ResourceSet, clusters/home/app-registry.yaml).
+  valuesFrom:
+    - kind: ConfigMap
+      name: egress-canary-workload-profile
+      valuesKey: values.yaml
+  values:
+    defaultPodOptions:
+      labels:
+        # CiliumEgressGatewayPolicy's selector — see the header.
+        home-ops.example.com/egress: direct
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        seccompProfile:
+          type: RuntimeDefault
+    controllers:
+      main:
+        type: daemonset
+        annotations:
+          reloader.stakater.com/auto: "true" # config edit → rollout (the program is read once, at start)
+        containers:
+          app:
+            image:
+              repository: library/python
+              tag: "3.13-alpine"
+              pullPolicy: IfNotPresent
+            command:
+              - python3
+              - /app/canary.py
+            envFrom:
+              - configMapRef:
+                  name: egress-canary
+            env:
+              # readOnlyRootFilesystem below: without this, Python writes
+              # __pycache__ next to the (read-only) script and the pod dies at
+              # start with an errno that looks nothing like its cause.
+              PYTHONDONTWRITEBYTECODE: "1"
+              PYTHONUNBUFFERED: "1"
+            securityContext:
+              allowPrivilegeEscalation: false
+              readOnlyRootFilesystem: true
+              capabilities:
+                drop:
+                  - ALL
+            # Named port: VMPodScrape targets it BY NAME (vmpodscrape.yaml), and
+            # a bare number there finds no target — silent, so it is called out
+            # in both files (javdb-rss/smtp-relay precedent).
+            ports:
+              - name: http
+                containerPort: 9113
+                protocol: TCP
+            resources:
+              requests:
+                cpu: 10m
+                memory: 32Mi
+              limits:
+                memory: 128Mi
+            probes:
+              liveness:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /healthz
+                    port: http
+                  periodSeconds: 60
+                  timeoutSeconds: 5
+                  failureThreshold: 3
+              startup:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /healthz
+                    port: http
+                  periodSeconds: 5
+                  failureThreshold: 24
+    persistence:
+      # The ConfigMap's data key IS the mount: /app/ ends up holding exactly
+      # canary.py. (A subPath file mount would work too, but it needs /app to
+      # exist in the image, and `library/python` has no such directory.)
+      program:
+        type: configMap
+        name: egress-canary
+        globalMounts:
+          - path: /app
+            readOnly: true
+      tmp:
+        type: emptyDir
+        globalMounts:
+          - path: /tmp

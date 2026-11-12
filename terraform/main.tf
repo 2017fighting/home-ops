@@ -141,33 +141,44 @@ locals {
       k8s_version      = var.k8s_version
       vip_ip           = var.control_plane_vip
       allow_scheduling = var.allow_scheduling_on_control_planes
+      # The LAN is a /24: a node's static egress address is pinned with the
+      # same prefix its DHCP lease uses (verified on the live node:
+      # `talosctl get addresses` → ens18/192.168.9.10/24). An empty list is the
+      # normal case — only the egress gateway node has one.
+      interface_addresses = v.egress_ip == "" ? [] : ["${v.egress_ip}/24"]
     })
   }
 
-  # Per-node workload-profile config (CONTEXT.md). cp-2 is the no-proxy node
-  # (router MAC-filters 192.168.9.12 for direct internet); cp-0/cp-1 are general
-  # proxy nodes. Strategic-merge patches: nodeLabels reconcile live (no reboot);
-  # cp-2 ALSO registers the proxy=false:NoSchedule taint via kubelet extraArgs so
-  # it persists across rebuilds (the kubectl-taint one-shot would be lost on
-  # terraform re-apply, and cp-2 is LAN-isolated — the taint is the only thing
-  # keeping arbitrary no-nodeSelector pods off it).
+  # Per-node workload-profile + egress-identity labels (CONTEXT.md; spec #206).
+  # cp-2 is the no-proxy node (router MAC-filters 192.168.9.12 for direct
+  # internet); cp-0/cp-1 are general proxy nodes. Strategic-merge patches:
+  # nodeLabels reconcile live (no reboot); cp-2 ALSO registers the
+  # proxy=false:NoSchedule taint via kubelet extraArgs so it persists across
+  # rebuilds (the kubectl-taint one-shot would be lost on terraform re-apply, and
+  # cp-2 is LAN-isolated — the taint is the only thing keeping arbitrary
+  # no-nodeSelector pods off it).
+  #
+  # A node with `egress_ip` also gets `home-ops.example.com/egress-gateway: "true"`,
+  # the CiliumEgressGatewayPolicy's gatewayNode selector (ADR-0025). Rendered with
+  # yamlencode rather than a heredoc: the label is CONDITIONAL, and a heredoc
+  # cannot express "this line only for one node" without an empty-string
+  # interpolation that reads as a typo. The whole patch is YAML either way, and
+  # anything that starts routing by label order instead of by content would be a
+  # bug in Talos, not here.
   node_label_patches = {
-    for k, v in var.nodes : k => k == "cp-2" ? (
-      <<-EOT
-machine:
-  nodeLabels:
-    proxy: "false"
-  kubelet:
-    extraArgs:
-      register-with-taints: "proxy=false:NoSchedule"
-EOT
-      ) : (
-      <<-EOT
-machine:
-  nodeLabels:
-    proxy: "true"
-EOT
-    )
+    for k, v in var.nodes : k => yamlencode({
+      machine = merge(
+        {
+          nodeLabels = merge(
+            { proxy = k == "cp-2" ? "false" : "true" },
+            v.egress_ip == "" ? {} : { "home-ops.example.com/egress-gateway" = "true" },
+          )
+        },
+        k == "cp-2" ? {
+          kubelet = { extraArgs = { "register-with-taints" = "proxy=false:NoSchedule" } }
+        } : {},
+      )
+    })
   }
 
   # cp-1-only GPU patch (CONTEXT.md "GPU" workload profile). Overrides the base

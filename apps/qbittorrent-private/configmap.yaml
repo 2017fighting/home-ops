@@ -1,15 +1,234 @@
 ---
 # yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/configmap-v1.json
-# natmap sidecar env for the private qbt instance. NATMAP_INSTANCE=qb-private →
-# reads http://192.168.9.1/natmap/qb-private.json, writes the public port (52741)
-# into qBittorrent.conf. Service name is qbittorrent-main (release name) in this
-# namespace.
+# Sidecar scripts and configuration for qbittorrent-private (spec #206, ticket #211, ADR-0025).
+#
+# Contains:
+# - Environment settings for natmap and qBittorrent endpoints.
+# - init_conf.py: runs in initContainer `check` to set fixed listen port Session\Port=6881
+#   and drop any stale Session\AnnouncePort before qbt boots.
+# - announce.py: resident sidecar `announce` polling natmap every 30s and updating
+#   announce_port via WebUI API (http://127.0.0.1:8082, unauthenticated via WebUI\LocalHostAuth=false).
 apiVersion: v1
 kind: ConfigMap
 metadata:
   name: sidecar-env
   namespace: qbittorrent-private
 data:
-  NATMAP_INSTANCE: qb-private
-  QB_WEBUI_ENDPOINT: http://qbittorrent-main.qbittorrent-private.svc:8082
+  NATMAP_URL: http://192.168.9.1/natmap/qb-private.json
+  QB_WEBUI_ENDPOINT: http://127.0.0.1:8082
   QB_CONFIG_FILE_PATH: /config/qBittorrent/qBittorrent.conf
+  INTERVAL_SECONDS: "30"
+  FETCH_TIMEOUT_SECONDS: "10"
+  init_conf.py: |
+    #!/usr/bin/env python3
+    """Initialize qBittorrent configuration before startup (spec #206, ticket #211).
+
+    Ensures the BitTorrent listen port is fixed to 6881 and drops any stale
+    Session\\AnnouncePort so a previous public port cannot be announced at boot.
+    Idempotent and preserves all other settings.
+    """
+    import configparser
+    import os
+    import shutil
+    import sys
+
+    CONF_PATH = os.environ.get(
+        "QB_CONFIG_FILE_PATH", "/config/qBittorrent/qBittorrent.conf"
+    )
+    FIXED_LISTEN_PORT = "6881"
+
+
+    def log(msg: str):
+        print(f"[init-conf] {msg}", flush=True)
+
+
+    def main():
+        parser = configparser.ConfigParser(
+            interpolation=None, strict=False, delimiters=("=",)
+        )
+        parser.optionxform = str
+
+        if os.path.exists(CONF_PATH):
+            log(f"Reading existing configuration from {CONF_PATH}")
+            try:
+                parser.read(CONF_PATH, encoding="utf-8")
+            except Exception as e:
+                log(f"ERROR reading {CONF_PATH}: {e}")
+                sys.exit(1)
+        else:
+            log(f"{CONF_PATH} does not exist; creating new configuration")
+
+        found_session_port = False
+        for section in parser.sections():
+            if "Session\\Port" in parser[section]:
+                parser[section]["Session\\Port"] = FIXED_LISTEN_PORT
+                found_session_port = True
+            if "Session\\AnnouncePort" in parser[section]:
+                del parser[section]["Session\\AnnouncePort"]
+                log(f"Dropped stale Session\\AnnouncePort from section [{section}]")
+
+        if not found_session_port:
+            if not parser.has_section("BitTorrent"):
+                parser.add_section("BitTorrent")
+            parser["BitTorrent"]["Session\\Port"] = FIXED_LISTEN_PORT
+            log(f"Set Session\\Port={FIXED_LISTEN_PORT} in section [BitTorrent]")
+        else:
+            log(f"Ensured Session\\Port={FIXED_LISTEN_PORT}")
+
+        os.makedirs(os.path.dirname(CONF_PATH), exist_ok=True)
+        # One-file insurance. This container rewrites the WHOLE file through
+        # configparser to change two keys, and that file holds every setting
+        # qBittorrent has (the torrents' fastresume data lives elsewhere, in
+        # /config/qBittorrent/data). If a rewrite ever goes wrong, the previous
+        # bytes are right here, next to it, and the next pod start has not
+        # touched them.
+        try:
+            shutil.copy2(CONF_PATH, CONF_PATH + ".pre-init.bak")
+        except Exception as e:  # noqa: BLE001 - a missing backup must not block boot
+            log(f"WARN could not write {CONF_PATH}.pre-init.bak: {e}")
+        try:
+            with open(CONF_PATH, "w", encoding="utf-8") as f:
+                parser.write(f, space_around_delimiters=False)
+        except Exception as e:
+            log(f"ERROR writing {CONF_PATH}: {e}")
+            sys.exit(1)
+
+        # Runtime leftovers from the PREVIOUS container, which share this hostPath.
+        # A stale lockfile/ipc-socket makes qbittorrent-nox exit silently with code 0
+        # the moment it starts, and s6's supervisor then restarts it forever: the
+        # container log says nothing after "custom-init", the process is up for
+        # milliseconds, and the WebUI never listens (observed 2026-11-09, twice, after
+        # pod restarts during the #211 rollout). The pod always begins with a fresh
+        # process space, so nothing is entitled to hold these across a restart.
+        conf_dir = os.path.dirname(CONF_PATH)
+        for leftover in ("lockfile", "ipc-socket"):
+            path = os.path.join(conf_dir, leftover)
+            try:
+                if os.path.isdir(path) and not os.path.islink(path):
+                    shutil.rmtree(path)
+                elif os.path.exists(path) or os.path.islink(path):
+                    os.remove(path)
+                log(f"Cleared stale {path}")
+            except FileNotFoundError:
+                pass
+            except OSError as e:  # noqa: BLE001 - best effort, qbt decides
+                log(f"WARN could not clear {path}: {e}")
+        runtime_dir = os.path.join(conf_dir, "config")
+        if os.path.isdir(runtime_dir):
+            shutil.rmtree(runtime_dir, ignore_errors=True)
+            log(f"Cleared stale {runtime_dir}")
+
+        try:
+            os.chown(CONF_PATH, 1000, 1500)
+        except Exception:
+            pass
+
+        log(f"Config successfully prepared at {CONF_PATH}")
+
+
+    if __name__ == "__main__":
+        main()
+  announce.py: |
+    #!/usr/bin/env python3
+    """Natmap announce-port sync sidecar for qBittorrent (spec #206, ticket #211).
+
+    Polls the router natmap endpoint every 30s. When the discovered public port
+    differs from the last applied value, updates qBittorrent's announce_port via
+    the WebUI preferences API without touching the listen port.
+    """
+    import json
+    import os
+    import sys
+    import time
+    import urllib.error
+    import urllib.parse
+    import urllib.request
+
+    NATMAP_URL = os.environ.get(
+        "NATMAP_URL", "http://192.168.9.1/natmap/qb-private.json"
+    )
+    WEBUI_ENDPOINT = os.environ.get(
+        "QB_WEBUI_ENDPOINT", "http://127.0.0.1:8082"
+    ).rstrip("/")
+    SET_PREF_URL = f"{WEBUI_ENDPOINT}/api/v2/app/setPreferences"
+    INTERVAL = float(os.environ.get("INTERVAL_SECONDS", "30"))
+    TIMEOUT = float(os.environ.get("FETCH_TIMEOUT_SECONDS", "10"))
+
+
+    def log(msg: str):
+        timestamp = time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime())
+        print(f"[{timestamp}] [announce] {msg}", flush=True)
+
+
+    def fetch_natmap_port() -> int:
+        req = urllib.request.Request(
+            NATMAP_URL,
+            headers={"User-Agent": "home-ops-qb-announce"},
+        )
+        with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
+            if resp.status != 200:
+                raise RuntimeError(f"HTTP {resp.status} from natmap endpoint")
+            raw = resp.read().decode("utf-8", "replace")
+            data = json.loads(raw)
+            if not isinstance(data, dict) or "port" not in data:
+                raise ValueError(f"natmap response missing 'port': {raw[:100]}")
+            return int(data["port"])
+
+
+    def set_announce_port(port: int):
+        payload = urllib.parse.urlencode(
+            {"json": json.dumps({"announce_port": port})}
+        ).encode("utf-8")
+        headers = {
+            "Content-Type": "application/x-www-form-urlencoded",
+            "User-Agent": "home-ops-qb-announce",
+            "Referer": f"{WEBUI_ENDPOINT}/",
+            "Origin": WEBUI_ENDPOINT,
+        }
+        req = urllib.request.Request(
+            SET_PREF_URL,
+            data=payload,
+            headers=headers,
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
+            if resp.status != 200:
+                body = resp.read().decode("utf-8", "replace").strip()
+                raise RuntimeError(
+                    f"HTTP {resp.status} from WebUI setPreferences: {body}"
+                )
+
+
+    def main():
+        log(
+            f"Starting announce sidecar (natmap={NATMAP_URL}, endpoint={SET_PREF_URL}, interval={INTERVAL}s)"
+        )
+        last_applied = None
+
+        while True:
+            try:
+                public_port = fetch_natmap_port()
+                if public_port != last_applied:
+                    log(
+                        f"Natmap public port is {public_port} (last applied: {last_applied}); updating announce_port"
+                    )
+                    set_announce_port(public_port)
+                    log(
+                        f"Successfully set announce_port={public_port} via WebUI API"
+                    )
+                    last_applied = public_port
+            except urllib.error.HTTPError as e:
+                body = ""
+                try:
+                    body = e.read().decode("utf-8", "replace").strip()
+                except Exception:
+                    pass
+                log(f"HTTP error during announce sync: {e} - body: {body}")
+            except Exception as e:
+                log(f"Failure during announce sync: {type(e).__name__}: {e}")
+
+            time.sleep(INTERVAL)
+
+
+    if __name__ == "__main__":
+        main()

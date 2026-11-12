@@ -1,0 +1,70 @@
+---
+# CiliumEgressGatewayPolicy — the judge for "direct egress", moved from an
+# address list to a label (spec #206, ADR-0025; amends ADR-0024).
+#
+# WHY ITS OWN BUILD ROOT, NOT infrastructure/cilium/. The CRD does not exist in
+# this cluster yet: `egressGateway.enabled` in the Cilium HelmRelease installs
+# CiliumEgressGatewayPolicy itself. kustomize-controller server-side-dry-runs
+# every object of a Kustomization before applying ANY of them, so a policy file
+# sitting beside the HelmRelease that creates its CRD deadlocks: the policy
+# fails the dry-run, therefore the HelmRelease is never applied, therefore the
+# CRD never appears. A fresh bootstrap hits the same wall, so this is structure,
+# not a one-off. `deps: [cilium]` in the infra pivot (kyverno-policies → kyverno
+# precedent) orders it after the CNI; the CRD itself arrives a few seconds later
+# when helm-controller finishes the upgrade, and the row's retryInterval covers
+# that window.
+#
+# A workload declares intent with `home-ops.example.com/egress: direct`. Cilium
+# then steers every flow from that pod's endpoint to home-cp-0, SNATs it to
+# 192.168.9.80, and home-cp-0 puts it on the wire. The router therefore sees ONE
+# source address for all direct traffic, and mihomo needs one rule
+# (`SRC-IP-CIDR,192.168.9.80/32 → DIRECT`) instead of a source-set × destination-set
+# pair that had to agree and was silently wrong for up to an hour after a new
+# tracker appeared.
+#
+# WHY THE ADDRESS IS A NODE'S, NOT A SERVICE'S. 192.168.9.80 is a static address
+# on home-cp-0's ens18 (terraform/variables.tf `egress_ip`), outside both the
+# router's DHCP pool (.100+) and the Cilium LB pool (.64-.79 —
+# infrastructure/cilium/ippool.yaml). It is not a VIP and must not be given an
+# ownership row: Cilium's policy requires the address to exist ON THE GATEWAY
+# NODE's interface, and an address that LBIPAM hands to a Service would be
+# announced on whichever node wins the L2 election.
+#
+# THE LABEL SELECTOR IS CLUSTER-WIDE on purpose — no namespaceSelector. Every
+# pod that says `egress: direct` today is doing so deliberately
+# (egress-canary now; lancache/hath/qbittorrent-private follow in #209-#211), and
+# a namespace list would have to be edited on every new participant, which is
+# the enumeration this design exists to delete. If an app ever needs the label
+# off a shared namespace, the answer is an app-template value, not a policy file.
+#
+# TWO FAILURE DIRECTIONS, both accepted and both alerted (ADR-0025 §1):
+#   · home-cp-0 gone or its label removed → gated pods fall back to their node
+#     IP, stop matching the router's `.80` rule and are PROXIED. Silent at every
+#     layer except the canary (apps/egress-canary) — that is why it exists.
+#   · no node matches the selector → Cilium DROPS the traffic. Loud, and only
+#     the gated pods are affected.
+# The policy is production, not a convenience. `kubectl get cegp` and the
+# canary's `egress_canary_exit_is_direct` are the two things to look at.
+#
+# apiVersion v2 is what Cilium 1.19's CRD serves (v2alpha1 exists as a
+# deprecated alias; do not copy the old docs snippet).
+apiVersion: cilium.io/v2
+kind: CiliumEgressGatewayPolicy
+metadata:
+  name: direct-egress
+spec:
+  selectors:
+    - podSelector:
+        matchLabels:
+          home-ops.example.com/egress: direct
+  # Everywhere outside the cluster. Cilium excludes pod/Service/node internal
+  # addresses from SNAT itself, so cluster-internal traffic of a gated pod keeps
+  # its real identity — which is also what keeps Service routing (and the
+  # natmap flow) working from inside these pods.
+  destinationCIDRs:
+    - 0.0.0.0/0
+  egressGateway:
+    nodeSelector:
+      matchLabels:
+        home-ops.example.com/egress-gateway: "true"
+    egressIP: 192.168.9.80
