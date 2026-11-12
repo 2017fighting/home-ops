@@ -75,6 +75,14 @@ mise run warm-registry --talos v1.14.5 --k8s v1.35.10
 mise run tn-apply
 mise run tn-audit
 
+# Local fixes for the paperclip ⇄ @paperclipai/plugin-kubernetes pair (ADR-0021 Addendum 3):
+# the sandbox plugin needs a native-sync root the server never sets (#13864) and its
+# "0.0.0.0/0" egress policy does not cover cluster destinations. Neither is expressible
+# in config, and the plugin is not declared in git, so the fix is a wrapper installed on
+# the PVC. Idempotent; `--check` compares against git by hash, `--revert` restores.
+mise run patch-k8s-plugin -- --check
+mise run patch-k8s-plugin
+
 # Terraform (PVE/Talos provisioning only) — state is in R2 (two roots, two keys in the same bucket: `terraform/terraform.tfstate` and `terraform/cloudflare/terraform.tfstate` — ADR-0020). PVE creds come from
 # the global chezmoi env.d (interactive shell); the R2 backend pair is mapped by
 # the repo .envrc (direnv) — so run from an interactive shell inside the repo (ADR-0011)
