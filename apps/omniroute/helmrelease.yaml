@@ -149,7 +149,7 @@ spec:
           app:
             image:
               repository: diegosouzapw/omniroute
-              tag: "3.8.52"
+              tag: "3.8.53"
               pullPolicy: IfNotPresent
             # Order matters: REDIS_PASSWORD is defined before the URL that
             # expands it — kubelet $(VAR) expansion only reads earlier entries.

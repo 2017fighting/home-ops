@@ -112,7 +112,7 @@ spec:
           install-pi:
             image:
               repository: ghcr.io/paperclipai/paperclip
-              tag: "2026.1023.0"
+              tag: "2026.1106.0"
               pullPolicy: IfNotPresent
             # The key is needed HERE, not in the app container, because pi's
             # provider registry lives in models.json (written below) rather than in
@@ -161,7 +161,7 @@ spec:
           app:
             image:
               repository: ghcr.io/paperclipai/paperclip
-              tag: "2026.1023.0"
+              tag: "2026.1106.0"
               pullPolicy: IfNotPresent
             # Order matters: PGPASSWORD is defined before the URL that expands it —
             # kubelet $(VAR) expansion reads only earlier entries.

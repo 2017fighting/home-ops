@@ -27,7 +27,7 @@ spec:
           app:
             image:
               repository: getmeili/meilisearch
-              tag: "v1.56.1"
+              tag: "v1.56.2"
               pullPolicy: IfNotPresent
             env:
               - name: MEILI_MASTER_KEY
