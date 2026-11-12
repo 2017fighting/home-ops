@@ -5,8 +5,10 @@
 # the router for direct internet and was measured unreachable from the LAN for
 # ingress (2026-07-10: nodePort on .12 dead, .10 answering), so announcing a VIP from
 # it would have killed that address. The filter was removed (issue #198) and the
-# `no-proxy` profile with it (#199, ADR-0025), and cp-2 answers a NodePort like any
-# other node — measured 2026-11-12 before this selector was widened.
+# `no-proxy` profile with it (#199, ADR-0025). Measured 2026-11-12 before this selector
+# was widened: a NodePort on .12 answers like .10/.11, and the router's neighbour table
+# has cp-2's MAC REACHABLE on br-lan — an ordinary L2 peer, which is what announcing
+# an address requires.
 #
 # `proxy: "true"` stays the selector because it is the label every node now carries;
 # eligibility here is "is a normal node", which is what that label means since #199.

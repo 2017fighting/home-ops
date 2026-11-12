@@ -138,6 +138,12 @@ spec:
               - configMapRef:
                   name: sidecar-env
             resources:
+              # Sized for what it reads: one small natmap JSON every 30s. Do NOT
+              # `kubectl exec` heavy WebUI queries into this container — a
+              # `/torrents/info?filter=all` response for ~10.6k torrents is far past
+              # 64Mi and OOMKills the whole sidecar (observed 2026-11-12 while
+              # checking torrent states: restarts=1, exitCode=137). Use the `app`
+              # container for anything that touches the torrent list.
               requests:
                 cpu: 10m
                 memory: 32Mi
