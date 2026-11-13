@@ -28,6 +28,14 @@ seam tested here is an audit's whole public interface — the exit code, the sin
 stdout, and what a finding says on stderr. Nothing inside any script is touched, so these tests
 survive a rewrite of the internals.
 
+SPEGEL-VERIFY IS THE ONE MEMBER WITH A SECOND SEAM, which is why there is a second stub
+(talosctl-stub.py). It asserts things about files ON the nodes — `/etc/cri/conf.d/...`, which only
+the Talos machine API can read — because nothing in the cluster mounts that directory (the init
+container does; the long-running `registry` container deliberately does not). Stubbing both
+commands keeps it in this file rather than leaving it as the family's one member whose contract is
+only ever checked live, which is precisely the surface its three codes turn on: clean, a node
+missing its mirror config (1), and a node that could not be read (2).
+
 EVERY MEMBER IS COVERED, and the shell one was the reason to keep going. The contract had
 three independent implementations, and until this file covered all of them the only *untested*
 one was the original the others were copied from — so the tests pinned the copies and left the
@@ -58,12 +66,33 @@ import subprocess
 import tempfile
 import unittest
 from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from datetime import datetime, timezone
 
 TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(TESTS_DIR))
 STUB = os.path.join(TESTS_DIR, "kubectl-stub.py")
+# The machine-API double, for the one member that reads files on the nodes. See this file's
+# header for why it exists instead of leaving that member's contract unverified offline.
+TALOS_STUB = os.path.join(TESTS_DIR, "talosctl-stub.py")
 FIXTURES = os.path.join(TESTS_DIR, "fixtures")
+
+# spegel-verify's two node-side files, and clean contents for them. `{{NODE}}` is the talosctl
+# stub's substitution: the real hosts.toml names the node's OWN address, so a fixture that
+# hardcoded one node would be a fixture no other node could pass — and "names a peer" is the
+# finding case below, not the clean one.
+SPEGEL_HOSTS = "/etc/cri/conf.d/hosts/_default/hosts.toml"
+SPEGEL_CRI = "/etc/cri/conf.d/cri.toml"
+SPEGEL_NODE_FILES = {
+    SPEGEL_HOSTS: "[host.'http://{{NODE}}:30020']\ncapabilities = ['pull', 'resolve']\ndial_timeout = '200ms'\n",
+    SPEGEL_CRI: (
+        "version = 3\n"
+        "[plugins.'io.containerd.cri.v1.images']\n"
+        "  discard_unpacked_layers = false\n"
+        "  [plugins.'io.containerd.cri.v1.images'.registry]\n"
+        "    config_path = '/etc/cri/conf.d/hosts'\n"
+    ),
+}
 
 
 def library(resource: str) -> dict:
@@ -143,7 +172,7 @@ class Member:
     of the table: the contract is stated once, and a member's own rules live in its own
     class rather than in the shared one.
 
-    Fields, all of which a member must supply except `runner` and `empty_expects`:
+    Fields, all of which a member must supply except `runner`, `talos` and `empty_expects`:
       program       the prefix its messages carry, e.g. "pv-audit"
       script        the file to run
       runner        how to run it — defaulted to `uv run --script` because that is how `mise`
@@ -156,6 +185,11 @@ class Member:
       empty_exit    1 or 2: what it does instead of reporting clean — see the shared
                     empty-read test for why both answers are correct for some member
       empty_expects wording its stderr must carry in that case ("" to assert nothing)
+      talos         node-side files, path -> contents, for the one member that reads through the
+                    Talos machine API; `{{NODE}}` in the contents is the node's address, and a
+                    path left out is a file that is not there (a finding, not an error)
+      talos_finding the node-side files for the `finding` case when they differ from `talos`
+                    (a file whose absence IS the finding), else None to reuse `talos`
     """
 
     program: str
@@ -168,6 +202,8 @@ class Member:
     empty_read: dict
     empty_exit: int
     empty_expects: str = ""
+    talos: dict = dataclass_field(default_factory=dict)
+    talos_finding: dict = None
 
 
 MEMBERS = {
@@ -260,6 +296,29 @@ MEMBERS = {
         empty_exit=2,
         empty_expects="no namespaces",
     ),
+    # spegel-verify (#239). The only member that reads the nodes, so the only one with `talos`
+    # fixtures, and the only one whose subject is a file rather than an object: peer image
+    # distribution is silently off when that file is missing, because mirror misses fall back
+    # upstream by design — the shaped-like-a-healthy-system trap ADR-0027 D5 is about.
+    #
+    # Its clean case is the captured cluster (nodes.json + daemonset.json) plus the two node
+    # files as they actually read on a configured node. Its finding case drops hosts.toml — the
+    # exact 2026-11-13 state, when Talos's CRI config controller pruned the directory and every
+    # pull went over the WAN — which is why this member also carries `talos_finding`: for it the
+    # missing file IS the finding, and no fixture set on the cluster side can express that.
+    "spegel": Member(
+        program="spegel-verify",
+        script=os.path.join(REPO, "scripts", "spegel-verify.py"),
+        primary="nodes",
+        clean=fixtures_for("nodes", "daemonset"),
+        finding=fixtures_for("nodes", "daemonset"),
+        finding_name="home-cp-0",
+        empty_read={"nodes": [], "daemonset": library("daemonset")["items"]},
+        empty_exit=2,
+        empty_expects="no nodes",
+        talos=SPEGEL_NODE_FILES,
+        talos_finding={SPEGEL_CRI: SPEGEL_NODE_FILES[SPEGEL_CRI]},
+    ),
 }
 
 
@@ -268,8 +327,8 @@ class AuditCase(unittest.TestCase):
 
     maxDiff = None
 
-    def run_audit(self, member: Member, fixtures: dict, fail: tuple[str, ...] = ()):
-        """Run one audit with a stubbed kubectl. Returns the CompletedProcess.
+    def run_audit(self, member: Member, fixtures: dict, fail: tuple[str, ...] = (), talos: dict = None):
+        """Run one audit with a stubbed kubectl (and talosctl). Returns the CompletedProcess.
 
         Takes the member rather than its name so a caller cannot run one audit against
         another's fixtures — the two travel together everywhere else.
@@ -277,25 +336,44 @@ class AuditCase(unittest.TestCase):
         `fixtures` maps a resource name to a list of objects; only the resources a case
         actually provides get written, so an audit reaching for anything else fails
         through the stub rather than silently reading a default.
+
+        `talos` overrides `member.talos` for a case that needs different node-side files;
+        pass `{}` for "these files are not on the node", which is the finding this member
+        exists for. `{{NODE}}` in the contents is replaced by the stub with the `-n` address.
         """
         tmp = tempfile.mkdtemp(prefix="audit-test-")
         self.addCleanup(shutil.rmtree, tmp, True)
 
         bindir = os.path.join(tmp, "bin")
         fixture_dir = os.path.join(tmp, "fixtures")
+        talos_dir = os.path.join(tmp, "talos-files")
         os.makedirs(bindir)
         os.makedirs(fixture_dir)
+        os.makedirs(talos_dir)
         kubectl = os.path.join(bindir, "kubectl")
         shutil.copyfile(STUB, kubectl)
         os.chmod(kubectl, 0o755)
+        # Installed for every member, not just the one that uses it: a member reaching for
+        # the machine API without declaring a fixture should fail loudly through the stub,
+        # never fall through to a real talosctl and a real node.
+        talosctl = os.path.join(bindir, "talosctl")
+        shutil.copyfile(TALOS_STUB, talosctl)
+        os.chmod(talosctl, 0o755)
 
         for resource, objects in fixtures.items():
             with open(os.path.join(fixture_dir, f"{resource}.json"), "w", encoding="utf-8") as fh:
                 json.dump({"apiVersion": "v1", "kind": "List", "items": objects}, fh)
 
+        for path, contents in (member.talos if talos is None else talos).items():
+            name = path.strip("/").replace("/", "__")
+            with open(os.path.join(talos_dir, name), "w", encoding="utf-8") as fh:
+                fh.write(contents)
+
         env = dict(os.environ)
         env["PATH"] = bindir + os.pathsep + env["PATH"]
         env["STUB_FIXTURES"] = fixture_dir
+        env["STUB_FILES"] = talos_dir
+        # One switch for both stubs: a resource name (kubectl) or a node address (talosctl).
         env["STUB_FAIL"] = ",".join(fail)
         # How the member is meant to be run: `uv run --script` for the Python ones (their PEP
         # 723 headers are what provision them), bash for the shell one. Using the declared
@@ -336,7 +414,7 @@ class SharedContract:
         self.assertTrue(proc.stdout.startswith(f"{self.member.program}: OK"), proc.stdout)
 
     def test_a_finding_exits_one_names_its_object_and_keeps_stdout_clean(self):
-        proc = self.run_audit(self.member, self.member.finding)
+        proc = self.run_audit(self.member, self.member.finding, talos=self.member.talos_finding)
 
         # 1, not 2: the whole point of the split is that "found something" and "could not
         # look" are different answers, and this is the half that says it found something.
@@ -500,6 +578,152 @@ class VaAuditContract(SharedContract, AuditCase):
 
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("va-audit: OK", proc.stdout)
+
+class SpegelVerifyContract(SharedContract, AuditCase):
+    member = MEMBERS["spegel"]
+
+    def test_ok_line_names_every_node_and_both_halves(self):
+        """The line has to say what was verified, because that is the whole output.
+
+        Derived from the fixture rather than hardcoded: the node set is a fact about the
+        cluster (three today), and pinning a literal would fail on the day a node is added —
+        a false alarm about the check rather than about the cluster.
+        """
+        addresses = [
+            a["address"] for n in library("nodes")["items"] for a in n["status"]["addresses"] if a["type"] == "InternalIP"
+        ]
+
+        proc = self.run_audit(self.member, self.member.clean)
+
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(len(proc.stdout.splitlines()), 1, proc.stdout)
+        for address in addresses:
+            self.assertIn(address, proc.stdout)
+        self.assertIn("cri.toml keeps unpacked layers", proc.stdout)
+        self.assertIn("spegel/spegel ready", proc.stdout)
+
+    def test_a_missing_mirror_config_is_a_finding_that_says_how_to_recover(self):
+        """The 2026-11-13 state, and the minimum a reader needs to undo it.
+
+        Two things are pinned beyond the shared contract: that the finding names the file and
+        the node (a bare "not configured" would not tell a reader where to look), and that
+        the recovery is printed — recreating the pods re-runs the init container, which is the
+        one action that restores the file until the native mirror config owns it.
+        """
+        proc = self.run_audit(self.member, self.member.clean, talos=self.member.talos_finding)
+
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        self.assertEqual(proc.stdout, "", "a finding must not leak onto stdout")
+        self.assertIn(SPEGEL_HOSTS, proc.stderr)
+        self.assertIn("home-cp-0:", proc.stderr)
+        self.assertIn("rollout restart ds/spegel", proc.stderr)
+        self.assertIn("do not hand-write the file", proc.stderr)
+
+    def test_an_endpoint_naming_a_peer_is_not_a_clean_node(self):
+        """The leg a bare "does the file exist" check would miss.
+
+        A hosts.toml naming another node's address is as wrong as none at all: the pull leaves
+        this node and, if that peer is down, falls back to the WAN — the exact silent
+        degradation, with a file in place to make it look configured.
+        """
+        peer = {SPEGEL_HOSTS: "[host.'http://192.168.9.99:30020']\ncapabilities = ['pull', 'resolve']\n"}
+
+        proc = self.run_audit(self.member, self.member.clean, talos={**self.member.talos, **peer})
+
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        self.assertIn("does not name http://", proc.stderr)
+
+    def test_losing_the_unpacked_layer_flip_is_a_finding(self):
+        """ADR-0027 C1's precondition, which reads as a healthy mirror until Spegel is restarted.
+
+        With `discard_unpacked_layers = true` the mirror config is fine and the DaemonSet is
+        ready — Spegel simply cannot serve what the node no longer keeps, so containment
+        depends on noticing the flip rather than on any pull failing.
+        """
+        flipped = {
+            SPEGEL_HOSTS: self.member.talos[SPEGEL_HOSTS],
+            SPEGEL_CRI: self.member.talos[SPEGEL_CRI].replace(
+                "discard_unpacked_layers = false", "discard_unpacked_layers = true"
+            ),
+        }
+
+        proc = self.run_audit(self.member, self.member.clean, talos=flipped)
+
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        self.assertIn("discard_unpacked_layers", proc.stderr)
+        self.assertIn("false", proc.stderr)
+
+    def test_a_config_path_pointing_somewhere_else_is_a_finding(self):
+        """The assertion above is only meaningful if containerd reads that directory.
+
+        If config_path moves (a Talos default change, a customization edit), the file check
+        would go on passing over a path nothing consults — the shape of a check that reports
+        clean about the wrong object.
+        """
+        moved = {
+            SPEGEL_HOSTS: self.member.talos[SPEGEL_HOSTS],
+            SPEGEL_CRI: self.member.talos[SPEGEL_CRI].replace(
+                "config_path = '/etc/cri/conf.d/hosts'", "config_path = '/etc/containerd/certs.d'"
+            ),
+        }
+
+        proc = self.run_audit(self.member, self.member.clean, talos=moved)
+
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        self.assertIn("config_path", proc.stderr)
+
+    def test_a_daemonset_that_is_not_ready_is_a_finding(self):
+        """The other half of "peer distribution works": the pod behind the NodePort.
+
+        Configured nodes with a Spegel pod missing from one of them fall back to the WAN just
+        as quietly as an unconfigured node — which is why the two live in one check.
+        """
+        daemonsets = json.loads(json.dumps(library("daemonset")["items"]))
+        daemonsets[0]["status"]["numberReady"] = 2
+
+        proc = self.run_audit(self.member, {"nodes": library("nodes")["items"], "daemonset": daemonsets})
+
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        self.assertIn("2/3 ready", proc.stderr)
+
+    def test_a_missing_daemonset_is_a_finding_not_a_broken_read(self):
+        """Declared in infrastructure/spegel/, so absent from the API is drift (ADR-0016).
+
+        The shared empty-read rule ("never report clean over nothing") pushes the other way,
+        and this is where the two meet: an API that answers, in a namespace that exists, with
+        no Spegel DaemonSet is reporting a removal — not a read that failed.
+        """
+        proc = self.run_audit(self.member, {"nodes": library("nodes")["items"], "daemonset": []})
+
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        self.assertIn("no such DaemonSet", proc.stderr)
+
+    def test_an_unreachable_node_is_exit_2_not_a_finding(self):
+        """The distinction this member's whole contract turns on.
+
+        A node the machine API cannot reach has NOT been observed to be unconfigured — those
+        are different answers, and folding them together is exactly the regression the
+        family's three codes were split to prevent (see audit_common.py). The run is not
+        wasted: whatever the readable nodes said is printed before the exit code.
+        """
+        proc = self.run_audit(self.member, self.member.clean, fail=("192.168.9.11",))
+
+        self.assertEqual(proc.returncode, 2, proc.stdout)
+        self.assertEqual(proc.stdout, "", "could-not-look must never print OK")
+        self.assertIn("cannot read", proc.stderr)
+        self.assertIn("192.168.9.11", proc.stderr)
+
+    def test_a_node_without_an_internal_ip_is_exit_2(self):
+        """An unaddressable node cannot be verified, and must not be skipped into a green run."""
+        nodes = json.loads(json.dumps(library("nodes")["items"]))
+        nodes[0]["status"]["addresses"] = [a for a in nodes[0]["status"]["addresses"] if a["type"] != "InternalIP"]
+
+        proc = self.run_audit(self.member, {"nodes": nodes, "daemonset": library("daemonset")["items"]})
+
+        self.assertEqual(proc.returncode, 2, proc.stdout)
+        self.assertEqual(proc.stdout, "")
+        self.assertIn("no InternalIP", proc.stderr)
+
 
 class StubContract(AuditCase):
     """The test double's own contract, because every other test's honesty rests on it.

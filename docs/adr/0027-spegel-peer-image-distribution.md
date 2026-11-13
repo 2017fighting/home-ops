@@ -222,11 +222,18 @@ predates Spegel's deploy, so this interaction had never been exercised).
 
 What happens, in order: Talos regenerates `/etc/cri/conf.d/cri.toml` and restarts containerd → Spegel's
 event stream to containerd dies (`error reading from server: EOF`, `exit with error: event channel closed`)
-→ Spegel exits, and **its exit path removes the mirror configuration it wrote** → the kubelet restarts the
-container, but **init containers do not re-run on a container restart**, and the init container is what
-writes `/etc/cri/conf.d/hosts` (`main.go`, `containerd.AddMirrorConfiguration`). Result: the hosts directory
-is empty on every node, containerd has no mirror to ask, and every pull goes to the WAN with **zero** mirror
-traffic. D5's silent-fallback shape, but instant rather than drift.
+→ Spegel exits → the kubelet restarts the container, but **init containers do not re-run on a container
+restart**, and the init container is what writes `/etc/cri/conf.d/hosts` (`main.go`,
+`containerd.AddMirrorConfiguration`). Result: the hosts directory is empty on every node, containerd has no
+mirror to ask, and every pull goes to the WAN with **zero** mirror traffic. D5's silent-fallback shape, but
+instant rather than drift.
+
+**CORRECTED (2026-11-13, addendum 3): the cause recorded here was wrong.** This addendum originally read
+"Spegel exits, and **its exit path removes the mirror configuration it wrote**". Spegel has no such path —
+nothing in it deletes the file, and its `registry` container does not even mount that directory. The
+directory was emptied by **Talos's own CRI config controller**, before Spegel noticed anything; see
+addendum 3 for the code, the decision, and why the difference changes the fix. The ordering above is the
+consequence, not the cause.
 
 Only the pre-existing 7-day staleness rule would have noticed, and only a week later. What did notice,
 immediately: the ADR-0029 measurement (8-15 s pulls, `spegel_mirror_requests_total` absent,
@@ -244,7 +251,73 @@ gate, alert on the missing file, or get Spegel to re-add it when its main contai
 - **Every `tf-apply` that touches the CRI config, and every node upgrade, hits this.** Treat "read
   `hosts.toml` on one node" as part of the post-apply check, not as optional triage; the alternative is a
   cluster that quietly pays the WAN until someone reads a dashboard a week later.
-- **Do not "fix" it by writing the file by hand.** The init container owns that directory (the standing
-  rule); the fix is to recreate the pods so it runs.
+- **Do not "fix" it by writing the file by hand.** Whoever owns that directory — the init container today,
+  Talos once the native mirror lands (addendum 3) — hand-writing over it is the documented way to lose it;
+  the fix is to make the owner rewrite it.
 - **Do not read a healthy DaemonSet as a healthy mirror.** `3/3 Running` was true throughout the outage:
   the registry container serves fine, it just has nothing configured for containerd to ask.
+
+## Addendum (2026-11-13): the cause is Talos's CRI config controller — a native mirror and a gate (#239)
+
+Triggered by the correction above: the second addendum's causal story did not survive contact with Spegel's
+source, so the fix could not be chosen from it. What the code says, both sides:
+
+- **Spegel never removes it.** `containerd.CleanupMirrorConfiguration` has exactly one caller
+  (`pkg/cleanup/cleanup.go:23`), reached only from the `cleanup` subcommand, which the chart runs **only** as
+the `post-delete` Helm hook (`charts/spegel/templates/post-delete-hook.yaml`) — uninstall, never upgrade or
+pod restart. The long-running `registry` command has no cleanup, no signal handler and no cleanup on "event
+channel closed" (`main.go:161` is the only `AddMirrorConfiguration` call, in `configuration`); and its
+container does not even mount the directory (upstream spegel#66 chose that on purpose). Removal on shutdown
+was considered and declined upstream (spegel#67, #767).
+- **Talos deletes it, every apply.** `files.CRIConfigController.syncHosts()` (v1.14.5,
+  `internal/app/machined/pkg/controllers/files/cri_config.go`) writes the directories that
+  `containerd.GenerateHosts()` derives from `machine.registries`, then removes any *file* in them it did not
+  write and `RemoveAll`s any *directory* under `/etc/cri/conf.d/hosts` it did not produce. With no registry
+  mirrors in the machine config, that set is empty — so Spegel's `_default/` and its `_backup/` both go. The
+  trigger is any `apply-config`: COSI bumps the resource version even when the content is identical, so a
+  `tf-apply` that changes nothing about the CRI config still empties the directory. The prune is **not new
+  in 1.14** — v1.13.5 has the identical logic in `cri_registry_config.go` — so a Talos downgrade is not an
+  escape; what 1.14 changed is the storage backing (talos#13558: `/etc` became a tmpfs-backed overlay),
+  which is also why the tree is gone after a reboot. The init container covers the reboot case, which is
+  why only the apply path was ever noticed.)
+- **The two mechanisms are mutually destructive.** Spegel's `clearConfig` deletes everything in that path
+  except `_backup`, Talos's controller deletes everything it did not generate. Whichever ran last won, and
+  for one round the answer was "neither". This supersedes D2's "the init container owns that directory":
+  Spegel never owned it, and could not have kept it.
+
+**D6 — the mirror config moves to Talos's machine config.** A `RegistryMirrorConfig` document with
+`name: "*"` (→ `_default`) and one endpoint, `http://<node ip>:30020`, rendered per node by Terraform (the
+`cp_configs` map is already `for_each`); `skipFallback` unset, so the registry itself stays the fallback and
+a peer miss behaves exactly as before; and `spegel.containerdMirrorAdd: false`, so the init container never
+runs and can never `clearConfig` over Talos's directory. The node IP rather than `localhost` is upstream's own
+requirement (`spegel.dev/docs/usage/node-configuration/`: "The mirror host has to be the node ip and not
+`localhost` or `127.0.0.1`"), and it is the shape already measured here (261 ms, peer-served from cp-1's
+Spegel). Two accepted differences from Spegel's template: Talos emits no `dial_timeout = '200ms'` (it
+hardcodes `capabilities = [pull, resolve]` and nothing else — a closed local port refuses immediately, so
+that budget only matters if the address blackholes), and `trafficDistribution: PreferSameNode` (D4) still
+carries the "prefer the local pod" intent that the endpoint alone does not express.
+
+The alternative considered and rejected: override the CRI plugin's `config_path` to a directory outside
+`/etc` (a `/var` path survives reboots, and a later `.part` wins the merge). It fixes persistence but not
+ownership — Talos would still write and prune its own tree beside ours, and the file we depend on would be
+written by nobody, which is the shape that failed here in the first place. D6 makes the writer the deleter.
+
+**D7 — and a gate, because the failure is silent either way.** `mise run spegel-verify`
+(`scripts/spegel-verify.py`), the last step of `mise run tf-apply`: per node, through `talosctl`, the
+`_default/hosts.toml` has to exist and name **that node's** endpoint (a file naming a peer is as wrong as
+none), and `cri.toml` has to keep `discard_unpacked_layers = false` and `config_path = /etc/cri/conf.d/hosts`
+— the second is what makes the first mean anything, since containerd could be reading a different directory
+entirely. Cluster-side, the DaemonSet has to be `numberReady == desiredNumberScheduled`: a configured node
+with no Spegel pod behind the NodePort falls back to the WAN just as quietly. It answers in the audit
+family's 0/1/2 contract (`scripts/audit_common.py`) and is **report-only**: once Talos owns the file,
+restarting Spegel cannot restore it, so there is nothing to auto-remedy — the message says what to check, and
+exit 1 is what a half-applied cluster gets.
+
+What this still does not cover, deliberately: **a `talosctl upgrade` restarts containerd with no terraform
+apply involved**, so the gate never sees it. The standalone `mise run spegel-verify` is that half (run it
+after an upgrade), and D5's 7-day rule stays the backstop for the case nobody ran anything. The two halves
+land as two changes on purpose — the gate first, so the switch is observed by something already trusted.
+
+Upstream: Talos's own Spegel guide prescribes `containerdRegistryConfigPath: /etc/cri/conf.d/hosts` and never
+mentions that its controller prunes that directory, and no Talos or Spegel issue reports the interaction;
+the docs gap is filed as `siderolabs/docs#938` — the cheap fix for everyone else in this position.

@@ -180,3 +180,25 @@ broken, by any CRI restart.
 - **Deleting `registry-credentials.sops.yaml` is not the off switch.** `mise run tf-apply` dies naming the
   file, which is intended. Turning the credential off means deleting the `RegistryAuthConfig` documents
   from `terraform/control-plane.yaml.tpl` and applying — a decision, with this ADR to update.
+
+## Addendum (2026-11-13, after #240 merged): what actually restarts containerd — and what therefore hits #239
+
+`config_patches` is state, and what it stores is the patch **text**: editing a comment in
+`terraform/control-plane.yaml.tpl` makes `terraform plan` report the three
+`talos_machine_configuration_apply` resources as in-place updates. That is not drift and not a reason to
+panic-apply — it is the patch string being compared verbatim. This ADR's own comment rewording did exactly
+that after the merge.
+
+Applying it costs nothing observable, because Talos merges the patch into a config whose parsed value did not
+change: **no node is reconfigured and containerd is not restarted** (verified: after converging that
+comment-only diff, `/etc/cri/conf.d/hosts/_default/hosts.toml` was still present on all three nodes and the
+Spegel pods still showed `RESTARTS 0`).
+
+The trigger for [#239](https://github.com/2017fighting/home-ops/issues/239) is therefore an **effective**
+machine-config change — these `RegistryAuthConfig` documents themselves, the `20-customization.part` flip,
+`machine.install.image`, a node label. Then `cri.toml` is regenerated, containerd restarts, Spegel exits and
+removes the mirror configuration, and the DaemonSet pods have to be recreated. Both halves were observed on
+2026-11-13: the credential apply hit it, the comment-only apply did not.
+
+The practical rule: **after an apply that changes the machine config for real, run the #239 recovery step and
+read one node's `hosts.toml`; after a comment-only apply, expect a clean plan and touch nothing.**

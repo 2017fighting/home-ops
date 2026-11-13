@@ -22,10 +22,18 @@ kubectl get pv -o json
 kubectl get statefulset -A -o json
 kubectl get volumeattachment -o json
 kubectl get ns -o json
+kubectl get nodes -o json
+kubectl -n spegel get daemonset -o json
 ```
 
+The last two were added with `spegel-verify.py` (#239), which is also the one member that reads
+files **on the nodes** — through `talosctl`, not the cluster API — so its node-side fixtures are
+not here: `SPEGEL_NODE_FILES` in the test file holds them inline, because they are a few lines of
+TOML whose only real content is the `{{NODE}}` placeholder the `talosctl` stub substitutes.
+
 Each object is verbatim except `metadata.managedFields`, which is dropped — it is several
-KB per object, changes on every write, and no audit reads it. Nothing else is altered.
+KB per object, changes on every write, and no audit reads it. The three files below that say
+**trimmed** are the exception, and each names the fields it kept.
 
 ## What is in them, and why exactly these
 
@@ -68,6 +76,17 @@ per-object. It is also internally consistent on purpose: every `volumeattachment
   ADR-0023 is that case: `hapi-hub` was dropped from this file in the same commit that removed
   its App Registry row, so the capture follows the retirement rather than the pre-retirement
   cluster (the namespace itself was deleted by hand, the registry's prune being disarmed).
+- `nodes.json` (3) and `daemonset.json` (1) — the cluster as `spegel-verify.py` sees it, so its
+  clean case is a real node set and a real Spegel DaemonSet status. **Trimmed**, like
+  `statefulset.json` and for the same reason: the captures are 92 KB and 12 KB of taints,
+  conditions, capacity and pod templates, and the audit reads `metadata.name`,
+  `status.addresses[]` (nodes) and `status.{desiredNumberScheduled,numberReady}` (the DaemonSet) —
+  nothing else.
+
+  The finding that member exists for is not in these files at all: it is the *absence* of
+  `/etc/cri/conf.d/hosts/_default/hosts.toml` on the nodes, which `scripts/tests/talosctl-stub.py`
+  expresses by simply not having the fixture — the shape the real `talosctl read` produces for a
+  file Talos has pruned (ADR-0027 addendum 3).
 
 ## Constructed inputs, as opposed to captures
 

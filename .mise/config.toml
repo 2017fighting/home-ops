@@ -123,6 +123,29 @@ run = "uv run --script scripts/va-audit.py"
 description = "Report PersistentVolumeClaims nothing accounts for (#85)"
 run = "uv run --script scripts/pvc-audit.py"
 
+[tasks.spegel-verify]
+# Assert that peer image distribution is wired up on every node (#239) — the audit family's
+# node-side sibling, and the last step of `mise run tf-apply`.
+#
+# The failure it exists for is silent by construction: /etc/cri/conf.d/hosts is emptied by
+# Talos's CRI config controller on every machine-config apply (anything it did not generate from
+# machine.registries is RemoveAll'd), and a mirror miss falls back upstream by design — so the
+# cluster keeps pulling every image and merely pays the WAN for them. It happened on 2026-11-13:
+# 8-15s pulls instead of 261ms, DaemonSet 3/3 ready throughout (ADR-0027's second addendum,
+# corrected; the cause is addendum 3).
+#
+# Reads the NODES through talosctl, not the cluster: the init container mounts that directory and
+# the long-running registry container deliberately does not (upstream spegel#66), so no pod can
+# answer the question and a VMRule would need a new DaemonSet to ask it.
+#
+# Run it by hand after a `talosctl upgrade` too, which restarts containerd with no terraform
+# apply involved at all.
+#
+# Not in validate.sh — it needs the live cluster. Its CLI contract (0/1/2, which stream carries
+# what) is in scripts/tests/test_audits.py, which is.
+description = "Assert the containerd mirror config + Spegel readiness on every node (#239)"
+run = "uv run --script scripts/spegel-verify.py"
+
 [tasks.audit-test]
 # The audits' CLI contracts (exit codes, the single OK line, what a finding says),
 # against a stubbed kubectl — so they run offline and also ride scripts/validate.sh.
@@ -302,6 +325,16 @@ esac
 # record of the previous state's successor. Never fatal: the apply already
 # succeeded, and the authority is the live object, not this copy.
 mise run tf-snapshot || echo "tf-apply: WARNING snapshot failed (apply succeeded)" >&2
+
+# A Talos apply regenerates cri.toml and restarts containerd — and, less obviously, empties
+# /etc/cri/conf.d/hosts of everything its CRI config controller did not generate itself
+# (#239, ADR-0027 addendum 3). That is where Spegel's mirror config lives, and nothing fails
+# when it goes: mirror misses fall back to the WAN by design, so the only symptom is slower
+# pulls on a DaemonSet that still reads 3/3. Assert it rather than assume it, and fail loudly.
+# Last on purpose: the warning is the final thing on screen when an apply half-worked.
+#
+# The "no changes" path above exits before this — nothing was applied, so nothing to re-check.
+mise run spegel-verify || die "mirror config missing on at least one node (see above) — every pull there goes over the WAN until it is restored"
 """
 
 [tasks.tf-cloudflare-apply]
