@@ -479,6 +479,47 @@ except yaml.YAMLError as e:
     die(AUTHELIA_CONFIG, e)
 bypass_domains: set[str] = set()
 ac_rules = (authelia_cfg.get("access_control") or {}).get("rules") or []
+
+# Every OIDC client_secret digest must decode under go-crypt's ALPHABET — crypt(3)
+# style (A-Za-z0-9 plus . and /), NOT standard base64 (+ and /). A hand-minted
+# digest with '+' crashed the new authelia replica at config load ("salt value
+# that can't be decoded: illegal base64 data at input byte 6") while the old
+# replica kept serving a config without the client — surfacing as invalid_client
+# at the app, 15 minutes late (2026-11-13, homarr first login). Generate with the
+# recipe in this file's header comment, never by hand.
+_PBKDF2_CRYPT_ALPHABET = set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789./")
+for _client in ((authelia_cfg.get("identity_providers") or {}).get("oidc") or {}).get("clients") or []:
+    _secret = str(_client.get("client_secret") or "")
+    _parts = _secret.split("$")
+    _cid = _client.get("client_id")
+    if not _secret.startswith("$pbkdf2-"):
+        fail("edge", f"authelia oidc client {_cid}: client_secret is not a $pbkdf2-$ digest")
+        continue
+    if (
+        len(_parts) != 5
+        or _parts[1] != "pbkdf2-sha512"
+        or not _parts[2].isdigit()
+        or not _parts[3]
+        or not _parts[4]
+    ):
+        fail("edge", f"authelia oidc client {_cid}: digest {_secret[:40]}… is not $pbkdf2-sha512$<iter>$<salt>$<key>")
+        continue
+    for _label, _part, _nbytes in (("salt", _parts[3], 16), ("key", _parts[4], 64)):
+        _chars = len(_part) * 6 // 8  # raw (unpadded) base64: 4 chars per 3 bytes
+        if set(_part) - _PBKDF2_CRYPT_ALPHABET:
+            fail(
+                "edge",
+                f"authelia oidc client {_cid}: digest {_label} has characters outside the "
+                f"crypt(3) base64 alphabet (A-Za-z0-9./ — go-crypt, NOT standard +/); "
+                f"authelia will crashloop on this config. Regenerate with the header recipe",
+            )
+        elif _chars != _nbytes:
+            fail(
+                "edge",
+                f"authelia oidc client {_cid}: digest {_label} is {len(_part)} chars "
+                f"({_chars}B decoded), expected the {_nbytes}B encoding — regenerate",
+            )
+
 for rule in ac_rules:
     if rule.get("policy") != "bypass" or rule.get("networks"):
         continue  # a network-scoped bypass is the LAN carve-out, not an app gate

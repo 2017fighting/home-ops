@@ -239,6 +239,14 @@ data:
     #      → outputs the $pbkdf2-sha512$... hash for the config
     #   3. The plaintext secret (only shown at step 2 output) goes into
     #      each app's own deployment secret, NOT this file.
+    #   4. Read the app's guide BEFORE writing the client block:
+    #        https://www.authelia.com/integration/openid-connect/clients/<app>/
+    #      It pins per-app requirements the generator knows nothing about (alg
+    #      settings, FORCE_USERINFO escape hatches). No local authelia binary?
+    #      Run step 2 through docker: `docker run --rm authelia/authelia:latest
+    #      authelia crypto hash generate pbkdf2 …` — never mint the digest by
+    #      hand: go-crypt's alphabet is crypt(3) (./), not base64 (+/), and a
+    #      '+' crashes authelia at config load (lint check 4b catches it).
     identity_providers:
       oidc:
         # hmac_secret supplied via AUTHELIA_IDENTITY_PROVIDERS_OIDC_HMAC_SECRET

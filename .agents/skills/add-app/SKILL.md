@@ -31,6 +31,7 @@ Ask the user (AskUserQuestion) for anything not already given:
 6. **Database** — CNPG postgres? Then FOUR pieces, none of them app-local: (a) a `Database` CR in `infrastructure/database/cnpg-cluster/` (see the moviepilot/openlist migration memories); (b) a `role-password-<app>.sops.yaml` in the same dir — type `kubernetes.io/basic-auth`, `stringData: username/password`, label `cnpg.io/reload: "true"`, plus the three reflector annotations with `reflection-auto-namespaces: "^<app>$"` (CONTEXT.md "Role-Password Mirror"); (c) registry deps `infra-database-cluster` AND `reflector`; (d) a role row in `spec.managed.roles` in `infrastructure/database/cnpg-cluster/cluster.yaml` (`name: <app>`, `login: true`, `passwordSecret.name: <app>-role-password`) — the Database CR does NOT create its owner role; cnpg creates/syncs it from that row (hot-applied, no pod restart). Omitting (d) fails the Database CR with `role "<app>" does not exist` (multica first deploy). The DB password NEVER goes into `<app>-secret.sops.yaml` — the app reads the mirror via env `secretKeyRef` (name `<app>-role-password`, key `password`; URL-style apps compose `DATABASE_URL` with `$(VAR)` expansion instead).
 7. **Secrets** — which env vars are secret (→ SOPS `<app>-secret.sops.yaml`) vs non-secret (→ `<app>-env` ConfigMap). DB password excluded — see step 6. Get exact env var names from upstream — never guess.
 8. **Dependencies** — other apps/infra this one talks to (qBittorrent, jellyfin, authelia OIDC, redis, …).
+9. **Integration surface** — for every stateful dependency (db/cache/queue), enumerate the app's env schema from upstream source BEFORE recommending where state lives: the schema decides the options. (homarr's `REDIS_DATABASE_INDEX` was what made the cluster's shared valkey viable — a recommendation issued before reading it had to be reversed mid-deploy, 2026-11-13.)
 
 ## Step 2: Create the files
 
@@ -305,6 +306,19 @@ sops --encrypt --in-place apps/<app>/<app>-secret.sops.yaml
 sops -d apps/<app>/<app>-secret.sops.yaml >/dev/null   # round-trip check
 ```
 
+Editing an existing secret — creation rules match by repo-relative path, so
+`sops --set` and encrypting a `/tmp` file both fail with "no matching creation
+rules"; the working shape is decrypt OUT to a temp, then plaintext ON the target
+path, encrypt in place (never leave the plaintext there unencrypted — a failed
+chain once truncated the file to 0 bytes):
+
+```bash
+sops -d apps/<app>/<app>-secret.sops.yaml > /tmp/s.yaml   # edit /tmp/s.yaml
+cp /tmp/s.yaml apps/<app>/<app>-secret.sops.yaml
+sops --encrypt --in-place apps/<app>/<app>-secret.sops.yaml
+sops -d apps/<app>/<app>-secret.sops.yaml >/dev/null      # round-trip
+```
+
 Convention: `metadata.name` is `<app>-secret`; referenced via `envFrom.secretRef.name: <app>-secret`. The `.sops.yaml` suffix is how Flux's `decryption: sops` + `sops-age` key finds it. Never put a cnpg DB password here — that lives in the role-password source + reflector mirror (step 6).
 
 ### Media mount (only for the shared hardlink media dataset)
@@ -340,7 +354,7 @@ Add ONE input row to `spec.inputs` in `clusters/home/app-registry.yaml` (alphabe
 | GPU                             | `gpu-operator`                                    |
 | another app's API               | that app (e.g. `jellyfin`, `qbittorrent-private`) |
 
-`deps` has no completeness check beyond the four lint-enforced links (traefik, gpu-operator, and the Database-CR pair) — a missing media/SSO/app dep reintroduces the apply race the old blocks encoded. (App removal runbook: delete the row, then `flux delete kustomization <app> -n flux-system`, then `kubectl delete ns <app>` — both rendered objects carry the prune-disabled markers, so neither is auto-GC'd. The namespace surviving is exactly why removal needs its own step: skipping it leaves a namespace nothing declares, which is invisible to lint. `mise run ns-audit` reports that class — see ADR-0016.)
+`deps` has no completeness check beyond the four lint-enforced links (traefik, gpu-operator, and the Database-CR pair) — a missing media/SSO/app dep reintroduces the apply race the old blocks encoded. (App removal runbook: delete the row, then `yes | flux delete kustomization <app> -n flux-system` (no TTY without the pipe; there is no `--yes`), then delete the app's PVCs by their LIVE names (`kubectl -n <app> get pvc` — a claim name need not match the persistence key; glance's key was `assets`, the claim was `glance`) plus the retained PVs behind them, then `kubectl delete ns <app>` — both rendered objects carry the prune-disabled markers, so neither is auto-GC'd. The namespace surviving is exactly why removal needs its own step: skipping it leaves a namespace nothing declares, which is invisible to lint. `mise run ns-audit` reports that class — see ADR-0016.)
 
 ## Step 4: Verify
 
@@ -353,11 +367,15 @@ flux build kustomization <app> --path apps/<app>     # if flux CLI available
 sops -d apps/<app>/<app>-secret.sops.yaml >/dev/null # if secrets
 ```
 
-After committing + push, confirm reconciliation:
+After committing + push, confirm reconciliation — for EVERY namespace the commit
+touched, not just the new app: a modified shared app (authelia/traefik/database)
+can CrashLoop under a green Kustomization, and the app behind it then reports
+something misleading (homarr's `invalid_client` was authelia's crashloop,
+2026-11-13):
 
 ```bash
 flux get kustomizations -A | grep <app>
-kubectl -n <app> get pods,httproute
+kubectl -n <ns> get pods,httproute   # once per namespace the commit touched
 ```
 
 Show the user the created files and the registry row, and get confirmation before committing. Commit style: `feat(<app>): deploy`.

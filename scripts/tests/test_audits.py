@@ -543,11 +543,13 @@ class NsAuditContract(SharedContract, AuditCase):
 
         The declared count is deliberately NOT asserted: it moves with the repo's app list,
         so pinning it would make this test fail on the day someone adds an app — a false
-        alarm about the audit. The live count comes from the fixture and is stable.
+        alarm about the audit. The live count is DERIVED from the fixture, so retiring an
+        app (drop it from ns.json, ADR-0023) needs no second edit here: a hardcoded literal
+        was exactly that hidden second edit until 2026-11-13 (glance retirement).
         """
         proc = self.run_audit(self.member, self.member.clean)
 
-        self.assertIn("46 live namespaces, all accounted for", proc.stdout)
+        self.assertIn(f"{len(library('ns')['items'])} live namespaces, all accounted for", proc.stdout)
 
     def test_an_undeclared_namespace_with_contents_needs_a_human(self):
         """One half of the judgement the content count exists for.
