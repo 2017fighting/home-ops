@@ -102,8 +102,7 @@ data:
         # (3) `native` — a human signs in, but the client cannot speak browser auth
         #     (a TV Jellyfin app, the Bitwarden/Immich/Karakeep mobile apps). The
         #     app's own login is the only gate; jellyfin and immich read lldap, so
-        #     the account is still created in one place. Also a deliberately
-        #     public page with nothing to protect — the landing page (glance).
+        #     the account is still created in one place.
         # (4) `machine` — no human at all; the credential is a token in the URL.
         - domain:
             - 'authelia.example.com'

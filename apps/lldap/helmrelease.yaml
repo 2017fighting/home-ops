@@ -94,12 +94,6 @@ spec:
     service:
       main:
         controller: main
-        annotations:
-          glance/name: LLDAP
-          glance/icon: di:lldap
-          glance/url: https://lldap.example.com
-          glance/same-tab: "true"
-          glance/description: Lightweight LDAP user directory.
         ports:
           http:
             port: 17170

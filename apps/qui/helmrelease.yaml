@@ -100,12 +100,6 @@ spec:
     service:
       main:
         controller: main
-        annotations:
-          glance/name: Qui
-          glance/icon: di:qui
-          glance/url: https://qui.example.com
-          glance/same-tab: "true"
-          glance/description: qBittorrent web UI
         ports:
           http:
             port: 7476

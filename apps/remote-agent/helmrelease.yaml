@@ -154,12 +154,6 @@ spec:
     service:
       main:
         controller: main
-        annotations:
-          glance/name: Remote Agent
-          glance/icon: di:github
-          glance/url: https://remote-agent.example.com
-          glance/same-tab: "true"
-          glance/description: Turns labelled GitHub issues into agent Jobs.
         ports:
           http:
             port: 8080

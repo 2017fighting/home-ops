@@ -103,13 +103,6 @@ spec:
         - name: reflector
         - name: smtp-relay # Mail Relay (CONTEXT.md)
         - name: traefik
-    - name: glance
-      path: apps/glance
-      # Public landing page (empty today — a Google search box): nothing to protect,
-      # and the planned multi-account/anonymous portal will live on this hostname.
-      edge: native
-      deps:
-        - name: traefik
     - name: hath
       path: apps/hath
       extraNsLabels:

@@ -175,12 +175,6 @@ spec:
     service:
       main:
         controller: main
-        annotations:
-          glance/name: OmniRoute
-          glance/icon: di:openai
-          glance/url: https://omniroute.example.com
-          glance/same-tab: "true"
-          glance/description: AI gateway — one endpoint, many providers.
         ports:
           http:
             port: 20128 # dashboard + /v1 API (the Next server)

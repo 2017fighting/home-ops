@@ -247,12 +247,6 @@ spec:
     service:
       main:
         controller: main
-        annotations:
-          glance/name: Paperclip
-          glance/icon: di:paperclip
-          glance/url: https://paperclip.example.com
-          glance/same-tab: "true"
-          glance/description: Agent-team orchestration — goals, budgets, org chart.
         ports:
           http:
             port: 3100

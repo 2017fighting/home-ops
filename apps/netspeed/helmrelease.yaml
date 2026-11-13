@@ -112,15 +112,6 @@ spec:
     service:
       main:
         controller: main
-        annotations:
-          # Hidden like speedtest: these cards link to the app URL, and opening a
-          # bare download endpoint in a browser silently starts pulling 1 GB.
-          glance/name: NetSpeed
-          glance/icon: di:speedometer
-          glance/url: https://netspeed.example.com
-          glance/same-tab: "true"
-          glance/description: Raw LAN download stream
-          glance/hide: "true"
         ports:
           http:
             port: 8080

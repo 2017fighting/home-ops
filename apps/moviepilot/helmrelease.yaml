@@ -102,12 +102,6 @@ spec:
     service:
       main:
         controller: main
-        annotations:
-          glance/name: MoviePilot
-          glance/icon: di:moviepilot
-          glance/url: https://moviepilot.example.com
-          glance/same-tab: "true"
-          glance/description: Media management.
         ports:
           http:
             port: 3000

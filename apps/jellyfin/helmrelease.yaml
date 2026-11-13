@@ -103,12 +103,6 @@ spec:
     service:
       main:
         controller: main
-        annotations:
-          glance/name: Jellyfin
-          glance/icon: di:jellyfin
-          glance/url: https://jellyfin.example.com
-          glance/same-tab: "true"
-          glance/description: Personal Media Server
         ports:
           http:
             port: 8096

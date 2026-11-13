@@ -164,12 +164,6 @@ spec:
     service:
       main:
         controller: main
-        annotations:
-          glance/name: Immich
-          glance/icon: di:immich
-          glance/url: https://immich.example.com
-          glance/same-tab: "true"
-          glance/description: Image & Video Management
         ports:
           http:
             port: 2283

@@ -153,12 +153,6 @@ spec:
     service:
       main:
         controller: main
-        annotations:
-          glance/name: JavDB RSS
-          glance/icon: di:rss
-          glance/url: https://javdb-rss.example.com
-          glance/same-tab: "true"
-          glance/description: JavDB App subscriptions as RSS
         ports:
           http:
             port: 8080

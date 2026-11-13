@@ -196,12 +196,6 @@ spec:
     service:
       main:
         controller: main
-        annotations:
-          glance/name: Oh My MDC
-          glance/icon: di:sonarr
-          glance/url: https://mdc.example.com
-          glance/same-tab: "true"
-          glance/description: JavDB watchlist → qBittorrent → Jellyfin, scraped and filed.
         ports:
           http:
             port: 8080

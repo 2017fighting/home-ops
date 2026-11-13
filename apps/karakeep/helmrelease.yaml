@@ -108,11 +108,6 @@ spec:
     service:
       main:
         controller: main
-        annotations:
-          glance/name: Karakeep
-          glance/url: https://karakeep.example.com
-          glance/same-tab: "true"
-          glance/description: Bookmarks & read-it-later.
         ports:
           http:
             port: 3000
