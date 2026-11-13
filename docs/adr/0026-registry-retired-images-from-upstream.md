@@ -1,6 +1,8 @@
 # The LAN registry is retired: images come from upstream, and the claim that justified it was never measured
 
-Status: **Proposed (2026-11-12).** On acceptance this supersedes
+Status: **Accepted (2026-11-13) and implemented in full.** The measurement gate passed on every row
+and the `cp-2` reboot proved the boot path; see "The measurement gate". Proposed 2026-11-12. On
+acceptance this supersedes
 [ADR-0022](0022-truenas-apps-declared-in-repo.md): that ADR's decision ("the registry app is declared in
 this repo and applied over the TrueNAS API") does not turn out to have been wrong, it stops having a
 subject, because there will be no registry app to declare. ADR-0006's footnote ("mirrored names must be
@@ -157,7 +159,7 @@ throughput, and what it says is "about 14 MB/s on the proxied path, from the wor
 | pinned set: installer, iscsi schematic | `factory.talos.dev/installer/c9078f94…:v1.14.5` (147 MB) | 18.4 s | 18.7 s | 12.5 s | upstream |
 | pinned set: installer, nvidia schematic | `factory.talos.dev/installer/4ba64c42…:v1.14.5` (632 MB) | 44.0 s | 41.3 s | 36.2 s | upstream |
 | whole set, cold | 10 images, ≈960 MB | 118.8 s | 124.9 s | 113.6 s | — |
-| **the boot path** | `pause:3.10.2`, `etcd`, `kubelet` after the config flip | — | — | **waits on #224** (reboot) | — |
+| **the boot path** | `cp-2`, rebooted 2026-11-13 after the flip: etcd `Running/OK` at +19s, kubelet `Running/OK` at +25s, node `Ready`; post-reboot DaemonSet pulls were all upstream (`docker.io/timberio/vector`, `ghcr.io/truenas/truenas-csi`, `quay.io/k8tz/k8tz`), and **no node pulled from the registry that day** (per-node `image list` CREATED audit) | — | — | — | upstream |
 
 Read together: **no node failed, so the abort rule did not fire.** `registry.k8s.io/pause` and `etcd` both
 came down from upstream on all three nodes, `cp-2` among them — the node the old claim said had no WAN.
@@ -177,11 +179,14 @@ mirror, the mirror answers 404, containerd falls through to `registry.k8s.io`. W
 answered anyway" is the digest — the index the nodes stored is byte-identical to the upstream one
 (`pause:3.9` → `sha256:7031c1b2…`, `etcd:v3.7.2` → `sha256:7c6c2398…`).
 
-**The one row the mirror really does own is the tag that boots.** `pause:3.10.2` is the sandbox image in
-use, it is already resident (and `pinned`) on all three nodes — so it cannot be measured cold without
-evicting a live system image — and it is exactly the tag the mirror hosts. Its upstream pull is therefore
-**not** proven by this table; it is proven by the #224 reboot, with the mirror entry deleted. That is the
-honest half of this measurement, and the reason C2 is still a gated step rather than a formality.
+**The one row the mirror really does own is the tag that boots — resolved 2026-11-13.** `pause:3.10.2`
+was already resident (and `pinned`) on all three nodes, so it could not be measured cold without
+evicting a live system image. What the flip-day check proved instead, with the mirror entry deleted from
+all three machine configs: the upstream-named `registry.k8s.io/pause:3.10.2` ref pulls clean on every
+node, and the resident copy's digest (`sha256:f548e0e8…`) is byte-identical to the index upstream serves
+today — so the boot sandbox resolves to the same bytes whether the node has it cached or must fetch it.
+A mirror-era `harbor.example.com:8443/pause:3.10.2` ref lingers in the content stores as residue; it is
+unreferenced by any config and harmless.
 
 **Admission was not suspended, and did not need to be.** The protocol above called for suspending the
 Kyverno rewrite; this run left it installed (suspending it is a live-state edit, and a 10-second window of
