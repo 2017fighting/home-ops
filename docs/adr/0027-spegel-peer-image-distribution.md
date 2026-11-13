@@ -1,6 +1,6 @@
 # Spegel: peer image distribution between nodes
 
-Status: **Proposed** — flips to Accepted when the C3 measurement lands in "The measurement gate".
+Status: **Accepted** (2026-11-13 — the C3 measurement below landed; the abort rule never fired).
 
 ADR-0026 retired the LAN image registry and deliberately deferred peer distribution to a second change:
 upstream pulls are the baseline that ADR proved, and Spegel can only improve on a baseline that already
@@ -45,9 +45,12 @@ the trap the "What a future reader would otherwise break" list repeats.
 **D2 — The Talos integration is three facts, all verified live.** (a) Talos's CRI defaults set
 `discard_unpacked_layers = true` in `/etc/cri/conf.d/00-base.part` — Spegel exits at startup if it is
 ("discard unpacked layers cannot be enabled", `pkg/oci/containerd/containerd.go`), so the machine config
-gains `/etc/cri/conf.d/20-customization.part` (`machine.files`, `op: create`) overriding it; `.part`
-files merge in filename order, and apply regenerates `cri.toml` and restarts containerd — running pods
-survive (the shim is a separate process). (b) Talos's registry config path is
+gains a `/etc/cri/conf.d/20-customization.part` entry (`machine.files`, `op: create`) overriding it. One
+mechanism correction from the apply run: Talos does **not** write the `.part` file to disk — it folds the
+entry into the regenerated `cri.toml` as an "in-memory customization" (the regenerated file says so in
+its header), restarts the CRI service, and the machine config entry is what makes it durable across
+future regenerations. Running pods survive the restart (the shim is a separate process), and
+`use_local_image_pull` plus the runtime keys from `00-base.part` survive the merge. (b) Talos's registry config path is
 `/etc/cri/conf.d/hosts`, already the CRI plugin's `config_path` (verified in the live `cri.toml`), so
 the chart needs one value: `spegel.containerdRegistryConfigPath: /etc/cri/conf.d/hosts`. That directory
 was empty on all three nodes before first deploy, and Spegel's init container *owns* it
@@ -107,7 +110,36 @@ served" without a deliberate probe. Protocol (run at C3, after the DaemonSet is 
    post-delete hook removes the mirror config) and C1 is reverted (`git revert` + `tf-apply`) and this
    ADR stays Proposed.
 
-Measured (to be filled at C3): _table pending_.
+Measured **2026-11-13**, pods scheduled with `nodeSelector` (never in parallel), wall clock from the
+kubelet's own `Successfully pulled image … in Ns` event; every "first node" pull was confirmed ABSENT
+on all three nodes beforehand (`talosctl image list --namespace cri`). The peer rows are full-image
+serves — cp-2's spegel recorded 9 mirror **hits** for the podinfo pull (manifests, config and every
+layer), with DHT resolves at ~0.5 ms once warm.
+
+| row | image (size) | first node, cold WAN | second node, peer | speedup |
+|---|---|---|---|---|
+| ghcr.io, pod pull | `ghcr.io/stefanprodan/podinfo:6.13.0` (33.9 MB) | cp-1 **13.96 s** | cp-2 **1.09 s** | 12.8× |
+| docker.io, pod pull | `docker.io/library/redis:8.10-alpine` (39.5 MB) | cp-0 **19.50 s** | cp-2 **1.38 s** | 14.1× |
+| boundary: `system` ns, `talosctl image pull` | `ghcr.io/siderolabs/kubelet:v1.35.9` (64 MB) | cp-0 **17.8 s**, cp-1 **19.0 s**, cp-2 **35.0 s** — WAN every time, **zero** mirror traffic | — | the split, proven |
+
+**Two findings the measurement forced, both now load-bearing config/comments:**
+
+- **The upstream default `mirrorResolveTimeout: 20ms` is too tight here.** The first pull round died
+  wholesale as "could not find peer" — the fetch loop's idle budget expired before the cold DHT
+  lookup's first peer arrived, every request fell back upstream, and the miss counters told a story no
+  timing could distinguish from "Spegel not working". Raised to `1s` in the HelmRelease values: a
+  miss still costs only DHT-query completion (~5 ms measured), never the budget itself.
+- **`talosctl image pull` is its own path — it neither consults the mirror nor fully feeds it.** Node
+  pulls through the talosctl API skip containerd's hosts.toml mirror entirely (zero mirror traffic in
+  every round), and they retain manifests + config but still discard layer blobs even with
+  `discard_unpacked_layers = false` in effect — a talosctl-pulled image is therefore *not* servable to
+  peers. The kubelet/CRI path retains everything (verified: config and layers served from a pod-pulled
+  image). Consequence, recorded gladly: `mise run verify-images` (talosctl-based) keeps BOTH of its
+  meanings untouched — per-node WAN proof AND boot-wedge prevention — and no preflight pull ever
+  pollutes the peer measurement.
+
+The measurement gate is passed: the abort rule never fired, the peer rows are ~13× the WAN rows, and
+the boundary row behaved exactly as the namespace split predicts.
 
 ## Cutover
 
@@ -122,7 +154,6 @@ Three commits ordered by reversibility:
   exit-loops on the discard check. **Revert**: `flux delete kustomization spegel -n flux-system` (the
   helm post-delete hook clears `/etc/cri/conf.d/hosts`), then delete the namespace.
 - **C3 — the measurement**: fill the table above, flip the status line, commit.
-
 ## Accepted consequences
 
 - **Node disk retains unpacked layers** from C1 on: `discard_unpacked_layers = false` keeps content blobs
@@ -157,3 +188,7 @@ Three commits ordered by reversibility:
 - **Do not "fix" the NodePort.** 30020 is the chart default and the mirror target the init container
   writes; changing one without the other makes every node's containerd talk to a closed port — and the
   fallback would hide it.
+- **Do not tune `mirrorResolveTimeout` back toward the 20ms upstream default "because resolves are
+  sub-millisecond".** They are — once warm. The budget buys the COLD lookup (query setup against an
+  empty lookup cache), and the C3 first round failed wholesale at 20ms exactly there. The knob's cost
+  on a miss is DHT-query completion, not the budget.

@@ -32,3 +32,12 @@ spec:
       # hosts.toml files; post-delete hook removes its files on uninstall). The
       # directory was verified empty on all three nodes before first deploy.
       containerdRegistryConfigPath: /etc/cri/conf.d/hosts
+      # Upstream default 20ms was TOO TIGHT for this cluster's cold DHT lookups:
+      # the first pod-pull round every request died as "could not find peer"
+      # and containerd silently fell back upstream (the exact silent-fallback
+      # trap the vmrule exists to catch). Measured: resolves take ~0.5ms once
+      # warm, but the budget must cover the COLD lookup (query setup, empty
+      # lookup cache). 1s; the cost on a true miss is bounded by DHT query
+      # completion (~5ms here), not by the budget itself. Empirical record in
+      # ADR-0027's measurement table.
+      mirrorResolveTimeout: 1s

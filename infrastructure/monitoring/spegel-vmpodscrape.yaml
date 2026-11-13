@@ -6,13 +6,13 @@
 # the cluster works either way, only slower — so nothing but these series can
 # tell idle from broken, and vmrule-spegel.yaml alerts on their staleness.
 #
-# Series (per the v0.8.1 source, pkg/metrics/metrics.go — re-verify against a
-# live pod after deploy, cloudflared-vmpodscrape precedent, before trusting):
+# Series (verified against a live pod after deploy, per the cloudflared precedent):
 #   spegel_mirror_last_success_timestamp_seconds   gauge — the debug page's
-#       "Last Mirror Success". ABSENT until the first mirror hit, which is why
-#       the vmrule treats absence as stale, not as zero.
-#   spegel_mirror_requests_total                   counter, by registry host
-#   spegel_resolve_duration_seconds                histogram
+#       "Last Mirror Success". PRESENT FROM STARTUP AT 0 (verified 2026-11-13:
+#       the series exists before any hit; it is not absent-when-idle).
+#   spegel_mirror_requests_total                   counter, by cache hit/miss
+#       and registry host — the hit/miss split is the pull-path story
+#   spegel_resolve_duration_seconds                histogram (libp2p DHT)
 #   spegel_advertised_keys                         gauge — images offered
 #
 # Placement: same argument as cloudflared's — the CRD is installed by THIS
