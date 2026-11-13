@@ -6,6 +6,9 @@
 # helm-controller. Dependency charts (grafana, kube-state-metrics,
 # prometheus-node-exporter) come from their own OCI repos declared in the parent
 # chart's Chart.yaml — only the top-level k8s-stack chart needs this source.
+# ref.tag is Renovate-covered since #232 (flux manager + the file patterns in
+# renovate.json5); the chart's dependency subcharts are pinned inside the
+# parent chart's Chart.yaml, so they follow the same signal.
 apiVersion: source.toolkit.fluxcd.io/v1
 kind: OCIRepository
 metadata:

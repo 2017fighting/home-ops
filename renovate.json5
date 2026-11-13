@@ -55,6 +55,37 @@
     managerFilePatterns: ["/(^|/)values\\.ya?ml$/", "/helmrelease\\.ya?ml$/"]
   },
 
+  // ===== flux 管理器：chart pin 的版本信号（#232）=====
+  //
+  // 内置的 flux 管理器解析 Flux CR，其中两条正是本仓库此前的空档：
+  //   1. OCIRepository 的 ref.tag / ref.digest —— 2026-04 才两条都认
+  //      （renovatebot/renovate#41882，此前只认 digest），上游 flux 管理器文档现在明说
+  //      “updates OCIRepository fields that have a digest, tag or both keys”；
+  //   2. HelmRelease.spec.chart.spec.version（HelmRepository 后端）—— 靠同仓内的
+  //      HelmRepository 去拿 index.yaml 解析版本。
+  //
+  // 为什么此前等于零覆盖：#18 的 Dependency Dashboard 里 helm datasource 一个依赖都没有。
+  // 该管理器的默认 managerFilePatterns 只有 gotk-components.y(a)ml（flux bootstrap 的产物），
+  // 而本仓库每份 Flux 清单都叫别的名字 —— 于是 OCIRepository / GitRepository 的 ref.tag 与
+  // HelmRelease 的 chart.spec.version 全都没有提醒渠道，与 ADR-0017 记的“没有版本信号”是同一类
+  // 故障。#232 最初以为缺的是一条 customManager 正则，实际缺的是下面这两行文件模式。
+  //
+  // 只开这两个面，不开 /.*/：
+  //   - sources/：6 个 pin（5 个 OCI chart + gateway-api 的 GitRepository tag），文件里没有
+  //     镜像值，零重复；
+  //   - infrastructure/**/helmrelease*.yaml：10 个 HelmRepository 后端的 chart pin。
+  //     apps/** 故意不扫：31 个 app HelmRelease 的 values 里是镜像，helm-values 管理器已经在管，
+  //     扫了只会把 34 个依赖重复报一遍（2026-11-13 实测）。
+  // 链接能成立的前提是 sources 与 HelmRelease 都写了 metadata.namespace（上游文档要求），本仓库
+  // 全部满足，所以不需要 registryAliases。
+  // 不扫 clusters/：flux-operator 的 ref.semver: "*" 是自跟踪，不是 pin。
+  flux: {
+    managerFilePatterns: [
+      "/infrastructure/sources/[^/]+\\.ya?ml$/",
+      "/infrastructure/.+/helmrelease(?:-[a-z]+)?\\.ya?ml$/"
+    ]
+  },
+
   customManagers: [
     {
       // 通用注释管理器（借自 home-operations/renovate-presets，正则按 HCL 的
@@ -302,6 +333,18 @@
       matchCurrentVersion: "/^v?\\.?0\\./",
       groupName: "0.x minor/patch"
     },
+    {
+      // app-template 是全集群唯一的 chart pin：31 个 HelmRelease 共用它（2026-11-13 实测），
+      // 一次 bump 就是 31 个 release 同时换模板 —— 不该混进每周那篮子应用镜像里被顺手合并。
+      // 按文件而不是按 depName 命中是有意的：flux 管理器给 OCIRepository 依赖挂的查询身份可能
+      // 是完整 ghcr 路径（docker datasource），也可能只是 chart 名，按名字匹配的规则可能一条都不中，
+      // 而“没命中的 packageRule”在 diff 里长得和正常工作的一模一样。
+      // 只分流 minor/patch/pin：major（当前 5.x）本来就单独成 PR，照旧逐一看。
+      description: "app-template 全集群唯一 chart pin 单独成 PR",
+      matchManagers: ["flux"],
+      matchFileNames: ["infrastructure/sources/app-template.yaml"],
+      groupName: "app-template chart"
+    },
     // ===== 语义化提交（借自 home-operations/renovate-presets 的一套组合） =====
     {
       description: "major 提交带 breaking 标记",
@@ -347,6 +390,32 @@
       semanticCommitType: "chore",
       semanticCommitScope: "github-release",
       commitMessageTopic: "release {{depName}}"
+    },
+    {
+      // flux 管理器抠出来的 chart 依赖：可能挂 helm datasource，也可能（OCI chart）挂在 docker 上。
+      // 后者会先命中上面那条 docker → `container` 作用域 + "image <dep>" 标题，于是一个 chart bump
+      // 会被写成 image —— 2026-11-13 之前没有这条规则，因为两条 chart 路径都没有任何依赖被供
+      // （见顶部 flux 管理器那段）。本规则排在按 datasource 铺开的规则**之后**，靠“后规则覆盖前规则”
+      // 把 flux 管理器的依赖统一写成 chart；github-release / git tag（gateway-api 那种）不在
+      // matchDatasources 里，仍归上面那条。
+      description: "flux 管理器的 chart 依赖 → helm scope + chart 标题",
+      matchManagers: ["flux"],
+      matchDatasources: ["helm", "docker"],
+      semanticCommitScope: "helm",
+      commitMessageTopic: "chart {{depName}}"
+    },
+    {
+      // flux 管理器“also extracts docker deps from HelmRelease values like the helm-values manager”，
+      // 而所选的文件模式里只有这两个文件带镜像值 —— 不关掉就会与 helm-values 管理器重复报同一个
+      // 依赖（同一个 depName → 同一个分支名，两个管理器先后去写，行为不确定）。
+      // 只关 docker datasource：这两份文件里的 chart 依赖（cnpg 走 helm datasource、dns 走
+      // chartRef→app-template 那个 OCIRepository）不受影响，而 app-template 自身的依赖落在
+      // sources/app-template.yaml 上。
+      description: "flux 管理器在这两个文件里重复抠出的镜像交回 helm-values",
+      matchManagers: ["flux"],
+      matchDatasources: ["docker"],
+      matchFileNames: ["infrastructure/database/cnpg/helmrelease.yaml", "infrastructure/dns/helmrelease.yaml"],
+      enabled: false
     },
     // ⚠ 本条必须**排在最后**：packageRules 里后面的规则覆盖前面的，而上面的语义规则是按
     // datasource 铺开的（docker → container、github-releases → github-release）。本组里

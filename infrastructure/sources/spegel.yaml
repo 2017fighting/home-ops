@@ -3,11 +3,11 @@
 # Spegel chart as an OCI artifact (ADR-0027). Upstream publishes no HTTP Helm
 # repo — the chart is pushed to ghcr.io per release, and the chart version is
 # the release tag without the leading v. The HelmRelease references it via
-# chartRef (victoriametrics precedent). NOTE: this ref.tag is NOT
-# Renovate-covered — the built-in helm-release manager reads only
-# HelmRelease.chart.spec, which chartRef does not use — so chart bumps are
-# manual here, same as victoriametrics/app-template; the gap is
-# tracked as #232.
+# chartRef (victoriametrics precedent). This ref.tag IS Renovate-covered since
+# #232: the flux manager updates OCIRepository ref.tag, and renovate.json5's
+# `flux.managerFilePatterns` covers this dir (before that nothing read ref.tag
+# at all — the built-in manager's file pattern is gotk-components only).
+# 0.8.1 is current upstream (2026-11-13).
 apiVersion: source.toolkit.fluxcd.io/v1
 kind: OCIRepository
 metadata:

@@ -3,12 +3,15 @@
 # bjw-s app-template chart as an OCI artifact. The single source named
 # `app-template` in flux-system; every app HelmRelease references it via
 # chartRef (kind: OCIRepository) and layerSelector extracts the chart tarball
-# layer for helm-controller. All 25 consumers share one chart tag (4.2.0), so a
-# single OCIRepository serves the whole fleet — previously a type: oci
-# HelmRepository; migrated because the OCIRepository + chartRef model supports
-# cosign verification and semver policies that the oci HelmRepository does not
-# (cosign deferred; verify can be added later via spec.verify, optionally
-# repointing at the fluxcd home-operations/charts-mirror).
+# layer for helm-controller. All 31 consumers share one chart tag (4.2.0,
+# 2026-11-13), so a single OCIRepository serves the whole fleet — previously a
+# type: oci HelmRepository; migrated because the OCIRepository + chartRef model
+# supports cosign verification and semver policies that the oci HelmRepository
+# does not (cosign deferred; verify can be added later via spec.verify,
+# optionally repointing at the fluxcd home-operations/charts-mirror).
+# Renovate covers this ref.tag since #232, and because one bump upgrades every
+# release at once the chart gets its own PR group (renovate.json5, keyed by this
+# file) instead of riding the weekly minor/patch basket.
 apiVersion: source.toolkit.fluxcd.io/v1
 kind: OCIRepository
 metadata:
