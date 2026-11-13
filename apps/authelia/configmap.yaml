@@ -609,11 +609,16 @@ data:
           # homarr — home.example.com dashboard. Profile comes from the userinfo
           # endpoint (AUTH_OIDC_FORCE_USERINFO, the shape authelia ≥4.39 wants
           # — homarr#2635), so no claims_policy is needed. BASIC is homarr's
-          # default token auth. one_factor like headlamp: a daily dashboard,
-          # not a data app. groups feeds homarr's group mapping.
+          # default token auth. access_token/userinfo both plain-JSON — the
+          # official guide sets both to none for better-auth. one_factor like
+          # headlamp: a daily dashboard, not a data app. groups feeds homarr's
+          # group mapping. Digest generated with the config-header recipe
+          # (authelia crypto hash generate pbkdf2 — the FIRST digest here was
+          # hand-minted with standard base64 (+/) and crashed authelia on load:
+          # go-crypt's alphabet is crypt(3)-style ./ only).
           - client_id: 'homarr'
             client_name: 'Homarr'
-            client_secret: '$pbkdf2-sha512$310000$j3vKSU+wxHp+DpbWSQ5ojg$GFJECNf1bOLgMxW43b8/Nl0iX4WheJ/w75/Q9sBKQjOX3+Jv1H5tTbUG+axNxubCmKd/PKk0Z8LLDrM7AlkzOQ'
+            client_secret: '$pbkdf2-sha512$310000$9B.d5CYrPJjmCzxcW6obvg$Vkoxt1WqyTHx4CJQD9wIUGiDhfbQtb2s08qZdHI6QtX/whgHvyxcjCCH6sfQuTKW.b9NvwepEOSR7533nSI.7w'
             public: false
             authorization_policy: 'one_factor'
             redirect_uris:
@@ -624,6 +629,7 @@ data:
               - 'email'
               - 'groups'
             token_endpoint_auth_method: 'client_secret_basic'
+            access_token_signed_response_alg: 'none'
             userinfo_signed_response_alg: 'none'
             grant_types:
               - 'authorization_code'

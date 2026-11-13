@@ -30,3 +30,4 @@ data:
   AUTH_OIDC_CLIENT_ID: homarr
   AUTH_OIDC_CLIENT_NAME: Authelia
   AUTH_OIDC_FORCE_USERINFO: "true" # homarr reads userinfo, required for authelia ≥4.39 (#2635)
+  AUTH_LOGOUT_REDIRECT_URL: https://authelia.example.com/logout
