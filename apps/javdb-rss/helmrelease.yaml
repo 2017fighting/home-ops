@@ -14,7 +14,7 @@
 # HTTPRoute resolves inside the LAN only — there is no route for it on the
 # tunnel's public Caddy, so the internet still answers 404).
 #
-# Image: ghcr.io/2017fighting/javdb-rss → Harbor `ghcr` proxy (Kyverno rewrite).
+# Image: ghcr.io/2017fighting/javdb-rss.
 # Pinned to the full-precision tag; Renovate tracks it through the built-in
 # helm-values manager, so the upgrade is a PR with one changed line.
 apiVersion: helm.toolkit.fluxcd.io/v2

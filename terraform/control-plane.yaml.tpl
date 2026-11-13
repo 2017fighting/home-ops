@@ -7,22 +7,11 @@ machine:
     # iSCSI storage (pg-cluster on truenas-iscsi-retain). The schematic id is
     # also the `talos_schematic_id` terraform output. Existing nodes were
     # upgraded to this image via `talosctl upgrade`.
-    image: harbor.example.com:8443/talos/installer/c9078f9419961640c712a8bf2bb9174933dfcf1da383fd8ea2b7dc21493f8bac:${talos_version}
+    image: factory.talos.dev/installer/c9078f9419961640c712a8bf2bb9174933dfcf1da383fd8ea2b7dc21493f8bac:${talos_version}
   features:
     kubePrism:
       enabled: true
       port: 7445
-  # kubelet image is a SYSTEM pull (not covered by the kube-* pins below):
-  # un-pinned it defaults to ghcr.io/siderolabs/kubelet, which cp-2 (no WAN)
-  # cannot reach — pin it to the harbor ghcr proxy, version = k8s_version.
-  # (2026-10-31: un-pinned kubelet was the third system-image wedge of the
-  # 1.13→1.14 upgrade, after etcd and pause.)
-  # ImageVolume feature gate REMOVED 2026-10-31: beta default-on since k8s
-  # 1.35 (KEP-4639; GA in 1.36) — the explicit ImageVolume=true kubelet flag
-  # from the 1.33 era was retired with the 1.35.10 upgrade (plan Task 4,
-  # closes ADR-0006's trailing item).
-  kubelet:
-    image: harbor.example.com:8443/ghcr/siderolabs/kubelet:${k8s_version}
   network:
     # Native control-plane VIP: Talos networkd ARPs <vip_ip> on ens18 and floats
     # it across CP nodes via leader election (replaces kube-vip static pods).
@@ -43,20 +32,6 @@ machine:
 %{ endif ~}
         vip:
           ip: ${vip_ip}
-  # Registry mirror for the ONE registry whose layout allows it: harbor's
-  # project-prefixed proxy repos (…/v2/k8s/<repo>) CANNOT back a mirror — v1alpha1
-  # RegistryMirrorConfig has no `rewrite`, so the endpoint serves root paths.
-  # Instead the root-hosted copies (pause, etcd — pushed manually during the
-  # 2026-10-31 upgrade via `crane copy`) back this mirror: every registry.k8s.io
-  # ref that is NOT explicitly pinned (i.e. the pause sandbox image) resolves
-  # here. cp-2 (MAC-filtered, no WAN) depends on this — un-mirrored, its pods
-  # wedge in ContainerCreating forever. On a Talos bump that ships a new pause
-  # tag, re-push the new pause/etcd to the registry ROOT (upgrade plan preflight).
-  registries:
-    mirrors:
-      registry.k8s.io:
-        endpoints:
-          - https://harbor.example.com:8443
 cluster:
   allowSchedulingOnControlPlanes: ${allow_scheduling}
   # kube-proxy OFF: Cilium runs kubeProxyReplacement=true (strict). This flag
@@ -65,36 +40,15 @@ cluster:
   # from Talos's bundled manifests and it raced Cilium. Explicit beats deleted.
   proxy:
     disabled: true
-  etcd:
-    # Talos pairs an etcd minor with each release (1.14 → 3.7.x; NOT coupled to
-    # k8s_version). Un-pinned, a Talos bump makes every node pull the new etcd
-    # tag from registry.k8s.io directly — cp-2 (no WAN) wedged at etcd Preparing
-    # for 15+ min on exactly this during the 2026-10-31 upgrade. Bump WITH
-    # talos_version, and re-push the new etcd to the registry ROOT (the
-    # registry.k8s.io mirror above serves root paths).
-    image: harbor.example.com:8443/k8s/etcd:v3.7.3
-  coreDNS:
-    # coredns 版本由 Talos 打包决定（独立于 k8s_version），保持字面量、由
-    # Renovate 经 registryAliases 查 registry.k8s.io 上游来追踪；kube-* 组件镜像
-    # 与 k8s_version 同版，故直接插值（单一事实源，无漂移可能）。
-    # NOTE: Talos only consumes cluster.coreDNS.image at bootstrap; a config
-    # apply does NOT roll the live deployment — after bumping, converge with
-    # `kubectl -n kube-system set image deploy/coredns coredns=<new>`.
-    image: harbor.example.com:8443/k8s/coredns/coredns:v1.15.0
   apiServer:
-    image: harbor.example.com:8443/k8s/kube-apiserver:${k8s_version}
     extraArgs:
-      # ImageVolume apiserver gate removed 2026-10-31 (default-on since 1.35,
-      # same as the kubelet side above). Without it the apiserver used to PRUNE
-      # volumes[].image on persist (1.33-era behavior, ADR-0006).
+      # ImageVolume apiserver gate removed 2026-10-31 (default-on since 1.35).
+      # Without it the apiserver used to PRUNE volumes[].image on persist
+      # (1.33-era behavior, ADR-0006).
       oidc-issuer-url: https://authelia.example.com
       oidc-client-id: headlamp
       oidc-username-claim: email
       oidc-groups-claim: groups
-  controllerManager:
-    image: harbor.example.com:8443/k8s/kube-controller-manager:${k8s_version}
-  scheduler:
-    image: harbor.example.com:8443/k8s/kube-scheduler:${k8s_version}
   network:
     cni:
       name: none # disable flannel. Cilium is Flux-managed since 2026-10-31

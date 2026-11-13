@@ -1,8 +1,8 @@
 ---
 # yaml-language-server: $schema=https://raw.githubusercontent.com/bjw-s-labs/helm-charts/main/charts/other/app-template/schemas/helmrelease-helm-v2.schema.json
 # Wave 7 migration from homelab-ops/apps/lanraragi. Proxy node, SSO via authelia
-# forward-auth (see httproute.yaml). Image docker.io/difegue/lanraragi -> Harbor
-# `dockerio` proxy. Single controller/service -> service name is just `lanraragi`.
+# forward-auth (see httproute.yaml). Image docker.io/difegue/lanraragi.
+# Single controller/service -> service name is just `lanraragi`.
 #
 # Phase 1 (this file): ALL real-data volumes on TRANSITIONAL inline-NFS (the old
 # shared exports) so the app reads its live 45G content + sqlite db immediately —

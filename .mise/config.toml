@@ -3,12 +3,6 @@
 # ADR-0007.
 [tools]
 actionlint = "1.7.12"
-# go-containerregistry CLI: scripts/warm-registry.sh uses `crane pull --format=oci`
-# + `crane push` to put root pause/etcd into the registry (a proxy project cannot
-# back the registry.k8s.io mirror endpoint) and `crane digest` to stay idempotent.
-# `crane copy` is deliberately not used — its existing-manifest shortcut leaves
-# manifests without blobs behind (docs/registry.md).
-crane = "0.22.1"
 kubeconform = "0.8.0"
 kubectl = "1.35.10"    # match cluster minor (terraform/variables.tf k8s_version); skew ±1
 kustomize = "5.8.3"
@@ -138,13 +132,16 @@ description = "Contract tests for the cluster-side audits (offline)"
 run = "uv run --script scripts/tests/test_audits.py"
 
 [tasks.tn-apply]
-# Apply the zot registry's declaration (truenas/zot/) to the TrueNAS appliance (#177).
-# The registry is not a Kubernetes object, so Flux cannot own it — and the cluster pulls
-# every image THROUGH it, so moving it into the cluster would be circular. The middleware
-# API is the only supported channel, and `scripts/tn-api.py` is that channel: this task is
-# the one way the declaration is meant to land. Idempotent by content (it reads the live
+# Apply the zot registry's declaration to the TrueNAS appliance (#177).
+# The registry is not a Kubernetes object, so Flux cannot own it — and while it ran, the cluster
+# pulled every image THROUGH it, so moving it into the cluster would have been circular. The
+# middleware API is the only supported channel, and `scripts/tn-api.py` is that channel: this
+# task is the one way the declaration is meant to land. Idempotent by content (it reads the live
 # files back and compares before writing), so running it twice is a no-op, and it refuses
-# outright while the app is still a catalog install — that transition is #181.
+# outright while the app is still a catalog install — that transition is #181. Since the
+# declaration was deleted with the registry (ADR-0026 C3, #226), the task refuses (exit 2,
+# named error) until #228 deletes it with the client; the appliance levers that remain are
+# `tn-api.py start`/`stop`.
 #
 # Why not in validate.sh: like the audits, it needs the appliance. Spec #183 has the reasoning;
 # the ADR that records it arrives with the documentation ticket (#182).
@@ -152,40 +149,42 @@ description = "Apply the zot registry declaration to TrueNAS (#177)"
 run = "uv run --script scripts/tn-api.py apply"
 
 [tasks.tn-audit]
-# Report where the live zot app has drifted from its declaration (truenas/zot/) — the read-only
-# half of tn-apply (#180). Three things drift on this appliance, and each has cost the registry
-# before: the COMPOSE (which image, which mounts, which environment the app is actually running —
-# a catalog install's "1.4.7" was really v2.1.23, #168), the CERTIFICATE BINDING (a re-created cert
+# Was the read-only half of tn-apply (#180): it diffed the live zot app against the declaration
+# across the three things that drift on this appliance, and each had cost the registry before —
+# the COMPOSE (which image, which mounts, which environment the app is actually running — a
+# catalog install's "1.4.7" was really v2.1.23, #168), the CERTIFICATE BINDING (a re-created cert
 # object moves the file the config names, and zot serves the old one until it expires — the day it
-# does, every node loses its only image source), and the GC/RETENTION settings (a toggle switched
-# by hand during an outage is exactly what #175 was, and nothing noticed).
+# did, every node lost its only image source, while the registry ran; ADR-0026), and the GC/RETENTION
+# settings (a toggle switched by hand during an outage is exactly what #175 was, and nothing
+# noticed). Since the declaration was deleted with the registry (ADR-0026 C3, #226), the task
+# refuses (exit 2, named error) until #228 deletes it with the client; the appliance levers that
+# remain in the 14-day window are `tn-api.py start`/`stop`.
 #
-# Reports only — it writes nothing and calls no mutating method, so running it against a live
-# registry is always safe, and the remedy is always a change in truenas/zot/ plus tn-apply. Why not
-# in validate.sh: it needs the appliance, and that pass stays offline by design (spec #183); its
-# CLI contract is what validate.sh runs instead (scripts/tests/test_truenas_audit.py).
+# Why not in validate.sh: it needs the appliance, and that pass stays offline by design (spec
+# #183); its CLI contract is what validate.sh runs instead (scripts/tests/test_truenas_audit.py).
 #
 # Exit contract, the audit family's: 0 clean (stdout is one OK line and nothing else), 1 drift
 # found (one finding per line on stderr, each naming its field or object, stdout empty), 2 could
-# not look — missing tool, unreachable appliance, unreadable response. A missing live file is
-# drift (1), not "could not look".
-description = "Report where the live zot app has drifted from truenas/zot/ (#180)"
+# not look — missing tool, unreachable appliance, unreadable response, or (now) no declaration
+# left to diff against. A missing live file was drift (1), not "could not look".
+description = "Refuse (exit 2): the zot declaration was deleted with the registry (ADR-0026 C3, #226); deleted with the client in #228"
 run = "uv run --script scripts/tn-api.py audit"
 
-[tasks.warm-registry]
-# Registry warm-up for a Talos/k8s upgrade (#166): the root pause/etcd copies the
-# registry.k8s.io mirror endpoint needs, the kube-*/kubelet set for EVERY k8s minor
-# step between the cluster's current version and the target (upgrade-k8s refuses a
-# 2-minor jump), both Image Factory schematic installers — and then a FULL pull of
-# every reference on every node, serially. A manifest probe proves nothing: the
+[tasks.verify-images]
+# Pre-upgrade image verification (#166; read-only since the registry retired —
+# #223, ADR-0026 D3): the kube-*/kubelet set for EVERY k8s minor step between the
+# cluster's current version and the target (upgrade-k8s refuses a 2-minor jump),
+# plus both Image Factory schematic installers — then a FULL pull of every
+# reference on every node, serially. A manifest probe proves nothing: the
 # 2026-10-31 window kept finding images whose manifest answered 200 with blobs
-# missing (docs/registry.md).
+# missing. Writes nothing anywhere; the pull is the verification.
 #
-# Not part of validate.sh: this mutates the registry and needs the live cluster, like
-# the audits. Idempotent, so running it against the current versions is a no-op that
-# still verifies everything is warm.
-description = "Warm the registry for a Talos/k8s upgrade, then verify every image on every node (#166)"
-run = "bash scripts/warm-registry.sh"
+# Not part of validate.sh: it needs the live cluster and really pulls (minutes
+# over the WAN), and that pass is offline by design (spec #183) — the same
+# reason the audits stay out of it. Running it against the current versions is
+# the idempotency check.
+description = "Verify every node can pull the target image set for a Talos/k8s upgrade (read-only, #166/#223)"
+run = "bash scripts/verify-images.sh"
 
 [tasks.patch-k8s-plugin]
 # Local fix for the paperclip ⇄ @paperclipai/plugin-kubernetes native-file-sync

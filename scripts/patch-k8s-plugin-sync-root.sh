@@ -41,8 +41,8 @@
 #
 # The plugin's dev-watcher reloads the worker when dist/worker.js changes, so the swap
 # normally takes effect within seconds. `--restart` restarts the app pod instead, which
-# under the Recreate strategy means a short outage — the registry must already hold the
-# image (docs/registry.md).
+# under the Recreate strategy means a short outage — and a cold image pull now rides the
+# upstream path, since the registry is retired (ADR-0026).
 #
 # Usage:  mise run patch-k8s-plugin [-- --check | --revert | --restart]
 # Exit:   0 patched and current / reverted / `--check` says patched and current

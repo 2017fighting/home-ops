@@ -2,10 +2,10 @@
 # yaml-language-server: $schema=https://raw.githubusercontent.com/bjw-s-labs/helm-charts/main/charts/other/app-template/schemas/helmrelease-helm-v2.schema.json
 # Wave 1 migration from homelab-ops/apps/whoami. Stateless debug echo server; no
 # SSO, no persistence, no DB. First migrated app — establishes the per-app pattern
-# (app-template via OCIRepository chartRef, Harbor image, Gateway-API HTTPRoute,
+# (app-template via OCIRepository chartRef, upstream image, Gateway-API HTTPRoute,
 # proxy node).
-# Image: docker.io/traefik/whoami -> Harbor `dockerio` proxy. `traefik` is a user
-# namespace (NOT library/), so the path is dockerio/traefik/whoami, not library/.
+# Image: docker.io/traefik/whoami. `traefik` is a user namespace (NOT library/),
+# so the path is docker.io/traefik/whoami, not library/.
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:

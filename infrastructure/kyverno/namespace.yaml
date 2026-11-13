@@ -1,9 +1,0 @@
-# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/namespace-v1.json
-apiVersion: v1
-kind: Namespace
-metadata:
-  name: kyverno
-  labels:
-    # Mandatory: this namespace is declared by this repository, and without the
-    # marker Flux's pruner may delete it and cascade. It holds the policy engine that rewrites registry references at admission.
-    kustomize.toolkit.fluxcd.io/prune: disabled

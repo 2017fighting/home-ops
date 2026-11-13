@@ -130,15 +130,13 @@ locals {
   # Per-node machine config patch: install target, native VIP, kubePrism,
   # flannel disabled, and Cilium (values + install job) as inline manifests so
   # Talos brings up CNI at bootstrap — no extra provider/helm step.
-  # NOTE: k8s_version was missing from this vars map from 81729cf (2026-09-07,
-  # when ${k8s_version} interpolation entered the tpl for the kube-* images)
-  # until 2026-09-09 — plan/apply failed with "vars map does not contain key
-  # k8s_version" in between.
+  # k8s_version is deliberately NOT in this vars map: the tpl pins no kube-*
+  # image (ADR-0026 D2) — Talos derives them from the k8s_version the data
+  # source already carries.
   cp_configs = {
     for k, v in var.nodes : k => templatefile("${path.module}/control-plane.yaml.tpl", {
       install_disk     = var.install_disk
       talos_version    = var.talos_version
-      k8s_version      = var.k8s_version
       vip_ip           = var.control_plane_vip
       allow_scheduling = var.allow_scheduling_on_control_planes
       # The LAN is a /24: a node's static egress address is pinned with the
@@ -183,7 +181,7 @@ locals {
   nvidia_patch = <<-EOT
 machine:
   install:
-    image: harbor.example.com:8443/talos/installer/4ba64c429e0aa252d716a668cf66b056b6ee3805f0ee0d7258a3a71e81df8e50:${var.talos_version}
+    image: factory.talos.dev/installer/4ba64c429e0aa252d716a668cf66b056b6ee3805f0ee0d7258a3a71e81df8e50:${var.talos_version}
   kernel:
     modules:
       - name: nvidia

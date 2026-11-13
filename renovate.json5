@@ -41,27 +41,6 @@
   // PR 标题形如 feat(container): image cilium (v1.18.6 ➔ v1.19.1)。
   semanticCommits: "enabled",
 
-  // ===== registryAliases：harbor 硬编码镜像从"排除"翻转为"查上游" =====
-  //
-  // harbor.example.com:8443 是 LAN pull-through 缓存，项目名按上游 registry 分前缀
-  // （taxonomy 与 kyverno registry-proxy-cache policy、CONTEXT.md "Registry Mirror"
-  // 词条三方一致）。alias 只改 lookup：文件里继续写 harbor 前缀，GHA runner 永远
-  // 不碰 LAN harbor（旧方案因"runner 不可达 harbor"只能 enabled:false 全排除），
-  // 查询却打到上游公网 registry——cilium / cnpg operator / snapshot-controller /
-  // vectorchord 等基础设施镜像由此从"永远手工升级"变成 Renovate 开 PR。
-  //
-  // 注意 key 是"端口+路径"形式（harbor.example.com:8443/dockerio），依赖 Renovate
-  // 的前缀字符串匹配；升级 Renovate 版本后若 dashboard 出现 harbor 查询失败，
-  // 先怀疑这里（退路：按前缀拆条或恢复排除）。
-  registryAliases: {
-    "harbor.example.com:8443/dockerio": "docker.io",
-    "harbor.example.com:8443/ghcr": "ghcr.io",
-    "harbor.example.com:8443/k8s": "registry.k8s.io",
-    "harbor.example.com:8443/quay": "quay.io",
-    // 仓库暂无 nvcr 镜像，纯为 taxonomy 对称而配（gpu validator 镜像将来落地即生效）
-    "harbor.example.com:8443/nvcrio": "nvcr.io"
-  },
-
   // 用内置 helm-values 管理器（结构化 YAML 解析）替代从前的自写 regex 配对：
   // 结尾匹配同时覆盖 helmrelease.yaml 与 glance-helmrelease.yaml——旧 pattern
   // 要求文件名以 helmrelease 开头，glance 一直漏检（v0.8.5 停更即此故）。
@@ -102,33 +81,20 @@
       datasourceTemplate: "{{#if datasource}}{{{datasource}}}{{else}}github-releases{{/if}}"
     },
     {
-      // Talos machine-config 模板（.tpl）里的字面量镜像：目前只有 coredns
-      // （kube-apiserver 等已 ${k8s_version} 插值，installer 是 ${talos_version}，
-      // 两者天然不匹配 currentValue 的 v 开头要求）。
-      // depNameTemplate：registryAliases 只在提取阶段由内置 manager 生效，regex
-      // 自定义管理器不参与——改用 depNameTemplate 把“查询身份”指到上游
-      // registry.k8s.io；文件替换只动 tag 字符，harbor 前缀原样保留。
-      customType: "regex",
-      description: "Talos .tpl 字面量镜像（coredns）",
-      managerFilePatterns: ["/\\.tpl$/"],
-      matchStrings: ["image:\\s*[\"']?(?<depName>[^\"'\\s]+):(?<currentValue>v[0-9][^\"'\\s/]*)[\"']?"],
-      depNameTemplate: "registry.k8s.io/coredns/coredns",
-      datasourceTemplate: "docker"
-    },
-    {
       // CNPG operand（ADR-0006）：Cluster.spec.imageName 与 operator 的
       // DEFAULT_IMAGE_NAME 是同一镜像的两种写法，同名 depName → 同一个 PR 两处
-      // 一起 bump。digest 钉法（Harbor ghcr proxy 出过 stale tag，见 immich 先例）：
+      // 一起 bump。digest 钉法（tag 不是身份：immich 曾被 stale tag 坑过）：
       // rolling tag（18-standard-bookworm）只进 digest 更新；versioning 把发行版流
       // 冻进 compatibility——19-standard-bookworm 出 major PR（pg 大版本升级是
       // 特殊操作，本来就要人工窗口，见 ADR-0006），bookworm→trixie 不自动提。
-      // depNameTemplate：regex 管理器不吃 registryAliases，查询身份直指 ghcr 上游，
-      // 文件里保留 harbor 前缀（Renovate 只替换 digest 字符）。
-      // currentValue 排除 `/`（issue #18 根因）：镜像串里有 host:port/path 两个冒号，
-      // depName 懒匹配停在第一个（端口）冒号上，currentValue 就吞进
-      // `8443/ghcr/.../postgresql:18-standard-bookworm` → 按它查 tag 必 404 →
-      // dashboard 报 "Could not determine new digest for update" 且 versioning 永远
-      // 解析失败（大版本 PR 也永远不提）。排除 `/` 后端口冒号处失配回溯到 tag
+      // depNameTemplate：regex 管理器不吃 registryAliases——文件里现在写的就是上游
+      // 镜像串（ADR-0026），查询身份仍由模板显式指向 ghcr.io，与 alias 彻底解耦；
+      // Renovate 只替换 digest 字符。
+      // currentValue 排除 `/`（issue #18 根因，保留作防回归）：镜像串若再带上
+      // host:port/path 就会有两个冒号，depName 懒匹配停在端口那个冒号上，
+      // currentValue 就吞进 `8443/ghcr/.../postgresql:18-standard-bookworm` → 按它
+      // 查 tag 必 404 → dashboard 报 "Could not determine new digest for update" 且
+      // versioning 永远解析失败（大版本 PR 也永远不提）。排除 `/` 后端口冒号处失配回溯到 tag
       // 冒号，currentValue 正确捕获 `18-standard-bookworm`（vchord 管理器靠
       // currentValue 锚定 `pg\d+-` 前缀天然免疫此坑，故同文件它不报错）。
       customType: "regex",
@@ -166,9 +132,8 @@
       // infrastructure/storage/。后果是 2026-10-12 才发现 driver 停在 v1.1.1，落后
       // v1.1.2 / v1.2.0 / v1.3.0 / v1.4.0 四个版本，且 Dependency Dashboard 里连
       // "detected" 都没有，等于没有任何提醒渠道（缺的 v1.2.0 恰好修了那次事故的成因）。
-      // 文件里写的是上游镜像名（ghcr.io / registry.k8s.io），Kyverno 在 admission
-      // 才改写成 harbor 前缀，所以 depName 直接用完整镜像串：正则管理器不吃
-      // registryAliases，这里也不需要 depNameTemplate。
+      // 文件里写的就是上游镜像名（ghcr.io / registry.k8s.io —— 镜像仓已退役，
+      // ADR-0026），所以 depName 直接用完整镜像串，也不需要 depNameTemplate。
       // 不带 `v` 的 tag（latest）不匹配，正是想要的：vendored 清单必须锁版本。
       // 只认 driver：sidecar 自 2026-10-13 起归下一条管理器（kustomization.yaml 的
       // `images:` 覆盖）。清单里那 7 行 sig-storage 是上游原值、会被覆盖赢掉，继续在
@@ -201,8 +166,8 @@
       // manager 只扫 `k8s/` 目录，而这份清单在 infrastructure/snapshot-controller/，
       // 于是镜像停在 v8.0.1 且没有任何提醒渠道（ADR-0017 记的就是这类"没有版本信号"的
       // 故障）。
-      // depNameTemplate 而非 depName：文件里写的是 harbor 前缀，而正则管理器不吃
-      // registryAliases，查询身份必须显式指向上游；正则只捕获 tag，替换也只动 tag 字符。
+      // depNameTemplate 而非 depName：正则管理器不吃 registryAliases，查询身份
+      // 必须由模板显式指向 registry.k8s.io；正则只捕获 tag，替换也只动 tag 字符。
       // ⚠️ 它与同目录 00-crds.yaml 是一对：CRD bundle vendored 自 external-snapshotter
       // v8.2.0，controller 镜像却停在 v8.0.1——上游把两者当一个发布物出（现在这个组合是
       // controller 落后 CRD，而不是反的）。先只提镜像**可以**成立：v8.6.0 的
@@ -213,13 +178,13 @@
       // ⚠️ upstream 自己的坑：external-snapshotter **v8.6.0 的 deploy 清单里镜像仍钉
       // v8.5.0**，别以为"清单 tag == 发布 tag"——re-vendor 时照着那份清单 copy 会拿到旧镜像。
       // 匹配用 `\n\s*image:` 而不是裸 `image:`：这个目录的 kustomization.yaml 头部曾把同一串
-      // `... image: harbor…/snapshot-controller:v8.0.1.` 重复写了一遍，裸模式会把它也当版本源，
+      // `... image: <registry>/sig-storage/snapshot-controller:v8.0.1.` 重复写了一遍，裸模式会把它也当版本源，
       // 且行尾那个句号会被 `[^"'\s]*` 吞进 currentValue（v8.0.1.）→ 同一 depName 两个版本、
       // 其一解析失败（CNPG issue #18 那类报错的成因，实测确实吞成了 v8.0.1.）。那行重复的 tag
       // 已从头部删掉（tag 只留在容器上），正则这一层保留作防回归：要求前面是换行加缩进，
       // 注释行的前导 `#` 就把它挡住，同时 file pattern 仍能对整个目录宽匹配（不绑死文件名）。
       customType: "regex",
-      description: "snapshot-controller（harbor 前缀，depNameTemplate 指向上游）",
+      description: "snapshot-controller（depNameTemplate 指向 registry.k8s.io）",
       managerFilePatterns: ["/infrastructure/snapshot-controller/.*\\.ya?ml$/"],
       matchStrings: ["\\n\\s*image:\\s*\\S*/sig-storage/snapshot-controller:(?<currentValue>v[0-9][^\"'\\s]*)"],
       depNameTemplate: "registry.k8s.io/sig-storage/snapshot-controller",
@@ -233,13 +198,14 @@
       // 保留排除。其真实引用在 .tpl 的 ${talos_version} 插值里，由 variables.tf
       // 的注释管理器追踪，这里只是防字面量写法漏网的安全网。
       description: "排除 factory talos installer 镜像",
-      matchPackageNames: ["harbor.example.com:8443/talos{/,}**"],
+      matchPackageNames: ["factory.talos.dev/installer{/,}**"],
       enabled: false
     },
     {
       // talos/k8s 版本：升级完全由手工窗口管理，禁止 Renovate 提 PR（先例：
-      // qbittorrent 锁版本）。关键原因：k8s_version 并非惰性 —— 它插值进 tpl
-      // 的 kube-* 镜像，merge 后任何一次 terraform apply 都会立即翻转三节点
+      // qbittorrent 锁版本）。关键原因：k8s_version 并非惰性 —— 它驱动
+      // talos_machine_configuration（kube-* 组件镜像由 Talos 从它派生，
+      // ADR-0026 D2），merge 后任何一次 terraform apply 都会立即翻转三节点
       // 控制面（且 for_each 可能三台同时打）；talos_version 虽惰性但必须与 k8s
       // 版本配对验证（Talos 1.13 只支持到 k8s 1.34，PR #13 曾自动提出 v1.37）。
       // 升级路径：docs/superpowers/plans/2026-09-09-k8s-1-35-talos-1-14-upgrade.md

@@ -9,15 +9,19 @@ THE PROBLEM THIS SOLVES. Until #168 the registry behind `harbor.example.com:8443
 only inside TrueNAS: its compose, its zot configuration, its upstream credentials and its
 certificate refresh were all things a human edited in a web UI or in
 `/mnt/.ix-apps/app_configs/`. Nothing about it was reviewable, and nothing recorded *why*
-it was the way it was. A GC toggle switched by hand during an outage (#175) is the shape of
-drift this closes: the repo is now the declaration, and this script is the only applier.
+it was the way it was. A GC toggle switched by hand during an outage (#175) was the shape of
+drift this closed: while the registry ran, the repo was the declaration and this script the
+only applier. The declaration is deleted with the registry (ADR-0026 C3, #226) — in the window
+that remains, this client's only appliance levers are `start` and `stop`, and a full rollback
+is `git revert` of that commit plus `start`.
 
 WHY AN API CLIENT AND NOT SOMETHING SIMPLER. TrueNAS apps are not Kubernetes objects, so
 Flux cannot own this one (the nodes also pull their images *through* it — bootstrap would be
 circular). The middleware API is the only supported channel, so the repo carries the client.
 
-THE PROTOCOL QUIRKS, each of which cost a debugging round once — docs/registry.md records
-them for operators, this header records them for whoever edits this file:
+THE PROTOCOL QUIRKS, each of which cost a debugging round once — the operator runbook that
+recorded them (docs/registry.md) was deleted with the registry (#226); this header records them
+for whoever edits this file — and for #228, whose operator drives this same client:
 
   * every request needs a `"jsonrpc": "2.0"` member or the server rejects it;
   * the `Authorization: Bearer` header is IGNORED on the websocket RPC endpoint — the
@@ -716,7 +720,9 @@ async def await_running(mw: Middleware, timeout: float = 300.0) -> None:
 
 
 def registry_status() -> tuple[bool, str]:
-    """`/v2/` through the public name — the probe docs/registry.md's triage chain starts with."""
+    """`/v2/` through the public name — the first probe of any triage chain (the runbook that
+    held the chain went with the registry, #226; the middleware protocol facts this probe's
+    caller needs live in this file's header, the retained record in ADR-0022)."""
     try:
         with urllib.request.urlopen(f"{REGISTRY}/v2/", timeout=20) as response:
             return True, f"{response.status} {REGISTRY}/v2/"
@@ -1030,6 +1036,17 @@ async def run(args: argparse.Namespace) -> int:
     # answer is the same — a declaration that does not pass its own schema is not appliance
     # drift, so exit 2 (could not look) is the truthful code, not exit 1.
     if args.command in ("apply", "query", "audit"):
+        if not DECLARATION.is_dir():
+            # The declaration was deleted with the registry (ADR-0026 C3, #226); this client,
+            # its vendored schema and its contract test leave at #228. Without this guard the
+            # reads below traceback on FileNotFoundError — a named exit 2 is the contract, and
+            # `start`/`stop` (which never read the declaration) stay the window's levers.
+            raise CannotRun(
+                f"{shown(DECLARATION)}/ no longer exists — the registry's declaration was deleted "
+                "with the registry (ADR-0026 C3, #226). Nothing is left to apply, query or audit; "
+                "the appliance levers that remain are `start` and `stop`, and the full rollback is "
+                "`git revert` of that commit plus `start`."
+            )
         load_config()
     async with session() as mw:
         match args.command:

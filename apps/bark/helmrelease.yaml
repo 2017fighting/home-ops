@@ -1,7 +1,7 @@
 ---
 # yaml-language-server: $schema=https://raw.githubusercontent.com/bjw-s-labs/helm-charts/main/charts/other/app-template/schemas/helmrelease-helm-v2.schema.json
 # Wave 1 migration from homelab-ops/apps/bark. Push-notification server (bark.example.com).
-# Image docker.io/finab/bark-server -> Harbor `dockerio` proxy.
+# Image docker.io/finab/bark-server.
 # Persistence: per-app fenio dataset (truenas-nfs-retain), NOT the shared NFS path.
 # bark-server uses SQLite with file locking; the old cluster's bark still holds the db
 # lock on the shared /mnt/nova/important/app/db path, so a fresh isolated dataset is

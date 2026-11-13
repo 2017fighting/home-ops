@@ -22,8 +22,8 @@ spec:
   # from the namespace it happens to live in.
   releaseName: vector-agent
   interval: 30m
-  # The first pull of a chart's image through the registry mirror can stall
-  # while Harbor fetches it upstream (ADR-0017), and three Nodes pull at once.
+  # The first pull of a chart's image can stall while the upstream registry
+  # serves it (ADR-0017), and three Nodes pull at once.
   timeout: 10m
   targetNamespace: monitoring
   install:

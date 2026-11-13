@@ -76,11 +76,6 @@ spec:
       path: infrastructure/egress-gateway
       deps:
         - name: cilium
-    # policy engine — intercepts Pod creation (Harbor registry rewriting)
-    - name: kyverno
-      path: infrastructure/kyverno
-      deps:
-        - name: infra-sources
     # metrics.k8s.io — kubectl top, HPA/VPA, dashboards
     - name: metrics-server
       path: infrastructure/metrics-server
@@ -93,11 +88,6 @@ spec:
       wait: false
       deps:
         - name: infra-sources
-    # ClusterPolicy: transparent image registry rewriting to Harbor
-    - name: kyverno-policies
-      path: infrastructure/kyverno-policies
-      deps:
-        - name: kyverno
     # rolling-restarts annotated workloads on config/secret change
     - name: reloader
       path: infrastructure/reloader
@@ -158,8 +148,10 @@ spec:
     # Vector (ADR-0018): the agent DaemonSet on every Node plus the one-replica
     # aggregator, writing into the monitoring store above — which is also why
     # this waits for it. timeout raised for the same reason as the HelmReleases:
-    # three Nodes pull the chart's image at once, and the mirror's first pull of
-    # a tag can stall while Harbor fetches it upstream (ADR-0017).
+    # three Nodes pull the chart's image at once, and while the registry mirror
+    # ran its first pull of a tag could stall while Harbor fetched it upstream
+    # (ADR-0017). The mirror is retired (ADR-0026); the timeout stays, because
+    # three Nodes pulling one image at once is still the slow case.
     - name: vector
       path: infrastructure/vector
       timeout: 10m

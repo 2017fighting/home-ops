@@ -1,8 +1,16 @@
 # The registry's app definition is declared in the repo and applied through the TrueNAS API
 
-Status: Accepted (2026-11-04). Supersedes nothing; it records a choice that was implicit for as
+Status: Superseded by [ADR-0026](0026-registry-retired-images-from-upstream.md) (2026-11-12) — there is no
+registry app left to declare. Accepted 2026-11-04; it records a choice that was implicit for as
 long as the registry existed, and was written the week that choice cost two outages. Spec #183,
-tickets #177–#182. Prompted by the same instinct as ADR-0017 — *the pin is the only version signal
+tickets #177–#182.
+
+> **This ADR is retained for the record but its subject is gone.** ADR-0026 retired the registry
+> itself after finding that the claim this ADR rests on ("nodes cannot reach upstream registries")
+> was never measured — the app, its declaration directory, the admission rewrite and the mirror
+> vocabulary all went with it. What survives here is the shape, not the subject: the lesson that an
+> appliance app living outside git has no version signal (ADR-0017's lesson, one layer out), and the
+> middleware-API facts in "The decision" that `scripts/tn-api.py` still embodies until #228. Prompted by the same instinct as ADR-0017 — *the pin is the only version signal
 we have, and nothing was watching it* — one layer further out, at the appliance.
 
 ## The problem

@@ -1,7 +1,7 @@
 ---
 # yaml-language-server: $schema=https://raw.githubusercontent.com/bjw-s-labs/helm-charts/main/charts/other/app-template/schemas/helmrelease-helm-v2.schema.json
 # Wave 2 migration from homelab-ops/apps/peerbanhelper. BT peer banner.
-# Image docker.io/ghostchu/peerbanhelper -> Harbor `dockerio` proxy.
+# Image docker.io/ghostchu/peerbanhelper.
 # DB: CNPG PostgreSQL (pg-peerbanhelper @ pg-cluster-rw.database.svc).
 # PBH reads the database section only from /app/data/config/config.yml (no
 # env override), so the patch-db-config initContainer idempotently rewrites

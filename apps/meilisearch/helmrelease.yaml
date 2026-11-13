@@ -3,7 +3,7 @@
 # Meilisearch — full-text search engine for the karakeep app (apps/karakeep
 # points MEILI_ADDR here and reads MEILI_MASTER_KEY from the reflector mirror of
 # meilisearch-secret, same name, in its own namespace). No HTTPRoute — internal
-# service only. Image docker.io/getmeili/meilisearch -> Harbor `dockerio` proxy.
+# service only. Image docker.io/getmeili/meilisearch.
 # Index data on a per-app truenas-nfs-retain PVC at /meili_data.
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease

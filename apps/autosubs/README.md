@@ -22,7 +22,7 @@ docker build -t ghcr.io/2017fighting/autosubs:latest .
 docker push ghcr.io/2017fighting/autosubs:latest
 ```
 
-Public ghcr package (Kyverno rewrites the pull through Harbor `ghcr`, like the other `ghcr.io/2017fighting/*` images). Pin `IMAGE_TAG` in `configmap.yaml` to a real tag instead of `latest` for GitOps reproducibility.
+Public ghcr package, like the other `ghcr.io/2017fighting/*` images. Pin `IMAGE_TAG` in `configmap.yaml` to a real tag instead of `latest` for GitOps reproducibility.
 
 ### 2. Populate the models PVC
 

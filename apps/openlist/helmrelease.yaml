@@ -1,14 +1,14 @@
 ---
 # yaml-language-server: $schema=https://raw.githubusercontent.com/bjw-s-labs/helm-charts/main/charts/other/app-template/schemas/helmrelease-helm-v2.schema.json
 # Wave 2 migration from homelab-ops/apps/openlist. File-listing (AList fork).
-# Image docker.io/openlistteam/openlist -> Harbor `dockerio` proxy.
+# Image docker.io/openlistteam/openlist.
 # DB: CNPG PostgreSQL via pg-cluster. Config: ConfigMap + Secret merged by init
 # container into /opt/openlist/data/config.json. At cutover: migrate SQLite data
 # to CNPG (see MCP docs / stored memory).
 # timeout is NOT the 5m helm-controller default: on 2026-10-24 the first pull of
-# v4.2.8 through the Harbor dockerio proxy failed for ~50m (`context canceled`,
-# `tls: bad record MAC`) and the upgrade timed out mid-rollout — the release went
-# Stalled while the pod was Ready minutes later. Same incident and same value as
+# v4.2.8 failed for ~50m (`context canceled`, `tls: bad record MAC`) and the
+# upgrade timed out mid-rollout — the release went Stalled while the pod was
+# Ready minutes later. Same incident and same value as
 # qui/omniroute. The fleet-wide retry default (#136) is what self-heals this;
 # 15m keeps the cold pull from consuming an attempt in the first place.
 # ⚠ PINNED to v4.2.8 (2026-10-26): v4.2.9 is not a transient failure, it is a
@@ -34,7 +34,7 @@ metadata:
 spec:
   releaseName: openlist
   interval: 30m
-  timeout: 15m # outlasts a cold pull through the registry proxy
+  timeout: 15m # outlasts a cold pull
   targetNamespace: openlist
   chartRef:
     kind: OCIRepository

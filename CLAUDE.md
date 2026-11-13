@@ -9,9 +9,6 @@ Flux GitOps repo for a bare-metal **Talos Linux** homelab (3 nodes, Cilium CNI, 
 - `clusters/<name>/` — Flux root sync (`flux-system/`) + infra pivot (`infra-pivot.yaml`) + App Registry (`app-registry.yaml`, a ResourceSet — app registration is one row there).
 - `infrastructure/<component>/` — cluster infra, one dir per component.
 - `apps/<namespace>/` — self-hosted apps by themed namespace.
-- `truenas/zot/` — the registry app's declaration (compose, zot config, SOPS credentials), applied
-  through the TrueNAS middleware API rather than Flux: it is the cluster's only image source, so a
-  workload would sit behind the images it serves. ADR-0022.
 - `terraform/` — PVE + Talos provisioning.
 
 ## Secrets
@@ -57,21 +54,23 @@ flux get helmreleases -A
 mise run ns-audit
 mise run pv-audit
 
-# Registry warm-up before a Talos/k8s upgrade (#166): root pause/etcd copies, the
+# Pre-upgrade image verification (#166; read-only since the registry retired, #223): the
 # kube-*/kubelet set for EVERY k8s minor step between the cluster's current version
-# and the target, both Image Factory installer schematics — then a full pull of every
-# reference on every node. Not in validate.sh (it mutates the registry and needs the
-# cluster, like the audits); idempotent, so a run against the current versions
-# verifies instead of changing anything. --dry-run prints the plan.
-mise run warm-registry --dry-run
-mise run warm-registry --talos v1.14.5 --k8s v1.35.10
+# and the target, both Image Factory installer schematics — pulled for real on every
+# node, serially. A manifest that answers 200 proves nothing. Not in validate.sh (it
+# needs the live cluster and really pulls; that pass is offline by design). Running it
+# against the current versions is the idempotency check. --dry-run prints the plan.
+mise run verify-images --dry-run
+mise run verify-images --talos v1.14.5 --k8s v1.35.10
 
-# The registry app itself: declared in `truenas/zot/`, applied and audited over the TrueNAS
-# middleware API (ADR-0022). `tn-apply` is idempotent by content and restarts the app when it
-# actually wrote a config file (zot loads only part of its config at runtime); `tn-audit` answers
-# 0 clean / 1 drift / 2 could not look, like the cluster-side audit family. Neither is in
-# validate.sh — both need the appliance. Neither fetches images: the daemon has no proxy, so a
-# zot version bump needs the image on the box first (docs/registry.md).
+# The retired registry's appliance app, through the removal window (ADR-0026 C4/C5): the
+# declaration is gone from git since #226, the app is stopped at #227 and deleted — with the
+# dataset and the upstream PATs — at #228. Until then the tasks and `scripts/tn-api.py` stay:
+# `tn-apply`/`tn-audit` now refuse (exit 2, named error — their subject, the declaration, no
+# longer exists; the full rollback is `git revert` plus `tn-api.py start`), while the client's
+# `stop`/`start` verbs are the window's real levers (`mise run tn-stop` arrives with #227). Not in
+# validate.sh — they need the appliance; what validate.sh runs instead is the audit's offline CLI
+# contract test, which reads a frozen copy of the deleted declaration as its fixture.
 mise run tn-apply
 mise run tn-audit
 

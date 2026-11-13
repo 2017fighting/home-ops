@@ -66,7 +66,12 @@ from cryptography.x509.oid import NameOID
 
 SCRIPTS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REPO = os.path.dirname(SCRIPTS)
-DECLARATION = os.path.join(REPO, "truenas", "zot")
+# The declaration directory was deleted with the registry (ADR-0026 C3, #226), but this
+# contract test outlives that deletion until #228 — so the declaration survives here, as
+# byte-identical frozen fixtures (git hash-object matches the deleted truenas/zot/ files).
+# The audit under test is the same code it always was; only its "what git says" side is now
+# a historical document rather than a live one, which is exactly what the window claims.
+DECLARATION = os.path.join(SCRIPTS, "tests", "fixtures", "zot-declaration")
 
 # tn-api.py imports `audit_common` from its own directory, which is why `scripts/` comes first.
 sys.path.insert(0, SCRIPTS)
@@ -98,7 +103,9 @@ def declared_compose() -> dict:
 
     Derived rather than captured on purpose: "the declaration compared with itself is clean" has
     to stay true however the declaration changes, and a captured copy would turn every edit into
-    a test failure about the fixture rather than about the audit.
+    a test failure about the fixture rather than about the audit. (Since #226 the declaration
+    cannot change — it is the frozen fixture above — so the derivation now pins the fixture
+    against silent edits instead.)
     """
     with open(os.path.join(DECLARATION, "compose.yaml"), encoding="utf-8") as fh:
         return yaml.safe_load(fh)
@@ -339,6 +346,11 @@ class Audit(unittest.TestCase):
         out, err = io.StringIO(), io.StringIO()
         with (
             mock.patch.object(tn_api, "session", lambda: FakeClient(appliance)),
+            # The client's own declaration paths point at the deleted truenas/zot/ (until #228);
+            # the fixture copy stands in for them, so the guard and every read stay exercised.
+            mock.patch.object(tn_api, "DECLARATION", Path(DECLARATION)),
+            mock.patch.object(tn_api, "COMPOSE_FILE", Path(DECLARATION, "compose.yaml")),
+            mock.patch.object(tn_api, "CONFIG_FILE", Path(DECLARATION, "config.json")),
             mock.patch.object(sys, "argv", [os.path.join(SCRIPTS, "tn-api.py"), "audit"]),
             contextlib.redirect_stdout(out),
             contextlib.redirect_stderr(err),
@@ -690,6 +702,9 @@ class ClientContract(unittest.TestCase):
         out, err = io.StringIO(), io.StringIO()
         with (
             mock.patch.object(tn_api, "session", lambda: FakeClient(appliance)),
+            mock.patch.object(tn_api, "DECLARATION", Path(DECLARATION)),
+            mock.patch.object(tn_api, "COMPOSE_FILE", Path(DECLARATION, "compose.yaml")),
+            mock.patch.object(tn_api, "CONFIG_FILE", Path(DECLARATION, "config.json")),
             mock.patch.object(sys, "argv", ["tn-api.py", "audit"]),
             contextlib.redirect_stdout(out),
             contextlib.redirect_stderr(err),

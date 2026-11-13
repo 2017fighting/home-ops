@@ -8,8 +8,7 @@
 # (ADR-0009 for the qiye sender-policy evidence). Queue lives in emptyDir:
 # mail queued while the smarthost is down is lost if its pod is deleted in
 # that window (accepted - notification mail, ADR-0009). 2 replicas smooth
-# rollouts. Image ghcr.io/foxcpp/maddy -> Harbor `ghcr` proxy (admission
-# rewrite). v0.9.5 = upstream latest at deploy time.
+# rollouts. Image ghcr.io/foxcpp/maddy. v0.9.5 = upstream latest at deploy time.
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:

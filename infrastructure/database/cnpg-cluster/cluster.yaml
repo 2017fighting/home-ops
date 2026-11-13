@@ -23,9 +23,10 @@ spec:
   # mount below. bookworm — not upstream immich-charts' trixie — keeps the
   # same-OS-distro invariant CNPG requires for in-place pg_upgrade from the
   # retired 17-minimal-bookworm self-build (vchord-scratch is itself built
-  # FROM postgres:18-bookworm). Digest-pinned: Harbor's ghcr proxy has served
-  # stale tags before (see apps/immich digest pins for the precedent).
-  imageName: "harbor.example.com:8443/ghcr/cloudnative-pg/postgresql:18-standard-bookworm@sha256:cdb5c283a473507f7c597ea7e045d1a5e8efcbc4c5101aada013af9bd37ccc43"
+  # FROM postgres:18-bookworm). Digest-pinned: a tag is not an identity — what
+  # it resolves to can change underneath you (see apps/immich's digest pins for
+  # the precedent).
+  imageName: "ghcr.io/cloudnative-pg/postgresql:18-standard-bookworm@sha256:cdb5c283a473507f7c597ea7e045d1a5e8efcbc4c5101aada013af9bd37ccc43"
   # postgresGID is IMMUTABLE (cnpg webhook: "GID is an immutable field in the
   # spec") — the 999 inherited from the retired self-build image cannot be
   # dropped in-place. Harmless to keep: it's a pod-level fsGroup number (uid
@@ -58,7 +59,7 @@ spec:
     extensions:
       - name: vchord
         image:
-          reference: "harbor.example.com:8443/ghcr/tensorchord/vchord-scratch:pg18-v1.1.1@sha256:bdea43bed2a414e21bbf71767bf6f0739747ac480b267b51772dc214ac28dcb3"
+          reference: "ghcr.io/tensorchord/vchord-scratch:pg18-v1.1.1@sha256:bdea43bed2a414e21bbf71767bf6f0739747ac480b267b51772dc214ac28dcb3"
         dynamic_library_path:
           - /usr/lib/postgresql/18/lib
         extension_control_path:

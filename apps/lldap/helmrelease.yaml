@@ -5,7 +5,7 @@
 # rootless entrypoint does no gosu/chown, unlike the default image whose UID/GID
 # default to 1000). lldap publishes NO bare `vX.Y.Z-rootless` tag — its tags are
 # `<version|date>-<base>[-rootless]`, so the pin here is v0.6.3-alpine-rootless.
-# Image docker.io/lldap/lldap -> Harbor `dockerio` proxy.
+# Image docker.io/lldap/lldap.
 # DB: cnpg postgres (pg-lldap) via LLDAP_DATABASE_URL — NOT sqlite. /data holds
 # only the generated config + the private key (deterministically derived from
 # LLDAP_KEY_SEED), on a small NFS PVC; fsGroup 10001 owns it.

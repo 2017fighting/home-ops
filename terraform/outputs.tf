@@ -15,6 +15,6 @@ output "talosconfig" {
 }
 
 output "talos_schematic_id" {
-  description = "Image Factory schematic id for the siderolabs/iscsi-tools system extension (used by pg-cluster iSCSI storage). Installer image: harbor.example.com:8443/talos/installer/<id>:<talos_version>"
+  description = "Image Factory schematic id for the siderolabs/iscsi-tools system extension (used by pg-cluster iSCSI storage). Installer image: factory.talos.dev/installer/<id>:<talos_version>"
   value       = "c9078f9419961640c712a8bf2bb9174933dfcf1da383fd8ea2b7dc21493f8bac"
 }

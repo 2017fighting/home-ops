@@ -39,8 +39,6 @@ data:
         requests:
           cpu: 50m
           memory: 100Mi
-    # TODO(all-via-harbor): GPU Operator pulls ~6 images from nvcr.io/nvidia/*.
-    # For first bring-up they pull directly (cp-1 has WAN). Once a Harbor proxy
-    # project `nvcr` exists, override operator/devicePlugin/dcgmExporter/gfd/
-    # validator images to harbor.example.com:8443/nvcr/nvidia/* to match the
-    # all-via-Harbor convention.
+    # The GPU Operator pulls ~6 images from nvcr.io/nvidia/* and none of them is
+    # overridden here. First bring-up pulled them directly, which is the evidence
+    # ADR-0026 cites for "a node reaches an upstream registry" (cp-1 has WAN).

@@ -7,9 +7,8 @@
 # (Ticket PVC → per-Job Secret → Job → outcome → reclamation), always in this
 # namespace, under the `remote-agent` ServiceAccount below.
 #
-# Image ghcr.io/2017fighting/remote-agent -> Harbor `ghcr` proxy (Kyverno
-#   registry-proxy-cache rewrites it; no pull secret, no whitelist). The tag here
-#   is the SINGLE tag truth for the whole system: CI bakes this same version into
+# Image ghcr.io/2017fighting/remote-agent (public package — no pull secret).
+#   The tag here is the SINGLE tag truth for the whole system: CI bakes this same version into
 #   the App image as a compile constant so the App can never start a Job from a
 #   different runner version, and the Job image tag is NOT configured anywhere in
 #   this repo (docs/deployment.md §6). Bump it here only, to a tag that

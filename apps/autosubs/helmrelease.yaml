@@ -8,8 +8,7 @@
 # command to run infer.py). Media mounted read-only for the existence-check dedup;
 # models NOT mounted here (no GPU). Runs 1000:1500 to match the Hardlink Substrate
 # group. automountServiceAccountToken so the receiver's in-cluster kubernetes client
-# (load_incluster_config) gets the SA token. Image ghcr.io/2017fighting/autosubs
-# -> Harbor `ghcr` proxy (Kyverno rewrites).
+# (load_incluster_config) gets the SA token. Image ghcr.io/2017fighting/autosubs.
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:

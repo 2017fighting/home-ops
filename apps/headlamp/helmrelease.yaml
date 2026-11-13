@@ -12,8 +12,8 @@
 # by oidc-rbac.yaml. OIDC client config comes from the SOPS-encrypted
 # headlamp-oidc-secret (envFrom), consumed via $(OIDC_*) args.
 #
-# Image ghcr.io/headlamp-k8s/headlamp -> pulled directly from ghcr.io (not cached
-# in Harbor's ghcr proxy — the headlamp-k8s org differs from the chart namespace).
+# Image ghcr.io/headlamp-k8s/headlamp, pulled from its own org on ghcr.io (the
+# headlamp-k8s org differs from the chart namespace).
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:

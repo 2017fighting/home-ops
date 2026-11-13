@@ -5,12 +5,11 @@
 # org chart, task history). "If OpenClaw is an employee, Paperclip is the
 # company."
 #
-# Image: ghcr.io/paperclipai/paperclip -> Harbor `ghcr` proxy. Tag 2026.1023.0 is
+# Image: ghcr.io/paperclipai/paperclip. Tag 2026.1023.0 is
 #   the release v2026.1023.0 (2026-10-24) — upstream publishes NO semver tag
 #   other than the release-derived one; the registry's other tags are the moving
 #   channels (latest/beta/nightly/canary) plus per-commit sha-*. Renovate follows
-#   this tag because it parses as a version, and the alias in renovate.json5
-#   maps the rewritten harbor name back to ghcr.io for lookup.
+#   this tag because it parses as a version.
 #
 # Auth: `authenticated` + `private` with better-auth's own login, and the App
 #   Registry row carries `edge: sso` (Edge Gate outside, no forward-auth). Why
@@ -56,7 +55,7 @@ spec:
   # Not the 5m helm-controller default: the FIRST boot runs the whole migration
   # history against an empty CNPG database (PAPERCLIP_MIGRATION_AUTO_APPLY=true)
   # and the startup probe alone may legitimately take ten minutes through a cold
-  # image pull (~1GB through the Harbor proxy). A 5m timeout leaves the release
+  # image pull (~1GB). A 5m timeout leaves the release
   # Stalled with `upgrade retries: 0` and no self-heal — the failure mode
   # omniroute and qui both hit (their headers record it).
   timeout: 15m

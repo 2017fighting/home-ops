@@ -42,7 +42,7 @@ spec:
 - `service.main`: `controller` → `annotations` → `ports`.
 - `persistence.<name>`: `type` → `accessMode` → `size` → `storageClass` → `volumeName` → `globalMounts` (then `advancedMounts` if present). Sibling entries under `persistence` (e.g. `config`, `cache`, `media`) can be in any order.
 
-Non-app-template HelmReleases (infra charts: traefik, kyverno, …) follow the same outer `spec` order; their `values` is chart-specific — keep upstream's order.
+Non-app-template HelmReleases (infra charts: traefik, descheduler, …) follow the same outer `spec` order; their `values` is chart-specific — keep upstream's order.
 
 ## App registration — `clusters/home/app-registry.yaml` (ResourceSet)
 

@@ -18,7 +18,7 @@
 # instance passwords survive restarts. SSE at /api/stream — Traefik streams by
 # default, no buffering middleware must attach to this route.
 # timeout is NOT the 5m helm-controller default: on 2026-10-17 the first pull of
-# a fresh tag through the Harbor proxy hit `tls: bad record MAC`, ImagePullBackOff
+# a fresh tag hit `tls: bad record MAC`, ImagePullBackOff
 # ate ~8m, and the upgrade timed out mid-rollout — leaving the release failed and
 # Stalled (upgrade retries default to 0, so it never self-heals) while the pod was
 # actually Ready 3m later.
@@ -30,7 +30,7 @@ metadata:
 spec:
   releaseName: qui
   interval: 30m
-  timeout: 15m # outlasts the 10m startup probe + a cold image pull through the registry proxy
+  timeout: 15m # outlasts the 10m startup probe + a cold image pull
   targetNamespace: qui
   chartRef: # the ONE fleet-wide source; version pinned in infrastructure/sources/app-template.yaml
     kind: OCIRepository
@@ -44,7 +44,7 @@ spec:
         containers:
           app:
             image:
-              repository: ghcr.io/2017fighting/qui # Harbor ghcr proxy via Kyverno rewrite
+              repository: ghcr.io/2017fighting/qui
               tag: "v1.35.0"
               pullPolicy: IfNotPresent
             resources:

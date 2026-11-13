@@ -127,7 +127,7 @@ spec:
         containers:
           app:
             image:
-              repository: <image-repo> # upstream path; Kyverno rewrites ghcr/docker -> Harbor
+              repository: <image-repo> # upstream name, written verbatim (ADR-0026)
               tag: "<tag>"
               pullPolicy: IfNotPresent
             probes:

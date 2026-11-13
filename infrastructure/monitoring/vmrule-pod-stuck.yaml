@@ -18,7 +18,8 @@
 # vmrule-volumeattachment). kube_pod_info is unique per (namespace, pod), so the
 # join stays many-to-one. Normal ContainerCreating (image cached, NFS mount)
 # completes in seconds; even a cold pull takes minutes — 15m means something is
-# wedged: FailedMount (CSI/host DNS) or image pull (mirror miss).
+# wedged: FailedMount (CSI/host DNS) or an image pull that is stuck, not merely
+# slow (the "mirror miss" cause retired with the registry, ADR-0026).
 apiVersion: operator.victoriametrics.com/v1beta1
 kind: VMRule
 metadata:
@@ -38,4 +39,4 @@ spec:
           annotations:
             summary: "Pod {{ $labels.namespace }}/{{ $labels.pod }} stuck in ContainerCreating on {{ $labels.node }}"
             description: >-
-              Container {{ $labels.container }} of {{ $labels.namespace }}/{{ $labels.pod }} has been in ContainerCreating for 15m on {{ $labels.node }}. Check `kubectl -n {{ $labels.namespace }} describe pod {{ $labels.pod }}` events: FailedMount points at volume mounting (truenas-csi node plugin logs, host DNS resolving the NFS server name), ErrImagePull at the registry mirror.
+              Container {{ $labels.container }} of {{ $labels.namespace }}/{{ $labels.pod }} has been in ContainerCreating for 15m on {{ $labels.node }}. Check `kubectl -n {{ $labels.namespace }} describe pod {{ $labels.pod }}` events: FailedMount points at volume mounting (truenas-csi node plugin logs, host DNS resolving the NFS server name), ErrImagePull at the upstream registry.

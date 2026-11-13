@@ -74,6 +74,18 @@ Checks the invariants that today hold only by convention:
  14. Storage class references: every `storageClass` / `storageClassName` value
      names a StorageClass the repository actually declares — a typo there is a
      structurally valid object that never binds, which no schema check can see
+ 15. Retired-registry tombstone (ADR-0026 D4, #225): the literal
+     `harbor.example.com` and the path `truenas/zot` may not appear on the live
+     surfaces (apps/, infrastructure/, clusters/, terraform/, renovate.json5,
+     .mise/). TRACKED files only, via git grep — NOT a working-tree walk: this
+     checkout legitimately carries an ignored terraform/tfplan and an untracked
+     stale tfstate full of retired references, so a `grep -r` gate passes in CI
+     and fails on the operator's machine. The exemptions live in the selector,
+     not a post-filter: docs/ (the record keeps naming the registry), scripts/
+     (until the middleware client retires, #228), truenas/ itself (its
+     declaration dir dies with #226). Unlike check 14 this greps TEXT on
+     purpose — a comment describing the retired rewrite is the prose version
+     of the mechanism, and the ban covers comments by design (ADR-0026 C1)
 
 Check 3 compares role names against the DB-side sets (pg-<stem>.yaml /
 role-password-<stem>.sops.yaml), never against app namespaces: role name and
@@ -102,6 +114,7 @@ scripts/lint.py` (validate.sh does) provisions and caches it — no pip install.
 import glob
 import os
 import re
+import subprocess
 import sys
 from typing import NoReturn
 
@@ -1698,6 +1711,67 @@ for _f in manifest_files():
                             f"names {_LABEL_BY_KIND[_kind]} {_value!r}, which the repo does not "
                             f"declare (declared: {sorted(_declared)})",
                         )
+
+# ------------------------------------------------------- 15. retired registry
+# The tombstone (ADR-0026 D4, #225): the LAN registry is retired, images are
+# written with their upstream names, and nothing rewrites them — this is the
+# assertion that would have caught a PARTIAL de-mirroring, the one failure
+# mode that change could realistically produce and the one no render/schema
+# pass can see (a harbor.example.com image field is a perfectly valid name).
+#
+# Two properties, both load-bearing:
+#   - TRACKED files only (`git grep` searches the index's files, never
+#     untracked or ignored ones). A working-tree walk would pass in CI and
+#     fail on the operator's machine, where terraform/tfplan (ignored) and
+#     terraform/terraform.tfstate.stale-* (untracked) still name the registry
+#     many times.
+#   - Scope expressed IN the selector (pathspecs below), never as a filter
+#     applied after the fact: docs/ (ADRs and the superpowers record keep
+#     naming it — history), scripts/ (tn-api.py legitimately holds the
+#     hostname until #228) and truenas/ (the declaration dir, deleted by
+#     #226) are exempt by omission. #228's tightening to a repo-wide ban is
+#     then an edit to this surface list, not a regex nobody re-reads.
+#
+# terraform/ is scanned WHOLE, cloudflare root included: it is a separate
+# Terraform root with its own state (ADR-0020), but the tombstone is a content
+# gate over this repository, and the edge root carries zero retired references
+# today — verified before the selector was fixed.
+TOMBSTONE_LITERALS = ("harbor.example.com", "truenas/zot")
+TOMBSTONE_SURFACES = ("apps/", "infrastructure/", "clusters/", "terraform/", "renovate.json5", ".mise/")
+
+_ls = subprocess.run(
+    ["git", "-C", REPO, "ls-files", "--", *TOMBSTONE_SURFACES],
+    capture_output=True,
+    text=True,
+)
+if _ls.returncode != 0:
+    die("git ls-files (tombstone)", _ls.stderr.strip() or f"git exited {_ls.returncode}")
+if not _ls.stdout.strip():
+    # A selector that matches nothing is a failure, not a pass: the tombstone
+    # would scan zero files and pass everything (validate.sh's ResourceSet
+    # selector convention — its comment there is this check's precedent).
+    fail(
+        "tombstone",
+        f"selector matched ZERO tracked files under {TOMBSTONE_SURFACES} — the surface list "
+        f"broke (paths moved?), and a tombstone that scans nothing asserts nothing",
+    )
+else:
+    _grep = subprocess.run(
+        ["git", "-C", REPO, "grep", "-n", "-I", *[f"-e{lit}" for lit in TOMBSTONE_LITERALS], "--", *TOMBSTONE_SURFACES],
+        capture_output=True,
+        text=True,
+    )
+    if _grep.returncode not in (0, 1):
+        die("git grep (tombstone)", _grep.stderr.strip() or f"git exited {_grep.returncode}")
+    for _hit in _grep.stdout.splitlines():
+        _path, _sep, _rest = _hit.partition(":")
+        _lineno, _sep2, _text = _rest.partition(":")
+        _lit = next((lit for lit in TOMBSTONE_LITERALS if lit in _text), "?")
+        fail(
+            "tombstone",
+            f"{_path}:{_lineno}: `{_lit}` is the retired registry (#220, ADR-0026 D4) — "
+            f"write the upstream name instead; the registry's history belongs in docs/",
+        )
 
 # ------------------------------------------------------------------ report
 if FAILURES:

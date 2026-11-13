@@ -11,8 +11,8 @@
 # the lancache zone (Steam only, see the Corefile's SCOPE note) to this VIP;
 # see ADR-0005 for the loop-avoidance rule.
 #
-# Image ghcr.io/k8s-gateway/k8s_gateway -> Harbor `ghcr` proxy (Kyverno
-# rewrite). Runs as root (scratch image) so it can bind :53 directly.
+# Image ghcr.io/k8s-gateway/k8s_gateway. Runs as root (scratch image) so it can
+# bind :53 directly.
 # Two replicas: Cilium L2 load-balances UDP/TCP 53 between them — a single
 # replica would make every LAN hostname (and, for direct-configured devices,
 # all browsing) hostage to one node reboot.

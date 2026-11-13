@@ -13,8 +13,6 @@
 # nodes that already cached it — 2026-10-31 outage: a stale July build kept
 # serving under a re-pointed v1.18.0 (ghcr had the new digest; nodes didn't
 # re-pull). Ship rebuilds as -rN, never re-point.
-# Pulls are rewritten by the Kyverno ghcr→Harbor policy
-# (harbor.example.com:8443/ghcr/2017fighting/…).
 # natmap port-sync is baked into the fork image (driven by HATH_* env); no sidecar.
 #
 # Ingress: Cilium L4 LoadBalancer on 192.168.9.71 (default-pool .64-.79),
@@ -116,8 +114,7 @@ spec:
               # exactly why it must not be mistaken for state something owns.
               tag: v1.19.0-r1@sha256:227fd4df39bf4d6a8e18d7a6c22cd6a3474509b6988e544d01de35a2ec342864
               # IfNotPresent: immutable tags (see header) — Always would add a
-              # registry round-trip per restart for no benefit (pull path:
-              # Kyverno ghcr→Harbor rewrite, see header).
+              # registry round-trip per restart for no benefit.
               pullPolicy: IfNotPresent
             # Declare the client port so kubernetes_sd (vmagent VMPodScrape) can
             # discover it — without a declared containerPort, the pod emits no

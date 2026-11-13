@@ -58,7 +58,9 @@ spec:
   # to RetryOnFailure for every HelmRelease that declares none. Without it a single
   # failed attempt is terminal (`Stalled`/`RetriesExceeded`, upgrade retries default
   # to 0) and only `flux reconcile … --reset` clears it — the cold-Harbor-pull trap
-  # behind #97 (monitoring), qui, omniroute and openlist. One line here covers all
+  # behind #97 (monitoring), qui, omniroute and openlist, hit while the registry
+  # mirror (retired since, ADR-0026) served those first pulls. A cold upstream
+  # pull can stall an install the same way, which is why the gate stays. One line here covers all
   # apps and infra, and every future app, instead of 34 files a new app can omit.
   #
   # The trade-off, on the record: a failure retrying cannot fix now retries forever

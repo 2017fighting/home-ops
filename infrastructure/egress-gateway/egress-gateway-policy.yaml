@@ -9,8 +9,7 @@
 # sitting beside the HelmRelease that creates its CRD deadlocks: the policy
 # fails the dry-run, therefore the HelmRelease is never applied, therefore the
 # CRD never appears. A fresh bootstrap hits the same wall, so this is structure,
-# not a one-off. `deps: [cilium]` in the infra pivot (kyverno-policies → kyverno
-# precedent) orders it after the CNI; the CRD itself arrives a few seconds later
+# not a one-off. `deps: [cilium]` in the infra pivot orders it after the CNI; the CRD itself arrives a few seconds later
 # when helm-controller finishes the upgrade, and the row's retryInterval covers
 # that window.
 #

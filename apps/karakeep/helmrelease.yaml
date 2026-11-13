@@ -84,11 +84,11 @@ spec:
         containers:
           app:
             image:
-              # Official karakeep chrome (chromedp headless-shell, runs as uid 65534) —
-              # mirrors via the ghcr/ Harbor project. gcr.io/zenika-hub/alpine-chrome has
-              # NO Harbor mirror project in this repo's taxonomy (dockerio/ghcr/k8s/quay/
-              # nvcrio/talos), so admission rewrote it to dockerio/gcr.io/... and the pull
-              # 404'd. Tag = immutable chromium version, matching the Dockerfile
+              # Official karakeep chrome (chromedp headless-shell, runs as uid 65534),
+              # pinned to karakeep's own build. gcr.io/zenika-hub/alpine-chrome was the
+              # alternative and is not used: the admission rewrite mangled that path and
+              # the pull 404'd, so this is the build verified here.
+              # Tag = immutable chromium version, matching the Dockerfile
               # HEADLESS_SHELL_VERSION this image builds from.
               repository: ghcr.io/karakeep-app/karakeep-chrome
               tag: "157.0.8103.38-r1"

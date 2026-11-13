@@ -36,7 +36,7 @@
 #
 # Scheduling: none of its own — the `proxy` Workload Profile places it, which means
 # any node. Runs as root to bind :80/:443 (PSA privileged on the namespace).
-# Image is on docker.io; Kyverno rewrites -> Harbor dockerio proxy. Storage: 1 TiB
+# Image is on docker.io. Storage: 1 TiB
 # truenas-nfs-retain PVC at /data/cache (disposable; see cache-pvc.yaml); logs on
 # an emptyDir.
 apiVersion: helm.toolkit.fluxcd.io/v2

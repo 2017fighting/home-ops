@@ -89,7 +89,6 @@ spec:
                     - jellyfin # GPU-pinned (nodeSelector gpu=true) — would thrash
                     - immich # GPU-pinned
                     - database # cnpg/valkey single-replica StatefulSets
-                    - kyverno # single-replica admission webhook — eviction risks
                     - k8tz #   the known cp-1 admission deadlock
                     - cert-manager
             - name: LowNodeUtilization
@@ -119,7 +118,6 @@ spec:
                     - jellyfin
                     - immich
                     - database
-                    - kyverno
                     - k8tz
                     - cert-manager
           plugins:

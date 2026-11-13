@@ -1,7 +1,8 @@
 # GPU node (Tesla P4 passthrough)
 
 One physical GPU, one node, and the recipe for the one failure mode it actually has. Everything an
-operator needs lives here; the workload profile itself lives in CONTEXT.md ("GPU").
+operator needs lives here; how GPU workloads schedule (the `nvidia.com/gpu` resource limit, not a
+profile) is CONTEXT.md "Cluster topology".
 
 ## How it is wired
 
@@ -17,8 +18,9 @@ operator needs lives here; the workload profile itself lives in CONTEXT.md ("GPU
   `gpu-operator/time-slicing-config` (`replicas: 4`, `nvidia.com/gpu.replicas=4` on the node). Time-slicing
   does **not** isolate VRAM: all four slots share 8 GB. ADR-0004 is the reason the subtitle job is
   ephemeral instead of a resident worker.
-- **Consumers**: `jellyfin` (NVENC) and `immich` machine-learning (CUDA). Both schedule by
-  `nodeSelector: gpu="true"`, from the `gpu` profile ConfigMap in the App Registry.
+- **Consumers**: `jellyfin` (NVENC) and `immich` machine-learning (CUDA). Both schedule by the
+  `nvidia.com/gpu` resource limit, which only cp-1 can satisfy (#217 retired the profile
+  vocabulary; the `gpu=true` node label stays as node documentation).
 - Everything else on the node — device plugin, DCGM exporter, GPU feature discovery, validator — is
   deployed by `gpu-operator`, keyed off the `nvidia.com/gpu.deploy.*` labels that the operator sets
   after GFD labels the node.
@@ -100,8 +102,10 @@ runs a real CUDA kernel, unlike `nvidia-smi -L` inside the dcgm-exporter pod (th
 device nodes, so "No devices found" there is expected and meaningless).
 
 If `lspci`/rescan does not restore a *working* function (the driver falls off the bus again), only a
-**host reboot** resets the device. That takes the registry (`truenas/zot`, the cluster's only image
-source — `docs/registry.md`) and every other VM down with it, so do it when no node needs to pull.
+**host reboot** resets the device. That takes every VM on the NAS down with it — including the
+TrueNAS storage every PersistentVolume sits on — so do it when no node is mid-upgrade and no PV
+write is in flight. (When the registry ran on the NAS this also meant no node could pull an image
+mid-reboot; images come from upstream now, ADR-0026.)
 
 ## Gotchas
 
@@ -121,6 +125,6 @@ source — `docs/registry.md`) and every other VM down with it, so do it when no
 
 - Declaration: `terraform/main.tf` (`hostpci` + `local.nvidia_patch`), PVE mapping `telsa-p4`,
   ConfigMap `gpu-operator/time-slicing-config`.
-- Profile: CONTEXT.md "GPU" (the `gpu` App Registry profile). Why the P4 is shared and why work is
-  ephemeral: ADR-0004.
+- Scheduling: the `nvidia.com/gpu` resource limit (CONTEXT.md "Cluster topology", "Retired:
+  Workload Profile"). Why the P4 is shared and why work is ephemeral: ADR-0004.
 - Consumers: `apps/jellyfin/helmrelease.yaml`, `apps/immich/helmrelease.yaml`.

@@ -16,6 +16,25 @@ Implementation history: delivered first by three kustomize components (retired 2
 
 ## Egress
 
+**Proxied Egress**: Traffic that leaves the home line through the router's proxy stack (mihomo, on the port
+whitelist), so whatever receives it sees the VPS address rather than the home WAN address. It is a property
+of the *path*, not of a machine: since #198 removed the router's MAC row and ADR-0025 moved the judgement
+into the CNI, every node's own traffic — kubelet and containerd image pulls included — is proxied unless a
+pod carries an **Egress Identity**. _Avoid_: "has WAN" / "no WAN" (every node has a way out; the question
+is only whether it is proxied — the misreading that built a registry, ADR-0026), "proxy node" (a retired
+Workload Profile value, and never a per-node fact after #198).
+
+**Direct Egress**: Traffic that leaves from the home WAN address itself — what a PT tracker announce or
+hath's RPC channel has to be seen as. Since ADR-0025 it is acquired by a pod's **Egress Identity** and by
+nothing else: not by which machine the pod is on, not by the router. The one *operator-side* trap is that
+its absence is silent — see **Egress Gateway**'s failure mode. _Avoid_: "the no-proxy node" (that was
+cp-2 under ADR-0024's MAC row, deleted), "direct internet" as a property of a machine, "unproxied" as a
+synonym for "working" (a proxied pull that works is the normal case; see ADR-0026).
+
+Implementation: `infrastructure/egress-gateway/egress-gateway-policy.yaml` (the label), the canary in
+`apps/egress-canary/` (`egress_canary_exit_is_direct`), and the one router rule that makes directness real
+(`SRC-IP-CIDR,192.168.9.80/32 → DIRECT`), which lives outside this repo.
+
 **Egress Identity**: The label a workload carries to say "my outbound traffic must leave from the home
 line": `home-ops.example.com/egress: direct` on the pod. It is the whole interface — Cilium's
 `CiliumEgressGatewayPolicy` selects it cluster-wide, so adding a direct-egress workload is a value in
@@ -58,6 +77,10 @@ never at risk even while the egress judgement was wrong. Untouched by ADR-0025; 
 that risk for every LAN client, and the todo is to mirror it when nikki is replaced by a bare mihomo
 core. _Avoid_: confusing it with the egress judgement (it was never the mechanism).
 
+**Retired: Registry** (2026-11-12, ADR-0026 — the three terms `Registry Mirror`, `Registry Host (zot)` and `Registry Host Config` went with it): the LAN pull-through cache — a zot app on the NAS, its hostname and prefix taxonomy recorded in ADR-0026 — that every pod image was rewritten onto at admission while seven system images were pinned to it in the Talos machine config. It is gone, and images are written with their upstream names in git and pulled from upstream — no rewrite at admission, no mirror endpoint in the machine config, no app on the NAS. The claim it rested on ("nodes cannot pull upstreams") was never measured, and the two properties it conflated are the two terms above — **Proxied Egress** and **Direct Egress**; speed, the day it is wanted, comes from peer distribution (*Spegel*, a separate change and its own ADR), not from a second image source. _Avoid_: "the registry" as a bare noun (the Flux **App Registry** keeps that name — this was the image registry), "harbor proxy" as a noun for the retired prefix layout, reintroducing a LAN mirror "for speed" (ADR-0026's first trap).
+
+Implementation: the tombstone is `scripts/lint.py` check 15 (the validate.sh gate — `harbor.example.com` or `truenas/zot` on a live surface fails lint, ADR-0026 D4), the pre-upgrade check that survived the retirement is `mise run verify-images` (read-only since #223, ADR-0026 D3), and the decision and the measurement that killed the registry live in ADR-0026.
+
 ## GitOps registration
 
 **App Registry**: The single list of registered apps — one row of facts per app (name, path, deps, optional `extraNsLabels` for privileged namespaces) — from which every app's Namespace and Kustomization are rendered through one shared reconciliation template, in that order (`spec.steps`: namespace → app — the namespace must exist before the app's build applies into it, which is why a first deploy needs no manual unblock). The registration interface for `apps/*`: adding an app means adding a row. _Avoid_: "app list," "kustomization index"; and calling `main.yaml` the app registry — the infra pivot lives in `clusters/home/infra-pivot.yaml` (CONTEXT.md "Infra Pivot"), untouched by app adds.
@@ -82,23 +105,11 @@ Implementation: `clusters/home/hardlink-substrate.yaml` — a flux-operator Reso
 
 Implementation: `infrastructure/database/cnpg-cluster/cluster.yaml` (`spec.backup.volumeSnapshot`, `snapshotOwnerReference: backup`) + `scheduled-backup.yaml`. **Ownership is the load-bearing field**: `cluster` makes every recovery point a descendant of the `Cluster`, so deleting or replacing that CR destroys them (it did, on 2026-07-11 — 22 of them), and the `VolumeSnapshotClass`'s `Retain` does not prevent it. Freshness is asserted by `VMRule/cnpg-backup` against `cnpg_collector_last_available_backup_timestamp`, scraped by `VMPodScrape/database/cnpg-pg-cluster`. (See ADR-0013; ADR-0012 is superseded.)
 
-**Host snapshot task**: A TrueNAS `pool.snapshottask` entry — a periodic ZFS snapshot taken by the NAS itself, independent of k8s and invisible to it (`nova/data` daily/8-day retention; `nova/important/app` is configured daily/14-day but was **disabled** as of 2026-11-04, so nothing under it — including the registry's declaration directory — is snapshotted today). Distinct from a **Recovery point**: a Host snapshot task is storage-layer durability that no manifest declares and no alert watches, whereas a Recovery point is a cluster object with an owner and a freshness metric. The `nova/data` task silently covers the cnpg iSCSI volume as a side effect of the pool layout. _Avoid_: conflating the two, or assuming a Host snapshot task can be restored from through the API — recovering one needs a hand-built `VolumeSnapshotContent` with an explicit `snapshotHandle` to adopt the ZFS snapshot back into k8s (verified possible; `VolumeSnapshotContent` adheres to the "static" convention and bypasses the 60s CSI `CreateSnapshot` deadline entirely).
+**Host snapshot task**: A TrueNAS `pool.snapshottask` entry — a periodic ZFS snapshot taken by the NAS itself, independent of k8s and invisible to it (`nova/data` daily/8-day retention; `nova/important/app` is configured daily/14-day but was **disabled** as of 2026-11-04, so nothing under it is snapshotted today). Distinct from a **Recovery point**: a Host snapshot task is storage-layer durability that no manifest declares and no alert watches, whereas a Recovery point is a cluster object with an owner and a freshness metric. The `nova/data` task silently covers the cnpg iSCSI volume as a side effect of the pool layout. _Avoid_: conflating the two, or assuming a Host snapshot task can be restored from through the API — recovering one needs a hand-built `VolumeSnapshotContent` with an explicit `snapshotHandle` to adopt the ZFS snapshot back into k8s (verified possible; `VolumeSnapshotContent` adheres to the "static" convention and bypasses the 60s CSI `CreateSnapshot` deadline entirely).
 
 **Vendored Component**: An upstream component this repo installs by _copying_ upstream's install manifest into a build root and pinning its image by release tag, rather than consuming a chart. The copy carries a list of local deviations re-applied on every re-vendor, and that list is the contract — a deviation upstream adopts gets deleted, not carried forward. Its tag is the only version signal, so it ages silently wherever Renovate cannot see the file it lives in. _Avoid_: "vendored" as a synonym for "pinned" (the deviation list is the distinguishing part); "fork" (nothing is forked upstream — the deviations are re-applied locally).
 
 Implementation: today exactly one — `truenas-csi`, the CSI driver behind every PersistentVolume in the cluster, vendored under `infrastructure/storage/` (provenance and the seven deviations live in that dir's `kustomization.yaml`). The decision, and the outage that missing version signal produced, are ADR-0017.
-
-## Registry
-
-**Registry Mirror**: How any manifest references an upstream image through the LAN pull-through cache — the image keeps its mirrored name in git (`harbor.example.com:8443/<project>/<repo>:<tag>`), and exactly one project prefix exists per upstream registry: `dockerio/`→docker.io, `ghcr/`→ghcr.io, `k8s/`→registry.k8s.io, `quay/`→quay.io, `nvcrio/`→nvcr.io, `talos/`→factory.talos.dev. Workload images are written with their upstream names and rewritten to the mirror at admission; infrastructure manifests hardcode the mirrored name. _Avoid_: inventing new project prefixes per app (one taxonomy, not per-app choices); "harbor proxy" as a noun for the layout (the Mirror is the prefix taxonomy + the rewrite, not just the host).
-
-Implementation: the taxonomy is load-bearing in two places — `infrastructure/kyverno-policies/registry-proxy-cache.yaml` (admission rewrite for workload namespaces) and the `registryAliases` block in `renovate.json5` (upstream lookup for hardcoded mirrored names; Renovate keeps the mirrored name when writing back). A new upstream registry needs BOTH a Kyverno rule and an alias, or it silently stays unmapped.
-
-**Registry Host (zot)**: The thing behind the "Harbor" domain — a zot app on the TrueNAS VM, not Harbor-the-product and not a cluster workload. Nodes cannot reach upstream registries directly (DNS-poisoned even on the proxy nodes), so every system image is pinned through it, and a registry outage looks like a Cilium-policy outage cluster-wide. _Before_ operating, warming, or debugging image supply: [`docs/registry.md`](docs/registry.md) (middleware API quirks, root-hosted mirror backing, the certificate and GC rules, triage chain). _Avoid_: calling it a cluster workload (it is not, and making it one would put the image source behind the images).
-
-**Registry Host Config**: The registry app's definition as it lives in this repo — `truenas/zot/` (compose, zot configuration, SOPS-encrypted upstream credentials) — applied only by `mise run tn-apply` and checked by `mise run tn-audit`. It is the *only* place the app is described; an appliance-side edit is drift, not a fix. _Avoid_: "the app settings", "the TrueNAS config" (both suggest the appliance is the record); "declaration file" for the three files collectively without saying which one.
-
-Implementation: `scripts/tn-api.py` (the middleware client: `apply` / `query` / `audit` / `start` / `stop`), `scripts/schemas/zot-schema-<tag>.json` (the vendored config schema of the pinned release — zot's loader treats an unknown key as fatal at boot), and `scripts/tests/test_truenas_audit.py` (the audit's CLI contract, offline). Why the repo owns this instead of Flux, and why not the catalog app: ADR-0022.
 
 ## Edge ingress
 

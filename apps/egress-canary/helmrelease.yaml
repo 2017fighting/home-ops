@@ -24,9 +24,9 @@
 # proxy's exit IP — which is precisely the failure it must not be able to hide.
 #
 # Image: docker.io/library/python (alpine — the program is stdlib-only Python,
-# see configmap.yaml). `library/` is load-bearing: Kyverno rewrites the docker.io
-# prefix to the Harbor `dockerio` proxy project, whose upstream path is
-# docker.io/library/python (hath's `library/busybox` does the same).
+# see configmap.yaml). `library/` is the official-image namespace on docker.io,
+# written out in full rather than left to kubelet's defaulting (hath's
+# `library/busybox` does the same).
 # No CA bundle is needed because every probe is plain HTTP, by design.
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease

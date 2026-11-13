@@ -3,7 +3,7 @@
 # Wave 7 migration from homelab-ops/apps/syncthing. Proxy node; web UI (8384) via
 # traefik HTTPRoute with authelia SSO; P2P on this Service's own Cilium VIP — never
 # shared with another Service (ADR-0010) — drops the old NodePort per roadmap §5.2.
-# Image lscr.io/linuxserver/syncthing -> Harbor `dockerio` proxy (linuxserver mirror).
+# Image lscr.io/linuxserver/syncthing.
 #
 # Storage: config + data1 on per-app fenio PVCs (truenas-nfs-retain), copied off the
 # old shared NFS exports with a TrueNAS-local `cp -a` — the copied config carries the

@@ -43,8 +43,7 @@ spec:
         containers:
           app:
             image:
-              # Upstream name; kyverno rewrites to the LAN mirror per the Registry
-              # Mirror taxonomy (harbor.example.com:8443/dockerio/...). IfNotPresent
+              # Bare `jxxghp/moviepilot-v3` = docker.io. IfNotPresent
               # because the tag is pinned — `Always` only re-fetches a mutable tag.
               repository: jxxghp/moviepilot-v3
               tag: "3.2.5"

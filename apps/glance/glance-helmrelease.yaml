@@ -3,7 +3,7 @@
 # The `glance` namespace dashboard (bjw-s app-template, image glanceapp/glance).
 # (glance-k8s companion removed 2026-08-24 — dashboard k8s widget retired with it.)
 # Wave 1 migration from homelab-ops/apps/glance. Dashboard (home.example.com).
-# Image docker.io/glanceapp/glance -> Harbor `dockerio` proxy.
+# Image docker.io/glanceapp/glance.
 # Config extracted into glance-config ConfigMap (glance.yml + startpage.yml),
 # mounted at /app/config. Assets (icons, favicons) remain on the assets PVC.
 # glance/hide: "true" on the service keeps glance out of its own k8s widget.

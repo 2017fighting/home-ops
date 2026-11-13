@@ -4,8 +4,7 @@
 #
 # Switched to the 2017fighting fork: ghcr.io/2017fighting/neokikoeru:3.15.0 — a
 # "patched binary" rebuild ON TOP of ghcr.io/vscodev/neokikoeru:latest (same app,
-# same data layout). Same namespace as hapi-hub, so the Kyverno ghcr→Harbor
-# rewrite proxies it identically (harbor.example.com:8443/ghcr/2017fighting/…).
+# same data layout). Same namespace as hapi-hub.
 #
 # The fork bakes the binary into the image (/usr/local/bin/neokikoeru), so the
 # old `bin` single-file NFS mount is GONE. Data lives under the image's declared

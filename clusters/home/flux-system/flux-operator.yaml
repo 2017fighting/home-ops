@@ -5,8 +5,8 @@
 # before Flux can reconcile anything; this OCIRepository then feeds the
 # flux-operator HelmRelease below, which adopts that release by name so the
 # operator version is tracked in git and upgraded by Flux going forward.
-# source-controller pulls the chart direct from ghcr.io — Kyverno's image-rewrite
-# only mutates Pod container images, not OCI chart pulls.
+# source-controller pulls the chart direct from ghcr.io — upstream, like
+# everything else since the LAN registry retired (ADR-0026).
 apiVersion: source.toolkit.fluxcd.io/v1
 kind: OCIRepository
 metadata:

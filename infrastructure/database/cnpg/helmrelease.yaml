@@ -25,9 +25,9 @@ spec:
         # Operand default for NEW clusters (pg-cluster pins its own imageName;
         # ADR-0006 — official 18-standard-bookworm, digest-pinned, same string
         # as the cluster's imageName so Renovate bumps both in one PR)
-        DEFAULT_IMAGE_NAME: "harbor.example.com:8443/ghcr/cloudnative-pg/postgresql:18-standard-bookworm@sha256:cdb5c283a473507f7c597ea7e045d1a5e8efcbc4c5101aada013af9bd37ccc43"
+        DEFAULT_IMAGE_NAME: "ghcr.io/cloudnative-pg/postgresql:18-standard-bookworm@sha256:cdb5c283a473507f7c597ea7e045d1a5e8efcbc4c5101aada013af9bd37ccc43"
     image:
-      repository: harbor.example.com:8443/ghcr/cloudnative-pg/cloudnative-pg
+      repository: ghcr.io/cloudnative-pg/cloudnative-pg
       tag: "1.30.1"
     resources: # cloudnative-pg operator (postgres instances set in Pooler/Cluster CRs)
       requests:

@@ -14,10 +14,10 @@
 #      repository + "-generic" (cilium-operator.cloud helper), so the rendered
 #      reference is `…/operator-generic:v1.19.10` (in 1.18 the suffix was a
 #      tag suffix the values had to set; upstream renamed it for 1.19).
-#   2. chart 1.19.10 pins every image digest by default; repository overrides
-#      below keep pulling through the Harbor/zot LAN mirror (quay upstreams),
-#      and the pinned digests were pre-mirrored into the registry on
-#      2026-10-31 (crane copy, digests verified against chart defaults).
+#   2. chart 1.19.10 pins every image digest by default; the repository
+#      overrides below name the upstream quay.io repositories, and the digests
+#      are the chart's own (ADR-0026 — an image reference is written as its
+#      upstream wrote it).
 #
 # Task 3 of the upgrade plan removes the now-superseded inline manifests from
 # terraform/ — until then they are inert (they only act on fresh installs).
@@ -57,32 +57,32 @@ spec:
       enabled: true
     externalIPs:
       enabled: true
-    # All images via the Harbor/zot proxy-cache (harbor.example.com:8443/quay
-    # fronts quay.io/cilium/*). Tags/digests stay at chart defaults (1.19.10).
+    # All images upstream (quay.io/cilium/*). Tags/digests stay at chart
+    # defaults (1.19.10).
     image:
-      repository: harbor.example.com:8443/quay/cilium/cilium
+      repository: quay.io/cilium/cilium
     operator:
       image:
-        repository: harbor.example.com:8443/quay/cilium/operator
+        repository: quay.io/cilium/operator
     envoy:
       image:
-        repository: harbor.example.com:8443/quay/cilium/cilium-envoy
+        repository: quay.io/cilium/cilium-envoy
     certgen:
       image:
-        repository: harbor.example.com:8443/quay/cilium/certgen
+        repository: quay.io/cilium/certgen
     hubble:
       relay:
         enabled: true
         image:
-          repository: harbor.example.com:8443/quay/cilium/hubble-relay
+          repository: quay.io/cilium/hubble-relay
       ui:
         enabled: true
         backend:
           image:
-            repository: harbor.example.com:8443/quay/cilium/hubble-ui-backend
+            repository: quay.io/cilium/hubble-ui-backend
         frontend:
           image:
-            repository: harbor.example.com:8443/quay/cilium/hubble-ui
+            repository: quay.io/cilium/hubble-ui
     # priority 2, 1st priority is opentelemetry ebpf
     #
     # Egress gateway (spec #206, ADR-0025). Two settings, both required:

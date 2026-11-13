@@ -24,7 +24,7 @@ spec:
     reloader:
       autoReloadAll: false
       watchGlobally: true
-      ignoreNamespaces: "kube-system,flux-system,cert-manager,kyverno,kyverno-policies,traefik,cilium"
+      ignoreNamespaces: "kube-system,flux-system,cert-manager,traefik,cilium"
       ignoreSecrets: false
       ignoreConfigMaps: false
       ignoreJobs: false

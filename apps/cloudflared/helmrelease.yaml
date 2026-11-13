@@ -63,7 +63,7 @@ spec:
         containers:
           app:
             image:
-              repository: cloudflare/cloudflared # docker.io; Kyverno rewrites -> Harbor dockerio proxy
+              repository: cloudflare/cloudflared # bare name = docker.io
               tag: "2026.10.7"
               pullPolicy: IfNotPresent
             # readOnlyRootFilesystem is safe here: cloudflared writes nothing outside

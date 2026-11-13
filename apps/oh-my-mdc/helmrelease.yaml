@@ -55,10 +55,9 @@
 # reflector-mirrored Secret and no URL literal ever carries it (spec §4.3 — env
 # is bootstrap only; user settings live in Postgres and have no second path).
 #
-# IMAGE — ghcr.io/2017fighting/oh-my-mdc → Harbor `ghcr` proxy (Kyverno
-# rewrite). Exact release tag, no floating tag (spec §10: a tag push is the
-# release action; Renovate's helm-values manager turns upgrades into a one-line
-# PR, zero new configuration).
+# IMAGE — ghcr.io/2017fighting/oh-my-mdc. Exact release tag, no floating tag
+# (spec §10: a tag push is the release action; Renovate's helm-values manager
+# turns upgrades into a one-line PR, zero new configuration).
 #
 # ⚠️ FIRST INSTALL ON A FRESH DATABASE — read before blaming the manifests: the
 # migrations run at BOOT only (spec §4.4: a migration failure must not abort the

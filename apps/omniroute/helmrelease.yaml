@@ -4,7 +4,7 @@
 # providers, auto-fallback). The dashboard and the /v1 API share ONE listener
 # (20128); the realtime dashboard socket is a second listener (20132) reached
 # through the same hostname on /live-ws (see httproute.yaml).
-# Image docker.io/diegosouzapw/omniroute -> Harbor `dockerio` proxy-cache.
+# Image docker.io/diegosouzapw/omniroute.
 #   Tag 3.8.51 is the newest tag PUBLISHED to Docker Hub (multi-arch) while
 #   upstream source sits at 3.8.52 — do not "fix" this to 3.8.52, there is no
 #   such image. The `-web` variant (Playwright/Chromium) is deliberately NOT
@@ -47,7 +47,7 @@ spec:
   # (`timeout waiting for: [Deployment/omniroute/omniroute status: 'InProgress']`),
   # leaving the release failed and Stalled — upgrade retries default to 0, so it
   # never self-heals even though the pod was Ready 5m later. Same precedent as qui.
-  timeout: 15m # outlasts the 10m startup probe + a cold pull through the registry proxy
+  timeout: 15m # outlasts the 10m startup probe + a cold pull
   targetNamespace: omniroute
   chartRef:
     kind: OCIRepository
