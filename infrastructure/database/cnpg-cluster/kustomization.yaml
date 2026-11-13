@@ -22,6 +22,8 @@ resources:
   - pg-gitea.yaml
   - role-password-outline.sops.yaml
   - pg-outline.yaml
+  - role-password-homarr.sops.yaml
+  - pg-homarr.yaml
   - role-password-immich.sops.yaml
   - pg-immich.yaml
   - role-password-vaultwarden.sops.yaml

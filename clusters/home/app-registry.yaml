@@ -123,6 +123,17 @@ spec:
       edge: sso
       deps:
         - name: traefik
+    # home.example.com dashboard (replaced glance). `sso`: authelia OIDC client
+    # `homarr`; redis = shared valkey db 4; cnpg pg-homarr.
+    - name: homarr
+      path: apps/homarr
+      edge: sso
+      deps:
+        - name: authelia # OIDC issuer (client `homarr`)
+        - name: infra-database # shared valkey (REDIS_*); reads the redis-secret mirror
+        - name: infra-database-cluster # cnpg pg-homarr + homarr role
+        - name: reflector # homarr-role-password + redis-secret mirrors land here
+        - name: traefik
     - name: immich
       path: apps/immich
       edge: native

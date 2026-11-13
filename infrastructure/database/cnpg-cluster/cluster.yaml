@@ -118,6 +118,10 @@ spec:
         login: true
         passwordSecret:
           name: outline-role-password
+      - name: homarr
+        login: true
+        passwordSecret:
+          name: homarr-role-password
       - name: immich
         login: true
         passwordSecret:

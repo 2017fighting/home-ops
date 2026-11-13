@@ -134,8 +134,9 @@ data:
             - 'speedtest.example.com'
             - 'netspeed.example.com'
             - 'whoami.example.com'
-            # `native` — glance, the landing page: public by intent (empty today;
-            # the planned multi-account/anonymous portal lives here).
+            # `sso` — homarr: the home.example.com dashboard is an Authelia OIDC
+            # client (replaced glance, which was `native` while empty); its own
+            # OIDC login is the gate, a forward-auth would just double it.
             - 'home.example.com'
           policy: 'bypass'
 
@@ -601,11 +602,31 @@ data:
             pkce_challenge_method: 'S256'
             access_token_signed_response_alg: 'none'
             userinfo_signed_response_alg: 'none'
-            # BASIC, not post: learned from authelia's own log — Cloudflare puts the
-            # client credentials in the Authorization header at the token endpoint
-            # ("determined to be using ... 'client_secret_basic', however the
-            # registered client with id 'cloudflare-access' is only
-            # 'client_secret_post'"), and the mismatch surfaced to the browser as
-            # "failed to fetch user/group information from the identity provider"
-            # AFTER the user had already logged in. Same shape as gitea/grafana.
+            # BASIC, not post — learned from authelia's own log: Cloudflare puts
+            # the client credentials in the Authorization header at the token
+            # endpoint, and the mismatch only surfaced AFTER a successful login.
             token_endpoint_auth_method: 'client_secret_basic'
+
+          # homarr — home.example.com dashboard. Profile comes from the userinfo
+          # endpoint (AUTH_OIDC_FORCE_USERINFO, the shape authelia ≥4.39 wants
+          # — homarr#2635), so no claims_policy is needed. BASIC is homarr's
+          # default token auth. one_factor like headlamp: a daily dashboard,
+          # not a data app. groups feeds homarr's group mapping.
+          - client_id: 'homarr'
+            client_name: 'Homarr'
+            client_secret: '$pbkdf2-sha512$310000$j3vKSU+wxHp+DpbWSQ5ojg$GFJECNf1bOLgMxW43b8/Nl0iX4WheJ/w75/Q9sBKQjOX3+Jv1H5tTbUG+axNxubCmKd/PKk0Z8LLDrM7AlkzOQ'
+            public: false
+            authorization_policy: 'one_factor'
+            redirect_uris:
+              - 'https://home.example.com/api/auth/callback/oidc'
+            scopes:
+              - 'openid'
+              - 'profile'
+              - 'email'
+              - 'groups'
+            token_endpoint_auth_method: 'client_secret_basic'
+            userinfo_signed_response_alg: 'none'
+            grant_types:
+              - 'authorization_code'
+            response_types:
+              - 'code'
