@@ -6,18 +6,12 @@ metadata:
   namespace: database
 spec:
   instances: 1
-  # Pin to proxy nodes (cp-0/cp-1); cp-2 is LAN-isolated (no proxy) and
-  # shouldn't run shared stateful infra. Survives a cp-2 rebuild that loses
-  # the one-shot taint. cnpg Cluster has no spec.nodeSelector (kubectl explain
-  # confirms), so use the standard corev1 affinity.nodeAffinity it exposes.
-  affinity:
-    nodeAffinity:
-      requiredDuringSchedulingIgnoredDuringExecution:
-        nodeSelectorTerms:
-          - matchExpressions:
-              - key: proxy
-                operator: In
-                values: ["true"]
+  # NO node pin (#220 hotfix, 2026-11-13): this block pinned to the `proxy=true`
+  # node label retired by #217 — the label went, the affinity stayed, and the
+  # first pod created afterwards (the upstream-imageName roll of ADR-0026) was
+  # Unschedulable on all three nodes, taking the cluster's only primary down.
+  # The old rationale ("cp-2 is LAN-isolated") is retired vocabulary: egress is
+  # a pod label now (ADR-0025), and no node is special.
   # Official CNPG operand (ADR-0006): the `standard` flavor ships pgvector
   # (immich) + contrib; vchord arrives via the imageVolume extension
   # mount below. bookworm — not upstream immich-charts' trixie — keeps the
