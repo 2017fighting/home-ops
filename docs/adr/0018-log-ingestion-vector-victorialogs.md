@@ -278,3 +278,16 @@ only in the rule's own header, because they are decisions about the ingestion pa
   that the operator *learns* it fired. The alert was proven that way end to end: the forwarder was killed on the
   router, the last line in the store was 07:27:12Z, the alert went active at 07:38:00Z and was mailed at 07:38:54Z,
   and after `/etc/init.d/log restart` a line landed at 07:40:17Z and the alert cleared by itself at 07:41:54Z.
+
+## Addendum (2026-11-13): the version signal claimed above did not exist until #232
+
+The "Renovate carries the version signal" bullet was aspirational when it was written. The chart's
+`ref.tag` in `infrastructure/sources/vector.yaml` was read by nothing: Renovate's `flux` manager — the
+only stock parser of Flux manifests — defaults its patterns to `gotk-components.y(a)ml`, and
+`renovate.json5` never listed these files, so Dependency Dashboard #18 carried **zero** chart
+dependencies of any datasource. An `OCIRepository` pin outside that one file name is invisible, and
+"declared like every other infra chart" therefore meant "silent like every other infra chart".
+
+The claim became true on 2026-11-13, when #232 added the patterns: `0.59.0 → 0.61.0` now reports as a
+pending update, riding the `0.x minor/patch` group. Nothing about the ingestion path changed — only the
+thing that watches the pin.

@@ -182,6 +182,18 @@ Four things about that split are worth keeping, because they are not obvious fro
   it, with no `--feature-gates` passed here. Note also that upstream's own `v8.6.0` deploy manifest
   still pins the v8.5.0 image: the manifest tag is not the release tag, so a re-vendor that copies it
   verbatim gets a binary older than the tag it thinks it vendored.
+- **The failure class this ADR names is now watched on charts too (2026-11-13, #232).** Every chart
+  pin in the repo had this file's shape — a version, and nothing reading it: `ref.tag` on the
+  `OCIRepository` sources that 31 `chartRef` consumers share, the `gateway-api` `GitRepository` tag, and
+  `chart.spec.version` on the ten `HelmRepository`-backed releases. Renovate's built-in `flux` manager —
+  the only stock parser of Flux manifests — defaults its `managerFilePatterns` to `gotk-components.y(a)ml`
+  alone, so the Dependency Dashboard listed **zero** chart dependencies while victoriametrics sat 12
+  minors behind and the fleet-wide app-template pin a whole major. `renovate.json5` now carries two file
+  patterns (`infrastructure/sources/`, `infrastructure/**/helmrelease*.yaml`) and the pins report as
+  ordinary dashboard rows. The vendored manifests here keep their regex and `kustomize` managers: their
+  pins live in files no stock manager parses, which is why this ADR's lesson — *a pin is only as visible
+  as the updater that knows where it lives* — has no single fix, only a per-surface one. The general term
+  is CONTEXT.md's **Version Signal**.
 The bump #78 proposed landed on 2026-10-13 as the first run of this protocol against the override:
 seven deps on one release, merged as `1772cc2` (PR #82). It went through
 clean: the eight image lines rolled with no restarts and **the documented Harbor first-pull stall did

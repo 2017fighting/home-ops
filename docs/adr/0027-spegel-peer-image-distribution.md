@@ -192,3 +192,17 @@ Three commits ordered by reversibility:
   sub-millisecond".** They are — once warm. The budget buys the COLD lookup (query setup against an
   empty lookup cache), and the C3 first round failed wholesale at 20ms exactly there. The knob's cost
   on a miss is DHT-query completion, not the budget.
+
+## Addendum (2026-11-13): D3's "not Renovate-covered" note is superseded (#232)
+
+D3 pinned the chart at `0.8.1` and recorded that the `ref.tag` would age silently. Correct about the
+mechanism, wrong about the permanence: what was missing was never an extractor. Renovate's `flux`
+manager has updated `OCIRepository` `ref.tag`/`ref.digest` since renovatebot/renovate#41882 (merged
+2026-04-27) — it had simply never been pointed at `infrastructure/sources/`, since its default
+`managerFilePatterns` is `gotk-components.y(a)ml` alone and the original proposal in #232 assumed the
+gap needed a hand-written `customManager` regex.
+
+#232 added the file patterns, so this pin is now a dashboard row like any other. It reads
+`ghcr.io/spegel-org/helm-charts/spegel 0.8.1` with no pending update, which is the honest state — 0.8.1
+is current upstream. Chart bumps still arrive as PRs a human merges (a chart is not an image); what
+changed is that their *absence* is now a signal too.
