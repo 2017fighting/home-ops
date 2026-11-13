@@ -1,6 +1,6 @@
 # Gitea 明文 Secret 迁入 SOPS — Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **Retired record — not runnable.** This plan was written with the retired superpowers tooling; it is history, not instructions. See [the tombstone](../README.md) (ADR-0028).
 
 **Goal:** 把 `apps/gitea/configmap-app-ini.yaml` 里的 5 处明文 secret 迁入已有的 `gitea-secret.sops.yaml`（SOPS/age 加密），ConfigMap 不再含任何密钥。
 

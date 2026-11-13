@@ -1,6 +1,6 @@
 # Authelia ← lldap LDAP backend — Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **Retired record — not runnable.** This plan was written with the retired superpowers tooling; it is history, not instructions. See [the tombstone](../README.md) (ADR-0028).
 
 **Goal:** Switch Authelia's `authentication_backend` from the file DB to an LDAP backend pointing at lldap, making lldap the single source of truth for users and passwords.
 

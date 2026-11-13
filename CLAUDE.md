@@ -115,3 +115,7 @@ The default five-role vocabulary, each label string equal to its role name. See 
 ### Domain docs
 
 Single-context: root `CONTEXT.md` + `docs/adr/`. See `docs/agents/domain.md`.
+
+### Retired: superpowers
+
+No superpowers, and nothing new under `docs/superpowers/`. That tree is a **frozen historical record** (34 plans/specs from the retired SDD tooling, ADR-0028): a design is a GitHub issue (above), a decision is `docs/adr/`, a domain term is `CONTEXT.md`. `scripts/lint.py` check 16 fails on any added or removed file there and on a missing tombstone — read `docs/superpowers/README.md` before touching the directory, and don't reopen it as a place to write.

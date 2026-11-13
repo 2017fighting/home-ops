@@ -1,5 +1,7 @@
 # CNPG Official Operand + imageVolume vchord Migration Runbook
 
+> **Retired record — not runnable.** This plan was written with the retired superpowers tooling; it is history, not instructions. See [the tombstone](../README.md) (ADR-0028).
+
 > **Companion to:** [`docs/adr/0006-cnpg-official-operand-imagevolume-vchord.md`](../../adr/0006-cnpg-official-operand-imagevolume-vchord.md) **Executed:** 2026-09-08 (live, agent-driven from the home-ops clone; Talos steps are workstation-side).
 
 **Goal:** Move the shared `pg-cluster` (13 app DBs) off the self-built vectorchord image onto `ghcr.io/cloudnative-pg/postgresql:18-standard-bookworm` + `vchord-scratch:pg18-v1.1.1` via CNPG `spec.extensions` (imageVolume), including the PG 17.6→18 in-place upgrade and vchord 0.4.3→1.1.1.

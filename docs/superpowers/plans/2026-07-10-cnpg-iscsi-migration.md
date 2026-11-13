@@ -1,6 +1,6 @@
 # cnpg NFS→iSCSI Migration Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **Retired record — not runnable.** This plan was written with the retired superpowers tooling; it is history, not instructions. See [the tombstone](../README.md) (ADR-0028).
 
 **Spec:** [`docs/superpowers/specs/2026-07-10-cnpg-iscsi-migration-design.md`](../specs/2026-07-10-cnpg-iscsi-migration-design.md)
 

@@ -1,6 +1,6 @@
 # CNPG Role-Password Mirror(Reflector)Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **Retired record — not runnable.** This plan was written with the retired superpowers tooling; it is history, not instructions. See [the tombstone](../README.md) (ADR-0028).
 
 **Goal:** 12 个 cnpg 消费者的手工 DB 密码副本(11 个 app-local + grafana infra-local)换成 Reflector 从 database ns 源 secret 的注解驱动镜像;轮换缩为单 sops 文件编辑并自动传播(cnpg reload → 镜像 → reloader 滚动)。spec:`docs/superpowers/specs/2026-08-29-cnpg-role-password-mirror-design.md`。
 

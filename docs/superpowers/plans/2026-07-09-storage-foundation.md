@@ -1,6 +1,6 @@
 # Storage Foundation Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **Retired record — not runnable.** This plan was written with the retired superpowers tooling; it is history, not instructions. See [the tombstone](../README.md) (ADR-0028).
 
 **Goal:** Stand up the Talos cluster's storage foundation — official `truenas-csi` per-app ZFS datasets, a static NFS PV for the `nova/data/media` hardlink substrate, Flux SOPS+age for secrets, and the snapshot-controller prereq — proven end-to-end before app migration.
 

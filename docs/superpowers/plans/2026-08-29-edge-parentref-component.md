@@ -1,6 +1,6 @@
 # Edge ParentRef Component Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **Retired record — not runnable.** This plan was written with the retired superpowers tooling; it is history, not instructions. See [the tombstone](../README.md) (ADR-0028).
 
 **Goal:** 24 处 HTTPRoute 的同构 parentRefs 块收敛为 `infrastructure/components/edge-parentref`(每处一行 components 引用换 4 行重复);本地全量语义等价验证后单 commit 上线。spec:`docs/superpowers/specs/2026-08-29-edge-parentref-component-design.md`。
 

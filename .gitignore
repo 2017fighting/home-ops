@@ -21,7 +21,9 @@ crash.log
 kubeconfig
 talosconfig
 
-# superpowers SDD working artifacts (tool scratch — progress/brief/report)
+# superpowers scratch (tool RETIRED 2026-11-13, ADR-0028 — its record under docs/superpowers/
+# is frozen). The ignore stays as the safety net: if a superpowers run ever leaves
+# progress/brief/report scratch here again, it still cannot be committed
 .superpowers/
 
 # repo tooling (validate.sh / lint.py) — negate the common global

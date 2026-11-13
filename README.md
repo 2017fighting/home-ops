@@ -8,6 +8,7 @@ Flux GitOps repository for a bare-metal **Talos Linux** homelab cluster — 3 no
 
 - `CONTEXT.md` — glossary (Node, Workload Profile, Hardlink Substrate, ...).
 - `docs/adr/` — architectural decision records.
+- `docs/superpowers/` — **retired** record of the old SDD tooling, frozen 2026-11-13 (ADR-0028). Nothing new goes in it; designs are GitHub issues.
 
 ## Planned layout
 

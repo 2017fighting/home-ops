@@ -1,5 +1,7 @@
 # Meilisearch v1.53.2 → v1.54.0 Dumpless Upgrade
 
+> **Retired record — not runnable.** This plan was written with the retired superpowers tooling; it is history, not instructions. See [the tombstone](../README.md) (ADR-0028).
+
 > **Status:** EXECUTED 2026-09-23 — code change in `apps/meilisearch/helmrelease.yaml`, pre-upgrade snapshot taken. Backout = re-import the snapshot (Task 3). **Scope:** the single-instance `meilisearch` app behind `apps/karakeep`; no other consumer.
 
 **Goal:** Move `apps/meilisearch` from `v1.53.2` to `v1.54.0` without losing the search/vector index, and without leaving karakeep broken.

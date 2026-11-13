@@ -1,6 +1,6 @@
 # Workload Profile 回归(patch 直写组件)Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **Retired record — not runnable.** This plan was written with the retired superpowers tooling; it is history, not instructions. See [the tombstone](../README.md) (ADR-0028).
 
 **Goal:** 以 patch 直写组件方式重新落地 Workload Profile 调度收敛(24 个 HelmRelease),并删除 glance-k8s。
 

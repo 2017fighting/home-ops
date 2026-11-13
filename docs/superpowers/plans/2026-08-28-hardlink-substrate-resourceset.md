@@ -1,6 +1,6 @@
 # Hardlink Substrate(ResourceSet)Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **Retired record — not runnable.** This plan was written with the retired superpowers tooling; it is history, not instructions. See [the tombstone](../README.md) (ADR-0028).
 
 **Goal:** 8 处 PV+PVC 副本收敛为一个 substrate ResourceSet(7 个 media app 各一行),删除公共 qbittorrent 遗迹对,NFS 事实只写一次。spec:`docs/superpowers/specs/2026-08-28-hardlink-substrate-resourceset-design.md`。
 

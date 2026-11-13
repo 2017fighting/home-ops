@@ -1,6 +1,6 @@
 # App Foundation Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **Retired record — not runnable.** This plan was written with the retired superpowers tooling; it is history, not instructions. See [the tombstone](../README.md) (ADR-0028).
 
 **Goal:** Stand up the home-ops cluster's app foundation — per-node workload-profile scheduling (cp-2 as no-proxy), shared Valkey + shared cnpg/Postgres (consolidated, SOPS-encrypted), and authelia forward-auth SSO reusing the existing `authelia-forward-auth` Middleware — proven end-to-end before catalog-app migration.
 

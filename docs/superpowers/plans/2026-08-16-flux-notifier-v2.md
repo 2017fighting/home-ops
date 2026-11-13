@@ -1,6 +1,6 @@
 # Flux → Bark notifier v2 — Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **Retired record — not runnable.** This plan was written with the retired superpowers tooling; it is history, not instructions. See [the tombstone](../README.md) (ADR-0028).
 
 **Goal:** Replace the bash polling watcher in `infrastructure/flux-notifier/` with an event-driven pipeline: notification-controller Alerts → generic Provider → stateless Go `bark-forwarder` → Bark, where a new `flux-canary` Kustomization (dependsOn all sibling Kustomizations) preserves v1's "one push when the whole cluster converges" semantics.
 

@@ -19,12 +19,21 @@ This is a **single-context** repo:
 ├── CONTEXT.md                  ← glossary + the Rebuild design language
 ├── docs/
 │   ├── adr/                    ← numbered ADRs, system-wide decisions
-│   └── agents/                 ← this skill-set's per-repo config
+│   ├── agents/                 ← this skill-set's per-repo config
+│   └── superpowers/            ← FROZEN historical record (ADR-0028) — never write here:
+│                                  plans/specs from the retired superpowers SDD tooling;
+│                                  designs are GitHub issues, decisions are ADRs
 ├── apps/<namespace>/           ← self-hosted apps, one dir per app
 ├── infrastructure/<component>/ ← cluster infra, one dir per component
 ├── clusters/<name>/            ← Flux root sync + App Registry + infra pivot
 └── terraform/                  ← PVE + Talos provisioning
 ```
+
+`docs/superpowers/` is the one directory in this tree you must not add to: its 34 files are a
+historical record, `scripts/lint.py` check 16 fails on any addition or removal, and
+`docs/superpowers/README.md` says where work goes instead. Do not recreate its layout elsewhere — a
+design belongs in the issue tracker (`docs/agents/issue-tracker.md`), not in a dated `…-design.md`
+file.
 
 There is no application code here — manifests are the product. An "implementation" you're looking for is a directory under `apps/` or `infrastructure/`, and the decision that shaped it is usually an ADR.
 
