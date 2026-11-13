@@ -18,8 +18,9 @@ check against GitHub, not one to copy.)
 - `kubectl get secrets -A --field-selector type=kubernetes.io/dockerconfigjson` → nothing, in any
   namespace.
 - `/etc/cri/conf.d/cri.toml` on every node carries an empty `registry.configs` table, and the only
-  `hosts.toml` Spegel writes (`/etc/cri/conf.d/hosts/_default/hosts.toml`) names a NodePort mirror and
-  no `authorization` — ADR-0027 D1's "mirror requests carry no credentials", verbatim.
+  `hosts.toml` in the mirror directory (`/etc/cri/conf.d/hosts/_default/hosts.toml` — written by Spegel's
+  init container then, by Talos since ADR-0027 D6) names a NodePort mirror and no `authorization` —
+  ADR-0027 D1's "mirror requests carry no credentials", verbatim.
 - The last credential in the system, zot's `credentials.json` (Docker Hub + ghcr PATs), left with the
   retired cache — out of the repo in #229, and out of service when the app was stopped. The token itself
   is still valid (D6).
@@ -104,8 +105,8 @@ the mechanism split so a failure names its own cause:
 
 1. **Config landed** — `talosctl -n <node> read /etc/cri/conf.d/cri.toml`: `registry.configs` must now
    carry `ghcr.io` with an `auth` table, and `registry.config_path` must still be
-   `/etc/cri/conf.d/hosts` (Spegel's directory, untouched: the init container owns the files there, the
-   auth lives in the other file).
+   `/etc/cri/conf.d/hosts` (the mirror directory, untouched by this change: the auth lives in the other
+   file — and since ADR-0027 D6 the mirror files there are Talos's, not Spegel's).
 2. **A private ref** — one anonymous cannot fetch. The test subject was already there:
    `ghcr.io/2017fighting/bark-forwarder` is private (anonymous token issued, request `403`) and is
    referenced by no workload, so proving this cost nothing and required no visibility flip — which is
@@ -131,14 +132,18 @@ parallel), wall clock from the kubelet's own `Successfully pulled image … in N
 | the same ref, node B (Spegel peer) | `cp-2` **261 ms** for `:v1.1.0`: containerd `PullImage` at `09:11:18.420` → `stop pulling … bytes read=2794363` at `.681`, kubelet event **276 ms** — ~40× the WAN row. `cp-1`'s Spegel recorded `spegel_mirror_requests_total{cache="hit",registry="ghcr.io"} 1` with `spegel_mirror_last_success_timestamp_seconds` at that second, and `miss 3` for the three cold pulls |
 | cleanup | the four `regcred-proof` pods deleted from `whoami`; the package itself was never touched |
 
-**One finding this apply forced, recorded in ADR-0027's second addendum:** restarting containerd — which
-`tf-apply` does whenever `cri.toml` must be regenerated — kills Spegel's containerd event stream, Spegel
-exits, and its exit path REMOVES the mirror configuration, while the pod's init container does not re-run on
-a container restart. `/etc/cri/conf.d/hosts` therefore stays empty until the DaemonSet's pods are
+**One finding this apply forced, recorded in ADR-0027's second addendum — whose causal story there was
+later CORRECTED (addendum 3), and is corrected here too:** restarting containerd — which `tf-apply` does
+whenever `cri.toml` must be regenerated — kills Spegel's containerd event stream and Spegel exits, but it is
+**Talos, not Spegel,** that empties the mirror directory: `files.CRIConfigController` deletes every
+directory under `/etc/cri/conf.d/hosts` it did not generate from `machine.registries`, on every
+machine-config apply. The pod's init container is what would have put Spegel's file back, and it does not
+re-run on a container restart — so `/etc/cri/conf.d/hosts` stays empty until the DaemonSet's pods are
 recreated. It happened in this very apply: the gate's first pulls went to the WAN with zero mirror traffic
 until `kubectl -n spegel rollout restart ds/spegel` restored the config on all three nodes. So the gate
 reads `hosts.toml` too, not only the credential's own row — peer distribution is silently *disabled*, not
-broken, by any CRI restart.
+broken, by any CRI restart. Since ADR-0027 D6 the directory is machine config's, so neither half of that race
+remains; since #244 `mise run spegel-verify` asserts it on every node after every apply.
 
 ## Accepted consequences
 
@@ -194,11 +199,17 @@ change: **no node is reconfigured and containerd is not restarted** (verified: a
 comment-only diff, `/etc/cri/conf.d/hosts/_default/hosts.toml` was still present on all three nodes and the
 Spegel pods still showed `RESTARTS 0`).
 
-The trigger for [#239](https://github.com/2017fighting/home-ops/issues/239) is therefore an **effective**
-machine-config change — these `RegistryAuthConfig` documents themselves, the `20-customization.part` flip,
-`machine.install.image`, a node label. Then `cri.toml` is regenerated, containerd restarts, Spegel exits and
-removes the mirror configuration, and the DaemonSet pods have to be recreated. Both halves were observed on
-2026-11-13: the credential apply hit it, the comment-only apply did not.
+The trigger for the containerd restart is therefore an **effective** machine-config change — these
+`RegistryAuthConfig` documents themselves, the `20-customization.part` flip, `machine.install.image`, a node
+label. Then `cri.toml` is regenerated and containerd restarts; Spegel's event stream dies and the pod is
+restarted by the kubelet. Both halves were observed on 2026-11-13: the credential apply hit it, the
+comment-only apply did not.
 
-The practical rule: **after an apply that changes the machine config for real, run the #239 recovery step and
-read one node's `hosts.toml`; after a comment-only apply, expect a clean plan and touch nothing.**
+What that restart used to cost — the mirror directory emptied on every node and the DaemonSet recreation — is
+ADR-0027 addendum 3's subject, and both halves of its fix are in place: D6 (the directory is machine
+config's, so the controller that prunes it is the one that generates it) and D7 (`mise run spegel-verify`,
+which `tf-apply` runs as its last step).
+
+The practical rule is therefore now: **after an apply that changes the machine config for real, the apply
+ends green only if `spegel-verify` passed on every node — that is the check, not a step to remember; after a
+comment-only apply, expect a clean plan and touch nothing.**

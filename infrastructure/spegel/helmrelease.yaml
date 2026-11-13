@@ -6,10 +6,12 @@
 # on miss. HARD precondition: the machine-config flip (C1,
 # discard_unpacked_layers=false in terraform/control-plane.yaml.tpl) — without
 # it the pod exit-loops at startup ("discard unpacked layers cannot be
-# enabled", pkg/oci/containerd/containerd.go). Everything except the Talos
-# registry-config path stays chart-default: 128Mi, system-node-critical,
-# all-taint tolerations, hostPath state /var/lib/spegel, all registries
-# mirrored (ADR-0027 D1).
+# enabled", pkg/oci/containerd/containerd.go). The mirror config itself is also
+# machine config now (D6: RegistryMirrorConfig, one endpoint per node) — this
+# release only serves; it does not write containerd's config. Everything else
+# stays chart-default: 128Mi, system-node-critical, all-taint tolerations,
+# hostPath state /var/lib/spegel, all registries mirrored (D1) — and
+# containerdMirrorAdd: false, which is what deletes the init container.
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:
@@ -25,12 +27,22 @@ spec:
     namespace: flux-system
   values:
     spegel:
-      # Talos reads registry mirror config from /etc/cri/conf.d/hosts (already
-      # the live CRI plugin's config_path — verified). The chart default
-      # (/etc/containerd/certs.d) is not Talos's path. The init container OWNS
-      # this directory (prependExisting: false — it replaces conflicting
-      # hosts.toml files; post-delete hook removes its files on uninstall). The
-      # directory was verified empty on all three nodes before first deploy.
+      # The mirror config is NOT Spegel's any more (ADR-0027 D6, #239). Talos generates
+      # /etc/cri/conf.d/hosts from the machine config's RegistryMirrorConfig
+      # (terraform/control-plane.yaml.tpl) and RemoveAll's any directory it did not
+      # generate — so while the init container wrote that directory, every apply emptied
+      # it and the cluster silently pulled from the WAN until the pods were recreated.
+      #
+      # Leaving the init container on would be worse than redundant, not merely useless:
+      # Spegel's AddMirrorConfiguration clears the directory before writing (clearConfig
+      # deletes everything except _backup), so any pod recreation would wipe Talos's file
+      # and the next apply would wipe Spegel's — they take turns, and the cluster pays the
+      # WAN in between. Off is the point of the change.
+      containerdMirrorAdd: false
+      # Still passed to Spegel's own startup (the `registry` command's Validate), and still
+      # Talos's live CRI config_path (verified in cri.toml): kept because it is the accurate
+      # answer to "which directory does containerd read", and because dropping it would
+      # only lose that documentation. It no longer decides who WRITES there.
       containerdRegistryConfigPath: /etc/cri/conf.d/hosts
       # Upstream default 20ms was TOO TIGHT for this cluster's cold DHT lookups:
       # the first pod-pull round every request died as "could not find peer"

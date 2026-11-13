@@ -313,6 +313,18 @@ family's 0/1/2 contract (`scripts/audit_common.py`) and is **report-only**: once
 restarting Spegel cannot restore it, so there is nothing to auto-remedy — the message says what to check, and
 exit 1 is what a half-applied cluster gets.
 
+**Both halves are in place.** D7 landed first (#244), so the switch that follows is observed by something
+already trusted; D6 lands as the change that adds the document to `terraform/control-plane.yaml.tpl` and
+`containerdMirrorAdd: false` to `infrastructure/spegel/helmrelease.yaml`.
+
+The switch is self-cleaning, and that is worth knowing before inspecting a node: the machine-config apply has
+Talos write `_default/hosts.toml` over Spegel's file — the *same* content, which is why `spegel-verify`
+cannot tell that the writer changed, and deliberately so: the file is the interface, not the identity of
+whatever produced it — and the controller removes the `_backup/` directory Spegel's init container left
+behind, because it generated no such directory. Either order is safe for pulls; only ownership differs. And
+while `containerdMirrorAdd` is still `true`, any Spegel pod recreation clears the directory again, which is
+why the two files belong in one change rather than two.
+
 What this still does not cover, deliberately: **a `talosctl upgrade` restarts containerd with no terraform
 apply involved**, so the gate never sees it. The standalone `mise run spegel-verify` is that half (run it
 after an upgrade), and D5's 7-day rule stays the backstop for the case nobody ran anything. The two halves

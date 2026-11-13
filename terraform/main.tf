@@ -139,6 +139,12 @@ locals {
       talos_version    = var.talos_version
       vip_ip           = var.control_plane_vip
       allow_scheduling = var.allow_scheduling_on_control_planes
+      # This node's own address, for the peer-distribution mirror endpoint
+      # (RegistryMirrorConfig, ADR-0027 D6). Per node on purpose: a node must
+      # mirror to ITSELF, so the value cannot live in a shared manifest, and a
+      # peer's address — or localhost, which Spegel's own docs forbid — would
+      # send the pull somewhere else.
+      node_ip = v.ip
       # The LAN is a /24: a node's static egress address is pinned with the
       # same prefix its DHCP lease uses (verified on the live node:
       # `talosctl get addresses` → ens18/192.168.9.10/24). An empty list is the

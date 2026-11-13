@@ -93,6 +93,39 @@ ntp:
     - ntp.aliyun.com
     - time1.cloud.tencent.com
 ---
+# Peer distribution's containerd side (ADR-0027 D6, #239). This document is what makes the
+# mirror config survive an apply: Talos's CRI config controller GENERATES
+# /etc/cri/conf.d/hosts from the registries documents below and RemoveAll's every
+# directory it did not generate (`files.CRIConfigController.syncHosts`). Spegel's init
+# container wrote that directory instead, so Talos deleted it on every machine-config
+# apply — including applies that changed nothing about the CRI config, because COSI bumps
+# the resource version even for identical content. Nothing failed: mirror misses fall back
+# upstream by design, so the cluster simply paid the WAN (8-15s pulls instead of 261ms)
+# until someone recreated the DaemonSet pods. Declared here, the writer and the deleter are
+# the same controller, and `containerdMirrorAdd: false`
+# (infrastructure/spegel/helmrelease.yaml) stops Spegel clearing it back — Spegel's
+# AddMirrorConfiguration deletes the whole directory before writing its own file.
+#
+# `*` renders as hosts/_default/hosts.toml, i.e. every registry (ADR-0027 D1: all
+# registries mirrored). The endpoint is THIS node's address and not `localhost` — Spegel's
+# own node-configuration doc requires the node IP — nor a peer's, which would send the pull
+# off-node. Rendered per node (main.tf's cp_configs is for_each over var.nodes).
+#
+# skipFallback is deliberately ABSENT, i.e. false: a mirror miss must keep falling back to
+# the registry itself. That is the property that made peer distribution safe to add (D1) and
+# it is why a node booting before its Spegel pod is ready — including the pull of Spegel's
+# own image — still works.
+#
+# Two accepted differences from the template this replaces: Talos hardcodes
+# capabilities = ['pull', 'resolve'] and emits no `dial_timeout = '200ms'` (a closed local
+# port refuses immediately, so that budget only matters if the address blackholes), and the
+# "prefer the local pod" intent now rests on the Service's trafficDistribution (D4).
+apiVersion: v1alpha1
+kind: RegistryMirrorConfig
+name: "*"
+endpoints:
+  - url: "http://${node_ip}:30020"
+---
 # Node-level registry credentials (ADR-0029). Scope is the vendor's own sentence:
 # "the authentication configuration will apply to all image pulls for this
 # registry endpoint, by Talos or any Kubernetes workloads" — one shared identity
@@ -100,9 +133,10 @@ ntp:
 # to exist. Talos folds these documents into the CRI plugin's
 # `registry.configs.<host>` table in /etc/cri/conf.d/cri.toml (verify with
 # `talosctl read /etc/cri/conf.d/cri.toml`), NOT into the mirror directory
-# Spegel's init container owns (/etc/cri/conf.d/hosts) — so the two mechanisms
-# coexist unchanged: containerd asks its local Spegel first, and only a MIRROR
-# MISS reaches ghcr.io, where this credential applies. ADR-0027 D1's "mirror
+# (/etc/cri/conf.d/hosts, which the RegistryMirrorConfig document above generates
+# since ADR-0027 D6) — so the two mechanisms coexist unchanged: containerd asks its
+# local Spegel first, and only a MIRROR MISS reaches ghcr.io, where this credential
+# applies. ADR-0027 D1's "mirror
 # requests carry no credentials" property survives, and stops mattering: any
 # node can pull this identity's private packages anyway.
 #
