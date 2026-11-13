@@ -14,10 +14,12 @@ resources:
   - vmrule-node-memory.yaml
   - vmrule-router-log-freshness.yaml
   - vmrule-cloudflared-tunnel.yaml
+  - vmrule-spegel.yaml
   - httproute.yaml
   - traefik-vmpodscrape.yaml
   - cloudflared-vmpodscrape.yaml
   - cnpg-vmpodscrape.yaml
+  - spegel-vmpodscrape.yaml
   - vmagent-configsecret-rbac.yaml
 
 components:

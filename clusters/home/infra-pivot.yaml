@@ -98,6 +98,15 @@ spec:
       path: infrastructure/reflector
       deps:
         - name: infra-sources
+    # Peer image distribution (ADR-0027): one DaemonSet pod per node serves
+    # images the node already holds to the others; mirror misses fall back to
+    # upstream. wait:false — nothing depends on Spegel and an unhealthy one
+    # must never gate the chain (fallback means the cluster just pulls WAN).
+    - name: spegel
+      path: infrastructure/spegel
+      wait: false
+      deps:
+        - name: infra-sources
     # Gateway API CRDs — the ONE row not from this repo's flux-system source
     - name: gateway-api-crds
       path: config/crd/standard

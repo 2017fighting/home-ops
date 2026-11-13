@@ -12,6 +12,21 @@ machine:
     kubePrism:
       enabled: true
       port: 7445
+  # Spegel precondition (ADR-0027 C1): Talos's CRI base config
+  # (/etc/cri/conf.d/00-base.part) discards unpacked layers, which would leave a
+  # node without the blobs its peers ask for — Spegel refuses to start against
+  # that setting. .part files merge in filename order, so 20- overrides 00-
+  # (only this key; 00-base's use_local_image_pull and the runtime keys
+  # survive). Apply regenerates cri.toml and restarts containerd — running
+  # pods keep running (the shim is a separate process); the cost is content
+  # blobs staying on disk after unpack (~2x image footprint growth, 50 GB
+  # disks).
+  files:
+    - path: /etc/cri/conf.d/20-customization.part
+      op: create
+      content: |
+        [plugins."io.containerd.cri.v1.images"]
+          discard_unpacked_layers = false
   network:
     # Native control-plane VIP: Talos networkd ARPs <vip_ip> on ens18 and floats
     # it across CP nodes via leader election (replaces kube-vip static pods).

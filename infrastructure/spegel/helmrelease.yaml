@@ -1,0 +1,34 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/helm.toolkit.fluxcd.io/helmrelease_v2.json
+# Spegel — peer image distribution (ADR-0027). One DaemonSet pod per node
+# serves the images that node already holds to the others; containerd asks its
+# local Spegel first (NodePort 30020, verified free) and falls back to upstream
+# on miss. HARD precondition: the machine-config flip (C1,
+# discard_unpacked_layers=false in terraform/control-plane.yaml.tpl) — without
+# it the pod exit-loops at startup ("discard unpacked layers cannot be
+# enabled", pkg/oci/containerd/containerd.go). Everything except the Talos
+# registry-config path stays chart-default: 128Mi, system-node-critical,
+# all-taint tolerations, hostPath state /var/lib/spegel, all registries
+# mirrored (ADR-0027 D1).
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: spegel
+  namespace: spegel
+spec:
+  releaseName: spegel
+  interval: 30m
+  targetNamespace: spegel
+  chartRef:
+    kind: OCIRepository
+    name: spegel
+    namespace: flux-system
+  values:
+    spegel:
+      # Talos reads registry mirror config from /etc/cri/conf.d/hosts (already
+      # the live CRI plugin's config_path — verified). The chart default
+      # (/etc/containerd/certs.d) is not Talos's path. The init container OWNS
+      # this directory (prependExisting: false — it replaces conflicting
+      # hosts.toml files; post-delete hook removes its files on uninstall). The
+      # directory was verified empty on all three nodes before first deploy.
+      containerdRegistryConfigPath: /etc/cri/conf.d/hosts

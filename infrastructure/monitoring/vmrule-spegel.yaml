@@ -1,0 +1,41 @@
+---
+# Spegel staleness (ADR-0027 D5) — the silent-fallback detector.
+#
+# THE TRAP: a mirror miss falls back to upstream BY DESIGN, so a dead or
+# misconfigured Spegel looks exactly like a healthy one — every pull succeeds,
+# just slowly, from the WAN. The only symptom is "pulls feel slow", which is
+# precisely the feeling that once built a LAN registry on an unmeasured claim
+# (ADR-0026's first trap: do not reintroduce a mirror "for speed"). This rule
+# turns that feeling into an email while Spegel is the thing that is idle.
+#
+# SERIES SHAPE: spegel_mirror_last_success_timestamp_seconds is a gauge written
+# only on a successful mirror serve (pkg/metrics/metrics.go, v0.8.1) — it is
+# ABSENT on a pod that has never served, not 0. So the expression must treat
+# absence as stale: `max(metric or vector(0))` — with no series, the `or`
+# branch yields 0, epoch-1970, and the comparison fires; with any series, the
+# newest success wins. `for: 1h` rides out scrape gaps (a dropped series would
+# otherwise flap the rule between absent and present).
+#
+# BASELINE expectation: Renovate minor/patch automation plus descheduler
+# evictions churn pod images weekly, so a healthy deployment serves a mirror
+# at least weekly on this cluster. 7d is therefore "idle beyond any quiet
+# week" — tune only with that reasoning replaced, not by feel.
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMRule
+metadata:
+  name: spegel-mirror
+  namespace: monitoring
+spec:
+  groups:
+    - name: spegel-mirror
+      rules:
+        - alert: SpegelMirrorStale
+          expr: >-
+            time() - max(spegel_mirror_last_success_timestamp_seconds or vector(0)) > 7d
+          for: 1h
+          labels:
+            severity: warning
+          annotations:
+            summary: Spegel has not served a mirror pull in over 7 days
+            description: >-
+              No node has served an image to a peer via Spegel in 7 days (or the series never appeared — same signal: peer distribution is idle). Nothing is failing: mirror misses fall back to upstream by design, so the only cost is that every node pays the WAN for images a peer already holds. Check whether it is genuinely quiet (no image churn) or broken (DaemonSet not ready, mirror config missing from /etc/cri/conf.d/hosts, or the discard_unpacked_layers flip reverted) before reaching for any other fix — ADR-0027 D5 exists so that "pulls feel slow" never again becomes "add a registry".

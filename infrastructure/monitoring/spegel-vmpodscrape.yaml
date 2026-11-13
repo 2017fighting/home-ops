@@ -1,0 +1,38 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/operator.victoriametrics.com/vmpodscrape_v1beta1.json
+# Scrapes the Spegel DaemonSet's /metrics (ADR-0027 D5). The one question this
+# answers: is peer distribution actually serving, or is every pull silently
+# falling back to upstream? A mirror miss is Spegel's DESIGNED failure mode —
+# the cluster works either way, only slower — so nothing but these series can
+# tell idle from broken, and vmrule-spegel.yaml alerts on their staleness.
+#
+# Series (per the v0.8.1 source, pkg/metrics/metrics.go — re-verify against a
+# live pod after deploy, cloudflared-vmpodscrape precedent, before trusting):
+#   spegel_mirror_last_success_timestamp_seconds   gauge — the debug page's
+#       "Last Mirror Success". ABSENT until the first mirror hit, which is why
+#       the vmrule treats absence as stale, not as zero.
+#   spegel_mirror_requests_total                   counter, by registry host
+#   spegel_resolve_duration_seconds                histogram
+#   spegel_advertised_keys                         gauge — images offered
+#
+# Placement: same argument as cloudflared's — the CRD is installed by THIS
+# Kustomization (monitoring), while infrastructure/spegel's Flux Kustomization
+# depends on infra-sources only, so a CR there could be applied before the CRD
+# exists. The PodScrape lives in the workload's namespace (vmagent's
+# selectAllByDefault picks it up from any namespace); pod labels are the
+# chart's selectorLabels and the metrics port is named metrics (9090).
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMPodScrape
+metadata:
+  name: spegel
+  namespace: spegel
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: spegel
+      app.kubernetes.io/instance: spegel
+  podMetricsEndpoints:
+    - port: metrics
+      path: /metrics
+      interval: 30s
+      scrapeTimeout: 10s

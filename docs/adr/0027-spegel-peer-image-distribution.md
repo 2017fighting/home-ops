@@ -1,0 +1,159 @@
+# Spegel: peer image distribution between nodes
+
+Status: **Proposed** — flips to Accepted when the C3 measurement lands in "The measurement gate".
+
+ADR-0026 retired the LAN image registry and deliberately deferred peer distribution to a second change:
+upstream pulls are the baseline that ADR proved, and Spegel can only improve on a baseline that already
+works. This is that second change. Spegel is a DaemonSet — one pod per node — that serves the images a
+node already holds to the other nodes over the LAN, plus a containerd mirror config (written into
+`/etc/cri/conf.d/hosts` by an init container) that makes every node ask its local Spegel first. It is not
+a second image *source* — the retired registry's fatal property — because a mirror miss falls back to
+upstream and nothing anywhere rewrites an image name.
+
+## What it actually speeds up — and what it cannot
+
+Spegel reads the containerd content store through **one** namespace (`client.WithDefaultNamespace`,
+`pkg/oci/containerd/containerd.go`; the chart pins it to `k8s.io`). Talos keeps the system images — etcd,
+kubelet, both installers, the whole `mise run verify-images` pinned set — in the separate `system`
+namespace, which Spegel neither advertises nor serves. So the split is:
+
+- **Peer-distributed: pod images** (`k8s.io`/CRI) — app rollouts, Renovate image bumps across
+  2–3-replica workloads, CNPG operands, and the reboot-time DaemonSet pulls (vector, truenas-csi, k8tz —
+  ADR-0026's post-reboot observation). This is where N nodes pulling the same tag pay N WAN round trips
+  today.
+- **Still WAN-only: the system/boot set** (`system`) — unchanged from ADR-0026's accepted consequence
+  ("the node boot path now depends on the WAN"). No configuration of Spegel changes this; a second
+  namespace is not a supported shape.
+
+`mise run verify-images` keeps both of its meanings, cleanly split: its `--namespace system` rows remain
+per-node WAN proofs (the namespace Spegel does not touch), and only its `--namespace cri` rows can be
+peer-served on the second and third node. #166's lesson — every node must actually *hold* the set — is
+namespace-agnostic and intact.
+
+## The decision
+
+**D1 — All registries mirrored; the security property accepted in writing.** `mirroredRegistries` stays
+empty (chart default): every registry host gets a mirror entry, miss falls back upstream. The property
+that comes with it: **Spegel serves mirror requests without credentials, so any image a node holds is
+pullable by any pod in the cluster, no `imagePullSecrets` involved.** This is accepted because the
+cluster has *zero* credentialed pulls — the only `imagePullSecrets` strings in the repo are JSON-schema
+property definitions inside `infrastructure/agent-sandbox/`'s vendored spec, not usage — and the last
+credentials in the system, the retired registry's Docker Hub and ghcr PATs, are revoked with the
+appliance in #228. **Introducing `imagePullSecrets` for any private image reopens this ADR** — that is
+the trap the "What a future reader would otherwise break" list repeats.
+
+**D2 — The Talos integration is three facts, all verified live.** (a) Talos's CRI defaults set
+`discard_unpacked_layers = true` in `/etc/cri/conf.d/00-base.part` — Spegel exits at startup if it is
+("discard unpacked layers cannot be enabled", `pkg/oci/containerd/containerd.go`), so the machine config
+gains `/etc/cri/conf.d/20-customization.part` (`machine.files`, `op: create`) overriding it; `.part`
+files merge in filename order, and apply regenerates `cri.toml` and restarts containerd — running pods
+survive (the shim is a separate process). (b) Talos's registry config path is
+`/etc/cri/conf.d/hosts`, already the CRI plugin's `config_path` (verified in the live `cri.toml`), so
+the chart needs one value: `spegel.containerdRegistryConfigPath: /etc/cri/conf.d/hosts`. That directory
+was empty on all three nodes before first deploy, and Spegel's init container *owns* it
+(`prependExisting: false` replaces any `hosts.toml` it finds; the post-delete hook DaemonSet removes its
+files on uninstall) — hand-writing files there is the documented way to lose them. (c) The namespace
+needs `pod-security.kubernetes.io/enforce: privileged` (hostPath socket + content store + a writable
+host config dir; Talos's default profile rejects all three).
+
+**D3 — Infra placement, fleet-pinned chart.** `infrastructure/spegel/` (hand-written namespace with the
+prune marker, HelmRelease, kustomization) + one row in the infra pivot (`deps: infra-sources`,
+`wait: false` — nothing depends on Spegel, and an unhealthy Spegel must never gate the chain; fallback
+means the cluster simply pulls WAN). The chart is OCI-only (`oci://ghcr.io/spegel-org/helm-charts/spegel`,
+chart version = release tag minus `v`, pinned `0.8.1` in `infrastructure/sources/spegel.yaml`) — the
+victoriametrics/app-template precedent. That `ref.tag` is not Renovate-covered (the built-in helm-release
+manager reads only `HelmRelease.chart.spec`, which `chartRef` does not use); bumps are manual, and the
+fleet-wide gap is its own issue (#232). Everything else in the chart's values stays default: 128Mi
+memory, `system-node-critical` priority, tolerations for all taints (control-plane scheduling is on),
+hostPath state at `/var/lib/spegel`.
+
+**D4 — Exposure is the chart's default shape: NodePort 30020, `trafficDistribution: PreferSameNode`.**
+The init container writes mirror targets of the form `http://$(NODE_IP):30020`, so each node's containerd
+talks to its own pod; pod-to-pod routing (libp2p, TCP+QUIC 5001) rides the pod network. 30020 was
+verified free (no NodePort Service exists cluster-wide; Cilium kube-proxy-replacement serves the rest).
+No NetworkPolicy applies anywhere in the cluster today, so no policy work is needed.
+
+**D5 — Observability: one scrape, one rule, because Spegel's failure mode is silence.** A mirror miss is
+the designed fallback, so a broken Spegel looks exactly like a working one — pulls succeed, just slowly,
+from the WAN. `infrastructure/monitoring/spegel-vmpodscrape.yaml` collects
+`spegel_mirror_last_success_timestamp_seconds` (the debug page's "Last Mirror Success"; **absent** until
+the first mirror hit), and `vmrule-spegel.yaml` alerts when no mirror has been served for 7 days —
+treating absence as stale, not as zero, because the series does not exist until Spegel succeeds at least
+once. This rule is the standing defense of ADR-0026's first trap: the next time pulls feel slow, the
+answer is "look at why peer distribution is idle", not "add a mirror back".
+
+**D6 — Not Egress Identity traffic, not a boot dependency.** Node-level pulls ride the proxied path
+exactly as in ADR-0026 (kubelet/containerd are host processes; the CNI selects endpoints). Spegel's own
+image is its bootstrap: `ghcr.io/spegel-org/spegel:v0.8.1` must come from the WAN before any peer exists
+— fine, that baseline is what ADR-0026 measured. A wiped node still needs the WAN for its first pull of
+anything.
+
+## The measurement gate
+
+The ADR flips to Accepted only on evidence, per ADR-0026's discipline. The trap specific to Spegel: a
+mirror miss silently falls back, so "nothing is broken" is indistinguishable from "nothing is being
+served" without a deliberate probe. Protocol (run at C3, after the DaemonSet is ready on all nodes):
+
+1. **Functional** — the upstream two-pod test: run `ubuntu:25.04` (verified absent everywhere first) on
+   two different nodes with `imagePullPolicy: Always`; the second node's pull must come from the first.
+   Evidence: the pod's `Last Mirror Success` (debug web) shows a duration, not `Pending`.
+2. **Timed table** — per row: confirm the ref is ABSENT on every node (`talosctl image list`), pull on
+   node A (cold WAN, wall clock), then the same ref on nodes B and C (expect peer-served). Rows: one
+   small `ghcr.io` image (latency row), one mid-size `docker.io` image (app-rollout row), and one
+   **boundary row** — an old installer tag pulled `--namespace system` on every node, expected WAN-served
+   on all three (proving D1's namespace boundary, not just asserting it).
+3. **Abort rule** — if no mirror success occurs, or the second/third-node pulls are not clearly faster
+   than the ADR-0026 WAN baseline, C2 is reverted (`flux delete kustomization spegel`, the chart's
+   post-delete hook removes the mirror config) and C1 is reverted (`git revert` + `tf-apply`) and this
+   ADR stays Proposed.
+
+Measured (to be filled at C3): _table pending_.
+
+## Cutover
+
+Three commits ordered by reversibility:
+
+- **C1 — the machine config flip** (`terraform/control-plane.yaml.tpl`): the `machine.files` entry for
+  `20-customization.part`. Applied once to all three nodes via `mise run tf-apply` (plan reviewed);
+  containerd restarts, running pods keep running, and alone this changes nothing but node disk usage
+  (content blobs are retained once unpacked). **Revert**: `git revert` + `tf-apply`.
+- **C2 — the deployment** (`infrastructure/spegel/` + `sources/spegel.yaml` + pivot row + monitoring +
+  this ADR + the CONTEXT.md term): ordinary Flux reconcile. Must land *after* C1 or the DaemonSet
+  exit-loops on the discard check. **Revert**: `flux delete kustomization spegel -n flux-system` (the
+  helm post-delete hook clears `/etc/cri/conf.d/hosts`), then delete the namespace.
+- **C3 — the measurement**: fill the table above, flip the status line, commit.
+
+## Accepted consequences
+
+- **Node disk retains unpacked layers** from C1 on: `discard_unpacked_layers = false` keeps content blobs
+  that Talos's default would delete after unpacking — roughly doubling the image footprint growth rate on
+  50 GB node disks. Only future pulls are affected; already-discarded blobs are not retroactively kept
+  (each node starts serving only what it pulls after the flip).
+- **A quiet week is alert-visible, not silent**: the 7-day staleness rule makes "peer distribution is
+  idle" an email rather than a feeling. On a cluster with Renovate minor/patch automation and descheduler
+  evictions, mirror serves should happen weekly; if they stop, the rule fires and D5's question is asked.
+- **The system/boot set stays WAN-only** — peer distribution narrows ADR-0026's cost (pod pulls), it does
+  not remove it. `mise run verify-images` is unchanged by this ADR, by design.
+- **Mixed-state windows during Spegel's own upgrades**: the DaemonSet rolls one node at a time
+  (chart-default RollingUpdate), rewriting `hosts.toml` per node; containerd re-reads hosts files per
+  pull without restart, so the window is a no-op for correctness.
+
+## What a future reader would otherwise break
+
+- **Do not add `imagePullSecrets` without reopening D1.** The day a private image matters, "every cached
+  image is cluster-pullable without credentials" stops being a vacuous truth, and the scope decision
+  (all registries) has to be made again — restricting `mirroredRegistries` then would limit *which*
+  hosts get mirrored, not add authentication to the ones that stay.
+- **Do not delete the `20-customization.part` entry "because Talos defaults say so".** With it gone the
+  DaemonSet exit-loops on startup — loud. Worse would be a partial state where it lingers in git but a
+  node was rebuilt from a stale config: pulls silently all fall back upstream and the staleness rule is
+  the only thing that says so.
+- **Do not hand-write files into `/etc/cri/conf.d/hosts`.** Spegel's init container owns that directory
+  and replaces conflicting `hosts.toml` files by default; if per-host overrides ever become necessary,
+  that is `spegel.prependExisting`, decided in the open, not a file dropped next to Spegel's.
+- **Do not expect peer distribution for the system images.** The `system` namespace is outside Spegel's
+  single-namespace view (D1's split); a future "but why didn't the installer come from the peer?" has
+  this ADR's boundary row as its answer.
+- **Do not "fix" the NodePort.** 30020 is the chart default and the mirror target the init container
+  writes; changing one without the other makes every node's containerd talk to a closed port — and the
+  fallback would hide it.

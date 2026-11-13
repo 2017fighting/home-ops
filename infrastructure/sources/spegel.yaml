@@ -1,0 +1,23 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/source.toolkit.fluxcd.io/ocirepository_v1.json
+# Spegel chart as an OCI artifact (ADR-0027). Upstream publishes no HTTP Helm
+# repo — the chart is pushed to ghcr.io per release, and the chart version is
+# the release tag without the leading v. The HelmRelease references it via
+# chartRef (victoriametrics precedent). NOTE: this ref.tag is NOT
+# Renovate-covered — the built-in helm-release manager reads only
+# HelmRelease.chart.spec, which chartRef does not use — so chart bumps are
+# manual here, same as victoriametrics/app-template; the gap is
+# tracked as #232.
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: OCIRepository
+metadata:
+  name: spegel
+  namespace: flux-system
+spec:
+  interval: 10m
+  url: oci://ghcr.io/spegel-org/helm-charts/spegel
+  ref:
+    tag: 0.8.1
+  layerSelector:
+    mediaType: application/vnd.cncf.helm.chart.content.v1.tar+gzip
+    operation: copy

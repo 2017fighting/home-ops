@@ -1,0 +1,13 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/namespace-v1.json
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: spegel
+  labels:
+    kustomize.toolkit.fluxcd.io/prune: disabled
+    # Spegel mounts the containerd socket + content store and WRITES containerd's
+    # mirror config dir (ADR-0027 D2) — hostPath volumes beyond baseline, which
+    # Talos's default Pod Security profile rejects. Upstream's Talos notes
+    # require exactly this label.
+    pod-security.kubernetes.io/enforce: privileged
