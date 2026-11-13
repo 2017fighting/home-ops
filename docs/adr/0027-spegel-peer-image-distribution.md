@@ -40,7 +40,13 @@ cluster has *zero* credentialed pulls — the only `imagePullSecrets` strings in
 property definitions inside `infrastructure/agent-sandbox/`'s vendored spec, not usage — and the last
 credentials in the system, the retired registry's Docker Hub and ghcr PATs, are revoked with the
 appliance in #228. **Introducing `imagePullSecrets` for any private image reopens this ADR** — that is
-the trap the "What a future reader would otherwise break" list repeats.
+the trap the "What a future reader would otherwise break" list repeats. (The alternative was taken
+instead, on 2026-11-13: **node-level** credentials via Talos `RegistryAuthConfig` — ADR-0029 — which
+leaves the property in this paragraph exactly as written, because the mirror still asks for no
+credential; what changes is that each node can reach the private image by itself, so "any pod may pull
+what any node holds" stops being a widening and becomes the whole story. Two riders on the sentence
+above as well: #228 has not run, so nothing was revoked, and ADR-0029 reused both PATs — the revocation
+clause there now means *rotate*, not *revoke*.)
 
 **D2 — The Talos integration is three facts, all verified live.** (a) Talos's CRI defaults set
 `discard_unpacked_layers = true` in `/etc/cri/conf.d/00-base.part` — Spegel exits at startup if it is
@@ -174,7 +180,9 @@ Three commits ordered by reversibility:
 - **Do not add `imagePullSecrets` without reopening D1.** The day a private image matters, "every cached
   image is cluster-pullable without credentials" stops being a vacuous truth, and the scope decision
   (all registries) has to be made again — restricting `mirroredRegistries` then would limit *which*
-  hosts get mirrored, not add authentication to the ones that stay.
+  hosts get mirrored, not add authentication to the ones that stay. (That day came 2026-11-13 and was
+  answered without a pull secret at all: the credential lives on the node, where containerd applies it to
+  every pull — ADR-0029. This bullet still forbids the pod-level shortcut.)
 - **Do not delete the `20-customization.part` entry "because Talos defaults say so".** With it gone the
   DaemonSet exit-loops on startup — loud. Worse would be a partial state where it lingers in git but a
   node was rebuilt from a stale config: pulls silently all fall back upstream and the staleness rule is
@@ -206,3 +214,37 @@ gap needed a hand-written `customManager` regex.
 `ghcr.io/spegel-org/helm-charts/spegel 0.8.1` with no pending update, which is the honest state — 0.8.1
 is current upstream. Chart bumps still arrive as PRs a human merges (a chart is not an image); what
 changed is that their *absence* is now a signal too.
+
+## Addendum (2026-11-13): a containerd restart leaves the mirror config EMPTY until the pods are recreated
+
+Found during ADR-0029's apply — the first time containerd was restarted with Spegel running (C1's restart
+predates Spegel's deploy, so this interaction had never been exercised).
+
+What happens, in order: Talos regenerates `/etc/cri/conf.d/cri.toml` and restarts containerd → Spegel's
+event stream to containerd dies (`error reading from server: EOF`, `exit with error: event channel closed`)
+→ Spegel exits, and **its exit path removes the mirror configuration it wrote** → the kubelet restarts the
+container, but **init containers do not re-run on a container restart**, and the init container is what
+writes `/etc/cri/conf.d/hosts` (`main.go`, `containerd.AddMirrorConfiguration`). Result: the hosts directory
+is empty on every node, containerd has no mirror to ask, and every pull goes to the WAN with **zero** mirror
+traffic. D5's silent-fallback shape, but instant rather than drift.
+
+Only the pre-existing 7-day staleness rule would have noticed, and only a week later. What did notice,
+immediately: the ADR-0029 measurement (8-15 s pulls, `spegel_mirror_requests_total` absent,
+`/etc/cri/conf.d/hosts` empty on all three nodes). Recovery is one command, no data:
+
+```
+kubectl -n spegel rollout restart ds/spegel && kubectl -n spegel rollout status ds/spegel
+talosctl -n <each node> read /etc/cri/conf.d/hosts/_default/hosts.toml   # must name that node's NodePort
+```
+
+Peer distribution is *disabled*, not broken — nothing fails, which is exactly why this belongs in the traps
+list rather than in the incident history. The fix is tracked as **#239** (fold a `rollout restart` into the apply
+gate, alert on the missing file, or get Spegel to re-add it when its main container starts):
+
+- **Every `tf-apply` that touches the CRI config, and every node upgrade, hits this.** Treat "read
+  `hosts.toml` on one node" as part of the post-apply check, not as optional triage; the alternative is a
+  cluster that quietly pays the WAN until someone reads a dashboard a week later.
+- **Do not "fix" it by writing the file by hand.** The init container owns that directory (the standing
+  rule); the fix is to recreate the pods so it runs.
+- **Do not read a healthy DaemonSet as a healthy mirror.** `3/3 Running` was true throughout the outage:
+  the registry container serves fine, it just has nothing configured for containerd to ask.

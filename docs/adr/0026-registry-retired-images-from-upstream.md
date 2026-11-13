@@ -244,7 +244,10 @@ One change, four commits in one PR, ordered by how reversible each one is; C5 is
   revoke the Docker Hub and ghcr PATs, delete `nova/important/app/zot` and the `nova/data/cache/zot`
   dataset, delete `scripts/tn-api.py` + `scripts/schemas/zot-schema-*.json` + `scripts/tests/test_truenas_audit.py`
   + the `tn-apply`/`tn-audit` mise tasks, tighten the tombstone to a repo-wide ban, and run `mise run
-  ns-audit` for a leftover `harbor` namespace.
+  ns-audit` for a leftover `harbor` namespace. **The revocation leg is superseded, not done**: C5 never
+  ran, and ADR-0029 (2026-11-13) reused both PATs as the cluster's node-level registry credential — so they
+  are rotated (mint, apply, revoke the old one), never simply revoked, and C5 keeps only the
+  appliance-and-dataset half.
 
 ## Accepted consequences
 
@@ -264,6 +267,13 @@ One change, four commits in one PR, ordered by how reversible each one is; C5 is
 - **A stopped app with no declaration is drift by design for 14 days.** Anyone looking at the NAS in that
   window finds a zot app the repo does not describe; the ADR and the follow-up issue are the only places
   that explain it.
+- **"Zero credentialed pulls" was true of the retirement, not forever.** Every claim above about
+  credentials (D1's description of the retired registry, and ADR-0027 D1's "the cluster has zero
+  credentialed pulls") describes the state on 2026-11-13. **ADR-0029** (2026-11-13) added node-level
+  `RegistryAuthConfig` credentials for `ghcr.io` — and, when supplied, Docker Hub — so a node can pull a
+  private package without any `imagePullSecrets`. Read the claims above as "no credential is *needed*
+  for any image this repo declares today", which is still exactly true; the retired mirror's own
+  credentials remain revoked.
 
 ## What a future reader would otherwise break
 

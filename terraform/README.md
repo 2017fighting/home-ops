@@ -8,7 +8,8 @@ Provisions the 3 Talos VMs on Proxmox VE and bootstraps the cluster. Runs from
 
 - `versions.tf` — provider pins (bpg/proxmox, siderolabs/talos, hashicorp/random).
 - `backend.tf` — the R2 `s3` backend + `use_lockfile`; the only authoritative state.
-- `variables.tf` — inputs, all with defaults (cluster, network, node map, sizing).
+- `variables.tf` — inputs, all with defaults **except the registry credential** (`ghcr_token`, ADR-0029:
+  a missing credential must fail at `plan`, not converge the nodes back to anonymous pulls).
 - `main.tf` — the resources: cluster secrets → machine config → 3 VMs → apply config → bootstrap → kubeconfig.
 - `outputs.tf` — kubeconfig / talosconfig.
 - `control-plane.yaml.tpl` — the per-node machine config template.
@@ -31,6 +32,19 @@ mise run tf-snapshot     # encrypt the current state into the R2 archive prefix 
 terraform -chdir=terraform plan    # read-only; do this from either machine freely
 terraform -chdir=terraform output -raw kubeconfig > ~/.kube/config   # no apply needed
 ```
+
+A bare `terraform plan` needs the node registry credential decrypted by hand — `tf-apply` does this
+itself, and nothing else does (ADR-0029):
+
+```bash
+cd terraform
+export TF_VAR_ghcr_username=$(sops -d --extract '["GHCR_USERNAME"]' registry-credentials.sops.yaml)
+export TF_VAR_ghcr_token=$(sops -d --extract '["GHCR_TOKEN"]' registry-credentials.sops.yaml)
+# plus DOCKERHUB_USERNAME/DOCKERHUB_TOKEN → TF_VAR_dockerhub_* if that pair is in the file
+```
+
+`registry-credentials.sops.yaml` holds `GHCR_USERNAME` + `GHCR_TOKEN` (a `read:packages` token) and
+optionally the Docker Hub pair. It is committed encrypted; create or rotate it with `sops edit`.
 
 `mise run tf-apply` refuses to run when: the worktree is dirty, the tree is not
 `--ff-only` up to date, `terraform version` is not the mise-pinned one, the

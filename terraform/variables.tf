@@ -112,3 +112,43 @@ variable "install_disk" {
   type    = string
   default = "/dev/sda" # virtio-scsi-pci (scsi0) → /dev/sda
 }
+
+# ---------- registry credentials (ADR-0029) ----------
+# Node-level containerd credentials: ONE identity per node, applied to every image
+# pull from that registry endpoint — Talos's own and every pod's, with no
+# `imagePullSecrets` anywhere. The values live in `registry-credentials.sops.yaml`
+# beside this root and are decrypted into `mise run tf-apply`'s process only (the
+# Cloudflare root's pattern, ADR-0020), so a bare `terraform plan` needs that one
+# decryption by hand — see README.md "Run".
+#
+# ghcr_token is REQUIRED on purpose (no default): a missing credential must fail
+# loudly, not converge all three nodes back to anonymous pulls. Talos apply-config
+# reports a config it merely reconciled as success, and anonymous ghcr pulls of a
+# public package keep working — so "no credential" would look exactly like "fine"
+# until the first private image (ADR-0011's reasoning, one layer down).
+#
+# Scope today: ghcr.io (every app image under ghcr.io/2017fighting is here).
+# Docker Hub is wired but optional — it stays off until its pair is present in the
+# SOPS file, and it needs BOTH spellings of the endpoint (see control-plane.yaml.tpl
+# for why `docker.io` alone can silently not authenticate, talos#10617).
+variable "ghcr_username" {
+  description = "GitHub account the ghcr.io node credential authenticates as."
+  type        = string
+  default     = "2017fighting"
+}
+variable "ghcr_token" {
+  description = "GitHub token with read:packages (sensitive; supplied as TF_VAR_ghcr_token — never in git)."
+  type        = string
+  sensitive   = true
+}
+variable "dockerhub_username" {
+  description = "Docker Hub account for the node credential; empty leaves Docker Hub on anonymous pulls."
+  type        = string
+  default     = ""
+}
+variable "dockerhub_token" {
+  description = "Docker Hub access token paired with dockerhub_username (sensitive; empty = not configured)."
+  type        = string
+  sensitive   = true
+  default     = ""
+}

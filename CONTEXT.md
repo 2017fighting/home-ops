@@ -85,6 +85,10 @@ Implementation: the tombstone is `scripts/lint.py` check 15 (the validate.sh gat
 
 Implementation: `infrastructure/spegel/` (DaemonSet, ADR-0027) + the machine-config precondition (`discard_unpacked_layers = false`, without which it refuses to start).
 
+**Node Registry Credential**: the containerd identity a NODE presents to one registry endpoint (Talos `RegistryAuthConfig`, ADR-0029) — one credential per registry per node, applied by the runtime to every pull for that endpoint, whether the puller is the kubelet or a pod. It is not a per-workload secret and must not be spelled as one: `imagePullSecrets` authenticates one pod's pull and is blind to the path that usually serves the image, since **Peer Distribution** answers mirror requests without credentials. What it buys is reachability (a private package becomes pullable with no manifest change anywhere) and what it costs is that "private" is then a fact about the cluster's outside, not its inside. _Avoid_: calling it a pull secret (that is the per-pod mechanism ADR-0027 D1 forbids), "registry auth" as a bare noun, and reaching for it to put a private image on the boot path (ADR-0026's single WAN dependency is deliberate).
+
+Implementation: the `RegistryAuthConfig` documents in `terraform/control-plane.yaml.tpl` (applied per node via `mise run tf-apply`), with the token in `terraform/registry-credentials.sops.yaml` decrypted into that process only.
+
 ## GitOps registration
 
 **App Registry**: The single list of registered apps — one row of facts per app (name, path, deps, optional `extraNsLabels` for privileged namespaces) — from which every app's Namespace and Kustomization are rendered through one shared reconciliation template, in that order (`spec.steps`: namespace → app — the namespace must exist before the app's build applies into it, which is why a first deploy needs no manual unblock). The registration interface for `apps/*`: adding an app means adding a row. _Avoid_: "app list," "kustomization index"; and calling `main.yaml` the app registry — the infra pivot lives in `clusters/home/infra-pivot.yaml` (CONTEXT.md "Infra Pivot"), untouched by app adds.

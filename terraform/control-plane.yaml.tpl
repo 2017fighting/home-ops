@@ -92,3 +92,57 @@ ntp:
   servers:
     - ntp.aliyun.com
     - time1.cloud.tencent.com
+---
+# Node-level registry credentials (ADR-0029). Scope is the vendor's own sentence:
+# "the authentication configuration will apply to all image pulls for this
+# registry endpoint, by Talos or any Kubernetes workloads" — one shared identity
+# per node, no `imagePullSecrets` anywhere, every namespace, every namespace yet
+# to exist. Talos folds these documents into the CRI plugin's
+# `registry.configs.<host>` table in /etc/cri/conf.d/cri.toml (verify with
+# `talosctl read /etc/cri/conf.d/cri.toml`), NOT into the mirror directory
+# Spegel's init container owns (/etc/cri/conf.d/hosts) — so the two mechanisms
+# coexist unchanged: containerd asks its local Spegel first, and only a MIRROR
+# MISS reaches ghcr.io, where this credential applies. ADR-0027 D1's "mirror
+# requests carry no credentials" property survives, and stops mattering: any
+# node can pull this identity's private packages anyway.
+#
+# A RegistryAuthConfig is a SecretDocument — `talosctl get machineconfig` prints
+# the document, not the token. It is still plaintext inside the Talos machine
+# config on each node and inside the R2 state (unavoidable: the node config is
+# the only place a node-level credential can live), which is why the credential
+# is a read-only `read:packages` token and nothing more.
+#
+# Rotation = `sops edit registry-credentials.sops.yaml` + `mise run tf-apply`;
+# containerd re-reads its config on the next pull, no node restart. Reverting to
+# anonymous pulls = delete this document from the template and apply — but that
+# re-opens ADR-0029, it does not "turn off a feature".
+#
+# Talos 1.13+ spelling. The legacy equivalent is the v1alpha1 map form
+# (`machine.registries.config.<host>.auth`); both end in the same cri.toml table,
+# so if this document ever stops reaching the CRI plugin, that spelling is the
+# diagnosis, not a redesign.
+apiVersion: v1alpha1
+kind: RegistryAuthConfig
+name: ghcr.io
+username: "${ghcr_username}"
+password: "${ghcr_token}"
+%{ if dockerhub_token != "" ~}
+---
+# Docker Hub (ADR-0029 D3). BOTH spellings are written on purpose, and the
+# verification showed why it costs nothing: Talos folds the `docker.io` alias
+# into `registry-1.docker.io`, so the pair renders as ONE `registry.configs`
+# entry (checked live, 2026-11-13) — the endpoint containerd actually contacts,
+# which is also the key talos#10617 needed. An unused alias in the configs map
+# is inert, so keeping both spellings removes the version-dependent guess.
+apiVersion: v1alpha1
+kind: RegistryAuthConfig
+name: docker.io
+username: "${dockerhub_username}"
+password: "${dockerhub_token}"
+---
+apiVersion: v1alpha1
+kind: RegistryAuthConfig
+name: registry-1.docker.io
+username: "${dockerhub_username}"
+password: "${dockerhub_token}"
+%{ endif ~}

@@ -144,6 +144,13 @@ locals {
       # `talosctl get addresses` → ens18/192.168.9.10/24). An empty list is the
       # normal case — only the egress gateway node has one.
       interface_addresses = v.egress_ip == "" ? [] : ["${v.egress_ip}/24"]
+      # Node registry credentials (ADR-0029). Rendered into the template's
+      # RegistryAuthConfig documents; the values come from
+      # registry-credentials.sops.yaml via TF_VAR_* (mise run tf-apply).
+      ghcr_username      = var.ghcr_username
+      ghcr_token         = var.ghcr_token
+      dockerhub_username = var.dockerhub_username
+      dockerhub_token    = var.dockerhub_token
     })
   }
 
