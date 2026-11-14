@@ -142,11 +142,15 @@ spec:
     # pin, proxy Service name), the ext-auth SecurityPolicy that IS the gate, the
     # ClientTrafficPolicy, and the scratch verify.example.com route. Own row because
     # its CRs need the CRDs the row above installs (kustomize dry-run).
-    # edge: gated — every name on this Gateway is challenged by Authelia unless
-    # its access_control table says otherwise (ADR-0020's Gate Class).
+    #
+    # NO `edge:` field, deliberately. It is the Gate Class declaration for a row's
+    # routes, and this row's only route is the scratch one: declaring `gated` made
+    # Terraform derive a Cloudflare Access application for verify.example.com, which
+    # would have intercepted the public request at Cloudflare and hidden the thing
+    # the staged window exists to measure (tunnel → envoy-edge → ext_authz). Real
+    # names get their class from their App Registry rows, not from this row.
     - name: edge
       path: infrastructure/edge
-      edge: gated
       deps:
         - name: envoy-gateway
         - name: gateway-api-crds
