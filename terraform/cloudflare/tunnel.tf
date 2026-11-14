@@ -35,6 +35,25 @@ resource "cloudflare_zero_trust_tunnel_cloudflared_config" "edge" {
         hostname = "router-ssh.${var.zone_name}"
         service  = "ssh://192.168.9.1:22"
       },
+      # TEMPORARY — the staged Envoy edge (ADR-0030 D10). ONE name, so the PUBLIC
+      # path is proven before the flip: the wildcard below still lands on Traefik,
+      # every real name keeps working, and this rule is deleted in the flip commit
+      # that repoints the wildcard at the new edge.
+      #
+      # ORDER IS THE MECHANISM: cloudflared evaluates ingress top-down and takes
+      # the first match, so this must stay ABOVE the wildcard — below it, the
+      # wildcard would swallow verify.example.com and the rule would never fire.
+      # The new edge is healthy on the LAN already (Gateway Programmed on the
+      # spare address, gate answering 302), so a failure here is a tunnel-side
+      # fact, not a guess about the edge.
+      {
+        hostname = "verify.${var.zone_name}"
+        service  = "https://envoy-edge.envoy-gateway-system.svc.cluster.local"
+        origin_request = {
+          http2_origin       = true
+          origin_server_name = "edge.${var.zone_name}"
+        }
+      },
       {
         hostname = "*.${var.zone_name}"
         service  = "https://networking-traefik.networking.svc.cluster.local"
