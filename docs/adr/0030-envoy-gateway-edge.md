@@ -199,8 +199,27 @@ afterwards.
    200), one `sso` app's own login (OIDC callback through the edge), one `native` name's app login; plus
    `flux-webhook.example.com` (Machine, token in URL) which must reach the receiver.
 
-**Measured**: not yet — this ADR lands before the migration. The table above is the gate the implementation must
-satisfy, and the measured results are appended here when it does (the ADR-0029 precedent).
+**Measured — PARTIAL, 2026-11-15, the staged window (spare address `.72`, Traefik still serving every real name).**
+Rows are the gate above. The controller, the three Envoy pods and the test route are live; the tracked work is #248.
+
+| row | result |
+|---|---|
+| cert + SNI | Gateway `edge` **Accepted + Programmed**, listener `websecure` `ResolvedRefs`, 3/3 envoy replicas, address `192.168.9.72`. The wildcard Secret resolved on the first reconcile — no new Certificate was issued |
+| gate answers | `GET https://verify.example.com/` → **302** to `https://authelia.example.com/?rd=https%3A%2F%2Fverify.example.com%2F&rm=GET`, and Authelia's own log records the decision at `/api/authz/ext-authz/` — the endpoint, not the forward-auth one |
+| gate is real | the SecurityPolicy was `Accepted=False` until `apps/authelia/referencegrant.yaml` existed ("backend ref to Service authelia/authelia not permitted by any ReferenceGrant"). Fail-closed, but the gate did not exist — the one failure this ADR's lint check has to catch offline |
+| client IP, LAN | Authelia logged `remote_ip=192.168.9.239` — the client's own address, not the Envoy pod's (so `trustedCIDRs` resolves the direct path, and `x-forwarded-for` reaches Authelia) |
+| client IP, forged (D4) | a LAN request carrying `X-Forwarded-For: 203.0.113.7` was logged as `remote_ip=203.0.113.7`. **The gap reproduces exactly as predicted**; Traefik would have overwritten it |
+| Cluster DNS | `verify.example.com` → `192.168.9.72` from the in-cluster resolver: the parentRef-derived A record followed the new Gateway, which is what makes the one-commit flip safe |
+| Service name | the proxy Service came out named **`envoy-edge`** with `EXTERNAL-IP 192.168.9.72` and **443 TCP + 443 UDP** — `envoyService.name` is honoured, so the alias Service stays unnecessary |
+| CRD delivery | a Helm release could not carry them (`data: Too long` — 2.9 MiB against a 1 MiB Secret); the GitRepository row applies them and reports `Applied revision: v1.10.0` |
+| HTTP/3 | `alt-svc: h3=":443"` is advertised, but `curl --http3` fell back to HTTP/2 — **QUIC is not proven yet**, and the current Traefik edge's `http3.enabled` was never measured either. Open row |
+| tunnel path | not yet — the tunnel still points at Traefik. Proving it before the flip needs a specific `verify.example.com` ingress rule in front of the wildcard (`terraform/cloudflare`), which the flip then deletes |
+| `:80` | N/A on `.72` (the listener set has no HTTP listener); the live edge's `.64:80` is Traefik's until the flip |
+| 2FA / portal round-trip | not yet — needs a browser session through the portal (human step) |
+
+What the staged window already cost, in failures: the CRD chart's 1 MiB Secret, and the missing ReferenceGrant. Both
+were found by the cluster, neither by `scripts/validate.sh` — which is the argument for staging on a spare address
+rather than flipping in one commit.
 
 ## Accepted consequences
 
