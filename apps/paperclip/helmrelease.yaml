@@ -65,6 +65,14 @@ spec:
     name: app-template
     namespace: flux-system
   values:
+    global:
+      # The SA is declared in rbac.yaml. app-template 5.x creates one
+      # ServiceAccount per release by default unless the TOP-LEVEL `serviceAccount`
+      # key is set — `controllers.main.serviceAccount.name` does not count — so
+      # from 5.0 on the chart would create a second SA named after the release,
+      # i.e. a second owner of the object git manages. No-op under 4.2.0 (key
+      # absent from that schema).
+      createDefaultServiceAccount: false
     defaultPodOptions:
       # The Kubernetes sandbox plugin labels its tenant pods `paperclip.io/role:
       # agent` and then allows egress to the SERVER by selecting

@@ -1281,7 +1281,7 @@ for _ns_name in sorted(declared_namespaces):
 # Three shape facts taken from authority rather than assumed:
 #  - `enabled: false` on a service key means it does NOT render. Verified against
 #    the chart's own instance schema (bjw-s-labs/helm-charts common-5.2.1
-#    charts/library/common/schemas/service.json, $ref'd by app-template 4.2.0's
+#    charts/library/common/schemas/service.json, $ref'd by app-template 5.3.0's
 #    values.schema.json): `enabled`, boolean, default true, "Set to false to
 #    disable the Service". So disabled keys are excluded BEFORE the
 #    single-vs-multi decision — otherwise one disabled service would rename the

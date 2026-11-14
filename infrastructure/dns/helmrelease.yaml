@@ -38,6 +38,24 @@ spec:
     name: app-template
     namespace: flux-system
   values:
+    global:
+      # The SA is declared in rbac.yaml, and the ClusterRoleBinding dns-k8s-gateway
+      # binds that same name. app-template 5.x creates one ServiceAccount per
+      # release by default (named after the release) unless the TOP-LEVEL
+      # `serviceAccount` key is set — `controllers.main.serviceAccount.name`
+      # does not count — so from 5.0 on the chart would claim a second owner of
+      # an object git already manages. No-op under 4.2.0: the key does not exist
+      # in that version's schema yet.
+      createDefaultServiceAccount: false
+    defaultPodOptions:
+      # Load-bearing: k8s_gateway derives EVERY answer from a live watch of
+      # Service/Ingress through the in-cluster client, so the projected SA token
+      # is its entire data source. app-template 5.x flipped this default to
+      # false; leaving it implicit would make the zone answer NXDOMAIN for every
+      # LAN hostname — no error, no records, Traefik's name-based entrypoints
+      # dead. Already true under 4.2.0 (chart default), so this line changes
+      # nothing until the bump.
+      automountServiceAccountToken: true
     controllers:
       main:
         replicas: 2
