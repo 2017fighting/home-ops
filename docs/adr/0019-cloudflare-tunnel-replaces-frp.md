@@ -344,8 +344,10 @@ What stays true from the original entry:
   path resolved wrong — but with the exemption in place that shape now indicates the exclusion config
   is gone, or the router runs a build older than `be1fa85b` (the config decoder is non-strict: an old
   binary silently ignores `exclude-domain`, so "shipped" ≠ "effective"; verify by comparing the
-  router's answer against DoH). AAAA cannot be judged on this network — the nikki package disables
-  IPv6 resolution router-wide.
+  router's answer against DoH). AAAA cannot be judged on this network — corrected 2026-11-15: the
+  router's resolver is **honk** now, not nikki (the mihomo-bare migration, `honk-router-eval`); its
+  `ipversion_prefer: 4` suppresses AAAA to NODATA whenever the A sibling has addresses (measured),
+  so the conclusion stands while the mechanism named here did not.
 - The plain-`:53` dig trap and the "probe the literal endpoint IP" corollary are unchanged.
 - Runtime watching stays with the no-registered-connection alert (previous amendment); no separate
   drift check was built.
