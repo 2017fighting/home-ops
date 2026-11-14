@@ -18,13 +18,13 @@ spec:
     spec:
       # https://nvidia.github.io/gpu-operator
       chart: gpu-operator
-      # Held at v26.3.3, do not bump to v26.7.x yet: rolling 26.7.2 leaves cp-1
-      # without GPUs -- the validator's driver-validation loops on "No devices
-      # were found" (host driver + /dev/nvidia0 are healthy), so the device
-      # plugin never registers and nvidia.com/gpu on cp-1 drops 4 -> 0. That
-      # blocks this HelmRelease's 15m timeout and every dependsOn app behind it.
-      # Release the hold only after the injection path is proven with the new
-      # node components; docs/gpu.md is the checklist.
+      # Held at v26.3.3 while cp-1's Tesla P4 is unusable. After the 2026-11-14
+      # reboot the node logs `load nvidia failed: no such device` on every retry
+      # (the PCI function has fallen off the bus -- docs/gpu.md recovery), so no
+      # ClusterPolicy reaches ready and gpu-operator's dependsOn apps stall with
+      # it. The v26.7.2 bump is NOT implicated -- the same pods fail on 26.3.3,
+      # and the host driver sees no GPUs from a privileged pod. Re-attempt the
+      # bump once the allocatable nvidia.com/gpu on home-cp-1 reads 4 again.
       version: "v26.3.3"
       sourceRef:
         kind: HelmRepository
