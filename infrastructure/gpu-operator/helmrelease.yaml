@@ -18,7 +18,14 @@ spec:
     spec:
       # https://nvidia.github.io/gpu-operator
       chart: gpu-operator
-      version: "v26.7.2"
+      # Held at v26.3.3, do not bump to v26.7.x yet: rolling 26.7.2 leaves cp-1
+      # without GPUs -- the validator's driver-validation loops on "No devices
+      # were found" (host driver + /dev/nvidia0 are healthy), so the device
+      # plugin never registers and nvidia.com/gpu on cp-1 drops 4 -> 0. That
+      # blocks this HelmRelease's 15m timeout and every dependsOn app behind it.
+      # Release the hold only after the injection path is proven with the new
+      # node components; docs/gpu.md is the checklist.
+      version: "v26.3.3"
       sourceRef:
         kind: HelmRepository
         name: nvidia
