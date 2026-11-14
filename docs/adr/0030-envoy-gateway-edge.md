@@ -89,9 +89,11 @@ spoofing vector on the home LAN, declined.
 **D5 — The data plane keeps its shape.** `EnvoyProxy` with `envoyDaemonSet` (one Envoy per node) and an
 `envoyService.patch` pinning `loadBalancerIP: 192.168.9.64` plus `externalTrafficPolicy: Local`. The reasoning is
 ADR-0002's and unchanged: Cilium's L2 announcement elects one node per Service, `Local` preserves the real client,
-and only a DaemonSet guarantees the announcing node has a local proxy. HTTP/3 is kept (parity with today's
-`http3.enabled: true`) via `ClientTrafficPolicy.spec.http3: {}`, which makes the proxy listen for QUIC on the HTTPS
-listener's port and advertise it with `alt-svc`; the proxy Service gains UDP 443.
+and only a DaemonSet guarantees the announcing node has a local proxy. HTTP/3 is measured and **off**: the switch was written first (`ClientTrafficPolicy.spec.http3: {}`, parity with the
+Traefik entrypoint), the proxy built its QUIC listener and readied the TLS secrets — and no QUIC handshake completed on
+the VIP or on a nodePort on two nodes. `alt-svc: h3` therefore advertises a protocol that cannot work, which is worse
+than not having it, so the block is deleted until the UDP path is understood (#249). The old edge's
+`http3.enabled: true` had never been measured either.
 
 **D6 — The tunnel does not point at a generated name.** Envoy Gateway creates the proxy Service in the
 **controller's** namespace (`envoy-gateway-system`) under a generated name (`envoy-networking-edge-…`), and rather

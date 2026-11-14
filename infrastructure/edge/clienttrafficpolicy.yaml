@@ -16,9 +16,16 @@
 # Accepted, re-measured in the cutover gate, never silently "fixed" by swapping in
 # `numTrustedHops`.
 #
-# HTTP/3: kept for parity with the entrypoint this replaces (`http3.enabled: true`).
-# The empty object IS the switch; the proxy listens for QUIC on the HTTPS
-# listener's port and advertises it via alt-svc, so the Service carries UDP 443.
+# NO `http3: {}` — deliberately, and this is a measured regression, not an
+# oversight. The switch was written first (parity with Traefik's
+# `http3.enabled: true`), the proxy built the QUIC listener and readied its TLS
+# secrets, and then no QUIC handshake completed anywhere: `curl --http3-only`
+# timed out on the Edge VIP AND on a nodePort on two different nodes, while the
+# Service carried `https-443-h3 UDP 443→10443`. Advertising `alt-svc: h3` in that
+# state makes every client try a protocol that cannot work (browsers stall, then
+# fall back), so the advertisement is off until the UDP path is understood: #249.
+# The Traefik edge this replaces had `http3.enabled: true` too, and nobody had
+# ever measured it — this ADR records the measurement, not the assumption.
 apiVersion: gateway.envoyproxy.io/v1alpha1
 kind: ClientTrafficPolicy
 metadata:
@@ -33,4 +40,3 @@ spec:
     xForwardedFor:
       trustedCIDRs:
         - 10.244.0.0/16
-  http3: {}
