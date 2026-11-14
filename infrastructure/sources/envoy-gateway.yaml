@@ -1,27 +1,32 @@
-# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/source.toolkit.fluxcd.io/ocirepository_v1.json
-# Envoy Gateway control plane chart (ADR-0030). Pin shape follows the OCIRepository
-# + chartRef pattern (app-template/spegel/vector/victoriametrics precedent): the
-# chart is an OCI artifact, the HelmRelease references it via chartRef, and this
-# ref.tag is the release's only version signal — Renovate's flux manager reads it
-# because renovate.json5's managerFilePatterns covers infrastructure/sources/
-# (CONTEXT.md "Version Signal"; the #232 outage is why that is spelled out).
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/source.toolkit.fluxcd.io/gitrepository_v1.json
+# The Envoy Gateway source repository, consumed for its PLAIN-YAML CRDs —
+# `charts/gateway-helm/charts/crds/crds/generated/` (ADR-0030 D7). Same delivery
+# shape as the Gateway API CRDs next door (a GitRepository + a Kustomization that
+# points at a directory of manifests), and for a reason that only showed up on the
+# live cluster:
 #
-# v1.10.0 released 2026-11-05, supported through 2027-05-05 (six-month support
-# window, quarterly minors) — a bump past that date is an upgrade, not a patch.
+#   Helm cannot deliver these CRDs. A Helm release is stored in a Secret capped at
+#   1 MiB, and this CRD set is ~2.9 MiB of schema (envoyproxies alone is 1.5 MiB),
+#   so `gateway-crds-helm` fails with
+#   `Secret "sh.helm.release.v1.…" is invalid: data: Too long`. The controller
+#   chart's own `crds/` directory dodges that (Helm does not store `crds/` in the
+#   release) but is install-only, so it cannot follow a version bump.
 #
-# crds/ in this chart is INSTALL-ONLY (Helm never upgrades `crds/`), which is why
-# the CRDs come from infrastructure/sources/envoy-gateway-crds.yaml instead and
-# this release sets crds.enabled=false (helmrelease.yaml).
+# The directory used is the `crds/` one, which is NOT Helm-templated — verified:
+# zero `{{` in the files at v1.10.0. The templated copy (`charts/gateway-crds-helm/
+# templates/generated/`) is unusable as plain YAML.
+#
+# This ref.tag is the CRD set's version signal, and it must move WITH the chart pin
+# in infrastructure/sources/gateway-helm.yaml: a controller newer than its CRDs is
+# the failure this pairing exists to prevent.
 apiVersion: source.toolkit.fluxcd.io/v1
-kind: OCIRepository
+kind: GitRepository
 metadata:
   name: envoy-gateway
   namespace: flux-system
 spec:
-  interval: 10m
-  url: oci://docker.io/envoyproxy/gateway-helm
+  interval: 1h
+  timeout: 60s
+  url: https://github.com/envoyproxy/gateway
   ref:
     tag: v1.10.0
-  layerSelector:
-    mediaType: application/vnd.cncf.helm.chart.content.v1.tar+gzip
-    operation: copy

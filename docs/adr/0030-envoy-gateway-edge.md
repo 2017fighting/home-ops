@@ -106,19 +106,22 @@ reasons found while writing it. `envoyService.name` exists, so the alias was a w
 missing — and an alias cannot live in `networking` anyway: a Service selector matches pods **in its own namespace**,
 so the alias would have had to sit in `envoy-gateway-system` regardless. One fewer object, same guarantee.
 
-**D7 — Two build roots, two Infra Pivot rows, three releases.** `envoy-gateway` (the CRD release, then the controller
-release ordered by its `dependsOn`, plus the namespace and the GatewayClass) and then `edge` (Gateway, `EnvoyProxy` —
-it must live in the Gateway's namespace to be attached through `infrastructure.parametersRef` — the wildcard
-Certificate, `SecurityPolicy`, `ClientTrafficPolicy`, the alias Service, and the pre-cutover scratch route). The
-split is the repo's CRD-before-CR precedent (`infra-database` / `infra-database-cluster`): kustomize-controller
-dry-runs a whole Kustomization before applying any of it, so a CRD installed by one row cannot be used by objects in
-the same build.
+**D7 — Two build roots, three pivot rows, two releases.** `envoy-gateway-crds` (the CRD set, applied as plain manifests), `envoy-gateway` (the
+controller release, the namespace, the GatewayClass) and then `edge` (Gateway, `EnvoyProxy` — it must live in the
+Gateway's namespace to be attached through `infrastructure.parametersRef` — the wildcard Certificate, `SecurityPolicy`,
+`ClientTrafficPolicy`, and the pre-cutover scratch route). The split is the repo's CRD-before-CR precedent
+(`infra-database` / `infra-database-cluster`): kustomize-controller dry-runs a whole Kustomization before applying any
+of it, so a CRD installed by one row cannot be used by objects in the same build.
 
-The CRDs need their own *release*, not merely their own row, for a second reason found while building it: Helm
-applies a chart's `crds/` directory on install and **never on upgrade**, so `gateway-helm`'s own CRD copy would
-silently freeze while the controller advanced. `gateway-crds-helm` renders the same CRDs as templates, so that is
-what this repo installs (two `OCIRepository` pins, one release version), and the controller chart runs with
-`crds.enabled: false`.
+**The CRDs are not a Helm release at all**, and the live cluster is what proved it: a Helm release is stored in a
+Secret capped at 1 MiB, while this CRD set is ~2.9 MiB of schema (`envoyproxies` alone is 1.5 MiB). The chart's own
+`crds/` copy would dodge that but is install-only (Helm never upgrades `crds/`), and `gateway-crds-helm` — the
+project's "upgradeable" chart — fails outright:
+`Secret "sh.helm.release.v1.envoy-gateway-crds.v1" is invalid: data: Too long`. So the CRDs are delivered the way
+this repo already delivers the Gateway API ones: a `GitRepository` (`infrastructure/sources/envoy-gateway.yaml`) plus a
+Kustomization pointing at `charts/gateway-helm/charts/crds/crds/generated`, which is plain YAML (verified: no `{{` at
+v1.10.0 — the *templated* copy under `gateway-crds-helm/templates/` is unusable here). The source `ref.tag` is the CRD
+set's version signal and moves together with the chart pin in `infrastructure/sources/gateway-helm.yaml`.
 
 `edge` depends on `envoy-gateway` and on `gateway-api-crds`; every `deps: [{name: traefik}]` row
 becomes `edge`, and `infrastructure/traefik` is deleted. `infrastructure/edge` is a **plain** root (no

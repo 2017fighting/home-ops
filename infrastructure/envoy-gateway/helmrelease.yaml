@@ -22,7 +22,7 @@ spec:
   targetNamespace: envoy-gateway-system
   chartRef:
     kind: OCIRepository
-    name: envoy-gateway
+    name: gateway-helm
     namespace: flux-system
   install:
     strategy:
@@ -32,15 +32,13 @@ spec:
     strategy:
       name: RetryOnFailure
       retryInterval: 5m
-  # The CRD release must land first: a controller that starts before its CRDs
-  # exist would reconcile against an empty API surface until the retry, and the
-  # `edge` row's objects would be rejected outright.
-  dependsOn:
-    - name: envoy-gateway-crds
+  # No `dependsOn`: the CRDs are not a sibling HelmRelease. They arrive from the
+  # `envoy-gateway-crds` pivot row (plain YAML from the upstream repository, because
+  # this CRD set is ~2.9 MiB and a Helm release Secret is capped at 1 MiB), and the
+  # Kustomization-level `deps` orders that row before this one.
   values:
     crds:
-      # INSTALL-ONLY in this chart (Helm never upgrades `crds/`); the CRDs come
-      # from helmrelease-crds.yaml, which renders them as templates.
+      # INSTALL-ONLY here, and unusable at this size; the repository row owns them.
       enabled: false
     deployment:
       envoyGateway:

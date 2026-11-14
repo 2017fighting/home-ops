@@ -1,0 +1,27 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/source.toolkit.fluxcd.io/ocirepository_v1.json
+# Envoy Gateway control plane chart (ADR-0030). Pin shape follows the OCIRepository
+# + chartRef pattern (app-template/spegel/vector/victoriametrics precedent): the
+# chart is an OCI artifact, the HelmRelease references it via chartRef, and this
+# ref.tag is the release's only version signal — Renovate's flux manager reads it
+# because renovate.json5's managerFilePatterns covers infrastructure/sources/
+# (CONTEXT.md "Version Signal"; the #232 outage is why that is spelled out).
+#
+# v1.10.0 released 2026-11-05, supported through 2027-05-05 (six-month support
+# window, quarterly minors) — a bump past that date is an upgrade, not a patch.
+# Bump together with infrastructure/sources/envoy-gateway.yaml (the CRD set).
+#
+# `crds.enabled` is false in the HelmRelease: this chart ships its CRDs under
+# `crds/`, which Helm applies on install and never on upgrade.
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: OCIRepository
+metadata:
+  name: gateway-helm
+  namespace: flux-system
+spec:
+  interval: 10m
+  url: oci://docker.io/envoyproxy/gateway-helm
+  ref:
+    tag: v1.10.0
+  layerSelector:
+    mediaType: application/vnd.cncf.helm.chart.content.v1.tar+gzip
+    operation: copy

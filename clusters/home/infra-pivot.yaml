@@ -118,14 +118,25 @@ spec:
       wait: false
       deps:
         - name: infra-sources
-    # Envoy Gateway control plane (ADR-0030): CRDs first, then the controller
-    # (helm-controller orders them via the HelmRelease's dependsOn, since both
-    # live in this one build root). Inert until a Gateway exists — the data
-    # plane, and therefore the Edge VIP, is created by the `edge` row.
+    # Envoy Gateway CRDs (ADR-0030): plain YAML from the upstream repository's
+    # `crds/` directory — NOT a Helm release. A release is stored in a Secret capped
+    # at 1 MiB and this CRD set is ~2.9 MiB, which the live cluster proved by
+    # refusing the install (`data: Too long`). wait:false — CRDs are cluster-scoped
+    # and nothing health-checks them; the controller row gates on this one via deps.
+    - name: envoy-gateway-crds
+      path: charts/gateway-helm/charts/crds/crds/generated
+      source: envoy-gateway
+      wait: false
+      deps:
+        - name: infra-sources
+    # Envoy Gateway control plane (ADR-0030): the chart, the namespace and the
+    # GatewayClass. Inert until a Gateway exists — the data plane, and therefore the
+    # Edge VIP, is created by the `edge` row below.
     - name: envoy-gateway
       path: infrastructure/envoy-gateway
       deps:
         - name: infra-sources
+        - name: envoy-gateway-crds
         - name: gateway-api-crds
     # The edge objects (ADR-0030): Gateway `edge`, its EnvoyProxy (DaemonSet, VIP
     # pin, proxy Service name), the ext-auth SecurityPolicy that IS the gate, the

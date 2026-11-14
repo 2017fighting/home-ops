@@ -2,8 +2,11 @@
 # Build root for the Envoy Gateway control plane (ADR-0030). Explicit resources
 # instead of autodetection because creation order is load-bearing here (see
 # .agents/instructions/sorting.instructions.md): the namespace must exist before
-# a HelmRelease targets it, and the CRD release must precede the controller
-# (helmrelease.yaml `dependsOn`).
+# the HelmRelease targets it.
+#
+# The CRDs are NOT here: a Helm release is a Secret capped at 1 MiB and this CRD
+# set is ~2.9 MiB of schema, so they are applied by the `envoy-gateway-crds` pivot
+# row from the upstream git repository (infrastructure/sources/envoy-gateway.yaml).
 #
 # scripts/lint.py check 10 enforces that every manifest in this directory is
 # listed: with a kustomization present, an unlisted file never applies and
@@ -12,6 +15,5 @@ apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
   - namespace.yaml
-  - helmrelease-crds.yaml
   - helmrelease.yaml
   - gatewayclass.yaml
