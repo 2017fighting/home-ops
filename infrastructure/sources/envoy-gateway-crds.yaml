@@ -1,0 +1,27 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/source.toolkit.fluxcd.io/ocirepository_v1.json
+# Envoy Gateway CRD chart (ADR-0030) — a SEPARATE artifact from gateway-helm on
+# purpose. The controller chart carries its CRDs under `crds/`, which Helm applies
+# on install and never on upgrade: a chart bump would leave the CRDs behind while
+# the controller moved on. This chart renders the same CRDs as regular templates,
+# so helm-controller upgrades them like any other resource.
+#
+# Genesis of that split, verified against the v1.10.0 artifacts: gateway-helm's
+# `crds` subchart ships crds/gatewayapi-crds.yaml + crds/generated/* (install-only,
+# bundle-version v1.6.1), while gateway-crds-helm ships templates/standard-*.yaml
+# and templates/generated/* gated by `crds.envoyGateway.enabled` /
+# `crds.gatewayAPI.enabled` (both default false). Only the second can be upgraded.
+#
+# Two pins, bumped together: this one and envoy-gateway.yaml are the same release.
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: OCIRepository
+metadata:
+  name: envoy-gateway-crds
+  namespace: flux-system
+spec:
+  interval: 10m
+  url: oci://docker.io/envoyproxy/gateway-crds-helm
+  ref:
+    tag: v1.10.0
+  layerSelector:
+    mediaType: application/vnd.cncf.helm.chart.content.v1.tar+gzip
+    operation: copy

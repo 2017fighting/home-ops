@@ -100,11 +100,21 @@ selects the proxy pods on port 443, and the tunnel origin becomes
 `https://envoy-edge.networking.svc.cluster.local`. The alias is the stable name; the generated one stays an
 implementation detail of the controller, so an upgrade that renames it breaks nothing.
 
-**D7 — Two build roots, two Infra Pivot rows.** `envoy-gateway` (chart + CRDs + GatewayClass + EnvoyProxy) then
-`edge` (Gateway, wildcard Certificate, SecurityPolicy, ClientTrafficPolicy, and the pre-cutover scratch route). The
+**D7 — Two build roots, two Infra Pivot rows, three releases.** `envoy-gateway` (the CRD release, then the controller
+release ordered by its `dependsOn`, plus the namespace and the GatewayClass) and then `edge` (Gateway, `EnvoyProxy` —
+it must live in the Gateway's namespace to be attached through `infrastructure.parametersRef` — the wildcard
+Certificate, `SecurityPolicy`, `ClientTrafficPolicy`, the alias Service, and the pre-cutover scratch route). The
 split is the repo's CRD-before-CR precedent (`infra-database` / `infra-database-cluster`): kustomize-controller
 dry-runs a whole Kustomization before applying any of it, so a CRD installed by one row cannot be used by objects in
-the same build. `edge` depends on `envoy-gateway` and on `gateway-api-crds`; every `deps: [{name: traefik}]` row
+the same build.
+
+The CRDs need their own *release*, not merely their own row, for a second reason found while building it: Helm
+applies a chart's `crds/` directory on install and **never on upgrade**, so `gateway-helm`'s own CRD copy would
+silently freeze while the controller advanced. `gateway-crds-helm` renders the same CRDs as templates, so that is
+what this repo installs (two `OCIRepository` pins, one release version), and the controller chart runs with
+`crds.enabled: false`.
+
+`edge` depends on `envoy-gateway` and on `gateway-api-crds`; every `deps: [{name: traefik}]` row
 becomes `edge`, and `infrastructure/traefik` is deleted. `infrastructure/edge` is a **plain** root (no
 `kustomization.yaml`): with the dashboard route gone it builds no HTTPRoute, so it needs neither the
 `edge-parentref` component nor a hand-maintained resource list. That component keeps exactly two consumers
@@ -192,8 +202,11 @@ satisfy, and the measured results are appended here when it does (the ADR-0029 p
   none of them is currently load-bearing for authorization (the subject/policy pair is), which is why this is a
   consequence rather than a blocker.
 - **One Envoy per node.** Three data-plane pods with their own requests/limits, replacing three Traefik pods.
-- **Gateway API CRDs move forward.** The `gateway-api` source is at v1.7.0 (standard channel) and must be at the
-  version Envoy Gateway v1.10 is tested against; the source row stays the one place that pin lives.
+- **Gateway API CRDs do not move.** Measured against the v1.10.0 artifacts: Envoy Gateway bundles Gateway API
+  **v1.6.1**, while `infrastructure/sources/gateway-api.yaml` already pins **v1.7.0** — so the `gateway-api-crds` row
+  keeps sole ownership, the CRD chart's Gateway API half is explicitly off (`crds.gatewayAPI.enabled: false`), and no
+  downgrade happens. One owner per CRD set: `gateway.networking.k8s.io` from upstream, `gateway.envoyproxy.io` from
+  the CRD chart.
 - **The `loading` contract changes shape**: `Edge VIP`'s owner row and `pinned_in` move from
   `infrastructure/traefik/values.yaml` to `infrastructure/edge/envoyproxy.yaml` (ADR-0010 table, lint check 13).
 - **A new namespace.** `envoy-gateway-system` is declared in git with the same prune-disabled markers `networking`

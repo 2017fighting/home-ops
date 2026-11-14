@@ -1,0 +1,20 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/gateway.networking.k8s.io/gatewayclass_v1.json
+# The edge's GatewayClass, declared explicitly rather than created by the chart —
+# the class, the Gateway (infrastructure/edge) and the wildcard Certificate are
+# one reviewable unit (ADR-0030 D1, the ADR-0002 precedent).
+#
+# `envoy-gateway` names the role, not the implementation (ADR-0030 D1/D2): the
+# Gateway it serves is `edge`, and neither name has to change if the controller
+# behind it ever does. The controllerName is Envoy Gateway's fixed value.
+#
+# No parametersRef here on purpose: the EnvoyProxy resource (datasheet, VIP pin,
+# service patch) is attached by the GATEWAY's `infrastructure.parametersRef`
+# instead, so all edge topology lives in one root (infrastructure/edge) rather
+# than being split between the class and the gateway.
+apiVersion: gateway.networking.k8s.io/v1
+kind: GatewayClass
+metadata:
+  name: envoy-gateway
+spec:
+  controllerName: gateway.envoyproxy.io/gatewayclass-controller

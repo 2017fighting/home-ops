@@ -9,7 +9,11 @@
 # Topology (dependencies):
 #   infra-sources ──┬─► gateway-api-crds ──┐
 #                   ├─► cert-manager ──► cluster-issuers ──┬─► traefik
-#                   ├─► k8tz                                └─(gateway-api-crds)
+#                   │                                       └─(gateway-api-crds)
+#                   ├─► k8tz
+#                   └─► envoy-gateway (ADR-0030) ──► edge (the swap's left half —
+#                       controller first, then the Gateway; traefik above goes
+#                       when `edge` takes over the parentRef)
 #   storage ──► infra-database ──► infra-database-cluster
 #
 # Rendered by flux-operator. Objects are name-identical with the main.yaml
@@ -114,6 +118,15 @@ spec:
       wait: false
       deps:
         - name: infra-sources
+    # Envoy Gateway control plane (ADR-0030): CRDs first, then the controller
+    # (helm-controller orders them via the HelmRelease's dependsOn, since both
+    # live in this one build root). Inert until a Gateway exists — the data
+    # plane, and therefore the Edge VIP, is created by the `edge` row.
+    - name: envoy-gateway
+      path: infrastructure/envoy-gateway
+      deps:
+        - name: infra-sources
+        - name: gateway-api-crds
     - name: cert-manager
       path: infrastructure/cert-manager
       deps:

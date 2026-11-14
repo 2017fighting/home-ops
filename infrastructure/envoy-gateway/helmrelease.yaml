@@ -1,0 +1,60 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/helm.toolkit.fluxcd.io/helmrelease_v2.json
+# Envoy Gateway control plane (ADR-0030). Replaces Traefik as the edge
+# controller; the Gateway/GatewayClass objects it drives are declared in git
+# (gatewayclass.yaml here, Gateway in infrastructure/edge), not by this chart —
+# the chart creates no GatewayClass of its own.
+#
+# Same namespace as the data plane, and that is not an oversight: Envoy Gateway
+# provisions the proxy Deployment/Service in the CONTROLLER's namespace by
+# default (Gateway Namespace Mode is the alternative). ADR-0030 D6 turns that
+# from a problem into the design — a git-owned ClusterIP alias Service in
+# `networking` is the tunnel's origin, so nothing outside this release depends on
+# the controller's generated name.
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: envoy-gateway
+  namespace: envoy-gateway-system
+spec:
+  releaseName: envoy-gateway
+  interval: 30m
+  targetNamespace: envoy-gateway-system
+  chartRef:
+    kind: OCIRepository
+    name: envoy-gateway
+    namespace: flux-system
+  install:
+    strategy:
+      name: RetryOnFailure
+      retryInterval: 5m
+  upgrade:
+    strategy:
+      name: RetryOnFailure
+      retryInterval: 5m
+  # The CRD release must land first: a controller that starts before its CRDs
+  # exist would reconcile against an empty API surface until the retry, and the
+  # `edge` row's objects would be rejected outright.
+  dependsOn:
+    - name: envoy-gateway-crds
+  values:
+    crds:
+      # INSTALL-ONLY in this chart (Helm never upgrades `crds/`); the CRDs come
+      # from helmrelease-crds.yaml, which renders them as templates.
+      enabled: false
+    deployment:
+      envoyGateway:
+        # Chart defaults are 100m/256Mi requests with a 1Gi limit. The control
+        # plane only translates objects into xDS — the enforcement happens in the
+        # data plane — so the limit is pulled down to what the process actually
+        # holds on this cluster; the request is left at the chart's value.
+        resources:
+          requests:
+            cpu: 100m
+            memory: 256Mi
+          limits:
+            memory: 512Mi
+    podDisruptionBudget:
+      # Single replica (three nodes, but this is a homelab): a PDB that could
+      # block a node drain would be worse than the short gap it protects.
+      minAvailable: 0

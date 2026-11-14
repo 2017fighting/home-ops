@@ -1,0 +1,11 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/namespace-v1.json
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: envoy-gateway-system
+  labels:
+    # Mandatory: this namespace is declared by this repository, and without the
+    # marker Flux's pruner may delete it and cascade — here it would take the
+    # control plane AND the generated data plane (the proxy Deployment/Service
+    # live in this namespace, ADR-0030 D6) with it, i.e. the whole edge.
+    kustomize.toolkit.fluxcd.io/prune: disabled
