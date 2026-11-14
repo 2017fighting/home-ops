@@ -212,10 +212,11 @@ Rows are the gate above. The controller, the three Envoy pods and the test route
 | Cluster DNS | `verify.example.com` → `192.168.9.72` from the in-cluster resolver: the parentRef-derived A record followed the new Gateway, which is what makes the one-commit flip safe |
 | Service name | the proxy Service came out named **`envoy-edge`** with `EXTERNAL-IP 192.168.9.72` and **443 TCP + 443 UDP** — `envoyService.name` is honoured, so the alias Service stays unnecessary |
 | CRD delivery | a Helm release could not carry them (`data: Too long` — 2.9 MiB against a 1 MiB Secret); the GitRepository row applies them and reports `Applied revision: v1.10.0` |
-| HTTP/3 | `alt-svc: h3=":443"` is advertised, but `curl --http3` fell back to HTTP/2 — **QUIC is not proven yet**, and the current Traefik edge's `http3.enabled` was never measured either. Open row |
-| tunnel path | not yet — the tunnel still points at Traefik. Proving it before the flip needs a specific `verify.example.com` ingress rule in front of the wildcard (`terraform/cloudflare`), which the flip then deletes |
+| HTTP/3 | `alt-svc: h3=":443"` is advertised and Envoy's config dump shows the listener `networking/edge/websecure-quic` with `quic_options` and its TLS secrets ready (`downstream_context_secrets_not_ready: 0`) — but `curl --http3-only` times out on **both** the VIP and a nodePort on two nodes (`ERR_HANDSHAKE_TIMEOUT`), so no QUIC packet completes a handshake. The Service does carry `https-443-h3 UDP 443→10443`. **Open**: the failing hop is UDP inside this cluster, not Envoy's configuration — and the current Traefik edge's `http3.enabled` was never measured either |
+| tunnel path | **proven**, via a temporary `verify.example.com` ingress rule above the wildcard (`87bdcf3`): a public request returns the same `302` to `https://authelia.example.com/?rd=…`, i.e. Cloudflare → connector → the NEW edge's Service (`envoy-edge.envoy-gateway-system.svc`) → ext_authz. Traefik would have answered 404 for that name, so the redirect is proof of which edge served it |
 | `:80` | N/A on `.72` (the listener set has no HTTP listener); the live edge's `.64:80` is Traefik's until the flip |
-| 2FA / portal round-trip | not yet — needs a browser session through the portal (human step) |
+| 2FA / portal round-trip | not yet — needs a human session through the portal (a TOTP code cannot be scripted) |
+| fail-closed | not yet — scaling Authelia to zero also takes the current edge down (Traefik's forward-auth points at the same instance), so this is a deliberate 30-second outage, not a probe |
 
 What the staged window already cost, in failures: the CRD chart's 1 MiB Secret, and the missing ReferenceGrant. Both
 were found by the cluster, neither by `scripts/validate.sh` — which is the argument for staging on a spare address
