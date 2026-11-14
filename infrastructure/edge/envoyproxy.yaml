@@ -28,8 +28,9 @@
 #    without a second object. Verify the created Service's name in the cutover
 #    gate — if the field were ever ignored, the alias is the fallback.)
 #
-# The address is the SPARE staging address until the flip (see gateway.yaml).
-# It is written down once: infrastructure/cilium/ippool.yaml's ownership table.
+# The address is the Edge VIP (ADR-0010), written down once: the ownership table
+# in infrastructure/cilium/ippool.yaml. It was pinned to the spare `.72` through
+# the staged window and moved here in the flip commit.
 apiVersion: gateway.envoyproxy.io/v1alpha1
 kind: EnvoyProxy
 metadata:
@@ -54,4 +55,4 @@ spec:
         name: envoy-edge
         type: LoadBalancer
         externalTrafficPolicy: Local
-        loadBalancerIP: 192.168.9.72
+        loadBalancerIP: 192.168.9.64

@@ -12,7 +12,7 @@
 #   unavailable, keeping the pod browser-free.
 # Auth is app-native only: REQUIRE_API_KEY=true gates /v1 and the dashboard
 #   password is pre-seeded from INITIAL_PASSWORD (omniroute-secret). There is NO
-#   authelia forward-auth, because this same hostname serves the /v1 API that
+#   authelia ext-auth, because this same hostname serves the /v1 API that
 #   CLI agents (Claude Code, Codex, Cursor, ...) call with a bearer key — a
 #   browser SSO gate would block every one of them. OIDC via authelia is
 #   configured in the dashboard UI and stored in sqlite, not by env, so it

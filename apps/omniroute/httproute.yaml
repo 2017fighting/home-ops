@@ -9,7 +9,7 @@
 # swallowed by /; verify after apply (Traefik is conformance-passing, but the
 # overlap is the one thing to check) — if it ever misroutes, the fallback is a
 # dedicated hostname for the socket plus LIVE_WS_ALLOWED_HOSTS.
-# No authelia forward-auth filter: /v1 is consumed by API-key CLI agents, so the
+# No authelia ext-auth filter: /v1 is consumed by API-key CLI agents, so the
 # gate is OmniRoute's own (REQUIRE_API_KEY + dashboard password). See the auth
 # note in helmrelease.yaml.
 apiVersion: gateway.networking.k8s.io/v1

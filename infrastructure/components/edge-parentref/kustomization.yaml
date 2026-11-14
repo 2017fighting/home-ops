@@ -4,11 +4,11 @@
 #
 # INFRASTRUCTURE-ONLY since 2026-10-12. App routes get the same identity from
 # the App Registry template's `spec.patches` (clusters/home/app-registry.yaml),
-# so this component has exactly three consumers left:
-#   infrastructure/flux-webhook, infrastructure/monitoring, infrastructure/traefik
-#   (the dashboard route, #153 — that dir gained a kustomization.yaml only so it
-#   could use this component instead of hand-writing a second copy of the edge
-#   identity)
+# so this component has exactly two consumers:
+#   infrastructure/flux-webhook, infrastructure/monitoring
+# (The third, infrastructure/traefik, went with the dashboard route when the edge
+# controller became Envoy Gateway — ADR-0030. The edge dir builds no route of its
+# own, so it needs neither this component nor a kustomization.)
 # DO NOT add it to an app's kustomization.yaml — lint check 6 rejects an
 # `edge-parentref` reference in any app, and an app route must not hand-write
 # parentRefs either (the template patch replaces spec.parentRefs wholesale, so
@@ -33,6 +33,6 @@ patches:
         name: edge-parentref-patch-target
       spec:
         parentRefs:
-          - name: traefik
+          - name: edge
             namespace: networking
             sectionName: websecure

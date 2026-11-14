@@ -5,13 +5,13 @@
 # /rss/* feed) exposes the watchlist and the collection.
 #
 # No filter any more — since ADR-0020 every router on websecure is challenged by the
-# entrypoint forward-auth, and THIS app opts in simply by having no bypass rule. The
+# edge ext-auth gate, and THIS app opts in simply by having no bypass rule. The
 # consequence to remember: an opt-OUT now lives in apps/authelia/configmap.yaml,
 # not here (scripts/lint.py keeps the two in step).
 #
 # The machine consumer does NOT come through here: qbittorrent-private fetches
 # http://javdb-rss.javdb-rss.svc.cluster.local:8080/rss/... — the ClusterIP name —
-# so forward-auth can cover the whole hostname without breaking it (javdb_rss ADR-0002).
+# so ext-auth can cover the whole hostname without breaking it (javdb_rss ADR-0002).
 #
 # No parentRefs: the edge identity is applied by the app-registry template's HTTPRoute patch.
 apiVersion: gateway.networking.k8s.io/v1

@@ -7,7 +7,7 @@
 # Redis: valkey redis.database.svc:6379 db 2 (REDIS_URL in secret). OIDC auth
 # via authelia (client_id `outline`, registered in apps/authelia/configmap.yaml
 # identity_providers.oidc). Auth is app-native OIDC — HTTPRoute is plain (no
-# authelia forward-auth Middleware). /var/lib/outline/data (FILE_STORAGE=local
+# authelia ext-auth Middleware). /var/lib/outline/data (FILE_STORAGE=local
 # attachments) on a per-app fenio PVC, populated by ZFS clone of old
 # /mnt/nova/important/app/db/outline at Wave 3. Runs as the image's default
 # uid 1001 (node) — matches the old cluster's /data ownership.

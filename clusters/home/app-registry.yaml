@@ -14,7 +14,7 @@
 # deps: gpu-operator. A row naming `profile` now fails lint.
 #
 # `edge` is the app's Gate Class (CONTEXT.md, ADR-0020). Required on every app
-# that has an HTTPRoute, ignored on the rest: `gated` (Edge Gate + forward-auth),
+# that has an HTTPRoute, ignored on the rest: `gated` (Edge Gate + ext-auth),
 # `sso` (Edge Gate only — the app logs in itself, incl. lldap's own admin login),
 # `native` (neither — its clients cannot speak browser auth), `machine` (neither —
 # no human, the credential is a token in the URL). It renders nothing in
@@ -72,7 +72,7 @@ spec:
         - name: infra-database-cluster
         - name: reflector
         - name: smtp-relay # Mail Relay (CONTEXT.md)
-        - name: traefik
+        - name: edge
     - name: autosubs
       path: apps/autosubs
       deps:
@@ -83,11 +83,11 @@ spec:
       path: apps/bark
       edge: machine
       deps:
-        - name: traefik
+        - name: edge
     - name: cloudflared
       path: apps/cloudflared
       deps:
-        - name: traefik # origin is the traefik Service; a connector with no Gateway behind it answers 503
+        - name: edge # origin is the traefik Service; a connector with no Gateway behind it answers 503
     - name: egress-canary
       path: apps/egress-canary
       # Empty deps on purpose (the key is required by the template): the canary
@@ -102,7 +102,7 @@ spec:
         - name: infra-database-cluster
         - name: reflector
         - name: smtp-relay # Mail Relay (CONTEXT.md)
-        - name: traefik
+        - name: edge
     - name: hath
       path: apps/hath
       extraNsLabels:
@@ -115,7 +115,7 @@ spec:
       path: apps/headlamp
       edge: sso
       deps:
-        - name: traefik
+        - name: edge
     # home.example.com dashboard (replaced glance). `sso`: authelia OIDC client
     # `homarr`; redis = shared valkey db 4; cnpg pg-homarr.
     - name: homarr
@@ -126,7 +126,7 @@ spec:
         - name: infra-database # shared valkey (REDIS_*); reads the redis-secret mirror
         - name: infra-database-cluster # cnpg pg-homarr + homarr role
         - name: reflector # homarr-role-password + redis-secret mirrors land here
-        - name: traefik
+        - name: edge
     - name: immich
       path: apps/immich
       edge: native
@@ -134,21 +134,21 @@ spec:
         - name: gpu-operator
         - name: infra-database-cluster
         - name: reflector
-        - name: traefik
+        - name: edge
     - name: iyuu
       path: apps/iyuu
       edge: gated
       extraNsLabels:
         pod-security.kubernetes.io/enforce: privileged
       deps:
-        - name: traefik
+        - name: edge
         - name: qbittorrent-private
     - name: javdb-rss
       path: apps/javdb-rss
       edge: gated
       deps:
         - name: authelia # Edge SSO on the human surface — the feed consumer is in-cluster (javdb_rss ADR-0002)
-        - name: traefik
+        - name: edge
     - name: karakeep
       path: apps/karakeep
       edge: native
@@ -156,7 +156,7 @@ spec:
         - name: authelia # app-native OIDC client
         - name: meilisearch # MEILI_ADDR + mirrored meilisearch-secret
         - name: reflector # mirror of the meilisearch master key
-        - name: traefik
+        - name: edge
     - name: jellyfin
       path: apps/jellyfin
       edge: native
@@ -165,7 +165,7 @@ spec:
         - name: infra-database-cluster
         - name: reflector
         - name: storage
-        - name: traefik
+        - name: edge
     - name: lancache
       path: apps/lancache
       extraNsLabels:
@@ -178,7 +178,7 @@ spec:
       path: apps/lanraragi
       edge: gated
       deps:
-        - name: traefik
+        - name: edge
         - name: authelia
     - name: lldap
       path: apps/lldap
@@ -186,7 +186,7 @@ spec:
       deps:
         - name: infra-database-cluster
         - name: reflector
-        - name: traefik
+        - name: edge
     - name: meilisearch
       path: apps/meilisearch
       deps: [] # internal search backend for karakeep/openlist; no traefik/DB/storage
@@ -196,14 +196,14 @@ spec:
       deps:
         - name: infra-database-cluster # 补缺:pg-moviepilot 存在但行里漏了 DB 依赖
         - name: reflector
-        - name: traefik
+        - name: edge
         - name: qbittorrent-private
         - name: jellyfin
     - name: neokikoeru
       path: apps/neokikoeru
       edge: gated
       deps:
-        - name: traefik
+        - name: edge
     - name: netspeed
       path: apps/netspeed
       # Edge Gate only (no in-cluster auth): public traffic logs in at Cloudflare
@@ -211,7 +211,7 @@ spec:
       # precedent.
       edge: sso
       deps:
-        - name: traefik
+        - name: edge
     - name: oh-my-mdc
       path: apps/oh-my-mdc
       # DMM is reached through the router's mihomo Japan egress. A pod that egresses
@@ -219,8 +219,8 @@ spec:
       # geo-blocked variant instead — this app must never take that label.
       edge: gated
       deps:
-        - name: traefik
-        - name: authelia # forward-auth policy table = the gate this hostname relies on
+        - name: edge
+        - name: authelia # ext-auth policy table = the gate this hostname relies on
         - name: storage # apply ordering for the media PV/PVC the substrate row renders
         - name: infra-database-cluster # pg-cluster + the pg-oh-my-mdc Database CR
         - name: reflector # mirror of oh-my-mdc-role-password into this namespace
@@ -232,14 +232,14 @@ spec:
       deps:
         - name: infra-database # shared valkey (REDIS_URL); the app reads the reflector mirror of redis-secret
         - name: reflector # creates that redis-secret mirror in this namespace
-        - name: traefik
+        - name: edge
     - name: openlist
       path: apps/openlist
       edge: sso
       deps:
         - name: infra-database-cluster
         - name: reflector
-        - name: traefik
+        - name: edge
     - name: outline
       path: apps/outline
       edge: sso
@@ -247,24 +247,24 @@ spec:
         - name: infra-database-cluster
         - name: reflector
         - name: smtp-relay # Mail Relay (CONTEXT.md)
-        - name: traefik
+        - name: edge
         - name: authelia
     - name: paperclip
       path: apps/paperclip
-      edge: sso # better-auth is the app's own login (ADR-0021) — no forward-auth
+      edge: sso # better-auth is the app's own login (ADR-0021) — no ext-auth
       deps:
         - name: agent-sandbox # its sandbox plugin creates Sandbox CRs; runs fail without the CRD
         - name: infra-database-cluster
         - name: omniroute # model gateway for every adapter (ANTHROPIC_/OPENAI_BASE_URL)
         - name: reflector
-        - name: traefik
+        - name: edge
     - name: peerbanhelper
       path: apps/peerbanhelper
       edge: gated
       deps:
         - name: infra-database-cluster
         - name: reflector
-        - name: traefik
+        - name: edge
         - name: qbittorrent-private
     - name: qbittorrent-private
       path: apps/qbittorrent-private
@@ -272,7 +272,7 @@ spec:
       extraNsLabels:
         pod-security.kubernetes.io/enforce: privileged
       deps:
-        - name: traefik
+        - name: edge
         - name: storage
     - name: qui
       path: apps/qui
@@ -282,7 +282,7 @@ spec:
         - name: infra-database-cluster
         - name: qbittorrent-private
         - name: reflector
-        - name: traefik
+        - name: edge
     # Remote Agent: the App creates Ticket PVCs against truenas-iscsi-delete,
     # declared by the `storage` root — so that dep is the class's apply ordering,
     # even though no manifest in this app dir names a StorageClass (the class is
@@ -292,7 +292,7 @@ spec:
       edge: machine
       deps:
         - name: storage
-        - name: traefik
+        - name: edge
     - name: speedtest
       path: apps/speedtest
       # Edge Gate only (no in-cluster auth): public traffic logs in at Cloudflare
@@ -300,7 +300,7 @@ spec:
       # left to gate inside the cluster.
       edge: sso
       deps:
-        - name: traefik
+        - name: edge
     - name: smtp-relay
       path: apps/smtp-relay
       deps: [] # ClusterIP-only; no traefik/DB/storage
@@ -308,7 +308,7 @@ spec:
       path: apps/syncthing
       edge: gated
       deps:
-        - name: traefik
+        - name: edge
         - name: authelia
     - name: vaultwarden
       path: apps/vaultwarden
@@ -317,7 +317,7 @@ spec:
         - name: infra-database-cluster
         - name: reflector
         - name: smtp-relay # Mail Relay (CONTEXT.md)
-        - name: traefik
+        - name: edge
     - name: whoami
       path: apps/whoami
       # Edge Gate only (no in-cluster auth): a public debug echo server — it echoes
@@ -325,7 +325,7 @@ spec:
       # the whole gate (its httproute comment has always said as much).
       edge: sso
       deps:
-        - name: traefik
+        - name: edge
 
   # Ordered steps, because the two objects this row renders have a real
   # dependency the flat `resources` list could not express: the app's Kustomization
@@ -441,7 +441,7 @@ spec:
                     name: edge-parentref-patch-target
                   spec:
                     parentRefs:
-                      - name: traefik
+                      - name: edge
                         namespace: networking
                         sectionName: websecure
             decryption:

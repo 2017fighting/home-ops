@@ -36,26 +36,26 @@ data:
       # all (the image's binary contains no `trusted_proxies` key — grepped), and it
       # takes the FIRST X-Forwarded-For entry without looking at the peer
       # (internal/middlewares/types.go: RequestCtxRemoteIP). So "which proxy do I
-      # believe" is answered entirely upstream, and the operator's decision is written
-      # where it is configured: Traefik's `entryPoints.websecure.forwardedHeaders`
-      # (infrastructure/traefik/values.yaml — trustedIPs 10.244.0.0/16, insecure false),
-      # asserted by scripts/lint.py check 4c because BOTH failure modes are silent: an
-      # empty trustedIPs turns every client into the cloudflared pod's address (per-IP
-      # bans, rate limits and every `networks:` rule collapse into one global bucket),
-      # and `insecure` lets any peer forge the header outright.
+      # believe" is decided entirely upstream, where the edge states it:
+      # infrastructure/edge/clienttrafficpolicy.yaml (`clientIPDetection.xForwardedFor
+      # .trustedCIDRs` = the pod CIDR 10.244.0.0/16), asserted by scripts/lint.py
+      # check 4c because both failure modes are silent — an empty CIDR list turns every
+      # client into the cloudflared pod's address (per-IP bans, rate limits and every
+      # `networks:` rule collapse into one global bucket).
       #
-      # Verified on the live cluster 2026-10-29 — a public client arrives as its own IP,
-      # a LAN client as its own address, an untrusted peer's spoof is dropped, a pod's
-      # spoof is believed. ADR-0019 §4a is the record with the four probes; re-run it:
-      #   ssh <off-LAN-host> "curl -sSk -H 'X-Forwarded-Method: GET' \
-      #     -H 'X-Forwarded-Proto: https' -H 'X-Forwarded-Host: home.example.com' \
-      #     -H 'X-Forwarded-Uri: /probe' -o /dev/null -w '%{http_code}\n' \
-      #     https://authelia.example.com/api/authz/forward-auth"          # expect 302
-      #   kubectl -n authelia logs --tail=50 deploy/authelia | grep /probe
-      #   # remote_ip must be that host's PUBLIC ip — not 10.244.x and not a 2a06:98c0::
-      #   # (Cloudflare) address. Repeat from a LAN host: expect its 192.168.9.x.
-      # Keep the in-pod result in mind when writing a `networks:` rule: a pod can claim
-      # any source address it likes (measured), so those rules filter SHAPE, not
+      # WHAT CHANGED WITH THE EDGE (ADR-0030 D4, measured 2026-11-15): Traefik with
+      # `insecure: false` OVERWROTE X-Forwarded-For from any peer outside its trusted
+      # CIDRs. Envoy does not — it appends to the header and forwards the entries the
+      # client sent, and this file reads the leftmost one. So a pod's spoof (always
+      # believed) is now joined by a LAN peer's spoof. Probes run against the new edge:
+      #   curl -sSk --resolve verify.example.com:443:192.168.9.64 \
+      #     https://verify.example.com/ -o /dev/null -w '%{http_code}\n'        # 302
+      #   curl -sSk --resolve verify.example.com:443:192.168.9.64 \
+      #     -H 'X-Forwarded-For: 203.0.113.7' https://verify.example.com/ -o /dev/null
+      #   kubectl -n authelia logs --tail=20 deploy/authelia | grep ext-authz
+      #   # LAN client: remote_ip = its own 192.168.9.x. With the forged header:
+      #   # remote_ip = 203.0.113.7 — believed, and that is the accepted gap.
+      # Keep that in mind when writing a `networks:` rule: those filter SHAPE, not
       # authorization — the subject/policy pair is what authorizes.
     log:
       level: info
@@ -88,13 +88,13 @@ data:
       # ORDER MATTERS — first match wins, so the exemption list sits above the
       # operator fallback. Every name below is a Gate Class from the App Registry
       # (`edge:` field, CONTEXT.md "Gate Class"); scripts/lint.py asserts this list
-      # and those rows agree. A name missing here stops at the entrypoint
-      # forward-auth and its own login never runs (ADR-0020).
+      # and those rows agree. A name missing here stops at the edge's ext-auth
+      # policy and its own login never runs (ADR-0020).
       rules:
-        # (1) The portal itself: a forward-auth in front of the page that hands out
-        #     forward-auth sessions is a redirect loop.
+        # (1) The portal itself: a gate in front of the page that hands out the
+        #     sessions it checks for is a redirect loop.
         # (2) `sso` — the app authenticates on its own: an Authelia OIDC client,
-        #     lldap's own admin login (forward-auth there would be circular: the
+        #     lldap's own admin login (a gate there would be circular: the
         #     directory UI gated by a service that binds the directory), or a
         #     no-auth utility surface (speedtest/netspeed/whoami): the public path
         #     still logs in at the Edge Gate, the LAN path arrives direct, and
@@ -123,8 +123,8 @@ data:
             - 'bark.example.com'
             - 'remote-agent.example.com'
             # `sso` — paperclip runs better-auth's own login on this hostname, and
-            # the same origin serves the agent bridge + SPA XHR that a forward-auth
-            # prompt would break. Without this bypass the entrypoint gates it and
+            # the same origin serves the agent bridge + SPA XHR that a gate
+            # prompt would break. Without this bypass the edge challenges it and
             # better-auth's login never runs (ADR-0021).
             - 'paperclip.example.com'
             # `sso` — no-auth utility surfaces: the Edge Gate on the public path is
@@ -135,7 +135,7 @@ data:
             - 'whoami.example.com'
             # `sso` — homarr: the home.example.com dashboard is an Authelia OIDC
             # client (replaced glance, which was `native` while empty); its own
-            # OIDC login is the gate, a forward-auth would just double it.
+            # OIDC login is the gate, an ext-auth prompt would just double it.
             - 'home.example.com'
           policy: 'bypass'
 
@@ -151,19 +151,12 @@ data:
         # one ever must be, the shape is `domain` + `networks` with a CIDR added to
         # lint's KNOWN_NETWORKS — and a real route behind it.
 
-        # The edge controller's own dashboard, gated at two factors for the operator.
-        # Route: infrastructure/traefik/httproute.yaml (traefik.example.com -> the
-        # ClusterIP Service over the internal API entrypoint; the chart's public
-        # Service never exposes it, so the only way in from outside the pod network is
-        # this websecure router and the forward-auth in front of it).
-        # The subject IS the operator's username: authelia's own storage holds exactly
-        # `zhao` and `authelia` in `user_opaque_identifier` (read-only check:
-        #   kubectl -n database exec pg-cluster-1 -c postgres -- psql -U postgres \
-        #     -d authelia -c 'select username from user_opaque_identifier'
-        # ), so this rule matches instead of falling through to the one_factor fallback.
-        - domain: 'traefik.example.com'
-          subject: 'user:zhao'
-          policy: 'two_factor'
+        # The edge controller's own dashboard is GONE (ADR-0030): Envoy Gateway has no
+        # equivalent UI to publish, its admin surface stays pod-local, and the data
+        # moved to Grafana (infrastructure/monitoring). The `two_factor` rule that
+        # guarded traefik.example.com went with it — lint 4c would reject a rule for a
+        # hostname no route serves, and that is exactly right: a rule guarding nothing
+        # bypasses silently the day a route appears.
 
         # Operator fallback: everything else that gets past the gate needs zhao's
         # session at one factor (2FA stays on the admin surface above).
@@ -186,11 +179,10 @@ data:
           domain: 'example.com'
           authelia_url: 'https://authelia.example.com'
           # Two gates, two clocks (ADR-0020 §5): Cloudflare Access holds 24h, and
-          # the Authelia session — the one every app's OIDC client and the
-          # entrypoint forward-auth sit behind — is deliberately the shorter of the
-          # two. The frp-era 1h/5min budget was written when Authelia was the ONLY
-          # gate for four apps; under a global forward-auth it would re-prompt on
-          # every idle tab.
+          # the Authelia session — the one every app's OIDC client and the edge's
+          # ext-auth check sit behind — is deliberately the shorter of the two. The
+          # frp-era 1h/5min budget was written when Authelia was the ONLY gate for
+          # four apps; under a global gate it would re-prompt on every idle tab.
           expiration: '12 hours'
           inactivity: '30 minutes'
           # default_redirection_url intentionally omitted: authelia forbids it

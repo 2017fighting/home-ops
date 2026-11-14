@@ -1,0 +1,34 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/operator.victoriametrics.com/vmpodscrape_v1beta1.json
+# Scrapes the Envoy data plane's Prometheus stats (ADR-0030 D8) — the replacement
+# for traefik-vmpodscrape.yaml. Every node runs one, so this is per-node ingress
+# metrics, same shape as before.
+#
+# namespace is `envoy-gateway-system`, not `networking`: Envoy Gateway creates the
+# proxy pods beside its controller (Gateway Namespace Mode is the alternative, not
+# used here), and a VMPodScrape only selects pods in its OWN namespace — the file
+# lives in infrastructure/monitoring because that row is what installs the CRD, but
+# it selects in the edge's namespace.
+#
+# Path and port are Envoy's admin surface, which Envoy Gateway exposes on the proxy
+# container as `metrics` (19001): `/stats/prometheus`. The admin ALGORITHM port
+# (19000) is not exposed on the Service and must not be — it is a read-only control
+# surface, not an API to publish.
+#
+# The selector is the controller's own ownership labels, so it follows the Gateway
+# by identity rather than by pod-name prefix (`envoy-networking-edge-<hash>`, which
+# is generated).
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMPodScrape
+metadata:
+  name: envoy-gateway
+  namespace: envoy-gateway-system
+spec:
+  selector:
+    matchLabels:
+      gateway.envoyproxy.io/owning-gateway-name: edge
+  podMetricsEndpoints:
+    - port: metrics
+      path: /stats/prometheus
+      interval: 30s
+      scrapeTimeout: 10s

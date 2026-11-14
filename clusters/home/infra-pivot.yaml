@@ -7,13 +7,9 @@
 # root-KS prune of these KSs was disarmed by the live-object marker.
 #
 # Topology (dependencies):
-#   infra-sources ──┬─► gateway-api-crds ──┐
-#                   ├─► cert-manager ──► cluster-issuers ──┬─► traefik
-#                   │                                       └─(gateway-api-crds)
-#                   ├─► k8tz
-#                   └─► envoy-gateway (ADR-0030) ──► edge (the swap's left half —
-#                       controller first, then the Gateway; traefik above goes
-#                       when `edge` takes over the parentRef)
+#   infra-sources ──┬─► gateway-api-crds ──┬─► cert-manager ──► cluster-issuers
+#                   ├─► envoy-gateway-crds ──► envoy-gateway ──┴─► edge
+#                   └─► k8tz
 #   storage ──► infra-database ──► infra-database-cluster
 #
 # Rendered by flux-operator. Objects are name-identical with the main.yaml
@@ -170,12 +166,6 @@ spec:
       deps:
         - name: cluster-issuers
         - name: infra-sources
-    # edge controller (ADR-0002): Traefik v3 in Gateway API mode
-    - name: traefik
-      path: infrastructure/traefik
-      deps:
-        - name: gateway-api-crds
-        - name: cluster-issuers
     # Cluster DNS (ADR-0005): k8s_gateway CoreDNS on LB .68 — serves
     # example.com live from HTTPRoute/Service state + lancache zone (Steam) -> .67
     - name: dns
@@ -193,7 +183,7 @@ spec:
       timeout: 15m
       deps:
         - name: infra-sources
-        - name: traefik
+        - name: edge
     # Vector (ADR-0018): the agent DaemonSet on every Node plus the one-replica
     # aggregator, writing into the monitoring store above — which is also why
     # this waits for it. timeout raised for the same reason as the HelmReleases:
@@ -214,7 +204,7 @@ spec:
       edge: machine
       wait: false
       deps:
-        - name: traefik
+        - name: edge
     - name: snapshot-controller
       path: infrastructure/snapshot-controller
       wait: false

@@ -5,5 +5,8 @@ metadata:
   name: networking
   labels:
     # Mandatory: this namespace is declared by this repository, and without the
-    # marker Flux's pruner may delete it and cascade. It holds the edge controller (Traefik) and the Gateway every HTTPRoute attaches to.
+    # marker Flux's pruner may delete it and cascade — it holds the Gateway every
+    # HTTPRoute in the cluster attaches to (CONTEXT.md "Edge ParentRef"), the
+    # wildcard Certificate, the ext-auth SecurityPolicy and the client-IP policy.
+    # Deleting it would take the whole edge, not one object.
     kustomize.toolkit.fluxcd.io/prune: disabled

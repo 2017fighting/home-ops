@@ -2,7 +2,7 @@
 # yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/gateway.networking.k8s.io/httproute_v1.json
 # Exposes the lldap web UI at https://lldap.example.com via the shared `traefik`
 # Gateway (cross-namespace parentRef), TLS-terminated by the websecure wildcard.
-# Direct exposure — lldap has its own admin login; no authelia forward-auth, since
+# Direct exposure — lldap has its own admin login; no authelia ext-auth, since
 # lldap is an identity provider and may become authelia's LDAP backend (avoid the
 # circular dependency). The LDAP port (3890) is deliberately NOT routed here — it
 # stays ClusterIP-only for in-cluster auth clients.

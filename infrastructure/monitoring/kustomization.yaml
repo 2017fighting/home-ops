@@ -16,7 +16,7 @@ resources:
   - vmrule-cloudflared-tunnel.yaml
   - vmrule-spegel.yaml
   - httproute.yaml
-  - traefik-vmpodscrape.yaml
+  - envoy-vmpodscrape.yaml
   - cloudflared-vmpodscrape.yaml
   - cnpg-vmpodscrape.yaml
   - spegel-vmpodscrape.yaml
@@ -24,23 +24,20 @@ resources:
 
 components:
   - ../components/edge-parentref
-# Official Traefik Kubernetes dashboard, datasource rewired to our VMSingle
+# Envoy proxy dashboard, from Envoy Gateway's own addons chart
+# (`charts/gateway-addons-helm/dashboards/envoy-proxy-global.json`, v1.10.0) with
+# every `$datasource` templating reference rewired to our VMSingle
 # (type: prometheus, uid: VictoriaMetrics). Picked up by Grafana's
-# grafana-sc-dashboard sidecar via the grafana_dashboard=1 label. Content hash in
-# the generated name forces a sidecar reload whenever the JSON changes.
+# grafana-sc-dashboard sidecar via the grafana_dashboard=1 label; the content hash
+# in the generated name forces a sidecar reload whenever the JSON changes.
 #
-# PINNED to grafana.com dashboard #17347 revision 9 (internal version 7), NOT the
-# latest (rev 15): the latest expects traefik_entrypoint_open_connections /
-# traefik_service_open_connections — a metric split introduced in a Traefik release
-# NEWER than our v3.7.6, which still emits the unified traefik_open_connections.
-# Rev 9 uses the unified metric and matches. Bumping to latest will silently break
-# the entrypoint/service variables + open-connection panels. Re-check the metric
-# naming against the running Traefik version before updating.
+# Re-vendor on an Envoy Gateway bump rather than editing panels by hand: the JSON
+# is upstream's, and the only local deviation is the datasource uid.
 configMapGenerator:
-  - name: grafana-dashboard-traefik
+  - name: grafana-dashboard-envoy-gateway
     namespace: monitoring
     files:
-      - traefik-official.json=dashboards/traefik-official.json
+      - envoy-proxy-global.json=dashboards/envoy-proxy-global.json
     options:
       labels:
         grafana_dashboard: "1"

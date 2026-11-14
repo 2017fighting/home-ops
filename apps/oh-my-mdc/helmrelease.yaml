@@ -9,11 +9,11 @@
 #   · humans   → https://mdc.example.com, `edge: gated` (App Registry row). The
 #                service ships NO authentication of its own (spec §8.4), and the
 #                page exposes every configured credential in masked form plus
-#                retry/force buttons, so the Entrypoint forward-auth is the gate.
+#                retry/force buttons, so the Entrypoint ext-auth is the gate.
 #   · machines → http://oh-my-mdc.oh-my-mdc.svc:8080 — qBittorrent's autorun hook
 #                (`GET /api/hooks/qbt?ih=…`, the `webhook_base_url` the wizard
 #                asks for) posts here. It never crosses the edge, which is why
-#                forward-auth can cover the whole hostname without breaking it.
+#                ext-auth can cover the whole hostname without breaking it.
 #
 # STORAGE — exactly ONE volume, and it is the shared one: the Hardlink Substrate
 # media PVC (membership row in clusters/home/hardlink-substrate.yaml) at /media.
@@ -47,7 +47,7 @@
 # Service name is `qbittorrent`, its web UI port is 8082, not 8080) and
 # http://jellyfin.jellyfin.svc:8096. `webhook_base_url` is this Service's
 # ClusterIP name above — anything with a hostname (mdc.example.com included) would
-# meet the forward-auth and 302 the webhook.
+# meet the ext-auth and 302 the webhook.
 #
 # DATABASE — shared pg-cluster via the Role-Password Mirror (CONTEXT.md). The DSN
 # is composed IN PROCESS: config.Load() splices MDC_DB_PASSWORD into

@@ -206,13 +206,13 @@ Rows are the gate above. The controller, the three Envoy pods and the test route
 
 | row | result |
 |---|---|
-| cert + SNI | Gateway `edge` **Accepted + Programmed**, listener `websecure` `ResolvedRefs`, 3/3 envoy replicas, address `192.168.9.72`. The wildcard Secret resolved on the first reconcile — no new Certificate was issued |
+| cert + SNI | Gateway `edge` **Accepted + Programmed**, listener `websecure` `ResolvedRefs`, 3/3 envoy replicas, address = the spare staging address (`.72`, a temporary VIP row — see the note under Accepted consequences). The wildcard Secret resolved on the first reconcile — no new Certificate was issued |
 | gate answers | `GET https://verify.example.com/` → **302** to `https://authelia.example.com/?rd=https%3A%2F%2Fverify.example.com%2F&rm=GET`, and Authelia's own log records the decision at `/api/authz/ext-authz/` — the endpoint, not the forward-auth one |
 | gate is real | the SecurityPolicy was `Accepted=False` until `apps/authelia/referencegrant.yaml` existed ("backend ref to Service authelia/authelia not permitted by any ReferenceGrant"). Fail-closed, but the gate did not exist — the one failure this ADR's lint check has to catch offline |
 | client IP, LAN | Authelia logged `remote_ip=192.168.9.239` — the client's own address, not the Envoy pod's (so `trustedCIDRs` resolves the direct path, and `x-forwarded-for` reaches Authelia) |
 | client IP, forged (D4) | a LAN request carrying `X-Forwarded-For: 203.0.113.7` was logged as `remote_ip=203.0.113.7`. **The gap reproduces exactly as predicted**; Traefik would have overwritten it |
-| Cluster DNS | `verify.example.com` → `192.168.9.72` from the in-cluster resolver: the parentRef-derived A record followed the new Gateway, which is what makes the one-commit flip safe |
-| Service name | the proxy Service came out named **`envoy-edge`** with `EXTERNAL-IP 192.168.9.72` and **443 TCP + 443 UDP** — `envoyService.name` is honoured, so the alias Service stays unnecessary |
+| Cluster DNS | `verify.example.com` → the Gateway's address from the in-cluster resolver: the parentRef-derived A record followed the new Gateway, which is what makes the one-commit flip safe |
+| Service name | the proxy Service came out named **`envoy-edge`** with `EXTERNAL-IP` = the pin and **443 TCP + 443 UDP** — `envoyService.name` is honoured, so the alias Service stays unnecessary |
 | CRD delivery | a Helm release could not carry them (`data: Too long` — 2.9 MiB against a 1 MiB Secret); the GitRepository row applies them and reports `Applied revision: v1.10.0` |
 | HTTP/3 | `alt-svc: h3=":443"` is advertised and Envoy's config dump shows the listener `networking/edge/websecure-quic` with `quic_options` and its TLS secrets ready (`downstream_context_secrets_not_ready: 0`) — but `curl --http3-only` times out on **both** the VIP and a nodePort on two nodes (`ERR_HANDSHAKE_TIMEOUT`), so no QUIC packet completes a handshake. The Service does carry `https-443-h3 UDP 443→10443`. **Open**: the failing hop is UDP inside this cluster, not Envoy's configuration — and the current Traefik edge's `http3.enabled` was never measured either |
 | tunnel path | **proven**, via a temporary `verify.example.com` ingress rule above the wildcard (`87bdcf3`): a public request returns the same `302` to `https://authelia.example.com/?rd=…`, i.e. Cloudflare → connector → the NEW edge's Service (`envoy-edge.envoy-gateway-system.svc`) → ext_authz. Traefik would have answered 404 for that name, so the redirect is proof of which edge served it |
@@ -239,7 +239,7 @@ rather than flipping in one commit.
   downgrade happens. One owner per CRD set: `gateway.networking.k8s.io` from upstream, `gateway.envoyproxy.io` from
   the CRD chart.
 - **The VIP ownership table gains a temporary row.** The staged window needs an address the new data plane can hold
-  while Traefik keeps `.64`, so `192.168.9.72` is declared as a `Staging VIP` owned by `envoy-edge`, pinned in
+  while Traefik kept `.64`, so a second VIP — the one spare above the pool's free range — was declared as a `Staging VIP` owned by `envoy-edge`, pinned in
   `infrastructure/edge/envoyproxy.yaml`. The flip rewrites the pin to `.64` and deletes the row (ADR-0010 table, lint
   check 13 would reject the literal otherwise).
 - **The Edge VIP's ownership row moves.** Its `owner` and `pinned_in` move from `networking-traefik` /

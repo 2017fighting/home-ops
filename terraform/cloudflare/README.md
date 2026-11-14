@@ -164,8 +164,9 @@ terraform -chdir=terraform/cloudflare output -raw tunnel_token | \
 …with `stringData.TUNNEL_TOKEN: <token>` as the payload, the HelmRelease reading it
 via `secretKeyRef`, `args: [tunnel, --no-autoupdate, run]`, and
 `cloudflared-credentials.sops.yaml` + `configmap.yaml` deleted. The remote config
-already carries the origin (`https://networking-traefik.networking.svc.cluster.local`,
-`originServerName: edge.<zone>`, http2).
+already carries the origin (`https://envoy-edge.envoy-gateway-system.svc.cluster.local`,
+`originServerName: edge.<zone>`, http2) — the service NAME is pinned in
+`infrastructure/edge/envoyproxy.yaml`, ADR-0030 D6.
 
 ## Verifying
 

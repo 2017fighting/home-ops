@@ -13,10 +13,12 @@
 #     swapping tunnels means a new token here — and the old tunnel keeps serving
 #     until the wildcard CNAME moves. Order: terraform/cloudflare/README.md.
 #
-# Origin: the Traefik Service (`networking-traefik` — Flux's default releaseName) by cluster DNS, over HTTPS, with TLS terminated at
-# Traefik as it is for LAN clients (the `*.example.com` certificate covers the SNI
-# the connector sets). Not the Edge VIP: the public path then needs no Cilium L2
-# announcement, and a VIP move cannot cut the tunnel.
+# Origin: the edge's data plane Service (`envoy-edge` in `envoy-gateway-system`,
+# a name pinned in infrastructure/edge/envoyproxy.yaml — NOT the controller's
+# generated one) by cluster DNS, over HTTPS, with TLS terminated at the edge as it
+# is for LAN clients (the `*.example.com` certificate covers the SNI the connector
+# sets). Not the Edge VIP: the public path then needs no Cilium L2 announcement,
+# and a VIP move cannot cut the tunnel.
 #
 # Scheduling: `proxy` profile (registry row) — the connector egresses TCP/7844 to
 # Cloudflare's regional tunnel endpoints through the router's transparent tunnel

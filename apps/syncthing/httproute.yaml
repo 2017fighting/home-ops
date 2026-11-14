@@ -1,7 +1,7 @@
 ---
 # yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/gateway.networking.k8s.io/httproute_v1.json
 # syncthing web UI — gated (CONTEXT.md "Gate Class"): no bypass rule, so the
-# entrypoint forward-auth covers it (ADR-0020). Web
+# edge ext-auth gate covers it (ADR-0020). Web
 # (8384) only; P2P lives on the `p2p` Service VIP under its own L4 name
 # (syncthing-p2p.example.com), never on the edge. The web name and the P2P name
 # necessarily resolve to different addresses — ADR-0010 explains why that is the

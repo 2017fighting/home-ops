@@ -3,7 +3,7 @@
 # The human surface: the wizard, the dashboard and the REST API under
 # https://mdc.example.com. `edge: gated` (App Registry row) — the service has no
 # authentication of its own and this page is where credentials are entered and
-# retries are pressed, so the Entrypoint forward-auth IS the gate.
+# retries are pressed, so the Entrypoint ext-auth IS the gate.
 #
 # ⚠️ NO bypass entry in apps/authelia/configmap.yaml, and that is the whole
 # point: since ADR-0020 every router on websecure is challenged, and a `gated`
@@ -14,7 +14,7 @@
 #
 # The machine consumer does not come through here: qBittorrent's autorun hook
 # posts to http://oh-my-mdc.oh-my-mdc.svc:8080/api/hooks/qbt?ih=… (the ClusterIP
-# name) — a hostname would be challenged and redirected by forward-auth, which
+# name) — a hostname would be challenged and redirected by ext-auth, which
 # qbt reads as a failed callback.
 #
 # No parentRefs: the edge identity is applied by the app-registry template's
@@ -26,7 +26,7 @@
 # `mdc.example.com` gets its Access application on the next
 # `mise run tf-cloudflare-apply` (the root is deliberately not self-healed —
 # terraform/cloudflare/README.md). Until then the name answers behind
-# forward-auth only.
+# ext-auth only.
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
 metadata:

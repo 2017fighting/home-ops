@@ -9,7 +9,7 @@
 # text search lives in the separate apps/meilisearch; MEILI_MASTER_KEY is read
 # from the reflector-mirrored meilisearch-secret (source in meilisearch ns).
 # Auth: app-native OIDC via authelia (client `karakeep`, see
-# apps/authelia/configmap.yaml) — plain HTTPRoute, no forward-auth middleware.
+# apps/authelia/configmap.yaml) — plain HTTPRoute, no ext-auth middleware.
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:

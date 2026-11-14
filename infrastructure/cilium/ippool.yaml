@@ -13,7 +13,7 @@
 # scripts/lint.py check 13 cross-checks the two against each other and against
 # every VIP literal in the repo — so this block can no longer go stale in
 # silence, which is the exact failure the ADR was written about.
-#   .64  Edge VIP     networking-traefik  pinned; the only answer an HTTP name gets
+#   .64  Edge VIP     envoy-edge          pinned; the only answer an HTTP name gets
 #   .65  Service VIP  gitea-ssh           L4 name gitea-ssh.example.com
 #   .66  Service VIP  syncthing-p2p       L4 name syncthing-p2p.example.com
 #                                         tailnet-only: no public port since ADR-0019
@@ -25,12 +25,7 @@
 #                                         port; fixed 6881 since ADR-0025 (spec #206)
 #   .71  Service VIP  hath                H@H client port 44388; the natmap target that
 #                                         stops moving when the pod moves (ADR-0025)
-#   .72  Staging VIP  envoy-edge          the Envoy Gateway data plane's pre-cutover
-#                                         address (ADR-0030 D10): the staged window
-#                                         serves verify.example.com here while Traefik
-#                                         keeps .64; the flip moves the pin and deletes
-#                                         this row
-#   .73-.79           free
+#   .72-.79           free
 #
 # One Service VIP per Service — lbipam.cilium.io/sharing-key is retired (ADR-0010).
 apiVersion: cilium.io/v2alpha1
@@ -50,9 +45,9 @@ metadata:
       # caught even though that address is itself valid.
       - address: 192.168.9.64
         kind: Edge VIP
-        owner: networking-traefik
+        owner: envoy-edge
         note: pinned; the only answer an HTTP name gets
-        pinned_in: infrastructure/traefik/values.yaml
+        pinned_in: infrastructure/edge/envoyproxy.yaml
         consumers: []
       - address: 192.168.9.65
         kind: Service VIP
@@ -97,12 +92,6 @@ metadata:
         owner: hath
         note: H@H client port 44388; inbound stops depending on which node runs the pod (ADR-0025)
         pinned_in: apps/hath/helmrelease.yaml
-        consumers: []
-      - address: 192.168.9.72
-        kind: Staging VIP
-        owner: envoy-edge
-        note: TEMPORARY — the Envoy Gateway data plane's pre-cutover address (ADR-0030 D10); the flip moves it to .64 and deletes this row
-        pinned_in: infrastructure/edge/envoyproxy.yaml
         consumers: []
 spec:
   allowFirstLastIPs: "No"

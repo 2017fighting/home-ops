@@ -10,7 +10,7 @@
 # keeps working. SSH_DOMAIN=gitea-ssh.example.com, served by Cluster DNS from the
 # Service's LB IP (ADR-0005); the VIP literal lives in the ownership table in
 # infrastructure/cilium/ippool.yaml (ADR-0010), not here.
-# Local auth (REQUIRE_SIGNIN_VIEW) — no authelia forward-auth.
+# Local auth (REQUIRE_SIGNIN_VIEW) — no authelia ext-auth.
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:

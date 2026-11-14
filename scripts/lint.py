@@ -12,7 +12,7 @@ Checks the invariants that today hold only by convention:
   3. Database sets: pg-* <-> role-password-* <-> registry DB deps
      <-> Cluster spec.managed.roles (the leg no other check can see, and the
      one whose absence fails only in-cluster: `role "<app>" does not exist`)
-  4. deps matrix: route => traefik; GPU => gpu-operator
+  4. deps matrix: route => edge; GPU => gpu-operator
   4b. Gate Classes (ADR-0020): every route-bearing app declares `edge:`, the
      Authelia forward-auth bypass list equals the derived set (native/machine
      rows + the portal + the infrastructure routes), the entrypoint middleware
@@ -437,8 +437,8 @@ for name in reg_apps:
 # ------------------------------------------------------------ 4. deps matrix
 for name, d in APPS.items():
     has_route = os.path.exists(os.path.join(d, "httproute.yaml"))
-    if has_route and "traefik" not in deps_of(name):
-        fail("deps", f"apps/{name} has an HTTPRoute but no 'traefik' dep")
+    if has_route and "edge" not in deps_of(name):
+        fail("deps", f"apps/{name} has an HTTPRoute but no 'edge' dep")
     text = "".join(read_text(f) for f in helmreleases(d))
     if "nvidia.com/gpu" in text and "gpu-operator" not in deps_of(name):
         fail("deps", f"apps/{name} requests GPUs but no 'gpu-operator' dep")
@@ -557,24 +557,68 @@ for host in sorted(derived - bypass_domains):
         f"forward-auth will block a client that cannot answer it",
     )
 
-# The gate itself: the middleware object exists and the entrypoint attaches it.
-MW_NAME, MW_NS = "authelia-forward-auth", "networking"
-_mw_meta = first_doc(os.path.join(REPO, "infrastructure/traefik/middleware.yaml")).get(
-    "metadata"
-) or {}
-if _mw_meta.get("name") != MW_NAME or _mw_meta.get("namespace") != MW_NS:
-    fail("edge", f"infrastructure/traefik/middleware.yaml must declare {MW_NS}/{MW_NAME}")
-_traefik_values = (
-    first_doc(os.path.join(REPO, "infrastructure/traefik/values.yaml"))
-    .get("data", {})
-    .get("values.yaml", "")
-)
-if f"{MW_NS}-{MW_NAME}@kubernetescrd" not in _traefik_values:
-    fail(
-        "edge",
-        f"traefik values.yaml does not attach {MW_NS}-{MW_NAME}@kubernetescrd on the "
-        f"websecure entrypoint — every app is ungated",
-    )
+# The gate itself: the SecurityPolicy — Gateway-scoped, fail-closed, the ext-authz
+# endpoint, and the header sets a decision depends on (ADR-0030 D3).
+#
+# This replaced a string match: the Traefik gate WAS one `--entryPoints.websecure
+# .http.middlewares=…@kubernetescrd` argument, so the check had to scrape a Helm
+# values blob to prove the edge was gated. The object is now the assertion, and the
+# checks below are the ones whose failure is SILENT rather than red: an omitted
+# `cookie` logs everybody out with no error, an omitted `x-forwarded-for` hides
+# every client behind the connector's pod address, and a `failOpen` that is merely
+# absent is a default nobody reads.
+EDGE = "infrastructure/edge"
+SP_FILE = os.path.join(EDGE, "securitypolicy.yaml")
+if not os.path.exists(os.path.join(REPO, SP_FILE)):
+    fail("edge", f"{SP_FILE} is missing — nothing gates the edge")
+else:
+    _sp = first_doc(os.path.join(REPO, SP_FILE))
+    _sp_spec = _sp.get("spec") or {}
+    if _sp.get("kind") != "SecurityPolicy" or ((_sp.get("metadata") or {}).get("namespace") != "networking"):
+        fail("edge", f"{SP_FILE} must declare a SecurityPolicy in `networking`")
+    if not any(
+        (t or {}).get("kind") == "Gateway" and (t or {}).get("name") == "edge"
+        for t in (_sp_spec.get("targetRefs") or [])
+    ):
+        fail(
+            "edge",
+            f"{SP_FILE}: targetRefs must name Gateway `edge` — a route-scoped gate makes every app "
+            f"opt IN again, which is the regression ADR-0020 removed (5 hand-mounted routes of 28)",
+        )
+    _ext = _sp_spec.get("extAuth") or {}
+    if _ext.get("failOpen") is not False:
+        fail(
+            "edge",
+            f"{SP_FILE}: extAuth.failOpen must be present and false — `false` is Envoy Gateway's "
+            f"default AND the switch that keeps a broken Authelia from becoming an OPEN edge; an "
+            f"absent key is a decision nobody can read",
+        )
+    _http = _ext.get("http") or {}
+    if _http.get("path") != "/api/authz/ext-authz/":
+        fail(
+            "edge",
+            f"{SP_FILE}: extAuth.http.path is {_http.get('path')!r} — the ext_authz endpoint is "
+            f"/api/authz/ext-authz/ (the forward-auth endpoint answers a different request shape)",
+        )
+    if not any(
+        isinstance(b, dict) and b.get("name") == "authelia" and str(b.get("port")) == "9091"
+        for b in (_http.get("backendRefs") or [])
+    ):
+        fail("edge", f"{SP_FILE}: extAuth.http.backendRefs must reach authelia:9091")
+    _to_auth = {str(h).lower() for h in (_ext.get("headersToExtAuth") or [])}
+    for _need in ("cookie", "authorization", "x-forwarded-for", "x-forwarded-proto"):
+        if _need not in _to_auth:
+            fail(
+                "edge",
+                f"{SP_FILE}: extAuth.headersToExtAuth is missing {_need!r}. Envoy Gateway's HTTP "
+                f"ext-authz forwards ONLY Host/Method/Path/Content-Length/Authorization unless this "
+                f"list says otherwise: no `cookie` = no session ever, no `x-forwarded-for` = Authelia "
+                f"sees the connector pod instead of the client. Neither errors.",
+            )
+    _to_backend = {str(h).lower() for h in (_http.get("headersToBackend") or [])}
+    for _need in ("remote-user", "remote-groups", "remote-email", "remote-name"):
+        if _need not in _to_backend:
+            fail("edge", f"{SP_FILE}: extAuth.http.headersToBackend is missing {_need!r}")
 
 # The per-route distribution is retired (2026-10-29): a leftover filter names a
 # Middleware that no longer exists in any namespace, which Traefik answers with 500.
@@ -658,37 +702,44 @@ for _idx, _rule in enumerate(ac_rules, 1):
     for _net in _nets:
         require_known_network(_net, f"authelia access_control rule #{_idx} ({_policy})")
 
-# The boundary those rules are only as good as.
-try:
-    _traefik_values_doc = yaml.safe_load(_traefik_values) or {}
-except yaml.YAMLError as e:
-    die(os.path.join(REPO, "infrastructure/traefik/values.yaml"), e)
-_forwarded_headers = (
-    ((_traefik_values_doc.get("ports") or {}).get("websecure") or {}).get("forwardedHeaders")
-) or {}
-_trusted_ips = [str(n) for n in (_forwarded_headers.get("trustedIPs") or [])]
-if not _trusted_ips:
-    fail(
-        "edge",
-        "infrastructure/traefik/values.yaml: entryPoints.websecure.forwardedHeaders.trustedIPs "
-        "is empty or absent — Traefik then rewrites X-Forwarded-For from the peer, so every request "
-        "reaches Authelia as the cloudflared pod's address (per-IP bans, rate limits and every "
-        "`networks:` rule collapse into one global bucket) with nothing red anywhere",
-    )
-# Asserted as EXPLICIT, not merely not-true: `false` is Traefik's default and the
-# chart renders the flag only when it is true, so a deleted key would leave the
-# cluster byte-identical while the written decision vanished. This check is what
-# makes "the trust decision is stated in config" checkable instead of aspirational.
-if _forwarded_headers.get("insecure") is not False:
-    fail(
-        "edge",
-        "infrastructure/traefik/values.yaml: forwardedHeaders.insecure must be present and "
-        "false — `true` trusts X-Forwarded-For from ANY peer (any client could then forge its "
-        "own source address, and that header is the entire boundary Authelia has), and an "
-        "absent key drops the decision back to an upstream default that no rendered arg shows",
-    )
-for _net in _trusted_ips:
-    require_known_network(_net, "infrastructure/traefik/values.yaml forwardedHeaders.trustedIPs")
+# The boundary those rules are only as good as: the edge's client-IP trust
+# (ADR-0030 D4). Authelia never validates the address it reads, so this policy is
+# the whole boundary — and its two failure modes are silent. An empty CIDR list
+# collapses every client into the connector pod's address (per-IP bans, rate
+# limits and every `networks:` rule become one global bucket); a hop count instead
+# of the CIDR encodes a fixed proxy depth, which THIS edge does not have (the
+# Cloudflare connector is one hop, a LAN client is none).
+CTP_FILE = os.path.join(EDGE, "clienttrafficpolicy.yaml")
+if not os.path.exists(os.path.join(REPO, CTP_FILE)):
+    fail("edge", f"{CTP_FILE} is missing — the edge states no client-IP trust at all")
+else:
+    _ctp = first_doc(os.path.join(REPO, CTP_FILE))
+    _ctp_spec = _ctp.get("spec") or {}
+    if _ctp.get("kind") != "ClientTrafficPolicy" or ((_ctp.get("metadata") or {}).get("namespace") != "networking"):
+        fail("edge", f"{CTP_FILE} must declare a ClientTrafficPolicy in `networking`")
+    if not any(
+        (t or {}).get("kind") == "Gateway" and (t or {}).get("name") == "edge"
+        for t in (_ctp_spec.get("targetRefs") or [])
+    ):
+        fail("edge", f"{CTP_FILE}: targetRefs must name Gateway `edge`")
+    _xff = (_ctp_spec.get("clientIPDetection") or {}).get("xForwardedFor") or {}
+    if "numTrustedHops" in _xff:
+        fail(
+            "edge",
+            f"{CTP_FILE}: numTrustedHops is set AND trustedCIDRs is the right shape here — a hop "
+            f"count assumes one fixed proxy depth, while the tunnel path has one proxy in front of "
+            f"the edge and the LAN path has none. They are mutually exclusive fields",
+        )
+    _trusted_ips = [str(n) for n in (_xff.get("trustedCIDRs") or [])]
+    if not _trusted_ips:
+        fail(
+            "edge",
+            f"{CTP_FILE}: clientIPDetection.xForwardedFor.trustedCIDRs is empty or absent — the "
+            f"edge then treats every peer as the client and/or rewrites the chain, so every request "
+            f"reaches Authelia as the connector's pod address with nothing red anywhere",
+        )
+    for _net in _trusted_ips:
+        require_known_network(_net, f"{CTP_FILE} clientIPDetection.xForwardedFor.trustedCIDRs")
 
 # ------------------------------------------- 5-9. per-app kustomization rules
 for name, d in APPS.items():
@@ -779,7 +830,7 @@ for _pt in _edge_patches:
         fail("edge", f"clusters/home/app-registry.yaml: the HTTPRoute patch body does not parse: {_e}")
         continue
     _pr = ((_doc or {}).get("spec") or {}).get("parentRefs")
-    _want = [{"name": "traefik", "namespace": "networking", "sectionName": "websecure"}]
+    _want = [{"name": "edge", "namespace": "networking", "sectionName": "websecure"}]
     if _pr != _want:
         fail(
             "edge",
@@ -853,7 +904,7 @@ def referenced_files(kdoc):
                 # file, the left is the ConfigMap/Secret key it is stored under.
                 # Verified against kustomize itself — `mykey=realfile.txt` stores
                 # the contents OF realfile.txt under key `mykey`, and the repo's
-                # `traefik-official.json=dashboards/traefik-official.json` only
+                # `envoy-proxy-global.json=dashboards/envoy-proxy-global.json` only
                 # resolves because the right side is the path. Taking the LEFT side
                 # (as this first did) extracts the key, which both false-positives
                 # (a key rarely matches a file) and false-negatives (a key that
@@ -1633,7 +1684,7 @@ else:
 # inside one of those payloads is a real reference that a walk over the
 # ConfigMap's own keys cannot see — the reference lives in the embedded YAML
 # string, not in a field. Verified absent in all three today (no persistence in
-# cert-manager, gpu-operator or traefik), which is exactly why it is worth
+# cert-manager, gpu-operator or envoy-gateway), which is exactly why it is worth
 # covering before it appears: the failure would be silent, and the chart's own
 # PVCs would not exist until someone enabled them.
 # The same silence applies one resource-kind over: a `className` referencing a

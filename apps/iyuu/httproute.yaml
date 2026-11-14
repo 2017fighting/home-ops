@@ -1,6 +1,6 @@
 ---
 # yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/gateway.networking.k8s.io/httproute_v1.json
-# iyuu web UI — `edge: gated` (App Registry): Forward Auth at the entrypoint, then
+# iyuu web UI — `edge: gated` (App Registry): Ext Auth at the entrypoint, then
 # iyuu's own login page behind it. No HTTPRoute filter involved (ADR-0020).
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute

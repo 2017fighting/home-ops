@@ -12,7 +12,7 @@
 #   this tag because it parses as a version.
 #
 # Auth: `authenticated` + `private` with better-auth's own login, and the App
-#   Registry row carries `edge: sso` (Edge Gate outside, no forward-auth). Why
+#   Registry row carries `edge: sso` (Edge Gate outside, no ext-auth). Why
 #   NOT `local_trusted` — the whole reason is ADR-0021: that mode refuses a
 #   non-loopback bind, so an ingress would need a proxy sidecar, and by then every
 #   request is a loopback peer, i.e. the machine operator

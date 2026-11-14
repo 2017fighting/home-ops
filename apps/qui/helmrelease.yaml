@@ -14,7 +14,7 @@
 # chown of /config — no fix-permissions init needed. Auth: app-native OIDC via
 # authelia (client `qui`; QUI__OIDC_* in qui-env + secret) with the built-in
 # login HIDDEN — authelia.example.com is the only login path (no edge-sso row,
-# no forward-auth). QUI__SESSION_SECRET pinned via SOPS so stored
+# no ext-auth). QUI__SESSION_SECRET pinned via SOPS so stored
 # instance passwords survive restarts. SSE at /api/stream — Traefik streams by
 # default, no buffering middleware must attach to this route.
 # timeout is NOT the 5m helm-controller default: on 2026-10-17 the first pull of

@@ -35,28 +35,17 @@ resource "cloudflare_zero_trust_tunnel_cloudflared_config" "edge" {
         hostname = "router-ssh.${var.zone_name}"
         service  = "ssh://192.168.9.1:22"
       },
-      # TEMPORARY — the staged Envoy edge (ADR-0030 D10). ONE name, so the PUBLIC
-      # path is proven before the flip: the wildcard below still lands on Traefik,
-      # every real name keeps working, and this rule is deleted in the flip commit
-      # that repoints the wildcard at the new edge.
+      # The wildcard origin is the edge's data plane (ADR-0030 D6): a Service NAME
+      # the repo pins (`EnvoyProxy.spec.provider.kubernetes.envoyService.name`), not
+      # the controller's generated `envoy-networking-edge-<hash>`. Pinning it here is
+      # what makes an Envoy Gateway upgrade unable to silently break the public edge.
       #
-      # ORDER IS THE MECHANISM: cloudflared evaluates ingress top-down and takes
-      # the first match, so this must stay ABOVE the wildcard — below it, the
-      # wildcard would swallow verify.example.com and the rule would never fire.
-      # The new edge is healthy on the LAN already (Gateway Programmed on the
-      # spare address, gate answering 302), so a failure here is a tunnel-side
-      # fact, not a guess about the edge.
-      {
-        hostname = "verify.${var.zone_name}"
-        service  = "https://envoy-edge.envoy-gateway-system.svc.cluster.local"
-        origin_request = {
-          http2_origin       = true
-          origin_server_name = "edge.${var.zone_name}"
-        }
-      },
+      # The staged window used a specific `verify.example.com` rule above this one
+      # (deleted with the scratch route in the flip commit); it existed so the public
+      # path was proven BEFORE any real name moved.
       {
         hostname = "*.${var.zone_name}"
-        service  = "https://networking-traefik.networking.svc.cluster.local"
+        service  = "https://envoy-edge.envoy-gateway-system.svc.cluster.local"
         origin_request = {
           http2_origin       = true
           origin_server_name = "edge.${var.zone_name}"

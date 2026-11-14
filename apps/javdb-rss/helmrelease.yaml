@@ -7,7 +7,7 @@
 #                the subscription builder page plus every /rss/* feed.
 #   · machines → http://javdb-rss.javdb-rss.svc.cluster.local:8080/rss/... — the
 #                ClusterIP name, used by qbittorrent-private. It never crosses the
-#                edge, which is why forward-auth can protect the whole hostname
+#                edge, which is why ext-auth can protect the whole hostname
 #                without breaking the one consumer that cannot authenticate.
 # The service does NO authentication of its own, so the edge is what keeps the
 # collection and the builder page off every other device on the LAN (a new

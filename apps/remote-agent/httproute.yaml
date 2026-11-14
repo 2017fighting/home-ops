@@ -4,8 +4,8 @@
 # serves nothing else (every other method/path answers 404), so there is no
 # reason to expose `/` to the internet.
 #
-# No Platform SSO (Edge SSO / authelia forward-auth): the only client is
-# GitHub's webhook sender, which cannot carry a browser session — a forward-auth
+# No Platform SSO (Edge SSO / authelia ext-auth): the only client is
+# GitHub's webhook sender, which cannot carry a browser session — a ext-auth
 # gate would reject every delivery. The gate is the HMAC signature the App
 # verifies against GITHUB_WEBHOOK_SECRET (a bad signature is 401, not 5xx, so
 # GitHub does not treat it as a delivery failure worth retrying).

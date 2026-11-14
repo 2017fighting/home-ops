@@ -12,7 +12,7 @@
 # Web UI (17170) at https://lldap.example.com; LDAP (3890) is ClusterIP-only for
 # in-cluster auth clients (NOT routed — keep it off the edge). No SSO — lldap has
 # its own admin login, and it may become authelia's LDAP backend, so don't gate it
-# behind authelia forward-auth (circular). Secrets in lldap-secret.sops.yaml; DB
+# behind authelia ext-auth (circular). Secrets in lldap-secret.sops.yaml; DB
 # URL composed from the reflector mirror of lldap-role-password.
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
