@@ -217,12 +217,30 @@ Rows are the gate above. The controller, the three Envoy pods and the test route
 | HTTP/3 | `alt-svc: h3=":443"` is advertised and Envoy's config dump shows the listener `networking/edge/websecure-quic` with `quic_options` and its TLS secrets ready (`downstream_context_secrets_not_ready: 0`) — but `curl --http3-only` times out on **both** the VIP and a nodePort on two nodes (`ERR_HANDSHAKE_TIMEOUT`), so no QUIC packet completes a handshake. The Service does carry `https-443-h3 UDP 443→10443`. **Open**: the failing hop is UDP inside this cluster, not Envoy's configuration — and the current Traefik edge's `http3.enabled` was never measured either |
 | tunnel path | **proven**, via a temporary `verify.example.com` ingress rule above the wildcard (`87bdcf3`): a public request returns the same `302` to `https://authelia.example.com/?rd=…`, i.e. Cloudflare → connector → the NEW edge's Service (`envoy-edge.envoy-gateway-system.svc`) → ext_authz. Traefik would have answered 404 for that name, so the redirect is proof of which edge served it |
 | `:80` | N/A on `.72` (the listener set has no HTTP listener); the live edge's `.64:80` is Traefik's until the flip |
-| 2FA / portal round-trip | not yet — needs a human session through the portal (a TOTP code cannot be scripted) |
-| fail-closed | not yet — scaling Authelia to zero also takes the current edge down (Traefik's forward-auth points at the same instance), so this is a deliberate 30-second outage, not a probe |
+| 2FA / portal round-trip | **proven by the operator** (browser, 2026-11-15): portal → TOTP → back to `verify.example.com` → whoami with the identity headers set |
+| fail-closed | **proven after the flip**: Authelia scaled to 0 for 20 s → a gated name answers **500** (not the app, not a pass-through); restored, the gate answers 302 again |
 
 What the staged window already cost, in failures: the CRD chart's 1 MiB Secret, and the missing ReferenceGrant. Both
 were found by the cluster, neither by `scripts/validate.sh` — which is the argument for staging on a spare address
 rather than flipping in one commit.
+
+### The flip (2026-11-15, `c179622`)
+
+Terraform moved the tunnel origin first (the new Service answers by DNS before it holds the VIP), then the `traefik`
+Kustomization was deleted — its finalizer pruned the old edge and freed `.64`, which `envoy-edge` took within seconds.
+Certificate untouched (129 days old, same object). Then, on the live VIP:
+
+| probe | result |
+|---|---|
+| Service / DNS / routes | `envoy-edge` on `.64` (443/TCP only — UDP went with HTTP/3), `whoami.example.com` → `.64` from Cluster DNS, Gateway `edge` reports **30 attached routes** |
+| bypass class (`whoami`, sso) | 200, whoami echo shows `X-Forwarded-For: 192.168.9.239` — the real LAN client |
+| gated class (`lanraragi`) | 302 to `https://authelia.example.com/?rd=…&rm=GET` |
+| sso OIDC (`gitea`) | 200 — its own login page runs |
+| machine class (`flux-webhook`) | 404 on the bare path (the token route), i.e. reached and refused |
+| fail-closed | Authelia at 0 → gated name answers **500** (fail-closed confirmed on the live edge) |
+| audit | `ns-audit` OK (57 namespaces, `networking` now declared by `infrastructure/edge`); 61/61 Kustomizations Ready |
+
+HTTP/3 remains the one open row (#249).
 
 ## Accepted consequences
 

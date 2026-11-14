@@ -1,6 +1,6 @@
 # The public HTTP edge is a Cloudflare Tunnel; nothing public carries L4 any more
 
-Status: Accepted (2026-10-28). **Amended 2026-10-29**: the connector's metrics are now scraped (see the
+Status: Accepted (2026-10-28). **Amended 2026-11-15** (ADR-0030): §4a's four probes were re-run against the Envoy Gateway edge, and one answer CHANGED — the edge no longer overwrites `X-Forwarded-For` from an untrusted peer (Traefik `insecure: false` did), because Envoy appends and forwards the client-supplied entries. A LAN peer can now choose the address Authelia sees; the measurement and the accepted-gap reasoning are ADR-0030 D4. **Amended 2026-10-29**: the connector's metrics are now scraped (see the
 amendment at the end). **Amended 2026-10-30**: the tunnel now has an alert on top of those metrics — a
 tunnel with no registered connection pages instead of waiting for a user to find the 502 (#156).
 **Amends ADR-0010** (its published-endpoints table had two rows; one is rewritten, the other deleted) and
