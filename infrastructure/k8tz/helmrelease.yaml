@@ -23,7 +23,7 @@ spec:
       chart: k8tz
       # 0.21.0 = latest on k8tz.github.io (2026-10-21, tzdata 2026e).
       # The dead mirror served 0.19.0, so this is a two-version bump.
-      version: "0.21.0"
+      version: "0.22.0"
       sourceRef:
         kind: HelmRepository
         name: k8tz
