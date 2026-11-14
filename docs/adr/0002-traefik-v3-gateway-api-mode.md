@@ -1,6 +1,11 @@
 # Traefik v3 in Gateway API mode as the edge controller
 
-Status: Accepted (2026-07-07)
+Status: Superseded by [ADR-0030](0030-envoy-gateway-edge.md) (2026-11-15).
+
+> **This ADR is retained for the record; its conclusion no longer stands.** The edge controller is Envoy Gateway,
+> and the gate is a `SecurityPolicy` (ext_authz) object rather than a Traefik entrypoint argument. ADR-0030 records
+> why both of this ADR's premises expired — Authelia shipped `/api/authz/ext-authz/`, and the "one line of static
+> config" gate turned out to be verifiable only by scraping a string.
 
 We keep Traefik as the edge controller but drive it with Gateway API CRDs (Traefik v3's Gateway API provider) rather than replacing it. The original plan crossed out self-deployed Traefik and floated kgateway, but Traefik v3 satisfies the "use Gateway API" goal while preserving the existing Authelia forward-auth wiring — switching to Cilium Gateway or kgateway would require re-plumbing Authelia forward-auth, which has no standard Gateway API binding yet. Real client IP is preserved via `externalTrafficPolicy=Local` on the Traefik Gateway Service (Cilium honors it, no SNAT).
 
