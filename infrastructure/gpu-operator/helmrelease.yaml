@@ -18,14 +18,7 @@ spec:
     spec:
       # https://nvidia.github.io/gpu-operator
       chart: gpu-operator
-      # Held at v26.3.3 while cp-1's Tesla P4 is unusable. After the 2026-11-14
-      # reboot the node logs `load nvidia failed: no such device` on every retry
-      # (the PCI function has fallen off the bus -- docs/gpu.md recovery), so no
-      # ClusterPolicy reaches ready and gpu-operator's dependsOn apps stall with
-      # it. The v26.7.2 bump is NOT implicated -- the same pods fail on 26.3.3,
-      # and the host driver sees no GPUs from a privileged pod. Re-attempt the
-      # bump once the allocatable nvidia.com/gpu on home-cp-1 reads 4 again.
-      version: "v26.3.3"
+      version: "v26.7.2"
       sourceRef:
         kind: HelmRepository
         name: nvidia

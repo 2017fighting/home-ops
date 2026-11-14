@@ -30,6 +30,13 @@ data:
         default: ts-replicas-4
     gfd:
       enabled: true
+    # v26.7.2 flipped the chart default to true, which would ship a
+    # monitoring.coreos.com ServiceMonitor for the same :9400 endpoint that
+    # dcgm-vmservicescrape.yaml already scrapes through a VMServiceScrape --
+    # two jobs, two sets of series, one GPU. Ours stays the single source.
+    dcgmExporter:
+      serviceMonitor:
+        enabled: false
     # Operator pod (the gpu-operator Deployment, not the per-node DaemonSets).
     # Chart default requests 200m CPU but actual use is ~10m; that over-reservation
     # starved the proxy node of schedulable headroom. Limit is left at the chart
