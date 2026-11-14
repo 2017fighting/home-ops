@@ -1,0 +1,61 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/gateway.envoyproxy.io/securitypolicy_v1alpha1.json
+# THE GATE (ADR-0030 D3). One object, Gateway-scoped: every route attached to the
+# edge is challenged, so an app opts OUT through Authelia's access_control table
+# (apps/authelia/configmap.yaml, the cluster's single policy table) instead of
+# opting in. That inversion is the property ADR-0020 introduced and this object
+# preserves — a per-route SecurityPolicy would silently restore the old
+# hand-mounted shape (5 of 28 routes gated).
+#
+# scripts/lint.py check 4b asserts this file's contents (failOpen false, the
+# ext-authz path, the header sets) because the failure mode is an OPEN edge, not
+# an error: delete `failOpen` and the policy still validates; drop `cookie` from
+# headersToExtAuth and every user is simply logged out forever with no error
+# anywhere.
+#
+# header sets, verified against Envoy Gateway v1.10's API:
+#   - `headersToExtAuth` is REQUIRED, not a nicety. For an HTTP ext-authz backend
+#     Envoy Gateway forwards only Host, Method, Path, Content-Length and
+#     Authorization by default. No `cookie` → no session; no `x-forwarded-for` →
+#     Authelia sees the edge pod's address instead of the client (the collapse
+#     ADR-0019 §4a measured against).
+#   - `headersToBackend` lives under `http` in this version (Authelia's published
+#     snippet puts it on `extAuth`; that key does not exist there in v1.10).
+#     These are the same identity headers Traefik's `authResponseHeaders` handed
+#     back, so no app-side change.
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: SecurityPolicy
+metadata:
+  name: authelia-ext-auth
+  namespace: networking
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: edge
+  extAuth:
+    # Fail CLOSED. Envoy Gateway's default is already false; it is written down
+    # because a gate that opens when Authelia is down is the one default nobody
+    # should have to infer from an API reference.
+    failOpen: false
+    headersToExtAuth:
+      - accept
+      - cookie
+      - authorization
+      - proxy-authorization
+      - x-forwarded-proto
+      - x-forwarded-for
+    http:
+      backendRefs:
+        - name: authelia
+          namespace: authelia
+          port: 9091
+      # The endpoint built for Envoy's ext_authz filter, NOT
+      # /api/authz/forward-auth (that shape belongs to a proxy that rewrites the
+      # request before asking; this one asks about the request as it stands).
+      path: /api/authz/ext-authz/
+      headersToBackend:
+        - Remote-User
+        - Remote-Groups
+        - Remote-Email
+        - Remote-Name

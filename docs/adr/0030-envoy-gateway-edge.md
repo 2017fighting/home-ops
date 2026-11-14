@@ -37,7 +37,7 @@ the class, the Gateway and the certificate are one reviewable unit.
 **D2 — One Gateway, one listener.** Gateway **`edge`** in `networking`; the Edge ParentRef target becomes
 `edge/networking/websecure`. The listener set collapses from two to one:
 
-- `websecure` — HTTPS, `port: 8443`, `mode: Terminate`, `certificateRefs: wildcard-raenzo-com-tls`,
+- `websecure` — HTTPS, `port: 443`, `mode: Terminate`, `certificateRefs: wildcard-raenzo-com-tls`,
   `allowedRoutes.namespaces.from: All`. Unchanged in substance from Traefik's listener.
 - `web` (HTTP) is **deleted**. Every route in the repo attaches to `websecure`; ACME is DNS-01 only
   (`infrastructure/cluster-issuers`); the tunnel origin is https; no manifest addresses an `http://` raenzo name. The
@@ -94,11 +94,17 @@ and only a DaemonSet guarantees the announcing node has a local proxy. HTTP/3 is
 listener's port and advertise it with `alt-svc`; the proxy Service gains UDP 443.
 
 **D6 — The tunnel does not point at a generated name.** Envoy Gateway creates the proxy Service in the
-**controller's** namespace (`envoy-gateway-system`) under a generated name (`envoy-networking-edge-…`). Rather than
-write that string into `terraform/cloudflare/tunnel.tf`, a git-owned **ClusterIP alias Service** in `networking`
-selects the proxy pods on port 443, and the tunnel origin becomes
-`https://envoy-edge.networking.svc.cluster.local`. The alias is the stable name; the generated one stays an
-implementation detail of the controller, so an upgrade that renames it breaks nothing.
+**controller's** namespace (`envoy-gateway-system`) under a generated name (`envoy-networking-edge-…`), and rather
+than write that string into `terraform/cloudflare/tunnel.tf`, the Service is **named in git**:
+`envoyService.name: envoy-edge` (a direct field in the `EnvoyProxy` API, alongside `loadBalancerIP`,
+`externalTrafficPolicy` and `name`), so the tunnel origin is
+`https://envoy-edge.envoy-gateway-system.svc.cluster.local`. The generated name stays an implementation detail, and
+an upgrade that changed the naming convention breaks nothing.
+
+The plan of record was a separate ClusterIP **alias** Service in `networking`; the implementation dropped it for two
+reasons found while writing it. `envoyService.name` exists, so the alias was a workaround for a field that is not
+missing — and an alias cannot live in `networking` anyway: a Service selector matches pods **in its own namespace**,
+so the alias would have had to sit in `envoy-gateway-system` regardless. One fewer object, same guarantee.
 
 **D7 — Two build roots, two Infra Pivot rows, three releases.** `envoy-gateway` (the CRD release, then the controller
 release ordered by its `dependsOn`, plus the namespace and the GatewayClass) and then `edge` (Gateway, `EnvoyProxy` —
@@ -207,8 +213,13 @@ satisfy, and the measured results are appended here when it does (the ADR-0029 p
   keeps sole ownership, the CRD chart's Gateway API half is explicitly off (`crds.gatewayAPI.enabled: false`), and no
   downgrade happens. One owner per CRD set: `gateway.networking.k8s.io` from upstream, `gateway.envoyproxy.io` from
   the CRD chart.
-- **The `loading` contract changes shape**: `Edge VIP`'s owner row and `pinned_in` move from
-  `infrastructure/traefik/values.yaml` to `infrastructure/edge/envoyproxy.yaml` (ADR-0010 table, lint check 13).
+- **The VIP ownership table gains a temporary row.** The staged window needs an address the new data plane can hold
+  while Traefik keeps `.64`, so `192.168.9.72` is declared as a `Staging VIP` owned by `envoy-edge`, pinned in
+  `infrastructure/edge/envoyproxy.yaml`. The flip rewrites the pin to `.64` and deletes the row (ADR-0010 table, lint
+  check 13 would reject the literal otherwise).
+- **The Edge VIP's ownership row moves.** Its `owner` and `pinned_in` move from `networking-traefik` /
+  `infrastructure/traefik/values.yaml` to `envoy-edge` / `infrastructure/edge/envoyproxy.yaml` (ADR-0010 table, lint
+  check 13).
 - **A new namespace.** `envoy-gateway-system` is declared in git with the same prune-disabled markers `networking`
   carries (ADR-0016's audit would otherwise report it, and Flux's pruner could cascade it).
 - **The dashboard name disappears from the repo's vocabulary** — including its `two_factor` rule, which lint 4c

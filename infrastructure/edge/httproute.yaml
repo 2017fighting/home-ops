@@ -1,0 +1,38 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/gateway.networking.k8s.io/httproute_v1.json
+# SCRATCH ROUTE — deleted in the flip commit (ADR-0030 D10). It exists so the
+# staged window proves the whole chain on a spare address before any real name
+# moves: wildcard cert + SNI, Cluster DNS deriving an A record from this parentRef
+# (which is the mechanism that makes flipping every route at once safe), the
+# tunnel's wildcard rule reaching the alias Service, and the ext_authz challenge.
+#
+# It is a normal HTTPRoute, so both surfaces see it: Cluster DNS publishes
+# verify.example.com → .72 on the LAN, and the tunnel serves it publicly. It is
+# gated like any name (no bypass rule in Authelia's table ⇒ the operator
+# one_factor fallback), which is exactly what step 2 of the gate checks.
+#
+# parentRefs are hand-written HERE on purpose: this is an infrastructure root, and
+# the point of the route is to point at the Gateway while no app does. Do not copy
+# this shape into an app dir — the App Registry template patch owns spec.parentRefs
+# wholesale (CONTEXT.md "Edge ParentRef").
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: edge-verify
+  namespace: networking
+spec:
+  parentRefs:
+    - name: edge
+      namespace: networking
+      sectionName: websecure
+  hostnames:
+    - verify.example.com
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /
+      backendRefs:
+        - name: whoami
+          namespace: whoami
+          port: 80

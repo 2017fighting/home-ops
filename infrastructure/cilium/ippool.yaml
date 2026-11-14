@@ -25,7 +25,12 @@
 #                                         port; fixed 6881 since ADR-0025 (spec #206)
 #   .71  Service VIP  hath                H@H client port 44388; the natmap target that
 #                                         stops moving when the pod moves (ADR-0025)
-#   .72-.79           free
+#   .72  Staging VIP  envoy-edge          the Envoy Gateway data plane's pre-cutover
+#                                         address (ADR-0030 D10): the staged window
+#                                         serves verify.example.com here while Traefik
+#                                         keeps .64; the flip moves the pin and deletes
+#                                         this row
+#   .73-.79           free
 #
 # One Service VIP per Service — lbipam.cilium.io/sharing-key is retired (ADR-0010).
 apiVersion: cilium.io/v2alpha1
@@ -92,6 +97,12 @@ metadata:
         owner: hath
         note: H@H client port 44388; inbound stops depending on which node runs the pod (ADR-0025)
         pinned_in: apps/hath/helmrelease.yaml
+        consumers: []
+      - address: 192.168.9.72
+        kind: Staging VIP
+        owner: envoy-edge
+        note: TEMPORARY — the Envoy Gateway data plane's pre-cutover address (ADR-0030 D10); the flip moves it to .64 and deletes this row
+        pinned_in: infrastructure/edge/envoyproxy.yaml
         consumers: []
 spec:
   allowFirstLastIPs: "No"

@@ -1,0 +1,36 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/gateway.envoyproxy.io/clienttrafficpolicy_v1alpha1.json
+# Client-IP trust for the edge (ADR-0030 D4). The CIDR, not a hop count: this edge
+# has two ingress paths of different depth (the Cloudflare connector is a proxy hop,
+# a LAN client is none), so a fixed `numTrustedHops` is wrong for one of them, while
+# `trustedCIDRs` is the same rule Traefik's `forwardedHeaders.trustedIPs`
+# (10.244.0.0/16, insecure false) stated and was measured at in ADR-0019 §4a.
+#
+# THE ONE PROPERTY THIS DOES NOT PRESERVE, recorded here because the config looks
+# equivalent and is not: Traefik OVERWROTE X-Forwarded-For from an untrusted peer.
+# Envoy appends to it and forwards the client-supplied entries
+# (`disableXForwardedForAppend` "does not remove or sanitize an incoming
+# X-Forwarded-For header"), and Authelia v4.39 is hardcoded to read the FIRST
+# entry — so a non-pod peer can now choose the address Authelia logs, bans on and
+# matches `networks:` against. Pods could already do this; LAN clients could not.
+# Accepted, re-measured in the cutover gate, never silently "fixed" by swapping in
+# `numTrustedHops`.
+#
+# HTTP/3: kept for parity with the entrypoint this replaces (`http3.enabled: true`).
+# The empty object IS the switch; the proxy listens for QUIC on the HTTPS
+# listener's port and advertises it via alt-svc, so the Service carries UDP 443.
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: ClientTrafficPolicy
+metadata:
+  name: edge
+  namespace: networking
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: edge
+  clientIPDetection:
+    xForwardedFor:
+      trustedCIDRs:
+        - 10.244.0.0/16
+  http3: {}

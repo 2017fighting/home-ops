@@ -1,0 +1,57 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/gateway.envoyproxy.io/envoyproxy_v1alpha1.json
+# The edge data plane (ADR-0030 D5/D6). Three shape decisions live here and
+# nowhere else:
+#
+# 1. DaemonSet, not the default Deployment. Cilium's L2 announcement elects ONE
+#    node per LoadBalancer Service and `externalTrafficPolicy: Local` sends that
+#    node's traffic only to a local endpoint. A Deployment leaves a node without a
+#    proxy after a drain or a reschedule, and the drop is silent; a DaemonSet
+#    guarantees the announcing node always has one. Merely PRESENT the
+#    `envoyDaemonSet` key to enable it — absent means Deployment. The cost is a
+#    reserved request per node, stated below.
+#
+# 2. `externalTrafficPolicy: Local`, for the reason ADR-0002 already recorded and
+#    ADR-0030 keeps: the real client IP must survive to the edge. `Cluster` would
+#    SNAT every LAN client to a node address and collapse the per-IP judgements.
+#
+# 3. A pinned Service NAME (`envoy-edge`) and a pinned address. Envoy Gateway
+#    creates the proxy Service in the CONTROLLER's namespace under a generated
+#    name (`envoy-networking-edge-<hash>`); writing that string into
+#    terraform/cloudflare/tunnel.tf would make the public edge depend on a name
+#    nobody authored, and an upgrade that changed the naming convention would
+#    break the tunnel with nothing in this repo able to notice. So the Service is
+#    named in git: the tunnel origin is
+#    https://envoy-edge.envoy-gateway-system.svc.cluster.local.
+#    (ADR-0030 D6 originally solved this with a separate ClusterIP alias Service;
+#    the API exposes `envoyService.name` directly, which is the same guarantee
+#    without a second object. Verify the created Service's name in the cutover
+#    gate — if the field were ever ignored, the alias is the fallback.)
+#
+# The address is the SPARE staging address until the flip (see gateway.yaml).
+# It is written down once: infrastructure/cilium/ippool.yaml's ownership table.
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyProxy
+metadata:
+  name: edge
+  namespace: networking
+spec:
+  provider:
+    type: Kubernetes
+    kubernetes:
+      envoyDaemonSet:
+        container:
+          # Parity with the Traefik DaemonSet this replaces (100m/128Mi reserved
+          # per node, 512Mi ceiling) — a DaemonSet's requests are multiplied by
+          # the node count, so they are the number that matters.
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              memory: 512Mi
+      envoyService:
+        name: envoy-edge
+        type: LoadBalancer
+        externalTrafficPolicy: Local
+        loadBalancerIP: 192.168.9.72

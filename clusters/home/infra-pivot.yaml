@@ -127,6 +127,18 @@ spec:
       deps:
         - name: infra-sources
         - name: gateway-api-crds
+    # The edge objects (ADR-0030): Gateway `edge`, its EnvoyProxy (DaemonSet, VIP
+    # pin, proxy Service name), the ext-auth SecurityPolicy that IS the gate, the
+    # ClientTrafficPolicy, and the scratch verify.example.com route. Own row because
+    # its CRs need the CRDs the row above installs (kustomize dry-run).
+    # edge: gated — every name on this Gateway is challenged by Authelia unless
+    # its access_control table says otherwise (ADR-0020's Gate Class).
+    - name: edge
+      path: infrastructure/edge
+      edge: gated
+      deps:
+        - name: envoy-gateway
+        - name: gateway-api-crds
     - name: cert-manager
       path: infrastructure/cert-manager
       deps:

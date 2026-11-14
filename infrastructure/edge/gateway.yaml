@@ -1,0 +1,52 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/gateway.networking.k8s.io/gateway_v1.json
+# The edge Gateway (ADR-0030 D2). One listener, one identity: every HTTPRoute in
+# the cluster attaches here through the Edge ParentRef (the App Registry template
+# patch for apps, the edge-parentref component for the two infrastructure roots).
+#
+# Pre-cutover the data plane is pinned to a SPARE address (192.168.9.72, EnvoyProxy
+# `edge`), so this Gateway serves only the scratch verify.example.com route while
+# Traefik keeps the Edge VIP and all real names. The flip moves the pin to .64 and
+# deletes the scratch route in the same commit (ADR-0030 D10).
+#
+# The TLS Secret is the one cert-manager already issued for the wildcard
+# (`wildcard-raenzo-com-tls`, in this namespace, owned by the Certificate that
+# still lives in infrastructure/traefik until the flip). No second Certificate is
+# created for the staging window on purpose: two Certificates writing one
+# secretName would race, and re-issuing for an address that serves a test name is
+# pointless churn against Let's Encrypt.
+#
+# `hostname` is deliberately unset (as Traefik's listener was): the wildcard cert
+# covers the zone, the tunnel's origin SNI (`edge.example.com`) matches it, and a
+# listener hostname would silently refuse any route whose hostname fell outside it.
+#
+# Port 443, not Traefik's 8443: Envoy Gateway derives the proxy Service's ports
+# from the listener, so the listener port IS the Service port — which is what the
+# Cloudflare tunnel origin and every client already expect.
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: edge
+  namespace: networking
+spec:
+  gatewayClassName: envoy-gateway
+  # Attached here rather than on the GatewayClass, so the whole edge topology —
+  # class, gateway, data-plane shape, VIP — is readable in one root
+  # (infrastructure/envoy-gateway states the class; this file states everything
+  # about the Gateway it serves).
+  infrastructure:
+    parametersRef:
+      group: gateway.envoyproxy.io
+      kind: EnvoyProxy
+      name: edge
+  listeners:
+    - name: websecure
+      protocol: HTTPS
+      port: 443
+      allowedRoutes:
+        namespaces:
+          from: All
+      tls:
+        mode: Terminate
+        certificateRefs:
+          - name: wildcard-raenzo-com-tls
