@@ -64,7 +64,7 @@ spec:
           app:
             image:
               repository: cloudflare/cloudflared # bare name = docker.io
-              tag: "2026.10.7"
+              tag: "2026.11.0"
               pullPolicy: IfNotPresent
             # readOnlyRootFilesystem is safe here: cloudflared writes nothing outside
             # the mounted config/credentials, and the metrics listener is in-memory.
