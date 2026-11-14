@@ -63,8 +63,26 @@ Note that the PCI function still *looks* present in the guest (`/sys/bus/pci/dev
 reports `0x10de`/`0x1bb3` with BARs assigned) — a visible device proves nothing, the driver's MMIO
 probe is the test.
 
+**Second variant (2026-11-14): the card can drop off the *host* bus while the guest still reports
+it.** The guest then looks for all the world like a healthy one from the inside — `talosctl read
+/proc/driver/nvidia/gpus/0000:01:00.0/information` still answers `Model: Tesla P4`, `/dev/nvidia0`
+and `/dev/nvidia-caps/cap*` still exist — because that module had loaded while the device was still
+there. The stale `/proc` entry is the trap: it reads as "GPU fine" while the kernel has nothing.
+The only trustworthy check is on the host:
+
+```bash
+ssh root@pve.example.com 'lspci -nn | grep -i nvidia; ls -d /sys/bus/pci/devices/0000:01:00.0'
+```
+
+both empty = the function left the host's bus and the guest's `10de:1bb3` is QEMU's phantom. Guest
+side, the equivalent is `talosctl -n 192.168.9.11 dmesg | grep -c 'load nvidia failed'` climbing
+every few seconds, with `/proc/modules` reporting **no** nvidia module at all (symptom 3 above, but
+now with the `/proc` entry present instead of absent — `dmesg` is the arbiter, not `/proc`).
+
 **Trigger**: a hard reset of the VM while the driver owns the device (`qm reset`, PVE "Reset", host
-reset). A graceful reboot does not do this.
+reset). A graceful reboot does not do this. The 2026-11-14 drop needed no reset at all: the AER
+stream above was already running, and it went from "raises errors" to "unreachable" on its own —
+a guest reboot does not recover that, only the host-side rescan does.
 
 ## Recovery runbook
 
@@ -79,9 +97,12 @@ Removing/rescanning it underneath a running VM leaves the guest exactly as broke
 talosctl -n 192.168.9.11 shutdown
 qm status 111                     # "status: stopped", re-check a few seconds later
 
-# 2. pull the function off the host's bus and let the kernel re-enumerate it
-echo 1 > /sys/bus/pci/devices/0000:01:00.0/remove
-echo 1 > /sys/bus/pci/rescan
+# 2. pull the function off the host's bus and let the kernel re-enumerate it.
+#    If `ls -d /sys/bus/pci/devices/0000:01:00.0` fails, the card already left the bus
+#    and there is nothing to remove — the rescan alone brings it back (2026-11-14:
+#    recovered this way, same 01:00.0 / iommugroup 13, no host reboot needed).
+echo 1 > /sys/bus/pci/devices/0000:01:00.0/remove   # skip when the path is already gone
+echo 1 > /sys/bus/pci/rescan                        # or just the root port: .../0000:00:01.0/rescan
 lspci -nnks 01:00.0               # 10de:1bb3 + "Kernel driver in use: vfio-pci"; dmesg shows fresh BARs
 
 # 3. start and verify
@@ -109,10 +130,13 @@ mid-reboot; images come from upstream now, ADR-0026.)
 
 ## Gotchas
 
-- Warnings that are **not** the failure: host `vfio-pci 0000:01:00.0: Relaying device request to
-  user (#N)` (AER being relayed into the guest) and guest `NVRM: Attempting to remove device … with
-  non-zero usage count` (a module-unload attempt while the device is in use). Both appeared once on
-  2026-11-07 with the GPU healthy afterwards; only a repeating pattern is a problem.
+- Host `vfio-pci 0000:01:00.0: Relaying device request to user (#N)` is AER being relayed into the
+  guest — one or two lines around a reset are noise, but **a steady stream is the early warning**. On
+  2026-11-14 it had been firing every ~102 s (the counter climbs by 10 per line) for at least three
+  days before the P4 dropped off the host bus. `dmesg -T | grep -c 'Relaying device request'` on pve;
+  after a recovery the count should stop climbing (it did, once the function was rescanned).
+  Likewise guest `NVRM: Attempting to remove device …` with a non-zero usage count is a
+  module-unload attempt while the device is in use, not the failure itself.
 - Someone may be operating the VM in parallel — `qm status 111` first, and
   `pvesh get /nodes/pve/tasks --limit 10` shows who did what (`root@pam`).
 - Talos keeps no log of the previous boot. If the node hung *before* you restarted it, the reason
