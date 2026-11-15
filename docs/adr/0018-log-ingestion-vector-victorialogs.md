@@ -4,7 +4,9 @@ Status: Accepted (2026-10-13). **Amended 2026-10-14**, three times: first when t
 second source — the router's proxy stack, whose row and query contract are below — then when that source's first
 measurement window settled the filtering and alerting questions this ADR had left open (the measured section at the
 end carries the numbers and both decisions), and finally when the silence watch that measurement pointed at was built
-(#107 — the mechanism, and the threshold it inherited from the numbers, close this record). It records the third
+(#107 — the mechanism, and the threshold it inherited from the numbers, close this record). **Amended once more,
+2026-11-15**: the proxy stack those amendments were about left the router — the addendum at the end retires the nikki
+source and records its honk successor. It records the third
 observability leg (CONTEXT.md **Logs**) together with the **contract the deferred phases execute** — the Kubernetes
 path lands now, the OpenWrt and Talos sources ride later — so that those phases are *executed* rather than redesigned.
 
@@ -86,7 +88,7 @@ Recorded now because each row was decided now; the mechanism column is the part 
 | phase | source | mechanism | why then, not now |
 |---|---|---|---|
 | **next: OpenWrt** | router `logd` syslog | `log_ip` → `logs.example.com`, `log_port` `6001`, `log_proto` udp or tcp (the intake listens on both) | a router change is manual and out-of-band, which is why the receiving side was finished first; `scripts/wizard-openwrt-log-intake.sh` walks it — pre-check, apply, prove the line landed, and how to undo |
-| **next: OpenWrt proxy stack** | the `nikki` package's core log and app log (`/var/log/nikki/{app,core}.log`) | `log.mirror_to_syslog` (default off) runs two supervised `tail -F` followers that hand lines to the router's syslog under tags `nikki-core` / `nikki-app`; the router's remote syslog forwarder carries them in on the row above's channel — same intake, same field model | the router's syslog needed no code; this source needed a package change and a release through the feed, and it was found missing only after a proxy/DNS incident had nothing left to read back |
+| **next: OpenWrt proxy stack** — *superseded 2026-11-15, see the end addendum: nikki is gone, the engine is honk* | the `nikki` package's core log and app log (`/var/log/nikki/{app,core}.log`) | `log.mirror_to_syslog` (default off) runs two supervised `tail -F` followers that hand lines to the router's syslog under tags `nikki-core` / `nikki-app`; the router's remote syslog forwarder carries them in on the row above's channel — same intake, same field model | the router's syslog needed no code; this source needed a package change and a release through the feed, and it was found missing only after a proxy/DNS incident had nothing left to read back |
 | **later: Talos service logs** | `machined`, kubelet, etcd, containerd | `machine.logging.destinations` (`json_lines` over UDP) → Log Intake, port `6003` | applies via `apply-config`, but it is a Talos machine-config change and deserves its own window |
 | **later: Talos kernel logs** | `kmsg` | `talos.logging.kernel` in `machine.install.extraKernelArgs` → Log Intake, port `6002` | Talos documents that kernel command-line changes take effect **only on an upgrade**, not on `apply-config` — so this rides the already-planned Talos/Kubernetes upgrade that CNPG's ImageVolume extension and `truenas-csi` are also waiting on, and costs nothing extra there |
 
@@ -291,3 +293,47 @@ dependencies of any datasource. An `OCIRepository` pin outside that one file nam
 The claim became true on 2026-11-13, when #232 added the patterns: `0.59.0 → 0.61.0` now reports as a
 pending update, riding the `0.x minor/patch` group. Nothing about the ingestion path changed — only the
 thing that watches the pin.
+
+## Addendum (2026-11-15): the proxy stack is honk now — the source arrives with no router-side log code
+
+The router's proxy engine was replaced twice after this record settled: the `nikki` package left the machine
+entirely (uninstalled, `/var/log/nikki` gone, last `nikki-core` row 2026-11-12T18:21Z), a bare mihomo ran under
+its own procd service for about two days (`app:mihomo`, 2026-11-12T02:04Z → 11-14T03:32Z), and **honk** — the
+eBPF engine the `honk-router-eval` repository evaluated and configured — has held the post since 2026-11-14T02:10Z.
+
+The mechanism this record's second-source section describes — the package switch, the two supervised followers,
+the file pair on tmpfs, the `nikki-core`/`nikki-app` tags — is retired wholesale, and nothing replaces it because
+nothing is needed: honk's init hands procd `stdout`/`stderr`, and a procd service's stdout *is* the router's syslog.
+The core's log rides the same `logd` ring and the same remote forwarder as every other router process, arrives as
+`app:honk-core` on the unchanged field model, and the aggregator needed no edit. The one thing the follower design
+was protecting against — a log shipper's failure killing the program — is procd's problem now, and procd respawns.
+
+The bare-mihomo interlude earns its line in the volume story: at `log-level: warning` it still logged every failed
+dial, and two days of refused BT dials through the port-whitelist rules produced **11.46M rows** (6.0M / 3.2M /
+2.2M per day) — more than the rest of the store combined. That firehose was the incident the switch ended, not a
+steady state to budget against; it is also why the ring-wrap number below moved.
+
+honk itself, measured over 2026-11-14T06:00Z–11-15T06:00Z: **954 lines**. A quiet hour carries 29–52 — health
+revive/dead `INFO`, DNS-forward `SERVFAIL` `WARN`, sole-leaf fallback `WARN` — three flap hours carried 119/188/133,
+and eight hours carried nothing at all because everything stayed healthy. Same shape as the nikki era, one order up:
+under 0.1% of store ingest, incident-driven, and the no-filter decision above applies to it unchanged.
+
+The query contract is now `source_stream:openwrt AND app:honk-core`; while 14-day retention still holds the old tags,
+`app:in(honk-core,nikki-core,nikki-app,mihomo)` spans the whole era. Level stays a query-time concern exactly as
+before — procd hands logd every line at one priority, and the `RUST_LOG` token stays inside `msg`
+(`| extract " <lvl> <mod>::"`). One caveat the tags never had: honk's in-message timestamps do not track UTC on
+this box, so `_time` — the logd arrival time — is the authoritative clock for every query.
+
+The silence watch needed nothing: the stream gained a source and lost none, so `router-log-freshness` covers the
+new engine by construction, and the whole stream is quieter post-mihomo — the ring that wrapped every ~3.2h in the
+October measurement now holds more than seventeen hours, so the tripwire concern loosened rather than tightened.
+
+Recorded as a candidate, deliberately **not** as a table row: honk ships a native DNS-audit stream
+(`syslog_dns_enabled` + `syslog_addr`, RFC 5424 over TCP with a JSON body, optional `@cee:` prefix) that would land
+per-client DNS outcomes at the Log Intake under its own app name. It is the instrument the 2026-09-11 incident never
+had; wiring it means VRL for the JSON body and a field-model decision, and every one of those fields costs a restart.
+It is written down here so it resurfaces as a candidate, not as a surprise.
+
+And one thread this closes elsewhere: the port-whitelist mirror ADR-0024 and ADR-0025 deferred until "nikki is
+replaced by a bare mihomo core" exists now as honk routing — `/etc/honk/config.dae`, `l4proto(tcp) &&
+!dport(...) -> direct` — and those records say so as of today.

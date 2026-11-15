@@ -140,8 +140,9 @@ the ADR could not predict, kept here because each one cost an hour:
    disappear from `procd` with no log line — only `NATMAP_DEBUG=1 /etc/init.d/natmap start` says
    `cannot be empty`. The `qb-private` instance now carries `clt_script=/bin/true` and keeps `clt_url`: the
    router writes no client config any more, because the client decides its own announce port.
-6. **The port whitelist todo survives this ADR unchanged** — mirror `proxy_dport` when nikki is replaced by
-   a bare mihomo core. Nothing here widens or narrows it.
+6. **The port whitelist todo survived this ADR unchanged**, and was closed by the honk migration
+   (2026-11-14): `proxy_dport` is mirrored natively in the router's honk routing (`/etc/honk/config.dae`,
+   `!dport(…) -> direct`), not as mihomo rules. Nothing here widened or narrowed it.
 7. **qBittorrent's `announce_port` is only half the contract.** The other half is that the *listen* port is
    now the constant `6881` and the pod's inbound is a VIP, so a STUN-discovered public port may differ from
    it without breaking peers. Verified on `5.2.0_v2.0.12-ls458` (libtorrent 2.0.12): the value reaches
