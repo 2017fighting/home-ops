@@ -116,7 +116,7 @@ spec:
           app:
             image:
               repository: ghcr.io/2017fighting/oh-my-mdc
-              tag: "0.3.0" # release v0.3.0 — 复盘三连：渲染对账（元数据修订自动回流 movie.nfo）、刮削韧性（瞬时失败 5 轮退避→耗尽入库标「待补齐」）、补录（把 mdcng 旧目录收进任务强刮重写）
+              tag: "0.3.1" # release v0.3.1 — 收口 #44：backfill 装配进 main（scan 503 修复）+ 渲染对账代评存量缺面（待补齐对 0.3.0 前入库可见）
               pullPolicy: IfNotPresent
             securityContext: # restricted PodSecurity
               allowPrivilegeEscalation: false
