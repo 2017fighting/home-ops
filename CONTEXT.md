@@ -16,7 +16,7 @@ Implementation history: delivered first by three kustomize components (retired 2
 
 ## Egress
 
-**Proxied Egress**: Traffic that leaves the home line through the router's proxy stack (mihomo, on the port
+**Proxied Egress**: Traffic that leaves the home line through the router's proxy stack (on the port
 whitelist), so whatever receives it sees the VPS address rather than the home WAN address. It is a property
 of the *path*, not of a machine: since #198 removed the router's MAC row and ADR-0025 moved the judgement
 into the CNI, every node's own traffic — kubelet and containerd image pulls included — is proxied unless a
@@ -72,10 +72,11 @@ table). _Avoid_: pointing `natmap`'s `forward_target` at a node address — that
 this removed.
 
 **Port Whitelist**: The router's `proxy_dport` set (tcp 21,22,80,110,143,194,443,465,853,993,995,8080,8443
-+ udp 123,443,8443): only those destination ports ever entered the tunnel, which is *why* BT peers were
++ udp 123,443,8443): only those destination ports are ever routed through the proxy core, which is *why* BT peers were
 never at risk even while the egress judgement was wrong. Untouched by ADR-0025; widening it re-creates
-that risk for every LAN client, and the todo is to mirror it when nikki is replaced by a bare mihomo
-core. _Avoid_: confusing it with the egress judgement (it was never the mechanism).
+that risk for every LAN client. Since the honk migration (2026-11-14) the set is expressed natively as the router's
+first honk routing rules (`/etc/honk/config.dae`, `!dport(…) -> direct` — out-of-band router config, mirrored in the
+`honk-router-eval` repo, not in this one). _Avoid_: confusing it with the egress judgement (it was never the mechanism).
 
 **Retired: Registry** (2026-11-12, ADR-0026 — the three terms `Registry Mirror`, `Registry Host (zot)` and `Registry Host Config` went with it): the LAN pull-through cache — a zot app on the NAS, its hostname and prefix taxonomy recorded in ADR-0026 — that every pod image was rewritten onto at admission while seven system images were pinned to it in the Talos machine config. It is gone, and images are written with their upstream names in git and pulled from upstream — no rewrite at admission, no mirror endpoint in the machine config, no app on the NAS. The claim it rested on ("nodes cannot pull upstreams") was never measured, and the two properties it conflated are the two terms above — **Proxied Egress** and **Direct Egress**; speed, the day it is wanted, comes from peer distribution (**Peer Distribution**, ADR-0027), not from a second image source. _Avoid_: "the registry" as a bare noun (the Flux **App Registry** keeps that name — this was the image registry), "harbor proxy" as a noun for the retired prefix layout, reintroducing a LAN mirror "for speed" (ADR-0026's first trap).
 

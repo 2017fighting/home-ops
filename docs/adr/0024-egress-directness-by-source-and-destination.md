@@ -159,10 +159,9 @@ the router's userspace data path.
 - Removed: the MAC row in the router, the `no-proxy` profile, the `proxy=false` taint. After that,
   any node can host these apps, and `pool.ntp.org`-style "which machine" reasoning stops applying to
   egress.
-- Follow-up (not in this change): when nikki is replaced by a bare mihomo core, mirror `proxy_dport`
-  as `DST-PORT` rules (drafted in the research doc, `mihomo -t`-validated) or as tun's
-  `exclude-dst-port-range`, which lowers to `ip rule … dport … goto nop` and is the structural
-  equivalent.
+- Follow-up: **closed by the honk migration (2026-11-14), differently than drafted** — the engine that replaced
+  nikki is honk (`honk-router-eval`), and `proxy_dport` is mirrored as its first routing rules (`l4proto(tcp) &&
+  !dport(…) -> direct` in `/etc/honk/config.dae`), not as mihomo `DST-PORT` rules or tun `exclude-dst-port-range`.
 - **Unrotated credential, on purpose.** The router's `nikki.mixin.api_secret` (the value behind
   `MIHOMO_SECRET`) was printed once in a build session while its SOPS round-trip was being checked.
   It is deliberately **not** rotated: six characters, reachable only from the LAN, on a port
