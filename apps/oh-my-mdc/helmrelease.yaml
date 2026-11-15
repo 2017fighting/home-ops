@@ -116,7 +116,7 @@ spec:
           app:
             image:
               repository: ghcr.io/2017fighting/oh-my-mdc
-              tag: "0.2.0" # release v0.2.0 — 门禁升六判据（清单验读）与面板整轮重做：批量重试+快捷键、循环健康四样数据、向导提交模型重做
+              tag: "0.3.0" # release v0.3.0 — 复盘三连：渲染对账（元数据修订自动回流 movie.nfo）、刮削韧性（瞬时失败 5 轮退避→耗尽入库标「待补齐」）、补录（把 mdcng 旧目录收进任务强刮重写）
               pullPolicy: IfNotPresent
             securityContext: # restricted PodSecurity
               allowPrivilegeEscalation: false
