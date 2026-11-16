@@ -1,6 +1,15 @@
 # Egress identity comes from the CNI, not from an address list
 
-Status: Accepted (2026-11-09) and **implemented in full** the same day. **Amends
+Status: Accepted (2026-11-09) and **implemented in full** the same day. **Amended by
+[ADR-0032](0032-direct-egress-one-address-per-node.md) (2026-11-16) — read that one before trusting the
+single-gateway shape below.** What ADR-0032 replaced: the one gateway node (`egressIP` `.80` on
+`home-cp-0` for the whole cluster) became one pinned address per node, selected by
+`kubernetes.io/hostname`, so a pod egresses through the node it is on; the
+`home-ops.example.com/egress-gateway` node label is deleted; and the claim in §1 of "What a future reader
+would otherwise break" — that losing the gateway degrades to **proxied** — was measured false on
+2026-11-16: with the `Node` object still present (Talos never deletes it) gated pods have no egress at
+all. The rest still stands: the label is the interface, `hostNetwork` pods can never be direct, and the
+canary + alerts are production. **Amends
 [ADR-0024](0024-egress-directness-by-source-and-destination.md)**:
 the judge is still "where does it leave from", but *how* a workload acquires that identity changes from
 "an address somebody derived and published" to "a label the CNI matches". Spec #206. Supersedes #191's

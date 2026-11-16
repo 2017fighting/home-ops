@@ -26,14 +26,15 @@ Workload Profile value, and never a per-node fact after #198).
 
 **Direct Egress**: Traffic that leaves from the home WAN address itself — what a PT tracker announce or
 hath's RPC channel has to be seen as. Since ADR-0025 it is acquired by a pod's **Egress Identity** and by
-nothing else: not by which machine the pod is on, not by the router. The one *operator-side* trap is that
+nothing else — not by a schedule pin, not by the router; since ADR-0032 which pool address it leaves from
+follows from placement, and that address dies with its node. The one *operator-side* trap is that
 its absence is silent — see **Egress Gateway**'s failure mode. _Avoid_: "the no-proxy node" (that was
 cp-2 under ADR-0024's MAC row, deleted), "direct internet" as a property of a machine, "unproxied" as a
 synonym for "working" (a proxied pull that works is the normal case; see ADR-0026).
 
-Implementation: `infrastructure/egress-gateway/egress-gateway-policy.yaml` (the label), the canary in
-`apps/egress-canary/` (`egress_canary_exit_is_direct`), and the one router rule that makes directness real
-(`SRC-IP-CIDR,192.168.9.80/32 → DIRECT`), which lives outside this repo.
+Implementation: `infrastructure/egress-gateway/egress-gateway-policy.yaml` (the label and one policy per
+node), the canary in `apps/egress-canary/` (`egress_canary_exit_is_direct`), and the one router rule that
+makes directness real (`sip(192.168.9.80/30) -> direct`), which lives outside this repo.
 
 **Egress Identity**: The label a workload carries to say "my outbound traffic must leave from the home
 line": `home-ops.example.com/egress: direct` on the pod. It is the whole interface — Cilium's
@@ -50,19 +51,21 @@ CRD is installed by the `cilium` HelmRelease, and kustomize-controller dry-runs 
 before applying any of it), `egressGateway.enabled` + `bpf.masquerade` in
 `infrastructure/cilium/helmrelease.yaml`, and the label itself in each app's `defaultPodOptions.labels`.
 
-**Egress Gateway**: The one node whose `egressIP` every gated flow is SNATed to — `home-cp-0` at
-`192.168.9.80`, a static address in the Talos machine config (`terraform/variables.tf`), deliberately
-outside the router's DHCP pool and outside the Cilium LB pool. The router therefore sees a single
-source address for all direct traffic and needs exactly one rule for it. It is a **single point of
-egress**, and its failure mode is the design's one silent leak: gated pods fall back to their node IP,
-stop matching the router's `.80` rule and are **proxied**, so a PT announce would report the VPS IP.
-That is why the gateway is production and why the canary exists. _Avoid_: "the no-proxy node" (that is
-cp-2, a different thing), "the VIP" (`.80` is a node address, not a pool address — it must never get a
-VIP ownership row).
+**Egress Gateway**: The node whose pool address a gated flow is SNATed to — and since ADR-0032 that is
+**always the node the pod is on**: `.80`/`.81`/`.82` on `home-cp-0`/`home-cp-1`/`home-cp-2`, each a static
+address in the Talos machine config (`terraform/variables.tf`), deliberately outside the router's DHCP pool
+and outside the Cilium LB pool. The router therefore sees one source address per node and needs one rule for
+the whole pool. There is no gateway *role* to elect, re-point or fail over, and a rebuilt node cannot come
+back with the wrong one. The failure mode is unchanged in kind and now confined to one node: gated pods whose
+address is missing (a rebuilt node without its `egress_ip`, a policy typo) are **dropped**, not proxied —
+and pods on the other nodes do not notice at all. _Avoid_: "the gateway node" (singular, the ADR-0025 shape),
+"the no-proxy node" (that is cp-2, a different thing), "the VIP" (these are node addresses, not pool
+addresses — a floating pool address would need the option ADR-0032 rejected, not a VIP ownership row).
 
-Implementation: label `home-ops.example.com/egress-gateway: "true"` rendered from the same Terraform
-node table entry that pins `.80`; the canary + alerts in `apps/egress-canary/`
-(`egress_canary_exit_is_direct`, `EgressCanaryNotDirect` / `EgressCanaryBlind`).
+Implementation: per-node `egress_ip` in the Terraform node table rendered into `ens18`; one
+`CiliumEgressGatewayPolicy` per node selected by `kubernetes.io/hostname`; the canary + alerts in
+`apps/egress-canary/` (`egress_canary_exit_is_direct`, `EgressCanaryNotDirect` / `EgressCanaryBlind` /
+the no-egress probe rule).
 
 **Egress VIP**: A Cilium LB address that makes an app's *inbound* independent of the node it runs on —
 `.70` for qBittorrent's fixed BT port, `.71` for hath's client port. The router's `natmap` forwards the
