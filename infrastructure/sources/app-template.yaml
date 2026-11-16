@@ -21,6 +21,21 @@
 # releases needed global.createDefaultServiceAccount: false (they own a
 # same-named SA in git) and dns needed automountServiceAccountToken: true
 # re-pinned (k8s_gateway's answers come from the SA token alone).
+#
+# One race to expect on the NEXT chart-major bump, observed live on 5.3.0
+# (#246): the OCIRepository artifact flips as soon as the sources kustomization
+# reconciles, while each app kustomization applies the new values seconds to
+# minutes later — helm-controller fires in between on chart-change alone, with
+# the OLD values. For the opt-out five that middle upgrade makes the chart
+# claim the git-declared same-named SA, and the follow-up upgrade (values now
+# with createDefaultServiceAccount: false) deletes it as an object that left
+# the release manifest. Kustomization health checks caught every deletion
+# (ServiceAccount ... NotFound) and re-created the SA within ~3-6 min; no pod
+# restarted inside the window, so no outage — but a pod restart WOULD have
+# failed (serviceAccountName pointing at a deleted SA). To close the window on
+# a future bump: `flux suspend helmrelease` the five before merging, resume
+# after their values land; or accept the self-heal cycle and verify each SA
+# afterwards (kubectl -n <ns> get sa <name>).
 apiVersion: source.toolkit.fluxcd.io/v1
 kind: OCIRepository
 metadata:
