@@ -89,11 +89,14 @@ spoofing vector on the home LAN, declined.
 **D5 — The data plane keeps its shape.** `EnvoyProxy` with `envoyDaemonSet` (one Envoy per node) and an
 `envoyService.patch` pinning `loadBalancerIP: 192.168.9.64` plus `externalTrafficPolicy: Local`. The reasoning is
 ADR-0002's and unchanged: Cilium's L2 announcement elects one node per Service, `Local` preserves the real client,
-and only a DaemonSet guarantees the announcing node has a local proxy. HTTP/3 is measured and **off**: the switch was written first (`ClientTrafficPolicy.spec.http3: {}`, parity with the
-Traefik entrypoint), the proxy built its QUIC listener and readied the TLS secrets — and no QUIC handshake completed on
-the VIP or on a nodePort on two nodes. `alt-svc: h3` therefore advertises a protocol that cannot work, which is worse
-than not having it, so the block is deleted until the UDP path is understood (#249). The old edge's
-`http3.enabled: true` had never been measured either.
+and only a DaemonSet guarantees the announcing node has a local proxy. HTTP/3 is measured, **off**, and **accepted as
+out of scope**: the switch was written first (`ClientTrafficPolicy.spec.http3: {}`, parity with the Traefik
+entrypoint), the proxy built its QUIC listener and readied the TLS secrets — and no QUIC handshake completed on the VIP
+or on a nodePort on two nodes. That failure is still unexplained, but the requirement is withdrawn: nothing on the LAN
+edge needs h3, and public traffic already speaks HTTP/3 at Cloudflare's edge, which terminates it before the tunnel —
+the tunnel origin is TCP to `envoy-edge`, so the cluster's UDP path is not on the public path at all. `alt-svc` stays
+unadvertised (advertising a protocol that cannot work is worse than not having it). #249 is closed `wontfix`; the old
+Traefik edge's `http3.enabled: true` had never been measured either.
 
 **D6 — The tunnel does not point at a generated name.** Envoy Gateway creates the proxy Service in the
 **controller's** namespace (`envoy-gateway-system`) under a generated name (`envoy-networking-edge-…`), and rather
@@ -214,7 +217,7 @@ Rows are the gate above. The controller, the three Envoy pods and the test route
 | Cluster DNS | `verify.example.com` → the Gateway's address from the in-cluster resolver: the parentRef-derived A record followed the new Gateway, which is what makes the one-commit flip safe |
 | Service name | the proxy Service came out named **`envoy-edge`** with `EXTERNAL-IP` = the pin and **443 TCP + 443 UDP** — `envoyService.name` is honoured, so the alias Service stays unnecessary |
 | CRD delivery | a Helm release could not carry them (`data: Too long` — 2.9 MiB against a 1 MiB Secret); the GitRepository row applies them and reports `Applied revision: v1.10.0` |
-| HTTP/3 | `alt-svc: h3=":443"` is advertised and Envoy's config dump shows the listener `networking/edge/websecure-quic` with `quic_options` and its TLS secrets ready (`downstream_context_secrets_not_ready: 0`) — but `curl --http3-only` times out on **both** the VIP and a nodePort on two nodes (`ERR_HANDSHAKE_TIMEOUT`), so no QUIC packet completes a handshake. The Service does carry `https-443-h3 UDP 443→10443`. **Open**: the failing hop is UDP inside this cluster, not Envoy's configuration — and the current Traefik edge's `http3.enabled` was never measured either |
+| HTTP/3 | `alt-svc: h3=":443"` is advertised and Envoy's config dump shows the listener `networking/edge/websecure-quic` with `quic_options` and its TLS secrets ready (`downstream_context_secrets_not_ready: 0`) — but `curl --http3-only` times out on **both** the VIP and a nodePort on two nodes (`ERR_HANDSHAKE_TIMEOUT`), so no QUIC packet completes a handshake. The Service does carry `https-443-h3 UDP 443→10443`. The failing hop is UDP inside this cluster, not Envoy's configuration — and the Traefik edge's `http3.enabled` was never measured either. **Accepted, unowned**: the row closes as a withdrawn requirement rather than a fixed bug (#249 `wontfix`), with the router's honk ruled out (it is not on the same-subnet path, and its verdict for a LAN destination is `direct`) |
 | tunnel path | **proven**, via a temporary `verify.example.com` ingress rule above the wildcard (`87bdcf3`): a public request returns the same `302` to `https://authelia.example.com/?rd=…`, i.e. Cloudflare → connector → the NEW edge's Service (`envoy-edge.envoy-gateway-system.svc`) → ext_authz. Traefik would have answered 404 for that name, so the redirect is proof of which edge served it |
 | `:80` | N/A on `.72` (the listener set has no HTTP listener); the live edge's `.64:80` is Traefik's until the flip |
 | 2FA / portal round-trip | **proven by the operator** (browser, 2026-11-15): portal → TOTP → back to `verify.example.com` → whoami with the identity headers set |
@@ -240,7 +243,7 @@ Certificate untouched (129 days old, same object). Then, on the live VIP:
 | fail-closed | Authelia at 0 → gated name answers **500** (fail-closed confirmed on the live edge) |
 | audit | `ns-audit` OK (57 namespaces, `networking` now declared by `infrastructure/edge`); 61/61 Kustomizations Ready |
 
-HTTP/3 remains the one open row (#249).
+HTTP/3 is **not** an open row: the requirement is withdrawn (#249, `wontfix`). The measured failure stands, unowned.
 
 ## Accepted consequences
 
