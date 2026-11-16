@@ -72,8 +72,11 @@
 #   · no node matches a document's gateway selector → Cilium DROPS the traffic
 #     for the pods that document gates. Loud, and only those pods are affected.
 # `kubectl get cegp` and the canary's `egress_canary_exit_is_direct` (per node)
-# are the two things to look at. Rollback is one step: restore the single
-# cluster-wide `direct-egress` document (.80, gateway cp-0) and delete .81/.82.
+# are the two things to look at. Honest one-step rollback is `git revert` of
+# the #261+#260 pair (policies and terraform together): the old single
+# `direct-egress` document selected its gateway by the since-deleted
+# `egress-gateway` node label, so hand-restoring that document alone buys a
+# gateway-matches-nothing policy — a DROP wearing a rollback's clothes.
 #
 # ONE REPLACEMENT, NOT A TRANSITION. The single `direct-egress` policy this file
 # used to hold must be replaced by these three in ONE commit and ONE apply —
@@ -81,6 +84,15 @@
 # shapes exist at once, an endpoint matches two policies and Cilium's choice
 # between them is undefined; that is not a state to run in even briefly, so do
 # not "create the three first and remove the old one later".
+#
+# ORDER OF LANDING, MIRRORED ON ROLLBACK. The three policies presuppose the
+# pool addresses already on the nodes' interfaces: if Flux applies this file
+# before `mise run tf-apply` has put .81/.82 on cp-1/cp-2, those nodes' gated
+# pods DROP (`No Egress IP configured`) until terraform lands. The landing
+# order is therefore: the router's pool rule (honk-router-eval#2, already
+# live) → `mise run tf-apply` (the addresses) → this file's policies. Rollback
+# mirrors that order — policies off before the addresses go — with the
+# label/policies half of the rollback already noted in #261.
 #
 # TARGETS. destinationCIDRs `0.0.0.0/0` means "everywhere outside the cluster".
 # Cilium excludes pod/Service/node internal addresses from SNAT itself, so a
