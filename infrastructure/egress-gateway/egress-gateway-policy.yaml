@@ -12,9 +12,8 @@
 # fails the dry-run, therefore the HelmRelease is never applied, therefore the
 # CRD never appears. A fresh bootstrap hits the same wall, so this is structure,
 # not a one-off. `deps: [cilium]` in the infra pivot orders it after the CNI; the
-# CRD itself arrives a few seconds later
-# when helm-controller finishes the upgrade, and the row's retryInterval covers
-# that window.
+# CRD itself arrives a few seconds later when helm-controller finishes the
+# upgrade, and the row's retryInterval covers that window.
 #
 # THE MODEL: SOURCE NODE = GATEWAY NODE = THE POD'S OWN NODE. Each document below
 # names ONE hostname in both places — `selectors[].nodeSelector` (which pods it
@@ -45,8 +44,8 @@
 # `cp-1`, gateway `cp-0`) and the traffic is DROPPED — `No Egress IP
 # configured` in Cilium's status, nothing on the wire — instead of quietly
 # leaving from the other node's address. That is ADR-0032 D5's whole point:
-# directness is never traded for connectivity, and a broken policy is an
-# outage an operator can see, not a leak no one can.
+# directness is never traded for connectivity, and a broken policy is an outage
+# an operator can see, not a leak that happens in the dark.
 #
 # THE POOL IS A ROUTER RULE, IN ANOTHER REPO. What makes a `.8x` source direct
 # is one line in the router's config (honk-router-eval, `config.honk.dae`):
