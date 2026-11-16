@@ -30,7 +30,11 @@ metadata:
 data:
   configuration.yml: |
     ---
-    default_redirection_url: 'https://home.example.com'
+    # NO GLOBAL default_redirection_url — v4.39 rejects it outright when
+    # session.cookies is a list: "option 'cookies' must be configured with the per
+    # cookie option 'default_redirection_url' but the global one is configured
+    # which is not supported" (fatal at config load). The per-cookie key below is
+    # the supported shape and deprecates this one.
     theme: 'auto'
     server:
       address: 'tcp4://0.0.0.0:9091'
@@ -187,9 +191,10 @@ data:
           # four apps; under a global gate it would re-prompt on every idle tab.
           expiration: '12 hours'
           inactivity: '30 minutes'
-          # default_redirection_url intentionally omitted: authelia forbids it
-          # being equal to authelia_url, and no other landing page exists on
-          # this cluster yet. Re-add (e.g. a portal page) when one exists.
+          # A bare visit to the portal lands on the dashboard instead of the
+          # login page's blank state. Must be under `domain` (it is) and must NOT
+          # equal `authelia_url` (it doesn't) — authelia refuses that pair.
+          default_redirection_url: 'https://home.example.com'
       redis:
         host: 'redis.database.svc'
         port: 6379
