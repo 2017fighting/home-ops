@@ -145,10 +145,12 @@ locals {
       # peer's address — or localhost, which Spegel's own docs forbid — would
       # send the pull somewhere else.
       node_ip = v.ip
-      # The LAN is a /24: a node's static egress address is pinned with the
-      # same prefix its DHCP lease uses (verified on the live node:
-      # `talosctl get addresses` → ens18/192.168.9.10/24). An empty list is the
-      # normal case — only the egress gateway node has one.
+      # The LAN is a /24: a node's direct-pool address is pinned with the same
+      # prefix its DHCP lease uses (verified on the live node:
+      # `talosctl get addresses` → ens18/192.168.9.10/24), as a SECOND address
+      # beside the DHCP one. Non-empty on all three nodes since ADR-0032 D2
+      # (`.80`/`.81`/`.82`, pool 192.168.9.80/30): each node's own `egressIP`,
+      # rendered from the node table so a rebuild cannot lose it.
       interface_addresses = v.egress_ip == "" ? [] : ["${v.egress_ip}/24"]
       # Node registry credentials (ADR-0029). Rendered into the template's
       # RegistryAuthConfig documents; the values come from
@@ -160,27 +162,16 @@ locals {
     })
   }
 
-  # Per-node labels: the egress-gateway identity only — the workload-profile
-  # `proxy: "true"` label ("is a normal node") was purged with the whole
-  # vocabulary (#217): since #199 it sat on every node, so nothing it selected
-  # was ever excluded, and GPU apps are pinned by their nvidia.com/gpu resource
-  # request, not by a label.
-  #
-  #   · `home-ops.example.com/egress-gateway: "true"` — the CiliumEgressGatewayPolicy's
-  #     gatewayNode selector (ADR-0025), on the node that has `egress_ip`. Rendered
-  #     with yamlencode rather than a heredoc: the label is CONDITIONAL, and a
-  #     heredoc cannot express "this line only for one node" without an empty-string
-  #     interpolation that reads as a typo.
-  # Talos reconciles `machine.nodeLabels` continuously (patching a node label by hand
-  # is reverted within seconds), which is why it lives here.
-  node_label_patches = {
-    for k, v in var.nodes : k => yamlencode({
-      machine = {
-        nodeLabels = v.egress_ip == "" ? {} : { "home-ops.example.com/egress-gateway" = "true" }
-      }
-    })
-  }
-
+  # Per-node labels: none are rendered from the node table any more. The
+  # `home-ops.example.com/egress-gateway: "true"` nodeLabel is deleted by ADR-0032
+  # D3 — node selection is `kubernetes.io/hostname`, a fact Kubernetes maintains,
+  # so a rebuilt node cannot come back with the wrong egress identity and Talos
+  # no longer writes a home-ops word into `machine.nodeLabels`. The workload-
+  # profile `proxy: "true"` label ("is a normal node") went earlier with the whole
+  # vocabulary (#217): since #199 it sat on every node, so nothing it selected was
+  # ever excluded, and GPU apps are pinned by their nvidia.com/gpu resource
+  # request, not by a label. The one nodeLabel still rendered from here is
+  # `gpu: "true"` inside local.nvidia_patch — documentation, not selection.
   # cp-1-only GPU patch (CONTEXT.md "GPU" workload profile). Overrides the base
   # iscsi-only schematic with the Talos Image Factory nvidia schematic so a fresh
   # cp-1 install boots straight into the proprietary driver (R580 LTS — the last
@@ -213,10 +204,10 @@ resource "talos_machine_configuration_apply" "controlplane" {
   client_configuration        = talos_machine_secrets.this.client_configuration
   machine_configuration_input = data.talos_machine_configuration.controlplane.machine_configuration
   # cp-1 additionally gets local.nvidia_patch (schematic override + nvidia kernel
-  # modules + gpu nodeLabel); cp-0/cp-2 keep the base 2 patches. Strategic merge:
+  # modules + gpu nodeLabel); cp-0/cp-2 keep only the base patch. Strategic merge:
   # later patches override scalars, so cp-1's nvidia install.image wins.
   config_patches = concat(
-    [local.cp_configs[each.key], local.node_label_patches[each.key]],
+    [local.cp_configs[each.key]],
     each.key == "cp-1" ? [local.nvidia_patch] : []
   )
   apply_mode = "auto"

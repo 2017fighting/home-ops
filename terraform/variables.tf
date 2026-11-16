@@ -63,20 +63,28 @@ variable "nodes" {
     vmid = number
     ip   = string
     mac  = string
-    # Static address pinned on the node's ens18, IN ADDITION to DHCP (Talos
-    # networkd allows both). Only the egress gateway node has one: it is the
-    # `egressIP` of the CiliumEgressGatewayPolicy (spec #206, ADR-0025), i.e.
-    # the single source address every `egress: direct` pod leaves from. It must
-    # live HERE rather than as a hand-added address, or a rebuilt node silently
-    # loses direct egress — the policy then has no address to SNAT to and drops
-    # the traffic. Deliberately outside the router's DHCP pool (.100-.249) and
-    # outside the Cilium LB pool (.64-.79).
+    # This node's own DIRECT-POOL address, pinned on its ens18 IN ADDITION to
+    # DHCP (Talos networkd allows both). One per node since ADR-0032 D2: `.80`
+    # on cp-0, `.81` on cp-1, `.82` on cp-2, all inside 192.168.9.80/30 (which
+    # leaves one spare for a fourth node). It is that node's `egressIP` — the
+    # source address its own `egress: direct` pods are SNATed to, since each
+    # node carries its own CiliumEgressGatewayPolicy and a pod therefore egresses
+    # through the node it runs on, not through a gateway role.
+    #
+    # The pool is deliberately outside the router's DHCP pool (.100-.249) and
+    # outside the Cilium LB pool (.64-.79), and it must live HERE rather than as
+    # a hand-added `ip addr add`: a rebuilt node would otherwise silently lose
+    # direct egress, and because the address exists physically on exactly one
+    # machine, Cilium DROPs gated traffic whose gateway node does not own its IP
+    # rather than leaving from another node's address. The set of nodes that
+    # declare an `egress_ip` is cross-checked against the policy file offline
+    # (ADR-0032 D6), so dropping one here fails `validate.sh`, not the canary.
     egress_ip = optional(string, "")
   }))
   default = {
     "cp-0" = { vmid = 110, ip = "192.168.9.10", mac = "bc:24:11:09:00:0a", egress_ip = "192.168.9.80" }
-    "cp-1" = { vmid = 111, ip = "192.168.9.11", mac = "bc:24:11:09:00:0b" }
-    "cp-2" = { vmid = 112, ip = "192.168.9.12", mac = "bc:24:11:09:00:0c" }
+    "cp-1" = { vmid = 111, ip = "192.168.9.11", mac = "bc:24:11:09:00:0b", egress_ip = "192.168.9.81" }
+    "cp-2" = { vmid = 112, ip = "192.168.9.12", mac = "bc:24:11:09:00:0c", egress_ip = "192.168.9.82" }
   }
 }
 
