@@ -1,14 +1,19 @@
 ---
 # yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/operator.victoriametrics.com/vmrule_v1beta1.json
-# The egress gateway's failure detector (spec #206, ADR-0025). Two alerts, two
-# questions — and the first one is the reason this app exists at all:
+# Direct egress's failure detector (spec #206, ADR-0025; per-node since
+# ADR-0032). Two alerts, two questions — and the first one is the reason this app
+# exists at all:
 #
 #   EgressCanaryNotDirect — "direct-egress traffic is coming out of the PROXY".
-#     ADR-0025 §1: if the gateway node (home-cp-0) dies, gated pods fall back to
-#     their node IP, stop matching mihomo's `SRC-IP-CIDR,192.168.9.80/32 → DIRECT`
-#     rule, and are transparently proxied. An announce then reports the VPS IP to
-#     the tracker. That is the design's ONLY silent-leak path, which is why the
-#     ADR calls the canary + alert non-optional rather than nice-to-have.
+#     A gated flow must leave from its own node's pool address
+#     (192.168.9.80 / .81 / .82, one per node). A node with no policy gating its
+#     pods — or a pod whose label stopped matching — masquerades to its node IP
+#     instead, stops matching the router's `sip(192.168.9.80/30) -> direct` rule,
+#     and is transparently proxied. An announce then reports the VPS IP to the
+#     tracker. That is the design's ONLY silent-leak path, which is why the ADR
+#     calls the canary + alert non-optional rather than nice-to-have. It fires
+#     per `instance`, so the message names the node that is leaking — with one
+#     policy per node the break is local, and so is the fix.
 #     Severity is `critical` — the one critical in the repo — because it is the
 #     difference between "a website is slow" and "a private tracker may ban the
 #     account". Alertmanager has no severity-based routing today (everything goes
@@ -46,9 +51,9 @@ spec:
           labels:
             severity: critical
           annotations:
-            summary: "direct egress is leaving through the proxy — the egress gateway is not in effect"
+            summary: "direct egress is leaving through the proxy — this node's pool address is not in effect"
             description: >-
-              The canary's exit IP ({{ with index $labels "instance" }}{{ . }}{{ end }}) no longer matches the home line's WAN address from the router's natmap JSON, so traffic labelled `home-ops.example.com/egress: direct` is being proxied instead of leaving from 192.168.9.80. Either the gateway node (home-cp-0) is down/not labelled (`home-ops.example.com/egress-gateway: "true"`), its 192.168.9.80 address is gone, or the CiliumEgressGatewayPolicy stopped matching. Check first: `kubectl get ciliumegressgatewaypolicy`, `kubectl get nodes -l home-ops.example.com/egress-gateway=true`, then the policy's status and `kubectl -n kube-system logs ds/cilium --tail=100 | grep -i egress`. While this fires, qBittorrent/hath announces may report the VPS IP — pausing the PT client is the safe move, and it is cheaper than a ban.
+              The canary's exit IP ({{ with index $labels "instance" }}{{ . }}{{ end }}) no longer matches the home line's WAN address from the router's natmap JSON, so traffic labelled `home-ops.example.com/egress: direct` is being proxied instead of leaving from this node's pool address (192.168.9.80 / .81 / .82, one per node since ADR-0032). The break is local to the node in `instance`: either that node has no `direct-egress-home-cp-N` policy gating it — `kubectl get ciliumegressgatewaypolicy` must list exactly three, one per hostname — or the pod's label stopped matching, or the node no longer owns its pool address (`talosctl get addresses`, the table is `egress_ip` in terraform/variables.tf). Check the policy's status and `kubectl -n kube-system logs ds/cilium --tail=100 | grep -i egress`. While this fires, qBittorrent/hath announces may report the VPS IP — pausing the PT client is the safe move, and it is cheaper than a ban.
 
         - alert: EgressCanaryBlind
           # 900s = 15 missed intervals: a router reboot or a WAN flap is a
@@ -61,4 +66,4 @@ spec:
           annotations:
             summary: "egress canary cannot observe the exit IP — directness is unverified"
             description: >-
-              No successful probe for over 15 intervals. Every echo host in ECHO_URLS failed, or the router's natmap JSON at NATMAP_URL is unreachable, or `egress_canary_exit_is_direct` is absent because the natmap baseline has never been read (the second case only blinds the comparison, not the exit-IP observation — check `egress_canary_exit_ip_info` and `egress_canary_direct_ip_info` separately). Nothing is known to be leaking; what is known is that a leak would not be detected. Run `kubectl -n egress-canary logs deploy/egress-canary --tail=20` — every failed fetch is logged with its URL.
+              No successful probe for over 15 intervals. Every echo host in ECHO_URLS failed, or the router's natmap JSON at NATMAP_URL is unreachable, or `egress_canary_exit_is_direct` is absent because the natmap baseline has never been read (the second case only blinds the comparison, not the exit-IP observation — check `egress_canary_exit_ip_info` and `egress_canary_direct_ip_info` separately). Nothing is known to be leaking; what is known is that a leak would not be detected. Run `kubectl -n egress-canary logs ds/egress-canary --tail=20` — every failed fetch is logged with its URL.
