@@ -95,6 +95,26 @@ Checks the invariants that today hold only by convention:
      reason; the guard is this check, not the path. The tombstone README's
      marker line is asserted verbatim, so a deleted or gutted tombstone fails
      here instead of leaving a frozen tree nobody explains
+ 17. Direct egress, node table <-> policy file (ADR-0032 D6): every Terraform
+     node with an `egress_ip` has exactly one CiliumEgressGatewayPolicy naming
+     that node's hostname with the same address, and every policy names a node
+     that still exists with that address. The first direction is the reason
+     this check exists: a node with no policy fails NOWHERE in the cluster —
+     its gated pods keep the label, match no policy, masquerade to their node
+     IP and are PROXIED, with only the canary as a witness (a quarter of an
+     hour late) — so it fails offline, in validate.sh, instead. The second
+     direction guards node retirement: an orphan policy's selectors match
+     nothing and complain about nothing, so a deleted node's policy must be
+     deleted in the same change (ADR-0032 trap 9). Also asserted, per D1/D2:
+     a policy's source and gateway selectors name the SAME hostname (two
+     fields, one meaning — split them and the gateway node does not own the
+     egressIP, so Cilium DROPS the traffic), no hostname carries two policies,
+     no address is claimed twice, and an EMPTY `egress_ip` is a finding too —
+     every node gets one pool address, and without it the node's gated pods
+     are silently proxied, not loudly unconfigured. Terraform's map keys
+     (`cp-0`) are normalized UP to full hostnames (`home-cp-0`) with
+     cluster_name's default, never the policy side down: a policy naming a
+     bare `cp-0` matches no Node in-cluster and must stay a finding
 
 Check 3 compares role names against the DB-side sets (pg-<stem>.yaml /
 role-password-<stem>.sops.yaml), never against app namespaces: role name and
@@ -1919,6 +1939,414 @@ else:
             f"{SUPERPOWERS_TOMBSTONE}: the tombstone's marker line is missing — it must read "
             f"verbatim {SUPERPOWERS_MARKER!r} (ADR-0028); a frozen tree with no explanation is read "
             f"as an active one",
+        )
+
+
+# --------------- 17. direct egress: Terraform node table <-> policy file
+# ADR-0032 D6. The address an `egress: direct` pod leaves from is a function of
+# its node: one pool address per node in terraform/variables.tf (`egress_ip`,
+# D2), one CiliumEgressGatewayPolicy per node in infrastructure/egress-gateway/.
+# Neither side can see the other — Terraform renders machine configs, the
+# policy file is plain YAML — and the failure this check exists for is SILENT
+# in the cluster: a node whose policy is missing raises no event anywhere, its
+# gated pods simply match no policy, masquerade to their node IP and are
+# PROXIED. Only the canary on that node ever says so, 15 minutes late, so the
+# missing-policy direction fails offline, here. The reverse direction guards
+# node RETIREMENT (ADR-0032 "what a future reader would otherwise break" 9): a
+# policy whose hostname left the node table matches nothing and complains
+# about nothing, so deleting a node without deleting its policy would
+# otherwise be invisible too.
+#
+# HOSTNAME NORMALIZATION, one way on purpose: Terraform's map keys are `cp-0`..
+# while the policies (and the Nodes themselves — main.tf renders
+# `name = "${var.cluster_name}-${each.key}"`) say `home-cp-0`. The keys are
+# normalized UP to full hostnames with cluster_name's own default, read from
+# the same file — never the policy side DOWN to bare keys, because a policy
+# naming a bare `cp-0` must stay a FINDING: its label would match no Node
+# in-cluster (the Node's hostname label is `home-cp-0`), which is the silent
+# direction again.
+#
+# The Terraform side is parsed with a small purpose-built reader over the HCL
+# map literal (variables.tf is HCL, and this file's stdlib+PyYAML posture has
+# no HCL parser). It fails LOUD on shape drift: a row it cannot read is a
+# finding, never a silently skipped node, and an unreadable table disables the
+# comparison rather than comparing against a phantom empty set.
+TF_VARIABLES = "terraform/variables.tf"
+EGRESS_POLICY_DIR = os.path.join("infrastructure", "egress-gateway")
+HOSTNAME_LABEL = "kubernetes.io/hostname"
+
+
+def _hcl_without_comments(text: str) -> str:
+    """HCL text with line (`#`, `//`) and block (`/* */`) comments removed.
+
+    A character walk, not a regex: a `#` or `//` inside a quoted value is DATA
+    (a URL fragment, a MAC), and the brace matcher below runs on the result, so
+    a comment containing a brace must not be allowed to unbalance it. Strings
+    are copied verbatim, with escapes skipped so `\"` cannot end one early.
+    """
+    out = []
+    i, n = 0, len(text)
+    while i < n:
+        c = text[i]
+        if c == '"':
+            j = i + 1
+            while j < n and text[j] != '"':
+                j += 2 if text[j] == "\\" else 1
+            out.append(text[i:] if j >= n else text[i : j + 1])
+            i = n if j >= n else j + 1
+        elif c == "#" or text.startswith("//", i):
+            j = text.find("\n", i)
+            i = n if j < 0 else j  # the newline itself stays
+        elif text.startswith("/*", i):
+            j = text.find("*/", i + 2)
+            i = n if j < 0 else j + 2
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out)
+
+
+def _hcl_block_end(text: str, open_idx: int) -> int:
+    """Index of the `}` closing the `{` at open_idx, or -1 when unbalanced.
+
+    Comments must already be stripped by the caller; quoted strings are
+    skipped so a brace inside a value can neither open nor close a block.
+    """
+    depth = 0
+    i, n = open_idx, len(text)
+    while i < n:
+        c = text[i]
+        if c == '"':
+            i += 1
+            while i < n and text[i] != '"':
+                i += 2 if text[i] == "\\" else 1
+        elif c == "{":
+            depth += 1
+        elif c == "}":
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return -1
+
+
+def _hcl_variable_body(text: str, name: str) -> str | None:
+    """Body of `variable "<name>" { ... }` in comment-stripped HCL text.
+
+    None when the variable is absent; "" when its braces do not balance. The
+    caller fails loud on both, with different words.
+    """
+    m = re.search(rf'variable\s+"{re.escape(name)}"\s*\{{', text)
+    if not m:
+        return None
+    end = _hcl_block_end(text, m.end() - 1)
+    return "" if end < 0 else text[m.end() : end]
+
+
+_HCL_ATTR_RE = re.compile(r"([A-Za-z_]\w*)\s*=\s*")
+
+
+def _hcl_attrs(body: str) -> dict[str, str] | None:
+    """`attr = value` pairs of a flat HCL object body, values kept RAW.
+
+    None on any shape this reader cannot attribute — a heredoc, or residue
+    left between attributes — so the caller reports shape drift instead of
+    guessing at a value it never read. There is no upfront gate on value
+    shape: a nested object is mis-captured as a bare literal (the bare scan
+    stops at the first `,`/`}`/newline it meets inside the braces) and is
+    rejected only downstream, when its orphaned closing brace turns up as
+    residue. Scalars (quoted strings and bare literals) are all the node
+    table uses, and widening the reader must be a deliberate act rather than
+    a silent fallback.
+    """
+    attrs: dict[str, str] = {}
+    pos = 0
+    while True:
+        while pos < len(body) and body[pos] in " \t\r\n,":
+            pos += 1
+        if pos >= len(body):
+            return attrs
+        m = _HCL_ATTR_RE.match(body, pos)
+        if not m:
+            return None
+        i = m.end()
+        if i < len(body) and body[i] == '"':
+            j = body.find('"', i + 1)
+            if j < 0:
+                return None
+            attrs[m.group(1)] = body[i : j + 1]
+            pos = j + 1
+        else:
+            j = i
+            while j < len(body) and body[j] not in ",}\n":
+                j += 1
+            attrs[m.group(1)] = body[i:j].strip()
+            pos = j
+
+
+_HCL_MAP_ROW_RE = re.compile(r'(?:"([^"]*)"|([A-Za-z_][-\w]*))\s*=\s*\{')
+
+_tf_text = _hcl_without_comments(read_text(os.path.join(REPO, TF_VARIABLES)))
+
+# The hostname prefix (see the normalization note above): cluster_name's own
+# default, so renaming the cluster fails HERE with a named finding rather than
+# making every policy look like an orphan.
+_cluster_body = _hcl_variable_body(_tf_text, "cluster_name")
+_cluster_prefix = None
+if _cluster_body is None:
+    fail(
+        "egress",
+        f"{TF_VARIABLES}: no `variable \"cluster_name\"` block — check 17 cannot turn node keys into hostnames",
+    )
+elif _cluster_body == "":
+    fail(
+        "egress",
+        f"{TF_VARIABLES}: `variable \"cluster_name\"` braces do not balance — check 17 cannot turn node keys into hostnames",
+    )
+else:
+    _cdef = (_hcl_attrs(_cluster_body) or {}).get("default")
+    if not (isinstance(_cdef, str) and len(_cdef) >= 2 and _cdef.startswith('"') and _cdef.endswith('"')):
+        fail(
+            "egress",
+            f"{TF_VARIABLES}: cluster_name's default is {_cdef!r}, not a quoted string — check 17 cannot "
+            f"turn node keys into hostnames",
+        )
+    else:
+        _cluster_prefix = _cdef[1:-1]
+        if not _cluster_prefix:
+            fail(
+                "egress",
+                f"{TF_VARIABLES}: cluster_name's default is empty — node hostnames would be keys with a "
+                f"bare `-` glued on, which no Node answers to",
+            )
+            _cluster_prefix = None
+
+# The node table: `"cp-0" = { vmid = ..., egress_ip = "..." }` rows. Consumed
+# left-to-right with balanced braces, so a nested object inside one row is that
+# row's shape drift (reported via _hcl_attrs) rather than a phantom row.
+_node_rows: dict[str, dict[str, str]] = {}
+_tf_readable = True
+_nodes_body = _hcl_variable_body(_tf_text, "nodes")
+if _nodes_body is None:
+    fail(
+        "egress",
+        f"{TF_VARIABLES}: no `variable \"nodes\"` block — the direct-pool node table itself is gone (ADR-0032 D2)",
+    )
+    _tf_readable = False
+elif _nodes_body == "":
+    fail(
+        "egress",
+        f"{TF_VARIABLES}: `variable \"nodes\"` braces do not balance — refusing to compare a half-read node table",
+    )
+    _tf_readable = False
+else:
+    _dm = re.search(r"default\s*=\s*\{", _nodes_body)
+    if not _dm:
+        fail(
+            "egress",
+            f"{TF_VARIABLES}: the nodes variable has no `default = {{ ... }}` map literal to read",
+        )
+        _tf_readable = False
+    else:
+        _dend = _hcl_block_end(_nodes_body, _dm.end() - 1)
+        if _dend < 0:
+            fail(
+                "egress",
+                f"{TF_VARIABLES}: the nodes default map's braces do not balance — refusing to compare a half-read table",
+            )
+            _tf_readable = False
+        else:
+            _dbody = _nodes_body[_dm.end() : _dend]
+            _pos = 0
+            while True:
+                while _pos < len(_dbody) and _dbody[_pos] in " \t\r\n,":
+                    _pos += 1
+                if _pos >= len(_dbody):
+                    break
+                _rm = _HCL_MAP_ROW_RE.match(_dbody, _pos)
+                if not _rm:
+                    fail(
+                        "egress",
+                        f"{TF_VARIABLES}: nodes default: unrecognized content where a `\"name\" = {{ ... }}` row "
+                        f"should be: {_dbody[_pos : _pos + 40]!r}… — fix the shape or teach check 17",
+                    )
+                    _tf_readable = False
+                    break
+                _key = _rm.group(1) or _rm.group(2)
+                _rend = _hcl_block_end(_dbody, _rm.end() - 1)
+                if _rend < 0:
+                    fail(
+                        "egress",
+                        f"{TF_VARIABLES}: nodes default: row {_key!r} braces do not balance — refusing to read past it",
+                    )
+                    _tf_readable = False
+                    break
+                _rattrs = _hcl_attrs(_dbody[_rm.end() : _rend])
+                if _rattrs is None:
+                    # The row is UNKNOWABLE, not policy-less: stop reading the
+                    # table here, like the sibling shape failures above — the
+                    # loop must not `continue` on an unmoved cursor (it would
+                    # rematch this row forever), and comparing against a table
+                    # with a hole in it would accuse the row's own (correct)
+                    # policy of orphanhood. Skipping it silently would be the
+                    # empty-set trap in miniature.
+                    fail(
+                        "egress",
+                        f"{TF_VARIABLES}: nodes default: row {_key!r} is not a flat `attr = value` object this "
+                        f"reader can parse — fix the shape or teach check 17",
+                    )
+                    _tf_readable = False
+                    break
+                _node_rows[_key] = _rattrs
+                _pos = _rend + 1
+            if not _node_rows:
+                fail(
+                    "egress",
+                    f"{TF_VARIABLES}: nodes default: ZERO node rows readable — refusing to compare against "
+                    f"what would look like an empty table",
+                )
+                _tf_readable = False
+
+# The policy side: every CiliumEgressGatewayPolicy document in the dedicated
+# build root (the whole directory is globbed, not just today's one file — the
+# dir is a plain root Flux autodetects, so a second policy file would apply
+# just as silently as a second document in this one).
+_pols_by_host: dict[str, list[tuple[str, str]]] = {}  # hostname -> [(policy name, egressIP)]
+_pols_by_ip: dict[str, list[str]] = {}  # egressIP -> [hostname]
+_policy_files = sorted(
+    glob.glob(os.path.join(REPO, EGRESS_POLICY_DIR, "*.yaml"))
+    + glob.glob(os.path.join(REPO, EGRESS_POLICY_DIR, "*.yml"))
+)
+if not _policy_files:
+    fail(
+        "egress",
+        f"{EGRESS_POLICY_DIR}/ holds no *.yaml or *.yml — the per-node direct-egress policies are gone "
+        f"(ADR-0032 D1)",
+    )
+for _pf in _policy_files:
+    _prel = os.path.relpath(_pf, REPO)
+    for _pi, _doc in enumerate(load(_pf), 1):
+        if not (isinstance(_doc, dict) and _doc.get("kind") == "CiliumEgressGatewayPolicy"):
+            continue  # the build root may carry other manifests; policies are this check's subject
+        _pname = ((_doc.get("metadata") or {}).get("name")) or f"document #{_pi}"
+        _spec = _doc.get("spec") or {}
+        _gw = _spec.get("egressGateway") or {}
+        _gw_host = ((_gw.get("nodeSelector") or {}).get("matchLabels") or {}).get(HOSTNAME_LABEL)
+        _ip = _gw.get("egressIP")
+        _src_hosts = [
+            ((((_s or {}).get("nodeSelector") or {}).get("matchLabels") or {}).get(HOSTNAME_LABEL))
+            for _s in (_spec.get("selectors") or [])
+        ]
+        # Shape first: a document missing its hostname or address cannot be
+        # judged on content, and must not be silently dropped from the
+        # comparison either — each unreadable piece is its own finding.
+        if not _src_hosts:
+            fail("egress", f"{_prel}: policy {_pname}: spec.selectors is empty — it gates nothing")
+        if any(_h is None for _h in _src_hosts):
+            fail(
+                "egress",
+                f"{_prel}: policy {_pname}: a selectors[].nodeSelector names no {HOSTNAME_LABEL} — check 17 "
+                f"cannot read which node it gates",
+            )
+        if not (isinstance(_gw_host, str) and _gw_host):
+            fail(
+                "egress",
+                f"{_prel}: policy {_pname}: egressGateway.nodeSelector names no {HOSTNAME_LABEL} — check 17 "
+                f"cannot read its gateway node",
+            )
+        if not (isinstance(_ip, str) and _ip):
+            fail(
+                "egress",
+                f"{_prel}: policy {_pname}: egressGateway.egressIP is missing or empty — an address-less "
+                f"policy SNATs to nothing",
+            )
+        # D1 / trap 2: the source and gateway selectors are two fields with one
+        # meaning, and the assertion is EQUALITY, not membership — exactly one
+        # distinct source hostname, and it the gateway's own. Split them and the
+        # gateway node does not own the egressIP, so Cilium DROPS the traffic
+        # (`No Egress IP configured`) — loud on the wire, but nothing offline
+        # ever compares the two fields. A second source hostname (cp-1's policy
+        # also gating cp-2's pods) is the same split wearing a list: the gateway
+        # does not own that node's address either, and the extra node's pods
+        # match this policy AS WELL AS their own — the two-policy endpoint
+        # match whose winner Cilium never defined.
+        _sane_src = sorted({_h for _h in _src_hosts if isinstance(_h, str) and _h})
+        if _sane_src and _gw_host and (len(_sane_src) != 1 or _sane_src[0] != _gw_host):
+            fail(
+                "egress",
+                f"{_prel}: policy {_pname}: gates pods on {_sane_src} but egresses through gateway node "
+                f"{_gw_host!r} — the selectors must name exactly ONE hostname, the gateway's own "
+                f"(ADR-0032 D1); the gateway node does not own the other nodes' egressIPs, so Cilium DROPS "
+                f"the traffic",
+            )
+        if (isinstance(_gw_host, str) and _gw_host) and (isinstance(_ip, str) and _ip):
+            _pols_by_host.setdefault(_gw_host, []).append((_pname, _ip))
+            _pols_by_ip.setdefault(_ip, []).append(_gw_host)
+
+for _host in sorted(_pols_by_host):
+    if len(_pols_by_host[_host]) > 1:
+        _names = [p for p, _ in _pols_by_host[_host]]
+        fail(
+            "egress",
+            f"{EGRESS_POLICY_DIR}: hostname {_host!r} is named by {len(_names)} policies ({_names}) — an "
+            f"endpoint would match two and Cilium's choice between them is undefined",
+        )
+for _ip in sorted(_pols_by_ip):
+    if len(_pols_by_ip[_ip]) > 1:
+        fail(
+            "egress",
+            f"{EGRESS_POLICY_DIR}: egressIP {_ip} is claimed by policies for {sorted(_pols_by_ip[_ip])} — one "
+            f"address, one node (ADR-0032 D2); two nodes announcing one address on this segment is an ARP fight",
+        )
+
+# The cross-check itself. Skipped (with a finding already emitted) when either
+# side could not be read: a comparison against a half-parsed table would accuse
+# correct policies of orphanhood.
+if _cluster_prefix and _tf_readable and _node_rows:
+    _table: dict[str, str] = {}  # full hostname -> egress_ip ("" when none)
+    for _key, _attrs in _node_rows.items():
+        # A missing egress_ip is the type's own default (`optional(string, "")`),
+        # so absent and `""` mean the same thing here: no pool address.
+        _raw = _attrs.get("egress_ip", '""')
+        if not (isinstance(_raw, str) and len(_raw) >= 2 and _raw.startswith('"') and _raw.endswith('"')):
+            fail(
+                "egress",
+                f"{TF_VARIABLES}: node {_key!r}: egress_ip is {_raw!r}, not a quoted string — check 17 cannot read it",
+            )
+            continue
+        _table[f"{_cluster_prefix}-{_key}"] = _raw[1:-1]
+    for _host in sorted(_table):
+        _tip = _table[_host]
+        if not _tip:
+            fail(
+                "egress",
+                f"{TF_VARIABLES}: node {_host} declares an EMPTY egress_ip — every node carries one pool address "
+                f"(ADR-0032 D2); add egress_ip or the node's gated pods are silently proxied",
+            )
+            continue
+        _mine = _pols_by_host.get(_host, [])
+        if not _mine:
+            fail(
+                "egress",
+                f"{TF_VARIABLES}: {_host} declares egress_ip {_tip} but no CiliumEgressGatewayPolicy in "
+                f"{EGRESS_POLICY_DIR}/ names {_host} — its gated pods match no policy, masquerade to their "
+                f"node IP and are PROXIED, and nothing in the cluster goes red (ADR-0032 D6); the canary "
+                f"would only say so a quarter of an hour late",
+            )
+        else:
+            for _pname, _pip in _mine:
+                if _pip != _tip:
+                    fail(
+                        "egress",
+                        f"egress mismatch for {_host}: the node table ({TF_VARIABLES}) says {_tip}, policy "
+                        f"{_pname} says {_pip} — one address, one node (ADR-0032 D2)",
+                    )
+    for _host in sorted(set(_pols_by_host) - set(_table)):
+        fail(
+            "egress",
+            f"{EGRESS_POLICY_DIR}: policy {_pols_by_host[_host][0][0]} names hostname {_host}, which is not in "
+            f"the node table ({TF_VARIABLES}) — the orphan's selectors match nothing and nothing in the "
+            f"cluster says so; delete a retired node's policy in the same change (ADR-0032, trap 9)",
         )
 
 

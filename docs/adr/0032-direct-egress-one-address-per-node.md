@@ -152,6 +152,10 @@ D5: it makes the leak automatic, and it makes the *silent* failure the designed 
 - **New**: two static aliases (`.81`, `.82`) in the node table; three policies in one file; lint check
   17; an "exit probe left nowhere" alert; one router rule change in the router repo; a drill that really
   stops `home-cp-0` to prove the surviving nodes do not notice.
+- **Landing order**: the policies presuppose the pool addresses already on the nodes' interfaces — router
+  pool rule first (honk-router-eval#2, already live), then `mise run tf-apply` (the addresses), then the
+  policies; a Flux apply that wins that race drops cp-1/cp-2's gated pods (`No Egress IP configured`)
+  until terraform lands, and rollback mirrors the order.
 - **Removed**: the `home-ops.example.com/egress-gateway` node label and its Terraform rendering; "the
   gateway node" as a term with a failure mode; the assumption that losing it degrades to proxied.
 - **A gated pod's address changes when it moves.** `.80` no longer follows qBittorrent between nodes.

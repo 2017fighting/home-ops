@@ -10,9 +10,12 @@
 # selectAllByDefault, so this CR is picked up from any namespace without a
 # monitoring-side change (spec #206 AC: "canary 的指标被现有抓取配置覆盖").
 #
-# Every DaemonSet pod is scraped: the gateway-node copy and the foreign-node copy
-# answer different halves of the question ("is the gateway up?" vs "is traffic
-# being steered to it?"), and the `instance` label keeps them apart.
+# Every DaemonSet pod is scraped, one per node — and the placement, not the
+# scrape topology, is the point: the canary runs one pod per node because only
+# a pod ON a node can say whether that node's gated traffic still leaves from
+# its pool address, and the `instance` label keeps the three answers apart.
+# One canary pod, wherever it ran, would leave the other two nodes' egress
+# unobserved.
 apiVersion: operator.victoriametrics.com/v1beta1
 kind: VMPodScrape
 metadata:

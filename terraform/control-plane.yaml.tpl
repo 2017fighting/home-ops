@@ -32,10 +32,11 @@ machine:
     # it across CP nodes via leader election (replaces kube-vip static pods).
     #
     # DHCP stays on: the node keeps the address the router leases it. The
-    # `addresses` block requested by a node (only the egress gateway has one)
-    # is ADDITIONAL — Talos networkd configures both. That is the whole reason
-    # the egress IP can live in the machine config instead of being a hand-added
-    # `ip addr add` that a rebuild erases (spec #206, ADR-0025).
+    # `addresses` block requested by a node — all three carry one since ADR-0032
+    # (its own direct-pool address, `.80`/`.81`/`.82`) — is ADDITIONAL: Talos
+    # networkd configures both. That is the whole reason the pool address can live
+    # in the machine config instead of being a hand-added `ip addr add` that a
+    # rebuild erases (ADR-0032 D2).
     interfaces:
       - interface: ens18
         dhcp: true

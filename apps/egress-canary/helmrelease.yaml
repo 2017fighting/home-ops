@@ -1,25 +1,24 @@
 ---
 # yaml-language-server: $schema=https://raw.githubusercontent.com/bjw-s-labs/helm-charts/main/charts/other/app-template/schemas/helmrelease-helm-v2.schema.json
-# egress-canary — the permanent signal that "direct egress really left from the
-# gateway address" (spec #206, ADR-0025 §"What a future reader would otherwise
-# break" 1). Resident, not a CronJob: the series must exist between probes, and
-# the alert is written against a gauge, not against a job's last exit code.
+# egress-canary — the permanent signal that "direct egress really is direct"
+# (spec #206, ADR-0025 §"What a future reader would otherwise break" 1).
+# Resident, not a CronJob: the series must exist between probes, and the alert is
+# written against a gauge, not against a job's last exit code.
 #
-# A DaemonSet, one pod per `proxy=true` node. Two things follow, and both are
-# load-bearing rather than decorative:
-#   · the pod on home-cp-1 (NOT the gateway node) proves Cilium steers a foreign
-#     node's pod through home-cp-0 — the cross-node half of the proof;
-#   · when home-cp-0 dies, ITS canary dies with it, and the surviving one is
-#     exactly the pod that can still see the leak.
+# A DaemonSet, one pod per node, and that shape is load-bearing rather than
+# decorative (ADR-0032): the exit a gated pod gets is a function of the node it
+# runs on — each node SNATs its own pods to its own pool address — so per-node
+# proof is the only kind that means anything. A canary confined to one machine
+# would say nothing about the other two, and a break confined to one node (its
+# policy missing, its address not on the interface) would be invisible.
 # A Deployment with 2 replicas would need podAntiAffinity to say the same thing,
 # and hand-rolled `affinity` is rejected by lint (scripts/lint.py check
 # `scheduling`) — a DaemonSet expresses the same intent as a chart primitive, so
-# no scheduling values are hand-rolled here at all. The DaemonSet
-# covers all three nodes — which is what proves cross-node steering (a canary that only
-# ever ran on the gateway node would prove nothing).
+# no scheduling values are hand-rolled here at all. The DaemonSet covers all
+# three nodes — one witness per pool address, each on the node that owns it.
 #
 # THE LABEL IS THE FEATURE. `home-ops.example.com/egress: direct` is what
-# CiliumEgressGatewayPolicy selects (infrastructure/cilium/egress-gateway-policy.yaml);
+# CiliumEgressGatewayPolicy selects (infrastructure/egress-gateway/);
 # with no label this app is an ordinary pod and the canary would report the
 # proxy's exit IP — which is precisely the failure it must not be able to hide.
 #

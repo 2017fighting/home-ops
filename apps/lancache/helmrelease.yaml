@@ -28,11 +28,12 @@
 # decides which names ever arrive.
 #
 # Egress on fetch-on-miss: the pod carries `home-ops.example.com/egress: direct`,
-# so CiliumEgressGatewayPolicy (infrastructure/egress-gateway/) sends its egress
-# through home-cp-0 and SNATs it to 192.168.9.80 — the address the router matches
-# to send traffic straight out (spec #206, ADR-0025). The label, not the node, is
-# what makes it direct: this pod can be scheduled anywhere (and since #199 it is)
-# and still egresses from the same address.
+# so CiliumEgressGatewayPolicy (infrastructure/egress-gateway/) SNATs its outbound
+# to the pool address of whichever node is running it — .80/.81/.82, one per node
+# (spec #206, ADR-0025; per-node since ADR-0032). The label, not the node, is what
+# makes it direct: this pod can be scheduled anywhere (and since #199 it is), and
+# the address follows it — which the router cannot tell apart from outside, since
+# all three pool addresses share the one PPPoE link.
 #
 # Scheduling: none of its own — the `proxy` Workload Profile places it, which means
 # any node. Runs as root to bind :80/:443 (PSA privileged on the namespace).
@@ -64,8 +65,9 @@ spec:
     defaultPodOptions:
       labels:
         # The egress-identity label (spec #206, ADR-0025). Without it, a
-        # fetch-on-miss would leave from whichever node happened to run the pod,
-        # i.e. from an address the router has no direct rule for.
+        # fetch-on-miss would leave from the node's own address, which is outside
+        # the direct pool — i.e. from an address the router has no direct rule for
+        # (ADR-0032).
         home-ops.example.com/egress: direct
     controllers:
       main:

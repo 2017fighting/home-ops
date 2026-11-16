@@ -1,6 +1,8 @@
 ---
 # CiliumEgressGatewayPolicy — the judge for "direct egress", moved from an
-# address list to a label (spec #206, ADR-0025; amends ADR-0024).
+# address list to a label (spec #206, ADR-0025). Since #261 there are THREE
+# documents, one per node (ADR-0032): the address a gated flow leaves from is a
+# function of where the pod runs, not of which machine was elected gateway.
 #
 # WHY ITS OWN BUILD ROOT, NOT infrastructure/cilium/. The CRD does not exist in
 # this cluster yet: `egressGateway.enabled` in the Cilium HelmRelease installs
@@ -9,61 +11,160 @@
 # sitting beside the HelmRelease that creates its CRD deadlocks: the policy
 # fails the dry-run, therefore the HelmRelease is never applied, therefore the
 # CRD never appears. A fresh bootstrap hits the same wall, so this is structure,
-# not a one-off. `deps: [cilium]` in the infra pivot orders it after the CNI; the CRD itself arrives a few seconds later
-# when helm-controller finishes the upgrade, and the row's retryInterval covers
-# that window.
+# not a one-off. `deps: [cilium]` in the infra pivot orders it after the CNI; the
+# CRD itself arrives a few seconds later when helm-controller finishes the
+# upgrade, and the row's retryInterval covers that window.
 #
-# A workload declares intent with `home-ops.example.com/egress: direct`. Cilium
-# then steers every flow from that pod's endpoint to home-cp-0, SNATs it to
-# 192.168.9.80, and home-cp-0 puts it on the wire. The router therefore sees ONE
-# source address for all direct traffic, and mihomo needs one rule
-# (`SRC-IP-CIDR,192.168.9.80/32 → DIRECT`) instead of a source-set × destination-set
-# pair that had to agree and was silently wrong for up to an hour after a new
-# tracker appeared.
+# THE MODEL: SOURCE NODE = GATEWAY NODE = THE POD'S OWN NODE. Each document below
+# names ONE hostname in both places — `selectors[].nodeSelector` (which pods it
+# gates) and `egressGateway.nodeSelector` (which node may SNAT them) — and gives
+# that same node one pool address. `home-cp-0` → 192.168.9.80, `home-cp-1` →
+# .81, `home-cp-2` → .82. There is no gateway role left to elect, re-point or
+# fail over, so losing a node costs exactly its own gated pods (they were on it)
+# and its own address (nothing else could have used it): no timer, no
+# reassignment, no window in which the surviving nodes wait for anything.
 #
-# WHY THE ADDRESS IS A NODE'S, NOT A SERVICE'S. 192.168.9.80 is a static address
-# on home-cp-0's ens18 (terraform/variables.tf `egress_ip`), outside both the
-# router's DHCP pool (.100+) and the Cilium LB pool (.64-.79 —
-# infrastructure/cilium/ippool.yaml). It is not a VIP and must not be given an
-# ownership row: Cilium's policy requires the address to exist ON THE GATEWAY
-# NODE's interface, and an address that LBIPAM hands to a Service would be
-# announced on whichever node wins the L2 election.
+# WHY `kubernetes.io/hostname` AND NOT A home-ops LABEL. ADR-0025 selected the
+# gateway with `home-ops.example.com/egress-gateway: "true"`, rendered by
+# Terraform into `machine.nodeLabels`. That label is gone (ADR-0032 D3): it is a
+# fact Kubernetes maintains rather than a word this repo has to keep rendering,
+# a rebuilt node cannot come back carrying the *wrong* gateway identity, and no
+# single label can be removed to resurrect the design's single point. Node
+# reconstruction is therefore a non-event for this file.
+#
+# THE ADDRESS ONLY EXISTS ON ITS OWN NODE. Each `.8x` is a static second address
+# on that node's `ens18`, declared in the Terraform node table (`egress_ip`,
+# ADR-0032 D2) — outside the router's DHCP pool (.100+), outside the Cilium LB
+# pool (.64-.79, infrastructure/cilium/ippool.yaml). Because of that, these are
+# node addresses and NOT VIPs: they get no ownership row anywhere, and an
+# address handed to a Service by LBIPAM would be announced on whichever node
+# wins the L2 election, which is the opposite of what Cilium needs here.
+# The physical fact is also the gate: Cilium requires the gateway node to own
+# its `egressIP`. Write the two selectors onto *different* machines (source
+# `cp-1`, gateway `cp-0`) and the traffic is DROPPED — `No Egress IP
+# configured` in Cilium's status, nothing on the wire — instead of quietly
+# leaving from the other node's address. That is ADR-0032 D5's whole point:
+# directness is never traded for connectivity, and a broken policy is an outage
+# an operator can see, not a leak that happens in the dark.
+#
+# THE POOL IS A ROUTER RULE, IN ANOTHER REPO. What makes a `.8x` source direct
+# is one line in the router's config (honk-router-eval, `config.honk.dae`):
+# `sip(192.168.9.80/30) -> direct`. One rule, one /30, four addresses (.80/.81/
+# .82 used, one spare), so a fourth node needs a Terraform `egress_ip` and one
+# document here — and no router change at all. An alias OUTSIDE .80-.83 is
+# proxied; widen the router rule and the pool in the same change or not at all.
 #
 # THE LABEL SELECTOR IS CLUSTER-WIDE on purpose — no namespaceSelector. Every
-# pod that says `egress: direct` today is doing so deliberately
-# (egress-canary now; lancache/hath/qbittorrent-private follow in #209-#211), and
-# a namespace list would have to be edited on every new participant, which is
-# the enumeration this design exists to delete. If an app ever needs the label
-# off a shared namespace, the answer is an app-template value, not a policy file.
+# pod that says `home-ops.example.com/egress: direct` today is doing so
+# deliberately (egress-canary, lancache, hath, qbittorrent-private), and a
+# namespace list would have to be edited on every new participant, which is the
+# enumeration this design exists to delete. If an app ever needs the label off a
+# shared namespace, the answer is an app-template value, not a policy file.
 #
-# TWO FAILURE DIRECTIONS, both accepted and both alerted (ADR-0025 §1):
-#   · home-cp-0 gone or its label removed → gated pods fall back to their node
-#     IP, stop matching the router's `.80` rule and are PROXIED. Silent at every
-#     layer except the canary (apps/egress-canary) — that is why it exists.
-#   · no node matches the selector → Cilium DROPS the traffic. Loud, and only
-#     the gated pods are affected.
-# The policy is production, not a convenience. `kubectl get cegp` and the
-# canary's `egress_canary_exit_is_direct` are the two things to look at.
+# TWO FAILURE DIRECTIONS, and only one of them is silent (ADR-0032 D6):
+#   · a node with no document here → its pods keep the label, match no policy,
+#     masquerade to their node IP and are PROXIED. Nothing in the cluster says
+#     so; the canary on that node (apps/egress-canary) is the only witness. This
+#     is the direction that must fail offline, which is why the lint pass
+#     cross-checks the Terraform node table against this file in both
+#     directions (every node with an `egress_ip` has a policy with that same
+#     address, and every policy names a hostname that still exists).
+#   · no node matches a document's gateway selector → Cilium DROPS the traffic
+#     for the pods that document gates. Loud, and only those pods are affected.
+# `kubectl get cegp` and the canary's `egress_canary_exit_is_direct` (per node)
+# are the two things to look at. Honest one-step rollback is `git revert` of
+# the #261+#260 pair (policies and terraform together): the old single
+# `direct-egress` document selected its gateway by the since-deleted
+# `egress-gateway` node label, so hand-restoring that document alone buys a
+# gateway-matches-nothing policy — a DROP wearing a rollback's clothes.
+#
+# ONE REPLACEMENT, NOT A TRANSITION. The single `direct-egress` policy this file
+# used to hold must be replaced by these three in ONE commit and ONE apply —
+# that is what the apply-time deletion of the old document is *for*. If both
+# shapes exist at once, an endpoint matches two policies and Cilium's choice
+# between them is undefined; that is not a state to run in even briefly, so do
+# not "create the three first and remove the old one later".
+#
+# ORDER OF LANDING, MIRRORED ON ROLLBACK. The three policies presuppose the
+# pool addresses already on the nodes' interfaces: if Flux applies this file
+# before `mise run tf-apply` has put .81/.82 on cp-1/cp-2, those nodes' gated
+# pods DROP (`No Egress IP configured`) until terraform lands. The landing
+# order is therefore: the router's pool rule (honk-router-eval#2, already
+# live) → `mise run tf-apply` (the addresses) → this file's policies. Rollback
+# mirrors that order — policies off before the addresses go — with the
+# label/policies half of the rollback already noted in #261.
+#
+# TARGETS. destinationCIDRs `0.0.0.0/0` means "everywhere outside the cluster".
+# Cilium excludes pod/Service/node internal addresses from SNAT itself, so a
+# gated pod's cluster-internal traffic keeps its real identity — which is also
+# what keeps Service routing (and the inbound natmap flow) working from inside
+# these pods. `hostNetwork` workloads are still never direct: the policy selects
+# Cilium endpoints, and a hostNetwork pod has none (ADR-0025's precondition,
+# untouched here) — such a pod leaves from its node IP and is proxied.
 #
 # apiVersion v2 is what Cilium 1.19's CRD serves (v2alpha1 exists as a
 # deprecated alias; do not copy the old docs snippet).
 apiVersion: cilium.io/v2
 kind: CiliumEgressGatewayPolicy
 metadata:
-  name: direct-egress
+  name: direct-egress-home-cp-0
 spec:
   selectors:
     - podSelector:
         matchLabels:
           home-ops.example.com/egress: direct
-  # Everywhere outside the cluster. Cilium excludes pod/Service/node internal
-  # addresses from SNAT itself, so cluster-internal traffic of a gated pod keeps
-  # its real identity — which is also what keeps Service routing (and the
-  # natmap flow) working from inside these pods.
+      # The source half of "the exit follows the pod": only pods ON THIS NODE
+      # are gated by this document — that is what keeps a second node from
+      # matching two policies at once.
+      nodeSelector:
+        matchLabels:
+          kubernetes.io/hostname: home-cp-0
+  destinationCIDRs:
+    - 0.0.0.0/0
+  egressGateway:
+    # Same hostname as `selectors[].nodeSelector` above. Two fields, one meaning
+    # (ADR-0032 "What a future reader would otherwise break" 2).
+    nodeSelector:
+      matchLabels:
+        kubernetes.io/hostname: home-cp-0
+    egressIP: 192.168.9.80
+---
+apiVersion: cilium.io/v2
+kind: CiliumEgressGatewayPolicy
+metadata:
+  name: direct-egress-home-cp-1
+spec:
+  selectors:
+    - podSelector:
+        matchLabels:
+          home-ops.example.com/egress: direct
+      nodeSelector:
+        matchLabels:
+          kubernetes.io/hostname: home-cp-1
   destinationCIDRs:
     - 0.0.0.0/0
   egressGateway:
     nodeSelector:
       matchLabels:
-        home-ops.example.com/egress-gateway: "true"
-    egressIP: 192.168.9.80
+        kubernetes.io/hostname: home-cp-1
+    egressIP: 192.168.9.81
+---
+apiVersion: cilium.io/v2
+kind: CiliumEgressGatewayPolicy
+metadata:
+  name: direct-egress-home-cp-2
+spec:
+  selectors:
+    - podSelector:
+        matchLabels:
+          home-ops.example.com/egress: direct
+      nodeSelector:
+        matchLabels:
+          kubernetes.io/hostname: home-cp-2
+  destinationCIDRs:
+    - 0.0.0.0/0
+  egressGateway:
+    nodeSelector:
+      matchLabels:
+        kubernetes.io/hostname: home-cp-2
+    egressIP: 192.168.9.82

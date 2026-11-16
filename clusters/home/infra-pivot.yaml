@@ -66,7 +66,9 @@ spec:
       wait: false
       deps:
         - name: infra-sources
-    # The one direct-egress judge (spec #206, ADR-0025). Separate build root
+    # The direct-egress judge — one policy per node since ADR-0032 (#261), each
+    # gating its own hostname and SNATing to that node's pool address. Separate
+    # build root
     # because the CiliumEgressGatewayPolicy CRD is installed BY the cilium
     # HelmRelease: in the same Kustomization the policy's dry-run would fail
     # before the release was ever applied. `cilium` is wait:false, so this row
