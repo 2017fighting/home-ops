@@ -30,7 +30,7 @@
 #   breaker — with in-memory fallbacks, so an outage degrades rather than fails.
 # Runs as the image's own non-root uid/gid 1000 (`node`). fsGroup 1000 +
 #   OnRootMismatch is what makes the freshly provisioned NFS-backed /app/data
-#   writable by that uid (truenas-csi honors fsGroup; same pair as javdb-rss).
+#   writable by that uid (truenas-csi honors fsGroup).
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:

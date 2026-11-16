@@ -20,8 +20,8 @@
 #     natmap JSON must not be mistaken for a leak (and must not be able to mask
 #     one either, which is why the leak rule requires a real observation).
 #
-# No `absent()` rule, following the app-local precedents (apps/javdb-rss,
-# apps/javdb-rss's VMRule): a missing series fires on every rollout of this app.
+# No `absent()` rule, following the app-local precedent (apps/oh-my-mdc's
+# VMRule): a missing series fires on every rollout of this app.
 # The blind rule covers the same ground honestly — `last_success` is 0 until the
 # first successful probe, so `time() - 0` would be true immediately; the
 # `> 0` guard makes a fresh pod quiet until it has probed once (it probes at

@@ -83,7 +83,7 @@ spec:
                   - ALL
             # Named port: VMPodScrape targets it BY NAME (vmpodscrape.yaml), and
             # a bare number there finds no target — silent, so it is called out
-            # in both files (javdb-rss/smtp-relay precedent).
+            # in both files (smtp-relay precedent).
             ports:
               - name: http
                 containerPort: 9113

@@ -5,7 +5,7 @@
 # owning three loops (poll / reconcile / sidefx) and a wizard for six
 # integrations.
 #
-# TWO SURFACES, deliberately different (the javdb-rss split):
+# TWO SURFACES, deliberately different:
 #   · humans   → https://mdc.example.com, `edge: gated` (App Registry row). The
 #                service ships NO authentication of its own (spec §8.4), and the
 #                page exposes every configured credential in masked form plus
@@ -141,7 +141,7 @@ spec:
               # MUST be declared and named: both probes and the VMPodScrape
               # target it BY NAME, and app-template does not derive container
               # ports from the Service — without it the scrape pool finds 0
-              # targets and says nothing (smtp-relay / javdb-rss gotcha).
+              # targets and says nothing (smtp-relay gotcha).
               - name: http
                 containerPort: 8080
                 protocol: TCP

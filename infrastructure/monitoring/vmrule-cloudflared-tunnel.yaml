@@ -80,7 +80,7 @@
 # apps/cloudflared/helmrelease.yaml, and a degraded-but-serving edge is not the
 # incident this ticket is about.
 #
-# Contrast with the rule that refuses absent() on purpose (apps/javdb-rss): that
+# Contrast with the rule that refuses absent() on purpose (apps/oh-my-mdc): that
 # subject redeploys with `Recreate`, so absence would page on its own restarts. Here
 # the connector being gone IS the incident, and the 5m window above is what pays for
 # the difference.

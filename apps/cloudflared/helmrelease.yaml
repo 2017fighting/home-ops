@@ -80,7 +80,7 @@ spec:
             # container port because a VMPodScrape targets a port by name and
             # app-template derives no container ports from the Service — without
             # this, `infrastructure/monitoring/cloudflared-vmpodscrape.yaml` finds
-            # 0 targets and says nothing (javdb-rss / smtp-relay precedent). The
+            # 0 targets and says nothing (smtp-relay precedent). The
             # number lives on this anchor so the probes below share it.
             ports:
               - name: metrics

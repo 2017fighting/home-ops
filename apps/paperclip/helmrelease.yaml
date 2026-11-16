@@ -89,7 +89,7 @@ spec:
       securityContext:
         # The image runs as `node` (uid/gid 1000); fsGroup + OnRootMismatch is what
         # makes the freshly provisioned NFS-backed /paperclip writable by that uid
-        # (truenas-csi honors fsGroup — same pair as omniroute/javdb-rss).
+        # (truenas-csi honors fsGroup — same pair as omniroute).
         runAsNonRoot: true
         runAsUser: 1000
         runAsGroup: 1000

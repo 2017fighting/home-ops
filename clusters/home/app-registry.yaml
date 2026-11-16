@@ -143,12 +143,6 @@ spec:
       deps:
         - name: edge
         - name: qbittorrent-private
-    - name: javdb-rss
-      path: apps/javdb-rss
-      edge: gated
-      deps:
-        - name: authelia # Edge SSO on the human surface — the feed consumer is in-cluster (javdb_rss ADR-0002)
-        - name: edge
     - name: karakeep
       path: apps/karakeep
       edge: native

@@ -13,7 +13,7 @@
 # container ports at all (its probes used a bare 8080), and app-template derives
 # none from the Service. Naming `metrics` there is what makes this file find 2
 # targets instead of 0 — silently, the failure mode the ticket warns about
-# (javdb-rss precedent).
+# (smtp-relay precedent).
 #
 # Series, confirmed against both live pods before this file was written:
 #   cloudflared_tunnel_server_locations                 gauge. One series per
