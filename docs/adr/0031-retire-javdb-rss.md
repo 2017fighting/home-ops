@@ -22,8 +22,8 @@ shapes this repo has learned to name:
 - one derived name on the edge: the row's `edge: gated` puts `javdb-rss.example.com` behind a
   Cloudflare Access application (`terraform/cloudflare/`, derived, never hand-written), a trust
   surface for a dead host;
-- a fork image tracked by the `ghcr.io/2017fighting/**` renovate rule, and a SOPS secret holding an
-  exported phone session (`JAVDB_TOKEN`) plus an M-Team API key.
+- an image from `2017fighting/javdb_rss` tracked by the `ghcr.io/2017fighting/**` renovate rule, and a
+  SOPS secret holding an exported phone session (`JAVDB_TOKEN`) plus an M-Team API key.
 
 ## The decision
 
@@ -52,8 +52,8 @@ Retire it end to end, and keep none of its state on any surface:
   exactly one object — and the gate that guards that root refuses to run a plan containing a delete,
   so the plan is inspected and applied by hand. A plan showing any other drift is a stop-and-look.
 - **Outside this repo**: the `ghcr.io/2017fighting/javdb-rss` images stay published (unreferenced
-  they cost nothing, and deleting published versions is irreversible); the fork
-  `2017fighting/javdb-rss` is archived, not deleted.
+  they cost nothing, and deleting published versions is irreversible); the source repository
+  `2017fighting/javdb_rss` is archived, not deleted.
 
 ## Alternatives rejected
 
