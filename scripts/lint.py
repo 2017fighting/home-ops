@@ -2049,11 +2049,15 @@ _HCL_ATTR_RE = re.compile(r"([A-Za-z_]\w*)\s*=\s*")
 def _hcl_attrs(body: str) -> dict[str, str] | None:
     """`attr = value` pairs of a flat HCL object body, values kept RAW.
 
-    None on any shape this reader does not understand — a nested object, a
-    heredoc, residue between attributes — so the caller reports shape drift
-    instead of guessing at a value it never read. Scalars only (quoted strings
-    and bare literals): that is all the node table uses, and widening the
-    reader must be a deliberate act rather than a silent fallback.
+    None on any shape this reader cannot attribute — a heredoc, or residue
+    left between attributes — so the caller reports shape drift instead of
+    guessing at a value it never read. There is no upfront gate on value
+    shape: a nested object is mis-captured as a bare literal (the bare scan
+    stops at the first `,`/`}`/newline it meets inside the braces) and is
+    rejected only downstream, when its orphaned closing brace turns up as
+    residue. Scalars (quoted strings and bare literals) are all the node
+    table uses, and widening the reader must be a deliberate act rather than
+    a silent fallback.
     """
     attrs: dict[str, str] = {}
     pos = 0
@@ -2179,15 +2183,20 @@ else:
                     break
                 _rattrs = _hcl_attrs(_dbody[_rm.end() : _rend])
                 if _rattrs is None:
-                    # The row is UNKNOWABLE, not policy-less: report it and let
-                    # the rows around it still compare. Skipping it silently
-                    # would be the empty-set trap in miniature.
+                    # The row is UNKNOWABLE, not policy-less: stop reading the
+                    # table here, like the sibling shape failures above — the
+                    # loop must not `continue` on an unmoved cursor (it would
+                    # rematch this row forever), and comparing against a table
+                    # with a hole in it would accuse the row's own (correct)
+                    # policy of orphanhood. Skipping it silently would be the
+                    # empty-set trap in miniature.
                     fail(
                         "egress",
                         f"{TF_VARIABLES}: nodes default: row {_key!r} is not a flat `attr = value` object this "
                         f"reader can parse — fix the shape or teach check 17",
                     )
-                    continue
+                    _tf_readable = False
+                    break
                 _node_rows[_key] = _rattrs
                 _pos = _rend + 1
             if not _node_rows:
@@ -2204,11 +2213,15 @@ else:
 # just as silently as a second document in this one).
 _pols_by_host: dict[str, list[tuple[str, str]]] = {}  # hostname -> [(policy name, egressIP)]
 _pols_by_ip: dict[str, list[str]] = {}  # egressIP -> [hostname]
-_policy_files = sorted(glob.glob(os.path.join(REPO, EGRESS_POLICY_DIR, "*.yaml")))
+_policy_files = sorted(
+    glob.glob(os.path.join(REPO, EGRESS_POLICY_DIR, "*.yaml"))
+    + glob.glob(os.path.join(REPO, EGRESS_POLICY_DIR, "*.yml"))
+)
 if not _policy_files:
     fail(
         "egress",
-        f"{EGRESS_POLICY_DIR}/ holds no *.yaml — the per-node direct-egress policies are gone (ADR-0032 D1)",
+        f"{EGRESS_POLICY_DIR}/ holds no *.yaml or *.yml — the per-node direct-egress policies are gone "
+        f"(ADR-0032 D1)",
     )
 for _pf in _policy_files:
     _prel = os.path.relpath(_pf, REPO)
@@ -2248,16 +2261,23 @@ for _pf in _policy_files:
                 f"policy SNATs to nothing",
             )
         # D1 / trap 2: the source and gateway selectors are two fields with one
-        # meaning. Split them and the gateway node does not own the egressIP, so
-        # Cilium DROPS the traffic (`No Egress IP configured`) — loud on the
-        # wire, but nothing offline ever compares the two fields.
+        # meaning, and the assertion is EQUALITY, not membership — exactly one
+        # distinct source hostname, and it the gateway's own. Split them and the
+        # gateway node does not own the egressIP, so Cilium DROPS the traffic
+        # (`No Egress IP configured`) — loud on the wire, but nothing offline
+        # ever compares the two fields. A second source hostname (cp-1's policy
+        # also gating cp-2's pods) is the same split wearing a list: the gateway
+        # does not own that node's address either, and the extra node's pods
+        # match this policy AS WELL AS their own — the two-policy endpoint
+        # match whose winner Cilium never defined.
         _sane_src = sorted({_h for _h in _src_hosts if isinstance(_h, str) and _h})
-        if _sane_src and _gw_host and _gw_host not in _sane_src:
+        if _sane_src and _gw_host and (len(_sane_src) != 1 or _sane_src[0] != _gw_host):
             fail(
                 "egress",
                 f"{_prel}: policy {_pname}: gates pods on {_sane_src} but egresses through gateway node "
-                f"{_gw_host!r} — the two selectors must name the SAME hostname (ADR-0032 D1); the gateway "
-                f"node does not own its egressIP, so Cilium DROPS the traffic",
+                f"{_gw_host!r} — the selectors must name exactly ONE hostname, the gateway's own "
+                f"(ADR-0032 D1); the gateway node does not own the other nodes' egressIPs, so Cilium DROPS "
+                f"the traffic",
             )
         if (isinstance(_gw_host, str) and _gw_host) and (isinstance(_ip, str) and _ip):
             _pols_by_host.setdefault(_gw_host, []).append((_pname, _ip))

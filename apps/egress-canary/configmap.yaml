@@ -49,9 +49,10 @@
 # `library/python:*-alpine` ships no CA bundle, and this probe has no business
 # needing one.
 #
-# Liveness is separate from correctness: a failed fetch bumps
-# `egress_canary_failures_total`, sets `egress_canary_exit_absent` (named in
-# minutes by VMRule EgressCanaryNoEgress) and lets
+# Liveness is separate from correctness: a probe CYCLE in which every echo
+# host fails (a single host failing while another answers changes nothing)
+# bumps `egress_canary_failures_total`, sets `egress_canary_exit_absent`
+# (named in minutes by VMRule EgressCanaryNoEgress) and lets
 # `egress_canary_last_success_timestamp_seconds` age (VMRule EgressCanaryBlind,
 # the 15-minute escalation), but it never restarts the pod — a restart would
 # erase the very evidence someone is looking for.

@@ -38,10 +38,15 @@
 #
 # During a sustained black hole NoEgress and Blind are BOTH true, on purpose:
 # NoEgress names the cause within minutes, Blind is the 15-minute escalation
-# ("and the instrument has now been silent for a quarter of an hour"), and
-# NotDirect cannot join them — it requires a real observation, and a dropped
-# probe never produces one. The three messages stay legible together: leak /
-# no exit / cannot see.
+# ("and the instrument has now been silent for a quarter of an hour"). NotDirect
+# cannot START on a black hole (it requires a real observation, and a dropped
+# probe produces none), but it can STAY: after a leak that then becomes a black
+# hole, `exit_is_direct` is frozen at 0 and NotDirect keeps firing alongside
+# NoEgress with contradictory pausing guidance — in that combination the current
+# state is NoEgress's (nothing leaves, so nothing announces from the VPS IP),
+# and a follow-up may add `and on(instance) egress_canary_exit_absent == 0` to
+# NotDirect to retire it once the probe goes silent. The three messages stay
+# legible together: leak / no exit / cannot see.
 #
 # No `absent()` rule, following the app-local precedent (apps/oh-my-mdc's
 # VMRule): a missing series fires on every rollout of this app.
