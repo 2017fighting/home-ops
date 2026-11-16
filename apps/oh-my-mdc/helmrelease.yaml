@@ -116,7 +116,7 @@ spec:
           app:
             image:
               repository: ghcr.io/2017fighting/oh-my-mdc
-              tag: "0.3.1" # release v0.3.1 — 收口 #44：backfill 装配进 main（scan 503 修复）+ 渲染对账代评存量缺面（待补齐对 0.3.0 前入库可见）
+              tag: "0.4.0" # release v0.4.0 — Web 深色模式：color-scheme + light-dark() 双主题、三态切换与两套对比度门禁（ADR-0013）
               pullPolicy: IfNotPresent
             securityContext: # restricted PodSecurity
               allowPrivilegeEscalation: false
