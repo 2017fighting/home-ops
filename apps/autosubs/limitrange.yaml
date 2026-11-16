@@ -1,0 +1,34 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/limitrange-v1.json
+# Guard for the receiver-created GPU Jobs (ADR-0004): receiver.py builds the
+# transcribe container with ONLY nvidia.com/gpu requests/limits — no memory — so
+# every Job pod was BestEffort (oom_score_adj 1000, invisible to the scheduler's
+# memory math): first victim whenever cp-1 gets tight. 2026-11-15: three Jobs
+# (MIDA-636/MIDV-898/MIDA-857) were SIGKILLed by Talos runtime.OOMController —
+# exit 137, cgroups under kubepods/besteffort — while an identical one 2h later
+# (DLDSS-114) succeeded; the difference was node drift, not the workload (peak
+# working set measured ~2.6 GiB in vmsingle, node MemAvailable bottomed at
+# 1.4/14.3 GiB). Also covers the k8tz init container the webhook injects with
+# no resources of its own.
+#
+# What the defaults buy, per container that declares nothing:
+# - defaultRequest 256Mi → pod becomes Burstable and COUNTS in the node's
+#   requests (cp-1 sits ~83% requested; a full node then refuses the Job with a
+#   Pending you can read, instead of accepting it and letting the kernel OOM).
+# - default limit 4Gi → an overrun dies inside its own cgroup (container
+#   OOMKilled, ~2.6 GiB measured peak leaves headroom) instead of as a
+#   node-level OOM that takes shots at etcd/apiserver as collateral.
+# Deliberately NOT a receiver.py change: this protects every container the
+# namespace admits, now and later, without an image rebuild.
+apiVersion: v1
+kind: LimitRange
+metadata:
+  name: autosubs-defaults
+  namespace: autosubs
+spec:
+  limits:
+    - type: Container
+      defaultRequest:
+        memory: 256Mi
+      default:
+        memory: 4Gi
