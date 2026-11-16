@@ -48,7 +48,7 @@ spec:
             image:
               # Same version as the main container (see comment there).
               repository: gitea/gitea
-              tag: "28.3.0"
+              tag: "28.4.0"
               pullPolicy: IfNotPresent
             env:
               - name: GITEA__database__PASSWD
@@ -80,7 +80,7 @@ spec:
               # digest pin for stable releases (only latest-only upstreams get
               # pinned, see 8a894f2). Nightly digest PRs (e.g. #26) became
               # obsolete with this switch.
-              tag: "28.3.0"
+              tag: "28.4.0"
               pullPolicy: IfNotPresent
             resources:
               requests:
