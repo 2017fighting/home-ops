@@ -32,6 +32,15 @@
 # line. Losing a whole node is not that shape: its gated pods lose egress
 # entirely, which is a different signal and a different rule (#263).
 #
+# `egress_canary_exit_absent` is that rule's fact (#263, ADR-0032 D5/D7): 1
+# when the last cycle fetched NO exit IP at all — every echo host failed — 0
+# after any successful fetch, direct or not. It exists because a DROP freezes
+# `exit_is_direct` at its last value (likely 1), so the 2026-11-16 black hole
+# looked exactly like health to the old gauge: "cannot leave at all" is a fact
+# in its own right, not a frozen verdict. The natmap side is deliberately not
+# part of it — a dead router blinds the COMPARISON while the exit stays
+# observable, so absence is an echo-side fact alone.
+#
 # THE ECHO HOSTS ARE US-HOSTED ON PURPOSE. A China-hosted echo (ipw.cn and
 # friends) would be matched by the router's China-direct rule even for a node-IP
 # source, and the canary would report "direct" while the pool was dead — a canary
@@ -40,9 +49,11 @@
 # `library/python:*-alpine` ships no CA bundle, and this probe has no business
 # needing one.
 #
-# Liveness is separate from correctness: a failed fetch only bumps
-# `egress_canary_failures_total` and lets `egress_canary_last_success_timestamp_seconds`
-# age (VMRule EgressCanaryBlind), it never restarts the pod — a restart would
+# Liveness is separate from correctness: a failed fetch bumps
+# `egress_canary_failures_total`, sets `egress_canary_exit_absent` (named in
+# minutes by VMRule EgressCanaryNoEgress) and lets
+# `egress_canary_last_success_timestamp_seconds` age (VMRule EgressCanaryBlind,
+# the 15-minute escalation), but it never restarts the pod — a restart would
 # erase the very evidence someone is looking for.
 apiVersion: v1
 kind: ConfigMap
@@ -87,6 +98,7 @@ data:
         "observed": None,     # exit IP as the internet echo saw it
         "direct": None,       # direct-path WAN IP (natmap baseline)
         "is_direct": None,    # 1/0, None while either side is unknown
+        "exit_absent": None,  # 1/0, None until the first cycle completes
         "checks": 0,
         "failures": 0,
         "last_success": 0.0,
@@ -132,7 +144,9 @@ data:
             _state["checks"] += 1
             if observed is None:
                 _state["failures"] += 1
+                _state["exit_absent"] = 1
                 return
+            _state["exit_absent"] = 0
             _state["last_success"] = time.time()
             _state["observed"] = observed
             if direct:
@@ -156,6 +170,12 @@ data:
         ]
         if s["is_direct"] is not None:
             lines.append(f"egress_canary_exit_is_direct {s['is_direct']}")
+        lines += [
+            "# HELP egress_canary_exit_absent 1 when the last cycle fetched no exit IP at all",
+            "# TYPE egress_canary_exit_absent gauge",
+        ]
+        if s["exit_absent"] is not None:
+            lines.append(f"egress_canary_exit_absent {s['exit_absent']}")
         lines += [
             "# HELP egress_canary_exit_ip_info Exit IP as an internet echo saw it",
             "# TYPE egress_canary_exit_ip_info gauge",
