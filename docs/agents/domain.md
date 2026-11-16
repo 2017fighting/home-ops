@@ -37,7 +37,7 @@ file.
 
 There is no application code here — manifests are the product. An "implementation" you're looking for is a directory under `apps/` or `infrastructure/`, and the decision that shaped it is usually an ADR.
 
-The tree is k8s-only again: the registry's non-k8s declaration directory left with #226 (ADR-0026), and `scripts/tn-api.py` — the TrueNAS middleware client that remains, the retired appliance app's lever through the removal window — is a script, not a build root; it leaves with #228.
+The tree is k8s-only again: the registry's non-k8s declaration directory left with #226 (ADR-0026), and `scripts/tn-api.py` — the TrueNAS middleware client that was the retired appliance app's lever through the removal window — left with that app in #228.
 
 ## Use the glossary's vocabulary
 

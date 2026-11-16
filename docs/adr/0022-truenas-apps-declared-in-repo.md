@@ -10,7 +10,8 @@ tickets #177–#182.
 > was never measured — the app, its declaration directory, the admission rewrite and the mirror
 > vocabulary all went with it. What survives here is the shape, not the subject: the lesson that an
 > appliance app living outside git has no version signal (ADR-0017's lesson, one layer out), and the
-> middleware-API facts in "The decision" that `scripts/tn-api.py` still embodies until #228. Prompted by the same instinct as ADR-0017 — *the pin is the only version signal
+> middleware-API facts in "The decision" that `scripts/tn-api.py` embodied until #228 deleted it with the
+> appliance app. Prompted by the same instinct as ADR-0017 — *the pin is the only version signal
 we have, and nothing was watching it* — one layer further out, at the appliance.
 
 ## The problem

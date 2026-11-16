@@ -93,12 +93,13 @@ assertion: the literal `harbor.example.com` and the path `truenas/zot` may not a
 `infrastructure/`, `clusters/`, `terraform/`, `renovate.json5` or `.mise/`. `docs/` is exempt (ADRs and
 the `docs/superpowers/` record must keep saying it), and `scripts/` is exempt until C5 closes — see D6.
 Today's gate would have let a *partial* de-mirroring pass green, which is the one failure mode this change
-can realistically produce; the assertion is tightened to a repo-wide ban as C5's last commit.
+can realistically produce; the assertion is tightened to a repo-wide ban as C5's last commit. **Superseded at
+C5 — the gate was deleted with its subject, not tightened** (Addendum).
 
 **D5 — `scripts/tn-api.py` outlives the change.** It is the rollback lever (C4 stops the appliance app
 instead of deleting it, and `start` is what makes that a real lever) and the only clean path to delete the
 app and the `nova/data/cache/zot` dataset later. It, its vendored zot schema and its contract test are
-deleted in C5, not C3.
+deleted in C5, not C3 — done, #228.
 
 **D6 — The appliance removal is a dated follow-up, 14 days after C4** (the C5 step below).
 Stopped-but-present is a deliberate divergence between git and the appliance, recorded in the
@@ -248,6 +249,43 @@ One change, four commits in one PR, ordered by how reversible each one is; C5 is
   ran, and ADR-0029 (2026-11-13) reused both PATs as the cluster's node-level registry credential — so they
   are rotated (mint, apply, revoke the old one), never simply revoked, and C5 keeps only the
   appliance-and-dataset half.
+
+### Addendum — C5 executed 2026-11-16, eleven days early, because its window was already over
+
+C5 was dated fourteen days after C4 stopped the app (2026-11-13), because `tn-api.py start` made the
+retirement revertible for that fortnight. It was not. Enumerating the appliance's applications — C5's first
+step — found `app.query` returning **no applications at all** and `app.config zot` answering `[ENOENT] App
+zot does not exist`: the app C4 stopped had since been deleted, so the one lever the window existed for
+could not be pulled. Waiting the remaining eleven days would have protected nothing, and would have left a
+**plaintext copy of a live credential** on the NAS meanwhile — `/mnt/nova/important/app/zot/config/`
+still held `config.json` and `credentials.json`, the latter carrying the same ghcr and Docker Hub pairs as
+`terraform/registry-credentials.sops.yaml` (sha256 equal on all four values), which ADR-0029 had meanwhile
+put on every node's pull path. C5 ran 2026-11-16, the appliance steps completing the same day (their
+listing and the freed bytes are in #228, the work queue; this ADR records the decision and the reason it
+stopped waiting).
+
+- **Inventory** — `app.query` → `[]`: the appliance runs no applications, so the retired one was not merely
+  the only app of interest, it is gone; nothing else on the box is app-managed.
+- **Appliance** — deleted `/mnt/nova/important/app/zot/` (config plus the plaintext credentials above),
+  `/mnt/nova/data/cache/zot/` (the retired registry's blob store) and `/mnt/nova/data/cache/harbor/` (the
+  predecessor harbor's leftovers, which C5's text did not name — the same retirement, one generation back).
+  `nova/data/cache` itself was left alone: it is a dataset shared with ~30 unrelated cache directories, so
+  C5's "cache dataset" turned out to be a directory inside it, not a dataset.
+- **Revocation** — not done, per the supersession recorded in C5 above.
+- **Client** — `scripts/tn-api.py`, its vendored zot schema, its contract test, its frozen declaration
+  fixture and the `tn-apply`/`tn-audit` mise tasks are deleted, together with validate.sh's call to that
+  contract test. The offline pass is green without them; the audit family's own contracts
+  (`scripts/tests/test_audits.py`) are untouched.
+- **ns-audit** — `OK — 57 live namespaces, all accounted for (50 declared, 2 allow-listed, kube-* ignored)`;
+  the retired stack left no namespace behind.
+
+**D4 is superseded here, not satisfied.** With `tn-api.py` deleted, the two literals survived only in
+documentation and in the gate's own definition. A one-time `git grep` over every tracked file found them in
+`docs/` (history, exempt by D4 itself), in `CONTEXT.md`'s glossary entry — now rewritten — and in `lint.py`'s
+own copy of them. What was left to guard against was a copy-pasted ADR-0026 snippet reaching a new manifest,
+and the price of guarding it permanently was an exemption list plus a checker that may not spell the string it
+checks for. The gate goes with its subject; the decision and its reasoning stay here, and the check number
+is retired rather than reused, because documentation refers to it by number.
 
 ## Accepted consequences
 

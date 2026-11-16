@@ -1813,67 +1813,6 @@ for _f in manifest_files():
                             f"declare (declared: {sorted(_declared)})",
                         )
 
-# ------------------------------------------------------- 15. retired registry
-# The tombstone (ADR-0026 D4, #225): the LAN registry is retired, images are
-# written with their upstream names, and nothing rewrites them — this is the
-# assertion that would have caught a PARTIAL de-mirroring, the one failure
-# mode that change could realistically produce and the one no render/schema
-# pass can see (a harbor.example.com image field is a perfectly valid name).
-#
-# Two properties, both load-bearing:
-#   - TRACKED files only (`git grep` searches the index's files, never
-#     untracked or ignored ones). A working-tree walk would pass in CI and
-#     fail on the operator's machine, where terraform/tfplan (ignored) and
-#     terraform/terraform.tfstate.stale-* (untracked) still name the registry
-#     many times.
-#   - Scope expressed IN the selector (pathspecs below), never as a filter
-#     applied after the fact: docs/ (ADRs and the superpowers record keep
-#     naming it — history), scripts/ (tn-api.py legitimately holds the
-#     hostname until #228) and truenas/ (the declaration dir, deleted by
-#     #226) are exempt by omission. #228's tightening to a repo-wide ban is
-#     then an edit to this surface list, not a regex nobody re-reads.
-#
-# terraform/ is scanned WHOLE, cloudflare root included: it is a separate
-# Terraform root with its own state (ADR-0020), but the tombstone is a content
-# gate over this repository, and the edge root carries zero retired references
-# today — verified before the selector was fixed.
-TOMBSTONE_LITERALS = ("harbor.example.com", "truenas/zot")
-TOMBSTONE_SURFACES = ("apps/", "infrastructure/", "clusters/", "terraform/", "renovate.json5", ".mise/")
-
-_ls = subprocess.run(
-    ["git", "-C", REPO, "ls-files", "--", *TOMBSTONE_SURFACES],
-    capture_output=True,
-    text=True,
-)
-if _ls.returncode != 0:
-    die("git ls-files (tombstone)", _ls.stderr.strip() or f"git exited {_ls.returncode}")
-if not _ls.stdout.strip():
-    # A selector that matches nothing is a failure, not a pass: the tombstone
-    # would scan zero files and pass everything (validate.sh's ResourceSet
-    # selector convention — its comment there is this check's precedent).
-    fail(
-        "tombstone",
-        f"selector matched ZERO tracked files under {TOMBSTONE_SURFACES} — the surface list "
-        f"broke (paths moved?), and a tombstone that scans nothing asserts nothing",
-    )
-else:
-    _grep = subprocess.run(
-        ["git", "-C", REPO, "grep", "-n", "-I", *[f"-e{lit}" for lit in TOMBSTONE_LITERALS], "--", *TOMBSTONE_SURFACES],
-        capture_output=True,
-        text=True,
-    )
-    if _grep.returncode not in (0, 1):
-        die("git grep (tombstone)", _grep.stderr.strip() or f"git exited {_grep.returncode}")
-    for _hit in _grep.stdout.splitlines():
-        _path, _sep, _rest = _hit.partition(":")
-        _lineno, _sep2, _text = _rest.partition(":")
-        _lit = next((lit for lit in TOMBSTONE_LITERALS if lit in _text), "?")
-        fail(
-            "tombstone",
-            f"{_path}:{_lineno}: `{_lit}` is the retired registry (#220, ADR-0026 D4) — "
-            f"write the upstream name instead; the registry's history belongs in docs/",
-        )
-
 # --------------------------------------------------- 16. retired superpowers
 # The tombstone (ADR-0028, #234): docs/superpowers/ is where the design docs a
 # tool this repo no longer uses were written, and it must not grow. Kept IN
@@ -1891,8 +1830,9 @@ else:
 #
 # The tombstone's marker line is asserted verbatim (its first prose line), so a
 # deleted or gutted README fails here rather than leaving a frozen tree nobody
-# explains — the same reasoning as check 15's "a tombstone that scans nothing
-# asserts nothing".
+# explains — a tombstone that scans nothing asserts nothing. (The check numbered
+# 15 was the retired-registry tombstone; it left with that subject's last
+# artefact in #228, ADR-0026. The number is not reused: docs reference it.)
 SUPERPOWERS_DIR = "docs/superpowers"
 SUPERPOWERS_TOMBSTONE = f"{SUPERPOWERS_DIR}/README.md"
 SUPERPOWERS_MARKER = (

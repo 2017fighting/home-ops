@@ -65,17 +65,6 @@ mise run pv-audit
 mise run verify-images --dry-run
 mise run verify-images --talos v1.14.5 --k8s v1.35.10
 
-# The retired registry's appliance app, through the removal window (ADR-0026 C4/C5): the
-# declaration is gone from git since #226, the app is stopped at #227 and deleted — with the
-# dataset and the upstream PATs — at #228. Until then the tasks and `scripts/tn-api.py` stay:
-# `tn-apply`/`tn-audit` now refuse (exit 2, named error — their subject, the declaration, no
-# longer exists; the full rollback is `git revert` plus `tn-api.py start`), while the client's
-# `stop`/`start` verbs are the window's real levers (`mise run tn-stop` arrives with #227). Not in
-# validate.sh — they need the appliance; what validate.sh runs instead is the audit's offline CLI
-# contract test, which reads a frozen copy of the deleted declaration as its fixture.
-mise run tn-apply
-mise run tn-audit
-
 # Local fixes for the paperclip ⇄ @paperclipai/plugin-kubernetes pair (ADR-0021 Addendum 3):
 # the sandbox plugin needs a native-sync root the server never sets (#13864) and its
 # "0.0.0.0/0" egress policy does not cover cluster destinations. Neither is expressible

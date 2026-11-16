@@ -154,45 +154,6 @@ run = "uv run --script scripts/spegel-verify.py"
 description = "Contract tests for the cluster-side audits (offline)"
 run = "uv run --script scripts/tests/test_audits.py"
 
-[tasks.tn-apply]
-# Apply the zot registry's declaration to the TrueNAS appliance (#177).
-# The registry is not a Kubernetes object, so Flux cannot own it — and while it ran, the cluster
-# pulled every image THROUGH it, so moving it into the cluster would have been circular. The
-# middleware API is the only supported channel, and `scripts/tn-api.py` is that channel: this
-# task is the one way the declaration is meant to land. Idempotent by content (it reads the live
-# files back and compares before writing), so running it twice is a no-op, and it refuses
-# outright while the app is still a catalog install — that transition is #181. Since the
-# declaration was deleted with the registry (ADR-0026 C3, #226), the task refuses (exit 2,
-# named error) until #228 deletes it with the client; the appliance levers that remain are
-# `tn-api.py start`/`stop`.
-#
-# Why not in validate.sh: like the audits, it needs the appliance. Spec #183 has the reasoning;
-# the ADR that records it arrives with the documentation ticket (#182).
-description = "Apply the zot registry declaration to TrueNAS (#177)"
-run = "uv run --script scripts/tn-api.py apply"
-
-[tasks.tn-audit]
-# Was the read-only half of tn-apply (#180): it diffed the live zot app against the declaration
-# across the three things that drift on this appliance, and each had cost the registry before —
-# the COMPOSE (which image, which mounts, which environment the app is actually running — a
-# catalog install's "1.4.7" was really v2.1.23, #168), the CERTIFICATE BINDING (a re-created cert
-# object moves the file the config names, and zot serves the old one until it expires — the day it
-# did, every node lost its only image source, while the registry ran; ADR-0026), and the GC/RETENTION
-# settings (a toggle switched by hand during an outage is exactly what #175 was, and nothing
-# noticed). Since the declaration was deleted with the registry (ADR-0026 C3, #226), the task
-# refuses (exit 2, named error) until #228 deletes it with the client; the appliance levers that
-# remain in the 14-day window are `tn-api.py start`/`stop`.
-#
-# Why not in validate.sh: it needs the appliance, and that pass stays offline by design (spec
-# #183); its CLI contract is what validate.sh runs instead (scripts/tests/test_truenas_audit.py).
-#
-# Exit contract, the audit family's: 0 clean (stdout is one OK line and nothing else), 1 drift
-# found (one finding per line on stderr, each naming its field or object, stdout empty), 2 could
-# not look — missing tool, unreachable appliance, unreadable response, or (now) no declaration
-# left to diff against. A missing live file was drift (1), not "could not look".
-description = "Refuse (exit 2): the zot declaration was deleted with the registry (ADR-0026 C3, #226); deleted with the client in #228"
-run = "uv run --script scripts/tn-api.py audit"
-
 [tasks.verify-images]
 # Pre-upgrade image verification (#166; read-only since the registry retired —
 # #223, ADR-0026 D3): the kube-*/kubelet set for EVERY k8s minor step between the
