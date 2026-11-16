@@ -30,6 +30,8 @@ metadata:
 data:
   configuration.yml: |
     ---
+    default_redirection_url: 'https://home.example.com'
+    theme: 'auto'
     server:
       address: 'tcp4://0.0.0.0:9091'
       # CLIENT IP — THERE IS NO KEY TO SET HERE. v4.39 has no trusted-proxy option at
