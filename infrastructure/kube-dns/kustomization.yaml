@@ -24,13 +24,16 @@
 #             the bootstrap one, atomically flipping the selector. Verify:
 #             kubernetes.default.svc from any pod, kube-dns-verify direct,
 #             canaries green.
-#   stage 3 — re-arm the flip: `git revert 40d57d3` restores the
-#             KubeCoreDNSConfig (enabled:false) document to the machine-config
-#             template (held back on purpose — on main it would fire on ANY
-#             tf-apply, before stage 2). Push, then tf-apply: Talos purges the
-#             bootstrap coredns objects; observe and record WHAT the purge
-#             deletes (#272 acceptance). Rollback path: unlist the Service here
-#             and revert the re-arm (in that order).
+#   stage 3 — BLOCKED on the machine-config doc-format migration (its
+#             ticket): the KubeCoreDNSConfig patch needs talos provider
+#             ≥0.12 (0.11's decoder rejects the kind), but 0.12 generates
+#             the base config in the NEW split-document format, which
+#             conflicts with this repo's legacy v1alpha1 patches seven ways
+#             (install/network/kubePrism/apiServer/proxy/flannel). Attempted
+#             and rolled back 2026-11-17: apply rejected, zero live change.
+#             Until then the bootstrap coredns Deployment idles beside the
+#             repo stack; the flip's armed version is not in any branch —
+#             it is the diff in the migration ticket.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:

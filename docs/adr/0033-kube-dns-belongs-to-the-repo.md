@@ -93,3 +93,29 @@ semantics with all-cluster DNS as the stake. D2 is the explicit refusal of this 
   (Cilium, the edge, kube-dns) now has a declarative owner in git.
 - The 2026-11-17 outage's root cause becomes un-reproducible in its original form: an image
   reference that only ever existed in live state can no longer exist without a Flux badge behind it.
+
+## Implementation record (2026-11-17, partial)
+
+Stages 1 and 2 landed and are verified live; stage 3 is blocked on a machine-config format
+migration and carries its own ticket.
+
+1. **Stage 1** merged clean: the official coredns chart (1.50.8, OCI) deployed `kube-dns` 2/2,
+  idle — the chart's Service is named `kube-dns-verify` precisely so it cannot shadow `kube-dns`,
+  and its pods' labels (`k8s-app=coredns`) don't match the live selector (`k8s-app=kube-dns`).
+  Two brief corrections to this ADR's assumptions, discovered in implementation: the chart has
+  no `service.create=false` (renaming is the mechanism), and `cluster.coredns.disabled` is not a
+  Talos 1.14 field — the spelling is a standalone `KubeCoreDNSConfig` document.
+2. **Stage 2** landed as one line wiring the repo-owned Service manifest: Flux SSA-applied it
+  over the bootstrap object and the selector flipped atomically — `kubernetes.default.svc`
+  resolved before and after from the same pods' perspective, ClusterIP 10.96.0.10 never moved,
+  endpoints moved to the new pods, all three egress canaries stayed `is_direct=1` (they resolve
+  their echo hosts every cycle — a live proof the new stack answers).
+3. **Stage 3 blocked**: the flip needs talos provider ≥0.12 (0.11's patch decoder rejects
+  `KubeCoreDNSConfig`), but 0.12 generates the base machine config in Talos 1.14's
+  split-document format, which conflicts with this repo's legacy v1alpha1 patches seven ways
+  (install, allowScheduling, network, kubePrism, apiServer, proxy, flannel) — nodes rejected
+  the apply with zero live change. The patches must migrate to the document format first; the
+  migration ticket owns the flip, the purge observation this ADR's D5 asks for, and a note that
+  Renovate must not bump the talos provider past 0.11 until then. **Residual risk while open**:
+  a future Talos upgrade re-runs the bootstrap SSA against the `kube-dns` Service Talos still
+  holds in inventory and may re-assert the old selector; recovery is one Flux reconcile.
