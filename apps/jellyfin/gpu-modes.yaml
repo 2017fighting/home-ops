@@ -12,6 +12,10 @@
 #       helmrelease.yaml. It does not exist until something writes it, and its
 #       absence is a valid state: the release then runs the CPU form.
 #
+# The singular one must NEVER be declared in this repo: app dirs are plain build
+# roots (Flux applies every *.yaml in them), so a manifest for it would make Flux
+# own an object the CronJob rewrites — two writers, and Flux prunes the loser.
+#
 # The GPU pin lives ONLY here. It cannot live in helmrelease.yaml's inline
 # `spec.values`: valuesFrom refs merge first and inline values merge LAST and
 # cannot be overridden or deleted, so a limit written inline would follow the app
