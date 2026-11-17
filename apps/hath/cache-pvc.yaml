@@ -3,6 +3,16 @@
 # PVC for hath cache. CSI (truenas-nfs-retain) dynamically provisions the PV.
 # Data was pre-copied by the user from /mnt/nova/data/cache/hath/ to the old
 # dataset path; rename the TrueNAS dataset to match the new PV UUID.
+#
+# Sized 544 Gi, not 512: the H@H cache limit (nlimit_bytes, 512 GB decimal) is a
+# client setting, and hath-rust's cleaner never deletes files newer than the
+# per-range cutoff (~1 day young) — so steady state sits at limit + roughly a
+# day of intake (~534 GB used, 2026-11 measured). At 512 Gi that left only
+# ~2.8% free and KubePersistentVolumeFillingUp (<3%) fired permanently
+# (2026-11-17). +32 Gi puts free at ~8-9%, keeping the stock rule quiet while
+# still guarding a real runaway (cleaner wedged / limit raised). If the H@H
+# limit is ever raised, grow this PVC with it (~6% headroom over the limit).
+# NFS expansion is online — no pod restart.
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
@@ -13,5 +23,5 @@ spec:
     - ReadWriteOnce
   resources:
     requests:
-      storage: 512Gi
+      storage: 544Gi
   storageClassName: truenas-nfs-retain
