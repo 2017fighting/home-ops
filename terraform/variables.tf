@@ -95,26 +95,44 @@ variable "vm_cpu" {
 }
 variable "vm_memory" {
   type = map(number)
-  # Per-node MiB. cp-2 is sized for the media workload it historically carried
-  # (qbt + qbt-private ~10.6k torrents + hath, pinned there by the retired
-  # `no-proxy` profile — the workload floats since #199/#217). 2026-07-18: pinned
-  # to the live
-  # PVE allocation (cp-0/cp-1 = 15 GB, cp-2 = 8 GB) — the operator-confirmed
-  # desired sizing. This supersedes the earlier 8/20/10 right-sizing targets,
-  # which were never applied to PVE; the live values are the source of truth so
-  # `terraform apply` no longer drifts on memory (only the disk read-throttle
-  # change in main.tf remains).
-  # 62 GB PVE host: truenas ~26 + 15 + 15 + 8 = 64 GB → oversubscribed by 2 GB,
-  # acceptable with typical PVE mem overcommit.
+  # Per-node MiB — 12 GiB on all three, symmetric on purpose (#275). cp-2's old
+  # 8 GB was sized for the media workload it once carried alone; since #199/#217
+  # nothing pins pods to a node, and since ADR-0032 egress follows the pod's own
+  # node rather than a gateway node, no node deserves a different memory budget
+  # than its peers. cp-0/cp-1 drop 15 → 12 GiB to pay for cp-2's raise, which is
+  # about rescheduling headroom (#175: cp-0/cp-2 sat at 81% memory requests and
+  # could not absorb cp-1's evicted pods), not about new workloads.
+  #
+  # Host arithmetic (62.6 GiB physical; invariant: host MemAvailable ≥ 4 GiB).
+  # Pre-#275 commits 62 GiB to VMs (truenas 18 + haos 2 + dev-arch 4 + 15 + 15
+  # + 8) — physically oversubscribed, propped up by page cache: MemAvailable
+  # reads ~5.6G only because actual VM usage (~50G) sits well below the 62G
+  # allocation. After #275: truenas 16 (PVE-side trim — not in git, a manual
+  # operator step backfilled in #275) + haos 2 + dev-arch 4 + 3 × 12 = 58 GiB
+  # committed → 4.6 GiB physically uncommitted for the host itself and the
+  # invariant. ORDER MATTERS: raising cp-2 to 12 before the truenas trim lands
+  # commits 60 GiB of 62.6 and breaks the invariant — do both in one window.
   default = {
-    "cp-0" = 15360
-    "cp-1" = 15360
-    "cp-2" = 8192
+    "cp-0" = 12288
+    "cp-1" = 12288
+    "cp-2" = 12288
   }
 }
 variable "vm_disk_size" {
   type    = number
   default = 50 # GB; 3x50 fits local ~184GB
+}
+# scsi0 read throttle (MB/s) — PVE mbps_rd via QEMU's throttle group. A FAIRNESS
+# GUARDRAIL, not a performance target and not a recovery means: it exists so one
+# VM's reads cannot eat the shared NVMe behind the dir-backed `local` storage
+# while sibling VMs need it (#175 proved the cp-1 hard-freeze unrelated to this
+# cap — the runaway read stream merely pinned at it; the fix was the block layer
+# in main.tf, not this number). Write is left uncapped; one value for all three
+# CP nodes via the shared disk block. 500 (#275) keeps the guardrail well above
+# anything the nodes read in normal operation while still capping a runaway.
+variable "vm_disk_read_mbps" {
+  type    = number
+  default = 500
 }
 variable "install_disk" {
   type    = string
