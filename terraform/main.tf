@@ -182,18 +182,45 @@ locals {
   # the same id serves :v1.14.5). Applied AFTER cp_configs so machine.install.image
   # wins the strategic merge — on a fresh install the node boots this schematic
   # directly, so no separate `talosctl upgrade` is needed.
+  # Talos 1.14 DOCUMENT format (ADR-0034, #274): the legacy `machine.install` /
+  # `machine.kernel.modules` / `machine.nodeLabels` paths collide with the
+  # documents the provider now generates, so each becomes its own document.
+  # Same-kind documents merge, and patches later in `config_patches` win on
+  # scalars — which is how this schematic override beats the base one.
   nvidia_patch = <<-EOT
-machine:
-  install:
-    image: factory.talos.dev/installer/4ba64c429e0aa252d716a668cf66b056b6ee3805f0ee0d7258a3a71e81df8e50:${var.talos_version}
-  kernel:
-    modules:
-      - name: nvidia
-      - name: nvidia_uvm
-      - name: nvidia_modeset
-      - name: nvidia_drm
-  nodeLabels:
-    gpu: "true"
+apiVersion: v1alpha1
+kind: UnattendedInstallConfig
+installer:
+  image: factory.talos.dev/installer/4ba64c429e0aa252d716a668cf66b056b6ee3805f0ee0d7258a3a71e81df8e50:${var.talos_version}
+# Repeated on purpose: a SECOND document of the same kind overrides the first
+# rather than field-merging into it (observed: leaving this out dropped
+# provisioning.diskSelector and `talosctl validate` refused the config), so this
+# override carries the block it shares with the base patch.
+provisioning:
+  diskSelector:
+    match: disk.dev_path == "${var.install_disk}"
+  wipe: false
+---
+apiVersion: v1alpha1
+kind: KernelModuleConfig
+name: nvidia
+---
+apiVersion: v1alpha1
+kind: KernelModuleConfig
+name: nvidia_uvm
+---
+apiVersion: v1alpha1
+kind: KernelModuleConfig
+name: nvidia_modeset
+---
+apiVersion: v1alpha1
+kind: KernelModuleConfig
+name: nvidia_drm
+---
+apiVersion: v1alpha1
+kind: KubeNodeConfig
+labels:
+  gpu: "true"
 EOT
 }
 
