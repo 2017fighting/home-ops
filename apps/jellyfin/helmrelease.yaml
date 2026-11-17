@@ -13,7 +13,10 @@
 # own files as 1000:1500 anyway. GPU (NVENC) via gpu-operator CDI on the
 # nvidia.com/gpu limit,
 # same as emby/immich; no NVIDIA_* env (CDI injects the full device incl. the
-# video/encode libs). /cache is added for JELLYFIN_CACHE_DIR (transcode/cache
+# video/encode libs). That limit is no longer written below: it arrives through
+# spec.valuesFrom from the runtime ConfigMap jellyfin-gpu-mode, so the app can be
+# switched to a no-GPU form while cp-1 is away — see gpu-modes.yaml in this dir
+# and spec.valuesFrom's comment. /cache is added for JELLYFIN_CACHE_DIR (transcode/cache
 # kept off /config). Fresh /config on cutover: the plugin requires an empty DB +
 # empty config (its entrypoint seeds the DB on first boot), so the prior
 # linuxserver SQLite state is discarded. /fonts is the libass fallback-font dir
@@ -35,6 +38,21 @@ spec:
     kind: OCIRepository
     name: app-template
     namespace: flux-system
+  # GPU-form seam (#285 decisions 5/7, #287): the app's two value forms live in
+  # gpu-modes.yaml (git) and one of them is copied into this ConfigMap at runtime
+  # by the gpu-mode CronJob. Merge order is why the GPU pin had to leave the
+  # inline `values:` below: valuesFrom refs merge first, inline values merge LAST
+  # and cannot be overridden or deleted, so `nvidia.com/gpu` written inline would
+  # survive into the CPU form and pin the app back to cp-1 (fact 3 in #285).
+  # `optional: true` is load-bearing, not defensive: nothing has written this
+  # ConfigMap yet, and "absent" has to mean CPU form instead of an error. A ref
+  # in the HelmRelease's own namespace (`jellyfin`); the mode ConfigMap must be
+  # written there too, or every reconcile fails on it being not found.
+  valuesFrom:
+    - kind: ConfigMap
+      name: jellyfin-gpu-mode
+      valuesKey: values.yaml
+      optional: true
   values:
     defaultPodOptions:
       securityContext:
@@ -45,6 +63,14 @@ spec:
         annotations:
           reloader.stakater.com/auto: "true"
         type: deployment
+        # Both forms mount the same RWO NFS PVCs (config/cache/fonts/media), so a
+        # form switch must delete before it creates — never two pods at once, not
+        # even briefly (no Multi-Attach, no stuck rollout). app-template already
+        # defaults a deployment to Recreate (chart 5.3.0, common library
+        # lib/deployment/_valuesToObject.tpl: `default "Recreate"`), so this line
+        # costs nothing today and is what keeps the seam correct if that default
+        # ever flips or the chart is swapped.
+        strategy: Recreate
         containers:
           app:
             image:
@@ -67,7 +93,10 @@ spec:
               requests:
                 memory: 1Gi # reserve less for scheduling; limit stays 5Gi for transcoding bursts
               limits:
-                nvidia.com/gpu: 1 # NVENC on the Tesla P4; time-sliced x4 by gpu-operator
+                # nvidia.com/gpu is deliberately NOT here — it now lives in
+                # gpu-modes.yaml's gpu.yaml (the only place in the repo for this
+                # app) and reaches the release through spec.valuesFrom above.
+                # Putting it back inline silently disables the CPU form.
                 memory: 5Gi
             probes:
               liveness:
