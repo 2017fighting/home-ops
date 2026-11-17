@@ -123,6 +123,26 @@ run = "uv run --script scripts/va-audit.py"
 description = "Report PersistentVolumeClaims nothing accounts for (#85)"
 run = "uv run --script scripts/pvc-audit.py"
 
+[tasks.image-audit]
+# Report Running pods whose image references — containers, initContainers and
+# ephemeralContainers alike — point into the retired LAN registry (#267). The
+# git face of the retirement was guarded by the tombstone lint (its record is in
+# scripts/lint.py's docstring, check 15); the 2026-11-17 drill proved the retired
+# host survived in the three places no git scan can see: images injected at
+# admission (k8tz's webhook bootstrap), templates of releases Helm had not
+# re-rendered since the flip, and bootstrap-owned objects (kube-dns, #269). Those
+# exist only in the cluster, so this reads the cluster — deliberately.
+#
+# initContainers first: that is where the k8tz injection lands, and the reason a
+# spec.containers-only walk reported the #267 inventory as clean.
+#
+# NOT in validate.sh, same posture as ns-audit/pv-audit/va-audit/pvc-audit: that
+# pass is offline by design and a live cluster is exactly what this needs. Its
+# CLI contract (exit codes, which stream carries what) is pinned offline in
+# scripts/tests/test_audits.py, which validate.sh does run.
+description = "Report Running pods still referencing the retired registry (#267)"
+run = "uv run --script scripts/image-audit.py"
+
 [tasks.spegel-verify]
 # Assert that peer image distribution is wired up on every node (#239) — the audit family's
 # node-side sibling, and the last step of `mise run tf-apply`.

@@ -1,0 +1,108 @@
+{
+  "apiVersion": "v1",
+  "kind": "List",
+  "items": [
+    {
+      "apiVersion": "v1",
+      "kind": "Pod",
+      "metadata": {
+        "name": "authelia-57d8968996-cg8kq",
+        "namespace": "authelia"
+      },
+      "spec": {
+        "initContainers": [
+          {
+            "name": "k8tz",
+            "image": "quay.io/k8tz/k8tz:0.22.0"
+          }
+        ],
+        "containers": [
+          {
+            "name": "main",
+            "image": "authelia/authelia:4.39.28"
+          }
+        ]
+      },
+      "status": {
+        "phase": "Running"
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "Pod",
+      "metadata": {
+        "name": "metrics-server-98d57c6c-r2qb9",
+        "namespace": "metrics-server"
+      },
+      "spec": {
+        "initContainers": [
+          {
+            "name": "k8tz",
+            "image": "harbor.example.com:8443/quay/k8tz/k8tz:0.21.0"
+          }
+        ],
+        "containers": [
+          {
+            "name": "metrics-server",
+            "image": "harbor.example.com:8443/k8s/metrics-server/metrics-server:v0.9.0"
+          }
+        ]
+      },
+      "status": {
+        "phase": "Running"
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "Pod",
+      "metadata": {
+        "name": "truenas-csi-node-dxg6m",
+        "namespace": "truenas-csi"
+      },
+      "spec": {
+        "containers": [
+          {
+            "name": "csi-node",
+            "image": "harbor.example.com:8443/ghcr/truenas/truenas-csi:v1.4.0"
+          },
+          {
+            "name": "csi-node-driver-registrar",
+            "image": "harbor.example.com:8443/k8s/sig-storage/csi-node-driver-registrar:v2.18.0"
+          },
+          {
+            "name": "liveness-probe",
+            "image": "harbor.example.com:8443/k8s/sig-storage/livenessprobe:v2.20.0"
+          }
+        ]
+      },
+      "status": {
+        "phase": "Running"
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "Pod",
+      "metadata": {
+        "name": "vaultwarden-648b64bd95-p2lhg",
+        "namespace": "vaultwarden"
+      },
+      "spec": {
+        "initContainers": [
+          {
+            "name": "k8tz",
+            "image": "harbor.example.com:8443/quay/k8tz/k8tz:0.21.0"
+          }
+        ],
+        "containers": [
+          {
+            "name": "app",
+            "image": "harbor.example.com:8443/dockerio/vaultwarden/server:1.37.5"
+          }
+        ]
+      },
+      "status": {
+        "phase": "Succeeded"
+      }
+    }
+  ]
+}
