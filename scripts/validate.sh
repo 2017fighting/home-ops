@@ -346,6 +346,17 @@ if ! uv run --quiet --script scripts/tests/test_pve_freeze_watchdog.py; then
     fails=$((fails + 1))
 fi
 
+# The GPU availability verdict's contracts (#285/#286), against a stubbed apiserver —
+# same offline posture, in this pass for the same reason. Decision 1 is ONE sentence
+# with four conjuncts and each fails differently (a freeze keeps allocatable at 4, a
+# dead device keeps the plugin reporting healthy), so the judgement is worth pinning
+# as pure logic over recorded node/canary shapes; the CLI surface (0/1/2, the single
+# OK line, a blind run that publishes no verdict AND writes nothing) is fully
+# observable without a cluster.
+if ! uv run --quiet --script scripts/tests/test_gpu_mode.py; then
+    fails=$((fails + 1))
+fi
+
 # The namespace guardrail's own contracts, beside the audits' and the watchdog's for
 # the same reason: the codes and the single OK line are its interface.
 if ! uv run --quiet --script scripts/tests/test_render_namespace_check.py; then
