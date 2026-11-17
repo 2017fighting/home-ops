@@ -143,6 +143,23 @@ already operating the VM.
    reboot is safe for cp-1's GPU (only a *hard* reset drops the P4 off the bus, [docs/gpu.md](gpu.md)).
    A reboot costs ~40 s; a wedged kubelet costs another freeze-shaped incident.
 
+### Trap: anything on `truenas-iscsi-retain` after a TrueNAS restart
+
+Measured 2026-11-17, executing #275's window (the TrueNAS VM was restarted for its 18 → 16 GiB trim).
+Stopping TrueNAS drops every iSCSI session; when it comes back the **existing** kubelet mounts on
+that storage were left **read-only**, and the pods never recovered on their own:
+
+- `vmsingle` / `vlsingle` panicked with `FATAL: cannot create lock file … read-only file system`
+  (a CrashLoopBackOff, not a hang — easy to mistake for a broken volume);
+- the CNPG primary and two app pods went the same way;
+- `mise run va-audit` came back **clean**: the VolumeAttachments were healthy, so nothing pointed
+  at the real cause.
+
+Fix: delete the affected pods (`kubectl -n <ns> delete pod <p>` / `-l <selector>`) so the mounts are
+established fresh — they came back inside a minute. `truenas-nfs-retain` volumes were not affected.
+So a window that restarts TrueNAS also needs a pod sweep of every iSCSI-backed workload; expect
+`vmsingle`/`vlsingle`/`pg-cluster` in the casualty list.
+
 ## Operator checklist (backfill — PVE host, not in git)
 
 Target state this document assumes; executed on the host, recorded here when done. Items 1–3 are
