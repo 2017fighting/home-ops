@@ -21,8 +21,9 @@ spec:
   chart:
     spec:
       chart: k8tz
-      # 0.21.0 = latest on k8tz.github.io (2026-10-21, tzdata 2026e).
-      # The dead mirror served 0.19.0, so this is a two-version bump.
+      # 0.22.0 = latest on k8tz.github.io (2026-10-31, tzdata 2026f). The
+      # dead mirror served 0.19.0; 0.21.0 was the first post-mirror bump
+      # (#236), 0.22.0 the second.
       version: "0.22.0"
       sourceRef:
         kind: HelmRepository
@@ -33,6 +34,19 @@ spec:
   upgrade:
     crds: CreateReplace
   values:
+    # The injection source, written down (#267): the chart feeds this one value
+    # to BOTH the controller container and the webhook's --bootstrap-image — the
+    # ref every k8tz init container it injects carries. Unpinned, it is only the
+    # chart default, which no lint can see, and the release that last rendered
+    # before the registry retired (ADR-0026) kept injecting the retired host into
+    # every new pod until it was re-rendered. Pinned to exactly what chart 0.22.0
+    # itself serves (repository default quay.io/k8tz/k8tz, tag defaulting to its
+    # appVersion 0.22.0), so this changes nothing Helm renders — it puts the ref
+    # in git, where the retired-registry tombstone semantics (ADR-0026 D4) cover
+    # it forever. Renovate's helm-values manager keeps the tag current.
+    image:
+      repository: quay.io/k8tz/k8tz
+      tag: "0.22.0"
     timezone: Asia/Shanghai
     cronJobTimeZone: true
     resources:

@@ -24,6 +24,7 @@ kubectl get volumeattachment -o json
 kubectl get ns -o json
 kubectl get nodes -o json
 kubectl -n spegel get daemonset -o json
+kubectl get pods -A -o json
 ```
 
 The last two were added with `spegel-verify.py` (#239), which is also the one member that reads
@@ -88,6 +89,27 @@ per-object. It is also internally consistent on purpose: every `volumeattachment
   `/etc/cri/conf.d/hosts/_default/hosts.toml` on the nodes, which `scripts/tests/talosctl-stub.py`
   expresses by simply not having the fixture — the shape the real `talosctl read` produces for a
   file Talos has pruned (ADR-0027 addendum 3).
+- `pods.json` (4) — **trimmed** to `metadata.{name,namespace}`, `status.phase` and
+  `spec.{initContainers,containers}[].{name,image}`, the whole of image-audit.py's read
+  surface (#267); the untrimmed capture is several KB of probes, env and volumes per pod.
+  A **subset chosen for the shapes, not the count**: a Running pod with the injected
+  k8tz init container *and* a retired app image (`metrics-server`, the #267 headline),
+  a Running multi-container hit with no init container at all (`truenas-csi-node`, the
+  DaemonSet leg), a post-wash Running pod whose k8tz init is already upstream
+  (`authelia`, the clean shape the wash converges to), and one **Succeeded** pod still
+  carrying retired refs (`vaultwarden`'s pre-wash replica) — the phase guard, kept
+  deliberately so the clean case proves a terminated pod is not a finding rather than
+  assuming it. No live pod carried `ephemeralContainers` at capture time, so that leg
+  is derived in the tests (`with_ephemeral`), like the namespace audit's invented kinds.
+
+  The one coupling to know about: this capture predates the #267 live wash, so it is
+  the family's only fixture whose **finding case is the capture verbatim** — the clean
+  case rewrites the retired refs to the upstreams the mirror stood in for
+  (`upstreamed()` in the test file, the same edit the wash applies per controller).
+  After the wash completes and `mise run image-audit` reads green, a re-capture of the
+  same four pods would invert that (capture = clean), and either way a re-capture must
+  keep one terminated pod with retired refs or the phase-guard test loses its subject
+  (it asserts the precondition, so it will say so rather than silently pass).
 
 ## Constructed inputs, as opposed to captures
 
