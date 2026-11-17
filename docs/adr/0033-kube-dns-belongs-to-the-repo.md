@@ -110,12 +110,31 @@ migration and carries its own ticket.
   resolved before and after from the same pods' perspective, ClusterIP 10.96.0.10 never moved,
   endpoints moved to the new pods, all three egress canaries stayed `is_direct=1` (they resolve
   their echo hosts every cycle — a live proof the new stack answers).
-3. **Stage 3 blocked**: the flip needs talos provider ≥0.12 (0.11's patch decoder rejects
-  `KubeCoreDNSConfig`), but 0.12 generates the base machine config in Talos 1.14's
-  split-document format, which conflicts with this repo's legacy v1alpha1 patches seven ways
-  (install, allowScheduling, network, kubePrism, apiServer, proxy, flannel) — nodes rejected
-  the apply with zero live change. The patches must migrate to the document format first; the
-  migration ticket owns the flip, the purge observation this ADR's D5 asks for, and a note that
-  Renovate must not bump the talos provider past 0.11 until then. **Residual risk while open**:
-  a future Talos upgrade re-runs the bootstrap SSA against the `kube-dns` Service Talos still
-  holds in inventory and may re-assert the old selector; recovery is one Flux reconcile.
+3. **Stage 3 needed the machine-config migration first, and that was its own ticket** (#274):
+  the flip requires talos provider ≥0.12 (0.11's patch decoder rejects `KubeCoreDNSConfig`),
+  and 0.12 generates the base in Talos 1.14's split-document format, which collided with the
+  repo's legacy v1alpha1 patches seven ways. The migration landed with field-by-field
+  equivalence against the live config for all three nodes (zero diffs, all three renders
+  passing `talosctl validate --mode metal`), then the flip went in as its own apply.
+4. **The purge is asynchronous and partial — measured, not assumed.** After the flip the
+  bootstrap objects were still there; minutes later Talos's inventory prune removed
+  `deployment/coredns` and `clusterrolebinding/system:coredns`, leaving `configmap/coredns`,
+  `serviceaccount/coredns`, `clusterrole/system:coredns` and five stale inventory entries
+  behind. Those three were deleted by hand — finishing a prune Talos had begun, not bypassing
+  it, since the node's manifest set no longer contained them. A continuous DNS probe (every
+  3 s, in-cluster + public name, from a pod on a node that was not the one being changed) saw
+  **zero failures** across the flip, the prune, and the cleanup; the repo stack answered
+  throughout and the ClusterIP never moved.
+5. **Two findings that only the live apply could produce.** (a) A template guard written as
+  `if allow_scheduling == "true"` compared a BOOL to a string, so the document that deletes
+  the control-plane taint was never rendered — the apply left all three nodes tainted and the
+  next node restart could not schedule 32 pods anywhere. A hand-built render oracle passed the
+  literal string `"true"` and hid exactly this. (b) `talosctl restart kubelet` leaves the
+  service in `Failed` (`cannot delete running task kubelet: failed precondition`); one
+  `talosctl reboot` healed it, including a missing `/var/lib/kubelet/pki/kubelet.crt` that the
+  old instance could not regenerate in place.
+6. **Residual risk**: Talos's bootstrap inventory still lists a `kube-dns` Service entry from
+  the pre-takeover era. A future prune that re-runs against it could delete the Service —
+  Flux recreates it within seconds, but the ClusterIP would have to be re-asserted by the
+  manifest (it is pinned there, which is why it survives). No mechanism was found to remove
+  a single entry from that inventory ConfigMap.
