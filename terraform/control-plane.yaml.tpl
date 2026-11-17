@@ -150,7 +150,7 @@ configuration:
         groups:
           claim: groups
           prefix: ""
-%{ if allow_scheduling == "true" ~}
+%{ if allow_scheduling ~}
 ---
 # Scheduling on the control planes. Was `cluster.allowSchedulingOnControlPlanes:
 # true`; 1.13 turns it into the absence of the control-plane taint, and the
