@@ -17,5 +17,10 @@ resources:
   - cronjob.yaml
 configMapGenerator:
   - name: pve-freeze-watchdog
+    # The generator emits namespaced output — without this the ConfigMap ships
+    # with no namespace and Flux's server-side apply rejects it (house pattern:
+    # per-generator namespace, cf. infrastructure/monitoring/kustomization.yaml;
+    # offline `--dry-run=client` cannot catch a server-side apply error).
+    namespace: pve-freeze-watchdog
     files:
       - pve-freeze-watchdog.py
