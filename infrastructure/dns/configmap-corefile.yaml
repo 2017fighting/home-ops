@@ -1,6 +1,6 @@
 ---
 # yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/configmap-v1.json
-# Cluster DNS Corefile, mounted at /etc/coredns/Corefile (helmrelease.yaml
+# k8s_gateway Corefile (the Cluster DNS component's config — CONTEXT.md terms), mounted at /etc/coredns/Corefile (helmrelease.yaml
 # persistence.corefile). The `reload` plugin picks up edits in-place; the
 # reloader annotation additionally rolls pods. See ADR-0005 for the design.
 apiVersion: v1
@@ -10,7 +10,7 @@ metadata:
   namespace: dns
 data:
   Corefile: |-
-    # Cluster DNS Corefile (ADR-0005). Four server groups, routed by zone and port:
+    # k8s_gateway Corefile (ADR-0005, the Cluster DNS component). Four server groups, routed by zone and port:
     #
     #   example.com:53   k8s_gateway — answers derived LIVE from cluster state:
     #                   HTTPRoute hostnames -> parent Gateway LB (.64, the edge),
