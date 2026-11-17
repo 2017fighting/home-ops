@@ -450,24 +450,8 @@ run = '''
 bash -c 'exec scripts/query.sh pve "${1:?usage: mise run pve-api <api-path> [jq-filter]}" "${2:-.data}"' _ "$@"
 '''
 
-[tasks.wt]
-# A worktree per concurrent session, created where the shared context expects it.
-description = "Create a git worktree for a concurrent session: mise run wt <branch-or-name>"
-run = '''
-bash -c '
-set -euo pipefail
-name="${1:?usage: mise run wt <branch-or-name>}"
-repo=$(git rev-parse --show-toplevel)
-base="$HOME/wt/$(basename "$repo")"
-dest="$base/$name"
-mkdir -p "$base"
-if [ -e "$dest" ]; then
-    printf "wt: %s already exists — cd there\n" "$dest" >&2
-else
-    # -B so the name is the branch: an existing branch is reused, a new one forks
-    # from the current HEAD, which is what a session starting work wants.
-    git -C "$repo" worktree add -B "$name" "$dest" HEAD >&2
-fi
-printf "%s\n" "$dest"
-' _ "$@"
-'''
+# NOT here: `wt` (a worktree per concurrent session) lives in the GLOBAL mise
+# config (~/.config/mise/mise.toml), because the rule has to hold in every repo
+# an agent touches, not just this one. It was defined here first (PR #283) and
+# moved when the global instruction started pointing at it — one source, or the
+# two drift apart.
