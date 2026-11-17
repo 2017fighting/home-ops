@@ -11,8 +11,9 @@
 # up those duplicates (RemoveDuplicates) and moves load off the over-utilized
 # node (LowNodeUtilization).
 #
-# Ships DRY-RUN first (cmdOptions.dry-run: true) so the eviction list can be
-# inspected before any pod is actually evicted. Flip to false after verifying.
+# Ships LIVE (cmdOptions.dry-run: false, flipped 2026-11-17 after the probe below).
+# The header said "DRY-RUN first" for a year after the flip — the value is the
+# contract, this line only stops the next reader trusting the comment.
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:
@@ -93,20 +94,39 @@ spec:
                     - cert-manager
             - name: LowNodeUtilization
               args:
-                # Tuned from the dry-run's measured usage. cp-0 reads
-                # cpu42/mem17/pods18 % (the cpu is inflated by ~12% because the
-                # descheduler CronJob pod itself lands on cp-0 and adds 500m), so
-                # the cpu threshold must clear 42% for cp-0 to count as a target.
-                # cp-1 reads cpu83/mem88/pods55 %. thresholds sit above cp-0 on
-                # every axis; targetThresholds sit below cp-1. Rebalance
-                # self-limits once both nodes land in the dead zone between them.
+                # RE-TUNED 2026-11-17 for the 12/12/12 GiB nodes (#275). The old
+                # numbers (memory 55 / target 60) were measured against 15/15/8
+                # GiB, when cp-0 read mem 17%; #275 freed 4 GiB of host memory by
+                # shrinking every node, which lifted every node's memory PERCENT
+                # by ~28% — and silently parked this strategy. Measured by a
+                # manual run of the deployed image on 2026-11-17 16:06 (the same
+                # one that produced the numbers below):
+                #
+                #   home-cp-0  mem 90%  cpu 85%  pods 38%   -> over (requests 93.7%)
+                #   home-cp-1  mem 73%  cpu 36%  pods 28%   -> inside
+                #   home-cp-2  mem 57%  cpu 68%  pods 42%   -> under, now
+                #
+                # With the old floor of 55 the answer was "Number of
+                # underutilized nodes totalNumber=0 … nothing to do here" on
+                # EVERY run — a threshold no node can ever fall below is not a
+                # balance policy, it is a no-op with a log line. 65 sits above
+                # cp-2 and below cp-1, so exactly one node is a sink at a time;
+                # cp-1 becomes the sink once CP-2 passes 65% and the eviction
+                # caps (5/node, 2/namespace) keep each run small. Values are
+                # requests-based (descheduler's default), not `kubectl top`.
+                #
+                # Re-measure before changing either number again: the probe is
+                # `kubectl -n descheduler create job --from=cronjob/descheduler
+                # probe`, then read its log IMMEDIATELY — successfulJobsHistoryLimit
+                # is 0, so the CronJob controller deletes it on completion (a
+                # bare Pod with the same pod template survives; see #275's note).
                 thresholds:
                   cpu: 75
-                  memory: 55
+                  memory: 65
                   pods: 45
                 targetThresholds:
                   cpu: 85
-                  memory: 60
+                  memory: 80
                   pods: 50
                 # LowNodeUtilization uses `evictableNamespaces` (NOT
                 # `namespaces`) — `namespaces.exclude` is silently ignored by
