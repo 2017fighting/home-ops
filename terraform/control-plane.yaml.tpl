@@ -164,6 +164,22 @@ taints:
     $patch: delete
 %{ endif ~}
 ---
+# Retire the Talos bootstrap coredns addon (ADR-0033 D1/D2, #272 stage 3, now that
+# #274 made this template document-format and talos provider 0.12 can decode the
+# kind). kube-dns is repo-owned since stage 2: the official coredns chart's
+# deployment serves it and the repo-owned Service (pinned ClusterIP 10.96.0.10)
+# selects those pods. Flipping this makes the bootstrap coredns
+# Deployment/ConfigMap/ServiceAccount/RBAC leave Talos's bootstrap set, and
+# Talos's inventory-backed SSA purges them.
+#
+# ORDER IS THE CONTRACT (ADR-0033 D2): deploy → repoint → VERIFY (done 2026-11-17)
+# → flip. Because this rides the machine-config template, ANY tf-apply carries
+# it — if the plan shows this document changing and stage 2 has not been verified,
+# ABORT.
+apiVersion: v1alpha1
+kind: KubeCoreDNSConfig
+enabled: false
+---
 # NTP time sync. Talos v1.13 dropped `machine.time`, so time servers live in
 # their own TimeSyncConfig document. Primary ntp.aliyun.com + backup
 # time1.cloud.tencent.com (different provider → real redundancy); both verified
