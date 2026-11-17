@@ -1,91 +1,176 @@
-machine:
-  install:
-    disk: ${install_disk}
-    # Image Factory schematic = siderolabs/iscsi-tools extension (content-
-    # addressed on the EXTENSION SET — version-independent; pick the tag per
-    # Talos release), so freshly-built/rebuilt nodes have iscsiadm + iscsid for
-    # iSCSI storage (pg-cluster on truenas-iscsi-retain). The schematic id is
-    # also the `talos_schematic_id` terraform output. Existing nodes were
-    # upgraded to this image via `talosctl upgrade`.
-    image: factory.talos.dev/installer/c9078f9419961640c712a8bf2bb9174933dfcf1da383fd8ea2b7dc21493f8bac:${talos_version}
-  features:
-    kubePrism:
-      enabled: true
-      port: 7445
-  # Spegel precondition (ADR-0027 C1): Talos's CRI base config
-  # (/etc/cri/conf.d/00-base.part) discards unpacked layers, which would leave a
-  # node without the blobs its peers ask for — Spegel refuses to start against
-  # that setting. .part files merge in filename order, so 20- overrides 00-
-  # (only this key; 00-base's use_local_image_pull and the runtime keys
-  # survive). Apply regenerates cri.toml and restarts containerd — running
-  # pods keep running (the shim is a separate process); the cost is content
-  # blobs staying on disk after unpack (~2x image footprint growth, 50 GB
-  # disks).
-  files:
-    - path: /etc/cri/conf.d/20-customization.part
-      op: create
-      content: |
-        [plugins."io.containerd.cri.v1.images"]
-          discard_unpacked_layers = false
-  network:
-    # Native control-plane VIP: Talos networkd ARPs <vip_ip> on ens18 and floats
-    # it across CP nodes via leader election (replaces kube-vip static pods).
-    #
-    # DHCP stays on: the node keeps the address the router leases it. The
-    # `addresses` block requested by a node — all three carry one since ADR-0032
-    # (its own direct-pool address, `.80`/`.81`/`.82`) — is ADDITIONAL: Talos
-    # networkd configures both. That is the whole reason the pool address can live
-    # in the machine config instead of being a hand-added `ip addr add` that a
-    # rebuild erases (ADR-0032 D2).
-    interfaces:
-      - interface: ens18
-        dhcp: true
+---
+# Control-plane machine config patches — Talos 1.14 DOCUMENT format.
+#
+# WHY THIS FILE LOOKS LIKE THIS (ADR-0034, #274). Talos 1.13 split the monolithic
+# v1alpha1 `machine:`/`cluster:` config into one DOCUMENT per subsystem, and
+# talos provider 0.12 (the first with the v1.14 SDK, and the first that can
+# decode `KubeCoreDNSConfig`) generates the base in that format. A patch that
+# still uses the legacy paths therefore collides: the base already carries a
+# `UnattendedInstallConfig`, a `KubeProxyConfig`, a `KubeFlannelCNIConfig`, and
+# Talos refuses a config that sets both ("…is incompatible with v1alpha1 config
+# (.machine.install)"). So every setting below is its own document, merged
+# field-by-field into the matching base document; the two settings that must
+# DISAPPEAR from the base (`KubeFlannelCNIConfig`, the control-plane taint) use
+# `$patch: delete` — a strategic-merge `null` does not remove them.
+#
+# Field-for-field equivalence with the pre-migration live config was verified
+# per node before the apply (install disk+image, kernel modules, node labels,
+# addresses/VIP/DHCP, CRI fragment, kubePrism, kube-proxy, flannel, scheduling
+# taint, OIDC authentication, time sync, registry mirror+auth); see #274.
+#
+# The base config still carries a legacy `MachineConfig` document for the parts
+# Talos did not split (machine type, tokens, CAs, secrets, `features`), which is
+# why nothing below repeats those.
+apiVersion: v1alpha1
+kind: UnattendedInstallConfig
+installer:
+  # Image Factory schematic = siderolabs/iscsi-tools extension (content-addressed
+  # on the EXTENSION SET — version-independent; pick the tag per Talos release),
+  # so freshly-built/rebuilt nodes have iscsiadm + iscsid for iSCSI storage
+  # (pg-cluster on truenas-iscsi-retain). The schematic id is also the
+  # `talos_schematic_id` terraform output. Existing nodes were upgraded to this
+  # image via `talosctl upgrade`. cp-1 overrides this document with the nvidia
+  # schematic (main.tf's nvidia_patch, applied later, so it wins).
+  image: factory.talos.dev/installer/c9078f9419961640c712a8bf2bb9174933dfcf1da383fd8ea2b7dc21493f8bac:${talos_version}
+provisioning:
+  # Was `machine.install.disk`. The document expresses the target as a CEL
+  # selector; `disk.dev_path` is the device path, which is what a PVE virtio
+  # disk always is (/dev/sda here). `wipe: false` keeps the pre-split semantics:
+  # a node whose disk already holds an install is NOT wiped by an apply.
+  diskSelector:
+    match: disk.dev_path == "${install_disk}"
+  wipe: false
+---
+# Machine network, split three ways by 1.13: the link, its DHCP client, and the
+# VIP. Order inside the file is irrelevant; the merge is per document.
+apiVersion: v1alpha1
+kind: LinkConfig
+name: ens18
+up: true
 %{ if length(interface_addresses) > 0 ~}
-        addresses:
+# DHCP stays on (next document): the node keeps the address the router leases
+# it. The address(es) below are ADDITIONAL — all three nodes carry one since
+# ADR-0032 (its own direct-pool address, `.80`/`.81`/`.82`), and networkd
+# configures both. That is the whole reason the pool address can live in the
+# machine config instead of being a hand-added `ip addr add` that a rebuild
+# erases (ADR-0032 D2).
+addresses:
 %{ for address in interface_addresses ~}
-          - ${address}
+  - address: ${address}
 %{ endfor ~}
 %{ endif ~}
-        vip:
-          ip: ${vip_ip}
-cluster:
-  allowSchedulingOnControlPlanes: ${allow_scheduling}
-  # kube-proxy OFF: Cilium runs kubeProxyReplacement=true (strict). This flag
-  # was historically MISSING — cilium-cli's install-time kube-proxy DS deletion
-  # masked the gap, until `talosctl upgrade-k8s` (2026-10-31) resurrected the DS
-  # from Talos's bundled manifests and it raced Cilium. Explicit beats deleted.
-  proxy:
-    disabled: true
-  apiServer:
-    extraArgs:
-      # ImageVolume apiserver gate removed 2026-10-31 (default-on since 1.35).
-      # Without it the apiserver used to PRUNE volumes[].image on persist
-      # (1.33-era behavior, ADR-0006).
-      oidc-issuer-url: https://authelia.example.com
-      oidc-client-id: headlamp
-      oidc-username-claim: email
-      oidc-groups-claim: groups
-  network:
-    cni:
-      name: none # disable flannel. Cilium is Flux-managed since 2026-10-31
-      # (infrastructure/cilium HelmRelease — upgrade plan Task 0), NOT an
-      # inlineManifest here anymore. Fresh-cluster bootstrap note: with no
-      # inline CNI, a terraform-from-scratch bootstrap must install Cilium
-      # manually BEFORE Flux can run any non-static pod (cilium's agent DS is
-      # hostNetwork, so it starts CNI-less):
-      #   helm upgrade --install cilium cilium/cilium --version 1.19.10 \
-      #     -n kube-system -f <values> --kubeconfig <(terraform ... kubeconfig)
-      # The old cilium-bootstrap inline Job would have re-run `cilium install`
-      # (v1.18.6) on every config re-apply and fought the Flux release — that
-      # is why it is gone.
 ---
-# NTP time sync. Talos v1.13 dropped `machine.time` from the v1alpha1 config,
-# so time servers live in their own TimeSyncConfig document. Primary
-# ntp.aliyun.com + backup time1.cloud.tencent.com (different provider → real
-# redundancy); both verified reachable from this LAN via `talosctl time --check`
-# (2026-07-17). ntp.tuna.tsinghua.edu.cn and ntp.ntsc.ac.cn were tried and
-# removed — both time out over UDP/123 here, as do cn.pool.ntp.org and
-# ntp.tencent.com (only big-cloud-provider time hosts respond from this LAN).
+apiVersion: v1alpha1
+kind: DHCPv4Config
+name: ens18
+---
+# Native control-plane VIP: Talos networkd ARPs <vip_ip> on ens18 and floats it
+# across CP nodes via leader election (replaces kube-vip static pods).
+apiVersion: v1alpha1
+kind: Layer2VIPConfig
+name: ${vip_ip}
+link: ens18
+---
+# Spegel precondition (ADR-0027 C1): Talos's CRI base config discards unpacked
+# layers, which would leave a node without the blobs its peers ask for — Spegel
+# refuses to start against that setting. In 1.13 this stopped being a file under
+# /etc (which Talos now refuses to let a user file manage: "user etc file
+# cri/conf.d/20-customization.part is managed by Talos") and became this
+# document, rendered into the same CRI fragment. Apply regenerates cri.toml and
+# restarts containerd — running pods keep running (the shim is a separate
+# process); the cost is content blobs staying on disk after unpack (~2x image
+# footprint growth, 50 GB disks). Verified live after migration: cri.toml keeps
+# `discard_unpacked_layers = false` and spegel-verify passes (the tf-apply gate
+# runs it).
+apiVersion: v1alpha1
+kind: CRICustomizationConfig
+name: spegel-unpacked-layers
+content: |
+  [plugins."io.containerd.cri.v1.images"]
+    discard_unpacked_layers = false
+---
+# KubePrism = node-local API load balancer. Was `machine.features.kubePrism`.
+# 7445 is what the cilium HelmRelease's `k8sServicePort` and every kubelet point
+# at, so this port is load-bearing.
+apiVersion: v1alpha1
+kind: KubePrismConfig
+port: 7445
+---
+# kube-proxy OFF: Cilium runs kubeProxyReplacement=true (strict). This flag was
+# historically MISSING — cilium-cli's install-time kube-proxy DS deletion masked
+# the gap, until `talosctl upgrade-k8s` (2026-10-31) resurrected the DS from
+# Talos's bundled manifests and it raced Cilium. Explicit beats deleted. Was
+# `cluster.proxy.disabled`.
+apiVersion: v1alpha1
+kind: KubeProxyConfig
+enabled: false
+---
+# Flannel OFF: Cilium is Flux-managed since 2026-10-31 (infrastructure/cilium
+# HelmRelease — upgrade plan Task 0), NOT an inlineManifest here. Was
+# `cluster.network.cni.name: none`. The 1.13 base always emits a
+# KubeFlannelCNIConfig, so "no flannel" is expressed by DELETING that document —
+# a strategic-merge null leaves it in place. This is the migration the Talos
+# patch docs use as their own example.
+#
+# Fresh-cluster bootstrap note: with no CNI deployed by Talos, a
+# terraform-from-scratch bootstrap must install Cilium manually BEFORE Flux can
+# run any non-static pod (cilium's agent DS is hostNetwork, so it starts
+# CNI-less):
+#   helm upgrade --install cilium cilium/cilium --version 1.19.10 \
+#     -n kube-system -f <values> --kubeconfig <(terraform ... kubeconfig)
+# The old cilium-bootstrap inline Job would have re-run `cilium install`
+# (v1.18.6) on every config re-apply and fought the Flux release — that is why
+# it is gone.
+apiVersion: v1alpha1
+kind: KubeFlannelCNIConfig
+$patch: delete
+---
+# The apiserver's OIDC wiring. Was `cluster.apiServer.extraArgs.oidc-*`: 1.13
+# refuses those four flags and points here ("kube-apiserver extra argument
+# \"oidc-issuer-url\" is not allowed: use KubeAuthenticationConfig"). This is
+# Kubernetes' structured AuthenticationConfiguration with ONE jwt issuer:
+#   url       = oidc-issuer-url
+#   audiences = [oidc-client-id]        (Authelia client "headlamp")
+#   username.groups.claim = the old oidc-username-claim / oidc-groups-claim
+# `prefix: ""` keeps the raw claim values, as the flags did (the flag form never
+# prefixed either). The base document's `anonymous` block is preserved by the
+# merge.
+apiVersion: v1alpha1
+kind: KubeAuthenticationConfig
+configuration:
+  jwt:
+    - issuer:
+        url: https://authelia.example.com
+        audiences:
+          - headlamp
+      claimMappings:
+        username:
+          claim: email
+          prefix: ""
+        groups:
+          claim: groups
+          prefix: ""
+%{ if allow_scheduling == "true" ~}
+---
+# Scheduling on the control planes. Was `cluster.allowSchedulingOnControlPlanes:
+# true`; 1.13 turns it into the absence of the control-plane taint, and the
+# taint must be DELETED from the base document rather than set to null — a
+# strategic merge with `null` leaves the key in place (verified while migrating
+# with `talosctl validate` + the rendered output, #274).
+apiVersion: v1alpha1
+kind: KubeNodeConfig
+taints:
+  node-role.kubernetes.io/control-plane:
+    $patch: delete
+%{ endif ~}
+---
+# NTP time sync. Talos v1.13 dropped `machine.time`, so time servers live in
+# their own TimeSyncConfig document. Primary ntp.aliyun.com + backup
+# time1.cloud.tencent.com (different provider → real redundancy); both verified
+# reachable from this LAN via `talosctl time --check` (2026-07-17).
+# ntp.tuna.tsinghua.edu.cn and ntp.ntsc.ac.cn were tried and removed — both time
+# out over UDP/123 here, as do cn.pool.ntp.org and ntp.tencent.com (only
+# big-cloud-provider time hosts respond from this LAN).
 # Applies cluster-wide (this template renders for all 3 CP nodes).
 apiVersion: v1alpha1
 kind: TimeSyncConfig
