@@ -1,0 +1,58 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/configmap-v1.json
+# The two mutually exclusive value forms for jellyfin (#285 decision 5, #287),
+# kept in git so the form text stays visible to oxfmt / lint / Renovate instead of
+# living only in a ConfigMap the cluster writes at runtime.
+#
+# Two ConfigMaps, two jobs — do not confuse them:
+#   jellyfin-gpu-modes (THIS one, plural, applied from git, read-only)
+#       the source of the forms; the gpu-mode CronJob reads it in-cluster.
+#   jellyfin-gpu-mode  (singular, namespace jellyfin, written at runtime)
+#       what helm-controller actually consumes via spec.valuesFrom in
+#       helmrelease.yaml. It does not exist until something writes it, and its
+#       absence is a valid state: the release then runs the CPU form.
+#
+# The singular one must NEVER be declared in this repo: app dirs are plain build
+# roots (Flux applies every *.yaml in them), so a manifest for it would make Flux
+# own an object the CronJob rewrites — two writers, and Flux prunes the loser.
+#
+# The GPU pin lives ONLY here. It cannot live in helmrelease.yaml's inline
+# `spec.values`: valuesFrom refs merge first and inline values merge LAST and
+# cannot be overridden or deleted, so a limit written inline would follow the app
+# into CPU mode and pin it back to cp-1 (fact 3 in #285).
+#
+# Each key is a bare chart-values body (the app-template values tree), never a
+# Kubernetes object and never a multi-document stream — helm-controller parses it
+# as values, so an `apiVersion:` here would just become a meaningless value key.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: jellyfin-gpu-modes
+  namespace: jellyfin
+data:
+  # GPU form: the only place `nvidia.com/gpu` now appears for this app. That
+  # limit IS the pin to cp-1 (CONTEXT.md "Cluster topology"); gpu-operator's CDI
+  # injects the device (incl. the video/encode libs) because the limit is present.
+  gpu.yaml: |
+    controllers:
+      main:
+        containers:
+          app:
+            resources:
+              limits:
+                nvidia.com/gpu: 1 # NVENC on the Tesla P4; time-sliced x4 by gpu-operator
+  # CPU form: empty on purpose — there is nothing to add, the absence of the
+  # limit is the whole form. Consequence, and we accept it rather than fake it
+  # (#285 decision 9): jellyfin keeps its NVENC settings — `encoding.xml` lives
+  # on the config PVC and is unreachable from HelmRelease values — so DirectPlay
+  # works normally while every transcode attempt hard-fails, because the encoder
+  # is chosen from "was ffmpeg built with h264_nvenc" and nothing probes
+  # /dev/nvidia (docs/research/gpu-on-demand-fallback/FINDINGS.md §2).
+  #
+  # What the runtime ConfigMap must hold for that: the key `values.yaml` present
+  # with an empty body. An empty body parses to no values (helm v4
+  # common.ReadValues), which merges to nothing — the CPU form is literally "the
+  # override adds nothing". `optional: true` also skips a missing ConfigMap or a
+  # missing key (chartutil v1.27.2 skips both), so nothing breaks if the CronJob
+  # is late; writing the empty key is what keeps the mode legible in the cluster.
+  cpu.yaml: ""
