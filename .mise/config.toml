@@ -184,29 +184,39 @@ description = "Contract tests for the PVE freeze-shape watchdog (offline)"
 run = "uv run --script scripts/tests/test_pve_freeze_watchdog.py"
 
 [tasks.gpu-mode-test]
-# The GPU availability verdict's contracts (#285/#286), against a stubbed
-# apiserver: decision 1's four conjuncts on recorded node/canary shapes (the
-# healthy node, the cordoned one, #175's NotReady-with-stale-allocatable, and
-# fact 4's Ready-with-allocatable-0-while-the-device-is-dead), plus the CLI
-# surface (0/1/2, single OK line, what a blind run pushes) and the manifests'
-# own bounds. Offline by construction and ridden by scripts/validate.sh, the
-# same double life the audit and watchdog contracts have.
-description = "Contract tests for the GPU availability verdict (offline)"
+# The GPU mode's contracts (#285, #286 + #288), against a stubbed apiserver:
+# decision 1's four conjuncts on recorded node/canary shapes (the healthy node,
+# the cordoned one, #175's NotReady-with-stale-allocatable, and fact 4's
+# Ready-with-allocatable-0-while-the-device-is-dead); decision 2's debounce as
+# arithmetic (one sample holds, two flip, nine minutes hold, ten flip back); the
+# write protocol (present-but-empty CPU form, four annotations, no write when
+# nothing changed, drift converged, the manual lock suppressing both
+# directions); decision 8's pod selection; the CLI surface (0/1/2, single OK
+# line, what a blind run pushes and — the point of #288 — that a blind run
+# writes nothing at all); and the manifests + RBAC surface. Offline by
+# construction and ridden by scripts/validate.sh, the same double life the audit
+# and watchdog contracts have.
+description = "Contract tests for the GPU mode (verdict, debounce, writer, RBAC; offline)"
 run = "uv run --script scripts/tests/test_gpu_mode.py"
 
 [tasks.gpu-mode]
-# One read-only pass (#285/#286): judges whether a node can run a pod
-# requesting nvidia.com/gpu right now — Ready ∧ allocatable > 0 ∧ not
-# cordoned ∧ the latest CUDA canary succeeded — and prints the verdict. Exit
-# 0 = gpu, 1 = cpu (reason on stderr), 2 = could not look. Needs nothing but a
-# kubeconfig: the local transport is `kubectl get --raw <api-path>`, i.e. the
-# very same API paths the in-cluster transport fetches, so `mise run gpu-mode`
-# sees what the CronJob sees. Pushes nothing unless VMSINGLE_IMPORT_URL is
-# set, so a local run cannot pollute the real series.
+# One pass (#285): judges whether a node can run a pod requesting
+# nvidia.com/gpu right now — Ready ∧ allocatable > 0 ∧ not cordoned ∧ the
+# latest CUDA canary succeeded — debounces that sample into a mode, and prints
+# what the writer WOULD do. Exit 0 = gpu, 1 = cpu (reason on stderr), 2 = could
+# not look. Needs nothing but a kubeconfig: the local transport is `kubectl
+# get --raw <api-path>`, i.e. the very same API paths the in-cluster transport
+# fetches, so `mise run gpu-mode` sees what the CronJob sees. Pushes nothing
+# unless VMSINGLE_IMPORT_URL is set, so a local run cannot pollute the series.
 #
-# WRITES NOTHING, by contract: this ticket is the read-only half of #285 and
-# may not touch the per-app `<app>-gpu-mode` ConfigMaps (that is #288).
-description = "GPU availability verdict: one local read-only pass (#285/#286)"
+# IT DOES NOT WRITE unless you add --write (the CronJob's flag): a laptop must
+# never be a second writer for an object a CronJob owns. The one deliberate
+# local write is the manual override (decision 6), which sets `reason=manual`
+# on both app-facing ConfigMaps and nothing else:
+#   mise run gpu-mode -- cpu     # pin both apps to the CPU form
+#   mise run gpu-mode -- gpu     # pin them to the GPU form
+#   mise run gpu-mode -- auto    # release the lock; the next run converges
+description = "GPU mode: one pass, prints the mode it would write (see -- cpu|gpu|auto)"
 run = "uv run --script infrastructure/gpu-mode/gpu-mode.py --once"
 
 [tasks.pve-freeze-watchdog]
