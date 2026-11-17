@@ -654,8 +654,22 @@ spec:
     kubeProxy:
       enabled: false # Cilium replaces kube-proxy
 
+    # The chart ships its own headless metrics Service for CoreDNS
+    # (victoria-metrics-k8s-stack-core-dns, kube-system:9153, port name
+    # `http-metrics`) and its default selector is `k8s-app: kube-dns` — the
+    # BOOTSTRAP label. Since ADR-0033 stage 2 took the kube-dns Service over, the
+    # pods are labelled `k8s-app: coredns` and Talos pruned the bootstrap
+    # Deployment, so the default selector owns no endpoints: vmagent discovers 0
+    # targets and ScrapePoolHasNoTargets fires while every coredns_* series (and
+    # the CoreDNS dashboard) silently stops. DNS itself is unaffected — the
+    # failure is observability-only, which is exactly why nothing else caught it.
+    # Keep this selector in step with the kube-dns Service selector
+    # (infrastructure/kube-dns/service-kube-dns.yaml).
     coreDns:
       enabled: true
+      service:
+        selector:
+          k8s-app: coredns
 
     kubeEtcd:
       enabled: false # Talos manages etcd externally as a process

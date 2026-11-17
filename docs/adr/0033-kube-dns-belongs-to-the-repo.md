@@ -138,3 +138,13 @@ migration and carries its own ticket.
   Flux recreates it within seconds, but the ClusterIP would have to be re-asserted by the
   manifest (it is pinned there, which is why it survives). No mechanism was found to remove
   a single entry from that inventory ConfigMap.
+7. **The cutover had one consumer that was not DNS.** The monitoring chart ships its own
+  headless metrics Service for CoreDNS (`victoria-metrics-k8s-stack-core-dns` in kube-system,
+  9153, port `http-metrics`) with the chart's default pod selector `k8s-app: kube-dns`. After
+  stage 2 that selector matched nothing — the pods are `k8s-app: coredns` and the bootstrap
+  Deployment was pruned — so vmagent's `ScrapePoolHasNoTargets` fired (2026-11-17 04:31 UTC,
+  minutes after the flip) and `coredns_*` metrics went dark with it: no alert rule references
+  `job="core-dns"`, so nothing else noticed. Fixed in the monitoring HelmRelease by pinning
+  `coreDns.service.selector: {k8s-app: coredns}`. Lesson for stage 3 and for any future label
+  migration: a Service **selector** is a cross-owner contract here — grep every Service and
+  PodMonitor selector for the labels being changed, not just the objects inside the patch.
