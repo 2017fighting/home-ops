@@ -209,8 +209,33 @@ Target state this document assumes; executed on the host, recorded here when don
       the privilege sharing (a CronJob has no business holding an admin token) and the dual-home
       rotation rule — each home then rotates independently.
 
+## Measuring the soak (no new infrastructure needed)
+
+The 24 h question (#275's acceptance) used to look like it needed a host-side collector,
+because the kernel's cumulative `pswpin`/`pswpout` page counters have **no API path**: the
+PVE node RRD serves `swapused`/`swaptotal` levels and no swapin/swapout columns (checked
+live 2026-11-17). Two existing surfaces answer it instead — swap-out *bytes per second*
+is what a soak is actually about, and pages-per-second is a unit, not a new fact:
+
+```bash
+# 24 h of swap-used levels straight from the hypervisor (70 samples, done now)
+mise run pve-api '/nodes/pve/rrddata?timeframe=day' \
+  '.data | {points: length, first: .[0].swapused, last: .[-1].swapused, max: (map(.swapused // 0) | max)}'
+
+# the same story as a rate, from the freeze watchdog's push (history starts 2026-11-17)
+mise run vmq 'max_over_time(pve_host_swapout_bytes_per_second[24h])'
+```
+
+The watchdog derives its rate from `swapused` deltas on the last complete RRD minute every
+3 minutes (`infrastructure/pve-freeze-watchdog/`), so it is the same source the RRD query
+reads — one sampled per minute, the other every third minute. Record both numbers on the
+ticket when the soak lands.
+
 ## Pointers
 
+- The host itself: `ssh root@pve.example.com`. There is **no `pve` short name** — the PVE API
+  calls the node `pve`, so `ssh root@pve` fails with `Could not resolve hostname` and the
+  natural next guess is that SSH is closed. It is not; it is the name.
 - Declarations: `terraform/main.tf` (`disk { … }`, `memory { … }`), `terraform/variables.tf`
   (`vm_memory`, `vm_disk_read_mbps`).
 - Why the control planes are symmetric at 12 GiB: ADR-0032 (egress follows the pod). The

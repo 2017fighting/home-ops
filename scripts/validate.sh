@@ -295,6 +295,16 @@ if [ "${#renders[@]}" -gt 0 ]; then
     fi
 fi
 
+# Every rendered object that lives in a namespace must name one (sorting.instructions.md).
+# kustomize renders without it and kubeconform accepts it (namespace is optional in every
+# schema), so the first object to notice used to be Flux's server-side apply — 2026-11-17,
+# a configMapGenerator without `namespace:`. Reads these renders rather than the sources
+# because a plain app directory is a Flux-synthesised root whose render is the only place
+# the field's presence is visible.
+if ! uv run --quiet --script scripts/render-namespace-check.py "$RDIR"; then
+    fails=$((fails + 1))
+fi
+
 uv run --script scripts/lint.py
 
 # ---------------------------------------------------------------------------
@@ -333,6 +343,12 @@ fi
 # the CLI surface (exit codes, single OK line, finding wording, evidence
 # snapshot, push payload) is fully observable without a hypervisor.
 if ! uv run --quiet --script scripts/tests/test_pve_freeze_watchdog.py; then
+    fails=$((fails + 1))
+fi
+
+# The namespace guardrail's own contracts, beside the audits' and the watchdog's for
+# the same reason: the codes and the single OK line are its interface.
+if ! uv run --quiet --script scripts/tests/test_render_namespace_check.py; then
     fails=$((fails + 1))
 fi
 

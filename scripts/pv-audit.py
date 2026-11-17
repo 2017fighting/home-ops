@@ -86,7 +86,18 @@ ROW_TOKEN = re.compile(r"<<\s*inputs\.name\s*>>")
 # remove-app runbook can point at. Each entry needs the reason, or it is drift.
 #
 #   name: why it is kept, and anything a reader must know before deleting it
-KEEP: dict[str, str] = {}
+KEEP: dict[str, str] = {
+    # ADR-0031 retired javdb-rss; this PV is the retained copy of its subscription data,
+    # and nothing in git declares it any more, so the audit is right to notice it. Kept
+    # deliberately: deleting it drops the only remaining copy. volumeHandle
+    # nova/k8s/pvc-03fd36c6-9881-430e-b005-e09049018baa names the TrueNAS dataset.
+    # Delete the dataset first, then remove this entry — in that order, or the audit
+    # re-reports the PV as an orphan and someone has to re-derive why it was kept.
+    "pvc-03fd36c6-9881-430e-b005-e09049018baa": (
+        "javdb-rss's state, retained by ADR-0031's retirement (recovery point; "
+        "backing dataset nova/k8s/pvc-03fd36c6-9881-430e-b005-e09049018baa)"
+    ),
+}
 
 # Extra context for a finding, so a reader does not have to go back to the cluster for
 # it. The AC requires the fields needed to ACT on a finding; for a static volume the

@@ -335,7 +335,12 @@ mise run tf-snapshot || echo "tf-apply: WARNING snapshot failed (apply succeeded
 # Last on purpose: the warning is the final thing on screen when an apply half-worked.
 #
 # The "no changes" path above exits before this — nothing was applied, so nothing to re-check.
-mise run spegel-verify || die "mirror config missing on at least one node (see above) — every pull there goes over the WAN until it is restored"
+#
+# SAY "APPLIED" FIRST when this fails (2026-11-17): the apply has already succeeded and been
+# snapshotted by the time we get here, so a bare "ERROR task failed" reads as "the apply
+# broke", and the operator goes back to re-derive what terraform did. The exit code stays
+# non-zero (something IS wrong) but the sentence names which of the two halves failed.
+mise run spegel-verify || die "APPLIED, post-check failed: the mirror config is missing on at least one node (#239 — the VM restart emptied /etc/cri/conf.d/hosts). Terraform and the state snapshot are DONE; recreate the spegel pods (kubectl -n spegel delete pod --all) and re-run 'mise run spegel-verify'"
 """
 
 [tasks.tf-cloudflare-apply]
@@ -412,3 +417,57 @@ esac
 [tasks.tf-snapshot]
 description = "Encrypt the current Terraform state into the R2 archive prefix (ADR-0011)"
 run = "bash scripts/tf-snapshot.sh"
+
+# ---------------------------------------------------------------------------
+# Read-only lookup shortcuts (2026-11-17)
+# ---------------------------------------------------------------------------
+# The three surfaces a debugging session reaches for — metrics store, log store,
+# hypervisor — behind one helper (scripts/query.sh), which is where the Service
+# names, ports and credential handling live. Before this the same lookups were
+# hand-rolled 16, 16 and 12 times in a single session, never identically.
+#
+# All three are GETs: safe to run during an incident, no apply, no import.
+#
+# The `bash -c '...' _ "$@"` wrapper is the same one `render` documents: mise runs
+# the string through sh and APPENDS the arguments, so a bare `$1` in the body is
+# empty.
+
+[tasks.vmq]
+description = "PromQL against the cluster's VMSingle: mise run vmq '<expr>'"
+run = '''
+bash -c 'exec scripts/query.sh prom "${1:?usage: mise run vmq <promql>}"' _ "$@"
+'''
+
+[tasks.vlogs]
+description = "LogsQL against the cluster's VLSingle: mise run vlogs '<logsql>'"
+run = '''
+bash -c 'exec scripts/query.sh logs "${1:?usage: mise run vlogs <logsql>}"' _ "$@"
+'''
+
+[tasks.pve-api]
+description = "Read-only PVE API GET with the env.d token: mise run pve-api <api-path> [jq-filter]"
+run = '''
+bash -c 'exec scripts/query.sh pve "${1:?usage: mise run pve-api <api-path> [jq-filter]}" "${2:-.data}"' _ "$@"
+'''
+
+[tasks.wt]
+# A worktree per concurrent session, created where the shared context expects it.
+description = "Create a git worktree for a concurrent session: mise run wt <branch-or-name>"
+run = '''
+bash -c '
+set -euo pipefail
+name="${1:?usage: mise run wt <branch-or-name>}"
+repo=$(git rev-parse --show-toplevel)
+base="$HOME/wt/$(basename "$repo")"
+dest="$base/$name"
+mkdir -p "$base"
+if [ -e "$dest" ]; then
+    printf "wt: %s already exists — cd there\n" "$dest" >&2
+else
+    # -B so the name is the branch: an existing branch is reused, a new one forks
+    # from the current HEAD, which is what a session starting work wants.
+    git -C "$repo" worktree add -B "$name" "$dest" HEAD >&2
+fi
+printf "%s\n" "$dest"
+' _ "$@"
+'''

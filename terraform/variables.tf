@@ -112,6 +112,14 @@ variable "vm_memory" {
   # committed → 4.6 GiB physically uncommitted for the host itself and the
   # invariant. ORDER MATTERS: raising cp-2 to 12 before the truenas trim lands
   # commits 60 GiB of 62.6 and breaks the invariant — do both in one window.
+  #
+  # CHANGING THESE INVALIDATES ANYTHING TUNED TO A NODE'S PERCENTAGE (2026-11-17:
+  # the 15 → 12 GiB drop silently turned the descheduler into a no-op, because
+  # its LOW-utilization floor was a memory percentage that no node could reach
+  # any more — see infrastructure/descheduler/helmrelease.yaml). Re-measure both
+  # after an edit here: the descheduler's thresholds (its helmrelease comment has
+  # the probe recipe) and infrastructure/monitoring/vmrule-node-memory.yaml's
+  # 90%-of-requests line.
   default = {
     "cp-0" = 12288
     "cp-1" = 12288
