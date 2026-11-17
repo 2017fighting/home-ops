@@ -1,0 +1,56 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/operator.victoriametrics.com/vmrule_v1beta1.json
+# The cluster's half of the #175 story (spec #175, finding 2 — the gap #276's
+# host-side watchdog cannot close on its own, because it watches the
+# hypervisor, not the cluster's own symptom).
+#
+# During the incident, a control-plane Node sat NotReady for 9 h 08 m and no
+# alert fired — because nothing asked the question. The rules that existed
+# watched pod-level churn one level above the failure, and the metrics that
+# could see the node die live on the node itself (its node-exporter series
+# stop with it). The one question the SURVIVING control planes could still
+# answer — "has kube-state-metrics stopped reporting this Node as Ready?" —
+# was asked by nobody. This rule asks exactly that, nothing more.
+#
+# Series (verified live in this VMSingle before writing — the repo convention
+# vmrule-node-memory.yaml documents: learn the series from the cluster, not
+# from the docs):
+#   kube_node_status_condition{condition="Ready", status="true", job="kube-state-metrics"}
+# KSM emits one series per (node, condition, status) triple; the status="true"
+# one reads 0 whether the condition flips to False or to Unknown — and Unknown
+# is the shape a dead kubelet produces (it stops posting, the node lifecycle
+# controller stamps Ready=Unknown). No absent() machinery, on purpose (the
+# egress-canary precedent): an absent series would fire on every KSM rollout,
+# while a 0-valued series is a real answer from a live observer.
+#
+# max by (node) rather than the raw series: across a KSM pod restart a node
+# briefly carries TWO labelsets for the same series (with and without the
+# pod/instance labels — seen in the live query), and the collapse requires
+# every one of a node's series to agree it is not Ready — the
+# fewer-false-alarms direction, the same conservatism the freeze watchdog's
+# cap parser takes. A stale duplicate goes silent well inside the `for` window
+# below, so it cannot mask a real transition either.
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMRule
+metadata:
+  name: node-notready
+  namespace: monitoring
+spec:
+  groups:
+    - name: node-notready
+      rules:
+        - alert: NodeNotReady
+          # ~10 m, deliberately longer than any planned restart: a Talos
+          # reboot (the runbook's own healing move, and every upgrade) has the
+          # node back in the ~40 s–2 min class, and the 2026-11-17 freeze
+          # drills sat under 2 min; #175 sat 9 HOURS. 10 m pages the second
+          # class without paging the first — and every minute of it is a
+          # control plane down, i.e. etcd at 2/3 with zero fault tolerance.
+          expr: max by (node) (kube_node_status_condition{condition="Ready", status="true", job="kube-state-metrics"}) == 0
+          for: 10m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Node {{ $labels.node }} has been NotReady for 10 minutes"
+            description: >-
+              kube-state-metrics has reported {{ $labels.node }} as not Ready (False or Unknown — Unknown means kubelet stopped posting status) for 10 minutes. This alert is the CLUSTER-SIDE SYMPTOM ONLY: it says the node's agent is gone, not why — every in-guest metric and API surface dies WITH it. The #175 cause class is a hung guest: a guest-kernel freeze takes kubelet down with it, which is exactly what "NotReady for hours with nothing else firing" looked like (issue #175, 9 h 08 m unnoticed). Cross-read the hypervisor side BEFORE debugging Kubernetes: if PVEGuestFreezeSuspected is firing, or this node's pve_guest_* series show the freeze shape (disk read pinned at its mbps_rd cap, write ≈ 0, net ≈ 0 — pushed by the watchdog from OUTSIDE the guest, so they survive the freeze), or PVEFreezeWatchdogSilent is firing at the same time (the PVE side is unwatched — do not read its silence as clean), recover with a PVE force stop/start per docs/hypervisor.md: qm stop then qm start for the node's VM (home-cp-0/1/2 = VM 110/111/112), measured ~40 s back to Ready. Do NOT `talosctl restart kubelet` on a node that may just rejoin (it wedges the service in Failed, ADR-0033). Only if the PVE side shows a healthy, talking VM is this a Kubernetes-side problem to debug as one.

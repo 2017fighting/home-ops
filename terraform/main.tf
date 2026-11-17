@@ -83,12 +83,22 @@ resource "proxmox_virtual_environment_vm" "node" {
     size         = var.vm_disk_size
     interface    = "scsi0" # under virtio-scsi-pci → /dev/sda (see install_disk)
     file_format  = "qcow2"
-    cache        = "writethrough" # docs: write through
-    # Cap read throughput at 300 MB/s (PVE bps_rd via QEMU throttle) so no single
-    # node's reads starve the shared dir-backed `local` storage / host. Write is
-    # left untouched. One disk block in this for_each'd resource → all 3 CP nodes.
+    # Block-layer hardening (#175): every other guest on this host ran iothread=1
+    # — the CP disks alone did block I/O on a vCPU main loop, so a stalled scsi0
+    # stalled the whole guest (cp-1 hard-hung ~9h with userspace frozen while
+    # QEMU kept it "running"; only a forced stop/start recovered it). iothread
+    # moves disk I/O off the vCPUs; cache=none keeps QEMU's page cache out of a
+    # host whose memory is fully committed; discard=on + ssd=1 let guest frees
+    # reach the qcow2 on the NVMe under the dir-backed `local` storage.
+    iothread = true
+    cache    = "none"
+    discard  = "on"
+    ssd      = true
+    # mbps_rd is a FAIRNESS GUARDRAIL, not a performance target or a recovery
+    # means — the canonical telling lives with the variable it reads here
+    # (variables.tf, vm_disk_read_mbps) and in docs/hypervisor.md "Block layer".
     speed {
-      read = 300
+      read = var.vm_disk_read_mbps
     }
   }
 
