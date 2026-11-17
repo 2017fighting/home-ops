@@ -15,6 +15,7 @@ resources:
   - vmrule-router-log-freshness.yaml
   - vmrule-cloudflared-tunnel.yaml
   - vmrule-spegel.yaml
+  - vmrule-pve-freeze.yaml
   - httproute.yaml
   - envoy-vmpodscrape.yaml
   - cloudflared-vmpodscrape.yaml
