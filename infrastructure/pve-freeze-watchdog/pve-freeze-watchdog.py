@@ -122,7 +122,7 @@ class Thresholds:
 # over disks, so one stream pinned at the biggest single cap is the least a
 # total must reach before "pinned" is a fair word for it — the conservative
 # reading, in the fewer-false-alarms direction.
-_MBPB_RD_RE = re.compile(r"(?:^|,)mbps_rd=(\d+)(?:,|$)")
+_MBPS_RD_RE = re.compile(r"(?:^|,)mbps_rd=(\d+)(?:,|$)")
 _STORAGE_KEYS = re.compile(r"^(scsi|virtio|ide|sata|efidisk|unused)\d*$")
 
 
@@ -138,7 +138,7 @@ def parse_mbps_rd(config: dict) -> float | None:
         float(m.group(1))
         for key, value in config.items()
         if _STORAGE_KEYS.match(key) and isinstance(value, str)
-        for m in [_MBPB_RD_RE.search(value)]
+        for m in [_MBPS_RD_RE.search(value)]
         if m
     ]
     return max(caps) if caps else None
@@ -172,17 +172,20 @@ def freeze_shape(points: list, cap_bps: float, t: Thresholds) -> bool:
     return bool(window) and all(frozen_point(p, cap_bps, t) for p in window)
 
 
-def complete_points(rrd: list, now: float) -> list:
-    """rrddata points fit to judge: with all four fields, and not the partial bucket.
+def complete_rrd_points(rrd: list, now: float, fields: tuple) -> list:
+    """rrddata points fit to judge: every field in `fields` non-null, and not
+    the partial bucket — the two filters both consumers need, once.
 
     PVE exposes the in-progress minute as the last point, averaged over however
     much of it has elapsed — a freeze one minute old reads as a HALF-rate minute
-    and would flunk the cap test for a reason that is not the VM's. Points whose
-    fields are null (no data in that bucket: VM was off) carry no verdict either.
+    and would flunk the cap test for a reason that is not the VM's. And a field
+    null in a bucket (no data: VM was off, RRD gap) carries no verdict either —
+    read as zero, a null netin would look like the frozen "net ≈ 0" and a
+    stopped VM would page as frozen.
     """
     out = []
     for p in rrd:
-        if any(p.get(k) is None for k in ("diskread", "diskwrite", "netin", "netout")):
+        if any(p.get(k) is None for k in fields):
             continue
         # A bucket timestamped within the last 60 s is still filling up.
         if p["time"] > now - 60:
@@ -191,18 +194,16 @@ def complete_points(rrd: list, now: float) -> list:
     return out
 
 
+def complete_points(rrd: list, now: float) -> list:
+    """The guest series' instance of the filter: all four rate fields present."""
+    return complete_rrd_points(rrd, now, ("diskread", "diskwrite", "netin", "netout"))
+
+
 def complete_node_points(rrd: list, now: float) -> list:
-    """The node series' half of the same filter: memused/swapused/iowait
-    present, bucket complete. Node RRD never stops, but a rebooted PVE leaves
-    nulls, and the same half-rate-bucket trap applies to swapout deltas."""
-    out = []
-    for p in rrd:
-        if any(p.get(k) is None for k in ("memused", "memtotal", "swapused", "iowait")):
-            continue
-        if p["time"] > now - 60:
-            continue
-        out.append(p)
-    return out
+    """The node series' instance: memused/swapused/iowait present. Node RRD
+    never stops, but a rebooted PVE leaves nulls, and the same half-rate-bucket
+    trap applies to swapout deltas."""
+    return complete_rrd_points(rrd, now, ("memused", "memtotal", "swapused", "iowait"))
 
 
 # ── PVE API client — GET only, by design ─────────────────────────────────────
@@ -403,7 +404,7 @@ def _fmt_bytes(v: float) -> str:
     return f"{v:.0f}B"
 
 
-def report_finding(g: dict, t: Thresholds):
+def report_finding(g: dict, t: Thresholds, node_evidence: dict):
     """One finding line + the evidence snapshot, to stderr.
 
     The evidence is what #175 had to reconstruct by hand: the VM config (its
@@ -412,7 +413,11 @@ def report_finding(g: dict, t: Thresholds):
     stays greppable: `kubectl -n pve-freeze-watchdog logs job/<name> | grep
     '^evidence vm-config'` is the whole post-mortem fetch. The ticket's qm
     config / /proc/meminfo / /proc/vmstat / iostat equivalents are these API
-    reads — the script never gets a shell on the PVE host.
+    reads — the script never gets a shell on the PVE host. The one ticket ask
+    with NO API equivalent: cumulative pswpin/pswpout counters — the node RRD
+    serves swapused levels but no swapin/swapout columns (checked live), so
+    the cumulative detail lives in the runbook's host-side capture
+    (docs/hypervisor.md), not in this snapshot.
     """
     last = g["points"][-1]
     cap_mbps = g["cap_bps"] / 1_000_000
@@ -431,22 +436,16 @@ def report_finding(g: dict, t: Thresholds):
         ("vm-rrddata", g["points"][-EVIDENCE_POINTS:]),
     ]
     node = g["node"]
-    if node in _node_evidence_cache:
+    if node in node_evidence:
         evidence += [
-            ("node-status", _node_evidence_cache[node]["status"]),
-            ("node-rrddata", _node_evidence_cache[node]["rrddata"]),
+            ("node-status", node_evidence[node]["status"]),
+            ("node-rrddata", node_evidence[node]["rrddata"]),
         ]
     for kind, doc in evidence:
         print(
             f"evidence {kind} node={node} vmid={g['vmid']} " + json.dumps(doc, separators=(",", ":")),
             file=sys.stderr,
         )
-
-
-# collect() walks nodes then guests; report_finding() wants the node evidence
-# without a second parameter threaded through every guest. A module-level
-# cache set by main() is the small ugly that keeps the signatures honest.
-_node_evidence_cache: dict = {}
 
 
 def main(argv=None) -> int:
@@ -478,8 +477,6 @@ def main(argv=None) -> int:
     except (PveError, ValueError, KeyError) as exc:
         print(f"{PROGRAM}: cannot read the PVE API — {exc}", file=sys.stderr)
         return 2
-    _node_evidence_cache.clear()
-    _node_evidence_cache.update(node_evidence)
 
     body = render_metrics(guests, hosts)
     if import_url:
@@ -491,14 +488,14 @@ def main(argv=None) -> int:
             # would read as "alerted" on a run that alerted no one.
             for g in guests:
                 if g["frozen"]:
-                    report_finding(g, t)
+                    report_finding(g, t, node_evidence)
             print(f"{PROGRAM}: {exc}", file=sys.stderr)
             return 2
 
     findings = [g for g in guests if g["frozen"]]
     if findings:
         for g in findings:
-            report_finding(g, t)
+            report_finding(g, t, node_evidence)
         return 1
 
     capped = sum(1 for g in guests if g["cap_bps"] is not None)

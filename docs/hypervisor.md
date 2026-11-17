@@ -7,7 +7,7 @@ live at this layer — cp-1's Tesla P4 dropping off the bus ([docs/gpu.md](gpu.m
 Freeze** of 2026-11-03 (#175). This document holds the host-side invariants that keep the second one
 from coming back, the evidence that diagnosed it, and the runbook that recovers it. The freeze is
 the one worth writing down precisely because it *reads* as a cluster problem from the inside: node
-NotReady, "Kubelet stopped posting node status", every API surface of the machine dead — and none
+NotReady, "Kubelet stopped posting node status", every API surface of the Node dead — and none
 of it is Kubernetes' or Talos's to fix.
 
 ## Host capacity invariants (the committed-memory ledger)
@@ -30,6 +30,15 @@ host, "reclaimable" page cache is reclaimed by swapping out guest pages, and on 
 lives on the same NVMe as every VM image — so a MemAvailable number propped up by cache is not
 headroom, it is deferred disk traffic. Judge the floor with swap quiescent (`si`/`so` flat,
 `pswpout` not climbing), which is also how #275's acceptance is measured.
+
+**4 vs 6 GiB, reconciled**: the invariant floor is **≥ 4 GiB** steady-state `MemAvailable` — #275's
+number, the one the ledger and the soak checklist below are written against. #277's original brief
+said "6 GiB host headroom"; that was the **pre-#275 status quo** — the ~5.6 GiB `MemAvailable`
+reading above, of which only 0.6 GiB was physically uncommitted — recorded before the ledger
+arithmetic existed and superseded by #275's floor. What the post-#275 ledger leaves: 58 of 62.6 GiB
+committed → **4.6 GiB physically uncommitted**, meeting the floor with ~0.6 GiB to spare — and the
+TrueNAS trim (18 → 16 GiB) is the 2 GiB that closes the gap: git's 12/12/12 with TrueNAS still at 18
+commits 60 of 62.6 and sits below the floor, which is why #275 lands as one maintenance window.
 
 The ledger has to be a document rather than a Terraform constraint because half of it is not in
 git: TrueNAS, dev-arch and haos are operator-configured on the PVE host. Any memory change to *any*
@@ -61,6 +70,12 @@ cap during bursts instead of freezing.
   instead of 9.2 h. The cap neither caused nor could have shortened the freeze. (`aio` stays
   `io_uring`; the original #175 idea of soaking `aio=threads` was superseded once the root cause
   showed the missing piece was the iothread, not the async backend.)
+
+Rollback, for the record: the whole change is `git revert` of #275's terraform commit plus one
+apply — back to `iothread=0, cache="writethrough", discard="ignore", ssd=0, mbps_rd=300` and
+15360/15360/8192 MiB. The provider stops and starts each VM once to apply it, wipes no disk, and
+the PVE-side TrueNAS trim is untouched by it; the operator checklist below carries the same steps
+as a row.
 
 ## The freeze shape (evidence, 2026-11-03 — #175)
 
@@ -142,6 +157,12 @@ Target state this document assumes; executed on the host, recorded here when don
       headroom — that is the ledger's job; it stops the background churn.
 - [ ] **#275 window executed** — terraform apply (block layer + 12/12/12); `qm config 110|111|112`
       shows `iothread=1, cache=none, discard=on, ssd=1, mbps_rd=500`; three nodes `Ready`.
+- [ ] **#275 rollback** (only if the freeze shape recurs and the block layer is the suspect):
+      revert the terraform values — `vm_memory` back to 15360/15360/8192, `vm_disk_read_mbps`
+      back to 300, disk block back to `iothread=0, cache="writethrough", discard="ignore",
+      ssd=0` (cleanest: `git revert` of #275's terraform commit) — then `mise run tf-apply`.
+      The provider does one stop/start per VM; no disk is wiped; the PVE-side TrueNAS trim is
+      not part of the rollback.
 - [ ] **TrueNAS 18 → 16 GiB** (VM 100, PVE-side — the ledger row git cannot hold).
 - [ ] **Soak observed** — host `MemAvailable` ≥ 4 GiB steady with swap quiescent; `pswpout`
       24 h delta recorded and far below the pre-fix baseline.
@@ -153,6 +174,13 @@ Target state this document assumes; executed on the host, recorded here when don
       the same ~40 s class. Execute after the soak: `swapoff -a` (needs the freed headroom to read
       back current swap — hence the ordering), comment out the `/etc/fstab` swap entry, verify
       `/proc/swaps` empty.
+- [ ] **Watchdog on its own READ-ONLY PVE token** — mint an API token scoped to `Sys.Audit` on
+      `/` (PVE UI: Datacenter → API Tokens) for the freeze watchdog, and swap it into the Secret
+      with `sops edit infrastructure/pve-freeze-watchdog/pve-api.sops.yaml`. Today the pod uses
+      the SAME token as `mise run tf-apply` (chezmoi env.d) — dual-homed, so rotating one home
+      but not the other desyncs the pod from terraform. A dedicated read-only token removes both
+      the privilege sharing (a CronJob has no business holding an admin token) and the dual-home
+      rotation rule — each home then rotates independently.
 
 ## Pointers
 

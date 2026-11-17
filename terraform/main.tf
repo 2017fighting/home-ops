@@ -94,12 +94,9 @@ resource "proxmox_virtual_environment_vm" "node" {
     cache    = "none"
     discard  = "on"
     ssd      = true
-    # mbps_rd is a FAIRNESS GUARDRAIL: it exists so one VM's reads cannot eat
-    # the shared NVMe behind `local` while sibling VMs (truenas included) need
-    # it. It is NOT a performance target and NOT a recovery means — #175 proved
-    # the cp-1 freeze unrelated to the cap (the runaway read stream merely
-    # pinned at it). Write is left uncapped. One disk block in this for_each'd
-    # resource → all 3 CP nodes.
+    # mbps_rd is a FAIRNESS GUARDRAIL, not a performance target or a recovery
+    # means — the canonical telling lives with the variable it reads here
+    # (variables.tf, vm_disk_read_mbps) and in docs/hypervisor.md "Block layer".
     speed {
       read = var.vm_disk_read_mbps
     }

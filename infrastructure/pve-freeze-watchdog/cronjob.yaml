@@ -82,14 +82,6 @@ spec:
                 - python3
                 - /app/pve-freeze-watchdog.py
                 - --once
-              envFrom:
-                # pve-api.sops.yaml: PROXMOX_VE_ENDPOINT / PROXMOX_VE_API_TOKEN
-                # / PROXMOX_VE_INSECURE — the same credential terraform uses,
-                # SOPS-committed because this pod has no chezmoi env.d to
-                # inherit (rotation = sops edit, then the CronJob picks it up
-                # on the next run; no rollout needed for a CronJob).
-                - secretRef:
-                    name: pve-api
               env:
                 # In-cluster push target — VMSingle's Prometheus-text import
                 # endpoint. The service name is the stack's rendered one
@@ -104,6 +96,17 @@ spec:
                   value: "1"
                 - name: PYTHONUNBUFFERED
                   value: "1"
+              envFrom:
+                # pve-api.sops.yaml: PROXMOX_VE_ENDPOINT / PROXMOX_VE_API_TOKEN
+                # / PROXMOX_VE_INSECURE. DUAL-HOMED credential: the same token
+                # also lives in chezmoi env.d for terraform, so rotation must
+                # update BOTH homes — this file via `sops edit` (no rollout
+                # needed: a CronJob reads the Secret at pod start) AND the
+                # chezmoi entry, or the pod and tf-apply desync. The operator
+                # checklist (docs/hypervisor.md) tracks minting a READ-ONLY
+                # token for the watchdog alone, which retires the sharing.
+                - secretRef:
+                    name: pve-api
               securityContext:
                 runAsNonRoot: true
                 runAsUser: 65534
