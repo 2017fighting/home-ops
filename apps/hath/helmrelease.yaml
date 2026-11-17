@@ -38,7 +38,8 @@
 # egress identity is the label above (ADR-0025) and inbound is the LB VIP, so a
 # reschedule is a restart rather than an outage.
 #
-# Storage: cache → hath-cache PVC (truenas-nfs-retain, 512 GiB; CDN cache data
+# Storage: cache → hath-cache PVC (truenas-nfs-retain, 544 GiB — H@H limit is
+# 512 GB + ~1 day of intake the cleaner won't touch, see cache-pvc.yaml; CDN cache data
 # pre-copied to the PVC root, mounted directly at /hath/cache).
 # download / data / log / tmp → PVC (truenas-nfs-retain, 200 GiB).
 # Outbound control API (e-hentai settings POST / gallery fetch) used to go through
