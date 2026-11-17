@@ -16,6 +16,20 @@
 # series yet): with no series the comparison becomes time()-0, same verdict as
 # never-served. `for: 1h` rides out scrape gaps.
 #
+# RESTART GUARD (2026-11-17, a real false positive): because 0 means epoch 1970,
+# the rule reads "this pod has not served since it started 3 hours ago" exactly
+# like "nothing has served in 7 days". A DaemonSet-wide restart — a node reboot
+# or `talosctl apply-config` restarts containerd, which bounces the Spegel
+# containers too — therefore pages ~1h later, while Spegel is demonstrably fine
+# (measured: three gauges at 0 two hours after a 12:04 restart, with mirror hits
+# logged the same morning). The `unless` arm suppresses the alert while the
+# freshest Spegel process is younger than the 7d window: a restarted pod is
+# allowed to re-earn its silence. Both arms of the guard use `or vector(0)` so
+# total scrape absence (no process_start_time series either) still fires —
+# vmagent outage keeps its original meaning. Accepted trade-off: a fleet
+# restarted more often than weekly can never look stale, so repeated Spegel
+# restarts must be caught as restarts (KubePodCrashLooping), not as this alert.
+#
 # BASELINE expectation: Renovate minor/patch automation plus descheduler
 # evictions churn pod images weekly, so a healthy deployment serves a mirror
 # at least weekly on this cluster. 7d is therefore "idle beyond any quiet
@@ -31,11 +45,11 @@ spec:
       rules:
         - alert: SpegelMirrorStale
           expr: >-
-            time() - max(spegel_mirror_last_success_timestamp_seconds or vector(0)) > 7d
+            (time() - max(spegel_mirror_last_success_timestamp_seconds or vector(0)) > 7d) unless on() (time() - max(process_start_time_seconds{job="spegel/spegel"} or vector(0)) < 7d)
           for: 1h
           labels:
             severity: warning
           annotations:
             summary: Spegel has not served a mirror pull in over 7 days
             description: >-
-              No node has served an image to a peer via Spegel in 7 days (the gauge reads 0 on every pod — never served since startup — or is scrape-absent; same verdict: peer distribution is idle). Nothing is failing: mirror misses fall back to upstream by design, so the only cost is that every node pays the WAN for images a peer already holds. Check whether it is genuinely quiet (no image churn) or broken — `mise run spegel-verify` answers exactly the three broken shapes (mirror config missing from /etc/cri/conf.d/hosts, the discard_unpacked_layers flip reverted, DaemonSet not ready) without a week of guessing — before reaching for any other fix — ADR-0027 D5 exists so that "pulls feel slow" never again becomes "add a registry".
+              No node has served an image to a peer via Spegel in 7 days (the gauge reads 0 on every pod — never served since startup — or is scrape-absent; same verdict: peer distribution is idle). A Spegel restart resets the gauge, so the rule stays silent while the freshest pod is younger than 7 days — this firing, therefore, is never just a reboot. Nothing is failing: mirror misses fall back to upstream by design, so the only cost is that every node pays the WAN for images a peer already holds. Check whether it is genuinely quiet (no image churn) or broken — `mise run spegel-verify` answers exactly the three broken shapes (mirror config missing from /etc/cri/conf.d/hosts, the discard_unpacked_layers flip reverted, DaemonSet not ready) without a week of guessing — before reaching for any other fix — ADR-0027 D5 exists so that "pulls feel slow" never again becomes "add a registry".

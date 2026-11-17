@@ -333,3 +333,25 @@ land as two changes on purpose — the gate first, so the switch is observed by 
 Upstream: Talos's own Spegel guide prescribes `containerdRegistryConfigPath: /etc/cri/conf.d/hosts` and never
 mentions that its controller prunes that directory, and no Talos or Spegel issue reports the interaction;
 the docs gap is filed as `siderolabs/docs#938` — the cheap fix for everyone else in this position.
+
+## Addendum (2026-11-17): D5's expression read a restarted pod as a 7-day absence
+
+`SpegelMirrorStale` fired once, and it was the rule's fault, not Spegel's. `mise run spegel-verify` passed on
+all three nodes; VictoriaMetrics' own history showed mirror hits on 11-14, 11-15, 11-16 and at 09:59 that same
+morning; the gauge read 0 only because a `talosctl apply-config` at 12:04 had restarted containerd, which
+bounced all three Spegel containers together (`exitCode: 255`, `reason: Unknown`) — so "0 since startup" was
+two hours old, not a week. The comparison `time() - max(gauge or vector(0))` cannot tell those apart, because
+the sentinel value of a never-served pod *is* epoch 1970. Result: every fleet-wide restart pages about an hour
+later (`for: 1h`), which is precisely the noise that gets a silent-fallback detector muted.
+
+The fix is a guard, not a longer window: the alert is suppressed while the freshest Spegel process
+(`process_start_time_seconds{job="spegel/spegel"}`) is younger than the same 7d, so a restarted pod has to
+re-earn its silence and the "idle beyond any quiet week" meaning is unchanged. Both arms keep their
+`or vector(0)`, so total scrape absence — where no `process_start_time` series exists either — still fires,
+preserving D5's original sentinel case. Verified against live VictoriaMetrics rather than by reading: with the
+daemon 52 minutes old the guard arm is true (suppressed); with the job name misspelled it is empty (not
+suppressed).
+
+The accepted cost, stated so a future reader does not re-derive it: a fleet restarted more often than weekly can
+never look stale, so repeated Spegel restarts must be caught as restarts (`KubePodCrashLooping`) rather than by
+this rule. D5 stays the backstop for the case nobody ran anything; it is no longer also a restart reporter.
