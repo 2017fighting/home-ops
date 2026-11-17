@@ -21,12 +21,12 @@
 #   pve_host_mem_available_bytes{node}, pve_host_swapout_bytes_per_second{node},
 #   pve_host_iowait_percent{node}
 #
-# Five alerts, two questions:
+# Six alerts, two questions:
 #   PVEGuestFreezeSuspected — THE alert. The freeze shape held across runs.
 #   PVEFreezeWatchdogSilent — the instrument itself stopped speaking.
-#   PVEHost{MemAvailableLow,SwapOutSustained,IOWaitHigh} — the host-side
-#     context #175's post-mortem had to infer from GUEST metrics (which stop at
-#     the freeze): the three host gauges the ticket named. Warning severity,
+#   PVEHost{MemAvailableLow,SwapOutSustained,SwapOutBurst,IOWaitHigh} — the
+#     host-side context #175's post-mortem had to infer from GUEST metrics
+#     (which stop at the freeze): the three host gauges the ticket named. Warning severity,
 #     context rather than diagnosis — none of them was implicated in #175.
 apiVersion: operator.victoriametrics.com/v1beta1
 kind: VMRule
@@ -99,6 +99,8 @@ spec:
           # is the host thrashing — the state that makes everything (including
           # the watchdog's own 1 s of API time) slow, and a plausible
           # contributor to a future freeze even though #175 had no swap storm.
+          # The BURST class is deliberately not this rule's job — averaging is
+          # what filters it out — that is PVEHostSwapOutBurst below.
           expr: avg_over_time(pve_host_swapout_bytes_per_second[15m]) > 1048576
           labels:
             severity: warning
@@ -106,6 +108,30 @@ spec:
             summary: "PVE host {{ $labels.node }} is swapping out over 1 MiB/s, sustained"
             description: >-
               swapused on {{ with index $labels "node" }}{{ . }}{{ end }} has been growing by more than 1 MiB/s on average for 15 minutes — the host is short of memory in the direction that degrades every guest, not just one. Cross-read with PVEHostMemAvailableLow; if both fire, the host needs load moved off (or a VM's memory/balloon re-sized — terraform/variables.tf's vm_memory rationale, #275).
+
+        - alert: PVEHostSwapOutBurst
+          # The sustained rule above cannot see #175's short bursts: the
+          # incident's host ran so=1300 pages/s (4 KiB pages → ≈ 5.3 MB/s)
+          # during its wa=66–76% stretches, which avg_over_time dilutes ~5×
+          # across five pushes and drops below the 1 MiB/s threshold. This
+          # rule instead demands a much higher RATE seen AT ALL: max_over_time
+          # over 6m = two push intervals, so at least one sample sits inside
+          # the window even at worst-case alignment with the */3 schedule.
+          # THE SAMPLING CEILING, stated honestly: the watchdog pushes ONE
+          # complete RRD minute per 3-minute run (swapout_bps is the swapused
+          # delta of the last complete minute only), so a burst confined to
+          # the two unsampled minutes is invisible to this series no matter
+          # its rate — what this catches is a burst that spans a sampled
+          # minute, i.e. the minutes-long class #175 actually recorded. No
+          # `for:` on purpose: the burst IS the signal, and making it persist
+          # would push it back into the average this rule exists to escape.
+          expr: max_over_time(pve_host_swapout_bytes_per_second[6m]) > 4194304
+          labels:
+            severity: warning
+          annotations:
+            summary: "PVE host {{ $labels.node }} swap-out burst over 4 MiB/s"
+            description: >-
+              swapused on {{ $labels.node }} grew faster than 4 MiB/s within the last 6 minutes — the burst class #175 recorded on this host (so=1300 pages/s ≈ 5.3 MB/s, during wa=66–76%) and which the 15-minute average of PVEHostSwapOutSustained deliberately filters out. One burst is a boot or a backup; a host doing it repeatedly is shoving guest pages onto the same NVMe every VM image lives on — the churn that set up #175's preconditions. Cross-read PVEHostMemAvailableLow and the committed-memory ledger (docs/hypervisor.md).
 
         - alert: PVEHostIOWaitHigh
           # wa > 50% for 10 straight minutes, the ticket's threshold. The unit
