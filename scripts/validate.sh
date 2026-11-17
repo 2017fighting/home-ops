@@ -346,13 +346,15 @@ if ! uv run --quiet --script scripts/tests/test_pve_freeze_watchdog.py; then
     fails=$((fails + 1))
 fi
 
-# The GPU availability verdict's contracts (#285/#286), against a stubbed apiserver —
+# The GPU mode's contracts (#285; verdict #286, writer #288), against a stubbed apiserver —
 # same offline posture, in this pass for the same reason. Decision 1 is ONE sentence
 # with four conjuncts and each fails differently (a freeze keeps allocatable at 4, a
 # dead device keeps the plugin reporting healthy), so the judgement is worth pinning
-# as pure logic over recorded node/canary shapes; the CLI surface (0/1/2, the single
-# OK line, a blind run that publishes no verdict AND writes nothing) is fully
-# observable without a cluster.
+# as pure logic over recorded node/canary shapes; decision 2's debounce is arithmetic
+# over a ledger; and the write path's whole contract (present-but-empty CPU form, four
+# annotations, idempotent, drift converged, manual lock, force-delete once) plus the
+# CLI surface (0/1/2, the single OK line, a blind run that publishes no verdict AND
+# writes nothing) is fully observable without a cluster.
 if ! uv run --quiet --script scripts/tests/test_gpu_mode.py; then
     fails=$((fails + 1))
 fi
