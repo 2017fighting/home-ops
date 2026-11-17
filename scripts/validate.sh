@@ -381,4 +381,4 @@ if [ "$fails" -ne 0 ]; then
     echo "VALIDATE: $fails check(s) failed" >&2
     exit 1
 fi
-echo "VALIDATE: all kustomizations render + conform, consistency lint green, audit + watchdog contracts hold"
+echo "VALIDATE: all kustomizations render + conform, consistency lint green, audit + watchdog + gpu-mode contracts hold"
