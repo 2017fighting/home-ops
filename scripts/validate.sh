@@ -327,6 +327,15 @@ if ! uv run --quiet --script scripts/tests/test_audits.py; then
     fails=$((fails + 1))
 fi
 
+# The PVE freeze-shape watchdog's contracts, against a stubbed PVE API — same
+# offline posture as the audit contracts above, and in this pass for the same
+# reason: the shape judgement is pure logic over #175's recorded numbers, and
+# the CLI surface (exit codes, single OK line, finding wording, evidence
+# snapshot, push payload) is fully observable without a hypervisor.
+if ! uv run --quiet --script scripts/tests/test_pve_freeze_watchdog.py; then
+    fails=$((fails + 1))
+fi
+
 # The lancache zone list is a regenerated artifact (ADR-0005) and is scoped to
 # the services this cache actually serves (Steam — see ENABLED_SERVICES in the
 # script), so it can silently fall behind uklans/cache-domains — which it did for
@@ -345,4 +354,4 @@ if [ "$fails" -ne 0 ]; then
     echo "VALIDATE: $fails check(s) failed" >&2
     exit 1
 fi
-echo "VALIDATE: all kustomizations render + conform, consistency lint green, audit contracts hold"
+echo "VALIDATE: all kustomizations render + conform, consistency lint green, audit + watchdog contracts hold"

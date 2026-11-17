@@ -1,0 +1,21 @@
+---
+# yaml-language-server: $schema=https://json.schemastore.org/kustomization
+# The watchdog's whole footprint: namespace, CronJob, SOPS-encrypted PVE
+# credential, and the script itself as a ConfigMap.
+#
+# The script is generated into the ConfigMap from the .py beside this file —
+# ONE source of truth for the local one-command run and the pod (see
+# cronjob.yaml's header for why it is not a copy under scripts/). kustomize's
+# name-reference rewriter points the CronJob's volume at the generated (hashed)
+# name, so editing the script rolls the ConfigMap and the next scheduled pod
+# runs the new code — no rollout to remember, nothing to forget.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - namespace.yaml
+  - pve-api.sops.yaml
+  - cronjob.yaml
+configMapGenerator:
+  - name: pve-freeze-watchdog
+    files:
+      - pve-freeze-watchdog.py

@@ -174,6 +174,26 @@ run = "uv run --script scripts/spegel-verify.py"
 description = "Contract tests for the cluster-side audits (offline)"
 run = "uv run --script scripts/tests/test_audits.py"
 
+[tasks.watchdog-test]
+# The PVE freeze-shape watchdog's contracts, against a stubbed PVE API: the
+# shape judgement on #175's recorded numbers, plus the CLI surface (exit
+# codes, single OK line, finding wording, evidence snapshot, push payload).
+# Offline by construction and also ridden by scripts/validate.sh — the same
+# double life the audit contracts have.
+description = "Contract tests for the PVE freeze-shape watchdog (offline)"
+run = "uv run --script scripts/tests/test_pve_freeze_watchdog.py"
+
+[tasks.pve-freeze-watchdog]
+# One read-only pass over the PVE API (#276): judges the #175 freeze shape per
+# VM (read pinned at the VM's own mbps_rd cap, writes and network ~zero, N
+# consecutive RRD minutes) and prints host health. Exit 0 = healthy cluster,
+# 1 = a VM is in the shape (evidence on stderr), 2 = could not look. Needs
+# PROXMOX_VE_ENDPOINT/_API_TOKEN/_INSECURE from the interactive shell
+# (chezmoi env.d); pushes nothing unless VMSINGLE_IMPORT_URL is set, so a
+# local run cannot pollute the real series.
+description = "PVE freeze-shape watchdog: one local read-only pass (#276)"
+run = "uv run --script infrastructure/pve-freeze-watchdog/pve-freeze-watchdog.py --once"
+
 [tasks.verify-images]
 # Pre-upgrade image verification (#166; read-only since the registry retired —
 # #223, ADR-0026 D3): the kube-*/kubelet set for EVERY k8s minor step between the
