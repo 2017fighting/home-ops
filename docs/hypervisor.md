@@ -165,24 +165,34 @@ So a window that restarts TrueNAS also needs a pod sweep of every iSCSI-backed w
 Target state this document assumes; executed on the host, recorded here when done. Items 1–3 are
 #275's maintenance window — kept here because the doc is where the next operator will look.
 
-- [ ] **`vm.swappiness=1` persisted** — `/etc/sysctl.d/99-vm-swappiness.conf` with
+- [x] **`vm.swappiness=1` persisted** — `/etc/sysctl.d/99-vm-swappiness.conf` with
       `vm.swappiness = 1`; verify `sysctl -n vm.swappiness` → `1`. Rationale: the kernel default
       (60) treats swap as a normal memory tier; on a host whose swap shares the only NVMe with
       every VM image, any steady-state swap-out converts guest memory into future disk reads on
       the same queue as VM I/O — the 75/82 GB of measured churn that set up the #175 burst.
       `swappiness=1` reserves swap for near-OOM conditions only. It does **not** fix zero
       headroom — that is the ledger's job; it stops the background churn.
-- [ ] **#275 window executed** — terraform apply (block layer + 12/12/12); `qm config 110|111|112`
+      **Done 2026-11-17:** file written, `sysctl -n vm.swappiness` → `1`.
+- [x] **#275 window executed** — terraform apply (block layer + 12/12/12); `qm config 110|111|112`
       shows `iothread=1, cache=none, discard=on, ssd=1, mbps_rd=500`; three nodes `Ready`.
+      **Done 2026-11-17:** plan `0 to add, 3 to change, 0 to destroy`, applied with
+      `TF_CLI_ARGS_apply=-parallelism=1` so the three VMs restarted one at a time (etcd quorum
+      never below 2/3); disk line verified on all three; nodes `Ready` ~40 s after each start.
+      Host `MemAvailable` 5.30 → **9.2 GiB**; `pswpout` 21 187 794 pages before, 21 212 864 after
+      the window's churn, unchanged since (the 24 h delta still to be read).
 - [ ] **#275 rollback** (only if the freeze shape recurs and the block layer is the suspect):
       revert the terraform values — `vm_memory` back to 15360/15360/8192, `vm_disk_read_mbps`
       back to 300, disk block back to `iothread=0, cache="writethrough", discard="ignore",
       ssd=0` (cleanest: `git revert` of #275's terraform commit) — then `mise run tf-apply`.
       The provider does one stop/start per VM; no disk is wiped; the PVE-side TrueNAS trim is
       not part of the rollback.
-- [ ] **TrueNAS 18 → 16 GiB** (VM 100, PVE-side — the ledger row git cannot hold).
+- [x] **TrueNAS 18 → 16 GiB** (VM 100, PVE-side — the ledger row git cannot hold).
+      **Done 2026-11-17:** `PUT /config memory=16384`, then a graceful shutdown (30 s) and start;
+      module reads 16384. No balloon device, so the new size needs that restart. The restart's
+      iSCSI fallout is the trap recorded above the checklist.
 - [ ] **Soak observed** — host `MemAvailable` ≥ 4 GiB steady with swap quiescent; `pswpout`
-      24 h delta recorded and far below the pre-fix baseline.
+      24 h delta recorded and far below the pre-fix baseline. (Window day: 9.2–9.6 GiB available,
+      `swap-out 0 B/s` on successive watchdog runs — the 24 h `pswpout` delta is the open part.)
 - [ ] **Swap resolved off the VM-data NVMe** — conclusion: **off**. The host has exactly one
       local device (the NVMe; TrueNAS's disks are passthrough, invisible to the host), so "move it
       elsewhere" has no elsewhere, and a shrunk swap on the same NVMe is the same burst path only
