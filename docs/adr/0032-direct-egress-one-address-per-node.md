@@ -166,3 +166,37 @@ D5: it makes the leak automatic, and it makes the *silent* failure the designed 
   party that allowlists one IP would.
 - **Same blast radius as before for a *missing* rule**: no router rule ⇒ the whole pool is proxied,
   which is `EgressCanaryNotDirect` (critical) within its 5-minute window, per node.
+
+## Implementation record (2026-11-16/17)
+
+Landed ticket-by-ticket (#260–#264) and then proven with a real drill: PVE hard-stopped `home-cp-0`
+(VM 110) for ~25 minutes. Everything below cost an hour to learn; the drill's headline is that the
+per-node property held exactly as designed — the outages during the window were all pre-existing
+landmines the drill detonated, none of them egress.
+
+1. **The landing order matters and is now enforced by prose, not memory.** Router `/30` first (live),
+   then `mise run tf-apply` (addresses), then the Flux push of the three policies. The reverse order
+   is not a leak but a DROP (`No Egress IP configured`). Recorded in the policy header and the
+   Consequences above after the code review caught that it lived only in ticket text.
+2. **Cilium does not re-select an egress IP when the address arrives late.** Applied-before-address
+   left cp-1's canary with one `absent=1` cycle (its gateway had selected “no egress IP”); it
+   self-healed on the next reconciliation, and annotating the policy forces re-selection
+   immediately. Cilium's own docs say this (“force a fresh selection by re-applying the policy”) —
+   now this file says it too.
+3. **`EgressCanaryNoEgress` was live-fired before the drill**: cp-2's policy egressIP patched to
+   `.83` → ~3 min to `absent=1` (Cilium re-programming lag) → pending → firing at 3m; restored →
+   `absent=0` within one cycle and inactive within a minute. The three-way alert semantics (leak /
+   no exit / blind) behave as written.
+4. **The drill's real findings were not about egress.** (a) The live kube-dns Deployment still
+   referenced the retired `harbor.example.com` registry — Talos-bootstrap-owned, therefore invisible
+   to lint 15 — and the first reschedule pulled it into a 502 and took **all pod DNS** down, which
+   reads as `absent=1` on every canary at once; `set image` back to `registry.k8s.io` fixed it in
+   under a minute. A cluster-wide audit of live harbour references is filed as its own issue. (b)
+   Eight VolumeAttachments stuck `attached=true` on the dead node blocked every RWO reschedule
+   until force-deleted with stripped finalizers, plus 37 pods stuck Terminating — the #84
+   runbook, now exercised on a control-plane node. (c) vmsingle lived on the stopped node, so
+   **all alerting was blind** during the window — an observability single point this ADR does not
+   fix but the drill made impossible to unsee.
+5. **Timings, measured**: node NotReady ~40 s; eviction of cp-0's pods ~6 min; VM start → Ready
+   **47 s**; workloads back ~4 min. hath rescheduled to cp-2 and exited through `.82` with no
+   operator action anywhere.
