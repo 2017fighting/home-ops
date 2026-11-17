@@ -2,15 +2,25 @@
 # yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/serviceaccount-v1.json
 # The GPU mode's identity (spec #285; read-only in #286, widened by #288).
 #
-# WHAT WIDENING WAS NEEDED, and what each verb buys — the rule is "the code uses it or the verb
-# is not here", so this file is the capability list of gpu-mode.py read back:
+# WHAT WIDENING WAS NEEDED, and what each verb buys. The rule is "the code uses it or the verb is
+# not here", and this file is meant to be the capability list of gpu-mode.py read back — with ONE
+# stated exception, because the rule as written would overstate what the code does: the three `get`
+# verbs on the read-only resources (nodes, jobs, pods) are granted and NOT used. Every read this
+# component makes is a LIST (`/api/v1/nodes`, the canary's Jobs, its Pods), and `list` is strictly
+# broader than `get` — it returns whole objects — so those verbs add no capability. They stay as the
+# pair because an object read would then need no RBAC change on the day something wants one
+# (reading a single canary Job by name is the obvious first), and because
+# scripts/tests/test_gpu_mode.py's RbacSurface asserts this surface verb by verb, so this file and
+# that test move together. To make the rule literally true: delete those three verbs and update the
+# test — do not read the sentence above as a claim that the code makes a single-object read.
 #
 #   nodes            get,list     cluster-scoped: decision 1's Ready/allocatable/cordoned, and
-#                                 decision 8's "which nodes are NotReady right now".
-#   jobs  (here)     get,list     the CUDA canary's Jobs — the fourth conjunct.
+#                                 decision 8's "which nodes are NotReady right now" (both a List;
+#                                 the `get` is the unused half of the pair).
+#   jobs  (here)     get,list     the CUDA canary's Jobs — the fourth conjunct (List; `get` unused).
 #   pods  (here)     get,list     the canary's pods, so "unproven" can say WHY (Pending vs
 #                                 in-flight). Namespace-scoped: a CronJob's Jobs carry generated
-#                                 names, so resourceNames is not expressible for them.
+#                                 names, so resourceNames is not expressible for them (`get` unused).
 #   configmaps (here) get,patch   the debounce ledger `gpu-mode-state` (decision 2 needs durable
 #                                 state: a CronJob pod is ephemeral). NARROWED to that one name.
 #   configmaps (here) create      the same ledger on the first run. NOT narrowable: on a create
