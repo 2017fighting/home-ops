@@ -1,0 +1,125 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/operator.victoriametrics.com/vmrule_v1beta1.json
+# The mode's alerts (spec #285 decisions 6/8/12, ticket #288) — on the route this repo already
+# has, not on a new one.
+#
+# HOW A NOTIFICATION REACHES A HUMAN HERE. gpu-mode.py pushes Prometheus text to VMSingle's
+# import endpoint (the same pipe the freeze watchdog uses); vmalert evaluates these rules against
+# VMSingle; VMAlertmanager delivers to hello@example.com
+# (infrastructure/monitoring/vmalertmanager-config.sops.yaml, send_resolved: true,
+# repeat_interval: 12h). Nothing new is introduced: no second notifier, no webhook, no receiver.
+#
+# ONE NOTIFICATION PER TRANSITION, enforced by that machinery rather than by the writer.
+# `gpu_mode{app}` is a LEVEL — 1 while the app is on the GPU form, 0 while it is on the CPU form —
+# pushed once a minute by a run that has already debounced the mode (decision 2). So the rule
+# `gpu_mode == 0` starts firing on the degrade edge and resolves on the return edge: one firing
+# mail and one resolved mail per round trip, and no repeat for 12h because alertmanager's
+# repeat_interval, not this file, decides that. A design that pushed an EVENT and deduplicated it
+# downstream would have had to rebuild exactly that state machine, worse and in a second place.
+#
+# Series (pinned by scripts/tests/test_gpu_mode.py against what the pusher emits, so this file and
+# the writer cannot drift apart silently):
+#   gpu_mode{app,namespace}                1 = GPU form, 0 = CPU form
+#   gpu_mode_manual{app,namespace}          1 = a human locked this app (reason=manual)
+#   gpu_mode_forced_delete{app,pod,node}    1, and only on the run that deleted a pod
+#
+# Five alerts, four questions:
+#   GPUModeDegraded      — the apps moved to the CPU form (the transition notification).
+#   GPUModeCPUPersists   — it has stayed there for half an hour (the escalation).
+#   GPUModeManualLock    — a human is holding the mode (decision 6: report, never rewrite).
+#   GPUModeDeadNodeCleanup — a pod was force-deleted on a NotReady node (decision 8), named in
+#                          the alert's own labels.
+#   GPUModeStale         — the published mode stopped being refreshed, so no alert here can be
+#                          trusted (the blind rule in vmrule.yaml covers the other half: blind =
+#                          "cannot look", stale = "not looking at all").
+#
+# DELIBERATELY NOT HERE: a per-transition counter on the pusher side. The mode is a level, and a
+# level plus alertmanager's own firing/resolved state IS "one notification per transition".
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMRule
+metadata:
+  name: gpu-mode-mode
+  namespace: gpu-mode
+spec:
+  groups:
+    - name: gpu-mode-mode
+      rules:
+        - alert: GPUModeDegraded
+          # The transition notification. `for: 2m` is not the debounce (gpu_mode already
+          # reflects the debounced mode, so a single odd sample never reaches this series): it
+          # is what stops a run that briefly published 0 — a re-seeded ledger, a restart — from
+          # mailing about a mode that never actually moved. 2 minutes of the same level is a
+          # mode, not a blip.
+          expr: gpu_mode == 0
+          for: 2m
+          labels:
+            severity: warning
+          annotations:
+            summary: "GPU apps on the CPU form: {{ $labels.app }} has no usable nvidia.com/gpu"
+            description: >-
+              {{ $labels.app }} (namespace {{ $labels.namespace }}) is running its CPU form: the gpu-mode writer wrote `values.yaml` into ConfigMap {{ $labels.app }}-gpu-mode, helm-controller rolled the app, and the nvidia.com/gpu limit is gone — so the app is no longer pinned to home-cp-1. The debounced verdict said no node is Ready, uncordoned, offering allocatable[nvidia.com/gpu] > 0 AND passing the CUDA canary (spec #285 decision 1), held for two consecutive samples (decision 2). Consequence per app, accepted in decision 9: immich's machine-learning falls back to CPU and merely gets slower; jellyfin DirectPlays normally and every TRANSCODE attempt hard-fails, because its encoder is chosen from "was ffmpeg built with h264_nvenc" and nothing probes the device (docs/research/gpu-on-demand-fallback/FINDINGS.md §2). This alert and its resolution are the one notification each way for this transition; if the CPU form outlasts 30 minutes, GPUModeCPUPersists escalates. What to read first: the reason on that run's log — kubectl -n gpu-mode logs job/$(kubectl -n gpu-mode get jobs --sort-by=.metadata.creationTimestamp -o jsonpath='{.items[-1:].metadata.name}') — then the canary's: kubectl -n gpu-mode get jobs,pods -l app.kubernetes.io/name=gpu-cuda-canary. When the GPU is back and has stayed usable for 10 minutes (spec decision 2), the mode returns and this alert resolves — once.
+
+        - alert: GPUModeCPUPersists
+          # Decision 12's second half, and its own alertname on purpose: a transition mail says
+          # "this happened", this one says "it is still true", which is the question a human asks
+          # 25 minutes later. 30 minutes at the */1 schedule = 30 pushed samples, so it cannot
+          # fire on a window the pusher did not actually observe.
+          expr: gpu_mode == 0
+          for: 30m
+          labels:
+            severity: warning
+          annotations:
+            summary: "{{ $labels.app }} has been on the CPU form for over 30 minutes"
+            description: >-
+              The GPU apps have been degraded for half an hour: no node has offered a usable nvidia.com/gpu for 30 consecutive minutes, and the two apps are on their no-GPU forms. That is ordinary for a planned stop of the GPU node (home-cp-1, PVE VM 111) and NOT ordinary for anything else — the shape this cluster has actually produced (#175: the guest froze while QEMU still called the VM running; docs/gpu.md: the P4 fell off the host bus while the node looked healthy) is exactly the one where nothing returns on its own. Check which: the node objects (kubectl get nodes -o wide; a NotReady home-cp-1 with allocatable[nvidia.com/gpu] still 4 is the freeze shape), the CUDA canary's newest Job (kubectl -n gpu-mode logs job/<newest> — a Pending pod means nothing can be scheduled, a failed vectorAdd means the device is not answering), and PVE's own view of VM 111 (docs/gpu.md, the reset ordering rule). If this is a deliberate stop, the alert is correct and stays until the VM returns; there is no mode flip to "fix", and forcing one with `mise run gpu-mode -- gpu` would only pin the apps back onto a node that cannot run them.
+
+        - alert: GPUModeManualLock
+          # Decision 6: while `reason=manual` the writer stops rewriting — so the ONE thing that
+          # must be loud is that the controller has been told to stand down. 10 minutes because
+          # the lock is set by a human who is presumably watching it right then (the release
+          # command is on their terminal); the mail is for the human who forgot, or for the next
+          # one who reads the logs after an incident and needs to know why the mode never moved.
+          expr: gpu_mode_manual == 1
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "{{ $labels.app }}'s GPU mode is manually locked (reason=manual)"
+            description: >-
+              Someone ran `mise run gpu-mode -- gpu|cpu` and ConfigMap {{ $labels.app }}-gpu-mode carries reason=manual, so the gpu-mode writer is reporting the mode and NOT writing it: the verdict may say one thing while the app runs the other, and that is deliberate (spec #285 decision 6 — the one place a human may disagree with the cluster). Nothing is broken. Release it with `mise run gpu-mode -- auto`, after which the next scheduled run (≤1 min) converges the mode to the debounced verdict; the debounce ledger kept tracking reality the whole time, so the convergence does not have to wait for a fresh 10-minute window. If this lock is old enough that nobody remembers it, that is the reason for this alert: check kubectl -n {{ $labels.namespace }} get cm {{ $labels.app }}-gpu-mode -o jsonpath='{.metadata.annotations}' for the `since` the human recorded.
+
+        - alert: GPUModeDeadNodeCleanup
+          # Decision 8's report. No `for:` — the deletion IS the event, and the series exists
+          # for one push. The pod and node are LABELS, so the notification names exactly what was
+          # deleted instead of pointing at a log a human has to find (the run's log has the same
+          # line, and this is the copy that reaches a mailbox).
+          # The level-on-an-edge caveat, stated rather than implied: the series stops being
+          # pushed after that run, so this alert also RESOLVES (~5 min later, when the series
+          # goes stale) — the human gets the deletion and then a "resolved", which is the price
+          # of delivering an event through a level-based route without adding an alertmanager
+          # route or receiver (that config is SOPS-managed, and this ticket may not touch it).
+          expr: gpu_mode_forced_delete == 1
+          labels:
+            severity: warning
+          annotations:
+            summary: "gpu-mode force-deleted pod {{ $labels.pod }} on NotReady node {{ $labels.node }} ({{ $labels.app }})"
+            description: >-
+              While declaring the CPU mode, gpu-mode force-deleted pod {{ $labels.pod }} of app {{ $labels.app }} because it was still bound to node {{ $labels.node }}, which this run saw as Ready=False. This is spec #285 decision 8, the #175 deadlock: a `Recreate` rollout cannot start the new form while the old form's pod still holds the RWO PVC on a node that will never run anything again, so the declaring sample removes exactly those pods (kubectl delete --force --grace-period=0). No other pod is ever deleted by this component, and no pod on a Ready node can be. If the app has NOT come back on the CPU form, read that run's log (kubectl -n gpu-mode logs job/<the run that declared cpu>) and the app's own pods (kubectl -n {{ $labels.app }} get pods -o wide) — this alert is the evidence that the deadlock was broken, not that the app is healthy.
+
+        - alert: GPUModeStale
+          # The instrument, not the measurement. VMRule gpu-mode (vmrule.yaml) covers BLIND — a
+          # run that cannot read the cluster pushes gpu_mode_blind 1 and no gpu_mode at all. This
+          # is the other failure: no run at all (CronJob suspended or deleted, image pull
+          # failing, the pod crash-looping), which pushes nothing and would otherwise leave the
+          # last mode standing forever and every alert above silently resolved.
+          # timestamp(), not absent(): a series that never existed (first deploy) must not page,
+          # which is the egress-canary precedent. 10 minutes = 10 missed runs before the level
+          # is even considered stale; `for: 5m` on top, so a redeploy cannot page.
+          expr: time() - max by () (timestamp(gpu_mode)) > 600
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "gpu-mode has not published a mode for over 10 minutes"
+            description: >-
+              No gpu_mode series has been pushed for more than 10 minutes, so nothing in this file can be trusted: the apps are on whatever form they were last written to, and whether that form is still right is unknown (the series' lifetime is owned by the pusher — see cronjob.yaml's header — so a dead writer is STALENESS, not absence). Check, in order: the CronJob is not suspended and its Jobs are running (kubectl -n gpu-mode get cronjob,jobs); the newest Job's log (kubectl -n gpu-mode logs job/<newest>) — an exit 2 there means the run could not look or could not write, and the message names the read that failed; and VMSingle itself (kubectl -n monitoring get vmsingle) — if the store is down, no alert in this repository can page either. The mode objects themselves are unaffected by this: kubectl -n jellyfin get cm jellyfin-gpu-mode -o jsonpath='{.data}' and the same in immich is what the apps are actually running.
