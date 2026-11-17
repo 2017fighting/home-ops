@@ -79,6 +79,31 @@ cluster:
       # (v1.18.6) on every config re-apply and fought the Flux release — that
       # is why it is gone.
 ---
+# ADR-0033 D1/D2 — retire the Talos coredns bootstrap addon: kube-dns is
+# repo-owned now (infrastructure/kube-dns, official coredns chart). Flipping
+# this makes the bootstrap coredns Deployment/ConfigMap/ServiceAccount/RBAC
+# leave Talos's bootstrap set, and Talos's inventory-backed SSA purges them.
+#
+# !!! STAGE 3 OF THE #272 CUTOVER — ARMED FROM THE MOMENT THIS MERGES !!!
+# The ORDER is deploy → repoint → verify → flip (ADR-0033 D2), and tf-apply
+# of this document is deliberately LAST: flipping before the kube-dns
+# Service selector has been repointed to the repo stack purges the only pods
+# the pinned ClusterIP selects — a guaranteed all-cluster DNS outage.
+# Because this rides the machine-config template, ANY tf-apply flips it —
+# including a routine one (talos bump, registry-credential rotation): if the
+# plan shows this document changing and stages 1-2 have not run, ABORT.
+#
+# Talos 1.14 spelling: the pre-1.13 nested `cluster.coreDNS` map is gone and
+# the setting is its own single-instance document (verified against
+# `talosctl gen config` at v1.14.5, which emits exactly this document with
+# enabled: true); a strategic-merge patch document flips the one field.
+# The repo stack's own objects (Deployment kube-dns, its ServiceAccount and
+# ClusterRole, all chart-created) are untouched by the purge — that is the
+# parallel-new-name shape D2 exists for.
+apiVersion: v1alpha1
+kind: KubeCoreDNSConfig
+enabled: false
+---
 # NTP time sync. Talos v1.13 dropped `machine.time` from the v1alpha1 config,
 # so time servers live in their own TimeSyncConfig document. Primary
 # ntp.aliyun.com + backup time1.cloud.tencent.com (different provider → real

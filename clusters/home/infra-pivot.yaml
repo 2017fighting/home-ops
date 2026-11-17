@@ -9,7 +9,10 @@
 # Topology (dependencies):
 #   infra-sources ──┬─► gateway-api-crds ──┬─► cert-manager ──► cluster-issuers
 #                   ├─► envoy-gateway-crds ──► envoy-gateway ──┴─► edge
-#                   └─► k8tz
+#                   ├─► k8tz
+#                   └─► kube-dns (ADR-0033; #272 staged cutover — nothing
+#                       depends on it at apply level: everything needs DNS at
+#                       POD level, which no dependsOn can order)
 #   storage ──► infra-database ──► infra-database-cluster
 #
 # Rendered by flux-operator. Objects are name-identical with the main.yaml
@@ -64,6 +67,19 @@ spec:
     - name: cilium
       path: infrastructure/cilium
       wait: false
+      deps:
+        - name: infra-sources
+    # kube-dns (ADR-0033): in-cluster service discovery — the official coredns
+    # chart taking over from the Talos bootstrap manifest. Stage 1 of the #272
+    # cutover: deploys the stack under a new name, IDLE — the live kube-dns
+    # Service still selects the bootstrap pods until stage 2 applies the repo's
+    # pinned-IP Service (infrastructure/kube-dns/service-kube-dns.yaml, staged
+    # unlisted), and stage 3 flips KubeCoreDNSConfig.enabled in
+    # terraform/control-plane.yaml.tpl. In kube-system beside cilium; deps only
+    # on infra-sources (the chart OCIRepository) — pods needing the CNI to
+    # schedule is pod-level, not apply-level.
+    - name: kube-dns
+      path: infrastructure/kube-dns
       deps:
         - name: infra-sources
     # The direct-egress judge — one policy per node since ADR-0032 (#261), each

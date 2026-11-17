@@ -1,0 +1,24 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/source.toolkit.fluxcd.io/ocirepository_v1.json
+# Official CoreDNS chart as an OCI artifact (ghcr.io/coredns/charts/coredns —
+# upstream publishes no classic HTTP Helm repo for the current chart line).
+# Consumed by infrastructure/kube-dns (ADR-0033: kube-dns belongs to the repo)
+# via chartRef. This ref.tag is the pin Renovate watches — the whole point of
+# the takeover: the cluster's most critical addon gets a version signal in git
+# instead of living in a bootstrap manifest no lint can see.
+# 1.50.8 is current upstream (2026-11-16; appVersion 1.14.7 — the release
+# pins image.tag 1.15.0 separately, matching the live bootstrap stack's
+# version so the cutover is version-neutral).
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: OCIRepository
+metadata:
+  name: coredns
+  namespace: flux-system
+spec:
+  interval: 10m
+  url: oci://ghcr.io/coredns/charts/coredns
+  ref:
+    tag: "1.50.8"
+  layerSelector:
+    mediaType: application/vnd.cncf.helm.chart.content.v1.tar+gzip
+    operation: copy

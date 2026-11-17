@@ -1,0 +1,212 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/helm.toolkit.fluxcd.io/helmrelease_v2.json
+# kube-dns — in-cluster service discovery (CONTEXT.md term; ADR-0033). The
+# official coredns chart now declares the CoreDNS Deployment + Corefile
+# ConfigMap. Until the #272 staged cutover completes, this stack runs in
+# PARALLEL with the Talos bootstrap copy (Deployment `coredns`) under a new
+# name — deliberately so (ADR-0033 D2: parallel-new-name + repoint, never
+# same-name co-ownership with an unverified purge semantics).
+#
+# STAGE 1 of the #272 cutover: merging this deploys the repo stack IDLE —
+# the new pods' labels (k8s-app=coredns, app.kubernetes.io/instance=kube-dns)
+# do not match the live kube-dns Service selector (k8s-app=kube-dns), so the
+# old deployment keeps serving every query. Stage 2 (Service repoint) and
+# stage 3 (terraform coredns flip) are the coordinator's live steps; see
+# kustomization.yaml's header for the full plan and the rollback path.
+#
+# Every workload value below was READ from the live bootstrap objects before
+# this file was written (captured 2026-11-27 for #272; ADR-0033 D4 — read
+# first, then reproduce, no "improvements"):
+#   image    registry.k8s.io/coredns/coredns:v1.15.0 → same binary version,
+#            via the chart's default docker.io repository, so the repoint is
+#            version-neutral; later bumps arrive as Renovate chart PRs — the
+#            watched-pin ownership this ADR exists to create (note: from the
+#            flip on, `talosctl upgrade-k8s` no longer maintains coredns).
+#   replicas 2, priority system-cluster-critical, GOMEMLIMIT 161MiB,
+#            requests 100m/70Mi, limit memory 170Mi (no cpu limit),
+#            probes: /health :8080 (60s delay) and /ready :8181 (1s timeout).
+#   Corefile forward target is /etc/resolv.conf — the NODE's own resolvers
+#            (whatever DHCP hands the node), NOT hardcoded IPs — with
+#            max_concurrent 1000; kubernetes plugin: cluster.local
+#            in-addr.arpa ip6.arpa, pods insecure, fallthrough, ttl 30;
+#            cache 30 with both cluster.local disables; loop guard; reload;
+#            loadbalance; health lameduck 5s; error-only logging; prometheus
+#            :9153.
+#
+# The chart's own Service is renamed `kube-dns-verify`: official coredns
+# 1.50.x has NO service-disable flag (templates/service.yaml renders whenever
+# the deployment does), and a chart-owned `kube-dns` Service would adopt and
+# repoint the live object at INSTALL — the exact early-cutover this staging
+# forbids. One creator for the real Service (ADR-0033 D2): the repo's staged
+# manifest service-kube-dns.yaml, applied by Flux from stage 2. kube-dns-
+# verify selects this stack directly; nothing resolves through it, and it is
+# the verification endpoint for the cutover drill (query it while the pinned
+# Service is in flux).
+#
+# RBAC: the bootstrap bound SA `coredns` through ClusterRole/Binding
+# system:coredns (list/watch: endpoints, services, pods, namespaces,
+# endpointslices). This release creates its OWN ServiceAccount,
+# ClusterRole and ClusterRoleBinding — all named kube-dns — with that same
+# rule set (chart default), so the stage-3 purge of the bootstrap objects
+# removes nothing this stack uses. The second live pair, system:kube-dns, is
+# a kubeadm-era default no stack here references.
+#
+# Naming boundary (CONTEXT.md): kube-dns ≠ Cluster DNS — infrastructure/dns
+# (k8s_gateway, ADR-0005) answers LAN-facing names, has no kubernetes plugin
+# and must never gain one; the two components own different jobs.
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: kube-dns
+  namespace: kube-system
+spec:
+  releaseName: kube-dns
+  interval: 30m
+  targetNamespace: kube-system
+  install:
+    strategy:
+      name: RetryOnFailure
+      retryInterval: 5m
+  upgrade:
+    strategy:
+      name: RetryOnFailure
+      retryInterval: 5m
+  chartRef:
+    kind: OCIRepository
+    name: coredns
+    namespace: flux-system
+  values:
+    # Names the chart-owned objects (Deployment, ConfigMap, ServiceAccount,
+    # ClusterRole/-Binding). `kube-dns`, NOT `coredns`: the bootstrap stack
+    # owns Deployment/ConfigMap/ServiceAccount `coredns` until the stage-3
+    # purge, and same-named Helm objects would adopt the live ones at install
+    # — the co-ownership D2 refuses.
+    fullnameOverride: kube-dns
+    isClusterService: true
+    service:
+      # Never `kube-dns` here — see header. Chart 1.50.x cannot skip the
+      # Service entirely, so it gets an inert side name.
+      name: kube-dns-verify
+    # --- workload shape: live capture, not chart defaults (ADR-0033 D4) ---
+    replicaCount: 2
+    priorityClassName: system-cluster-critical
+    image:
+      # Live bootstrap stack runs v1.15.0; chart appVersion lags at 1.14.7.
+      tag: "1.15.0"
+    resources:
+      requests:
+        cpu: 100m
+        memory: 70Mi
+      limits:
+        # No cpu limit, like the live object — the null is load-bearing:
+        # helm deep-merges values, so an omitted cpu would resurrect the
+        # chart default (100m) while the memory override applies.
+        cpu: null
+        memory: 170Mi
+    env:
+      - name: GOMEMLIMIT
+        value: 161MiB
+    livenessProbe:
+      enabled: true
+      initialDelaySeconds: 60
+      periodSeconds: 10
+      timeoutSeconds: 5
+      failureThreshold: 5
+      successThreshold: 1
+    readinessProbe:
+      enabled: true
+      initialDelaySeconds: 0
+      periodSeconds: 10
+      timeoutSeconds: 1
+      failureThreshold: 3
+      successThreshold: 1
+    nodeSelector:
+      kubernetes.io/os: linux
+    tolerations:
+      # Live object also tolerates node.cloudprovider.kubernetes.io/
+      # uninitialized — kubeadm boilerplate, inert without a cloud provider;
+      # not carried over.
+      - effect: NoSchedule
+        key: node-role.kubernetes.io/control-plane
+        operator: Exists
+    affinity:
+      nodeAffinity:
+        requiredDuringSchedulingIgnoredDuringExecution:
+          nodeSelectorTerms:
+            - matchExpressions:
+                - key: kubernetes.io/os
+                  operator: In
+                  values:
+                    - linux
+                - key: kubernetes.io/arch
+                  operator: In
+                  values:
+                    - amd64
+                    - arm64
+      podAntiAffinity:
+        preferredDuringSchedulingIgnoredDuringExecution:
+          - weight: 100
+            podAffinityTerm:
+              # The live term selects k8s-app=kube-dns (bootstrap pods);
+              # repointed to THIS stack's k8s-app value so the anti-affinity
+              # keeps spreading these replicas after the old stack is purged
+              # (copying the literal verbatim would match nothing post-flip).
+              labelSelector:
+                matchExpressions:
+                  - key: k8s-app
+                    operator: In
+                    values:
+                      - coredns
+              topologyKey: kubernetes.io/hostname
+    terminationGracePeriodSeconds: 30
+    # --- Corefile: translated 1:1 from the live bootstrap ConfigMap ---
+    # (captured 2026-11-27). Plugin order follows the live Corefile. The one
+    # upstream-semantics rule the ticket pins: forward target stays
+    # /etc/resolv.conf (the node's resolvers) — no upstream changes ride
+    # along with the takeover.
+    servers:
+      - zones:
+          - zone: .
+            use_tcp: true
+        port: 53
+        plugins:
+          - name: errors
+          - name: health
+            configBlock: |-
+              lameduck 5s
+          - name: ready
+          - name: log
+            parameters: .
+            configBlock: |-
+              class error
+          - name: prometheus
+            parameters: ":9153"
+          - name: kubernetes
+            parameters: cluster.local in-addr.arpa ip6.arpa
+            configBlock: |-
+              pods insecure
+              fallthrough in-addr.arpa ip6.arpa
+              ttl 30
+          - name: forward
+            parameters: . /etc/resolv.conf
+            configBlock: |-
+              max_concurrent 1000
+          - name: cache
+            parameters: "30"
+            configBlock: |-
+              disable success cluster.local
+              disable denial cluster.local
+          - name: loop
+          - name: reload
+          - name: loadbalance
+    # --- off switches, explicit (already chart defaults; pinned so a future
+    # default flip shows as a diff instead of a silent behavior change) ---
+    hpa:
+      enabled: false
+    autoscaler:
+      enabled: false
+    prometheus:
+      service:
+        enabled: false
+      monitor:
+        enabled: false
