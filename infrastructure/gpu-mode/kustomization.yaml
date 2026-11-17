@@ -1,8 +1,11 @@
 ---
 # yaml-language-server: $schema=https://json.schemastore.org/kustomization
-# The verdict's whole footprint: the namespace, its read-only identity, the judge, the CUDA
-# canary, and the blind alert. No Service, no scrape target, no PVC, no Secret (spec #285,
-# ticket #286 — the write path #288 adds the mode ConfigMaps here, deliberately not before).
+# The GPU mode's whole footprint: the namespace, its identity, the judge/writer, the CUDA canary,
+# the blind alert (#286) and the mode's alerts (#288). No Service, no scrape target, no PVC, no
+# Secret (spec #285) — the debounce ledger is a ConfigMap the CronJob creates at runtime, exactly
+# like the per-app mode ConfigMaps it writes, so nothing here is declared in git: a git-declared
+# object would give Flux a second writer and let a prune step delete the CronJob's copy
+# (gpu-mode.py's docstring explains the ledger's placement).
 #
 # The program is generated into a ConfigMap from gpu-mode.py beside this file — ONE source of
 # truth for the local one-command run and the pod (cronjob.yaml's header says why it is not a
@@ -15,6 +18,7 @@ resources:
   - cronjob.yaml
   - canary.yaml
   - vmrule.yaml
+  - vmrule-mode.yaml
 configMapGenerator:
   - name: gpu-mode
     # The generator emits namespaced output — without this the ConfigMap ships with no namespace

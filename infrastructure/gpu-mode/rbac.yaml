@@ -1,20 +1,45 @@
 ---
 # yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/serviceaccount-v1.json
-# The verdict's read-only identity (spec #285, ticket #286).
+# The GPU mode's identity (spec #285; read-only in #286, widened by #288).
 #
-# WHY THIS IS DELIBERATELY TOO NARROW TO DO #288's JOB. The write path will need to create/patch
-# the per-app `<app>-gpu-mode` ConfigMaps and delete pods stuck on a dead node. This ticket may
-# do NEITHER (decision 13: a run that cannot judge must be unable to act), so the surface here is
-# three Lists and nothing else:
-#   - nodes (cluster-scoped — the only cluster-scoped read);
-#   - jobs and pods, in this namespace only — the canary's Jobs, and their pods so the reason can
-#     say "Pending" rather than "somewhere in flight".
-# No `configmaps` verb at all, and no `delete`: the manifests of this component cannot move an
-# app's form even if the script grows a bug, and scripts/tests/test_gpu_mode.py asserts that
-# (RbacSurface), so widening it later is a decision someone has to make on purpose.
+# WHAT WIDENING WAS NEEDED, and what each verb buys — the rule is "the code uses it or the verb
+# is not here", so this file is the capability list of gpu-mode.py read back:
 #
-# Not `resourceNames`-narrowed: a CronJob's Jobs carry generated names, so listing by resource
-# name is not expressible. Namespace scoping is the narrowest thing available here.
+#   nodes            get,list     cluster-scoped: decision 1's Ready/allocatable/cordoned, and
+#                                 decision 8's "which nodes are NotReady right now".
+#   jobs  (here)     get,list     the CUDA canary's Jobs — the fourth conjunct.
+#   pods  (here)     get,list     the canary's pods, so "unproven" can say WHY (Pending vs
+#                                 in-flight). Namespace-scoped: a CronJob's Jobs carry generated
+#                                 names, so resourceNames is not expressible for them.
+#   configmaps (here) get,patch   the debounce ledger `gpu-mode-state` (decision 2 needs durable
+#                                 state: a CronJob pod is ephemeral). NARROWED to that one name.
+#   configmaps (here) create      the same ledger on the first run. NOT narrowable: on a create
+#                                 the name is not in the request URL, so the authorizer has
+#                                 nothing to match resourceNames against (Kubernetes docs,
+#                                 "Authorization Overview"). namespace gpu-mode is the bound.
+#
+#   PER APP NAMESPACE (jellyfin, immich — one Role each, because the names differ):
+#   configmaps        get         the plural `*-gpu-modes` (git's forms, the source of both
+#                                 bodies) and the singular `*-gpu-mode` (what is there now).
+#                                 NARROWED to those two names.
+#   configmaps        patch       the singular `*-gpu-mode` only: converge it, or carry the
+#                                 drift correction. NARROWED to that one name.
+#   configmaps        create      the singular object on the first run — same "cannot be
+#                                 narrowed" argument as the ledger above.
+#   pods              list        decision 8: which of this app's pods sit on a NotReady node.
+#   pods              delete      decision 8: force-delete exactly those. The ONLY delete in this
+#                                 component, and the narrowing is the namespace itself: each app
+#                                 namespace holds one app, so "pods in jellyfin" IS "jellyfin's
+#                                 pods", and RBAC cannot express "only pods on a NotReady node"
+#                                 (that guard is stuck_pods() in gpu-mode.py, asserted by the
+#                                 contract tests).
+#
+# WHAT IS STILL ABSENT, deliberately: no `update`/`delete` verb on configmaps anywhere (the
+# writer patches; nothing is ever deleted), no `secrets` of any kind, no write to the PLURAL
+# `*-gpu-modes` object (git owns it — the writer only reads it), and no permission outside
+# gpu-mode, jellyfin and immich. A bug in the script cannot move an app whose mode object does
+# not exist in these three namespaces, and scripts/tests/test_gpu_mode.py's RbacSurface asserts
+# this surface exactly, so widening it again is a decision someone has to make on purpose.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -47,6 +72,7 @@ subjects:
     name: gpu-mode
     namespace: gpu-mode
 ---
+# The ledger, in the namespace that owns it.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -67,12 +93,133 @@ rules:
     verbs:
       - get
       - list
+  - apiGroups:
+      - ""
+    resources:
+      - configmaps
+    verbs:
+      - get
+      - patch
+    resourceNames:
+      - gpu-mode-state
+  # Not narrowable (see the header): the ledger's first write.
+  - apiGroups:
+      - ""
+    resources:
+      - configmaps
+    verbs:
+      - create
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
   name: gpu-mode
   namespace: gpu-mode
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: gpu-mode
+subjects:
+  - kind: ServiceAccount
+    name: gpu-mode
+    namespace: gpu-mode
+---
+# jellyfin's mode object. Its own Role (not a shared ClusterRole bound twice): resourceNames are
+# per app, and a Role per namespace is the shape that keeps them that way.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: gpu-mode
+  namespace: jellyfin
+rules:
+  - apiGroups:
+      - ""
+    resources:
+      - configmaps
+    verbs:
+      - get
+    resourceNames:
+      - jellyfin-gpu-modes
+      - jellyfin-gpu-mode
+  - apiGroups:
+      - ""
+    resources:
+      - configmaps
+    verbs:
+      - patch
+    resourceNames:
+      - jellyfin-gpu-mode
+  - apiGroups:
+      - ""
+    resources:
+      - configmaps
+    verbs:
+      - create
+  - apiGroups:
+      - ""
+    resources:
+      - pods
+    verbs:
+      - list
+      - delete
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: gpu-mode
+  namespace: jellyfin
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: gpu-mode
+subjects:
+  - kind: ServiceAccount
+    name: gpu-mode
+    namespace: gpu-mode
+---
+# immich's mode object — same rows, its own names.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: gpu-mode
+  namespace: immich
+rules:
+  - apiGroups:
+      - ""
+    resources:
+      - configmaps
+    verbs:
+      - get
+    resourceNames:
+      - immich-gpu-modes
+      - immich-gpu-mode
+  - apiGroups:
+      - ""
+    resources:
+      - configmaps
+    verbs:
+      - patch
+    resourceNames:
+      - immich-gpu-mode
+  - apiGroups:
+      - ""
+    resources:
+      - configmaps
+    verbs:
+      - create
+  - apiGroups:
+      - ""
+    resources:
+      - pods
+    verbs:
+      - list
+      - delete
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: gpu-mode
+  namespace: immich
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role

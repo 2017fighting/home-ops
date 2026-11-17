@@ -3,9 +3,10 @@
 # The verdict's own blindness, as an alert (spec #285, ticket #286; decision 12 and 13).
 #
 # ONE ALERT ON PURPOSE. Decision 12 lists two: "blind" here and "cpu mode persisted > 30 min",
-# which belongs to the write path (#288) — until the mode object exists there is nothing that
-# can persist, and an alert on `gpu_available == 0` would page for the ordinary, expected state
-# of a cluster whose GPU node is deliberately stopped.
+# plus the transition and the lock — those three belong to the write path and live beside this one
+# in vmrule-mode.yaml (#288), because they read `gpu_mode`, the series that only exists once a
+# mode does. An alert on `gpu_available == 0` here would page for the ordinary, expected state of
+# a cluster whose GPU node is deliberately stopped.
 #
 # WHAT "BLIND" MEANS HERE. Decision 13: a judge that cannot read the cluster writes nothing,
 # touches nothing, and says so. That saying-so is `gpu_mode_blind 1`, pushed alone — no verdict
@@ -16,15 +17,18 @@
 # suspended, image pull failing, object deleted) pushes nothing, so there is no gauge here to
 # read. A staleness rule over `timestamp(gpu_mode_blind)` would cover that, and is deliberately
 # NOT added: `absent()`-shaped rules page on every recreation of the CronJob (the egress-canary
-# precedent), #286 asks for the blind alert only, and the series whose staleness will actually
-# matter — "has the published mode stopped tracking reality" — is the one #288 introduces.
+# precedent), #286 asks for the blind alert only. The staleness question is asked of `gpu_mode`
+# instead — GPUModeStale in vmrule-mode.yaml — because that is the series that has to keep
+# tracking reality, and it is pushed by the same run as this gauge.
 #
 # WHY A PUSHED GAUGE CAN CARRY THIS AT ALL: the series' lifetime is owned by the pusher (see
 # cronjob.yaml's header), so `gpu_mode_blind` goes to 0 on the next healthy run and the alert
 # clears with it — no second mechanism, and no "resolved" that arrives before the cause did.
 #
 # Severity warning: blindness is not an outage. While it lasts the two GPU apps keep the form
-# they already have; what is lost is the ability to know whether that form is still right.
+# they already have; what is lost is the ability to know whether that form is still right — and
+# since #288 the run also writes nothing at all while blind (decision 13), so no mode moves on a
+# read nobody could complete.
 apiVersion: operator.victoriametrics.com/v1beta1
 kind: VMRule
 metadata:
