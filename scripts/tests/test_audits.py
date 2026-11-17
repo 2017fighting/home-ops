@@ -1101,6 +1101,22 @@ class ImageAuditContract(SharedContract, AuditCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("no image references into the retired registry", proc.stdout)
 
+    def test_zero_running_pods_is_refused_not_clean(self):
+        """The contract leg the shared cases do not cover: pods exist, none Running.
+
+        The phase guard must not turn a de-populated read into a green report. A pod list
+        with zero Running pods is a read to distrust (kube-apiserver alone guarantees
+        Running pods), and this is the audit refusing to answer, not a finding — the
+        same exit-2 posture as an unreachable cluster.
+        """
+        terminated_only = [p for p in library("pods")["items"] if p["status"]["phase"] != "Running"]
+        self.assertTrue(terminated_only, "fixture precondition: a terminated pod must exist to build the case")
+
+        proc = self.run_audit(self.member, {"pods": terminated_only})
+
+        self.assertEqual(proc.returncode, 2, proc.stdout)
+        self.assertIn("none Running — refusing to report a clean audit", proc.stderr)
+
     def test_an_ephemeral_container_is_walked_like_the_others(self):
         """The third container class, which no live pod here can represent.
 

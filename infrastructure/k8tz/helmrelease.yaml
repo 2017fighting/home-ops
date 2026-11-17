@@ -42,8 +42,10 @@ spec:
     # every new pod until it was re-rendered. Pinned to exactly what chart 0.22.0
     # itself serves (repository default quay.io/k8tz/k8tz, tag defaulting to its
     # appVersion 0.22.0), so this changes nothing Helm renders — it puts the ref
-    # in git, where the retired-registry tombstone semantics (ADR-0026 D4) cover
-    # it forever. Renovate's helm-values manager keeps the tag current.
+    # in git where it is REVIEWABLE and where the live image-audit catches any
+    # drift back (check 15's enforcement was retired in #228; nothing
+    # machine-checks these literals in git today). Renovate's helm-values
+    # manager keeps the tag current.
     image:
       repository: quay.io/k8tz/k8tz
       tag: "0.22.0"

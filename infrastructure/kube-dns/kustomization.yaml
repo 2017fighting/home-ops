@@ -23,11 +23,13 @@
 #             the bootstrap one, atomically flipping the selector. Verify:
 #             kubernetes.default.svc from any pod, kube-dns-verify direct,
 #             canaries green.
-#   stage 3 — tf-apply the KubeCoreDNSConfig enabled:false flip
-#             (terraform/control-plane.yaml.tpl): Talos purges the bootstrap
-#             coredns objects; observe and record WHAT the purge deletes
-#             (#272 acceptance). Rollback path: unlist the Service here and
-#             flip the terraform doc back (in that order).
+#   stage 3 — re-arm the flip: `git revert 40d57d3` restores the
+#             KubeCoreDNSConfig (enabled:false) document to the machine-config
+#             template (held back on purpose — on main it would fire on ANY
+#             tf-apply, before stage 2). Push, then tf-apply: Talos purges the
+#             bootstrap coredns objects; observe and record WHAT the purge
+#             deletes (#272 acceptance). Rollback path: unlist the Service here
+#             and revert the re-arm (in that order).
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:

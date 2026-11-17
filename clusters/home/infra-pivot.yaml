@@ -74,10 +74,10 @@ spec:
     # cutover: deploys the stack under a new name, IDLE — the live kube-dns
     # Service still selects the bootstrap pods until stage 2 applies the repo's
     # pinned-IP Service (infrastructure/kube-dns/service-kube-dns.yaml, staged
-    # unlisted), and stage 3 flips KubeCoreDNSConfig.enabled in
-    # terraform/control-plane.yaml.tpl. In kube-system beside cilium; deps only
-    # on infra-sources (the chart OCIRepository) — pods needing the CNI to
-    # schedule is pod-level, not apply-level.
+    # unlisted), and stage 3 re-arms (git revert of the disarm commit) and
+    # tf-applies the KubeCoreDNSConfig.enabled flip. In kube-system beside
+    # cilium; deps only on infra-sources (the chart OCIRepository) — pods
+    # needing the CNI to schedule is pod-level, not apply-level.
     - name: kube-dns
       path: infrastructure/kube-dns
       deps:
