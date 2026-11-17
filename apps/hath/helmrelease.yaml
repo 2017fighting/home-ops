@@ -5,7 +5,9 @@
 # First app that ever needed direct egress — and, since #199, a workload that can be
 # scheduled anywhere: its state is on PVCs and its identity is a label (ADR-0025).
 #
-# Image: own fork ghcr.io/2017fighting/hath-rust. Tag grammar: upstream vX.Y.Z
+# Image: own fork ghcr.io/2017fighting/hath-rust (source: local clone
+# /root/clone/hath-rust — read it when client behavior needs verifying). Tag
+# grammar: upstream vX.Y.Z
 # (synced upstream builds) and vX.Y.Z-rN (fork rebuild of that tag with our
 # fixes on top) — Renovate's regex versioning tracks both, date/nightly/-tiny
 # tags don't match (see renovate.json5). Tags are immutable by convention:
