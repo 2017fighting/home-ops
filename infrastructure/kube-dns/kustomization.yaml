@@ -1,0 +1,34 @@
+---
+# yaml-language-server: $schema=https://json.schemastore.org/kustomization
+# Build root for kube-dns (ADR-0033) — the official coredns HelmRelease that
+# takes kube-dns over from the Talos bootstrap manifest, staged for ticket
+# #272. Explicit resources (dns/metrics-server/envoy-gateway precedent),
+# because this root NEEDS the listed/unlisted boundary: service-kube-dns.yaml
+# sits here UNLISTED on purpose (check 10's `# hand-applied` marker), and
+# Flux autodetection would apply it on merge and repoint live DNS before the
+# staged verification has happened.
+#
+# No namespace manifest: kube-system is cluster-owned (cilium precedent —
+# check 11 scopes to namespaces this repo declares, and this root declares
+# none).
+#
+# STAGED CUTOVER PLAN (#272; ADR-0033 D2/D5) — order is load-bearing:
+#   stage 1 — merging this root: the repo stack deploys under a new name and
+#             runs IDLE. New pods carry k8s-app=coredns +
+#             app.kubernetes.io/instance=kube-dns; the live kube-dns Service
+#             selects k8s-app=kube-dns (bootstrap pods) only, so cluster DNS
+#             still flows through the OLD deployment.
+#   stage 2 — the coordinator adds `  - service-kube-dns.yaml` to resources
+#             below (one line): Flux SSA-applies the repo-owned Service over
+#             the bootstrap one, atomically flipping the selector. Verify:
+#             kubernetes.default.svc from any pod, kube-dns-verify direct,
+#             canaries green.
+#   stage 3 — tf-apply the KubeCoreDNSConfig enabled:false flip
+#             (terraform/control-plane.yaml.tpl): Talos purges the bootstrap
+#             coredns objects; observe and record WHAT the purge deletes
+#             (#272 acceptance). Rollback path: unlist the Service here and
+#             flip the terraform doc back (in that order).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - helmrelease.yaml

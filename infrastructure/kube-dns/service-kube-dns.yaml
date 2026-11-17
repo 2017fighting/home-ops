@@ -1,0 +1,64 @@
+---
+# hand-applied: stage 2 of the #272 kube-dns cutover — deliberately NOT in
+# kustomization.yaml's resources until the coordinator wires it (add one
+# line, `- service-kube-dns.yaml`). Applying this file repoints live cluster
+# DNS, so it must not ride the stage-1 merge; see kustomization.yaml's header
+# for the staged plan and the rollback path.
+#
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/service-v1.json
+# The `kube-dns` Service — repo-owned plain manifest, never chart-owned
+# (ADR-0033 D2: exactly ONE creator per object; the coredns HelmRelease names
+# its own Service kube-dns-verify precisely so this file can own this one).
+#
+# clusterIP is PINNED to the live value (ADR-0033 D3 — load-bearing): every
+# kubelet's clusterDNS points at 10.96.0.10 from its machine config; a
+# replacement Service that let the allocator pick a new IP would break every
+# node's resolver simultaneously. Do not remove the pin to "let Kubernetes
+# allocate".
+#
+# The selector below IS the live cutover: it selects the repo stack's pods
+# (HelmRelease kube-dns: k8s-app=coredns, app.kubernetes.io/instance=kube-dns,
+# app.kubernetes.io/name=coredns) and deselects the bootstrap pods (whose only
+# label is k8s-app=kube-dns). Flux applies this over the bootstrap-owned
+# object with server-side apply — the selector flips ATOMICALLY (one
+# field-manager update; no delete/recreate, the pinned ClusterIP never moves),
+# which is intended and safe: that atomic flip is stage 2, so this manifest
+# must be correct the moment it lands. Until it does, the live Service still
+# selects the bootstrap pods.
+#
+# Ports, labels and annotations are copied from the live object (captured
+# 2026-11-27): the dns/dns-tcp 53 UDP+TCP pair, the metrics 9153 port, and
+# the prometheus.io scrape annotations the monitoring stack reads.
+apiVersion: v1
+kind: Service
+metadata:
+  name: kube-dns
+  namespace: kube-system
+  labels:
+    k8s-app: kube-dns
+    kubernetes.io/cluster-service: "true"
+    kubernetes.io/name: CoreDNS
+  annotations:
+    prometheus.io/port: "9153"
+    prometheus.io/scrape: "true"
+spec:
+  type: ClusterIP
+  # ADR-0033 D3 — pinned ClusterIP; see header.
+  clusterIP: 10.96.0.10
+  selector:
+    app.kubernetes.io/instance: kube-dns
+    app.kubernetes.io/name: coredns
+    k8s-app: coredns
+  ports:
+    - name: dns
+      port: 53
+      protocol: UDP
+      targetPort: 53
+    - name: dns-tcp
+      port: 53
+      protocol: TCP
+      targetPort: 53
+    - name: metrics
+      port: 9153
+      protocol: TCP
+      targetPort: 9153
