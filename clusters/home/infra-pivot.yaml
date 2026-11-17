@@ -262,6 +262,19 @@ spec:
       path: infrastructure/gpu-operator
       deps:
         - name: infra-sources
+    # GPU availability verdict (spec #285, ticket #286): the judge CronJob, the
+    # CUDA canary it reads, and the blind VMRule. It KNOWS the truth and only
+    # publishes it — no ConfigMap any app consumes, no pod deletion, nothing
+    # that could move a service; the write path is #288, and until it lands the
+    # two GPU apps keep their static forms. deps: gpu-operator because the
+    # canary asks for nvidia.com/gpu, which only that row's device plugin can
+    # hand out. wait: false — a CronJob has no ready condition to wait on (the
+    # descheduler row's reason), and a broken judge must never gate the chain.
+    - name: gpu-mode
+      path: infrastructure/gpu-mode
+      wait: false
+      deps:
+        - name: gpu-operator
     # kubernetes-sigs/agent-sandbox controller — the `sandboxes.agents.x-k8s.io`
     # CRD that paperclip's kubernetes sandbox provider creates one CR per agent run
     # on (ADR-0021). Vendored at v0.5.6, NOT the latest release: v1.0.x removed the

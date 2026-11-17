@@ -1,0 +1,119 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/cronjob-batch-v1.json
+# The GPU availability verdict's run loop (spec #285, ticket #286).
+#
+# WHAT IT DOES EVERY MINUTE. Reads the nodes, reads the canary's Jobs (and their pods), merges
+# them into the verdict of decision 1 — Ready ∧ allocatable[nvidia.com/gpu] > 0 ∧ not cordoned ∧
+# the latest CUDA canary succeeded — prints it as one line and pushes the gauges. It WRITES
+# NOTHING ELSE: no ConfigMap, no pod deletion, no notification. The apps' forms do not move
+# because of anything this object does (that is #288, the write path), and rbac.yaml grants no
+# verb that could move them.
+#
+# WHY A CRONJOB THAT PUSHES, NOT AN EXPORTER THAT IS SCRAPED. The same reasoning as
+# infrastructure/pve-freeze-watchdog/cronjob.yaml (read its header for the full argument): the
+# series' lifetime is owned by the pusher, so a dead judge is staleness rather than a silent
+# disappearance from a scrape pool; one object instead of a Service + a VMServiceScrape + an
+# always-on pod for a check that runs for a second; and the verdict is COMPUTED once, in the one
+# place that can also log its reasoning — a scrape target would have to re-derive "is the cluster
+# usable" on every scrape, with no log line saying why.
+#
+# WHY EVERY MINUTE. Decision 2's latency budget: degrade after 2 consecutive samples without a
+# GPU (≈2 min). That budget is the write path's to enforce, but this loop has to hand it samples
+# at least that often or the budget is unreachable — and a sample is cheap (three List reads).
+#
+# A one-minute schedule makes the history limits the whole backpressure story: a DEGRADED cluster
+# fails this Job every single minute (exit 1 is a finding, see below), so keeping more than a
+# couple of failures would be a per-minute pile of pods in a namespace nobody looks at between
+# incidents. Two kept failures ≈ two minutes of evidence, which is the incident.
+#
+# THE EXIT CODES ARE PART OF THE DESIGN, not diagnostics — the audit family's contract:
+#   0  verdict=gpu      (single OK line on stdout)
+#   1  verdict=cpu      (reason on stderr; the Job shows Failed in `kubectl get jobs`, which is
+#                        the honest reading of "this cluster cannot run a GPU pod")
+#   2  could not look / could not push. Never a verdict: decision 13 says an apiserver hiccup
+#      must do nothing, and a run that could not read the cluster must not be able to look like
+#      a healthy one. The blind gauge is pushed on this path (when there is a push target).
+# backoffLimit 0: the next schedule is a minute away and asks the same question — a retry would
+# only re-log the same answer.
+#
+# THE SCRIPT IS THE CONFIGMAP (kustomization.yaml generates it from gpu-mode.py beside this
+# file). One source of truth: the local one-command run (`mise run gpu-mode`) and the pod execute
+# the very same file, so the two cannot drift into judging the cluster by different rules.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: gpu-mode
+  namespace: gpu-mode
+spec:
+  schedule: "* * * * *"
+  # Never two passes at once: overlapping runs would push the same gauges twice, and a hung
+  # apiserver read would otherwise hide schedule slip behind pile-ups.
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 60
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 2
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      # Bounds the pod, not the schedule: three List reads at HTTP_TIMEOUT_SECONDS=10 cannot
+      # legitimately take a minute, so hitting this is itself a broken read.
+      activeDeadlineSeconds: 50
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: gpu-mode
+        spec:
+          restartPolicy: Never
+          # Read-only RBAC for exactly the three Lists the verdict needs (rbac.yaml). The
+          # service account exists for this one Job and nothing else.
+          serviceAccountName: gpu-mode
+          containers:
+            - name: verdict
+              # stdlib-only Python (the egress-canary and freeze-watchdog precedent): a judge
+              # that needs a pip install is a judge whose next image pull can fail exactly when
+              # the cluster it watches is the thing failing. alpine is enough — every request is
+              # the apiserver's in-cluster service, or plain HTTP to VMSingle.
+              image: docker.io/library/python:3.15-alpine
+              imagePullPolicy: IfNotPresent
+              command:
+                - python3
+                - /app/gpu-mode.py
+                - --once
+              env:
+                # In-cluster push target — VMSingle's Prometheus-text import endpoint, the same
+                # one the freeze watchdog pushes to (port 8428 is VMSingle's own).
+                - name: VMSINGLE_IMPORT_URL
+                  value: http://vmsingle-victoria-metrics-k8s-stack.monitoring.svc:8428/api/v1/import/prometheus
+                # readOnlyRootFilesystem below: without this, Python writes __pycache__ next to
+                # the (read-only) script and the pod dies at start with an errno that looks
+                # nothing like its cause (egress-canary hit it first).
+                - name: PYTHONDONTWRITEBYTECODE
+                  value: "1"
+                - name: PYTHONUNBUFFERED
+                  value: "1"
+              securityContext:
+                runAsNonRoot: true
+                runAsUser: 65534
+                runAsGroup: 65534
+                seccompProfile:
+                  type: RuntimeDefault
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop:
+                    - ALL
+              volumeMounts:
+                - name: program
+                  mountPath: /app
+                  readOnly: true
+              resources:
+                requests:
+                  cpu: 10m
+                  memory: 32Mi
+                limits:
+                  memory: 128Mi
+          volumes:
+            - name: program
+              configMap:
+                name: gpu-mode
+                defaultMode: 0555
