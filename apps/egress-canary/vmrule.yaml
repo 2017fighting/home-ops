@@ -40,13 +40,17 @@
 # NoEgress names the cause within minutes, Blind is the 15-minute escalation
 # ("and the instrument has now been silent for a quarter of an hour"). NotDirect
 # cannot START on a black hole (it requires a real observation, and a dropped
-# probe produces none), but it can STAY: after a leak that then becomes a black
-# hole, `exit_is_direct` is frozen at 0 and NotDirect keeps firing alongside
-# NoEgress with contradictory pausing guidance — in that combination the current
-# state is NoEgress's (nothing leaves, so nothing announces from the VPS IP),
-# and a follow-up may add `and on(instance) egress_canary_exit_absent == 0` to
-# NotDirect to retire it once the probe goes silent. The three messages stay
-# legible together: leak / no exit / cannot see.
+# probe produces none) and, since #268, cannot STAY either: after a leak that
+# then becomes a black hole `exit_is_direct` freezes at 0, but NotDirect's expr
+# carries `and on(instance) egress_canary_exit_absent == 0`, so the first
+# all-echo-hosts-failed cycle retires it. That retirement lands within about a
+# minute of the drop — well inside NoEgress's 3-minute `for` window — so the
+# two cannot be firing at the same time, and the operator is never told to
+# pause the PT clients for an incident whose current state is "nothing leaves
+# at all". The handover is visible in the notifications: a `resolved` for
+# NotDirect arriving alongside NoEgress firing means the leak BECAME a black
+# hole, not that it was fixed (NotDirect's description says so). The three
+# messages stay legible together: leak / no exit / cannot see.
 #
 # No `absent()` rule, following the app-local precedent (apps/oh-my-mdc's
 # VMRule): a missing series fires on every rollout of this app.
@@ -69,14 +73,19 @@ spec:
           # that a leak is caught well inside one tracker announce cycle (qbt
           # announces on its own schedule, minutes apart, and one announce from
           # the VPS IP is the whole risk).
-          expr: egress_canary_exit_is_direct == 0
+          # The `and` guard (#268): NotDirect speaks only while a real
+          # observation exists. On a drop `exit_is_direct` freezes at its last
+          # value (0, after a leak) but `exit_absent` flips to 1 within one
+          # cycle and this expr goes false — retiring the alert inside
+          # NoEgress's 3-minute `for` window, so the two never fire together.
+          expr: egress_canary_exit_is_direct == 0 and on(instance) egress_canary_exit_absent == 0
           for: 5m
           labels:
             severity: critical
           annotations:
             summary: "direct egress is leaving through the proxy — this node's pool address is not in effect"
             description: >-
-              The canary's exit IP ({{ with index $labels "instance" }}{{ . }}{{ end }}) no longer matches the home line's WAN address from the router's natmap JSON, so traffic labelled `home-ops.example.com/egress: direct` is being proxied instead of leaving from this node's pool address (192.168.9.80 / .81 / .82, one per node since ADR-0032). The break is local to the node in `instance`: either that node has no `direct-egress-home-cp-N` policy gating it — `kubectl get ciliumegressgatewaypolicy` must list exactly three, one per hostname — or the pod's label stopped matching, or the node no longer owns its pool address (`talosctl get addresses`, the table is `egress_ip` in terraform/variables.tf). Check the policy's status and `kubectl -n kube-system logs ds/cilium --tail=100 | grep -i egress`. While this fires, qBittorrent/hath announces may report the VPS IP — pausing the PT client is the safe move, and it is cheaper than a ban.
+              The canary's exit IP ({{ with index $labels "instance" }}{{ . }}{{ end }}) no longer matches the home line's WAN address from the router's natmap JSON, so traffic labelled `home-ops.example.com/egress: direct` is being proxied instead of leaving from this node's pool address (192.168.9.80 / .81 / .82, one per node since ADR-0032). The break is local to the node in `instance`: either that node has no `direct-egress-home-cp-N` policy gating it — `kubectl get ciliumegressgatewaypolicy` must list exactly three, one per hostname — or the pod's label stopped matching, or the node no longer owns its pool address (`talosctl get addresses`, the table is `egress_ip` in terraform/variables.tf). Check the policy's status and `kubectl -n kube-system logs ds/cilium --tail=100 | grep -i egress`. While this fires, qBittorrent/hath announces may report the VPS IP — pausing the PT client is the safe move, and it is cheaper than a ban. This alert retires itself once the probe goes silent (`egress_canary_exit_absent` = 1): from then on EgressCanaryNoEgress owns the incident — a "resolved" for this alert arriving while NoEgress is firing means the leak became a black hole, not that it was fixed.
 
         - alert: EgressCanaryNoEgress
           # 180s = 3 consecutive missed cycles (INTERVAL_SECONDS=60 in
