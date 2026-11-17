@@ -1,9 +1,7 @@
 ---
-# hand-applied: stage 2 of the #272 kube-dns cutover — deliberately NOT in
-# kustomization.yaml's resources until the coordinator wires it (add one
-# line, `- service-kube-dns.yaml`). Applying this file repoints live cluster
-# DNS, so it must not ride the stage-1 merge; see kustomization.yaml's header
-# for the staged plan and the rollback path.
+# STAGE 2 OF THE #272 CUTOVER — this file is now LISTED in kustomization.yaml's
+# resources, so Flux applies it and the repoint it carries is live. Verify per
+# the staged plan in kustomization.yaml's header; rollback = unlist first.
 #
 # yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/service-v1.json
 # The `kube-dns` Service — repo-owned plain manifest, never chart-owned

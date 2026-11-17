@@ -4,7 +4,8 @@
 # takes kube-dns over from the Talos bootstrap manifest, staged for ticket
 # #272. Explicit resources (dns/metrics-server/envoy-gateway precedent),
 # because this root NEEDS the listed/unlisted boundary: service-kube-dns.yaml
-# sits here UNLISTED on purpose (check 10's `# hand-applied` marker), and
+# sits here LISTED since stage 2 (was unlisted, check 10's `# hand-applied`
+# marker, during stage 1), and
 # Flux autodetection would apply it on merge and repoint live DNS before the
 # staged verification has happened.
 #
@@ -34,3 +35,4 @@ apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
   - helmrelease.yaml
+  - service-kube-dns.yaml
