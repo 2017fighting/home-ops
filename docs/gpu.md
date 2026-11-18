@@ -156,11 +156,19 @@ and writes the mode into the `<app>-gpu-mode` ConfigMap that both HelmReleases r
 `spec.valuesFrom`. What it changes for you is not whether the services are up, but what they can do
 while the GPU is away.
 
-**One thing it does not fix: cp-1 hosts jellyfin's database.** `pg-cluster` is single-instance and was
-running on cp-1, so a *planned stop* of that node takes jellyfin down no matter which form the writer
-picks — drilled 2026-11-18, cored out in #294. The CPU form is a remedy for losing the **GPU**, which
-is why the "restart cp-1 on its own" case below looks the way it does. Read every claim in this
-section as "the GPU is the pin being removed".
+**The database used to be the harder pin, and it no longer is.** Until 2026-11-18 `pg-cluster` had one
+instance and it happened to live on cp-1, so a planned stop of that node took jellyfin down no matter
+which form the writer picked — the CPU-form pod crash-looped on `Failed to connect to
+10.109.91.18:5432`. It now runs **two** instances with `podAntiAffinityType: required` (#294, #297),
+so the same drill promotes the standby instead: measured in the second run below, primary
+`pg-cluster-1` → `pg-cluster-2` in **~90 s**, and jellyfin's CPU form then came up on cp-0 and answered
+`/health` 200. The group holds seven application databases (authelia, gitea, grafana, homarr, immich,
+jellyfin, lldap), which is why that was worth two instances rather than a runbook line.
+
+**The other half is capacity, and it is not solved.** With cp-1 gone, cp-0 and cp-2 were at 97 % of
+their memory *requests*; `immich-machine-learning` (1200 Mi) sat `Pending` with
+`2 Insufficient memory` until cp-1 returned. A CPU form needs somewhere to run — the writer can pick
+the form, not the room.
 
 **Order of events, and how long each takes**
 
@@ -387,6 +395,13 @@ branch cannot pass silently, not evidence that it has been seen.
 | GPU usable again (`allocatable` 4 + canary success) | t_return | **t_return+1 min** (10:27:03, allocatable 4 at 10:27:02) | |
 | mode returns to `gpu` | ≥ t_return + 10 min | **10:38:07** (t_return+11 min; streak hit 10 at 10:36:18 and the next run wrote it) | helm-controller reconciled **in the same second** (10:38:03 → 10:38:03) once the watch label was in place |
 | `GPUModeDegraded` resolved mails | with the return | not verified from a mailbox | |
+| **second run, 11:13–11:35 (the #297 verification)** | | | |
+| `talosctl shutdown` on cp-1 while it held the **database** primary | t+0 | **11:13:08** | primary was `pg-cluster-1` |
+| CNPG promotes the standby | ≤ 2 min | **~11:14:45** (≈90 s): `currentPrimary=pg-cluster-2`, `Cluster in healthy state`, rw endpoint ready | one instance would have waited forever — that was #294 |
+| jellyfin's CPU form comes up (DB now reachable) | ≤ t+5 min | **11:16 on cp-0, `nvidia.com/gpu` absent, `/health` 200** | the form the first run could not prove |
+| immich-ml CPU form | ≤ t+5 min | **`Pending`: `2 Insufficient memory`** (cp-0/cp-2 at 97 % of requests) | capacity, not the writer |
+| GPU usable again after the VM restart | t_return | 11:23:34 (`allocatable=4`) | the node came back **uncordoned** |
+| mode returns to `gpu` | ≥ t_return + 10 min | **11:35:15**, 10 continuous minutes exactly | both apps back on cp-1 with `nvidia.com/gpu: 1` |
 | GPU form running again | 1–2 min after the flip | **jellyfin 10:39:35 on cp-1, `nvidia.com/gpu: 1`, `/health` 200**; immich-ml 10:45 blocked by a **`disk-pressure` taint** cp-1 carried for 6 min after boot (kubelet reclaim; it cleared itself) | #295: the verdict counts a disk-pressure-tainted node as offering, so a canary that cannot schedule is the only thing that noticed |
 
 ## Gotchas
