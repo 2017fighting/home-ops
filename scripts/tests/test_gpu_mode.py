@@ -489,6 +489,23 @@ class Debounce(unittest.TestCase):
         self.assertEqual((decision.mode, decision.changed), ("cpu", True))
         self.assertEqual(decision.since, self.mod.iso(NOW))
 
+    def test_a_bootstrap_declaration_never_force_deletes(self):
+        """Decision 8's trigger is a LEDGER-BACKED declaration, not merely "the mode became cpu".
+
+        A bootstrap run (no ledger, no mode object to adopt) declares from ONE raw sample. Firing
+        the force-delete there would let a first run — a fresh cluster, or a deleted ledger during
+        an outage — delete live pods on evidence the debounce never argued for. The evidence
+        behind the declaration (`samples`) is what says which case this is, so it is the guard.
+        """
+        bootstrap = self.mod.decide(self.mod.Ledger(), "cpu", NOW)
+        self.assertTrue(bootstrap.changed)
+        self.assertFalse(bootstrap.cleanup, "one raw sample must never be enough to delete a pod")
+        self.assertIsNone(bootstrap.ledger.cleanup_since)
+
+        # And the same shape with a shorter budget still deletes once the evidence matches it.
+        decided = self.mod.decide(self.gpu, "cpu", NOW, degrade_after=1)
+        self.assertTrue(decided.cleanup, "the debounce argued for this one: one sample IS the budget")
+
     def test_a_seeded_mode_still_needs_its_samples(self):
         """The seam ticket's hand-written objects, or a deleted ledger: adopting `gpu` must not
         turn the FIRST unproven sample into a flip — the debounce applies from the adopted state,
@@ -759,6 +776,9 @@ class StubCluster:
         self.broken = set(broken)
         # Every non-GET that is not the metrics push: the cluster's write traffic.
         self.writes = []
+        # Every request in the order it arrived (reads included, the metrics push excluded): the
+        # run's read-then-act order is a contract (decision 13), and it is only observable here.
+        self.traffic = []
         # The name of every object CREATED, so "the writer created nothing but the mode objects
         # and its ledger" is checkable (a create cannot be narrowed by resourceNames, so the code
         # is the only thing that keeps it honest).
@@ -768,6 +788,7 @@ class StubCluster:
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self):  # noqa: N802 - BaseHTTPRequestHandler's contract
                 path = self.path.split("?", 1)[0]
+                outer.traffic.append(("GET", path))
                 if path in outer.broken:
                     self._send(403, json.dumps({"kind": "Status", "message": "forbidden"}).encode())
                     return
@@ -795,6 +816,7 @@ class StubCluster:
                     self._send(204 if import_ok else 503, b"")
                     return
                 path = self.path.split("?", 1)[0]
+                outer.traffic.append(("POST", path))
                 doc = json.loads(self._body())
                 outer.writes.append(("POST", path))
                 metadata = doc.get("metadata") or {}
@@ -805,6 +827,7 @@ class StubCluster:
 
             def do_PATCH(self):  # noqa: N802 - the merge patches
                 path = self.path.split("?", 1)[0]
+                outer.traffic.append(("PATCH", path))
                 outer.writes.append(("PATCH", path))
                 if path not in outer.objects:
                     self._send(404, json.dumps({"kind": "Status", "code": 404, "reason": "NotFound"}).encode())
@@ -814,6 +837,7 @@ class StubCluster:
 
             def do_DELETE(self):  # noqa: N802 - decision 8
                 path, _, query = self.path.partition("?")
+                outer.traffic.append(("DELETE", path))
                 outer.writes.append(("DELETE", self.path))
                 for namespace, pods in outer.app_pods.items():
                     outer.app_pods[namespace] = [
@@ -1383,6 +1407,53 @@ class CliContract(unittest.TestCase):
         )
         self.assertEqual(proc.returncode, 1, proc.stderr)
         self.assertEqual([write for write in stub.writes if write[0] == "DELETE"], [])
+
+    def test_a_bootstrap_run_moves_the_mode_and_deletes_nothing(self):
+        """No ledger and no mode objects: this run declares cpu from ONE raw sample, so it may
+        create the mode objects and must NOT force-delete anything — however wedged the pods look.
+
+        The declaring-sample deletion (decision 8) needs evidence the debounce collected; a first
+        run has none, and a fresh cluster is the worst possible moment to discover that.
+        """
+        proc, stub = self.run_judge(
+            [node("home-cp-1", ready=False), *CPU_ONLY_NODES],
+            self.failed_canary(),
+            objects=self.default_objects(modes=False),
+            app_pods={"jellyfin": [pod("jellyfin", "jellyfin-main-1", "home-cp-1")]},
+        )
+
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        self.assertEqual(len(stub.mode_writes()), 2, stub.writes)
+        self.assertEqual([write for write in stub.writes if write[0] == "DELETE"], [])
+        self.assertNotIn("gpu_mode_forced_delete{", "\n".join(stub.pushes))
+        self.assertNotIn("FORCED DELETE", proc.stderr)
+
+    def test_every_read_happens_before_the_first_write(self):
+        """Decision 13's read-then-act, asserted on the traffic rather than trusted.
+
+        The force-delete needs each app's pod list, and it is the LAST read a run makes. Gathering
+        it after the ledger and the mode objects have been written would put a 403 there on the far
+        side of a partial write (and, on earlier code, of the deletions themselves) — a blind run
+        that had already moved both apps. Ordering is the contract, so the order is what this test
+        reads: no GET may follow any write.
+        """
+        streak_one = self.mod_ledger(mode="gpu", since=SINCE, samples=2, streak_unusable=1)
+        proc, stub = self.run_judge(
+            [node("home-cp-1", ready=False), *CPU_ONLY_NODES],
+            self.failed_canary(),
+            objects=self.default_objects(state=state_object(**streak_one)),
+            app_pods={"jellyfin": [pod("jellyfin", "jellyfin-main-1", "home-cp-1")]},
+        )
+
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        self.assertTrue([write for write in stub.writes if write[0] == "DELETE"], "this run must delete")
+        # Both app pod lists were read: the deletion is planned from reads, not from a live list
+        # taken mid-write.
+        for app in APPS:
+            self.assertIn(("GET", f"/api/v1/namespaces/{app}/pods"), stub.traffic)
+        methods = [method for method, _ in stub.traffic]
+        first_write = next(index for index, method in enumerate(methods) if method != "GET")
+        self.assertNotIn("GET", methods[first_write:], f"a read followed a write: {stub.traffic}")
 
     def test_a_missing_plural_object_writes_nothing(self):
         """Blindness at the source: without the git-declared forms there is no body to copy, and

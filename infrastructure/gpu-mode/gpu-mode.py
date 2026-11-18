@@ -610,7 +610,11 @@ def decide(
         # Canonical: nothing pending in either direction.
         streak_usable, usable_since, streak_unusable = 0, 0.0, 0
 
-    cleanup = changed and mode == "cpu" and ledger.cleanup_since != since
+    # Decision 8's trigger, and it is narrower than "the mode became cpu": the declaration must be
+    # LEDGER-BACKED, i.e. rest on at least the degrade threshold's worth of samples. A bootstrap
+    # declaration ("nothing to adopt, declare what this sample saw") has one raw sample behind it,
+    # and force-deleting a pod on that would turn a first run into an outage.
+    cleanup = changed and mode == "cpu" and samples >= degrade_after and ledger.cleanup_since != since
     return Decision(
         mode=mode,
         since=since,
@@ -1181,33 +1185,66 @@ def apply_mode_write(cluster, write: ModeWrite) -> None:
         cluster.merge_patch(path, write.body)
 
 
-def cleanup_dead_node(cluster, nodes: list, objects: list, decision: Decision, log) -> list:
-    """Decision 8: force-delete these two apps' pods wedged on a NotReady node.
+@dataclass(frozen=True)
+class CleanupTarget:
+    """One pod decision 8 may delete: the app it belongs to, the pod, and the dead node it sits on."""
 
-    Called only from a run whose `decision.cleanup` is true — which the ledger has already
-    recorded, so a retry cannot repeat it. Returns the `{app, pod, node}` records the log and
-    the gauges report; an empty list on every other run.
+    app: str
+    namespace: str
+    pod: str
+    node: str
+
+
+def cleanup_plan(decision: Decision, objects: list, unready: set, pods_by_namespace: dict) -> list:
+    """Decision 8's deletions, as pure selection over pods a PREVIOUS read already fetched.
+
+    Empty unless this run declared the degrade (`decision.cleanup`), and then only what
+    `stuck_pods` selects — the safety property lives there, not here. Keeping this pure is what
+    lets `main()` read every pod list BEFORE it writes anything: the plan is arithmetic over
+    data already in hand, so no read can hide behind a write.
     """
-    unready = unready_nodes(nodes)
-    if not unready:
+    if not decision.cleanup:
+        return []
+    targets = []
+    for objs in objects:
+        target = objs.target
+        for name, node in stuck_pods(pods_by_namespace.get(target.namespace) or [], unready):
+            targets.append(CleanupTarget(app=target.app, namespace=target.namespace, pod=name, node=node))
+    return targets
+
+
+def read_stuck_pods(cluster, objects: list) -> dict:
+    """Both apps' pod lists, by namespace — a READ, and the reason it is its own function.
+
+    Decision 8 needs to know which pod is wedged BEFORE anything is written (decision 13's
+    read-then-act: a 403 here must not arrive after the ledger and the modes have moved).
+    """
+    return {objs.target.namespace: items(cluster.get(pods_path(objs.target.namespace))) for objs in objects}
+
+
+def delete_pods(cluster, targets: list, log) -> list:
+    """Decision 8's act: force-delete exactly the planned targets, loudly, and return them.
+
+    The log line is the report now (`gpu_mode_forced_delete` is the same event as a series; no
+    alert fires for it — decision 12's surface is three alertnames, see vmrule-mode.yaml), so it
+    carries a marker worth grepping: `FORCED DELETE`, the app, the pod and the dead node.
+    """
+    if not targets:
+        log(f"{PROGRAM}: nothing to force-delete — no pod of these apps is stuck on a NotReady node")
         return []
     log(
-        f"{PROGRAM}: DECLARING cpu — force-deleting pods of {len(objects)} app(s) stuck on NotReady "
-        f"node(s) {', '.join(sorted(unready))} (decision 8: a Recreate deadlocks on them)"
+        f"{PROGRAM}: DECLARED cpu — force-deleting {len(targets)} pod(s) of {len({t.app for t in targets})} "
+        f"app(s) stuck on NotReady node(s) {', '.join(sorted({t.node for t in targets}))} "
+        f"(decision 8: a Recreate deadlocks on them; grep 'FORCED DELETE' for each)"
     )
-    deleted = []
-    for objs in objects:
-        pods = items(cluster.get(pods_path(objs.target.namespace)))
-        for name, node in stuck_pods(pods, unready):
-            cluster.force_delete(pod_path(objs.target.namespace, name))
-            deleted.append({"app": objs.target.app, "pod": name, "node": node})
-            log(
-                f"{PROGRAM}: FORCED DELETE {objs.target.namespace}/pod/{name} on NotReady node {node} "
-                f"(app {objs.target.app}, mode cpu)"
-            )
-    if not deleted:
-        log(f"{PROGRAM}: no pod of these apps is stuck on a NotReady node — nothing to force-delete")
-    return deleted
+    for target in targets:
+        cluster.force_delete(pod_path(target.namespace, target.pod))
+        log(
+            f"{PROGRAM}: FORCED DELETE {target.namespace}/pod/{target.pod} on NotReady node {target.node} "
+            f"(app {target.app}, cpu form): gracePeriodSeconds=0, once per declaration — "
+            f"gpu_mode_forced_delete{{app=\"{target.app}\",node=\"{target.node}\",pod=\"{target.pod}\"}}=1"
+        )
+    return targets
 
 
 # ── Metrics rendering (Prometheus text, VMSingle import) ─────────────────
@@ -1541,12 +1578,27 @@ def main(argv=None) -> int:
 
     if ledger is None:
         ledger = seed_ledger(objects, now)
-    decision = decide(ledger, verdict.mode, now)
+    decision = decide(ledger, verdict.form, now)
 
     try:
         writes = [mode_plan(objs, decision) for objs in objects]
     except BlindError as exc:
         return blind(import_url, f"cannot judge the forms — {exc}. Nothing was written.")
+
+    # Decision 8's LAST reads, still ahead of the first write: the pods it may delete must be
+    # known before the ledger and the modes move, or a 403 here would report blindness after a
+    # partial write — and possibly after a deletion. The selection itself is pure (cleanup_plan).
+    unready = unready_nodes(nodes)
+    pods_by_namespace: dict = {}
+    if decision.cleanup and unready:
+        try:
+            pods_by_namespace = read_stuck_pods(cluster, objects)
+        except NoClusterAccess as exc:
+            print(f"{PROGRAM}: no cluster access — {exc}", file=sys.stderr)
+            return 2
+        except (ApiError, KeyError, ValueError) as exc:
+            return blind(import_url, f"cannot read the apps' pods — {exc}. Nothing was written.")
+    cleanup = cleanup_plan(decision, objects, unready, pods_by_namespace)
 
     deletions: list = []
     try:
@@ -1557,7 +1609,7 @@ def main(argv=None) -> int:
             for write in writes:
                 apply_mode_write(cluster, write)
             if decision.cleanup:
-                deletions = cleanup_dead_node(cluster, nodes, objects, decision, log=lambda m: print(m, file=sys.stderr))
+                deletions = delete_pods(cluster, cleanup, log=lambda m: print(m, file=sys.stderr))
     except NoClusterAccess as exc:
         report_actions(writes)
         print(f"{PROGRAM}: no cluster access — {exc}", file=sys.stderr)
