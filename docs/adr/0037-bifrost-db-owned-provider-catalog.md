@@ -94,6 +94,18 @@ thing in front of `/api` from the internet; `/v1/*` is protected by
   instead of restarting a gateway that is merely unable to reach its own state.
 - `timeouts.request: 0s` on the HTTPRoute is the first route-level timeout in the repo: Envoy
   Gateway's default 15s route timeout would cut every token stream at 15 seconds.
+- **No metrics scrape**, measured rather than assumed: OSS `/metrics` sits behind the dashboard
+  auth middleware and accepts only HTTP Basic with the admin credential (API keys for it are
+  Enterprise), so vmagent gets a 401. The admin credential is DB-owned under D1, so there is no
+  git-owned credential to scrape with — `whitelisted_routes: ["/metrics"]` would exempt it, but
+  that publishes provider/model/usage series on a WAF-skipped hostname. Revisit if the admin
+  ever moves into SOPS, or if Enterprise identity lands.
+- **The first boot restarted twice**, and that is the expected shape rather than a fault: the
+  app pod came up while the `Database` CR was still failing on `role "bifrost" does not exist`,
+  so it hit `database "bifrost" does not exist` and exited 1 until CNPG created the role and
+  the database. A registry `deps` entry orders Kustomizations, not a CR's own reconcile, so the
+  race is possible on any first deploy of an app that needs a fresh database; it self-heals in
+  under a minute.
 - Recovery order after a database restore: restore CNPG, then confirm the encryption key in
   `bifrost-secret` matches the one the restored ciphertext was written with. A restore from
   before a provider key was added simply has fewer providers — that state is in the DB, not
