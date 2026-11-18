@@ -203,6 +203,10 @@ def mode_object(app, *, verdict="gpu", reason="auto", since=SINCE, samples=2, bo
             "name": f"{app}-gpu-mode",
             "namespace": app,
             "annotations": {"verdict": verdict, "reason": reason, "since": since, "samples": str(samples)},
+            # The runtime object every other fixture describes carries the watch label, because a
+            # real one written after #290's drill always does. Tests that need it MISSING say so
+            # explicitly (see `test_an_object_without_the_watch_label_is_converged`).
+            "labels": {"reconcile.fluxcd.io/watch": "Enabled"},
         },
         "data": {"values.yaml": forms[f"{verdict}.yaml"] if body is None else body},
     }
@@ -623,6 +627,27 @@ class ModePlan(unittest.TestCase):
         self.assertEqual(write.action, "unchanged")
         self.assertIsNone(write.body, "an idempotent run must not touch the object at all")
         self.assertFalse(write.writes)
+
+    def test_a_created_object_carries_the_watch_label(self):
+        """helm-controller's valuesFrom watch filters on `reconcile.fluxcd.io/watch=Enabled`
+        (its default `--watch-configs-label-selector`). Without the label the object is never
+        watched, so the seam silently degrades to the HelmRelease's 30-minute interval — the
+        drilled 2026-11-18 shape: mode flipped, body emptied, helm-controller never ran."""
+        write = self.mod.mode_plan(objects_for("jellyfin", mode=None, current=None), self.decision("cpu"))
+        self.assertEqual(write.body["metadata"]["labels"], {"reconcile.fluxcd.io/watch": "Enabled"})
+        self.assertEqual(self.mod.WATCH_LABELS, {"reconcile.fluxcd.io/watch": "Enabled"})
+
+    def test_an_object_without_the_watch_label_is_converged(self):
+        """A mode object that agrees on body and annotations but carries no watch label is a
+        write, not an "unchanged": the release would never learn about it."""
+        unwatched = mode_object("immich", verdict="gpu")
+        del unwatched["metadata"]["labels"]
+        write = self.mod.mode_plan(
+            objects_for("immich", mode="gpu", current=unwatched), self.decision("gpu", changed=False)
+        )
+        self.assertEqual(write.action, "converged")
+        self.assertIn("not watched by helm-controller", write.detail)
+        self.assertEqual(write.body["metadata"]["labels"], {"reconcile.fluxcd.io/watch": "Enabled"})
 
     def test_the_annotation_set_is_stable_across_runs(self):
         """`samples` is evidence at declaration, not a counter: an annotation that ticked every

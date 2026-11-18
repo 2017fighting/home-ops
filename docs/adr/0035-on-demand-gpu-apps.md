@@ -46,6 +46,15 @@ cp-1 — the failure the whole change exists to prevent. The pin now appears in 
 app: `gpu.yaml`. `optional: true` on the ref is load-bearing, not defensive: the runtime object may
 not exist yet, and absent must mean CPU form rather than a reconcile error.
 
+The seam has a second precondition that the research missed and the 2026-11-18 drill found: **the
+watched object has to carry `reconcile.fluxcd.io/watch: Enabled`**. helm-controller's
+`--watch-configs-label-selector` defaults to exactly that label (fluxcd/pkg
+`runtime/controller/watch.go`, `apis/meta/labels.go`), so an unlabelled source is never enqueued and
+the mode change would wait for the HelmRelease's own `interval` — 30 minutes here. The drill showed
+it plainly: the body emptied at 10:01:02 and helm-controller never reconciled until the label was
+added by hand. The writer sets the label on every object it creates or patches, and the label being
+absent is drift like any other.
+
 **D3 — One writer, one object per app, and the declaration side is never written.** The writer is
 one stdlib-Python CronJob (`*/1`, `concurrencyPolicy: Forbid`, `backoffLimit: 0`) that copies the
 selected key's body verbatim into `data["values.yaml"]` of the SINGULAR `<app>-gpu-mode` in the
@@ -252,6 +261,11 @@ This is also the retirement condition (below).
 13. **Reading a gauge as an alert.** The lock and the force-delete are `gpu_mode_manual` and
     `gpu_mode_forced_delete` (D12); nothing mails for them. Removing the alertnames was a decision,
     not a regression, and adding them back means arguing with the contract test that pins the three.
+14. **Writing the mode object without `reconcile.fluxcd.io/watch: Enabled`** (D2) — by hand, by
+    another tool, or by "simplifying" the writer. The object still looks right and the apps still
+    run the form it names, so nothing fails loudly: the mode change simply stops arriving until the
+    HelmRelease's 30-minute interval, which is 15× the degrade budget the design promises. The
+    label is the reason `valuesFrom` is a seam rather than a queue.
 
 ## Bounds on the writer, in one place
 
