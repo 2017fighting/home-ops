@@ -244,14 +244,6 @@ spec:
         - name: omniroute # model gateway for every adapter (ANTHROPIC_/OPENAI_BASE_URL)
         - name: reflector
         - name: edge
-    - name: peerbanhelper
-      path: apps/peerbanhelper
-      edge: gated
-      deps:
-        - name: infra-database-cluster
-        - name: reflector
-        - name: edge
-        - name: qbittorrent-private
     - name: qbittorrent-private
       path: apps/qbittorrent-private
       edge: gated
