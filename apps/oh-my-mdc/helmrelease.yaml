@@ -79,8 +79,8 @@ spec:
   # Not the 5m default: a FIRST boot runs the whole goose history against an
   # empty CNPG database, and the release cannot go Ready before /readyz answers
   # 200 (the startup probe below is what holds it). A 5m timeout would leave the
-  # release Stalled with `upgrade retries: 0` — the failure mode omniroute, qui
-  # and openlist all hit.
+  # release Stalled with `upgrade retries: 0` — the failure mode qui and openlist
+  # both hit.
   timeout: 15m
   targetNamespace: oh-my-mdc
   chartRef: # the ONE fleet-wide source; version pinned in infrastructure/sources/app-template.yaml

@@ -201,13 +201,6 @@ spec:
         - name: reflector # mirror of oh-my-mdc-role-password into this namespace
         - name: qbittorrent-private # poll adds releases to it; its autorun hook calls back here
         - name: jellyfin # side effects refresh its library after filing
-    - name: omniroute
-      path: apps/omniroute
-      edge: sso
-      deps:
-        - name: infra-database # shared valkey (REDIS_URL); the app reads the reflector mirror of redis-secret
-        - name: reflector # creates that redis-secret mirror in this namespace
-        - name: edge
     - name: openlist
       path: apps/openlist
       edge: sso
