@@ -262,6 +262,26 @@ spec:
       path: infrastructure/gpu-operator
       deps:
         - name: infra-sources
+    # GPU mode (spec #285: verdict #286, forms #287, write path #288 — the decision is
+    # ADR-0035). One pass a minute judges whether a pod requesting nvidia.com/gpu could
+    # run, debounces that into a MODE, and writes the mode into `<app>-gpu-mode` in the
+    # jellyfin and immich namespaces — one such ConfigMap per app, plus its own
+    # `gpu-mode-state` ledger here, and nothing else (a contract test pins the write set);
+    # helm-controller rolls the apps off them. It also force-deletes those two apps' pods
+    # wedged on a NotReady node, on the declaring sample only (decision 8: a Recreate
+    # deadlocks on them otherwise). deps: gpu-operator because the CUDA canary asks for
+    # nvidia.com/gpu, which only that row's device plugin can hand out — and deliberately
+    # NOT the app Kustomizations: a GPU app cannot be healthy without cp-1, so that
+    # dependency would stall the writer exactly when it is needed. Its Roles in those two
+    # namespaces self-heal instead (they may land before the namespaces exist; the
+    # template's retryInterval sorts it out). wait: false — a CronJob has no ready
+    # condition to wait on (the descheduler row's reason), and a broken judge must never
+    # gate the chain.
+    - name: gpu-mode
+      path: infrastructure/gpu-mode
+      wait: false
+      deps:
+        - name: gpu-operator
     # kubernetes-sigs/agent-sandbox controller — the `sandboxes.agents.x-k8s.io`
     # CRD that paperclip's kubernetes sandbox provider creates one CR per agent run
     # on (ADR-0021). Vendored at v0.5.6, NOT the latest release: v1.0.x removed the

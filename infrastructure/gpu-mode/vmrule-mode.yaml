@@ -1,0 +1,85 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/operator.victoriametrics.com/vmrule_v1beta1.json
+# The mode's alerts (spec #285 decisions 6/8/12, ticket #288) — on the route this repo already
+# has, not on a new one.
+#
+# HOW A NOTIFICATION REACHES A HUMAN HERE. gpu-mode.py pushes Prometheus text to VMSingle's
+# import endpoint (the same pipe the freeze watchdog uses); vmalert evaluates these rules against
+# VMSingle; VMAlertmanager delivers to hello@example.com
+# (infrastructure/monitoring/vmalertmanager-config.sops.yaml, send_resolved: true,
+# repeat_interval: 12h). Nothing new is introduced: no second notifier, no webhook, no receiver.
+#
+# ONE NOTIFICATION PER TRANSITION, enforced by that machinery rather than by the writer.
+# `gpu_mode{app}` is a LEVEL — 1 while the app is on the GPU form, 0 while it is on the CPU form —
+# pushed once a minute by a run that has already debounced the mode (decision 2). So the rule
+# `gpu_mode == 0` starts firing on the degrade edge and resolves on the return edge, and no repeat
+# for 12h because alertmanager's repeat_interval, not this file, decides that. The series is PER
+# APP, so one round trip is TWO firing mails and TWO resolved ones (the route groups by
+# alertname, namespace, severity) — not one. A design that pushed an EVENT and deduplicated it
+# downstream would have had to rebuild exactly that state machine, worse and in a second place.
+#
+# TWO ALERTS HERE, THREE IN THE COMPONENT, and that is the decided surface (review of #290, D5).
+#   GPUModeDegraded      — the apps moved to the CPU form (the transition notification).
+#   GPUModeCPUPersists   — it has stayed there for half an hour (the escalation).
+# plus GPUModeBlind in vmrule.yaml ("cannot look" — the judge's own blindness).
+#
+# THE TWO QUESTIONS THAT ARE GAUGES INSTEAD, with what answers them now:
+#   "a human is holding the mode" (decision 6) — series gpu_mode_manual, and the `LOCK`/`release`
+#       lines of the command itself. The lock is set at a keyboard by whoever is holding it, and
+#       the runbook's one query reads it; a mail 10 minutes later reaches the same person slower.
+#   "a pod was force-deleted on a NotReady node" (decision 8) — series gpu_mode_forced_delete plus
+#       the `FORCED DELETE <ns>/pod/<name> on NotReady node <node>` log line, greppable by marker.
+#       The deletion is the declaring run's own act, on a transition GPUModeDegraded already
+#       mailed, so a second mail per pod would be the same incident counted twice.
+#   "the writer stopped publishing" — deliberately UNALERTED, and the cost is stated rather than
+#       hidden: a suspended or crash-looping CronJob pushes nothing, so no rule over a pushed
+#       series can see it — the exact state a planned `flux suspend` produces on purpose (see
+#       docs/gpu.md's first-deploy section). A dead CronJob is a Flux-managed object in trouble,
+#       visible as one (kubectl -n gpu-mode get cronjob,jobs, flux get kustomizations), which is
+#       where an operator looks when the mail they expected did not arrive.
+#
+# Series this file's rules read, and the two the runbook reads instead (pinned by
+# scripts/tests/test_gpu_mode.py against what the pusher emits, so the two cannot drift apart):
+#   gpu_mode{app,namespace}                1 = GPU form, 0 = CPU form
+#   gpu_mode_manual{app,namespace}          1 = a human locked this app (reason=manual)
+#   gpu_mode_forced_delete{app,pod,node}    1, and only on the run that deleted a pod
+#
+# DELIBERATELY NOT HERE: a per-transition counter on the pusher side. The mode is a level, and a
+# level plus alertmanager's own firing/resolved state IS "one notification per transition".
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMRule
+metadata:
+  name: gpu-mode-mode
+  namespace: gpu-mode
+spec:
+  groups:
+    - name: gpu-mode-mode
+      rules:
+        - alert: GPUModeDegraded
+          # The transition notification. `for: 2m` is not the debounce (gpu_mode already
+          # reflects the debounced mode, so a single odd sample never reaches this series): it
+          # is what stops a run that briefly published 0 — a re-seeded ledger, a restart — from
+          # mailing about a mode that never actually moved. 2 minutes of the same level is a
+          # mode, not a blip.
+          expr: gpu_mode == 0
+          for: 2m
+          labels:
+            severity: warning
+          annotations:
+            summary: "GPU apps on the CPU form: {{ $labels.app }} has no usable nvidia.com/gpu"
+            description: >-
+              {{ $labels.app }} (namespace {{ $labels.namespace }}) is running its CPU form: the gpu-mode writer wrote `values.yaml` into ConfigMap {{ $labels.app }}-gpu-mode, helm-controller rolled the app, and the nvidia.com/gpu limit is gone — so the app is no longer pinned to home-cp-1. The debounced verdict said no node is Ready, uncordoned, offering allocatable[nvidia.com/gpu] > 0 AND passing the CUDA canary (spec #285 decision 1), held for two consecutive samples (decision 2). Consequence per app, accepted in decision 9: immich's machine-learning falls back to CPU and merely gets slower; jellyfin DirectPlays normally and every TRANSCODE attempt hard-fails, because its encoder is chosen from "was ffmpeg built with h264_nvenc" and nothing probes the device (docs/research/gpu-on-demand-fallback/FINDINGS.md §2). One round trip is two firing mails and two resolved ones, because the series is per app (the route groups by alertname, namespace, severity); if the CPU form outlasts 30 minutes, GPUModeCPUPersists escalates. What to read first: the reason on that run's log — kubectl -n gpu-mode logs job/$(kubectl -n gpu-mode get jobs --sort-by=.metadata.creationTimestamp -o jsonpath='{.items[-1:].metadata.name}') — then the canary's: kubectl -n gpu-mode get jobs,pods -l app.kubernetes.io/name=gpu-cuda-canary. When the GPU is back and has stayed usable for 10 minutes (spec decision 2), the mode returns and this alert resolves — once.
+
+        - alert: GPUModeCPUPersists
+          # Decision 12's second half, and its own alertname on purpose: a transition mail says
+          # "this happened", this one says "it is still true", which is the question a human asks
+          # 25 minutes later. 30 minutes at the */1 schedule = 30 pushed samples, so it cannot
+          # fire on a window the pusher did not actually observe.
+          expr: gpu_mode == 0
+          for: 30m
+          labels:
+            severity: warning
+          annotations:
+            summary: "{{ $labels.app }} has been on the CPU form for over 30 minutes"
+            description: >-
+              The GPU apps have been degraded for half an hour: no node has offered a usable nvidia.com/gpu for 30 consecutive minutes, and the two apps are on their no-GPU forms. That is ordinary for a planned stop of the GPU node (home-cp-1, PVE VM 111) and NOT ordinary for anything else — the shape this cluster has actually produced (#175: the guest froze while QEMU still called the VM running; docs/gpu.md: the P4 fell off the host bus while the node looked healthy) is exactly the one where nothing returns on its own. Check which: the node objects (kubectl get nodes -o wide; a NotReady home-cp-1 with allocatable[nvidia.com/gpu] still 4 is the freeze shape), the CUDA canary's newest Job (kubectl -n gpu-mode logs job/<newest> — a Pending pod means nothing can be scheduled, a failed vectorAdd means the device is not answering), and PVE's own view of VM 111 (docs/gpu.md, the reset ordering rule). If this is a deliberate stop, the alert is correct and stays until the VM returns; there is no mode flip to "fix", and forcing one with `mise run gpu-mode -- gpu` would only pin the apps back onto a node that cannot run them.

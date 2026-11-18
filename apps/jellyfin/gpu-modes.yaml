@@ -1,0 +1,26 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/configmap-v1.json
+# The two value forms for jellyfin, in git so oxfmt, lint and Renovate still see them (#285
+# decision 5, #287). `<app>-gpu-modes` is the SOURCE; the runtime singular `<app>-gpu-mode` is the
+# ONE object a program writes, and it must never be declared in this repo — CONTEXT.md "Runtime Mode
+# Object", ADR-0035 D1–D3, and gpu-mode.py's header for the protocol. Each key is a bare
+# chart-values body, never a Kubernetes object or a multi-document stream.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: jellyfin-gpu-modes
+  namespace: jellyfin
+data:
+  # GPU form: the only place this app's `nvidia.com/gpu` may appear (the limit IS the pin to cp-1;
+  # inline HelmRelease values would follow the app into the CPU form — ADR-0035 D2).
+  gpu.yaml: |
+    controllers:
+      main:
+        containers:
+          app:
+            resources:
+              limits:
+                nvidia.com/gpu: 1 # NVENC on the Tesla P4; time-sliced x4 by gpu-operator
+  # CPU form: empty on purpose — the absence of the limit is the whole form, and the consequence
+  # (DirectPlay only, every transcode hard-fails) is accepted: CONTEXT.md "CPU Form", ADR-0035 D9.
+  cpu.yaml: ""
