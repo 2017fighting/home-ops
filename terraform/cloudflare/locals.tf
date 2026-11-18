@@ -49,8 +49,15 @@ locals {
   # A non-HTTP origin is the ONE legitimate case of a name in BOTH sets: an HTTP
   # gated name keeps its challenge (a browser can solve it, then log in); an SSH
   # client cannot, yet still logs in through the Edge Gate.
+  #
+  # geodata.<zone> (2026-11-18) is the second kind of exception, and it is an R2
+  # custom domain, not a tunnel origin: it serves the two geosite/geoip dat files
+  # that honk (router) and mihomo (phone) download. Both are headless — a terminal
+  # Managed Challenge is an outage, not a gate — and the phone can be behind a
+  # US/JP exit while roaming, so no IP- or country-based exemption reaches it.
+  # Same one-field reason as above: the token is the URL, the client has no browser.
   extra_gated_hosts  = toset(["router-ssh.${var.zone_name}"])
-  extra_bypass_hosts = toset(["router-ssh.${var.zone_name}"])
+  extra_bypass_hosts = toset(["router-ssh.${var.zone_name}", "geodata.${var.zone_name}"])
 
   # The ONE Cloudflare surface this set feeds is the zone WAF's "do not challenge
   # this class" rule (waf.tf) — since the wildcard Access application was retired
