@@ -1,0 +1,150 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/bjw-s-labs/helm-charts/main/charts/other/app-template/schemas/helmrelease-helm-v2.schema.json
+# Bifrost AI Gateway (maximhq/bifrost) — the cluster's one OpenAI-compatible front
+# door for LLM traffic, replacing the retired omniroute (ADR-0036). Image
+# docker.io/maximhq/bifrost:v2.5.1, upstream's release tag verbatim (ADR-0026): the
+# tags are `v`-prefixed, `latest` is NOT pinned here, and the vendor Helm chart's
+# appVersion (2.4.0) is stale relative to the image — do not read one as the other.
+#
+# Config comes from apps/bifrost/configmap.yaml (read its header: plumbing only,
+# providers/governance live in the DB). DB: cnpg pg-bifrost, both stores postgres,
+# `env.BIFROST_DB_PASSWORD` filled from the reflector mirror of
+# bifrost-role-password — the password is never in a SOPS app secret and never in
+# config.json (CONTEXT.md "Role-Password Mirror"). Single replica, enforced by the
+# engine rather than by preference: OSS bifrost does not sync config between
+# processes (clustering is Enterprise), so a second pod would answer from a
+# different view of the config store.
+#
+# Mounts are the interesting part. The image's entrypoint hard-requires a writable
+# APP_DIR — it probes $APP_DIR and mkdirs $APP_DIR/logs, exiting 1 otherwise, even
+# when both stores are postgres — so /app/data is an emptyDir, and the config file
+# is a subPath mount nested INSIDE that emptyDir at /app/data/config.json (kubelet
+# mounts by path length, so the file lands on top of the directory). That also
+# buys readOnlyRootFilesystem: with no SQLite, nothing outside /app/data and /tmp
+# is written, and /tmp is only needed by URL-sourced plugins, which we have none.
+#
+# No liveness probe, ON PURPOSE: /health pings the config store, the log store and
+# the vector store (10s budget) and answers 503 when one of them fails, so pinning
+# liveness to it would restart a healthy gateway during a CNPG blip — cutting every
+# in-flight stream, twice over with a 2-instance cluster. Readiness takes the pod
+# out of the Service until the DB is back, which is the whole point of the endpoint.
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: bifrost
+  namespace: bifrost
+spec:
+  releaseName: bifrost
+  interval: 30m
+  timeout: 15m # the first boot runs bifrost's migrations against pg-cluster
+  targetNamespace: bifrost
+  chartRef: # the ONE fleet-wide source; version pinned in infrastructure/sources/app-template.yaml
+    kind: OCIRepository
+    name: app-template
+    namespace: flux-system
+  values:
+    controllers:
+      main:
+        annotations:
+          reloader.stakater.com/auto: "true" # config.json / secret edit -> rolling restart
+        containers:
+          app:
+            image:
+              repository: maximhq/bifrost
+              tag: "v2.5.1"
+              pullPolicy: IfNotPresent
+            securityContext:
+              readOnlyRootFilesystem: true
+              allowPrivilegeEscalation: false
+              capabilities:
+                drop:
+                  - ALL
+            resources:
+              requests:
+                cpu: 100m
+                memory: 256Mi
+              limits:
+                memory: 1Gi
+            env:
+              - name: APP_DIR # the entrypoint's flag source; /app/data is the emptyDir below
+                value: /app/data
+              - name: APP_PORT
+                value: "8080"
+              - name: APP_HOST
+                value: 0.0.0.0
+              - name: GOMEMLIMIT # ~90% of the 1Gi limit, so GC has a target before the OOM killer does
+                value: 900MiB
+              - name: GOGC
+                value: "100"
+              - name: BIFROST_ENCRYPTION_KEY # encrypts provider keys at rest in the config store
+                valueFrom:
+                  secretKeyRef:
+                    name: bifrost-secret
+                    key: BIFROST_ENCRYPTION_KEY
+              - name: BIFROST_SETUP_TOKEN # break-glass: creates the first admin, and re-enables auth
+                valueFrom:
+                  secretKeyRef:
+                    name: bifrost-secret
+                    key: BIFROST_SETUP_TOKEN
+              - name: BIFROST_DB_PASSWORD # read by config.json as env.BIFROST_DB_PASSWORD
+                valueFrom:
+                  secretKeyRef:
+                    name: bifrost-role-password # reflector mirror of the database-ns source
+                    key: password
+            probes:
+              startup:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /health
+                    port: &port 8080
+                  periodSeconds: 10
+                  failureThreshold: 30 # 5m: migrations on a cold pg-cluster
+              readiness:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /health
+                    port: *port
+                  periodSeconds: 10
+                  timeoutSeconds: 5
+              liveness:
+                enabled: false # see the header — /health reports the DB, it does not test the process
+    defaultPodOptions:
+      securityContext:
+        # The image is uid 1000, gid 0. fsGroup 1000 makes the emptyDir writable by
+        # that uid without widening the group; the ConfigMap file stays root:root
+        # 0644 (readable), so no init container is needed.
+        runAsUser: 1000
+        runAsGroup: 1000
+        runAsNonRoot: true
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+    service:
+      main:
+        controller: main
+        ports:
+          http:
+            port: 8080
+            protocol: TCP
+    persistence:
+      config:
+        type: configMap
+        name: bifrost-config
+        globalMounts:
+          - subPath: config.json
+            path: /app/data/config.json
+            readOnly: true
+      # Writable APP_DIR. Also creates $APP_DIR/logs, which the entrypoint insists on.
+      data:
+        type: emptyDir
+        globalMounts:
+          - path: /app/data
+      tmp:
+        type: emptyDir
+        globalMounts:
+          - path: /tmp

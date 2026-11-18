@@ -40,3 +40,5 @@ resources:
   - pg-qui.yaml
   - role-password-oh-my-mdc.sops.yaml
   - pg-oh-my-mdc.yaml
+  - role-password-bifrost.sops.yaml
+  - pg-bifrost.yaml

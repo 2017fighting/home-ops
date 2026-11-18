@@ -1,0 +1,26 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/operator.victoriametrics.com/vmservicescrape_v1beta1.json
+# Bifrost's Prometheus telemetry — the `telemetry` plugin is built in and on by
+# default in OSS, so /metrics answers on the same 8080 listener with no config
+# (it 404s only if that plugin is disabled). vmagent runs selectAllByDefault and
+# discovers this CR from any namespace; nothing is added to
+# monitoring/helmrelease.yaml.
+#
+# The selector is app-template's per-Service label, whose value IS the Service
+# name — verified live on qui (app.kubernetes.io/service=qui for its single
+# service qui), not assumed: with one service, app-template names it
+# <releaseName>, so the label is `bifrost`, not `bifrost-main`.
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMServiceScrape
+metadata:
+  name: bifrost
+  namespace: bifrost
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/service: bifrost
+  endpoints:
+    - port: http
+      path: /metrics
+      interval: 30s
+      scrapeTimeout: 10s
