@@ -80,7 +80,13 @@ STATE_PATH = f"/api/v1/namespaces/{NAMESPACE}/configmaps/gpu-mode-state"
 GPU_MODE_CONFIGMAPS = f"/api/v1/namespaces/{NAMESPACE}/configmaps"
 APPS = ("jellyfin", "immich")
 
-NOW = 1_795_000_000.0
+# Wall-clock, NOT a pinned epoch. The judge reads time.time() in a child process and applies
+# CANARY_MAX_AGE_SECONDS (300s) to the newest finished canary Job, so a fixture built around a
+# constant only reads "fresh" for five minutes after that constant was chosen — the suite went
+# red on 2026-11-18, ~6h after 1_795_000_000 was picked, with 12 CLI-contract failures whose
+# only subject was a canary that had "aged out". Anchoring to the run's own clock keeps the
+# relative offsets (NOW-41 is fresh, NOW-900 is stale) meaning what they say.
+NOW = time.time()
 SINCE = "2026-01-01T00:00:00Z"
 
 
@@ -365,7 +371,12 @@ class CanaryResult(unittest.TestCase):
         producing results, and an unrenewed "it worked once" must not keep the verdict at gpu."""
         result = last_canary([job("gpu-cuda-canary-5", NOW - 900, succeeded=1)], max_age=300)
         self.assertEqual(result.state, "unproven")
-        self.assertIn("900", result.detail.replace("s", ""))
+        # The age, not the string: rfc3339 drops sub-second precision, so the rendered number
+        # is 900 or 901 depending on where the clock sat inside the second. What must hold is
+        # that the reason names THIS job and the bound it broke.
+        self.assertEqual(result.job, "gpu-cuda-canary-5")
+        self.assertGreaterEqual(result.age_seconds or 0, 900)
+        self.assertEqual(result.detail, f"the newest finished canary Job (gpu-cuda-canary-5) is {result.age_seconds:.0f}s old, past the 300s freshness bound")
 
     def test_the_newest_finished_job_speaks(self):
         """A failure followed by a success is recovery — and the reverse is degradation, which is
