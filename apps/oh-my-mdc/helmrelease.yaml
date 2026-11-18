@@ -116,7 +116,7 @@ spec:
           app:
             image:
               repository: ghcr.io/2017fighting/oh-my-mdc
-              tag: "0.5.2" # release v0.5.2 — 女优订阅（第四个循环）+ 修连接池饿死与标签词表分组解析
+              tag: "0.6.0" # release v0.6.0 — 补录与订阅搬出值班台（集成设置三节）+ 确认条与回执共用
               pullPolicy: IfNotPresent
             securityContext: # restricted PodSecurity
               allowPrivilegeEscalation: false
