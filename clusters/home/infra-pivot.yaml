@@ -265,8 +265,9 @@ spec:
     # GPU mode (spec #285: verdict #286, forms #287, write path #288 — the decision is
     # ADR-0035). One pass a minute judges whether a pod requesting nvidia.com/gpu could
     # run, debounces that into a MODE, and writes the mode into `<app>-gpu-mode` in the
-    # jellyfin and immich namespaces — that ConfigMap is the only object it writes, and
-    # helm-controller rolls the apps off it. It also force-deletes those two apps' pods
+    # jellyfin and immich namespaces — one such ConfigMap per app, plus its own
+    # `gpu-mode-state` ledger here, and nothing else (a contract test pins the write set);
+    # helm-controller rolls the apps off them. It also force-deletes those two apps' pods
     # wedged on a NotReady node, on the declaring sample only (decision 8: a Recreate
     # deadlocks on them otherwise). deps: gpu-operator because the CUDA canary asks for
     # nvidia.com/gpu, which only that row's device plugin can hand out — and deliberately

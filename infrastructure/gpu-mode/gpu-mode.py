@@ -1419,7 +1419,7 @@ def report_actions(writes: list, stream=sys.stderr) -> None:
 def set_lock(cluster, operation: str, now: float) -> int:
     """`mise run gpu-mode -- gpu|cpu|auto`: the one deliberately human write — and it MOVES them.
 
-    `gpu`/`cpu` write the form's BODY into `data["values.yaml"`] and the four annotations
+    `gpu`/`cpu` write the form's BODY into `data["values.yaml"]` and the four annotations
     (`reason=manual`, the human's `verdict`, `since`, `samples=0` because no sample supports a
     human's decision). Annotations alone would leave the app on the form it was already running
     while the annotation, `gpu_mode` and GPUModeDegraded all described the other one — a lock

@@ -2,8 +2,9 @@
 
 Status: **Accepted** (2026-11-17). The record of what #286, #287 and #288 landed (merges
 `5111b41`, `6c00d56`, `336b346`) against the #285 spec, reviewed as one branch before #290 left
-draft — the review's findings are folded in where they belong (D1, D2, D3, D5, D6, D7, D12, D13)
-rather than kept as a second document. `infrastructure/gpu-mode/` is the
+draft — the review's findings are folded in where they belong rather than kept as a second document
+(the review's own labels were D1–D6 and S1–S8; they are cited by name below, never by this
+document's D-numbers, which are a separate sequence). `infrastructure/gpu-mode/` is the
 implementation and its program header is the operational detail; this ADR argues the choices and
 names the bounds. It is the repo's **first runtime writer**, which is why most of what follows is
 about what the writer may not do rather than about what it computes. The operator's half is
@@ -76,8 +77,8 @@ about a cluster nobody looked at, indistinguishable from a real one.
 **D6 — The manual lock is the one place a human may disagree, and it MOVES the apps.** `mise run
 gpu-mode -- gpu|cpu` writes the locked form's BODY into both mode objects along with the four
 annotations (`reason=manual`, `samples=0`); `-- auto` clears the reason and lets the next run
-converge the body. Annotations alone were the review's first behavioural finding (D1 of the #290
-review): the object said `cpu` while `values.yaml` still requested the GPU, so `gpu_mode` and the
+converge the body. Annotations alone were the review's first behavioural finding (review item D1,
+not D1 of this document): the object said `cpu` while `values.yaml` still requested the GPU, so `gpu_mode` and the
 transition mail described a form no pod was running. A lock that cannot be made true is refused —
 an unreadable plural object means exit 2 and nothing written, not half a lock. While locked the
 writer reports the disagreement and writes nothing (the ledger keeps tracking reality, so releasing
@@ -293,7 +294,7 @@ is exactly what the manual runs are for. The procedure, with the commands, is
 
 ## If `gpu-mode.py` has to be split
 
-It is ~1550 lines in one file, and that is deliberate while it is one component: the CronJob mounts
+It is ~1660 lines in one file, and that is deliberate while it is one component: the CronJob mounts
 one ConfigMap generated from one script, and every seam is already marked in the source by a `──`
 banner. The seam to cut along is the one the banners draw:
 
