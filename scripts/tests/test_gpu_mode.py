@@ -5,7 +5,7 @@
 # ///
 """Tests for the GPU mode (infrastructure/gpu-mode/, spec #285, tickets #286 and #288).
 
-Four seams, all offline — the same posture as scripts/tests/test_pve_freeze_watchdog.py, whose
+Five seams, all offline — the same posture as scripts/tests/test_pve_freeze_watchdog.py, whose
 header states the family's rule: a live run proves the day it ran, while these pin the surface a
 live run can never keep honest on its own.
 
@@ -25,7 +25,9 @@ CronJob pod is ephemeral and losing the ledger must cost a window, never a flip.
 SEAM 3 — THE WRITER'S PURE PARTS. What gets written to `<app>-gpu-mode` (verbatim form body, four
 annotations, present-but-empty CPU form), when nothing is written (idempotence), when drift IS
 written (a hand edit without a lock), when nothing may be written (the manual lock, an unreadable
-plural ConfigMap), and which pods decision 8 may select (only those bound to a NotReady node).
+plural ConfigMap), what the manual LOCK itself writes (the body as well as the label — a lock that
+only relabelled an object would describe a form no pod is running), and which pods decision 8 may
+select (only those bound to a NotReady node, and only on a ledger-backed declaration).
 
 SEAM 4 — THE CLI CONTRACT, AGAINST A STUBBED KUBERNETES API. The public interface is the audit
 family's three-code contract (0 healthy / 1 degraded / 2 could not look or write), the single OK
@@ -38,9 +40,11 @@ through `kubectl get --raw <api-path>`, i.e. the very same API path.
 SEAM 5 — THE MANIFESTS BOUND THEIR OWN FAILURE. The canary turns "cannot prove" into ONE failed
 Job, both CronJobs keep history small, this directory declares no ConfigMap in git (the ledger
 and the mode objects are created at runtime — a manifest would give Flux a second writer), the
-CronJob is the writer (`--once --write`), and the alerts exist on the route the repo already has.
-RbacSurface is the deliberate tripwire: #286 asserted that no verb could move an app, #288 is the
-ticket that widens it, and the expectations below name which capability bought which verb.
+CronJob is the writer (`--once --write`), three alertnames exist on the route the repo already
+has, and the GPU pin is nowhere in an app's inline `spec.values` while every app whose forms
+declare one reads its form back through `spec.valuesFrom`. RbacSurface is the deliberate
+tripwire: #286 asserted that no verb could move an app, #288 is the ticket that widens it, and
+the expectations below name which capability bought which verb.
 
 DELIBERATELY OUT OF SCOPE: whether `vectorAdd` really runs on this P4 (no offline test can pull an
 image), whether helm-controller rolls the release when the ConfigMap changes (fact 3 of #285 —
