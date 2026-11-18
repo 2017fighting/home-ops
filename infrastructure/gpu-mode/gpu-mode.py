@@ -80,10 +80,11 @@ THE WRITE PROTOCOL (decision 4). For each app in APPS:
     2 for a degrade, the failback streak for a return, 1 for a first run, 0 when a mode was
     ADOPTED from what a human already wrote — and it is deliberately NOT a counter that ticks
     every run: an annotation that changed every minute would make every run a write.)
-  - CPU FORM IS PRESENT-BUT-EMPTY. `data["values.yaml"] = ""` — the comments in
-    apps/*/gpu-modes.yaml promise exactly that: an empty body parses to no values, so the
-    override adds nothing and `nvidia.com/gpu` is simply absent (fact 3 of #285 is why it can
-    only ever live in the override: inline `spec.values` merge last and cannot be deleted).
+  - CPU FORM IS PRESENT-BUT-EMPTY. `data["values.yaml"] = ""` — an empty body parses to no
+    values, so the override adds nothing and `nvidia.com/gpu` is simply absent (fact 3 of #285 is
+    why it can only ever live in the override: inline `spec.values` merge last and cannot be
+    deleted). The empty key is written rather than omitted so the mode stays legible in-cluster;
+    a contract test pins both forms.
   - IDEMPOTENT. No write when the body and the four annotations already agree. A single odd
     sample changes nothing at all, and a second run of an established mode writes nothing.
   - DRIFT IS CONVERGED, LOUDLY. If the object's body or annotations disagree with the mode
@@ -92,30 +93,43 @@ THE WRITE PROTOCOL (decision 4). For each app in APPS:
     NOT set `reason=manual` did not lock anything, so the controller's job is to make the
     cluster agree with the verdict again.
   - THE PLURAL OBJECT IS NEVER WRITTEN. One writer, one object per app; a manifest for the
-    singular object must never exist in git either (the app dirs are plain Flux build roots —
-    a declaration would give the object a second writer and let Flux prune the CronJob's copy;
-    apps/*/gpu-modes.yaml says the same at the source).
+    singular object must never exist in git either — the app dirs are plain Flux build roots, so a
+    declaration there WOULD be applied, and it would give the object a second writer and let Flux
+    prune the CronJob's copy (CONTEXT.md "Runtime Mode Object"; a contract test asserts none
+    exists).
 
 THE MANUAL LOCK (decision 6) — the one place a human may legitimately disagree.
-`mise run gpu-mode -- gpu|cpu|auto` sets `reason=manual` (with `verdict`/`since`/`samples` from
-the human, `samples=0` because no sample supports it) on both mode objects, or clears it back to
-`auto`. While an app carries `reason=manual` the writer does NOT write that object in either
-direction — it reports the disagreement on stderr, keeps `gpu_mode_manual{app}` at 1 (which
-VMRule GPUModeManualLock turns into a repeating notification) and keeps the ledger tracking
-reality, so releasing the lock converges on the next run. The lock is visible in-cluster three
-ways: the annotation, the gauge, and the alert.
+`mise run gpu-mode -- gpu|cpu|auto` MOVES the apps, it does not relabel them: `gpu`/`cpu` write
+the form's body into `data["values.yaml"]` AND the four annotations (`verdict`,
+`reason=manual`, `since`, `samples=0` because no sample supports a human's decision) on both mode
+objects; `auto` clears `reason` alone and lets the next run converge the body by itself (the
+annotations are the controller's again the moment the lock is gone). A lock that cannot be made
+true is REFUSED rather than half-applied: if a plural `<app>-gpu-modes` cannot be read, the
+command exits 2 having written nothing. A label saying `cpu` over a body that still requests the
+GPU would leave the gauge, the annotation and GPUModeDegraded describing the form the app is not
+running — worse than no lock at all. While an app carries `reason=manual` the writer does NOT
+write that object in either direction — it reports the disagreement on stderr, keeps
+`gpu_mode_manual{app}` at 1, and keeps the ledger tracking reality, so releasing the lock
+converges on the next run. The lock is visible in-cluster three ways: the annotation, the gauge,
+and the runbook that reads it (`docs/gpu.md`).
 
 DEAD-NODE CLEANUP (decision 8). The #175 shape deadlocks a naive `Recreate`: the old pod is
 still `Running` (or stuck `Terminating`) on a node that will never come back, and the new form
 cannot start until it is gone. So on the sample that DECLARES the degrade — and only then —
 pods of these two apps sitting on a `NotReady` node are force-deleted
-(`DELETE ...?gracePeriodSeconds=0`, i.e. `kubectl delete --force --grace-period=0`), logged and
-notified. Two guards, both deliberate:
+(`DELETE ...?gracePeriodSeconds=0`, i.e. `kubectl delete --force --grace-period=0`), logged under
+the greppable marker `FORCED DELETE` and published as `gpu_mode_forced_delete`. Three guards, all
+deliberate:
   - the trigger is the TRANSITION (`decision.cleanup` is true only on the declaring sample);
+  - the declaration must be LEDGER-BACKED — evidence ≥ the degrade threshold. A bootstrap run (no
+    ledger, no mode object to adopt) declares from one raw sample, and force-deleting a live pod
+    on that is the one outcome this component must never produce;
   - the ledger records `cleanup_since=<the declaration>` BEFORE the deletion, so a run that is
     retried, replayed or interrupted cannot fire it a second time. A deletion that fails is
     therefore not retried automatically: the acceptance case is "the old pods are gone", and
     firing twice at a live pod is the worse error.
+No alert fires for the deletion (decision 12's surface is three alertnames, see below): the
+series and the log line are the report, which is what the runbook reads.
 NO OTHER POD CAN BE DELETED. The code only ever deletes pods whose `spec.nodeName` is in THIS
 run's `Ready=False` set, and only in the two app namespaces — which is also all RBAC grants
 (pods list/delete in `jellyfin` and `immich`, nothing anywhere else).
@@ -126,10 +140,15 @@ VMAlertmanager mails hello@example.com (infrastructure/monitoring/). There is no
 and no webhook. ONE NOTIFICATION PER TRANSITION is enforced by alertmanager itself rather than
 by this script: `gpu_mode{app}` is a LEVEL (1 = GPU form, 0 = CPU form), so the rule
 `gpu_mode == 0` starts firing on the degenerate edge and RESOLVES (send_resolved) on the return;
-one edge, one firing mail, one resolved mail, and no repeat until `repeat_interval: 12h`. The
-30-minute persistence alert and the lock/blind/stale alerts are separate `alertname`s on the
-same route. A cleverer "push an event, let the pipeline dedup it" design would have had to
-reinvent that state machine; a level that follows the debounced mode IS the transition.
+no repeat until `repeat_interval: 12h`. The series is PER APP, so one round trip is TWO firing
+mails and TWO resolved ones (the route groups by alertname, namespace, severity) — not one.
+The whole surface is three alertnames: GPUModeDegraded and GPUModeCPUPersists
+(vmrule-mode.yaml) and GPUModeBlind (vmrule.yaml). The lock and the force-delete are GAUGES
+(`gpu_mode_manual`, `gpu_mode_forced_delete`) plus a log line, read by `docs/gpu.md`'s runbook
+rather than mailed: both are things a human just did or deliberately caused, and both are
+answered faster by one query than by a mailbox. A cleverer "push an event, let the pipeline dedup
+it" design would have had to reinvent that state machine; a level that follows the debounced mode
+IS the transition.
 
 EXIT CODES — the audit family's contract (scripts/audit_common.py), unchanged from #286 and
 about the SAMPLE not the mode:
@@ -140,9 +159,11 @@ about the SAMPLE not the mode:
      pushes the blind gauge alone, so a blind run can never read as a mode flip.
 
 BLIND IS "DO NOTHING" (decision 13), and the whole run is read-then-act: every read this
-component needs (nodes, canary, ledger, both objects of both apps) happens BEFORE the first
-write, and any failure aborts the run with the blind gauge. A degrade restarts a service; one
-apiserver hiccup must not be able to do that.
+component needs — the nodes, the canary's Jobs and pods, the ledger, both objects of both apps,
+and (when this run would delete) both apps' pod lists — happens BEFORE the first write, and any
+failure aborts the run with the blind gauge. That ordering is the point: a 403 on the last read
+must not arrive after a partial write, let alone after a deletion. A degrade restarts a service;
+one apiserver hiccup must not be able to do that.
 
 WHAT THIS STILL DOES NOT DO: write the plural `<app>-gpu-modes` (git owns it); touch any object
 outside `gpu-mode`, `jellyfin`, `immich`; delete any pod on a Ready node; or keep any state
@@ -156,8 +177,8 @@ RUN IT:
     be a second writer for an object a CronJob owns (concurrencyPolicy: Forbid protects the
     pod, not two of them). `--write` is the CronJob's flag; add it locally only to exercise the
     writer on purpose.
-      mise run gpu-mode -- cpu     # lock both apps on the CPU form (reason=manual)
-      mise run gpu-mode -- auto    # release the lock; the next run converges
+      mise run gpu-mode -- cpu     # lock both apps on the CPU form: body + reason=manual
+      mise run gpu-mode -- auto    # release the lock; the next run converges the body
   in-cluster: CronJob every minute, `--once --write`, pushes to the VMSingle import endpoint.
 
 STDLIB ONLY, deliberately (the egress-canary and freeze-watchdog precedent): a judge that needs
