@@ -18,8 +18,6 @@ resources:
   # password from the matching Secret at runtime.
   - role-password-authelia.sops.yaml
   - pg-authelia.yaml
-  - role-password-gitea.sops.yaml
-  - pg-gitea.yaml
   - role-password-outline.sops.yaml
   - pg-outline.yaml
   - role-password-homarr.sops.yaml

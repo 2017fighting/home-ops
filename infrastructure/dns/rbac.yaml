@@ -27,7 +27,7 @@ rules:
       - list
       - watch
   # Service lookups: `name.namespace` form + coredns.io/hostname annotations
-  # (gitea-ssh.example.com). namespaces needed for informer mapping.
+  # (syncthing-p2p.example.com). namespaces needed for informer mapping.
   - apiGroups:
       - ""
     resources:

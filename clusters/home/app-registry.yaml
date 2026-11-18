@@ -95,14 +95,6 @@ spec:
       # natmap JSON over the LAN. What makes it interesting is the
       # `egress: direct` label it carries; see apps/egress-canary/helmrelease.yaml.
       deps: []
-    - name: gitea
-      path: apps/gitea
-      edge: native
-      deps:
-        - name: infra-database-cluster
-        - name: reflector
-        - name: smtp-relay # Mail Relay (CONTEXT.md)
-        - name: edge
     - name: hath
       path: apps/hath
       extraNsLabels:
