@@ -143,14 +143,6 @@ spec:
       deps:
         - name: edge
         - name: qbittorrent-private
-    - name: karakeep
-      path: apps/karakeep
-      edge: native
-      deps:
-        - name: authelia # app-native OIDC client
-        - name: meilisearch # MEILI_ADDR + mirrored meilisearch-secret
-        - name: reflector # mirror of the meilisearch master key
-        - name: edge
     - name: jellyfin
       path: apps/jellyfin
       edge: native

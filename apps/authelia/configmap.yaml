@@ -106,7 +106,7 @@ data:
         #     still logs in at the Edge Gate, the LAN path arrives direct, and
         #     there is nothing left to gate inside the cluster.
         # (3) `native` — a human signs in, but the client cannot speak browser auth
-        #     (a TV Jellyfin app, the Bitwarden/Immich/Karakeep mobile apps). The
+        #     (a TV Jellyfin app, the Bitwarden/Immich mobile apps). The
         #     app's own login is the only gate; jellyfin and immich read lldap, so
         #     the account is still created in one place.
         # (4) `machine` — no human at all; the credential is a token in the URL.
@@ -124,7 +124,6 @@ data:
             - 'jellyfin.example.com'
             - 'immich.example.com'
             - 'vaultwarden.example.com'
-            - 'karakeep.example.com'
             - 'flux-webhook.example.com'
             - 'bark.example.com'
             # `sso` — paperclip runs better-auth's own login on this hostname, and
@@ -278,11 +277,6 @@ data:
             # email was not returned" after a *successful* login. The set matches the
             # official Cloudflare Zero Trust integration guide verbatim.
             id_token: ['rat', 'groups', 'email', 'email_verified', 'alt_emails', 'preferred_username', 'name']
-          karakeep:
-            # Auth.js reads the profile from the ID token (no userinfo call) —
-            # email must ride in the id_token or sign-in fails with "Provider
-            # didn't provide an email".
-            id_token: ['email', 'email_verified', 'preferred_username', 'name']
           omniroute:
             # Same reason as karakeep: OmniRoute reads the ID token only (no
             # userinfo call) and matches oidcAllowedSubjects against `sub` or a
@@ -511,28 +505,6 @@ data:
               - 'authorization_code'
             userinfo_signed_response_alg: 'none'
             token_endpoint_auth_method: 'client_secret_post'
-
-          - client_id: 'karakeep'
-            client_name: 'Karakeep'
-            client_secret: '$pbkdf2-sha512$310000$W7FID9vT.O8RE3DEkdTNVw$z2qaomevhgh5Q5RtEc18EgAzMQetBlLOgHFo1LRGpPF3zoKnIA7UJ4ByyUQJhaJxPSRncTaD9SDABo.UDOc/rA'
-            public: false
-            authorization_policy: 'two_factor'
-            claims_policy: 'karakeep' # email/preferred_username/name in the id_token
-            redirect_uris:
-              - 'https://karakeep.example.com/api/auth/callback/custom'
-            scopes:
-              - 'openid'
-              - 'profile'
-              - 'email'
-            response_types:
-              - 'code'
-            grant_types:
-              - 'authorization_code'
-            userinfo_signed_response_alg: 'none'
-            # Auth.js (karakeep) authenticates at the token endpoint with the secret in the
-            # Authorization header (client_secret_basic) — it has no env knob to switch to
-            # client_secret_post. Registered accordingly.
-            token_endpoint_auth_method: 'client_secret_basic'
 
           # Dashboard SSO for the AI gateway. The OIDC settings themselves live in
           # OmniRoute's sqlite (there is NO settings UI for them in 3.8.51 — see
