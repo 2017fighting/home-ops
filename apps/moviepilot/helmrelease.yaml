@@ -61,9 +61,9 @@ spec:
                   name: moviepilot-secret
             resources:
               requests:
-                memory: 1Gi
+                memory: 672Mi # 7d peak ~589Mi
               limits:
-                memory: 2Gi
+                memory: 768Mi # 7d peak ~589Mi
             probes:
               liveness:
                 enabled: true

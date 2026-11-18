@@ -96,10 +96,10 @@ spec:
             resources:
               requests:
                 cpu: 100m
-                memory: 512Mi
+                memory: 512Mi # stays: CACHE_INDEX_SIZE=500m below is resident shared memory, not disk
               limits:
                 cpu: 2000m
-                memory: 2Gi
+                memory: 1Gi # floor = 500m index zone + nginx overhead (~700Mi measured); 7d peak was only 145Mi because the zone is untouched until traffic
             probes:
               liveness:
                 enabled: true

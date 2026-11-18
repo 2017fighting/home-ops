@@ -49,9 +49,9 @@ spec:
         resources:
           requests:
             cpu: 100m
-            memory: 256Mi
+            memory: 192Mi # 7d peak ~167Mi
           limits:
-            memory: 512Mi
+            memory: 224Mi # 7d peak ~167Mi
     podDisruptionBudget:
       # Single replica (three nodes, but this is a homelab): a PDB that could
       # block a node drain would be worse than the short gap it protects.

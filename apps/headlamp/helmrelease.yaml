@@ -84,7 +84,7 @@ spec:
                 cpu: 50m
                 memory: 64Mi # 7d peak ~30M
               limits:
-                memory: 512Mi
+                memory: 128Mi # 7d peak ~82Mi
             probes:
               liveness:
                 enabled: true

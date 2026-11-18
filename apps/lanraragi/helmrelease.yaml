@@ -42,9 +42,9 @@ spec:
             resources:
               requests:
                 cpu: 200m # was 1000m — a Perl reader needn't reserve a whole core; let it burst
-                memory: 384Mi # 7d peak ~370M; limit stays 2Gi for library rescans
+                memory: 384Mi # unchanged for now: 7d p99 ~1.1Gi, so this is a stage-2 candidate; the 2Gi limit was the real risk
               limits:
-                memory: 2Gi
+                memory: 2656Mi # 7d peak ~2.0Gi (a library rescan) against the old 2Gi — 99.7% of it
             probes:
               # tcpSocket: lanraragi rescans the 45G content library on boot, so
               # give startup a 10m window; httpGet / is a Perl app that can be slow

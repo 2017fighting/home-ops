@@ -113,9 +113,9 @@ spec:
           resources:
             requests:
               cpu: 25m
-              memory: 128Mi
+              memory: 64Mi # 7d peak ~56Mi
             limits:
-              memory: 256Mi
+              memory: 96Mi # 7d peak ~56Mi
           ports:
             - name: metrics
               containerPort: 8080

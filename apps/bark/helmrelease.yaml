@@ -34,9 +34,9 @@ spec:
             resources:
               requests:
                 cpu: 50m
-                memory: 64Mi
+                memory: 32Mi # 7d peak ~26Mi
               limits:
-                memory: 256Mi
+                memory: 64Mi # 7d peak ~26Mi
             probes:
               liveness:
                 enabled: false

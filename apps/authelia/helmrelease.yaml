@@ -95,7 +95,7 @@ spec:
                 cpu: 100m
                 memory: 128Mi # 7d peak ~92M
               limits:
-                memory: 1Gi
+                memory: 192Mi # 7d peak ~125Mi
     service:
       main:
         controller: authelia
