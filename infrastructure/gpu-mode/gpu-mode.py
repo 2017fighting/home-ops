@@ -1256,7 +1256,7 @@ def render_metrics(
     nodes=(),
     canary: CanaryResult | None = None,
     verdict: Verdict | None = None,
-    apps=(),
+    writes=(),
     deletions=(),
 ) -> str:
     """One Prometheus text document for the VMSingle import endpoint.
@@ -1267,6 +1267,10 @@ def render_metrics(
     so the fact-4 contradiction is visible on one panel: allocatable 4 next to canary 0 is a
     node that lies. `gpu_mode` is the LEVEL the transition alerts fire on (see the module
     docstring: one notification per edge is alertmanager's job, not a second notifier's).
+
+    `writes` is the planner's own output and `deletions` the cleanup plan's: every gauge here is
+    read off the objects this run decided about, so there is nothing to re-pack and no second
+    description of the same facts to keep in step.
     """
     lines = []
 
@@ -1282,29 +1286,28 @@ def render_metrics(
         "gpu_available",
         "1 when a node is Ready, uncordoned and allocatable[nvidia.com/gpu] > 0 AND the CUDA canary succeeded",
     )
-    lines.append(f"gpu_available {1 if verdict and verdict.mode == 'gpu' else 0}")
+    lines.append(f"gpu_available {1 if verdict and verdict.form == 'gpu' else 0}")
     declare(
         "gpu_canary_succeeded",
         "1 when the newest finished CUDA canary Job succeeded and is fresh; 0 = failed or unproven",
     )
     lines.append(f"gpu_canary_succeeded {1 if canary and canary.state == 'succeeded' else 0}")
     declare("gpu_mode", "1 when the app is on the GPU form, 0 on the CPU form (what the runtime ConfigMap says)")
-    for app in apps:
-        lines.append(f'gpu_mode{{app="{_label(app["app"])}",namespace="{_label(app["namespace"])}"}} {app["value"]}')
+    for write in writes:
+        labels = f'app="{_label(write.target.app)}",namespace="{_label(write.target.namespace)}"'
+        lines.append(f"gpu_mode{{{labels}}} {1 if write.form == 'gpu' else 0}")
     declare("gpu_mode_manual", "1 when a human locked this app's mode (reason=manual): reported, not written")
-    for app in apps:
-        lines.append(
-            f'gpu_mode_manual{{app="{_label(app["app"])}",namespace="{_label(app["namespace"])}"}} '
-            f'{1 if app["manual"] else 0}'
-        )
+    for write in writes:
+        labels = f'app="{_label(write.target.app)}",namespace="{_label(write.target.namespace)}"'
+        lines.append(f"gpu_mode_manual{{{labels}}} {1 if write.action == 'locked' else 0}")
     declare(
         "gpu_mode_forced_delete",
         "1 for a pod this component force-deleted while declaring a degrade (absent when nothing was deleted)",
     )
-    for record in deletions:
+    for target in deletions:
         lines.append(
-            f'gpu_mode_forced_delete{{app="{_label(record["app"])}",node="{_label(record["node"])}",'
-            f'pod="{_label(record["pod"])}"}} 1'
+            f'gpu_mode_forced_delete{{app="{_label(target.app)}",node="{_label(target.node)}",'
+            f'pod="{_label(target.pod)}"}} 1'
         )
     declare("gpu_node_allocatable", "nvidia.com/gpu allocatable per node, as the node object reports it (0 when absent)")
     for node in nodes:
@@ -1618,20 +1621,14 @@ def main(argv=None) -> int:
         # A write that did not land is not a verdict: the cluster is now in a state nobody
         # described. The next run converges it (the modes are compared, not remembered).
         report_actions(writes)
-        return blind(import_url, f"cannot write the mode — {exc}. Nothing beyond the partial write was done.")
-
-    apps = [
-        {
-            "app": write.target.app,
-            "namespace": write.target.namespace,
-            "value": 1 if write.mode == "gpu" else 0,
-            "manual": write.action == "locked",
-        }
-        for write in writes
-    ]
+        return blind(
+            import_url,
+            f"cannot write the mode — {exc}. Whatever was written stays written and the next run "
+            "converges it; nothing further was attempted.",
+        )
 
     if import_url:
-        body = render_metrics(blind=False, nodes=nodes, canary=canary, verdict=verdict, apps=apps, deletions=deletions)
+        body = render_metrics(blind=False, nodes=nodes, canary=canary, verdict=verdict, writes=writes, deletions=deletions)
         try:
             push_metrics(import_url, body)
         except ApiError as exc:
