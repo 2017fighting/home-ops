@@ -166,7 +166,10 @@ while the GPU is away.
    the old pod goes first — the RWO PVCs are shared by both forms).
 3. On that same declaring sample, any pod of these two apps still bound to a `NotReady` node is
    force-deleted (`--grace-period=0`). That is the #175 deadlock: a frozen-node pod never goes away
-   on its own, and `Recreate` cannot start while it holds the PVC. One log line, one alert, once.
+   on its own, and `Recreate` cannot start while it holds the PVC. Once per declaration, recorded as
+   `gpu_mode_forced_delete` and as a `FORCED DELETE` line in that run's log (grep it) — not as a
+   mail. A *bootstrap* run (no ledger yet) never deletes: the trigger is a declaration with the
+   debounce's evidence behind it, never one raw sample.
 4. Both apps come up on the CPU form wherever there is capacity, within a rollout or two.
 5. On the way back: one successful canary is **not** enough. The mode returns to the GPU form only
    after the GPU has been *continuously* usable for **10 minutes**; then the release rolls back and
@@ -186,26 +189,38 @@ while the GPU is away.
 - **`autosubs` GPU jobs**: untouched and out of scope; they stay `Pending` and catch up when the GPU
   returns.
 
-**The six alertnames, one by one** (all on the existing mail route; `send_resolved: true`,
+**The three alertnames, one by one** (all on the existing mail route; `send_resolved: true`,
 `repeat_interval: 12h`)
 
 | alert | expr / `for` | what it means |
 | --- | --- | --- |
-| `GPUModeDegraded` | `gpu_mode == 0`, 2m | the transition: this app is on the CPU form. Fires once per edge and resolves on the way back. The series is per app, so one round trip is **two** firing and **two** resolved mails |
+| `GPUModeDegraded` | `gpu_mode == 0`, 2m | the transition: this app is on the CPU form. Fires once per edge and resolves on the way back. The series is per app and the route groups by `alertname, namespace, severity`, so one round trip is **two firing and two resolved mails** |
 | `GPUModeCPUPersists` | `gpu_mode == 0`, 30m | "it is still true" — the escalation. Correct and expected for a planned stop; for anything else it says nothing is coming back on its own |
-| `GPUModeManualLock` | `gpu_mode_manual == 1`, 10m | a human locked the mode (`reason=manual`); nothing is broken, the writer is reporting and not writing |
-| `GPUModeDeadNodeCleanup` | `gpu_mode_forced_delete == 1`, no `for` | the force-delete of step 3, naming the pod and the node. It also *resolves* ~5 min later because the series stops being pushed — that is the route delivering an event, not a second incident |
-| `GPUModeStale` | `time() - timestamp(gpu_mode) > 600`, 5m | the writer stopped running (suspended, crash-looping, VMSingle down). Nothing in this file can be trusted while it holds; the forms are whatever they were last set to |
 | `GPUModeBlind` | `gpu_mode_blind == 1`, 3m | the judge cannot read the cluster, so it wrote nothing and moved nothing. The forms are unchanged and *unknown-to-be-right* |
 
-**Three of them can mail for one incident, and that is the design.** A stop that lasts: `GPUModeDegraded`
-(the edge), then `GPUModeCPUPersists` half an hour later (a different question — "still true"), and
-`GPUModeManualLock` on top if a human also forced the mode. How to quieten it: for a planned stop the
-first two are the expected pair, so either accept them or add an alertmanager silence for the known
-window; a repeated `GPUModeManualLock` is a lock to release (`mise run gpu-mode -- auto`), not a
-silence — silencing it is how a lock outlives the person who set it. `GPUModeBlind` and
-`GPUModeStale` both mean "nobody is looking", and both are answered by reading the judge's log, not
-by a silence.
+Two questions that used to be alertnames are **gauges and a log line** now, by decision (ADR-0035
+D12): a lock is something a human set at a keyboard, and a force-delete happens on the run that also
+mailed `GPUModeDegraded`. Read them instead of waiting for a mail:
+
+```bash
+# the two gauges are in VMSingle (vmui/Grafana), not in the mailbox:
+#   gpu_mode_manual{{app=~".+"}} == 1        # a human is holding the mode (per app)
+#   gpu_mode_forced_delete{{app=~".+"}}      # set for the one run that deleted a pod
+# and that run's log says it outright, with a marker worth grepping:
+kubectl -n gpu-mode logs job/$(kubectl -n gpu-mode get jobs --sort-by=.metadata.creationTimestamp \
+  -o jsonpath='{.items[-1:].metadata.name}') | grep 'FORCED DELETE'
+```
+
+**A writer that never runs is not alerted, and that is deliberate.** A suspended or crash-looping
+CronJob pushes nothing, so no rule over a pushed series can see it — and a planned `flux suspend`
+produces exactly that state (below). A dead CronJob is a Flux-managed object in trouble, which is
+where to look: `kubectl -n gpu-mode get cronjob,jobs`, `flux get kustomizations`.
+
+**Two of them can mail for one incident, and that is the design.** A stop that lasts: `GPUModeDegraded`
+(the edge), then `GPUModeCPUPersists` half an hour later (a different question — "still true"). How to
+quieten it: for a planned stop the two are the expected pair, so either accept them or add an
+alertmanager silence for the known window. `GPUModeBlind` means "nobody is looking", and is answered
+by reading the judge's log, not by a silence.
 
 **Forcing a mode, and looking at it**
 
@@ -213,9 +228,13 @@ by a silence.
 mise run gpu-mode                    # one read-only pass from a laptop: the sample, the mode it
                                      # would write, and what it would do. Exit 0 = gpu, 1 = cpu
                                      # (reason on stderr), 2 = could not look. WRITES NOTHING.
-mise run gpu-mode -- cpu             # manual lock: reason=manual on BOTH apps, verdict cpu
-mise run gpu-mode -- gpu             # ... or pinned to the GPU form
-mise run gpu-mode -- auto            # release the lock; the next run (≤1 min) converges
+mise run gpu-mode -- cpu             # LOCK both apps on the CPU form: writes the form's BODY
+                                     # and reason=manual, so the gauge and the mail describe the
+                                     # form the pods are actually running. Mutates the cluster.
+mise run gpu-mode -- gpu             # ... or hold the GPU form (a pinned app on a dead node is
+                                     # Pending, which is what you asked for)
+mise run gpu-mode -- auto            # release the lock (reason only); the next run (≤1 min)
+                                     # converges the body
 ```
 
 `--write` is the CronJob's flag and the local run does not have it: a laptop must never be a second
@@ -243,13 +262,55 @@ kubectl -n gpu-mode logs job/$(kubectl -n gpu-mode get jobs --sort-by=.metadata.
 `samples` on those annotations is the number of samples the *declared* mode rests on (2 for a
 degrade, the failback streak for a return, 1 for a first run, 0 when the mode was adopted from what a
 human had already written). It is not a counter that ticks: that is what keeps a steady cluster
-write-free, and a value of 2 that stays 2 for an hour is the normal state, not a stalled judge (for
-that, read `GPUModeStale`).
+write-free, and a value of 2 that stays 2 for an hour is the normal state, not a stalled judge (for a
+judge that stopped running at all, read the CronJob's status — no alert covers it, see above).
 
 **A note on the judge's exit code.** It follows the SAMPLE, not the effective mode: a cluster locked
 to `cpu` with a perfectly good GPU still exits `1`, and a genuinely degraded cluster fails that Job
 every single minute (that is what makes `kubectl -n gpu-mode get jobs` a readable history, and why
 only two failures are kept). Exit `1` is a finding, never a malfunction.
+
+### First deploy: staged, because the merge and the deploy are not the same moment
+
+All four tickets land in one merge, and the writer is part of it, so there is no "dry" version in git
+to watch first. The staging lever is Flux itself, one suspension plus manual runs — which is what
+replaces the spec's delivery steps 1–3 (objects write-only → a hand-written mode test → open the
+write path), three separate merges this one merge cannot reproduce.
+
+```bash
+# 1. Keep the component's objects off the cluster: suspend the Kustomization. The root sync creates
+#    it (the `gpu-mode` row of the infra pivot) when the merge lands, so do this as the first thing
+#    after the merge — and if the Kustomization is already there from an earlier attempt, before it.
+flux suspend kustomization gpu-mode
+flux get kustomizations | grep gpu-mode        # want: Suspended True, Ready False
+
+# 2. Let the app side reconcile: the two HelmReleases gain their `valuesFrom` ref and `Recreate`.
+#    Both apps are on the CPU form at that point, so nothing rolls and nothing is `Pending`.
+flux reconcile kustomization jellyfin && flux reconcile kustomization immich
+kubectl -n jellyfin get pods -w   # expect: no restart
+kubectl -n immich get pods -w
+
+# 3. Now run the writer by hand, a few times, and watch the three things the offline pass cannot:
+#    the ledger, the log line, and (once) the mail.
+mise run gpu-mode -- --write          # the CronJob's own flag, on purpose
+kubectl -n gpu-mode get cm gpu-mode-state -o jsonpath='{.data.state\.json}'
+kubectl -n jellyfin get cm jellyfin-gpu-mode -o jsonpath='{.metadata.annotations}{"\n"}{.data.values\.yaml}'
+kubectl -n jellyfin get pods           # a form change must roll: `Recreate`, limit gone
+
+# 4. Hand the keys back. Every minute from here on is the CronJob's run, not yours.
+flux resume kustomization gpu-mode
+```
+
+One caveat worth checking rather than assuming: a suspend that loses the race to the first reconcile
+lets the CronJob run once, and one run of a healthy cluster writes the GPU form. That is not dangerous,
+but it is the opposite of staging — so confirm `Suspended True` before you go on, and if a Job did run,
+read what it wrote (`kubectl -n <app> get cm <app>-gpu-mode -o yaml`) before continuing.
+
+While the Kustomization is suspended the component publishes **nothing** — no verdict, no mode, no
+mail — so the two apps stay on the CPU form (the `valuesFrom` ref is `optional: true`, and that is
+what "absent means CPU" is for) for the whole window. That is the window the manual runs exist for:
+they are the only writer, and they write by hand what the CronJob would have written. Resume it
+promptly and re-run `mise run gpu-mode` (read-only) to see what it now judges.
 
 ### Drill: prove the whole path
 
@@ -315,8 +376,8 @@ branch cannot pass silently, not evidence that it has been seen.
 | mode flips to `cpu` (2nd consecutive sample) | ≈ t+2 min | | `since` on both mode objects |
 | pods of both apps `Running` on the CPU form | ≤ t+5 min | | `kubectl -n <ns> get pods -o wide`; note the node they landed on |
 | `nvidia.com/gpu` gone from the pod's limits | with the rollout | | the jsonpath above |
-| `GPUModeDeadNodeCleanup`, if pods were still bound | on the declaring sample | | pod + node named in the mail |
-| `GPUModeDegraded` mails | t+~4 min (2m `for:`) | | one per app: 2 firing |
+| `FORCED DELETE` lines, if pods were still bound | on the declaring sample | | one per pod, in that run's log; `gpu_mode_forced_delete` in VMSingle |
+| `GPUModeDegraded` mails | t+~4 min (2m `for:`) | | one per app: 2 firing, and no other alertname fires for the deletion |
 | GPU usable again (`allocatable` 4 + canary success) | t_return | | `gpu-mode` run prints `OK` |
 | mode returns to `gpu` | ≥ t_return + 10 min | | continuous usability, not 10 samples |
 | `GPUModeDegraded` resolved mails | with the return | | 2 resolved; `GPUModeCPUPersists` only if it passed 30 min |
