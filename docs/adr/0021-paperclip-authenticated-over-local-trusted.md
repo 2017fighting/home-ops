@@ -1,6 +1,8 @@
 # Paperclip runs `authenticated`, not `local_trusted`: the loopback wall
 
-Status: Accepted.
+Status: Superseded by ADR-0036 (2026-11-18) — Paperclip is retired, so the mode decision has no subject.
+Kept as history: it is the record of what `local_trusted` costs behind an ingress, and its
+`ghcr.io/paperclipai/paperclip` references are read-off-source evidence, not declarations.
 
 Paperclip (agent-team orchestration, `ghcr.io/paperclipai/paperclip`) ships two runtime modes.
 `local_trusted` is the friction-free one — no login at all — and it is the mode the docs recommend for
