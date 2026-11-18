@@ -228,6 +228,16 @@ ANNOTATION_REASON = "reason"
 ANNOTATION_SINCE = "since"
 ANNOTATION_SAMPLES = "samples"
 MANUAL = "manual"
+
+# The label helm-controller's valuesFrom watch FILTERS ON — and therefore the label this object
+# must carry, or the seam does not exist. Its default `--watch-configs-label-selector` is
+# `reconcile.fluxcd.io/watch=Enabled` (fluxcd/pkg runtime/controller/watch.go + apis/meta
+# LabelKeyWatch/LabelValueWatchEnabled), so an unlabelled source is never watched and a mode
+# change waits for the HelmRelease's own 30-minute interval instead of happening now.
+# Drilled 2026-11-18 (#290): the mode flipped to cpu, the body emptied, and helm-controller never
+# ran — the Deployment kept `nvidia.com/gpu: 1` and the new pods sat Pending. Adding the label by
+# hand produced a reconcile within seconds; this constant is that finding, in code.
+WATCH_LABELS = {"reconcile.fluxcd.io/watch": "Enabled"}
 AUTO = "auto"
 
 # The ledger object (see the module docstring for why it is here and not elsewhere).
@@ -675,6 +685,10 @@ def _annotations(doc: dict | None) -> dict:
     return dict(((doc or {}).get("metadata") or {}).get("annotations") or {})
 
 
+def _labels(doc: dict | None) -> dict:
+    return dict(((doc or {}).get("metadata") or {}).get("labels") or {})
+
+
 def _data(doc: dict | None) -> dict:
     return dict((doc or {}).get("data") or {})
 
@@ -778,6 +792,7 @@ def mode_plan(objs: AppObjects, decision: Decision) -> ModeWrite:
                     "name": target.mode_object,
                     "namespace": target.namespace,
                     "annotations": desired,
+                    "labels": dict(WATCH_LABELS),
                 },
                 "data": {"values.yaml": body},
             },
@@ -801,7 +816,9 @@ def mode_plan(objs: AppObjects, decision: Decision) -> ModeWrite:
 
     differing = sorted(k for k, v in desired.items() if annotations.get(k) != v)
     body_differs = _data(current).get("values.yaml") != body
-    if not differing and not body_differs:
+    labels = _labels(current)
+    unwatched = sorted(k for k, v in WATCH_LABELS.items() if labels.get(k) != v)
+    if not differing and not body_differs and not unwatched:
         return ModeWrite(
             target, "unchanged", None, f"{where}: unchanged (verdict={decision.mode})", decision.mode
         )
@@ -816,12 +833,14 @@ def mode_plan(objs: AppObjects, decision: Decision) -> ModeWrite:
         detail = (
             f"{where}: DRIFT — hand-edited without a manual lock (verdict {previous} → "
             f"{decision.mode}; annotations differ on {', '.join(differing) or 'nothing'}"
-            f"{'; values.yaml differs' if body_differs else ''}); converging to verdict={decision.mode}"
+            f"{'; values.yaml differs' if body_differs else ''}"
+            f"{'; not watched by helm-controller (missing ' + ', '.join(unwatched) + ')' if unwatched else ''}"
+            f"); converging to verdict={decision.mode}"
         )
     return ModeWrite(
         target,
         "converged" if not decision.changed else "updated",
-        {"metadata": {"annotations": desired}, "data": {"values.yaml": body}},
+        {"metadata": {"annotations": desired, "labels": dict(WATCH_LABELS)}, "data": {"values.yaml": body}},
         detail,
         decision.mode,
     )
@@ -1468,7 +1487,7 @@ def set_lock(cluster, operation: str, now: float) -> int:
     failures = 0
     for target in APPS:
         path = configmap_path(target.namespace, target.mode_object)
-        patch: dict = {"metadata": {"annotations": annotations}}
+        patch: dict = {"metadata": {"annotations": annotations, "labels": dict(WATCH_LABELS)}}
         if target.mode_object in bodies:
             patch["data"] = {"values.yaml": bodies[target.mode_object]}
         try:

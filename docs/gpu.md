@@ -384,6 +384,13 @@ branch cannot pass silently, not evidence that it has been seen.
 
 ## Gotchas
 
+- **The mode object must carry `reconcile.fluxcd.io/watch: Enabled`, or nothing happens.**
+  helm-controller's `valuesFrom` watch is filtered by `--watch-configs-label-selector`, which defaults
+  to that label, so an unlabelled source is never enqueued: the mode flips, the object looks right,
+  and the Deployment keeps its old form until the HelmRelease's 30-minute interval. The writer sets it
+  (`WATCH_LABELS`) and repairs it as drift; if you ever create or patch `*-gpu-mode` by hand, add it.
+  Diagnose with `kubectl -n <app> get cm <app>-gpu-mode -o jsonpath='{.metadata.labels}'` and
+  `kubectl -n flux-system logs deploy/helm-controller --since=5m | grep -i <app>`.
 - Host `vfio-pci 0000:01:00.0: Relaying device request to user (#N)` is AER being relayed into the
   guest — one or two lines around a reset are noise, but **a steady stream is the early warning**. On
   2026-11-14 it had been firing every ~102 s (the counter climbs by 10 per line) for at least three

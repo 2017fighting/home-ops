@@ -17,7 +17,7 @@ status: 研究结论，每条标注置信度；「查不到」= 没有一手来�
 |---|------|------|--------|
 | 1 | immich `release-cuda` 能否在无 GPU 节点跑 | **能，退化为 CPU 推理**；同一个 CUDA 镜像即可，不必换 `release` 镜像。ORT 在 Session 创建失败时会自动 fallback 到 `CPUExecutionProvider`（实测复现） | 高 |
 | 2 | jellyfin 10.11 配了 NVENC 但无设备时会怎样 | **硬失败**：没有软件编码 fallback，ffmpeg 退出 → 转码会话死；**DirectPlay 完全不受影响** | 高 |
-| 3 | Flux `valuesFrom` 内容变化是否触发 upgrade | **会**（先由 watch 触发 reconcile，再因 values digest 变化判定 OutOfSync → Helm upgrade）。`optional` 字段存在 | 高 |
+| 3 | Flux `valuesFrom` 内容变化是否触发 upgrade | **会，但只对被 watch 选中的对象**：helm-controller 的 `--watch-configs-label-selector` 默认是 `reconcile.fluxcd.io/watch=Enabled`，没这个 **label** 的 ConfigMap 永远不会触发 reconcile（只会等到 HelmRelease 自己的 `interval`）。`optional` 字段存在 | 高（见 §3 的「演练修正」） |
 | 4 | GPU 掉总线后 `allocatable['nvidia.com/gpu']` | **allocatable → 0**（capacity 在 5 分钟 grace 内保留旧值 4，之后被删/置 0）；**已在跑的 GPU pod 不会被驱逐** | 高（有一处例外场景，见 §4.5） |
 
 ---
@@ -217,6 +217,7 @@ HelmRelease CRD **只有 `v2` 一个版本，served+storage**（`kubectl get crd
 `--watch-configs` 默认开：`main.go:380` `watchConfigs := !disableConfigWatchers`（feature gate 才关）。
 
 **② 合并 + digest + 判定**
+
 - 合并：[`internal/controller/helmrelease_controller.go:311-318`](https://github.com/fluxcd/helm-controller/blob/v1.6.5/internal/controller/helmrelease_controller.go#L311-L318) `values, err := chartutil.ChartValuesFromReferences(...)`
 - 记 digest：同文件 `:400` `obj.Status.LastAttemptedConfigDigest = chartutil.DigestValues(digest.Canonical, values).String()`
 - 判定：`internal/reconcile/state.go:137-146`（`VerifyRelease(...)` → `action.ErrConfigDigest` → `ReleaseStatusOutOfSync`）→
@@ -230,6 +231,24 @@ HelmRelease CRD **只有 `v2` 一个版本，served+storage**（`kubectl get crd
 **注意（推论但直接由 digest 定义得出）**：digest 算的是**合并后的 values**，不是 ConfigMap 的字节。
 ConfigMap 被 touch（`ResourceVersion` 变）会触发一次 reconcile，但只要合并结果不变就停在 `InSync`，
 不会产生新的 Helm revision。
+
+## 3.1 演练修正（2026-11-18，#290）：watch 是**按 label 过滤**的
+
+上面①只读了 `if opts.WatchConfigs`，漏掉了传进 builder 的谓词。第二次读源码补齐：
+`GetWatchConfigsPredicate(opts)` 把 `--watch-configs-label-selector` 编译成 label selector，而
+[`fluxcd/pkg runtime/controller/watch.go`](https://github.com/fluxcd/pkg/blob/main/runtime/controller/watch.go)
+里这个 flag 的**默认值不是空**，是 `meta.LabelKeyWatch + "=" + meta.LabelValueWatchEnabled` =
+`reconcile.fluxcd.io/watch=Enabled`（`apis/meta/labels.go:20-25`）。没有这个 label 的 ConfigMap
+根本不会入队，`valuesFrom` 引用的对象因此只能等 HelmRelease 自己的 `interval`（本例 30m）。
+
+**现场证据（不是推论）**：mode ConfigMap 在 10:01:02 被写成 CPU 形态（`values.yaml` 变空），
+helm-controller 从 09:54 那一次 upgrade 之后**再没有任何** jellyfin/immich 的 reconcile 日志；
+Deployment 的 `nvidia.com/gpu: 1` 一直还在，新 pod 因此 Pending。给同一个对象补上
+`reconcile.fluxcd.io/watch=Enabled` 后，20 秒内出现 `release in-sync with desired state`。
+
+**结论的修正**："内容变化会触发 upgrade" 的前提是**那个对象带着 watch label**。`gpu-mode.py`
+现在把它写进自己创建的 mode ConfigMap（`WATCH_LABELS`），并且把 label 缺失当作 drift 收敛 ——
+否则这条接缝会静默退化成 30 分钟。
 
 ## `valuesFrom[].optional`：存在
 
