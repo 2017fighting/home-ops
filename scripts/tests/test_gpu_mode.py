@@ -1599,6 +1599,34 @@ def first_doc(name):
     return next(doc for doc in component_docs(name) if doc)
 
 
+GPU_RESOURCE = "nvidia.com/gpu"
+
+
+def first_yaml(path):
+    """The first document of a repo manifest (house convention: one document, leading `---`)."""
+    with open(path, encoding="utf-8") as fh:
+        return next(doc for doc in yaml.safe_load_all(fh) if doc)
+
+
+def gpu_limit_paths(node, path="") -> list:
+    """Every place in a parsed values tree that declares a `nvidia.com/gpu` key.
+
+    A parsed tree, not the file's text: the HelmReleases mention the resource in prose comments
+    precisely to explain that it must NOT be here, and a text match would fail on its own advice.
+    """
+    hits = []
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if key == GPU_RESOURCE:
+                hits.append(f"{path}.{key}")
+            else:
+                hits.extend(gpu_limit_paths(value, f"{path}.{key}"))
+    elif isinstance(node, list):
+        for index, value in enumerate(node):
+            hits.extend(gpu_limit_paths(value, f"{path}[{index}]"))
+    return hits
+
+
 class Manifests(unittest.TestCase):
     """The component's constraints, asserted where they live — in the YAML, before a cluster."""
 
@@ -1675,32 +1703,81 @@ class Manifests(unittest.TestCase):
         self.assertEqual(generators[0]["namespace"], NAMESPACE)
         self.assertEqual(generators[0]["files"], ["gpu-mode.py"])
 
-    def test_the_mode_alerts_exist_on_the_route_the_repo_already_has(self):
-        """Decision 12, as YAML: a transition notification (one per edge — a level, which
-        alertmanager turns into fire/resolve), the 30-minute persistence escalation, the lock, the
-        forced deletion and the staleness guard. Nothing here creates a notifier: these are
-        VMRules like every other alert in the repo, delivered by the VMAlertmanager whose config
-        is SOPS-managed in infrastructure/monitoring."""
+    def test_the_alert_surface_is_exactly_three_alertnames(self):
+        """Decision 12, as YAML — and the surface is deliberately small (AGENTS' review D5).
+
+        Two rules here, one in `vmrule.yaml` (GPUModeBlind): the transition, the persistence
+        escalation, and blindness. The transition is a LEVEL per app, so one round trip is TWO
+        firing and TWO resolved mails (alertmanager groups by alertname/namespace/severity) — not
+        one. The two questions the review removed as alertnames are still answered, by the gauges
+        `gpu_mode_manual` and `gpu_mode_forced_delete` and the `FORCED DELETE` log line, which is
+        what `docs/gpu.md`'s runbook reads: both describe something a human just did or knowingly
+        caused, and a mailbox is the slowest way to answer either. A removed alertname coming back
+        has to argue with this test.
+        """
         rules = {rule["alert"]: rule for rule in first_doc("vmrule-mode.yaml")["spec"]["groups"][0]["rules"]}
-        self.assertEqual(
-            set(rules),
-            {
-                "GPUModeDegraded",
-                "GPUModeCPUPersists",
-                "GPUModeManualLock",
-                "GPUModeDeadNodeCleanup",
-                "GPUModeStale",
-            },
-        )
+        self.assertEqual(set(rules), {"GPUModeDegraded", "GPUModeCPUPersists"})
         self.assertEqual(rules["GPUModeDegraded"]["expr"], "gpu_mode == 0")
         self.assertEqual(rules["GPUModeDegraded"]["for"], "2m")
         self.assertEqual(rules["GPUModeCPUPersists"]["expr"], "gpu_mode == 0")
         self.assertEqual(rules["GPUModeCPUPersists"]["for"], "30m")
-        self.assertEqual(rules["GPUModeManualLock"]["expr"], "gpu_mode_manual == 1")
-        self.assertIn("$labels.pod", rules["GPUModeDeadNodeCleanup"]["annotations"]["summary"])
-        self.assertIn("timestamp(gpu_mode)", rules["GPUModeStale"]["expr"])
         for rule in rules.values():
             self.assertIn(rule["labels"]["severity"], ("warning", "critical", "info"))
+
+        blind = {rule["alert"] for rule in first_doc("vmrule.yaml")["spec"]["groups"][0]["rules"]}
+        self.assertEqual(blind, {"GPUModeBlind"}, "blindness is the one rule that reads the verdict")
+
+    def test_no_app_carries_the_gpu_pin_in_inline_values(self):
+        """#287's acceptance criterion, asserted where a regression would enter git (review D4).
+
+        `nvidia.com/gpu` must appear in exactly one place per app: the `gpu.yaml` body of
+        `apps/<app>/gpu-modes.yaml`. Inline `spec.values` merge LAST and cannot be overridden or
+        deleted, so a pin written there would follow the app into the CPU form and silently pin it
+        back to cp-1 — the one failure the whole seam exists to prevent, and one that a schema
+        check cannot see (it is a perfectly valid resource limit).
+        """
+        offenders = []
+        for app in sorted(os.listdir(os.path.join(REPO, "apps"))):
+            path = os.path.join(REPO, "apps", app, "helmrelease.yaml")
+            if not os.path.exists(path):
+                continue
+            inline = (first_yaml(path).get("spec") or {}).get("values")
+            for hit in gpu_limit_paths(inline):
+                offenders.append(f"apps/{app}/helmrelease.yaml spec.values{hit}")
+        self.assertEqual(offenders, [], f"the GPU pin may only live in gpu-modes.yaml: {offenders}")
+
+    def test_every_app_with_a_gpu_form_reads_it_back_through_its_singular_object(self):
+        """The other half of #287's acceptance (review D4): the forms are useless without the ref.
+
+        For every app whose git forms declare an `nvidia.com/gpu` limit: `gpu-modes.yaml` exists
+        as a ConfigMap named `<app>-gpu-modes`, and the HelmRelease carries `spec.valuesFrom` →
+        ConfigMap `<app>-gpu-mode` (SINGULAR) with `valuesKey: values.yaml` and `optional: true`.
+        `optional` is load-bearing rather than defensive (ADR-0035 D2): before the writer has run,
+        absent must mean the CPU form, not a reconcile error. The set is also asserted equal to
+        `APPS`, so a third GPU consumer cannot arrive with forms and no writer row (decision 11).
+        """
+        declared = []
+        for app in sorted(os.listdir(os.path.join(REPO, "apps"))):
+            forms_path = os.path.join(REPO, "apps", app, "gpu-modes.yaml")
+            if not os.path.exists(forms_path):
+                continue
+            forms = first_yaml(forms_path)
+            gpu_form = (forms.get("data") or {}).get("gpu.yaml") or ""
+            if GPU_RESOURCE not in gpu_form:
+                continue
+            declared.append(app)
+            self.assertEqual((forms.get("metadata") or {}).get("name"), f"{app}-gpu-modes")
+            helmrelease = first_yaml(os.path.join(REPO, "apps", app, "helmrelease.yaml"))
+            refs = (helmrelease.get("spec") or {}).get("valuesFrom") or []
+            matching = [ref for ref in refs if ref.get("kind") == "ConfigMap" and ref.get("name") == f"{app}-gpu-mode"]
+            self.assertEqual(len(matching), 1, f"apps/{app}/helmrelease.yaml must read {app}-gpu-mode: {refs}")
+            self.assertEqual(matching[0].get("valuesKey"), "values.yaml")
+            self.assertIs(matching[0].get("optional"), True, "absent must mean the CPU form")
+            self.assertFalse(
+                [ref for ref in refs if ref.get("name") == f"{app}-gpu-modes"],
+                "the plural object is the source of both bodies, never a value source itself",
+            )
+        self.assertEqual(sorted(declared), sorted(APPS), f"a GPU consumer with no writer row: {declared}")
 
     def test_the_alert_route_is_the_existing_one(self):
         """No second notifier, no new webhook: the only delivery path in this repo is vmalert →

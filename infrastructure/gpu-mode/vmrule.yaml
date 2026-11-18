@@ -2,9 +2,9 @@
 # yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/operator.victoriametrics.com/vmrule_v1beta1.yaml
 # The verdict's own blindness, as an alert (spec #285, ticket #286; decision 12 and 13).
 #
-# ONE ALERT ON PURPOSE. Decision 12 lists two: "blind" here and "cpu mode persisted > 30 min",
-# plus the transition and the lock — those three belong to the write path and live beside this one
-# in vmrule-mode.yaml (#288), because they read `gpu_mode`, the series that only exists once a
+# ONE ALERT ON PURPOSE, and one of THREE in the component (review of #290, D5): decision 12's
+# "cpu mode persisted > 30 min" and the transition belong to the write path and live beside this
+# one in vmrule-mode.yaml (#288), because they read `gpu_mode`, the series that only exists once a
 # mode does. An alert on `gpu_available == 0` here would page for the ordinary, expected state of
 # a cluster whose GPU node is deliberately stopped.
 #
@@ -15,11 +15,12 @@
 #
 # WHAT THIS RULE CANNOT SEE, stated rather than implied: a judge that never runs at all (CronJob
 # suspended, image pull failing, object deleted) pushes nothing, so there is no gauge here to
-# read. A staleness rule over `timestamp(gpu_mode_blind)` would cover that, and is deliberately
-# NOT added: `absent()`-shaped rules page on every recreation of the CronJob (the egress-canary
-# precedent), #286 asks for the blind alert only. The staleness question is asked of `gpu_mode`
-# instead — GPUModeStale in vmrule-mode.yaml — because that is the series that has to keep
-# tracking reality, and it is pushed by the same run as this gauge.
+# read — and nothing else in this component pages for it either (review of #290, D5: three
+# alertnames total, this one included). That is a decided cost, not an oversight: the state is
+# visible as a Flux-managed object in trouble (`kubectl -n gpu-mode get cronjob,jobs`,
+# `flux get kustomizations`), and a planned `flux suspend` — which `docs/gpu.md`'s first-deploy
+# section prescribes — produces it deliberately. `absent()`-shaped rules page on every recreation
+# of the CronJob (the egress-canary precedent), which is why #286 asked for the blind alert only.
 #
 # WHY A PUSHED GAUGE CAN CARRY THIS AT ALL: the series' lifetime is owned by the pusher (see
 # cronjob.yaml's header), so `gpu_mode_blind` goes to 0 on the next healthy run and the alert
