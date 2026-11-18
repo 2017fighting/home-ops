@@ -182,7 +182,7 @@ spec:
                   failureThreshold: 60
             resources:
               requests:
-                memory: 1200Mi # steady ~260M, 7d peak ~1.0G; was 2560Mi (over-reserved on the GPU node). Limit stays 4Gi for model-load peaks
+                memory: 992Mi # steady ~260M, 7d peak ~1.0G; was 2560Mi (over-reserved on the GPU node). Limit stays 4Gi for model-load peaks
               limits:
                 # nvidia.com/gpu is deliberately NOT here (it lives in gpu-modes.yaml's gpu.yaml):
                 # written inline it would merge last and silently disable the CPU form.

@@ -150,7 +150,7 @@ spec:
                 cpu: 100m
                 memory: 128Mi
               limits:
-                memory: 512Mi
+                memory: 192Mi # 7d peak ~126Mi
             probes:
               # /healthz is process-only BY DESIGN (spec §9): the DB, Jellyfin and
               # every upstream may be down while the process is perfectly

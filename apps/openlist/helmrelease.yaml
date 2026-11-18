@@ -86,7 +86,7 @@ spec:
                 cpu: 100m
                 memory: 128Mi
               limits:
-                memory: 512Mi
+                memory: 160Mi # 7d peak ~109Mi
             env:
               - name: UMASK
                 value: "022"

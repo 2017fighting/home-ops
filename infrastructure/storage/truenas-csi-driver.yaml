@@ -287,10 +287,10 @@ spec:
               mountPath: /csi
           resources:
             requests:
-              memory: "128Mi"
+              memory: "32Mi" # 7d peak ~20Mi
               cpu: "25m"
             limits:
-              memory: "256Mi"
+              memory: "64Mi" # 7d peak ~20Mi
               cpu: "200m"
           livenessProbe:
             httpGet:
@@ -539,10 +539,10 @@ spec:
               mountPropagation: Bidirectional
           resources:
             requests:
-              memory: "128Mi"
+              memory: "64Mi" # 7d peak ~33Mi
               cpu: "100m"
             limits:
-              memory: "256Mi"
+              memory: "64Mi" # 7d peak ~33Mi
               cpu: "200m"
           livenessProbe:
             httpGet:

@@ -51,7 +51,7 @@ spec:
             memory: 64Mi
           limits:
             cpu: 200m
-            memory: 256Mi
+            memory: 192Mi # 7d peak ~128Mi
         livenessProbe: {}
         readinessProbe: {}
     rbac:

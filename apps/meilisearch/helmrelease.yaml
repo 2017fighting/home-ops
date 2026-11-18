@@ -54,7 +54,7 @@ spec:
             resources:
               requests:
                 cpu: 100m
-                memory: 256Mi # 7d peak ~113M; index rebuild bursts covered by the 2Gi limit
+                memory: 128Mi # 7d peak ~113M; index rebuild bursts covered by the 2Gi limit
               limits:
                 memory: 2Gi
             probes:
