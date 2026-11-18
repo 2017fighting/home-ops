@@ -173,9 +173,6 @@ spec:
         - name: infra-database-cluster
         - name: reflector
         - name: edge
-    - name: meilisearch
-      path: apps/meilisearch
-      deps: [] # internal search backend for karakeep/openlist; no traefik/DB/storage
     - name: moviepilot
       path: apps/moviepilot
       edge: sso
