@@ -403,16 +403,22 @@ def _nothing_finished_detail(jobs: list, pod_phases: dict) -> str:
 
 @dataclass(frozen=True)
 class Verdict:
-    """`gpu` or `cpu`, with the reason and (when a node claims the resource) whose claim it is."""
+    """Which FORM this sample implies (`gpu` or `cpu`), why, and whose claim it rests on.
 
-    mode: str
+    `form`, never `mode`: the verdict is a sentence about one sample, while the mode is the
+    debounced state that gets written (see `Decision`) — and a locked mode may hold the form the
+    verdict disagrees with, which is exactly why the words are kept apart (CONTEXT.md,
+    "Availability Verdict" / "Runtime Mode Object").
+    """
+
+    form: str
     reason: str
     node: str | None
     allocatable: int | None
 
 
 def judge(nodes: list, canary: CanaryResult) -> Verdict:
-    """Decision 1: the four conjuncts, AND-ed.
+    """Decision 1: the four conjuncts, AND-ed, into the FORM the sample implies.
 
     A candidate node is the first three; the canary is the fourth. When a node claims the
     resource but the canary has not proved it, the verdict is `cpu` — the resource is reported
@@ -538,13 +544,16 @@ class Decision:
 
 def decide(
     ledger: Ledger,
-    raw_mode: str,
+    implied_form: str,
     now: float,
     *,
     degrade_after: int = DEGRADE_AFTER_SAMPLES,
     failback_seconds: float = FAILBACK_SECONDS,
 ) -> Decision:
-    """Decision 2, in one function: samples in, mode out, and the ledger for the next run.
+    """Decision 2, in one function: one sample in, the mode out, and the ledger for the next run.
+
+    `implied_form` is the verdict's answer for THIS sample (`Verdict.form`); what comes out is a
+    MODE, which is a state with evidence behind it rather than a reading of the last sample.
 
     The two budgets:
       - gpu → cpu after `degrade_after` consecutive samples without a usable GPU;
@@ -558,7 +567,7 @@ def decide(
     change from run to run and nothing is written. Only a transient window (evidence building
     towards a flip) carries a non-canonical ledger.
     """
-    usable = raw_mode == "gpu"
+    usable = implied_form == "gpu"
     if usable:
         streak_usable = ledger.streak_usable + 1 if ledger.usable_since else 1
         usable_since = ledger.usable_since or now
@@ -577,8 +586,8 @@ def decide(
         # First run with nothing to adopt: there is no established state to protect, and
         # "absent" already means the CPU form to both HelmReleases (optional: true). Declaring
         # what this sample saw is the only honest answer.
-        mode, since, samples, changed = raw_mode, iso(now), 1, True
-        note = f"first run: declaring {raw_mode} from this sample (nothing to adopt)"
+        mode, since, samples, changed = implied_form, iso(now), 1, True
+        note = f"first run: declaring {implied_form} from this sample (nothing to adopt)"
     elif mode == "gpu" and not usable:
         if streak_unusable >= degrade_after:
             mode, since, samples, changed = "cpu", iso(now), streak_unusable, True
@@ -637,16 +646,17 @@ class AppObjects:
 class ModeWrite:
     """What the writer will do to one app's mode object, and the sentence that says it.
 
-    `mode` is the form the app is on AFTER this run — which is what `gpu_mode{app}` publishes
-    and what the transition alert fires on, so it has to be the object's verdict and not the
-    controller's opinion (a manual lock exists precisely to disagree with it).
+    `form` is the form the app is on AFTER this run — what `gpu_mode{app}` publishes and what the
+    transition alert fires on — so it has to be the object's own verdict and not the controller's
+    opinion (a manual lock exists precisely to disagree with it). Not `mode`: this is one app's
+    FORM (CONTEXT.md), while `Decision.mode` is the debounced state the run declared.
     """
 
     target: AppTarget
     action: str  # created | updated | converged | unchanged | locked
     body: dict | None
     detail: str
-    mode: str
+    form: str
 
     @property
     def writes(self) -> bool:
@@ -665,10 +675,10 @@ def _data(doc: dict | None) -> dict:
     return dict((doc or {}).get("data") or {})
 
 
-def _infer_mode(doc: dict, forms: dict | None) -> str | None:
-    """Which form an object is carrying, from its body — for an object with no annotations.
+def _infer_form(doc: dict, forms: dict | None) -> str | None:
+    """Which FORM an object is carrying, from its body — for an object with no annotations.
 
-    The seam ticket's hand-written ConfigMaps (#287) are exactly that shape, and a mode is
+    The seam ticket's hand-written ConfigMaps (#287) are exactly that shape, and a form is
     something the apps are ALREADY running: inferring it is what makes the first run converge
     instead of restarting both services on a guess. Unknown body → None (no opinion).
     """
@@ -676,16 +686,16 @@ def _infer_mode(doc: dict, forms: dict | None) -> str | None:
     if body is None or forms is None:
         return None
     data = _data(forms)
-    for mode in ("gpu", "cpu"):
-        if body == data.get(f"{mode}.yaml"):
-            return mode
+    for form in ("gpu", "cpu"):
+        if body == data.get(f"{form}.yaml"):
+            return form
     return None
 
 
-def stated_mode(objs: AppObjects) -> tuple[str | None, str | None, int]:
+def stated_verdict(objs: AppObjects) -> tuple[str | None, str | None, int]:
     """`(verdict, since, samples)` as an app's mode object declares them, or (None, ..).
 
-    The annotation wins; the body is the fallback (see _infer_mode). `since` falls back to the
+    The annotation wins; the body is the fallback (see _infer_form). `since` falls back to the
     object's own creationTimestamp so that adopting a hand-written object produces a STABLE
     annotation rather than one that changes on the next run.
     """
@@ -693,15 +703,15 @@ def stated_mode(objs: AppObjects) -> tuple[str | None, str | None, int]:
     if current is None:
         return None, None, 0
     annotations = _annotations(current)
-    mode = annotations.get(ANNOTATION_VERDICT)
-    if mode not in ("gpu", "cpu"):
-        mode = _infer_mode(current, objs.forms)
+    verdict = annotations.get(ANNOTATION_VERDICT)
+    if verdict not in ("gpu", "cpu"):
+        verdict = _infer_form(current, objs.forms)
     since = annotations.get(ANNOTATION_SINCE) or (current.get("metadata") or {}).get("creationTimestamp")
     try:
         samples = int(annotations.get(ANNOTATION_SAMPLES, "0"))
     except (TypeError, ValueError):
         samples = 0
-    return mode, since, samples
+    return verdict, since, samples
 
 
 def seed_ledger(objects: list, now: float) -> Ledger:
@@ -716,8 +726,8 @@ def seed_ledger(objects: list, now: float) -> Ledger:
     one that cannot leave a pod pinned to a node that may be gone — and the run's drift line names
     the object that had to move ("verdict gpu → cpu"), so the pair cannot disagree silently.
     """
-    stated = [stated_mode(objs) for objs in objects]
-    known = [(mode, since, samples) for mode, since, samples in stated if mode]
+    stated = [stated_verdict(objs) for objs in objects]
+    known = [(verdict, since, samples) for verdict, since, samples in stated if verdict]
     if not known:
         return Ledger()
     mode = "gpu" if all(entry[0] == "gpu" for entry in known) else "cpu"
@@ -775,12 +785,12 @@ def mode_plan(objs: AppObjects, decision: Decision) -> ModeWrite:
     if annotations.get(ANNOTATION_REASON) == MANUAL:
         locked = annotations.get(ANNOTATION_VERDICT)
         if locked not in ("gpu", "cpu"):
-            locked = _infer_mode(current, objs.forms) or "cpu"
+            locked = _infer_form(current, objs.forms) or "cpu"
         return ModeWrite(
             target,
             "locked",
             None,
-            f"{where}: LOCKED — reason=manual, verdict={locked}; NOT writing (this run's verdict is "
+            f"{where}: LOCKED — reason=manual, verdict={locked}; NOT writing (this run declared the mode "
             f"{decision.mode}). Release with `mise run gpu-mode -- auto`",
             locked,
         )
@@ -798,7 +808,7 @@ def mode_plan(objs: AppObjects, decision: Decision) -> ModeWrite:
         # Name what was there, not just what is wrong with it: "verdict gpu → cpu" is the
         # sentence that tells a human whether a hand edit, a deleted ledger or a half-applied
         # change is what they are looking at.
-        previous = annotations.get(ANNOTATION_VERDICT) or _infer_mode(current, objs.forms) or "unknown"
+        previous = annotations.get(ANNOTATION_VERDICT) or _infer_form(current, objs.forms) or "unknown"
         detail = (
             f"{where}: DRIFT — hand-edited without a manual lock (verdict {previous} → "
             f"{decision.mode}; annotations differ on {', '.join(differing) or 'nothing'}"
@@ -1333,7 +1343,7 @@ def report(
         f"objects: {_objects_summary(writes) or 'none'}"
         + ("; DRY RUN — nothing was written" if dry_run else "")
     )
-    if verdict.mode == "gpu":
+    if verdict.form == "gpu":
         print(
             f"{PROGRAM}: OK — verdict=gpu {where}; node={verdict.node} allocatable={verdict.allocatable}; "
             f"canary={_canary_summary(canary)}; {len(nodes)} nodes, {offering} offering {GPU_RESOURCE}",
@@ -1552,7 +1562,7 @@ def main(argv=None) -> int:
             file=sys.stderr,
         )
 
-    if verdict.mode == "gpu":
+    if verdict.form == "gpu":
         report(verdict, nodes, canary, decision, writes, dry_run=not args.write)
         return 0
     report(verdict, nodes, canary, decision, writes, dry_run=not args.write, stream=sys.stderr)

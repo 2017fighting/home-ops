@@ -369,23 +369,23 @@ class Verdict(unittest.TestCase):
 
     def test_healthy_gpu_node_and_a_good_canary_is_gpu(self):
         verdict = self.mod.judge(self.nodes(GPU_NODE, *CPU_ONLY_NODES), self.gpu_ok)
-        self.assertEqual(verdict.mode, "gpu")
+        self.assertEqual(verdict.form, "gpu")
         self.assertEqual(verdict.node, "home-cp-1")
         self.assertEqual(verdict.allocatable, 4)
 
     def test_a_cordoned_node_is_cpu(self):
         verdict = self.mod.judge(self.nodes(node("home-cp-1", cordoned=True)), self.gpu_ok)
-        self.assertEqual(verdict.mode, "cpu")
+        self.assertEqual(verdict.form, "cpu")
         self.assertIn("cordoned", verdict.reason)
 
     def test_not_ready_with_stale_allocatable_is_cpu(self):
         verdict = self.mod.judge(self.nodes(node("home-cp-1", ready=False)), self.gpu_ok)
-        self.assertEqual(verdict.mode, "cpu")
+        self.assertEqual(verdict.form, "cpu")
         self.assertIn("Ready", verdict.reason)
 
     def test_ready_with_allocatable_zero_is_cpu(self):
         verdict = self.mod.judge(self.nodes(node("home-cp-1", allocatable="0")), self.gpu_ok)
-        self.assertEqual(verdict.mode, "cpu")
+        self.assertEqual(verdict.form, "cpu")
         self.assertIn("allocatable", verdict.reason)
 
     def test_a_failed_canary_is_cpu_even_though_the_node_claims_four(self):
@@ -393,21 +393,21 @@ class Verdict(unittest.TestCase):
         device plugin keeps reporting its devices healthy while its process lives) and nothing
         can actually allocate. The canary is the only witness, so its failure decides."""
         verdict = self.mod.judge(self.nodes(GPU_NODE, *CPU_ONLY_NODES), self.gpu_failed)
-        self.assertEqual(verdict.mode, "cpu")
+        self.assertEqual(verdict.form, "cpu")
         self.assertEqual(verdict.node, "home-cp-1")
         self.assertIn("canary", verdict.reason)
 
     def test_an_unproven_canary_is_cpu_and_says_so(self):
         unproven = self.mod.CanaryResult("unproven", None, None, "no canary Job exists yet")
         verdict = self.mod.judge(self.nodes(GPU_NODE), unproven)
-        self.assertEqual(verdict.mode, "cpu")
+        self.assertEqual(verdict.form, "cpu")
         self.assertIn("did not prove", verdict.reason)
 
     def test_a_good_canary_alone_is_not_availability(self):
         """The other half of the AND: a Job that succeeded a minute ago says a GPU existed then;
         nothing about whether one can be scheduled now."""
         verdict = self.mod.judge(self.nodes(*CPU_ONLY_NODES), self.gpu_ok)
-        self.assertEqual(verdict.mode, "cpu")
+        self.assertEqual(verdict.form, "cpu")
         self.assertIsNone(verdict.node)
 
 
@@ -638,14 +638,14 @@ class ModePlan(unittest.TestCase):
         write = self.mod.mode_plan(
             objects_for("jellyfin", mode="cpu", current=locked_cpu), self.decision("gpu")
         )
-        self.assertEqual((write.action, write.mode), ("locked", "cpu"))
+        self.assertEqual((write.action, write.form), ("locked", "cpu"))
         self.assertIsNone(write.body, "a locked object is never written")
         self.assertIn("LOCKED", write.detail)
         self.assertIn("mise run gpu-mode -- auto", write.detail)
 
         locked_gpu = mode_object("immich", verdict="gpu", reason="manual")
         write = self.mod.mode_plan(objects_for("immich", mode="gpu", current=locked_gpu), self.decision("cpu"))
-        self.assertEqual((write.action, write.mode), ("locked", "gpu"))
+        self.assertEqual((write.action, write.form), ("locked", "gpu"))
         self.assertIsNone(write.body)
 
     def test_a_locked_object_is_not_converged_even_when_it_drifted(self):
