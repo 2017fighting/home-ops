@@ -5,7 +5,26 @@ metadata:
   name: pg-cluster
   namespace: database
 spec:
-  instances: 1
+  # TWO instances, required anti-affinity (#294, 2026-11-18). This cluster is not
+  # jellyfin's database: it holds SEVEN application databases (jellyfin, immich,
+  # authelia, gitea, grafana, homarr, lldap), so a single instance made one VM a
+  # single point of failure for all of them. The GPU drill proved it concretely:
+  # `talosctl shutdown` on home-cp-1 left `pg-cluster-1` Terminating on the dead
+  # node — a StatefulSet will not replace a pod whose object still exists, and
+  # nothing force-deletes one on a NotReady node — so CNPG sat in "Waiting for the
+  # instances to become active" and jellyfin's replacement pod crash-looped on
+  # "Failed to connect to 10.109.91.18:5432". With two instances the standby is
+  # promoted instead, which is the only automatic answer that needs no human and
+  # no split-brain gamble (force-deleting a Postgres pod is safe only when the old
+  # node is proven dead; a partition would give you two primaries).
+  #
+  # `required` is the half that matters: with the previous `preferred` both pods
+  # could land on one node and the second instance would buy nothing. Storage does
+  # not constrain it either way — truenas-iscsi-retain is a network volume and its
+  # PV carries no nodeAffinity, so each instance gets its own 20Gi dataset.
+  instances: 2
+  affinity:
+    podAntiAffinityType: required
   # NO node pin (#220 hotfix, 2026-11-13): this block pinned to the `proxy=true`
   # node label retired by #217 — the label went, the affinity stayed, and the
   # first pod created afterwards (the upstream-imageName roll of ADR-0026) was
