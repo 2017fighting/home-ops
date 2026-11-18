@@ -173,7 +173,9 @@ the form, not the room.
 **Order of events, and how long each takes**
 
 1. Every minute: the judge reads the nodes and the newest **finished** CUDA canary Job, and forms the
-   verdict — `Ready` ∧ `allocatable[nvidia.com/gpu] > 0` ∧ not cordoned ∧ the canary succeeded. One
+   verdict — `Ready` ∧ `allocatable[nvidia.com/gpu] > 0` ∧ not cordoned ∧ no blocking taint ∧ the
+   canary succeeded (a `NoSchedule`/`NoExecute` taint is a refusal from kubelet, exactly like a
+   cordon: #295). One
    bad sample changes nothing yet.
 2. **≈2 minutes** (2 consecutive samples) with no usable GPU: both mode objects flip to the CPU
    form. helm-controller sees the referenced ConfigMap change and rolls each release (`Recreate`, so

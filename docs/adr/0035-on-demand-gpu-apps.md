@@ -65,9 +65,22 @@ values, no object outside `gpu-mode`/`jellyfin`/`immich`, no Secrets, and no `up
 ConfigMaps anywhere. helm-controller rolls the release off the ConfigMap content; the writer never
 touches the release itself.
 
-**D4 — A sample is not a mode; both edges are debounced.** The verdict is one sentence with four
-conjuncts — `Ready` ∧ `allocatable[nvidia.com/gpu] > 0` ∧ not cordoned ∧ the latest CUDA canary
-succeeded — and it is only a sample. Degrade after 2 consecutive samples without a usable GPU
+**D4 — A sample is not a mode; both edges are debounced.** The verdict is one sentence with five
+conjuncts — `Ready` ∧ `allocatable[nvidia.com/gpu] > 0` ∧ not cordoned ∧ **no `NoSchedule`/
+`NoExecute` taint** ∧ the latest CUDA canary succeeded — and it is only a sample.
+
+The taint conjunct (added 2026-11-18, #295) is not a fifth fact but the cordon question asked
+honestly. The cordon bit is how a *human* says "do not schedule here"; kubelet says the same thing
+with taints, and `node.kubernetes.io/disk-pressure:NoSchedule` refuses the app pods exactly as a
+cordon does. The drill showed the cost of the narrow reading: cp-1 came back from a VM restart
+tainted for six minutes, the writer kept calling it available (`Ready`, `allocatable=4`, not
+cordoned), and every GPU pod — the canary included — sat `Pending` with `1 node(s) had untolerated
+taint(s)`. One conjunct was doing all the work, and `GPUModeDegraded` would have been *resolved* by a
+GPU nothing could take. `PreferNoSchedule` is excluded: the scheduler still places a pod there, so
+treating a hint as a refusal would report a healthy node as unusable. Nothing here is tolerated —
+these apps carry no tolerations, which is what makes "a blocking taint exists" equivalent to "the
+scheduler would refuse the pod"; a future node that legitimately needs one has to arrive with the
+matching toleration *and* a judge change, deliberately. Degrade after 2 consecutive samples without a usable GPU
 (≈2 min at the */1 schedule); fail back only after the GPU has been CONTINUOUSLY usable for 10
 minutes. Both directions, because one restart of a media server is a cost a single odd sample must
 not be able to pay, and a 20-second canary success must not put the apps back on a form they are
@@ -266,6 +279,11 @@ This is also the retirement condition (below).
     run the form it names, so nothing fails loudly: the mode change simply stops arriving until the
     HelmRelease's 30-minute interval, which is 15× the degrade budget the design promises. The
     label is the reason `valuesFrom` is a seam rather than a queue.
+
+15. **Reading "not cordoned" as "the scheduler would take a pod"** (D4). A tainted node passes that
+    test and refuses every GPU pod; the drill found six minutes of exactly that, with the verdict
+    saying `gpu` and nothing able to schedule. Taints are part of the question, and `PreferNoSchedule`
+    is not — the scheduler still places pods there.
 
 ## Bounds on the writer, in one place
 

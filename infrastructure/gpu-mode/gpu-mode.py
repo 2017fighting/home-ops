@@ -31,6 +31,13 @@ failure this cluster has actually recorded:
     a real kernel either runs or it does not, and no amount of node metadata can argue with it.
   - `not cordoned` is the one conjunct that is a human decision rather than a failure: a
     cordoned node must not be reported as available, or a drain would be undone by a mode flip.
+  - `no blocking taint` is not a fifth fact but the same question asked honestly: the cordon bit
+    is only how a HUMAN says "do not schedule here". kubelet says it too, with taints —
+    `node.kubernetes.io/disk-pressure` and friends — and a `NoSchedule` taint refuses the app pods
+    exactly as a cordon does. #295: after a VM restart cp-1 came back tainted for six minutes, the
+    writer kept calling it available (`Ready`, `allocatable=4`, not cordoned), and every GPU pod
+    sat `Pending` with `1 node(s) had untolerated taint(s)`. The canary was the only conjunct that
+    noticed. NoSchedule and NoExecute block; PreferNoSchedule does not, by definition.
 
 WHY A CANARY AND NOT A PROBE. `docs/gpu.md` says it plainly ("a manifest that answers 200 proves
 nothing"): the P4 that fell off the HOST bus still answered on the guest side. Only running a
@@ -287,16 +294,19 @@ APPS = (
 
 @dataclass(frozen=True)
 class Node:
-    """One node, reduced to the four facts decision 1 turns on."""
+    """One node, reduced to the facts decision 1 turns on."""
 
     name: str
     ready: bool
     cordoned: bool
     allocatable: int
+    # `NoSchedule`/`NoExecute` taints as `key[=value]:effect`, sorted. Empty is the normal case;
+    # anything here means the scheduler would refuse these apps' pods regardless of the GPU.
+    taints: tuple = ()
 
     @property
     def offers_gpu(self) -> bool:
-        return self.ready and not self.cordoned and self.allocatable > 0
+        return self.ready and not self.cordoned and not self.taints and self.allocatable > 0
 
 
 def node_view(doc: dict) -> Node:
@@ -315,7 +325,28 @@ def node_view(doc: dict) -> Node:
         ready=ready,
         cordoned=bool((doc.get("spec") or {}).get("unschedulable")),
         allocatable=int(raw),
+        taints=blocking_taints(doc),
     )
+
+
+def blocking_taints(doc: dict) -> tuple:
+    """The node's `NoSchedule`/`NoExecute` taints, as `key[=value]:effect`, sorted.
+
+    Effects that merely discourage (`PreferNoSchedule`) are not included — the scheduler will
+    still place a pod there, so treating them as refusal would report a healthy node as unusable.
+    Nothing here is tolerated: this component's apps carry no tolerations, which is what makes
+    "a blocking taint exists" equivalent to "the scheduler would refuse the pod".
+    """
+    taints = ((doc.get("spec") or {}).get("taints") or [])
+    rendered = []
+    for taint in taints:
+        effect = taint.get("effect") or ""
+        if effect not in ("NoSchedule", "NoExecute"):
+            continue
+        key = taint.get("key") or ""
+        value = taint.get("value")
+        rendered.append(f"{key}={value}:{effect}" if value else f"{key}:{effect}")
+    return tuple(sorted(rendered))
 
 
 @dataclass(frozen=True)
@@ -427,6 +458,29 @@ class Verdict:
     allocatable: int | None
 
 
+def _no_candidate_reason(nodes: list) -> str:
+    """Why no node counted — and, when a taint is the reason, WHICH taint.
+
+    "no GPU anywhere" and "the only GPU node is tainted" are different incidents, and the run's
+    log is the only place an operator sees the difference before the mode moves.
+    """
+    reason = (
+        f"no node is Ready, uncordoned, untainted and offering allocatable[{GPU_RESOURCE}] > 0"
+    )
+    tainted = [
+        node
+        for node in nodes
+        if node.ready and not node.cordoned and node.allocatable > 0 and node.taints
+    ]
+    if tainted:
+        reason += "; " + "; ".join(
+            f"{node.name} offers {GPU_RESOURCE}={node.allocatable} but carries "
+            + ", ".join(node.taints)
+            for node in sorted(tainted, key=lambda node: node.name)
+        )
+    return reason
+
+
 def judge(nodes: list, canary: CanaryResult) -> Verdict:
     """Decision 1: the four conjuncts, AND-ed, into the FORM the sample implies.
 
@@ -436,12 +490,7 @@ def judge(nodes: list, canary: CanaryResult) -> Verdict:
     """
     candidates = [node for node in nodes if node.offers_gpu]
     if not candidates:
-        return Verdict(
-            "cpu",
-            f"no node is Ready, uncordoned and offering allocatable[{GPU_RESOURCE}] > 0",
-            None,
-            None,
-        )
+        return Verdict("cpu", _no_candidate_reason(nodes), None, None)
     best = max(candidates, key=lambda node: (node.allocatable, node.name))
     if canary.state == "succeeded":
         return Verdict(
@@ -1303,7 +1352,7 @@ def render_metrics(
 
     declare(
         "gpu_available",
-        "1 when a node is Ready, uncordoned and allocatable[nvidia.com/gpu] > 0 AND the CUDA canary succeeded",
+        "1 when a node is Ready, uncordoned, carries no blocking taint and allocatable[nvidia.com/gpu] > 0, AND the CUDA canary succeeded",
     )
     lines.append(f"gpu_available {1 if verdict and verdict.form == 'gpu' else 0}")
     declare(
@@ -1331,7 +1380,7 @@ def render_metrics(
     declare("gpu_node_allocatable", "nvidia.com/gpu allocatable per node, as the node object reports it (0 when absent)")
     for node in nodes:
         lines.append(f'gpu_node_allocatable{{node="{_label(node.name)}"}} {node.allocatable}')
-    declare("gpu_node_usable", "1 when the node could satisfy nvidia.com/gpu at all (Ready, uncordoned, allocatable > 0)")
+    declare("gpu_node_usable", "1 when the node could satisfy nvidia.com/gpu at all (Ready, uncordoned, untainted, allocatable > 0)")
     for node in nodes:
         lines.append(f'gpu_node_usable{{node="{_label(node.name)}"}} {1 if node.offers_gpu else 0}')
     declare("gpu_mode_blind", "1 when this run could not read the cluster (a blind run publishes nothing else)")
@@ -1376,7 +1425,7 @@ def _node_summary(nodes: list) -> str:
         return "no nodes"
     return ", ".join(
         f"{node.name} allocatable={node.allocatable} ready={str(node.ready).lower()} "
-        f"cordoned={str(node.cordoned).lower()}"
+        f"cordoned={str(node.cordoned).lower()} taints={','.join(node.taints) or 'none'}"
         for node in sorted(nodes, key=lambda node: node.name)
     )
 

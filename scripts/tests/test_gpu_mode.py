@@ -118,7 +118,7 @@ def git_forms(app):
 # missing key as 0 rather than as an error.
 
 
-def node(name, *, ready=True, cordoned=False, allocatable="4"):
+def node(name, *, ready=True, cordoned=False, allocatable="4", taints=None):
     """One node object; `allocatable=None` omits the resource key entirely.
 
     A string, because that is what the API serves (`"4"`, a resource.Quantity) — parsing the
@@ -131,7 +131,7 @@ def node(name, *, ready=True, cordoned=False, allocatable="4"):
         "apiVersion": "v1",
         "kind": "Node",
         "metadata": {"name": name, "labels": {}},
-        "spec": {},
+        "spec": {"taints": list(taints)} if taints else {},
         "status": {
             "conditions": [
                 {"type": "NetworkUnavailable", "status": "False"},
@@ -268,6 +268,35 @@ class NodeView(unittest.TestCase):
         self.assertTrue(view.cordoned)
         self.assertFalse(view.offers_gpu)
 
+    def test_a_blocking_taint_is_not_an_offering_node(self):
+        """#295, the drilled shape: after a VM restart cp-1 came back with
+        `node.kubernetes.io/disk-pressure:NoSchedule` for six minutes. Ready, uncordoned,
+        allocatable 4 — and the scheduler refused every GPU pod with "1 node(s) had untolerated
+        taint(s)". The cordon bit is only how a human says "not here"; kubelet says it too."""
+        tainted = node(
+            "home-cp-1", taints=[{"key": "node.kubernetes.io/disk-pressure", "effect": "NoSchedule"}]
+        )
+        view = self.mod.node_view(tainted)
+        self.assertEqual(view.taints, ("node.kubernetes.io/disk-pressure:NoSchedule",))
+        self.assertEqual((view.ready, view.cordoned, view.allocatable), (True, False, 4))
+        self.assertFalse(view.offers_gpu, "a taint the app pods cannot tolerate is a refusal")
+
+    def test_no_execute_blocks_as_well(self):
+        """A `NoExecute` taint evicts running pods; it cannot mean "available" either."""
+        view = self.mod.node_view(
+            node("home-cp-1", taints=[{"key": "node.kubernetes.io/memory-pressure", "effect": "NoExecute"}])
+        )
+        self.assertFalse(view.offers_gpu)
+
+    def test_prefer_no_schedule_is_a_hint_not_a_refusal(self):
+        """The scheduler still places a pod on a `PreferNoSchedule` node, so reporting it as
+        unusable would take the only GPU node out of service on a cosmetic taint."""
+        view = self.mod.node_view(
+            node("home-cp-1", taints=[{"key": "example.com/soft", "effect": "PreferNoSchedule"}])
+        )
+        self.assertEqual(view.taints, ())
+        self.assertTrue(view.offers_gpu)
+
     def test_allocatable_zero_is_not_an_offering_node(self):
         """The device plugin deregistered / reported unhealthy: kubelet keeps `capacity` for the
         5-minute grace window and zeroes `allocatable` immediately (fact 4 of #285)."""
@@ -395,6 +424,25 @@ class Verdict(unittest.TestCase):
         verdict = self.mod.judge(self.nodes(node("home-cp-1", allocatable="0")), self.gpu_ok)
         self.assertEqual(verdict.form, "cpu")
         self.assertIn("allocatable", verdict.reason)
+
+    def test_a_tainted_gpu_node_is_cpu_and_the_reason_names_the_taint(self):
+        """#295: the reason is the operator's only signal before the mode moves, and "no GPU
+        anywhere" is a different incident from "the only GPU node is tainted"."""
+        verdict = self.mod.judge(
+            [
+                self.mod.node_view(
+                    node(
+                        "home-cp-1",
+                        taints=[{"key": "node.kubernetes.io/disk-pressure", "effect": "NoSchedule"}],
+                    )
+                )
+            ],
+            self.gpu_ok,
+        )
+        self.assertEqual(verdict.form, "cpu")
+        self.assertIn("untainted", verdict.reason)
+        self.assertIn("home-cp-1 offers nvidia.com/gpu=4 but carries", verdict.reason)
+        self.assertIn("node.kubernetes.io/disk-pressure:NoSchedule", verdict.reason)
 
     def test_a_failed_canary_is_cpu_even_though_the_node_claims_four(self):
         """Fact 4's branch, the entire reason decision 14 exists: allocatable still says 4 (the
