@@ -102,7 +102,7 @@ data:
         # (2) `sso` — the app authenticates on its own: an Authelia OIDC client,
         #     lldap's own admin login (a gate there would be circular: the
         #     directory UI gated by a service that binds the directory), or a
-        #     no-auth utility surface (speedtest/netspeed/whoami): the public path
+        #     no-auth utility surface (speedtest/whoami): the public path
         #     still logs in at the Edge Gate, the LAN path arrives direct, and
         #     there is nothing left to gate inside the cluster.
         # (3) `native` — a human signs in, but the client cannot speak browser auth
@@ -134,10 +134,9 @@ data:
             # better-auth's login never runs (ADR-0021).
             - 'paperclip.example.com'
             # `sso` — no-auth utility surfaces: the Edge Gate on the public path is
-            # the whole gate, LAN arrives direct. speedtest/netspeed for network
-            # checks, whoami the public debug echo (its own headers only).
+            # the whole gate, LAN arrives direct. speedtest for network checks,
+            # whoami the public debug echo (its own headers only).
             - 'speedtest.example.com'
-            - 'netspeed.example.com'
             - 'whoami.example.com'
             # `sso` — homarr: the home.example.com dashboard is an Authelia OIDC
             # client (replaced glance, which was `native` while empty); its own

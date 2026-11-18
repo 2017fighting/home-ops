@@ -198,14 +198,6 @@ spec:
       edge: gated
       deps:
         - name: edge
-    - name: netspeed
-      path: apps/netspeed
-      # Edge Gate only (no in-cluster auth): public traffic logs in at Cloudflare
-      # Access, LAN traffic arrives direct — a no-auth utility surface, speedtest
-      # precedent.
-      edge: sso
-      deps:
-        - name: edge
     - name: oh-my-mdc
       path: apps/oh-my-mdc
       # DMM is reached through the router's mihomo Japan egress. A pod that egresses
