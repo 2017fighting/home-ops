@@ -127,7 +127,6 @@ data:
             - 'karakeep.example.com'
             - 'flux-webhook.example.com'
             - 'bark.example.com'
-            - 'remote-agent.example.com'
             # `sso` — paperclip runs better-auth's own login on this hostname, and
             # the same origin serves the agent bridge + SPA XHR that a gate
             # prompt would break. Without this bypass the edge challenges it and

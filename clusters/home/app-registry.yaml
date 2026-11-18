@@ -269,16 +269,6 @@ spec:
         - name: qbittorrent-private
         - name: reflector
         - name: edge
-    # Remote Agent: the App creates Ticket PVCs against truenas-iscsi-delete,
-    # declared by the `storage` root — so that dep is the class's apply ordering,
-    # even though no manifest in this app dir names a StorageClass (the class is
-    # chosen in remote-agent's Job template, ADR-0011).
-    - name: remote-agent
-      path: apps/remote-agent
-      edge: machine
-      deps:
-        - name: storage
-        - name: edge
     - name: speedtest
       path: apps/speedtest
       # Edge Gate only (no in-cluster auth): public traffic logs in at Cloudflare
