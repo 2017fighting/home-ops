@@ -1167,7 +1167,11 @@ def write_state(cluster, ledger: Ledger, current: dict | None) -> bool:
 
 
 def apply_mode_write(cluster, write: ModeWrite) -> None:
-    """Send one planned write. The ONLY place a mode object is written (one writer, one path)."""
+    """Send one planned write: the only place a RUN writes a mode object (one writer, one path).
+
+    `set_lock` is the other writer and it is a human's (`mise run gpu-mode -- gpu|cpu`), which is
+    the single exception decision 6 argues for; it writes the same object, the same two fields.
+    """
     if not write.writes:
         return
     path = configmap_path(write.target.namespace, write.target.mode_object)
@@ -1373,12 +1377,19 @@ def report_actions(writes: list, stream=sys.stderr) -> None:
 
 
 def set_lock(cluster, operation: str, now: float) -> int:
-    """`mise run gpu-mode -- gpu|cpu|auto`: the one deliberately human write.
+    """`mise run gpu-mode -- gpu|cpu|auto`: the one deliberately human write — and it MOVES them.
 
-    `gpu`/`cpu` set `reason=manual` with the human's verdict; `auto` only clears the reason, so
-    the ledger's mode (kept up to date while locked) converges on the next scheduled run. Both
-    mode objects move together: the two apps share the one GPU, and a half-locked pair is the
-    state nobody wants to debug.
+    `gpu`/`cpu` write the form's BODY into `data["values.yaml"`] and the four annotations
+    (`reason=manual`, the human's `verdict`, `since`, `samples=0` because no sample supports a
+    human's decision). Annotations alone would leave the app on the form it was already running
+    while the annotation, `gpu_mode` and GPUModeDegraded all described the other one — a lock
+    that lies is worse than no lock. `auto` clears the reason ALONE: the body stays where the
+    lock put it and the next scheduled run converges it (and the other three annotations) to the
+    verdict, which the ledger kept tracking the whole time.
+
+    Every read happens before the first write, and a plural object that cannot be read aborts the
+    whole command with exit 2 having written NOTHING: half a lock (one app moved) or a lock with
+    no body behind it is the state nobody wants to debug.
     """
     if operation == AUTO:
         annotations = {ANNOTATION_REASON: AUTO}
@@ -1389,11 +1400,39 @@ def set_lock(cluster, operation: str, now: float) -> int:
             ANNOTATION_SINCE: iso(now),
             ANNOTATION_SAMPLES: "0",
         }
+
+    # The bodies first, all of them: a lock you cannot make true is refused, not half-applied.
+    bodies: dict = {}
+    if operation != AUTO:
+        try:
+            for target in APPS:
+                forms = get_or_none(cluster, configmap_path(target.namespace, target.forms_object))
+                if forms is None:
+                    raise BlindError(
+                        f"{target.namespace}/{target.forms_object} is not there — the git-declared forms "
+                        "are the only source of a body"
+                    )
+                key = f"{operation}.yaml"
+                if key not in _data(forms):
+                    raise BlindError(f"{target.namespace}/{target.forms_object} has no {key!r} key")
+                bodies[target.mode_object] = _data(forms)[key]
+        except (BlindError, NoClusterAccess, ApiError, KeyError, ValueError) as exc:
+            print(
+                f"{PROGRAM}: cannot lock to {operation} — {exc}. NOTHING was written: a lock whose body "
+                "could not be read would say one form while the app ran the other. Use `auto` or fix the "
+                "plural object first.",
+                file=sys.stderr,
+            )
+            return 2
+
     failures = 0
     for target in APPS:
         path = configmap_path(target.namespace, target.mode_object)
+        patch: dict = {"metadata": {"annotations": annotations}}
+        if target.mode_object in bodies:
+            patch["data"] = {"values.yaml": bodies[target.mode_object]}
         try:
-            cluster.merge_patch(path, {"metadata": {"annotations": annotations}})
+            cluster.merge_patch(path, patch)
         except ApiError as exc:
             failures += 1
             print(
@@ -1405,13 +1444,13 @@ def set_lock(cluster, operation: str, now: float) -> int:
         if operation == AUTO:
             print(
                 f"{PROGRAM}: release — {target.namespace}/{target.mode_object} is reason=auto again; "
-                "the next run (≤1 min) converges it to the verdict"
+                "the next run (≤1 min) converges body and verdict"
             )
         else:
             print(
-                f"{PROGRAM}: LOCK — {target.namespace}/{target.mode_object} is pinned to {operation} "
-                f"(reason=manual, since {iso(now)}); the controller reports but does not write it until "
-                "`mise run gpu-mode -- auto`"
+                f"{PROGRAM}: LOCK — {target.namespace}/{target.mode_object} now carries the {operation} "
+                f"form and reason=manual, since {iso(now)}; the controller reports but does not write it "
+                "until `mise run gpu-mode -- auto`"
             )
     if failures and failures == len(APPS):
         print(
@@ -1452,7 +1491,10 @@ def main(argv=None) -> int:
         "operation",
         nargs="?",
         choices=("gpu", "cpu", AUTO),
-        help="lock both apps on a form (reason=manual), or `auto` to release the lock — writes no mode",
+        help=(
+            "lock both apps on a form — writes that form's body and reason=manual into both mode "
+            "objects — or `auto` to release the lock and let the next run converge"
+        ),
     )
     parser.add_argument(
         "--write",

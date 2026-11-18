@@ -1427,26 +1427,77 @@ class CliContract(unittest.TestCase):
         self.assertIn("dry run", proc.stderr)
         self.assertIn("jellyfin=created", proc.stdout)
 
-    def test_the_lock_command_sets_and_clears_the_manual_annotation(self):
-        """`mise run gpu-mode -- cpu|gpu|auto` (decision 6). It writes annotations and nothing
-        else: samples=0 records that no sample supports a human's decision."""
+    def test_the_lock_command_moves_the_app_and_not_just_its_label(self):
+        """`mise run gpu-mode -- cpu|gpu|auto` (decision 6) — and it MOVES the apps.
+
+        The lock writes the form's BODY as well as the four annotations. Annotations alone left
+        `values.yaml` on the GPU form while the annotation, `gpu_mode` and GPUModeDegraded all said
+        `cpu`: a mail claiming a form no pod was running. `samples=0` still records that no sample
+        supports a human's decision, and `auto` clears the reason only — the body then follows the
+        verdict on the next run, which is the convergence the release exists for.
+        """
         proc, stub = self.run_judge(
             [GPU_NODE, *CPU_ONLY_NODES], self.healthy_canary(), argv=["cpu"], write=False
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("LOCK", proc.stdout)
-        annotations = stub.object("jellyfin", "jellyfin-gpu-mode")["metadata"]["annotations"]
+        locked = stub.object("jellyfin", "jellyfin-gpu-mode")
+        annotations = locked["metadata"]["annotations"]
         self.assertEqual(
             (annotations["reason"], annotations["verdict"], annotations["samples"]), ("manual", "cpu", "0")
         )
-        self.assertEqual(stub.object("immich", "immich-gpu-mode")["metadata"]["annotations"]["verdict"], "cpu")
-        # No data was touched by the lock: the body only moves when the writer converges.
-        self.assertEqual(stub.object("jellyfin", "jellyfin-gpu-mode")["data"]["values.yaml"], git_forms("jellyfin")["data"]["gpu.yaml"])
+        self.assertEqual(
+            locked["data"]["values.yaml"],
+            git_forms("jellyfin")["data"]["cpu.yaml"],
+            "the lock must write the body it locks, or the gauge describes a form nothing runs",
+        )
+        self.assertEqual(
+            stub.object("immich", "immich-gpu-mode")["data"]["values.yaml"],
+            git_forms("immich")["data"]["cpu.yaml"],
+        )
+
+        # … and the other direction writes the GPU body, not just the word.
+        pinned = self.run_cli(stub, write=False, argv=["gpu"])
+        self.assertEqual(pinned.returncode, 0, pinned.stderr)
+        self.assertEqual(
+            stub.object("immich", "immich-gpu-mode")["data"]["values.yaml"],
+            git_forms("immich")["data"]["gpu.yaml"],
+        )
+        self.assertIn("nvidia.com/gpu", stub.object("immich", "immich-gpu-mode")["data"]["values.yaml"])
 
         released = self.run_cli(stub, write=False, argv=["auto"])
         self.assertEqual(released.returncode, 0, released.stderr)
         self.assertIn("release", released.stdout)
-        self.assertEqual(stub.object("jellyfin", "jellyfin-gpu-mode")["metadata"]["annotations"]["reason"], "auto")
+        released_object = stub.object("jellyfin", "jellyfin-gpu-mode")
+        self.assertEqual(released_object["metadata"]["annotations"]["reason"], "auto")
+        self.assertEqual(
+            released_object["data"]["values.yaml"],
+            git_forms("jellyfin")["data"]["gpu.yaml"],
+            "`auto` releases the lock and nothing else: the next run converges the body",
+        )
+
+    def test_a_lock_whose_forms_cannot_be_read_writes_nothing_at_all(self):
+        """A lock you cannot make true is worse than no lock (decision 6).
+
+        Without the plural object there is no body, so the command must refuse LOUDLY and write
+        neither app: half a lock (one app moved, one not) or a lock whose annotation says cpu over
+        the GPU body are both states that describe something no pod is running.
+        """
+        objects = self.default_objects()
+        objects.pop(configmap_path("immich", "immich-gpu-modes"))
+        proc, stub = self.run_judge(
+            [GPU_NODE, *CPU_ONLY_NODES], self.healthy_canary(), objects=objects, argv=["cpu"], write=False
+        )
+
+        self.assertEqual(proc.returncode, 2, proc.stdout)
+        self.assertIn("immich-gpu-modes", proc.stderr)
+        self.assertIn("NOTHING was written", proc.stderr)
+        self.assertEqual(stub.writes, [], f"a refused lock must write nothing: {stub.writes}")
+        self.assertEqual(
+            stub.object("jellyfin", "jellyfin-gpu-mode")["metadata"]["annotations"]["reason"],
+            "auto",
+            "the other app must not be half-locked",
+        )
 
     def test_the_lock_command_fails_loudly_when_no_object_exists(self):
         """Nothing has written a mode object yet: there is nothing to lock, and pretending
