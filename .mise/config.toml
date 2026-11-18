@@ -236,20 +236,6 @@ run = "uv run --script infrastructure/pve-freeze-watchdog/pve-freeze-watchdog.py
 description = "Verify every node can pull the target image set for a Talos/k8s upgrade (read-only, #166/#223)"
 run = "bash scripts/verify-images.sh"
 
-[tasks.patch-k8s-plugin]
-# Local fix for the paperclip ⇄ @paperclipai/plugin-kubernetes native-file-sync
-# defect: the plugin requires `lease.metadata.remoteCwd`, the server never sets it,
-# and so the harness TEST fails on every attempt and no agent can reach `running`
-# (upstream #13864, fixes #13733/#14769 still open). The plugin is not declared in
-# git (ADR-0021 §1), so the fix is a wrapper installed on the PVC by this script.
-#
-# Not part of validate.sh: it mutates the running app pod and needs the cluster,
-# like the audits. Idempotent, and `--revert` puts the upstream file back.
-#
-# Usage: mise run patch-k8s-plugin -- --check | --revert | --restart
-description = "Patch/check/revert the lease-sync-root fix on the installed k8s sandbox plugin (paperclip)"
-run = "bash scripts/patch-k8s-plugin-sync-root.sh"
-
 [tasks.tf-apply]
 # Gated Terraform apply (ADR-0011). The state backend locks concurrent applies,
 # and `plan` always reads the newest state — but neither can see a stale

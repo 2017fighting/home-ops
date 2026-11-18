@@ -18,8 +18,6 @@ resources:
   # password from the matching Secret at runtime.
   - role-password-authelia.sops.yaml
   - pg-authelia.yaml
-  - role-password-gitea.sops.yaml
-  - pg-gitea.yaml
   - role-password-outline.sops.yaml
   - pg-outline.yaml
   - role-password-homarr.sops.yaml
@@ -38,11 +36,7 @@ resources:
   - pg-jellyfin.yaml
   - role-password-lldap.sops.yaml
   - pg-lldap.yaml
-  - role-password-peerbanhelper.sops.yaml
-  - pg-peerbanhelper.yaml
   - role-password-qui.sops.yaml
   - pg-qui.yaml
-  - role-password-paperclip.sops.yaml
-  - pg-paperclip.yaml
   - role-password-oh-my-mdc.sops.yaml
   - pg-oh-my-mdc.yaml

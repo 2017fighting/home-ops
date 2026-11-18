@@ -9,7 +9,7 @@
 # v4.2.8 failed for ~50m (`context canceled`, `tls: bad record MAC`) and the
 # upgrade timed out mid-rollout — the release went Stalled while the pod was
 # Ready minutes later. Same incident and same value as
-# qui/omniroute. The fleet-wide retry default (#136) is what self-heals this;
+# qui. The fleet-wide retry default (#136) is what self-heals this;
 # 15m keeps the cold pull from consuming an attempt in the first place.
 # ⚠ PINNED to v4.2.8 (2026-10-26): v4.2.9 is not a transient failure, it is a
 # guaranteed crashloop on PostgreSQL. The release adds

@@ -14,7 +14,7 @@
 # every VIP literal in the repo — so this block can no longer go stale in
 # silence, which is the exact failure the ADR was written about.
 #   .64  Edge VIP     envoy-edge          pinned; the only answer an HTTP name gets
-#   .65  Service VIP  gitea-ssh           L4 name gitea-ssh.example.com
+#   .65            free                was gitea-ssh, retired 2026-11 (ADR-0036)
 #   .66  Service VIP  syncthing-p2p       L4 name syncthing-p2p.example.com
 #                                         tailnet-only: no public port since ADR-0019
 #   .67  Service VIP  lancache            the templated lancache zone (Steam only), no name
@@ -48,12 +48,6 @@ metadata:
         owner: envoy-edge
         note: pinned; the only answer an HTTP name gets
         pinned_in: infrastructure/edge/envoyproxy.yaml
-        consumers: []
-      - address: 192.168.9.65
-        kind: Service VIP
-        owner: gitea-ssh
-        note: L4 name gitea-ssh.example.com
-        pinned_in: apps/gitea/helmrelease.yaml
         consumers: []
       - address: 192.168.9.66
         kind: Service VIP

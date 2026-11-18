@@ -130,8 +130,8 @@ a VolumeSnapshotClass — the same silence, one resource kind over.
 Check 12 encodes app-template's service-naming rule (verified against the live
 cluster, not inferred): ONE service => the service is named `<releaseName>`;
 MORE than one => `<releaseName>-<key>`. So qbittorrent-private's single service is
-`qbittorrent` (its releaseName, not its directory), while gitea's two are
-`gitea-main` and `gitea-ssh`.
+`qbittorrent` (its releaseName, not its directory), while syncthing's two are
+`syncthing-main` and `syncthing-p2p`.
 
 Exit 0 = repo consistent; 1 = violations listed; 2 = unreadable input.
 Stdlib + PyYAML only — same dependency posture as the add-app skill's verify
@@ -1345,10 +1345,9 @@ for _ns_name in sorted(declared_namespaces):
 #   ONE service  => `<releaseName>`            (qbittorrent-private's is
 #                                               `qbittorrent`, its releaseName,
 #                                               NOT its directory)
-#   TWO or more  => `<releaseName>-<key>`      (gitea-main + gitea-ssh,
-#                                               immich-main + immich-machine-learning,
-#                                               karakeep-main + karakeep-chrome,
-#                                               syncthing-main + syncthing-p2p)
+#   TWO or more  => `<releaseName>-<key>`      (immich-main + immich-machine-learning,
+#                                               syncthing-main + syncthing-p2p,
+#                                               authelia-... + vaultwarden-...)
 # `kubectl get svc -A` was the ground truth: every service name in this repo is
 # what the cluster actually created, not what the chart docs suggested.
 #
@@ -1539,10 +1538,10 @@ def in_pool(addr: str) -> bool:
 # (`#   .69-.79  free`) is matched separately so the bounds row is recognised as
 # a marker rather than a claim about every address in it.
 COMMENT_ROW_RE = re.compile(r"^\s*#\s*\.(\d{1,3})\s+(?:-\s*\.?(\d{1,3})\s+)?(.*)$")
-# `#   .65  Service VIP  gitea-ssh   L4 name gitea-ssh.example.com` — the owner is
-# a POSITIONAL column: after the kind ("Edge VIP" / "Service VIP"), before the
+# `#   .66  Service VIP  syncthing-p2p  L4 name syncthing-p2p.example.com` — the owner
+# is a POSITIONAL column: after the kind ("Edge VIP" / "Service VIP"), before the
 # free-text note. A containment test is too loose — renaming the owner to
-# `someone-else` still leaves `gitea-ssh` in the note, so the row would look
+# `someone-else` still leaves `syncthing-p2p` in the note, so the row would look
 # consistent (verified: that exact mutation passed).
 COMMENT_OWNER_RE = re.compile(r"^(\S+ VIP)\s+(\S+)\b")
 

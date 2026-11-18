@@ -6,8 +6,9 @@ metadata:
   namespace: database
 spec:
   # TWO instances, required anti-affinity (#294, 2026-11-18). This cluster is not
-  # jellyfin's database: it holds SEVEN application databases (jellyfin, immich,
-  # authelia, gitea, grafana, homarr, lldap), so a single instance made one VM a
+  # jellyfin's database: it holds EVERY app's database (twelve of them as of
+  # 2026-11 — authelia, grafana, homarr, immich, jellyfin, lldap, moviepilot,
+  # oh-my-mdc, openlist, outline, qui, vaultwarden), so a single instance made one VM a
   # single point of failure for all of them. The GPU drill proved it concretely:
   # `talosctl shutdown` on home-cp-1 left `pg-cluster-1` Terminating on the dead
   # node — a StatefulSet will not replace a pod whose object still exists, and
@@ -129,10 +130,6 @@ spec:
         login: true
         passwordSecret:
           name: authelia-role-password
-      - name: gitea
-        login: true
-        passwordSecret:
-          name: gitea-role-password
       - name: outline
         login: true
         passwordSecret:
@@ -169,18 +166,10 @@ spec:
         login: true
         passwordSecret:
           name: lldap-role-password
-      - name: peerbanhelper
-        login: true
-        passwordSecret:
-          name: peerbanhelper-role-password
       - name: qui
         login: true
         passwordSecret:
           name: qui-role-password
-      - name: paperclip
-        login: true
-        passwordSecret:
-          name: paperclip-role-password
       - name: oh-my-mdc
         login: true
         passwordSecret:

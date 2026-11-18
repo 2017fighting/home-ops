@@ -102,11 +102,11 @@ data:
         # (2) `sso` — the app authenticates on its own: an Authelia OIDC client,
         #     lldap's own admin login (a gate there would be circular: the
         #     directory UI gated by a service that binds the directory), or a
-        #     no-auth utility surface (speedtest/netspeed/whoami): the public path
+        #     no-auth utility surface (speedtest/whoami): the public path
         #     still logs in at the Edge Gate, the LAN path arrives direct, and
         #     there is nothing left to gate inside the cluster.
         # (3) `native` — a human signs in, but the client cannot speak browser auth
-        #     (a TV Jellyfin app, the Bitwarden/Immich/Karakeep mobile apps). The
+        #     (a TV Jellyfin app, the Bitwarden/Immich mobile apps). The
         #     app's own login is the only gate; jellyfin and immich read lldap, so
         #     the account is still created in one place.
         # (4) `machine` — no human at all; the credential is a token in the URL.
@@ -114,30 +114,20 @@ data:
             - 'authelia.example.com'
             - 'headlamp.example.com'
             - 'grafana.example.com'
-            - 'gitea.example.com'
             - 'outline.example.com'
             - 'openlist.example.com'
             - 'moviepilot.example.com'
-            - 'omniroute.example.com'
             - 'qui.example.com'
             - 'lldap.example.com'
             - 'jellyfin.example.com'
             - 'immich.example.com'
             - 'vaultwarden.example.com'
-            - 'karakeep.example.com'
             - 'flux-webhook.example.com'
             - 'bark.example.com'
-            - 'remote-agent.example.com'
-            # `sso` — paperclip runs better-auth's own login on this hostname, and
-            # the same origin serves the agent bridge + SPA XHR that a gate
-            # prompt would break. Without this bypass the edge challenges it and
-            # better-auth's login never runs (ADR-0021).
-            - 'paperclip.example.com'
             # `sso` — no-auth utility surfaces: the Edge Gate on the public path is
-            # the whole gate, LAN arrives direct. speedtest/netspeed for network
-            # checks, whoami the public debug echo (its own headers only).
+            # the whole gate, LAN arrives direct. speedtest for network checks,
+            # whoami the public debug echo (its own headers only).
             - 'speedtest.example.com'
-            - 'netspeed.example.com'
             - 'whoami.example.com'
             # `sso` — homarr: the home.example.com dashboard is an Authelia OIDC
             # client (replaced glance, which was `native` while empty); its own
@@ -225,8 +215,8 @@ data:
     # (AUTHELIA_IDENTITY_PROVIDERS_OIDC_HMAC_SECRET env), RSA issuer key injected
     # by the file filter from Secret/authelia-oidc-jwks (see jwks below). 6
     # old-cluster OIDC clients carried over: outline, immich,
-    # proxmox, openlist, home-assistant, gitea (newapi removed 2026-11: no route in
-    # this cluster — old-cluster leftover). client_secret values are
+    # proxmox, openlist, home-assistant (newapi removed 2026-11: no route in
+    # this cluster — old-cluster leftover; gitea retired 2026-11, ADR-0036). client_secret values are
     # pbkdf2 hashes, NOT plaintext — the plaintext lives in each app's SOPS secret.
     #
     # To generate a new OIDC client entry:
@@ -280,17 +270,6 @@ data:
             # email was not returned" after a *successful* login. The set matches the
             # official Cloudflare Zero Trust integration guide verbatim.
             id_token: ['rat', 'groups', 'email', 'email_verified', 'alt_emails', 'preferred_username', 'name']
-          karakeep:
-            # Auth.js reads the profile from the ID token (no userinfo call) —
-            # email must ride in the id_token or sign-in fails with "Provider
-            # didn't provide an email".
-            id_token: ['email', 'email_verified', 'preferred_username', 'name']
-          omniroute:
-            # Same reason as karakeep: OmniRoute reads the ID token only (no
-            # userinfo call) and matches oidcAllowedSubjects against `sub` or a
-            # VERIFIED email — so email/email_verified must ride in the id_token,
-            # because authelia's default id_token carries neither.
-            id_token: ['email', 'email_verified', 'preferred_username', 'name']
 
         lifespans:
           refresh_token: '7 days'
@@ -389,25 +368,6 @@ data:
             redirect_uris:
               - 'http://homeassistant.lan:8123/auth/oidc/callback'
             token_endpoint_auth_method: 'client_secret_post'
-
-          - client_id: 'gitea'
-            client_name: 'Gitea'
-            client_secret: '$pbkdf2-sha512$310000$T64VqA5BRkpjwOA5iB.u/A$R96EZtKF.TCFPDNbTNc45XkYg9Rwx2OZyuCc5j8WyIz30KD91uJF32xC6VKztUAgm68G8Qldzf0kvdp6TkmjuA'
-            public: false
-            authorization_policy: 'two_factor'
-            redirect_uris:
-              - 'https://gitea.example.com/user/oauth2/authelia/callback'
-            scopes:
-              - 'openid'
-              - 'email'
-              - 'profile'
-            response_types:
-              - 'code'
-            grant_types:
-              - 'authorization_code'
-            access_token_signed_response_alg: 'none'
-            userinfo_signed_response_alg: 'none'
-            token_endpoint_auth_method: 'client_secret_basic'
 
           - client_id: 'headlamp'
             client_name: 'Headlamp'
@@ -512,57 +472,6 @@ data:
             grant_types:
               - 'authorization_code'
             userinfo_signed_response_alg: 'none'
-            token_endpoint_auth_method: 'client_secret_post'
-
-          - client_id: 'karakeep'
-            client_name: 'Karakeep'
-            client_secret: '$pbkdf2-sha512$310000$W7FID9vT.O8RE3DEkdTNVw$z2qaomevhgh5Q5RtEc18EgAzMQetBlLOgHFo1LRGpPF3zoKnIA7UJ4ByyUQJhaJxPSRncTaD9SDABo.UDOc/rA'
-            public: false
-            authorization_policy: 'two_factor'
-            claims_policy: 'karakeep' # email/preferred_username/name in the id_token
-            redirect_uris:
-              - 'https://karakeep.example.com/api/auth/callback/custom'
-            scopes:
-              - 'openid'
-              - 'profile'
-              - 'email'
-            response_types:
-              - 'code'
-            grant_types:
-              - 'authorization_code'
-            userinfo_signed_response_alg: 'none'
-            # Auth.js (karakeep) authenticates at the token endpoint with the secret in the
-            # Authorization header (client_secret_basic) — it has no env knob to switch to
-            # client_secret_post. Registered accordingly.
-            token_endpoint_auth_method: 'client_secret_basic'
-
-          # Dashboard SSO for the AI gateway. The OIDC settings themselves live in
-          # OmniRoute's sqlite (there is NO settings UI for them in 3.8.51 — see
-          # docs/architecture/AUTHZ_GUIDE.md and PATCH /api/settings); this row plus
-          # the claims_policy above are the repo-visible half. The plaintext secret
-          # is recorded as OIDC_CLIENT_SECRET in apps/omniroute/omniroute-secret.sops.yaml
-          # (`sops -d` it to paste into the PATCH call) — the hash below is of that value.
-          - client_id: 'omniroute'
-            client_name: 'OmniRoute'
-            client_secret: '$pbkdf2-sha512$310000$uAxzBu0kCuk1LcizubN67w$3nJu8iqNpVwy/FghR1I7d7mgVdB7b.jgEFLAY1xwVnPAj.g5Jv.bxNfeIx7J5N.SNgw3gVzjuTFoas/IJ7LZSA'
-            public: false
-            authorization_policy: 'two_factor'
-            claims_policy: 'omniroute'
-            redirect_uris:
-              - 'https://omniroute.example.com/api/auth/oidc/callback'
-            scopes:
-              - 'openid'
-              - 'profile'
-              - 'email'
-            response_types:
-              - 'code'
-            grant_types:
-              - 'authorization_code'
-            userinfo_signed_response_alg: 'none'
-            # OmniRoute posts client_id/client_secret in the token request's form
-            # BODY, and authelia's default is client_secret_basic — so this must be
-            # explicit (outline/movipilot precedent). No refresh token is used: the
-            # callback only exchanges the code for an id_token.
             token_endpoint_auth_method: 'client_secret_post'
 
           # Cloudflare Access federates to this client (ADR-0020): it is the ONLY

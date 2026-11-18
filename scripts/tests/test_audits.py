@@ -912,56 +912,25 @@ class PvcAuditContract(SharedContract, AuditCase):
             proc.stdout.splitlines(),
             [
                 "pvc-audit: OK — 7 PersistentVolumeClaims: 3 applied by Flux, 2 owned by a "
-                "controller, 2 from a StatefulSet template, 0 created by remote-agent, 0 kept "
-                "by decision, 0 unexplained"
+                "controller, 2 from a StatefulSet template, 0 kept by decision, 0 unexplained"
             ],
         )
 
-    def test_agent_managed_claims_have_their_own_bucket(self):
-        """ADR-0011's rule, and why it is its own acceptance path rather than a KEEP entry.
+    def test_an_unrecognised_managed_by_label_is_still_a_finding(self):
+        """A managed-by label is not an acceptance path.
 
-        A Ticket PVC is created through the API with `app.kubernetes.io/managed-by:
-        remote-agent`, no Flux inventory label, no ownerReferences and no StatefulSet — so
-        before this path existed every ticket volume was a finding, and the audit would
-        have gone permanently red the first time the system ran. It is counted separately
-        because the OK line is the audit's only report that anything was accepted, and
-        the mechanism is one a future reader will want to see named.
-        """
-        ticket = library("pvc")["items"][0]
-        ticket = json.loads(json.dumps(ticket))
-        ticket["metadata"] = {
-            "namespace": "remote-agent",
-            "name": "agent-2017fighting-remote-agent-34",
-            "labels": {"app.kubernetes.io/managed-by": "remote-agent", "remote-agent/spec": "34"},
-            "annotations": {"remote-agent/ticket": "2017fighting/remote-agent#34"},
-        }
-
-        proc = self.run_audit(
-            self.member,
-            {
-                "pvc": [ticket],
-                "pv": library("pv")["items"],
-                "statefulset": library("statefulset")["items"],
-            },
-        )
-
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertIn("1 created by remote-agent", proc.stdout)
-
-    def test_a_foreign_managed_by_value_is_still_a_finding(self):
-        """The label is matched on key AND value, deliberately.
-
-        Key alone is carried by plenty of objects (cnpg stamps `app.kubernetes.io/
-        managed-by` on its own claims), and a prefix or "any value" match would hand
-        every in-cluster creator an automatic pass — the failure mode this audit exists
-        to prevent. So a claim managed by something we do not know stays unexplained.
+        It used to be — remote-agent's per-ticket claims were accepted on
+        `app.kubernetes.io/managed-by: remote-agent` alone (ADR-0011), and that path went
+        with the app (ADR-0036). What remains is the rule it always implied: only a marker
+        this repo can trace to a declaring source counts, so a claim managed by something
+        we do not know stays unexplained.
         """
         stranger = library("pvc")["items"][0]
         stranger = json.loads(json.dumps(stranger))
         stranger["metadata"] = {
             "namespace": "somewhere",
             "name": "somewhere-else",
-            "labels": {"app.kubernetes.io/managed-by": "not-remote-agent"},
+            "labels": {"app.kubernetes.io/managed-by": "some-other-operator"},
         }
 
         proc = self.run_audit(

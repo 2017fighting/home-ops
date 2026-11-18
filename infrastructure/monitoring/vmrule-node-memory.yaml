@@ -31,10 +31,9 @@
 # carries requests, policed by Job history limits (infrastructure/descheduler sets both
 # to 0 for exactly this reason) — the live check then found the sums byte-identical with
 # and without a join, because the only terminal pods in existence were request-less
-# CronJob ones. A request-bearing terminal pod breaks the bet, and remote-agent is one
-# home-ops cannot police: it creates its Jobs from its own code with
-# ttlSecondsAfterFinished: 1800, so up to backoffLimit+1 attempts of 2Gi each linger for
-# 30 min after a run ends.
+# CronJob ones. The bet rests on a property home-ops does not own: a Job that sets
+# ttlSecondsAfterFinished keeps up to backoffLimit+1 request-bearing attempts alive for
+# that whole window, and nothing in git can stop the next one from being 2Gi.
 #
 # 2026-10-28, the false positive that forced the filter: one remote-agent Job
 # (agent-2017fighting-pi-web-1, 3 Error + 1 Completed, 2Gi each) held cp-1 at 116.3% for
@@ -49,6 +48,13 @@
 # leaked terminal remote-agent Job pods (22 GiB) from four concurrent runs — 74.2%
 # once filtered. Filtered, the 7d peak is 88.5% (2026-10-27): under the threshold, i.e.
 # this rule has been silent on real pressure all week.
+#
+# The FILTER outlives its trigger. remote-agent itself was retired (ADR-0036, 2026-11)
+# precisely because it was the one Job producer home-ops could not police; the class it
+# exposed did not go with it — the live cluster still runs request-bearing CronJobs
+# (descheduler 128Mi, gpu-mode 32Mi, pve-freeze-watchdog 32Mi), and any future batch job
+# re-earns the 2Gi version. What was a bet about one app's discipline is now a filter
+# on a property of the cluster.
 #
 # `kube_pod_status_phase{phase=~"Running|Pending"} == 1` is the filter — KSM emits one
 # series per phase, so `== 1` selects the pod's current one. Pending stays on purpose: a

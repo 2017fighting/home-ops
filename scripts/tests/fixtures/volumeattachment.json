@@ -67,23 +67,22 @@
         "annotations": {
           "csi.alpha.kubernetes.io/node-id": "home-cp-0"
         },
-        "creationTimestamp": "2026-09-21T04:00:07Z",
+        "creationTimestamp": "2026-11-17T07:08:55Z",
         "finalizers": ["external-attacher/csi-truenas-io"],
-        "name": "csi-1fa3034c428157fde9cfd4a6e72d64726478f1a0a1572576f21984b3d81593ec",
-        "resourceVersion": "64804761",
-        "uid": "e52ae52a-7f98-49f2-b834-2b83f87ebb87"
+        "name": "csi-2879b2e2ed6fad095df804dbc44b2e02162efb4f791afe5cf54bbf2bcb9b364f",
+        "uid": "546b01dc-6e12-4219-aeff-069306b338f6"
       },
       "spec": {
         "attacher": "csi.truenas.io",
         "nodeName": "home-cp-0",
         "source": {
-          "persistentVolumeName": "pvc-76d970bf-23a5-4eea-a2a4-1710b5cba53c"
+          "persistentVolumeName": "pvc-abfe2548-3c99-45fb-b216-fcdb3f335c68"
         }
       },
       "status": {
         "attached": true,
         "attachmentMetadata": {
-          "nfsPath": "/mnt/nova/k8s/pvc-76d970bf-23a5-4eea-a2a4-1710b5cba53c",
+          "nfsPath": "/mnt/nova/k8s/pvc-abfe2548-3c99-45fb-b216-fcdb3f335c68",
           "nfsServer": "truenas.example.com",
           "protocol": "nfs"
         }

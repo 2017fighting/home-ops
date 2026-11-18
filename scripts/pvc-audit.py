@@ -28,7 +28,7 @@ repo writes down:
 
     1. PVC documents            apps/autosubs/models-pvc.yaml, … (4 files)
     2. ResourceSet rows         clusters/home/hardlink-substrate.yaml renders one per row
-    3. HelmRelease values       apps/gitea/helmrelease.yaml: persistence.data.* — the
+    3. HelmRelease values       apps/homarr/helmrelease.yaml: persistence.appdata.* — the
                                chart decides the name; nothing in the repo states it
     4. operator/StatefulSet     database/pg-cluster-1 (CNPG spec.storage),
                                database/valkey-data-…-0, monitoring/vmalertmanager-…-0
@@ -45,7 +45,6 @@ declaring source? — and accepts any of:
   - an `ownerReferences` entry (a controller created it from something declared);
   - the `volumeClaimTemplates` of a live StatefulSet, matched as
     `<template>-<statefulset>-<ordinal>`;
-  - the remote-agent provenance label (see AGENT_MANAGED_LABEL);
   - an entry in KEEP below.
 
 WHAT THIS DOES NOT CATCH, deliberately, so nobody mistakes it for more than it is:
@@ -53,10 +52,6 @@ WHAT THIS DOES NOT CATCH, deliberately, so nobody mistakes it for more than it i
   - a claim Flux applied and then stopped managing stays labelled (a `prune: disabled`
     claim of an app removed from git keeps its inventory label and reads as explained);
   - a hand-made StatefulSet legitimises the claims it owns;
-  - a claim carrying the remote-agent provenance label is accepted on that label alone —
-    this audit never checks that remote-agent's own reclamation is actually running, so
-    a stopped App leaves claims that read as explained (remote-agent's ADR-0011 accepts
-    that trade: its per-pass volume-usage log is the leak signal, not this audit);
   - it checks the provenance of the LIVE object, not that its manifest still exists.
 
 Usage:  mise run pvc-audit
@@ -81,29 +76,6 @@ from audit_common import die, kubectl_json, ok_line, report
 # resourceset families all exist today, and a fourth would otherwise arrive silently as
 # a false finding.
 FLUX_INVENTORY_LABEL = re.compile(r"\.fluxcd\.(?:io|controlplane\.io)/name$")
-
-# Claims created through the Kubernetes API by remote-agent (its per-ticket Ticket
-# PVCs). Key AND value must both match: the key alone is carried by plenty of objects,
-# and the audit's whole posture is "accept only what a human decided to accept", so a
-# prefix match on the value would hand every future in-cluster creator a free pass.
-#
-# The decision is remote-agent's ADR-0011, quoted here because that repo is where the
-# reasoning lives: "a claim carrying `app.kubernetes.io/managed-by: remote-agent`
-# counts as having a declaring source". Those claims have NONE of the other four
-# markers by design — not a Flux inventory label (nothing applies them), not
-# `ownerReferences` (pointing at the Deployment's ReplicaSet would let a deploy
-# generation garbage-collect every volume; pointing at the Job would kill the volume
-# with the Job), and not a StatefulSet template (there is no StatefulSet). They carry
-# remote-agent/spec plus human-only detail in remote-agent/ticket annotations — the
-# annotations are deliberately not what this accepts, since a claim with the label and
-# no annotation is still a claim remote-agent created.
-#
-# The two makers of such labels — the App's Ticket PVCs and the Job pods — are both
-# alive at once during a run, which is why this counts them in its own bucket rather
-# than folding them into any of the four existing acceptances: the OK line is the
-# audit's only report that anything was accepted, so a fifth path has to be visible
-# there or it is an invisible silence.
-AGENT_MANAGED_LABEL = {"key": "app.kubernetes.io/managed-by", "value": "remote-agent"}
 
 # Unexplained claims this repo has decided to KEEP. Same purpose and same shape as
 # pv-audit's map: the audit's answer is "a human judges", so the human needs somewhere
@@ -160,11 +132,6 @@ def is_statefulset_claim(namespaced_name: str, prefixes: set[str]) -> bool:
     return False
 
 
-def is_agent_managed(labels: dict) -> bool:
-    """Created by remote-agent through the API (ADR-0011). See AGENT_MANAGED_LABEL."""
-    return labels.get(AGENT_MANAGED_LABEL["key"]) == AGENT_MANAGED_LABEL["value"]
-
-
 def main() -> int:
     claims = kubectl_json("get", "pvc", "-A").get("items") or []
     if not claims:
@@ -181,7 +148,7 @@ def main() -> int:
         kubectl_json("get", "statefulset", "-A").get("items") or []
     )
 
-    counts = {"flux": 0, "owned": 0, "sts": 0, "agent": 0, "kept": 0}
+    counts = {"flux": 0, "owned": 0, "sts": 0, "kept": 0}
     unexplained = []
     kept = []
 
@@ -208,8 +175,6 @@ def main() -> int:
             counts["flux"] += 1
         elif is_statefulset_claim(namespaced, prefixes):
             counts["sts"] += 1
-        elif is_agent_managed(meta.get("labels") or {}):
-            counts["agent"] += 1
         else:
             unexplained.append(record)
 
@@ -220,7 +185,7 @@ def main() -> int:
         ok_line(
             f"OK — {len(claims)} PersistentVolumeClaims: "
             f"{counts['flux']} applied by Flux, {counts['owned']} owned by a controller, "
-            f"{counts['sts']} from a StatefulSet template, {counts['agent']} created by remote-agent, "
+            f"{counts['sts']} from a StatefulSet template, "
             f"{counts['kept']} kept by decision, 0 unexplained"
         )
         return 0
@@ -234,8 +199,8 @@ def main() -> int:
         )
         print(f"      pv={r['pv']} backing={r['backing']}", file=sys.stderr)
     print(
-        "\n  No manifest, Flux inventory label, owner reference, StatefulSet template or\n"
-        "  remote-agent provenance label accounts for these — a claim created by hand looks\n"
+        "\n  No manifest, Flux inventory label, owner reference or StatefulSet template\n"
+        "  accounts for these — a claim created by hand looks\n"
         "  exactly like this. Retain means the backing dataset survives the object, so\n"
         "  nothing here is deleted automatically: a claim can hold something a human chose\n"
         "  to keep. To release one, delete the PVC and then its PV (the PV deletion is what\n"

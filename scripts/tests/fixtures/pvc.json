@@ -145,43 +145,42 @@
       "kind": "PersistentVolumeClaim",
       "metadata": {
         "annotations": {
-          "meta.helm.sh/release-name": "gitea",
-          "meta.helm.sh/release-namespace": "gitea",
+          "meta.helm.sh/release-name": "homarr",
+          "meta.helm.sh/release-namespace": "homarr",
           "pv.kubernetes.io/bind-completed": "yes",
           "pv.kubernetes.io/bound-by-controller": "yes",
           "volume.beta.kubernetes.io/storage-provisioner": "csi.truenas.io",
           "volume.kubernetes.io/storage-provisioner": "csi.truenas.io"
         },
-        "creationTimestamp": "2026-07-11T04:22:30Z",
+        "creationTimestamp": "2026-11-13T06:24:43Z",
         "finalizers": ["kubernetes.io/pvc-protection"],
         "labels": {
-          "app.kubernetes.io/instance": "gitea",
+          "app.kubernetes.io/instance": "homarr",
           "app.kubernetes.io/managed-by": "Helm",
-          "app.kubernetes.io/name": "gitea",
-          "helm.sh/chart": "app-template-4.2.0_1ef75c09a8b9",
-          "helm.toolkit.fluxcd.io/name": "gitea",
-          "helm.toolkit.fluxcd.io/namespace": "gitea"
+          "app.kubernetes.io/name": "homarr",
+          "helm.sh/chart": "app-template-5.3.0_0e13b1456564",
+          "helm.toolkit.fluxcd.io/name": "homarr",
+          "helm.toolkit.fluxcd.io/namespace": "homarr"
         },
-        "name": "gitea",
-        "namespace": "gitea",
-        "resourceVersion": "7881565",
-        "uid": "76d970bf-23a5-4eea-a2a4-1710b5cba53c"
+        "name": "homarr",
+        "namespace": "homarr",
+        "uid": "abfe2548-3c99-45fb-b216-fcdb3f335c68"
       },
       "spec": {
         "accessModes": ["ReadWriteOnce"],
         "resources": {
           "requests": {
-            "storage": "20Gi"
+            "storage": "1Gi"
           }
         },
         "storageClassName": "truenas-nfs-retain",
         "volumeMode": "Filesystem",
-        "volumeName": "pvc-76d970bf-23a5-4eea-a2a4-1710b5cba53c"
+        "volumeName": "pvc-abfe2548-3c99-45fb-b216-fcdb3f335c68"
       },
       "status": {
         "accessModes": ["ReadWriteOnce"],
         "capacity": {
-          "storage": "20Gi"
+          "storage": "1Gi"
         },
         "phase": "Bound"
       }

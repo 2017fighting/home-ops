@@ -95,14 +95,6 @@ spec:
       # natmap JSON over the LAN. What makes it interesting is the
       # `egress: direct` label it carries; see apps/egress-canary/helmrelease.yaml.
       deps: []
-    - name: gitea
-      path: apps/gitea
-      edge: native
-      deps:
-        - name: infra-database-cluster
-        - name: reflector
-        - name: smtp-relay # Mail Relay (CONTEXT.md)
-        - name: edge
     - name: hath
       path: apps/hath
       extraNsLabels:
@@ -143,14 +135,6 @@ spec:
       deps:
         - name: edge
         - name: qbittorrent-private
-    - name: karakeep
-      path: apps/karakeep
-      edge: native
-      deps:
-        - name: authelia # app-native OIDC client
-        - name: meilisearch # MEILI_ADDR + mirrored meilisearch-secret
-        - name: reflector # mirror of the meilisearch master key
-        - name: edge
     - name: jellyfin
       path: apps/jellyfin
       edge: native
@@ -181,9 +165,6 @@ spec:
         - name: infra-database-cluster
         - name: reflector
         - name: edge
-    - name: meilisearch
-      path: apps/meilisearch
-      deps: [] # internal search backend for karakeep/openlist; no traefik/DB/storage
     - name: moviepilot
       path: apps/moviepilot
       edge: sso
@@ -196,14 +177,6 @@ spec:
     - name: neokikoeru
       path: apps/neokikoeru
       edge: gated
-      deps:
-        - name: edge
-    - name: netspeed
-      path: apps/netspeed
-      # Edge Gate only (no in-cluster auth): public traffic logs in at Cloudflare
-      # Access, LAN traffic arrives direct — a no-auth utility surface, speedtest
-      # precedent.
-      edge: sso
       deps:
         - name: edge
     - name: oh-my-mdc
@@ -220,13 +193,6 @@ spec:
         - name: reflector # mirror of oh-my-mdc-role-password into this namespace
         - name: qbittorrent-private # poll adds releases to it; its autorun hook calls back here
         - name: jellyfin # side effects refresh its library after filing
-    - name: omniroute
-      path: apps/omniroute
-      edge: sso
-      deps:
-        - name: infra-database # shared valkey (REDIS_URL); the app reads the reflector mirror of redis-secret
-        - name: reflector # creates that redis-secret mirror in this namespace
-        - name: edge
     - name: openlist
       path: apps/openlist
       edge: sso
@@ -243,23 +209,6 @@ spec:
         - name: smtp-relay # Mail Relay (CONTEXT.md)
         - name: edge
         - name: authelia
-    - name: paperclip
-      path: apps/paperclip
-      edge: sso # better-auth is the app's own login (ADR-0021) — no ext-auth
-      deps:
-        - name: agent-sandbox # its sandbox plugin creates Sandbox CRs; runs fail without the CRD
-        - name: infra-database-cluster
-        - name: omniroute # model gateway for every adapter (ANTHROPIC_/OPENAI_BASE_URL)
-        - name: reflector
-        - name: edge
-    - name: peerbanhelper
-      path: apps/peerbanhelper
-      edge: gated
-      deps:
-        - name: infra-database-cluster
-        - name: reflector
-        - name: edge
-        - name: qbittorrent-private
     - name: qbittorrent-private
       path: apps/qbittorrent-private
       edge: gated
@@ -276,16 +225,6 @@ spec:
         - name: infra-database-cluster
         - name: qbittorrent-private
         - name: reflector
-        - name: edge
-    # Remote Agent: the App creates Ticket PVCs against truenas-iscsi-delete,
-    # declared by the `storage` root — so that dep is the class's apply ordering,
-    # even though no manifest in this app dir names a StorageClass (the class is
-    # chosen in remote-agent's Job template, ADR-0011).
-    - name: remote-agent
-      path: apps/remote-agent
-      edge: machine
-      deps:
-        - name: storage
         - name: edge
     - name: speedtest
       path: apps/speedtest

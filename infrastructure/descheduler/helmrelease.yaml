@@ -6,7 +6,7 @@
 # Why: the k8s scheduler is one-shot — once a pod binds to a node it never
 # migrates. This cluster drifted to cp-1 being packed (81 pods, 88% mem) while
 # cp-0 sits idle (36 pods, 15%), because many 2-replica workloads
-# (authelia/gitea/openlist/vaultwarden/...) had both replicas stack on cp-1 at
+# (authelia/openlist/vaultwarden/...) had both replicas stack on cp-1 at
 # creation time and there are no topologySpreadConstraints. descheduler breaks
 # up those duplicates (RemoveDuplicates) and moves load off the over-utilized
 # node (LowNodeUtilization).

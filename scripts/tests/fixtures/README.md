@@ -46,7 +46,7 @@ per-object. It is also internally consistent on purpose: every `volumeattachment
 
 - `pvc.json` (8) — three Flux inventory label families, because three exist and a rule
   that knew only one would report the other two:
-  `gitea/gitea` (`helm.toolkit.fluxcd.io/name`), `hath/hath-cache`
+  `homarr/homarr` (`helm.toolkit.fluxcd.io/name`), `hath/hath-cache`
   (`kustomize.toolkit.fluxcd.io/name`), `autosubs/media`
   (`resourceset.fluxcd.controlplane.io/name`); two controller-owned
   (`database/pg-cluster-1` by CNPG's `Cluster`, `monitoring/vmsingle-…` by `VMSingle`);
