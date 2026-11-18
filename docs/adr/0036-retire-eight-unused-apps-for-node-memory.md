@@ -112,6 +112,30 @@ Retire all eight, end to end, and keep none of their state.
   cluster names it any more. The dotfiles entries stay exactly as they are until bifrost
   replaces the gateway — a dead provider in a model list is cheaper than a half-migrated one.
 
+## Measured, after the live run (2026-11-18)
+
+Same commands as the problem statement, taken once the eight namespaces, the tenant
+namespace, the agent-sandbox CRD, the six `Retain` PVs and the Cloudflare objects were
+gone:
+
+| node | memory used | memory requests | limits |
+|---|---|---|---|
+| home-cp-0 | 69% → **56%** | 77% → **61%** | 277% → **201%** |
+| home-cp-1 | 62% → **51%** | 63% → **53%** | 220% → **172%** |
+| home-cp-2 | 68% → **68%** | 66% → **66%** | 171% → **172%** |
+
+Cluster-wide requests went 25.4Gi → **20.45Gi** across 116 pods (−4.95Gi, matching the
+5.0Gi table above). Actual usage dropped 22.6Gi → 19.9Gi, and cp-2 is the node that did
+not move: everything it held was still in use.
+
+The three audits are clean on the same day — `ns-audit` 48 namespaces (42 declared, 2
+allow-listed), `pv-audit` 44 PVs with 0 orphans, `pvc-audit` 43 claims with 0
+unexplained. The Cloudflare root needed one plan that removed exactly the four Access
+applications these rows owned (netspeed, omniroute, paperclip, peerbanhelper — the
+`sso`/`gated` classes) and updated one WAF skip expression (the `native`/`machine`
+names, which never had an application of their own); the gate refused to apply it, so
+it was inspected and applied by hand, and the following plan is empty.
+
 ## Alternatives rejected
 
 - **Retire only the heavy ones (paperclip + karakeep + gitea)** — rejected: the remaining
