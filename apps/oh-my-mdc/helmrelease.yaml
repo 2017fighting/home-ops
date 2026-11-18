@@ -116,7 +116,7 @@ spec:
           app:
             image:
               repository: ghcr.io/2017fighting/oh-my-mdc
-              tag: "0.5.1" # release v0.4.0 — Web 深色模式：color-scheme + light-dark() 双主题、三态切换与两套对比度门禁（ADR-0013）
+              tag: "0.5.2" # release v0.5.2 — 女优订阅（第四个循环）+ 修连接池饿死与标签词表分组解析
               pullPolicy: IfNotPresent
             securityContext: # restricted PodSecurity
               allowPrivilegeEscalation: false
