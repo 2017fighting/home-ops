@@ -61,24 +61,6 @@ kubectl cluster-info >/dev/null 2>&1 || die "no reachable cluster (check kubecon
 # be the anomaly, and the entry next to it says why it is there.
 ALLOW='flux-system cilium-secrets'
 
-# Namespace PREFIXES that are legitimately undeclared, because something outside
-# Flux derives them at runtime. Prefix matching is weaker than the exact-name
-# ALLOW above (a typo'd or debris namespace inside the prefix is invisible), so an
-# entry here has to justify that weakness, not just name an owner:
-#
-#   paperclip-  — paperclip's kubernetes sandbox provider creates one namespace per
-#                 company on first agent dispatch (`<namespacePrefix><companySlug>`,
-#                 default prefix `paperclip-`) and deletes it when the company is
-#                 deleted. The set is a function of rows in paperclip's own database,
-#                 so it CANNOT be declared in git — every one of them would read as
-#                 drift forever. ADR-0016's rule still holds: this is a recorded
-#                 exception with a reason, not a silent skip, and anything OUTSIDE
-#                 the prefix is still reported. See docs/adr/0021.
-#                 Deliberately NOT added to the exact-name ALLOW: the count is
-#                 unknown and grows at runtime, which is exactly what a prefix is
-#                 for.
-PREFIX_ALLOW='paperclip-'
-
 # The namespaces Kubernetes itself owns are ignored inline in the loop below
 # (`case` rather than a helper plus `&&`, which reads ambiguously under `set -e`).
 
@@ -167,13 +149,6 @@ while IFS= read -r ns; do
     [ -n "$ns" ] || continue
     case "$ns" in kube-*|default) continue;; esac
     case " $ALLOW " in *" $ns "*) continue;; esac
-    # Prefix exemption (see PREFIX_ALLOW above). Written as a loop rather than a
-    # glob so the list can hold more than one prefix without a brace dance.
-    prefix_hit=''
-    for prefix in $PREFIX_ALLOW; do
-        case "$ns" in "$prefix"*) prefix_hit=1;; esac
-    done
-    if [ -n "$prefix_hit" ]; then continue; fi
     case " $declared " in *" $ns "*) continue;; esac
     undeclared+=("$ns")
 done <<<"$live"

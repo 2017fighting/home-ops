@@ -224,15 +224,6 @@ spec:
         - name: smtp-relay # Mail Relay (CONTEXT.md)
         - name: edge
         - name: authelia
-    - name: paperclip
-      path: apps/paperclip
-      edge: sso # better-auth is the app's own login (ADR-0021) — no ext-auth
-      deps:
-        - name: agent-sandbox # its sandbox plugin creates Sandbox CRs; runs fail without the CRD
-        - name: infra-database-cluster
-        - name: omniroute # model gateway for every adapter (ANTHROPIC_/OPENAI_BASE_URL)
-        - name: reflector
-        - name: edge
     - name: qbittorrent-private
       path: apps/qbittorrent-private
       edge: gated

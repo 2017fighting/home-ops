@@ -126,11 +126,6 @@ data:
             - 'vaultwarden.example.com'
             - 'flux-webhook.example.com'
             - 'bark.example.com'
-            # `sso` — paperclip runs better-auth's own login on this hostname, and
-            # the same origin serves the agent bridge + SPA XHR that a gate
-            # prompt would break. Without this bypass the edge challenges it and
-            # better-auth's login never runs (ADR-0021).
-            - 'paperclip.example.com'
             # `sso` — no-auth utility surfaces: the Edge Gate on the public path is
             # the whole gate, LAN arrives direct. speedtest for network checks,
             # whoami the public debug echo (its own headers only).
