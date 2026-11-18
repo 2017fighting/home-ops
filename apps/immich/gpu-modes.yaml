@@ -1,40 +1,19 @@
 ---
 # yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/configmap-v1.json
-# The two mutually exclusive value forms for immich (#285 decision 5, #287),
-# kept in git so the form text stays visible to oxfmt / lint / Renovate instead of
-# living only in a ConfigMap the cluster writes at runtime.
-#
-# Two ConfigMaps, two jobs — do not confuse them:
-#   immich-gpu-modes (THIS one, plural, applied from git, read-only)
-#       the source of the forms; the gpu-mode CronJob reads it in-cluster.
-#   immich-gpu-mode  (singular, namespace immich, written at runtime)
-#       what helm-controller actually consumes via spec.valuesFrom in
-#       helmrelease.yaml. It does not exist until something writes it, and its
-#       absence is a valid state: the release then runs the CPU form.
-#
-# The singular one must NEVER be declared in this repo: app dirs are plain build
-# roots (Flux applies every *.yaml in them), so a manifest for it would make Flux
-# own an object the CronJob rewrites — two writers, and Flux prunes the loser.
-#
-# The GPU pin lives ONLY here. It cannot live in helmrelease.yaml's inline
-# `spec.values`: valuesFrom refs merge first and inline values merge LAST and
-# cannot be overridden or deleted, so a limit written inline would follow the app
-# into CPU mode and pin the ML container back to cp-1 (fact 3 in #285).
-#
-# Each key is a bare chart-values body (the app-template values tree), never a
-# Kubernetes object and never a multi-document stream — helm-controller parses it
-# as values, so an `apiVersion:` here would just become a meaningless value key.
+# The two value forms for immich, in git so oxfmt, lint and Renovate still see them (#285
+# decision 5, #287). `<app>-gpu-modes` is the SOURCE; the runtime singular `<app>-gpu-mode` is the
+# ONE object a program writes, and it must never be declared in this repo — CONTEXT.md "Runtime Mode
+# Object", ADR-0035 D1–D3, and gpu-mode.py's header for the protocol. Each key is a bare
+# chart-values body, never a Kubernetes object or a multi-document stream.
 apiVersion: v1
 kind: ConfigMap
 metadata:
   name: immich-gpu-modes
   namespace: immich
 data:
-  # GPU form: the only place `nvidia.com/gpu` now appears for this app, and the
-  # only per-form difference there is. Note the path: `machine-learning`, not
-  # `main` — only this controller consumes the GPU, and its pod template is the
-  # only one that differs between the two forms (so the server never rolls on a
-  # mode switch: helm only touches resources whose manifest changed).
+  # GPU form: the only place this app's `nvidia.com/gpu` may appear, and the only per-form
+  # difference there is — `machine-learning`, not `main`, so a mode switch never rolls the server
+  # (inline HelmRelease values would follow the app into the CPU form — ADR-0035 D2).
   gpu.yaml: |
     controllers:
       machine-learning:
@@ -43,25 +22,8 @@ data:
             resources:
               limits:
                 nvidia.com/gpu: 1 # CUDA 12; time-sliced x4 by gpu-operator
-  # CPU form: empty on purpose — this really is the whole difference.
-  # `release-cuda` needs no sibling image and no second digest: ONNX Runtime's
-  # Python InferenceSession falls back once (`CUDA failure 35` →
-  # `Falling back to ['CPUExecutionProvider']`), the ML service intersects its
-  # provider whitelist with `ort.get_available_providers()`, and
-  # MACHINE_LEARNING_DEVICE does not exist in 3.x to force CUDA (fact 1 in #285,
-  # FINDINGS.md §1, reproduced locally). Inference just gets slower.
-  #
-  # What the runtime ConfigMap must hold for that: the key `values.yaml` present
-  # with an empty body. An empty body parses to no values (helm v4
-  # common.ReadValues), which merges to nothing — the CPU form is literally "the
-  # override adds nothing". `optional: true` also skips a missing ConfigMap or a
-  # missing key (chartutil v1.27.2 skips both), so nothing breaks if the CronJob
-  # is late; writing the empty key is what keeps the mode legible in the cluster.
-  #
-  # Open question from #285, not settled here: the ML startupProbe budget below
-  # is 60 × 10 s for the first model load, measured on the GPU. If a CPU-form
-  # first load overruns it the pod restart-loops rather than serving — the knob
-  # to raise it is a `controllers.machine-learning.containers.app.probes` body in
-  # THIS key, which is exactly what the form override is for. Watch
-  # `kubectl -n immich logs deploy/immich-machine-learning` on the first CPU start.
+  # CPU form: empty on purpose — ONNX Runtime falls back to CPUExecutionProvider on its own, so
+  # there is no sibling image: CONTEXT.md "CPU Form", ADR-0035 D9. Open item: the ML startupProbe
+  # budget (60 × 10 s, measured on the GPU) is the knob a CPU-form first load may need, and this
+  # key is where it goes — docs/gpu.md says what to watch.
   cpu.yaml: ""

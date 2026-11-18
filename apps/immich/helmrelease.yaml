@@ -32,19 +32,13 @@ spec:
     kind: OCIRepository
     name: app-template
     namespace: flux-system
-  # GPU-form seam (#285 decisions 5/7, #287): the app's two value forms live in
-  # gpu-modes.yaml (git) and one of them is copied into this ConfigMap at runtime
-  # by the gpu-mode CronJob. Merge order is why the GPU pin had to leave the
-  # inline `values:` below: valuesFrom refs merge first, inline values merge LAST
-  # and cannot be overridden or deleted, so `nvidia.com/gpu` written inline would
-  # survive into the CPU form and pin the ML container back to cp-1 (fact 3 in
-  # #285). One ref for the whole release, but only the `machine-learning` value
-  # body differs between forms, so a mode switch rolls the ML pod and leaves the
-  # server alone.
-  # `optional: true` is load-bearing, not defensive: nothing has written this
-  # ConfigMap yet, and "absent" has to mean CPU form instead of an error. A ref
-  # in the HelmRelease's own namespace (`immich`); the mode ConfigMap must be
-  # written there too, or every reconcile fails on it being not found.
+  # The GPU-form seam (#285 decisions 5/7, #287): one of the two forms in
+  # gpu-modes.yaml (this dir) is copied into this ConfigMap at runtime by the gpu-mode CronJob.
+  # One ref for the whole release, but only the `machine-learning` body differs between forms,
+  # so a mode switch rolls the ML pod and leaves the server alone. `optional: true` is
+  # load-bearing — before the writer has run, absent must mean the CPU form, not a reconcile
+  # error. The ref must name this namespace (`immich`), and the writer puts the object there.
+  # Merge order and why the pin left inline `values:`: ADR-0035 D1–D3.
   valuesFrom:
     - kind: ConfigMap
       name: immich-gpu-mode
@@ -190,10 +184,8 @@ spec:
               requests:
                 memory: 1200Mi # steady ~260M, 7d peak ~1.0G; was 2560Mi (over-reserved on the GPU node). Limit stays 4Gi for model-load peaks
               limits:
-                # nvidia.com/gpu is deliberately NOT here — it now lives in
-                # gpu-modes.yaml's gpu.yaml (the only place in the repo for this
-                # app) and reaches the release through spec.valuesFrom above.
-                # Putting it back inline silently disables the CPU form.
+                # nvidia.com/gpu is deliberately NOT here (it lives in gpu-modes.yaml's gpu.yaml):
+                # written inline it would merge last and silently disable the CPU form.
                 memory: 4Gi
     service:
       main:
