@@ -156,6 +156,12 @@ and writes the mode into the `<app>-gpu-mode` ConfigMap that both HelmReleases r
 `spec.valuesFrom`. What it changes for you is not whether the services are up, but what they can do
 while the GPU is away.
 
+**One thing it does not fix: cp-1 hosts jellyfin's database.** `pg-cluster` is single-instance and was
+running on cp-1, so a *planned stop* of that node takes jellyfin down no matter which form the writer
+picks — drilled 2026-11-18, cored out in #294. The CPU form is a remedy for losing the **GPU**, which
+is why the "restart cp-1 on its own" case below looks the way it does. Read every claim in this
+section as "the GPU is the pin being removed".
+
 **Order of events, and how long each takes**
 
 1. Every minute: the judge reads the nodes and the newest **finished** CUDA canary Job, and forms the
@@ -371,16 +377,17 @@ branch cannot pass silently, not evidence that it has been seen.
 
 | what | expected | measured | notes |
 | --- | --- | --- | --- |
-| VM 111 stopped / drill B's window shortened | t+0 | | who, which drill, why |
-| first sample with `verdict=cpu` | ≤ t+1 min | | the run's log; names the failing conjunct |
-| mode flips to `cpu` (2nd consecutive sample) | ≈ t+2 min | | `since` on both mode objects |
-| pods of both apps `Running` on the CPU form | ≤ t+5 min | | `kubectl -n <ns> get pods -o wide`; note the node they landed on |
-| `nvidia.com/gpu` gone from the pod's limits | with the rollout | | the jsonpath above |
-| `FORCED DELETE` lines, if pods were still bound | on the declaring sample | | one per pod, in that run's log; `gpu_mode_forced_delete` in VMSingle |
-| `GPUModeDegraded` mails | t+~4 min (2m `for:`) | | one per app: 2 firing, and no other alertname fires for the deletion |
-| GPU usable again (`allocatable` 4 + canary success) | t_return | | `gpu-mode` run prints `OK` |
-| mode returns to `gpu` | ≥ t_return + 10 min | | continuous usability, not 10 samples |
-| `GPUModeDegraded` resolved mails | with the return | | 2 resolved; `GPUModeCPUPersists` only if it passed 30 min |
+| VM 111 stopped / drill B's window shortened | t+0 | **2026-11-18 10:00:34**, `talosctl -n 192.168.9.11 shutdown` (drill A) | graceful stop; Talos **cordoned** the node on the way out (`unschedulable: true`) and cleared the cordon itself on boot — a cordoned node offers no GPU to the verdict, so this matters |
+| first sample with `verdict=cpu` | ≤ t+1 min | **t+0:28** (10:01:02) | canary had no finished Job: `node=Ready, allocatable=4` beside `canary=unproven`. `allocatable` did **not** flip until 10:04:44 — fact 4, seen live |
+| mode flips to `cpu` (2nd consecutive sample) | ≈ t+2 min | **t+0:28** — same run, because the ledger already carried one cpu sample from the bootstrap minute | `since=2026-11-18T02:01:02Z` on both mode objects |
+| pods of both apps `Running` on the CPU form | ≤ t+5 min | **never for jellyfin; immich-ml stuck in image pull** | two findings, both filed: the mode object was written but helm-controller never reconciled (**no watch label** — fixed, #293), and `pg-cluster` is single-instance on cp-1, so jellyfin cannot start anywhere while cp-1 is down (#294) |
+| `nvidia.com/gpu` gone from the pod's limits | with the rollout | **10:10:55** (after the manual `requestedAt` nudge) | the nudge is what #293 removed the need for |
+| `FORCED DELETE` lines, if pods were still bound | on the declaring sample | **yes** — old pods vanished at 10:01:18, `cleanup_since=02:01:02Z` in the ledger | one shot per declaration, as designed |
+| `GPUModeDegraded` mails | t+~4 min (2m `for:`) | not verified from a mailbox in this session | gauge `gpu_mode=0` recorded; the route is vmalert → alertmanager |
+| GPU usable again (`allocatable` 4 + canary success) | t_return | **t_return+1 min** (10:27:03, allocatable 4 at 10:27:02) | |
+| mode returns to `gpu` | ≥ t_return + 10 min | **10:38:07** (t_return+11 min; streak hit 10 at 10:36:18 and the next run wrote it) | helm-controller reconciled **in the same second** (10:38:03 → 10:38:03) once the watch label was in place |
+| `GPUModeDegraded` resolved mails | with the return | not verified from a mailbox | |
+| GPU form running again | 1–2 min after the flip | **jellyfin 10:39:35 on cp-1, `nvidia.com/gpu: 1`, `/health` 200**; immich-ml 10:45 blocked by a **`disk-pressure` taint** cp-1 carried for 6 min after boot (kubelet reclaim; it cleared itself) | #295: the verdict counts a disk-pressure-tainted node as offering, so a canary that cannot schedule is the only thing that noticed |
 
 ## Gotchas
 
