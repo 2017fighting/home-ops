@@ -5,7 +5,7 @@
 # ///
 """Tests for the GPU mode (infrastructure/gpu-mode/, spec #285, tickets #286 and #288).
 
-Four seams, all offline — the same posture as scripts/tests/test_pve_freeze_watchdog.py, whose
+Five seams, all offline — the same posture as scripts/tests/test_pve_freeze_watchdog.py, whose
 header states the family's rule: a live run proves the day it ran, while these pin the surface a
 live run can never keep honest on its own.
 
@@ -25,7 +25,9 @@ CronJob pod is ephemeral and losing the ledger must cost a window, never a flip.
 SEAM 3 — THE WRITER'S PURE PARTS. What gets written to `<app>-gpu-mode` (verbatim form body, four
 annotations, present-but-empty CPU form), when nothing is written (idempotence), when drift IS
 written (a hand edit without a lock), when nothing may be written (the manual lock, an unreadable
-plural ConfigMap), and which pods decision 8 may select (only those bound to a NotReady node).
+plural ConfigMap), what the manual LOCK itself writes (the body as well as the label — a lock that
+only relabelled an object would describe a form no pod is running), and which pods decision 8 may
+select (only those bound to a NotReady node, and only on a ledger-backed declaration).
 
 SEAM 4 — THE CLI CONTRACT, AGAINST A STUBBED KUBERNETES API. The public interface is the audit
 family's three-code contract (0 healthy / 1 degraded / 2 could not look or write), the single OK
@@ -38,9 +40,11 @@ through `kubectl get --raw <api-path>`, i.e. the very same API path.
 SEAM 5 — THE MANIFESTS BOUND THEIR OWN FAILURE. The canary turns "cannot prove" into ONE failed
 Job, both CronJobs keep history small, this directory declares no ConfigMap in git (the ledger
 and the mode objects are created at runtime — a manifest would give Flux a second writer), the
-CronJob is the writer (`--once --write`), and the alerts exist on the route the repo already has.
-RbacSurface is the deliberate tripwire: #286 asserted that no verb could move an app, #288 is the
-ticket that widens it, and the expectations below name which capability bought which verb.
+CronJob is the writer (`--once --write`), three alertnames exist on the route the repo already
+has, and the GPU pin is nowhere in an app's inline `spec.values` while every app whose forms
+declare one reads its form back through `spec.valuesFrom`. RbacSurface is the deliberate
+tripwire: #286 asserted that no verb could move an app, #288 is the ticket that widens it, and
+the expectations below name which capability bought which verb.
 
 DELIBERATELY OUT OF SCOPE: whether `vectorAdd` really runs on this P4 (no offline test can pull an
 image), whether helm-controller rolls the release when the ConfigMap changes (fact 3 of #285 —
@@ -369,23 +373,23 @@ class Verdict(unittest.TestCase):
 
     def test_healthy_gpu_node_and_a_good_canary_is_gpu(self):
         verdict = self.mod.judge(self.nodes(GPU_NODE, *CPU_ONLY_NODES), self.gpu_ok)
-        self.assertEqual(verdict.mode, "gpu")
+        self.assertEqual(verdict.form, "gpu")
         self.assertEqual(verdict.node, "home-cp-1")
         self.assertEqual(verdict.allocatable, 4)
 
     def test_a_cordoned_node_is_cpu(self):
         verdict = self.mod.judge(self.nodes(node("home-cp-1", cordoned=True)), self.gpu_ok)
-        self.assertEqual(verdict.mode, "cpu")
+        self.assertEqual(verdict.form, "cpu")
         self.assertIn("cordoned", verdict.reason)
 
     def test_not_ready_with_stale_allocatable_is_cpu(self):
         verdict = self.mod.judge(self.nodes(node("home-cp-1", ready=False)), self.gpu_ok)
-        self.assertEqual(verdict.mode, "cpu")
+        self.assertEqual(verdict.form, "cpu")
         self.assertIn("Ready", verdict.reason)
 
     def test_ready_with_allocatable_zero_is_cpu(self):
         verdict = self.mod.judge(self.nodes(node("home-cp-1", allocatable="0")), self.gpu_ok)
-        self.assertEqual(verdict.mode, "cpu")
+        self.assertEqual(verdict.form, "cpu")
         self.assertIn("allocatable", verdict.reason)
 
     def test_a_failed_canary_is_cpu_even_though_the_node_claims_four(self):
@@ -393,21 +397,21 @@ class Verdict(unittest.TestCase):
         device plugin keeps reporting its devices healthy while its process lives) and nothing
         can actually allocate. The canary is the only witness, so its failure decides."""
         verdict = self.mod.judge(self.nodes(GPU_NODE, *CPU_ONLY_NODES), self.gpu_failed)
-        self.assertEqual(verdict.mode, "cpu")
+        self.assertEqual(verdict.form, "cpu")
         self.assertEqual(verdict.node, "home-cp-1")
         self.assertIn("canary", verdict.reason)
 
     def test_an_unproven_canary_is_cpu_and_says_so(self):
         unproven = self.mod.CanaryResult("unproven", None, None, "no canary Job exists yet")
         verdict = self.mod.judge(self.nodes(GPU_NODE), unproven)
-        self.assertEqual(verdict.mode, "cpu")
+        self.assertEqual(verdict.form, "cpu")
         self.assertIn("did not prove", verdict.reason)
 
     def test_a_good_canary_alone_is_not_availability(self):
         """The other half of the AND: a Job that succeeded a minute ago says a GPU existed then;
         nothing about whether one can be scheduled now."""
         verdict = self.mod.judge(self.nodes(*CPU_ONLY_NODES), self.gpu_ok)
-        self.assertEqual(verdict.mode, "cpu")
+        self.assertEqual(verdict.form, "cpu")
         self.assertIsNone(verdict.node)
 
 
@@ -488,6 +492,23 @@ class Debounce(unittest.TestCase):
         decision = self.mod.decide(self.mod.Ledger(), "cpu", NOW)
         self.assertEqual((decision.mode, decision.changed), ("cpu", True))
         self.assertEqual(decision.since, self.mod.iso(NOW))
+
+    def test_a_bootstrap_declaration_never_force_deletes(self):
+        """Decision 8's trigger is a LEDGER-BACKED declaration, not merely "the mode became cpu".
+
+        A bootstrap run (no ledger, no mode object to adopt) declares from ONE raw sample. Firing
+        the force-delete there would let a first run — a fresh cluster, or a deleted ledger during
+        an outage — delete live pods on evidence the debounce never argued for. The evidence
+        behind the declaration (`samples`) is what says which case this is, so it is the guard.
+        """
+        bootstrap = self.mod.decide(self.mod.Ledger(), "cpu", NOW)
+        self.assertTrue(bootstrap.changed)
+        self.assertFalse(bootstrap.cleanup, "one raw sample must never be enough to delete a pod")
+        self.assertIsNone(bootstrap.ledger.cleanup_since)
+
+        # And the same shape with a shorter budget still deletes once the evidence matches it.
+        decided = self.mod.decide(self.gpu, "cpu", NOW, degrade_after=1)
+        self.assertTrue(decided.cleanup, "the debounce argued for this one: one sample IS the budget")
 
     def test_a_seeded_mode_still_needs_its_samples(self):
         """The seam ticket's hand-written objects, or a deleted ledger: adopting `gpu` must not
@@ -638,14 +659,14 @@ class ModePlan(unittest.TestCase):
         write = self.mod.mode_plan(
             objects_for("jellyfin", mode="cpu", current=locked_cpu), self.decision("gpu")
         )
-        self.assertEqual((write.action, write.mode), ("locked", "cpu"))
+        self.assertEqual((write.action, write.form), ("locked", "cpu"))
         self.assertIsNone(write.body, "a locked object is never written")
         self.assertIn("LOCKED", write.detail)
         self.assertIn("mise run gpu-mode -- auto", write.detail)
 
         locked_gpu = mode_object("immich", verdict="gpu", reason="manual")
         write = self.mod.mode_plan(objects_for("immich", mode="gpu", current=locked_gpu), self.decision("cpu"))
-        self.assertEqual((write.action, write.mode), ("locked", "gpu"))
+        self.assertEqual((write.action, write.form), ("locked", "gpu"))
         self.assertIsNone(write.body)
 
     def test_a_locked_object_is_not_converged_even_when_it_drifted(self):
@@ -759,6 +780,9 @@ class StubCluster:
         self.broken = set(broken)
         # Every non-GET that is not the metrics push: the cluster's write traffic.
         self.writes = []
+        # Every request in the order it arrived (reads included, the metrics push excluded): the
+        # run's read-then-act order is a contract (decision 13), and it is only observable here.
+        self.traffic = []
         # The name of every object CREATED, so "the writer created nothing but the mode objects
         # and its ledger" is checkable (a create cannot be narrowed by resourceNames, so the code
         # is the only thing that keeps it honest).
@@ -768,6 +792,7 @@ class StubCluster:
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self):  # noqa: N802 - BaseHTTPRequestHandler's contract
                 path = self.path.split("?", 1)[0]
+                outer.traffic.append(("GET", path))
                 if path in outer.broken:
                     self._send(403, json.dumps({"kind": "Status", "message": "forbidden"}).encode())
                     return
@@ -795,6 +820,7 @@ class StubCluster:
                     self._send(204 if import_ok else 503, b"")
                     return
                 path = self.path.split("?", 1)[0]
+                outer.traffic.append(("POST", path))
                 doc = json.loads(self._body())
                 outer.writes.append(("POST", path))
                 metadata = doc.get("metadata") or {}
@@ -805,6 +831,7 @@ class StubCluster:
 
             def do_PATCH(self):  # noqa: N802 - the merge patches
                 path = self.path.split("?", 1)[0]
+                outer.traffic.append(("PATCH", path))
                 outer.writes.append(("PATCH", path))
                 if path not in outer.objects:
                     self._send(404, json.dumps({"kind": "Status", "code": 404, "reason": "NotFound"}).encode())
@@ -814,6 +841,7 @@ class StubCluster:
 
             def do_DELETE(self):  # noqa: N802 - decision 8
                 path, _, query = self.path.partition("?")
+                outer.traffic.append(("DELETE", path))
                 outer.writes.append(("DELETE", self.path))
                 for namespace, pods in outer.app_pods.items():
                     outer.app_pods[namespace] = [
@@ -1384,6 +1412,53 @@ class CliContract(unittest.TestCase):
         self.assertEqual(proc.returncode, 1, proc.stderr)
         self.assertEqual([write for write in stub.writes if write[0] == "DELETE"], [])
 
+    def test_a_bootstrap_run_moves_the_mode_and_deletes_nothing(self):
+        """No ledger and no mode objects: this run declares cpu from ONE raw sample, so it may
+        create the mode objects and must NOT force-delete anything — however wedged the pods look.
+
+        The declaring-sample deletion (decision 8) needs evidence the debounce collected; a first
+        run has none, and a fresh cluster is the worst possible moment to discover that.
+        """
+        proc, stub = self.run_judge(
+            [node("home-cp-1", ready=False), *CPU_ONLY_NODES],
+            self.failed_canary(),
+            objects=self.default_objects(modes=False),
+            app_pods={"jellyfin": [pod("jellyfin", "jellyfin-main-1", "home-cp-1")]},
+        )
+
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        self.assertEqual(len(stub.mode_writes()), 2, stub.writes)
+        self.assertEqual([write for write in stub.writes if write[0] == "DELETE"], [])
+        self.assertNotIn("gpu_mode_forced_delete{", "\n".join(stub.pushes))
+        self.assertNotIn("FORCED DELETE", proc.stderr)
+
+    def test_every_read_happens_before_the_first_write(self):
+        """Decision 13's read-then-act, asserted on the traffic rather than trusted.
+
+        The force-delete needs each app's pod list, and it is the LAST read a run makes. Gathering
+        it after the ledger and the mode objects have been written would put a 403 there on the far
+        side of a partial write (and, on earlier code, of the deletions themselves) — a blind run
+        that had already moved both apps. Ordering is the contract, so the order is what this test
+        reads: no GET may follow any write.
+        """
+        streak_one = self.mod_ledger(mode="gpu", since=SINCE, samples=2, streak_unusable=1)
+        proc, stub = self.run_judge(
+            [node("home-cp-1", ready=False), *CPU_ONLY_NODES],
+            self.failed_canary(),
+            objects=self.default_objects(state=state_object(**streak_one)),
+            app_pods={"jellyfin": [pod("jellyfin", "jellyfin-main-1", "home-cp-1")]},
+        )
+
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        self.assertTrue([write for write in stub.writes if write[0] == "DELETE"], "this run must delete")
+        # Both app pod lists were read: the deletion is planned from reads, not from a live list
+        # taken mid-write.
+        for app in APPS:
+            self.assertIn(("GET", f"/api/v1/namespaces/{app}/pods"), stub.traffic)
+        methods = [method for method, _ in stub.traffic]
+        first_write = next(index for index, method in enumerate(methods) if method != "GET")
+        self.assertNotIn("GET", methods[first_write:], f"a read followed a write: {stub.traffic}")
+
     def test_a_missing_plural_object_writes_nothing(self):
         """Blindness at the source: without the git-declared forms there is no body to copy, and
         writing an empty one would degrade both apps on evidence nobody has."""
@@ -1427,26 +1502,77 @@ class CliContract(unittest.TestCase):
         self.assertIn("dry run", proc.stderr)
         self.assertIn("jellyfin=created", proc.stdout)
 
-    def test_the_lock_command_sets_and_clears_the_manual_annotation(self):
-        """`mise run gpu-mode -- cpu|gpu|auto` (decision 6). It writes annotations and nothing
-        else: samples=0 records that no sample supports a human's decision."""
+    def test_the_lock_command_moves_the_app_and_not_just_its_label(self):
+        """`mise run gpu-mode -- cpu|gpu|auto` (decision 6) — and it MOVES the apps.
+
+        The lock writes the form's BODY as well as the four annotations. Annotations alone left
+        `values.yaml` on the GPU form while the annotation, `gpu_mode` and GPUModeDegraded all said
+        `cpu`: a mail claiming a form no pod was running. `samples=0` still records that no sample
+        supports a human's decision, and `auto` clears the reason only — the body then follows the
+        verdict on the next run, which is the convergence the release exists for.
+        """
         proc, stub = self.run_judge(
             [GPU_NODE, *CPU_ONLY_NODES], self.healthy_canary(), argv=["cpu"], write=False
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("LOCK", proc.stdout)
-        annotations = stub.object("jellyfin", "jellyfin-gpu-mode")["metadata"]["annotations"]
+        locked = stub.object("jellyfin", "jellyfin-gpu-mode")
+        annotations = locked["metadata"]["annotations"]
         self.assertEqual(
             (annotations["reason"], annotations["verdict"], annotations["samples"]), ("manual", "cpu", "0")
         )
-        self.assertEqual(stub.object("immich", "immich-gpu-mode")["metadata"]["annotations"]["verdict"], "cpu")
-        # No data was touched by the lock: the body only moves when the writer converges.
-        self.assertEqual(stub.object("jellyfin", "jellyfin-gpu-mode")["data"]["values.yaml"], git_forms("jellyfin")["data"]["gpu.yaml"])
+        self.assertEqual(
+            locked["data"]["values.yaml"],
+            git_forms("jellyfin")["data"]["cpu.yaml"],
+            "the lock must write the body it locks, or the gauge describes a form nothing runs",
+        )
+        self.assertEqual(
+            stub.object("immich", "immich-gpu-mode")["data"]["values.yaml"],
+            git_forms("immich")["data"]["cpu.yaml"],
+        )
+
+        # … and the other direction writes the GPU body, not just the word.
+        pinned = self.run_cli(stub, write=False, argv=["gpu"])
+        self.assertEqual(pinned.returncode, 0, pinned.stderr)
+        self.assertEqual(
+            stub.object("immich", "immich-gpu-mode")["data"]["values.yaml"],
+            git_forms("immich")["data"]["gpu.yaml"],
+        )
+        self.assertIn("nvidia.com/gpu", stub.object("immich", "immich-gpu-mode")["data"]["values.yaml"])
 
         released = self.run_cli(stub, write=False, argv=["auto"])
         self.assertEqual(released.returncode, 0, released.stderr)
         self.assertIn("release", released.stdout)
-        self.assertEqual(stub.object("jellyfin", "jellyfin-gpu-mode")["metadata"]["annotations"]["reason"], "auto")
+        released_object = stub.object("jellyfin", "jellyfin-gpu-mode")
+        self.assertEqual(released_object["metadata"]["annotations"]["reason"], "auto")
+        self.assertEqual(
+            released_object["data"]["values.yaml"],
+            git_forms("jellyfin")["data"]["gpu.yaml"],
+            "`auto` releases the lock and nothing else: the next run converges the body",
+        )
+
+    def test_a_lock_whose_forms_cannot_be_read_writes_nothing_at_all(self):
+        """A lock you cannot make true is worse than no lock (decision 6).
+
+        Without the plural object there is no body, so the command must refuse LOUDLY and write
+        neither app: half a lock (one app moved, one not) or a lock whose annotation says cpu over
+        the GPU body are both states that describe something no pod is running.
+        """
+        objects = self.default_objects()
+        objects.pop(configmap_path("immich", "immich-gpu-modes"))
+        proc, stub = self.run_judge(
+            [GPU_NODE, *CPU_ONLY_NODES], self.healthy_canary(), objects=objects, argv=["cpu"], write=False
+        )
+
+        self.assertEqual(proc.returncode, 2, proc.stdout)
+        self.assertIn("immich-gpu-modes", proc.stderr)
+        self.assertIn("NOTHING was written", proc.stderr)
+        self.assertEqual(stub.writes, [], f"a refused lock must write nothing: {stub.writes}")
+        self.assertEqual(
+            stub.object("jellyfin", "jellyfin-gpu-mode")["metadata"]["annotations"]["reason"],
+            "auto",
+            "the other app must not be half-locked",
+        )
 
     def test_the_lock_command_fails_loudly_when_no_object_exists(self):
         """Nothing has written a mode object yet: there is nothing to lock, and pretending
@@ -1475,6 +1601,34 @@ def component_docs(name):
 
 def first_doc(name):
     return next(doc for doc in component_docs(name) if doc)
+
+
+GPU_RESOURCE = "nvidia.com/gpu"
+
+
+def first_yaml(path):
+    """The first document of a repo manifest (house convention: one document, leading `---`)."""
+    with open(path, encoding="utf-8") as fh:
+        return next(doc for doc in yaml.safe_load_all(fh) if doc)
+
+
+def gpu_limit_paths(node, path="") -> list:
+    """Every place in a parsed values tree that declares a `nvidia.com/gpu` key.
+
+    A parsed tree, not the file's text: the HelmReleases mention the resource in prose comments
+    precisely to explain that it must NOT be here, and a text match would fail on its own advice.
+    """
+    hits = []
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if key == GPU_RESOURCE:
+                hits.append(f"{path}.{key}")
+            else:
+                hits.extend(gpu_limit_paths(value, f"{path}.{key}"))
+    elif isinstance(node, list):
+        for index, value in enumerate(node):
+            hits.extend(gpu_limit_paths(value, f"{path}[{index}]"))
+    return hits
 
 
 class Manifests(unittest.TestCase):
@@ -1553,32 +1707,81 @@ class Manifests(unittest.TestCase):
         self.assertEqual(generators[0]["namespace"], NAMESPACE)
         self.assertEqual(generators[0]["files"], ["gpu-mode.py"])
 
-    def test_the_mode_alerts_exist_on_the_route_the_repo_already_has(self):
-        """Decision 12, as YAML: a transition notification (one per edge — a level, which
-        alertmanager turns into fire/resolve), the 30-minute persistence escalation, the lock, the
-        forced deletion and the staleness guard. Nothing here creates a notifier: these are
-        VMRules like every other alert in the repo, delivered by the VMAlertmanager whose config
-        is SOPS-managed in infrastructure/monitoring."""
+    def test_the_alert_surface_is_exactly_three_alertnames(self):
+        """Decision 12, as YAML — and the surface is deliberately small (AGENTS' review D5).
+
+        Two rules here, one in `vmrule.yaml` (GPUModeBlind): the transition, the persistence
+        escalation, and blindness. The transition is a LEVEL per app, so one round trip is TWO
+        firing and TWO resolved mails (alertmanager groups by alertname/namespace/severity) — not
+        one. The two questions the review removed as alertnames are still answered, by the gauges
+        `gpu_mode_manual` and `gpu_mode_forced_delete` and the `FORCED DELETE` log line, which is
+        what `docs/gpu.md`'s runbook reads: both describe something a human just did or knowingly
+        caused, and a mailbox is the slowest way to answer either. A removed alertname coming back
+        has to argue with this test.
+        """
         rules = {rule["alert"]: rule for rule in first_doc("vmrule-mode.yaml")["spec"]["groups"][0]["rules"]}
-        self.assertEqual(
-            set(rules),
-            {
-                "GPUModeDegraded",
-                "GPUModeCPUPersists",
-                "GPUModeManualLock",
-                "GPUModeDeadNodeCleanup",
-                "GPUModeStale",
-            },
-        )
+        self.assertEqual(set(rules), {"GPUModeDegraded", "GPUModeCPUPersists"})
         self.assertEqual(rules["GPUModeDegraded"]["expr"], "gpu_mode == 0")
         self.assertEqual(rules["GPUModeDegraded"]["for"], "2m")
         self.assertEqual(rules["GPUModeCPUPersists"]["expr"], "gpu_mode == 0")
         self.assertEqual(rules["GPUModeCPUPersists"]["for"], "30m")
-        self.assertEqual(rules["GPUModeManualLock"]["expr"], "gpu_mode_manual == 1")
-        self.assertIn("$labels.pod", rules["GPUModeDeadNodeCleanup"]["annotations"]["summary"])
-        self.assertIn("timestamp(gpu_mode)", rules["GPUModeStale"]["expr"])
         for rule in rules.values():
             self.assertIn(rule["labels"]["severity"], ("warning", "critical", "info"))
+
+        blind = {rule["alert"] for rule in first_doc("vmrule.yaml")["spec"]["groups"][0]["rules"]}
+        self.assertEqual(blind, {"GPUModeBlind"}, "blindness is the one rule that reads the verdict")
+
+    def test_no_app_carries_the_gpu_pin_in_inline_values(self):
+        """#287's acceptance criterion, asserted where a regression would enter git (review D4).
+
+        `nvidia.com/gpu` must appear in exactly one place per app: the `gpu.yaml` body of
+        `apps/<app>/gpu-modes.yaml`. Inline `spec.values` merge LAST and cannot be overridden or
+        deleted, so a pin written there would follow the app into the CPU form and silently pin it
+        back to cp-1 — the one failure the whole seam exists to prevent, and one that a schema
+        check cannot see (it is a perfectly valid resource limit).
+        """
+        offenders = []
+        for app in sorted(os.listdir(os.path.join(REPO, "apps"))):
+            path = os.path.join(REPO, "apps", app, "helmrelease.yaml")
+            if not os.path.exists(path):
+                continue
+            inline = (first_yaml(path).get("spec") or {}).get("values")
+            for hit in gpu_limit_paths(inline):
+                offenders.append(f"apps/{app}/helmrelease.yaml spec.values{hit}")
+        self.assertEqual(offenders, [], f"the GPU pin may only live in gpu-modes.yaml: {offenders}")
+
+    def test_every_app_with_a_gpu_form_reads_it_back_through_its_singular_object(self):
+        """The other half of #287's acceptance (review D4): the forms are useless without the ref.
+
+        For every app whose git forms declare an `nvidia.com/gpu` limit: `gpu-modes.yaml` exists
+        as a ConfigMap named `<app>-gpu-modes`, and the HelmRelease carries `spec.valuesFrom` →
+        ConfigMap `<app>-gpu-mode` (SINGULAR) with `valuesKey: values.yaml` and `optional: true`.
+        `optional` is load-bearing rather than defensive (ADR-0035 D2): before the writer has run,
+        absent must mean the CPU form, not a reconcile error. The set is also asserted equal to
+        `APPS`, so a third GPU consumer cannot arrive with forms and no writer row (decision 11).
+        """
+        declared = []
+        for app in sorted(os.listdir(os.path.join(REPO, "apps"))):
+            forms_path = os.path.join(REPO, "apps", app, "gpu-modes.yaml")
+            if not os.path.exists(forms_path):
+                continue
+            forms = first_yaml(forms_path)
+            gpu_form = (forms.get("data") or {}).get("gpu.yaml") or ""
+            if GPU_RESOURCE not in gpu_form:
+                continue
+            declared.append(app)
+            self.assertEqual((forms.get("metadata") or {}).get("name"), f"{app}-gpu-modes")
+            helmrelease = first_yaml(os.path.join(REPO, "apps", app, "helmrelease.yaml"))
+            refs = (helmrelease.get("spec") or {}).get("valuesFrom") or []
+            matching = [ref for ref in refs if ref.get("kind") == "ConfigMap" and ref.get("name") == f"{app}-gpu-mode"]
+            self.assertEqual(len(matching), 1, f"apps/{app}/helmrelease.yaml must read {app}-gpu-mode: {refs}")
+            self.assertEqual(matching[0].get("valuesKey"), "values.yaml")
+            self.assertIs(matching[0].get("optional"), True, "absent must mean the CPU form")
+            self.assertFalse(
+                [ref for ref in refs if ref.get("name") == f"{app}-gpu-modes"],
+                "the plural object is the source of both bodies, never a value source itself",
+            )
+        self.assertEqual(sorted(declared), sorted(APPS), f"a GPU consumer with no writer row: {declared}")
 
     def test_the_alert_route_is_the_existing_one(self):
         """No second notifier, no new webhook: the only delivery path in this repo is vmalert →

@@ -1,7 +1,9 @@
 # On-demand GPU apps: git declares both forms, one runtime writer picks one
 
 Status: **Accepted** (2026-11-17). The record of what #286, #287 and #288 landed (merges
-`5111b41`, `6c00d56`, `336b346`) against the #285 spec. `infrastructure/gpu-mode/` is the
+`5111b41`, `6c00d56`, `336b346`) against the #285 spec, reviewed as one branch before #290 left
+draft — the review's findings are folded in where they belong (D1, D2, D3, D5, D6, D7, D12, D13)
+rather than kept as a second document. `infrastructure/gpu-mode/` is the
 implementation and its program header is the operational detail; this ADR argues the choices and
 names the bounds. It is the repo's **first runtime writer**, which is why most of what follows is
 about what the writer may not do rather than about what it computes. The operator's half is
@@ -71,35 +73,43 @@ one apiserver hiccup must not be able to do that. A blind run publishes `gpu_mod
 NOTHING else — a `gpu_available` or `gpu_mode` written by a run that could not look would be a claim
 about a cluster nobody looked at, indistinguishable from a real one.
 
-**D6 — The manual lock is the one place a human may disagree, and it is loud.** `mise run gpu-mode
--- gpu|cpu` sets `reason=manual` on both objects; `-- auto` clears it. While locked the writer
-reports the disagreement and writes nothing (the ledger keeps tracking reality, so releasing
-converges on the next run without a fresh 10-minute window), and `GPUModeManualLock` repeats every
-12h rather than once — a lock nobody remembers is the failure this alert exists for.
+**D6 — The manual lock is the one place a human may disagree, and it MOVES the apps.** `mise run
+gpu-mode -- gpu|cpu` writes the locked form's BODY into both mode objects along with the four
+annotations (`reason=manual`, `samples=0`); `-- auto` clears the reason and lets the next run
+converge the body. Annotations alone were the review's first behavioural finding (D1 of the #290
+review): the object said `cpu` while `values.yaml` still requested the GPU, so `gpu_mode` and the
+transition mail described a form no pod was running. A lock that cannot be made true is refused —
+an unreadable plural object means exit 2 and nothing written, not half a lock. While locked the
+writer reports the disagreement and writes nothing (the ledger keeps tracking reality, so releasing
+converges on the next run without a fresh 10-minute window), and `gpu_mode_manual` stays 1 for the
+runbook to read.
 
-**D7 — The #175 deadlock, broken once, on the declaring sample only.** A naive `Recreate` deadlocks
-in the freeze shape: the old pod is still `Running` on a node that will never run anything again, it
-holds the RWO PVC, and the CPU form cannot start. So the sample that DECLARES the degrade
-force-deletes (`gracePeriodSeconds=0`) these two apps' pods bound to a node this run saw
-`NotReady` — and only those, because the selection in `stuck_pods()` is the safety property: a pod
-on a `Ready` node is unreachable by construction, not by review. The ledger records
+**D7 — The #175 deadlock, broken once, on a LEDGER-BACKED declaring sample.** A naive `Recreate`
+deadlocks in the freeze shape: the old pod is still `Running` on a node that will never run anything
+again, it holds the RWO PVC, and the CPU form cannot start. So the sample that declares the degrade
+force-deletes (`gracePeriodSeconds=0`) these two apps' pods bound to a node this run saw `NotReady`
+— and only those, because the selection in `stuck_pods()` is the safety property: a pod on a `Ready`
+node is unreachable by construction, not by review. Three guards, and the middle one is a #290
+review finding (D2 of that review): the trigger is the TRANSITION; the declaration must have the
+debounce's evidence behind it (`samples` ≥ the degrade threshold), so a bootstrap run — which
+declares from one raw sample — can never delete a live pod; and the ledger records
 `cleanup_since=<that declaration>` BEFORE the deletion, so a retry, replay or interrupted run cannot
 fire it twice. A deletion that fails is therefore not retried: the acceptance case is "the old pods
-are gone", and firing again at a live pod is the worse error.
+are gone", and firing again at a live pod is the worse error. Every read the run needs — including
+both apps' pod lists — happens before the first write, so the cleanup cannot report blindness after a
+partial write (finding D3 of the same review).
 
 **D8 — The two forms must never overlap.** Both apps mount RWO NFS PVCs, so a mode switch deletes
 before it creates: `strategy: Recreate` on both Deployments. app-template already defaults to it;
 the line is spelled out so a chart default flip cannot quietly turn a mode switch into a
 Multi-Attach deadlock.
 
-**D9 — "Degrade" means something different per app, and we say so instead of smoothing it.** immich
-is a real CPU fallback: `release-cuda` runs on a CPU-only node (ONNX Runtime falls back once,
-`CUDA failure 35` → `CPUExecutionProvider`; `MACHINE_LEARNING_DEVICE` no longer exists in 3.x), so
-the CPU form needs no second image, no second digest, and nothing but the absent limit. Inference
-just gets slower. jellyfin has no runtime software fallback — the encoder is chosen from "was ffmpeg
-compiled with `h264_nvenc`", not from probing `/dev/nvidia` — so its CPU form is DirectPlay only and
-every TRANSCODE attempt hard-fails. We do not touch its NVENC settings and we do not pretend to
-transcode (decision 9 of #285).
+**D9 — "Degrade" means a different thing per app, and the difference is not smoothed over.** What
+each form actually does is glossary work — [`CONTEXT.md`](../../CONTEXT.md) "CPU Form" says it once,
+and [`docs/gpu.md`](../gpu.md) gives the operator's consequences (immich's startup-probe budget,
+jellyfin's untouched NVENC settings). The decision recorded here is only that it is accepted, not
+repaired: the per-form override is not a place to teach jellyfin to transcode, and the world does not
+turn the mode into "degraded, mostly".
 
 **D10 — The pivot row depends on `gpu-operator` only, never on the app Kustomizations.** A GPU app
 cannot be healthy without cp-1, so `deps:` on `jellyfin`/`immich` would make the writer wait for the
@@ -113,7 +123,47 @@ no ready condition, and a broken judge must never gate the chain.
 DECLARED mode rests on (2 for a degrade, the failback streak for a return, 1 for a first run, 0 when
 the mode was adopted from what a human had already written). A counter that ticked every minute would
 make every run a write and destroy the idempotency the contract tests pin: in both steady states the
-canonical ledger is all-zero streaks, so a quiet cluster produces zero writes.
+canonical ledger is all-zero streaks, so a quiet cluster produces zero writes. `samples` is also a
+TRIGGER, not only a record: the force-delete requires it to clear the degrade threshold (D7), which
+is how "one bootstrap sample" and "a declaration the debounce argued for" stay distinguishable
+without another field.
+
+**D12 — The alert surface is THREE alertnames, and "one notification per transition" is really two
+mails per app.** `gpu_mode` is a level per app, so `GPUModeDegraded` fires on the degrade edge and
+resolves on the return; because the route groups by `alertname, namespace, severity`, one round trip
+is **two firing and two resolved mails**, not one. `GPUModeCPUPersists` (30 min) is the second
+question the spec asked for — "this happened" versus "it is still true". `GPUModeBlind` (in
+`vmrule.yaml`) is the third, and it is the judge's own blindness, not the device's.
+
+The rest of the questions the write path raised in #288 are answered WITHOUT a mail, and that is a
+deliberate shrink of the surface (decision of the #290 review, D5), recorded here because two of them
+depart from the spec's letter:
+
+- **The manual lock** (spec decision 6 says "only alerts that the mode is locked") is the gauge
+  `gpu_mode_manual` plus the `LOCK`/`release` line the command itself prints. Whoever holds a lock
+  set it at a keyboard and has the release command on the same terminal; the runbook's one query is
+  the durable form, and a repeated mail 12h later reaches the same person more slowly.
+- **The force-delete** (spec decision 8 says "logged and notified") is the gauge
+  `gpu_mode_forced_delete` plus a greppable `FORCED DELETE <ns>/pod/<name> on NotReady node <node>`
+  log line. It happens on the run that already mailed `GPUModeDegraded`; a second mail per pod would
+  be one incident counted twice.
+- **A writer that stopped publishing** is not alerted at all. A suspended or crash-looping CronJob
+  pushes nothing, so no rule over a pushed series can see it — and `flux suspend` is a state the
+  first-deploy procedure (below) creates on purpose. It is visible as a Flux-managed object in
+  trouble (`kubectl -n gpu-mode get cronjob,jobs`), which is where an operator looks when an expected
+  mail does not arrive. A `timestamp(gpu_mode)` staleness rule existed in #288 and was removed with
+  the rest of the surface.
+
+**D13 — The debounce ledger is its own object, not annotations on the mode object.** A deliberate
+deviation from decision 4 of #285, which puts "state ... in annotations" on `<app>-gpu-mode`. Two
+reasons, both structural: those annotations are the mode AS THE APPS understand it and a human is
+explicitly allowed to hand-edit them (D6), so a ledger living there would be reset by the very thing
+it must survive; and with two apps there would be two copies that have to agree. The cost is one more
+runtime object (`gpu-mode-state`, `data["state.json"]`) and one more `get`/`patch`/`create` on
+`configmaps` in the component's own namespace — which is the smallest durable state Kubernetes
+offers, is apiserver-replicated, and is readable by a human in one `jsonpath`. Losing it is safe by
+construction (a missing or unparsable ledger is re-seeded from the modes the apps are running), which
+is also why it needs no PVC.
 
 ## Considered options
 
@@ -191,6 +241,16 @@ This is also the retirement condition (below).
     SAMPLE, not the effective mode: a cluster locked to `cpu` with a perfectly good GPU still exits
     1, and a degraded cluster fails this Job every minute on purpose (that is why
     `failedJobsHistoryLimit` is 2, not 20).
+11. **Making the manual lock write annotations only** (D6). That was the shipped bug: the object said
+    `cpu`, `values.yaml` still requested the GPU, and both the gauge and the transition mail described
+    a form no pod was running. If a lock cannot write the body (an unreadable plural object), it must
+    refuse instead — half a lock is worse than none.
+12. **Letting the force-delete fire on a bootstrap declaration** (D7). A first run (or a deleted
+    ledger) declares from one raw sample; deleting live pods on that turns a fresh cluster into an
+    outage. The evidence bound (`samples` ≥ the degrade threshold) is the guard, and it is a test.
+13. **Reading a gauge as an alert.** The lock and the force-delete are `gpu_mode_manual` and
+    `gpu_mode_forced_delete` (D12); nothing mails for them. Removing the alertnames was a decision,
+    not a regression, and adding them back means arguing with the contract test that pins the three.
 
 ## Bounds on the writer, in one place
 
@@ -206,16 +266,61 @@ operators). RBAC is the same list read back: three `List` reads (nodes, the cana
 `create` Kubernetes cannot narrow, and `pods list/delete` in `jellyfin` and `immich` only. A contract
 test asserts that surface verb by verb, so widening it is a decision somebody makes on purpose.
 
+**The second registry, accepted.** `APPS` in `gpu-mode.py` is a hand-wired tuple (decision 11), and
+it is now the SECOND place a GPU app is listed — the App Registry row is the first. That is accepted
+rather than abstracted, because two consumers is exactly the count at which an abstraction is still a
+guess, and the tuple buys something a registry field would not: RBAC is generated from the same list
+by hand and asserted equal to it by contract tests (`RbacSurface`, and the test that walks
+`apps/*/gpu-modes.yaml` for a GPU limit), and so is the ADR-level agreement between the tuple and the
+forms. A third
+GPU consumer is the trigger to fold this into the App Registry (decision 11's own retirement
+condition), not a backlog item.
+
+## How it lands: one merge, staged with Flux
+
+The spec staged the work as three merges (objects write-only → a hand-written mode-switch test → open
+the write path). Four tickets landing at once cannot reproduce that, so the staging lever moved to
+the cluster: `flux suspend kustomization gpu-mode` as the merge lands (the pivot row creates that
+Kustomization, so it cannot be suspended beforehand unless an earlier attempt left it there), which
+keeps the component's objects off the cluster; let the app-side `valuesFrom`/`Recreate` changes
+reconcile — both apps are on the CPU form then, so nothing rolls — then run `mise run gpu-mode --
+--write` by hand a few times and watch the ledger, the log and the mails, then `flux resume`. A
+suspend that loses the race to the first reconcile lets one run happen (and a healthy cluster's run
+writes the GPU form), which is why the procedure says to confirm `Suspended True` before going on. A suspended Kustomization publishes NOTHING,
+so the two apps stay on the CPU form for the whole window (the ref is `optional: true`); that window
+is exactly what the manual runs are for. The procedure, with the commands, is
+[`docs/gpu.md`](../gpu.md) "First deploy".
+
+## If `gpu-mode.py` has to be split
+
+It is ~1550 lines in one file, and that is deliberate while it is one component: the CronJob mounts
+one ConfigMap generated from one script, and every seam is already marked in the source by a `──`
+banner. The seam to cut along is the one the banners draw:
+
+- **pure judgement** — `node_view`/`canary_result`/`judge` (the verdict), `decide`/`Ledger` (the
+  debounce), `stated_verdict`/`mode_plan` (what to write, as a function of the objects read),
+  `stuck_pods`/`cleanup_plan` (what may be deleted), `render_metrics` (the published text). No HTTP,
+  no clock, no environment; every contract test in `scripts/tests/test_gpu_mode.py` is a test of this
+  half.
+- **transports** — `ApiTransport`/`KubectlTransport`, `open_cluster`, `get_or_none`, the path
+  builders, and `main`'s read-then-write orchestration.
+
+The cut is worth making when the pure half has a second caller (a controller, a CLI, a webhook) or
+when the transports need their own tests; it is not worth making because the file is long. Whoever
+does it keeps the rule the file already states: the judgement must not be able to move when a
+transport is rewritten.
+
 ## Covered but not exercised
 
 Said plainly, because the difference matters on the day it is needed:
 
-- **The offline pass proves the judgement, not the cluster.** 94 contract tests pin the four
-  conjuncts on recorded node/canary shapes, the debounce as arithmetic, the write protocol, the lock,
-  the force-delete once, and that a blind run writes nothing. What no offline test can show: that
-  helm-controller really rolls the release off a `values.yaml` change (fact 3 is a source reading),
-  that exactly one firing and one resolved mail per app reaches a mailbox, that a real 403 produces
-  the blind path, and that the force-delete fires at a pod that is actually wedged.
+- **The offline pass proves the judgement, not the cluster.** 100 contract tests pin the four
+  conjuncts on recorded node/canary shapes, the debounce as arithmetic, the write protocol, the lock
+  (including that it writes the BODY), the force-delete once and never on a bootstrap sample, that
+  every read precedes the first write, and that a blind run writes nothing. What no offline test can
+  show: that helm-controller really rolls the release off a `values.yaml` change (fact 3 is a source
+  reading), that two firing and two resolved mails per round trip reach a mailbox (D12), that a real
+  403 produces the blind path, and that the force-delete fires at a pod that is actually wedged.
 - **The "device plugin alive, device gone" branch is covered by the canary and has never been
   drilled.** What the canary covers is the judgement: `allocatable` 4 with no proving kernel is a
   `cpu` verdict, and the drill in [`docs/gpu.md`](../gpu.md) can produce that state on purpose by
@@ -248,7 +353,7 @@ other mechanism is removed.
 - The repo now has a runtime writer, and a place to read what it wrote: `gpu-mode-state` for the
   debounce, the four annotations for the mode, and `gpu_mode`/`gpu_mode_manual`/`gpu_mode_blind` for
   the level each alert fires on. Any future runtime writer should be held to the bounds above.
-- Two accepted-but-visible costs, recorded so they are not mistaken for bugs: three alertnames can
-  mail for one incident (the transition, the 30-minute persistence and the manual lock are three
-  questions, not one — [`docs/gpu.md`](../gpu.md) says how to quieten it), and the judge's exit code
-  follows the sample rather than the effective mode (trap 10).
+- Two accepted-but-visible costs, recorded so they are not mistaken for bugs: two alertnames can
+  mail for one incident (the transition and the 30-minute persistence are two questions, not one, and
+  the transition is per app — [`docs/gpu.md`](../gpu.md) says how to quieten it), and the judge's
+  exit code follows the sample rather than the effective mode (trap 10).

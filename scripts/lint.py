@@ -455,6 +455,12 @@ for name in reg_apps:
             )
 
 # ------------------------------------------------------------ 4. deps matrix
+# The text match below is deliberately loose (the HelmReleases mention the resource in prose to
+# explain why it is NOT in inline `spec.values`): all this rule needs is "this app uses the GPU".
+# The two facts that text cannot see — no `nvidia.com/gpu` anywhere under `spec.values`, and every
+# app whose forms declare one reading its form back through `spec.valuesFrom` on the SINGULAR
+# `<app>-gpu-mode` — live in the gpu-mode contract suite (scripts/tests/test_gpu_mode.py, class
+# Manifests), where the app YAML is parsed rather than grepped. Same gate, nearest owner.
 for name, d in APPS.items():
     has_route = os.path.exists(os.path.join(d, "httproute.yaml"))
     if has_route and "edge" not in deps_of(name):

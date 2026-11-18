@@ -80,10 +80,11 @@ THE WRITE PROTOCOL (decision 4). For each app in APPS:
     2 for a degrade, the failback streak for a return, 1 for a first run, 0 when a mode was
     ADOPTED from what a human already wrote — and it is deliberately NOT a counter that ticks
     every run: an annotation that changed every minute would make every run a write.)
-  - CPU FORM IS PRESENT-BUT-EMPTY. `data["values.yaml"] = ""` — the comments in
-    apps/*/gpu-modes.yaml promise exactly that: an empty body parses to no values, so the
-    override adds nothing and `nvidia.com/gpu` is simply absent (fact 3 of #285 is why it can
-    only ever live in the override: inline `spec.values` merge last and cannot be deleted).
+  - CPU FORM IS PRESENT-BUT-EMPTY. `data["values.yaml"] = ""` — an empty body parses to no
+    values, so the override adds nothing and `nvidia.com/gpu` is simply absent (fact 3 of #285 is
+    why it can only ever live in the override: inline `spec.values` merge last and cannot be
+    deleted). The empty key is written rather than omitted so the mode stays legible in-cluster;
+    a contract test pins both forms.
   - IDEMPOTENT. No write when the body and the four annotations already agree. A single odd
     sample changes nothing at all, and a second run of an established mode writes nothing.
   - DRIFT IS CONVERGED, LOUDLY. If the object's body or annotations disagree with the mode
@@ -92,30 +93,43 @@ THE WRITE PROTOCOL (decision 4). For each app in APPS:
     NOT set `reason=manual` did not lock anything, so the controller's job is to make the
     cluster agree with the verdict again.
   - THE PLURAL OBJECT IS NEVER WRITTEN. One writer, one object per app; a manifest for the
-    singular object must never exist in git either (the app dirs are plain Flux build roots —
-    a declaration would give the object a second writer and let Flux prune the CronJob's copy;
-    apps/*/gpu-modes.yaml says the same at the source).
+    singular object must never exist in git either — the app dirs are plain Flux build roots, so a
+    declaration there WOULD be applied, and it would give the object a second writer and let Flux
+    prune the CronJob's copy (CONTEXT.md "Runtime Mode Object"; a contract test asserts none
+    exists).
 
 THE MANUAL LOCK (decision 6) — the one place a human may legitimately disagree.
-`mise run gpu-mode -- gpu|cpu|auto` sets `reason=manual` (with `verdict`/`since`/`samples` from
-the human, `samples=0` because no sample supports it) on both mode objects, or clears it back to
-`auto`. While an app carries `reason=manual` the writer does NOT write that object in either
-direction — it reports the disagreement on stderr, keeps `gpu_mode_manual{app}` at 1 (which
-VMRule GPUModeManualLock turns into a repeating notification) and keeps the ledger tracking
-reality, so releasing the lock converges on the next run. The lock is visible in-cluster three
-ways: the annotation, the gauge, and the alert.
+`mise run gpu-mode -- gpu|cpu|auto` MOVES the apps, it does not relabel them: `gpu`/`cpu` write
+the form's body into `data["values.yaml"]` AND the four annotations (`verdict`,
+`reason=manual`, `since`, `samples=0` because no sample supports a human's decision) on both mode
+objects; `auto` clears `reason` alone and lets the next run converge the body by itself (the
+annotations are the controller's again the moment the lock is gone). A lock that cannot be made
+true is REFUSED rather than half-applied: if a plural `<app>-gpu-modes` cannot be read, the
+command exits 2 having written nothing. A label saying `cpu` over a body that still requests the
+GPU would leave the gauge, the annotation and GPUModeDegraded describing the form the app is not
+running — worse than no lock at all. While an app carries `reason=manual` the writer does NOT
+write that object in either direction — it reports the disagreement on stderr, keeps
+`gpu_mode_manual{app}` at 1, and keeps the ledger tracking reality, so releasing the lock
+converges on the next run. The lock is visible in-cluster three ways: the annotation, the gauge,
+and the runbook that reads it (`docs/gpu.md`).
 
 DEAD-NODE CLEANUP (decision 8). The #175 shape deadlocks a naive `Recreate`: the old pod is
 still `Running` (or stuck `Terminating`) on a node that will never come back, and the new form
 cannot start until it is gone. So on the sample that DECLARES the degrade — and only then —
 pods of these two apps sitting on a `NotReady` node are force-deleted
-(`DELETE ...?gracePeriodSeconds=0`, i.e. `kubectl delete --force --grace-period=0`), logged and
-notified. Two guards, both deliberate:
+(`DELETE ...?gracePeriodSeconds=0`, i.e. `kubectl delete --force --grace-period=0`), logged under
+the greppable marker `FORCED DELETE` and published as `gpu_mode_forced_delete`. Three guards, all
+deliberate:
   - the trigger is the TRANSITION (`decision.cleanup` is true only on the declaring sample);
+  - the declaration must be LEDGER-BACKED — evidence ≥ the degrade threshold. A bootstrap run (no
+    ledger, no mode object to adopt) declares from one raw sample, and force-deleting a live pod
+    on that is the one outcome this component must never produce;
   - the ledger records `cleanup_since=<the declaration>` BEFORE the deletion, so a run that is
     retried, replayed or interrupted cannot fire it a second time. A deletion that fails is
     therefore not retried automatically: the acceptance case is "the old pods are gone", and
     firing twice at a live pod is the worse error.
+No alert fires for the deletion (decision 12's surface is three alertnames, see below): the
+series and the log line are the report, which is what the runbook reads.
 NO OTHER POD CAN BE DELETED. The code only ever deletes pods whose `spec.nodeName` is in THIS
 run's `Ready=False` set, and only in the two app namespaces — which is also all RBAC grants
 (pods list/delete in `jellyfin` and `immich`, nothing anywhere else).
@@ -126,10 +140,15 @@ VMAlertmanager mails hello@example.com (infrastructure/monitoring/). There is no
 and no webhook. ONE NOTIFICATION PER TRANSITION is enforced by alertmanager itself rather than
 by this script: `gpu_mode{app}` is a LEVEL (1 = GPU form, 0 = CPU form), so the rule
 `gpu_mode == 0` starts firing on the degenerate edge and RESOLVES (send_resolved) on the return;
-one edge, one firing mail, one resolved mail, and no repeat until `repeat_interval: 12h`. The
-30-minute persistence alert and the lock/blind/stale alerts are separate `alertname`s on the
-same route. A cleverer "push an event, let the pipeline dedup it" design would have had to
-reinvent that state machine; a level that follows the debounced mode IS the transition.
+no repeat until `repeat_interval: 12h`. The series is PER APP, so one round trip is TWO firing
+mails and TWO resolved ones (the route groups by alertname, namespace, severity) — not one.
+The whole surface is three alertnames: GPUModeDegraded and GPUModeCPUPersists
+(vmrule-mode.yaml) and GPUModeBlind (vmrule.yaml). The lock and the force-delete are GAUGES
+(`gpu_mode_manual`, `gpu_mode_forced_delete`) plus a log line, read by `docs/gpu.md`'s runbook
+rather than mailed: both are things a human just did or deliberately caused, and both are
+answered faster by one query than by a mailbox. A cleverer "push an event, let the pipeline dedup
+it" design would have had to reinvent that state machine; a level that follows the debounced mode
+IS the transition.
 
 EXIT CODES — the audit family's contract (scripts/audit_common.py), unchanged from #286 and
 about the SAMPLE not the mode:
@@ -140,9 +159,11 @@ about the SAMPLE not the mode:
      pushes the blind gauge alone, so a blind run can never read as a mode flip.
 
 BLIND IS "DO NOTHING" (decision 13), and the whole run is read-then-act: every read this
-component needs (nodes, canary, ledger, both objects of both apps) happens BEFORE the first
-write, and any failure aborts the run with the blind gauge. A degrade restarts a service; one
-apiserver hiccup must not be able to do that.
+component needs — the nodes, the canary's Jobs and pods, the ledger, both objects of both apps,
+and (when this run would delete) both apps' pod lists — happens BEFORE the first write, and any
+failure aborts the run with the blind gauge. That ordering is the point: a 403 on the last read
+must not arrive after a partial write, let alone after a deletion. A degrade restarts a service;
+one apiserver hiccup must not be able to do that.
 
 WHAT THIS STILL DOES NOT DO: write the plural `<app>-gpu-modes` (git owns it); touch any object
 outside `gpu-mode`, `jellyfin`, `immich`; delete any pod on a Ready node; or keep any state
@@ -156,8 +177,8 @@ RUN IT:
     be a second writer for an object a CronJob owns (concurrencyPolicy: Forbid protects the
     pod, not two of them). `--write` is the CronJob's flag; add it locally only to exercise the
     writer on purpose.
-      mise run gpu-mode -- cpu     # lock both apps on the CPU form (reason=manual)
-      mise run gpu-mode -- auto    # release the lock; the next run converges
+      mise run gpu-mode -- cpu     # lock both apps on the CPU form: body + reason=manual
+      mise run gpu-mode -- auto    # release the lock; the next run converges the body
   in-cluster: CronJob every minute, `--once --write`, pushes to the VMSingle import endpoint.
 
 STDLIB ONLY, deliberately (the egress-canary and freeze-watchdog precedent): a judge that needs
@@ -382,16 +403,22 @@ def _nothing_finished_detail(jobs: list, pod_phases: dict) -> str:
 
 @dataclass(frozen=True)
 class Verdict:
-    """`gpu` or `cpu`, with the reason and (when a node claims the resource) whose claim it is."""
+    """Which FORM this sample implies (`gpu` or `cpu`), why, and whose claim it rests on.
 
-    mode: str
+    `form`, never `mode`: the verdict is a sentence about one sample, while the mode is the
+    debounced state that gets written (see `Decision`) — and a locked mode may hold the form the
+    verdict disagrees with, which is exactly why the words are kept apart (CONTEXT.md,
+    "Availability Verdict" / "Runtime Mode Object").
+    """
+
+    form: str
     reason: str
     node: str | None
     allocatable: int | None
 
 
 def judge(nodes: list, canary: CanaryResult) -> Verdict:
-    """Decision 1: the four conjuncts, AND-ed.
+    """Decision 1: the four conjuncts, AND-ed, into the FORM the sample implies.
 
     A candidate node is the first three; the canary is the fourth. When a node claims the
     resource but the canary has not proved it, the verdict is `cpu` — the resource is reported
@@ -517,13 +544,16 @@ class Decision:
 
 def decide(
     ledger: Ledger,
-    raw_mode: str,
+    implied_form: str,
     now: float,
     *,
     degrade_after: int = DEGRADE_AFTER_SAMPLES,
     failback_seconds: float = FAILBACK_SECONDS,
 ) -> Decision:
-    """Decision 2, in one function: samples in, mode out, and the ledger for the next run.
+    """Decision 2, in one function: one sample in, the mode out, and the ledger for the next run.
+
+    `implied_form` is the verdict's answer for THIS sample (`Verdict.form`); what comes out is a
+    MODE, which is a state with evidence behind it rather than a reading of the last sample.
 
     The two budgets:
       - gpu → cpu after `degrade_after` consecutive samples without a usable GPU;
@@ -537,7 +567,7 @@ def decide(
     change from run to run and nothing is written. Only a transient window (evidence building
     towards a flip) carries a non-canonical ledger.
     """
-    usable = raw_mode == "gpu"
+    usable = implied_form == "gpu"
     if usable:
         streak_usable = ledger.streak_usable + 1 if ledger.usable_since else 1
         usable_since = ledger.usable_since or now
@@ -556,8 +586,8 @@ def decide(
         # First run with nothing to adopt: there is no established state to protect, and
         # "absent" already means the CPU form to both HelmReleases (optional: true). Declaring
         # what this sample saw is the only honest answer.
-        mode, since, samples, changed = raw_mode, iso(now), 1, True
-        note = f"first run: declaring {raw_mode} from this sample (nothing to adopt)"
+        mode, since, samples, changed = implied_form, iso(now), 1, True
+        note = f"first run: declaring {implied_form} from this sample (nothing to adopt)"
     elif mode == "gpu" and not usable:
         if streak_unusable >= degrade_after:
             mode, since, samples, changed = "cpu", iso(now), streak_unusable, True
@@ -580,7 +610,11 @@ def decide(
         # Canonical: nothing pending in either direction.
         streak_usable, usable_since, streak_unusable = 0, 0.0, 0
 
-    cleanup = changed and mode == "cpu" and ledger.cleanup_since != since
+    # Decision 8's trigger, and it is narrower than "the mode became cpu": the declaration must be
+    # LEDGER-BACKED, i.e. rest on at least the degrade threshold's worth of samples. A bootstrap
+    # declaration ("nothing to adopt, declare what this sample saw") has one raw sample behind it,
+    # and force-deleting a pod on that would turn a first run into an outage.
+    cleanup = changed and mode == "cpu" and samples >= degrade_after and ledger.cleanup_since != since
     return Decision(
         mode=mode,
         since=since,
@@ -616,16 +650,17 @@ class AppObjects:
 class ModeWrite:
     """What the writer will do to one app's mode object, and the sentence that says it.
 
-    `mode` is the form the app is on AFTER this run — which is what `gpu_mode{app}` publishes
-    and what the transition alert fires on, so it has to be the object's verdict and not the
-    controller's opinion (a manual lock exists precisely to disagree with it).
+    `form` is the form the app is on AFTER this run — what `gpu_mode{app}` publishes and what the
+    transition alert fires on — so it has to be the object's own verdict and not the controller's
+    opinion (a manual lock exists precisely to disagree with it). Not `mode`: this is one app's
+    FORM (CONTEXT.md), while `Decision.mode` is the debounced state the run declared.
     """
 
     target: AppTarget
     action: str  # created | updated | converged | unchanged | locked
     body: dict | None
     detail: str
-    mode: str
+    form: str
 
     @property
     def writes(self) -> bool:
@@ -644,10 +679,10 @@ def _data(doc: dict | None) -> dict:
     return dict((doc or {}).get("data") or {})
 
 
-def _infer_mode(doc: dict, forms: dict | None) -> str | None:
-    """Which form an object is carrying, from its body — for an object with no annotations.
+def _infer_form(doc: dict, forms: dict | None) -> str | None:
+    """Which FORM an object is carrying, from its body — for an object with no annotations.
 
-    The seam ticket's hand-written ConfigMaps (#287) are exactly that shape, and a mode is
+    The seam ticket's hand-written ConfigMaps (#287) are exactly that shape, and a form is
     something the apps are ALREADY running: inferring it is what makes the first run converge
     instead of restarting both services on a guess. Unknown body → None (no opinion).
     """
@@ -655,16 +690,16 @@ def _infer_mode(doc: dict, forms: dict | None) -> str | None:
     if body is None or forms is None:
         return None
     data = _data(forms)
-    for mode in ("gpu", "cpu"):
-        if body == data.get(f"{mode}.yaml"):
-            return mode
+    for form in ("gpu", "cpu"):
+        if body == data.get(f"{form}.yaml"):
+            return form
     return None
 
 
-def stated_mode(objs: AppObjects) -> tuple[str | None, str | None, int]:
+def stated_verdict(objs: AppObjects) -> tuple[str | None, str | None, int]:
     """`(verdict, since, samples)` as an app's mode object declares them, or (None, ..).
 
-    The annotation wins; the body is the fallback (see _infer_mode). `since` falls back to the
+    The annotation wins; the body is the fallback (see _infer_form). `since` falls back to the
     object's own creationTimestamp so that adopting a hand-written object produces a STABLE
     annotation rather than one that changes on the next run.
     """
@@ -672,15 +707,15 @@ def stated_mode(objs: AppObjects) -> tuple[str | None, str | None, int]:
     if current is None:
         return None, None, 0
     annotations = _annotations(current)
-    mode = annotations.get(ANNOTATION_VERDICT)
-    if mode not in ("gpu", "cpu"):
-        mode = _infer_mode(current, objs.forms)
+    verdict = annotations.get(ANNOTATION_VERDICT)
+    if verdict not in ("gpu", "cpu"):
+        verdict = _infer_form(current, objs.forms)
     since = annotations.get(ANNOTATION_SINCE) or (current.get("metadata") or {}).get("creationTimestamp")
     try:
         samples = int(annotations.get(ANNOTATION_SAMPLES, "0"))
     except (TypeError, ValueError):
         samples = 0
-    return mode, since, samples
+    return verdict, since, samples
 
 
 def seed_ledger(objects: list, now: float) -> Ledger:
@@ -695,8 +730,8 @@ def seed_ledger(objects: list, now: float) -> Ledger:
     one that cannot leave a pod pinned to a node that may be gone — and the run's drift line names
     the object that had to move ("verdict gpu → cpu"), so the pair cannot disagree silently.
     """
-    stated = [stated_mode(objs) for objs in objects]
-    known = [(mode, since, samples) for mode, since, samples in stated if mode]
+    stated = [stated_verdict(objs) for objs in objects]
+    known = [(verdict, since, samples) for verdict, since, samples in stated if verdict]
     if not known:
         return Ledger()
     mode = "gpu" if all(entry[0] == "gpu" for entry in known) else "cpu"
@@ -754,12 +789,12 @@ def mode_plan(objs: AppObjects, decision: Decision) -> ModeWrite:
     if annotations.get(ANNOTATION_REASON) == MANUAL:
         locked = annotations.get(ANNOTATION_VERDICT)
         if locked not in ("gpu", "cpu"):
-            locked = _infer_mode(current, objs.forms) or "cpu"
+            locked = _infer_form(current, objs.forms) or "cpu"
         return ModeWrite(
             target,
             "locked",
             None,
-            f"{where}: LOCKED — reason=manual, verdict={locked}; NOT writing (this run's verdict is "
+            f"{where}: LOCKED — reason=manual, verdict={locked}; NOT writing (this run declared the mode "
             f"{decision.mode}). Release with `mise run gpu-mode -- auto`",
             locked,
         )
@@ -777,7 +812,7 @@ def mode_plan(objs: AppObjects, decision: Decision) -> ModeWrite:
         # Name what was there, not just what is wrong with it: "verdict gpu → cpu" is the
         # sentence that tells a human whether a hand edit, a deleted ledger or a half-applied
         # change is what they are looking at.
-        previous = annotations.get(ANNOTATION_VERDICT) or _infer_mode(current, objs.forms) or "unknown"
+        previous = annotations.get(ANNOTATION_VERDICT) or _infer_form(current, objs.forms) or "unknown"
         detail = (
             f"{where}: DRIFT — hand-edited without a manual lock (verdict {previous} → "
             f"{decision.mode}; annotations differ on {', '.join(differing) or 'nothing'}"
@@ -1136,7 +1171,11 @@ def write_state(cluster, ledger: Ledger, current: dict | None) -> bool:
 
 
 def apply_mode_write(cluster, write: ModeWrite) -> None:
-    """Send one planned write. The ONLY place a mode object is written (one writer, one path)."""
+    """Send one planned write: the only place a RUN writes a mode object (one writer, one path).
+
+    `set_lock` is the other writer and it is a human's (`mise run gpu-mode -- gpu|cpu`), which is
+    the single exception decision 6 argues for; it writes the same object, the same two fields.
+    """
     if not write.writes:
         return
     path = configmap_path(write.target.namespace, write.target.mode_object)
@@ -1146,33 +1185,66 @@ def apply_mode_write(cluster, write: ModeWrite) -> None:
         cluster.merge_patch(path, write.body)
 
 
-def cleanup_dead_node(cluster, nodes: list, objects: list, decision: Decision, log) -> list:
-    """Decision 8: force-delete these two apps' pods wedged on a NotReady node.
+@dataclass(frozen=True)
+class CleanupTarget:
+    """One pod decision 8 may delete: the app it belongs to, the pod, and the dead node it sits on."""
 
-    Called only from a run whose `decision.cleanup` is true — which the ledger has already
-    recorded, so a retry cannot repeat it. Returns the `{app, pod, node}` records the log and
-    the gauges report; an empty list on every other run.
+    app: str
+    namespace: str
+    pod: str
+    node: str
+
+
+def cleanup_plan(decision: Decision, objects: list, unready: set, pods_by_namespace: dict) -> list:
+    """Decision 8's deletions, as pure selection over pods a PREVIOUS read already fetched.
+
+    Empty unless this run declared the degrade (`decision.cleanup`), and then only what
+    `stuck_pods` selects — the safety property lives there, not here. Keeping this pure is what
+    lets `main()` read every pod list BEFORE it writes anything: the plan is arithmetic over
+    data already in hand, so no read can hide behind a write.
     """
-    unready = unready_nodes(nodes)
-    if not unready:
+    if not decision.cleanup:
+        return []
+    targets = []
+    for objs in objects:
+        target = objs.target
+        for name, node in stuck_pods(pods_by_namespace.get(target.namespace) or [], unready):
+            targets.append(CleanupTarget(app=target.app, namespace=target.namespace, pod=name, node=node))
+    return targets
+
+
+def read_stuck_pods(cluster, objects: list) -> dict:
+    """Both apps' pod lists, by namespace — a READ, and the reason it is its own function.
+
+    Decision 8 needs to know which pod is wedged BEFORE anything is written (decision 13's
+    read-then-act: a 403 here must not arrive after the ledger and the modes have moved).
+    """
+    return {objs.target.namespace: items(cluster.get(pods_path(objs.target.namespace))) for objs in objects}
+
+
+def delete_pods(cluster, targets: list, log) -> list:
+    """Decision 8's act: force-delete exactly the planned targets, loudly, and return them.
+
+    The log line is the report now (`gpu_mode_forced_delete` is the same event as a series; no
+    alert fires for it — decision 12's surface is three alertnames, see vmrule-mode.yaml), so it
+    carries a marker worth grepping: `FORCED DELETE`, the app, the pod and the dead node.
+    """
+    if not targets:
+        log(f"{PROGRAM}: nothing to force-delete — no pod of these apps is stuck on a NotReady node")
         return []
     log(
-        f"{PROGRAM}: DECLARING cpu — force-deleting pods of {len(objects)} app(s) stuck on NotReady "
-        f"node(s) {', '.join(sorted(unready))} (decision 8: a Recreate deadlocks on them)"
+        f"{PROGRAM}: DECLARED cpu — force-deleting {len(targets)} pod(s) of {len({t.app for t in targets})} "
+        f"app(s) stuck on NotReady node(s) {', '.join(sorted({t.node for t in targets}))} "
+        f"(decision 8: a Recreate deadlocks on them; grep 'FORCED DELETE' for each)"
     )
-    deleted = []
-    for objs in objects:
-        pods = items(cluster.get(pods_path(objs.target.namespace)))
-        for name, node in stuck_pods(pods, unready):
-            cluster.force_delete(pod_path(objs.target.namespace, name))
-            deleted.append({"app": objs.target.app, "pod": name, "node": node})
-            log(
-                f"{PROGRAM}: FORCED DELETE {objs.target.namespace}/pod/{name} on NotReady node {node} "
-                f"(app {objs.target.app}, mode cpu)"
-            )
-    if not deleted:
-        log(f"{PROGRAM}: no pod of these apps is stuck on a NotReady node — nothing to force-delete")
-    return deleted
+    for target in targets:
+        cluster.force_delete(pod_path(target.namespace, target.pod))
+        log(
+            f"{PROGRAM}: FORCED DELETE {target.namespace}/pod/{target.pod} on NotReady node {target.node} "
+            f"(app {target.app}, cpu form): gracePeriodSeconds=0, once per declaration — "
+            f"gpu_mode_forced_delete{{app=\"{target.app}\",node=\"{target.node}\",pod=\"{target.pod}\"}}=1"
+        )
+    return targets
 
 
 # ── Metrics rendering (Prometheus text, VMSingle import) ─────────────────
@@ -1184,7 +1256,7 @@ def render_metrics(
     nodes=(),
     canary: CanaryResult | None = None,
     verdict: Verdict | None = None,
-    apps=(),
+    writes=(),
     deletions=(),
 ) -> str:
     """One Prometheus text document for the VMSingle import endpoint.
@@ -1195,6 +1267,10 @@ def render_metrics(
     so the fact-4 contradiction is visible on one panel: allocatable 4 next to canary 0 is a
     node that lies. `gpu_mode` is the LEVEL the transition alerts fire on (see the module
     docstring: one notification per edge is alertmanager's job, not a second notifier's).
+
+    `writes` is the planner's own output and `deletions` the cleanup plan's: every gauge here is
+    read off the objects this run decided about, so there is nothing to re-pack and no second
+    description of the same facts to keep in step.
     """
     lines = []
 
@@ -1210,29 +1286,28 @@ def render_metrics(
         "gpu_available",
         "1 when a node is Ready, uncordoned and allocatable[nvidia.com/gpu] > 0 AND the CUDA canary succeeded",
     )
-    lines.append(f"gpu_available {1 if verdict and verdict.mode == 'gpu' else 0}")
+    lines.append(f"gpu_available {1 if verdict and verdict.form == 'gpu' else 0}")
     declare(
         "gpu_canary_succeeded",
         "1 when the newest finished CUDA canary Job succeeded and is fresh; 0 = failed or unproven",
     )
     lines.append(f"gpu_canary_succeeded {1 if canary and canary.state == 'succeeded' else 0}")
     declare("gpu_mode", "1 when the app is on the GPU form, 0 on the CPU form (what the runtime ConfigMap says)")
-    for app in apps:
-        lines.append(f'gpu_mode{{app="{_label(app["app"])}",namespace="{_label(app["namespace"])}"}} {app["value"]}')
+    for write in writes:
+        labels = f'app="{_label(write.target.app)}",namespace="{_label(write.target.namespace)}"'
+        lines.append(f"gpu_mode{{{labels}}} {1 if write.form == 'gpu' else 0}")
     declare("gpu_mode_manual", "1 when a human locked this app's mode (reason=manual): reported, not written")
-    for app in apps:
-        lines.append(
-            f'gpu_mode_manual{{app="{_label(app["app"])}",namespace="{_label(app["namespace"])}"}} '
-            f'{1 if app["manual"] else 0}'
-        )
+    for write in writes:
+        labels = f'app="{_label(write.target.app)}",namespace="{_label(write.target.namespace)}"'
+        lines.append(f"gpu_mode_manual{{{labels}}} {1 if write.action == 'locked' else 0}")
     declare(
         "gpu_mode_forced_delete",
         "1 for a pod this component force-deleted while declaring a degrade (absent when nothing was deleted)",
     )
-    for record in deletions:
+    for target in deletions:
         lines.append(
-            f'gpu_mode_forced_delete{{app="{_label(record["app"])}",node="{_label(record["node"])}",'
-            f'pod="{_label(record["pod"])}"}} 1'
+            f'gpu_mode_forced_delete{{app="{_label(target.app)}",node="{_label(target.node)}",'
+            f'pod="{_label(target.pod)}"}} 1'
         )
     declare("gpu_node_allocatable", "nvidia.com/gpu allocatable per node, as the node object reports it (0 when absent)")
     for node in nodes:
@@ -1312,7 +1387,7 @@ def report(
         f"objects: {_objects_summary(writes) or 'none'}"
         + ("; DRY RUN — nothing was written" if dry_run else "")
     )
-    if verdict.mode == "gpu":
+    if verdict.form == "gpu":
         print(
             f"{PROGRAM}: OK — verdict=gpu {where}; node={verdict.node} allocatable={verdict.allocatable}; "
             f"canary={_canary_summary(canary)}; {len(nodes)} nodes, {offering} offering {GPU_RESOURCE}",
@@ -1342,12 +1417,19 @@ def report_actions(writes: list, stream=sys.stderr) -> None:
 
 
 def set_lock(cluster, operation: str, now: float) -> int:
-    """`mise run gpu-mode -- gpu|cpu|auto`: the one deliberately human write.
+    """`mise run gpu-mode -- gpu|cpu|auto`: the one deliberately human write — and it MOVES them.
 
-    `gpu`/`cpu` set `reason=manual` with the human's verdict; `auto` only clears the reason, so
-    the ledger's mode (kept up to date while locked) converges on the next scheduled run. Both
-    mode objects move together: the two apps share the one GPU, and a half-locked pair is the
-    state nobody wants to debug.
+    `gpu`/`cpu` write the form's BODY into `data["values.yaml"`] and the four annotations
+    (`reason=manual`, the human's `verdict`, `since`, `samples=0` because no sample supports a
+    human's decision). Annotations alone would leave the app on the form it was already running
+    while the annotation, `gpu_mode` and GPUModeDegraded all described the other one — a lock
+    that lies is worse than no lock. `auto` clears the reason ALONE: the body stays where the
+    lock put it and the next scheduled run converges it (and the other three annotations) to the
+    verdict, which the ledger kept tracking the whole time.
+
+    Every read happens before the first write, and a plural object that cannot be read aborts the
+    whole command with exit 2 having written NOTHING: half a lock (one app moved) or a lock with
+    no body behind it is the state nobody wants to debug.
     """
     if operation == AUTO:
         annotations = {ANNOTATION_REASON: AUTO}
@@ -1358,11 +1440,39 @@ def set_lock(cluster, operation: str, now: float) -> int:
             ANNOTATION_SINCE: iso(now),
             ANNOTATION_SAMPLES: "0",
         }
+
+    # The bodies first, all of them: a lock you cannot make true is refused, not half-applied.
+    bodies: dict = {}
+    if operation != AUTO:
+        try:
+            for target in APPS:
+                forms = get_or_none(cluster, configmap_path(target.namespace, target.forms_object))
+                if forms is None:
+                    raise BlindError(
+                        f"{target.namespace}/{target.forms_object} is not there — the git-declared forms "
+                        "are the only source of a body"
+                    )
+                key = f"{operation}.yaml"
+                if key not in _data(forms):
+                    raise BlindError(f"{target.namespace}/{target.forms_object} has no {key!r} key")
+                bodies[target.mode_object] = _data(forms)[key]
+        except (BlindError, NoClusterAccess, ApiError, KeyError, ValueError) as exc:
+            print(
+                f"{PROGRAM}: cannot lock to {operation} — {exc}. NOTHING was written: a lock whose body "
+                "could not be read would say one form while the app ran the other. Use `auto` or fix the "
+                "plural object first.",
+                file=sys.stderr,
+            )
+            return 2
+
     failures = 0
     for target in APPS:
         path = configmap_path(target.namespace, target.mode_object)
+        patch: dict = {"metadata": {"annotations": annotations}}
+        if target.mode_object in bodies:
+            patch["data"] = {"values.yaml": bodies[target.mode_object]}
         try:
-            cluster.merge_patch(path, {"metadata": {"annotations": annotations}})
+            cluster.merge_patch(path, patch)
         except ApiError as exc:
             failures += 1
             print(
@@ -1374,13 +1484,13 @@ def set_lock(cluster, operation: str, now: float) -> int:
         if operation == AUTO:
             print(
                 f"{PROGRAM}: release — {target.namespace}/{target.mode_object} is reason=auto again; "
-                "the next run (≤1 min) converges it to the verdict"
+                "the next run (≤1 min) converges body and verdict"
             )
         else:
             print(
-                f"{PROGRAM}: LOCK — {target.namespace}/{target.mode_object} is pinned to {operation} "
-                f"(reason=manual, since {iso(now)}); the controller reports but does not write it until "
-                "`mise run gpu-mode -- auto`"
+                f"{PROGRAM}: LOCK — {target.namespace}/{target.mode_object} now carries the {operation} "
+                f"form and reason=manual, since {iso(now)}; the controller reports but does not write it "
+                "until `mise run gpu-mode -- auto`"
             )
     if failures and failures == len(APPS):
         print(
@@ -1421,7 +1531,10 @@ def main(argv=None) -> int:
         "operation",
         nargs="?",
         choices=("gpu", "cpu", AUTO),
-        help="lock both apps on a form (reason=manual), or `auto` to release the lock — writes no mode",
+        help=(
+            "lock both apps on a form — writes that form's body and reason=manual into both mode "
+            "objects — or `auto` to release the lock and let the next run converge"
+        ),
     )
     parser.add_argument(
         "--write",
@@ -1468,12 +1581,27 @@ def main(argv=None) -> int:
 
     if ledger is None:
         ledger = seed_ledger(objects, now)
-    decision = decide(ledger, verdict.mode, now)
+    decision = decide(ledger, verdict.form, now)
 
     try:
         writes = [mode_plan(objs, decision) for objs in objects]
     except BlindError as exc:
         return blind(import_url, f"cannot judge the forms — {exc}. Nothing was written.")
+
+    # Decision 8's LAST reads, still ahead of the first write: the pods it may delete must be
+    # known before the ledger and the modes move, or a 403 here would report blindness after a
+    # partial write — and possibly after a deletion. The selection itself is pure (cleanup_plan).
+    unready = unready_nodes(nodes)
+    pods_by_namespace: dict = {}
+    if decision.cleanup and unready:
+        try:
+            pods_by_namespace = read_stuck_pods(cluster, objects)
+        except NoClusterAccess as exc:
+            print(f"{PROGRAM}: no cluster access — {exc}", file=sys.stderr)
+            return 2
+        except (ApiError, KeyError, ValueError) as exc:
+            return blind(import_url, f"cannot read the apps' pods — {exc}. Nothing was written.")
+    cleanup = cleanup_plan(decision, objects, unready, pods_by_namespace)
 
     deletions: list = []
     try:
@@ -1484,7 +1612,7 @@ def main(argv=None) -> int:
             for write in writes:
                 apply_mode_write(cluster, write)
             if decision.cleanup:
-                deletions = cleanup_dead_node(cluster, nodes, objects, decision, log=lambda m: print(m, file=sys.stderr))
+                deletions = delete_pods(cluster, cleanup, log=lambda m: print(m, file=sys.stderr))
     except NoClusterAccess as exc:
         report_actions(writes)
         print(f"{PROGRAM}: no cluster access — {exc}", file=sys.stderr)
@@ -1493,20 +1621,14 @@ def main(argv=None) -> int:
         # A write that did not land is not a verdict: the cluster is now in a state nobody
         # described. The next run converges it (the modes are compared, not remembered).
         report_actions(writes)
-        return blind(import_url, f"cannot write the mode — {exc}. Nothing beyond the partial write was done.")
-
-    apps = [
-        {
-            "app": write.target.app,
-            "namespace": write.target.namespace,
-            "value": 1 if write.mode == "gpu" else 0,
-            "manual": write.action == "locked",
-        }
-        for write in writes
-    ]
+        return blind(
+            import_url,
+            f"cannot write the mode — {exc}. Whatever was written stays written and the next run "
+            "converges it; nothing further was attempted.",
+        )
 
     if import_url:
-        body = render_metrics(blind=False, nodes=nodes, canary=canary, verdict=verdict, apps=apps, deletions=deletions)
+        body = render_metrics(blind=False, nodes=nodes, canary=canary, verdict=verdict, writes=writes, deletions=deletions)
         try:
             push_metrics(import_url, body)
         except ApiError as exc:
@@ -1531,7 +1653,7 @@ def main(argv=None) -> int:
             file=sys.stderr,
         )
 
-    if verdict.mode == "gpu":
+    if verdict.form == "gpu":
         report(verdict, nodes, canary, decision, writes, dry_run=not args.write)
         return 0
     report(verdict, nodes, canary, decision, writes, dry_run=not args.write, stream=sys.stderr)
