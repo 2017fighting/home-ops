@@ -78,6 +78,16 @@ and the class never sees the challenge (Access does not gate it at all).
 Keying it on `http.host` and not on GitHub's published IP ranges is deliberate: those
 ranges move, and a stale CIDR list fails silently in the direction nobody tests.
 
+The list is not only route-derived: `extra_bypass_hosts` (locals.tf) carries names no
+derivation can reach. `router-ssh` was the first (a non-HTTP origin). `geodata.<zone>`
+is the second, and a different kind again (2026-11-18): it is an **R2 custom domain**,
+not a tunnel origin, serving the two `geosite.dat`/`geoip.dat` files that the router's
+`honk` and the phone's `mihomo` download. Both are headless — a terminal Managed
+Challenge is an outage, not a gate — and the phone may be behind a US/JP exit while
+roaming, so no IP- or country-shaped exemption reaches it either. Its token is the URL.
+Leaving the challenge on is what `rules-dat`'s CI verify step caught the first time:
+objects perfectly uploaded, every non-CN client answered `403 cf-mitigated: challenge`.
+
 `$my_vps` stays dashboard-managed (it is the operator's own VPS set, not an app
 property); the expression references the list by name, so a rename there makes the
 next apply fail loudly rather than quietly drop the exemption.
