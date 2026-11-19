@@ -118,8 +118,9 @@ variable "vm_memory" {
   # its LOW-utilization floor was a memory percentage that no node could reach
   # any more — see infrastructure/descheduler/helmrelease.yaml). Re-measure both
   # after an edit here: the descheduler's thresholds (its helmrelease comment has
-  # the probe recipe) and infrastructure/monitoring/vmrule-node-memory.yaml's
-  # 90%-of-requests line.
+  # the probe recipe) and the cluster's request headroom, which every node
+  # shrinking raises — infrastructure/monitoring/helmrelease.yaml carries the
+  # current arithmetic next to KubeMemoryOvercommit, the alert that reports it.
   default = {
     "cp-0" = 12288
     "cp-1" = 12288

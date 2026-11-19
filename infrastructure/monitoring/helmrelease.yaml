@@ -108,28 +108,57 @@ spec:
         # are silently ignored for group names. Learned the hard way: both keys
         # below were first placed here, the sync-job log still said
         # 'applied vmrule ... kube-scheduler-rules (9 rules)'.
-        # KubeMemoryOvercommit asks "can this cluster survive losing ONE node":
-        # requests vs (sum(allocatable) - max(allocatable)). That question has no
-        # useful answer here. cp-1 is the only node with gpu=true and GPU workloads
-        # have nowhere else to go, so its loss is not a scenario we would act on. (Until
-        # #199 cp-2 was a second such node — the taint-isolated `no-proxy` node holding
-        # the media stack — but that workload is movable now: its state is on PVCs and
-        # every node is schedulable.) What remains is a maintenance decision rather than
-        # something to be reminded of every 12h.
+        # KubeMemoryOvercommit is ENABLED — deliberately, and after having been
+        # switched off on 2026-10-26 (that round's reasoning is in the history of this
+        # block; the VMRule it was replaced by is now deleted). It asks the one
+        # cluster-level memory question worth asking here: if one node dies, do the
+        # surviving two have room for the requests it was carrying? — requests vs
+        # (sum(allocatable) - max(allocatable)).
         #
-        # It also reads as a false alarm: nothing on this cluster is actually tight
-        # (2026-10-26: cp-0 66%, cp-1 59%, cp-2 68% of their own allocatable), yet the
-        # rule fired permanently at a 1.2 GiB deficit against the LARGEST node's
-        # allocatable — 22.3 GiB of requests vs 21.08 GiB left after losing it.
+        # It was off because the question had no action behind it: cp-2 was the
+        # taint-isolated `no-proxy` node carrying the media stack and cp-1 carried the
+        # cluster's only GPU, so two of three nodes could never be taken down and only
+        # cp-0's loss was a scenario anyone would act on. The first half of that
+        # premise is gone: since #199/#217 nothing pins a pod to a node (the no-proxy
+        # profile and its scheduling ban are retired) and ADR-0032 makes egress follow
+        # the pod's own node, so a node is no longer undrainable *because of what it
+        # runs* — the question is real again, and it is the scheduler's question, not
+        # something the cluster answers by itself.
         #
-        # Replaced by VMRule/node-memory-requests (./vmrule-node-memory.yaml): per-node
-        # request headroom, which is the question that has an action behind it. Host-level
-        # memory pressure is already covered by NodeMemoryHighUtilization (node-exporter,
-        # >90% for 15m), so nothing is lost on the usage side. KubeCPUOvercommit in the
-        # same group is left alone — it is not firing and CPU requests are not the
-        # binding constraint on this cluster.
-        KubeMemoryOvercommit:
-          enabled: false
+        # EXPECT IT TO BE QUIET now, and know what wakes it. Measured 2026-11-19, at the
+        # #275 point where all three VMs are 12 GiB (11.03 GiB allocatable each) and
+        # after ADR-0036 retired eight apps: requests 20.17 GiB against 22.06 GiB of
+        # allocatable left after losing the largest node — 1.9 GiB of slack, so the
+        # sum-minus-max arithmetic is negative and nothing fires. It starts firing when
+        # requests climb back ~1.8 GiB, or a node loses memory. The backlog this
+        # restore was written against was real and is now cleared rather than tuned
+        # away: the same arithmetic was positive for the whole week to 2026-11-18T15:10
+        # (2.0-3.4 GiB over, 7-day peak 5.03 GiB at 11-18T10:00) and the retirements
+        # are what took it under — cluster-wide requests 25.4 GiB before ADR-0036's
+        # retirement run, 20.17 GiB after it.
+        #
+        # The rule is not the 2026-10-26 shape either, in two ways:
+        #  - defaultRules are synced from prometheus-operator/kube-prometheus@main
+        #    (UNPINNED — see defaultRules.sources in the chart values), and upstream now
+        #    splits it into a non-HA branch (requests > total allocatable, needs < 3
+        #    control-plane nodes) and an HA branch (the sum-minus-max arithmetic above).
+        #    This cluster is three control-plane nodes, so only the HA one can be taken.
+        #  - It no longer sums raw kube-state-metrics. It reads
+        #    namespace_memory:kube_pod_container_resource_requests:sum, and the version of
+        #    that recording rule this cluster runs is `max by (namespace, pod, container,
+        #    home)` over `phase=~"Pending|Running" == 1` — the two guards the deleted
+        #    stand-in existed for are upstream now: a terminal pod's requests never count
+        #    (the 2026-10-28 phantom that put the filter there), and duplicate series
+        #    collapse per pod. Both verified live, not taken from the docs: on
+        #    2026-11-17T15:15 kube-state-metrics emitted 258 series for a single 5-minute
+        #    sample where it normally emits 102 — a raw sum would have read 57.8 GiB with
+        #    cp-0 at 118% of its allocatable — and the recording rule stayed flat through
+        #    it. The alert's `for: 10m` covers what dedup leaves.
+        #
+        # Host-level pressure is a different question and stays with
+        # NodeMemoryHighUtilization (node-exporter, >90% for 15m). KubeCPUOvercommit in
+        # the same group is untouched — CPU requests are not the binding constraint on
+        # this cluster.
       groups:
         # Talos doesn't expose kube-scheduler / kube-controller-manager metrics to
         # the pod network (their scrapes are disabled above). These two rule groups

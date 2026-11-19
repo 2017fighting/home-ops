@@ -174,9 +174,16 @@ it was inspected and applied by hand, and the following plan is empty.
   nothing publishes it and nothing gates it, so it is not a hole).
 - ADR-0021 is superseded; ADR-0020 and ADR-0005 lose examples and are amended in place
   rather than rewritten, because the vocabulary they define is unchanged.
-- `infrastructure/monitoring/vmrule-node-memory.yaml` keeps its terminal-pod filter — the
-  class it guards (a Job with `ttlSecondsAfterFinished` and real requests lingering as
-  phantom headroom) outlives the app that taught it, and the cluster still runs
-  request-bearing CronJobs.
+- `infrastructure/monitoring/vmrule-node-memory.yaml` has since been retired, together
+  with the per-node question it asked, and its terminal-pod filter moved upstream instead
+  of dying with it: the restored cluster-level `KubeMemoryOvercommit` reads
+  `namespace_memory:kube_pod_container_resource_requests:sum`, whose recording rule is
+  `max by (namespace, pod, container, home)` over `phase=~"Pending|Running" == 1`. So the
+  class the filter guards (a Job with `ttlSecondsAfterFinished` and real requests
+  lingering as phantom headroom) still cannot count, and the cluster still runs
+  request-bearing CronJobs — the guard now lives in the upstream rule rather than in a
+  local stand-in. With these retirements in place that alert is silent: cluster requests
+  20.17 GiB against 22.06 GiB of allocatable left after losing the largest node, where the
+  week before this run was 2.0-3.4 GiB over.
 - Deleting the agent-sandbox CRD is irreversible for any Sandbox CR left in a tenant
   namespace. The order (app → tenant namespace → CRD) is what makes that a non-event.

@@ -12,9 +12,8 @@
 # answer — "has kube-state-metrics stopped reporting this Node as Ready?" —
 # was asked by nobody. This rule asks exactly that, nothing more.
 #
-# Series (verified live in this VMSingle before writing — the repo convention
-# vmrule-node-memory.yaml documents: learn the series from the cluster, not
-# from the docs):
+# Series (verified live in this VMSingle before writing — the repo convention,
+# not a rule file's: learn the series from the cluster, not from the docs):
 #   kube_node_status_condition{condition="Ready", status="true", job="kube-state-metrics"}
 # KSM emits one series per (node, condition, status) triple; the status="true"
 # one reads 0 whether the condition flips to False or to Unknown — and Unknown
