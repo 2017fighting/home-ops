@@ -1,0 +1,43 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/postgresql.cnpg.io/database_v1.json
+# The one `Database` CR here whose name is not an app's (#310). It exists for a
+# single reason: pg_stat_statements has to be CREATEd by SOMEONE, and until now
+# nothing in git created anything outside the per-app databases.
+#
+# Why the `postgres` database and not, say, immich's: pg_stat_statements is
+# CLUSTER-wide in one respect that matters — the extension's shared-memory
+# stats cover every database, and any one install is enough to read them all
+# (`SELECT * FROM pg_stat_statements` from the DB where it exists already
+# returns other databases' statements). So the install location is purely a
+# question of whose lifecycle ops tooling should NOT ride on, and the answer is
+# "no app's". Verified against the CRD that `Database.spec.extensions` exists
+# (cnpg 1.30.2) — compare pg-immich.yaml, which uses it for vector/vchord.
+#
+# `databaseReclaimPolicy: retain` is LOAD-BEARING, not decoration. The default
+# is `delete`, which runs DROP DATABASE when this CR is garbage-collected — and
+# the database named here is the cluster's own `postgres` database, not a
+# disposable per-app one. Retain makes deleting this file a no-op on the
+# server.
+#
+# ORDERING, and why a transient error here is expected on the very first apply:
+# `CREATE EXTENSION pg_stat_statements` fails with "pg_stat_statements must be
+# loaded via shared_preload_libraries" until the Cluster has restarted with the
+# new `spec.postgresql.shared_preload_libraries` (#310 adds it). Both objects
+# land in the same Flux Kustomization, the operator's Database reconciliation is
+# level-triggered, and it retries with backoff — so the CR converges on its own
+# once pg-cluster-1 comes back with the library loaded. Nobody needs to touch
+# it, and a red Database condition for a few minutes during that window is that
+# ordering, not a broken manifest.
+apiVersion: postgresql.cnpg.io/v1
+kind: Database
+metadata:
+  name: pg-postgres
+  namespace: database
+spec:
+  name: "postgres"
+  owner: "postgres"
+  cluster:
+    name: pg-cluster
+  databaseReclaimPolicy: retain
+  extensions:
+    - name: pg_stat_statements
