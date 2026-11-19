@@ -49,6 +49,27 @@ spec:
   # mount). Reset to the default 26 only if the cluster is ever recreated
   # (blue-green / restore) — see ADR-0006 amendment.
   postgresGID: 999
+  # Memory budget (#310). Until 2026-11-19 this was `{}`, which made the pod
+  # **BestEffort** — no request, no limit, i.e. the first class the kubelet
+  # evicts under node pressure, and a Postgres whose `shared_buffers` had no
+  # declared ceiling to be a fraction of. Memory request = limit (Guaranteed for
+  # the one resource that matters here, so a cgroup OOM is the only thing that
+  # can take it down); CPU is a request-only 100m like every other workload in
+  # this repo (apps/immich 100m, apps/qui 50m, database/redis 100m) — no CPU
+  # limit, because CFS quota throttling a database is worse than a noisy
+  # neighbour. Measured before the change: RSS 194Mi (primary) / 310Mi
+  # (standby), CPU 8–16m. 1Gi is ~3x the standby's steady state and holds the
+  # worst case of `max_connections: 100` backends at `work_mem: 4MB`.
+  #
+  # `resources` is the POSTGRES container (the instance-manager sidecar keeps
+  # its own): verified against the CRD, there is no instanceManagerResources
+  # field in 1.30.
+  resources:
+    requests:
+      cpu: 100m
+      memory: 1Gi
+    limits:
+      memory: 1Gi
   postgresql:
     # cnpg 1.30.0 blocks `shared_preload_libraries` inside `.parameters`
     # ("Can't set fixed configuration parameter"). Use the dedicated
@@ -57,9 +78,78 @@ spec:
     # 17→18 upgrade: the old server loads 0.4.3 from the old image (the major-
     # upgrade Job runs it as an initContainer), the new server loads 1.1.1 from
     # the mounted scratch volume.
+    #
+    # pg_stat_statements rides here for the same reason (it is preload-only by
+    # nature, so it could never be a `.parameters` entry): #310 is an
+    # evidence-first pass, and without it there is nothing to justify the
+    # second one. The extension itself is created declaratively by
+    # pg-postgres.yaml — one CREATE is enough, the view is cluster-wide.
     shared_preload_libraries:
       - vchord
-    parameters: {}
+      - pg_stat_statements
+    # The first explicit parameter baseline for this cluster (#310). Every
+    # value below is either a measured fact from 2026-11-19 (810MB of data
+    # across 13 databases, 7 concurrent connections, iSCSI ZVOL with a 16K
+    # volblocksize behind ZFS+LZ4) or a safety valve — nothing here is a guess
+    # about a workload that has already been profiled, because nothing has.
+    # Restart-requiring entries are marked; they all ride the ONE restart this
+    # issue costs (`primaryUpdateMethod: restart` + `primaryUpdateStrategy:
+    # unsupervised`, standby first, seconds of write interruption).
+    parameters:
+      # 128MB (image default) is a fifth of the 1Gi limit and smaller than the
+      # working set; 256MB is the classic ~25% of a declared budget. Needs a
+      # restart. effective_cache_size is a PLANNER HINT ONLY — it allocates
+      # nothing, it just tells the planner how much of the 810MB it may expect
+      # the OS+ARC to keep, which on a NAS-backed volume is the whole thing.
+      shared_buffers: "256MB"
+      effective_cache_size: "768MB"
+      # Untouched on purpose: 4MB, because there is not a single temp-file
+      # measurement yet. `log_temp_files: 0` below plus pg_stat_statements'
+      # own temp_blks_written are what will name the queries that deserve more,
+      # instead of pre-emptively raising it for all 100 possible backends.
+      work_mem: "4MB"
+      maintenance_work_mem: "64MB"
+      max_connections: "100"
+      # 4.0 is the spinning-rust default. This data lives on a ZFS ZVOL
+      # (LZ4, 16K volblocksize) that is itself far larger than the ARC-backed
+      # 810MB, so a "random" read is neither a seek nor expensive. 1.1 is the
+      # documented value for storage that caches; effective_io_concurrency
+      # stays 16 because ONE zvol over one 1GbE iSCSI link does not profit from
+      # pretending there are more spindles to queue against.
+      random_page_cost: "1.1"
+      effective_io_concurrency: "16"
+      # Evidence hooks. track_io_timing costs ~1% CPU and is what makes
+      # pg_stat_io and the per-statement block counters mean anything; 500ms is
+      # slow enough to stay quiet on a small DB (VictoriaLogs already ingests
+      # the `database` namespace, so these lines are queryable, not lost).
+      track_io_timing: "on"
+      log_min_duration_statement: "500ms"
+      # 0 = log EVERY temp file, not every 64MB one. The point is to see
+      # whether work_mem is a problem at all, so any spilling counts.
+      log_temp_files: "0"
+      log_lock_waits: "on"
+      # zstd over pglz: WAL volume on a NETWORK block device, and PG16+ reads
+      # zstd-compressed WAL everywhere it matters here (replay, basebackup).
+      # Needs a restart. max_wal_size stays at the 1GB default — this cluster
+      # writes so little that a bigger WAL window would only lengthen crash
+      # recovery on a 20Gi volume.
+      wal_compression: "zstd"
+      # Nothing here crosses jit's cost 100000 threshold, so the only thing jit
+      # can do for this cluster is pay LLVM compile time on a query that would
+      # have taken milliseconds.
+      jit: "off"
+      # Safety valves (#310 Q6). CNPG's managed roles cannot carry per-role
+      # GUCs, so these are global: 300s kills a runaway statement while staying
+      # far above immich's legitimate vector backfill work, and 300s of idle
+      # open transaction kills the connection that would otherwise pin a vacuum
+      # horizon forever. Both are reload-only.
+      idle_in_transaction_session_timeout: "300s"
+      statement_timeout: "300s"
+      # track=top, not all: `all` double-counts nested statements and inflates
+      # total_exec_time. max 5000 is the default cap and is far more than 13
+      # small databases will ever produce.
+      pg_stat_statements.track: "top"
+      pg_stat_statements.max: "5000"
     # imageVolume extension mount (CNPG 1.30; needs the kubelet ImageVolume
     # feature gate — see terraform/control-plane.yaml.tpl). NOTE the schema:
     # ExtensionConfiguration lives under spec.postgresql.extensions (verified
