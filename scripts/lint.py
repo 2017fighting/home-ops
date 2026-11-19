@@ -321,13 +321,14 @@ for name, d in APPS.items():
 
 # ------------------------------------------------------------- 3. DB sets
 cnpg_dir = os.path.join(REPO, "infrastructure/database/cnpg-cluster")
-# The cluster's OWN database, not an app's (#310): pg-postgres.yaml declares the
-# `postgres` database so pg_stat_statements has a home that belongs to no app's
-# lifecycle. It has no role-password Secret, no registry row and no managed role
-# — all three invariants below are about APPS, and this row would otherwise
-# demand that an app called "postgres" exist. Excluded here, at the one place
-# every check below derives its app-database set from.
-SYSTEM_DB_STEMS = {"postgres"}
+# An ops database, not an app's (#310): pg-ops.yaml declares the `ops` database
+# so pg_stat_statements has a home that belongs to no app's lifecycle. It has no
+# role-password Secret, no registry row and no managed role — all three
+# invariants below are about APPS, and this row would otherwise demand that an
+# app called "ops" exist. Excluded here, at the one place every check below
+# derives its app-database set from. (It is not pg-postgres because cnpg's
+# webhook reserves the database name `postgres`.)
+SYSTEM_DB_STEMS = {"ops"}
 pg_apps = stem_set(cnpg_dir, "pg-*.yaml", r"pg-(.+)\.yaml$") - SYSTEM_DB_STEMS
 rp_apps = stem_set(
     cnpg_dir, "role-password-*.sops.yaml", r"role-password-(.+)\.sops\.yaml$"

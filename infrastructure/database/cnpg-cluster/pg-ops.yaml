@@ -4,7 +4,15 @@
 # single reason: pg_stat_statements has to be CREATEd by SOMEONE, and until now
 # nothing in git created anything outside the per-app databases.
 #
-# Why the `postgres` database and not, say, immich's: pg_stat_statements is
+# NOT the `postgres` database, though that is where it started: cnpg's
+# admission webhook rejects `spec.name: postgres` outright — "the name postgres
+# is reserved" (verified at apply time, 2026-11-19: Flux's dry-run failed the
+# whole Kustomization, which is why nothing here is half-applied). Same for
+# template0/template1. Hence a dedicated `ops` database, which is also the more
+# honest shape: the extension's home is a place that exists for ops tooling and
+# for nothing else.
+#
+# Why the `ops` database and not, say, immich's: pg_stat_statements is
 # CLUSTER-wide in one respect that matters — the extension's shared-memory
 # stats cover every database, and any one install is enough to read them all
 # (`SELECT * FROM pg_stat_statements` from the DB where it exists already
@@ -15,7 +23,7 @@
 #
 # `databaseReclaimPolicy: retain` is LOAD-BEARING, not decoration. The default
 # is `delete`, which runs DROP DATABASE when this CR is garbage-collected — and
-# the database named here is the cluster's own `postgres` database, not a
+# the database named here is the ops database tools work from, not a
 # disposable per-app one. Retain makes deleting this file a no-op on the
 # server.
 #
@@ -31,10 +39,13 @@
 apiVersion: postgresql.cnpg.io/v1
 kind: Database
 metadata:
-  name: pg-postgres
+  name: pg-ops
   namespace: database
 spec:
-  name: "postgres"
+  # owner postgres, deliberately: it is the only role that must exist for the
+  # extension to be created anyway, so declaring an `ops` role here would mean a
+  # managed role plus a SOPS password Secret for a login nothing ever makes.
+  name: "ops"
   owner: "postgres"
   cluster:
     name: pg-cluster
