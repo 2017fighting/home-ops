@@ -28,7 +28,14 @@
 #   - a FINDING fails the Job (exit 1). Deliberate: `kubectl -n pve-freeze-
 #     watchdog get jobs` then shows Failed = freeze in progress, and the
 #     failed pod is where the evidence snapshot lives — failedJobsHistoryLimit
-#     below is 3 precisely to keep those pods around;
+#     below is 3 precisely to keep those pods around; and ttlSecondsAfterFinished
+#     below reaps a finished pod after an hour, so the snapshot is a live
+#     artifact for one incident window (the durable copy is VictoriaLogs:
+#     report_finding writes it to stderr, which the vector agent forwards).
+#     The same TTL is what keeps ONE transient failure (`could not look`, exit
+#     2 — the shape 2026-11-19 06:39Z produced: a single `Errno -3 Try again`
+#     from resolv failure, next run green) from holding KubeJobFailed open for
+#     a day: that alert has no `for:` clause, so its lifetime is the Job's.
 #   - backoffLimit: 0 — a retry adds nothing (the next schedule is ≤3 min away
 #     and re-reads the same RRD) and would just re-log evidence.
 #   The alert itself does NOT come from the exit code (a Job has no alerting
@@ -63,6 +70,17 @@ spec:
     spec:
       backoffLimit: 0
       activeDeadlineSeconds: 300
+      # A finished Job is reaped after an hour, so ONE transient failure (a
+      # single DNS hiccup, measured 2026-11-19 06:39Z: `urlopen ... Errno -3
+      # Try again`, exit 2, the next run green) cannot hold KubeJobFailed
+      # (no `for:` clause) open for a day — which is what it did for 26 h.
+      # An hour is the room this Job's own design asks for: it is three
+      # schedules past the ≤3 min that separate a finding from its evidence,
+      # and far longer than the ≤9 min PVEGuestFreezeSuspected needs to page.
+      # The evidence snapshot outlives the pod anyway — report_finding writes
+      # it to stderr, so it lands in VictoriaLogs (14 d) with the OK lines,
+      # which is where an on-call human reads it after the reaping.
+      ttlSecondsAfterFinished: 3600
       template:
         metadata:
           # Not scraped, never a scrape target (see header) — this label only

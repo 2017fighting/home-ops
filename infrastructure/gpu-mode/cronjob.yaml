@@ -64,6 +64,17 @@ spec:
       # Bounds the pod, not the schedule: three List reads at HTTP_TIMEOUT_SECONDS=10 cannot
       # legitimately take a minute, so hitting this is itself a broken read.
       activeDeadlineSeconds: 50
+      # A finished Job is reaped after an hour — the same reason as the freeze watchdog's
+      # (infrastructure/pve-freeze-watchdog/cronjob.yaml): KubeJobFailed has NO `for:` clause, so
+      # a failed Job's lifetime is the alert's lifetime. On a DEGRADED cluster that is fine
+      # (failures every minute keep the series live while the condition holds and age out when
+      # it ends); without a TTL the LAST two failures of a recovered incident stay `Failed`
+      # forever and page for a day-plus — measured 2026-11-19, the two 01:26Z disk-pressure
+      # verdicts held KubeJobFailed until they were deleted 31 h later, cluster healthy the
+      # whole time. The readable history this component wants (docs/gpu.md: the judge fails
+      # once a minute so `get jobs` reads as a timeline) is unaffected: the newest runs are
+      # always inside an hour, and a real degrade re-creates them every minute.
+      ttlSecondsAfterFinished: 3600
       template:
         metadata:
           labels:

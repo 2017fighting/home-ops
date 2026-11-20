@@ -284,7 +284,11 @@ judge that stopped running at all, read the CronJob's status — no alert covers
 **A note on the judge's exit code.** It follows the SAMPLE, not the effective mode: a cluster locked
 to `cpu` with a perfectly good GPU still exits `1`, and a genuinely degraded cluster fails that Job
 every single minute (that is what makes `kubectl -n gpu-mode get jobs` a readable history, and why
-only two failures are kept). Exit `1` is a finding, never a malfunction.
+only two failures are kept). Exit `1` is a finding, never a malfunction. The history is an hour
+deep, not forever: `ttlSecondsAfterFinished: 3600` reaps finished Jobs, because the built-in
+`KubeJobFailed` rule has no `for:` clause and so lives exactly as long as the failed Job does — the
+last two failures of a recovered incident would otherwise page for a day-plus (measured 2026-11-19:
+31 h, on the two disk-pressure verdicts of a cluster that had been healthy since 01:30Z).
 
 ### First deploy: staged, because the merge and the deploy are not the same moment
 

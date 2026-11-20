@@ -1757,6 +1757,15 @@ class Manifests(unittest.TestCase):
         self.assertLessEqual(spec["successfulJobsHistoryLimit"], 2)
         self.assertLessEqual(spec["failedJobsHistoryLimit"], 2)
 
+    def test_a_failed_run_stops_paging_once_it_is_reaped(self):
+        """KubeJobFailed has no `for:` clause, so a failed Job's lifetime IS the alert's: the last
+        failures of a recovered incident page until something removes them. A TTL is that
+        something — without one, the two 2026-11-19 disk-pressure verdicts held the alert for
+        31 h on a healthy cluster."""
+        job_spec = first_doc("cronjob.yaml")["spec"]["jobTemplate"]["spec"]
+        self.assertIn("ttlSecondsAfterFinished", job_spec, "a failed Job must age out; the alert cannot")
+        self.assertLessEqual(job_spec["ttlSecondsAfterFinished"], 3600)
+
     def test_the_cronjob_is_the_writer(self):
         """`--write` is spelled in the manifest, not defaulted in the script: the pod is the one
         place allowed to move an app's form, and the flag is what says so."""

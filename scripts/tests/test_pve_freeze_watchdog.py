@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # /// script
 # requires-python = ">=3.11"
-# dependencies = []
+# dependencies = ["pyyaml"]
 # ///
 """Tests for the PVE freeze-shape watchdog (infrastructure/pve-freeze-watchdog/).
 
@@ -34,6 +34,13 @@ the one-command local run the ticket's acceptance names). What is not out of
 scope is that a freeze is reported as a finding and not as a crash, and that a
 broken read never reads as a clean run.
 
+SEAM 3 — THE MANIFEST'S OWN BOUNDS. The two things the pod cannot state about
+itself: how long a failed run survives, and whether that is compatible with the
+alert it feeds. KubeJobFailed has no `for:` clause, so a failed Job's lifetime
+IS the alert's lifetime — measured 2026-11-19, one transient exit 2 (a single
+`Errno -3 Try again`) held that page open for 26 h on a healthy watchdog. The
+TTL assertion below is that incident, pinned where it can be checked offline.
+
 Usage: uv run --script scripts/tests/test_pve_freeze_watchdog.py   (also in validate.sh)
 """
 
@@ -47,9 +54,12 @@ import unittest
 from http.server import BaseHTTPRequestHandler
 from http.server import ThreadingHTTPServer
 
+import yaml
+
 TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(TESTS_DIR))
-SCRIPT = os.path.join(REPO, "infrastructure", "pve-freeze-watchdog", "pve-freeze-watchdog.py")
+COMPONENT = os.path.join(REPO, "infrastructure", "pve-freeze-watchdog")
+SCRIPT = os.path.join(COMPONENT, "pve-freeze-watchdog.py")
 
 
 def load_module():
@@ -534,6 +544,34 @@ class CliContract(unittest.TestCase):
 
         self.assertEqual(proc.returncode, 2, proc.stdout)
         self.assertEqual(proc.stdout, "")
+
+
+class Manifest(unittest.TestCase):
+    """The component's bounds, asserted where they live — in the YAML, before a cluster."""
+
+    def test_a_failed_run_stops_paging_once_it_is_reaped(self):
+        """KubeJobFailed (`kube_job_failed > 0`, no `for:`) lives exactly as long as the failed
+        Job does. Without a TTL, the LAST failure of any transient break keeps the page up until
+        somebody deletes it — 26 h here, on a watchdog whose next run was already green. The TTL
+        is what turns "one bad minute" back into one page cycle, and the evidence snapshot
+        outlives the pod in VictoriaLogs (report_finding writes it to stderr)."""
+        with open(os.path.join(COMPONENT, "cronjob.yaml"), encoding="utf-8") as fh:
+            spec = next(doc for doc in yaml.safe_load_all(fh) if doc)["spec"]
+        job_spec = spec["jobTemplate"]["spec"]
+        self.assertIn("ttlSecondsAfterFinished", job_spec, "a failed Job must age out; the alert cannot")
+        self.assertLessEqual(job_spec["ttlSecondsAfterFinished"], 3600)
+
+    def test_a_zero_backoff_job_keeps_a_short_evidence_window(self):
+        """The header's arithmetic, pinned: three failed pods ≈ 9 minutes of incident is the
+        history this component asks for, and the schedule is every third minute — a retry
+        (`backoffLimit`) would just re-log the same RRD."""
+        with open(os.path.join(COMPONENT, "cronjob.yaml"), encoding="utf-8") as fh:
+            spec = next(doc for doc in yaml.safe_load_all(fh) if doc)["spec"]
+        self.assertEqual(spec["schedule"], "*/3 * * * *")
+        self.assertEqual(spec["concurrencyPolicy"], "Forbid")
+        self.assertEqual(spec["jobTemplate"]["spec"]["backoffLimit"], 0)
+        self.assertLessEqual(spec["failedJobsHistoryLimit"], 3)
+        self.assertLessEqual(spec["successfulJobsHistoryLimit"], 1)
 
 
 if __name__ == "__main__":
