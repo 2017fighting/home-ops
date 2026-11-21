@@ -77,8 +77,8 @@ Before a Talos or Kubernetes upgrade, `mise run verify-images --talos v1.14.5 --
 ## Documentation
 
 - [`CONTEXT.md`](CONTEXT.md) — the glossary: Node, Guest Freeze, Egress Identity, Gate Class, Runtime Mode Object, and the rest of the vocabulary used across the repo.
-- [`docs/adr/`](docs/adr/) — 37 decision records; superseded ones stay as history.
-- [`docs/gpu.md`](docs/gpu.md) — the Tesla P4 passthrough and its one failure mode; [`docs/hypervisor.md`](docs/hypervisor.md) — host capacity, block layer, and the guest-freeze runbook.
+- [`docs/adr/`](docs/adr/) — 38 decision records; superseded ones stay as history.
+- [`docs/gpu.md`](docs/gpu.md) — the Tesla P4 passthrough and its one failure mode; [`docs/hypervisor.md`](docs/hypervisor.md) — host capacity, block layer, the guest-freeze runbook, and the host rebuild on ext4 + LVM-thin ([ADR-0038](docs/adr/0038-pve-host-rebuild-9-2-ext4-lvm-thin.md)).
 - [`terraform/README.md`](terraform/README.md) and [`terraform/cloudflare/README.md`](terraform/cloudflare/README.md) — state, the apply gate, and the edge's manual switches.
 - [`docs/superpowers/`](docs/superpowers/README.md) — **retired** record of the old spec-driven workflow, frozen by [ADR-0028](docs/adr/0028-superpowers-retired.md). Nothing new goes there.
 

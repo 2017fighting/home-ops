@@ -57,7 +57,11 @@ The other three VMs already had `iothread=1` — which is why dev-arch only ever
 cap during bursts instead of freezing.
 
 - **`iothread = true`** — moves block I/O off the vCPU loop into its own thread. The direct fix
-  for the freeze's blast radius: a wedged queue can no longer wedge the vCPU.
+  for the freeze's blast radius: a wedged queue can no longer wedge the vCPU. **It is inert on the
+  control planes as shipped** (`virtio-scsi-pci`, per the Talos #11173 workaround, is not a controller
+  qemu-server accepts it on — measured, with the warning in `journalctl` and no iothread object in
+  VMs 110/111/112's QEMU command line). See [ADR-0038](adr/0038-pve-host-rebuild-9-2-ext4-lvm-thin.md)
+  D7, and the rebuild section below.
 - **`cache = "none"`** — O_DIRECT; QEMU stops buffering guest I/O in host page cache. With
   `writethrough`, QEMU's cache competed for the zero-headroom host memory, and every burst forced
   the kernel to reclaim it — reclaim on this host meaning swap-out to the shared NVMe.
@@ -76,6 +80,155 @@ apply — back to `iothread=0, cache="writethrough", discard="ignore", ssd=0, mb
 15360/15360/8192 MiB. The provider stops and starts each VM once to apply it, wipes no disk, and
 the PVE-side TrueNAS trim is untouched by it; the operator checklist below carries the same steps
 as a row.
+
+## Rebuild to 9.2 on ext4 + LVM-thin (planned window)
+
+The host is being wiped and reinstalled on Proxmox VE 9.2 with **ext4 root + LVM-thin data** instead
+of upgraded in place. The decision, the LVM arithmetic and the full list of retrofits being dropped
+are [ADR-0038](adr/0038-pve-host-rebuild-9-2-ext4-lvm-thin.md); this section is the operator sequence,
+written to be executed top to bottom with the acceptance list at the end serving as the stop condition.
+The work is tracked as #319 — status there, not here.
+
+**Why not in place:** `qm move-disk` to a thin pool needs free VG space the current layout does not
+have (root 467.94 GiB of a 475.94 GiB `pve` VG, `VFree 0`), and `pve8to9` would carry the pinned 6.5
+kernel, the retired vGPU stack and the dead `tsunami`/`kvmgt` configuration across with it.
+
+### Before the window (can run online)
+
+1. Fix the BMC (`192.168.9.146`, currently DHCP) so the out-of-band console is reachable after the
+   host's own networking is gone. This is the only way back in if the install misconfigures `vmbr0`.
+2. Download `proxmox-ve_9.2-1.iso` (1.71 GB, sha256 `4e88fe41…ef2c6c`), verify, put it on a USB
+   stick **and** on the BMC's virtual media. Burn nothing before the hash checks.
+3. Free space on the `backup` pool by pruning the 2026-07 archives inside
+   `backup/important/vmbackup` — **do not destroy the pool**: it also holds the replication targets
+   `backup/data/smb/user-private` (the only copy of two users' files), `backup/data/iscsi`,
+   `backup/important/app/{config,db}`. Target ≥ 100 GiB free for this window.
+4. Capture the host's own configuration — none of it is in the guest archives, and part of it is
+   irreplaceable identifiers, not files (ADR-0038 D5):
+
+```bash
+mkdir -p /tmp/pve9-bak && cd /tmp/pve9-bak
+tar czf etc-pve.tgz /etc/pve/storage.cfg /etc/pve/user.cfg /etc/pve/domains.cfg \
+  /etc/pve/notifications.cfg /etc/pve/datacenter.cfg /etc/pve/mapping /etc/pve/vzdump.cron \
+  /etc/pve/jobs.cfg /etc/pve/nodes/pve /etc/pve/qemu-server /etc/pve/priv
+tar czf host-etc.tgz /etc/network/interfaces /etc/network/interfaces.d /etc/hostname /etc/hosts \
+  /etc/resolv.conf /etc/default/grub /etc/modules /etc/modprobe.d /etc/sysctl.d \
+  /etc/systemd/system/mnt-pve-truenas.mount.d /root/.ssh /etc/kernel
+smartctl -a /dev/nvme0n1 > smart-before.txt; lsblk -o NAME,SIZE,FSTYPE > lsblk-before.txt
+lspci -nn > lspci-before.txt; cat /proc/cmdline > cmdline-before.txt
+```
+
+   Then encrypt it off-host — `/etc/pve/priv` contains three API-token UUIDs, the ACME `dns_cf`
+   account and the SMTP password:
+
+```bash
+# on the workstation (age/sops identity from chezmoi)
+ssh root@pve.example.com 'cd /tmp/pve9-bak && tar czf - .' \
+  | age -r "$(grep -o 'age1[a-z0-9]*' ~/.config/sops/age/keys.txt | head -1)" -o pve9-bak-$(date +%F).tar.gz.age
+```
+
+5. Cheap cluster-side evidence (not required, minutes): `talosctl etcd snapshot ./etcd-$(date +%F).db
+   -n 192.168.9.10`, and one `pg_dump -Fc` of every database as the pre-window comparison point
+   (ADR-0012's rule, applied to a maintenance window rather than a migration).
+
+### The window
+
+```bash
+# 1) Cluster down first, together — three separate shutdowns are how etcd loses quorum repeatedly
+for n in 192.168.9.10 192.168.9.11 192.168.9.12; do talosctl -n $n shutdown; done
+qm stop 103; qm stop 102; qm stop 101      # dev-arch, haos, openwrt-test
+
+# 2) Six guests to the NFS target (10 GbE, ~1.0 GB/s, 5-7 min each), VM 100 to LOCAL
+vzdump 101 102 103 110 111 112 --storage truenas --mode snapshot --compress zstd --bwlimit 0
+vzdump 100 --storage local --mode snapshot --compress zstd --bwlimit 0
+
+# 3) Verify every archive, then prove ONE of them restores (301 MB guest, offline)
+for f in /mnt/pve/truenas/dump/vzdump-qemu-*-$(date +%Y_%m_*).vma.zst; do zstd -t "$f" || echo "BROKEN $f"; done
+qmrestore /mnt/pve/truenas/dump/vzdump-qemu-101-*.vma.zst 901 --storage local
+qm set 901 -net0 virtio=BC:24:11:5E:6B:EF,bridge=vmbr0,link_down=1; qm start 901
+qm stop 901 && qm destroy 901
+```
+
+   Then, **on the TrueNAS shell** (not on the host), copy VM 100's archive onto the `backup` pool —
+   the one surface a wiped host can still reach, because the SAS HBA is what carries both TrueNAS's
+   data disks and that pool:
+
+```bash
+cp /mnt/nova/important/vmbackup/dump/vzdump-qemu-100-*.vma.zst /mnt/backup/important/vmbackup/
+```
+
+```bash
+# 4) The egg must go before the chicken: VM 100 provides the NFS target everything else restores from
+qm shutdown 100 --timeout 60 && qm status 100          # expect "stopped"
+sync; mount | grep -c truenas                            # expect 0
+pvesh get /nodes/pve/tasks --limit 5                     # no running vzdump/backup job
+```
+
+5. **Boot the 9.2 ISO from the BMC's virtual media.** Installer: disk `/dev/nvme0n1`, filesystem
+   **ext4**, Advanced → LVM `hdsize=476, maxroot=32, swapsize=8, minfree=8` (thin pool ≈428 GiB, see
+   ADR-0038 D2), hostname `pve`, `192.168.9.90/24`, gw/DNS `192.168.9.1`, `Asia/Shanghai`.
+
+```bash
+# 6) First boot: latest 9.2 packages, and the GRUB/EFI/root-on-LVM fix 9.2 needs
+apt update && apt dist-upgrade -y
+[ -d /sys/firmware/efi ] && apt install -y grub-efi-amd64
+reboot; pveversion; uname -r                            # 9.2.x / 7.0.x-pve
+lvs -a; pvesm status                                     # pve/root, pve/swap, thin pool pve/data
+```
+
+```bash
+# 7) Hand the SAS HBA to the host TEMPORARILY and recover VM 100 from the backup pool
+zpool import                                             # sees backup (last used by another system)
+zpool import -f backup
+zfs set mountpoint=/mnt/backup backup/important/vmbackup 2>/dev/null || true
+qmrestore /mnt/backup/important/vmbackup/vzdump-qemu-100-*.vma.zst 100 --storage local-lvm
+qm set 100 -delete hostpci0                               # do NOT boot it with the HBA yet
+qm start 100 && echo 'confirm TrueNAS is up on 192.168.9.163'
+qm shutdown 100 --timeout 60; zpool export backup          # ★ export, or host and guest both write it
+qm set 100 -hostpci0 0000:02:00,pcie=1,rombar=0; qm start 100
+```
+
+   **Do not run `zpool upgrade`.** The host is ZFS 2.4, TrueNAS 25.10 is 2.3.4: a new feature flag on
+   `backup` makes it unimportable there, permanently. After the handback the host must not `import -f`
+   it either — the pool belongs to the guest now.
+
+```bash
+# 8) The rest, onto the thin pool. Restore the Talos ISO first: 110-112's ide3 names it
+qmrestore /mnt/pve/truenas/dump/vzdump-qemu-{101,102,103,110,111,112}-*.vma.zst $vm --storage local-lvm
+for vm in 100 102 103 110 111 112; do for d in $(qm config $vm | grep -oE '^(scsi|virtio)[0-9]+'); do
+  qm set $vm -$d discard=on                               # the thin pool's TRIM, per drive; done; done
+qm start 110; sleep 60; kubectl get nodes -w              # cp-0 Ready before the peers
+qm start 111; talosctl -n 192.168.9.11 read /proc/driver/nvidia/gpus/0000:01:00.0/information
+qm start 112
+```
+
+9. Restore host configuration, then re-mint nothing: `cp -a etc-pve/* /etc/pve/` with `pve-cluster`
+   stopped; `/etc/network/interfaces` (+`interfaces.d/vmbr0.ipv6`), `/etc/default/grub`,
+   `/etc/modules`, `/etc/modprobe.d/blacklist.conf` (plus the new `mpt3sas` blacklist, ADR-0038 D6),
+   `/etc/sysctl.d/99-*.conf`, `/etc/systemd/system/mnt-pve-truenas.mount.d/`, `/etc/vzdump.conf`
+   (`tmpdir: /var/tmp` — `/tmp` is a tmpfs in Debian 13), `/etc/lvm/lvm.conf` autoextend +
+   `systemctl enable --now lvm2-monitor`. Then `pvecm updatecerts`, `pvenode acme cert order`,
+   `reboot`, and re-check `pveversion`, `qm list`, `pvesm status`, the token list in
+   Datacenter → Permissions.
+10. **iSCSI aftermath**: TrueNAS was restarted, so every kubelet mount on `truenas-iscsi-retain` is
+    read-only until its pods restart — the trap recorded above this section. Sweep the iSCSI-backed
+    workloads (`vmsingle`, `vlsingle`, `pg-cluster`, the app pods on that class), then
+    `mise run va-audit && mise run pv-audit && mise run ns-audit`.
+11. Re-enable the backup job (`enabled=1`, currently 0) with `keep-daily=7, keep-weekly=4`. On
+    lvmthin the snapshot mode is real block-level now, but **not for VM 100**: a backup whose target is
+    served by the guest it is archiving is the one case that must stay `--mode stop`.
+12. Re-point `terraform/` in the same window — `proxmox_storage`, `file_format = "raw"`, and the
+    `iothread` decision (ADR-0038 D7) — then `terraform plan` and confirm **0 to destroy**.
+
+### Acceptance
+
+- `pveversion -v` 9.2.x, `uname -r` 7.0.x-pve, `/etc/kernel/proxmox-boot-pin` absent
+- `lvs -a` shows the thin pool; `pvesm status` shows `local-lvm` active and `truenas` active
+- seven guests at their original VMIDs/MACs/SMBIOS UUIDs/VMGENIDs, all disks on `local-lvm`
+- three Nodes `Ready`; `nvidia.com/gpu` allocatable 4 on cp-1; the P4 answers in the guest **and**
+  is present on the host bus (the second "fallen off the bus" variant, [docs/gpu.md](gpu.md))
+- `flux get kustomizations -A` all Ready, the 44 TrueNAS PVs bound, the three audits clean
+- host `MemAvailable` ≥ 4 GiB after 24 h (the ledger, above), with swap quiescent
 
 ## The freeze shape (evidence, 2026-11-03 — #175)
 
@@ -163,7 +316,9 @@ So a window that restarts TrueNAS also needs a pod sweep of every iSCSI-backed w
 ## Operator checklist (backfill — PVE host, not in git)
 
 Target state this document assumes; executed on the host, recorded here when done. Items 1–3 are
-#275's maintenance window — kept here because the doc is where the next operator will look.
+#275's maintenance window — kept here because the doc is where the next operator will look. The
+**rebuild's** own steps are the runbook above (ADR-0038, #319), not this list; when that window lands,
+its ledger row and soak numbers land here.
 
 - [x] **`vm.swappiness=1` persisted** — `/etc/sysctl.d/99-vm-swappiness.conf` with
       `vm.swappiness = 1`; verify `sysctl -n vm.swappiness` → `1`. Rationale: the kernel default
