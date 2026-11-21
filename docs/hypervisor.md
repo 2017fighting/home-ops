@@ -684,6 +684,76 @@ talosctl -n 192.168.9.10 service etcd         # STATE must be `Preparing` — no
 `--wipe-mode all` alone re-images the system disk and leaves EPHEMERAL in place — the first attempt
 here did exactly that and etcd came back with the same 138 MB.
 
+### Trap: resetting a control-plane VM mid-write truncates the iSCSI volumes of its stateful pods (2026-11-21)
+
+This one is self-inflicted, and it is recorded because it will happen to the next operator the same
+way: the etcd recovery required `talosctl reset --system-labels-to-wipe=EPHEMERAL` on cp-1 and cp-2,
+and those nodes were also running `pg-cluster-1`/`pg-cluster-2` — CNPG instances whose data lives on
+`truenas-iscsi-retain`. Resetting a node is a hard kill from the guest's point of view, and
+PostgreSQL was mid-write.
+
+Symptom, four layers down from where it looks:
+
+```
+authelia: error pinging database: server error:
+  FATAL: could not read file "base/16835/pg_filenode.map": read 0 of 524 (SQLSTATE XX001)
+```
+
+`read 0 of 524` is the whole diagnosis: a file that should be 524 bytes is **0 bytes on disk**. Every
+app that owned an affected database went `CrashLoopBackOff`, and `pg-cluster` reported
+`Instance Status Extraction Error: HTTP communication issue` — a status-collection failure, not a
+storage failure, which is why the first hour looks like a network problem.
+
+What was actually damaged, on **cp-1's** volume (`pg-cluster-2`, the primary):
+
+| `base/<oid>` | database | primary | replica (cp-0) |
+|---|---|---|---|
+| 4 | template0 | **0** | 524 |
+| 5 | postgres | **0** | 524 |
+| 16833 | outline | **0** | 524 |
+| 16834 | vaultwarden | **0** | 524 |
+| 16835 | authelia | **0** | 524 |
+| 214064 | qui | **0** | 524 |
+| 438260 | oh-my-mdc | **0** | 524 |
+| 467684 | homarr | **0** | 524 |
+| 516988 | bifrost | **0** | 524 |
+
+`app`, `immich`, `moviepilot`, `openlist`, `grafana`, `jellyfin`, `lldap`, `ops`, `template1` were
+fine — the damage is per-database-directory, which is why half the cluster kept working and half did
+not.
+
+**The repair, which is worth knowing before the next window:** the replica's copy of each map is
+byte-identical to the primary's (verified on `base/16385`), because it is a physical WAL copy. So:
+
+```bash
+# on the replica's node, extract the maps that are 0 on the primary
+for d in 4 5 16833 16834 16835 214064 438260 467684 516988; do
+  talosctl -n <replica-node> read \
+    /var/lib/kubelet/pods/<pod-uid>/volumes/kubernetes.io~csi/<pvc>/mount/pgdata/base/$d/pg_filenode.map \
+    > m$d.bin
+done
+# write them back inside the primary's postgres container (it cannot start, so nothing races)
+kubectl -n database exec -i pg-cluster-2 -c postgres -- sh -s < fixjob.sh
+```
+
+`talosctl` has no upload (`cp` is node→client only), so the write happens through `kubectl exec` into
+the container that already mounts the volume. Then delete the affected app pods so they re-connect;
+`pg-cluster` returns to `2/2 READY, Cluster in healthy state` on its own.
+
+**What the next operator should do instead of repairing afterwards** — reset is not the only tool:
+
+- **suspend the stateful workloads first.** `kubectl -n database annotate cluster pg-cluster
+  cnpg.io/hibernation=on` (or scale the CNPG cluster down) before touching a node that runs an
+  instance, and un-hibernate after;
+- **or reset one node at a time and verify the replica is caught up** between them (`pg_stat_replication`
+  lag 0) — a primary and its replica must never be reset in the same pass;
+- **or accept it and keep the recipe above**, because the replica is a complete physical copy and the
+  repair is 9 `exec` writes, not a restore.
+
+Either way, the rule generalizes past PostgreSQL: **a hard reset of a control-plane VM is a hard reset
+of every iSCSI volume mounted on it.** The reset's own `--system-labels-to-wipe=EPHEMERAL` bounds what
+Talos wipes; it says nothing about what the guests were writing.
+
 ## Operator checklist (backfill — PVE host, not in git)
 
 Target state this document assumes; executed on the host, recorded here when done. Items 1–3 are
