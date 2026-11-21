@@ -89,6 +89,12 @@ are [ADR-0038](adr/0038-pve-host-rebuild-9-2-ext4-lvm-thin.md); this section is 
 written to be executed top to bottom with the acceptance list at the end serving as the stop condition.
 The work is tracked as #319 — status there, not here.
 
+**Executed 2026-11-21 19:20–22:00 CST; the host is on 9.2 and the cluster is back on its 11-21
+revision. The measured outcome, for the next operator: `MemAvailable` 4.8 → **20.1 GiB**, `VFree`
+0 → **8 GiB**, thin pool 419 GiB at 36 % after six guests, swap-out **0 B/s**, `root` 32 GiB. The
+seven guests became six — 101 was dropped on purpose. Three traps were fixed before the window and
+two more were found *by* it (the NFS-write deadlock and the DHCP-DNS stall, both below).**
+
 **Pre-window state, re-measured 2026-11-21 15:00 CST:** `pve-manager/8.3.2`, kernel `6.5.13-5-pve`,
 `proxmox-boot-pin` still pinning 6.5, `pve` VG 475.94 GiB with `VFree 0`, `pvesm` `local` 55.6 % +
 `truenas` NFS 1.6 %, seven guests (100,101,102,103,110,111,112), backup job `enabled 0`, three Nodes
@@ -456,6 +462,9 @@ the capture on 2026-11-21 and verified to hold exactly those 18 paths
     apply belongs to the next ordinary change.
 
 ### Acceptance
+
+**Executed 2026-11-21, all green** (per-item results on #319). Kept as the checklist it was, because
+the next rebuild needs the same list, not this one's output.
 
 - `pveversion -v` 9.2.x, `uname -r` 7.0.x-pve, `/etc/kernel/proxmox-boot-pin` absent (it is in the
   captured `/etc`; do not extract it back — the whole point of the reinstall is that it is gone)
