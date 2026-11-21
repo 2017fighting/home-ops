@@ -191,16 +191,34 @@ age -d -i ~/.config/sops/age/keys.txt pve9-bak-v2-$(date +%F).tar.gz.age | tar x
 for n in 192.168.9.10 192.168.9.11 192.168.9.12; do talosctl -n $n shutdown; done
 qm stop 103; qm stop 102; qm stop 101      # dev-arch, haos, openwrt-test
 
-# 2) Six guests to the NFS target (10 GbE, ~1.0 GB/s, 5-7 min each), VM 100 to LOCAL.
+# 2) Six guests to the NFS target (serialised, ~5-7 min each at 200 MiB/s), VM 100 to LOCAL.
 #    --prune-backups keep-all=1 is NOT optional: storage `truenas` carries
 #    prune-backups keep-daily=1, and vzdump prunes the same VM's older archives the
 #    moment a new one finishes — i.e. it would delete the only other copy of the
 #    very guest it just backed up. (On this host /tmp is on the root fs, not tmpfs,
 #    so tmpdir is only a concern after the reinstall — step 6 sets it.)
-vzdump 101 102 103 110 111 112 --storage truenas --mode snapshot --compress zstd \
-  --bwlimit 0 --prune-backups keep-all=1
-vzdump 100 --storage local --mode snapshot --compress zstd --bwlimit 0 --prune-backups keep-all=1
+#    ONE GUEST AT A TIME, bounded, page cache dropped between. Six parallel archives
+#    is six times the dirty NFS page set on a host with 4.8 GiB available, and the
+#    trap below is what that buys: vhost parked in wait_on_commit, TrueNAS
+#    unreachable, "nfs: server not responding" forever. Measured 2026-11-21.
+for vm in 101 102 103 110 111 112; do
+  vzdump $vm --storage truenas --mode snapshot --compress zstd \
+    --bwlimit 204800 --prune-backups keep-all=1 || { echo "STOPPED at $vm"; break; }
+  sync; echo 3 > /proc/sys/vm/drop_caches
+  grep -E "^(Dirty|MemAvailable):" /proc/meminfo   # Dirty must come back down, not climb
+done
+# VM 100 LAST, and to LOCAL — never into the NFS it serves
+vzdump 100 --storage local --mode snapshot --compress zstd --bwlimit 204800 --prune-backups keep-all=1
+```
 
+   `--bwlimit 204800` (200 MiB/s) is a deliberate reduction from `0`: the 10 GbE link sustains
+   ~1 GB/s, but at that rate a 50 GiB archive reaches page cache faster than it is committed, and the
+   dirty set is what stalls reclaim. Forty minutes of backup instead of twenty-five is the right trade
+   against re-running the 2026-11-21 incident inside the window that exists to end them. Serialising
+   costs the same wall clock as the two parallel invocations did, because the bottleneck was always
+   one NVMe read stream.
+
+```bash
 # 3) Verify every archive, then prove ONE of them restores (301 MB guest, offline).
 #    --unique stops qmrestore from reusing VM 101's MAC; link_down=1 keeps it off the bridge.
 for f in /mnt/pve/truenas/dump/vzdump-qemu-*-$(date +%Y_%m_*).vma.zst; do zstd -t "$f" || echo "BROKEN $f"; done
@@ -529,6 +547,58 @@ Fix: delete the affected pods (`kubectl -n <ns> delete pod <p>` / `-l <selector>
 established fresh — they came back inside a minute. `truenas-nfs-retain` volumes were not affected.
 So a window that restarts TrueNAS also needs a pod sweep of every iSCSI-backed workload; expect
 `vmsingle`/`vlsingle`/`pg-cluster` in the casualty list.
+
+### Trap: writing to the NFS export can wedge the guest that serves it (2026-11-21)
+
+The mirror image of the trap above, and the one that matters for **step 2 of the rebuild**, because
+step 2 is six `vzdump`s writing to `/mnt/pve/truenas` back-to-back.
+
+Measured 2026-11-21 while copying a 6.2 GB archive to the export. Timeline: the copy went into `D`,
+`dmesg` started repeating `nfs: server truenas.example.com not responding, still trying`, and
+`ping 192.168.9.163` went to 100 % loss — TrueNAS itself was unreachable. Its console, captured with
+`qm monitor 100` → `screendump`, showed:
+
+```
+virtio_net virtio1 enp6s18: NETDEV WATCHDOG: CPU: 0: transmit queue 0 timed out 693248 ms
+virtio_net virtio1 enp6s18: TX timeout on queue: 0, sq: output.0, vq: 0x1, name: output.0
+```
+
+The deadlock, in four steps:
+
+1. host `MemAvailable` was **4.8 GiB of 62 GiB** — this host's steady state, not a spike (the ledger
+   is the same number ADR-0038 opens with);
+2. the write filled page cache with **dirty NFS pages**, and reclaim had nothing else to take;
+3. dropping a dirty NFS folio requires `nfs_commit_inode`, i.e. a round trip to the *guest* that is
+   not answering;
+4. so the `vhost-*` thread sat in `wait_on_commit` holding a folio of VM 100's own guest RAM, and VM
+   100 could not make progress on the very network stack it needed to answer the commit.
+
+`ps -eo stat,wchan,comm` shows it plainly: `kvm`(100), the `install`, a `df` and an `ls` all in `D`,
+`wchan` = `wait_on_commit` / `rpc_wait_bit_killable`. Nothing in the cluster sees this — the nodes
+stay `Ready`, the watchdog stays green; it is a host-side shape, and it presents as *TrueNAS is down*.
+
+**Recovery, measured:** `umount -f -l /mnt/pve/truenas` released the deadlock in seconds (all `D`
+processes drained, `ping` UP, NFS reads fine). Nothing was lost — the authoritative copy was on
+`local`, which is exactly why step 2's `vzdump 100 --storage local` ordering is load-bearing. The
+partial file on the export was **corrupt** (`sha256` mismatch, `zstd -t` → `Data corruption
+detected`) and had to be deleted: an interrupted NFS write leaves a file that looks like a backup.
+
+**What step 2 must therefore do** (in addition to ADR-0038 D3's `--prune-backups keep-all=1`):
+
+- **serialise**, do not run six guests at once: `--bwlimit` bounded and one `vzdump` per invocation —
+   the archive size is what fills page cache, and six in parallel is six times the dirty set;
+- **watch `MemAvailable`, not the archive**, while it runs: `watch -n5 'grep -E "MemAvailable" /proc/meminfo'`
+  and `grep -E "^(Dirty|Writeback):" /proc/meminfo`; if `Dirty` climbs past ~1 GiB with
+  `MemAvailable` under ~2 GiB, the next NFS write is the one that hurts;
+- **`sync` between guests**, and `echo 3 > /proc/sys/vm/drop_caches` after each one (it is a clean
+  cache — the archives are already on the server by then);
+- if it wedges anyway, the escape is `umount -f -l /mnt/pve/truenas`, **not** `qm stop 100`: stopping
+  the guest leaves the host's NFS pages dirtier for longer. Re-`mount` the export afterwards and
+  delete any partial archive before retrying.
+
+The iSCSI aftermath below applies too — a TrueNAS that went unreachable enough to drop `iscsid`
+sessions comes back with the kubelet mounts read-only, so any incident here ends with the same pod
+sweep.
 
 ## Operator checklist (backfill — PVE host, not in git)
 

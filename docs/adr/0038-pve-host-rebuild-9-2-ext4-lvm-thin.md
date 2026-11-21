@@ -83,6 +83,18 @@ host can still reach. Plan:
   `qmrestore --unique` so it cannot collide with VM 101's MAC, booted with `link_down=1`, destroyed
   after) — a `vzdump` log that says "Finished" is not a test.
 
+**A runtime risk this topology carries, measured 2026-11-21:** writing to the NFS export can wedge
+the guest that serves it. With `MemAvailable` at 4.8 GiB, a 6.2 GB copy filled page cache with dirty
+NFS pages, reclaim could not drop them without `nfs_commit_inode`, and the commit needed the guest
+whose `virtio-net` transmit queue had just timed out — `vhost-*` parked in `wait_on_commit` holding
+folio of VM 100's own RAM. The host reports `nfs: server … not responding`, TrueNAS stops answering
+`ping`, and the cluster sees nothing wrong. Escape: `umount -f -l /mnt/pve/truenas`; the partial
+archive left behind is corrupt (`zstd -t` fails) and must be deleted, because it looks like a backup.
+Step 2 therefore serialises the six `vzdump`s, bounds `--bwlimit`, and watches `Dirty` +
+`MemAvailable` rather than the archive. The full account is in
+[docs/hypervisor.md](../hypervisor.md) § *Trap: writing to the NFS export can wedge the guest that
+serves it*.
+
 **The `backup` pool must not be destroyed.** It is not only a scratch target: it currently holds the
 3.39 TiB replication targets `backup/important/vmbackup` (2.40 TiB used, `usedsnap` 0 — the
 `backup` side never accumulated the nova side's 2.15 T of now-deleted blocks), `backup/data/smb/user-private`
