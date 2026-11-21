@@ -65,7 +65,9 @@ spec:
     resources:
       requests:
         cpu: 50m
-        memory: 256Mi
+        memory: 168Mi # 7d p99 145Mi (15s steps) × 1.15; the aggregator's working set
+        # is the normalized-field model plus its in-flight batches, and it is the
+        # single landing point for every log source (ADR-0018)
       limits:
         memory: 512Mi
 

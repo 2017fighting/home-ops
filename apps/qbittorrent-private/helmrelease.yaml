@@ -84,9 +84,14 @@ spec:
               LOGS_TO_STDOUT: /config/qBittorrent/logs/qbittorrent.log
             resources:
               requests:
-                memory: 3Gi # active seeding caches 2.6–3.3G; was 2Gi (under-requested)
+                memory: 2717Mi # 7d p99 2362Mi (worst replica, 15s steps) × 1.15; was 3Gi.
+                # The old comment cited 2.6–3.3G of seeding cache, but no replica crossed
+                # 2431Mi in the whole 7d window — the cache burst belongs to the 5Gi
+                # limit below, not to the request.
               limits:
-                memory: 5Gi # was 8Gi; observed 7d peak ~3.36G, 5G leaves headroom
+                memory: 5Gi # was 8Gi; 7d peak over the window 2470Mi, so 5Gi leaves
+                # ~2x headroom for a burst the request (2717Mi) deliberately does not
+                # reserve.
             probes:
               liveness:
                 enabled: true

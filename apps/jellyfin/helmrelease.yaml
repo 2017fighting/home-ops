@@ -85,7 +85,9 @@ spec:
                   name: jellyfin-env
             resources:
               requests:
-                memory: 1Gi # reserve less for scheduling; limit stays 5Gi for transcoding bursts
+                memory: 908Mi # 7d p99 789Mi (worst replica) × 1.15; was 1Gi. The 5Gi
+                # limit is what covers transcoding bursts — a burst is the limit's job,
+                # not the request's (ADR-0035: only nvidia.com/gpu differs between forms).
               limits:
                 # nvidia.com/gpu is deliberately NOT here (it lives in gpu-modes.yaml's gpu.yaml):
                 # written inline it would merge last and silently disable the CPU form.

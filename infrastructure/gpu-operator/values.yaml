@@ -46,6 +46,22 @@ data:
         requests:
           cpu: 50m
           memory: 100Mi
+    # Node Feature Discovery is the chart's SECOND pod set (the operator's own
+    # Deployment above is the first): master + gc run as Deployments pinned to one
+    # node, worker as a DaemonSet on every node. Chart defaults request 128Mi for
+    # both master and gc, which is 2x what the 7d p99 (68Mi / 37Mi, 15s steps) says.
+    # The LIMIT stays at the chart default (4Gi / 1Gi) on purpose: master's is the
+    # memory the whole per-node feature set is serialized into, and this is the one
+    # component whose burst the p99 does not describe.
+    node-feature-discovery:
+      master:
+        resources:
+          requests:
+            memory: 96Mi
+      gc:
+        resources:
+          requests:
+            memory: 64Mi
     # The GPU Operator pulls ~6 images from nvcr.io/nvidia/* and none of them is
     # overridden here. First bring-up pulled them directly, which is the evidence
     # ADR-0026 cites for "a node reaches an upstream registry" (cp-1 has WAN).

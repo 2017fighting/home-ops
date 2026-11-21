@@ -32,6 +32,8 @@ spec:
     resources: # cloudnative-pg operator (postgres instances set in Pooler/Cluster CRs)
       requests:
         cpu: 50m
-        memory: 256Mi
+        memory: 128Mi # 7d p99 98Mi (worst replica, 15s steps) × 1.15 ≈ 113Mi; 128Mi is
+        # the round-up. Was 256Mi — the operator reconciles two Cluster CRs once a
+        # minute and has never needed the second hundred.
       limits:
         memory: 512Mi

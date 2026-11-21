@@ -137,6 +137,32 @@ spec:
         # are what took it under — cluster-wide requests 25.4 GiB before ADR-0036's
         # retirement run, 20.17 GiB after it.
         #
+        # AND IT FIRED AGAIN on 2026-11-19, 112MiB over (117,514,240 bytes exactly — the
+        # alert's own value), ten minutes after #310 gave pg-cluster its first declared
+        # sizing: the CNPG Cluster CR's `resources: {}` met a 1Gi Guaranteed request on
+        # both instances and the namespace went 384Mi → 2432Mi in one sample, the single
+        # largest request change this cluster has ever taken in one step. Nothing was
+        # wrong with that change (BestEffort postgres under node pressure is worse than
+        # an honest reservation), but it consumed the slack the paragraph above
+        # measured, which is what the alert is FOR: it is the sum-minus-max arithmetic
+        # doing its job, not a noise source.
+        #
+        # The 2026-11-20 response is a right-size pass against this same rule the repo
+        # already uses (request = ceil(7d p99 × 1.15), worst replica, 15s steps, then
+        # rounded up where a hand-value overrides it): qbittorrent 3Gi→2717Mi, jellyfin
+        # 1Gi→908Mi, immich-main 1Gi→885Mi, vlsingle 512→311Mi, vmagent 200→128Mi,
+        # vmalert 128→85Mi, the vector aggregator 256→168Mi, the CNPG operator
+        # 256→128Mi, spegel 128→68Mi per node, NFD master/gc 128→96/64Mi — 1.38 GiB
+        # back, requests 22.17 → 20.79 GiB against the 22.06 GiB budget, so ~1.27 GiB
+        # of slack (the alert asks for 0.11 GiB and a survivable cp-2 loss asks for
+        # 0.87 GiB; both hold, and the next ~1.2 GiB of requests is where it wakes again).
+        # Values left ALONE on purpose, each with its reason in place: immich-ML's 992Mi
+        # (its 7d p99 is a GPU-form model load, 29Mi above the rule — not worth a roll),
+        # lancache's 512Mi (its CACHE_INDEX_SIZE zone is resident but the 7d window never
+        # exercised it), valkey's 128Mi (RDB-fork COW lands in the same cgroup), moviepilot's
+        # 672Mi (30Mi over the rule), and every chart- or operator-owned LIMIT (this pass
+        # moved requests only).
+        #
         # The rule is not the 2026-10-26 shape either, in two ways:
         #  - defaultRules are synced from prometheus-operator/kube-prometheus@main
         #    (UNPINNED — see defaultRules.sources in the chart values), and upstream now
@@ -243,14 +269,13 @@ spec:
         # incident. What covers an aggregator or store restart is the agent's disk
         # buffer, not a second copy here.
         replicaCount: 1
-        # A starting point, not a measurement: ~30 apps on three nodes, and the
-        # store-health rules that arrive with this block are what will say whether
-        # it is wrong. Deliberately below VMSingle's 1Gi/2Gi — a log store's
-        # working set is its query cache, not a TSDB holding ~200k series.
+        # A measurement now, not a starting point: 7d p99 270Mi across every replica
+        # (15s steps, 7d retention) on this cluster's ~200k series. Deliberately below
+        # VMSingle's 1Gi/2Gi — a log store's working set is its query cache.
         resources:
           requests:
             cpu: 50m
-            memory: 512Mi
+            memory: 311Mi
           limits:
             memory: 1Gi
         storage:
@@ -281,10 +306,11 @@ spec:
         # vmagent scrapes ~40 targets every 30s plus remoteWrite + labeldrop; CPU use is
         # bursty and the chart's default 200m limit caused 41% throttling (CPUThrottlingHigh).
         # Raise the ceiling so scrape bursts aren't throttled.
+        # Memory request from the 7d p99 (111Mi, 15s steps) × 1.15 = 128Mi; was 200Mi.
         resources:
           requests:
             cpu: 100m
-            memory: 200Mi
+            memory: 128Mi
           limits:
             cpu: 500m
             memory: 500Mi
@@ -299,10 +325,12 @@ spec:
         # GroupIterationReset noise; the doubled interval stops the resets at the cost
         # of 2x alert-detection latency (acceptable on a home cluster).
         evaluationInterval: 60s
+        # 7d p99 73Mi (15s steps) × 1.15 = 85Mi; was 128Mi. The 512Mi limit is unchanged
+        # and absorbs a rule-group reload burst.
         resources:
           requests:
             cpu: 50m
-            memory: 128Mi
+            memory: 85Mi
           limits:
             memory: 512Mi
 

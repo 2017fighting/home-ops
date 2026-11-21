@@ -53,3 +53,14 @@ spec:
       # completion (~5ms here), not by the budget itself. Empirical record in
       # ADR-0027's measurement table.
       mirrorResolveTimeout: 1s
+    # Down here, NOT under values.spegel: this is the chart's top-level `resources`
+    # key (the container's requests/limits), while `spegel` holds Spegel's own
+    # runtime flags. Chart default is 128Mi requested AND 128Mi limited; 7d p99 is
+    # 59Mi with a 74Mi peak, so the request drops to 68Mi (ceil(59×1.15)) while the
+    # limit keeps the chart's 128Mi for a cold-DHT burst. It is a per-node DaemonSet,
+    # so this frees 60Mi on every node, not once.
+    resources:
+      requests:
+        memory: 68Mi
+      limits:
+        memory: 128Mi

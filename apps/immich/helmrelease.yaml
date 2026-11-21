@@ -59,7 +59,8 @@ spec:
             resources:
               requests:
                 cpu: 100m
-                memory: 1Gi # steady ~750M, 7d peak ~1.27G; was 512Mi (under-requested)
+                memory: 885Mi # 7d p99 769Mi (worst replica, 15s steps) × 1.15; was 1Gi.
+                # The 2Gi limit still covers the full-scan path the old comment cited.
               limits:
                 memory: 2Gi
             env:
@@ -182,7 +183,11 @@ spec:
                   failureThreshold: 60
             resources:
               requests:
-                memory: 992Mi # steady ~260M, 7d peak ~1.0G; was 2560Mi (over-reserved on the GPU node). Limit stays 4Gi for model-load peaks
+                memory: 992Mi # steady ~260M. KEPT at 992Mi although 7d p99 says 837Mi
+                # (× 1.15 = 963Mi): that p99 is one pod's GPU-form model load on 11-14
+                # (836Mi held for ~30 min, GPU limit present the whole time), not a leak
+                # — and 29Mi above the rule is not worth rolling the pod. Limit stays 4Gi
+                # for model-load peaks; was 2560Mi (over-reserved on the GPU node).
               limits:
                 # nvidia.com/gpu is deliberately NOT here (it lives in gpu-modes.yaml's gpu.yaml):
                 # written inline it would merge last and silently disable the CPU form.
