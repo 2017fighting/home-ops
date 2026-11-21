@@ -321,17 +321,55 @@ for vm in 100 101 102 103 110 111 112; do rm -f /etc/pve/nodes/pve/qemu-server/$
 pvesh get /cluster/resources --type vm | grep -c '"vmid"'    # expect 0: nothing lost, nothing stale
 
 # 9c) the host-side files (config.db does not hold /etc/network, /etc/default/grub, …).
-#     --exclude='etc/pve/*' is the load-bearing part: etc-full.tgz is a tar of the whole of
-#     /etc, which includes /etc/pve as seen through pmxcfs at capture time. Extracting it
-#     over the running host would write those files straight back into the fuse mount —
-#     re-introducing the stale qemu-server configs 9b just removed, and racing the database
-#     that 9a restored. Everything under /etc/pve comes from config.db or from the restores.
-cd /root/pve9-bak-v2 && tar xzf etc-full.tgz -C / --exclude='etc/pve/*' --exclude='etc/pve'
-tar xzf root-ssh.tgz -C /                          # /root/.ssh (authorized_keys is a symlink → /etc/pve/priv)
-tar xzf local-bin.tgz -C /                         # dosthold.sh only
+#
+#     RESTORE FROM A WHITELIST, NEVER BY UNPACKING etc-full.tgz OVER /. The whole-/etc
+#     capture is the archive of record, not an overlay: it also carries four things that
+#     must not come back, and each one breaks the new host in a different way —
+#       * etc/fstab          `/dev/pve/root` + `UUID=D433-4F09 /boot/efi` — the reinstalled
+#                            EFI partition has a NEW UUID, so the old fstab makes the box
+#                            unbootable at the next reboot, i.e. right here;
+#       * etc/kernel/proxmox-boot-pin (`6.5.13-5-pve`) — restores the exact pin whose
+#                            removal is the point of the rebuild (ADR-0038 D1/D6);
+#       * etc/apt/sources.list{,.d/*} — bookworm, on a trixie (Debian 13.5) install;
+#       * etc/lvm/{backup,archive}/pve* — metadata for a VG layout that no longer exists.
+#     It also carries /etc/pve as seen through pmxcfs, which a plain extraction would write
+#     straight back into the fuse mount, re-introducing the qemu-server configs 9b removed.
+cat > /root/restore-whitelist.txt <<'EOF'
+etc/network/interfaces
+etc/network/interfaces.d/vmbr0.ipv6
+etc/hostname
+etc/hosts
+etc/default/grub
+etc/modules
+etc/modprobe.d/blacklist.conf
+etc/modprobe.d/pve-blacklist.conf
+etc/sysctl.d/99-vm-swappiness.conf
+etc/systemd/system/mnt-pve-truenas.mount.d/override.conf
+etc/vzdump.conf
+etc/ssh/sshd_config
+etc/ssh/ssh_host_rsa_key
+etc/ssh/ssh_host_rsa_key.pub
+etc/ssh/ssh_host_ed25519_key
+etc/ssh/ssh_host_ed25519_key.pub
+etc/ssh/ssh_host_ecdsa_key
+etc/ssh/ssh_host_ecdsa_key.pub
+EOF
+cd /root/pve9-bak-v2 && rm -rf x && mkdir x && tar xzf etc-full.tgz -C x
+(cd x && tar czf /root/host-restore-whitelist.tgz -T /root/restore-whitelist.txt)   # 8.4 KB, verified
+cd / && tar xzf /root/host-restore-whitelist.tgz      # only the 18 paths above
+tar xzf /root/pve9-bak-v2/root-ssh.tgz -C /          # /root/.ssh (authorized_keys is a symlink → /etc/pve/priv)
+tar xzf /root/pve9-bak-v2/local-bin.tgz -C /         # dosthold.sh only
 echo 'blacklist mpt3sas' > /etc/modprobe.d/blacklist-mpt3sas.conf   # ADR-0038 D6
+# ADR-0038 D6's deletions, which a whitelist restore leaves alone but a reviewer should verify:
+grep -q . /etc/kernel/proxmox-boot-pin 2>/dev/null && echo 'STILL PINNED — delete it'
+grep -nE 'kvmgt|vfio_virqfd|tsunami' /etc/modules /etc/sysctl.conf   # expect: no hits
 reboot
 ```
+
+**The whitelist is a prepared artefact, not something to compose under pressure.** It was built from
+the capture on 2026-11-21 and verified to hold exactly those 18 paths
+(`host-restore-whitelist.tgz`, 8 575 B) — the window copies it out of `pve9-bak-v2.tar.gz.age`'s
+`etc-full.tgz` with the loop above, or uses the ready-made file from the same three places.
 
    After the reboot: `pvecm updatecerts`, `pvenode acme cert order` (the `dns_cf` account came back
    with config.db, so this re-issues rather than re-registers), then re-check `pveversion`,
