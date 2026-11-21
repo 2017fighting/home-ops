@@ -155,8 +155,18 @@ cannot be lifted is a different trap.
 
 Which of the two resolutions is taken (delete the declaration, or move the control planes to
 virtio-blk with `interface = "virtio"` + `install_disk = "/dev/vda"` at the cost of one `talosctl`
-reinstall per Node) is left open on the tracking issue; both are correct, and writing a third
-"iothread" that no controller honours is not.
+reinstall per Node) was left open on the tracking issue; both are correct, and writing a third
+"iothread" that no controller honours is not. **Resolved 2026-11-21 (#319): the declaration is
+deleted.** Honouring the attribute would cost one `talosctl` reinstall per Node and move the
+control planes onto a controller they use for nothing else, to recover hardening that `lvmthin`
+plus `cache=none` now provides structurally.
+
+**A coupling the first pass missed:** `proxmox_download_file.talos_iso` and the `cdrom { file_id }`
+both read `var.proxmox_storage`. lvmthin's content types are `images,rootdir`, so re-pointing
+`proxmox_storage` alone would have sent the Talos ISO download to a datastore that cannot hold it
+and left 110–112's `ide3` unresolvable — the same "the disk is back but the installer is not"
+shape as the missing `grub-efi-amd64`. The window therefore also introduces `proxmox_iso_storage`
+(default `local`) for exactly those two references.
 
 ### D8 — Two host behaviours are carried over unchanged, on purpose
 

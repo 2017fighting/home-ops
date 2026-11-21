@@ -34,10 +34,11 @@ data "talos_machine_configuration" "controlplane" {
   examples           = false
 }
 
-# download the Talos metal ISO into PVE local storage (once)
+# download the Talos metal ISO into PVE local storage (once). `proxmox_iso_storage`, not
+# `proxmox_storage`: the latter is lvmthin after ADR-0038 and cannot hold an ISO.
 resource "proxmox_download_file" "talos_iso" {
   node_name    = var.proxmox_node
-  datastore_id = var.proxmox_storage
+  datastore_id = var.proxmox_iso_storage
   content_type = "iso"
   url          = "https://github.com/siderolabs/talos/releases/download/${var.talos_version}/metal-amd64.iso"
   file_name    = "talos-${var.talos_version}-metal-amd64.iso"
@@ -60,7 +61,7 @@ resource "proxmox_virtual_environment_vm" "node" {
 
   efi_disk {
     datastore_id = var.proxmox_storage
-    file_format  = "qcow2" # match live; the 4m EFI disk the user created
+    file_format  = "raw" # lvmthin accepts raw only (ADR-0038 D7)
     # Talos/Proxmox docs require a 4MB EFI disk. The 2m default is too small to
     # persist UEFI boot entries across reboots, so nodes fell back to the ISO
     # (maintenance mode) and bootstrap failed. This is the boot-persistence bug.
@@ -82,18 +83,19 @@ resource "proxmox_virtual_environment_vm" "node" {
     datastore_id = var.proxmox_storage
     size         = var.vm_disk_size
     interface    = "scsi0" # under virtio-scsi-pci → /dev/sda (see install_disk)
-    file_format  = "qcow2"
-    # Block-layer hardening (#175): every other guest on this host ran iothread=1
-    # — the CP disks alone did block I/O on a vCPU main loop, so a stalled scsi0
-    # stalled the whole guest (cp-1 hard-hung ~9h with userspace frozen while
-    # QEMU kept it "running"; only a forced stop/start recovered it). iothread
-    # moves disk I/O off the vCPUs; cache=none keeps QEMU's page cache out of a
-    # host whose memory is fully committed; discard=on + ssd=1 let guest frees
-    # reach the qcow2 on the NVMe under the dir-backed `local` storage.
-    iothread = true
-    cache    = "none"
-    discard  = "on"
-    ssd      = true
+    file_format  = "raw"   # lvmthin accepts raw only (ADR-0038 D7)
+    # Block-layer hardening (#175), as it survived ADR-0038 D7. `iothread = true`
+    # used to be declared here and never did anything: qemu-server honours it only
+    # on a virtio-scsi-single or virtio-blk controller, and `scsi_hardware` above
+    # is virtio-scsi-pci (the Talos #11173 workaround), so the attribute was
+    # dropped with a warning in the host's journal — verified on the live VMs
+    # 110/111/112, whose QEMU command lines carry no iothread object. The
+    # declaration is deleted rather than left reading as protection; what did
+    # reach these disks is cache=none, discard=on and ssd=1, and on lvmthin
+    # cache=none becomes the storage's own semantics instead of a drive attribute.
+    cache   = "none"
+    discard = "on"
+    ssd     = true
     # mbps_rd is a FAIRNESS GUARDRAIL, not a performance target or a recovery
     # means — the canonical telling lives with the variable it reads here
     # (variables.tf, vm_disk_read_mbps) and in docs/hypervisor.md "Block layer".
@@ -103,7 +105,7 @@ resource "proxmox_virtual_environment_vm" "node" {
   }
 
   cdrom {
-    file_id = "${var.proxmox_storage}:iso/${proxmox_download_file.talos_iso.file_name}"
+    file_id = "${var.proxmox_iso_storage}:iso/${proxmox_download_file.talos_iso.file_name}" # iso content type: `local`
   }
 
   network_device {

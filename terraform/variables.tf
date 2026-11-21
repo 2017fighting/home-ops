@@ -39,8 +39,21 @@ variable "proxmox_bridge" {
   default = "vmbr0"
 }
 variable "proxmox_storage" {
+  type = string
+  # lvmthin, not dir-backed "local" (ADR-0038): guest disks get real block-level
+  # snapshots and TRIM (`discard=on` is the pool's own semantics, not a per-drive
+  # attribute a `qm set` can drop), and the freeze's qcow2-file-inside-a-full-VG
+  # layout stops existing. lvmthin accepts `raw` disks only — see main.tf.
+  default = "local-lvm"
+}
+
+# ISO storage stays a DIR storage on purpose: `local-lvm` is lvmthin, whose
+# content types are images+rootdir only, so it cannot hold an ISO. The Talos
+# installer the control planes boot from — both the download and the cdrom
+# `file_id` that names it — therefore has to keep pointing at `local`.
+variable "proxmox_iso_storage" {
   type    = string
-  default = "local" # dir-backed, fast → good for etcd
+  default = "local"
 }
 variable "proxmox_insecure" {
   type    = bool
