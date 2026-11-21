@@ -309,7 +309,14 @@ for vm in 100 102 103 110 111 112; do
   done
 done
 
-qm start 110; sleep 60; kubectl get nodes -w              # cp-0 Ready before the peers
+# BEFORE trusting cp-0: the rebuilt node inherits DHCP, so check what DNS it got.
+# `1.1.1.1`/`8.8.8.8` here is the 2026-11-21 stall (see the resolver trap below): the node
+# resolves nothing, NTP never syncs, kubelet sits in `Waiting for time sync` and the API
+# server never starts — while `etcd`/`cri` both report HEALTH OK and look fine.
+qm start 110; sleep 30
+talosctl -n 192.168.9.10 get resolvers                     # expect 192.168.9.1, NOT a public resolver
+talosctl -n 192.168.9.10 service kubelet | head -4          # `Waiting for time sync` = the resolver trap
+sleep 30; kubectl get nodes -w                              # cp-0 Ready before the peers
 qm start 111; talosctl -n 192.168.9.11 read /proc/driver/nvidia/gpus/0000:01:00.0/information
 qm start 112
 ```
@@ -599,6 +606,74 @@ detected`) and had to be deleted: an interrupted NFS write leaves a file that lo
 The iSCSI aftermath below applies too — a TrueNAS that went unreachable enough to drop `iscsid`
 sessions comes back with the kubelet mounts read-only, so any incident here ends with the same pod
 sweep.
+
+### Trap: a reinstall inherits DHCP's DNS, and that can stall the kubelet forever (2026-11-21)
+
+Found the hard way, executing this very runbook. After the 9.2 install and the etcd recovery, cp-0
+came up with `etcd HEALTH OK`, `cri HEALTH OK`, `machined OK` — and `kubelet STATE Preparing /
+HEALTH ?` for seventeen minutes, then again after a reboot and a config re-apply. The API server
+therefore never started, and the VIP `192.168.9.20` was never ARPed.
+
+The service's own event log names the blocker precisely: **`[Waiting]: Waiting for time sync`**.
+
+Cause, from `dmesg` on the node:
+
+```log
+[time.SyncController] failed looking up server, ignored
+  {"server": "ntp.aliyun.com", "error": "lookup ntp.aliyun.com on 127.0.0.53:53: server misbehaving"}
+[dns-resolve-cache] error serving dns request
+  {"error": "dial udp 8.8.8.8:53: connect: network is unreachable"}
+```
+
+The node's resolvers were `["1.1.1.1", "8.8.8.8"]` — **handed out by DHCP**. This LAN cannot reach
+public DNS, so `ntp.aliyun.com` never resolved, so the clock never "first synced", so kubelet's
+`time sync` condition never turned true, so kubelet never started. `kubectl` showed the three nodes
+only because the *old* etcd data was still being served before the reset.
+
+It had worked for two years because the router used to hand out `192.168.9.1`. **The lease is not an
+invariant of this cluster**, so the resolver cannot be either.
+
+The fix is in the repo, not in the node: `terraform/variables.tf` had carried
+`dns_servers = ["192.168.9.1"]` since the beginning, but `control-plane.yaml.tpl` never rendered it —
+the variable was declared and unused. The template now emits a `ResolverConfig` document from it
+(one address: the LAN router, which is also the gateway and the NTP ingress, deliberately not a
+public resolver), and `cp_configs` passes the variable through.
+
+**Two things this trap teaches, for the next window:**
+
+- **check `talosctl get resolvers` before bootstrapping a rebuilt node.** A one-line command turns a
+  17-minute "why is kubelet stuck" into a five-second diagnosis;
+- **a config change does not re-evaluate kubelet's dependency conditions.** `ResolverStatus` flipped
+  to `["192.168.9.1"]` the moment the apply landed, and kubelet stayed in `Waiting for time sync` with
+  the old timestamp. The fix was `talosctl reboot` — and it is `reboot`, not `restart kubelet`, for the
+  reason ADR-0033 records (a restarted kubelet wedges in `Failed`).
+
+The wider shape: on this host almost every "the node is up but nothing works" symptom traces back to
+a network fact the node inherited rather than declared. `192.168.9.80/.81/.82` were moved into the
+machine config for exactly this reason (ADR-0032 D2); the resolver has now joined them.
+
+### Trap: an etcd recovery needs the OTHER members stopped first, or they refill it (2026-11-21)
+
+The single-node `bootstrap --recover-from` path is documented and works, but only if no *other* etcd
+member is alive to answer. Measured here: cp-0's EPHEMERAL was wiped and `etcd` correctly started
+empty — its own log proves it (`kvstore restored {"current-rev":1}`) — and the next line in the same
+log is `restored snapshot [index: 9851279, term: 34]`. It had pulled the old data straight back from
+cp-1/cp-2, which had come up on their own because `onboot: 1` made PVE start them with the host.
+
+So the sequence is:
+
+```bash
+qm set 110 111 112 --onboot 0          # ★ first: stop them rejoining on their own
+qm stop 111; qm stop 112
+talosctl -n 192.168.9.10,192.168.9.11,192.168.9.12 reset \
+  --graceful=false --reboot --system-labels-to-wipe=EPHEMERAL
+talosctl -n 192.168.9.10 service etcd         # STATE must be `Preparing` — not Running
+# then the recover-from, then apply-config the others back in
+```
+
+**`--system-labels-to-wipe=EPHEMERAL` is the flag that empties etcd** (`/var/lib/etcd` lives on it).
+`--wipe-mode all` alone re-images the system disk and leaves EPHEMERAL in place — the first attempt
+here did exactly that and etcd came back with the same 138 MB.
 
 ## Operator checklist (backfill — PVE host, not in git)
 

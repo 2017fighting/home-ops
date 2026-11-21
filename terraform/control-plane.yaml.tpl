@@ -64,6 +64,25 @@ apiVersion: v1alpha1
 kind: DHCPv4Config
 name: ens18
 ---
+# Upstream DNS. DECLARED HERE BECAUSE THE DHCP LEASE IS NOT TRUSTWORTHY: measured
+# 2026-11-21 (the #319 window), the router handed the replaced CP nodes
+# `1.1.1.1 8.8.8.8`, which this LAN cannot reach — the node's own dns-resolve-cache
+# logged `dial udp 8.8.8.8:53: connect: network is unreachable`, `time.SyncController`
+# could not resolve `ntp.aliyun.com`, kubelet sat in `Waiting for time sync`
+# forever, and the API server never came up. Pure DHCP had worked since 2024
+# because the router used to hand out `192.168.9.1`; the lease is not an invariant
+# of this cluster, so the resolver is not either.
+#
+# One address, the LAN router, which is also the default gateway and the NTP
+# ingress — deliberately NOT a public resolver, so a node can never prefer a DNS
+# hop that the egress policy (ADR-0032) does not carry.
+apiVersion: v1alpha1
+kind: ResolverConfig
+nameservers:
+%{ for server in dns_servers ~}
+  - address: ${server}
+%{ endfor ~}
+---
 # Native control-plane VIP: Talos networkd ARPs <vip_ip> on ens18 and floats it
 # across CP nodes via leader election (replaces kube-vip static pods).
 apiVersion: v1alpha1

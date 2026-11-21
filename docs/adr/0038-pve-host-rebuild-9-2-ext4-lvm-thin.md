@@ -230,6 +230,14 @@ shape as the missing `grub-efi-amd64`. The window therefore also introduces `pro
   only place an operator would think to run it.
 - GRUB + root-on-LVM + EFI is the known 9.2 shape (`disk lvmid/... not found`), hence the explicit
   `apt install grub-efi-amd64` step rather than a hope.
+- **The rebuilt host's guests inherit DHCP, including its DNS.** Measured on the rebuilt cp-0
+  (2026-11-21): the router's lease carried `1.1.1.1`/`8.8.8.8`, which this LAN cannot reach, so
+  `ntp.aliyun.com` never resolved, kubelet's `time sync` condition never satisfied, and the API
+  server never started — a `kubelet Preparing / HEALTH ?` that reads like a broken node and is a
+  broken resolver. `terraform` had carried `dns_servers = ["192.168.9.1"]` since the beginning and
+  never rendered it; the template now emits a `ResolverConfig` from it. D5's "identifiers, not files"
+  logic applies to the resolver for the same reason it applies to the egress addresses (ADR-0032 D2):
+  a value the node inherits from the LAN is a value a rebuild can silently change.
 - `/tmp` is a tmpfs in Debian 13 (50% of RAM), so `vzdump` gets `tmpdir: /var/tmp` in `/etc/vzdump.conf`
   or a backup starts by filling memory.
 - The capacity ledger does **not** change (16 + 4 + 2 + 3 × 12 GiB): the rebuild trades a filesystem

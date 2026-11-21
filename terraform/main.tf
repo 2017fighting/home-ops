@@ -164,6 +164,11 @@ locals {
       # (`.80`/`.81`/`.82`, pool 192.168.9.80/30): each node's own `egressIP`,
       # rendered from the node table so a rebuild cannot lose it.
       interface_addresses = v.egress_ip == "" ? [] : ["${v.egress_ip}/24"]
+      # Upstream resolvers — rendered into the template's ResolverConfig so the
+      # node never has to trust the DHCP lease for DNS (see the template's comment:
+      # the lease handed out an unreachable public resolver on 2026-11-21 and
+      # kubelet never got past `Waiting for time sync`).
+      dns_servers = var.dns_servers
       # Node registry credentials (ADR-0029). Rendered into the template's
       # RegistryAuthConfig documents; the values come from
       # registry-credentials.sops.yaml via TF_VAR_* (mise run tf-apply).
