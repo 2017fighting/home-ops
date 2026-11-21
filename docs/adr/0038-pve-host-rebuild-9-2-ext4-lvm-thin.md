@@ -69,17 +69,26 @@ behind that HBA, i.e. physically independent of the NVMe, and it is therefore th
 host can still reach. Plan:
 
 - six guests → `vzdump --storage truenas --mode snapshot --compress zstd` (measured historical cost
-  5–7 min per guest; the 10 GbE link to TrueNAS sustains ~1.0 GB/s);
+  5–7 min per guest; the 10 GbE link to TrueNAS sustains ~1.0 GB/s), **always with
+  `--prune-backups keep-all=1`**: the `truenas` storage in `storage.cfg` carries
+  `prune-backups keep-daily=1`, and vzdump prunes *the same VM's* older archives as soon as a new one
+  completes — so the default would delete the only other copy of the guest it just archived, inside
+  the window that exists because a copy was needed;
 - VM 100 → `vzdump --storage local` (never into the NFS it provides), then the archive is copied on
-  TrueNAS into `backup/important/vmbackup`;
-- every archive `zstd -t`-verified, then **one restore drill** (the smallest guest, VMID 901, booted
-  with `link_down=1`, destroyed after) — a `vzdump` log that says "Finished" is not a test.
+  TrueNAS into **`/mnt/backup/pve9-bak/`, i.e. the `backup` pool root** — not into
+  `backup/important/vmbackup`, which is a `readonly=on` replication target and refuses writes
+  (measured 2026-11-21: `touch` → `Read-only file system`). The pool root is writable and is where the
+  host's own `age` artefact sits, so step 7 finds both in one place;
+- every archive `zstd -t`-verified, then **one restore drill** (the smallest guest, VMID 901,
+  `qmrestore --unique` so it cannot collide with VM 101's MAC, booted with `link_down=1`, destroyed
+  after) — a `vzdump` log that says "Finished" is not a test.
 
 **The `backup` pool must not be destroyed.** It is not only a scratch target: it currently holds the
-3.39 TiB replication targets `backup/important/vmbackup` (2.45 TiB), `backup/data/smb/user-private`
+3.39 TiB replication targets `backup/important/vmbackup` (2.40 TiB used, `usedsnap` 0 — the
+`backup` side never accumulated the nova side's 2.15 T of now-deleted blocks), `backup/data/smb/user-private`
 (180 G, the only copy of two users' files), `backup/data/iscsi` (477 G), `backup/important/app/{config,db}`.
-Freeing space means pruning the 2026-07 dumps inside `backup/important/vmbackup`, not dropping the
-pool.
+Freeing space means pruning the 2026-07 dumps at their **copy source** (`nova/important/vmbackup/dump`,
+which is what the 2026-11-21 prune did), not dropping the pool and not editing the readonly target.
 
 ### D4 — Guests are restored as themselves: same VMID, MAC, SMBIOS UUID, VMGENID, hostpci
 
@@ -112,6 +121,25 @@ irreplaceable part is not the files but the identifiers inside them:
 
 These are captured as one `age`-encrypted tarball **before** the window (they contain secrets; a plain
 `tar` on the NFS would put three admin tokens in an unencrypted directory).
+
+**A correction the first capture earned (#319, 2026-11-21):** `/etc/pve` is a FUSE view of
+`/var/lib/pve-cluster/config.db`, and a hand-listed `tar` of its files is the wrong artefact twice
+over. First, it *splits a key pair*: the list above names `priv/authkey.key` but not the top-level
+`authkey.pub`, `pve-www.key`, `pve-root-ca.pem` and `nodes/pve/{pve-ssl,pveproxy-ssl}.{key,pem}`, so a
+restore from that subset issues tickets from a private key whose public half is the new install's.
+Second, restoring `qemu-server/*.conf` as files is actively harmful **after** the guests have been
+restored from their archives: the archived configs name `local:<vmid>/vm-<vmid>-disk-N.qcow2` — the
+dir storage being wiped — while `qmrestore --storage local-lvm` wrote a config that names
+`local-lvm:vm-<vmid>-disk-N`. An `etc-pve/*` overlay therefore silently retargets every restored VM at
+disks that no longer exist.
+
+The artefact is consequently `sqlite3 /var/lib/pve-cluster/config.db ".backup …"` (integrity-checked),
+restored into `/var/lib/pve-cluster/config.db` with `pve-cluster` stopped **before** the guests are
+restored, and followed by deleting the seven stale `qemu-server/*.conf` the database brought back. What
+the database does **not** hold — `/etc/network`, `/etc/default/grub`, `/etc/modules*`, `/etc/sysctl.d`,
+`/etc/lvm`, `/etc/vzdump.conf`, `/etc/systemd/system/mnt-pve-truenas.mount.d`, `/root/.ssh` — is a
+plain `tar` of the whole of `/etc`, not of a subset: the subset approach is what produced the missing
+half-key in the first place.
 
 ### D6 — Kernel parameters: keep three, delete four things that only look like configuration
 
@@ -181,8 +209,7 @@ shape as the missing `grub-efi-amd64`. The window therefore also introduces `pro
 
 - Downtime is one window: three Nodes down ~1.5–2 h (backup 40 min, install 20 min, VM 100 + NFS
   ~20 min, six restores ~30 min, etcd/k8s convergence ~10 min). The alternative — in-place upgrade
-  then a second window for the storage move — is two windows and keeps every leftover.
-- Host-side risk is now *one* moving part: the SAS HBA handback. Until VM 100 answers, the NFS target
+  then a second window for the storage move — is two windows and keeps every leftover.- Host-side risk is now *one* moving part: the SAS HBA handback. Until VM 100 answers, the NFS target
   of every other restore is unavailable, which is why VM 100's archive alone lives on the `backup`
   pool and nowhere else. A second copy pulled to an operator workstation is the fallback if the
   handback misbehaves; the runbook lists it as optional and cheap.

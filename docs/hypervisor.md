@@ -89,47 +89,100 @@ are [ADR-0038](adr/0038-pve-host-rebuild-9-2-ext4-lvm-thin.md); this section is 
 written to be executed top to bottom with the acceptance list at the end serving as the stop condition.
 The work is tracked as #319 — status there, not here.
 
+**Pre-window state, re-measured 2026-11-21 15:00 CST:** `pve-manager/8.3.2`, kernel `6.5.13-5-pve`,
+`proxmox-boot-pin` still pinning 6.5, `pve` VG 475.94 GiB with `VFree 0`, `pvesm` `local` 55.6 % +
+`truenas` NFS 1.6 %, seven guests (100,101,102,103,110,111,112), backup job `enabled 0`, three Nodes
+`Ready` on Flux `main@4d60049`. Host `MemAvailable` 4 GiB of 62 GiB with swap 1 GiB in use — the
+ledger is still as tight as it was when the freeze happened.
+
 **Why not in place:** `qm move-disk` to a thin pool needs free VG space the current layout does not
 have (root 467.94 GiB of a 475.94 GiB `pve` VG, `VFree 0`), and `pve8to9` would carry the pinned 6.5
 kernel, the retired vGPU stack and the dead `tsunami`/`kvmgt` configuration across with it.
 
 ### Before the window (can run online)
 
-1. Fix the BMC (`192.168.9.146`, currently DHCP) so the out-of-band console is reachable after the
-   host's own networking is gone. This is the only way back in if the install misconfigures `vmbr0`.
-2. Download `proxmox-ve_9.2-1.iso` (1.71 GB, sha256 `4e88fe41…ef2c6c`), verify, put it on a USB
-   stick **and** on the BMC's virtual media. Burn nothing before the hash checks.
-3. Free space on the `backup` pool by pruning the 2026-07 archives inside
-   `backup/important/vmbackup` — **do not destroy the pool**: it also holds the replication targets
-   `backup/data/smb/user-private` (the only copy of two users' files), `backup/data/iscsi`,
-   `backup/important/app/{config,db}`. Target ≥ 100 GiB free for this window.
+1. The BMC (`192.168.9.146`, DHCP, Supermicro X11SSH-F, firmware 1.71) answers HTTP 200 and
+   `ipmitool -I open` talks to it from the host — the out-of-band console is live. A DHCP reservation
+   is still the polite thing to do (the router's lease outlives neither a reinstall nor a switch
+   reboot), but the window no longer blocks on it.
+2. `proxmox-ve_9.2-1.iso` (1.71 GB) is downloaded and hash-checked on the workstation against
+   `download.proxmox.com/iso/proxmox-ve_9.2-1.iso.sha256` — `4e88fe416df9b527624a175f24c9aa07…
+   ef2c6c`, matching. The operator writes the USB stick from that file; the BMC's virtual media is
+   the fallback, not a second mandatory copy. Burn nothing before the hash checks.
+3. **Space is already met — nothing to prune.** Measured 2026-11-21: `nova` (the NFS export every
+   guest restores from) has 15.1 TiB free, and the `backup` pool 441 GiB. The 2026-07 dumps were
+   pruned at the copy source on 2026-11-21; the freed blocks are still held by
+   `nova/important/vmbackup@auto-2026-11-21_00-00` (`usedsnap` 2.15 T), which is the replication
+   retention's business, not this window's. **Do not destroy or hand-edit the pool**: its readonly
+   replication targets carry `backup/data/smb/user-private` (the only copy of two users' files),
+   `backup/data/iscsi` and `backup/important/app/{config,db}`.
 4. Capture the host's own configuration — none of it is in the guest archives, and part of it is
    irreplaceable identifiers, not files (ADR-0038 D5):
 
-```bash
-mkdir -p /tmp/pve9-bak && cd /tmp/pve9-bak
-tar czf etc-pve.tgz /etc/pve/storage.cfg /etc/pve/user.cfg /etc/pve/domains.cfg \
-  /etc/pve/notifications.cfg /etc/pve/datacenter.cfg /etc/pve/mapping /etc/pve/vzdump.cron \
-  /etc/pve/jobs.cfg /etc/pve/nodes/pve /etc/pve/qemu-server /etc/pve/priv
-tar czf host-etc.tgz /etc/network/interfaces /etc/network/interfaces.d /etc/hostname /etc/hosts \
-  /etc/resolv.conf /etc/default/grub /etc/modules /etc/modprobe.d /etc/sysctl.d \
-  /etc/systemd/system/mnt-pve-truenas.mount.d /root/.ssh /etc/kernel
-smartctl -a /dev/nvme0n1 > smart-before.txt; lsblk -o NAME,SIZE,FSTYPE > lsblk-before.txt
-lspci -nn > lspci-before.txt; cat /proc/cmdline > cmdline-before.txt
-```
-
-   Then encrypt it off-host — `/etc/pve/priv` contains three API-token UUIDs, the ACME `dns_cf`
-   account and the SMTP password:
+   **A hand-listed `tar` is not enough** — `pve-www.key`, `authkey.pub` and `pve-root-ca.pem` sit at
+   the top of `/etc/pve`, so a subset that only carries `priv/authkey.key` restores a *private* key
+   without its public half and the WebUI stops issuing tickets. Capture the whole of `/etc` plus the
+   pmxcfs database, which is the thing `/etc/pve` really is:
 
 ```bash
-# on the workstation (age/sops identity from chezmoi)
-ssh root@pve.example.com 'cd /tmp/pve9-bak && tar czf - .' \
-  | age -r "$(grep -o 'age1[a-z0-9]*' ~/.config/sops/age/keys.txt | head -1)" -o pve9-bak-$(date +%F).tar.gz.age
+OUT=/tmp/pve9-bak-v2; rm -rf $OUT; mkdir -p $OUT
+tar czf $OUT/etc-full.tgz /etc                      # everything, not a subset
+tar czf $OUT/root-ssh.tgz /root/.ssh
+tar czf $OUT/local-bin.tgz /usr/local/bin/dosthold.sh
+sqlite3 /var/lib/pve-cluster/config.db ".backup $OUT/config.db"   # pmxcfs datastore (D5)
+sqlite3 $OUT/config.db "pragma integrity_check;" > $OUT/config-db-integrity.txt
+smartctl -a /dev/nvme0n1 > $OUT/smart-before.txt; lsblk -o NAME,SIZE,FSTYPE,PARTTYPENAME > $OUT/lsblk-before.txt
+lspci -nn > $OUT/lspci-before.txt; cat /proc/cmdline > $OUT/cmdline-before.txt
+qm list > $OUT/qmlist-before.txt; pvesm status > $OUT/pvesm-before.txt; lvs -a > $OUT/lvs-before.txt
+free -g > $OUT/free-before.txt; lsusb > $OUT/lsusb-before.txt; zfs --version > $OUT/zfs-version.txt
+ipmitool -I open mc info > $OUT/bmc-info.txt; ipmitool -I open lan print 1 > $OUT/bmc-lan.txt
+pveversion -v > $OUT/pveversion-before.txt; dpkg --get-selections > $OUT/dpkg-selections.txt
+systemctl list-unit-files --state=enabled --no-legend > $OUT/enabled-services.txt
+ip -br addr > $OUT/ip-br-addr.txt
+for d in /sys/class/net/eth*; do b=$(basename $d); echo "$b $(cat $d/address) $(grep PCI_SLOT_NAME $d/device/uevent)"; done > $OUT/nic-mac-map.txt
+{ for vm in 100 101 102 103 110 111 112; do echo "=== VM $vm ==="; qm config $vm; echo; done; } > $OUT/vm-configs.txt
+cd $OUT && sha256sum $(ls -A | grep -v '^MANIFEST') > MANIFEST.sha256
+cd /tmp && tar czf pve9-bak-v2.tar.gz pve9-bak-v2   # may exit 1 on /etc/pve (live FUSE files) — check MANIFEST
 ```
+
+   Then encrypt it off-host, from the workstation, and verify the roundtrip **before** trusting it —
+   `/etc` contains three API-token UUIDs, the ACME `dns_cf` account, the SMTP password and the host's
+   SSH keys:
+
+```bash
+ssh root@pve.example.com 'cat /tmp/pve9-bak-v2.tar.gz' \
+  | age -r "$(grep -o 'age1[a-z0-9]*' ~/.config/sops/age/keys.txt | head -1)" \
+      -o pve9-bak-v2-$(date +%F).tar.gz.age
+age -d -i ~/.config/sops/age/keys.txt pve9-bak-v2-$(date +%F).tar.gz.age | tar xz -C /tmp/vfy \
+  && shasum -a 256 -c /tmp/vfy/pve9-bak-v2/MANIFEST.sha256 && sqlite3 /tmp/vfy/pve9-bak-v2/config.db \
+  'pragma integrity_check;'
+```
+
+   **Captured 2026-11-21 (v2), 27 files, one artefact:** `pve9-bak-v2-2026-11-21.tar.gz.age`,
+   sha256 `abf5975a7fc2613df17cb62b60eec66f92fcfbe52757f1bdfbe447699f6672a9` — three copies, and the
+   roundtrip (26/26 manifest entries + `integrity_check` = ok) was run on all of them:
+
+| location | reachable after the wipe as |
+|---|---|
+| `/mnt/backup/pve9-bak/` (backup pool, **root dataset, rw**) | the same path right after step 7's `zpool import -f backup` |
+| `/mnt/nova/important/vmbackup/pve9-bak/` (nova pool) | NFS `/mnt/pve/truenas/pve9-bak/` once VM 100 is up |
+| `vps-hk-langlang:/root/pve9-bak/` | off-site, off the box |
+
+   The pool-root location is not a preference. `backup/important/vmbackup` is a **readonly**
+   replication target (`readonly=on`; a `touch` there fails with `Read-only file system`), so nothing
+   destined for this window can be written beside its July replica. `pve9-bak` on the pool root is
+   the one writable surface a wiped host can still reach.
+
+   The v1 artefact (74 645 B, sha256 `a42726fe…db9b`, `etc-pve.tgz` + `host-etc.tgz`) stays in the
+   same three places as a fallback and as the record of what was captured first; it is **not** the
+   one to restore from — it lacks `pve-www.key`, `authkey.pub` and the pmxcfs database.
 
 5. Cheap cluster-side evidence (not required, minutes): `talosctl etcd snapshot ./etcd-$(date +%F).db
-   -n 192.168.9.10`, and one `pg_dump -Fc` of every database as the pre-window comparison point
-   (ADR-0012's rule, applied to a maintenance window rather than a migration).
+   -n 192.168.9.10` (taken 2026-11-21, revision 125919396, 6228 keys, 235 MB), and one `pg_dump -Fc`
+   of every database as the pre-window comparison point (ADR-0012's rule, applied to a maintenance
+   window rather than a migration). Sixteen databases, all dumped 2026-11-21 — note `bifrost` needs
+   `-U postgres` explicitly (it is owned by role `bifrost`, so the default `pg_dump -d bifrost` into
+   the pod's own user silently produces garbage and exits 0).
 
 ### The window
 
@@ -138,23 +191,33 @@ ssh root@pve.example.com 'cd /tmp/pve9-bak && tar czf - .' \
 for n in 192.168.9.10 192.168.9.11 192.168.9.12; do talosctl -n $n shutdown; done
 qm stop 103; qm stop 102; qm stop 101      # dev-arch, haos, openwrt-test
 
-# 2) Six guests to the NFS target (10 GbE, ~1.0 GB/s, 5-7 min each), VM 100 to LOCAL
-vzdump 101 102 103 110 111 112 --storage truenas --mode snapshot --compress zstd --bwlimit 0
-vzdump 100 --storage local --mode snapshot --compress zstd --bwlimit 0
+# 2) Six guests to the NFS target (10 GbE, ~1.0 GB/s, 5-7 min each), VM 100 to LOCAL.
+#    --prune-backups keep-all=1 is NOT optional: storage `truenas` carries
+#    prune-backups keep-daily=1, and vzdump prunes the same VM's older archives the
+#    moment a new one finishes — i.e. it would delete the only other copy of the
+#    very guest it just backed up. (On this host /tmp is on the root fs, not tmpfs,
+#    so tmpdir is only a concern after the reinstall — step 6 sets it.)
+vzdump 101 102 103 110 111 112 --storage truenas --mode snapshot --compress zstd \
+  --bwlimit 0 --prune-backups keep-all=1
+vzdump 100 --storage local --mode snapshot --compress zstd --bwlimit 0 --prune-backups keep-all=1
 
-# 3) Verify every archive, then prove ONE of them restores (301 MB guest, offline)
+# 3) Verify every archive, then prove ONE of them restores (301 MB guest, offline).
+#    --unique stops qmrestore from reusing VM 101's MAC; link_down=1 keeps it off the bridge.
 for f in /mnt/pve/truenas/dump/vzdump-qemu-*-$(date +%Y_%m_*).vma.zst; do zstd -t "$f" || echo "BROKEN $f"; done
-qmrestore /mnt/pve/truenas/dump/vzdump-qemu-101-*.vma.zst 901 --storage local
-qm set 901 -net0 virtio=BC:24:11:5E:6B:EF,bridge=vmbr0,link_down=1; qm start 901
+qmrestore /mnt/pve/truenas/dump/vzdump-qemu-101-*.vma.zst 901 --storage local --unique
+qm set 901 -net0 "$(qm config 901 | sed -n 's/^net0: //p'),link_down=1"; qm start 901
 qm stop 901 && qm destroy 901
 ```
 
-   Then, **on the TrueNAS shell** (not on the host), copy VM 100's archive onto the `backup` pool —
-   the one surface a wiped host can still reach, because the SAS HBA is what carries both TrueNAS's
-   data disks and that pool:
+   Then, **on the TrueNAS shell** (not on the host), put VM 100's archive on the `backup` pool — the
+   one surface a wiped host can still reach, because the SAS HBA is what carries both TrueNAS's data
+   disks and that pool. **Into `pve9-bak/` at the pool root, not into `important/vmbackup/`**: the
+   latter is a readonly replication target, so a `cp` into it fails with `Read-only file system`,
+   and its July replica of VM 100 is not the archive this window produced.
 
 ```bash
-cp /mnt/nova/important/vmbackup/dump/vzdump-qemu-100-*.vma.zst /mnt/backup/important/vmbackup/
+install -m 600 /mnt/nova/important/vmbackup/dump/vzdump-qemu-100-*.vma.zst /mnt/backup/pve9-bak/
+ls -l /mnt/backup/pve9-bak/          # the age artefact + the ~8-9 GB VM 100 archive, nothing else
 ```
 
 ```bash
@@ -164,52 +227,122 @@ sync; mount | grep -c truenas                            # expect 0
 pvesh get /nodes/pve/tasks --limit 5                     # no running vzdump/backup job
 ```
 
-5. **Boot the 9.2 ISO from the BMC's virtual media.** Installer: disk `/dev/nvme0n1`, filesystem
-   **ext4**, Advanced → LVM `hdsize=476, maxroot=32, swapsize=8, minfree=8` (thin pool ≈428 GiB, see
-   ADR-0038 D2), hostname `pve`, `192.168.9.90/24`, gw/DNS `192.168.9.1`, `Asia/Shanghai`.
+5. **Boot the 9.2 ISO** (USB stick; the BMC's virtual media is the fallback). Installer: disk
+   `/dev/nvme0n1`, filesystem **ext4**, Advanced → LVM `hdsize=476, maxroot=32, swapsize=8,
+   minfree=8` (thin pool ≈428 GiB, see ADR-0038 D2), hostname `pve`, `192.168.9.90/24`,
+   gw/DNS `192.168.9.1`, `Asia/Shanghai`.
 
 ```bash
-# 6) First boot: latest 9.2 packages, and the GRUB/EFI/root-on-LVM fix 9.2 needs
+# 6) First boot: latest 9.2 packages, the GRUB/EFI/root-on-LVM fix 9.2 needs, and the
+#    two host settings that must exist BEFORE any vzdump runs on this host.
 apt update && apt dist-upgrade -y
 [ -d /sys/firmware/efi ] && apt install -y grub-efi-amd64
-reboot; pveversion; uname -r                            # 9.2.x / 7.0.x-pve
-lvs -a; pvesm status                                     # pve/root, pve/swap, thin pool pve/data
+printf 'tmpdir: /var/tmp\n' > /etc/vzdump.conf      # /tmp is a tmpfs in Debian 13
+# Append rather than sed the stock file: the autoextend defaults live in ~30 comment lines
+# that include worked examples (`# thin_pool_autoextend_threshold = 70` *and* `= 100`), so a
+# `s/^#*thin_pool_autoextend.*/` rewrite hits the examples too. LVM's parser lets a later
+# assignment win, and `lvmconfig` is how you prove which value took.
+printf '\nactivation {\n\tthin_pool_autoextend_threshold = 80\n\tthin_pool_autoextend_percent = 20\n}\n' \
+  >> /etc/lvm/lvm.conf
+systemctl enable --now lvm2-monitor                  # dmeventd is what grows a filling pool
+reboot; pveversion; uname -r                           # 9.2.x / 7.0.x-pve
+lvs -a; pvesm status                                    # pve/root, pve/swap, thin pool pve/data
+lvmconfig activation/thin_pool_autoextend_threshold activation/thin_pool_autoextend_percent  # 80 / 20
 ```
 
 ```bash
-# 7) Hand the SAS HBA to the host TEMPORARILY and recover VM 100 from the backup pool
-zpool import                                             # sees backup (last used by another system)
+# 7) Hand the SAS HBA to the host TEMPORARILY and recover VM 100 from the backup pool.
+#    Step 9's host configuration is NOT restored yet — deliberately: the archived VM configs
+#    name a dir-storage qcow2 path, and only the expansion inside the archive
+#    (qemu-server.conf: local-lvm:vm-100-disk-0, plus MAC/UUID/VMGENID) is correct on this host.
+zpool import                                              # sees backup (last used by another system)
 zpool import -f backup
-zfs set mountpoint=/mnt/backup backup/important/vmbackup 2>/dev/null || true
-qmrestore /mnt/backup/important/vmbackup/vzdump-qemu-100-*.vma.zst 100 --storage local-lvm
-qm set 100 -delete hostpci0                               # do NOT boot it with the HBA yet
+ls -l /mnt/backup/pve9-bak/                                # the age artefact + VM 100's archive
+qmrestore /mnt/backup/pve9-bak/vzdump-qemu-100-*.vma.zst 100 --storage local-lvm
+qm set 100 -delete hostpci0                                # do NOT boot it with the HBA yet
 qm start 100 && echo 'confirm TrueNAS is up on 192.168.9.163'
-qm shutdown 100 --timeout 60; zpool export backup          # ★ export, or host and guest both write it
+qm shutdown 100 --timeout 60; zpool export backup           # ★ export, or host and guest both write it
 qm set 100 -hostpci0 0000:02:00,pcie=1,rombar=0; qm start 100
 ```
+
+   `backup/important/vmbackup` stays mounted (readonly) at its stored mountpoint after the import;
+   no `zfs set mountpoint` is needed, and it would fail there anyway.
 
    **Do not run `zpool upgrade`.** The host is ZFS 2.4, TrueNAS 25.10 is 2.3.4: a new feature flag on
    `backup` makes it unimportable there, permanently. After the handback the host must not `import -f`
    it either — the pool belongs to the guest now.
 
 ```bash
-# 8) The rest, onto the thin pool. Restore the Talos ISO first: 110-112's ide3 names it
-qmrestore /mnt/pve/truenas/dump/vzdump-qemu-{101,102,103,110,111,112}-*.vma.zst $vm --storage local-lvm
-for vm in 100 102 103 110 111 112; do for d in $(qm config $vm | grep -oE '^(scsi|virtio)[0-9]+'); do
-  qm set $vm -$d discard=on                               # the thin pool's TRIM, per drive; done; done
+# 8) The rest, onto the thin pool. Restore the ISOs first: 110-112's ide3 names the Talos ISO,
+#    and it lived on the `local` dir storage that was just wiped.
+install -m 644 /mnt/pve/truenas/pve9-bak/iso/*.iso /var/lib/vz/template/iso/   # then verify by sha256
+for vm in 101 102 103 110 111 112; do
+  qmrestore /mnt/pve/truenas/dump/vzdump-qemu-$vm-$(date +%Y_%m_*).vma.zst $vm --storage local-lvm
+done
+
+# TRIM, per drive. `qm set <vmid> -scsi0 discard=on` does NOT work — the value is the
+# whole drive string, not the one attribute (`property is missing and it is not optional`,
+# measured on 8.3.2 with a scratch VM). Feed the current string back with discard added.
+for vm in 100 102 103 110 111 112; do
+  for d in $(qm config $vm | sed -n 's/^\(scsi\|virtio\)[0-9]*:.*/&/p' | cut -d: -f1); do
+    cur=$(qm config $vm | sed -n "s/^$d: //p")
+    case "$cur" in *discard=on*) continue;; esac
+    qm set $vm --$d "$cur,discard=on"
+  done
+done
+
 qm start 110; sleep 60; kubectl get nodes -w              # cp-0 Ready before the peers
 qm start 111; talosctl -n 192.168.9.11 read /proc/driver/nvidia/gpus/0000:01:00.0/information
 qm start 112
 ```
 
-9. Restore host configuration, then re-mint nothing: `cp -a etc-pve/* /etc/pve/` with `pve-cluster`
-   stopped; `/etc/network/interfaces` (+`interfaces.d/vmbr0.ipv6`), `/etc/default/grub`,
-   `/etc/modules`, `/etc/modprobe.d/blacklist.conf` (plus the new `mpt3sas` blacklist, ADR-0038 D6),
-   `/etc/sysctl.d/99-*.conf`, `/etc/systemd/system/mnt-pve-truenas.mount.d/`, `/etc/vzdump.conf`
-   (`tmpdir: /var/tmp` — `/tmp` is a tmpfs in Debian 13), `/etc/lvm/lvm.conf` autoextend +
-   `systemctl enable --now lvm2-monitor`. Then `pvecm updatecerts`, `pvenode acme cert order`,
-   `reboot`, and re-check `pveversion`, `qm list`, `pvesm status`, the token list in
-   Datacenter → Permissions.
+   VM 103 carries `usb0: host=1a86:55d3` and `usb1: host=057e:2009` for devices that are not on the
+   bus today (the host enumerates the UPS and the BMC's virtual keyboard only). QEMU tolerates that
+   at start — measured: a scratch VM with an absent `usb-host` device reaches `running` — so 103
+   boots without them, and the entries can be dropped later if the devices are gone for good.
+
+9. Restore host configuration — **the pmxcfs database, not files, and after the guests exist.**
+   Copying the archived `qemu-server/*.conf` over a restored guest is the trap: those files name
+   `local:<vmid>/vm-<vmid>-disk-N.qcow2`, i.e. the dir storage that no longer exists, so every VM
+   would come back unbootable with its disks sitting on `local-lvm` under a config that cannot see
+   them. The steps below restore the *identifiers* and leave the guest configs alone.
+
+```bash
+# 9a) the pmxcfs datastore: tokens, ACME account, user/ACL, mapping, storage.cfg, jobs —
+#     everything except the seven guest definitions, which the restores above already wrote.
+systemctl stop pve-cluster
+cp -a /var/lib/pve-cluster/config.db /root/config.db.fresh-$(date +%F)     # the installer's own
+install -m 600 /root/pve9-bak-v2/config.db /var/lib/pve-cluster/config.db
+systemctl start pve-cluster
+qm list                                     # 7 guests, all on local-lvm
+
+# 9b) drop exactly what came back stale — the seven references to the dir storage
+for vm in 100 101 102 103 110 111 112; do rm -f /etc/pve/nodes/pve/qemu-server/$vm.conf; done
+pvesh get /cluster/resources --type vm | grep -c '"vmid"'    # expect 0: nothing lost, nothing stale
+
+# 9c) the host-side files (config.db does not hold /etc/network, /etc/default/grub, …).
+#     --exclude='etc/pve/*' is the load-bearing part: etc-full.tgz is a tar of the whole of
+#     /etc, which includes /etc/pve as seen through pmxcfs at capture time. Extracting it
+#     over the running host would write those files straight back into the fuse mount —
+#     re-introducing the stale qemu-server configs 9b just removed, and racing the database
+#     that 9a restored. Everything under /etc/pve comes from config.db or from the restores.
+cd /root/pve9-bak-v2 && tar xzf etc-full.tgz -C / --exclude='etc/pve/*' --exclude='etc/pve'
+tar xzf root-ssh.tgz -C /                          # /root/.ssh (authorized_keys is a symlink → /etc/pve/priv)
+tar xzf local-bin.tgz -C /                         # dosthold.sh only
+echo 'blacklist mpt3sas' > /etc/modprobe.d/blacklist-mpt3sas.conf   # ADR-0038 D6
+reboot
+```
+
+   After the reboot: `pvecm updatecerts`, `pvenode acme cert order` (the `dns_cf` account came back
+   with config.db, so this re-issues rather than re-registers), then re-check `pveversion`,
+   `qm list`, `pvesm status`, `pvesh get /cluster/mapping/pci` (the `iommugroup=13` hint in the
+   mapping was measured on the 8.3 kernel — if the 7.0 kernel renumbers it, fix the mapping before
+   cold-plugging cp-1) and the three tokens in Datacenter → Permissions.
+
+   One open question this step makes visible rather than answering: the restored `storage.cfg` still
+   gives `local` the `images,rootdir` content types, which is how the freeze's layout was reachable
+   at all. Trimming it to `iso,vztmpl,backup,snippets` is the point of the rebuild and is a
+   one-line edit — decide it in the window, on the restored file.
 10. **iSCSI aftermath**: TrueNAS was restarted, so every kubelet mount on `truenas-iscsi-retain` is
     read-only until its pods restart — the trap recorded above this section. Sweep the iSCSI-backed
     workloads (`vmsingle`, `vlsingle`, `pg-cluster`, the app pods on that class), then
@@ -217,18 +350,64 @@ qm start 112
 11. Re-enable the backup job (`enabled=1`, currently 0) with `keep-daily=7, keep-weekly=4`. On
     lvmthin the snapshot mode is real block-level now, but **not for VM 100**: a backup whose target is
     served by the guest it is archiving is the one case that must stay `--mode stop`.
-12. Re-point `terraform/` in the same window — `proxmox_storage`, `file_format = "raw"`, and the
-    `iothread` decision (ADR-0038 D7) — then `terraform plan` and confirm **0 to destroy**.
+12. Re-point `terraform/` in the same window — already merged as #320 (`4d60049`) before the window,
+    so the step is a `git pull`: `proxmox_storage` `local` → `local-lvm`, `efi_disk` + `disk`
+    `qcow2` → `raw`, `iothread = true` deleted, and the new `proxmox_iso_storage` variable keeping the
+    Talos ISO download and `cdrom.file_id` on `local`. Then `terraform plan` and confirm **0 to
+    destroy** — and read the plan rather than assuming either extreme.
+
+    Measured against the live 8.3.2 host on 2026-11-21 with provider `bpg/proxmox` 0.123.1, the plan is
+    `0 to add, 6 to change, 0 to destroy`, and the block-layer diff is **in place**, no replacement:
+
+    ```
+    ~ disk {      datastore_id = "local" -> "local-lvm"
+                  file_format  = "qcow2" -> "raw"
+                  iothread     = true  -> false }
+    ~ efi_disk {  datastore_id = "local" -> "local-lvm"
+                  file_format  = "qcow2" -> "raw" }
+    ```
+
+    That is D7's promise arriving as an attribute update on three existing VMs — no `qm create`, no
+    disk wipe, no VMID collision. What it means for the window is narrower than it looks: on the
+    8.3.2 host this plan cannot be applied (there is no `local-lvm` to move to), and on the rebuilt
+    host the three disks are **already** on `local-lvm` by way of `qmrestore`, so the same attributes
+    come back as no-op or move-only. Either way the evidence to record is that one plan line:
+    `0 to destroy`.
+
+    There is no `tf-plan` task, and a bare `terraform -chdir=terraform plan` stops with `No value
+    for required variable — ghcr_token`: ADR-0029's node credential exists only in
+    `terraform/registry-credentials.sops.yaml` and `tf-apply` decrypts it into its own process. Export
+    the pair first (`export SOPS_AGE_KEY_FILE=~/.config/sops/age/keys.txt` — with it unset, `sops`
+    looks in `~/Library/Application Support/sops/age/keys.txt` and fails; the chezmoi key is at the
+    former) and then
+
+    ```bash
+    cd terraform && export TF_VAR_ghcr_username=$(sops -d --extract '["GHCR_USERNAME"]' registry-credentials.sops.yaml) \
+      TF_VAR_ghcr_token=$(sops -d --extract '["GHCR_TOKEN"]' registry-credentials.sops.yaml)
+    terraform plan -lock=false
+    ```
+
+    `tf-apply` is **not** this window's step. It converges VM memory/CPU and the block layer too —
+    fine — but it also re-applies the Talos machine config and re-downloads the ISO; the rebuild's
+    acceptance is "the seven guests came back as themselves", so the plan review is the stop, and the
+    apply belongs to the next ordinary change.
 
 ### Acceptance
 
-- `pveversion -v` 9.2.x, `uname -r` 7.0.x-pve, `/etc/kernel/proxmox-boot-pin` absent
+- `pveversion -v` 9.2.x, `uname -r` 7.0.x-pve, `/etc/kernel/proxmox-boot-pin` absent (it is in the
+  captured `/etc`; do not extract it back — the whole point of the reinstall is that it is gone)
 - `lvs -a` shows the thin pool; `pvesm status` shows `local-lvm` active and `truenas` active
 - seven guests at their original VMIDs/MACs/SMBIOS UUIDs/VMGENIDs, all disks on `local-lvm`
+  (`qm config <vmid> | grep -E '^(scsi|virtio)[0-9]'` reads `local-lvm:vm-…`, not `local:<vmid>/…qcow2`)
+- `pvesh get /cluster/mapping/pci` still resolves `telsa-p4`, and the P4 is in the group the mapping
+  names — the 8.3 measurement was `iommugroup=13` with `pcie_acs_override` in the cmdline
 - three Nodes `Ready`; `nvidia.com/gpu` allocatable 4 on cp-1; the P4 answers in the guest **and**
   is present on the host bus (the second "fallen off the bus" variant, [docs/gpu.md](gpu.md))
 - `flux get kustomizations -A` all Ready, the 44 TrueNAS PVs bound, the three audits clean
 - host `MemAvailable` ≥ 4 GiB after 24 h (the ledger, above), with swap quiescent
+- the three API tokens still work: `curl -k -H "Authorization: PVEAPIToken=…" \
+  https://192.168.9.90:8006/api2/json/version` — a restored `priv/token.cfg` with a regenerated
+  `authkey.key` fails here and only here, which is why this is an acceptance item and not a step
 
 ## The freeze shape (evidence, 2026-11-03 — #175)
 
