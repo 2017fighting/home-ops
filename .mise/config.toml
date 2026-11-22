@@ -183,32 +183,6 @@ run = "uv run --script scripts/tests/test_audits.py"
 description = "Contract tests for the PVE freeze-shape watchdog (offline)"
 run = "uv run --script scripts/tests/test_pve_freeze_watchdog.py"
 
-[tasks.gpu-mode-test]
-# The GPU mode's contracts (#285, #286 + #288), against a stubbed apiserver: the
-# verdict, the debounce, the write protocol, the lock, the force-delete, the CLI
-# surface and the manifest/RBAC bounds. Offline by construction, ridden by
-# scripts/validate.sh — the same double life the audit and watchdog contracts
-# have. What each test is FOR lives in the test file's header.
-description = "Contract tests for the GPU mode (verdict, debounce, writer, RBAC; offline)"
-run = "uv run --script scripts/tests/test_gpu_mode.py"
-
-[tasks.gpu-mode]
-# One READ-ONLY pass (#285): judges whether a pod requesting nvidia.com/gpu could
-# run and do work now, debounces that sample into a mode, and prints what the
-# writer WOULD do — it writes nothing, and pushes nothing unless
-# VMSINGLE_IMPORT_URL is set. Exit 0 = gpu, 1 = cpu (reason on stderr), 2 = could
-# not look. Needs only a kubeconfig: the local transport reads the same API paths
-# in-cluster does. The judgement, the budgets and the write protocol are
-# gpu-mode.py's header; the operator's side is docs/gpu.md.
-#
-# Adding an operation MUTATES the cluster (decision 6): it is the one deliberate
-# local write, and it moves both apps (form body + reason=manual).
-#   mise run gpu-mode -- cpu     # hold both apps on the CPU form
-#   mise run gpu-mode -- gpu     # hold the GPU form
-#   mise run gpu-mode -- auto    # release the hold; the next run converges
-description = "GPU mode: one read-only pass, prints the mode it would write (see -- cpu|gpu|auto)"
-run = "uv run --script infrastructure/gpu-mode/gpu-mode.py --once"
-
 [tasks.pve-freeze-watchdog]
 # One read-only pass over the PVE API (#276): judges the #175 freeze shape per
 # VM (read pinned at the VM's own mbps_rd cap, writes and network ~zero, N

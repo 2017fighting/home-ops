@@ -70,15 +70,15 @@ mise run vmq '<promql>'         # metrics; `vlogs` for logs, `pve-api` for the h
 
 The audit tasks (`mise run ns-audit`, `pv-audit`, `va-audit`, `pvc-audit`, `image-audit`, `spegel-verify`) report objects that exist in the cluster but are declared nowhere — namespaces, volumes, claims, attachments — plus pods on a retired registry and missing peer-distribution config. Each exits 1 on a finding and 2 when it cannot look.
 
-These change live state and are run deliberately, never as a side effect: `mise run tf-apply` and `mise run tf-cloudflare-apply` (both gated by a clean fast-forwarded tree and a plan review), `mise run gpu-mode -- cpu|gpu|auto` (the one program in this repo that writes to the cluster — it holds both GPU apps on one form), and any bare `kubectl apply`, `flux reconcile` or `flux suspend`.
+These change live state and are run deliberately, never as a side effect: `mise run tf-apply` and `mise run tf-cloudflare-apply` (both gated by a clean fast-forwarded tree and a plan review), and any bare `kubectl apply`, `flux reconcile` or `flux suspend`. Nothing in this repo writes to the cluster on its own any more — the GPU form switch that did was retired (ADR-0039).
 
 Before a Talos or Kubernetes upgrade, `mise run verify-images --talos v1.14.5 --k8s v1.35.10` pulls the whole target image set on every node; a manifest probe proves nothing.
 
 ## Documentation
 
-- [`CONTEXT.md`](CONTEXT.md) — the glossary: Node, Guest Freeze, Egress Identity, Gate Class, Runtime Mode Object, and the rest of the vocabulary used across the repo.
-- [`docs/adr/`](docs/adr/) — 38 decision records; superseded ones stay as history.
-- [`docs/gpu.md`](docs/gpu.md) — the Tesla P4 passthrough and its one failure mode; [`docs/hypervisor.md`](docs/hypervisor.md) — host capacity, block layer, the guest-freeze runbook, and the host rebuild on ext4 + LVM-thin ([ADR-0038](docs/adr/0038-pve-host-rebuild-9-2-ext4-lvm-thin.md)).
+- [`CONTEXT.md`](CONTEXT.md) — the glossary: Node, Guest Freeze, Egress Identity, Gate Class, and the rest of the vocabulary used across the repo.
+- [`docs/adr/`](docs/adr/) — 39 decision records; superseded ones stay as history.
+- [`docs/gpu.md`](docs/gpu.md) — the Tesla P4 passthrough, its failure modes and the recovery runbook; [`docs/hypervisor.md`](docs/hypervisor.md) — host capacity, block layer, the guest-freeze runbook, and the host rebuild on ext4 + LVM-thin ([ADR-0038](docs/adr/0038-pve-host-rebuild-9-2-ext4-lvm-thin.md)).
 - [`terraform/README.md`](terraform/README.md) and [`terraform/cloudflare/README.md`](terraform/cloudflare/README.md) — state, the apply gate, and the edge's manual switches.
 - [`docs/superpowers/`](docs/superpowers/README.md) — **retired** record of the old spec-driven workflow, frozen by [ADR-0028](docs/adr/0028-superpowers-retired.md). Nothing new goes there.
 

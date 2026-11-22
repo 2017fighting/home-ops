@@ -5,10 +5,9 @@
 # on the Tesla P4). Both on cp-1 (gpu node) — the server is co-located with ML
 # for local comms; move it to proxy:true if cp-1 gets RAM-tight. DB = shared cnpg
 # pg-immich (pgvector); redis = shared database-redis-valkey. GPU injected via
-# gpu-operator CDI on the nvidia.com/gpu limit — which is now delivered through
-# spec.valuesFrom from the runtime ConfigMap immich-gpu-mode (forms in
-# gpu-modes.yaml), so the ML container can be switched to a no-GPU form while
-# cp-1 is away. Data migration (DB dump/restore +
+# gpu-operator CDI on the nvidia.com/gpu limit, inline again — the two-form switch
+# it was moved out for is retired (ADR-0039), so a GPU outage means this app is
+# Pending until cp-1 returns. Data migration (DB dump/restore +
 # library copy) is a pre-deploy handoff step — see plan Phase 6a.
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
@@ -32,18 +31,6 @@ spec:
     kind: OCIRepository
     name: app-template
     namespace: flux-system
-  # The GPU-form seam (#285 decisions 5/7, #287): one of the two forms in
-  # gpu-modes.yaml (this dir) is copied into this ConfigMap at runtime by the gpu-mode CronJob.
-  # One ref for the whole release, but only the `machine-learning` body differs between forms,
-  # so a mode switch rolls the ML pod and leaves the server alone. `optional: true` is
-  # load-bearing — before the writer has run, absent must mean the CPU form, not a reconcile
-  # error. The ref must name this namespace (`immich`), and the writer puts the object there.
-  # Merge order and why the pin left inline `values:`: ADR-0035 D1–D3.
-  valuesFrom:
-    - kind: ConfigMap
-      name: immich-gpu-mode
-      valuesKey: values.yaml
-      optional: true
   values:
     controllers:
       main:
@@ -110,15 +97,12 @@ spec:
         annotations:
           reloader.stakater.com/auto: "true"
         type: deployment
-        # Both forms mount the same RWO NFS PVC (model-cache) and the pod is the
-        # one whose value body differs per form, so a switch must delete before
-        # it creates — no Multi-Attach, no stuck rollout. app-template already
-        # defaults a deployment to Recreate (chart 5.3.0, common library
+        # Recreate, not RollingUpdate: the ML controller mounts an RWO NFS PVC
+        # (model-cache), so the old pod must be gone before the new one starts —
+        # no Multi-Attach, no stuck rollout. app-template already defaults a
+        # deployment to Recreate (chart 5.3.0, common library
         # lib/deployment/_valuesToObject.tpl: `default "Recreate"`), so this line
-        # costs nothing today and is what keeps the seam correct if that default
-        # ever flips or the chart is swapped. Only this controller is pinned:
-        # `main` does not consume the GPU and its manifest is byte-identical in
-        # both forms, so it never rolls on a mode switch.
+        # costs nothing today if that default ever flips or the chart is swapped.
         strategy: Recreate
         containers:
           app:
@@ -189,8 +173,7 @@ spec:
                 # — and 29Mi above the rule is not worth rolling the pod. Limit stays 4Gi
                 # for model-load peaks; was 2560Mi (over-reserved on the GPU node).
               limits:
-                # nvidia.com/gpu is deliberately NOT here (it lives in gpu-modes.yaml's gpu.yaml):
-                # written inline it would merge last and silently disable the CPU form.
+                nvidia.com/gpu: 1 # CUDA 12; time-sliced x4 by gpu-operator
                 memory: 4Gi
     service:
       main:

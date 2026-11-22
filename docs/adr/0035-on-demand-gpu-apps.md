@@ -1,14 +1,18 @@
 # On-demand GPU apps: git declares both forms, one runtime writer picks one
 
-Status: **Accepted** (2026-11-17). The record of what #286, #287 and #288 landed (merges
+Status: **Superseded by [ADR-0039](0039-retire-the-gpu-form-switch.md)** (2026-11-22, #326) — the CPU form it
+selects has nowhere to run once cp-1 is away, so the mechanism was retired five days after it
+landed. The text below is the record of what #285's four tickets built (merges
 `5111b41`, `6c00d56`, `336b346`) against the #285 spec, reviewed as one branch before #290 left
 draft — the review's findings are folded in where they belong rather than kept as a second document
 (the review's own labels were D1–D6 and S1–S8; they are cited by name below, never by this
-document's D-numbers, which are a separate sequence). `infrastructure/gpu-mode/` is the
-implementation and its program header is the operational detail; this ADR argues the choices and
-names the bounds. It is the repo's **first runtime writer**, which is why most of what follows is
-about what the writer may not do rather than about what it computes. The operator's half is
-[`docs/gpu.md`](../gpu.md).
+document's D-numbers, which are a separate sequence). `infrastructure/gpu-mode/` **was** the
+implementation (deleted; `apps/<app>/gpu-modes.yaml`, the `valuesFrom` seam and the `gpu-mode`
+vocalabulary went with it) and its program header was the operational detail; this ADR argues the
+choices and names the bounds. It is the repo's **first runtime writer**, which is why most of what
+follows is about what the writer may not do rather than about what it computes. The operator's half
+was [`docs/gpu.md`](../gpu.md) — the P4 runbook there survives the retirement, its mechanism half
+does not.
 
 ## The problem
 
@@ -366,16 +370,17 @@ Said plainly, because the difference matters on the day it is needed:
 
 ## Retirement
 
-The mechanism exists for one premise: a request only one machine can satisfy. Retire it when that
-premise goes — a second schedulable GPU anywhere (the pin becomes a preference, and `Pending` stops
-being the failure mode); or both apps tolerating a missing device without help (jellyfin shipping
-encoder probing and failover, upstream #4389, plus immich's existing ORT fallback — then one form
-serves both and the CPU form is free); or the GPU apps leaving this cluster. Adding an admission-time
-policy engine for other reasons does not retire it: the debounce and the canary would still have to
-live somewhere, and "a process that writes an object Flux does not own" is what remains after every
-other mechanism is removed.
+The premise this whole mechanism rests on is "a CPU form has somewhere to run", and that premise
+did not survive contact with the cluster: **it is retired** (ADR-0039, 2026-11-22, #326). The
+condition below was written for the hardware premise (a second GPU, or both apps tolerating a
+missing device); what actually went was capacity — with cp-1 away, cp-0 and cp-2 sat at 97 % of
+their memory *requests*, so the writer's CPU form was as `Pending` as the GPU form. Nothing below
+is live; the traps are kept because each one cost somebody a session.
 
 ## Consequences
+
+All of these ended on 2026-11-22 with the retirement (ADR-0039); they are listed as what the
+mechanism was while it existed, not as the current state.
 
 - New: `infrastructure/gpu-mode/` (namespace, ServiceAccount + RBAC, judge/writer CronJob, CUDA canary
   CronJob, two VMRules), `apps/<app>/gpu-modes.yaml`, and per app the `valuesFrom` ref, `Recreate` and

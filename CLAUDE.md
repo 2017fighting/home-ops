@@ -49,13 +49,11 @@ flux check
 flux get kustomizations -A
 flux get helmreleases -A
 
-# The GPU mode (#285): one READ-ONLY pass — the sample, the mode it would write, and what
-# it would do (exit 0 = gpu, 1 = cpu, 2 = could not look). Needs only a kubeconfig.
-# `mise run gpu-mode` WRITES NOTHING; adding an operation is the manual lock and DOES mutate
-# the cluster (it rewrites both apps' mode objects' body and annotations) — run it deliberately.
-mise run gpu-mode
-mise run gpu-mode -- cpu                    # mutating: hold both apps on the CPU form
-mise run gpu-mode -- auto                   # mutating: release the hold; the next run converges
+# The GPU: both GPU apps (jellyfin, immich-ML) pin cp-1 with an inline nvidia.com/gpu limit, so
+# a cp-1 outage means those two pods are Pending until it returns — accepted (ADR-0039 retired
+# the CPU-form switch: the CPU form had nowhere to run). The device runbook is docs/gpu.md.
+mise run vmq 'DCGM_FI_DEV_GPU_UTIL'          # the device is alive and doing work
+kubectl get node home-cp-1 -o jsonpath='{.status.allocatable.nvidia\.com/gpu}'   # 4
 
 # Cluster audits: objects that exist in the cluster but are declared nowhere
 # (ADR-0016) — namespaces, and volumes that outlive their claim. Neither is part of
