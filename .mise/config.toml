@@ -25,7 +25,7 @@ flux2 = "2.10.1"     # provides `flux`
 # NOT the same binary as flux2: this is the one that renders ResourceSet
 # templates offline (`flux-operator build resourceset`), which scripts/validate.sh
 # now runs on clusters/home/*.yaml. `flux build` has no resourceset subcommand.
-flux-operator = "0.63.0"
+flux-operator = "0.63.1"
 zizmor = "1.32.0"
 
 # [env] deliberately empty: kubeconfig/talosconfig stay wherever they are
