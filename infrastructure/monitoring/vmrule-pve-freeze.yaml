@@ -28,6 +28,13 @@
 #     host-side context #175's post-mortem had to infer from GUEST metrics
 #     (which stop at the freeze): the three host gauges the ticket named. Warning severity,
 #     context rather than diagnosis — none of them was implicated in #175.
+#
+# NOT here: KubeJobFailed. The watchdog's Job fails by design on a finding and on a
+# broken read/push, so kube_job_failed is a record of which shape happened, never a
+# page — the paging half is PVEGuestFreezeSuspected (pushed gauge, this file) and
+# PVEFreezeWatchdogSilent (staleness, this file). Silence for that namespace lives in
+# vmalertmanager-config (route: alertname="KubeJobFailed" + namespace="pve-freeze-watchdog"
+# → null), scoped there rather than alert-wide so every other Job keeps the alert.
 apiVersion: operator.victoriametrics.com/v1beta1
 kind: VMRule
 metadata:

@@ -1758,10 +1758,12 @@ class Manifests(unittest.TestCase):
         self.assertLessEqual(spec["failedJobsHistoryLimit"], 2)
 
     def test_a_failed_run_stops_paging_once_it_is_reaped(self):
-        """KubeJobFailed has no `for:` clause, so a failed Job's lifetime IS the alert's: the last
-        failures of a recovered incident page until something removes them. A TTL is that
-        something — without one, the two 2026-11-19 disk-pressure verdicts held the alert for
-        31 h on a healthy cluster."""
+        """KubeJobFailed's window is the failed Job's own lifetime (`for: 15m` since the chart's
+        rule sync; it had none when this was measured): the last failures of a recovered incident
+        page until something removes them. A TTL is that something — without one, the two
+        2026-11-19 disk-pressure verdicts held the alert for 31 h on a healthy cluster. Silence is
+        NOT the answer here (unlike the freeze watchdog, whose Job fails by design): on this
+        component a failed run IS the verdict, so the page is the point."""
         job_spec = first_doc("cronjob.yaml")["spec"]["jobTemplate"]["spec"]
         self.assertIn("ttlSecondsAfterFinished", job_spec, "a failed Job must age out; the alert cannot")
         self.assertLessEqual(job_spec["ttlSecondsAfterFinished"], 3600)
