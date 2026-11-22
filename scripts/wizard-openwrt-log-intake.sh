@@ -422,8 +422,11 @@ if [[ -n "$found" ]]; then
   note "  $found"
   say "  That line carries source_stream=openwrt, so it is already distinguishable"
   say "  from the Kubernetes streams — and one query spans both."
-  say "  The aggregator corrects the router's local-time stamps to UTC; if these"
-  say "  ever look eight hours off in Grafana, that correction is what to check."
+  say "  It also corrects the router's local-time stamps to UTC, but only when"
+  say "  they land in the future (the symptom of a pod whose zone k8tz failed to"
+  say "  inject). If these ever look eight hours off in Grafana, in either"
+  say "  direction, the aggregator's normalize_syslog block is what decides — and"
+  say "  #323 is the nine days it got it backwards."
 else
   warn "not in the store yet. In order of likelihood:"
   note "  1. did logd actually restart? on the router: logread | tail -5"

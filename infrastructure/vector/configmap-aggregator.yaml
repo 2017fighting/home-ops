@@ -91,21 +91,44 @@ data:
           .msg = .message || ""
           .app = .appname || "unknown"
 
-          # The router timestamps with its own local time and no zone, and unlike
-          # `kubernetes_logs` the syslog source has no `timezone` option, so Vector
-          # reads "17:13:24" as UTC: the line lands eight hours in the future and is
-          # invisible in any Grafana range that ends at now — which reads as "the
-          # router's logs never arrived". Corrected here, once, because this is
-          # where the field model lives. Asia/Shanghai is UTC+8 with no DST, so the
-          # offset is one constant; if the router's zone ever changes, it is this
-          # line and nothing else.
+          # A zoneless syslog stamp is parsed in the POD's zone, so this is only
+          # correct while k8tz has injected TZ=Asia/Shanghai. It did not, for every
+          # aggregator pod created before 2026-11-12T06:26Z: those read "17:13:24"
+          # as UTC and landed eight hours in the FUTURE, invisible in any Grafana
+          # range ending at now — which reads as "the router's logs never arrived".
+          # That is why this correction exists at all.
           #
-          # The `??` guards are VRL's error-coalescing, not logic: converting and
-          # subtracting are both fallible by type, and a line whose timestamp does
-          # not parse keeps the source's own instead of being dropped.
-          unix_ts = to_unix_timestamp(.timestamp) ?? null
-          if unix_ts != null {
-            .timestamp = from_unix_timestamp!((unix_ts - 28800) ?? 0)
+          # BUT IT MUST NOT BE UNCONDITIONAL, and it was for nine days. Applied
+          # blindly it double-counts on a pod k8tz DID inject: those stamps are
+          # already the right instant, so eight hours come off twice and the lines
+          # land eight hours in the PAST, just as invisible. From 2026-11-14 the
+          # store held every router event with a `_time` 8h behind its own message
+          # text, so `_time:10m` never contained a router line and
+          # RouterLogStreamSilent stayed firing for eight days while the router
+          # was healthy the whole time (#323). The healthy path before that had it
+          # the other way round: k8tz pods from 2026-11-12 parsed in Asia/Shanghai,
+          # this block still took eight hours off, and the store held the same
+          # event twice, ~16h apart.
+          #
+          # So the trigger is the symptom, not the source of the line: a stamp more
+          # than two hours in the FUTURE cannot be real (the syslog source stamps
+          # arrival, never the future), while a correct stamp is only ever a
+          # delivery delay in the past. Two hours is slack for clock skew and for
+          # the router replaying its ring, and it is a quarter of the eight-hour
+          # drift this is meant to catch, so neither a correct pod nor an adrift
+          # clock crosses it by accident. A stamp that does not parse at all yields
+          # unix_ts=0 and is left exactly as the source set it, rather than being
+          # dropped. Asia/Shanghai is UTC+8 with no DST, so the offset is one
+          # constant; if the router's zone ever changes, it is this line.
+          #
+          # Verified with `vector validate` (0.62.0) under TZ=Asia/Shanghai, which
+          # is how the pod runs: both `to_unix_timestamp(now())` and the comparison
+          # are fallible by type, so the `??` on the parsed stamp and the plain
+          # arithmetic on `cutoff` are load-bearing, not decorative.
+          cutoff = to_unix_timestamp(now()) + 7200
+          unix_ts = to_unix_timestamp(.timestamp) ?? 0
+          if unix_ts > cutoff {
+            .timestamp = from_unix_timestamp!(unix_ts - 28800)
           }
 
           # Folded into the model above; `severity`, `facility`, `procid` and
