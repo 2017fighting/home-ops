@@ -37,7 +37,7 @@
       "targets": [
         {
           "datasource": { "type": "prometheus", "uid": "VictoriaMetrics" },
-          "expr": "DCGM_FI_DEV_DEC_UTIL{namespace=~\"$namespace\"}",
+          "expr": "DCGM_FI_DEV_DEC_UTIL_RATIO{namespace=~\"$namespace\"} * 100",
           "legendFormat": "{{namespace}}",
           "refId": "A"
         }
@@ -69,7 +69,7 @@
       "targets": [
         {
           "datasource": { "type": "prometheus", "uid": "VictoriaMetrics" },
-          "expr": "DCGM_FI_DEV_ENC_UTIL{namespace=~\"$namespace\"}",
+          "expr": "DCGM_FI_DEV_ENC_UTIL_RATIO{namespace=~\"$namespace\"} * 100",
           "legendFormat": "{{namespace}}",
           "refId": "A"
         }
@@ -101,7 +101,7 @@
       "targets": [
         {
           "datasource": { "type": "prometheus", "uid": "VictoriaMetrics" },
-          "expr": "DCGM_FI_DEV_GPU_UTIL{namespace=~\"$namespace\"}",
+          "expr": "DCGM_FI_DEV_GPU_UTIL_RATIO{namespace=~\"$namespace\"} * 100",
           "legendFormat": "{{namespace}}",
           "refId": "A"
         }
@@ -133,7 +133,7 @@
       "targets": [
         {
           "datasource": { "type": "prometheus", "uid": "VictoriaMetrics" },
-          "expr": "DCGM_FI_DEV_FB_USED{namespace=~\"$namespace\"}",
+          "expr": "DCGM_FI_DEV_FB_USED_BYTES{namespace=~\"$namespace\"} / 1024 / 1024",
           "legendFormat": "{{namespace}}",
           "refId": "A"
         }
@@ -159,19 +159,19 @@
       "targets": [
         {
           "datasource": { "type": "prometheus", "uid": "VictoriaMetrics" },
-          "expr": "DCGM_FI_DEV_DEC_UTIL{namespace=~\"$namespace\"}",
+          "expr": "DCGM_FI_DEV_DEC_UTIL_RATIO{namespace=~\"$namespace\"} * 100",
           "legendFormat": "NVDEC decode — {{namespace}}",
           "refId": "A"
         },
         {
           "datasource": { "type": "prometheus", "uid": "VictoriaMetrics" },
-          "expr": "DCGM_FI_DEV_ENC_UTIL{namespace=~\"$namespace\"}",
+          "expr": "DCGM_FI_DEV_ENC_UTIL_RATIO{namespace=~\"$namespace\"} * 100",
           "legendFormat": "NVENC encode — {{namespace}}",
           "refId": "B"
         },
         {
           "datasource": { "type": "prometheus", "uid": "VictoriaMetrics" },
-          "expr": "DCGM_FI_DEV_GPU_UTIL{namespace=~\"$namespace\"}",
+          "expr": "DCGM_FI_DEV_GPU_UTIL_RATIO{namespace=~\"$namespace\"} * 100",
           "legendFormat": "SM/CUDA — {{namespace}}",
           "refId": "C"
         }
@@ -208,13 +208,13 @@
       "targets": [
         {
           "datasource": { "type": "prometheus", "uid": "VictoriaMetrics" },
-          "expr": "DCGM_FI_DEV_SM_CLOCK{namespace=~\"$namespace\"}",
+          "expr": "DCGM_FI_DEV_SM_CLOCK_HERTZ{namespace=~\"$namespace\"} / 1e6",
           "legendFormat": "SM — {{namespace}}",
           "refId": "A"
         },
         {
           "datasource": { "type": "prometheus", "uid": "VictoriaMetrics" },
-          "expr": "DCGM_FI_DEV_MEM_CLOCK{namespace=~\"$namespace\"}",
+          "expr": "DCGM_FI_DEV_MEMORY_CLOCK_HERTZ{namespace=~\"$namespace\"} / 1e6",
           "legendFormat": "Memory — {{namespace}}",
           "refId": "B"
         }
@@ -248,7 +248,7 @@
       "targets": [
         {
           "datasource": { "type": "prometheus", "uid": "VictoriaMetrics" },
-          "expr": "DCGM_FI_DEV_POWER_USAGE{namespace=~\"$namespace\"}",
+          "expr": "DCGM_FI_DEV_BOARD_POWER_WATTS{namespace=~\"$namespace\"}",
           "legendFormat": "{{namespace}}",
           "refId": "A"
         }
@@ -287,15 +287,9 @@
       "targets": [
         {
           "datasource": { "type": "prometheus", "uid": "VictoriaMetrics" },
-          "expr": "DCGM_FI_DEV_GPU_TEMP{namespace=~\"$namespace\"}",
+          "expr": "DCGM_FI_DEV_GPU_TEMP_CELSIUS{namespace=~\"$namespace\"}",
           "legendFormat": "GPU — {{namespace}}",
           "refId": "A"
-        },
-        {
-          "datasource": { "type": "prometheus", "uid": "VictoriaMetrics" },
-          "expr": "DCGM_FI_DEV_MEMORY_TEMP{namespace=~\"$namespace\"}",
-          "legendFormat": "Memory — {{namespace}}",
-          "refId": "B"
         }
       ],
       "fieldConfig": {
@@ -332,13 +326,13 @@
       "targets": [
         {
           "datasource": { "type": "prometheus", "uid": "VictoriaMetrics" },
-          "expr": "DCGM_FI_DEV_FB_USED{namespace=~\"$namespace\"}",
+          "expr": "DCGM_FI_DEV_FB_USED_BYTES{namespace=~\"$namespace\"} / 1024 / 1024",
           "legendFormat": "used — {{namespace}}",
           "refId": "A"
         },
         {
           "datasource": { "type": "prometheus", "uid": "VictoriaMetrics" },
-          "expr": "DCGM_FI_DEV_FB_FREE{namespace=~\"$namespace\"}",
+          "expr": "DCGM_FI_DEV_FB_FREE_BYTES{namespace=~\"$namespace\"} / 1024 / 1024",
           "legendFormat": "free — {{namespace}}",
           "refId": "B"
         }
@@ -373,7 +367,7 @@
       "targets": [
         {
           "datasource": { "type": "prometheus", "uid": "VictoriaMetrics" },
-          "expr": "DCGM_FI_DEV_MEM_COPY_UTIL{namespace=~\"$namespace\"}",
+          "expr": "DCGM_FI_DEV_MEMORY_UTIL_RATIO{namespace=~\"$namespace\"} * 100",
           "legendFormat": "{{namespace}}",
           "refId": "A"
         }
@@ -409,7 +403,7 @@
         "name": "namespace",
         "type": "query",
         "datasource": { "type": "prometheus", "uid": "VictoriaMetrics" },
-        "query": "label_values(DCGM_FI_DEV_GPU_UTIL, namespace)",
+        "query": "label_values(DCGM_FI_DEV_GPU_UTIL_RATIO, namespace)",
         "refresh": 2,
         "sort": 1,
         "includeAll": true,

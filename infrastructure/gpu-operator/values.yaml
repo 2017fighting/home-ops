@@ -37,6 +37,32 @@ data:
     dcgmExporter:
       serviceMonitor:
         enabled: false
+      # The DaemonSet ships with NO resources at all (verified live 2026-11-22: the
+      # container's `resources` is {}), which is two problems at once: as BestEffort
+      # it is the first thing the kubelet evicts, and `kubectl top pods -A` listed it
+      # as the cluster's 8th-largest consumer (415Mi) with no declared floor or
+      # ceiling anywhere in the repo.
+      #
+      # The memory number is a MEASUREMENT, not a guess: 7d p99 of the exporter
+      # container's working set across every pod incarnation in the window is 464Mi
+      # (the live pod sits at 415Mi), so request = 464 × 1.15 rounded up = 544Mi.
+      # This is DCGM's own footprint, not a leak — dcgm-exporter 4.x is a documented
+      # 400-500Mi process on current NVIDIA images (NVIDIA/dcgm-exporter#609 measures
+      # the same, and #702's leak is 4.4.2-specific; this runs 4.7.0). Do not
+      # "optimise" it away by dropping counters: the live :9400 endpoint exports 16
+      # family names total, and the scrape is one GPU on one node.
+      #
+      # Limit 1Gi = ~2.2× the p99. Wide on purpose: this is a privileged,
+      # instrumentation-only container whose OOM-kill would silently take GPU
+      # observability offline, and it is on cp-1 beside the GPU apps, not on a
+      # scraping path. CPU p99 is 3.6m — 25m request, chart-default 100m limit.
+      resources:
+        requests:
+          cpu: 25m
+          memory: 544Mi
+        limits:
+          cpu: 100m
+          memory: 1Gi
     # Operator pod (the gpu-operator Deployment, not the per-node DaemonSets).
     # Chart default requests 200m CPU but actual use is ~10m; that over-reservation
     # starved the proxy node of schedulable headroom. Limit is left at the chart

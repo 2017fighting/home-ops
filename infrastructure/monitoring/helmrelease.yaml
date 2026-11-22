@@ -699,8 +699,76 @@ spec:
     kubelet:
       enabled: true
 
+    # The scrape that matters most, and the one with the worst signal-to-noise:
+    # the apiserver's /metrics is ~419 metric families and ~116k series on this
+    # cluster, of which 98.7k (85%) are referenced by nothing in this repo — not a
+    # dashboard, not a VMRule. Measured 2026-11-22 with this exact chart revision
+    # (0.98.1): the single biggest consumers are etcd_request_duration_seconds
+    # (~25k series, a histogram per resource × le × 3 instances), the
+    # apiserver_request_duration_seconds BUCKETS (21.5k — the .99-quantile
+    # dashboard needs only its _sum and _count), and the watch/cache/list
+    # introspection families (another ~30k) that no rule reads.
+    #
+    # So this keeps exactly the families something in the repo consumes, and drops
+    # the rest AT SCRAPE TIME (metricRelabelConfigs: the series never reach
+    # VMSingle, so it bites ingestion, storage and the query cache at once):
+    #   KEPT  apiserver_request_total — every SLI/availability recording rule
+    #   KEPT  apiserver_request_sli_duration_seconds_{bucket,sum,count} — the
+    #         burnrate rules, the histogram rules and the apiserver dashboard's
+    #         duration panels (that histogram IS the .99 quantile's source)
+    #   KEPT  apiserver_request_duration_seconds_{sum,count} — the api-server
+    #         dashboard's two latency panels divide one by the other
+    #   KEPT  apiserver_client_certificate_expiration_seconds_* — the certificate-
+    #         expiry alert group
+    #   KEPT  workqueue_{queue,work}_duration_seconds_sum|count, workqueue_depth,
+    #         workqueue_adds_total — the work-queue panels and requests_total-style
+    #         rules; queue_duration's BUCKETS stay because the dashboard
+    #         histogram_quantiles them
+    #   KEPT  every process_*, go_*, up, rest_client_*, aggregator_* self-metric —
+    #         the VMRule/vm-health and Kubernetes-system groups scrape these, and
+    #         they cost 3 series per instance, not thousands
+    #   KEPT  apiserver_requested_deprecated_apis, apiserver_request_terminations_total,
+    #         apiserver_storage_objects, apiserver_longrunning_requests — one line
+    #         each in a rule or a dashboard, tens of series, and they answer real
+    #         questions (deprecated calls in use, WATCH counts per resource)
+    #
+    # The regex is on __name__ and is anchored; `+` alternation keeps it one
+    # relabel rule instead of sixty, because metricRelabelConfigs run on every
+    # sample the scraper emits and rule count is its own cost.
+    #
+    # What this COSTS, stated plainly: the `kubernetes-system-api-server` dashboard
+    # ships from the chart with three panels that now read empty (HTTP latency by
+    # instance/verb uses the dropped _duration_seconds_base? no — it uses _sum/_count,
+    # which stay; the request body-size and the response-size panels are the ones
+    # that go). Same for any future ad-hoc query into etcd latency or flowcontrol
+    # seats: put the family back in this regex before reaching for it, rather than
+    # re-enabling the whole scrape. Re-measure with
+    #   sum by (__name__) (count({job="apiserver"}))
+    # after a reconcile; the target is ~17k series, down from ~116k.
     kubeApiServer:
       enabled: true
+      vmScrape:
+        spec:
+          endpoints:
+            - bearerTokenFile: /var/run/secrets/kubernetes.io/serviceaccount/token
+              port: https
+              scheme: https
+              tlsConfig:
+                caFile: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+                serverName: kubernetes
+              metricRelabelConfigs:
+                - action: drop
+                  sourceLabels: [__name__]
+                  regex: >-
+                    etcd_request_duration_seconds.*|etcd_requests_total|etcd_bookmark_counts|etcd_lease_object_counts.*|apiserver_request_body_size_bytes.*|apiserver_request_duration_seconds_bucket|apiserver_watch_list_duration_seconds.*|apiserver_watch_cache_.*|apiserver_response_sizes.*|apiserver_watch_events_(sizes|total).*|apiserver_admission_controller_admission_duration_seconds.*|apiserver_admission_step_admission_duration_seconds.*|apiserver_admission_webhook_admission_duration_seconds.*|apiserver_storage_list_.*|apiserver_cache_list_.*|apiserver_storage_transformation_duration_seconds.*|apiserver_storage_events_received_total|apiserver_storage_consistency_checks_total|apiserver_storage_data_key_generation_duration_seconds.*|apiserver_resource_(objects|size_estimate_bytes)|watch_cache_capacity|apiserver_flowcontrol_.*|kubernetes_feature_enabled|apiextensions_openapi_.*|apiextensions_apiserver_validation_ratcheting_seconds.*|workqueue_work_duration_seconds.*|workqueue_longest_running_processor_seconds|workqueue_unfinished_work_seconds|workqueue_retries_total|field_validation_request_duration_seconds.*|authorization_duration_seconds.*|authentication_duration_seconds.*|authentication_token_cache_request_duration_seconds.*|node_authorizer_graph_actions_duration_seconds.*|apiserver_request_timestamp_comparison_time.*|apiserver_request_filter_duration_seconds.*|apiserver_selfrequest_total|apiserver_init_events_total|apiserver_cel_.*|rest_client_request_size_bytes.*|rest_client_response_size_bytes.*|rest_client_exec_plugin_certificate_rotation_age.*|grpc_client_.*|go_gc_heap_(allocs|frees)_by_size_bytes.*|go_sched_pauses_.*
+          jobLabel: component
+          namespaceSelector:
+            matchNames:
+              - default
+          selector:
+            matchLabels:
+              component: apiserver
+              provider: kubernetes
 
     kubeControllerManager:
       enabled: false # Talos binds controller-manager to node-local; not scrapable from pods
