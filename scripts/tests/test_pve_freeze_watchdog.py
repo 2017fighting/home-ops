@@ -36,10 +36,14 @@ broken read never reads as a clean run.
 
 SEAM 3 — THE MANIFEST'S OWN BOUNDS. The two things the pod cannot state about
 itself: how long a failed run survives, and whether that is compatible with the
-alert it feeds. KubeJobFailed has no `for:` clause, so a failed Job's lifetime
-IS the alert's lifetime — measured 2026-11-19, one transient exit 2 (a single
-`Errno -3 Try again`) held that page open for 26 h on a healthy watchdog. The
-TTL assertion below is that incident, pinned where it can be checked offline.
+alert it feeds. KubeJobFailed is SILENCED for this namespace (vmalertmanager-config,
+2026-11-22 — a failed Job here is a record, not a page: PVEGuestFreezeSuspected and
+PVEFreezeWatchdogSilent own the paging), so the TTL's job is now the EVIDENCE
+window, not the alert's lifetime. It was the alert's lifetime before that: measured
+2026-11-19, one transient exit 2 (a single `Errno -3 Try again`) held the page open
+for 26 h on a healthy watchdog — and on 2026-11-21/22, after the chart's rule gained
+`for: 15m`, a burst of three consecutive failures still mailed once it settled. The
+assertion below is that history, pinned where it can be checked offline.
 
 Usage: uv run --script scripts/tests/test_pve_freeze_watchdog.py   (also in validate.sh)
 """
@@ -550,11 +554,11 @@ class Manifest(unittest.TestCase):
     """The component's bounds, asserted where they live — in the YAML, before a cluster."""
 
     def test_a_failed_run_stops_paging_once_it_is_reaped(self):
-        """KubeJobFailed (`kube_job_failed > 0`, no `for:`) lives exactly as long as the failed
-        Job does. Without a TTL, the LAST failure of any transient break keeps the page up until
-        somebody deletes it — 26 h here, on a watchdog whose next run was already green. The TTL
-        is what turns "one bad minute" back into one page cycle, and the evidence snapshot
-        outlives the pod in VictoriaLogs (report_finding writes it to stderr)."""
+        """A failed Job here is a RECORD, not a page: KubeJobFailed is silenced for this
+        namespace in vmalertmanager-config (a finding pages via PVEGuestFreezeSuspected, a broken
+        read or push via PVEFreezeWatchdogSilent), so the TTL sizes the EVIDENCE window. It WAS the
+        alert's lifetime on 2026-11-19 (`for:` was absent then), when one transient exit 2 held the
+        page 26 h on a watchdog whose next run was already green."""
         with open(os.path.join(COMPONENT, "cronjob.yaml"), encoding="utf-8") as fh:
             spec = next(doc for doc in yaml.safe_load_all(fh) if doc)["spec"]
         job_spec = spec["jobTemplate"]["spec"]

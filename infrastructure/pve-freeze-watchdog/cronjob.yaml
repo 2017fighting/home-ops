@@ -32,10 +32,16 @@
 #     below reaps a finished pod after an hour, so the snapshot is a live
 #     artifact for one incident window (the durable copy is VictoriaLogs:
 #     report_finding writes it to stderr, which the vector agent forwards).
-#     The same TTL is what keeps ONE transient failure (`could not look`, exit
-#     2 — the shape 2026-11-19 06:39Z produced: a single `Errno -3 Try again`
-#     from resolv failure, next run green) from holding KubeJobFailed open for
-#     a day: that alert has no `for:` clause, so its lifetime is the Job's.
+#     The TTL is no longer what keeps a transient failure quiet — since 2026-11-22
+#     KubeJobFailed is SILENCED for this namespace in vmalertmanager-config
+#     (`alertname="KubeJobFailed"` + `namespace="pve-freeze-watchdog"` → `null`),
+#     because a failed Job here is a record, not a page: exit 1's page is
+#     PVEGuestFreezeSuspected (the same run pushes it), exit 2's is
+#     PVEFreezeWatchdogSilent (staleness, ≤15 min). The TTL now sizes the
+#     EVIDENCE window — one hour for a reaped failure, far longer than the ≤9 min
+#     those rules need — so a name that is still on the old contract (a transient
+#     `could not look` paging until reaping) can read this file and find where
+#     the page went.
 #   - backoffLimit: 0 — a retry adds nothing (the next schedule is ≤3 min away
 #     and re-reads the same RRD) and would just re-log evidence.
 #   The alert itself does NOT come from the exit code (a Job has no alerting
@@ -70,13 +76,17 @@ spec:
     spec:
       backoffLimit: 0
       activeDeadlineSeconds: 300
-      # A finished Job is reaped after an hour, so ONE transient failure (a
-      # single DNS hiccup, measured 2026-11-19 06:39Z: `urlopen ... Errno -3
-      # Try again`, exit 2, the next run green) cannot hold KubeJobFailed
-      # (no `for:` clause) open for a day — which is what it did for 26 h.
-      # An hour is the room this Job's own design asks for: it is three
-      # schedules past the ≤3 min that separate a finding from its evidence,
-      # and far longer than the ≤9 min PVEGuestFreezeSuspected needs to page.
+      # A finished Job is reaped after an hour. Two jobs at once: the ALERTING
+      # half is gone (KubeJobFailed is silenced for this namespace in
+      # vmalertmanager-config — see the header for why a failed Job is a record,
+      # not a page), so the TTL's real work is the EVIDENCE window: three
+      # schedules past the ≤3 min that separate a finding from its evidence, and
+      # far longer than the ≤9 min PVEGuestFreezeSuspected needs to page.
+      # Measured 2026-11-21/22, the shape that reopened this question: the chart's
+      # rule now carries `for: 15m` (it did NOT on 2026-11-19, when one transient
+      # exit 2 held the page 26 h), so a burst of failures — three consecutive
+      # `Errno -3 Try again` / `Errno 113 Host is unreachable` runs during the PVE
+      # host rebuild — still mailed once each burst settled past 15 minutes.
       # The evidence snapshot outlives the pod anyway — report_finding writes
       # it to stderr, so it lands in VictoriaLogs (14 d) with the OK lines,
       # which is where an on-call human reads it after the reaping.

@@ -286,9 +286,12 @@ to `cpu` with a perfectly good GPU still exits `1`, and a genuinely degraded clu
 every single minute (that is what makes `kubectl -n gpu-mode get jobs` a readable history, and why
 only two failures are kept). Exit `1` is a finding, never a malfunction. The history is an hour
 deep, not forever: `ttlSecondsAfterFinished: 3600` reaps finished Jobs, because the built-in
-`KubeJobFailed` rule has no `for:` clause and so lives exactly as long as the failed Job does — the
-last two failures of a recovered incident would otherwise page for a day-plus (measured 2026-11-19:
-31 h, on the two disk-pressure verdicts of a cluster that had been healthy since 01:30Z).
+`KubeJobFailed` rule pages on `kube_job_failed > 0` and its window is the failed Job's own lifetime
+(`for: 15m` since the chart's rule sync, absent on 2026-11-19 when the measurement below was taken) —
+the last two failures of a recovered incident would otherwise page for a day-plus (measured
+2026-11-19: 31 h, on the two disk-pressure verdicts of a cluster that had been healthy since 01:30Z).
+The freeze watchdog's namespace is separately silenced for this alert in `vmalertmanager-config`
+(that component fails its Job on purpose); gpu-mode is not, because here a failure IS the verdict.
 
 ### First deploy: staged, because the merge and the deploy are not the same moment
 
