@@ -17,9 +17,12 @@ still holds the ordered list, so what runs when is visible from the entry point.
 
 from __future__ import annotations
 
+import difflib
 import os
 import pathlib
 import re
+from collections.abc import Iterator
+from dataclasses import dataclass
 
 import yaml
 
@@ -47,7 +50,13 @@ CNPG_DIR = "infrastructure/database/cnpg-cluster"
 EGRESS_POLICY_DIR = "infrastructure/egress-gateway"
 TF_VARIABLES = "terraform/variables.tf"
 
-VALID_EDGE = {"gated", "sso", "native", "machine"}
+# The four Gate Classes (CONTEXT.md "Gate Class", ADR-0020), in the order that
+# vocabulary lists them — a finding quotes the tuple, and check 1b validates the row
+# field against it for BOTH ResourceSets. `VALID_EDGE` is the set form the old
+# registry-only value check used; it stays (unused since #331 moved the judgement into
+# the row schema) because it is a name other checks and sibling tickets reach for.
+GATE_CLASSES = ("gated", "sso", "native", "machine")
+VALID_EDGE = set(GATE_CLASSES)
 # Roles that bypass forward-auth without being an app row: the portal itself (a
 # forward-auth in front of the page that issues forward-auth sessions is a
 # redirect loop) and the routes that are not App Registry rows at all.
@@ -55,9 +64,20 @@ NON_APP_BYPASS = {"authelia.example.com", "flux-webhook.example.com", "grafana.e
 
 
 def rows(snap: Snapshot) -> dict[str, dict]:
-    """The App Registry's input rows, keyed by name."""
+    """The App Registry's input rows, keyed by name.
+
+    A row that is not a mapping, or that carries no string `name`, is left OUT rather
+    than crashing every caller: `name` is the key of the whole interface and check 1b
+    reports the row. Before #331 this lookup raised, so a row written one indentation
+    level short was a traceback out of the pre-push gate — the one answer this file's
+    contract excludes (see db_sets).
+    """
     doc = snap.first_doc(snap.abs(REGISTRY))
-    return {r["name"]: r for r in (doc.get("spec", {}).get("inputs") or [])}
+    return {
+        r["name"]: r
+        for r in (doc.get("spec", {}).get("inputs") or [])
+        if isinstance(r, dict) and isinstance(r.get("name"), str)
+    }
 
 
 def substrate_rows(snap: Snapshot) -> set[str]:
@@ -66,11 +86,33 @@ def substrate_rows(snap: Snapshot) -> set[str]:
 
 
 def pivot_rows(snap: Snapshot) -> list[dict]:
-    return snap.first_doc(snap.abs(PIVOT)).get("spec", {}).get("inputs") or []
+    """The Infra Pivot's input rows — the same guard as `rows`, for the same reason."""
+    return [
+        r
+        for r in (snap.first_doc(snap.abs(PIVOT)).get("spec", {}).get("inputs") or [])
+        if isinstance(r, dict) and isinstance(r.get("name"), str)
+    ]
+
+
+def dep_names(row: dict) -> list[str]:
+    """The dep names one row declares, skipping entries that name nothing.
+
+    A `deps` entry is a Flux `dependsOn` OBJECT (`- name: <dep>`,
+    sorting.instructions.md) and the template renders the list verbatim, so a bare
+    string there names no dependency at all. That shape reached this module as
+    `TypeError: string indices must be integers` out of `deps_of` (verified), and check
+    1b reports it — which is only true if the checks that walk rows do not crash on it
+    first. For every row this repository has, the list is unchanged.
+    """
+    return [
+        d["name"]
+        for d in (row.get("deps") or [])
+        if isinstance(d, dict) and isinstance(d.get("name"), str)
+    ]
 
 
 def deps_of(snap: Snapshot, name: str) -> set[str]:
-    return {d["name"] for d in rows(snap).get(name, {}).get("deps", [])}
+    return set(dep_names(rows(snap).get(name, {})))
 
 
 def helmreleases(snap: Snapshot, app: str) -> list[pathlib.Path]:
@@ -102,10 +144,11 @@ def route_hosts(snap: Snapshot) -> dict[str, set[str]]:
 
 
 # ---------------------------------------------------------------- 1. registry
-# `no-proxy` was removed with the taint and node pin it described (#199; the egress
-# mechanism it existed for is a pod label now — ADR-0025). A row naming it again is a
-# typo or a design reversal, and either way it must fail here rather than render a
-# ConfigMap with empty values.
+# What a row may CARRY is check 1b's business, and that schema covers BOTH
+# ResourceSets — the `edge` value check used to live in this loop and validated App
+# Registry rows only, which is exactly how the pivot's `edge: machine` could be
+# misspelled with the gate green (#331). What belongs here is the App Registry's own
+# shape: its path convention, and that its row set is the app set.
 def registry(snap: Snapshot) -> list[Finding]:
     out: list[Finding] = []
     reg = rows(snap)
@@ -115,31 +158,452 @@ def registry(snap: Snapshot) -> list[Finding]:
             out.append(
                 _find("registry", f"row {name}: path {row.get('path')!r} != 'apps/{name}'")
             )
-        if "profile" in row:
-            out.append(
-                _find(
-                    "profile",
-                    f"registry row {name}: `profile` is retired (#217, with the whole Workload "
-                    f"Profile vocabulary) — scheduling is expressed by resource limits alone "
-                    f"(nvidia.com/gpu is the GPU pin); remove the field",
-                )
-            )
-        # `edge` is required only where a route exists (checked in 4b), so a
-        # route-less app (hath, autosubs…) may omit it — but never misspell it.
-        if "edge" in row and row["edge"] not in VALID_EDGE:
-            out.append(
-                _find(
-                    "edge",
-                    f"registry row {name}: edge must be one of {sorted(VALID_EDGE)}, "
-                    f"got {row['edge']!r}",
-                )
-            )
     for name in sorted(apps - set(reg)):
         out.append(_find("registry", f"apps/{name} exists but has no App Registry row"))
     for name in sorted(set(reg) - apps):
         out.append(
             _find("registry", f"App Registry row {name} points at missing apps/{name}")
         )
+    return out
+
+
+# ------------------------------------------------- 1b. the row schema (#331)
+# An App Registry row and an Infra Pivot row are the REGISTRATION interface for
+# everything this repo deploys: one row of facts per app / per infra Kustomization,
+# rendered by one shared template. Until #331 that interface was untyped — a row
+# accepted any key, the template silently ignored the ones it did not read, and
+# three failures were probed on the real tree with this gate GREEN:
+#
+#   * `extraNsLabels` misspelled `extraNsLabel` on a privileged app's row: the
+#     rendered Namespace lost all three `pod-security.kubernetes.io/*` labels, so
+#     the app ran under the default (restricted) admission profile instead.
+#   * a registry row carrying `timeout: 30m`: the `app` step hardcodes `timeout: 5m`,
+#     so the rendered Kustomization kept 5m and the field was inert — a caller who
+#     set it believed something that is not true.
+#   * the pivot's `flux-webhook` row carrying `edge: machin`: `edge` was validated for
+#     App Registry rows only, so the class that keeps a non-browser client out of the
+#     zone WAF's challenge could be misspelled with nothing red (and Terraform, which
+#     derives the WAF skip from that very field, would then skip nothing).
+#
+# So a row is judged against the template that renders it. THE SCHEMA IS DATA, in
+# three parts:
+#
+#   ROW_FIELDS     the shared field vocabulary — every key a registration may carry, its
+#                  type (`kind`, naming a validator in `value_problems`) and the reason
+#                  it exists. ONE dict for both ResourceSets: the two share the
+#                  vocabulary (`name`, `path`, `edge`, `deps`, `extraNsLabels`, `source`,
+#                  `timeout`, `wait`) and differ only in which fields each template reads.
+#   RowSchema      per ResourceSet: WHICH of those fields a row may carry, and which
+#                  template renders it (`spec.steps` for the registry, `spec.resources`
+#                  for the pivot). `SCHEMAS` is the two-row list — not a second copy of
+#                  the vocabulary, and not a second copy of any judgement.
+#   RETIRED_FIELDS keys that are gone, with the tombstone a row naming one gets. This is
+#                  where a retirement lands (#217 put `profile` here), so the next one
+#                  does not become a branch in the loop.
+#
+# AND THE DECLARATION IS COMPARED TO THE TEMPLATE, so the two cannot drift. For each
+# ResourceSet this check derives the row keys that ResourceSet's OWN template reads
+# (`template_reads`: `inputs.<k>`, `inputs | dig "<k>"`, `index inputs "<k>"` anywhere
+# under `spec` except the rows themselves) and requires
+#
+#       declared fields  ==  template reads  ∪  fields read OUTSIDE the template
+#
+# in both directions, plus two smaller claims the same data answers: a field declared
+# external that the template now reads (drop the citation), and a citation whose file
+# the commit no longer has (the reader moved — update the citation, not the finding).
+# `edge` is the field in the third set: it renders NOTHING in Kubernetes, so its readers
+# are check 4b (the Authelia bypass table) and `terraform/cloudflare/`, which is exactly
+# why a `RowSchema` cannot be derived from its template alone.
+#
+# Requiredness is derived, not declared: a field the template reads WITHOUT a `dig`
+# default is one the operator's `missingkey=error` render cannot do without, so a row
+# that omits it is a finding here rather than an apply-time template error. That is the
+# same data (`template_reads` returns has-default per field) answering the second half
+# of "their defaults".
+#
+# Labels. A finding keeps the label of the thing that is wrong: `registry` / `pivot` for
+# the row interface of that ResourceSet (one registration, one file), `edge` for the Gate
+# Class VALUE (the label the four-class vocabulary already reports under — and the
+# misspelled pivot row is the case that used to have no label at all), `deps` for a dep
+# entry that is not a Flux `dependsOn` object, and `profile` for the retired key.
+# `RowSchema.label` is that choice, stated once per ResourceSet.
+@dataclass(frozen=True)
+class RowField:
+    """One entry of the registration vocabulary: what it holds, and who reads it.
+
+    `kind` names a validator in `value_problems` — the type half of the schema, and the
+    reason a field cannot be added by editing a template alone: a template makes a field
+    READ, and this dict makes it CHECKED. `readers` is non-empty for a field whose
+    readers are outside the template that renders the row; those paths must exist in the
+    commit, which is what keeps a citation from naming a reader that moved away.
+    """
+
+    kind: str
+    why: str
+    readers: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class RowSchema:
+    """One ResourceSet's row interface: the file, the template, the permitted fields.
+
+    `where` is the ResourceSet manifest (one of these per registry), `template` names the
+    part of it that renders a row — quoted in a finding so the reader knows WHICH
+    template ignores the key — and `label` is the finding label for its row interface.
+    """
+
+    where: str
+    template: str
+    label: str
+    fields: tuple[str, ...]
+
+
+ROW_FIELDS: dict[str, RowField] = {
+    "name": RowField(
+        "name",
+        "the row's identity — the rendered object's name (the app's Namespace, or the "
+        "infra Kustomization's) — and the ONE field no template can default",
+    ),
+    "path": RowField(
+        "path",
+        "the build root the rendered Kustomization points at; repo-root-relative and "
+        "WITHOUT a leading `./`, since both templates prefix it themselves",
+    ),
+    "edge": RowField(
+        "gate-class",
+        "the row's Gate Class (CONTEXT.md, ADR-0020) — gated | sso | native | machine. It "
+        "renders nothing in Kubernetes: the K8s side follows from the absence of a bypass "
+        "rule in authelia's access_control, and Terraform derives the Cloudflare side "
+        "(Access applications for gated/sso, the zone WAF's skip rule for native/machine)",
+        readers=("terraform/cloudflare/locals.tf",),
+    ),
+    "deps": RowField(
+        "deps",
+        "the registration's topology: rendered verbatim as Flux `dependsOn`, so every entry "
+        "is an OBJECT (`- name: <dep>`) — a bare string renders a reference nothing resolves",
+    ),
+    "extraNsLabels": RowField(
+        "labels",
+        "extra labels on the Namespace the registry's `namespace` step renders — the only "
+        "way a privileged app gets its pod-security admission profile (set anywhere else, "
+        "or misspelled here, it renders a namespace without it)",
+    ),
+    "source": RowField(
+        "source",
+        "the GitRepository a pivot row's Kustomization reads when it is not the default "
+        "flux-system — an external path, so the build root is not in this repo",
+    ),
+    "timeout": RowField(
+        "timeout",
+        "the reconciliation timeout the PIVOT renders into its Kustomization (`dig` default "
+        "5m), raised for the components whose apply really takes longer",
+    ),
+    "wait": RowField(
+        "wait",
+        "whether the pivot's Kustomization waits for its objects to become healthy (`dig` "
+        "default true) — set false for a component with nothing to health-check",
+    ),
+}
+
+# One entry per retired registration key: (finding label, tombstone). Data, not a branch
+# in the loop — `profile` died with the whole Workload Profile vocabulary in #217 (a row
+# naming it again is a typo or a design reversal, and the ConfigMap it once rendered no
+# longer exists), and the next retirement is a line here.
+RETIRED_FIELDS: dict[str, tuple[str, str]] = {
+    "profile": (
+        "profile",
+        "`profile` is retired (#217, with the whole Workload Profile vocabulary) — "
+        "scheduling is expressed by resource limits alone (nvidia.com/gpu is the GPU pin); "
+        "remove the field",
+    ),
+}
+
+# Flux's `dependsOn` entry is a CrossNamespaceObjectReference: these four keys, nothing
+# else. `name` is the one every entry must carry (an entry without it resolves nothing).
+DEP_KEYS = ("apiVersion", "kind", "name", "namespace")
+
+# Both schemas' rows. Two entries, one vocabulary, one judgement — a third ResourceSet
+# (the hardlink substrate's rows are membership, not registration) would add a row here
+# and nothing else.
+SCHEMAS = (
+    RowSchema(
+        where=REGISTRY,
+        template="spec.steps",
+        label="registry",
+        fields=("name", "path", "edge", "deps", "extraNsLabels"),
+    ),
+    RowSchema(
+        where=PIVOT,
+        template="spec.resources",
+        label="pivot",
+        fields=("name", "path", "edge", "deps", "source", "timeout", "wait"),
+    ),
+)
+
+# `inputs.name` / `inputs | dig "name" <default>` / `index inputs "name"` — the three
+# forms sprig/Go templates reach a row field by, and the only ones this repo uses. Only
+# the `dig` form supplies a default, so it is the one captured separately: see
+# `template_reads`.
+INPUT_DOT_RE = re.compile(r"\binputs\.([A-Za-z_]\w*)")
+INPUT_DIG_RE = re.compile(r'\binputs\s*\|\s*dig\s+"([A-Za-z_]\w*)"')
+INPUT_INDEX_RE = re.compile(r'\bindex\s+\$?inputs\s+"([A-Za-z_]\w*)"')
+
+# A Go duration — what a Flux Kustomization's `timeout` takes: one or more number+unit
+# pairs (`30s`, `5m`, `1h30m`). Checked because the template renders the value straight
+# into a field Flux parses, so `30` (or `30min`) fails at apply, not here.
+DURATION_RE = re.compile(r"^(?:[0-9]+(?:\.[0-9]+)?(?:ns|us|\u00b5s|ms|s|m|h))+$")
+
+
+def _template_strings(node) -> Iterator[str]:
+    """Every string in a parsed subtree — the text a template is written in."""
+    if isinstance(node, str):
+        yield node
+    elif isinstance(node, dict):
+        for value in node.values():
+            yield from _template_strings(value)
+    elif isinstance(node, list):
+        for value in node:
+            yield from _template_strings(value)
+
+
+def template_reads(doc: dict) -> dict[str, bool]:
+    """The row keys a ResourceSet's own template reads, and whether it defaults them.
+
+    `{field: has_default}` derived from the manifest itself: the render source is
+    `spec.steps[*].resources` / `resourcesTemplate` for the registry and `spec.resources`
+    for the pivot, but this walks every string under `spec` except the ROWS, so a
+    template moved between those keys keeps answering. `has_default` is the `dig` form
+    (`inputs | dig "timeout" "5m"`) — the one form that survives a missing key under the
+    operator's `missingkey=error`, which is what makes a field required or optional.
+    """
+    spec = {k: v for k, v in (doc.get("spec") or {}).items() if k not in ("inputs", "inputsFrom")}
+    reads: dict[str, bool] = {}
+    for text in _template_strings(spec):
+        for match in INPUT_DIG_RE.finditer(text):
+            reads[match.group(1)] = True
+        for regex in (INPUT_DOT_RE, INPUT_INDEX_RE):
+            for match in regex.finditer(text):
+                reads.setdefault(match.group(1), False)
+    return reads
+
+
+def value_problems(schema: RowSchema, field: str, value) -> list[tuple[str, str]]:
+    """`(label, problem)` for one field's value — empty when it is well typed.
+
+    The type half of `ROW_FIELDS`: each `kind` is validated in exactly one place, so a
+    field's type is stated once for both ResourceSets. A problem returns the label too
+    because two of them are not the row-interface label: an `edge` value is the Gate
+    Class vocabulary (label `edge`) and a `deps` entry is Flux's `dependsOn` shape
+    (label `deps`).
+    """
+    kind = ROW_FIELDS[field].kind
+    problems: list[tuple[str, str]] = []
+
+    def bad(label: str, text: str) -> None:
+        problems.append((label, text))
+
+    if kind in ("name", "path", "source"):
+        if not isinstance(value, str) or not value:
+            bad(schema.label, f"declares {field}: {value!r} — expected a non-empty string")
+        elif kind == "path" and value.startswith("./"):
+            bad(
+                schema.label,
+                f"declares path: {value!r} — the build root is repo-root-relative with no "
+                f"leading `./`, because both templates prefix it themselves",
+            )
+    elif kind == "gate-class":
+        if value not in GATE_CLASSES:
+            bad(
+                "edge",
+                f"declares edge: {value!r}, which is not a Gate Class — the four are "
+                f"{' | '.join(GATE_CLASSES)} (CONTEXT.md 'Gate Class', ADR-0020), and "
+                f"nothing outside that set classifies the row",
+            )
+    elif kind == "timeout":
+        if not isinstance(value, str) or not DURATION_RE.match(value):
+            bad(
+                schema.label,
+                f"declares timeout: {value!r} — expected a Go duration (`30s`, `5m`, `1h30m`), "
+                f"which is what the rendered Kustomization's `timeout` is typed as",
+            )
+    elif kind == "wait":
+        if not isinstance(value, bool):
+            bad(schema.label, f"declares wait: {value!r} — expected bare true or false")
+    elif kind == "labels":
+        if not isinstance(value, dict):
+            bad(
+                schema.label,
+                f"declares extraNsLabels: {value!r} — expected a mapping of label key to value",
+            )
+        else:
+            for key, label in sorted(value.items()):
+                if not isinstance(key, str) or not isinstance(label, str):
+                    bad(
+                        schema.label,
+                        f"declares extraNsLabels entry {key!r}: {label!r} — both sides must be "
+                        f"strings, because the template quotes the value into the Namespace "
+                        f"labels where a nested value renders as `map[...]`",
+                    )
+                if key in (PRUNE_DISABLED_KEY, OPERATOR_PRUNE_KEY):
+                    bad(
+                        schema.label,
+                        f"declares extraNsLabels entry {key!r}, which OVERRIDES the template's "
+                        f"prune-disabled marker — the row's labels are ranged in AFTER the two "
+                        f"markers, so this re-arms the mechanism that can delete the namespace "
+                        f"and everything in it (check 11 reads the template's literal lines and "
+                        f"cannot see a row override)",
+                    )
+    elif kind == "deps":
+        if not isinstance(value, list):
+            bad("deps", f"declares deps: {value!r} — expected a list of `{{name: <dep>}}` objects")
+        else:
+            for idx, dep in enumerate(value, 1):
+                if not isinstance(dep, dict):
+                    bad(
+                        "deps",
+                        f"declares deps entry #{idx}: {dep!r} — not an object. The template "
+                        f"renders this list straight into Flux `dependsOn`, where only objects "
+                        f"resolve (sorting.instructions.md: `- name: <dep>`)",
+                    )
+                    continue
+                extra = sorted(set(dep) - set(DEP_KEYS))
+                if extra:
+                    bad(
+                        "deps",
+                        f"declares deps entry #{idx} carrying {extra} — a Flux `dependsOn` "
+                        f"reference is {list(DEP_KEYS)} and nothing else",
+                    )
+                if not isinstance(dep.get("name"), str) or not dep.get("name"):
+                    bad("deps", f"declares deps entry #{idx} with no `name` — a dep entry is `- name: <dep>`")
+    return problems
+
+
+def unknown_field_hint(field: str, schema: RowSchema) -> str:
+    """What to say about a key the roster does not permit: where it DOES belong, or a typo.
+
+    Three cases, and they are different mistakes: a field another ResourceSet declares
+    (the registry carrying the pivot's `timeout` — #331's second probe, where the honest
+    answer is "this field belongs to the other registration, and here the template owns
+    the constant"), a near-miss of a field this roster does declare (a typo), and a key
+    that names nothing anywhere.
+    """
+    elsewhere = [
+        other.label
+        for other in SCHEMAS
+        if other.where != schema.where and field in other.fields
+    ]
+    if elsewhere:
+        return (
+            f"{field!r} is a field of the {'/'.join(elsewhere)} rows, not of this "
+            f"registration — a field belongs to the template that renders it"
+        )
+    if field not in ROW_FIELDS:
+        near = difflib.get_close_matches(field, sorted(schema.fields), n=1)
+        if near:
+            return f"Did you mean {near[0]!r}?"
+    return f"Row fields: {', '.join(schema.fields)}"
+
+
+def row_schema(snap: Snapshot) -> list[Finding]:
+    """The row schemas, judged against the templates that render them (#331)."""
+    out: list[Finding] = []
+    for schema in SCHEMAS:
+        doc = snap.first_doc(snap.abs(schema.where))
+        inputs = (doc.get("spec") or {}).get("inputs") or []
+        reads = template_reads(doc)
+        external = {f for f in schema.fields if ROW_FIELDS[f].readers}
+        declared = set(schema.fields)
+        rendered_by = f"{schema.where} {schema.template}"
+
+        # -- the schema against the template it claims to describe -----------
+        for field in sorted(declared - set(reads) - external):
+            out.append(
+                _find(
+                    schema.label,
+                    f"{rendered_by}: the row schema declares {field!r}, which this template "
+                    f"never reads — a row carrying it renders exactly as if the field were "
+                    f"absent, the inert-field failure this schema exists to make red. Read it "
+                    f"here, or drop it from SCHEMAS and ROW_FIELDS together",
+                )
+            )
+        for field in sorted(set(reads) - declared):
+            why = (
+                "ROW_FIELDS does not describe it, so no row value is ever type-checked"
+                if field not in ROW_FIELDS
+                else "the schema does not list it, so no row may carry it"
+            )
+            out.append(
+                _find(
+                    schema.label,
+                    f"{rendered_by}: the template reads {field!r} but {why} — a field the "
+                    f"template reads IS the row interface; declare it or stop reading it",
+                )
+            )
+        for field in sorted(declared & set(reads) & external):
+            out.append(
+                _find(
+                    schema.label,
+                    f"{rendered_by}: {field!r} is declared read OUTSIDE the template "
+                    f"({', '.join(ROW_FIELDS[field].readers)}) and the template reads it too — "
+                    f"drop the citation or the template read, so the interface says one thing",
+                )
+            )
+        for field in sorted(declared):
+            for path in ROW_FIELDS[field].readers:
+                if path not in snap.tracked:
+                    out.append(
+                        _find(
+                            schema.label,
+                            f"{field!r} is declared read outside the template by {path}, which "
+                            f"this commit does not have — the reader moved, so the field's "
+                            f"citation (checks.ROW_FIELDS) is stale; update it rather than "
+                            f"widening this lint's scope",
+                        )
+                    )
+
+        # -- the rows themselves ---------------------------------------------
+        for idx, row in enumerate(inputs, 1):
+            if not isinstance(row, dict) or not isinstance(row.get("name"), str):
+                out.append(
+                    _find(
+                        schema.label,
+                        f"{schema.where}: input row #{idx} is {row!r}, not a mapping with a "
+                        f"`name` — every row is a registration, and `name` is its key",
+                    )
+                )
+                continue
+            name = row["name"]
+            for field in sorted(set(row) - declared):
+                if field in RETIRED_FIELDS:
+                    label, text = RETIRED_FIELDS[field]
+                    out.append(_find(label, f"{schema.where}: row {name!r}: {text}"))
+                    continue
+                out.append(
+                    _find(
+                        schema.label,
+                        f"{schema.where}: row {name!r} carries {field!r}, which the template "
+                        f"that renders this registration ({rendered_by}) never reads — the "
+                        f"row renders exactly as if the field were absent, so a typo here "
+                        f"changes nothing on the cluster. "
+                        + unknown_field_hint(field, schema),
+                    )
+                )
+            for field in schema.fields:
+                if field not in row:
+                    continue
+                for label, problem in value_problems(schema, field, row[field]):
+                    out.append(_find(label, f"{schema.where}: row {name!r} {problem}"))
+            for field in sorted(f for f in declared if f in reads and not reads[f]):
+                if field not in row:
+                    out.append(
+                        _find(
+                            schema.label,
+                            f"{schema.where}: row {name!r} declares no {field!r} "
+                            f"({ROW_FIELDS[field].why}) — this template reads it with no "
+                            f"`dig` default, so the operator's `missingkey=error` render fails "
+                            f"on the row",
+                        )
+                    )
     return out
 
 
@@ -322,20 +786,23 @@ def pivot(snap: Snapshot) -> list[Finding]:
     if len(names) != len(pr):
         out.append(_find("pivot", "duplicate infra-pivot row names"))
     for row in pr:
-        for dep in row.get("deps", []):
-            if dep["name"] not in names:
+        for dep in dep_names(row):
+            if dep not in names:
                 out.append(
                     _find(
                         "pivot",
-                        f"infra-pivot row {row['name']}: dep {dep['name']!r} is not an "
+                        f"infra-pivot row {row['name']}: dep {dep!r} is not an "
                         f"infra-pivot row",
                     )
                 )
-        if not row.get("source") and not snap.is_dir(row["path"]):
+        # A row with no `path` is check 1b's finding (the template reads it with no
+        # `dig` default); this check must not turn it into a KeyError on the way past.
+        path = row.get("path")
+        if not row.get("source") and isinstance(path, str) and not snap.is_dir(path):
             out.append(
                 _find(
                     "pivot",
-                    f"infra-pivot row {row['name']}: path {row['path']!r} does not exist "
+                    f"infra-pivot row {row['name']}: path {path!r} does not exist "
                     f"(external-source rows exempt)",
                 )
             )
@@ -343,12 +810,12 @@ def pivot(snap: Snapshot) -> list[Finding]:
     # every registry dep must resolve to an infra-pivot row or a registered app
     known_targets = names | set(rows(snap))
     for name in rows(snap):
-        for dep in rows(snap)[name].get("deps", []):
-            if dep["name"] not in known_targets:
+        for dep in dep_names(rows(snap)[name]):
+            if dep not in known_targets:
                 out.append(
                     _find(
                         "deps",
-                        f"registry row {name}: dep {dep['name']!r} is neither an "
+                        f"registry row {name}: dep {dep!r} is neither an "
                         f"infra-pivot row nor a registered app",
                     )
                 )
@@ -2498,8 +2965,15 @@ def egress(snap: Snapshot) -> list[Finding]:
 # registry-template patch assertions, both of which live in `app_rules`).
 # Re-ordering to follow the numbers would silently reorder every failing report,
 # and this change promises identical output.
+#
+# `row_schema` (check 1b, #331) is NEW, and sits beside the two registration checks
+# because it judges the same two files: next to `registry`, before `pivot`. It reports
+# nothing on this repository (#331's parity criterion), so a report that already had
+# findings reads exactly as it did before it existed; a report that gains one gained it
+# from a row.
 ORDER = (
     registry,
+    row_schema,
     substrate,
     db_sets,
     pivot,

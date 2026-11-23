@@ -57,6 +57,15 @@ egress node with its policy, and the frozen record's files — i.e. every shape 
 check reads, and nothing else. Extend it when a check starts reading a new kind
 of file; that friction is the point.
 
+ONE CASE PER CHECK, PLUS THE ROW SCHEMA (#331). `RowSchemaTest` is its own class
+rather than more cases in `LintCheckTest`, because its subject is a check that
+judges TWO files against their own templates: a case there edits a row and asserts
+the exact finding came from check 1b, and the class also pins the structure that
+makes it one schema rather than two (one `ROW_FIELDS`, two rosters). Both
+ResourceSets' templates are in the spine — including the `dig` defaults and the
+`extraNsLabels` range — so a template edit that changes the interface fails there
+before the real tree notices.
+
 The one case that does NOT use a fixture tree is the golden: it runs
 `scripts/lint.py` over this checkout and compares stdout with
 `fixtures/lint/main.stdout`. Registering an app changes that line, on purpose —
@@ -122,6 +131,9 @@ SPINE: dict[str, str] = {
                   labels:
                     kustomize.toolkit.fluxcd.io/prune: disabled
                     fluxcd.controlplane.io/prune: disabled
+                    <<- range $k, $v := inputs | dig "extraNsLabels" (dict) >>
+                    << $k >>: << $v | quote >>
+                    <<- end >>
             - name: app
               timeout: 5m
               resources:
@@ -136,6 +148,7 @@ SPINE: dict[str, str] = {
                   spec:
                     path: ./<< inputs.path >>
                     interval: 1h
+                    dependsOn: << inputs.deps | toJson >>
                     patches:
                       - target:
                           kind: HTTPRoute
@@ -161,6 +174,20 @@ SPINE: dict[str, str] = {
           inputs:
             - name: edge
               path: infrastructure/edge
+          resources:
+            - apiVersion: kustomize.toolkit.fluxcd.io/v1
+              kind: Kustomization
+              metadata:
+                name: << inputs.name >>
+                namespace: flux-system
+              spec:
+                path: ./<< inputs.path >>
+                sourceRef:
+                  kind: GitRepository
+                  name: << inputs | dig "source" "flux-system" >>
+                timeout: << inputs | dig "timeout" "5m" >>
+                wait: << inputs | dig "wait" true >>
+                dependsOn: << inputs | dig "deps" list | toJson >>
         """,
     "clusters/home/hardlink-substrate.yaml": """\
         apiVersion: fluxcd.controlplane.io/v1
@@ -395,6 +422,16 @@ SPINE: dict[str, str] = {
               - name: grafana
                 passwordSecret:
                   name: grafana-role-password
+        """,
+    # ---- the file the row schema cites for `edge` -------------------------
+    # NOT a manifest (terraform/ is outside the gate's scope), and it is here because
+    # the schema records that `edge` is read OUTSIDE its ResourceSet's template — the
+    # Cloudflare root derives Access and the WAF rule from both registries' rows. A
+    # fixture without it would make that citation unassertable (#331).
+    "terraform/cloudflare/locals.tf": """\
+        locals {
+          gate_class = { for name, row in local.app_rows : name => try(row.edge, "") }
+        }
         """,
     # ---- prose the VIP scan reads --------------------------------------
     "CONTEXT.md": "glossary\n",
@@ -1138,8 +1175,8 @@ class LintCheckTest(FixtureTree):
     def test_the_registry_namespace_template_must_own_both_markers(self):
         self.patch(
             "clusters/home/app-registry.yaml",
-            "            fluxcd.controlplane.io/prune: disabled\n    - name: app",
-            "    - name: app",
+            "            fluxcd.controlplane.io/prune: disabled\n",
+            "",
         )
         self.assert_only("namespace")
 
@@ -1304,6 +1341,346 @@ class LintCheckTest(FixtureTree):
             "          kubernetes.io/hostname: home-cp-1\n  egressGateway:",
         )
         self.assert_only("egress")
+
+
+class RowSchemaTest(FixtureTree):
+    """The row schema (#331): one registration interface, judged for BOTH ResourceSets.
+
+    A case here states a row and asserts the EXACT finding — including that nothing
+    else fires, which is why these cases extend `FixtureTree` (the spine is green) and
+    why the spine carries the two templates that render rows plus the one file the
+    schema cites as an `edge` reader outside them.
+
+    The three failures #331 probed on the real tree are the three cases below them:
+    a misspelled `extraNsLabels`, a registry row declaring a `timeout` its template
+    never reads, and the pivot's `edge: machin`. Each used to be GREEN.
+    """
+
+    spine = SPINE
+
+    # The two row anchors the cases edit. Written once because every case about a ROW
+    # states the same two lines and changes one of them.
+    SPINE_ROW = "    - name: spine\n      path: apps/spine\n      edge: sso\n"
+    PIVOT_ROW = "    - name: edge\n      path: infrastructure/edge\n"
+
+    def schema_findings(self) -> list[lintrepo.Finding]:
+        """Only check 1b's findings — the check is the subject, not the tree."""
+        return checks.row_schema(self.snapshot())
+
+    def schema_lines(self) -> list[str]:
+        return [f"{f.check}: {f.msg}" for f in self.schema_findings()]
+
+    def findings(self) -> list[lintrepo.Finding]:
+        snap = self.snapshot()
+        out = list(snap.shape_findings)
+        for check in checks.ORDER:
+            out.extend(check(snap))
+        return out
+
+    def labels(self) -> list[str]:
+        return sorted(f.check for f in self.findings())
+
+    def assert_only(self, label: str) -> None:
+        self.assertEqual(self.labels(), [label])
+
+    def add_row_field(self, rel: str, anchor: str, extra: str) -> None:
+        """Append one row key to the fixture's named row (indent written exactly)."""
+        self.patch(rel, anchor, anchor + extra)
+
+    # -- the schema is DATA, compared to the template that renders it -------
+
+    def test_the_spine_is_green(self):
+        """The control: both templates read exactly what the schema declares."""
+        self.assertEqual(self.schema_lines(), [])
+        self.assertEqual(self.labels(), [])
+
+    def test_the_schema_is_one_statement_for_both_resourcesets(self):
+        """One field vocabulary, two rosters — not two copies of the judgements.
+
+        The ticket's "stated once, consumed for both": ROW_FIELDS is the whole
+        vocabulary (a type and a reason per key), SCHEMAS only says which of those keys
+        each ResourceSet's template renders, and one loop plus one `value_problems`
+        judges a row wherever it lives. Asserted structurally, because a second copy
+        would pass every behavioural case below it.
+        """
+        self.assertEqual(len(checks.SCHEMAS), 2)
+        self.assertEqual(len({s.where for s in checks.SCHEMAS}), 2)
+        for schema in checks.SCHEMAS:
+            self.assertTrue(
+                set(schema.fields) <= set(checks.ROW_FIELDS),
+                f"{schema.where} names a field ROW_FIELDS does not describe",
+            )
+        self.assertEqual(
+            {field for schema in checks.SCHEMAS for field in schema.fields},
+            set(checks.ROW_FIELDS),
+            "ROW_FIELDS and the rosters disagree about the vocabulary",
+        )
+        # Registered once, adjacent to the two registration checks (#332 adds its own
+        # section beside them and must not have to move this one).
+        order = [check.__name__ for check in checks.ORDER]
+        self.assertEqual(order[order.index("registry") + 1], "row_schema")
+        self.assertEqual(order[order.index("row_schema") + 1], "substrate")
+
+    def test_a_declared_field_the_template_never_reads(self):
+        """A field added to the roster with nothing rendering it is a finding.
+
+        The registry-`timeout` failure one level up: there a ROW carried a key its
+        template ignored; here the SCHEMA claims one, and the finding names both the
+        field and the template.
+        """
+        original = checks.SCHEMAS
+        self.addCleanup(setattr, checks, "SCHEMAS", original)
+        registry, pivot = original
+        checks.SCHEMAS = (
+            checks.RowSchema(
+                where=registry.where,
+                template=registry.template,
+                label=registry.label,
+                fields=registry.fields + ("timeout",),
+            ),
+            pivot,
+        )
+        lines = self.schema_lines()
+        self.assertEqual(len(lines), 1, lines)
+        self.assertTrue(
+            lines[0].startswith("registry: clusters/home/app-registry.yaml spec.steps: "), lines[0]
+        )
+        self.assertIn("declares 'timeout', which this template never reads", lines[0])
+
+    def test_a_field_the_template_reads_but_the_schema_omits(self):
+        """The other direction: a template cannot grow a field obligation silently.
+
+        This is how a new field gets validated for free — the template reads it, so the
+        schema must declare it, and once declared `value_problems` checks its type.
+        """
+        self.patch(
+            "clusters/home/infra-pivot.yaml",
+            '        dependsOn: << inputs | dig "deps" list | toJson >>',
+            '        dependsOn: << inputs | dig "deps" list | toJson >>\n'
+            '        retryInterval: << inputs | dig "retry" "10s" >>',
+        )
+        lines = self.schema_lines()
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn("the template reads 'retry' but ROW_FIELDS does not describe it", lines[0])
+
+    def test_an_external_citation_the_template_also_reads(self):
+        """A field cannot be "read outside the template" and inside it at once."""
+        self.patch(
+            "clusters/home/app-registry.yaml",
+            '            <<- range $k, $v := inputs | dig "extraNsLabels" (dict) >>',
+            '            gate-class: << inputs.edge >>\n'
+            '            <<- range $k, $v := inputs | dig "extraNsLabels" (dict) >>',
+        )
+        lines = self.schema_lines()
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn("'edge' is declared read OUTSIDE the template", lines[0])
+
+    def test_an_external_citation_naming_a_file_the_commit_lost(self):
+        """A citation is a path, so it is checked — a moved reader must not stay cited."""
+        self.delete("terraform/cloudflare/locals.tf")
+        lines = self.schema_lines()
+        # Both rosters cite it, because both read the class: `edge` is the one field
+        # whose reader is neither template, and Terraform reads BOTH registries' rows.
+        self.assertEqual(len(lines), 2, lines)
+        self.assertIn("declared read outside the template by terraform/cloudflare/locals.tf", lines[0])
+
+    def test_the_real_tree_gains_no_finding_from_the_row_schemas(self):
+        """The parity criterion, kept as a case now that the old code is gone (#331).
+
+        The ticket asks for an empty diff against the pre-change implementation on the
+        real tree: BOTH said nothing about this repository's rows, and this pins the
+        half that stays meaningful — the schema describes the two templates as they
+        stand, so a green tree keeps gaining nothing from check 1b.
+        """
+        snap = lintrepo.snapshot(REPO)
+        self.assertEqual([f.msg for f in checks.row_schema(snap)], [])
+
+    # -- the three probed failures ------------------------------------------
+
+    def test_a_misspelled_extraNsLabels_is_a_finding(self):
+        """#331 probe 1: the privileged app's namespace lost its pod-security labels.
+
+        The rendered Namespace silently lost all three `pod-security.kubernetes.io/*`
+        labels because the template reads `extraNsLabels` and the row said
+        `extraNsLabel`. Green before this check; now the row's inert key is named.
+        """
+        self.add_row_field(
+            "clusters/home/app-registry.yaml",
+            self.SPINE_ROW,
+            "      extraNsLabel:\n        pod-security.kubernetes.io/enforce: privileged\n",
+        )
+        self.assert_only("registry")
+        (finding,) = self.schema_findings()
+        self.assertEqual(finding.check, "registry")
+        self.assertIn("row 'spine' carries 'extraNsLabel'", finding.msg)
+        self.assertIn("clusters/home/app-registry.yaml spec.steps", finding.msg)
+        self.assertIn("never reads", finding.msg)
+
+    def test_a_registry_row_declaring_its_own_timeout_is_a_finding(self):
+        """#331 probe 2: `timeout: 30m` rendered 5m and nothing said so.
+
+        The registry's `app` step hardcodes `timeout: 5m`, so a row-level `timeout` is
+        inert — a caller who set it believed something untrue. The acceptance criterion
+        allows either resolution (render it, or report it); reporting it keeps the
+        template's constant authoritative.
+        """
+        self.add_row_field(
+            "clusters/home/app-registry.yaml", self.SPINE_ROW, "      timeout: 30m\n"
+        )
+        self.assert_only("registry")
+        (finding,) = self.schema_findings()
+        self.assertIn("row 'spine' carries 'timeout'", finding.msg)
+        self.assertIn("never reads", finding.msg)
+
+    def test_a_pivot_row_with_a_misspelled_gate_class(self):
+        """#331 probe 3: `edge: machin` on the pivot — validated nowhere before.
+
+        `flux-webhook` is `edge: machine`, which is what keeps GitHub (a non-browser
+        client) out of the zone WAF's challenge. The value check lived in the registry
+        loop, so the pivot's copy of the field went unvalidated. The finding names the
+        class set the value belongs to.
+        """
+        self.add_row_field(
+            "clusters/home/infra-pivot.yaml", self.PIVOT_ROW, "      edge: machin\n"
+        )
+        self.assert_only("edge")
+        (finding,) = self.schema_findings()
+        self.assertIn("clusters/home/infra-pivot.yaml: row 'edge'", finding.msg)
+        self.assertIn("not a Gate Class", finding.msg)
+        for gate_class in checks.GATE_CLASSES:
+            self.assertIn(gate_class, finding.msg)
+
+    # -- values, in both ResourceSets ---------------------------------------
+
+    def test_a_registry_row_with_a_misspelled_gate_class(self):
+        self.patch("clusters/home/app-registry.yaml", "      edge: sso", "      edge: so")
+        # The value finding, plus 4b's "bypass with no classifying row": a value
+        # outside the vocabulary classifies nothing. That cascade is the pre-#331
+        # behaviour and is kept — this case pins that 1b ADDS the value finding.
+        self.assertEqual(self.labels(), ["edge", "edge"])
+
+    def test_a_dep_entry_that_is_a_bare_string(self):
+        """`deps` entries are OBJECTS; the template renders them as Flux `dependsOn`."""
+        self.patch(
+            "clusters/home/app-registry.yaml",
+            self.SPINE_ROW + "      deps:\n        - name: edge\n",
+            self.SPINE_ROW + "      deps:\n        - edge\n",
+        )
+        # The shape finding, and nothing else: the checks that walk deps used to
+        # crash on this shape (`TypeError`), which is why `dep_names` exists.
+        self.assert_only("deps")
+        (finding,) = self.schema_findings()
+        self.assertIn("declares deps entry #1: 'edge' — not an object", finding.msg)
+
+    def test_a_dep_entry_carrying_a_key_dependsOn_does_not_have(self):
+        self.patch(
+            "clusters/home/app-registry.yaml",
+            "      deps:\n        - name: edge\n  steps:",
+            "      deps:\n        - name: edge\n          retry: true\n  steps:",
+        )
+        self.assert_only("deps")
+
+    def test_a_path_with_a_leading_dot_slash(self):
+        """Both templates prefix `./`; a row carrying one renders `././apps/...`."""
+        self.patch("clusters/home/app-registry.yaml", "      path: apps/spine", "      path: ./apps/spine")
+        # The convention lives in 1b now, and check 1's own `!= apps/<name>` states the
+        # same fact from the App Registry's side.
+        self.assertEqual(self.labels(), ["registry", "registry"])
+
+    def test_a_non_boolean_wait(self):
+        self.add_row_field(
+            "clusters/home/infra-pivot.yaml", self.PIVOT_ROW, '      wait: "no"\n'
+        )
+        # Quoted, so it stays a STRING — unquoted `no` is YAML 1.1's false, and a
+        # string here renders into a field Flux types as bool.
+        self.assert_only("pivot")
+
+    def test_a_timeout_that_is_not_a_duration(self):
+        self.add_row_field(
+            "clusters/home/infra-pivot.yaml", self.PIVOT_ROW, "      timeout: 30\n"
+        )
+        self.assert_only("pivot")
+
+    def test_extraNsLabels_with_a_nested_value(self):
+        """A nested label value renders as `map[...]`, which the API server rejects."""
+        self.add_row_field(
+            "clusters/home/app-registry.yaml",
+            self.SPINE_ROW,
+            "      extraNsLabels:\n        pod-security.kubernetes.io/enforce:\n          nested: map\n",
+        )
+        self.assert_only("registry")
+
+    def test_extraNsLabels_overriding_a_prune_marker(self):
+        """The row's labels are ranged in AFTER the markers, so a row can re-arm prune.
+
+        Check 11 reads the template's literal lines and cannot see an override; this is
+        the one place that override is visible offline.
+        """
+        self.add_row_field(
+            "clusters/home/app-registry.yaml",
+            self.SPINE_ROW,
+            "      extraNsLabels:\n        kustomize.toolkit.fluxcd.io/prune: enabled\n",
+        )
+        self.assert_only("registry")
+
+    def test_the_retired_profile_key_is_reported_wherever_it_appears(self):
+        """The tombstone is data now (RETIRED_FIELDS), and it applies to the pivot too."""
+        self.add_row_field(
+            "clusters/home/infra-pivot.yaml", self.PIVOT_ROW, "      profile: gpu\n"
+        )
+        self.assert_only("profile")
+        (finding,) = self.schema_findings()
+        self.assertIn("`profile` is retired (#217", finding.msg)
+
+    def test_a_row_omitting_a_field_its_template_cannot_default(self):
+        """Requiredness is derived, not declared: no `dig` default means the row needs it.
+
+        The operator renders templates with `missingkey=error`, so a row that omits
+        `path` fails the whole ResourceSet render — in-cluster, with a Go template error
+        naming no row. Here it names the row.
+        """
+        self.patch(
+            "clusters/home/app-registry.yaml",
+            "    - name: spine\n      path: apps/spine\n      edge: sso\n",
+            "    - name: spine\n      edge: sso\n",
+        )
+        lines = self.schema_lines()
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn("row 'spine' declares no 'path'", lines[0])
+        self.assertIn("missingkey=error", lines[0])
+
+    def test_a_misspelled_key_names_the_field_it_probably_meant(self):
+        """The finding carries a suggestion when one is that close.
+
+        The ticket's first probe is a one-letter typo on a long key; `difflib` on the
+        declared vocabulary turns "a finding" into "this word, with one letter too
+        few", which is the difference between a reader checking their row and a reader
+        grepping the template.
+        """
+        self.add_row_field(
+            "clusters/home/app-registry.yaml",
+            self.SPINE_ROW,
+            "      extraNsLabel:\n        pod-security.kubernetes.io/enforce: privileged\n",
+        )
+        (finding,) = self.schema_findings()
+        self.assertIn("Did you mean 'extraNsLabels'?", finding.msg)
+
+    def test_a_row_that_is_not_a_mapping(self):
+        """A malformed row is ONE finding, not a traceback out of the pre-push gate."""
+        self.patch(
+            "clusters/home/app-registry.yaml",
+            "    - name: spine\n      path: apps/spine\n",
+            "    - path: apps/spine\n",
+        )
+        # The row shape finding (1b), then check 1's "apps/spine has no row" and 4b's
+        # two "a route-bearing app with no Gate Class" halved pair — the row that
+        # carried the class is gone, which is the damage this case is not about.
+        self.assertEqual(self.labels(), ["edge", "edge", "registry", "registry"])
+        (finding,) = self.schema_findings()
+        # The row index is the one in the FILE (row #2 — authelia is #1), which is what
+        # a reader counts.
+        self.assertIn("input row #2 is", finding.msg)
+        self.assertIn("not a mapping with a `name`", finding.msg)
 
 
 class GitScopeTest(unittest.TestCase):
