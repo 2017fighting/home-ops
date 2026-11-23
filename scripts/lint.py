@@ -12,10 +12,13 @@ at the bottom of a 2 373-line file — are now `scripts/lintrepo.py` (the reader
 the only module that touches disk or git) and `scripts/checks.py` (the
 invariants, each a function of one snapshot).
 
-WHERE THE CHECKS ARE. Numbered 1–17, one function per number in `checks.py`;
+WHERE THE CHECKS ARE. Numbered 1–18, one function per number in `checks.py`;
 the numbers are the ones CONTEXT.md, four manifests and several ADRs cite
 (`scripts/lint.py check 13`). Check 15 retired with its subject (#228,
-ADR-0026) and the number is deliberately not reused — docs reference it.
+ADR-0026) and the number is deliberately not reused — docs reference it. 18 is
+the Gate Class's Cloudflare half (#333, `cloudflare_sets`), which reads
+`terraform/cloudflare/` and is placed last so every earlier report keeps its
+position (ORDER states the reasons).
 
 WHAT THEY JUDGE. The COMMIT: the file set is `git ls-files` intersected with
 the scope patterns the reader owns, so a manifest that is not committed is

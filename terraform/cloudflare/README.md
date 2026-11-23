@@ -12,6 +12,17 @@ the App Registry rows (`edge:` / CONTEXT.md "Gate Class") and the HTTPRoutes tho
 apps own — one application per `gated`/`sso` route hostname, nothing for anything
 else — so the rows stay the single input.
 
+Nothing else reads this root, on purpose, except one thing: `scripts/lint.py`
+check 18 (#333). It **reads** `locals.tf`/`variables.tf` — it never executes
+Terraform, because a `plan` needs the token above, a state lock and a network,
+and the failure it exists for has to be caught in a pre-push hook on a laptop. It
+reconstructs both derived sets from the rows and the routes and compares them to
+what this root would enforce — so a Gate Class that classifies nothing (the
+probed `edge: machin` on the pivot's `flux-webhook` row), or a name typed straight
+into `gated_hosts`/`bypass_host_list`, fails the gate instead of reaching the next
+apply. The two `extra_*` sets are read as INPUTS: a name added there with no route
+is legitimate, a name there that contradicts a row is not.
+
 ## What is created
 
 | object | derived from | why |

@@ -2759,6 +2759,86 @@ def hcl_attrs(body: str) -> dict[str, str] | None:
 HCL_MAP_ROW_RE = re.compile(r'(?:"([^"]*)"|([A-Za-z_][-\w]*))\s*=\s*\{')
 
 
+def hcl_value_end(text: str, start: int) -> int:
+    """Index where the HCL expression beginning at `start` ends, or -1.
+
+    The SAME reader as `hcl_attrs`, one level deeper. `hcl_attrs` refuses a
+    value that is not a quoted string or a bare literal ON PURPOSE (a nested
+    object is mis-captured and rejected as residue, which is how check 17 turns
+    shape drift into a finding instead of a guess), while a Terraform `locals`
+    block is nothing BUT multi-line expressions — `{ for r in ... }`,
+    `toset(flatten([ ... ]))`. So the value scan is its own function: quoted
+    strings are skipped whole, `{`/`[`/`(` open a bracket only a matching
+    closer ends, and at depth 0 a newline ends a bare value. A closer met at
+    depth 0 is handed back to the caller as the end of the value, which is how a
+    brace the reader did not open turns into residue and therefore into a
+    finding — the flat reader's behaviour, preserved.
+
+    Comments must already be stripped (`hcl_without_comments`), which is what
+    makes a bare `#`-free scan possible.
+    """
+    depth = 0
+    i, n = start, len(text)
+    while i < n:
+        c = text[i]
+        if c == '"':
+            i += 1
+            while i < n and text[i] != '"':
+                i += 2 if text[i] == "\\" else 1
+            i += 1
+            continue
+        if c in "{[(":
+            depth += 1
+        elif c in "}])":
+            if depth == 0:
+                return i
+            depth -= 1
+        elif depth == 0 and c == "\n":
+            return i
+        i += 1
+    return -1
+
+
+def hcl_locals_body(text: str) -> str | None:
+    """Body of the file's top-level `locals { ... }` block, or None.
+
+    `locals` is a block TYPE, not a named one, so `hcl_variable_body`'s pattern
+    does not reach it. "" from an unbalanced block, exactly like that reader —
+    the caller fails loud with different words for absent and unreadable.
+    """
+    m = re.search(r"(?m)^[ \t]*locals[ \t]*\{", text)
+    if not m:
+        return None
+    end = hcl_block_end(text, m.end() - 1)
+    return "" if end < 0 else text[m.end() : end]
+
+
+def hcl_locals_attrs(body: str) -> dict[str, str] | None:
+    """`attr = expression` pairs of a `locals` body, values kept RAW.
+
+    Same contract as `hcl_attrs` — None on residue this reader cannot attribute,
+    so the caller reports shape drift rather than comparing against a phantom
+    empty set — with the value scan above in place of the flat one. Check 17
+    keeps the flat reader because its rows ARE flat, and a nested object there
+    must stay a finding.
+    """
+    attrs: dict[str, str] = {}
+    pos = 0
+    while True:
+        while pos < len(body) and body[pos] in " \t\r\n,":
+            pos += 1
+        if pos >= len(body):
+            return attrs
+        m = HCL_ATTR_RE.match(body, pos)
+        if not m:
+            return None
+        end = hcl_value_end(body, m.end())
+        if end < 0:
+            return None
+        attrs[m.group(1)] = body[m.end() : end].strip()
+        pos = end
+
+
 def egress(snap: Snapshot) -> list[Finding]:
     out: list[Finding] = []
     tf_text = hcl_without_comments(snap.read_text(snap.abs(TF_VARIABLES)))
@@ -3087,6 +3167,561 @@ def egress(snap: Snapshot) -> list[Finding]:
     return out
 
 
+# ---------- 18. Gate Classes, the Cloudflare side (#333): sets <-> rows/routes
+# ADR-0020 (as amended 2026-10-30). The Gate Class decides TWO Cloudflare
+# surfaces, and both are DERIVED from this repo's rows and routes:
+#   gated_hosts       the Access applications            (access.tf)   gated | sso
+#   bypass_host_list  the zone WAF's challenge skip      (waf.tf)      native | machine
+# Two derivations, opposite polarity on purpose: `sso` still authenticates at
+# the edge, `native`/`machine` cannot answer a browser gate at all.
+#
+# The Authelia half of the same field is compared to the rows on every run
+# (check 4b). This one was not — and the probed failure (#333) is exactly that
+# silence: the pivot's `flux-webhook` row carries `edge: machine`, which is what
+# keeps GitHub's webhook POST out of the zone's geo challenge. Change it to
+# `edge: machin` and the gate stayed GREEN. The row then classifies nothing,
+# Terraform's native/machine filter stops matching it, `gated_hosts` is the
+# COMPLEMENT of that filter so the name MOVES into the Access applications, and
+# the next `terraform apply` both hides the receiver behind a browser login and
+# puts the geo challenge back in front of a client that cannot answer either.
+# It reads as an outage, not as a config error.
+#
+# THE DECISION: this check READS the Terraform root; it does not execute it.
+# `terraform plan`/`validate` would be the real answer and cannot be this one —
+# the root needs `CLOUDFLARE_API_TOKEN` (terraform/cloudflare/secrets.sops.yaml,
+# decrypted only by `mise run tf-cloudflare-apply`), a state lock in R2 and a
+# network. This assertion has to fail in a pre-push hook on a laptop, offline,
+# in the same ~minute as every other check, so it parses the two files that
+# carry the derivation (`locals.tf`, `variables.tf`) and models what they
+# compute. What that costs is stated where it is paid: the reading half is
+# check 17's HCL reader, extended upward because a `locals` block is not a flat
+# map of scalars (`hcl_locals_body`/`hcl_locals_attrs`/`hcl_value_end` are the
+# same scan, one level deeper), and the reconstruction ASSERTS the inputs the
+# HCL reads (TF_DERIVATION) instead of trusting them — a root that stops reading
+# the rows, or the routes, is a finding rather than a comparison against a
+# derivation that no longer exists.
+#
+# WHAT IS COMPARED, and what each direction means:
+#   * a Gate Class outside the four (VALID_EDGE) on an INFRA PIVOT row — the
+#     probed hole. App Registry rows are validated by check 1; nothing read the
+#     pivot's `edge:` at all. (#331 makes it one row schema for both
+#     ResourceSets; when that lands this rule keeps only the Cloudflare half of
+#     the message — what the invalid value DOES to both surfaces.)
+#   * per hostname, what Terraform would enforce (`gated`? `skip`?) against what
+#     the rows say should be enforced. Both directions of both surfaces:
+#       gated forward   an Access application in front of a name no row
+#                       classifies gated/sso — a browser gate on a name that
+#                       never asked for one;
+#       gated reverse   a `gated`/`sso` name left EDGE-OPEN, which is the
+#                       polarity ADR-0020 inverted, back;
+#       skip forward    a WAF exemption no native/machine row accounts for —
+#                       the retired hand-kept allowlist's disease;
+#       skip reverse    the challenge left on a native/machine name, which IS
+#                       the 2026-10-30 outage (measured: every GitHub delivery
+#                       `403` with `Cf-Mitigated: challenge`).
+#   * the two hand-written exception sets are INPUTS, not drift (CONTEXT.md
+#     "Gate Class"): `router-ssh` is a non-HTTP tunnel origin, `geodata` an R2
+#     custom domain, and no derivation can reach either. So a name added there
+#     with no route is legitimate and this check says nothing about it. What is
+#     NOT legitimate: a name that contradicts a row the repo already classifies
+#     (`spine` is `sso`, so exempting it from the WAF is a second opinion), a
+#     name outside the zone (a typo that exempts nothing), a wildcard (that is
+#     the retired wildcard gate), and a hostname typed straight into a DERIVED
+#     set — `gated_hosts`/`bypass_host_list` are composed of references, so a
+#     literal there is the per-name allowlist coming back.
+#
+# LABEL `edge`, not a new one: the Gate Class is what all of this is about, and
+# `[edge]` is already the label a reader branches on for it (check 4b, the
+# SecurityPolicy, the Edge ParentRef). The hostname is what the message leads
+# with, because a set comparison is about names.
+TF_CLOUDFLARE = "terraform/cloudflare"
+TF_CLOUDFLARE_LOCALS = f"{TF_CLOUDFLARE}/locals.tf"
+TF_CLOUDFLARE_VARIABLES = f"{TF_CLOUDFLARE}/variables.tf"
+
+# The two hand-written exception sets, each paired with the ONE Cloudflare
+# surface it feeds (locals.tf). Legitimate because a non-HTTP tunnel origin and
+# an R2 custom domain have no HTTPRoute, hence no App Registry row, hence no
+# derivation that could reach them.
+TF_EXTRA_SETS = {
+    "extra_gated_hosts": "the Access applications in access.tf",
+    "extra_bypass_hosts": "the zone WAF skip rule in waf.tf",
+}
+
+# Names Terraform ENFORCES, all of them derived. A hostname literal in one of
+# these expressions is a hand-written member of a derived set.
+TF_DERIVED_SETS = {
+    "bypass_hosts": "the route-derived half of the WAF skip",
+    "bypass_host_list": "the zone WAF skip rule in waf.tf",
+    "gated_hosts": "the Access applications in access.tf",
+}
+
+# The attributes the reconstruction models, each with the tokens that prove it
+# still reads the same input. A check that models a derivation must assert the
+# derivation is the one it models: change `app_hosts` to a different glob, or
+# stop merging the pivot's rows into `gate_class`, and the comparison below
+# would be describing a root that no longer exists — silently, in the direction
+# that reads as a pass.
+TF_DERIVATION = {
+    "app_rows": ("clusters/home/app-registry.yaml",),
+    "infra_rows": ("clusters/home/infra-pivot.yaml",),
+    "app_hosts": ('fileset("${local.repo}/apps"', "*/httproute.yaml"),
+    "infra_hosts": ('fileset("${local.repo}/infrastructure"', "*/httproute.yaml"),
+    "gate_class": ("local.app_rows", "local.infra_rows", "row.edge"),
+    "all_route_hosts": ("local.app_hosts", "local.infra_hosts"),
+    "bypass_hosts": ("local.all_route_hosts", "local.gate_class"),
+    "bypass_host_list": ("local.bypass_hosts", "local.extra_bypass_hosts"),
+    "gated_hosts": ("local.all_route_hosts", "local.gate_class", "local.extra_gated_hosts"),
+}
+
+HCL_INTERPOLATION_RE = re.compile(r"\$\{([^{}]*)\}")
+HCL_STRING_RE = re.compile(r'"((?:[^"\\]|\\.)*)"')
+HCL_LOCAL_REF_RE = re.compile(r"\blocal\.([A-Za-z_]\w*)")
+HCL_CONTAINS_LIST_RE = re.compile(r"contains\(\s*\[([^\]]*)\]")
+HCL_NEGATED_CONTAINS_RE = re.compile(r"!\s*contains\(")
+
+
+def hcl_string_literals(expr: str) -> list[str]:
+    """Every quoted string in an HCL expression, escapes left as written.
+
+    Values in a `locals` block are interpolated inside quotes
+    (`"router-ssh.${var.zone_name}"`), so a literal is the unit the hostname
+    sets are built from. Good enough BECAUSE the callers only read string
+    literals: nothing here evaluates an expression, and a construct it cannot
+    read (`toset(var.somewhere_else)`) yields no literal — which the callers
+    report as shape drift rather than as an empty set.
+    """
+    return HCL_STRING_RE.findall(expr)
+
+
+def zone_expand(literal: str, zone: str) -> str | None:
+    """One HCL literal with `${var.zone_name}` spliced in, or None.
+
+    Every exception-set entry is written with the zone interpolated, so the
+    comparison needs the zone's VALUE — read from `variables.tf`'s own default,
+    the same way check 17 reads `cluster_name` rather than assuming it. Any
+    other interpolation (`${var.other}`) is unresolvable here and answered with
+    None: the alternative is a set that silently omits the name.
+    """
+    text = HCL_INTERPOLATION_RE.sub(
+        lambda m: zone if m.group(1).strip() == "var.zone_name" else m.group(0), literal
+    )
+    return None if "${" in text else text
+
+
+def is_zone_hostname(name: str, zone: str) -> bool:
+    """True when `name` is the zone itself or a name inside it."""
+    return name == zone or name.endswith("." + zone)
+
+
+def cloudflare_sets(snap: Snapshot) -> list[Finding]:
+    out: list[Finding] = []
+
+    # -- the zone, read from its declared default (check 17's reader) --------
+    var_text = hcl_without_comments(snap.read_text(snap.abs(TF_CLOUDFLARE_VARIABLES)))
+    zone_body = hcl_variable_body(var_text, "zone_name")
+    zone: str | None = None
+    if zone_body is None:
+        out.append(
+            _find(
+                "edge",
+                f'{TF_CLOUDFLARE_VARIABLES}: no `variable "zone_name"` block — check 18 cannot '
+                f"expand the ${{var.zone_name}} every exception-set entry is written with",
+            )
+        )
+    elif zone_body == "":
+        out.append(
+            _find(
+                "edge",
+                f'{TF_CLOUDFLARE_VARIABLES}: `variable "zone_name"` braces do not balance — '
+                f"check 18 cannot expand the hostnames the Cloudflare sets are built from",
+            )
+        )
+    else:
+        zdef = (hcl_attrs(zone_body) or {}).get("default")
+        if not (isinstance(zdef, str) and len(zdef) >= 2 and zdef.startswith('"') and zdef.endswith('"')):
+            out.append(
+                _find(
+                    "edge",
+                    f"{TF_CLOUDFLARE_VARIABLES}: zone_name's default is {zdef!r}, not a quoted "
+                    f"string — check 18 cannot expand the hostnames the Cloudflare sets are built from",
+                )
+            )
+        elif not zdef[1:-1]:
+            out.append(
+                _find(
+                    "edge",
+                    f"{TF_CLOUDFLARE_VARIABLES}: zone_name's default is empty — every hostname "
+                    f"this check compares would then be a bare `.` suffix",
+                )
+            )
+        else:
+            zone = zdef[1:-1]
+
+    # -- the locals block carrying the derivation ---------------------------
+    locals_text = hcl_without_comments(snap.read_text(snap.abs(TF_CLOUDFLARE_LOCALS)))
+    body = hcl_locals_body(locals_text)
+    if body is None:
+        out.append(
+            _find(
+                "edge",
+                f"{TF_CLOUDFLARE_LOCALS}: no `locals {{ ... }}` block — the Gate Class derivation "
+                f"(both Cloudflare surfaces, ADR-0020) is not in this file any more, so there is "
+                f"nothing to compare the rows against",
+            )
+        )
+        return out
+    if body == "":
+        out.append(
+            _find(
+                "edge",
+                f"{TF_CLOUDFLARE_LOCALS}: the `locals` block's braces do not balance — refusing to "
+                f"compare against a half-read derivation",
+            )
+        )
+        return out
+    attrs = hcl_locals_attrs(body)
+    if attrs is None:
+        out.append(
+            _find(
+                "edge",
+                f"{TF_CLOUDFLARE_LOCALS}: the `locals` body is not a shape this reader can "
+                f"attribute — fix the shape or teach check 18 (the reader is check 17's, one "
+                f"level up: it accepts multi-line expressions, not heredocs)",
+            )
+        )
+        return out
+
+    # -- the derivation's inputs, asserted rather than assumed --------------
+    for name, tokens in TF_DERIVATION.items():
+        expr = attrs.get(name)
+        if expr is None:
+            out.append(
+                _find(
+                    "edge",
+                    f"{TF_CLOUDFLARE_LOCALS}: the locals block declares no `{name}` — check 18 "
+                    f"reconstructs the Gate Class derivation from these names, so one going away "
+                    f"silently disables the comparison",
+                )
+            )
+            continue
+        missing = [t for t in tokens if t not in expr]
+        if missing:
+            out.append(
+                _find(
+                    "edge",
+                    f"{TF_CLOUDFLARE_LOCALS}: `{name}` no longer names {missing} — check 18 models "
+                    f"this derivation, and a root that stopped reading that input would make the "
+                    f"comparison describe a derivation that no longer exists (teach the check the "
+                    f"new shape rather than leaving the old one green)",
+                )
+            )
+
+    # A reference to a local the block does not declare is a root that cannot
+    # plan — and, worse for this check, a set whose members are unknowable.
+    for name, expr in attrs.items():
+        for ref in sorted(set(HCL_LOCAL_REF_RE.findall(expr))):
+            if ref not in attrs:
+                out.append(
+                    _find(
+                        "edge",
+                        f"{TF_CLOUDFLARE_LOCALS}: `{name}` reads local.{ref}, which this block "
+                        f"does not declare — `terraform plan` fails on it, and the hostname set "
+                        f"it feeds is unknowable offline",
+                    )
+                )
+
+    if zone is None:
+        return out  # every hostname below is expressed against the zone
+
+    def hostnames(name: str, require_zone: bool):
+        """(hostname, None) per resolvable literal, (None, raw) per one this cannot read.
+
+        `require_zone` distinguishes the two kinds of expression that carry
+        hostnames: an exception SET is nothing but zone hostnames, so a literal
+        that is not one is the finding itself (a typo exempts nothing); a
+        DERIVED set also carries class names (`contains(["native", "machine"],
+        …)`), so only zone hostnames are members there.
+        """
+        expr = attrs.get(name)
+        if expr is None:
+            return
+        for literal in hcl_string_literals(expr):
+            resolved = zone_expand(literal, zone)
+            if resolved is None:
+                yield None, literal
+            elif not require_zone or is_zone_hostname(resolved, zone):
+                yield resolved, literal
+
+    # -- the hand-written exception sets: legitimate INPUTS -----------------
+    extras: dict[str, set[str]] = {}
+    for name, surface in TF_EXTRA_SETS.items():
+        if name not in attrs:
+            out.append(
+                _find(
+                    "edge",
+                    f"{TF_CLOUDFLARE_LOCALS}: no `{name}` — the hand-written exception set "
+                    f"{surface} is fed by is gone, so every name no derivation can reach (the "
+                    f"non-HTTP tunnel origin, the R2 custom domain — CONTEXT.md \"Gate Class\") "
+                    f"silently loses its exemption",
+                )
+            )
+            continue
+        usable: set[str] = set()
+        for host, raw in hostnames(name, require_zone=False):
+            if host is None:
+                out.append(
+                    _find(
+                        "edge",
+                        f"{TF_CLOUDFLARE_LOCALS}: {name} names {raw!r}, which check 18 cannot "
+                        f"resolve — only ${{var.zone_name}} is expanded (from its default in "
+                        f"{TF_CLOUDFLARE_VARIABLES}), so this entry's hostname is unknowable and "
+                        f"the comparison would silently omit it",
+                    )
+                )
+                continue
+            if host == "*" or host.startswith("*."):
+                out.append(
+                    _find(
+                        "edge",
+                        f"{TF_CLOUDFLARE_LOCALS}: {name} contains the wildcard {host!r} — that "
+                        f"exempts every name in the zone, which is the wildcard gate ADR-0020 "
+                        f"retired (it also caught Cloudflare-edge names this repo cannot "
+                        f"classify). Name the origins individually",
+                    )
+                )
+                continue
+            if not is_zone_hostname(host, zone):
+                out.append(
+                    _find(
+                        "edge",
+                        f"{TF_CLOUDFLARE_LOCALS}: {name} contains {host!r}, which is not a "
+                        f"hostname in {zone} — the tunnel serves no such name, so the entry "
+                        f"exempts nothing and only a plan diff would ever say so",
+                    )
+                )
+                continue
+            usable.add(host)
+        extras[name] = usable
+
+    # -- a hand-written member of a DERIVED set -----------------------------
+    for name, surface in TF_DERIVED_SETS.items():
+        for host, raw in hostnames(name, require_zone=True):
+            if host is None:
+                out.append(
+                    _find(
+                        "edge",
+                        f"{TF_CLOUDFLARE_LOCALS}: `{name}` names {raw!r}, which check 18 cannot "
+                        f"resolve — a set whose member is unknowable is not compared, so it is "
+                        f"reported rather than skipped",
+                    )
+                )
+                continue
+            out.append(
+                _find(
+                    "edge",
+                    f"{TF_CLOUDFLARE_LOCALS}: `{name}` ({surface}) names {host} LITERALLY, so "
+                    f"Terraform enforces a name the rows do not derive — that set is built from "
+                    f"references (the rows, the routes, the two extra_* sets), and a hand-written "
+                    f"member is the per-name tunnel allowlist coming back (ADR-0020): add the row, "
+                    f"or add the name to extra_gated_hosts/extra_bypass_hosts with a comment "
+                    f"saying why no derivation reaches it",
+                )
+            )
+
+    # -- the class filter each surface is derived from ----------------------
+    # Two derivations, opposite polarity: `bypass_hosts` KEEPS the classes in
+    # its `contains([...])` list, `gated_hosts` keeps the ones its `!contains`
+    # EXCLUDES. Reading both — rather than assuming one implies the other — is
+    # what makes the only interesting drift visible: the two filters going out
+    # of step leaves a hostname on neither surface, or on both.
+    def class_filter(name: str) -> tuple[set[str], bool] | tuple[None, bool]:
+        """(classes, negated) for one `contains([...])` filter; (None, _) if unreadable."""
+        expr = attrs.get(name) or ""
+        found = HCL_CONTAINS_LIST_RE.search(expr)
+        if not found:
+            return None, False
+        negated = bool(HCL_NEGATED_CONTAINS_RE.search(expr))
+        return set(hcl_string_literals(found.group(1))), negated
+
+    tf_skip_classes, skip_negated = class_filter("bypass_hosts")
+    tf_gated_classes, gated_negated = class_filter("gated_hosts")
+    for name, classes, negated in (
+        ("bypass_hosts", tf_skip_classes, skip_negated),
+        ("gated_hosts", tf_gated_classes, gated_negated),
+    ):
+        if not classes:
+            out.append(
+                _find(
+                    "edge",
+                    f"{TF_CLOUDFLARE_LOCALS}: `{name}` carries no `contains([...], …)` Gate Class "
+                    f"filter — check 18 cannot read which classes that Cloudflare surface is "
+                    f"derived from, so the names it would enforce are unknowable",
+                )
+            )
+        elif negated != (name == "gated_hosts"):
+            # `bypass_hosts` KEEPS its classes, `gated_hosts` is the complementary
+            # filter — one inversion of polarity is exactly the 2026-10-30
+            # decision, and losing it silently swaps both surfaces.
+            out.append(
+                _find(
+                    "edge",
+                    f"{TF_CLOUDFLARE_LOCALS}: `{name}`'s class filter is "
+                    f"{'negated' if negated else 'not negated'}, but "
+                    f"{'gated_hosts is the COMPLEMENT of the native/machine filter' if name == 'gated_hosts' else 'bypass_hosts KEEPS its native/machine classes'} "
+                    f"(ADR-0020 §9: the WAF skip is the class, the Access application is "
+                    f"everything else) — inverting this is how a whole class moves to the wrong "
+                    f"gate",
+                )
+            )
+
+    # -- the rows, keyed for the comparison ---------------------------------
+    reg = rows(snap)
+    pivot = {r["name"]: r for r in pivot_rows(snap)}
+    hosts_by_owner = route_hosts(snap)
+    owner_of = {host: owner for owner, hosts in hosts_by_owner.items() for host in hosts}
+
+    def row_of(owner: str) -> dict | None:
+        return reg.get(owner) or pivot.get(owner)
+
+    # The probed hole (#333): the Infra Pivot's `edge:` is read by Terraform and
+    # validated by nothing. Check 1 owns App Registry rows, so this rule is the
+    # pivot's — and it states the Cloudflare consequence, because `gated_hosts`
+    # being the COMPLEMENT of the native/machine filter is what turns a
+    # misspelling into an outage rather than a no-op.
+    for owner in sorted(pivot):
+        row = pivot[owner]
+        cls = row.get("edge")
+        if cls in VALID_EDGE:
+            continue
+        hosts = hosts_by_owner.get(owner) or set()
+        if cls is None:
+            # An ABSENT field is legal on a row with no route (infrastructure/edge
+            # says so in a comment: its only route is the scratch one, and a
+            # class there would gate a name the staged window exists to measure).
+            # The class is required only where a derivation can read it — and
+            # then its absence is check 4b's finding for an app row; for a pivot
+            # row nothing else reports it, so it is reported here.
+            if not hosts:
+                continue
+            what = "declares no `edge:` Gate Class"
+        else:
+            what = (
+                f"carries `edge: {cls}`, which is not one of {sorted(VALID_EDGE)} "
+                f"(CONTEXT.md \"Gate Class\")"
+            )
+            if not hosts:
+                # Out of vocabulary is a finding with or without a route: the
+                # value is a typo the moment it is written, and the first route
+                # the row gains turns it into the outage described below.
+                out.append(
+                    _find(
+                        "edge",
+                        f"Infra Pivot row {owner} {what} — nothing derives from the field "
+                        f"today (the row has no HTTPRoute), so this is a config error waiting "
+                        f"for the first route rather than an outage (#333)",
+                    )
+                )
+                continue
+        named = ", ".join(sorted(hosts))
+        out.append(
+            _find(
+                "edge",
+                f"Infra Pivot row {owner} {what} — Terraform derives BOTH Cloudflare surfaces "
+                f"from that one field, and `gated_hosts` is the complement of the native/machine "
+                f"filter, so {named} would land behind an Access application AND lose the zone "
+                f"WAF skip: a client that cannot answer a browser gate (GitHub's webhook POST, "
+                f"`cloudflared access`) then answers 403 `Cf-Mitigated: challenge`, which reads as "
+                f"an outage rather than as a config error (#333)",
+            )
+        )
+
+    # -- what Terraform will enforce, against what the rows say -------------
+    # Both sides take the hand-written exception sets in, because they are
+    # INPUTS to the derivation, not drift (CONTEXT.md "Gate Class"): a name no
+    # derivation can reach — a non-HTTP tunnel origin, an R2 custom domain — is
+    # legitimately on a surface the rows say nothing about. A name that
+    # CONTRADICTS a row is judged once, below, instead of twice.
+    tf_gated = set(extras.get("extra_gated_hosts", set()))
+    tf_skip = set(extras.get("extra_bypass_hosts", set()))
+    rules_gated = set(extras.get("extra_gated_hosts", set()))
+    rules_skip = set(extras.get("extra_bypass_hosts", set()))
+    for owner, hosts in hosts_by_owner.items():
+        row = row_of(owner)
+        if row is None:
+            continue  # no registration at all — check 1's finding, not a Cloudflare one
+        cls = row.get("edge")
+        if cls not in VALID_EDGE:
+            continue  # reported above (pivot) or by check 1 + 4b (app rows)
+        if tf_skip_classes is not None and (cls in tf_skip_classes) != skip_negated:
+            tf_skip |= hosts
+        if tf_gated_classes is not None and (cls in tf_gated_classes) != gated_negated:
+            tf_gated |= hosts
+        if cls in {"native", "machine"}:
+            rules_skip |= hosts
+        else:
+            rules_gated |= hosts
+
+    for name, surface in TF_EXTRA_SETS.items():
+        for host in sorted(extras.get(name, set())):
+            owner = owner_of.get(host)
+            row = row_of(owner) if owner else None
+            cls = (row or {}).get("edge")
+            if cls not in VALID_EDGE:
+                continue  # no route at all: the legitimate non-HTTP / custom-domain case
+            contradicts = name == "extra_bypass_hosts" and cls in {"gated", "sso"}
+            contradicts = contradicts or (name == "extra_gated_hosts" and cls in {"native", "machine"})
+            if contradicts:
+                out.append(
+                    _find(
+                        "edge",
+                        f"{TF_CLOUDFLARE_LOCALS}: {name} names {host}, but the row owning that "
+                        f"route ({owner}) classifies it `{cls}` — an exception is an input for a "
+                        f"name no derivation can reach (a non-HTTP tunnel origin, an R2 custom "
+                        f"domain), never a second opinion about a name the rows already classify "
+                        f"(CONTEXT.md \"Gate Class\", ADR-0020 §9: {surface})",
+                    )
+                )
+
+    for host in sorted(tf_gated | tf_skip | rules_gated | rules_skip):
+        want_gated, is_gated = host in rules_gated, host in tf_gated
+        want_skip, is_skip = host in rules_skip, host in tf_skip
+        disagreement: list[str] = []
+        if is_gated and not want_gated:
+            disagreement.append(
+                "Terraform would put an Access application in front of it, but no row classifies "
+                "it gated/sso — a browser gate on a name nobody asked to gate"
+            )
+        if want_gated and not is_gated:
+            disagreement.append(
+                "Terraform would leave it EDGE-OPEN although its row says the Edge Gate applies "
+                "(gated/sso) — the polarity ADR-0020 inverted, silently"
+            )
+        if is_skip and not want_skip:
+            disagreement.append(
+                "Terraform would exempt it from the zone WAF, but no native/machine row and no "
+                "hand-written exception accounts for it (ADR-0020 §9)"
+            )
+        if want_skip and not is_skip:
+            disagreement.append(
+                "Terraform would CHALLENGE it although its row says native/machine — a client "
+                "with no browser cannot solve the geo challenge, so that is a 403 and not a gate "
+                "(the 2026-10-30 flux-webhook outage)"
+            )
+        if not disagreement:
+            continue
+        owner = owner_of.get(host)
+        row = row_of(owner) if owner else None
+        who = f" (row {owner}: edge: {row.get('edge')})" if owner and row else ""
+        out.append(
+            _find(
+                "edge",
+                f"{host}{who}: " + "; ".join(disagreement) + f" — the rows and "
+                f"{TF_CLOUDFLARE_LOCALS} must agree on both surfaces (#333)",
+            )
+        )
+    return out
+
+
 ## ---------------------------------------------------------------------------
 ## The order. Declared last because Python needs the functions defined first;
 ## the tuple is still the ONE statement of report order.
@@ -3104,6 +3739,13 @@ def egress(snap: Snapshot) -> list[Finding]:
 # nothing on this repository (#331's parity criterion), so a report that already had
 # findings reads exactly as it did before it existed; a report that gains one gained it
 # from a row.
+#
+# `registration_graph` (check 4d, #332) follows `pivot` because it walks the dep graph
+# `pivot` has just checked resolves: unresolvable first, then shape.
+#
+# Check 18 (the Cloudflare half of the Gate Class, #333) is APPENDED, which is the
+# only placement that keeps the promise above: every report that exists today prints in
+# the order it printed in before #333.
 ORDER = (
     registry,
     row_schema,
@@ -3122,4 +3764,5 @@ ORDER = (
     storage_classes,
     superpowers,
     egress,
+    cloudflare_sets,
 )
