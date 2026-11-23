@@ -1564,6 +1564,62 @@ class RowSchemaTest(FixtureTree):
         )
         self.assertIn("declares 'timeout', which this template never reads", lines[0])
 
+    def test_a_kind_that_is_not_a_validator_is_a_finding(self):
+        """A3: `kind` is the validator itself, so there is no string left to mistype.
+
+        Before this the field's `kind` was a NAME that selected a branch in
+        `value_problems`, and a one-character typo (`"gate_class"` for `"gate-class"`)
+        matched no branch: `value_problems(schema, "edge", "machin")` returned `[]` and
+        the gate read GREEN on a class no template classifies. Both halves are asserted
+        here — the declaration is reported, and the silence that follows it is the very
+        thing the finding names, which is why `value_problems` still returns [] rather
+        than raising.
+        """
+        original = checks.ROW_FIELDS["edge"]
+        self.addCleanup(checks.ROW_FIELDS.__setitem__, "edge", original)
+        checks.ROW_FIELDS["edge"] = checks.RowField("gate_class", original.why, original.readers)
+
+        lines = self.schema_lines()
+        self.assertEqual(len(lines), 1, lines)
+        self.assertTrue(lines[0].startswith("schema: checks.ROW_FIELDS: "), lines[0])
+        self.assertIn("'gate_class', which is not one of ROW_VALIDATORS", lines[0])
+        # The silent half, stated: the typo no longer type-checks anything, and THAT is
+        # what the finding above is for.
+        self.assertEqual(checks.value_problems(checks.SCHEMAS[0], "edge", "machin"), [])
+
+    def test_every_declared_kind_is_a_validator_in_the_vocabulary(self):
+        """The structural half of A3: `kind` holds a callable, and ROW_VALIDATORS lists it."""
+        for field, entry in checks.ROW_FIELDS.items():
+            self.assertIn(entry.kind, checks.ROW_VALIDATORS, f"ROW_FIELDS[{field!r}].kind")
+
+    def test_a_roster_naming_a_field_the_vocabulary_lacks_is_a_finding(self):
+        """A4: `SCHEMAS` naming a field `ROW_FIELDS` does not describe must not traceback.
+
+        The pre-push gate's contract is "findings out, never an exception": a malformed
+        registration used to raise `KeyError` out of `row_schema` (the same shape in
+        `value_problems`), so the one breakage that leaves a field unvalidated took the
+        whole gate down with it instead of reporting itself.
+        """
+        original = checks.SCHEMAS
+        self.addCleanup(setattr, checks, "SCHEMAS", original)
+        registry, pivot = original
+        checks.SCHEMAS = (
+            checks.RowSchema(
+                where=registry.where,
+                template=registry.template,
+                label=registry.label,
+                fields=registry.fields + ("mystery",),
+            ),
+            pivot,
+        )
+        lines = self.schema_lines()
+        self.assertEqual(len(lines), 1, lines)
+        self.assertTrue(lines[0].startswith("registry: clusters/home/app-registry.yaml"), lines[0])
+        self.assertIn("SCHEMAS declares 'mystery', which ROW_FIELDS does not describe", lines[0])
+        # And the type-check path is tolerant for the same reason: no KeyError, no silence
+        # that reads as a verdict.
+        self.assertEqual(checks.value_problems(registry, "mystery", "anything"), [])
+
     def test_a_field_the_template_reads_but_the_schema_omits(self):
         """The other direction: a template cannot grow a field obligation silently.
 

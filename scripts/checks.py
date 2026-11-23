@@ -21,6 +21,7 @@ import difflib
 import os
 import pathlib
 import re
+from collections.abc import Callable
 from collections.abc import Iterator
 from dataclasses import dataclass
 
@@ -192,8 +193,8 @@ def registry(snap: Snapshot) -> list[Finding]:
 # three parts:
 #
 #   ROW_FIELDS     the shared field vocabulary — every key a registration may carry, its
-#                  type (`kind`, naming a validator in `value_problems`) and the reason
-#                  it exists. ONE dict for both ResourceSets: the two share the
+#                  validator (`kind`, one of the functions in `ROW_VALIDATORS`) and the
+#                  reason it exists. ONE dict for both ResourceSets: the two share the
 #                  vocabulary (`name`, `path`, `edge`, `deps`, `extraNsLabels`, `source`,
 #                  `timeout`, `wait`) and differ only in which fields each template reads.
 #   RowSchema      per ResourceSet: WHICH of those fields a row may carry, and which
@@ -229,19 +230,196 @@ def registry(snap: Snapshot) -> list[Finding]:
 # Class VALUE (the label the four-class vocabulary already reports under — and the
 # misspelled pivot row is the case that used to have no label at all), `deps` for a dep
 # entry that is not a Flux `dependsOn` object, and `profile` for the retired key.
-# `RowSchema.label` is that choice, stated once per ResourceSet.
+# `RowSchema.label` is that choice, stated once per ResourceSet. `schema` is the label for
+# the DECLARATION being wrong rather than a row: a `ROW_FIELDS` entry whose validator the
+# module cannot call is nobody's row, and it disables the type check for both rosters.
+RowProblems = list[tuple[str, str]]
+
+
+def _text_field(schema: "RowSchema", field: str, value: object) -> RowProblems:
+    """A non-empty string (`name`, `source`) — the shape both templates interpolate."""
+    if not isinstance(value, str) or not value:
+        return [(schema.label, f"declares {field}: {value!r} — expected a non-empty string")]
+    return []
+
+
+def _path_field(schema: "RowSchema", field: str, value: object) -> RowProblems:
+    """`path`: a non-empty string, repo-root-relative with no leading `./`."""
+    problems = _text_field(schema, field, value)
+    if not problems and isinstance(value, str) and value.startswith("./"):
+        problems.append(
+            (
+                schema.label,
+                f"declares path: {value!r} — the build root is repo-root-relative with no "
+                f"leading `./`, because both templates prefix it themselves",
+            )
+        )
+    return problems
+
+
+def _gate_class_field(schema: "RowSchema", field: str, value: object) -> RowProblems:
+    """`edge`: one of the four Gate Classes (CONTEXT.md, ADR-0020)."""
+    if value in GATE_CLASSES:
+        return []
+    # ONE finding for one typo, in BOTH ResourceSets, and it carries what the
+    # invalid value DOES as well as what it is: `gated_hosts` is the COMPLEMENT
+    # of Terraform's native/machine filter (terraform/cloudflare/locals.tf,
+    # ADR-0020 §9), so a class outside the four is not inert — the name moves
+    # from the WAF skip to the Access applications, and the client that cannot
+    # answer a browser gate answers 403 `Cf-Mitigated: challenge` instead.
+    # The Cloudflare half of that sentence used to be a second finding (check
+    # 18, #333); it belongs where the judgement is, so one repair is one edit.
+    return [
+        (
+            "edge",
+            f"declares edge: {value!r}, which is not a Gate Class — the four are "
+            f"{' | '.join(GATE_CLASSES)} (CONTEXT.md 'Gate Class', ADR-0020), and nothing "
+            f"outside that set classifies the row — it gates nothing. Terraform derives BOTH "
+            f"Cloudflare surfaces from this one field, and `gated_hosts` is the complement of "
+            f"the native/machine filter, so the row's name loses the zone WAF skip and gains "
+            f"an Access application: a client that cannot answer a browser gate (GitHub's "
+            f"webhook POST, `cloudflared access`) then answers 403 `Cf-Mitigated: challenge`, "
+            f"which reads as an outage rather than as a config error",
+        )
+    ]
+
+
+def _timeout_field(schema: "RowSchema", field: str, value: object) -> RowProblems:
+    """`timeout`: a Go duration, because Flux parses the rendered field as one."""
+    if not isinstance(value, str) or not DURATION_RE.match(value):
+        return [
+            (
+                schema.label,
+                f"declares timeout: {value!r} — expected a Go duration (`30s`, `5m`, `1h30m`), "
+                f"which is what the rendered Kustomization's `timeout` is typed as",
+            )
+        ]
+    return []
+
+
+def _wait_field(schema: "RowSchema", field: str, value: object) -> RowProblems:
+    """`wait`: a bare boolean — the template renders it into `spec.wait`."""
+    if not isinstance(value, bool):
+        return [(schema.label, f"declares wait: {value!r} — expected bare true or false")]
+    return []
+
+
+def _labels_field(schema: "RowSchema", field: str, value: object) -> RowProblems:
+    """`extraNsLabels`: a flat string map the namespace step quotes into labels."""
+    if not isinstance(value, dict):
+        return [
+            (
+                schema.label,
+                f"declares extraNsLabels: {value!r} — expected a mapping of label key to value",
+            )
+        ]
+    problems: RowProblems = []
+    for key, label in sorted(value.items()):
+        if not isinstance(key, str) or not isinstance(label, str):
+            problems.append(
+                (
+                    schema.label,
+                    f"declares extraNsLabels entry {key!r}: {label!r} — both sides must be "
+                    f"strings, because the template quotes the value into the Namespace "
+                    f"labels where a nested value renders as `map[...]`",
+                )
+            )
+        if key in (PRUNE_DISABLED_KEY, OPERATOR_PRUNE_KEY):
+            problems.append(
+                (
+                    schema.label,
+                    f"declares extraNsLabels entry {key!r}, which OVERRIDES the template's "
+                    f"prune-disabled marker — the row's labels are ranged in AFTER the two "
+                    f"markers, so this re-arms the mechanism that can delete the namespace "
+                    f"and everything in it (check 11 reads the template's literal lines and "
+                    f"cannot see a row override)",
+                )
+            )
+    return problems
+
+
+def _deps_field(schema: "RowSchema", field: str, value: object) -> RowProblems:
+    """`deps`: a list of `- name: <dep>` objects — Flux's `dependsOn` shape, verbatim."""
+    if not isinstance(value, list):
+        return [("deps", f"declares deps: {value!r} — expected a list of `{{name: <dep>}}` objects")]
+    problems: RowProblems = []
+    for idx, dep in enumerate(value, 1):
+        if not isinstance(dep, dict):
+            problems.append(
+                (
+                    "deps",
+                    f"declares deps entry #{idx}: {dep!r} — not an object. The template "
+                    f"renders this list straight into Flux `dependsOn`, where only objects "
+                    f"resolve (sorting.instructions.md: `- name: <dep>`)",
+                )
+            )
+            continue
+        extra = sorted(set(dep) - set(DEP_KEYS))
+        if extra:
+            problems.append(
+                (
+                    "deps",
+                    f"declares deps entry #{idx} carrying {extra} — a Flux `dependsOn` "
+                    f"reference is {list(DEP_KEYS)} and nothing else",
+                )
+            )
+        if not isinstance(dep.get("name"), str) or not dep.get("name"):
+            problems.append(("deps", f"declares deps entry #{idx} with no `name` — a dep entry is `- name: <dep>`"))
+    return problems
+
+
+# The whole type vocabulary, as the FUNCTIONS THEMSELVES rather than as names for them.
+# A `kind` string used to select a branch in `value_problems`, so a one-character typo
+# in `ROW_FIELDS` (`"gate_class"` for `"gate-class"`) matched no branch and the check
+# went SILENT — which reads as a pass, the one answer a lint must never give by
+# accident. A callable cannot be mistyped into non-existence: `ROW_FIELDS` either holds
+# one of these or holds something `row_schema` reports (see `undescribed_kind`).
+ROW_VALIDATORS: tuple[Callable[["RowSchema", str, object], RowProblems], ...] = (
+    _text_field,
+    _path_field,
+    _gate_class_field,
+    _timeout_field,
+    _wait_field,
+    _labels_field,
+    _deps_field,
+)
+
+
+def undescribed_kind(field: str) -> str | None:
+    """Why `ROW_FIELDS[field].kind` is not a validator, or None when it is one.
+
+    The declaration is data a future edit can get wrong, and getting it wrong must be a
+    FINDING rather than silence (`kind="gate_class"` matched no branch and the field
+    stopped being checked) or a traceback (`kind` missing entirely would raise out of the
+    pre-push hook, the answer this module's contract excludes).
+    """
+    entry = ROW_FIELDS.get(field)
+    if entry is None:
+        return f"ROW_FIELDS does not describe {field!r}"
+    if not callable(entry.kind) or entry.kind not in ROW_VALIDATORS:
+        return (
+            f"ROW_FIELDS[{field!r}].kind is {entry.kind!r}, which is not one of "
+            f"ROW_VALIDATORS — the field would be accepted without being checked"
+        )
+    return None
+
+
 @dataclass(frozen=True)
 class RowField:
     """One entry of the registration vocabulary: what it holds, and who reads it.
 
-    `kind` names a validator in `value_problems` — the type half of the schema, and the
-    reason a field cannot be added by editing a template alone: a template makes a field
-    READ, and this dict makes it CHECKED. `readers` is non-empty for a field whose
-    readers are outside the template that renders the row; those paths must exist in the
-    commit, which is what keeps a citation from naming a reader that moved away.
+    `kind` IS the validator — one of the functions in `ROW_VALIDATORS`, taking
+    `(schema, field, value)` and returning `(label, problem)` pairs. That is the type
+    half of the schema, and the reason a field cannot be added by editing a template
+    alone: a template makes a field READ, and this dict makes it CHECKED. Holding the
+    function rather than its name is deliberate: a mistyped name selected no branch and
+    the field went unchecked in silence (see `ROW_VALIDATORS`). `readers` is non-empty
+    for a field whose readers are outside the template that renders the row; those paths
+    must exist in the commit, which is what keeps a citation from naming a reader that
+    moved away.
     """
 
-    kind: str
+    kind: Callable[["RowSchema", str, object], RowProblems]
     why: str
     readers: tuple[str, ...] = ()
 
@@ -263,17 +441,17 @@ class RowSchema:
 
 ROW_FIELDS: dict[str, RowField] = {
     "name": RowField(
-        "name",
+        _text_field,
         "the row's identity — the rendered object's name (the app's Namespace, or the "
         "infra Kustomization's) — and the ONE field no template can default",
     ),
     "path": RowField(
-        "path",
+        _path_field,
         "the build root the rendered Kustomization points at; repo-root-relative and "
         "WITHOUT a leading `./`, since both templates prefix it themselves",
     ),
     "edge": RowField(
-        "gate-class",
+        _gate_class_field,
         "the row's Gate Class (CONTEXT.md, ADR-0020) — gated | sso | native | machine. It "
         "renders nothing in Kubernetes: the K8s side follows from the absence of a bypass "
         "rule in authelia's access_control, and Terraform derives the Cloudflare side "
@@ -281,28 +459,28 @@ ROW_FIELDS: dict[str, RowField] = {
         readers=("terraform/cloudflare/locals.tf",),
     ),
     "deps": RowField(
-        "deps",
+        _deps_field,
         "the registration's topology: rendered verbatim as Flux `dependsOn`, so every entry "
         "is an OBJECT (`- name: <dep>`) — a bare string renders a reference nothing resolves",
     ),
     "extraNsLabels": RowField(
-        "labels",
+        _labels_field,
         "extra labels on the Namespace the registry's `namespace` step renders — the only "
         "way a privileged app gets its pod-security admission profile (set anywhere else, "
         "or misspelled here, it renders a namespace without it)",
     ),
     "source": RowField(
-        "source",
+        _text_field,
         "the GitRepository a pivot row's Kustomization reads when it is not the default "
         "flux-system — an external path, so the build root is not in this repo",
     ),
     "timeout": RowField(
-        "timeout",
+        _timeout_field,
         "the reconciliation timeout the PIVOT renders into its Kustomization (`dig` default "
         "5m), raised for the components whose apply really takes longer",
     ),
     "wait": RowField(
-        "wait",
+        _wait_field,
         "whether the pivot's Kustomization waits for its objects to become healthy (`dig` "
         "default true) — set false for a component with nothing to health-check",
     ),
@@ -390,108 +568,24 @@ def template_reads(doc: dict) -> dict[str, bool]:
     return reads
 
 
-def value_problems(schema: RowSchema, field: str, value) -> list[tuple[str, str]]:
+def value_problems(schema: RowSchema, field: str, value) -> RowProblems:
     """`(label, problem)` for one field's value — empty when it is well typed.
 
-    The type half of `ROW_FIELDS`: each `kind` is validated in exactly one place, so a
-    field's type is stated once for both ResourceSets. A problem returns the label too
-    because two of them are not the row-interface label: an `edge` value is the Gate
-    Class vocabulary (label `edge`) and a `deps` entry is Flux's `dependsOn` shape
+    The type half of `ROW_FIELDS`: the validator a field declares is called in exactly one
+    place, so a field's type is stated once for both ResourceSets. A problem returns the
+    label too because two of them are not the row-interface label: an `edge` value is the
+    Gate Class vocabulary (label `edge`) and a `deps` entry is Flux's `dependsOn` shape
     (label `deps`).
+
+    A field `ROW_FIELDS` does not describe — or one whose `kind` is not a validator — is
+    NOT this function's judgement: `row_schema` reports the declaration itself, once, and
+    declines to type-check a value against a type it cannot read. Returning [] here is
+    therefore "no type problem found", never "this field is fine".
     """
-    kind = ROW_FIELDS[field].kind
-    problems: list[tuple[str, str]] = []
-
-    def bad(label: str, text: str) -> None:
-        problems.append((label, text))
-
-    if kind in ("name", "path", "source"):
-        if not isinstance(value, str) or not value:
-            bad(schema.label, f"declares {field}: {value!r} — expected a non-empty string")
-        elif kind == "path" and value.startswith("./"):
-            bad(
-                schema.label,
-                f"declares path: {value!r} — the build root is repo-root-relative with no "
-                f"leading `./`, because both templates prefix it themselves",
-            )
-    elif kind == "gate-class":
-        if value not in GATE_CLASSES:
-            # ONE finding for one typo, in BOTH ResourceSets, and it carries what the
-            # invalid value DOES as well as what it is: `gated_hosts` is the COMPLEMENT
-            # of Terraform's native/machine filter (terraform/cloudflare/locals.tf,
-            # ADR-0020 §9), so a class outside the four is not inert — the name moves
-            # from the WAF skip to the Access applications, and the client that cannot
-            # answer a browser gate answers 403 `Cf-Mitigated: challenge` instead.
-            # The Cloudflare half of that sentence used to be a second finding (check
-            # 18, #333); it belongs where the judgement is, so one repair is one edit.
-            bad(
-                "edge",
-                f"declares edge: {value!r}, which is not a Gate Class — the four are "
-                f"{' | '.join(GATE_CLASSES)} (CONTEXT.md 'Gate Class', ADR-0020), and nothing "
-                f"outside that set classifies the row — it gates nothing. Terraform derives BOTH "
-                f"Cloudflare surfaces from this one field, and `gated_hosts` is the complement of "
-                f"the native/machine filter, so the row's name loses the zone WAF skip and gains "
-                f"an Access application: a client that cannot answer a browser gate (GitHub's "
-                f"webhook POST, `cloudflared access`) then answers 403 `Cf-Mitigated: challenge`, "
-                f"which reads as an outage rather than as a config error",
-            )
-    elif kind == "timeout":
-        if not isinstance(value, str) or not DURATION_RE.match(value):
-            bad(
-                schema.label,
-                f"declares timeout: {value!r} — expected a Go duration (`30s`, `5m`, `1h30m`), "
-                f"which is what the rendered Kustomization's `timeout` is typed as",
-            )
-    elif kind == "wait":
-        if not isinstance(value, bool):
-            bad(schema.label, f"declares wait: {value!r} — expected bare true or false")
-    elif kind == "labels":
-        if not isinstance(value, dict):
-            bad(
-                schema.label,
-                f"declares extraNsLabels: {value!r} — expected a mapping of label key to value",
-            )
-        else:
-            for key, label in sorted(value.items()):
-                if not isinstance(key, str) or not isinstance(label, str):
-                    bad(
-                        schema.label,
-                        f"declares extraNsLabels entry {key!r}: {label!r} — both sides must be "
-                        f"strings, because the template quotes the value into the Namespace "
-                        f"labels where a nested value renders as `map[...]`",
-                    )
-                if key in (PRUNE_DISABLED_KEY, OPERATOR_PRUNE_KEY):
-                    bad(
-                        schema.label,
-                        f"declares extraNsLabels entry {key!r}, which OVERRIDES the template's "
-                        f"prune-disabled marker — the row's labels are ranged in AFTER the two "
-                        f"markers, so this re-arms the mechanism that can delete the namespace "
-                        f"and everything in it (check 11 reads the template's literal lines and "
-                        f"cannot see a row override)",
-                    )
-    elif kind == "deps":
-        if not isinstance(value, list):
-            bad("deps", f"declares deps: {value!r} — expected a list of `{{name: <dep>}}` objects")
-        else:
-            for idx, dep in enumerate(value, 1):
-                if not isinstance(dep, dict):
-                    bad(
-                        "deps",
-                        f"declares deps entry #{idx}: {dep!r} — not an object. The template "
-                        f"renders this list straight into Flux `dependsOn`, where only objects "
-                        f"resolve (sorting.instructions.md: `- name: <dep>`)",
-                    )
-                    continue
-                extra = sorted(set(dep) - set(DEP_KEYS))
-                if extra:
-                    bad(
-                        "deps",
-                        f"declares deps entry #{idx} carrying {extra} — a Flux `dependsOn` "
-                        f"reference is {list(DEP_KEYS)} and nothing else",
-                    )
-                if not isinstance(dep.get("name"), str) or not dep.get("name"):
-                    bad("deps", f"declares deps entry #{idx} with no `name` — a dep entry is `- name: <dep>`")
-    return problems
+    entry = ROW_FIELDS.get(field)
+    if entry is None or not callable(entry.kind) or entry.kind not in ROW_VALIDATORS:
+        return []
+    return entry.kind(schema, field, value)
 
 
 def unknown_field_hint(field: str, schema: RowSchema) -> str:
@@ -521,15 +615,49 @@ def unknown_field_hint(field: str, schema: RowSchema) -> str:
 
 
 def row_schema(snap: Snapshot) -> list[Finding]:
-    """The row schemas, judged against the templates that render them (#331)."""
+    """The row schemas, judged against the templates that render them (#331).
+
+    The declaration is judged BEFORE the rows, in both directions: a `ROW_FIELDS` entry
+    whose `kind` is not a validator, and a `SCHEMAS` entry naming a field `ROW_FIELDS`
+    does not describe, are findings about the schema itself. Both used to be a crash or a
+    silence — the two answers this module's contract forbids (a `KeyError` out of the
+    pre-push hook, and a field accepted without ever being type-checked, which reads as a
+    pass). A field the schema cannot describe is then DROPPED from every comparison below
+    rather than guessed at: the finding above it is the repair.
+    """
     out: list[Finding] = []
+    # The vocabulary first: a `kind` this module cannot call disables the type check for
+    # that field in BOTH ResourceSets, so it is reported once, at the declaration.
+    for field in sorted(ROW_FIELDS):
+        undescribed = undescribed_kind(field)
+        if undescribed:
+            out.append(
+                _find(
+                    "schema",
+                    f"checks.ROW_FIELDS: {undescribed}. A field whose validator this module "
+                    f"cannot call is accepted on any row without being checked — silence, "
+                    f"which reads as a pass; point `kind` at a function in ROW_VALIDATORS",
+                )
+            )
     for schema in SCHEMAS:
         doc = snap.first_doc(snap.abs(schema.where))
         inputs = (doc.get("spec") or {}).get("inputs") or []
         reads = template_reads(doc)
-        external = {f for f in schema.fields if ROW_FIELDS[f].readers}
         declared = set(schema.fields)
         rendered_by = f"{schema.where} {schema.template}"
+        for field in sorted(declared - set(ROW_FIELDS)):
+            out.append(
+                _find(
+                    schema.label,
+                    f"{rendered_by}: SCHEMAS declares {field!r}, which ROW_FIELDS does not "
+                    f"describe — nothing states that field's type, so a row carrying it is "
+                    f"accepted unchecked (and the description below would name a field it "
+                    f"cannot read). Add the ROW_FIELDS entry, or drop the field from this "
+                    f"roster",
+                )
+            )
+        declared &= set(ROW_FIELDS)
+        external = {f for f in declared if ROW_FIELDS[f].readers}
 
         # -- the schema against the template it claims to describe -----------
         for field in sorted(declared - set(reads) - external):
