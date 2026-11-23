@@ -443,11 +443,28 @@ class SnapshotContractTest(unittest.TestCase):
     def test_non_mapping_first_document_is_a_shape_finding_once(self):
         write(self.root, "apps/one/httproute.yaml", "- not a mapping\n")
         snap = self.snapshot()
+        # Recorded, but reported only for a file a check READ — see the next case.
         self.assertEqual(len(snap.shape_findings), 1)
-        self.assertEqual(snap.shape_findings[0].check, "shape")
-        self.assertIn("apps/one/httproute.yaml", snap.shape_findings[0].msg)
+        path, finding = snap.shape_findings[0]
+        self.assertEqual(finding.check, "shape")
+        self.assertIn("apps/one/httproute.yaml", finding.msg)
+        self.assertEqual(snap.shape_report(), [])
         # And the check that reads it sees an empty document, not a crash.
-        self.assertEqual(snap.first_doc(self.root / "apps/one/httproute.yaml"), {})
+        self.assertEqual(snap.first_doc(path), {})
+        self.assertEqual(snap.shape_report(), [finding], "reading the file reports its shape")
+
+    def test_shape_findings_cover_only_files_a_check_read(self):
+        """The old scope, kept exactly: a malformed file nothing reads is silent.
+
+        Verified against the pre-refactor lint: a list-first-document manifest
+        under infrastructure/monitoring/, listed in its kustomization so check 10
+        is satisfied, exited 0. Reporting it now would be a gate tightening dressed
+        as a refactor, so `shape_report()` filters on what the checks touched.
+        """
+        write(self.root, "infrastructure/monitoring/zz.yaml", "- a list\n")
+        snap = self.snapshot()
+        self.assertEqual(len(snap.shape_findings), 1)
+        self.assertEqual(snap.shape_report(), [], "no check reads it, so no finding")
 
     def test_unparseable_yaml_is_cannot_run_with_a_root_relative_path(self):
         write(self.root, "apps/one/broken.yaml", "kind: [oops\n")

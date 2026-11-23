@@ -47,9 +47,12 @@ REPO = pathlib.Path(__file__).resolve().parents[1]
 def run(root: pathlib.Path) -> tuple[str, int]:
     """The report text and the exit code for one repository."""
     snap = lintrepo.snapshot(root)
-    findings = list(snap.shape_findings)
+    findings: list[lintrepo.Finding] = []
     for check in checks.ORDER:
         findings.extend(check(snap))
+    # A shape finding is reported for files a check actually read, which is why
+    # it is assembled AFTER the run (see Snapshot.shape_report).
+    findings[:0] = snap.shape_report()
     counts = {
         "apps": len(snap.apps),
         "substrate": len(checks.substrate_rows(snap)),

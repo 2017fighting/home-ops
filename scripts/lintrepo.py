@@ -103,10 +103,13 @@ class Snapshot:
     re-parse it). `tracked` is the git-tracked set as `git ls-files` reports it
     (repo-root-relative), and `apps` is the app-directory listing.
 
-    `shape_findings` are findings the READER had to produce, because it — not a
-    check — is what noticed them: a manifest whose first document is not a
-    mapping. They lead the report so the cause is findable above the complaints
-    a half-empty document provokes in the checks below.
+    `shape_findings` pair a path with the finding the READER had to produce,
+    because it — not a check — is what noticed a non-mapping first document.
+    They are reported only for paths a CHECK actually reads (`shape_report()`):
+    the old module only noticed such a file if some check happened to parse it,
+    and widening that would be a gate tightening smuggled into a refactor.
+    Those that are reported lead the report, so the cause is findable above the
+    complaints a half-empty document provokes below.
 
     `files` and `dirs` are the listing of MANIFEST_ROOTS, so `exists()` and
     `is_dir()` are set lookups: a check that asks "is there a route file here?"
@@ -120,7 +123,10 @@ class Snapshot:
     apps: tuple[str, ...]
     files: frozenset[pathlib.Path] = frozenset()
     dirs: frozenset[pathlib.Path] = frozenset()
-    shape_findings: tuple[Finding, ...] = field(default_factory=tuple)
+    shape_findings: tuple[tuple[pathlib.Path, Finding], ...] = field(default_factory=tuple)
+    # Paths a check asked `first_doc()` about. Mutable by design: it records what
+    # the checks did, which the report needs and no earlier reader could know.
+    touched: set[pathlib.Path] = field(default_factory=set, compare=False)
 
     # -- lookups the checks use instead of reaching for the disk ---------------
 
@@ -178,10 +184,23 @@ class Snapshot:
         explicit `null` into zero documents, indistinguishable from an empty
         file — exactly the shape this catches.
         """
+        self.touched.add(path)
         docs = self.docs.get(path)
         if docs is None:
             docs = _parse(self.root, path)
         return docs[0] if docs and isinstance(docs[0], dict) else {}
+
+    def shape_report(self) -> list[Finding]:
+        """Shape findings for files a check actually read, in report order.
+
+        The old module reported a non-mapping first document when a check parsed
+        the file, and stayed silent about a malformed manifest no check read
+        (verified: a list-first-document under `infrastructure/monitoring/`,
+        listed in its kustomization, exited 0 before this refactor). Keeping that
+        scope is the difference between "the same verdicts" and a gate
+        tightening; widening it belongs in its own change.
+        """
+        return [finding for path, finding in self.shape_findings if path in self.touched]
 
     def read_text(self, path: pathlib.Path) -> str:
         """Raw text for a path the snapshot read.
@@ -240,7 +259,7 @@ def snapshot(root: pathlib.Path | str, tracked=None) -> Snapshot:
     root = pathlib.Path(root).resolve()
     docs: dict[pathlib.Path, list] = {}
     text: dict[pathlib.Path, str] = {}
-    shape_findings: list[Finding] = []
+    shape_findings: list[tuple[pathlib.Path, Finding]] = []
     seen_shape: set[pathlib.Path] = set()
 
     manifest_paths = sorted(
@@ -271,11 +290,14 @@ def snapshot(root: pathlib.Path | str, tracked=None) -> Snapshot:
                 continue
             seen_shape.add(key)
             shape_findings.append(
-                Finding(
-                    "shape",
-                    f"{path.relative_to(root).as_posix()}: first document is "
-                    f"{type(first).__name__}, not a mapping — a manifest must be a "
-                    f"YAML mapping",
+                (
+                    path,
+                    Finding(
+                        "shape",
+                        f"{path.relative_to(root).as_posix()}: first document is "
+                        f"{type(first).__name__}, not a mapping — a manifest must be a "
+                        f"YAML mapping",
+                    ),
                 )
             )
 
