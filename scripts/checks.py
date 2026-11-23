@@ -1093,11 +1093,16 @@ def app_rules(snap: Snapshot) -> list[Finding]:
 # ------------------------------------------------------- 4b. Gate Classes
 # ADR-0020. Two gates: Cloudflare Access (Edge Gate, owned by Terraform) and
 # Authelia's entrypoint forward-auth. Which of them applies is per app, and that is
-# the `edge:` field on the App Registry row — CONTEXT.md "Gate Class".
+# the `edge:` field on the row — CONTEXT.md "Gate Class". BOTH ResourceSets' rows can
+# carry it (check 1b's schema says so); this check judges the App Registry's, because
+# Authelia's `access_control` is a table of NAMES and an app name is a route.
 #
-# The Authelia side is checkable HERE; the Cloudflare side is not. Terraform derives
-# its bypass applications from the same rows, so the rows stay the one input, and
-# this check is what keeps the hand-written bypass list honest against them.
+# The Authelia half of the field is checked HERE: Terraform derives the Access
+# applications from the same rows, so the rows stay the one input, and this check is
+# what keeps the hand-written bypass list honest against them. The Cloudflare half is
+# check 18 (`cloudflare_sets`), which reads `terraform/cloudflare/` and compares the
+# two sets it derives with the same rows and routes — two surfaces of one field, not
+# two opinions about it.
 def gate_classes(snap: Snapshot) -> list[Finding]:
     out: list[Finding] = []
     reg = rows(snap)
@@ -1192,8 +1197,8 @@ def gate_classes(snap: Snapshot) -> list[Finding]:
     derived = set(NON_APP_BYPASS)
     # Everything except `gated` bypasses forward-auth — `sso` because the app runs its
     # own OIDC login, `native`/`machine` because the client cannot answer a browser
-    # gate at all. (The Cloudflare side is narrower: only native/machine get an Access
-    # bypass application, which is Terraform's derivation, not checkable here.)
+    # gate at all. (The Cloudflare side is narrower — native/machine are the zone WAF's
+    # skip, gated/sso the Access applications — and it is check 18's comparison.)
     for name, row in reg.items():
         if row.get("edge") in {"sso", "native", "machine"}:
             derived.update(hosts.get(name, set()))
@@ -3654,8 +3659,10 @@ def cloudflare_sets(snap: Snapshot) -> list[Finding]:
         if row is None:
             continue  # no registration at all — check 1's finding, not a Cloudflare one
         cls = row.get("edge")
+        # A row this check cannot place: no class at all (reported above when it owns a
+        # route), or one outside the four (check 1b's finding, for either ResourceSet).
         if cls not in VALID_EDGE:
-            continue  # reported above (pivot) or by check 1 + 4b (app rows)
+            continue
         if tf_skip_classes is not None and (cls in tf_skip_classes) != skip_negated:
             tf_skip |= hosts
         if tf_gated_classes is not None and (cls in tf_gated_classes) != gated_negated:
