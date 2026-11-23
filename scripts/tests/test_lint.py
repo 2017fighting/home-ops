@@ -550,6 +550,31 @@ class LintCheckTest(unittest.TestCase):
         """The control: every case below is a single edit away from this."""
         self.assertEqual(self.labels(), [])
 
+    def test_report_order_is_the_old_module_scope_order(self):
+        """Two findings from different checks: the earlier check's line comes first.
+
+        Pinned because ORDER is not the check numbering (5–9 ran before 4b in the
+        old module), and because the whole refactor promises identical output: a
+        reordering would change every failing report silently.
+        """
+        self.patch(
+            "apps/authelia/configmap.yaml",
+            "            - 'spine.example.com'",
+            "            - 'spine.example.com'\n            - 'ghost.example.com'",
+        )
+        self.patch(
+            "apps/spine/httproute.yaml",
+            "  hostnames:",
+            "  parentRefs:\n    - name: edge\n      namespace: networking\n  hostnames:",
+        )
+        messages = [f.msg for f in self.findings()]
+        self.assertEqual(len(messages), 3, messages)
+        # 4b first (both its findings), then 5–9's route rule: the file's order,
+        # not the numbering.
+        self.assertTrue(messages[0].startswith("authelia bypasses ghost"), messages)
+        self.assertTrue(messages[1].startswith("authelia access_control rule #1"), messages)
+        self.assertTrue(messages[2].startswith("apps/spine: httproute.yaml hand-writes"), messages)
+
     # -- 1. registry --------------------------------------------------------
 
     def test_registry_row_path_must_match_the_directory(self):

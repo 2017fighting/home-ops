@@ -2492,14 +2492,20 @@ def egress(snap: Snapshot) -> list[Finding]:
 ## the tuple is still the ONE statement of report order.
 ## ---------------------------------------------------------------------------
 
+# This tuple is the order the OLD module-scope code ran in, which is NOT the
+# check numbering: 4b's Gate Class block preceded 5–9 in the file, so their
+# findings come first (and 5–9's app-dir rules in turn precede 4b's
+# registry-template patch assertions, both of which live in `app_rules`).
+# Re-ordering to follow the numbers would silently reorder every failing report,
+# and this change promises identical output.
 ORDER = (
     registry,
     substrate,
     db_sets,
     pivot,
-    app_rules,
     gate_classes,
     ext_auth_source,
+    app_rules,
     build_roots,
     plain_roots,
     namespaces,
