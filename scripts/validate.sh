@@ -9,18 +9,24 @@
 # ResourceSet templates (clusters/home/*.yaml) are rendered too — see the
 # "ResourceSet render" section below for why kustomize cannot cover them.
 #
-# The cluster-side audits' CLI contracts (scripts/tests/test_audits.py) run here too.
-# They belong in this offline pass *because* kubectl is stubbed: the audits' exit codes,
-# their single OK line on stdout and what a finding says are all observable without a
-# cluster, and every regression this family has had was in exactly that surface (see
-# that file's header). What they cannot check is anything about the live cluster — that
-# is what `mise run ns-audit|pv-audit|va-audit|pvc-audit` are for.
+# The contract suites — the cluster-side audits' CLI contracts, the PVE watchdog's, the
+# namespace guardrail's, the lint's and the renderer's — run here too, and belong in this
+# offline pass *because* their dependencies are stubbed: a family's exit codes, its single
+# OK line on stdout and what a finding says are all observable without a cluster or a
+# hypervisor, and every regression these families have had was in exactly that surface
+# (see each suite's header). What they cannot check is the live cluster — that is what
+# `mise run ns-audit|pv-audit|va-audit|pvc-audit|spegel-verify` are for.
 #
 # The shellcheck pass runs here over EVERY *.sh (2026-11-02, #166). The pre-commit
 # hook only lints the staged files, so a script added in a commit that touched no shell file,
 # or edited on GitHub, had never been linted anywhere — CI ran no shell lint at all.
-# Put beside the audit contracts above for the same reason: it is an offline check
-# that belongs to the repository, not to how a file reached it.
+# Same reason for its being here: it is an offline check that belongs to the repository,
+# not to how a file reached it.
+#
+# All of those are STAGES: named once in .mise/config.toml under `validate:checks`, run
+# by mise in the order their own `depends` rows demand. This script renders, conforms and
+# then runs that list — see the "ONE stage list" section near the bottom, which is also
+# where the reasoning for the order lives.
 #
 # Speed (2026-09-09): the original serial per-dir loop took ~50s. Two fixes:
 #   1. Schema sources. kubeconform's built-in 'default' alias points at
@@ -39,7 +45,8 @@
 #      sorted output stays deterministic and maps summaries back to roots.
 #
 # Local:   bash scripts/validate.sh            (needs kustomize + kubeconform + uv
-#                                              + flux-operator + shellcheck)
+#                                              + flux-operator + shellcheck + mise, which
+#                                              sequences the stage list)
 #          JOBS=1 ... to force serial rendering while debugging
 # Override kubeconform path: KUBECONFORM=/tmp/kubeconform bash scripts/validate.sh
 set -euo pipefail
@@ -94,6 +101,14 @@ command -v uv >/dev/null || {
     echo "uv not found in PATH (mise install)" >&2
     exit 2
 }
+# mise runs the stage list at the bottom of this script (the contract suites, the lint,
+# the shell lint), so it is a tool this pass needs the way it needs uv. It is also where
+# every other tool here comes from, so a machine missing it fails in a dozen less useful
+# places anyway.
+command -v mise >/dev/null || {
+    echo "mise not found in PATH (it provisions every tool this pass runs)" >&2
+    exit 2
+}
 # flux-operator renders the ResourceSet templates below. It is NOT the same
 # binary as `flux` — the core CLI has no `operator` subcommand
 # (flux2 2.9.6 `flux build` knows only kustomization + artifact).
@@ -118,15 +133,19 @@ CRD_SCHEMAS='https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Gro
 # for JSON-filepaths, which oxfmt then rejects — see scripts/lint.py's parser note.)
 LOCAL_CRD_SCHEMAS="$PWD/scripts/schemas/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json"
 
-# Collect build roots in deterministic order: every kustomization.yaml except
-# Components (those are includes, not build roots — kustomize build refuses
-# them), then Flux-style plain dirs (below).
+# Which directories are build roots at all. This is the WALK, not the kind decision: what
+# to do with each root (kustomize build, or synthesise a file list) is render-root.sh's
+# job, because `mise run render` has to be able to answer it for a single root too.
+#
+# Collect them in deterministic order: every kustomization.yaml except Components (those
+# are includes, not build roots — kustomize build refuses them), then Flux-style plain
+# dirs (below).
 roots=()
 while IFS= read -r kf; do
     if grep -q '^kind: Component' "$kf"; then
         continue
     fi
-    roots+=("k|$(dirname "$kf")")
+    roots+=("$(dirname "$kf")")
 done < <(find apps infrastructure clusters -name kustomization.yaml | sort)
 
 # Flux kustomize-controller also builds PLAIN directories: with no
@@ -139,13 +158,13 @@ done < <(find apps infrastructure clusters -name kustomization.yaml | sort)
 # App directories are plain too (2026-10-12): their kustomization.yaml held
 # nothing but the boilerplate + a list of the directory's own files, so the 31
 # files were deleted and the app dirs now build the same way the infra ones do.
-# The synthesised list is flat and non-recursive, which matches Flux here: no app
-# dir has a subdirectory, and a nested kustomization would be its own root anyway
-# (flux-system/ under clusters/home is exactly that case, and is listed above).
+# The synthesised list in render-root.sh is flat and non-recursive, which matches Flux
+# here: no app dir has a subdirectory, and a nested kustomization would be its own root
+# anyway (flux-system/ under clusters/home is exactly that case, and is listed above).
 for d in apps/*/ infrastructure/*/ clusters/home/; do
     [ -f "${d}kustomization.yaml" ] && continue
     compgen -G "${d}*.yaml" >/dev/null || continue
-    roots+=("p|${d%/}")
+    roots+=("${d%/}")
 done
 
 WORK=$(mktemp -d)
@@ -173,36 +192,27 @@ save_render() { # $1=out path  $2=exit status of the render that produced $1.err
     fi
 }
 
-# Render one root: kustomize build -> $RDIR/NNN__<root-path>.yaml. On failure
-# the stderr is kept as NNN__...yaml.buildfail and the output file removed so
-# the kubeconform pass never sees a partial render. Runs in a background
-# subshell, one per root, batched to $JOBS.
-render_root() { # $1=index $2=k|p (kustomization dir | plain dir) $3=root path
-    local idx="$1" kind="$2" dir="$3" out build_dir rc=0
-    local -a extra=()
+# Render one root: scripts/render-root.sh -> $RDIR/NNN__<root-path>.yaml. That script is
+# the ONE implementation of "decide the root's kind, then build it" (#335) — the same one
+# `mise run render <root>` runs, so a contributor's local render and this pass cannot
+# disagree. Read its header for the two decisions it encodes (kustomization root vs plain
+# root; and the plain-root synthesis being STRICTER than Flux on purpose, so a
+# non-manifest *.yaml fails loudly instead of being dropped silently).
+#
+# On failure the stderr is kept as NNN__...yaml.buildfail and the output file removed so
+# the kubeconform pass never sees a partial render. Runs in a background subshell, one per
+# root, batched to $JOBS.
+render_root() { # $1=index $2=root path
+    local idx="$1" dir="$2" out rc=0
     out="$RDIR/$(printf '%03d' "$idx")__${dir//\//__}.yaml"
-    build_dir="$dir"
-    if [ "$kind" = p ]; then
-        build_dir=$(mktemp -d "$WORK/plain.XXXXXX")
-        extra=(--load-restrictor LoadRestrictionsNone)
-        {
-            printf 'apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources:\n'
-            for f in "$dir"/*.yaml; do printf '  - %s\n' "$(realpath "$f")"; done
-        } >"$build_dir/kustomization.yaml"
-    fi
-    # ⚠️ `${extra[@]+"${extra[@]}"}` 不是啰嗦：bash 3.2（macOS 自带）在 `set -u` 下
-    # 把**空数组**的 `"${extra[@]}"` 当成未绑定变量（每个 build root 报一次
-    # "extra[@]: unbound variable"，而结论照旧 —— 噪声掩盖真问题）。
-    # 别“简化”回 `"${extra[@]}"`。
-    kustomize build ${extra[@]+"${extra[@]}"} "$build_dir" >"$out" 2>"$out.err" || rc=$?
+    bash scripts/render-root.sh "$dir" >"$out" 2>"$out.err" || rc=$?
     save_render "$out" "$rc"
-    [ "$kind" = p ] && rm -rf "$build_dir"
 }
 
 idx=0
 echo ":: rendering ${#roots[@]} build roots on $JOBS workers"
 for r in ${roots[@]+"${roots[@]}"}; do # 同上：空数组在 bash 3.2 + set -u 下会报错
-    render_root "$idx" "${r%%|*}" "${r#*|}" &
+    render_root "$idx" "$r" &
     if (( (idx + 1) % JOBS == 0 )); then wait; fi
     idx=$((idx + 1))
 done
@@ -305,80 +315,46 @@ if ! uv run --quiet --script scripts/render-namespace-check.py "$RDIR"; then
     fails=$((fails + 1))
 fi
 
-# The lint's own contract suite, BEFORE the lint itself: a regression in a check
-# module is then reported as a test failure rather than as seventeen findings on
-# the real tree. It asserts one numbered check at a time over a minimal fixture
-# tree (scripts/tests/fixtures/lint holds the golden OK line), plus the two
-# shapes the CLI can produce — the red report and a cannot-run exit 2.
-if ! uv run --quiet --script scripts/tests/test_lint.py; then
-    fails=$((fails + 1))
-fi
-
-if ! uv run --script scripts/lint.py; then
-    fails=$((fails + 1))
-fi
-
 # ---------------------------------------------------------------------------
-# Shell lint (shellcheck, whole tree)
+# The contract suites, the lint and the shell lint — from ONE stage list
 # ---------------------------------------------------------------------------
-# lefthook's pre-commit hook already runs shellcheck — but only on STAGED *.sh, so a
-# script edited on GitHub, or one added in a commit that touched no shell file, had
-# never been linted anywhere: CI ran no shellcheck at all. This is the same defect
-# floor over every script in the tree, which makes the gate independent of how a
-# file got here (the same reasoning that put the audits' contract tests below).
+# These checks used to be spelled out here, one `if ! uv run --script ...` block each, and
+# three of them were spelled out AGAIN in .mise/config.toml as `[tasks.*-test]` rows. Two
+# hand-written lists that already disagreed: test_render_namespace_check.py had no task at
+# all, so "run what the gate runs" was not something a contributor could type. And the one
+# ordering that matters — the lint's own suite BEFORE the lint, so a regression in a check
+# module reads as a test failure rather than as seventeen findings on the real tree —
+# existed only as this file's line order, invisible to anyone editing either list.
 #
-# nullglob is already on from the render section above, so a missing
-# scripts/tests/*.sh simply drops out instead of matching itself literally.
-# scripts/bin/terraform is extensionless (it shadows the binary on PATH, ADR-0011),
-# so the *.sh glob never sees it — name it explicitly.
-shell_scripts=(scripts/*.sh scripts/tests/*.sh scripts/bin/terraform)
-if [ "${#shell_scripts[@]}" -eq 0 ]; then
-    echo ":: no shell scripts matched — refine this selector's glob" >&2
-    fails=$((fails + 1))
-else
-    echo ":: shellcheck ${#shell_scripts[@]} script(s)"
-    if ! shellcheck "${shell_scripts[@]}"; then
-        fails=$((fails + 1))
-    fi
-fi
-
-# The cluster-side audits' CLI contracts, against a stubbed kubectl — offline by
-# construction (see this script's header, and scripts/tests/test_audits.py).
-if ! uv run --quiet --script scripts/tests/test_audits.py; then
-    fails=$((fails + 1))
-fi
-
-# The PVE freeze-shape watchdog's contracts, against a stubbed PVE API — same
-# offline posture as the audit contracts above, and in this pass for the same
-# reason: the shape judgement is pure logic over #175's recorded numbers, and
-# the CLI surface (exit codes, single OK line, finding wording, evidence
-# snapshot, push payload) is fully observable without a hypervisor.
-if ! uv run --quiet --script scripts/tests/test_pve_freeze_watchdog.py; then
-    fails=$((fails + 1))
-fi
-
-# The namespace guardrail's own contracts, beside the audits' and the watchdog's for
-# the same reason: the codes and the single OK line are its interface.
-if ! uv run --quiet --script scripts/tests/test_render_namespace_check.py; then
-    fails=$((fails + 1))
-fi
-
-# The lancache zone list is a regenerated artifact (ADR-0005) and is scoped to
-# the services this cache actually serves (Steam — see ENABLED_SERVICES in the
-# script), so it can silently fall behind uklans/cache-domains — which it did for
-# ~2 weeks. Only run when the upstream clone is present (it is external to this
-# repo); a missing clone prints SKIP and is not a failure.
-if ! python3 scripts/lancache-zones.py; then
+# So the list is data now, in .mise/config.toml: `[tasks."validate:checks"]` names each
+# stage once, and MISE IS THE SEQUENCER — the precedence is a property of the row that has
+# it (`[tasks."validate:lint"]` carries `depends = ["validate:test-lint"]`), and mise runs
+# the list in an order that honours every such edge. Nothing here restates that order, and
+# nothing here names a suite: `mise run validate:checks` is exactly what this pass runs, so
+# a contributor can run the same thing by hand (and one stage at a time while iterating).
+#
+# `--jobs 1` because these are eighteen seconds of CPU-bound tests and linting over the
+# same tree: running them concurrently buys noise (interleaved reports, cache contention in
+# uv) and no wall clock worth having. `--continue-on-error` because one failing suite must
+# not hide the verdict of the other seven — before this, the shell-lint block sat BELOW the
+# lint, so a lint failure (bare under `set -e`) took the shellcheck pass and every contract
+# suite with it, unreported.
+#
+# mise's own failure report names each failed stage and its status, which is the attribution
+# this block's predecessor got from its per-check `if !`. The counter below still counts the
+# block once: what the summary answers is "how many KINDS of check failed", and which stage
+# it was is in the report directly above it.
+if ! mise run --continue-on-error --jobs 1 validate:checks; then
     fails=$((fails + 1))
 fi
 
 if [ "$fails" -ne 0 ]; then
-    # "check(s)", not "build root(s)": the counter carries the lancache zone list and the
-    # audit contract tests as well as render/conform failures, so the old wording
-    # under-reported which kind of failure a reader was looking at. (lint.py is NOT in
-    # the counter — it runs bare under `set -e`, so its failure exits with lint's own
-    # status and the counter is never reached.)
+    # "check(s)", not "build root(s)": the counter carries the namespace guardrail, the
+    # contract suites and the render/conform pass alike, so the old wording under-reported
+    # which kind of failure a reader was looking at. Each contributing block prints its own
+    # attribution above this line (a .buildfail per root, mise's per-stage report for the
+    # stage list), so the counter only has to say HOW MANY kinds failed.
     echo "VALIDATE: $fails check(s) failed" >&2
     exit 1
 fi
-echo "VALIDATE: all kustomizations render + conform, consistency lint green, audit + watchdog contracts hold"
+echo "VALIDATE: all kustomizations render + conform, every stage of validate:checks green"
