@@ -323,7 +323,7 @@ fi
 # hand-written lists that already disagreed: test_render_namespace_check.py had no task at
 # all, so "run what the gate runs" was not something a contributor could type. And the one
 # ordering that matters — the lint's own suite BEFORE the lint, so a regression in a check
-# module reads as a test failure rather than as seventeen findings on the real tree —
+# module reads as a test failure rather than as a pile of findings on the real tree —
 # existed only as this file's line order, invisible to anyone editing either list.
 #
 # So the list is data now, in .mise/config.toml: `[tasks."validate:checks"]` names each

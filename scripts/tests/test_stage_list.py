@@ -13,11 +13,11 @@ with nothing else in the repo noticing —
   * the list and reality drift apart: a contract suite that exists in `scripts/tests/` but
     no stage runs (exactly the state #335 found `test_render_namespace_check.py` in, with no
     task at all), or a stage naming a script that was renamed/deleted;
-  * the load-bearing order is lost: `test_lint.py` must run BEFORE `lint.py`, so a regression
-    in a check module reads as a test failure rather than as seventeen findings on the real
-    tree. As a line position in a bash script that was invisible; as a `depends` edge it is
-    assertable, and it is asserted here — against the REAL config and against mise's own
-    resolved plan, not against a copy of either.
+  * the load-bearing order is lost: `test_lint.py` must run BEFORE `lint.py`, so a
+    regression in a check module reads as a test failure rather than as findings on the
+    real tree. As a line position in a bash script that was invisible; as a `depends` edge
+    it is assertable, and it is asserted here — against the REAL config and against mise's
+    own resolved plan, not against a copy of either.
 
 This is the same double life the audit and watchdog suites have: the list the gate runs,
 judged offline, in the same pass. One property deserves its own note — the suite you are
