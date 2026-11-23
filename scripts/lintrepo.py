@@ -69,7 +69,7 @@ The consequences, stated here because they are the ones a reader will trip on:
     there is no verdict to give — the answer this lint already gives every
     unreadable input, and the only one that cannot disagree with CI.
 
-`Snapshot` has exactly ONE file source for all seventeen checks, so the answer
+`Snapshot` has exactly ONE file source for every check, so the answer
 cannot be reintroduced as a second reader: a check that wants a file outside the
 scope edits EXTRA_GLOBS, and a check that names a scoped path the commit does not
 have gets `CannotRun` rather than a file read off the disk.
