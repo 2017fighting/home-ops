@@ -1,6 +1,12 @@
 # Bifrost: a published gateway whose provider catalog lives in the database
 
-Status: Accepted (2026-11-18). Follows **ADR-0036**, which retired omniroute as "a model
+Status: **Superseded by [ADR-0040](0040-magpie-replaces-bifrost.md)** (2026-11-23, #336) — bifrost
+never acquired a provider or a client, so it was retired unlaunched and magpie took its place.
+Kept as history: D1's argument (a runtime-mutable catalog defeats the GitOps default for the
+cluster's most-rotated credential) is the reasoning ADR-0040 inherits, and D2's `native` class
+moved to the new app unchanged.
+
+Originally: Accepted (2026-11-18). Follows **ADR-0036**, which retired omniroute as "a model
 gateway about to be replaced (bifrost)" and left nothing here to replace it with yet.
 Relates to **ADR-0020** (Gate Class — this is its first `native` app with a management
 surface, not just a data surface) and **ADR-0016**/**ADR-0026** for the conventions every

@@ -84,21 +84,6 @@ spec:
       edge: machine
       deps:
         - name: edge
-    # Bifrost AI gateway (ADR-0037): one OpenAI-compatible front door replacing the
-    # retired omniroute (ADR-0036). `native` — bifrost owns both auth planes (the
-    # dashboard password for /api, virtual keys for inference with
-    # enforce_auth_on_inference: true), and a browser gate is exactly what the
-    # machine clients on /v1 cannot answer, so `gated` would break every agent.
-    # The accepted consequence: /api is reachable from the internet behind nothing
-    # but that admin password (ADR-0037 records it).
-    # DB: pg-bifrost — config store AND log store, same database, one role.
-    - name: bifrost
-      path: apps/bifrost
-      edge: native
-      deps:
-        - name: infra-database-cluster # pg-bifrost + the bifrost owner role
-        - name: reflector # bifrost-role-password mirror into this namespace
-        - name: edge
     - name: cloudflared
       path: apps/cloudflared
       deps:
