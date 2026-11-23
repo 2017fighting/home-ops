@@ -7,12 +7,14 @@ instead of the API. `scripts/tests/test_audits.py` reads these through a stubbed
 
 ## What the stub serves, and what it refuses
 
-The stub answers the shapes the family actually asks for — a JSON list, a jsonpath name list,
-a `--no-headers` table, `api-resources`, and the `cluster-info` preflight — and it fails loudly
-on anything else, including a resource it has no fixture for. Its own docstring is the
-reference; the property worth knowing here is that it never answers with an empty list it was
-not given, because an audit cannot tell "the cluster has nothing" from "the double invented
-nothing".
+The stub answers the one shape the family asks for — `-o json`, the format
+`audit_common.kubectl_json` reads — and it fails loudly on anything else, including a resource
+it has no fixture for. Until #334 it also rendered a jsonpath name list, a `--no-headers` table
+and the `cluster-info` preflight, because ns-audit was bash and read the cluster three other
+ways; the member is Python now, so those went with the script rather than lingering as calls
+nobody makes. Its own docstring is the reference; the property worth knowing here is that it
+never answers with an empty list it was not given, because an audit cannot tell "the cluster has
+nothing" from "the double invented nothing".
 
 ## How they were captured
 
@@ -66,7 +68,7 @@ per-object. It is also internally consistent on purpose: every `volumeattachment
   `home-cp-2` from `2026-07-15T13:52:49Z`, both holding
   `external-attacher/csi-truenas-io`), so the tests *derive* that shape from a captured
   attachment instead — `terminating()` in the test file says so.
-- `ns.json` (45) — **trimmed** to `metadata.name`, the only field `pv-audit.py` reads from
+- `ns.json` (40) — **trimmed** to `metadata.name`, the only field `pv-audit.py` reads from
   a namespace (it uses the live set to flag a `claimRef` whose namespace no longer exists).
   Kept because a missing fixture is an error in the stub, and that audit asks for
   namespaces: without this file its contract tests would fail for the wrong reason.
@@ -123,22 +125,25 @@ built inside the tests rather than committed here:
   `role`, `rolebinding`) — empty lists, which is what "a namespace holding nothing but the
   auto-created defaults" means. Committing them as captures would assert that the cluster has
   no Pods or ConfigMaps anywhere, which is not a fact worth freezing.
-- **`api-resources`** — constructed because the real call returns *text*, not JSON, so there is
-  nothing to capture into this format. The tests supply a kind the cluster really has
-  (`httproutes.gateway.networking.k8s.io`) and an empty fixture for it, to drive the audit's
-  second pass over custom kinds.
+- **`api-resources`** — constructed per case by `api_resources()` in the test file, because a
+  capture would be a 62 KB discovery document and the audit reads two fields of it (`name`,
+  `namespaced`). It is an `APIResourceList`, the document the real call returns for `-o json`:
+  the audit reads it through the family's read verb, so a name list would be a shape no caller can
+  parse (#334). The tests supply a kind the cluster really has
+  (`httproutes.gateway.networking.k8s.io`) and its fixture, to drive the audit's second pass over
+  custom kinds.
 
 Everything in the table above is a capture, trimmed only as described.
 
 ## One place where a missing fixture does not fail loudly
 
 The stub refuses a resource it has no fixture for, and a test asserts that. But the namespace
-audit *deliberately* tolerates a failure in one call — the "what is inside this namespace"
-count, where it uses `2>/dev/null || true` so an RBAC denial or a Terminating namespace degrades
-to 0 rather than aborting the whole report (its own comment explains why, and records the
-verification). So for that call, and only that one, a missing fixture degrades to "0 resources"
-by the script's design rather than by the stub's leniency. Worth knowing before adding a fixture
-here: the absence will not announce itself.
+audit *deliberately* tolerates a failure in one call — the "what is inside this namespace" count,
+which must not abort the whole report on an RBAC denial or a Terminating namespace (its own
+docstring records the bash original that died exactly that way). So for that call, and only that
+one, a failing read is reported as a finding whose contents could not be read, rather than
+ending the run. Worth knowing before adding a fixture here: the absence shows up as that wording,
+not as an error.
 
 ## Refreshing
 

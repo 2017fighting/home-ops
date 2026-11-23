@@ -13,16 +13,18 @@ THE CONTRACT, which every member answers in:
     2   could not look — missing tool, unreachable cluster, unreadable response
 
 Two success-free answers rather than one, because a caller has to be able to tell "nothing is
-wrong" from "I could not see". That distinction was learned the hard way: ns-audit.sh's header
+wrong" from "I could not see". That distinction was learned the hard way: ns-audit's header
 records the version where a failed inspection and a real finding were both exit 1, so a broken
 environment read as a detection. The split matches scripts/lint.py, so `mise run <audit>` — and
 any scheduled job after it — can branch on the number alone.
 
-`kubectl_json` is the only place a Python member reads the cluster, which is what makes the
-offline contract tests possible: those audits reach the cluster through nothing else, so
-stubbing one command covers all of them. (The bash member, ns-audit.sh, reads the cluster its
-own way and is covered separately — see issue #89.) Its rule is that a failed read is never a
-finding, and that it never returns a partial parse.
+`kubectl_json` is the only place a member reads the cluster, which is what makes the offline
+contract tests possible: every audit reaches the cluster through nothing else, so stubbing one
+command covers all of them. That was a claim with an exception until #334 — ns-audit was bash,
+read the cluster its own way (a jsonpath name list, a `--no-headers` table, `cluster-info`, and
+`api-resources` as text), and had to reinstate this contract by hand, `die()` included. It is a
+Python member now, so the exception is gone and the rule is unqualified. Its own rule stands: a
+failed read is never a finding, and it never returns a partial parse.
 
 EVERY LINE THAT CARRIES AN AUDIT'S NAME goes out through the three functions below, which is
 why the program name is derived from how the script was invoked rather than passed in: a member
