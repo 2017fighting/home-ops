@@ -60,7 +60,13 @@ not own — precisely the ownership conflict the prune-marker invariant exists t
   manifest could have created it.
 - `cilium-secrets` belongs to the Cilium chart installed by Terraform
   (`terraform/cilium-values.yaml`), which is outside this repo's Flux scope entirely. Declaring it
-  in `infrastructure/` would put two owners on one namespace.
+  in `infrastructure/` would put two owners on one namespace. *(Corrected 2026-11-23: the
+  conclusion stands, its premise does not — Cilium became a Flux HelmRelease on 2026-10-31
+  (`infrastructure/cilium/helmrelease.yaml`, 0a580cc) and `terraform/cilium-values.yaml` went with
+  it, so the namespace is now rendered by that chart's own templates. It is still not declared by
+  any manifest here, and must not be: the chart owns it, and a file would make Flux a second
+  writer. `scripts/ns-audit.py`'s `ALLOW` entry is the current statement of the reason, with the
+  live label `helm.toolkit.fluxcd.io/name: cilium` it was re-verified against.)*
 
 ## Where the check lives, and why not in lint
 
