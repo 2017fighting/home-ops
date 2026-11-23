@@ -186,9 +186,10 @@ age -d -i ~/.config/sops/age/keys.txt pve9-bak-v2-$(date +%F).tar.gz.age | tar x
 5. Cheap cluster-side evidence (not required, minutes): `talosctl etcd snapshot ./etcd-$(date +%F).db
    -n 192.168.9.10` (taken 2026-11-21, revision 125919396, 6228 keys, 235 MB), and one `pg_dump -Fc`
    of every database as the pre-window comparison point (ADR-0012's rule, applied to a maintenance
-   window rather than a migration). Sixteen databases, all dumped 2026-11-21 — note `bifrost` needs
-   `-U postgres` explicitly (it is owned by role `bifrost`, so the default `pg_dump -d bifrost` into
-   the pod's own user silently produces garbage and exits 0).
+   window rather than a migration). Sixteen databases, all dumped 2026-11-21 — of that set `bifrost`
+   needed `-U postgres` explicitly (it was owned by role `bifrost`, so the default `pg_dump -d bifrost`
+   into the pod's own user silently produces garbage and exits 0); it and its role were retired by
+   ADR-0040, so the current set is fifteen.
 
 ### The window
 

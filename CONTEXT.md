@@ -187,6 +187,16 @@ Implementation: `apps/smtp-relay` (maddy, 2 replicas, ClusterIP-only). Consumers
 
 **Upstream Smarthost**: The external provider the Mail Relay relays to with the single credential (qiye enterprise mail, authenticated as `noreply@example.com`). Its sender policy is load-bearing: envelope sender must equal the auth account; header From may be any `@example.com` address (probed live, ADR-0009). _Avoid_: "the relay" (that's the in-cluster Mail Relay); per-app direct connections to it.
 
+## Model gateway
+
+**Model Gateway**: magpie — the cluster's one OpenAI-compatible front door that every agent points at (`/v1/chat/completions`, `/v1/responses`, `/v1/messages`, `/v1beta/models/…`). Its provider catalog, gateway keys, routing groups, usage and subscription sign-ins live in the app's own page and its `/config` volume, not in git: rotating a provider key is an edit in that page, not a commit. _Avoid_: "the gateway" (unqualified — that is the Gateway API object `edge`), "AI gateway"/"LLM proxy" (bifrost's words, retired with it), "the router" (a magpie *routing group* is one thing inside it), and reading it as a second account store — it holds no human identities.
+
+Implementation: `apps/magpie` (ADR-0040, standing where ADR-0037's bifrost did). One published port (3430) serves the page and the gateway's client routes; `native` Gate Class, so it has an Authelia bypass entry and no ext-auth in front of it.
+
+**Page Key**: the bearer credential that is the ONLY gate in front of the **Model Gateway**'s page — `MAGPIE_WEB_KEY`, handed in the link once (`/?k=<key>`) and then kept as a 400-day cookie. Anyone holding it can change the gateway and read every provider key it stores, so it is a credential with the app's whole authority, not a share link; it lives in SOPS so it can be rotated rather than typed again per boot. Distinct from a **Gateway Key** (`sk-magpie-key-…`), which is what a *caller* presents to `/v1`. _Avoid_: "the magpie password" (there is no username), "admin token" (an admin credential belongs to an app that names a person), and treating it as covering `/v1` — it does not; a page key used as an inference credential is refused.
+
+Implementation: `apps/magpie/magpie-secret.sops.yaml`, read as `sops -d … | yq -r .stringData.MAGPIE_WEB_KEY`. Rotation = `sops edit` + the controller's reloader restart, and it signs every browser out.
+
 ## Provisioning
 
 **Terraform State**: The authoritative record of what the PVE VMs and the Talos machine configs are — one S3 object on Cloudflare R2, locked per run, never in git and never a per-machine file. Distinct from a backup: a copy of it is a recovery artifact, the object itself is the truth. _Avoid_: "the tfstate file" (there is no local one — the default workspace maps straight to the remote key), treating a `.backup` sibling as a version, and "state" as a synonym for "the cluster's real state" (LIVE is the cluster; the State is what Terraform *believes*, and Talos reconciles live toward it silently).

@@ -84,21 +84,6 @@ spec:
       edge: machine
       deps:
         - name: edge
-    # Bifrost AI gateway (ADR-0037): one OpenAI-compatible front door replacing the
-    # retired omniroute (ADR-0036). `native` — bifrost owns both auth planes (the
-    # dashboard password for /api, virtual keys for inference with
-    # enforce_auth_on_inference: true), and a browser gate is exactly what the
-    # machine clients on /v1 cannot answer, so `gated` would break every agent.
-    # The accepted consequence: /api is reachable from the internet behind nothing
-    # but that admin password (ADR-0037 records it).
-    # DB: pg-bifrost — config store AND log store, same database, one role.
-    - name: bifrost
-      path: apps/bifrost
-      edge: native
-      deps:
-        - name: infra-database-cluster # pg-bifrost + the bifrost owner role
-        - name: reflector # bifrost-role-password mirror into this namespace
-        - name: edge
     - name: cloudflared
       path: apps/cloudflared
       deps:
@@ -179,6 +164,19 @@ spec:
       deps:
         - name: infra-database-cluster
         - name: reflector
+        - name: edge
+    # magpie (ADR-0040): the model gateway, replacing bifrost (ADR-0037, retired
+    # with it). `native` for the reason bifrost was: its callers present gateway
+    # keys (`sk-magpie-key-…`), not browser sessions, so an ext-auth prompt would
+    # lock out every agent while MAGPIE_WEB_KEY is the page's own gate. The
+    # accepted consequence is the same one ADR-0037 recorded — the page is
+    # reachable from the internet behind nothing but that key.
+    # NO `infra-database-cluster`/`reflector` dep: magpie keeps everything under
+    # /config, so it has no Database CR and no role-password mirror to wait for.
+    - name: magpie
+      path: apps/magpie
+      edge: native
+      deps:
         - name: edge
     - name: moviepilot
       path: apps/moviepilot

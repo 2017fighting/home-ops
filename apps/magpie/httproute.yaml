@@ -1,0 +1,42 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/gateway.networking.k8s.io/httproute_v1.json
+# magpie.example.com — the whole surface on the image's one published port: the
+# page (providers, gateway keys, routing, usage, sign-ins, MCP servers) at `/`,
+# the gateway's client routes (`/v1/…`, `/v1beta/…`, `/mcp/…`) beside it, since
+# `magpie web` hands those on to the gateway it runs (see helmrelease.yaml).
+#
+# The Edge ParentRef is NOT here: the App Registry template's spec.patches owns
+# spec.parentRefs of every HTTPRoute in a registered app's build (CONTEXT.md
+# "Edge ParentRef"), so this file carries hostnames/rules only.
+#
+# Gate Class `native` (registry row): authelia bypasses the hostname and
+# Terraform derives the Cloudflare WAF skip from the same row, because magpie
+# authenticates its own two planes — MAGPIE_WEB_KEY for the page, gateway keys
+# for inference — and any browser prompt in front of them locks out every agent.
+# No filter, no middleware, nothing on the route: one field in the registry IS
+# the whole auth wiring.
+#
+# `timeouts.request: 0s` is load-bearing, inherited from the app this replaces.
+# Envoy's route request timeout defaults to 15s under Envoy Gateway, measured
+# from end-of-downstream-request to the completion of the upstream response —
+# which would cut every token stream an agent opens at 15s. Zero means disabled
+# (Gateway API: a zero request timeout disables it), so `backendRequest` stays
+# unset. Nothing else here holds a response open for minutes by design.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: magpie
+  namespace: magpie
+spec:
+  hostnames:
+    - magpie.example.com
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /
+      backendRefs:
+        - name: magpie # app-template names the sole service <releaseName>
+          port: 3430
+      timeouts:
+        request: 0s
