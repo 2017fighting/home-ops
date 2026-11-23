@@ -2643,16 +2643,16 @@ TF_CLOUDFLARE_VARIABLES = f"{TF_CLOUDFLARE}/variables.tf"
 # an R2 custom domain have no HTTPRoute, hence no App Registry row, hence no
 # derivation that could reach them.
 TF_EXTRA_SETS = {
-    "extra_gated_hosts": "the Access applications (access.tf)",
-    "extra_bypass_hosts": "the zone WAF skip (waf.tf)",
+    "extra_gated_hosts": "the Access applications in access.tf",
+    "extra_bypass_hosts": "the zone WAF skip rule in waf.tf",
 }
 
 # Names Terraform ENFORCES, all of them derived. A hostname literal in one of
 # these expressions is a hand-written member of a derived set.
 TF_DERIVED_SETS = {
     "bypass_hosts": "the route-derived half of the WAF skip",
-    "bypass_host_list": "the zone WAF skip rule (waf.tf)",
-    "gated_hosts": "the Access applications (access.tf)",
+    "bypass_host_list": "the zone WAF skip rule in waf.tf",
+    "gated_hosts": "the Access applications in access.tf",
 }
 
 # The attributes the reconstruction models, each with the tokens that prove it
