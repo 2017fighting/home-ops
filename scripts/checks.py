@@ -51,10 +51,13 @@ EGRESS_POLICY_DIR = "infrastructure/egress-gateway"
 TF_VARIABLES = "terraform/variables.tf"
 
 # The four Gate Classes (CONTEXT.md "Gate Class", ADR-0020), in the order that
-# vocabulary lists them — a finding quotes the tuple, and check 1b validates the row
-# field against it for BOTH ResourceSets. `VALID_EDGE` is the set form the old
-# registry-only value check used; it stays (unused since #331 moved the judgement into
-# the row schema) because it is a name other checks and sibling tickets reach for.
+# vocabulary lists them, and the same four as a set. ONE declaration: check 1b is the
+# only place a row's `edge:` is JUDGED (both ResourceSets, one `value_problems` entry),
+# and `VALID_EDGE` is the membership test the checks that CONSUME the field use —
+# `gate_classes` (4b) to decide what the Authelia side can classify, `cloudflare_sets`
+# (18) to decide which rows Terraform's derivation can place at all. Nothing else
+# re-states the vocabulary; a second copy is how the pivot's `edge: machin` stayed
+# green (#331).
 GATE_CLASSES = ("gated", "sso", "native", "machine")
 VALID_EDGE = set(GATE_CLASSES)
 # Roles that bypass forward-auth without being an app row: the portal itself (a
@@ -413,11 +416,25 @@ def value_problems(schema: RowSchema, field: str, value) -> list[tuple[str, str]
             )
     elif kind == "gate-class":
         if value not in GATE_CLASSES:
+            # ONE finding for one typo, in BOTH ResourceSets, and it carries what the
+            # invalid value DOES as well as what it is: `gated_hosts` is the COMPLEMENT
+            # of Terraform's native/machine filter (terraform/cloudflare/locals.tf,
+            # ADR-0020 §9), so a class outside the four is not inert — the name moves
+            # from the WAF skip to the Access applications, and the client that cannot
+            # answer a browser gate answers 403 `Cf-Mitigated: challenge` instead.
+            # The Cloudflare half of that sentence used to be a second finding (check
+            # 18, #333); it belongs where the judgement is, so one repair is one edit.
             bad(
                 "edge",
                 f"declares edge: {value!r}, which is not a Gate Class — the four are "
-                f"{' | '.join(GATE_CLASSES)} (CONTEXT.md 'Gate Class', ADR-0020), and "
-                f"nothing outside that set classifies the row",
+                f"{' | '.join(GATE_CLASSES)} (CONTEXT.md 'Gate Class', ADR-0020), and nothing "
+                f"outside that set classifies the row — it gates nothing. Terraform derives BOTH "
+                f"Cloudflare surfaces from this one field, and `gated_hosts` is the complement of "
+                f"the native/machine filter, so the row's hostname would land behind an Access "
+                f"application AND lose the zone WAF skip: a client that cannot answer a browser "
+                f"gate (GitHub's webhook POST, `cloudflared access`) then answers 403 "
+                f"`Cf-Mitigated: challenge`, which reads as an outage rather than as a config "
+                f"error",
             )
     elif kind == "timeout":
         if not isinstance(value, str) or not DURATION_RE.match(value):
@@ -3186,6 +3203,15 @@ def egress(snap: Snapshot) -> list[Finding]:
 # puts the geo challenge back in front of a client that cannot answer either.
 # It reads as an outage, not as a config error.
 #
+# WHAT THIS CHECK NO LONGER SAYS, and why. #333 was written before #331's row
+# schema landed, so it validated the pivot's `edge:` itself — a second finding for a
+# typo check 1b already reports, in both ResourceSets, from one `value_problems`
+# entry. That duplication is gone: the vocabulary judgement (and the Cloudflare
+# consequence sentence that belongs with it) is check 1b's, stated once where the
+# type of the field is stated. What is left here is what only this check can do —
+# comparing the two sets Terraform DERIVES with the rows and routes — and a row
+# whose class is out of the four is simply one this derivation declines to place.
+#
 # THE DECISION: this check READS the Terraform root; it does not execute it.
 # `terraform plan`/`validate` would be the real answer and cannot be this one —
 # the root needs `CLOUDFLARE_API_TOKEN` (terraform/cloudflare/secrets.sops.yaml,
@@ -3202,11 +3228,6 @@ def egress(snap: Snapshot) -> list[Finding]:
 # derivation that no longer exists.
 #
 # WHAT IS COMPARED, and what each direction means:
-#   * a Gate Class outside the four (VALID_EDGE) on an INFRA PIVOT row — the
-#     probed hole. App Registry rows are validated by check 1; nothing read the
-#     pivot's `edge:` at all. (#331 makes it one row schema for both
-#     ResourceSets; when that lands this rule keeps only the Cloudflare half of
-#     the message — what the invalid value DOES to both surfaces.)
 #   * per hostname, what Terraform would enforce (`gated`? `skip`?) against what
 #     the rows say should be enforced. Both directions of both surfaces:
 #       gated forward   an Access application in front of a name no row
@@ -3583,57 +3604,40 @@ def cloudflare_sets(snap: Snapshot) -> list[Finding]:
     def row_of(owner: str) -> dict | None:
         return reg.get(owner) or pivot.get(owner)
 
-    # The probed hole (#333): the Infra Pivot's `edge:` is read by Terraform and
-    # validated by nothing. Check 1 owns App Registry rows, so this rule is the
-    # pivot's — and it states the Cloudflare consequence, because `gated_hosts`
-    # being the COMPLEMENT of the native/machine filter is what turns a
-    # misspelling into an outage rather than a no-op.
+    # A row whose class is out of the vocabulary is NOT reported here: check 1b's row
+    # schema owns that judgement for BOTH ResourceSets, from one `value_problems`
+    # entry, and its message carries the Cloudflare consequence this check used to
+    # state in a second finding. One typo, one finding — a reader who saw both would
+    # read two repairs into one. All this check does with such a row is decline to
+    # derive anything from it (`if cls not in VALID_EDGE: continue`, below), because
+    # a class outside Terraform's filters classifies nothing on either side.
+    #
+    # An ABSENT class is still this check's, in one narrow case: a PIVOT row that owns
+    # a route. Absence is legal on a row with no route (`infrastructure/edge` says so
+    # in a comment — its only route is a scratch one, and a class there would gate a
+    # name the staged window exists to measure), check 4b asks the question of App
+    # Registry rows only, and 1b requires only the fields its template reads (`edge`
+    # is read outside both templates). Terraform's `gate_class` is `try(row.edge, "")`
+    # for BOTH registries, so an unclassed route-bearing pivot row lands on the ACCESS
+    # side of the complement filter — the same outage the typo above causes, arrived at
+    # by leaving the field out rather than by misspelling it.
     for owner in sorted(pivot):
-        row = pivot[owner]
-        cls = row.get("edge")
-        if cls in VALID_EDGE:
+        if pivot[owner].get("edge") is not None:
             continue
-        hosts = hosts_by_owner.get(owner) or set()
-        if cls is None:
-            # An ABSENT field is legal on a row with no route (infrastructure/edge
-            # says so in a comment: its only route is the scratch one, and a
-            # class there would gate a name the staged window exists to measure).
-            # The class is required only where a derivation can read it — and
-            # then its absence is check 4b's finding for an app row; for a pivot
-            # row nothing else reports it, so it is reported here.
-            if not hosts:
-                continue
-            what = "declares no `edge:` Gate Class"
-        else:
-            what = (
-                f"carries `edge: {cls}`, which is not one of {sorted(VALID_EDGE)} "
-                f"(CONTEXT.md \"Gate Class\")"
-            )
-            if not hosts:
-                # Out of vocabulary is a finding with or without a route: the
-                # value is a typo the moment it is written, and the first route
-                # the row gains turns it into the outage described below.
-                out.append(
-                    _find(
-                        "edge",
-                        f"Infra Pivot row {owner} {what} — nothing derives from the field "
-                        f"today (the row has no HTTPRoute), so this is a config error waiting "
-                        f"for the first route rather than an outage (#333)",
-                    )
-                )
-                continue
-        named = ", ".join(sorted(hosts))
+        named = ", ".join(sorted(hosts_by_owner.get(owner) or ()))
+        if not named:
+            continue
         out.append(
             _find(
                 "edge",
-                f"Infra Pivot row {owner} {what} — Terraform derives BOTH Cloudflare surfaces "
-                f"from that one field, and `gated_hosts` is the complement of the native/machine "
-                f"filter, so {named} would land behind an Access application AND lose the zone "
-                f"WAF skip: a client that cannot answer a browser gate (GitHub's webhook POST, "
-                f"`cloudflared access`) then answers 403 `Cf-Mitigated: challenge`, which reads as "
-                f"an outage rather than as a config error (#333)",
+                f"Infra Pivot row {owner} declares no `edge:` Gate Class, and it owns {named} — "
+                f"Terraform reads both registries' rows into `gate_class` with an empty default, "
+                f"and `gated_hosts` is the complement of the native/machine filter, so the name "
+                f"sits behind an Access application it never asked for and loses the zone WAF "
+                f"skip",
             )
         )
+
 
     # -- what Terraform will enforce, against what the rows say -------------
     # Both sides take the hand-written exception sets in, because they are

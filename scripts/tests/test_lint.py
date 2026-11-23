@@ -1937,26 +1937,36 @@ class CloudflareEdgeTest(FixtureTree):
         """The control, and the negative half of every case below."""
         self.assertEqual(self.messages(), [])
 
-    def test_a_pivot_row_gate_class_outside_the_vocabulary(self):
-        """The probe from the ticket: `edge: machin` on an Infra Pivot row.
+    def test_a_route_bearing_pivot_row_with_no_gate_class(self):
+        """Absence, which is nobody else's question — as distinct from a typo.
 
-        `registry` validates `edge` on App Registry rows only and the pivot's
-        row is not one, so before this check the misspelling was silent. In
-        Terraform it is not inert — `gated_hosts` is a COMPLEMENT of the
-        native/machine filter, so the name loses the WAF skip and gains an
-        Access application: GitHub's webhook POST then answers `Cf-Mitigated:
-        challenge`. Two findings, and both are needed: the row classifies
-        nothing, and the hostname's consequence on the Cloudflare side.
+        An out-of-vocabulary `edge:` is check 1b's finding, in one place, for both
+        ResourceSets (`RowSchemaTest.test_a_pivot_row_with_a_misspelled_gate_class`);
+        re-asserting it here would be the second finding for one typo this check was
+        written to avoid. A MISSING class is a different mistake and nothing else
+        reports it: check 4b asks an App Registry row for the field, 1b requires only
+        what a template reads, and a class-less row drops out of BOTH Cloudflare
+        surfaces — Terraform reads the rows into `gate_class` with an empty default,
+        so the name lands on the ACCESS side of the complement filter.
         """
         self.patch(
             "clusters/home/infra-pivot.yaml",
             "      edge: machine\n",
-            "      edge: machin\n",
+            "",
         )
         self.assert_only("edge")
-        message = self.messages()[0]
-        self.assertIn("Infra Pivot row flux-webhook", message)
-        self.assertIn("flux-webhook.example.com", message)
+        self.assertIn("flux-webhook", self.messages()[0])
+        self.assertIn("declares no `edge:` Gate Class", self.messages()[0])
+        self.assertIn("flux-webhook.example.com", self.messages()[0])
+
+    def test_a_pivot_row_with_no_gate_class_and_no_route_is_green(self):
+        """The negative half: `infrastructure/edge` is such a row, in the spine.
+
+        The staged window that measures the edge serves one scratch route, so a class
+        there would gate a name nothing is meant to see — the row's own comment says
+        so, and this is the case that keeps the rule above from accusing it.
+        """
+        self.assertEqual(self.messages(), [])
 
     def test_a_hostname_terraform_gates_that_the_rows_do_not(self):
         """A hand-written name inside `gated_hosts` — the shape this check forbids.
