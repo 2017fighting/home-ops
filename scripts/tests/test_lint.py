@@ -2488,18 +2488,49 @@ class GitScopeTest(unittest.TestCase):
         self.assertIn(f"{rel}: spec.storageClassName", self.copy_verdict()[0])
 
     def test_the_parity_diff_against_the_pre_change_reader_is_empty(self):
-        """The real tree, judged by both readers: identical output, finding for finding.
+        """The commit, judged by both readers: identical output, finding for finding.
 
         The decision is allowed to be "same verdicts" — this ticket's point is that the
         two readers DISAGREED on debris, not that they disagreed on a clean commit. So
         the parity claim is stated the only way it can be falsified: run the pre-change
-        reader (a frozen copy of its body, above) and the new one over this checkout
-        and diff the reports. Debris included: this checkout's own scratch copies, if
-        the developer left any, are part of what is being compared.
+        reader (a frozen copy of its body, above) and the new one over the SAME tree and
+        diff the reports.
+
+        That tree is a COPY of the commit (this case's own `self.root`, copied from the
+        checkout `setUpClass` made), never the developer's `REPO`. The old reader walks
+        the working tree, so a single untracked stray in the real checkout moved exactly
+        one side of this comparison and turned the suite red — the debris the decision
+        says must not matter, failing the gate that decision belongs to. A clean copy is
+        the tree both readers can be expected to agree on; the case below proves the
+        stray no longer reaches here.
         """
-        self.assertEqual(find_lines(lintrepo.snapshot(REPO)), find_lines(pre_change_snapshot(REPO)))
-        # Not vacuous: the same verdict is the green one this repository is at.
-        self.assertEqual(verdict(REPO), [])
+        self.assertEqual(find_lines(lintrepo.snapshot(self.root)), find_lines(pre_change_snapshot(self.root)))
+        # Not vacuous: the same verdict is the green one this commit is at.
+        self.assertEqual(verdict(self.root), [])
+
+    def test_an_untracked_stray_cannot_redden_the_parity_case(self):
+        """A5: debris moves ONE of the two readers, so the comparison may never see it.
+
+        `touch apps/jellyfin/leftover.yaml` used to leave the gate GREEN (the commit does
+        not have it) and the suite RED (the comparison ran over the live worktree, and
+        the pre-change reader walks the tree) — `bash scripts/validate.sh` failing on a
+        file no check is responsible for. Both halves are asserted: the new reader's
+        verdict is unchanged by the stray, the old reader's IS moved by it (so the case
+        is not vacuous), and a fresh copy of the commit — what the parity case above
+        runs on — compares empty either way.
+        """
+        rel = "apps/jellyfin/leftover.yaml"
+        write(self.root, rel, SCRATCH_MANIFEST)
+        self.assertEqual(lint.run(self.root), self.clean, "an untracked manifest changed the verdict")
+        self.assertIn(
+            rel,
+            [p.relative_to(self.root).as_posix() for p in pre_change_snapshot(self.root).docs],
+            "the pre-change reader walks the tree, so the stray IS what used to redden the diff",
+        )
+        fresh = pathlib.Path(self.tmp.name) / "parity-copy"
+        shutil.copytree(self.template, fresh, symlinks=True)
+        self.assertEqual(find_lines(lintrepo.snapshot(fresh)), find_lines(pre_change_snapshot(fresh)))
+        self.assertEqual(verdict(fresh), [])
 
 
 class CliContractTest(unittest.TestCase):
