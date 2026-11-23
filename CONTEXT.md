@@ -103,13 +103,29 @@ Implementation: the `RegistryAuthConfig` documents in `terraform/control-plane.y
 
 ## GitOps registration
 
-**App Registry**: The single list of registered apps — one row of facts per app (name, path, deps, optional `extraNsLabels` for privileged namespaces) — from which every app's Namespace and Kustomization are rendered through one shared reconciliation template, in that order (`spec.steps`: namespace → app — the namespace must exist before the app's build applies into it, which is why a first deploy needs no manual unblock). The registration interface for `apps/*`: adding an app means adding a row. _Avoid_: "app list," "kustomization index"; and calling `main.yaml` the app registry — the infra pivot lives in `clusters/home/infra-pivot.yaml` (CONTEXT.md "Infra Pivot"), untouched by app adds.
+**App Registry**: The single list of registered apps — one row of facts per app (name, path, edge, deps, optional `extraNsLabels` for privileged namespaces; the field set is the **Row Schema**) — from which every app's Namespace and Kustomization are rendered through one shared reconciliation template, in that order (`spec.steps`: namespace → app — the namespace must exist before the app's build applies into it, which is why a first deploy needs no manual unblock). The registration interface for `apps/*`: adding an app means adding a row. _Avoid_: "app list," "kustomization index"; and calling `main.yaml` the app registry — the infra pivot lives in `clusters/home/infra-pivot.yaml` (CONTEXT.md "Infra Pivot"), untouched by app adds.
 
 Implementation: `clusters/home/app-registry.yaml` — a flux-operator ResourceSet whose `inputs` are the rows; decryption is configured unconditionally in the template (a no-op for apps with no SOPS files).
 
 **Infra Pivot**: The infrastructure reconciliation chain — the App Registry's infra-side twin. One input row per infra Kustomization (name, path, deps, plus only the true variance: source / timeout / wait), rendered through one shared template that owns the constants — interval, retryInterval, timeout default, prune, wait default, and SOPS decryption rendered unconditionally. _Avoid_: "main.yaml" (the retired hand-written block list); mixing apps into the pivot (apps register in the App Registry, never here).
 
 Implementation: `clusters/home/infra-pivot.yaml` — a flux-operator ResourceSet (registry twin). Rendered Kustomizations carry BOTH prune-disabled markers (`kustomize.toolkit.fluxcd.io/prune` for kustomize-controller, `fluxcd.controlplane.io/prune` for the operator's own GC); row removal = `flux delete kustomization <name> -n flux-system` FIRST (the KS deletion finalizer prunes that component's objects deliberately — too destructive for row-driven GC), then drop the row.
+
+**Row Schema**: The typed registration interface of ONE ResourceSet — the keys a row may
+carry, their types, and their defaults — stated as data and compared against the template
+that renders the row, so the two cannot drift. The two registration ResourceSets share one
+field vocabulary (`name`, `path`, `edge`, `deps`, `extraNsLabels`, `source`, `timeout`,
+`wait`) and differ only in which fields their own template reads: a field the template
+ignores is a finding, not a silent no-op, and a bad value fails wherever the row lives.
+Requiredness is derived rather than declared — a field the template reads with no `dig`
+default is one the operator's `missingkey=error` render cannot do without. _Avoid_: "row
+type" / "config schema" (a row is a registration, not a config entry — the template, not
+the row, owns the constants), and validating rows per ResourceSet in separate code (the
+one place a field WAS validated for App Registry rows only is how the pivot's `edge`
+could be misspelled with the gate green, #331).
+
+Implementation: `ROW_FIELDS` + `SCHEMAS` in `scripts/checks.py` (lint check 1b), compared
+against each ResourceSet's own `spec.steps` / `spec.resources`.
 
 **Version Signal**: The thing that tells a reader — or a bot — that a pinned version has fallen behind upstream. Every pin in this repo is one of two shapes, and neither carries its signal by nature: a **chart pin** (`ref.tag` on an `OCIRepository`, or `chart.spec.version` on a `HelmRelease`) or an **image pin** (a tag or digest in a HelmRelease's values, a vendored manifest, a Kustomization `images:` override). A pin is **watched** only if some updater reads the file it lives in; unwatched, it does not merely age — it ages *silently*, because nothing fails and the dashboard has no empty row to notice. _Avoid_: "auto-update" (an updater proposes a PR; a human merges), and "Renovate-covered" as a synonym for "pinned" — coverage is per manager and per file pattern, and is checked against the dashboard's *Detected Dependencies*, never inferred from the manifest being declared.
 
