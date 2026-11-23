@@ -17,6 +17,15 @@ the numbers are the ones CONTEXT.md, four manifests and several ADRs cite
 (`scripts/lint.py check 13`). Check 15 retired with its subject (#228,
 ADR-0026) and the number is deliberately not reused — docs reference it.
 
+WHAT THEY JUDGE. The COMMIT: the file set is `git ls-files` intersected with
+the scope patterns the reader owns, so a manifest that is not committed is
+invisible until `git add` and an ignored path cannot reach the gate at all —
+which is what makes a local pass mean the same thing as a CI pass (#330). The
+decision, its rejected alternative and its consequences are stated once, in
+`scripts/lintrepo.py` under "WHAT THIS GATE JUDGES"; the reader's own cases are
+`SnapshotContractTest`, `ScopeMatcherTest` and `GitScopeTest` in
+`scripts/tests/test_lint.py`.
+
 Exit codes, the contract every caller of this script answers in:
 
   0   repo consistent — one OK line on stdout
@@ -31,8 +40,9 @@ scripts/lint.py` (validate.sh does) provisions and caches it — no pip install.
 
 The depth is at the module interface, not in this file: `snapshot()`, `ORDER`
 and `report()` are each plain, so a test reaches the same seam a caller does —
-`scripts/tests/test_lint.py` asserts one check at a time over a fixture tree,
-and pins the real repository's OK line.
+`scripts/tests/test_lint.py` asserts one check at a time over a fixture tree and
+commit, pins the file-set decision in both directions, and pins the real
+repository's OK line.
 """
 
 import pathlib
