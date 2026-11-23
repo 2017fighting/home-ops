@@ -361,6 +361,10 @@ Add ONE input row to `spec.inputs` in `clusters/home/app-registry.yaml` (alphabe
 ```bash
 uv run --script scripts/lint.py                      # the authority for every rule below:
                                                     # namespace:/components/deps/service-name
+bash scripts/validate.sh                             # the whole offline surface; ALSO the one
+                                                    # thing a new app changes: the golden line in
+                                                    # scripts/tests/fixtures/lint/main.stdout carries
+                                                    # the app count — bump it in this commit
 oxfmt --check apps/<app>                             # repo formatter; --write to fix
 mise run render apps/<app> >/dev/null                # must render cleanly (plain dir)
 flux build kustomization <app> --path apps/<app>     # if flux CLI available

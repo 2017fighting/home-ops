@@ -305,7 +305,18 @@ if ! uv run --quiet --script scripts/render-namespace-check.py "$RDIR"; then
     fails=$((fails + 1))
 fi
 
-uv run --script scripts/lint.py
+# The lint's own contract suite, BEFORE the lint itself: a regression in a check
+# module is then reported as a test failure rather than as seventeen findings on
+# the real tree. It asserts one numbered check at a time over a minimal fixture
+# tree (scripts/tests/fixtures/lint holds the golden OK line), plus the two
+# shapes the CLI can produce — the red report and a cannot-run exit 2.
+if ! uv run --quiet --script scripts/tests/test_lint.py; then
+    fails=$((fails + 1))
+fi
+
+if ! uv run --script scripts/lint.py; then
+    fails=$((fails + 1))
+fi
 
 # ---------------------------------------------------------------------------
 # Shell lint (shellcheck, whole tree)

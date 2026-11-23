@@ -1,0 +1,2511 @@
+#!/usr/bin/env python3
+"""The lint's checks: every numbered invariant, each a function of a Snapshot.
+
+A check takes a `Snapshot`, returns findings, and does nothing else. It opens no
+file, runs no command, and reads no state that an earlier check happened to
+leave behind: every fact it argues about is either in the snapshot or derived by
+one of the named helpers at the top. That is the depth this module has — the
+interface is "snapshot in, findings out", and behind it sit the numbered
+invariants whose rationale fills the comments below.
+
+The numbering is the one this repository cites. CONTEXT.md, five manifests and
+several ADRs name `scripts/lint.py check 13`, `check 4b`, `check 10` by number,
+so the numbers are kept — including the hole at 15, which retired with its
+subject in #228 (ADR-0026) and is deliberately not reused. `scripts/lint.py`
+still holds the ordered list, so what runs when is visible from the entry point.
+"""
+
+from __future__ import annotations
+
+import os
+import pathlib
+import re
+
+import yaml
+
+from lintrepo import CannotRun
+from lintrepo import Finding
+from lintrepo import Snapshot
+
+
+def _find(check: str, msg: str) -> Finding:
+    return Finding(check, msg)
+
+
+# ---------------------------------------------------------------- shared facts
+# The derivations several checks need, defined ONCE here rather than as
+# module globals each section re-reads. Each is a plain function of the
+# snapshot, so a fixture states one row and every consumer agrees.
+
+REGISTRY = "clusters/home/app-registry.yaml"
+SUBSTRATE = "clusters/home/hardlink-substrate.yaml"
+PIVOT = "clusters/home/infra-pivot.yaml"
+POOL = "infrastructure/cilium/ippool.yaml"
+AUTHELIA = "apps/authelia/configmap.yaml"
+EDGE = "infrastructure/edge"
+CNPG_DIR = "infrastructure/database/cnpg-cluster"
+EGRESS_POLICY_DIR = "infrastructure/egress-gateway"
+TF_VARIABLES = "terraform/variables.tf"
+
+VALID_EDGE = {"gated", "sso", "native", "machine"}
+# Roles that bypass forward-auth without being an app row: the portal itself (a
+# forward-auth in front of the page that issues forward-auth sessions is a
+# redirect loop) and the routes that are not App Registry rows at all.
+NON_APP_BYPASS = {"authelia.example.com", "flux-webhook.example.com", "grafana.example.com"}
+
+
+def rows(snap: Snapshot) -> dict[str, dict]:
+    """The App Registry's input rows, keyed by name."""
+    doc = snap.first_doc(snap.abs(REGISTRY))
+    return {r["name"]: r for r in (doc.get("spec", {}).get("inputs") or [])}
+
+
+def substrate_rows(snap: Snapshot) -> set[str]:
+    doc = snap.first_doc(snap.abs(SUBSTRATE))
+    return {r["name"] for r in (doc.get("spec", {}).get("inputs") or [])}
+
+
+def pivot_rows(snap: Snapshot) -> list[dict]:
+    return snap.first_doc(snap.abs(PIVOT)).get("spec", {}).get("inputs") or []
+
+
+def deps_of(snap: Snapshot, name: str) -> set[str]:
+    return {d["name"] for d in rows(snap).get(name, {}).get("deps", [])}
+
+
+def helmreleases(snap: Snapshot, app: str) -> list[pathlib.Path]:
+    """The app's HelmRelease files, as the reader saw them."""
+    return snap.files_under(f"apps/{app}", "helmrelease.yaml")
+
+
+def helmrelease_text(snap: Snapshot, app: str) -> str:
+    return "".join(snap.read_text(f) for f in helmreleases(snap, app))
+
+
+def route_files(snap: Snapshot) -> list[pathlib.Path]:
+    return sorted(
+        p
+        for p in snap.text
+        if p.name == "httproute.yaml"
+        and p.parent.parent.name in ("apps", "infrastructure")
+    )
+
+
+def route_hosts(snap: Snapshot) -> dict[str, set[str]]:
+    """Hostnames each owner's route(s) serve — one derivation, four consumers."""
+    hosts: dict[str, set[str]] = {}
+    for path in route_files(snap):
+        doc = snap.first_doc(path)
+        spec = doc.get("spec") or {}
+        hosts.setdefault(path.parent.name, set()).update(spec.get("hostnames") or [])
+    return hosts
+
+
+# ---------------------------------------------------------------- 1. registry
+# `no-proxy` was removed with the taint and node pin it described (#199; the egress
+# mechanism it existed for is a pod label now — ADR-0025). A row naming it again is a
+# typo or a design reversal, and either way it must fail here rather than render a
+# ConfigMap with empty values.
+def registry(snap: Snapshot) -> list[Finding]:
+    out: list[Finding] = []
+    reg = rows(snap)
+    apps = set(snap.apps)
+    for name, row in reg.items():
+        if row.get("path") != f"apps/{name}":
+            out.append(
+                _find("registry", f"row {name}: path {row.get('path')!r} != 'apps/{name}'")
+            )
+        if "profile" in row:
+            out.append(
+                _find(
+                    "profile",
+                    f"registry row {name}: `profile` is retired (#217, with the whole Workload "
+                    f"Profile vocabulary) — scheduling is expressed by resource limits alone "
+                    f"(nvidia.com/gpu is the GPU pin); remove the field",
+                )
+            )
+        # `edge` is required only where a route exists (checked in 4b), so a
+        # route-less app (hath, autosubs…) may omit it — but never misspell it.
+        if "edge" in row and row["edge"] not in VALID_EDGE:
+            out.append(
+                _find(
+                    "edge",
+                    f"registry row {name}: edge must be one of {sorted(VALID_EDGE)}, "
+                    f"got {row['edge']!r}",
+                )
+            )
+    for name in sorted(apps - set(reg)):
+        out.append(_find("registry", f"apps/{name} exists but has no App Registry row"))
+    for name in sorted(set(reg) - apps):
+        out.append(
+            _find("registry", f"App Registry row {name} points at missing apps/{name}")
+        )
+    return out
+
+
+# ------------------------------------------------------- 2. hardlink substrate
+def substrate(snap: Snapshot) -> list[Finding]:
+    out: list[Finding] = []
+    member = substrate_rows(snap)
+    apps = set(snap.apps)
+    for name in sorted(member - apps):
+        out.append(_find("substrate", f"row {name} points at missing apps/{name}"))
+    for name in apps:
+        claims_media = re.search(r"claimName:\s*media\b", helmrelease_text(snap, name))
+        if claims_media and name not in member:
+            out.append(
+                _find("substrate", f"apps/{name} mounts PVC 'media' but has no substrate row")
+            )
+        if name in member and not claims_media:
+            out.append(
+                _find("substrate", f"apps/{name} has a substrate row but mounts no PVC 'media'")
+            )
+    return out
+
+
+# ------------------------------------------------------------- 3. DB sets
+# An ops database, not an app's (#310): pg-ops.yaml declares the `ops` database
+# so pg_stat_statements has a home that belongs to no app's lifecycle. It has no
+# role-password Secret, no registry row and no managed role — all three
+# invariants below are about APPS, and this row would otherwise demand that an
+# app called "ops" exist. Excluded here, at the one place every check below
+# derives its app-database set from. (It is not pg-postgres because cnpg's
+# webhook reserves the database name `postgres`.)
+SYSTEM_DB_STEMS = {"ops"}
+INFRA_DB_APPS = {"grafana"}  # pg- consumers that are infra, not App Registry apps
+# Documented naming exceptions (CONTEXT.md Role-Password Mirror: role != ns is fine)
+DB_STEM_OVERRIDES: dict[str, str] = {"hapi-hub": "hapi"}
+
+
+def db_stem(app_name: str) -> str:
+    return DB_STEM_OVERRIDES.get(app_name, app_name)
+
+
+def pg_apps(snap: Snapshot) -> set[str]:
+    """The app-database set: names of the pg-* files under the cnpg directory."""
+    return {
+        m.group(1)
+        for p in snap.files_under(CNPG_DIR, ".yaml")
+        for m in [re.match(r"pg-(.+)\.yaml$", p.name)]
+        if m
+    } - SYSTEM_DB_STEMS
+
+
+def role_password_apps(snap: Snapshot) -> set[str]:
+    return {
+        m.group(1)
+        for p in snap.files_under(CNPG_DIR, ".sops.yaml")
+        for m in [re.match(r"role-password-(.+)\.sops\.yaml$", p.name)]
+        if m
+    }
+
+
+def db_sets(snap: Snapshot) -> list[Finding]:
+    out: list[Finding] = []
+    pg = pg_apps(snap)
+    rp = role_password_apps(snap)
+    if pg != rp:
+        out.append(
+            _find(
+                "db",
+                f"pg-* set != role-password-* set: only-pg={sorted(pg - rp)} "
+                f"only-rp={sorted(rp - pg)}",
+            )
+        )
+
+    expected = {db_stem(n) for n in rows(snap) if "infra-database-cluster" in deps_of(snap, n)}
+    if pg != (expected | INFRA_DB_APPS):
+        out.append(
+            _find(
+                "db",
+                f"pg-* set != registry DB apps: only-pg={sorted(pg - expected - INFRA_DB_APPS)} "
+                f"only-dep={sorted(expected - pg)}",
+            )
+        )
+    for name in sorted(pg - INFRA_DB_APPS - set(DB_STEM_OVERRIDES.values())):
+        d = deps_of(snap, name)
+        if "infra-database-cluster" not in d:
+            out.append(
+                _find(
+                    "db",
+                    f"pg-{name}.yaml exists but registry row lacks dep infra-database-cluster",
+                )
+            )
+        if "reflector" not in d:
+            out.append(_find("db", f"pg-{name}.yaml exists but registry row lacks dep reflector"))
+
+    # The Cluster's managed roles are the third leg of the same fact, and the ONLY
+    # one no other check can see. A Database CR names an `owner` role that cnpg will
+    # NOT create — the role must pre-exist from `spec.managed.roles` in the Cluster,
+    # or the CR fails in-cluster with `role "<app>" does not exist`. That is not
+    # hypothetical: it broke multica's first deploy (commit 2f86a0d). Nothing
+    # asserted it, so a missing role passed render + kubeconform + this lint and
+    # surfaced only in the cluster.
+    #
+    # Compared on the DB side (role name <-> pg-<stem>.yaml) rather than against app
+    # namespaces, deliberately: role name and namespace are allowed to differ
+    # (CONTEXT.md Role-Password Mirror documents the override pattern — hapi-hub's
+    # namespace holds role `hapi`), so the invariant must not assume they match.
+    cluster_doc = snap.first_doc(snap.abs(f"{CNPG_DIR}/cluster.yaml"))
+    role_list = (cluster_doc.get("spec", {}).get("managed", {}) or {}).get("roles", [])
+    # A malformed role entry must fail the lint, not traceback: this file's contract is
+    # exit 2 for unreadable input and exit 1 with a named violation for a broken
+    # invariant, never a KeyError. Both shapes below were reachable — a role with no
+    # `name` raised KeyError, and `passwordSecret: <string>` (the scalar form, which
+    # YAML accepts) raised AttributeError on `.get`.
+    malformed = [
+        r
+        for r in role_list
+        if not isinstance(r, dict)
+        or not isinstance(r.get("name"), str)
+        or not isinstance(r.get("passwordSecret"), dict)
+        or not isinstance(r["passwordSecret"].get("name"), str)
+    ]
+    if malformed:
+        out.append(
+            _find(
+                "db",
+                "Cluster spec.managed.roles entry malformed (each needs name + "
+                f"passwordSecret.name as strings): "
+                f"{[r.get('name') if isinstance(r, dict) else r for r in malformed]}",
+            )
+        )
+        return out
+
+    # Only reached when every entry has the shape the checks below walk, so a
+    # malformed file reports ONE violation instead of cascading into a misleading
+    # 'only-pg=<all of them>' on top of it.
+    if len(role_list) != len({r["name"] for r in role_list}):
+        dupes = sorted(
+            n for n in {r["name"] for r in role_list} if [r["name"] for r in role_list].count(n) > 1
+        )
+        out.append(_find("db", f"Cluster spec.managed.roles has duplicate role name(s): {dupes}"))
+    role_specs = {r["name"]: r["passwordSecret"]["name"] for r in role_list}
+    managed_roles = set(role_specs)
+    if managed_roles != pg:
+        out.append(
+            _find(
+                "db",
+                "Cluster spec.managed.roles != pg-* set: "
+                f"only-role={sorted(managed_roles - pg)} only-pg={sorted(pg - managed_roles)}",
+            )
+        )
+    # Each role must point at its OWN password Secret, and that Secret must be one
+    # the cluster actually ships. A typo here is invisible at render time and
+    # surfaces as a failed role sync.
+    for role in sorted(managed_roles):
+        declared = role_specs[role]
+        if declared != f"{role}-role-password":
+            out.append(
+                _find(
+                    "db",
+                    f"Cluster role {role!r} declares passwordSecret {declared!r}, "
+                    f"expected {role + '-role-password'!r}",
+                )
+            )
+        elif role not in rp:
+            out.append(
+                _find(
+                    "db",
+                    f"Cluster role {role!r} declares Secret {declared!r} but no "
+                    f"role-password-{role}.sops.yaml exists to create it",
+                )
+            )
+    return out
+
+
+# ------------------------------------------------------------ 4. infra pivot
+def pivot(snap: Snapshot) -> list[Finding]:
+    out: list[Finding] = []
+    pr = pivot_rows(snap)
+    names = {r["name"] for r in pr}
+    if len(names) != len(pr):
+        out.append(_find("pivot", "duplicate infra-pivot row names"))
+    for row in pr:
+        for dep in row.get("deps", []):
+            if dep["name"] not in names:
+                out.append(
+                    _find(
+                        "pivot",
+                        f"infra-pivot row {row['name']}: dep {dep['name']!r} is not an "
+                        f"infra-pivot row",
+                    )
+                )
+        if not row.get("source") and not snap.is_dir(row["path"]):
+            out.append(
+                _find(
+                    "pivot",
+                    f"infra-pivot row {row['name']}: path {row['path']!r} does not exist "
+                    f"(external-source rows exempt)",
+                )
+            )
+
+    # every registry dep must resolve to an infra-pivot row or a registered app
+    known_targets = names | set(rows(snap))
+    for name in rows(snap):
+        for dep in rows(snap)[name].get("deps", []):
+            if dep["name"] not in known_targets:
+                out.append(
+                    _find(
+                        "deps",
+                        f"registry row {name}: dep {dep['name']!r} is neither an "
+                        f"infra-pivot row nor a registered app",
+                    )
+                )
+    return out
+
+
+# ------------------------------------------- 5-9. per-app kustomization rules
+#
+# There is no app kustomization.yaml any more (2026-10-12, #72): the file held
+# only boilerplate plus a list of the directory's own files, so it was deleted
+# and Flux's directory autodetection supplies the equivalent. The two facts it
+# used to carry are asserted differently now — see the component and namespace
+# checks, which read the DIRECTORY rather than a manifest.
+#
+# The edge identity is applied by the App Registry template's spec.patches, so no
+# app may carry the component or hand-write parentRefs (the template patch owns
+# spec.parentRefs wholesale — a hand-written list is a silent overwrite, not an
+# override). Both are asserted on the documents that DO exist in the dir.
+def app_rules(snap: Snapshot) -> list[Finding]:
+    out: list[Finding] = []
+    for name in snap.apps:
+        route = snap.abs(f"apps/{name}/httproute.yaml")
+        if route in snap.docs and (snap.first_doc(route).get("spec") or {}).get("parentRefs"):
+            out.append(
+                _find(
+                    "edge",
+                    f"apps/{name}: httproute.yaml hand-writes parentRefs — the app-registry "
+                    f"template's HTTPRoute patch owns spec.parentRefs (it replaces the list "
+                    f"wholesale, so these would be silently overwritten). There is no per-app "
+                    f"edge override any more",
+                )
+            )
+        for f in helmreleases(snap, name):
+            base = f.name
+            hr = snap.first_doc(f)
+            chart = hr.get("spec", {}).get("chart")
+            chart_ref = hr.get("spec", {}).get("chartRef")
+            if (
+                chart
+                or not chart_ref
+                or chart_ref.get("kind") != "OCIRepository"
+                or chart_ref.get("name") != "app-template"
+            ):
+                out.append(
+                    _find(
+                        "chart",
+                        f"apps/{name}/{base}: chart source must be chartRef -> OCIRepository "
+                        f"'app-template' (fleet uniformity)",
+                    )
+                )
+            dpo = hr.get("spec", {}).get("values", {}).get("defaultPodOptions") or {}
+            for key in ("nodeSelector", "affinity", "tolerations"):
+                if key in dpo:
+                    out.append(
+                        _find(
+                            "scheduling",
+                            f"apps/{name}/{base}: hand-rolled defaultPodOptions.{key} — the "
+                            f"workload-profile component owns scheduling",
+                        )
+                    )
+
+    # The template patch is now the ONLY source of the edge identity, and it is applied
+    # cluster-side — so unlike the component it replaced, it does NOT flow through the
+    # offline kustomize render (kustomize build apps/<app> no longer injects parentRefs).
+    # Assert its CONTENT here, or a typo in the template (wrong listener, wrong
+    # namespace) would reach the cluster with nothing having checked it.
+    reg_template = snap.first_doc(snap.abs(REGISTRY))
+    app_step = next(
+        (
+            st
+            for st in ((reg_template.get("spec") or {}).get("steps") or [])
+            if isinstance(st, dict) and st.get("name") == "app"
+        ),
+        None,
+    )
+    edge_patches = [
+        pt
+        for res in ((app_step or {}).get("resources") or [])
+        if isinstance(res, dict) and res.get("kind") == "Kustomization"
+        for pt in (res.get("spec", {}).get("patches") or [])
+        if isinstance(pt, dict) and (pt.get("target") or {}).get("kind") == "HTTPRoute"
+    ]
+    if not edge_patches:
+        out.append(
+            _find(
+                "edge",
+                "clusters/home/app-registry.yaml: the app step's Kustomization has no "
+                "HTTPRoute patch — the edge identity is applied from there now (no app "
+                "carries an edge-parentref component), so without it every route reaches "
+                "the cluster with NO parentRefs and never attaches",
+            )
+        )
+    for pt in edge_patches:
+        body = pt.get("patch")
+        if not isinstance(body, str):
+            out.append(
+                _find("edge", "clusters/home/app-registry.yaml: the HTTPRoute patch body is not a string")
+            )
+            continue
+        try:
+            doc = yaml.safe_load(body)
+        except Exception as err:
+            out.append(
+                _find(
+                    "edge",
+                    f"clusters/home/app-registry.yaml: the HTTPRoute patch body does not parse: {err}",
+                )
+            )
+            continue
+        pr = ((doc or {}).get("spec") or {}).get("parentRefs")
+        want = [{"name": "edge", "namespace": "networking", "sectionName": "websecure"}]
+        if pr != want:
+            out.append(
+                _find(
+                    "edge",
+                    f"clusters/home/app-registry.yaml: the HTTPRoute patch parentRefs is {pr!r}, "
+                    f"expected {want!r} — this is the single source of the edge identity for "
+                    f"every app route (CONTEXT.md 'Edge ParentRef'); the values are asserted, "
+                    f"not inferred",
+                )
+            )
+    return out
+
+
+# ------------------------------------------------------- 4b. Gate Classes
+# ADR-0020. Two gates: Cloudflare Access (Edge Gate, owned by Terraform) and
+# Authelia's entrypoint forward-auth. Which of them applies is per app, and that is
+# the `edge:` field on the App Registry row — CONTEXT.md "Gate Class".
+#
+# The Authelia side is checkable HERE; the Cloudflare side is not. Terraform derives
+# its bypass applications from the same rows, so the rows stay the one input, and
+# this check is what keeps the hand-written bypass list honest against them.
+def gate_classes(snap: Snapshot) -> list[Finding]:
+    out: list[Finding] = []
+    reg = rows(snap)
+    hosts = route_hosts(snap)
+    legacy_filter: set[str] = set()
+    for path in route_files(snap):
+        spec = snap.first_doc(path).get("spec") or {}
+        for rule in spec.get("rules") or []:
+            for flt in rule.get("filters") or []:
+                if (flt.get("extensionRef") or {}).get("name") == "authelia-forward-auth":
+                    legacy_filter.add(snap.rel(path))
+
+    # Every route-bearing app says which gates it passes through.
+    for name in sorted(snap.apps):
+        if hosts.get(name) and "edge" not in reg.get(name, {}):
+            out.append(
+                _find(
+                    "edge",
+                    f"apps/{name} has an HTTPRoute but its registry row declares no `edge:` "
+                    f"Gate Class (gated | sso | native | machine)",
+                )
+            )
+
+    # The Authelia bypass list, read from the single policy table.
+    authelia = snap.abs(AUTHELIA)
+    config_text = snap.first_doc(authelia).get("data", {}).get("configuration.yml", "")
+    try:
+        authelia_cfg = yaml.safe_load(config_text) or {}
+    except yaml.YAMLError as err:
+        raise CannotRun(authelia, err) from None
+    bypass_domains: set[str] = set()
+    ac_rules = (authelia_cfg.get("access_control") or {}).get("rules") or []
+
+    # Every OIDC client_secret digest must decode under go-crypt's ALPHABET — crypt(3)
+    # style (A-Za-z0-9 plus . and /), NOT standard base64 (+ and /). A hand-minted
+    # digest with '+' crashed the new authelia replica at config load ("salt value
+    # that can't be decoded: illegal base64 data at input byte 6") while the old
+    # replica kept serving a config without the client — surfacing as invalid_client
+    # at the app, 15 minutes late (2026-11-13, homarr first login). Generate with the
+    # recipe in the header comment, never by hand.
+    alphabet = set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789./")
+    oidc = (authelia_cfg.get("identity_providers") or {}).get("oidc") or {}
+    for client in oidc.get("clients") or []:
+        secret = str(client.get("client_secret") or "")
+        parts = secret.split("$")
+        cid = client.get("client_id")
+        if not secret.startswith("$pbkdf2-"):
+            out.append(_find("edge", f"authelia oidc client {cid}: client_secret is not a $pbkdf2-$ digest"))
+            continue
+        if (
+            len(parts) != 5
+            or parts[1] != "pbkdf2-sha512"
+            or not parts[2].isdigit()
+            or not parts[3]
+            or not parts[4]
+        ):
+            out.append(
+                _find(
+                    "edge",
+                    f"authelia oidc client {cid}: digest {secret[:40]}… is not "
+                    f"$pbkdf2-sha512$<iter>$<salt>$<key>",
+                )
+            )
+            continue
+        for label, part, nbytes in (("salt", parts[3], 16), ("key", parts[4], 64)):
+            chars = len(part) * 6 // 8  # raw (unpadded) base64: 4 chars per 3 bytes
+            if set(part) - alphabet:
+                out.append(
+                    _find(
+                        "edge",
+                        f"authelia oidc client {cid}: digest {label} has characters outside the "
+                        f"crypt(3) base64 alphabet (A-Za-z0-9./ — go-crypt, NOT standard +/); "
+                        f"authelia will crashloop on this config. Regenerate with the header recipe",
+                    )
+                )
+            elif chars != nbytes:
+                out.append(
+                    _find(
+                        "edge",
+                        f"authelia oidc client {cid}: digest {label} is {len(part)} chars "
+                        f"({chars}B decoded), expected the {nbytes}B encoding — regenerate",
+                    )
+                )
+
+    for rule in ac_rules:
+        if rule.get("policy") != "bypass" or rule.get("networks"):
+            continue  # a network-scoped bypass is the LAN carve-out, not an app gate
+        dom = rule.get("domain")
+        for d in [dom] if isinstance(dom, str) else (dom or []):
+            bypass_domains.add(str(d))
+
+    derived = set(NON_APP_BYPASS)
+    # Everything except `gated` bypasses forward-auth — `sso` because the app runs its
+    # own OIDC login, `native`/`machine` because the client cannot answer a browser
+    # gate at all. (The Cloudflare side is narrower: only native/machine get an Access
+    # bypass application, which is Terraform's derivation, not checkable here.)
+    for name, row in reg.items():
+        if row.get("edge") in {"sso", "native", "machine"}:
+            derived.update(hosts.get(name, set()))
+    for host in sorted(bypass_domains - derived):
+        out.append(
+            _find(
+                "edge",
+                f"authelia bypasses {host} but no registry row classifies it "
+                f"sso/native/machine (and it is not a non-app route) — a `gated` app listed "
+                f"here is ungated",
+            )
+        )
+    for host in sorted(derived - bypass_domains):
+        out.append(
+            _find(
+                "edge",
+                f"{host} is sso/native/machine but authelia has no bypass rule for it — "
+                f"forward-auth will block a client that cannot answer it",
+            )
+        )
+
+    # The gate itself: the SecurityPolicy — Gateway-scoped, fail-closed, the ext-authz
+    # endpoint, and the header sets a decision depends on (ADR-0030 D3).
+    #
+    # This replaced a string match: the Traefik gate WAS one `--entryPoints.websecure
+    # .http.middlewares=…@kubernetescrd` argument, so the check had to scrape a Helm
+    # values blob to prove the edge was gated. The object is now the assertion, and the
+    # checks below are the ones whose failure is SILENT rather than red: an omitted
+    # `cookie` logs everybody out with no error, an omitted `x-forwarded-for` hides
+    # every client behind the connector's pod address, and a `failOpen` that is merely
+    # absent is a default nobody reads.
+    sp_file = f"{EDGE}/securitypolicy.yaml"
+    if not snap.exists(sp_file):
+        out.append(_find("edge", f"{sp_file} is missing — nothing gates the edge"))
+    else:
+        sp = snap.first_doc(snap.abs(sp_file))
+        sp_spec = sp.get("spec") or {}
+        if sp.get("kind") != "SecurityPolicy" or ((sp.get("metadata") or {}).get("namespace") != "networking"):
+            out.append(_find("edge", f"{sp_file} must declare a SecurityPolicy in `networking`"))
+        if not any(
+            (t or {}).get("kind") == "Gateway" and (t or {}).get("name") == "edge"
+            for t in (sp_spec.get("targetRefs") or [])
+        ):
+            out.append(
+                _find(
+                    "edge",
+                    f"{sp_file}: targetRefs must name Gateway `edge` — a route-scoped gate "
+                    f"makes every app opt IN again, which is the regression ADR-0020 removed "
+                    f"(5 hand-mounted routes of 28)",
+                )
+            )
+        ext = sp_spec.get("extAuth") or {}
+        if ext.get("failOpen") is not False:
+            out.append(
+                _find(
+                    "edge",
+                    f"{sp_file}: extAuth.failOpen must be present and false — `false` is Envoy "
+                    f"Gateway's default AND the switch that keeps a broken Authelia from "
+                    f"becoming an OPEN edge; an absent key is a decision nobody can read",
+                )
+            )
+        http = ext.get("http") or {}
+        if http.get("path") != "/api/authz/ext-authz/":
+            out.append(
+                _find(
+                    "edge",
+                    f"{sp_file}: extAuth.http.path is {http.get('path')!r} — the ext_authz "
+                    f"endpoint is /api/authz/ext-authz/ (the forward-auth endpoint answers a "
+                    f"different request shape)",
+                )
+            )
+        if not any(
+            isinstance(b, dict) and b.get("name") == "authelia" and str(b.get("port")) == "9091"
+            for b in (http.get("backendRefs") or [])
+        ):
+            out.append(_find("edge", f"{sp_file}: extAuth.http.backendRefs must reach authelia:9091"))
+        to_auth = {str(h).lower() for h in (ext.get("headersToExtAuth") or [])}
+        for need in ("cookie", "authorization", "x-forwarded-for", "x-forwarded-proto"):
+            if need not in to_auth:
+                out.append(
+                    _find(
+                        "edge",
+                        f"{sp_file}: extAuth.headersToExtAuth is missing {need!r}. Envoy Gateway's "
+                        f"HTTP ext-authz forwards ONLY Host/Method/Path/Content-Length/Authorization "
+                        f"unless this list says otherwise: no `cookie` = no session ever, no "
+                        f"`x-forwarded-for` = Authelia sees the connector pod instead of the client. "
+                        f"Neither errors.",
+                    )
+                )
+        to_backend = {str(h).lower() for h in (http.get("headersToBackend") or [])}
+        for need in ("remote-user", "remote-groups", "remote-email", "remote-name"):
+            if need not in to_backend:
+                out.append(_find("edge", f"{sp_file}: extAuth.http.headersToBackend is missing {need!r}"))
+
+    # The per-route distribution is retired (2026-10-29): a leftover filter names a
+    # Middleware that no longer exists in any namespace, which Traefik answers with 500.
+    for rf in sorted(legacy_filter):
+        out.append(_find("edge", f"{rf} still mounts the retired per-route authelia-forward-auth filter"))
+    return out
+
+
+# ------------------------------------ 4c. forward-auth source truth (#153)
+# Every rule above is decided from a CLIENT IP, and Authelia never validates it:
+# v4.39 has no trusted-proxy option (the image's binary has no `trusted_proxies`
+# key — grepped, not assumed), it takes the FIRST X-Forwarded-For entry and trusts
+# it. The edge's ClientTrafficPolicy is therefore the whole boundary:
+# `clientIPDetection.xForwardedFor.trustedCIDRs` decides whose XFF survives, and
+# every other peer has XFF rewritten with the address the edge saw (ADR-0019 §4a
+# is the measurement record). Three assertions keep that from rotting offline:
+#   a) no rule names a hostname the cluster cannot serve — the deleted sidecar
+#      carve-out listed four names with no HTTPRoute, so it gated nothing while
+#      reading like policy, and would have bypassed SILENTLY had a route appeared;
+#   b) the LAN-carve-out shape (domain + networks) may only use a network this
+#      cluster actually has — `10.42.0.0/16` matched nothing and said nothing;
+#   c) the boundary itself stays stated and non-wildcard — an empty trustedCIDRs
+#      collapses every client to the connector pod, and `insecure` lets any peer
+#      forge its own source address.
+# KNOWN_NETWORKS is the ONE place a network may be named, for BOTH questions a CIDR
+# answers (which peer the edge trusts, which network an Authelia rule may scope to).
+# It is measured, never derived: the terraform root once declared `pod_cidr`
+# (10.42.0.0/16), which is NOT what the Nodes report, and reading a declared CIDR is
+# exactly how the dead rule got its value — #165 deleted those variables rather than
+# teach anyone to trust them again. A LAN-only app (ADR-0020 §6) needs its client
+# network added here first — that friction is the point.
+KNOWN_NETWORKS = {
+    "10.244.0.0/16": "the pod network — `kubectl get nodes -o jsonpath='{.spec.podCIDR}'` "
+    "reports 10.244.{0,1,2}.0/24",
+}
+
+
+def known_networks_help() -> str:
+    """The allowlist WITH its justifications — the why is what a reader needs."""
+    return "; ".join(f"{cidr} ({why})" for cidr, why in KNOWN_NETWORKS.items())
+
+
+def require_known_network(out: list[Finding], cidr: str, where: str) -> None:
+    """Reject a wildcard, then reject any network this cluster does not have."""
+    if cidr in {"0.0.0.0/0", "::/0"}:
+        out.append(
+            _find(
+                "edge",
+                f"{where} uses {cidr} — every peer may then forge X-Forwarded-For (the frp-era "
+                f"PROXY-protocol rule this repo deleted for exactly that reason)",
+            )
+        )
+        return  # one finding per bad network: the wildcard message already says it all
+    if cidr not in KNOWN_NETWORKS:
+        out.append(
+            _find(
+                "edge",
+                f"{where} uses {cidr}, which is not a network this cluster has — a CIDR that "
+                f"matches nothing fails silently (authelia logs no unmatched rule). Known: "
+                f"{known_networks_help()}",
+            )
+        )
+
+
+def ext_auth_source(snap: Snapshot) -> list[Finding]:
+    out: list[Finding] = []
+    authelia = snap.abs(AUTHELIA)
+    config_text = snap.first_doc(authelia).get("data", {}).get("configuration.yml", "")
+    try:
+        authelia_cfg = yaml.safe_load(config_text) or {}
+    except yaml.YAMLError as err:
+        raise CannotRun(authelia, err) from None
+    ac_rules = (authelia_cfg.get("access_control") or {}).get("rules") or []
+    servable_names = {h for hosts in route_hosts(snap).values() for h in hosts} | NON_APP_BYPASS
+
+    for idx, rule in enumerate(ac_rules, 1):
+        policy = rule.get("policy")
+        dom = rule.get("domain")
+        domains = [dom] if isinstance(dom, str) else list(dom or [])
+        nets = [str(n) for n in (rule.get("networks") or [])]
+        for host in domains:
+            if str(host) not in servable_names:
+                out.append(
+                    _find(
+                        "edge",
+                        f"authelia access_control rule #{idx} ({policy}) names {host}, which no "
+                        f"HTTPRoute serves (and is not one of the non-route names in "
+                        f"NON_APP_BYPASS) — it guards no real object today, and the day a route "
+                        f"with that name appears it exempts it without a word",
+                    )
+                )
+        if nets and not domains:
+            out.append(
+                _find(
+                    "edge",
+                    f"authelia access_control rule #{idx} ({policy}) scopes a policy to {nets} but "
+                    f"names no literal `domain` — a `domain_regex` is not accepted for network "
+                    f"scoping: the rule must name the object it guards, and 'whatever matches the "
+                    f"regex' is the operator fallback's job (which takes no networks)",
+                )
+            )
+        for net in nets:
+            require_known_network(out, net, f"authelia access_control rule #{idx} ({policy})")
+
+    # The boundary those rules are only as good as: the edge's client-IP trust
+    # (ADR-0030 D4). Authelia never validates the address it reads, so this policy is
+    # the whole boundary — and its two failure modes are silent. An empty CIDR list
+    # collapses every client into the connector pod's address (per-IP bans, rate
+    # limits and every `networks:` rule become one global bucket); a hop count instead
+    # of the CIDR encodes a fixed proxy depth, which THIS edge does not have (the
+    # Cloudflare connector is one hop, a LAN client is none).
+    ctp_file = f"{EDGE}/clienttrafficpolicy.yaml"
+    if not snap.exists(ctp_file):
+        out.append(_find("edge", f"{ctp_file} is missing — the edge states no client-IP trust at all"))
+    else:
+        ctp = snap.first_doc(snap.abs(ctp_file))
+        ctp_spec = ctp.get("spec") or {}
+        if ctp.get("kind") != "ClientTrafficPolicy" or ((ctp.get("metadata") or {}).get("namespace") != "networking"):
+            out.append(_find("edge", f"{ctp_file} must declare a ClientTrafficPolicy in `networking`"))
+        if not any(
+            (t or {}).get("kind") == "Gateway" and (t or {}).get("name") == "edge"
+            for t in (ctp_spec.get("targetRefs") or [])
+        ):
+            out.append(_find("edge", f"{ctp_file}: targetRefs must name Gateway `edge`"))
+        xff = (ctp_spec.get("clientIPDetection") or {}).get("xForwardedFor") or {}
+        if "numTrustedHops" in xff:
+            out.append(
+                _find(
+                    "edge",
+                    f"{ctp_file}: numTrustedHops is set AND trustedCIDRs is the right shape here — "
+                    f"a hop count assumes one fixed proxy depth, while the tunnel path has one "
+                    f"proxy in front of the edge and the LAN path has none. They are mutually "
+                    f"exclusive fields",
+                )
+            )
+        trusted_ips = [str(n) for n in (xff.get("trustedCIDRs") or [])]
+        if not trusted_ips:
+            out.append(
+                _find(
+                    "edge",
+                    f"{ctp_file}: clientIPDetection.xForwardedFor.trustedCIDRs is empty or absent "
+                    f"— the edge then treats every peer as the client and/or rewrites the chain, "
+                    f"so every request reaches Authelia as the connector's pod address with "
+                    f"nothing red anywhere",
+                )
+            )
+        for net in trusted_ips:
+            require_known_network(out, net, f"{ctp_file} clientIPDetection.xForwardedFor.trustedCIDRs")
+    return out
+
+
+# ------------------------------------------- 10. build-root file boundaries
+# A build root can contain a manifest its kustomization never lists. Nothing
+# applies that file, and nothing goes red: the validation pass checks what
+# RENDERS, not what exists on disk, so an unlisted manifest is invisible to it.
+# One sat unapplied for hundreds of commits (a one-time data-copy Job whose own
+# header said to delete it once run) — no check could see it.
+#
+# Treat each build root as a module with a boundary: every manifest in it is
+# either referenced by the kustomization, or declares itself hand-applied. The
+# walk is RECURSIVE — a manifest in a subdirectory that has no kustomization of
+# its own is just as unapplied as one at the top level, and just as invisible
+# (verified: an orphan placed in infrastructure/database/<newdir>/ went unflagged
+# while the check was top-level-only). Subdirectories that DO carry a
+# kustomization are build roots in their own right, so the walk stops there and
+# leaves them to their own pass.
+#
+# Root discovery mirrors validate.sh (kustomization.yaml dirs, minus Components).
+# PLAIN dirs (no kustomization.yaml) need no check by construction: Flux
+# synthesizes a kustomization from the directory's YAML files, so every manifest
+# there applies and there is nothing to omit.
+#
+# References are read from the keys that can name a FILE. Explicit rather than a
+# blanket string scan: `patches` holds inline patch bodies (no filename), and a
+# blanket scan would silently start treating some future unrelated string as a
+# file reference. Only `resources`, `configMapGenerator[].files` and
+# `secretGenerator[].files` name files in this repo (verified across all roots).
+#
+# References are matched as PATHS relative to the root, never by basename.
+# `infrastructure/database` references `redis/helmrelease.yaml`, so a basename
+# comparison let an unrelated unlisted top-level `helmrelease.yaml` in that root
+# pass as referenced (verified reachable — that exact file went unflagged before
+# this was fixed). Matching the full relative path means a reference vouches only
+# for the one path it names.
+REFERENCE_KEYS = ("resources",)  # list[str], each a file path
+GENERATOR_KEYS = ("configMapGenerator", "secretGenerator")  # list[{files:[...]}]
+# Marker: a manifest that is deliberately applied by hand, not by Flux. A comment
+# rather than a kustomization field because kustomize REJECTS unknown top-level
+# keys (`unknown field "handApplied"` — verified), so the marker cannot live
+# there. Self-describing and greppable.
+# Case-insensitive: a directive that only works in one casing is a trap, and the
+# marker exists to capture human intent, not to test typography.
+HAND_APPLIED_RE = re.compile(r"^\s*#\s*hand-applied\b", re.M | re.IGNORECASE)
+
+
+def referenced_files(kdoc) -> set[str]:
+    """Paths the kustomization references, normalised relative to its own root.
+
+    A reference names a PATH, so it vouches for that path and nothing else.
+    """
+    if not isinstance(kdoc, dict):
+        return set()
+    raw = []
+    for key in REFERENCE_KEYS:
+        for entry in kdoc.get(key) or []:
+            if isinstance(entry, str):
+                raw.append(entry)
+    for key in GENERATOR_KEYS:
+        for gen in kdoc.get(key) or []:
+            if not isinstance(gen, dict):
+                continue
+            for f in gen.get("files") or []:
+                # Kustomize's `files` entry is `[key=]source`: the RIGHT side is the
+                # file, the left is the ConfigMap/Secret key it is stored under.
+                # Verified against kustomize itself — `mykey=realfile.txt` stores
+                # the contents OF realfile.txt under key `mykey`, and the repo's
+                # `envoy-proxy-global.json=dashboards/envoy-proxy-global.json` only
+                # resolves because the right side is the path. Taking the LEFT side
+                # (as this first did) extracts the key, which both false-positives
+                # (a key rarely matches a file) and false-negatives (a key that
+                # happens to equal some filename vouches for it).
+                # split("=", 1) — a filename may itself contain "=".
+                entry = str(f)
+                raw.append(entry.split("=", 1)[1] if "=" in entry else entry)
+    # `./name` and `name` are the same reference; normpath settles both plus any
+    # redundant separators, so the comparison below is a plain path equality.
+    return {os.path.normpath(str(e).strip().removeprefix("./")) for e in raw}
+
+
+def build_roots(snap: Snapshot) -> list[Finding]:
+    out: list[Finding] = []
+    for kf in sorted(p for p in snap.docs if p.name == "kustomization.yaml"):
+        root = kf.parent
+        kdoc = snap.first_doc(kf)
+        # This check reads EVERY kustomization, so a malformed one reaches it
+        # before any other check would. Report it as a violation rather than dying
+        # on a traceback: the file's contract is exit 1 with a [check] message, and
+        # a crash here would take the whole lint — and the pre-push gate — with it.
+        if not isinstance(kdoc, dict):
+            out.append(
+                _find(
+                    "root",
+                    f"{snap.rel(kf)}: not a mapping (a kustomization must be a "
+                    "single YAML document with apiVersion/kind/resources)",
+                )
+            )
+            continue
+        # Components are includes, not build roots — kustomize build refuses them
+        # (same exclusion validate.sh makes).
+        if kdoc.get("kind") == "Component":
+            continue
+        refs = referenced_files(kdoc)
+        for path in sorted(p for p in snap.text if p.is_relative_to(root)):
+            if path == kf or path.suffix not in (".yaml", ".yml"):
+                continue
+            # A nested kustomization is a build root of its own: stop here so its tree
+            # is judged by its own pass, not treated as an orphan of this one.
+            nested = [
+                parent
+                for parent in path.parents
+                if parent != root and parent.is_relative_to(root) and (parent / "kustomization.yaml") in snap.docs
+            ]
+            if nested:
+                continue
+            rel_in_root = os.path.normpath(str(path.relative_to(root)))
+            if rel_in_root in refs:
+                continue
+            if HAND_APPLIED_RE.search(snap.read_text(path)):
+                continue
+            out.append(
+                _find(
+                    "root",
+                    f"{snap.rel(path)}: in a build root but not listed in its kustomization "
+                    f"resources (so it never applies) — add it, delete it, or mark it "
+                    f"`# hand-applied: <why>`",
+                )
+            )
+    return out
+
+
+# -------------------------------------- 10b. plain build roots (app dirs)
+# App directories are PLAIN build roots since 2026-10-12 (#72): their
+# kustomization.yaml held only boilerplate plus a list of the directory's own
+# files, so the 31 files were deleted and Flux's directory autodetection supplies
+# the equivalent.
+#
+# That INVERTS check 10's rule above. There, an unlisted file "never applies" and
+# is a finding. Here nothing can be unlisted — Flux applies every *.yaml it
+# recognises — so the boundary has to be asserted the other way round:
+#   * a *.yaml that is NOT a Kubernetes manifest is silently DROPPED by autodetect
+#     (verified: `kustomize create --autodetect` excludes a file with no
+#     apiVersion/kind, and excludes every non-.yaml file too). Silently dropped is
+#     exactly the failure check 10 exists to prevent, so it is a finding here.
+#   * a *.yaml that IS a manifest is applied unconditionally, so anything that must
+#     not apply has no way to opt out — the `# hand-applied:` escape hatch is
+#     meaningless in a plain root and is therefore rejected.
+# Note validate.sh renders these roots by listing every *.yaml explicitly, which is
+# STRICTER than Flux (Flux skips non-manifests; kustomize errors on them) — so a
+# non-manifest .yaml fails the validation pass as well as this check, not instead.
+def plain_roots(snap: Snapshot) -> list[Finding]:
+    out: list[Finding] = []
+    for name in snap.apps:
+        for f in snap.files_under(f"apps/{name}"):
+            base = f.name
+            if base == "kustomization.yaml":
+                # NOT a skip: the per-app loop that used to report this had its
+                # duplicate block removed, so nothing else asserts it. Leaving it
+                # out made this the single silent hole in the plain-root rules — a
+                # realistic reappearing kustomization.yaml (listing exactly the real
+                # manifests, so check 10 sees a satisfied root) exited 0 with no
+                # finding at all. Verified reachable and silent before fixing.
+                out.append(
+                    _find(
+                        "root",
+                        f"apps/{name}/{base}: a kustomization.yaml reappeared — app dirs are "
+                        f"PLAIN build roots now (no such file; Flux autodetects every *.yaml). "
+                        f"If one is genuinely needed that is a change of mechanism, not a "
+                        f"local fix",
+                    )
+                )
+                continue
+            docs = [doc for doc in snap.docs.get(f, []) if doc is not None]
+            if not docs:
+                out.append(
+                    _find("root", f"apps/{name}/{base}: empty YAML — autodetection would drop it silently")
+                )
+                continue
+            for doc in docs:
+                if not isinstance(doc, dict) or "apiVersion" not in doc or "kind" not in doc:
+                    out.append(
+                        _find(
+                            "root",
+                            f"apps/{name}/{base}: not a Kubernetes manifest (no apiVersion/kind) "
+                            f"— this is a PLAIN build root now, so autodetection DROPS the file: "
+                            f"it would neither apply nor be reported. Move it out of the app "
+                            f"dir, or name it so it is not a .yaml",
+                        )
+                    )
+                    break
+                # A Component IS a manifest as far as autodetection is concerned (it has
+                # apiVersion+kind), so it gets listed — and kustomize then refuses the
+                # build with "cannot be absolute" (verified). validate.sh catches that,
+                # but lint is the fast authority and must too. Same reasoning for a
+                # Kustomization or a namespace-transformer reappearing as its own file.
+                if doc.get("kind") == "Component":
+                    out.append(
+                        _find(
+                            "root",
+                            f"apps/{name}/{base}: a kustomize Component in an app dir — app "
+                            f"dirs are PLAIN build roots (no components list), so "
+                            f"autodetection lists this file and kustomize refuses the build; "
+                            f"the retired workload-profile and edge-parentref components are "
+                            f"gone from apps",
+                        )
+                    )
+                if doc.get("kind") == "Kustomization" and "namespace" in doc:
+                    out.append(
+                        _find(
+                            "root",
+                            f"apps/{name}/{base}: a kustomization setting namespace: — "
+                            f"autodetection would apply it, and the kustomize namespace "
+                            f"transformer corrupts SOPS metadata pre-decryption "
+                            f"(2026-08-21 incident)",
+                        )
+                    )
+            if HAND_APPLIED_RE.search(snap.read_text(f)):
+                out.append(
+                    _find(
+                        "root",
+                        f"apps/{name}/{base}: `# hand-applied:` in a plain build root — the "
+                        f'marker means "do not apply this", but autodetection applies every '
+                        f"manifest in the directory, so the file applies regardless and the "
+                        f"marker only misleads. Move it out of the app dir",
+                    )
+                )
+
+        # Two divergences between what Flux autodetects and what this repo's tooling
+        # renders, both currently empty but silent if they ever appear (a file the
+        # cluster applies and the offline pass never sees, or vice versa):
+        #   - Flux accepts .yml; validate.sh and `mise run render` glob only *.yaml.
+        #   - Flux autodetects with --recursive; both renderers list flat. A nested
+        #     directory would be applied in-cluster and ignored offline.
+        # Asserted as findings rather than "fixed" by widening the globs: the repo is
+        # deliberately all-.yaml and flat, so an exception should be a decision someone
+        # makes on purpose (and the renderers updated with it), not drift that passes.
+        for f in snap.files_under(f"apps/{name}", ".yml"):
+            out.append(
+                _find(
+                    "root",
+                    f"apps/{name}/{f.name}: .yml in an app dir — Flux autodetects .yml but the "
+                    f"validation pass and `mise run render` glob only *.yaml, so this file "
+                    f"would apply in the cluster and never be rendered offline. Rename it to "
+                    f".yaml",
+                )
+            )
+        for sub in snap.subdirs(f"apps/{name}"):
+            out.append(
+                _find(
+                    "root",
+                    f"apps/{name}/{sub.name}/: subdirectory in an app dir — Flux autodetects "
+                    f"--recursive (it would apply manifests inside), while the validation pass "
+                    f"and `mise run render` list the directory flat and would ignore them. Keep "
+                    f"app dirs flat",
+                )
+            )
+    return out
+
+
+# -------------------------------------- 11. namespace prune protection
+# Every namespace this repo declares — app and infrastructure alike — must carry
+# the prune-disabled marker. Without it the namespace is a legitimate GC target,
+# and deleting one takes everything inside it: the app's PVCs and secrets, or for
+# `database` the shared cluster and every role password.
+#
+# The marker is a LABEL here. The rendered Kustomizations use an ANNOTATION for the
+# same key, and the split is principled rather than drift: the operator stamps its
+# OWN labels on those Kustomizations (resourceset.fluxcd.controlplane.io/*), so the
+# marker has to ride the annotation there — whereas a namespace is author-owned, so
+# a label is available. Labels are also the only AUDITABLE form: `kubectl get ns -l
+# kustomize.toolkit.fluxcd.io/prune=disabled` is the one query that answers "is
+# anything unprotected?", and a label selector cannot see annotations at all.
+#
+# (kustomize-controller itself accepts either — fluxcd/pkg ssa/utils/meta.go
+# AnyInMetadata reads GetLabels() AND GetAnnotations() case-insensitively. So this
+# is a repo-convention check, not a correctness one: an annotated namespace WOULD
+# work, which is exactly why the convention needs asserting rather than assuming.)
+#
+# Scoped to namespaces THIS REPO DECLARES, found by what a manifest says rather
+# than by filename. The app side is structural (the app dir IS its namespace), but
+# infrastructure has no such mapping: two of the protected namespaces are not
+# `namespace.yaml` at all — `truenas-csi` is declared inside the storage driver's
+# manifest, and `networking` lives with the edge component's. A check that globbed
+# for a conventional filename would have missed both.
+#
+# History: the app-only scope was deliberate in the ticket that introduced this
+# check, and it left six infrastructure namespaces unprotected — including
+# `database`, which holds the shared database cluster and every application's role
+# password. The reasoning then was that an infrastructure namespace "is governed by
+# its own kustomization's lifecycle"; that is true of the Kustomization, not of the
+# namespace, which the pruner treats like any other object it once applied.
+PRUNE_DISABLED_KEY = "kustomize.toolkit.fluxcd.io/prune"
+# The operator's OWN prune marker, a different key on a different API group.
+# Two controllers read two keys: kustomize-controller prunes what a Flux
+# Kustomization applied (PRUNE_DISABLED_KEY above), while flux-operator garbage
+# collects what IT owns and filters on this one (verified in the operator source:
+# `PruneAnnotation = <group>/prune`). A namespace rendered BY the operator needs
+# this one to survive the operator's GC — the ownership trap ADR-0013 documents
+# for recovery points, in a different guise.
+OPERATOR_PRUNE_KEY = "fluxcd.controlplane.io/prune"
+PRUNE_DISABLED_VALUE = "disabled"
+
+
+def has_prune_marker(ns_doc) -> bool:
+    """True when a Namespace document carries a prune-disabling LABEL.
+
+    Either key counts, because they protect against different controllers and a
+    namespace may be owned by either: the kustomize key guards against
+    kustomize-controller (anything a Flux Kustomization once applied), the
+    operator key against flux-operator's GC (anything a ResourceSet renders).
+    Both are accepted here so the check tests the OUTCOME — is this namespace
+    protected from what can delete it? — rather than which controller happens to
+    own it. A namespace rendered by the registry carries BOTH.
+
+    Labels only, deliberately. kustomize-controller itself accepts a label OR an
+    annotation (fluxcd/pkg ssa/utils/meta.go AnyInMetadata reads both), so an
+    annotated namespace WOULD be protected — but it would be invisible to
+    `kubectl get ns -l <key>=disabled`, which is the single query that answers
+    "is anything unprotected?". A first version of this helper accepted either
+    and let an annotation-only namespace pass; verified, and it silently broke
+    that audit. Labels are the convention here because they are the only
+    SELECTABLE form.
+    """
+    md = ns_doc.get("metadata")
+    if not isinstance(md, dict):
+        return False
+    labels = md.get("labels")
+    if not isinstance(labels, dict):
+        return False
+    return any(
+        isinstance(labels.get(k), str) and labels[k].lower() == PRUNE_DISABLED_VALUE
+        for k in (PRUNE_DISABLED_KEY, OPERATOR_PRUNE_KEY)
+    )
+
+
+def declared_namespaces(snap: Snapshot) -> dict[str, list[tuple[str, dict]]]:
+    """Every Namespace this repo declares: name -> [(declaring file, document)]."""
+    found: dict[str, list[tuple[str, dict]]] = {}
+    for path in snap.manifest_files():
+        for doc in snap.docs.get(path, []):
+            if isinstance(doc, dict) and doc.get("kind") == "Namespace":
+                md = doc.get("metadata")
+                name = md.get("name") if isinstance(md, dict) else None
+                if isinstance(name, str) and name:
+                    found.setdefault(name, []).append((snap.rel(path), doc))
+                else:
+                    found.setdefault("", []).append((snap.rel(path), doc))
+    return found
+
+
+def namespaces(snap: Snapshot) -> list[Finding]:
+    out: list[Finding] = []
+    # App namespaces are no longer a file in the app dir: the App Registry renders
+    # them, in its own step, so that a first deploy has a namespace to build into.
+    # That is WHY the file is gone — assert the new ownership rather than the old
+    # shape, or this check would describe a mechanism the repo no longer uses.
+    #
+    # What is asserted HERE is the registry's structure: every app row must render
+    # a namespace for its own name, in the step that runs before the app. NOTE: the
+    # declared-namespaces loop below does NOT cover these — PyYAML parses the
+    # registry as one ResourceSet document and does not evaluate the Go template
+    # inside spec.steps, so no kind: Namespace docs are collected from it (verified:
+    # safe_load_all returns exactly one ResourceSet). Their protection is instead
+    # asserted HERE, via the template's unconditional marker lines — which is why
+    # those literals are load-bearing, not cosmetic.
+    reg = snap.first_doc(snap.abs(REGISTRY))
+    steps = (reg.get("spec") or {}).get("steps")
+    if not isinstance(steps, list) or not steps:
+        out.append(
+            _find(
+                "namespace",
+                "clusters/home/app-registry.yaml: spec.steps is missing — app namespaces are "
+                "rendered from it, and a flat `resources` list cannot order the namespace "
+                "before the app's own Kustomization builds into it",
+            )
+        )
+    else:
+        step_names = [s.get("name") for s in steps if isinstance(s, dict)]
+        for required in ("namespace", "app"):
+            if required not in step_names:
+                out.append(
+                    _find(
+                        "namespace",
+                        f"clusters/home/app-registry.yaml: no {required!r} step (found "
+                        f"{step_names}) — the steps exist so the namespace is created before "
+                        f"the app's own Kustomization builds into it",
+                    )
+                )
+        ns_step = next((s for s in steps if isinstance(s, dict) and s.get("name") == "namespace"), None)
+        if ns_step is not None:
+            tpl = ns_step.get("resourcesTemplate")
+            if not isinstance(tpl, str):
+                out.append(
+                    _find(
+                        "namespace",
+                        "clusters/home/app-registry.yaml: the 'namespace' step must use "
+                        "resourcesTemplate — the template owns the mandatory prune labels so a "
+                        "row cannot omit them",
+                    )
+                )
+            else:
+                # The markers must be UNCONDITIONAL literal lines in the template, not
+                # merged from row data: `merge` is unavailable in metadata.labels
+                # (verified against the pinned operator), so a row-supplied label map
+                # would be the only source and a row that omitted it would render an
+                # unprotected namespace.
+                for key in (PRUNE_DISABLED_KEY, OPERATOR_PRUNE_KEY):
+                    if f"{key}: {PRUNE_DISABLED_VALUE}" not in tpl:
+                        out.append(
+                            _find(
+                                "namespace",
+                                f"clusters/home/app-registry.yaml: the namespace template lacks "
+                                f"the literal `{key}: {PRUNE_DISABLED_VALUE}` line — both markers "
+                                f"are required, and they must be unconditional so no row can "
+                                f"render an unprotected namespace",
+                            )
+                        )
+        # The rendered Kustomization must carry BOTH prune annotations, or row
+        # removal misbehaves in opposite directions: without the operator key the
+        # operator's GC DELETES it (empirically verified 2026-10-10 — the kustomize
+        # key does not stay the operator's GC) and the KS deletion finalizer prunes
+        # the app's objects, the exact destruction the manual-runbook documents exist
+        # to prevent; without the kustomize key, root-sync-era prune is rearmed.
+        app_step = next((s for s in steps if isinstance(s, dict) and s.get("name") == "app"), None)
+        if app_step is not None:
+            found_ks = False
+            for res in app_step.get("resources") or []:
+                if not (isinstance(res, dict) and res.get("kind") == "Kustomization"):
+                    continue
+                found_ks = True
+                ann = ((res.get("metadata") or {}).get("annotations")) or {}
+                for key in (PRUNE_DISABLED_KEY, OPERATOR_PRUNE_KEY):
+                    if ann.get(key) != PRUNE_DISABLED_VALUE:
+                        out.append(
+                            _find(
+                                "namespace",
+                                f"clusters/home/app-registry.yaml: the 'app' step's Kustomization "
+                                f"lacks annotation {key}: {PRUNE_DISABLED_VALUE} — without BOTH, "
+                                f"removing a row either GCs the Kustomization and prunes the app "
+                                f"(operator key missing) or rearms kustomize-controller prune "
+                                f"(kustomize key missing)",
+                            )
+                        )
+            if not found_ks:
+                out.append(
+                    _find(
+                        "namespace",
+                        "clusters/home/app-registry.yaml: the 'app' step renders no Kustomization "
+                        "— every row's Kustomization is rendered here, and an empty or reshaped "
+                        "resources list would silently stop asserting the prune annotations",
+                    )
+                )
+
+    # A bridge file back in an app dir is the exact regression this layout removed:
+    # the registry renders the namespace, so a second declaration in the app build
+    # means two owners of one namespace (and, before the registry did it, was the
+    # hand-written workaround for the first-deploy race). Verified silent: a bridge
+    # file passes kustomize, passes kubeconform, and only the DIFFERENCE between two
+    # declarations drifts — nothing else notices.
+    for name in sorted(snap.apps):
+        bridge = snap.abs(f"apps/{name}/namespace.yaml")
+        if snap.exists(bridge):
+            out.append(
+                _find(
+                    "namespace",
+                    f"apps/{name}/namespace.yaml: bridge file — app namespaces are rendered by "
+                    f"the App Registry (clusters/home/app-registry.yaml, 'namespace' step), not "
+                    f"declared in the app build. Delete this file; the registry already applies "
+                    f"the namespace before this app's Kustomization exists",
+                )
+            )
+
+    declared = declared_namespaces(snap)
+    if "" in declared:
+        for src, _doc in declared[""]:
+            out.append(
+                _find(
+                    "namespace",
+                    f"{src}: Namespace document has no usable metadata.name — cannot tell which "
+                    f"namespace it declares",
+                )
+            )
+
+    # Every OTHER namespace this repo declares must carry the marker too. No
+    # directory mapping exists here, so the finding names the DECLARING FILE.
+    #
+    # NOT scoped to a directory: an earlier version skipped anything outside
+    # infrastructure/, which was a fail-open guard — a Namespace declared under
+    # clusters/ (the ResourceSets) would have been silently unchecked, because the
+    # app loop cannot see it either. Verified: dropping an unlabelled Namespace into
+    # clusters/home/ passed green. The only exclusion is a namespace the app loop
+    # already covered, so nothing is missed by construction.
+    # EVERY declared Namespace document, individually. The first version skipped any
+    # name that was also an app, on the assumption that the app loop covered it — but
+    # the app check only read `apps/<name>/namespace.yaml`, so a SECOND declaration
+    # of the same name elsewhere went unchecked (verified: an unlabelled `qui`
+    # Namespace dropped into clusters/ passed green). Every declaring file is now
+    # judged on its own, and a name declared in two places is reported per file.
+    # App namespaces themselves live in the registry's template string (invisible
+    # here — see the registry-structure check above); the app-dir half of this loop
+    # only fires if a bridge file reappears.
+    for ns_name in sorted(n for n in declared if n):
+        for src, doc in declared[ns_name]:
+            if src == f"apps/{ns_name}/namespace.yaml":
+                continue  # already failed above as a bridge file; don't double-report
+            if not has_prune_marker(doc):
+                out.append(
+                    _find(
+                        "namespace",
+                        f"{src}: Namespace {ns_name!r} lacks the {PRUNE_DISABLED_KEY}: "
+                        f"{PRUNE_DISABLED_VALUE} label — this repo declares it, so the pruner "
+                        f"may delete it and cascade. Use a label, not an annotation, so "
+                        f"`kubectl get ns -l {PRUNE_DISABLED_KEY}=disabled` sees it",
+                    )
+                )
+    return out
+
+
+# -------------------------------------- 12. HTTPRoute backend vs HelmRelease
+# A route names the service and port its traffic reaches. Neither is free-form:
+# app-template derives the service name from the release, so a route can name a
+# service that does not exist and nothing notices until traffic arrives as a
+# 404/503 with no hint that the manifest was wrong.
+#
+# The naming rule, verified against the LIVE cluster rather than inferred from
+# docs or the chart source:
+#   ONE service  => `<releaseName>`            (qbittorrent-private's is
+#                                               `qbittorrent`, its releaseName,
+#                                               NOT its directory)
+#   TWO or more  => `<releaseName>-<key>`      (immich-main + immich-machine-learning,
+#                                               syncthing-main + syncthing-p2p,
+#                                               authelia-... + vaultwarden-...)
+# `kubectl get svc -A` was the ground truth: every service name in this repo is
+# what the cluster actually created, not what the chart docs suggested.
+#
+# Both sides of the disagreement are reported (the route's claim and what the
+# release declares), because "service not found" alone sends the reader hunting.
+#
+# Three shape facts taken from authority rather than assumed:
+#  - `enabled: false` on a service key means it does NOT render. Verified against
+#    the chart's own instance schema (bjw-s-labs/helm-charts common-5.2.1
+#    charts/library/common/schemas/service.json, $ref'd by app-template 5.3.0's
+#    values.schema.json): `enabled`, boolean, default true, "Set to false to
+#    disable the Service". So disabled keys are excluded BEFORE the
+#    single-vs-multi decision — otherwise one disabled service would rename the
+#    rendered one to `<rel>-<key>` and flag a route that is actually correct.
+#  - an OMITTED backendRef `port` is asserted here, because nothing downstream
+#    catches it: the Gateway API schema treats `port` as optional, and kubeconform
+#    answers "HTTPRoute ... is valid" with the port deleted (verified).
+#  - EVERY helmrelease.yaml in the app dir contributes, not just the first: an app
+#    with a second release would otherwise be checked against an incomplete set of
+#    names. No app has two today; aggregating costs one loop and the failure mode
+#    it prevents is a false accusation.
+def routes(snap: Snapshot) -> list[Finding]:
+    out: list[Finding] = []
+    for name in sorted(snap.apps):
+        route_file = snap.abs(f"apps/{name}/httproute.yaml")
+        if not snap.exists(route_file):
+            continue
+        route = snap.first_doc(route_file)
+        if not isinstance(route, dict):
+            out.append(_find("route", f"apps/{name}/httproute.yaml: not a mapping"))
+            continue
+        hr_files = helmreleases(snap, name)
+        if not hr_files:
+            out.append(
+                _find(
+                    "route",
+                    f"apps/{name}: has an HTTPRoute but no *helmrelease.yaml to derive its "
+                    f"service from",
+                )
+            )
+            continue
+        declared: dict[str, set[int]] = {}
+        for hr_file in hr_files:
+            hr = snap.first_doc(hr_file)
+            hr_spec = hr.get("spec", {}) if isinstance(hr, dict) else {}
+            release = hr_spec.get("releaseName")
+            # The derivation depends on releaseName existing at all; without it the
+            # service name is whatever the chart defaults to, which is not `name`.
+            if not isinstance(release, str) or not release:
+                out.append(
+                    _find(
+                        "route",
+                        f"apps/{name}/{hr_file.name}: missing spec.releaseName — the route's "
+                        f"backend service name is derived from it",
+                    )
+                )
+                continue
+            services = ((hr_spec.get("values") or {}).get("service") or {})
+            global_vals = (hr_spec.get("values") or {}).get("global") or {}
+            if isinstance(global_vals, dict) and global_vals.get("alwaysAppendIdentifierToResourceName"):
+                out.append(
+                    _find(
+                        "route",
+                        f"apps/{name}/{hr_file.name}: "
+                        f"global.alwaysAppendIdentifierToResourceName is set, which appends the "
+                        f"identifier to EVERY service name — check 12 derives bare `<releaseName>` "
+                        f"for single-service releases and would be wrong",
+                    )
+                )
+                continue
+            active = {
+                k: v
+                for k, v in (services.items() if isinstance(services, dict) else [])
+                if isinstance(v, dict) and v.get("enabled", True) is not False
+            }
+            if not active:
+                out.append(
+                    _find(
+                        "route",
+                        f"apps/{name}/{hr_file.name}: no enabled values.service, so the route's "
+                        f"backend cannot be derived",
+                    )
+                )
+                continue
+
+            for key, svc in active.items():
+                # The chart's naming function (determineResourceNameFromValues) has
+                # escape hatches that OVERRIDE the release-name derivation:
+                # forceRename, prefix, suffix, and the global
+                # alwaysAppendIdentifierToResourceName flag. None is used in this repo
+                # today (verified across all apps), but if one appears the expected
+                # name below would be wrong and the check would accuse a correct
+                # route. Refuse to guess instead.
+                for field in ("forceRename", "prefix", "suffix"):
+                    if svc.get(field):
+                        out.append(
+                            _find(
+                                "route",
+                                f"apps/{name}/{hr_file.name}: service.{key}.{field} is set, which "
+                                f"overrides the `<releaseName>` name rule this check derives "
+                                f"from — teach check 12 the override before relying on it",
+                            )
+                    )
+                svc_name = release if len(active) == 1 else f"{release}-{key}"
+                ports = {
+                    p.get("port")
+                    for p in ((svc.get("ports") or {}).values())
+                    if isinstance(p, dict) and isinstance(p.get("port"), int)
+                }
+                declared[svc_name] = ports
+        if not declared:
+            continue
+        for rule in ((route.get("spec") or {}).get("rules") or []):
+            for ref in rule.get("backendRefs") or []:
+                if not isinstance(ref, dict):
+                    continue
+                ref_name, ref_port = ref.get("name"), ref.get("port")
+                if ref_name not in declared:
+                    out.append(
+                        _find(
+                            "route",
+                            f"apps/{name}/httproute.yaml: backendRef names service {ref_name!r}, "
+                            f"but the release declares {sorted(declared)}",
+                        )
+                    )
+                elif ref_port is None:
+                    out.append(
+                        _find(
+                            "route",
+                            f"apps/{name}/httproute.yaml: backendRef {ref_name!r} has no port, "
+                            f"but that service exposes {sorted(declared[ref_name])}",
+                        )
+                    )
+                elif isinstance(ref_port, int) and ref_port not in declared[ref_name]:
+                    out.append(
+                        _find(
+                            "route",
+                            f"apps/{name}/httproute.yaml: backendRef {ref_name!r} uses port "
+                            f"{ref_port}, but that service exposes {sorted(declared[ref_name])}",
+                        )
+                    )
+    return out
+
+
+# ------------------------------------- 13. VIP ownership (ADR-0010)
+# ADR-0010 requires every VIP in the pool to have exactly one owner and to be
+# written down in ONE place, and the incident behind it was a STALE ADDRESS LEFT
+# IN A COMMENT after the address had moved — which made an operator misread their
+# own cluster. That failure mode is invisible to every other check here, because
+# prose was never parsed and nothing compared an address against a declared one.
+#
+# The table now exists twice in the pool file, deliberately:
+#   - the comment block, which humans read;
+#   - the `home-ops.example.com/vip-ownership` annotation, which this check reads.
+# Both live in ippool.yaml so "the pool file is the one place" stays literally
+# true (AC1), and this check keeps them agreeing so the human copy cannot go
+# stale in silence. A separate ConfigMap was tried first and rejected: it would
+# have been an APPLYABLE manifest outside the pool file carrying VIP literals,
+# which is what AC1 forbids, and a second place to edit.
+#
+# THREE things are asserted, and the third is the one that catches the original
+# incident:
+#   1. the comment table and the annotation list the same addresses and owners
+#   2. every VIP literal in any applyable manifest is a DECLARED address
+#   3. every VIP literal appearing in a COMMENT (outside the pool file) is either
+#      declared or explicitly marked as illustrative — a comment naming an
+#      address that is not in the table is how the last outage of confidence
+#      happened
+VIP_TABLE_ANNOTATION = "home-ops.example.com/vip-ownership"
+# Scope: ADR-0010 governs the LOADBALANCER POOL, not every address on the LAN.
+# The pool's own start/stop bound what counts as a VIP, so the router (.1), the
+# nodes (.10-.12), kubePrism (.20) and the TrueNAS box (.163) are correctly out
+# of scope — an earlier revision flagged all of those by scanning for any
+# 192.168.9.x, which is not what the ADR is about.
+#
+# Bounds are read FROM the blocks, with no hardcoded fallback. The first version
+# seeded pool_lo/pool_hi with 64/79 and min/max'd the real values against them,
+# which silently pinned the range: the pool could never shrink, and a malformed
+# or absent blocks list fell back to a guess instead of failing. Every other
+# check in this file reports malformed input rather than inventing a default.
+POOL_PREFIX = "192.168.9."
+# Comment rows are written as `#   .67  Service VIP  lancache  ...` — a LEADING
+# dot. Matching a bare `\.(\d+)` anywhere in a comment also matched the `.168`
+# inside `192.168.x` and the `.9` inside `192.168.9`, inventing addresses that
+# appear nowhere; anchor on the row shape instead. The optional range form
+# (`#   .69-.79  free`) is matched separately so the bounds row is recognised as
+# a marker rather than a claim about every address in it.
+COMMENT_ROW_RE = re.compile(r"^\s*#\s*\.(\d{1,3})\s+(?:-\s*\.?(\d{1,3})\s+)?(.*)$")
+# `#   .66  Service VIP  syncthing-p2p  L4 name syncthing-p2p.example.com` — the owner
+# is a POSITIONAL column: after the kind ("Edge VIP" / "Service VIP"), before the
+# free-text note. A containment test is too loose — renaming the owner to
+# `someone-else` still leaves `syncthing-p2p` in the note, so the row would look
+# consistent (verified: that exact mutation passed).
+COMMENT_OWNER_RE = re.compile(r"^(\S+ VIP)\s+(\S+)\b")
+
+
+def pool_bounds(snap: Snapshot) -> tuple[list[tuple[int, int]], list[Finding]]:
+    out: list[Finding] = []
+    pool_doc = snap.first_doc(snap.abs(POOL))
+    block_list = pool_doc.get("spec", {}).get("blocks")
+    if not isinstance(block_list, list) or not block_list:
+        out.append(_find("vip", f"{POOL}: spec.blocks is missing or empty — cannot bound the pool"))
+    bounds: list[tuple[int, int]] = []
+    for block in block_list if isinstance(block_list, list) else []:
+        if not (isinstance(block, dict) and "start" in block and "stop" in block):
+            out.append(_find("vip", f"{POOL}: block {block!r} is not a mapping with start/stop"))
+            continue
+        try:
+            bounds.append(
+                (
+                    int(str(block["start"]).rsplit(".", 1)[1]),
+                    int(str(block["stop"]).rsplit(".", 1)[1]),
+                )
+            )
+        except (ValueError, IndexError):
+            out.append(_find("vip", f"{POOL}: block {block!r} has non-numeric start/stop"))
+    return bounds, out
+
+
+def vip_ownership(snap: Snapshot) -> list[Finding]:
+    out: list[Finding] = []
+    bounds, bounds_findings = pool_bounds(snap)
+    out.extend(bounds_findings)
+
+    def in_pool(addr: str) -> bool:
+        """True when addr is one of the pool's own addresses (a VIP)."""
+        if not addr.startswith(POOL_PREFIX):
+            return False
+        try:
+            last = int(addr[len(POOL_PREFIX) :])
+        except ValueError:
+            return False
+        return any(lo <= last <= hi for lo, hi in bounds)
+
+    pool_doc = snap.first_doc(snap.abs(POOL))
+    pool_rows: list[dict] = []
+    annot = (pool_doc.get("metadata") or {}).get("annotations") or {}
+    raw_table = annot.get(VIP_TABLE_ANNOTATION)
+    if not isinstance(raw_table, str):
+        out.append(
+            _find(
+                "vip",
+                f"{POOL}: missing the {VIP_TABLE_ANNOTATION} annotation — the ownership table "
+                f"must exist as data for this check to read (ADR-0010)",
+            )
+        )
+        return out
+    try:
+        parsed = yaml.safe_load(raw_table)
+    except yaml.YAMLError as err:
+        out.append(_find("vip", f"{POOL}: {VIP_TABLE_ANNOTATION} is not valid YAML: {err}"))
+        parsed = None
+    if not isinstance(parsed, list):
+        out.append(_find("vip", f"{POOL}: {VIP_TABLE_ANNOTATION} must be a list of rows"))
+        parsed = []
+    for row in parsed:
+        if not isinstance(row, dict) or not isinstance(row.get("address"), str):
+            out.append(_find("vip", f"{POOL}: table row is not a mapping with an `address`: {row!r}"))
+            continue
+        pool_rows.append(row)
+    declared = {r["address"]: r for r in pool_rows}
+    if len(declared) != len(pool_rows):
+        dupes = sorted(a for a in declared if [r["address"] for r in pool_rows].count(a) > 1)
+        out.append(_find("vip", f"{POOL}: address declared more than once in the table: {dupes}"))
+    for addr in sorted(a for a in declared if not in_pool(a)):
+        out.append(
+            _find(
+                "vip",
+                f"{POOL}: table declares {addr}, outside the pool range(s) {bounds} — not a VIP "
+                f"the pool can hand out",
+            )
+        )
+
+    # (1) the human comment table must agree with the data table on BOTH the
+    # address and the owner, so the readable copy cannot drift from the enforced
+    # one. Comparing addresses alone (the first version) let an owner change
+    # slip through while the check still claimed to verify owners.
+    comment_rows: dict[str, str] = {}
+    for line in snap.read_text(snap.abs(POOL)).splitlines():
+        m = COMMENT_ROW_RE.match(line)
+        if m:
+            comment_rows[f"{POOL_PREFIX}{m.group(1)}"] = m.group(3).strip()
+    # Rows whose text marks a free range are markers, not claims about owners.
+    free_rows = {a for a, txt in comment_rows.items() if "free" in txt.lower()}
+    for addr in sorted(set(comment_rows) - set(declared) - free_rows):
+        out.append(
+            _find(
+                "vip",
+                f"{POOL}: the comment table names {addr}, which is not in the "
+                f"{VIP_TABLE_ANNOTATION} data table ({sorted(declared)})",
+            )
+        )
+    for addr in sorted(set(declared) - set(comment_rows)):
+        out.append(
+            _find(
+                "vip",
+                f"{POOL}: the {VIP_TABLE_ANNOTATION} table declares {addr}, which the comment "
+                f"table above it does not render — the two must agree",
+            )
+        )
+    for addr in sorted(set(declared) & set(comment_rows) - free_rows):
+        row = declared[addr]
+        owner = row.get("owner")
+        m = COMMENT_OWNER_RE.match(comment_rows[addr])
+        if not m:
+            out.append(
+                _find(
+                    "vip",
+                    f"{POOL}: comment row for {addr} does not carry a `<kind> VIP  <owner>` "
+                    f"column pair: {comment_rows[addr]!r}",
+                )
+            )
+            continue
+        c_owner = m.group(2)
+        if isinstance(owner, str) and c_owner != owner:
+            out.append(
+                _find(
+                    "vip",
+                    f"{POOL}: {addr} is owned by {owner!r} in the data table, but its comment "
+                    f"row says {c_owner!r} — the two must agree",
+                )
+            )
+
+    # (2) and (3): every VIP use elsewhere in the repo, data or comment, must not
+    # only be a DECLARED address but one this file is allowed to use. A consumer
+    # repointed at another component's (valid!) address is the failure AC4 names,
+    # and set-membership alone cannot see it.
+    #
+    # Markdown is scanned too: the incident this ADR responds to was a stale
+    # address in PROSE, and docs are where addresses go stale unnoticed.
+    scan_files = snap.manifest_files() + sorted(
+        p
+        for p in snap.text
+        if p not in snap.docs and (p.suffix == ".md" or p == snap.abs("CONTEXT.md"))
+    )
+    for path in scan_files:
+        rel = snap.rel(path)
+        if rel == POOL:
+            continue
+        # Per-ADDRESS ownership, not a union across the table. The first version
+        # built one `allowed` set from every row, so every file was permitted for
+        # every address and the branch below could never fire (verified: pointing
+        # lancache at syncthing's .66 passed).
+        allowed_by_addr = {}
+        for r in pool_rows:
+            files = {r.get("pinned_in")} | set(r.get("consumers") or [])
+            allowed_by_addr[r["address"]] = {f for f in files if f}
+        for lineno, line in enumerate(snap.read_text(path).splitlines(), 1):
+            # Markdown is prose by construction: there is no "data" in a .md file
+            # for a VIP to be configured in, so an address there is documentation
+            # and only has to be a declared one. (Treating it as data flagged every
+            # ADR that explains the scheme, which is the opposite of useful.)
+            is_markdown = rel.endswith(".md")
+            code = line.split("#", 1)[0]
+            found = {a for a in re.findall(r"\b192\.168\.9\.\d{1,3}\b", line) if in_pool(a)}
+            for addr in sorted(found):
+                owner = (declared.get(addr) or {}).get("owner")
+                in_comment = is_markdown or not re.search(r"\b192\.168\.9\.\d{1,3}\b", code)
+                if addr not in declared:
+                    out.append(
+                        _find(
+                            "vip",
+                            f"{rel}:{lineno}: {'comment names' if in_comment else 'uses'} VIP "
+                            f"{addr}, which the ownership table ({POOL}) does not declare — "
+                            + (
+                                "this is how a stale address misleads a reader (ADR-0010)"
+                                if in_comment
+                                else "declare it or correct it (ADR-0010)"
+                            ),
+                        )
+                    )
+                elif not in_comment and rel not in allowed_by_addr.get(addr, set()):
+                    # Ownership applies to VALUES, not prose. AC4 is about the pin,
+                    # the DNS answer and consumer configuration disagreeing — a
+                    # comment or an ADR explaining the scheme is not a
+                    # configuration that can disagree, so requiring an ownership
+                    # entry for every prose mention would flag the documentation
+                    # instead of the drift. Prose is still held to "must be a
+                    # declared address", above.
+                    out.append(
+                        _find(
+                            "vip",
+                            f"{rel}:{lineno}: VIP {addr} is owned by {owner!r} and belongs to "
+                            f"{sorted(allowed_by_addr.get(addr, set()))} — this file is not one "
+                            f"of its pinned_in/consumers entries (ADR-0010: one owner per "
+                            f"address)",
+                        )
+                    )
+    return out
+
+
+# -------------------------------- 14. Storage class references resolve
+# A PVC may name a storage class that does not exist. Kubernetes accepts the
+# object — it is structurally perfect — and the claim simply never binds, so the
+# workload mounts nothing and no check goes red. Verified: misspelling
+# `truenas-nfs-retain` as `truenas-nfs-retian` left this lint reporting success
+# and the schema validation reporting the manifest valid.
+#
+# The classes are DISCOVERED from their definitions (every `kind: StorageClass`
+# in the tree), not hardcoded, so renaming a class updates what is accepted
+# without touching this check.
+#
+# The scan walks PARSED documents rather than text, so a storage class named in a
+# COMMENT is not mistaken for a reference — the hardlink-substrate template
+# mentions `storageClassName` in prose. Payloads consumed via `valuesFrom` ARE
+# checked, but by re-parsing the embedded YAML rather than by matching text; see
+# the note below.
+#
+# `""` is a legitimate value, not a typo: it selects the static/no-provisioner
+# path, which the hardlink-substrate PV/PVC pair relies on. Empty is skipped by
+# construction rather than by a special case.
+#
+# ConfigMap PAYLOADS consumed as Helm values are checked too. Three HelmReleases
+# here read their values from a ConfigMap (`valuesFrom`), so a storageClass
+# inside one of those payloads is a real reference that a walk over the
+# ConfigMap's own keys cannot see — the reference lives in the embedded YAML
+# string, not in a field.
+#
+# The same silence applies one resource-kind over: a `className` referencing a
+# VolumeSnapshotClass that does not exist is equally valid-looking and equally
+# unchecked. Verified by typo — renaming the snapshot class in the database
+# Cluster's backup spec left this lint green AND kubeconform Valid. That one
+# guards the backup path ADR-0013 depends on, so a broken reference means
+# recovery points quietly stop being created.
+STORAGE_CLASS_KEYS = ("storageClass", "storageClassName")
+# `className` is deliberately NOT merged into the tuple above: it is a generic
+# name that other CRDs use for unrelated purposes, so it is matched only where the
+# schema says it IS a snapshot class — under a `volumeSnapshot` block.
+SNAPSHOT_CLASS_KEYS = ("className",)
+SNAPSHOT_CLASS_PARENT = "volumeSnapshot"
+
+
+def storage_refs(node, path="", parent_key="", in_configmap_data=False):
+    """Yield (dotted-path, value, kind) for every class reference in a parsed doc.
+
+    `kind` is "storage" or "snapshot" so the caller can check the value against
+    the right set of declared classes — a storage class and a snapshot class are
+    different resources that happen to share the name `truenas-csi` here.
+
+    `in_configmap_data` suppresses the key match inside a ConfigMap's own `data`:
+    those keys are ARBITRARY user content, not Kubernetes fields, so a config that
+    happens to use the key `storageClass` is not a claim about storage — verified
+    that matching it produced a false "the claim would never bind". Genuine
+    references inside a ConfigMap are in the embedded YAML payload, which the
+    caller re-parses separately with this flag reset.
+    """
+    if isinstance(node, dict):
+        for k, v in node.items():
+            here = f"{path}.{k}" if path else str(k)
+            if in_configmap_data:
+                # Still descend: a payload may be nested, but keys here are user data.
+                yield from storage_refs(v, here, str(k), True)
+            elif k in STORAGE_CLASS_KEYS and isinstance(v, str) and v:
+                yield here, v, "storage"
+            elif k in SNAPSHOT_CLASS_KEYS and parent_key == SNAPSHOT_CLASS_PARENT and isinstance(v, str) and v:
+                yield here, v, "snapshot"
+            else:
+                yield from storage_refs(v, here, str(k), False)
+    elif isinstance(node, list):
+        for i, item in enumerate(node):
+            yield from storage_refs(item, f"{path}[{i}]", parent_key, in_configmap_data)
+
+
+def storage_classes(snap: Snapshot) -> list[Finding]:
+    out: list[Finding] = []
+    declared: set[str] = set()
+    declared_snapshot: set[str] = set()
+    for path in snap.manifest_files():
+        for doc in snap.docs.get(path, []):
+            if not isinstance(doc, dict):
+                continue
+            if doc.get("kind") not in ("StorageClass", "VolumeSnapshotClass"):
+                continue
+            # `metadata` may be a scalar in a malformed file; guard rather than
+            # crash, per this file's exit-1-not-a-traceback contract.
+            md = doc.get("metadata")
+            name = md.get("name") if isinstance(md, dict) else None
+            if isinstance(name, str) and name:
+                (declared if doc.get("kind") == "StorageClass" else declared_snapshot).add(name)
+
+    declared_by_kind = {"storage": declared, "snapshot": declared_snapshot}
+    label_by_kind = {"storage": "storage class", "snapshot": "VolumeSnapshotClass"}
+
+    # A kind with NO declaration at all is itself a finding, not a reason to skip.
+    # The first version guarded every comparison with `if _declared and ...`, so
+    # destroying the VolumeSnapshotClass manifest silently DISABLED the check for
+    # every className reference (verified: rc=0 with no findings). An empty declared
+    # set means either the declaration was removed or is unreadable — both worth
+    # failing on, and never a licence to stop checking.
+    for kind, decl in declared_by_kind.items():
+        if not decl:
+            out.append(
+                _find(
+                    "storage",
+                    f"no {label_by_kind[kind]} is declared anywhere in the repo, yet references "
+                    f"to one exist — the declaration was removed or is unreadable, so this check "
+                    f"cannot validate {label_by_kind[kind]} references",
+                )
+            )
+
+    for path in snap.manifest_files():
+        rel = snap.rel(path)
+        # Skip the class definitions themselves; they do not reference one.
+        for doc in snap.docs.get(path, []):
+            if not isinstance(doc, dict) or doc.get("kind") in ("StorageClass", "VolumeSnapshotClass"):
+                continue
+            # A ConfigMap's `data` holds user content, so its keys are not fields.
+            refs = list(storage_refs(doc, in_configmap_data=(doc.get("kind") == "ConfigMap")))
+            for where, value, kind in refs:
+                decl = declared_by_kind[kind]
+                if value not in decl:
+                    out.append(
+                        _find(
+                            "storage",
+                            f"{rel}: {where} names {label_by_kind[kind]} {value!r}, which the "
+                            f"repo does not declare (declared: {sorted(decl)}) — "
+                            + (
+                                "the claim would never bind"
+                                if kind == "storage"
+                                else "recovery points would silently not be created"
+                            ),
+                        )
+                    )
+            # A ConfigMap consumed via `valuesFrom` carries Helm values as an embedded
+            # YAML STRING, so a reference inside it is invisible to the key walk above.
+            # Re-parse those payloads and check them the same way.
+            if doc.get("kind") == "ConfigMap":
+                for key, payload in ((doc.get("data") or {}).items()):
+                    if not isinstance(payload, str) or not any(
+                        k in payload for k in STORAGE_CLASS_KEYS + SNAPSHOT_CLASS_KEYS
+                    ):
+                        continue
+                    try:
+                        embedded = yaml.safe_load(payload)
+                    except yaml.YAMLError:
+                        continue  # not YAML — the render pass owns that failure
+                    for where, value, kind in storage_refs(embedded, f"data.{key}", in_configmap_data=False):
+                        decl = declared_by_kind[kind]
+                        if value not in decl:
+                            out.append(
+                                _find(
+                                    "storage",
+                                    f"{rel}: {where} (a ConfigMap value consumed via valuesFrom) "
+                                    f"names {label_by_kind[kind]} {value!r}, which the repo does "
+                                    f"not declare (declared: {sorted(decl)})",
+                                )
+                            )
+    return out
+
+
+# --------------------------------------------------- 16. retired superpowers
+# The tombstone (ADR-0028, #234): docs/superpowers/ is where the design docs a
+# tool this repo no longer uses were written, and it must not grow. Kept IN
+# PLACE rather than moved or deleted because six files outside it reference
+# these paths by name — clusters/home/app-registry.yaml,
+# clusters/home/hardlink-substrate.yaml, infrastructure/sources/cilium.yaml,
+# renovate.json5, docs/research/dscp-egress/03-hath-and-platform.md and
+# ADR-0026's body — and because the signal that matters is this check, not the
+# directory's name.
+#
+# Both directions, deliberately. An ADDITION is the failure being prevented; a
+# REMOVAL breaks those six references silently, which is the one mistake this
+# frozen record can still make for you. A deliberate change edits the tuples
+# below, in a commit that says why.
+#
+# The tombstone's marker line is asserted verbatim (its first prose line), so a
+# deleted or gutted README fails here rather than leaving a frozen tree nobody
+# explains — a tombstone that scans nothing asserts nothing. (The check numbered
+# 15 was the retired-registry tombstone; it left with that subject's last
+# artefact in #228, ADR-0026. The number is not reused: docs reference it.)
+SUPERPOWERS_DIR = "docs/superpowers"
+SUPERPOWERS_TOMBSTONE = f"{SUPERPOWERS_DIR}/README.md"
+SUPERPOWERS_MARKER = (
+    "**RETIRED** — frozen history. Nothing new is written here; see [ADR-0028](../adr/0028-superpowers-retired.md)."
+)
+SUPERPOWERS_PLANS = (
+    "plans/2026-07-09-app-foundation.md",
+    "plans/2026-07-09-storage-foundation.md",
+    "plans/2026-07-10-cnpg-iscsi-migration.md",
+    "plans/2026-07-16-gitea-secrets-sops.md",
+    "plans/2026-07-16-grafana-cnpg-migration.md",
+    "plans/2026-07-21-authelia-lldap-backend.md",
+    "plans/2026-07-21-flux-notifier.md",
+    "plans/2026-08-16-flux-notifier-v2.md",
+    "plans/2026-08-22-workload-profile-patch-components.md",
+    "plans/2026-08-27-app-registry-resourceset.md",
+    "plans/2026-08-28-hardlink-substrate-resourceset.md",
+    "plans/2026-08-29-cnpg-role-password-mirror.md",
+    "plans/2026-08-29-edge-parentref-component.md",
+    "plans/2026-09-08-cnpg-official-image-imagevolume.md",
+    "plans/2026-09-09-k8s-1-35-talos-1-14-upgrade.md",
+    "plans/2026-09-23-meilisearch-1-54-upgrade.md",
+)
+SUPERPOWERS_SPECS = (
+    "specs/2026-06-26-new-api-deploy-design.md",
+    "specs/2026-07-09-app-foundation-design.md",
+    "specs/2026-07-09-storage-foundation-design.md",
+    "specs/2026-07-10-cnpg-iscsi-migration-design.md",
+    "specs/2026-07-11-wave4-media-pipeline-design.md",
+    "specs/2026-07-13-glance-configmap-annotations-design.md",
+    "specs/2026-07-16-gitea-secrets-sops-design.md",
+    "specs/2026-07-16-grafana-cnpg-migration-design.md",
+    "specs/2026-07-18-renovate-selfhost-design.md",
+    "specs/2026-07-18-talos-disk-read-throttle-design.md",
+    "specs/2026-07-21-authelia-lldap-backend-design.md",
+    "specs/2026-07-21-flux-bark-notifier-design.md",
+    "specs/2026-08-16-flux-notifier-v2-notification-controller-design.md",
+    "specs/2026-08-22-workload-profile-patch-components-design.md",
+    "specs/2026-08-27-app-registry-resourceset-design.md",
+    "specs/2026-08-28-hardlink-substrate-resourceset-design.md",
+    "specs/2026-08-29-cnpg-role-password-mirror-design.md",
+    "specs/2026-08-29-edge-parentref-component-design.md",
+)
+SUPERPOWERS_FROZEN = (
+    {f"{SUPERPOWERS_DIR}/{p}" for p in SUPERPOWERS_PLANS}
+    | {f"{SUPERPOWERS_DIR}/{p}" for p in SUPERPOWERS_SPECS}
+    | {SUPERPOWERS_TOMBSTONE}
+)
+
+
+def superpowers(snap: Snapshot) -> list[Finding]:
+    out: list[Finding] = []
+    # git ls-files already answers repo-root-relative paths (the tuples above are
+    # stored the same way, minus the leading directory) — verified, not assumed.
+    live = {p for p in snap.tracked if p.startswith(f"{SUPERPOWERS_DIR}/")}
+    if not live:
+        out.append(
+            _find(
+                "superpowers",
+                f"selector matched ZERO tracked files under {SUPERPOWERS_DIR}/ — the frozen "
+                f"record vanished (checked out at the wrong ref?), and a tombstone that guards "
+                f"nothing asserts nothing",
+            )
+        )
+        return out
+    for path in sorted(live - SUPERPOWERS_FROZEN):
+        out.append(
+            _find(
+                "superpowers",
+                f"{path}: the superpowers record is frozen (ADR-0028, #234) — nothing new goes "
+                f"here. A design is a GitHub issue (docs/agents/issue-tracker.md), a decision is "
+                f"docs/adr/, a domain term is CONTEXT.md",
+            )
+        )
+    for path in sorted(SUPERPOWERS_FROZEN - live):
+        out.append(
+            _find(
+                "superpowers",
+                f"{path}: listed in the frozen record but no longer tracked — six files reference "
+                f"this tree by path, so a removal is not silent maintenance; a deliberate change "
+                f"edits SUPERPOWERS_PLANS/SUPERPOWERS_SPECS in scripts/checks.py (ADR-0028)",
+            )
+        )
+    if SUPERPOWERS_MARKER not in snap.read_text(snap.abs(SUPERPOWERS_TOMBSTONE)):
+        out.append(
+            _find(
+                "superpowers",
+                f"{SUPERPOWERS_TOMBSTONE}: the tombstone's marker line is missing — it must read "
+                f"verbatim {SUPERPOWERS_MARKER!r} (ADR-0028); a frozen tree with no explanation "
+                f"is read as an active one",
+            )
+        )
+    return out
+
+
+# --------------- 17. direct egress: Terraform node table <-> policy file
+# ADR-0032 D6. The address an `egress: direct` pod leaves from is a function of
+# its node: one pool address per node in terraform/variables.tf (`egress_ip`,
+# D2), one CiliumEgressGatewayPolicy per node in infrastructure/egress-gateway/.
+# Neither side can see the other — Terraform renders machine configs, the
+# policy file is plain YAML — and the failure this check exists for is SILENT
+# in the cluster: a node whose policy is missing raises no event anywhere, its
+# gated pods simply match no policy, masquerade to their node IP and are
+# PROXIED. Only the canary on that node ever says so, 15 minutes late, so the
+# missing-policy direction fails offline, here. The reverse direction guards
+# node RETIREMENT (ADR-0032 "what a future reader would otherwise break" 9): a
+# policy whose hostname left the node table matches nothing and complains
+# about nothing, so deleting a node without deleting its policy would
+# otherwise be invisible too.
+#
+# HOSTNAME NORMALIZATION, one way on purpose: Terraform's map keys are `cp-0`..
+# while the policies (and the Nodes themselves — main.tf renders
+# `name = "${var.cluster_name}-${each.key}"`) say `home-cp-0`. The keys are
+# normalized UP to full hostnames with cluster_name's own default, read from
+# the same file — never the policy side DOWN to bare keys, because a policy
+# naming a bare `cp-0` must stay a FINDING: its label would match no Node
+# in-cluster (the Node's hostname label is `home-cp-0`), which is the silent
+# direction again.
+#
+# The Terraform side is parsed with a small purpose-built reader over the HCL
+# map literal (variables.tf is HCL, and this file's stdlib+PyYAML posture has
+# no HCL parser). It fails LOUD on shape drift: a row it cannot read is a
+# finding, never a silently skipped node, and an unreadable table disables the
+# comparison rather than comparing against a phantom empty set.
+HOSTNAME_LABEL = "kubernetes.io/hostname"
+
+
+def hcl_without_comments(text: str) -> str:
+    """HCL text with line (`#`, `//`) and block (`/* */`) comments removed.
+
+    A character walk, not a regex: a `#` or `//` inside a quoted value is DATA
+    (a URL fragment, a MAC), and the brace matcher below runs on the result, so
+    a comment containing a brace must not be allowed to unbalance it. Strings
+    are copied verbatim, with escapes skipped so `\\"` cannot end one early.
+    """
+    out = []
+    i, n = 0, len(text)
+    while i < n:
+        c = text[i]
+        if c == '"':
+            j = i + 1
+            while j < n and text[j] != '"':
+                j += 2 if text[j] == "\\" else 1
+            out.append(text[i:] if j >= n else text[i : j + 1])
+            i = n if j >= n else j + 1
+        elif c == "#" or text.startswith("//", i):
+            j = text.find("\n", i)
+            i = n if j < 0 else j  # the newline itself stays
+        elif text.startswith("/*", i):
+            j = text.find("*/", i + 2)
+            i = n if j < 0 else j + 2
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out)
+
+
+def hcl_block_end(text: str, open_idx: int) -> int:
+    """Index of the `}` closing the `{` at open_idx, or -1 when unbalanced.
+
+    Comments must already be stripped by the caller; quoted strings are
+    skipped so a brace inside a value can neither open nor close a block.
+    """
+    depth = 0
+    i, n = open_idx, len(text)
+    while i < n:
+        c = text[i]
+        if c == '"':
+            i += 1
+            while i < n and text[i] != '"':
+                i += 2 if text[i] == "\\" else 1
+        elif c == "{":
+            depth += 1
+        elif c == "}":
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return -1
+
+
+def hcl_variable_body(text: str, name: str) -> str | None:
+    """Body of `variable "<name>" { ... }` in comment-stripped HCL text.
+
+    None when the variable is absent; "" when its braces do not balance. The
+    caller fails loud on both, with different words.
+    """
+    m = re.search(rf'variable\s+"{re.escape(name)}"\s*\{{', text)
+    if not m:
+        return None
+    end = hcl_block_end(text, m.end() - 1)
+    return "" if end < 0 else text[m.end() : end]
+
+
+HCL_ATTR_RE = re.compile(r"([A-Za-z_]\w*)\s*=\s*")
+
+
+def hcl_attrs(body: str) -> dict[str, str] | None:
+    """`attr = value` pairs of a flat HCL object body, values kept RAW.
+
+    None on any shape this reader cannot attribute — a heredoc, or residue
+    left between attributes — so the caller reports shape drift instead of
+    guessing at a value it never read. There is no upfront gate on value
+    shape: a nested object is mis-captured as a bare literal (the bare scan
+    stops at the first `,`/`}`/newline it meets inside the braces) and is
+    rejected only downstream, when its orphaned closing brace turns up as
+    residue. Scalars (quoted strings and bare literals) are all the node
+    table uses, and widening the reader must be a deliberate act rather than
+    a silent fallback.
+    """
+    attrs: dict[str, str] = {}
+    pos = 0
+    while True:
+        while pos < len(body) and body[pos] in " \t\r\n,":
+            pos += 1
+        if pos >= len(body):
+            return attrs
+        m = HCL_ATTR_RE.match(body, pos)
+        if not m:
+            return None
+        i = m.end()
+        if i < len(body) and body[i] == '"':
+            j = body.find('"', i + 1)
+            if j < 0:
+                return None
+            attrs[m.group(1)] = body[i : j + 1]
+            pos = j + 1
+        else:
+            j = i
+            while j < len(body) and body[j] not in ",}\n":
+                j += 1
+            attrs[m.group(1)] = body[i:j].strip()
+            pos = j
+
+
+HCL_MAP_ROW_RE = re.compile(r'(?:"([^"]*)"|([A-Za-z_][-\w]*))\s*=\s*\{')
+
+
+def egress(snap: Snapshot) -> list[Finding]:
+    out: list[Finding] = []
+    tf_text = hcl_without_comments(snap.read_text(snap.abs(TF_VARIABLES)))
+
+    # The hostname prefix (see the normalization note above): cluster_name's own
+    # default, so renaming the cluster fails HERE with a named finding rather than
+    # making every policy look like an orphan.
+    cluster_body = hcl_variable_body(tf_text, "cluster_name")
+    cluster_prefix = None
+    if cluster_body is None:
+        out.append(
+            _find(
+                "egress",
+                f"{TF_VARIABLES}: no `variable \"cluster_name\"` block — check 17 cannot turn "
+                f"node keys into hostnames",
+            )
+        )
+    elif cluster_body == "":
+        out.append(
+            _find(
+                "egress",
+                f"{TF_VARIABLES}: `variable \"cluster_name\"` braces do not balance — check 17 "
+                f"cannot turn node keys into hostnames",
+            )
+        )
+    else:
+        cdef = (hcl_attrs(cluster_body) or {}).get("default")
+        if not (isinstance(cdef, str) and len(cdef) >= 2 and cdef.startswith('"') and cdef.endswith('"')):
+            out.append(
+                _find(
+                    "egress",
+                    f"{TF_VARIABLES}: cluster_name's default is {cdef!r}, not a quoted string — "
+                    f"check 17 cannot turn node keys into hostnames",
+                )
+            )
+        else:
+            cluster_prefix = cdef[1:-1]
+            if not cluster_prefix:
+                out.append(
+                    _find(
+                        "egress",
+                        f"{TF_VARIABLES}: cluster_name's default is empty — node hostnames would "
+                        f"be keys with a bare `-` glued on, which no Node answers to",
+                    )
+                )
+                cluster_prefix = None
+
+    # The node table: `"cp-0" = { vmid = ..., egress_ip = "..." }` rows. Consumed
+    # left-to-right with balanced braces, so a nested object inside one row is that
+    # row's shape drift (reported via hcl_attrs) rather than a phantom row.
+    node_rows: dict[str, dict[str, str]] = {}
+    tf_readable = True
+    nodes_body = hcl_variable_body(tf_text, "nodes")
+    if nodes_body is None:
+        out.append(
+            _find(
+                "egress",
+                f"{TF_VARIABLES}: no `variable \"nodes\"` block — the direct-pool node table "
+                f"itself is gone (ADR-0032 D2)",
+            )
+        )
+        tf_readable = False
+    elif nodes_body == "":
+        out.append(
+            _find(
+                "egress",
+                f"{TF_VARIABLES}: `variable \"nodes\"` braces do not balance — refusing to "
+                f"compare a half-read node table",
+            )
+        )
+        tf_readable = False
+    else:
+        dm = re.search(r"default\s*=\s*\{", nodes_body)
+        if not dm:
+            out.append(
+                _find(
+                    "egress",
+                    f"{TF_VARIABLES}: the nodes variable has no `default = {{ ... }}` map literal "
+                    f"to read",
+                )
+            )
+            tf_readable = False
+        else:
+            dend = hcl_block_end(nodes_body, dm.end() - 1)
+            if dend < 0:
+                out.append(
+                    _find(
+                        "egress",
+                        f"{TF_VARIABLES}: the nodes default map's braces do not balance — "
+                        f"refusing to compare a half-read table",
+                    )
+                )
+                tf_readable = False
+            else:
+                dbody = nodes_body[dm.end() : dend]
+                pos = 0
+                while True:
+                    while pos < len(dbody) and dbody[pos] in " \t\r\n,":
+                        pos += 1
+                    if pos >= len(dbody):
+                        break
+                    rm = HCL_MAP_ROW_RE.match(dbody, pos)
+                    if not rm:
+                        out.append(
+                            _find(
+                                "egress",
+                                f"{TF_VARIABLES}: nodes default: unrecognized content where a "
+                                f'`"name" = {{ ... }}` row should be: {dbody[pos : pos + 40]!r}… — '
+                                f"fix the shape or teach check 17",
+                            )
+                        )
+                        tf_readable = False
+                        break
+                    key = rm.group(1) or rm.group(2)
+                    rend = hcl_block_end(dbody, rm.end() - 1)
+                    if rend < 0:
+                        out.append(
+                            _find(
+                                "egress",
+                                f"{TF_VARIABLES}: nodes default: row {key!r} braces do not "
+                                f"balance — refusing to read past it",
+                            )
+                        )
+                        tf_readable = False
+                        break
+                    rattrs = hcl_attrs(dbody[rm.end() : rend])
+                    if rattrs is None:
+                        # The row is UNKNOWABLE, not policy-less: stop reading the
+                        # table here, like the sibling shape failures above — the
+                        # loop must not `continue` on an unmoved cursor (it would
+                        # rematch this row forever), and comparing against a table
+                        # with a hole in it would accuse the row's own (correct)
+                        # policy of orphanhood. Skipping it silently would be the
+                        # empty-set trap in miniature.
+                        out.append(
+                            _find(
+                                "egress",
+                                f"{TF_VARIABLES}: nodes default: row {key!r} is not a flat "
+                                f"`attr = value` object this reader can parse — fix the shape "
+                                f"or teach check 17",
+                            )
+                        )
+                        tf_readable = False
+                        break
+                    node_rows[key] = rattrs
+                    pos = rend + 1
+                if not node_rows:
+                    out.append(
+                        _find(
+                            "egress",
+                            f"{TF_VARIABLES}: nodes default: ZERO node rows readable — refusing "
+                            f"to compare against what would look like an empty table",
+                        )
+                    )
+                    tf_readable = False
+
+    # The policy side: every CiliumEgressGatewayPolicy document in the dedicated
+    # build root (the whole directory is read, not just today's one file — the
+    # dir is a plain root Flux autodetects, so a second policy file would apply
+    # just as silently as a second document in this one).
+    pols_by_host: dict[str, list[tuple[str, str]]] = {}  # hostname -> [(name, egressIP)]
+    pols_by_ip: dict[str, list[str]] = {}  # egressIP -> [hostname]
+    policy_files = snap.files_under(EGRESS_POLICY_DIR)
+    if not policy_files:
+        out.append(
+            _find(
+                "egress",
+                f"{EGRESS_POLICY_DIR}/ holds no *.yaml or *.yml — the per-node direct-egress "
+                f"policies are gone (ADR-0032 D1)",
+            )
+        )
+    for pf in policy_files:
+        prel = snap.rel(pf)
+        for pi, doc in enumerate(snap.docs.get(pf, []), 1):
+            if not (isinstance(doc, dict) and doc.get("kind") == "CiliumEgressGatewayPolicy"):
+                continue  # the build root may carry other manifests; policies are this subject
+            pname = ((doc.get("metadata") or {}).get("name")) or f"document #{pi}"
+            spec = doc.get("spec") or {}
+            gw = spec.get("egressGateway") or {}
+            gw_host = ((gw.get("nodeSelector") or {}).get("matchLabels") or {}).get(HOSTNAME_LABEL)
+            ip = gw.get("egressIP")
+            src_hosts = [
+                ((((_s or {}).get("nodeSelector") or {}).get("matchLabels") or {}).get(HOSTNAME_LABEL))
+                for _s in (spec.get("selectors") or [])
+            ]
+            # Shape first: a document missing its hostname or address cannot be
+            # judged on content, and must not be silently dropped from the
+            # comparison either — each unreadable piece is its own finding.
+            if not src_hosts:
+                out.append(_find("egress", f"{prel}: policy {pname}: spec.selectors is empty — it gates nothing"))
+            if any(h is None for h in src_hosts):
+                out.append(
+                    _find(
+                        "egress",
+                        f"{prel}: policy {pname}: a selectors[].nodeSelector names no "
+                        f"{HOSTNAME_LABEL} — check 17 cannot read which node it gates",
+                    )
+                )
+            if not (isinstance(gw_host, str) and gw_host):
+                out.append(
+                    _find(
+                        "egress",
+                        f"{prel}: policy {pname}: egressGateway.nodeSelector names no "
+                        f"{HOSTNAME_LABEL} — check 17 cannot read its gateway node",
+                    )
+                )
+            if not (isinstance(ip, str) and ip):
+                out.append(
+                    _find(
+                        "egress",
+                        f"{prel}: policy {pname}: egressGateway.egressIP is missing or empty — "
+                        f"an address-less policy SNATs to nothing",
+                    )
+                )
+            # D1 / trap 2: the source and gateway selectors are two fields with one
+            # meaning, and the assertion is EQUALITY, not membership — exactly one
+            # distinct source hostname, and it the gateway's own. Split them and the
+            # gateway node does not own the egressIP, so Cilium DROPS the traffic
+            # (`No Egress IP configured`) — loud on the wire, but nothing offline
+            # ever compares the two fields. A second source hostname (cp-1's policy
+            # also gating cp-2's pods) is the same split wearing a list: the gateway
+            # does not own that node's address either, and the extra node's pods
+            # match this policy AS WELL AS their own — the two-policy endpoint
+            # match whose winner Cilium never defined.
+            sane_src = sorted({h for h in src_hosts if isinstance(h, str) and h})
+            if sane_src and gw_host and (len(sane_src) != 1 or sane_src[0] != gw_host):
+                out.append(
+                    _find(
+                        "egress",
+                        f"{prel}: policy {pname}: gates pods on {sane_src} but egresses through "
+                        f"gateway node {gw_host!r} — the selectors must name exactly ONE hostname, "
+                        f"the gateway's own (ADR-0032 D1); the gateway node does not own the other "
+                        f"nodes' egressIPs, so Cilium DROPS the traffic",
+                    )
+                )
+            if (isinstance(gw_host, str) and gw_host) and (isinstance(ip, str) and ip):
+                pols_by_host.setdefault(gw_host, []).append((pname, ip))
+                pols_by_ip.setdefault(ip, []).append(gw_host)
+
+    for host in sorted(pols_by_host):
+        if len(pols_by_host[host]) > 1:
+            names = [p for p, _ in pols_by_host[host]]
+            out.append(
+                _find(
+                    "egress",
+                    f"{EGRESS_POLICY_DIR}: hostname {host!r} is named by {len(names)} policies "
+                    f"({names}) — an endpoint would match two and Cilium's choice between them is "
+                    f"undefined",
+                )
+            )
+    for ip in sorted(pols_by_ip):
+        if len(pols_by_ip[ip]) > 1:
+            out.append(
+                _find(
+                    "egress",
+                    f"{EGRESS_POLICY_DIR}: egressIP {ip} is claimed by policies for "
+                    f"{sorted(pols_by_ip[ip])} — one address, one node (ADR-0032 D2); two nodes "
+                    f"announcing one address on this segment is an ARP fight",
+                )
+            )
+
+    # The cross-check itself. Skipped (with a finding already emitted) when either
+    # side could not be read: a comparison against a half-parsed table would accuse
+    # correct policies of orphanhood.
+    if cluster_prefix and tf_readable and node_rows:
+        table: dict[str, str] = {}  # full hostname -> egress_ip ("" when none)
+        for key, attrs in node_rows.items():
+            # A missing egress_ip is the type's own default (`optional(string, "")`),
+            # so absent and `""` mean the same thing here: no pool address.
+            raw = attrs.get("egress_ip", '""')
+            if not (isinstance(raw, str) and len(raw) >= 2 and raw.startswith('"') and raw.endswith('"')):
+                out.append(
+                    _find(
+                        "egress",
+                        f"{TF_VARIABLES}: node {key!r}: egress_ip is {raw!r}, not a quoted "
+                        f"string — check 17 cannot read it",
+                    )
+                )
+                continue
+            table[f"{cluster_prefix}-{key}"] = raw[1:-1]
+        for host in sorted(table):
+            tip = table[host]
+            if not tip:
+                out.append(
+                    _find(
+                        "egress",
+                        f"{TF_VARIABLES}: node {host} declares an EMPTY egress_ip — every node "
+                        f"carries one pool address (ADR-0032 D2); add egress_ip or the node's "
+                        f"gated pods are silently proxied",
+                    )
+                )
+                continue
+            mine = pols_by_host.get(host, [])
+            if not mine:
+                out.append(
+                    _find(
+                        "egress",
+                        f"{TF_VARIABLES}: {host} declares egress_ip {tip} but no "
+                        f"CiliumEgressGatewayPolicy in {EGRESS_POLICY_DIR}/ names {host} — its "
+                        f"gated pods match no policy, masquerade to their node IP and are "
+                        f"PROXIED, and nothing in the cluster goes red (ADR-0032 D6); the canary "
+                        f"would only say so a quarter of an hour late",
+                    )
+                )
+            else:
+                for pname, pip in mine:
+                    if pip != tip:
+                        out.append(
+                            _find(
+                                "egress",
+                                f"egress mismatch for {host}: the node table ({TF_VARIABLES}) says "
+                                f"{tip}, policy {pname} says {pip} — one address, one node "
+                                f"(ADR-0032 D2)",
+                            )
+                        )
+        for host in sorted(set(pols_by_host) - set(table)):
+            out.append(
+                _find(
+                    "egress",
+                    f"{EGRESS_POLICY_DIR}: policy {pols_by_host[host][0][0]} names hostname "
+                    f"{host}, which is not in the node table ({TF_VARIABLES}) — the orphan's "
+                    f"selectors match nothing and nothing in the cluster says so; delete a retired "
+                    f"node's policy in the same change (ADR-0032, trap 9)",
+                )
+            )
+    return out
+
+
+## ---------------------------------------------------------------------------
+## The order. Declared last because Python needs the functions defined first;
+## the tuple is still the ONE statement of report order.
+## ---------------------------------------------------------------------------
+
+ORDER = (
+    registry,
+    substrate,
+    db_sets,
+    pivot,
+    app_rules,
+    gate_classes,
+    ext_auth_source,
+    build_roots,
+    plain_roots,
+    namespaces,
+    routes,
+    vip_ownership,
+    storage_classes,
+    superpowers,
+    egress,
+)
