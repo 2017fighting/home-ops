@@ -25,6 +25,32 @@ the tree (14's "no storage class declared", 16's frozen record, 17's node table,
 rather than by the one under test, so the spine below is the smallest tree that
 is green on every check, and each case deletes or edits exactly one thing.
 
+WHY EVERY FIXTURE IS A COMMIT (#330). The reader judges the COMMIT, not the
+working tree (scripts/lintrepo.py, "WHAT THIS GATE JUDGES"): the file set comes
+from `git ls-files` intersected with the scope patterns, so a fixture states its
+file set the same way git does — as the `tracked` set handed to `snapshot()`. A
+fixture is therefore a TREE PLUS A COMMIT, and the two must be moved together or
+a case silently tests the wrong thing (a file written but not committed is a
+scratch copy the gate declines to judge; a file committed but not written is
+cannot-run). `FixtureTree` owns both and every check case extends it, so a new
+case states which of these it means instead of calling bare `write()`:
+
+  `self.write(rel, body)`                write AND commit (the normal edit)
+  `self.write(rel, body, commit=False)`  a scratch copy: on disk, not committed
+  `self.committed(*rels)`                add to the commit WITHOUT writing it
+  `self.patch(rel, old, new)`            edit a committed file in place
+  `self.delete(rel)`                     a committed deletion: gone from BOTH
+  `self.untrack(rel)`                    `git rm --cached`: on disk, not committed
+  `self.lose(rel)`                       still committed, gone from the disk
+
+A case about the SCOPE itself belongs with the reader, not with a check:
+`SnapshotContractTest` (the patterns and the one file source),
+`ScopeMatcherTest` (the matchers against a real glob) and `GitScopeTest` (real
+git — staging, ignore rules, the real tree). `GitScopeTest` works on throwaway
+copies of this checkout's commit (`checkout()`); the one case that mutates the real
+worktree writes a single untracked file and removes it with `addCleanup`, because
+that is the arrangement the ticket is about on the tree where it matters.
+
 WHY THE SPINE MIRRORS THE REAL REPO. It carries the App Registry's two
 steps and an edge patch, an Authelia policy table that agrees with the rows, one
 egress node with its policy, and the frozen record's files — i.e. every shape a
@@ -39,7 +65,9 @@ update it in the same commit (the add-app skill says so).
 Usage: uv run --script scripts/tests/test_lint.py   (also in validate.sh)
 """
 
+import os
 import pathlib
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -52,6 +80,7 @@ REPO = SCRIPTS.parent
 sys.path.insert(0, str(SCRIPTS))
 
 import checks  # noqa: E402
+import lint  # noqa: E402
 import lintrepo  # noqa: E402
 
 GOLDEN = HERE / "fixtures" / "lint" / "main.stdout"
@@ -392,6 +421,185 @@ def write(root: pathlib.Path, rel: str, body: str) -> pathlib.Path:
     return path
 
 
+# A manifest the gate WOULD report if it judged it (`[storage]`, check 14: an
+# undeclared storage class). The scope cases below use it because they ask whether
+# the gate SEES a file, not what it thinks of one — so the file has to be one whose
+# verdict is unambiguous if it were seen.
+SCRATCH_MANIFEST = """\
+    ---
+    apiVersion: v1
+    kind: PersistentVolumeClaim
+    metadata:
+      name: scratch
+    spec:
+      storageClassName: truenas-nfs-retian
+      resources:
+        requests:
+          storage: 1Gi
+    """
+
+
+def checkout(dest: pathlib.Path) -> None:
+    """Copy THIS checkout's commit into `dest` as a real git repository.
+
+    The file list is `git ls-files` from the real repo (so it is the commit, not
+    this disk) and the CONTENT is this disk (so a case judges the reader as it is
+    being edited). `.gitignore` comes along, which is what makes the ignore cases
+    real: they run git, not a simulation of it.
+
+    No commit object is created — the index is enough for `git ls-files`, and
+    committing would need a configured identity.
+    """
+    for rel in sorted(lintrepo.git_ls_files(REPO)):
+        src, dst = REPO / rel, dest / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        if src.is_symlink():
+            dst.symlink_to(os.readlink(src))
+        else:
+            shutil.copy2(src, dst)
+    subprocess.run(["git", "-C", str(dest), "init", "-q"], check=True, capture_output=True)
+    git(dest, "add", "-A")
+
+
+def git(root: pathlib.Path, *args: str) -> str:
+    """Run one git command in `root` and return its stdout."""
+    return subprocess.run(
+        ["git", "-C", str(root), *args], capture_output=True, text=True, check=True
+    ).stdout
+
+
+def pre_change_snapshot(root: pathlib.Path) -> lintrepo.Snapshot:
+    """A FROZEN COPY of the reader's body before #330, kept only to diff against.
+
+    The old reader built its file set by walking `MANIFEST_ROOTS` (ignore rules
+    unread) and took `tracked` from `git ls-files` for check 16 alone. That is the
+    second reader this ticket removes, so it cannot be imported any more — but it is
+    the oracle the parity criterion is stated against, and an oracle that has been
+    edited is not one. Nothing in the lint calls this; only the scope cases do.
+    """
+    root = pathlib.Path(root).resolve()
+    docs: dict[pathlib.Path, list] = {}
+    text: dict[pathlib.Path, str] = {}
+    shape_findings: list[tuple[pathlib.Path, lintrepo.Finding]] = []
+    manifest_paths = sorted(
+        {p for r in lintrepo.MANIFEST_ROOTS for p in root.glob(f"{r}/**/*.y*ml") if p.is_file()}
+    )
+    for path in manifest_paths:
+        text[path] = lintrepo._read(root, path)
+        docs[path] = lintrepo._parse(root, path)
+    for pattern in lintrepo.EXTRA_GLOBS:
+        for path in sorted(root.glob(pattern)):
+            if path.is_file() and path not in text:
+                text[path] = lintrepo._read(root, path)
+    for path in manifest_paths:
+        first = docs[path][0] if docs[path] else None
+        if docs[path] and not isinstance(first, dict):
+            shape_findings.append(
+                (
+                    path,
+                    lintrepo.Finding(
+                        "shape",
+                        f"{path.relative_to(root).as_posix()}: first document is "
+                        f"{type(first).__name__}, not a mapping — a manifest must be a "
+                        f"YAML mapping",
+                    ),
+                )
+            )
+    return lintrepo.Snapshot(
+        root=root,
+        docs=docs,
+        text=text,
+        tracked=lintrepo.git_ls_files(root),
+        apps=tuple(sorted(p.name for p in root.glob("apps/*") if p.is_dir())),
+        files=frozenset(p for r in lintrepo.MANIFEST_ROOTS for p in (root / r).rglob("*") if p.is_file()),
+        dirs=frozenset(p for r in lintrepo.MANIFEST_ROOTS for p in (root / r).rglob("*") if p.is_dir()),
+        shape_findings=tuple(shape_findings),
+    )
+
+
+def verdict(root: pathlib.Path) -> list[str]:
+    """The finding lines `scripts/lint.py` reports for one root.
+
+    `lint.run()` itself — not a re-implementation — with the header dropped so the
+    green case is `[]` and the red one is the findings. In-process rather than
+    through `uv run`: the parity cases run it over three roots, and a subprocess
+    each would be the same work three times.
+    """
+    return lint.run(root)[0].splitlines()[1:]
+
+
+def find_lines(snap: lintrepo.Snapshot) -> list[str]:
+    """The finding lines a SNAPSHOT yields — `lint.run`'s assembly, over any snapshot.
+
+    Separate from `verdict()` so the PRE-CHANGE reader can be judged too: it builds a
+    `Snapshot` with the same fields and a different file set, which is the whole
+    comparison. Both sides of that diff go through this one function, so the
+    comparison cannot be moved by an assembly difference.
+    """
+    findings = []
+    for check in checks.ORDER:
+        findings.extend(check(snap))
+    findings[:0] = snap.shape_report()
+    return [lintrepo.as_line(f) for f in findings]
+
+
+class FixtureTree(unittest.TestCase):
+    """A fixture TREE plus the COMMIT that says what the gate judges (#330).
+
+    `spine` is written and committed by `setUp`; the helpers move the tree and
+    the commit together, because the reader's file set is their intersection and
+    a case that moves only one of them tests something other than it says.
+    """
+
+    spine: dict[str, str] = {}
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = pathlib.Path(self.tmp.name)
+        for rel, body in self.spine.items():
+            write(self.root, rel, body)
+        self.tracked = set(self.spine)
+
+    # -- the commit -------------------------------------------------------
+
+    def snapshot(self) -> "lintrepo.Snapshot":
+        return lintrepo.snapshot(self.root, tracked=frozenset(self.tracked))
+
+    def committed(self, *rels: str) -> None:
+        """Add paths to the commit without writing them (a tracked-only state)."""
+        self.tracked.update(rels)
+
+    def untrack(self, rel: str) -> None:
+        """`git rm --cached`: the file stays on disk, the commit loses it."""
+        self.tracked.discard(rel)
+
+    def delete(self, rel: str) -> None:
+        """A committed deletion: gone from disk AND from the commit."""
+        (self.root / rel).unlink()
+        self.tracked.discard(rel)
+
+    def lose(self, rel: str) -> None:
+        """The incomplete checkout: still in the commit, gone from the disk."""
+        (self.root / rel).unlink()
+
+    # -- the tree ---------------------------------------------------------
+
+    def write(self, rel: str, body: str, commit: bool = True) -> None:
+        """Write a fixture file, and commit it unless it is a scratch copy."""
+        write(self.root, rel, body)
+        if commit:
+            self.tracked.add(rel)
+
+    def patch(self, rel: str, old: str, new: str) -> None:
+        """Replace one anchored fragment, indentation written exactly as it appears."""
+        path = self.root / rel
+        body = path.read_text()
+        self.assertIn(old, body, f"{rel} does not contain the anchor the case patches")
+        self.assertIn(rel, self.tracked, f"{rel} is not part of this fixture's commit")
+        path.write_text(body.replace(old, new, 1), encoding="utf-8")
+
+
 # ---------------------------------------------------------------------------
 # The reader's contract. `snapshot()` is the only thing in the lint that touches
 # the environment, so what a check may rely on is pinned here: parsed documents,
@@ -399,36 +607,32 @@ def write(root: pathlib.Path, rel: str, body: str) -> pathlib.Path:
 # ---------------------------------------------------------------------------
 
 
-class SnapshotContractTest(unittest.TestCase):
-    def setUp(self) -> None:
-        self.tmp = tempfile.TemporaryDirectory()
-        self.root = pathlib.Path(self.tmp.name)
-        write(
-            self.root,
-            "apps/one/helmrelease.yaml",
-            """\
+class SnapshotContractTest(FixtureTree):
+    """The reader's contract, judged THE COMMIT against the scope patterns.
+
+    Everything here is a statement about the ONE file source (#330): what the
+    snapshot holds is the intersection of the commit with `lintrepo.MANIFEST_SCOPE`
+    / `EXTRA_SCOPE`, and the three verdicts a read can produce — a document, an
+    empty document, cannot-run.
+    """
+
+    spine = {
+        "apps/one/helmrelease.yaml": """\
             apiVersion: helm.toolkit.fluxcd.io/v2
             kind: HelmRelease
             metadata:
               name: one
             """,
-        )
-        write(
-            self.root,
-            "infrastructure/cilium/ippool.yaml",
-            """\
+        "infrastructure/cilium/ippool.yaml": """\
             apiVersion: cilium.io/v2
             kind: CiliumLoadBalancerIPPool
             metadata:
               name: pool
             """,
-        )
-
-    def tearDown(self) -> None:
-        self.tmp.cleanup()
-
-    def snapshot(self, tracked=frozenset()):
-        return lintrepo.snapshot(self.root, tracked=tracked)
+        # The one non-manifest path these cases need, so the EXTRA_SCOPE half of
+        # the intersection is exercised as well as the manifest half.
+        "CONTEXT.md": "prose\n",
+    }
 
     def test_manifests_are_parsed_once_and_keyed_by_absolute_path(self):
         snap = self.snapshot()
@@ -436,12 +640,12 @@ class SnapshotContractTest(unittest.TestCase):
         self.assertIn(self.root / "apps/one/helmrelease.yaml", snap.docs)
         self.assertEqual(snap.first_doc(self.root / "apps/one/helmrelease.yaml")["kind"], "HelmRelease")
 
-    def test_apps_is_the_directory_listing(self):
+    def test_apps_are_the_directories_the_commit_has(self):
         snap = self.snapshot()
         self.assertEqual(snap.apps, ("one",))
 
     def test_non_mapping_first_document_is_a_shape_finding_once(self):
-        write(self.root, "apps/one/httproute.yaml", "- not a mapping\n")
+        self.write("apps/one/httproute.yaml", "- not a mapping\n")
         snap = self.snapshot()
         # Recorded, but reported only for a file a check READ — see the next case.
         self.assertEqual(len(snap.shape_findings), 1)
@@ -461,31 +665,31 @@ class SnapshotContractTest(unittest.TestCase):
         is satisfied, exited 0. Reporting it now would be a gate tightening dressed
         as a refactor, so `shape_report()` filters on what the checks touched.
         """
-        write(self.root, "infrastructure/monitoring/zz.yaml", "- a list\n")
+        self.write("infrastructure/monitoring/zz.yaml", "- a list\n")
         snap = self.snapshot()
         self.assertEqual(len(snap.shape_findings), 1)
         self.assertEqual(snap.shape_report(), [], "no check reads it, so no finding")
 
     def test_unparseable_yaml_is_cannot_run_with_a_root_relative_path(self):
-        write(self.root, "apps/one/broken.yaml", "kind: [oops\n")
+        self.write("apps/one/broken.yaml", "kind: [oops\n")
         with self.assertRaises(lintrepo.CannotRun) as caught:
             self.snapshot()
         self.assertTrue(str(caught.exception).startswith("cannot read/parse apps/one/broken.yaml"))
         self.assertNotIn(self.tmp.name, str(caught.exception))
 
     def test_extra_globs_are_read_as_text(self):
-        write(self.root, "CONTEXT.md", "prose\n")
-        write(self.root, "docs/adr/0001-x.md", "an address 192.168.9.66\n")
+        self.write("docs/adr/0001-x.md", "an address 192.168.9.66\n")
         snap = self.snapshot()
         self.assertEqual(snap.read_text(self.root / "CONTEXT.md"), "prose\n")
         self.assertIn(self.root / "docs/adr/0001-x.md", snap.text)
         self.assertNotIn(self.root / "docs/adr/0001-x.md", snap.docs)
 
-    def test_tracked_provider_is_injectable_and_not_run_for_a_fixture(self):
-        snap = self.snapshot(tracked=frozenset({"docs/superpowers/README.md"}))
-        self.assertEqual(snap.tracked, frozenset({"docs/superpowers/README.md"}))
+    def test_the_snapshot_holds_the_commit_a_case_states(self):
+        """`tracked` IS the commit — not merely check 16's input any more (#330)."""
+        snap = self.snapshot()
+        self.assertEqual(snap.tracked, frozenset(self.spine))
 
-    def test_exists_and_is_dir_answer_from_the_listing(self):
+    def test_exists_and_is_dir_answer_from_the_commit(self):
         snap = self.snapshot()
         self.assertTrue(snap.exists("apps/one/helmrelease.yaml"))
         self.assertFalse(snap.exists("apps/one/namespace.yaml"))
@@ -495,6 +699,132 @@ class SnapshotContractTest(unittest.TestCase):
     def test_git_ls_files_is_the_production_provider(self):
         tracked = lintrepo.git_ls_files(pathlib.Path(__file__).resolve().parents[2])
         self.assertIn("scripts/lint.py", tracked)
+
+    # -- the scope, in both directions (#330) -------------------------------
+
+    def storage_messages(self) -> list[str]:
+        return [f.msg for f in checks.storage_classes(self.snapshot())]
+
+    def test_an_uncommitted_manifest_is_not_judged_and_the_same_file_committed_is(self):
+        """The scratch copy, flipped into the commit — one fixture, both directions.
+
+        This is the ticket's core probe. Before #330 the reader walked the tree, so
+        a scratch copy in a manifest root WAS judged — `[storage]`, an undeclared
+        storage class — while the same commit in CI (which has no scratch copy) was
+        green. The only thing that changes between the two halves below is whether
+        `git add` has run.
+        """
+        rel = "apps/one/scratch.yaml"
+        self.write(rel, SCRATCH_MANIFEST, commit=False)
+        uncommitted = self.storage_messages()
+        self.assertFalse([m for m in uncommitted if rel in m], "a scratch copy is not judged")
+        self.assertFalse(self.snapshot().exists(rel))
+        self.assertNotIn(self.root / rel, self.snapshot().docs)
+
+        self.committed(rel)
+        committed = self.storage_messages()
+        self.assertEqual(
+            [m for m in committed if m.startswith(f"{rel}: ")][0].split(",")[0],
+            f"{rel}: spec.storageClassName names storage class 'truenas-nfs-retian'",
+        )
+        # Exactly one finding arrived, and it is the one about this file: nothing
+        # else in the verdict moved, which is what "the commit decides" means.
+        self.assertEqual(sorted(set(committed) - set(uncommitted)), [m for m in committed if rel in m])
+
+    def test_a_scoped_path_the_commit_lacks_is_cannot_run_not_a_disk_read(self):
+        """A check naming a manifest the commit does not have is told so.
+
+        `first_doc` used to fall back to `_parse`, which reads whatever the disk
+        carries — the second reader the ticket exists to remove. The file is here on
+        disk and NOT in the commit, which is the one arrangement that tells the two
+        apart.
+        """
+        self.write("apps/one/scratch.yaml", SCRATCH_MANIFEST, commit=False)
+        snap = self.snapshot()
+        with self.assertRaises(lintrepo.CannotRun) as caught:
+            snap.first_doc(self.root / "apps/one/scratch.yaml")
+        self.assertEqual(caught.exception.where, "apps/one/scratch.yaml")
+        self.assertIn("not in this commit", str(caught.exception))
+        with self.assertRaises(lintrepo.CannotRun):
+            snap.read_text(self.root / "apps/one/scratch.yaml")
+
+    def test_a_committed_file_missing_from_the_disk_is_cannot_run(self):
+        """The incomplete checkout: the commit has it, the disk does not.
+
+        A plain `rm` before `git add`. Not a silent skip and not a finding: there is
+        no verdict to give, and exit 2 is the answer that cannot disagree with CI,
+        where the file is present.
+        """
+        self.lose("apps/one/helmrelease.yaml")
+        with self.assertRaises(lintrepo.CannotRun) as caught:
+            self.snapshot()
+        self.assertEqual(caught.exception.where, "apps/one/helmrelease.yaml")
+
+    def test_apps_and_directories_come_from_the_commit(self):
+        """An untracked app DIRECTORY is not an app; a committed one is.
+
+        The old `apps` listing was `root.glob("apps/*")`, so a scratch directory of
+        manifests became an app missing from the App Registry — a `[registry]`
+        finding for a directory that does not exist in any checkout.
+        """
+        self.write("apps/two/helmrelease.yaml", "apiVersion: v1\nkind: ConfigMap\n", commit=False)
+        self.assertEqual(self.snapshot().apps, ("one",))
+        self.assertFalse(self.snapshot().is_dir("apps/two"))
+        self.committed("apps/two/helmrelease.yaml")
+        self.assertEqual(self.snapshot().apps, ("one", "two"))
+        self.assertTrue(self.snapshot().is_dir("apps/two"))
+
+
+class ScopeMatcherTest(unittest.TestCase):
+    """`is_manifest` / `in_scope` — the patterns, checked against a real glob.
+
+    The reader used `Path.glob` until #330 and now translates the same patterns into
+    matchers, so the translation is the one thing that could silently change what the
+    gate is responsible for. `**/` is the trap: glob reads it as ZERO or more
+    directories, `PurePath.match` does not (verified), so the equivalence is asserted
+    here against a directory tree rather than argued about in a comment.
+    """
+
+    def test_matchers_agree_with_pathlib_glob_on_a_real_tree(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = pathlib.Path(tmp.name)
+        for rel in (
+            "apps/one/helmrelease.yaml",
+            "apps/one/deep/nested/nested.yaml",
+            "apps/.hidden/scratch.yaml",
+            "apps/shallow.yml",
+            "apps/notyaml.txt",
+            "apps/one/notes.txt",
+            "infrastructure/edge/gateway.yaml",
+            "infrastructure/edge/sub/policy.yml",
+            "infrastructure/egress-gateway/policy.yaml",
+            "clusters/home/flux-system/sync.yaml",
+            "CONTEXT.md",
+            "docs/adr/0001-x.md",
+            "docs/adr/sub/nested.md",
+            "docs/superpowers/README.md",
+            "terraform/variables.tf",
+            "terraform/main.tf",
+            "docs/adr/nested/0002-y.md",
+        ):
+            write(root, rel, "# a fixture\n")
+        globbed = {
+            p.relative_to(root).as_posix()
+            for root_dir in lintrepo.MANIFEST_ROOTS
+            for p in root.glob(f"{root_dir}/**/*.y*ml")
+            if p.is_file()
+        }
+        globbed |= {p.relative_to(root).as_posix() for pattern in lintrepo.EXTRA_GLOBS for p in root.glob(pattern)}
+        matched = {
+            p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file() and lintrepo.in_scope(p.relative_to(root))
+        }
+        self.assertEqual(matched, globbed)
+        # And the two named halves are what a new check would use.
+        self.assertTrue(lintrepo.is_manifest("apps/one/deep/nested/nested.yaml"))
+        self.assertFalse(lintrepo.is_manifest("CONTEXT.md"))
+        self.assertTrue(lintrepo.in_scope("CONTEXT.md"))
+        self.assertFalse(lintrepo.in_scope("terraform/main.tf"))
 
 
 class ReportContractTest(unittest.TestCase):
@@ -528,23 +858,13 @@ class ReportContractTest(unittest.TestCase):
         self.assertEqual(lintrepo.error_line(err), "LINT ERROR: cannot read/parse apps/x.yaml: boom")
 
 
-class LintCheckTest(unittest.TestCase):
+class LintCheckTest(FixtureTree):
     """One case per numbered check: the label fires, and only that label."""
 
-    def setUp(self) -> None:
-        self.tmp = tempfile.TemporaryDirectory()
-        self.root = pathlib.Path(self.tmp.name)
-        for rel, body in SPINE.items():
-            write(self.root, rel, body)
-        self.tracked = sorted(p for p in SPINE if p.startswith("docs/superpowers/"))
-
-    def tearDown(self) -> None:
-        self.tmp.cleanup()
-
-    # -- helpers ------------------------------------------------------------
+    spine = SPINE
 
     def findings(self) -> list[lintrepo.Finding]:
-        snap = lintrepo.snapshot(self.root, tracked=frozenset(self.tracked))
+        snap = self.snapshot()
         out = list(snap.shape_findings)
         for check in checks.ORDER:
             out.extend(check(snap))
@@ -552,13 +872,6 @@ class LintCheckTest(unittest.TestCase):
 
     def labels(self) -> list[str]:
         return sorted(f.check for f in self.findings())
-
-    def patch(self, rel: str, old: str, new: str) -> None:
-        """Replace one anchored fragment, indentation written exactly as it appears."""
-        path = self.root / rel
-        body = path.read_text()
-        self.assertIn(old, body, f"{rel} does not contain the anchor the case patches")
-        path.write_text(body.replace(old, new, 1), encoding="utf-8")
 
     def assert_only(self, label: str, message: str = "") -> None:
         self.assertEqual(self.labels(), [label], message or f"expected one [{label}] finding")
@@ -643,13 +956,13 @@ class LintCheckTest(unittest.TestCase):
     # -- 3. DB sets ---------------------------------------------------------
 
     def test_pg_file_without_its_role_password(self):
-        (self.root / "infrastructure/database/cnpg-cluster/role-password-grafana.sops.yaml").unlink()
+        self.delete("infrastructure/database/cnpg-cluster/role-password-grafana.sops.yaml")
         # [db] twice: the pg/role-password set comparison, and the role pointing
         # at a Secret that no longer exists.
         self.assertEqual(self.labels(), ["db", "db"])
 
     def test_cluster_role_without_its_pg_file(self):
-        (self.root / "infrastructure/database/cnpg-cluster/pg-grafana.yaml").unlink()
+        self.delete("infrastructure/database/cnpg-cluster/pg-grafana.yaml")
         # [db] three times: the pg/role-password pair, the registry-db set, and
         # the Cluster role's missing file.
         self.assertEqual(self.labels(), ["db", "db", "db"])
@@ -747,8 +1060,7 @@ class LintCheckTest(unittest.TestCase):
     # -- 10. build roots ----------------------------------------------------
 
     def test_manifest_in_a_kustomization_root_must_be_listed(self):
-        write(
-            self.root,
+        self.write(
             "infrastructure/edge/kustomization.yaml",
             """\
             apiVersion: kustomize.config.k8s.io/v1beta1
@@ -762,8 +1074,7 @@ class LintCheckTest(unittest.TestCase):
         self.assert_only("root")
 
     def test_a_hand_applied_marker_is_the_way_out(self):
-        write(
-            self.root,
+        self.write(
             "infrastructure/edge/kustomization.yaml",
             """\
             apiVersion: kustomize.config.k8s.io/v1beta1
@@ -779,8 +1090,7 @@ class LintCheckTest(unittest.TestCase):
     # -- 10b. plain roots ---------------------------------------------------
 
     def test_a_kustomization_yaml_reappearing_in_an_app_dir(self):
-        write(
-            self.root,
+        self.write(
             "apps/spine/kustomization.yaml",
             "apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources: []\n",
         )
@@ -790,18 +1100,17 @@ class LintCheckTest(unittest.TestCase):
         self.assertEqual(self.labels(), ["root", "root", "root"])
 
     def test_a_non_manifest_yaml_in_an_app_dir(self):
-        write(self.root, "apps/spine/notes.yaml", "just: a mapping\n")
+        self.write("apps/spine/notes.yaml", "just: a mapping\n")
         self.assert_only("root")
 
     def test_a_yml_file_in_an_app_dir(self):
-        write(self.root, "apps/spine/extra.yml", "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: x\n")
+        self.write("apps/spine/extra.yml", "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: x\n")
         self.assert_only("root")
 
     # -- 11. namespaces -----------------------------------------------------
 
     def test_a_declared_namespace_must_carry_the_prune_label(self):
-        write(
-            self.root,
+        self.write(
             "infrastructure/edge/namespace.yaml",
             """\
             apiVersion: v1
@@ -813,8 +1122,7 @@ class LintCheckTest(unittest.TestCase):
         self.assert_only("namespace")
 
     def test_a_bridge_namespace_file_in_an_app_dir(self):
-        write(
-            self.root,
+        self.write(
             "apps/spine/namespace.yaml",
             """\
             apiVersion: v1
@@ -868,8 +1176,7 @@ class LintCheckTest(unittest.TestCase):
         self.assert_only("vip")
 
     def test_a_vip_use_must_belong_to_its_owner(self):
-        write(
-            self.root,
+        self.write(
             "apps/spine/configmap.yaml",
             """\
             apiVersion: v1
@@ -894,8 +1201,7 @@ class LintCheckTest(unittest.TestCase):
         self.assert_only("storage")
 
     def test_a_snapshot_class_reference_must_resolve(self):
-        write(
-            self.root,
+        self.write(
             "infrastructure/database/cnpg-cluster/backup.yaml",
             """\
             apiVersion: postgresql.cnpg.io/v1
@@ -914,40 +1220,45 @@ class LintCheckTest(unittest.TestCase):
         self.assert_only("storage")
 
     def test_no_declared_storage_class_is_itself_a_finding(self):
-        (self.root / "infrastructure/storage/storageclass.yaml").unlink()
+        self.delete("infrastructure/storage/storageclass.yaml")
         self.assert_only("storage")
 
     # -- 16. the frozen record ----------------------------------------------
 
     def test_an_addition_to_the_frozen_record(self):
-        self.tracked.append("docs/superpowers/plans/2026-11-21-new-plan.md")
+        self.write("docs/superpowers/plans/2026-11-21-new-plan.md", "frozen\n")
         self.assert_only("superpowers")
 
     def test_a_removal_from_the_frozen_record(self):
-        removed = next(p for p in self.tracked if not p.endswith("README.md"))
-        self.tracked.remove(removed)
+        removed = next(
+            p for p in sorted(self.tracked) if p.startswith("docs/superpowers/") and not p.endswith("README.md")
+        )
+        self.delete(removed)
         self.assert_only("superpowers")
 
     def test_a_gutted_tombstone(self):
-        write(self.root, "docs/superpowers/README.md", "nothing to see here\n")
+        self.write("docs/superpowers/README.md", "nothing to see here\n")
         self.assert_only("superpowers")
 
     def test_a_vanished_record_says_so_once(self):
-        self.tracked = []
+        # `git rm --cached -r docs/superpowers`: the files are on the disk in front
+        # of the reader and the commit has none of them, which is the state check 16
+        # has to call out (it did not exist to read through before #330).
+        for rel in [r for r in self.tracked if r.startswith("docs/superpowers/")]:
+            self.untrack(rel)
         self.assert_only("superpowers")
 
     # -- 17. direct egress --------------------------------------------------
 
     def test_a_node_without_its_policy(self):
-        (self.root / "infrastructure/egress-gateway/policy.yaml").unlink()
+        self.delete("infrastructure/egress-gateway/policy.yaml")
         # The empty policy directory is its own finding, then the orphaned node.
         self.assertEqual(self.labels(), ["egress", "egress"])
 
     def test_a_policy_for_a_retired_node(self):
         # One policy per node and one node: a second document for a hostname the
         # node table does not have is an orphan, and it claims nothing else.
-        write(
-            self.root,
+        self.write(
             "infrastructure/egress-gateway/orphan.yaml",
             """\
             apiVersion: cilium.io/v2
@@ -995,6 +1306,145 @@ class LintCheckTest(unittest.TestCase):
         self.assert_only("egress")
 
 
+class GitScopeTest(unittest.TestCase):
+    """The scope against REAL git: staging, ignore rules, and the real repository.
+
+    The cases above hand `snapshot()` a `tracked` set; these let git produce it, in a
+    throwaway copy of this checkout's commit (`checkout()`), so what is asserted is
+    the behaviour the gate has rather than a simulation of it. Each case gets its own
+    copy — a test that mutates a shared tree is order-dependent, and one that mutates
+    THIS checkout leaves debris behind when it is interrupted. `.gitignore` is copied
+    along, so the ignore rules under test are the repository's own.
+    """
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.template = pathlib.Path(cls.tmp.name) / "template"
+        cls.template.mkdir()
+        checkout(cls.template)
+        # Two baselines, computed once: this checkout as the developer has it, and a
+        # clean checkout of the same commit (what CI has). Every case below mutates a
+        # fresh copy and diffs against the second.
+        cls.clean = lint.run(cls.template)
+        cls.real = lint.run(REPO)
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls.tmp.cleanup()
+
+    def setUp(self) -> None:
+        self.root = pathlib.Path(self.tmp.name) / self._testMethodName
+        shutil.copytree(self.template, self.root, symlinks=True)
+
+    def copy_verdict(self) -> tuple[str, int]:
+        """The report and exit code this case's copy now produces, debris and all."""
+        return lint.run(self.root)
+
+    def test_the_real_tree_and_a_clean_checkout_of_it_agree(self):
+        """CI parity without mutating anything.
+
+        `REPO` is whatever the developer has (it may carry debris); the copy is a
+        clean checkout of the same commit. Both are green, and that is a statement
+        about the commit — exactly the promise validate.sh, the pre-push hook and the
+        Validate workflow make when they say one pass means the other.
+        """
+        self.assertEqual(self.real, self.clean)
+        self.assertEqual(self.clean[1], 0)
+
+    def test_a_scratch_manifest_leaves_the_verdict_of_the_same_commit_alone(self):
+        """CI parity, by mutation: the ticket's core probe, on a real checkout.
+
+        A checkout of the commit is what CI has. Here that checkout is MUTATED the
+        way a developer mutates one — a copy of a manifest dropped into an app dir and
+        never `git add`ed — and the verdict has to be identical, because the commit
+        is. Before #330 it was not: the reader walked the tree, so this file produced
+        `[storage]` locally and nothing in CI, the disagreement this ticket removed.
+        The second half shows the case is not vacuous: `git add` and the same bytes
+        move the verdict.
+        """
+        rel = "apps/jellyfin/scratch-copy.yaml"
+        write(self.root, rel, SCRATCH_MANIFEST)
+        self.assertEqual(self.copy_verdict(), self.clean, "an untracked manifest changed the verdict")
+
+        git(self.root, "add", "-A")
+        mutated = self.copy_verdict()
+        self.assertNotEqual(mutated, self.clean, "a COMMITTED manifest must change the verdict")
+        self.assertIn(f"{rel}: spec.storageClassName", mutated[0])
+
+    def test_a_manifest_under_an_ignored_path_never_reaches_the_gate(self):
+        """`.gitignore` is the scope, and it is honoured because the commit is.
+
+        `.kubeconform-cache/` is ignored anywhere (validate.sh writes it), so a
+        manifest-shaped file left under it inside an app dir is debris — and the
+        tree-walking reader judged it as if Flux could apply it. Three assertions, so
+        a future change cannot satisfy one by accident: git says the path is ignored,
+        the commit does not gain it, and the verdict does not move. A fourth names the
+        reader this ticket removed, which DID judge it: the difference is bought, not
+        asserted by construction.
+        """
+        rel = "apps/jellyfin/.kubeconform-cache/probe.yaml"
+        write(self.root, rel, SCRATCH_MANIFEST)
+        self.assertIn(rel, git(self.root, "check-ignore", "--no-index", rel), "fixture is not ignored")
+        git(self.root, "add", "-A")
+        self.assertNotIn(rel, git(self.root, "ls-files"), "an ignored path reached the commit")
+        self.assertEqual(self.copy_verdict(), self.clean, "an ignored manifest reached the gate")
+        self.assertIn(
+            rel,
+            [p.relative_to(self.root).as_posix() for p in pre_change_snapshot(self.root).docs],
+            "the pre-change reader judged this debris — the disagreement #330 removed",
+        )
+
+    def test_a_scratch_manifest_in_THIS_tree_does_not_move_its_verdict(self):
+        """The same mutation on the real worktree — the ticket's "both modes".
+
+        The case above proves it on a copy; this one does it where a developer
+        actually stands, and cleans up after itself. It is also the cheapest proof
+        that the leftover is harmless if the cleanup is ever missed: an untracked
+        file is invisible to the gate by construction, so a dropped probe cannot turn
+        this repository red.
+        """
+        rel = "apps/jellyfin/scope-probe.yaml"
+        path = write(REPO, rel, SCRATCH_MANIFEST)
+        self.addCleanup(path.unlink, missing_ok=True)
+        self.assertNotIn(rel, lintrepo.git_ls_files(REPO), "the probe must stay untracked")
+        self.assertEqual(lint.run(REPO), self.real, "an untracked manifest changed the real verdict")
+        # And the reader this ticket removed DID judge it: the mutation is meaningful.
+        self.assertIn(
+            rel,
+            [p.relative_to(REPO).as_posix() for p in pre_change_snapshot(REPO).docs],
+        )
+
+    def test_a_path_with_a_space_survives_the_commit_reader(self):
+        """`git ls-files -z`: a name with a space is one path, not two.
+
+        The file set is now the commit itself, so a path the reader mangles is a path
+        no check ever sees — silently, and in the direction that reads as a pass. git
+        quotes and escapes such names in its default output, and `stdout.split()`
+        turns one of them into two plausible-looking paths; `-z` is the form that
+        cannot.
+        """
+        rel = "apps/jellyfin/scratch copy.yaml"
+        write(self.root, rel, SCRATCH_MANIFEST)
+        git(self.root, "add", "-A")
+        self.assertIn(rel, lintrepo.git_ls_files(self.root))
+        self.assertIn(f"{rel}: spec.storageClassName", self.copy_verdict()[0])
+
+    def test_the_parity_diff_against_the_pre_change_reader_is_empty(self):
+        """The real tree, judged by both readers: identical output, finding for finding.
+
+        The decision is allowed to be "same verdicts" — this ticket's point is that the
+        two readers DISAGREED on debris, not that they disagreed on a clean commit. So
+        the parity claim is stated the only way it can be falsified: run the pre-change
+        reader (a frozen copy of its body, above) and the new one over this checkout
+        and diff the reports. Debris included: this checkout's own scratch copies, if
+        the developer left any, are part of what is being compared.
+        """
+        self.assertEqual(find_lines(lintrepo.snapshot(REPO)), find_lines(pre_change_snapshot(REPO)))
+        # Not vacuous: the same verdict is the green one this repository is at.
+        self.assertEqual(verdict(REPO), [])
+
+
 class CliContractTest(unittest.TestCase):
     """The entry point at the seam validate.sh uses: exit code and streams."""
 
@@ -1007,22 +1457,31 @@ class CliContractTest(unittest.TestCase):
         modules.mkdir(parents=True, exist_ok=True)
         for name in ("lint.py", "lintrepo.py", "checks.py"):
             (modules / name).write_text((SCRIPTS / name).read_text(), encoding="utf-8")
-        # A fixture that wants a VERDICT must be a git repository: the reader runs
-        # `git ls-files` for check 16, and a repo-less tree is exit 2 by design.
+        # A fixture that wants a VERDICT must be a git repository: the reader judges
+        # the COMMIT (#330), and a repo-less tree is exit 2 by design.
         subprocess.run(["git", "init", "-q", str(self.root)], check=True)
-        subprocess.run(["git", "-C", str(self.root), "add", "-A"], check=True, capture_output=True)
+        self.commit()
 
     def tearDown(self) -> None:
         self.tmp.cleanup()
 
-    def test_the_fixture_tree_judged_by_the_cli_is_green(self):
-        """The spine, through the real entry point — the same verdict as the checks."""
-        result = subprocess.run(
+    def commit(self) -> None:
+        """Stage everything on disk — the fixture's commit is its working tree."""
+        subprocess.run(
+            ["git", "-C", str(self.root), "add", "-A"], check=True, capture_output=True
+        )
+
+    def lint(self) -> subprocess.CompletedProcess:
+        return subprocess.run(
             ["uv", "run", "--quiet", "--script", str(self.root / "scripts" / "lint.py")],
             capture_output=True,
             text=True,
             check=False,
         )
+
+    def test_the_fixture_tree_judged_by_the_cli_is_green(self):
+        """The spine, through the real entry point — the same verdict as the checks."""
+        result = self.lint()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(
             result.stdout.strip(),
@@ -1035,13 +1494,12 @@ class CliContractTest(unittest.TestCase):
         # the verdict is 2 ("could not look"), not a finding — the same answer the
         # pre-refactor lint gave. It is why the fixtures that want a VERDICT carry
         # the spine: absence is not a violation, it is missing input.
+        #
+        # Deleted from BOTH the tree and the commit (`rm` + `git add -A`): a file the
+        # commit still has and the disk does not is the incomplete-checkout case below.
         (self.root / "terraform/variables.tf").unlink()
-        result = subprocess.run(
-            ["uv", "run", "--quiet", "--script", str(self.root / "scripts" / "lint.py")],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        self.commit()
+        result = self.lint()
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
         self.assertEqual(result.stdout, "")
         # The LEADING path is root-relative; the OSError's own text carries the
@@ -1053,16 +1511,32 @@ class CliContractTest(unittest.TestCase):
 
     def test_cannot_run_is_exit_two_with_a_relative_path(self):
         write(self.root, "apps/spine/broken.yaml", "kind: [oops\n")
-        result = subprocess.run(
-            ["uv", "run", "--quiet", "--script", str(self.root / "scripts" / "lint.py")],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        self.commit()
+        result = self.lint()
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
         self.assertEqual(result.stdout, "")
         self.assertTrue(result.stderr.startswith("LINT ERROR: cannot read/parse apps/spine/broken.yaml: "))
         self.assertNotIn(self.tmp.name, result.stderr)
+
+    def test_the_commit_decides_the_exit_code_in_both_directions(self):
+        """The scope at the seam the gate is actually called through (#330).
+
+        Same bytes, same tree, one `git add` between them: a scratch copy is exit 0
+        and the committed copy is exit 1. This is the acceptance criterion at the CLI
+        seam rather than at the snapshot seam — the exit code is what validate.sh,
+        the pre-push hook and the workflow all read.
+        """
+        rel = "apps/spine/scratch.yaml"
+        write(self.root, rel, SCRATCH_MANIFEST)
+        uncommitted = self.lint()
+        self.assertEqual(uncommitted.returncode, 0, uncommitted.stdout + uncommitted.stderr)
+        self.assertEqual(uncommitted.stdout.strip(), "CONSISTENCY LINT: OK (2 apps, 0 substrate rows, 1 databases)")
+
+        self.commit()
+        committed = self.lint()
+        self.assertEqual(committed.returncode, 1, committed.stdout + committed.stderr)
+        self.assertTrue(committed.stdout.startswith("CONSISTENCY LINT: 1 violation(s)\n"), committed.stdout)
+        self.assertTrue(committed.stdout.splitlines()[1].startswith(f"  [storage] {rel}: "), committed.stdout)
 
 
 class GoldenTest(unittest.TestCase):
