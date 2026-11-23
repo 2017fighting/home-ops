@@ -75,6 +75,7 @@ update it in the same commit (the add-app skill says so).
 Usage: uv run --script scripts/tests/test_lint.py   (also in validate.sh)
 """
 
+import inspect
 import os
 import pathlib
 import shutil
@@ -958,6 +959,44 @@ class ReportContractTest(unittest.TestCase):
     def test_cannot_run_line_is_the_established_wording(self):
         err = lintrepo.CannotRun("apps/x.yaml", "boom")
         self.assertEqual(lintrepo.error_line(err), "LINT ERROR: cannot read/parse apps/x.yaml: boom")
+
+    def test_order_lists_every_check_exactly_once(self):
+        """ORDER is the ONE statement of what runs, and in what order.
+
+        The failure mode a merge of several check-adding tickets has (#331/#332/#333
+        each appended a section and an `ORDER` entry): a check listed TWICE reports
+        every finding twice, and one that never reached the tuple does not run at all —
+        silently, because nothing else counts them. So both halves are asserted: no
+        name repeats, and the tuple is exactly the module's check functions (each one
+        `snap -> list[Finding]`; the readers that also take a snapshot — `rows`,
+        `route_hosts`, `substrate_rows` — return other shapes and are excluded by the
+        annotation, not by a list here that would drift).
+        """
+        names = [check.__name__ for check in checks.ORDER]
+        self.assertEqual(len(names), len(set(names)), f"a check is listed twice: {names}")
+        checks_in_module = {
+            name
+            for name, fn in inspect.getmembers(checks, inspect.isfunction)
+            if list(inspect.signature(fn).parameters) == ["snap"]
+            and str(inspect.signature(fn).return_annotation).endswith("list[Finding]")
+        }
+        self.assertEqual(set(names), checks_in_module)
+        # And each entry is the module attribute of that name — a shadowed local would
+        # otherwise pass the name comparison above.
+        for check in checks.ORDER:
+            self.assertIs(check, getattr(checks, check.__name__))
+
+    def test_a_schema_finding_is_reported_before_the_checks_that_consume_it(self):
+        """Check 1b judges a row; 4b, 4d and 18 CONSUME what it judged.
+
+        The order is a repair sequence: a row whose `edge` is out of the vocabulary, or
+        whose `deps` entry is not an object, is what makes the later checks report a
+        cascade, and a reader should meet the cause first. Not the numbering — the file
+        order — which is why it is pinned here rather than read off the check numbers.
+        """
+        order = [check.__name__ for check in checks.ORDER]
+        for consumer in ("gate_classes", "registration_graph", "cloudflare_sets"):
+            self.assertLess(order.index("row_schema"), order.index(consumer), order)
 
 
 class LintCheckTest(FixtureTree):
