@@ -10,11 +10,11 @@
 # "ResourceSet render" section below for why kustomize cannot cover them.
 #
 # The contract suites — the cluster-side audits' CLI contracts, the PVE watchdog's, the
-# namespace guardrail's, the lint's and the renderer's — run here too, and belong in this
-# offline pass *because* their dependencies are stubbed: a family's exit codes, its single
-# OK line on stdout and what a finding says are all observable without a cluster or a
-# hypervisor, and every regression these families have had was in exactly that surface
-# (see each suite's header). What they cannot check is the live cluster — that is what
+# namespace guardrail's, the lint's, the renderer's and the stage list's own — run here too,
+# and belong in this offline pass *because* their dependencies are stubbed: a family's exit
+# codes, its single OK line on stdout and what a finding says are all observable without a
+# cluster or a hypervisor, and every regression these families have had was in exactly that
+# surface (see each suite's header). What they cannot check is the live cluster — that is what
 # `mise run ns-audit|pv-audit|va-audit|pvc-audit|spegel-verify` are for.
 #
 # The shellcheck pass runs here over EVERY *.sh (2026-11-02, #166). The pre-commit
@@ -223,7 +223,7 @@ fails=0
 # ---------------------------------------------------------------------------
 # ResourceSet render (clusters/home/*.yaml)
 # ---------------------------------------------------------------------------
-# The four ResourceSets are the ONE place where a row of data becomes real
+# The three ResourceSets are the ONE place where a row of data becomes real
 # objects, and kustomize cannot see inside them: it renders the ResourceSet CR
 # itself, never the `<< ... >>` template. So a bad sprig filter or a missing
 # input field was previously unrepresentable here and first executed in-cluster,
@@ -242,7 +242,7 @@ fails=0
 #
 # This MUST run before the .buildfail scan and the kubeconform pass below, so
 # its failures are reported and its objects validated like any other render.
-# Sequential, not batched: four files is ~40ms total, and it keeps idx
+# Sequential, not batched: three files is ~40ms total, and it keeps idx
 # monotonic with the sorted kustomize renders.
 #
 # The `kind:` match is deliberately loose — `[[:space:]]*"?ResourceSet"?[[:space:]]*$`
@@ -333,10 +333,10 @@ fi
 # nothing here names a suite: `mise run validate:checks` is exactly what this pass runs, so
 # a contributor can run the same thing by hand (and one stage at a time while iterating).
 #
-# `--jobs 1` because these are eighteen seconds of CPU-bound tests and linting over the
+# `--jobs 1` because this is roughly a minute of CPU-bound tests and linting over the
 # same tree: running them concurrently buys noise (interleaved reports, cache contention in
 # uv) and no wall clock worth having. `--continue-on-error` because one failing suite must
-# not hide the verdict of the other seven — before this, the shell-lint block sat BELOW the
+# not hide the verdict of the other eight — before this, the shell-lint block sat BELOW the
 # lint, so a lint failure (bare under `set -e`) took the shellcheck pass and every contract
 # suite with it, unreported.
 #
