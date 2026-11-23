@@ -430,11 +430,10 @@ def value_problems(schema: RowSchema, field: str, value) -> list[tuple[str, str]
                 f"{' | '.join(GATE_CLASSES)} (CONTEXT.md 'Gate Class', ADR-0020), and nothing "
                 f"outside that set classifies the row — it gates nothing. Terraform derives BOTH "
                 f"Cloudflare surfaces from this one field, and `gated_hosts` is the complement of "
-                f"the native/machine filter, so the row's hostname would land behind an Access "
-                f"application AND lose the zone WAF skip: a client that cannot answer a browser "
-                f"gate (GitHub's webhook POST, `cloudflared access`) then answers 403 "
-                f"`Cf-Mitigated: challenge`, which reads as an outage rather than as a config "
-                f"error",
+                f"the native/machine filter, so the row's name loses the zone WAF skip and gains "
+                f"an Access application: a client that cannot answer a browser gate (GitHub's "
+                f"webhook POST, `cloudflared access`) then answers 403 `Cf-Mitigated: challenge`, "
+                f"which reads as an outage rather than as a config error",
             )
     elif kind == "timeout":
         if not isinstance(value, str) or not DURATION_RE.match(value):
