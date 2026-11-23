@@ -355,6 +355,139 @@ def pivot(snap: Snapshot) -> list[Finding]:
     return out
 
 
+# ------------------------------------- 4d. the registration graph (#332)
+# A row's `deps` is the ONLY thing that orders a deploy: the App Registry's `app`
+# step and the infra pivot's `resources` both render it into the Kustomization's
+# `spec.dependsOn`, so Flux applies the graph in that order and health-checks
+# between steps. `pivot()` above asserts every edge LANDS on a row — which a cycle
+# does perfectly — so the graph's SHAPE was checked nowhere.
+#
+# Probed on this tree: `moviepilot` added to `jellyfin`'s deps (so `jellyfin →
+# moviepilot` and `moviepilot → jellyfin`) left the gate green. Both edges resolve,
+# both templates render, kubeconform is content — and in-cluster two Kustomizations
+# wait for each other to become Ready, so neither deploys, forever, while
+# `flux get kustomizations` shows two rows that look merely slow.
+#
+# THE GRAPH IS THE MERGE, not two lists. An infra-pivot row may depend on another
+# infra row and a registry row on either, so a loop can run app → infra → app while
+# neither ResourceSet is cyclic on its own — and that is the shape hardest to see by
+# reading either file. Walking each list separately would report nothing on exactly
+# the case this check exists for.
+#
+# WHY THE PATH. "Cycle in the registration graph" over 53 rows sends a reader
+# hunting through both files; the finding names the loop instead (`a → b → a`), and the
+# message leads with it so a failing report is scannable. ONE finding per strongly
+# connected component rather than per simple cycle: a component can hold a
+# combinatorial number of the latter and every one of them is the same repair. The
+# component's alphabetically first row starts the path, so the same loop prints the
+# same line no matter which row the depth-first walk happened to reach first.
+#
+# LABEL: `deps`, the one already used for "this row's dep list is wrong" (`pivot()`
+# files a dep that resolves nowhere under it). Deliberately not `pivot` or `registry`:
+# the loop cannot be attributed to one ResourceSet — that is the whole point — and a
+# reader who sees [deps] knows to look at both rows' `deps` lists.
+#
+# A dep that resolves nowhere is a node with no outgoing edges, so it cannot close a
+# loop and cannot hide one either; `pivot()` reports that edge separately and this
+# check still walks through the name. A name registered by BOTH ResourceSets is ONE
+# node here, deliberately: both templates render `metadata.name: << inputs.name >>`
+# into flux-system, so Flux already sees one Kustomization with two owners.
+def registration_graph(snap: Snapshot) -> list[Finding]:
+    edges: dict[str, set[str]] = {}
+
+    def register(name: object, deps: object) -> None:
+        # A row whose `deps` is not a list of mappings is #331's (the row schema) to
+        # report; here it simply contributes no edge, so that check can name it
+        # without this one dying on a traceback first.
+        targets = edges.setdefault(str(name), set())
+        for dep in deps if isinstance(deps, list) else []:
+            target = dep.get("name") if isinstance(dep, dict) else None
+            if isinstance(target, str):
+                targets.add(target)
+
+    for name, row in rows(snap).items():
+        register(name, row.get("deps"))
+    for row in pivot_rows(snap):
+        register(row["name"], row.get("deps"))
+
+    out: list[Finding] = []
+    for component in strongly_connected(edges):
+        start = min(component)
+        # A one-row component is a loop only when it depends on itself.
+        if len(component) == 1 and start not in edges.get(start, ()):
+            continue
+        out.append(
+            _find(
+                "deps",
+                f"cycle: {' → '.join(shortest_loop(edges, component, start))} — each row on "
+                f"the path renders its deps into spec.dependsOn, so every Kustomization on it "
+                f"waits for the next to become Ready and none of them ever applies (#332)",
+            )
+        )
+    return out
+
+
+def strongly_connected(edges: dict[str, set[str]]) -> list[list[str]]:
+    """Tarjan's components, each a sorted list, components in a stable order.
+
+    Components are the unit the finding reports: every row in one is on a loop with
+    every other, so it is one repair, and the alternative (enumerate the simple
+    cycles) grows combinatorially with the size of the component.
+    """
+    index: dict[str, int] = {}
+    low: dict[str, int] = {}
+    on_stack: set[str] = set()
+    stack: list[str] = []
+    found: list[list[str]] = []
+    counter = 0
+
+    def visit(node: str) -> None:
+        nonlocal counter
+        index[node] = low[node] = counter
+        counter += 1
+        stack.append(node)
+        on_stack.add(node)
+        for nxt in sorted(edges.get(node, ())):
+            if nxt not in index:
+                visit(nxt)
+                low[node] = min(low[node], low[nxt])
+            elif nxt in on_stack:
+                low[node] = min(low[node], index[nxt])
+        if low[node] == index[node]:
+            component: list[str] = []
+            while True:
+                member = stack.pop()
+                on_stack.discard(member)
+                component.append(member)
+                if member == node:
+                    break
+            found.append(sorted(component))
+
+    for node in sorted(edges):
+        if node not in index:
+            visit(node)
+    return sorted(found)
+
+
+def shortest_loop(edges: dict[str, set[str]], component: list[str], start: str) -> list[str]:
+    """The shortest `start → … → start` path staying inside one component.
+
+    Breadth-first, so the path a reader is shown is the shortest statement of the
+    loop rather than a detour the depth-first walk happened to take.
+    """
+    queue: list[list[str]] = [[start]]
+    seen = {start}
+    while queue:
+        path = queue.pop(0)
+        for nxt in sorted(edges.get(path[-1], ())):
+            if nxt == start:
+                return path + [start]
+            if nxt in component and nxt not in seen:
+                seen.add(nxt)
+                queue.append(path + [nxt])
+    return [start, start]
+
+
 # ------------------------------------------- 5-9. per-app kustomization rules
 #
 # There is no app kustomization.yaml any more (2026-10-12, #72): the file held
@@ -2503,6 +2636,7 @@ ORDER = (
     substrate,
     db_sets,
     pivot,
+    registration_graph,
     gate_classes,
     ext_auth_source,
     app_rules,
