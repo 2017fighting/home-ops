@@ -359,6 +359,9 @@ Add ONE input row to `spec.inputs` in `clusters/home/app-registry.yaml` (alphabe
 ## Step 4: Verify
 
 ```bash
+git add apps/<app> clusters/home/app-registry.yaml  # STAGE FIRST — the lint judges the COMMIT
+                                                    # (#330): an untracked app dir reads as
+                                                    # "row <app> points at missing apps/<app>"
 uv run --script scripts/lint.py                      # the authority for every rule below:
                                                     # namespace:/components/deps/service-name
 bash scripts/validate.sh                             # the whole offline surface; ALSO the one
@@ -386,6 +389,7 @@ Show the user the created files and the registry row, and get confirmation befor
 
 ## Common mistakes
 
+- **Running the lint before staging the new app** — since #330 the lint judges the COMMIT (`git ls-files` ∩ the scope patterns), not the working tree, so an untracked `apps/<app>/` does not exist to it and the brand-new registry row reports as `row <app> points at missing apps/<app>`. `git add` the app dir and the row first (Step 4 does); the flip side is that an EDIT to a committed file is still judged before it is committed.
 - **Copying a PV+PVC file for the media mount** — the pair is a row in `clusters/home/hardlink-substrate.yaml`; no media-pvc.yaml exists to copy.
 - **Forgetting a `deps` entry** in the registry row (traefik/DB/storage/GPU) — lint catches the traefik/GPU/Database links but NOT a missing media, SSO or app dep; a missing dep reintroduces the apply race. (Decryption needs no flag — the template renders it unconditionally.)
 - **First deploy of a brand-new app: no longer a thing** — the registry's ordered `spec.steps` renders the namespace BEFORE the app's Kustomization, so the operator applies them in dependency order and health-checks between steps. The old failure mode (a build targeting a namespace that doesn't exist yet → operator aborts the whole apply → hand-written bridge file) is gone; do NOT write a bridge file — lint fails on `apps/<app>/namespace.yaml`, and inlining a Namespace doc into app-registry.yaml also fails (that file is asserted to be exactly the one ResourceSet doc). If a first deploy still stalls, look at the row's `deps` first.
