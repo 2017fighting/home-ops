@@ -184,9 +184,12 @@ class Finding:
 
     The label is the first word of the printed line (`  [edge] …`) and is what a
     reader branches on. It stays a plain string that the check chooses, because
-    the split is not one-to-one: `edge` covers the Gate Class, the Edge
-    ParentRef patch and the SecurityPolicy, and calling them one label is what
-    the gate has always reported.
+    the split is not one-to-one: `edge` covers the Gate Class — its value in either
+    ResourceSet (check 1b) and both Cloudflare surfaces (18) — the Edge ParentRef
+    patch and the SecurityPolicy, and calling them one label is what the gate has
+    always reported. `deps` carries two messages for the same reason: a dep that
+    resolves nowhere (`pivot`) and a cycle (`registration_graph`, 4d) are one field
+    read two ways, and a reader who sees `[deps]` knows to look at the dep lists.
     """
 
     check: str
