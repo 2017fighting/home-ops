@@ -1620,6 +1620,88 @@ class RowSchemaTest(FixtureTree):
         # that reads as a verdict.
         self.assertEqual(checks.value_problems(registry, "mystery", "anything"), [])
 
+    def test_a_yaml_comment_naming_a_field_does_not_satisfy_it(self):
+        """A6: a commented-out read is not a read — the inert field, by the back door.
+
+        Reproduced on this fixture the way it was reproduced on the real tree: a real
+        read in the registry's `namespace` template becomes a COMMENT
+        (`# (was: << inputs | dig "timeout" "5m" >>)`, rendering nothing), `timeout`
+        joins the roster, and a row carries `timeout: 30m`. With the comment counted as
+        a read the gate is GREEN while the rendered Kustomization still says 5m —
+        #331's probed failure, reintroduced by a comment. Both ResourceSets' templates
+        are YAML block scalars inside a kustomize document, so neither reader sees one.
+        """
+        original = checks.SCHEMAS
+        self.addCleanup(setattr, checks, "SCHEMAS", original)
+        registry, pivot = original
+        checks.SCHEMAS = (
+            checks.RowSchema(
+                where=registry.where,
+                template=registry.template,
+                label=registry.label,
+                fields=registry.fields + ("timeout",),
+            ),
+            pivot,
+        )
+        self.patch(
+            "clusters/home/app-registry.yaml",
+            "          labels:\n",
+            "          labels:\n"
+            '            # (was: << inputs | dig "timeout" "5m" >>)\n',
+        )
+        self.add_row_field(
+            "clusters/home/app-registry.yaml",
+            self.SPINE_ROW,
+            "      timeout: 30m\n",
+        )
+        lines = self.schema_lines()
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn("declares 'timeout', which this template never reads", lines[0])
+
+    def test_a_real_template_read_still_satisfies_the_schema(self):
+        """The other direction: the stripper must not eat the read it is looking for.
+
+        The same patch as the case above, minus the `#` — a genuine `timeout` line in the
+        registry's namespace step — leaves the schema satisfied and the row's `30m`
+        type-checked. And a read that shares a line with a `#` inside a QUOTED scalar is
+        still a read, which is why the stripper skips quoted scalars rather than cutting
+        at the first `#` it meets.
+        """
+        original = checks.SCHEMAS
+        self.addCleanup(setattr, checks, "SCHEMAS", original)
+        registry, pivot = original
+        checks.SCHEMAS = (
+            checks.RowSchema(
+                where=registry.where,
+                template=registry.template,
+                label=registry.label,
+                fields=registry.fields + ("timeout",),
+            ),
+            pivot,
+        )
+        self.patch(
+            "clusters/home/app-registry.yaml",
+            "          labels:\n",
+            "          labels:\n"
+            '            note: "a # b" # trailing\n'
+            '            timeout: << inputs | dig "timeout" "5m" >>\n',
+        )
+        self.add_row_field(
+            "clusters/home/app-registry.yaml",
+            self.SPINE_ROW,
+            "      timeout: 30m\n",
+        )
+        self.assertEqual(self.schema_lines(), [])
+        # And the value is judged now that the field is really read.
+        self.patch(
+            "clusters/home/app-registry.yaml",
+            "      timeout: 30m\n",
+            "      timeout: 30min\n",
+        )
+        lines = self.schema_lines()
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn("expected a Go duration", lines[0])
+
     def test_a_field_the_template_reads_but_the_schema_omits(self):
         """The other direction: a template cannot grow a field obligation silently.
 

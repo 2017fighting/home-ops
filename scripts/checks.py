@@ -547,6 +547,80 @@ def _template_strings(node) -> Iterator[str]:
             yield from _template_strings(value)
 
 
+def strip_yaml_comments(text: str) -> str:
+    """A block scalar's text with the lines that are YAML COMMENTS removed.
+
+    A ResourceSet template that arrives as a block scalar (`resourcesTemplate: |`) is
+    carried as raw text, comments and all, and its content is ALSO a kustomize YAML
+    document — so a `#` line in it is a comment twice over: the operator renders it
+    (YAML) and kustomize applies the result (YAML again). Neither reads it, so
+    `template_reads` must not count one as a read. Verified on the real
+    `clusters/home/app-registry.yaml`: adding `# (was: << inputs | dig "timeout" "5m" >>)`
+    to the namespace step's template renders NOTHING, and the gate then stayed green with
+    `timeout` declared on the schema and `timeout: 30m` on a row while the rendered
+    Kustomization still said `5m` — precisely the inert-field failure check 1b exists
+    for, reintroduced by a comment.
+
+    What is NOT a comment, and survives verbatim:
+
+      * a `#` inside a QUOTED scalar — that is data (`key: "a # b"`), and a read later on
+        the same line is still seen. A quote opens a scalar only where YAML lets a node
+        begin (start of a line, or after `:`,`-`,`,`,`[`,`{`,`?`), so the apostrophe in
+        `don't` does not start swallowing the rest of the template;
+      * a `<< … >>` template expression, skipped whole: it IS the read;
+      * a `#` glued to a non-space character (`path: ./apps/#x`) — YAML starts a comment
+        at the beginning of a line or after whitespace, nowhere else.
+
+    One limit, stated because it is real: a string that was already PARSED (the registry's
+    `spec.steps[*].resources` arrive as objects, and YAML stripped their `#` comments on
+    the way in) has lost its inner quotes, so a `#` inside a parsed value's text is read
+    as a comment here. Nothing in this repo's two templates is in that position — the
+    templates are block scalars, the parsed half carries no `#` at all — and the failure
+    mode is a MISSING read, which `row_schema` reports as "the template never reads it"
+    rather than as a pass.
+    """
+    out: list[str] = []
+    i, n = 0, len(text)
+    # A YAML node may begin at the start of a line and after a separator; a quote there
+    # opens a scalar, anywhere else it is an ordinary character.
+    node_start = True
+    while i < n:
+        c = text[i]
+        if c == "\n":
+            out.append(c)
+            i += 1
+            node_start = True
+            continue
+        if c in " \t\r":
+            out.append(c)
+            i += 1
+            continue  # the run of spaces keeps `node_start` as the separator left it
+        if c == "#" and (node_start or text[i - 1] in " \t"):
+            j = text.find("\n", i)
+            i = n if j < 0 else j  # the newline itself stays
+            continue
+        if text.startswith("<<", i):
+            j = text.find(">>", i + 2)
+            j = n if j < 0 else j + 2
+            out.append(text[i:j])
+            i = j
+            node_start = False
+            continue
+        if c in "\"'" and node_start:
+            j = i + 1
+            while j < n and text[j] != c:
+                j += 2 if (c == '"' and text[j] == "\\") else 1
+            j = min(j + 1, n)
+            out.append(text[i:j])
+            i = j
+            node_start = False
+            continue
+        out.append(c)
+        i += 1
+        node_start = c in ":-,[{?"
+    return "".join(out)
+
+
 def template_reads(doc: dict) -> dict[str, bool]:
     """The row keys a ResourceSet's own template reads, and whether it defaults them.
 
@@ -560,6 +634,7 @@ def template_reads(doc: dict) -> dict[str, bool]:
     spec = {k: v for k, v in (doc.get("spec") or {}).items() if k not in ("inputs", "inputsFrom")}
     reads: dict[str, bool] = {}
     for text in _template_strings(spec):
+        text = strip_yaml_comments(text)
         for match in INPUT_DIG_RE.finditer(text):
             reads[match.group(1)] = True
         for regex in (INPUT_DOT_RE, INPUT_INDEX_RE):
