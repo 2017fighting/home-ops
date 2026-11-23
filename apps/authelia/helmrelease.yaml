@@ -73,6 +73,13 @@ spec:
                 secretKeyRef:
                   name: authelia-secret
                   key: AUTHELIA_IDENTITY_PROVIDERS_OIDC_HMAC_SECRET
+              # Duo push (configuration.yml has duo_api.hostname, so Duo counts as
+              # enabled and BOTH keys are mandatory or authelia fatals on startup).
+              # These two are the `_FILE` form: authelia reads the secret from the
+              # file the value points at, so the values are PATHS (mounted below by
+              # the `duo-api` persistence entry) — never the keys themselves.
+              AUTHELIA_DUO_API_INTEGRATION_KEY_FILE: /secrets/duo/integration-key
+              AUTHELIA_DUO_API_SECRET_KEY_FILE: /secrets/duo/secret-key
             probes:
               startup:
                 enabled: true
@@ -128,4 +135,17 @@ spec:
         globalMounts:
           - subPath: oidc.pem
             path: /secrets/oidc.pem
+            readOnly: true
+      # Duo credential files for the AUTHELIA_DUO_API_*_FILE env vars above.
+      # subPath, so the rest of authelia-secret (LDAP password, JWT secret, ...)
+      # stays out of the container's filesystem.
+      duo-api:
+        type: secret
+        name: authelia-secret
+        globalMounts:
+          - subPath: AUTHELIA_DUO_API_INTEGRATION_KEY_FILE
+            path: /secrets/duo/integration-key
+            readOnly: true
+          - subPath: AUTHELIA_DUO_API_SECRET_KEY_FILE
+            path: /secrets/duo/secret-key
             readOnly: true
