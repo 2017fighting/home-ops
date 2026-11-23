@@ -58,14 +58,27 @@ reduced to its two owners (#333), and the frozen record's files — i.e. every s
 a check reads, and nothing else. Extend it when a check starts reading a new kind
 of file; that friction is the point.
 
-ONE CASE PER CHECK, PLUS THE ROW SCHEMA (#331). `RowSchemaTest` is its own class
-rather than more cases in `LintCheckTest`, because its subject is a check that
-judges TWO files against their own templates: a case there edits a row and asserts
-the exact finding came from check 1b, and the class also pins the structure that
-makes it one schema rather than two (one `ROW_FIELDS`, two rosters). Both
-ResourceSets' templates are in the spine — including the `dig` defaults and the
-`extraNsLabels` range — so a template edit that changes the interface fails there
-before the real tree notices.
+ONE CASE PER CHECK, PLUS THREE CLASSES WITH A SUBJECT OF THEIR OWN (#331/#332/#333).
+A check whose cases need more than "edit one thing, expect one label" gets its own
+class, and each one opens with the anchors it edits — the exact strings, whose
+indentation is part of the match — so a case never greps for a fragment:
+
+  `RowSchemaTest`      check 1b judges TWO files against their own templates, so a
+                       case edits a row and asserts the finding came from 1b; the
+                       class also pins the structure that makes it one schema and
+                       not two (one `ROW_FIELDS`, two rosters).
+  `RegistrationGraphTest`  check 4d judges the MERGE of both registries, one case per
+                       loop SHAPE, each asserting the exact PATH named.
+  `CloudflareEdgeTest` check 18 compares two sets Terraform derives with the rows and
+                       routes, so a case edits `locals.tf` or a row and asserts the
+                       exact list of labels.
+
+Both ResourceSets' templates are in the spine — including the `dig` defaults and the
+`extraNsLabels` range — and so is the Cloudflare root's `locals.tf`/`variables.tf`,
+in the same `SPINE` dict: ONE spine, extended by each ticket, never a second one. A
+template edit that changes the row interface fails in `RowSchemaTest` before the real
+tree notices, and a spine edit that breaks a set comparison fails in
+`CloudflareEdgeTest` the same way.
 
 The one case that does NOT use a fixture tree is the golden: it runs
 `scripts/lint.py` over this checkout and compares stdout with
@@ -1801,6 +1814,11 @@ class RegistrationGraphTest(FixtureTree):
     per loop SHAPE, all four of them spanning the two ResourceSets differently, and
     each asserts the exact PATH the finding names — a bare "cycle in the graph" would
     send a reader hunting through every row.
+
+    Anchors: the spine's two dep lists (`authelia`/`spine` → `edge` in the registry, one
+    bare `edge` row in the pivot) and `infra_row()`, which appends a whole row plus the
+    ConfigMap build root it points at — a loop needs rows that RESOLVE, or check 4
+    reports the dangling dep instead and the case stops being about shape.
     """
 
     spine = SPINE
@@ -1952,6 +1970,13 @@ class CloudflareEdgeTest(FixtureTree):
     No case runs terraform: reading the root is the whole point of the check (a
     `terraform plan` needs credentials and a network, and this must fail in a
     pre-push hook on a laptop), so every case is offline by construction.
+
+    Anchors: the `locals` attributes themselves (`gated_hosts`, `bypass_hosts`,
+    `bypass_host_list`, the two `extra_*` sets) and the one class filter each derivation
+    applies — patched by their own text, because the point of a case is usually that
+    the EXPRESSION changed, not that a name disappeared. `zone_name`'s default in
+    `variables.tf` is the other anchor: every hostname here is written with
+    `${var.zone_name}` spliced in, so a renamed zone moves all of them at once.
     """
 
     spine = SPINE
