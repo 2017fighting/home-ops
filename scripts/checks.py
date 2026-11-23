@@ -879,20 +879,19 @@ def pivot(snap: Snapshot) -> list[Finding]:
 def registration_graph(snap: Snapshot) -> list[Finding]:
     edges: dict[str, set[str]] = {}
 
-    def register(name: object, deps: object) -> None:
-        # A row whose `deps` is not a list of mappings is #331's (the row schema) to
-        # report; here it simply contributes no edge, so that check can name it
-        # without this one dying on a traceback first.
-        targets = edges.setdefault(str(name), set())
-        for dep in deps if isinstance(deps, list) else []:
-            target = dep.get("name") if isinstance(dep, dict) else None
-            if isinstance(target, str):
-                targets.add(target)
+    def register(row: dict) -> None:
+        # The dep names come from `dep_names`, the ONE accessor every check that walks
+        # rows uses (#331): a `deps` entry that is not a `- name: <dep>` object is the
+        # row schema's finding, and it contributes no edge here rather than a
+        # traceback out of the pre-push gate. Written as one accessor and not a second
+        # parser, because a shape that reaches one walker differently from the other is
+        # how a cycle would go unnoticed — the check would go GREEN, not red.
+        edges.setdefault(row["name"], set()).update(dep_names(row))
 
-    for name, row in rows(snap).items():
-        register(name, row.get("deps"))
+    for row in rows(snap).values():
+        register(row)
     for row in pivot_rows(snap):
-        register(row["name"], row.get("deps"))
+        register(row)
 
     out: list[Finding] = []
     for component in strongly_connected(edges):
