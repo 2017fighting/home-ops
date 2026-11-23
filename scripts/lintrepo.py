@@ -96,15 +96,18 @@ MANIFEST_ROOTS = ("apps", "infrastructure", "clusters")
 # Paths a check needs that are NOT manifests: check 13 scans prose for VIP
 # literals (the incident behind ADR-0010 was a stale address in a comment), check
 # 16 reads the frozen record's tombstone, check 17 reads the Terraform node table
-# and the egress policy directory. A check that starts needing a new kind of file
-# edits this tuple — the friction is deliberate: it is the one visible record of
-# what this lint knows about the repository beyond its YAML.
+# and the egress policy directory, check 18 reads the Cloudflare edge root's own
+# HCL (it models the Gate Class derivation in `locals.tf`, and expands
+# `${var.zone_name}` from `variables.tf`). A check that starts needing a new kind
+# of file edits this tuple — the friction is deliberate: it is the one visible
+# record of what this lint knows about the repository beyond its YAML.
 EXTRA_GLOBS = (
     "CONTEXT.md",
     "docs/adr/*.md",
     "docs/superpowers/README.md",
     "terraform/variables.tf",
     "infrastructure/egress-gateway/*.yaml",
+    "terraform/cloudflare/*.tf",
 )
 
 
