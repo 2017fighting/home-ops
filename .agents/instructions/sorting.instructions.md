@@ -69,10 +69,10 @@ Infra components register as ONE input row; the shared template owns interval (1
 ```yaml
 - name: <ks-name>
   path: infrastructure/<dir> # repo-root-relative, no leading ./
+  edge: <gated|sso|native|machine> # Gate Class — only for a row that owns a route (monitoring, flux-webhook)
   source: <gitrepo> # ONLY when not the default flux-system (e.g. gateway-api); path is then external to this repo
   timeout: 15m # only when not 5m
   wait: false # only when deliberately not waiting
-  edge: <gated|sso|native|machine> # Gate Class — only for a row that owns a route (monitoring, flux-webhook)
   deps: # objects like app-registry rows; omit entirely when there are none
     - name: <dep>
 ```
