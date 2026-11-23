@@ -5,7 +5,7 @@
 # ///
 """Report PersistentVolumeClaims nothing in the repo accounts for (#85).
 
-Third sibling of scripts/ns-audit.sh (#74, namespaces) and scripts/pv-audit.py (#75,
+Third sibling of scripts/ns-audit.py (#74, namespaces) and scripts/pv-audit.py (#75,
 PersistentVolumes). The gap it closes was documented in pv-audit's own source the whole
 time it was open:
 

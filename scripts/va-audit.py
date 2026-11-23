@@ -5,7 +5,7 @@
 # ///
 """Audit the cluster for VolumeAttachments that have outlived their volume (#84).
 
-Third in the family with scripts/ns-audit.sh (#74, namespaces) and scripts/pv-audit.py
+Third in the family with scripts/ns-audit.py (#74, namespaces) and scripts/pv-audit.py
 (#75, PersistentVolumes), and the same shape of gap: an object that still exists in the
 cluster while nothing in the repo — and no controller — accounts for it. The existing
 pair could not see this one, for two separate reasons:

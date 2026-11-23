@@ -84,7 +84,7 @@ kustomize build --load-restrictor LoadRestrictionsNone "$tmp"
 #
 # Exits 1 when it finds anything, so it can gate a manual step or a future CI job.
 description = "Audit the cluster for namespaces no manifest declares (#74)"
-run = "bash scripts/ns-audit.sh"
+run = "uv run --script scripts/ns-audit.py"
 
 [tasks.pv-audit]
 # Report PersistentVolumes that are unclaimed and declared nowhere (#75) — the
