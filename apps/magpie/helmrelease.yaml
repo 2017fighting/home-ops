@@ -1,0 +1,174 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/bjw-s-labs/helm-charts/main/charts/other/app-template/schemas/helmrelease-helm-v2.schema.json
+# magpie (ghcr.io/yetone/magpie) — the cluster's model gateway, replacing bifrost
+# (ADR-0040 retires ADR-0037). One OpenAI-compatible front door for every agent
+# (`/v1/chat/completions`, `/v1/responses`, `/v1/messages`, `/v1beta/models/…`),
+# plus a browser page for providers, gateway keys, routing, usage, subscription
+# sign-ins and MCP servers.
+#
+# ONE PROCESS, ONE PUBLISHED PORT. `magpie web --addr 0.0.0.0:3430` serves the
+# page AND hands the gateway's client routes on the page's port to the gateway
+# it runs beside it on MAGPIE_ADDR (the image sets 0.0.0.0:3425), so a single
+# Service port and a single HTTPRoute serve both halves: the page at `/`, the
+# agents at `/v1`. 3425 stays inside the pod — it is where `magpie healthcheck`
+# looks, and it needs no key from there.
+#
+# GATE CLASS `native` (registry row) — its own credentials are the gate, and
+# nothing else can be. The page is behind MAGPIE_WEB_KEY (the `?k=` link becomes
+# a cookie); inference is behind gateway keys (`sk-magpie-key-…`), which every
+# caller outside the pod must present. An Authelia ext-auth prompt in front of
+# the hostname would lock out every agent — the same argument ADR-0037 made for
+# bifrost, which is why this app inherits its `native` row and its Authelia
+# bypass entry (apps/authelia/configmap.yaml).
+#
+# NO DATABASE. Everything it keeps is files under /config: providers, gateway
+# keys, routing, sign-ins, plugins, usage. That is why this app has no cnpg
+# Database CR, no role-password mirror and no reflector dep — the whole
+# `pg-bifrost` apparatus goes away with bifrost.
+#
+# `/config` IS THE APP. It holds the only copy of every provider key and
+# subscription sign-in, so the PVC is `truenas-nfs-retain` and losing it means
+# re-doing the deployment. `fsGroup: 65532` matches the image's nonroot user
+# (upstream: a bind mount has to be writable by uid 65532; in k8s `fsGroup` is
+# how that is said); `OnRootMismatch` keeps the kubelet from recursively
+# chowning the NFS volume on every start.
+#
+# `strategy: Recreate` ON PURPOSE, against upstream's advice. Upstream's
+# zero-drop rolling update needs an RWO volume plus a `podAffinity` pinning the
+# new pod to the old pod's node (so both mount the one volume) — and this repo
+# rejects hand-rolled `defaultPodOptions.affinity` (scheduling is resource
+# limits alone, #217). With one replica and an RWO volume the honest shape is
+# the combination every other stateful app here uses: the old pod leaves first.
+# The drain is what keeps that from being data loss or a cut stream:
+# `terminationGracePeriodSeconds: 30` = MAGPIE_DRAIN's 20s in-cluster default +
+# 10s to save state. Raise both together if a long agent turn ever needs it.
+#
+# NO LIVENESS PROBE, ON PURPOSE. SIGTERM makes `GET /` answer 503 at once so the
+# readiness probe pulls the pod out of the Service before the drain — a liveness
+# probe on the same endpoint would read that as a failure. There is no external
+# dependency to watch (no database), so the probe nobody can act on is the one
+# that only fires during a rollout.
+#
+# Probes are `exec: [/magpie, healthcheck]`, never `httpGet`: healthcheck asks
+# from INSIDE the container and needs no gateway key, while an httpGet probe
+# arrives from outside the container and gets 401 (upstream's own guidance).
+#
+# NO readOnlyRootFilesystem: the image allows a terminal (`kubectl exec … bash`)
+# and downloads runtimes at first use (Bun for plugins, uv's Python, the Claude
+# Code build, the Grok CLI) via vendors' `curl … | bash` installers. They are
+# expected under /config, but pinning the root read-only bets on that being the
+# whole story, and the way that bet loses is a CrashLoop in an installer.
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: magpie
+  namespace: magpie
+spec:
+  releaseName: magpie # sole service is named magpie (HTTPRoute backendRef)
+  interval: 30m
+  timeout: 15m # first boot creates the /config tree on a fresh NFS volume
+  targetNamespace: magpie
+  chartRef: # the ONE fleet-wide source; version pinned in infrastructure/sources/app-template.yaml
+    kind: OCIRepository
+    name: app-template
+    namespace: flux-system
+  values:
+    defaultPodOptions:
+      securityContext:
+        fsGroup: 65532 # the image's nonroot uid/gid
+        fsGroupChangePolicy: OnRootMismatch
+      terminationGracePeriodSeconds: 30 # MAGPIE_DRAIN (20s in a pod) + 10s to save state
+    controllers:
+      main:
+        annotations:
+          reloader.stakater.com/auto: "true" # MAGPIE_WEB_KEY rotation -> rolling restart
+        # The RWO /config PVC refuses a second mount, so the old pod has to be
+        # gone before the new one starts. app-template already defaults a
+        # deployment to Recreate (chart 5.3.0); this line holds the invariant if
+        # that default ever flips. Upstream's RollingUpdate template is not
+        # available here — see the header.
+        strategy: Recreate
+        containers:
+          app:
+            # `daily@sha256:…`: the Daily channel's CURRENT image, recorded by
+            # digest so git names the bytes actually running (ADR-0026) while
+            # Renovate's helm-values manager watches the tag and proposes each
+            # re-point as a PR. `latest` would be newer than the channel, and a
+            # bare `daily` + pullPolicy: Always would leave the running version
+            # unwritten anywhere.
+            image:
+              repository: ghcr.io/yetone/magpie
+              tag: "daily@sha256:6212a76da8a8875a90f19bfc01682c25e48f1cc55252b0283a747c24c737656b"
+              pullPolicy: IfNotPresent
+            securityContext:
+              allowPrivilegeEscalation: false
+              capabilities:
+                drop:
+                  - ALL
+            # ENTRYPOINT is /magpie and CMD is `serve`; `web` serves the page and
+            # the gateway's client routes on the same port (upstream: "a proxy
+            # that sends everything to the page's port serves the page at / and
+            # the agents at /v1"). --no-open: there is no browser to open.
+            args:
+              - web
+              - --addr
+              - 0.0.0.0:3430
+              - --no-open
+            env:
+              - name: MAGPIE_PUBLIC_URL # what the page shows and prints instead of the pod's address
+                value: https://magpie.example.com
+              - name: MAGPIE_WEB_KEY # the page's key; the link carries it once, then a cookie
+                valueFrom:
+                  secretKeyRef:
+                    name: magpie-secret
+                    key: MAGPIE_WEB_KEY
+            # MAGPIE_TRUST_PROXY is deliberately UNSET: the edge does not
+            # authenticate its clients (Gate Class `native`), so a request
+            # arriving with a forwarding header must be judged as one from
+            # another machine — requiring a gateway key, exactly as upstream
+            # describes. Setting it would make every edge-forwarded request look
+            # local, i.e. keyless.
+            resources:
+              requests:
+                cpu: 200m
+                memory: 512Mi
+              limits:
+                # The Go binary is small; the peak is a plugin runtime (Bun,
+                # uv's Python) or an npx/uvx MCP server living in this pod.
+                memory: 2Gi
+            probes:
+              readiness:
+                enabled: true
+                custom: true
+                spec:
+                  exec:
+                    command:
+                      - /magpie
+                      - healthcheck
+                  periodSeconds: 5
+                  failureThreshold: 3
+              startup:
+                enabled: true
+                custom: true
+                spec:
+                  exec:
+                    command:
+                      - /magpie
+                      - healthcheck
+                  failureThreshold: 60
+                  periodSeconds: 10
+    service:
+      main:
+        controller: main
+        ports:
+          http:
+            port: 3430
+            protocol: TCP
+    persistence:
+      config:
+        type: persistentVolumeClaim
+        accessMode: ReadWriteOnce
+        storageClass: truenas-nfs-retain
+        size: 20Gi
+        globalMounts:
+          - path: /config
