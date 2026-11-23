@@ -405,4 +405,4 @@ Show the user the created files and the registry row, and get confirmation befor
 - **Guessing SOPS/env field names** — a wrong key renders empty with no error. Get exact names from upstream or leave `<FIXME: field name>` placeholders and flag them.
 - **Adding `readOnlyRootFilesystem: true` without a tmpfs** — apps that write `/tmp` crash.
 - **Forgetting `reloader.stakater.com/auto: "true"`** — config/secret changes won't restart the pod.
-- **Wrong Workload Profile** — proxy apps on a no-proxy node (or vice-versa) break egress / the MAC-filter. The profile lives in ONE place: the `profile` field on the App Registry row. Check `CONTEXT.md` → Workload Profile.
+- **Reaching for a Workload Profile** — the vocabulary is retired (#217), and a row naming `profile` now fails lint (check 1b). Scheduling is resource limits alone: `nvidia.com/gpu` on a GPU app is the pin, and `deps: gpu-operator` is how the row says it uses it. A `no-proxy`/`proxy` distinction is the router's and the CNI's business (ADR-0024/0025), never a manifest's.
