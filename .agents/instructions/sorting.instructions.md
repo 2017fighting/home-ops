@@ -46,12 +46,14 @@ Non-app-template HelmReleases (infra charts: traefik, descheduler, …) follow t
 
 ## App registration — `clusters/home/app-registry.yaml` (ResourceSet)
 
-Apps register as ONE input row in `spec.inputs`, alphabetical; the shared template owns interval/retryInterval/timeout/prune/wait/sourceRef and renders decryption unconditionally (no-op without SOPS files), plus the per-app `<app>-workload-profile` ConfigMap from `profile`. Row field order is fixed:
+Apps register as ONE input row in `spec.inputs`, alphabetical; the shared template owns interval/retryInterval/timeout/prune/wait/sourceRef and renders decryption unconditionally (no-op without SOPS files). A row may carry FIVE fields — `name`, `path`, `edge`, `deps`, `extraNsLabels` — and the lint judges that set against this template, so a key the template does not read is a finding (lint check 1b, #331). Row field order is fixed:
 
 ```yaml
 - name: <app>
   path: apps/<app>
-  profile: <proxy|no-proxy|gpu> # universal attribute — explicit on every row, no default
+  edge: <gated|sso|native|machine> # Gate Class; required on every app that has an HTTPRoute
+  extraNsLabels: # only privileged apps; the pod-security admission labels
+    pod-security.kubernetes.io/enforce: privileged
   deps: # objects, not bare strings; write `deps: []` when the app needs none
     - name: <dep>
 ```
@@ -62,7 +64,7 @@ Row removal runbook: delete the row, then `flux delete kustomization <app> -n fl
 
 ## Infra Kustomization — `clusters/home/infra-pivot.yaml` (ResourceSet rows)
 
-Infra components register as ONE input row; the shared template owns interval (1h) / retryInterval (10s) / timeout default (5m) / prune / wait default (true) / decryption (rendered unconditionally). Optional fields use `dig` defaults — the operator runs templates `missingkey=error`, and sprig `default` treats `false` as empty, so `dig` is the only correct fallback. Row field order:
+Infra components register as ONE input row; the shared template owns interval (1h) / retryInterval (10s) / timeout default (5m) / prune / wait default (true) / decryption (rendered unconditionally). Optional fields use `dig` defaults — the operator runs templates `missingkey=error`, and sprig `default` treats `false` as empty, so `dig` is the only correct fallback. A row may carry SEVEN fields — `name`, `path`, `source`, `timeout`, `wait`, `edge`, `deps` — and the same check (1b) compares that set to this template, so a key it does not read is a finding. Row field order:
 
 ```yaml
 - name: <ks-name>
@@ -70,6 +72,7 @@ Infra components register as ONE input row; the shared template owns interval (1
   source: <gitrepo> # ONLY when not the default flux-system (e.g. gateway-api); path is then external to this repo
   timeout: 15m # only when not 5m
   wait: false # only when deliberately not waiting
+  edge: <gated|sso|native|machine> # Gate Class — only for a row that owns a route (monitoring, flux-webhook)
   deps: # objects like app-registry rows; omit entirely when there are none
     - name: <dep>
 ```
