@@ -2938,6 +2938,58 @@ def hcl_variable_body(text: str, name: str) -> str | None:
     return "" if end < 0 else text[m.end() : end]
 
 
+def quoted_variable_default(
+    text: str,
+    name: str,
+    *,
+    label: str,
+    where: str,
+    cannot: str,
+    empty: str,
+    absent: str = "",
+) -> tuple[str | None, list[Finding]]:
+    """The unquoted value of `variable "<name>"`'s `default`, or None with the findings.
+
+    The reader checks 17 (`cluster_name`) and 18 (`zone_name`) each used to carry
+    verbatim: the same four cases, the same judgement on each, 35 lines apart. Two
+    copies of one reader drift — one nested the empty case inside the quoted case,
+    the other made it an `elif` — and the next case added to one would not reach
+    the other. Stated once here:
+
+        absent block       `absent` when given, else `cannot` — a check may name the
+                           thing the block carried rather than what it computed from
+                           it (check 18 names the `${var.zone_name}` every exception
+                           entry is written with)
+        unbalanced braces  `cannot` — a half-read block is no block
+        default not a      the same clause, with the value as written
+        quoted string
+        empty default      `empty` says what an empty value would do to the check's
+                           output (check 17: hostnames with a bare `-` glued on;
+                           check 18: every hostname a bare `.` suffix)
+
+    `label` and `where` are the finding's label and the file the message names, so
+    each check keeps reporting under its own label (`egress`, `edge`) and in its own
+    words. A caller that gets a value gets NO findings; one that gets None gets
+    exactly one, and declines to compute anything further — which both already did.
+    """
+    body = hcl_variable_body(text, name)
+    if body is None:
+        return None, [_find(label, f"{where}: no `variable \"{name}\"` block — {absent or cannot}")]
+    if body == "":
+        return None, [
+            _find(label, f"{where}: `variable \"{name}\"` braces do not balance — {cannot}")
+        ]
+    default = (hcl_attrs(body) or {}).get("default")
+    quoted = isinstance(default, str) and len(default) >= 2 and default.startswith('"') and default.endswith('"')
+    if not quoted:
+        return None, [
+            _find(label, f"{where}: {name}'s default is {default!r}, not a quoted string — {cannot}")
+        ]
+    if not default[1:-1]:
+        return None, [_find(label, f"{where}: {name}'s default is empty — {empty}")]
+    return default[1:-1], []
+
+
 HCL_ATTR_RE = re.compile(r"([A-Za-z_]\w*)\s*=\s*")
 
 
@@ -3069,45 +3121,16 @@ def egress(snap: Snapshot) -> list[Finding]:
     # The hostname prefix (see the normalization note above): cluster_name's own
     # default, so renaming the cluster fails HERE with a named finding rather than
     # making every policy look like an orphan.
-    cluster_body = hcl_variable_body(tf_text, "cluster_name")
-    cluster_prefix = None
-    if cluster_body is None:
-        out.append(
-            _find(
-                "egress",
-                f"{TF_VARIABLES}: no `variable \"cluster_name\"` block — check 17 cannot turn "
-                f"node keys into hostnames",
-            )
-        )
-    elif cluster_body == "":
-        out.append(
-            _find(
-                "egress",
-                f"{TF_VARIABLES}: `variable \"cluster_name\"` braces do not balance — check 17 "
-                f"cannot turn node keys into hostnames",
-            )
-        )
-    else:
-        cdef = (hcl_attrs(cluster_body) or {}).get("default")
-        if not (isinstance(cdef, str) and len(cdef) >= 2 and cdef.startswith('"') and cdef.endswith('"')):
-            out.append(
-                _find(
-                    "egress",
-                    f"{TF_VARIABLES}: cluster_name's default is {cdef!r}, not a quoted string — "
-                    f"check 17 cannot turn node keys into hostnames",
-                )
-            )
-        else:
-            cluster_prefix = cdef[1:-1]
-            if not cluster_prefix:
-                out.append(
-                    _find(
-                        "egress",
-                        f"{TF_VARIABLES}: cluster_name's default is empty — node hostnames would "
-                        f"be keys with a bare `-` glued on, which no Node answers to",
-                    )
-                )
-                cluster_prefix = None
+    cluster_prefix, problems = quoted_variable_default(
+        tf_text,
+        "cluster_name",
+        label="egress",
+        where=TF_VARIABLES,
+        cannot="check 17 cannot turn node keys into hostnames",
+        empty="node hostnames would be keys with a bare `-` glued on, which no Node "
+        "answers to",
+    )
+    out.extend(problems)
 
     # The node table: `"cp-0" = { vmid = ..., egress_ip = "..." }` rows. Consumed
     # left-to-right with balanced braces, so a nested object inside one row is that
@@ -4004,44 +4027,17 @@ def cloudflare_sets(snap: Snapshot) -> list[Finding]:
 
     # -- the zone, read from its declared default (check 17's reader) --------
     var_text = hcl_without_comments(snap.read_text(snap.abs(TF_CLOUDFLARE_VARIABLES)))
-    zone_body = hcl_variable_body(var_text, "zone_name")
-    zone: str | None = None
-    if zone_body is None:
-        out.append(
-            _find(
-                "edge",
-                f'{TF_CLOUDFLARE_VARIABLES}: no `variable "zone_name"` block — check 18 cannot '
-                f"expand the ${{var.zone_name}} every exception-set entry is written with",
-            )
-        )
-    elif zone_body == "":
-        out.append(
-            _find(
-                "edge",
-                f'{TF_CLOUDFLARE_VARIABLES}: `variable "zone_name"` braces do not balance — '
-                f"check 18 cannot expand the hostnames the Cloudflare sets are built from",
-            )
-        )
-    else:
-        zdef = (hcl_attrs(zone_body) or {}).get("default")
-        if not (isinstance(zdef, str) and len(zdef) >= 2 and zdef.startswith('"') and zdef.endswith('"')):
-            out.append(
-                _find(
-                    "edge",
-                    f"{TF_CLOUDFLARE_VARIABLES}: zone_name's default is {zdef!r}, not a quoted "
-                    f"string — check 18 cannot expand the hostnames the Cloudflare sets are built from",
-                )
-            )
-        elif not zdef[1:-1]:
-            out.append(
-                _find(
-                    "edge",
-                    f"{TF_CLOUDFLARE_VARIABLES}: zone_name's default is empty — every hostname "
-                    f"this check compares would then be a bare `.` suffix",
-                )
-            )
-        else:
-            zone = zdef[1:-1]
+    zone, problems = quoted_variable_default(
+        var_text,
+        "zone_name",
+        label="edge",
+        where=TF_CLOUDFLARE_VARIABLES,
+        cannot="check 18 cannot expand the hostnames the Cloudflare sets are built from",
+        empty="every hostname this check compares would then be a bare `.` suffix",
+        absent="check 18 cannot expand the ${var.zone_name} every exception-set entry "
+        "is written with",
+    )
+    out.extend(problems)
 
     # -- the locals block carrying the derivation ---------------------------
     locals_text = hcl_without_comments(snap.read_text(snap.abs(TF_CLOUDFLARE_LOCALS)))
