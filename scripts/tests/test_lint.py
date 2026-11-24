@@ -2406,6 +2406,54 @@ class CloudflareEdgeTest(FixtureTree):
         self.assert_only("edge")
         self.assertIn("${var.other_name}", self.messages()[0])
 
+    def test_an_exception_set_built_from_a_variable_is_a_finding_not_empty(self):
+        """A7: an expression with NO literals yielded an empty exception set — silently.
+
+        The reader collected string literals, so `toset(var.tunnel_exceptions)` read
+        as "no exceptions" and the check compared nothing. Reproduced on the real
+        tree: the variable's DEFAULT named an `sso` row's hostname, the WAF skip
+        for it was hand-written by that route, and the gate was GREEN — precisely
+        the second-opinion-about-a-row finding this check exists to file. The
+        docstring's promise is that an unreadable construct is reported as shape
+        drift, never read as an empty set; a set with no literal IS unreadable.
+        """
+        self.patch(
+            "terraform/cloudflare/locals.tf",
+            '  extra_bypass_hosts = toset(["router-ssh.${var.zone_name}"])',
+            "  extra_bypass_hosts = toset(var.tunnel_exceptions)",
+        )
+        self.patch(
+            "terraform/cloudflare/variables.tf",
+            'variable "zone_name" {',
+            'variable "tunnel_exceptions" {\n'
+            "  type        = set(string)\n"
+            '  default     = ["spine.example.com"]\n'
+            "}\n\n"
+            'variable "zone_name" {',
+        )
+        self.assert_only("edge")
+        self.assertIn("extra_bypass_hosts", self.messages()[0])
+        self.assertIn("var.tunnel_exceptions", self.messages()[0])
+        self.assertIn("not modelled", self.messages()[0])
+
+    def test_an_exception_set_partly_built_from_a_variable_names_what_it_could_not_read(self):
+        """A7, the partial case: the literals beside the unreadable piece are not enough.
+
+        `setunion(toset([…]), var.more)` still yields the two literals, so the old
+        reader took them and moved on — `var.more` unchecked, its members (which the
+        review's reproduction loaded with an `sso` name) never compared. The finding
+        has to say WHICH piece it could not read, because the literals are right
+        there in the file and a reader would otherwise assume they were the set.
+        """
+        self.patch(
+            "terraform/cloudflare/locals.tf",
+            '  extra_bypass_hosts = toset(["router-ssh.${var.zone_name}"])',
+            '  extra_bypass_hosts = setunion(toset(["router-ssh.${var.zone_name}"]), var.more)',
+        )
+        self.assert_only("edge")
+        self.assertIn("extra_bypass_hosts", self.messages()[0])
+        self.assertIn("var.more", self.messages()[0])
+
     def test_a_cloudflare_file_the_commit_lacks_is_cannot_run(self):
         """Absence is "I could not look", not "the repo is wrong" (#330's rule).
 

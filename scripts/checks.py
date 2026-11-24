@@ -3512,12 +3512,73 @@ def hcl_string_literals(expr: str) -> list[str]:
 
     Values in a `locals` block are interpolated inside quotes
     (`"router-ssh.${var.zone_name}"`), so a literal is the unit the hostname
-    sets are built from. Good enough BECAUSE the callers only read string
-    literals: nothing here evaluates an expression, and a construct it cannot
-    read (`toset(var.somewhere_else)`) yields no literal — which the callers
-    report as shape drift rather than as an empty set.
+    sets are built from. ONLY the literals: nothing here evaluates an expression,
+    so a construct this reader cannot see through (`toset(var.somewhere_else)`)
+    yields none — which is why every caller that builds a SET from these pairs
+    the read with `_cf_exception_shape` (the exception sets) or refuses the
+    expression (`_cf_composition`, the derived sets): a literal-less expression
+    read on its own is an empty set, and an empty set is the one answer that
+    reads as a pass.
     """
     return HCL_STRING_RE.findall(expr)
+
+
+# What an exception-set expression may be built from, as tokens OUTSIDE its string
+# literals: `toset([...])` around a comma-separated list of literals, and nothing
+# else. This is the ONE shape `locals.tf` writes both exception sets in, and the
+# comparison reads members ONLY out of it — a `var.`/`local.` reference, another
+# function or a bare identifier is a piece whose members this reader cannot see,
+# and `_cf_exception_shape` names it rather than letting the literals beside it
+# stand in for the set.
+EXCEPTION_LIST_RE = re.compile(r"^toset\(\s*\[\s*\]\s*\)$|^(?:toset\(\s*)?\[\s*(?:\"(?:[^\"\\]|\\.)*\"\s*,?\s*)+\](?:\s*\)?$)")
+HCL_OUTSIDE_STRINGS_RE = re.compile(r'"(?:[^"\\]|\\.)*"|([^\"]+)')
+
+
+def _cf_exception_shape(expr: str, name: str) -> str | None:
+    """Why `expr` is not an exception set this check can read in full, or None.
+
+    An exception set (`extra_gated_hosts`, `extra_bypass_hosts`) is the ONE place
+    a hostname is legitimately hand-written, so it is written as a literal list and
+    read as one. Anything else in the expression — `toset(var.tunnel_exceptions)`,
+    `setunion(toset([...]), var.more)` — has members this reader cannot see: the
+    variable's default lives in `variables.tf` and is never compared against a
+    row, and a `local.` is a derivation. Reproduced on the real tree (the #333
+    review): `extra_bypass_hosts = toset(var.tunnel_exceptions)` with a default
+    naming an `sso` row's hostname left the gate GREEN while that row's WAF skip
+    was written by hand — the "second opinion about a row" finding, missed.
+
+    Read CLOSED: the expression must be nothing but `toset(["…", …])`, and every
+    token outside the literals must be one of `toset`, `[`, `]`, `,`. What is
+    returned is the finding text, naming the first piece that is none of those —
+    the repair is either to inline the names or to teach the check the new shape,
+    and a reader needs to know WHICH piece to start from. `None` means the whole
+    expression is the modelled shape (an empty list included: that is a real,
+    readable, empty set).
+    """
+    stripped = expr.strip()
+    if EXCEPTION_LIST_RE.match(stripped):
+        return None
+    outside = "".join(
+        m.group(1) or "" for m in HCL_OUTSIDE_STRINGS_RE.finditer(stripped)
+    )
+    residue = sorted(
+        {
+            token
+            for token in re.split(r"[\s,\[\]()]+", outside)
+            if token and token != "toset"
+        }
+    )
+    named = ", ".join(repr(t) for t in residue) if residue else repr(stripped[:40])
+    return (
+        f"{TF_CLOUDFLARE_LOCALS}: `{name}` — this shape is not modelled: check 18 reads an "
+        f"exception set as `toset([\"<name>.${{var.zone_name}}\", …])` and nothing "
+        f"else, and this expression also has {named}, whose members it cannot see "
+        f"(a variable default is never compared against a row, a `local.` is a "
+        f"derivation). The set is NOT compared, on purpose: reading the literals "
+        f"beside it as if they were the whole set is how a hand-written exemption of "
+        f"a row's own hostname went green (#333 review). Inline the names, or teach "
+        f"check 18 the new shape"
+    )
 
 
 def zone_expand(literal: str, zone: str) -> str | None:
@@ -3787,6 +3848,20 @@ def _cf_shape(attrs: dict[str, str], zone: str | None) -> CfShape:
                 )
                 continue
             usable.add(host)
+        # FAIL CLOSED on the set's SHAPE: an expression that is not the modelled
+        # `toset([...])` is left OUT of the comparison entirely rather than emptied.
+        # The literals beside an unreadable piece are not the set — `setunion(toset([...],
+        # var.more)` has two readable names and a third this reader never sees — and a
+        # partial set compared as a whole one is the finding this check missed
+        # (reproduced: a variable default naming an `sso` row's hostname, gate GREEN).
+        # The finding above names the piece; this is the refusal. A literal that IS
+        # in the list but does not resolve (`${var.other_name}`) is different: it is
+        # one reported member of an otherwise readable list, and the rest of that
+        # list is still compared — which is what the case above has always asserted.
+        shape_problem = _cf_exception_shape(attrs[name], name)
+        if shape_problem:
+            out.append(_find("edge", shape_problem))
+            continue
         extras[name] = usable
 
     # -- a hand-written member of a DERIVED set -----------------------------
