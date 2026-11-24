@@ -33,8 +33,8 @@ stdout byte for byte — the property is then checked on every run rather than o
 someone remembers. The half that cannot be seen in a render's bytes is the structural
 one: that there is only ONE implementation of the synthesis for the two to share. The
 last cases assert that directly — the synthesis (and its `--load-restrictor`) appears in
-`scripts/render-root.sh` and nowhere else, and `scripts/validate.sh`'s renderer is a call
-into it. Without that, two identical implementations would pass every parity case above
+`scripts/render-root.sh` and in no other script or task that could run a render, and
+`scripts/validate.sh`'s renderer is a call into it. Without that, two identical implementations would pass every parity case above
 and drift apart on the first edit to one of them.
 
 Usage: uv run --script scripts/tests/test_render_root.py   (also in validate.sh)
@@ -201,14 +201,23 @@ class RenderRootTest(unittest.TestCase):
         A second copy renders identically today and diverges the first time one is edited —
         which is the whole defect #335 removes. So assert the source of truth directly: the
         synthetic kustomization (and the load restrictor it needs) appears in
-        `scripts/render-root.sh`, and nowhere else in the repo's tooling.
+        `scripts/render-root.sh`, and in no OTHER place a renderer could live — the
+        other `scripts/*.sh` and the one task file that could wrap a render,
+        `.mise/config.toml`. That is the whole set of places this pass or `mise run`
+        could reach a second kustomize invocation from.
+
+        What is NOT scanned, on purpose: `scripts/*.py` (a Python file cannot shell
+        out to kustomize from a task body, and none does) and `scripts/tests/` —
+        where THIS file's `KUSTOMIZATION` constant is the same two lines, as a
+        fixture. The scan used to include both and its docstring said "nowhere else in
+        the repo's tooling", which was overclaiming a scope the scan did not have.
         """
         owner = (SCRIPTS / "render-root.sh").read_text(encoding="utf-8")
         self.assertIn("apiVersion: kustomize.config.k8s.io/v1beta1", owner)
         self.assertIn("--load-restrictor LoadRestrictionsNone", owner)
         others = [
             path
-            for path in [REPO / ".mise" / "config.toml", *sorted(SCRIPTS.glob("*.sh")), *sorted(SCRIPTS.glob("*.py"))]
+            for path in [REPO / ".mise" / "config.toml", *sorted(SCRIPTS.glob("*.sh"))]
             if path.name != "render-root.sh"
             and "apiVersion: kustomize.config.k8s.io/v1beta1" in path.read_text(encoding="utf-8", errors="replace")
             and "kind: Kustomization" in path.read_text(encoding="utf-8", errors="replace")
