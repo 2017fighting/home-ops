@@ -25,23 +25,24 @@ the tree (14's "no storage class declared", 16's frozen record, 17's node table,
 rather than by the one under test, so the spine below is the smallest tree that
 is green on every check, and each case deletes or edits exactly one thing.
 
-WHY EVERY FIXTURE IS A COMMIT (#330). The reader judges the COMMIT, not the
-working tree (scripts/lintrepo.py, "WHAT THIS GATE JUDGES"): the file set comes
-from `git ls-files` intersected with the scope patterns, so a fixture states its
-file set the same way git does — as the `tracked` set handed to `snapshot()`. A
-fixture is therefore a TREE PLUS A COMMIT, and the two must be moved together or
-a case silently tests the wrong thing (a file written but not committed is a
-scratch copy the gate declines to judge; a file committed but not written is
+WHY EVERY FIXTURE IS A TREE PLUS A STAGING AREA (#330). The reader judges what
+git is TRACKING — the index, which `git ls-files` reports — not the working tree
+(scripts/lintrepo.py, "WHAT THIS GATE JUDGES"): the file set comes from
+`git ls-files` intersected with the scope patterns, so a fixture states its file
+set the same way git does — as the `tracked` set handed to `snapshot()`. A
+fixture is therefore a TREE PLUS what is staged for it, and the two must be moved
+together or a case silently tests the wrong thing (a file written but not staged
+is a scratch copy the gate declines to judge; a file staged but not written is
 cannot-run). `FixtureTree` owns both and every check case extends it, so a new
 case states which of these it means instead of calling bare `write()`:
 
   `self.write(rel, body)`                write AND commit (the normal edit)
   `self.write(rel, body, commit=False)`  a scratch copy: on disk, not committed
-  `self.committed(*rels)`                add to the commit WITHOUT writing it
-  `self.patch(rel, old, new)`            edit a committed file in place
-  `self.delete(rel)`                     a committed deletion: gone from BOTH
-  `self.untrack(rel)`                    `git rm --cached`: on disk, not committed
-  `self.lose(rel)`                       still committed, gone from the disk
+  `self.committed(*rels)`                stage WITHOUT writing the file
+  `self.patch(rel, old, new)`            edit a staged file in place
+  `self.delete(rel)`                     a staged deletion: gone from BOTH
+  `self.untrack(rel)`                    `git rm --cached`: on disk, not staged
+  `self.lose(rel)`                       still staged, gone from the disk
 
 A case about the SCOPE itself belongs with the reader, not with a check:
 `SnapshotContractTest` (the patterns and the one file source),
@@ -558,13 +559,15 @@ SCRATCH_MANIFEST = """\
 def checkout(dest: pathlib.Path) -> None:
     """Copy THIS checkout's commit into `dest` as a real git repository.
 
-    The file list is `git ls-files` from the real repo (so it is the commit, not
-    this disk) and the CONTENT is this disk (so a case judges the reader as it is
-    being edited). `.gitignore` comes along, which is what makes the ignore cases
-    real: they run git, not a simulation of it.
+    The file list is `git ls-files` from the real repo (so it is what git is
+    tracking, not this disk) and the CONTENT is this disk (so a case judges the
+    reader as it is being edited). `.gitignore` comes along, which is what makes
+    the ignore cases real: they run git, not a simulation of it.
 
-    No commit object is created — the index is enough for `git ls-files`, and
-    committing would need a configured identity.
+    No commit object is created — the INDEX is enough for `git ls-files`, and
+    committing would need a configured identity. That is also the proof of what
+    the gate reads: every case below stages and never commits, so a verdict that
+    moves on `git add` alone has been moved by the index.
     """
     for rel in sorted(lintrepo.git_ls_files(REPO)):
         src, dst = REPO / rel, dest / rel
@@ -715,6 +718,35 @@ class FixtureTree(unittest.TestCase):
         self.assertIn(rel, self.tracked, f"{rel} is not part of this fixture's commit")
         path.write_text(body.replace(old, new, 1), encoding="utf-8")
 
+    # -- the verdict ------------------------------------------------------
+
+    def findings(self) -> list[lintrepo.Finding]:
+        """Every finding the whole lint yields for this fixture, in report order.
+
+        The reader's shape findings first, then each check's, exactly as
+        `lint.run` assembles them — so a case judges the fixture the way the gate
+        does and a check that fires on a neighbour's damage shows up as an extra
+        label. ONE copy for every check class: four identical bodies (one per
+        class) is how the fifth would have drifted.
+        """
+        snap = self.snapshot()
+        out = list(snap.shape_findings)
+        for check in checks.ORDER:
+            out.extend(check(snap))
+        return out
+
+    def labels(self) -> list[str]:
+        """The sorted finding labels — the shape `assert_only` compares."""
+        return sorted(f.check for f in self.findings())
+
+    def messages(self) -> list[str]:
+        """The finding texts in report order, for a case that asserts on wording."""
+        return [f.msg for f in self.findings()]
+
+    def assert_only(self, label: str, message: str = "") -> None:
+        """Exactly one finding, under `label`. `message` says what the case is about."""
+        self.assertEqual(self.labels(), [label], message or f"expected one [{label}] finding")
+
 
 # ---------------------------------------------------------------------------
 # The reader's contract. `snapshot()` is the only thing in the lint that touches
@@ -844,23 +876,22 @@ class SnapshotContractTest(FixtureTree):
             f"{rel}: spec.storageClassName names storage class 'truenas-nfs-retian'",
         )
         # Exactly one finding arrived, and it is the one about this file: nothing
-        # else in the verdict moved, which is what "the commit decides" means.
+        # else in the verdict moved, which is what "the index decides" means.
         self.assertEqual(sorted(set(committed) - set(uncommitted)), [m for m in committed if rel in m])
 
-    def test_a_scoped_path_the_commit_lacks_is_cannot_run_not_a_disk_read(self):
-        """A check naming a manifest the commit does not have is told so.
+    def test_a_scoped_path_the_index_lacks_is_cannot_run_not_a_disk_read(self):
+        """A check naming a manifest the index does not have is told so.
 
         `first_doc` used to fall back to `_parse`, which reads whatever the disk
         carries — the second reader the ticket exists to remove. The file is here on
-        disk and NOT in the commit, which is the one arrangement that tells the two
-        apart.
+        disk and NOT staged, which is the one arrangement that tells the two apart.
         """
         self.write("apps/one/scratch.yaml", SCRATCH_MANIFEST, commit=False)
         snap = self.snapshot()
         with self.assertRaises(lintrepo.CannotRun) as caught:
             snap.first_doc(self.root / "apps/one/scratch.yaml")
         self.assertEqual(caught.exception.where, "apps/one/scratch.yaml")
-        self.assertIn("not in this commit", str(caught.exception))
+        self.assertIn("not tracked", str(caught.exception))
         with self.assertRaises(lintrepo.CannotRun):
             snap.read_text(self.root / "apps/one/scratch.yaml")
 
@@ -1016,19 +1047,6 @@ class LintCheckTest(FixtureTree):
     """One case per numbered check: the label fires, and only that label."""
 
     spine = SPINE
-
-    def findings(self) -> list[lintrepo.Finding]:
-        snap = self.snapshot()
-        out = list(snap.shape_findings)
-        for check in checks.ORDER:
-            out.extend(check(snap))
-        return out
-
-    def labels(self) -> list[str]:
-        return sorted(f.check for f in self.findings())
-
-    def assert_only(self, label: str, message: str = "") -> None:
-        self.assertEqual(self.labels(), [label], message or f"expected one [{label}] finding")
 
     def test_the_spine_alone_is_green(self):
         """The control: every case below is a single edit away from this."""
@@ -1487,19 +1505,6 @@ class RowSchemaTest(FixtureTree):
     def schema_lines(self) -> list[str]:
         return [f"{f.check}: {f.msg}" for f in self.schema_findings()]
 
-    def findings(self) -> list[lintrepo.Finding]:
-        snap = self.snapshot()
-        out = list(snap.shape_findings)
-        for check in checks.ORDER:
-            out.extend(check(snap))
-        return out
-
-    def labels(self) -> list[str]:
-        return sorted(f.check for f in self.findings())
-
-    def assert_only(self, label: str) -> None:
-        self.assertEqual(self.labels(), [label])
-
     def add_row_field(self, rel: str, anchor: str, extra: str) -> None:
         """Append one row key to the fixture's named row (indent written exactly)."""
         self.patch(rel, anchor, anchor + extra)
@@ -1564,6 +1569,144 @@ class RowSchemaTest(FixtureTree):
         )
         self.assertIn("declares 'timeout', which this template never reads", lines[0])
 
+    def test_a_kind_that_is_not_a_validator_is_a_finding(self):
+        """A3: `kind` is the validator itself, so there is no string left to mistype.
+
+        Before this the field's `kind` was a NAME that selected a branch in
+        `value_problems`, and a one-character typo (`"gate_class"` for `"gate-class"`)
+        matched no branch: `value_problems(schema, "edge", "machin")` returned `[]` and
+        the gate read GREEN on a class no template classifies. Both halves are asserted
+        here — the declaration is reported, and the silence that follows it is the very
+        thing the finding names, which is why `value_problems` still returns [] rather
+        than raising.
+        """
+        original = checks.ROW_FIELDS["edge"]
+        self.addCleanup(checks.ROW_FIELDS.__setitem__, "edge", original)
+        checks.ROW_FIELDS["edge"] = checks.RowField("gate_class", original.why, original.readers)
+
+        lines = self.schema_lines()
+        self.assertEqual(len(lines), 1, lines)
+        self.assertTrue(lines[0].startswith("schema: checks.ROW_FIELDS: "), lines[0])
+        self.assertIn("'gate_class', which is not one of ROW_VALIDATORS", lines[0])
+        # The silent half, stated: the typo no longer type-checks anything, and THAT is
+        # what the finding above is for.
+        self.assertEqual(checks.value_problems(checks.SCHEMAS[0], "edge", "machin"), [])
+
+    def test_every_declared_kind_is_a_validator_in_the_vocabulary(self):
+        """The structural half of A3: `kind` holds a callable, and ROW_VALIDATORS lists it."""
+        for field, entry in checks.ROW_FIELDS.items():
+            self.assertIn(entry.kind, checks.ROW_VALIDATORS, f"ROW_FIELDS[{field!r}].kind")
+
+    def test_a_roster_naming_a_field_the_vocabulary_lacks_is_a_finding(self):
+        """A4: `SCHEMAS` naming a field `ROW_FIELDS` does not describe must not traceback.
+
+        The pre-push gate's contract is "findings out, never an exception": a malformed
+        registration used to raise `KeyError` out of `row_schema` (the same shape in
+        `value_problems`), so the one breakage that leaves a field unvalidated took the
+        whole gate down with it instead of reporting itself.
+        """
+        original = checks.SCHEMAS
+        self.addCleanup(setattr, checks, "SCHEMAS", original)
+        registry, pivot = original
+        checks.SCHEMAS = (
+            checks.RowSchema(
+                where=registry.where,
+                template=registry.template,
+                label=registry.label,
+                fields=registry.fields + ("mystery",),
+            ),
+            pivot,
+        )
+        lines = self.schema_lines()
+        self.assertEqual(len(lines), 1, lines)
+        self.assertTrue(lines[0].startswith("registry: clusters/home/app-registry.yaml"), lines[0])
+        self.assertIn("SCHEMAS declares 'mystery', which ROW_FIELDS does not describe", lines[0])
+        # And the type-check path is tolerant for the same reason: no KeyError, no silence
+        # that reads as a verdict.
+        self.assertEqual(checks.value_problems(registry, "mystery", "anything"), [])
+
+    def test_a_yaml_comment_naming_a_field_does_not_satisfy_it(self):
+        """A6: a commented-out read is not a read — the inert field, by the back door.
+
+        Reproduced on this fixture the way it was reproduced on the real tree: a real
+        read in the registry's `namespace` template becomes a COMMENT
+        (`# (was: << inputs | dig "timeout" "5m" >>)`, rendering nothing), `timeout`
+        joins the roster, and a row carries `timeout: 30m`. With the comment counted as
+        a read the gate is GREEN while the rendered Kustomization still says 5m —
+        #331's probed failure, reintroduced by a comment. Both ResourceSets' templates
+        are YAML block scalars inside a kustomize document, so neither reader sees one.
+        """
+        original = checks.SCHEMAS
+        self.addCleanup(setattr, checks, "SCHEMAS", original)
+        registry, pivot = original
+        checks.SCHEMAS = (
+            checks.RowSchema(
+                where=registry.where,
+                template=registry.template,
+                label=registry.label,
+                fields=registry.fields + ("timeout",),
+            ),
+            pivot,
+        )
+        self.patch(
+            "clusters/home/app-registry.yaml",
+            "          labels:\n",
+            "          labels:\n"
+            '            # (was: << inputs | dig "timeout" "5m" >>)\n',
+        )
+        self.add_row_field(
+            "clusters/home/app-registry.yaml",
+            self.SPINE_ROW,
+            "      timeout: 30m\n",
+        )
+        lines = self.schema_lines()
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn("declares 'timeout', which this template never reads", lines[0])
+
+    def test_a_real_template_read_still_satisfies_the_schema(self):
+        """The other direction: the stripper must not eat the read it is looking for.
+
+        The same patch as the case above, minus the `#` — a genuine `timeout` line in the
+        registry's namespace step — leaves the schema satisfied and the row's `30m`
+        type-checked. And a read that shares a line with a `#` inside a QUOTED scalar is
+        still a read, which is why the stripper skips quoted scalars rather than cutting
+        at the first `#` it meets.
+        """
+        original = checks.SCHEMAS
+        self.addCleanup(setattr, checks, "SCHEMAS", original)
+        registry, pivot = original
+        checks.SCHEMAS = (
+            checks.RowSchema(
+                where=registry.where,
+                template=registry.template,
+                label=registry.label,
+                fields=registry.fields + ("timeout",),
+            ),
+            pivot,
+        )
+        self.patch(
+            "clusters/home/app-registry.yaml",
+            "          labels:\n",
+            "          labels:\n"
+            '            note: "a # b" # trailing\n'
+            '            timeout: << inputs | dig "timeout" "5m" >>\n',
+        )
+        self.add_row_field(
+            "clusters/home/app-registry.yaml",
+            self.SPINE_ROW,
+            "      timeout: 30m\n",
+        )
+        self.assertEqual(self.schema_lines(), [])
+        # And the value is judged now that the field is really read.
+        self.patch(
+            "clusters/home/app-registry.yaml",
+            "      timeout: 30m\n",
+            "      timeout: 30min\n",
+        )
+        lines = self.schema_lines()
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn("expected a Go duration", lines[0])
+
     def test_a_field_the_template_reads_but_the_schema_omits(self):
         """The other direction: a template cannot grow a field obligation silently.
 
@@ -1601,6 +1744,29 @@ class RowSchemaTest(FixtureTree):
         self.assertEqual(len(lines), 2, lines)
         self.assertIn("declared read outside the template by terraform/cloudflare/locals.tf", lines[0])
 
+    def test_an_external_citation_whose_file_no_longer_reads_the_field_is_stale(self):
+        """C3: a citation is a READ, not a path — the cited file must mention the field.
+
+        The check used to stop at "the file is tracked", so `edge` could cite
+        `terraform/cloudflare/variables.tf` (present, and saying nothing about a Gate
+        Class) and the citation would hold: the field would stay "read outside the
+        template" on the strength of a file that does not read it. The cheap
+        tightening is a substring: the field's name in the reader's text. It is not a
+        parser — `edge` inside a comment would satisfy it — and the docstring says so;
+        what it rules out is the citation that points at the wrong file.
+        """
+        original = checks.ROW_FIELDS["edge"]
+        self.addCleanup(setattr, checks, "ROW_FIELDS", {**checks.ROW_FIELDS, "edge": original})
+        checks.ROW_FIELDS = {
+            **checks.ROW_FIELDS,
+            "edge": checks.RowField(original.kind, original.why, readers=("terraform/cloudflare/variables.tf",)),
+        }
+        lines = self.schema_lines()
+        self.assertEqual(len(lines), 2, lines)
+        for line in lines:
+            self.assertIn("terraform/cloudflare/variables.tf", line)
+            self.assertIn("no longer mentions 'edge'", line)
+
     def test_the_real_tree_gains_no_finding_from_the_row_schemas(self):
         """The parity criterion, kept as a case now that the old code is gone (#331).
 
@@ -1611,6 +1777,58 @@ class RowSchemaTest(FixtureTree):
         """
         snap = lintrepo.snapshot(REPO)
         self.assertEqual([f.msg for f in checks.row_schema(snap)], [])
+
+    # -- "every row", derived ONCE (`all_rows`) ------------------------------
+
+    def test_no_name_is_registered_by_both_resourcesets(self):
+        """The fact `all_rows`' precedence rests on, pinned on the real tree.
+
+        The registry row wins a collision, and the reason that rule is harmless is
+        that there is none to win: both templates render one object per name into
+        flux-system, so a name in both files is one Kustomization with two owners
+        whatever this lint prefers. The day one appears this fails by name, and
+        the precedence stops being an academic choice.
+        """
+        snap = lintrepo.snapshot(REPO)
+        both = sorted(set(checks.rows(snap)) & {r["name"] for r in checks.pivot_rows(snap)})
+        self.assertEqual(both, [], f"registered by BOTH ResourceSets: {both}")
+
+    def test_a_row_is_every_registration_and_the_registry_row_wins(self):
+        """One derivation for "all rows", with the precedence stated once.
+
+        `pivot()` used to take the union of names, `registration_graph()` let the
+        pivot row overwrite, `cloudflare_sets()` let the registry row win — three
+        rules, one documented. `all_rows` is the one rule: registry wins, because
+        that is the row the Gate Class is read from (check 4b, and check 18's
+        comparison after it). Spine plus a pivot row named like the app.
+        """
+        self.patch(
+            "clusters/home/infra-pivot.yaml",
+            "    - name: edge\n      path: infrastructure/edge\n",
+            "    - name: edge\n      path: infrastructure/edge\n"
+            "    - name: spine\n      path: infrastructure/edge\n      edge: machine\n",
+        )
+        snap = self.snapshot()
+        merged = checks.all_rows(snap)
+        self.assertEqual(set(merged), {"authelia", "spine", "edge", "flux-webhook"})
+        self.assertEqual(merged["spine"]["edge"], "sso", "the registry row wins")
+        self.assertEqual(merged["spine"]["path"], "apps/spine")
+        # The per-ResourceSet views are untouched — check 1 and check 4 read those.
+        self.assertEqual(set(checks.rows(snap)), {"authelia", "spine"})
+        self.assertIn("spine", {r["name"] for r in checks.pivot_rows(snap)})
+
+    def test_deps_of_reads_a_dep_declared_by_either_resourceset(self):
+        """`deps_of` sees both rows — it used to see the App Registry's alone."""
+        self.patch(
+            "clusters/home/infra-pivot.yaml",
+            "    - name: edge\n      path: infrastructure/edge\n",
+            "    - name: edge\n      path: infrastructure/edge\n"
+            "    - name: mirror\n      path: infrastructure/edge\n      deps:\n        - name: authelia\n",
+        )
+        snap = self.snapshot()
+        self.assertEqual(checks.deps_of(snap, "mirror"), {"authelia"})
+        self.assertEqual(checks.deps_of(snap, "spine"), {"edge"})
+        self.assertEqual(checks.deps_of(snap, "nowhere"), set())
 
     # -- the three probed failures ------------------------------------------
 
@@ -1842,16 +2060,6 @@ class RegistrationGraphTest(FixtureTree):
             "    - name: edge\n      path: infrastructure/edge\n" + block,
         )
 
-    def findings(self) -> list[lintrepo.Finding]:
-        snap = self.snapshot()
-        out = list(snap.shape_findings)
-        for check in checks.ORDER:
-            out.extend(check(snap))
-        return out
-
-    def labels(self) -> list[str]:
-        return sorted(f.check for f in self.findings())
-
     def cycle_lines(self) -> list[str]:
         return [f.msg for f in self.findings() if f.check == "deps"]
 
@@ -1980,22 +2188,6 @@ class CloudflareEdgeTest(FixtureTree):
     """
 
     spine = SPINE
-
-    def findings(self) -> list[lintrepo.Finding]:
-        snap = self.snapshot()
-        out = list(snap.shape_findings)
-        for check in checks.ORDER:
-            out.extend(check(snap))
-        return out
-
-    def labels(self) -> list[str]:
-        return sorted(f.check for f in self.findings())
-
-    def messages(self) -> list[str]:
-        return [f.msg for f in self.findings()]
-
-    def assert_only(self, label: str, message: str = "") -> None:
-        self.assertEqual(self.labels(), [label], message or f"expected one [{label}] finding")
 
     def test_the_spine_alone_is_green(self):
         """The control, and the negative half of every case below."""
@@ -2268,19 +2460,67 @@ class CloudflareEdgeTest(FixtureTree):
         self.assert_only("edge")
         self.assertIn("${var.other_name}", self.messages()[0])
 
-    def test_a_cloudflare_file_the_commit_lacks_is_cannot_run(self):
+    def test_an_exception_set_built_from_a_variable_is_a_finding_not_empty(self):
+        """A7: an expression with NO literals yielded an empty exception set — silently.
+
+        The reader collected string literals, so `toset(var.tunnel_exceptions)` read
+        as "no exceptions" and the check compared nothing. Reproduced on the real
+        tree: the variable's DEFAULT named an `sso` row's hostname, the WAF skip
+        for it was hand-written by that route, and the gate was GREEN — precisely
+        the second-opinion-about-a-row finding this check exists to file. The
+        docstring's promise is that an unreadable construct is reported as shape
+        drift, never read as an empty set; a set with no literal IS unreadable.
+        """
+        self.patch(
+            "terraform/cloudflare/locals.tf",
+            '  extra_bypass_hosts = toset(["router-ssh.${var.zone_name}"])',
+            "  extra_bypass_hosts = toset(var.tunnel_exceptions)",
+        )
+        self.patch(
+            "terraform/cloudflare/variables.tf",
+            'variable "zone_name" {',
+            'variable "tunnel_exceptions" {\n'
+            "  type        = set(string)\n"
+            '  default     = ["spine.example.com"]\n'
+            "}\n\n"
+            'variable "zone_name" {',
+        )
+        self.assert_only("edge")
+        self.assertIn("extra_bypass_hosts", self.messages()[0])
+        self.assertIn("var.tunnel_exceptions", self.messages()[0])
+        self.assertIn("not modelled", self.messages()[0])
+
+    def test_an_exception_set_partly_built_from_a_variable_names_what_it_could_not_read(self):
+        """A7, the partial case: the literals beside the unreadable piece are not enough.
+
+        `setunion(toset([…]), var.more)` still yields the two literals, so the old
+        reader took them and moved on — `var.more` unchecked, its members (which the
+        review's reproduction loaded with an `sso` name) never compared. The finding
+        has to say WHICH piece it could not read, because the literals are right
+        there in the file and a reader would otherwise assume they were the set.
+        """
+        self.patch(
+            "terraform/cloudflare/locals.tf",
+            '  extra_bypass_hosts = toset(["router-ssh.${var.zone_name}"])',
+            '  extra_bypass_hosts = setunion(toset(["router-ssh.${var.zone_name}"]), var.more)',
+        )
+        self.assert_only("edge")
+        self.assertIn("extra_bypass_hosts", self.messages()[0])
+        self.assertIn("var.more", self.messages()[0])
+
+    def test_a_cloudflare_file_the_index_lacks_is_cannot_run(self):
         """Absence is "I could not look", not "the repo is wrong" (#330's rule).
 
-        The root is scoped through `EXTRA_GLOBS`, so a file the commit does not
-        have is `CannotRun` — the same answer check 17 gets for its node table,
-        and the reason this check cannot silently compare against an empty set.
+        The root is scoped through `EXTRA_GLOBS`, so a file that is not staged is
+        `CannotRun` — the same answer check 17 gets for its node table, and the
+        reason this check cannot silently compare against an empty set.
         """
         self.delete("terraform/cloudflare/locals.tf")
         with self.assertRaises(lintrepo.CannotRun) as caught:
             for check in checks.ORDER:
                 check(self.snapshot())
         self.assertEqual(caught.exception.where, "terraform/cloudflare/locals.tf")
-        self.assertIn("not in this commit", str(caught.exception))
+        self.assertIn("not tracked", str(caught.exception))
 
     def test_the_zone_is_read_from_the_variables_file(self):
         """`${var.zone_name}` is expanded from its own default, like check 17.
@@ -2295,6 +2535,125 @@ class CloudflareEdgeTest(FixtureTree):
             'default     = "example.net"',
         )
         self.assertEqual(self.messages(), [])
+
+    # -- how the sets are COMPOSED (#333 review, A8) -----------------------
+    # The two enforced sets are each a composition: `bypass_host_list` is the
+    # route-derived skip set UNION the hand-written exceptions, and `gated_hosts`
+    # is the complement-filtered route set UNION its exceptions. `TF_DERIVATION`
+    # only asserted that the references still APPEAR in each expression, so a
+    # set operator could be swapped under it with the gate green: `setunion` →
+    # `setsubtract` on `gated_hosts` silently DROPS every exception from the Access
+    # surface (`router-ssh` loses its application), and `setunion` →
+    # `setintersection` on `bypass_host_list` leaves it as the intersection of a
+    # route-derived set with a non-route exception set — the EMPTY set — so every
+    # native/machine name loses the WAF skip, which is the 2026-10-30 outage
+    # arrived at by editing an operator instead of a filter. Both reproduced on the
+    # real `locals.tf` with the lint green. The composition is now MODELLED, and
+    # an operator outside the model is a finding in the same words every time.
+
+    def test_a_union_that_subtracts_the_exceptions_from_the_access_set_is_a_finding(self):
+        """A8, the Access surface: `setunion(..., local.extra_gated_hosts)` → `setsubtract`.
+
+        Every token `TF_DERIVATION` names is still there, so the provenance check
+        passes; only the OPERATOR changed, and with it the meaning: `router-ssh`
+        leaves the Access surface and `cloudflared access ssh` stops logging in.
+        """
+        self.patch(
+            "terraform/cloudflare/locals.tf",
+            "  gated_hosts = setunion(\n",
+            "  gated_hosts = setsubtract(\n",
+        )
+        self.assert_only("edge")
+        self.assertIn("`gated_hosts`", self.messages()[0])
+        self.assertIn("this shape is not modelled", self.messages()[0])
+        self.assertIn("setsubtract", self.messages()[0])
+
+    def test_an_intersection_instead_of_a_union_on_the_waf_skip_is_a_finding(self):
+        """A8, the WAF surface: `bypass_host_list`'s `setunion` → `setintersection`.
+
+        The intersection of a route-derived set with an exception set that holds
+        no route name is empty, so every native/machine hostname is challenged —
+        and `TF_DERIVATION` was content, because both references are still named.
+        """
+        self.patch(
+            "terraform/cloudflare/locals.tf",
+            "  bypass_host_list = sort(tolist(setunion(local.bypass_hosts, local.extra_bypass_hosts)))",
+            "  bypass_host_list = sort(tolist(setintersection(local.bypass_hosts, local.extra_bypass_hosts)))",
+        )
+        self.assert_only("edge")
+        self.assertIn("`bypass_host_list`", self.messages()[0])
+        self.assertIn("this shape is not modelled", self.messages()[0])
+        self.assertIn("setintersection", self.messages()[0])
+
+    def test_a_reversed_class_filter_in_the_route_comprehension_is_a_finding(self):
+        """A8, the filter inside `bypass_hosts`: `contains` → `!contains`.
+
+        The polarity is a PARAMETER of the modelled shape — both directions are
+        structure the check reads — so this is judged by the comparison rather than
+        refused: the polarity finding names the surface, and every native/machine
+        host then reports that Terraform would challenge it. What the model adds is
+        that the polarity is read from the comprehension AS WRITTEN, structurally,
+        instead of scraped off the whole attribute's text.
+        """
+        self.patch(
+            "terraform/cloudflare/locals.tf",
+            '    if contains(["native", "machine"], lookup(local.gate_class, owner, ""))',
+            '    if !contains(["native", "machine"], lookup(local.gate_class, owner, ""))',
+        )
+        messages = self.messages()
+        self.assertTrue(
+            messages[0].startswith("terraform/cloudflare/locals.tf: `bypass_hosts`'s class filter is negated"),
+            messages[0],
+        )
+        self.assertIn("bypass_hosts KEEPS its native/machine classes", messages[0])
+        for host in ("authelia.example.com", "flux-webhook.example.com"):
+            self.assertTrue(any(m.startswith(host) and "CHALLENGE" in m for m in messages), (host, messages))
+
+    def test_a_route_comprehension_filtered_on_something_else_is_a_finding(self):
+        """A8: the comprehension's `if` must place a route under its ROW.
+
+        `lookup(local.gate_class, owner, "")` is what places a route under a row; a
+        filter that does not read it derives a set from the routes alone, and the
+        class of each row stops mattering on that surface. The provenance assertion
+        names the dropped input, and the model marks the set unmodelled — so the
+        comparison places no host on a surface nobody can read (one finding, not a
+        refusal restated). Asserted on the composition as well as the report, so the
+        case cannot pass by the finding alone while the comparison still guesses.
+        """
+        self.patch(
+            "terraform/cloudflare/locals.tf",
+            '    if contains(["native", "machine"], lookup(local.gate_class, owner, ""))',
+            '    if length(hosts) > 0',
+        )
+        self.assert_only("edge")
+        self.assertIn("`bypass_hosts` no longer names ['local.gate_class']", self.messages()[0])
+        snap = self.snapshot()
+        attrs = checks.hcl_locals_attrs(
+            checks.hcl_locals_body(
+                checks.hcl_without_comments(snap.read_text(snap.abs("terraform/cloudflare/locals.tf")))
+            )
+        )
+        model = checks.CfComposition.of(attrs)
+        self.assertFalse(model.composed["bypass_hosts"])
+        self.assertNotIn("bypass_hosts", model.filters)
+
+    def test_the_real_composition_of_both_sets_is_modelled_and_green(self):
+        """The control for the four cases above: the shape the file actually has.
+
+        Pinned by evaluating the model rather than by a patch, so a case that
+        passes because nothing was read cannot pass this: both compositions
+        reduce to the sets the comparison derives from the rows.
+        """
+        snap = self.snapshot()
+        attrs = checks.hcl_locals_attrs(
+            checks.hcl_locals_body(
+                checks.hcl_without_comments(snap.read_text(snap.abs("terraform/cloudflare/locals.tf")))
+            )
+        )
+        model = checks.CfComposition.of(attrs)
+        self.assertEqual(model.composed["bypass_host_list"], True, model.findings)
+        self.assertEqual(model.composed["gated_hosts"], True, model.findings)
+        self.assertEqual(model.findings, [])
 
     def test_a_missing_derivation_attribute_is_a_finding(self):
         """One name this check reads, gone: the deletion is reported by name."""
@@ -2353,24 +2712,33 @@ class GitScopeTest(unittest.TestCase):
         self.assertEqual(self.real, self.clean)
         self.assertEqual(self.clean[1], 0)
 
-    def test_a_scratch_manifest_leaves_the_verdict_of_the_same_commit_alone(self):
+    def test_a_scratch_manifest_leaves_the_verdict_of_the_staged_set_alone(self):
         """CI parity, by mutation: the ticket's core probe, on a real checkout.
 
-        A checkout of the commit is what CI has. Here that checkout is MUTATED the
-        way a developer mutates one — a copy of a manifest dropped into an app dir and
-        never `git add`ed — and the verdict has to be identical, because the commit
-        is. Before #330 it was not: the reader walked the tree, so this file produced
-        `[storage]` locally and nothing in CI, the disagreement this ticket removed.
-        The second half shows the case is not vacuous: `git add` and the same bytes
-        move the verdict.
+        A checkout of what was committed is what CI has. Here that checkout is
+        MUTATED the way a developer mutates one — a copy of a manifest dropped into
+        an app dir and never `git add`ed — and the verdict has to be identical,
+        because the staged set is. Before #330 it was not: the reader walked the
+        tree, so this file produced `[storage]` locally and nothing in CI, the
+        disagreement this ticket removed. The second half shows the case is not
+        vacuous: `git add` and the same bytes move the verdict.
+
+        THIS IS ALSO THE PROOF OF WHAT THE GATE READS (C1). `checkout()` creates
+        an index and no commit object, and nothing below makes one — so the second
+        half moves the verdict on `git add` ALONE, before any commit exists. That
+        is the index, which is what #330's "invisible until `git add`" described,
+        and the wording in lintrepo.py ("WHAT GIT IS TRACKING") is what this pins.
+        Asserted rather than inferred: the copy has no HEAD, and still judges.
         """
         rel = "apps/jellyfin/scratch-copy.yaml"
         write(self.root, rel, SCRATCH_MANIFEST)
         self.assertEqual(self.copy_verdict(), self.clean, "an untracked manifest changed the verdict")
 
         git(self.root, "add", "-A")
+        with self.assertRaises(subprocess.CalledProcessError):
+            git(self.root, "rev-parse", "--verify", "HEAD")  # no commit exists here
         mutated = self.copy_verdict()
-        self.assertNotEqual(mutated, self.clean, "a COMMITTED manifest must change the verdict")
+        self.assertNotEqual(mutated, self.clean, "a STAGED manifest must change the verdict")
         self.assertIn(f"{rel}: spec.storageClassName", mutated[0])
 
     def test_a_manifest_under_an_ignored_path_never_reaches_the_gate(self):
@@ -2432,18 +2800,49 @@ class GitScopeTest(unittest.TestCase):
         self.assertIn(f"{rel}: spec.storageClassName", self.copy_verdict()[0])
 
     def test_the_parity_diff_against_the_pre_change_reader_is_empty(self):
-        """The real tree, judged by both readers: identical output, finding for finding.
+        """The commit, judged by both readers: identical output, finding for finding.
 
         The decision is allowed to be "same verdicts" — this ticket's point is that the
         two readers DISAGREED on debris, not that they disagreed on a clean commit. So
         the parity claim is stated the only way it can be falsified: run the pre-change
-        reader (a frozen copy of its body, above) and the new one over this checkout
-        and diff the reports. Debris included: this checkout's own scratch copies, if
-        the developer left any, are part of what is being compared.
+        reader (a frozen copy of its body, above) and the new one over the SAME tree and
+        diff the reports.
+
+        That tree is a COPY of the commit (this case's own `self.root`, copied from the
+        checkout `setUpClass` made), never the developer's `REPO`. The old reader walks
+        the working tree, so a single untracked stray in the real checkout moved exactly
+        one side of this comparison and turned the suite red — the debris the decision
+        says must not matter, failing the gate that decision belongs to. A clean copy is
+        the tree both readers can be expected to agree on; the case below proves the
+        stray no longer reaches here.
         """
-        self.assertEqual(find_lines(lintrepo.snapshot(REPO)), find_lines(pre_change_snapshot(REPO)))
-        # Not vacuous: the same verdict is the green one this repository is at.
-        self.assertEqual(verdict(REPO), [])
+        self.assertEqual(find_lines(lintrepo.snapshot(self.root)), find_lines(pre_change_snapshot(self.root)))
+        # Not vacuous: the same verdict is the green one this commit is at.
+        self.assertEqual(verdict(self.root), [])
+
+    def test_an_untracked_stray_cannot_redden_the_parity_case(self):
+        """A5: debris moves ONE of the two readers, so the comparison may never see it.
+
+        `touch apps/jellyfin/leftover.yaml` used to leave the gate GREEN (the commit does
+        not have it) and the suite RED (the comparison ran over the live worktree, and
+        the pre-change reader walks the tree) — `bash scripts/validate.sh` failing on a
+        file no check is responsible for. Both halves are asserted: the new reader's
+        verdict is unchanged by the stray, the old reader's IS moved by it (so the case
+        is not vacuous), and a fresh copy of the commit — what the parity case above
+        runs on — compares empty either way.
+        """
+        rel = "apps/jellyfin/leftover.yaml"
+        write(self.root, rel, SCRATCH_MANIFEST)
+        self.assertEqual(lint.run(self.root), self.clean, "an untracked manifest changed the verdict")
+        self.assertIn(
+            rel,
+            [p.relative_to(self.root).as_posix() for p in pre_change_snapshot(self.root).docs],
+            "the pre-change reader walks the tree, so the stray IS what used to redden the diff",
+        )
+        fresh = pathlib.Path(self.tmp.name) / "parity-copy"
+        shutil.copytree(self.template, fresh, symlinks=True)
+        self.assertEqual(find_lines(lintrepo.snapshot(fresh)), find_lines(pre_change_snapshot(fresh)))
+        self.assertEqual(verdict(fresh), [])
 
 
 class CliContractTest(unittest.TestCase):

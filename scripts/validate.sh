@@ -17,16 +17,12 @@
 # surface (see each suite's header). What they cannot check is the live cluster — that is what
 # `mise run ns-audit|pv-audit|va-audit|pvc-audit|spegel-verify` are for.
 #
-# The shellcheck pass runs here over EVERY *.sh (2026-11-02, #166). The pre-commit
-# hook only lints the staged files, so a script added in a commit that touched no shell file,
-# or edited on GitHub, had never been linted anywhere — CI ran no shell lint at all.
-# Same reason for its being here: it is an offline check that belongs to the repository,
-# not to how a file reached it.
-#
-# All of those are STAGES: named once in .mise/config.toml under `validate:checks`, run
-# by mise in the order their own `depends` rows demand. This script renders, conforms and
-# then runs that list — see the "ONE stage list" section near the bottom, which is also
-# where the reasoning for the order lives.
+# All of those are STAGES: named once in .mise/config.toml under `validate:checks`
+# (the shell lint among them, `validate:shellcheck`), run by mise in the order their own
+# `depends` rows demand. This script renders, conforms and then runs that list — the
+# reasoning for the list and for its one load-bearing order lives WITH the rows in the
+# config, stated once; the "ONE stage list" section near the bottom is only about how
+# this script invokes mise.
 #
 # Speed (2026-09-09): the original serial per-dir loop took ~50s. Two fixes:
 #   1. Schema sources. kubeconform's built-in 'default' alias points at
@@ -45,8 +41,8 @@
 #      sorted output stays deterministic and maps summaries back to roots.
 #
 # Local:   bash scripts/validate.sh            (needs kustomize + kubeconform + uv
-#                                              + flux-operator + shellcheck + mise, which
-#                                              sequences the stage list)
+#                                              + flux-operator + mise, which sequences the
+#                                              stage list — shellcheck is a stage, run by mise)
 #          JOBS=1 ... to force serial rendering while debugging
 # Override kubeconform path: KUBECONFORM=/tmp/kubeconform bash scripts/validate.sh
 set -euo pipefail
@@ -85,18 +81,14 @@ command -v "$KUBECONFORM" >/dev/null || {
     echo "kubeconform not found (set KUBECONFORM=<path>)" >&2
     exit 2
 }
-command -v python3 >/dev/null || {
-    echo "python3 not found in PATH" >&2
-    exit 2
-}
-# The pass below lints every *.sh in the tree (the pre-commit hook only sees the
-# staged ones). Pinned in .mise/config.toml, so a fresh clone has it.
-command -v shellcheck >/dev/null || {
-    echo "shellcheck not found in PATH (mise install)" >&2
-    exit 2
-}
+# Only the tools THIS script runs by name are preflighted. `python3` and
+# `shellcheck` used to be two of them and neither is any more: every Python entry
+# point goes through `uv run --script` (which provisions its own interpreter), and
+# the shell lint is a mise stage (`validate:shellcheck`) that the stage list at the
+# bottom runs — so a preflight for either here tested a tool this file never calls,
+# and would have stopped the pass on a machine that had everything it did need.
 # lint.py carries its own pyyaml (PEP 723 header); uv resolves + caches it on
-# first run, so unlike python3 there is no manual install step to forget.
+# first run, so there is no manual install step to forget.
 command -v uv >/dev/null || {
     echo "uv not found in PATH (mise install)" >&2
     exit 2
@@ -318,21 +310,12 @@ fi
 # ---------------------------------------------------------------------------
 # The contract suites, the lint and the shell lint — from ONE stage list
 # ---------------------------------------------------------------------------
-# These checks used to be spelled out here, one `if ! uv run --script ...` block each, and
-# three of them were spelled out AGAIN in .mise/config.toml as `[tasks.*-test]` rows. Two
-# hand-written lists that already disagreed: test_render_namespace_check.py had no task at
-# all, so "run what the gate runs" was not something a contributor could type. And the one
-# ordering that matters — the lint's own suite BEFORE the lint, so a regression in a check
-# module reads as a test failure rather than as seventeen findings on the real tree —
-# existed only as this file's line order, invisible to anyone editing either list.
-#
-# So the list is data now, in .mise/config.toml: `[tasks."validate:checks"]` names each
-# stage once, and MISE IS THE SEQUENCER — the precedence is a property of the row that has
-# it (`[tasks."validate:lint"]` carries `depends = ["validate:test-lint"]`), and mise runs
-# the list in an order that honours every such edge. Nothing here restates that order, and
+# The list of stages, and the reason its one order matters, are in .mise/config.toml
+# beside `validate:checks` — stated once, with the rows. Nothing here restates either, and
 # nothing here names a suite: `mise run validate:checks` is exactly what this pass runs, so
 # a contributor can run the same thing by hand (and one stage at a time while iterating).
 #
+# What IS this script's to say is how mise is invoked:
 # `--jobs 1` because this is roughly a minute of CPU-bound tests and linting over the
 # same tree: running them concurrently buys noise (interleaved reports, cache contention in
 # uv) and no wall clock worth having. `--continue-on-error` because one failing suite must

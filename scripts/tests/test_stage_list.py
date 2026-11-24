@@ -6,18 +6,16 @@
 """The validation pass's stage list: named once, ordered by the rows, every suite reachable (#335).
 
 SEAM — `.mise/config.toml` AS DATA, PLUS THE PLAN MISE DERIVES FROM IT. `scripts/validate.sh`
-no longer names a suite: it runs `mise run --continue-on-error --jobs 1 validate:checks`, and
-the order comes from the `depends` edge the lint's row carries. So two things can go wrong
-with nothing else in the repo noticing —
+runs `mise run --continue-on-error --jobs 1 validate:checks` and names no suite; the order
+comes from the `depends` edge the lint's row carries. Why the list is data and why that one
+order is load-bearing is stated once, beside the rows in the config (`validate:checks`).
+So two things can go wrong with nothing else in the repo noticing —
 
   * the list and reality drift apart: a contract suite that exists in `scripts/tests/` but
-    no stage runs (exactly the state #335 found `test_render_namespace_check.py` in, with no
-    task at all), or a stage naming a script that was renamed/deleted;
-  * the load-bearing order is lost: `test_lint.py` must run BEFORE `lint.py`, so a regression
-    in a check module reads as a test failure rather than as seventeen findings on the real
-    tree. As a line position in a bash script that was invisible; as a `depends` edge it is
-    assertable, and it is asserted here — against the REAL config and against mise's own
-    resolved plan, not against a copy of either.
+    no stage runs, or a stage naming a script that was renamed/deleted;
+  * the load-bearing order is lost: `test_lint.py` must run BEFORE `lint.py`. As a
+    `depends` edge that is assertable, and it is asserted here — against the REAL config
+    and against mise's own resolved plan, not against a copy of either.
 
 This is the same double life the audit and watchdog suites have: the list the gate runs,
 judged offline, in the same pass. One property deserves its own note — the suite you are

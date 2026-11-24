@@ -359,7 +359,7 @@ Add ONE input row to `spec.inputs` in `clusters/home/app-registry.yaml` (alphabe
 ## Step 4: Verify
 
 ```bash
-git add apps/<app> clusters/home/app-registry.yaml  # STAGE FIRST — the lint judges the COMMIT
+git add apps/<app> clusters/home/app-registry.yaml  # STAGE FIRST — the lint judges what git TRACKS (the index)
                                                     # (#330): an untracked app dir reads as
                                                     # "row <app> points at missing apps/<app>"
 uv run --script scripts/lint.py                      # the authority for every rule below:
@@ -389,7 +389,7 @@ Show the user the created files and the registry row, and get confirmation befor
 
 ## Common mistakes
 
-- **Running the lint before staging the new app** — since #330 the lint judges the COMMIT (`git ls-files` ∩ the scope patterns), not the working tree, so an untracked `apps/<app>/` does not exist to it and the brand-new registry row reports as `row <app> points at missing apps/<app>`. `git add` the app dir and the row first (Step 4 does); the flip side is that an EDIT to a committed file is still judged before it is committed.
+- **Running the lint before staging the new app** — since #330 the lint judges what git is TRACKING (`git ls-files` — the index — ∩ the scope patterns), not the working tree, so an untracked `apps/<app>/` does not exist to it and the brand-new registry row reports as `row <app> points at missing apps/<app>`. `git add` the app dir and the row first (Step 4 does) — staging is enough, no commit is needed; the flip side is that an EDIT to a tracked file is judged the moment it is saved.
 - **Copying a PV+PVC file for the media mount** — the pair is a row in `clusters/home/hardlink-substrate.yaml`; no media-pvc.yaml exists to copy.
 - **Forgetting a `deps` entry** in the registry row (traefik/DB/storage/GPU) — lint catches the traefik/GPU/Database links but NOT a missing media, SSO or app dep; a missing dep reintroduces the apply race. (Decryption needs no flag — the template renders it unconditionally.)
 - **Depending on an app that (transitively) depends on this one** — `deps` renders into `spec.dependsOn`, so the loop never converges: both Kustomizations sit `Ready=False` forever while looking merely slow. Lint check 4d names the path (`jellyfin → moviepilot → jellyfin`) and covers loops that cross into the infra pivot's rows, since an app row may depend on infra.

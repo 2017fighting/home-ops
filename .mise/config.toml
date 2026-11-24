@@ -69,7 +69,7 @@ bash -c 'exec scripts/render-root.sh "${1:?usage: mise run render <build-root-di
 # line order for the one precedence that matters, while this file repeated three suites
 # as `[tasks.*-test]` rows: two hand-written lists that already disagreed (one suite had
 # no task at all), and the load-bearing order — the lint's own suite BEFORE the lint, so
-# a regression in a check module reads as a test failure rather than as seventeen
+# a regression in a check module reads as a test failure rather than as a pile of
 # findings on the real tree — existed only as "this block is above that one".
 #
 # A stage that must wait for another says so on ITS OWN row (`validate:lint` carries
@@ -110,7 +110,7 @@ run = "uv run --quiet --script scripts/tests/test_lint.py"
 # build-root boundaries, namespaces, VIPs, storage classes, the frozen record).
 #
 # `depends` is the point: a broken check module must be reported as a test failure, not as
-# seventeen findings on the real tree. Use `mise run --skip-deps validate:lint` to lint
+# a pile of findings on the real tree. Use `mise run --skip-deps validate:lint` to lint
 # without re-running its suite while iterating on a check's wording.
 description = "The consistency lint, after its own contract suite"
 depends = ["validate:test-lint"]

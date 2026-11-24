@@ -20,11 +20,12 @@ the Gate Class's Cloudflare half (#333, `cloudflare_sets`), which reads
 `terraform/cloudflare/` and is placed last so every earlier report keeps its
 position (ORDER states the reasons).
 
-WHAT THEY JUDGE. The COMMIT: the file set is `git ls-files` intersected with
-the scope patterns the reader owns, so a manifest that is not committed is
-invisible until `git add` and an ignored path cannot reach the gate at all —
-which is what makes a local pass mean the same thing as a CI pass (#330). The
-decision, its rejected alternative and its consequences are stated once, in
+WHAT THEY JUDGE. WHAT GIT IS TRACKING — the index: the file set is `git ls-files`
+intersected with the scope patterns the reader owns, so a manifest that is not
+staged is invisible until `git add` (and one that IS staged is judged before any
+commit exists) and an ignored path cannot reach the gate at all — which is what
+makes a local pass mean the same thing as a CI pass (#330). The decision, its
+rejected alternative and its consequences are stated once, in
 `scripts/lintrepo.py` under "WHAT THIS GATE JUDGES"; the reader's own cases are
 `SnapshotContractTest`, `ScopeMatcherTest` and `GitScopeTest` in
 `scripts/tests/test_lint.py`.
