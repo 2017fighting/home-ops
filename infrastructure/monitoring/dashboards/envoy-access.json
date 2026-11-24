@@ -14,61 +14,60 @@
   "timezone": "browser",
   "title": "Envoy 访问日志 Access Logs",
   "uid": "envoy-access",
-  "version": 1,
+  "version": 2,
   "templating": {
     "list": [
       {
-        "name": "service",
-        "label": "Service",
-        "type": "query",
-        "datasource": {
-          "type": "victoriametrics-logs-datasource",
-          "uid": "VictoriaLogs"
-        },
-        "refresh": 2,
-        "includeAll": true,
-        "multi": false,
-        "query": {
-          "field": "service",
-          "type": "fieldValue",
-          "query": "source_stream:=\"envoy-access\"",
-          "refId": "VictoriaLogsVariableQueryEditor-VariableQuery"
-        },
         "current": {
           "text": "All",
           "value": "$__all"
         },
-        "sort": 1
-      },
-      {
-        "name": "network",
-        "label": "网络 Network",
-        "type": "query",
         "datasource": {
           "type": "victoriametrics-logs-datasource",
           "uid": "VictoriaLogs"
         },
-        "refresh": 2,
-        "includeAll": false,
+        "includeAll": true,
+        "label": "Service",
         "multi": true,
+        "name": "service",
+        "refresh": 2,
         "query": {
-          "field": "network",
-          "type": "fieldValue",
+          "field": "service",
           "query": "source_stream:=\"envoy-access\"",
-          "refId": "VictoriaLogsVariableQueryEditor-VariableQuery"
+          "refId": "VictoriaLogsVariableQueryEditor-VariableQuery",
+          "type": "fieldValue"
         },
+        "sort": 1,
+        "type": "query"
+      },
+      {
         "current": {
           "text": ["internet", "lan", "vpn"],
           "value": ["internet", "lan", "vpn"]
         },
-        "sort": 1
+        "datasource": {
+          "type": "victoriametrics-logs-datasource",
+          "uid": "VictoriaLogs"
+        },
+        "includeAll": true,
+        "label": "网络 Network",
+        "multi": true,
+        "name": "network",
+        "refresh": 2,
+        "query": {
+          "field": "network",
+          "query": "source_stream:=\"envoy-access\"",
+          "refId": "VictoriaLogsVariableQueryEditor-VariableQuery",
+          "type": "fieldValue"
+        },
+        "sort": 1,
+        "type": "query"
       }
     ]
   },
   "panels": [
     {
-      "type": "row",
-      "title": "概览 Overview",
+      "collapsed": false,
       "gridPos": {
         "h": 1,
         "w": 24,
@@ -76,14 +75,34 @@
         "y": 0
       },
       "id": 100,
-      "panels": []
+      "panels": [],
+      "title": "概览 Overview",
+      "type": "row"
     },
     {
       "datasource": {
         "type": "victoriametrics-logs-datasource",
         "uid": "VictoriaLogs"
       },
-      "description": "时间范围内的访问请求总数(按当前 service/network 过滤)",
+      "description": "时间范围内的访问请求总数(当前 service/network 过滤)",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
       "gridPos": {
         "h": 4,
         "w": 4,
@@ -91,6 +110,19 @@
         "y": 1
       },
       "id": 1,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "area",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": ["lastNotNull"],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "auto",
+        "wideLayout": true
+      },
       "targets": [
         {
           "datasource": {
@@ -105,7 +137,14 @@
         }
       ],
       "title": "请求总量 Requests",
-      "type": "stat",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "victoriametrics-logs-datasource",
+        "uid": "VictoriaLogs"
+      },
+      "description": "去重后的客户端 IP 数。count_uniq 是 VictoriaLogs 的去重计数;uniq() 并不存在。",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -116,7 +155,7 @@
             "mode": "absolute",
             "steps": [
               {
-                "color": "green",
+                "color": "text",
                 "value": null
               }
             ]
@@ -124,28 +163,6 @@
         },
         "overrides": []
       },
-      "options": {
-        "colorMode": "value",
-        "graphMode": "area",
-        "justifyMode": "auto",
-        "orientation": "auto",
-        "percentChangeColorMode": "standard",
-        "reduceOptions": {
-          "calcs": ["lastNotNull"],
-          "fields": "",
-          "values": false
-        },
-        "showPercentChange": false,
-        "wideLayout": true,
-        "textMode": "auto"
-      }
-    },
-    {
-      "datasource": {
-        "type": "victoriametrics-logs-datasource",
-        "uid": "VictoriaLogs"
-      },
-      "description": "去重后的客户端 IP 数",
       "gridPos": {
         "h": 4,
         "w": 4,
@@ -153,6 +170,19 @@
         "y": 1
       },
       "id": 2,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "area",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": ["lastNotNull"],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "auto",
+        "wideLayout": true
+      },
       "targets": [
         {
           "datasource": {
@@ -160,14 +190,21 @@
             "uid": "VictoriaLogs"
           },
           "editorMode": "code",
-          "expr": "source_stream:=\"envoy-access\" network:~\"${network:regex}\" service:~\"${service:regex}\" | stats uniq(client_ip) as visitors",
+          "expr": "source_stream:=\"envoy-access\" network:~\"${network:regex}\" service:~\"${service:regex}\" | stats count_uniq(client_ip) as visitors",
           "queryType": "stats",
           "refId": "A",
           "hide": false
         }
       ],
       "title": "独立访客 IP",
-      "type": "stat",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "victoriametrics-logs-datasource",
+        "uid": "VictoriaLogs"
+      },
+      "description": "请求耗时 95 分位(毫秒)。",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -178,36 +215,15 @@
             "mode": "absolute",
             "steps": [
               {
-                "color": "green",
+                "color": "text",
                 "value": null
               }
             ]
-          }
+          },
+          "unit": "ms"
         },
         "overrides": []
       },
-      "options": {
-        "colorMode": "value",
-        "graphMode": "area",
-        "justifyMode": "auto",
-        "orientation": "auto",
-        "percentChangeColorMode": "standard",
-        "reduceOptions": {
-          "calcs": ["lastNotNull"],
-          "fields": "",
-          "values": false
-        },
-        "showPercentChange": false,
-        "wideLayout": true,
-        "textMode": "auto"
-      }
-    },
-    {
-      "datasource": {
-        "type": "victoriametrics-logs-datasource",
-        "uid": "VictoriaLogs"
-      },
-      "description": "请求耗时 95 分位,毫秒",
       "gridPos": {
         "h": 4,
         "w": 4,
@@ -215,6 +231,19 @@
         "y": 1
       },
       "id": 3,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "area",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": ["lastNotNull"],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "auto",
+        "wideLayout": true
+      },
       "targets": [
         {
           "datasource": {
@@ -222,14 +251,21 @@
             "uid": "VictoriaLogs"
           },
           "editorMode": "code",
-          "expr": "source_stream:=\"envoy-access\" network:~\"${network:regex}\" service:~\"${service:regex}\" | stats quantile(0.95, duration_ms)",
+          "expr": "source_stream:=\"envoy-access\" network:~\"${network:regex}\" service:~\"${service:regex}\" | stats quantile(0.95, duration_ms) as p95",
           "queryType": "stats",
           "refId": "A",
           "hide": false
         }
       ],
-      "title": "p95 延迟 (ms)",
-      "type": "stat",
+      "title": "p95 延迟",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "victoriametrics-logs-datasource",
+        "uid": "VictoriaLogs"
+      },
+      "description": "响应字节总数。",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -240,36 +276,15 @@
             "mode": "absolute",
             "steps": [
               {
-                "color": "green",
+                "color": "text",
                 "value": null
               }
             ]
-          }
+          },
+          "unit": "decbytes"
         },
         "overrides": []
       },
-      "options": {
-        "colorMode": "value",
-        "graphMode": "area",
-        "justifyMode": "auto",
-        "orientation": "auto",
-        "percentChangeColorMode": "standard",
-        "reduceOptions": {
-          "calcs": ["lastNotNull"],
-          "fields": "",
-          "values": false
-        },
-        "showPercentChange": false,
-        "wideLayout": true,
-        "textMode": "auto"
-      }
-    },
-    {
-      "datasource": {
-        "type": "victoriametrics-logs-datasource",
-        "uid": "VictoriaLogs"
-      },
-      "description": "响应字节总数",
       "gridPos": {
         "h": 4,
         "w": 4,
@@ -277,6 +292,19 @@
         "y": 1
       },
       "id": 4,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "area",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": ["lastNotNull"],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "auto",
+        "wideLayout": true
+      },
       "targets": [
         {
           "datasource": {
@@ -291,7 +319,14 @@
         }
       ],
       "title": "流出流量",
-      "type": "stat",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "victoriametrics-logs-datasource",
+        "uid": "VictoriaLogs"
+      },
+      "description": "5xx 响应数(仅当前过滤范围)。",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -302,7 +337,7 @@
             "mode": "absolute",
             "steps": [
               {
-                "color": "green",
+                "color": "text",
                 "value": null
               }
             ]
@@ -310,28 +345,6 @@
         },
         "overrides": []
       },
-      "options": {
-        "colorMode": "value",
-        "graphMode": "area",
-        "justifyMode": "auto",
-        "orientation": "auto",
-        "percentChangeColorMode": "standard",
-        "reduceOptions": {
-          "calcs": ["lastNotNull"],
-          "fields": "",
-          "values": false
-        },
-        "showPercentChange": false,
-        "wideLayout": true,
-        "textMode": "auto"
-      }
-    },
-    {
-      "datasource": {
-        "type": "victoriametrics-logs-datasource",
-        "uid": "VictoriaLogs"
-      },
-      "description": "总请求数与 5xx 数",
       "gridPos": {
         "h": 4,
         "w": 4,
@@ -339,18 +352,20 @@
         "y": 1
       },
       "id": 5,
-      "targets": [
-        {
-          "datasource": {
-            "type": "victoriametrics-logs-datasource",
-            "uid": "VictoriaLogs"
-          },
-          "editorMode": "code",
-          "expr": "source_stream:=\"envoy-access\" network:~\"${network:regex}\" service:~\"${service:regex}\" | stats count() as hits",
-          "queryType": "stats",
-          "refId": "A",
-          "hide": false
+      "options": {
+        "colorMode": "value",
+        "graphMode": "area",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": ["lastNotNull"],
+          "fields": "",
+          "values": false
         },
+        "textMode": "auto",
+        "wideLayout": true
+      },
+      "targets": [
         {
           "datasource": {
             "type": "victoriametrics-logs-datasource",
@@ -359,12 +374,19 @@
           "editorMode": "code",
           "expr": "source_stream:=\"envoy-access\" network:~\"${network:regex}\" service:~\"${service:regex}\" status:>=500 | stats count() as errs",
           "queryType": "stats",
-          "refId": "B",
+          "refId": "A",
           "hide": false
         }
       ],
-      "title": "服务数 / 错误率",
-      "type": "stat",
+      "title": "5xx 错误",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "victoriametrics-logs-datasource",
+        "uid": "VictoriaLogs"
+      },
+      "description": "1 分钟桶内的最大请求数。",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -375,7 +397,7 @@
             "mode": "absolute",
             "steps": [
               {
-                "color": "green",
+                "color": "text",
                 "value": null
               }
             ]
@@ -383,28 +405,6 @@
         },
         "overrides": []
       },
-      "options": {
-        "colorMode": "value",
-        "graphMode": "area",
-        "justifyMode": "auto",
-        "orientation": "auto",
-        "percentChangeColorMode": "standard",
-        "reduceOptions": {
-          "calcs": ["lastNotNull"],
-          "fields": "",
-          "values": false
-        },
-        "showPercentChange": false,
-        "wideLayout": true,
-        "textMode": "auto"
-      }
-    },
-    {
-      "datasource": {
-        "type": "victoriametrics-logs-datasource",
-        "uid": "VictoriaLogs"
-      },
-      "description": "1 分钟桶内的最大请求数",
       "gridPos": {
         "h": 4,
         "w": 4,
@@ -412,6 +412,19 @@
         "y": 1
       },
       "id": 6,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "area",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": ["lastNotNull"],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "auto",
+        "wideLayout": true
+      },
       "targets": [
         {
           "datasource": {
@@ -425,45 +438,11 @@
           "hide": false
         }
       ],
-      "title": "今日峰值 QPS",
-      "type": "stat",
-      "fieldConfig": {
-        "defaults": {
-          "color": {
-            "mode": "thresholds"
-          },
-          "mappings": [],
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              }
-            ]
-          }
-        },
-        "overrides": []
-      },
-      "options": {
-        "colorMode": "value",
-        "graphMode": "area",
-        "justifyMode": "auto",
-        "orientation": "auto",
-        "percentChangeColorMode": "standard",
-        "reduceOptions": {
-          "calcs": ["lastNotNull"],
-          "fields": "",
-          "values": false
-        },
-        "showPercentChange": false,
-        "wideLayout": true,
-        "textMode": "auto"
-      }
+      "title": "峰值 请求/分钟",
+      "type": "stat"
     },
     {
-      "type": "row",
-      "title": "访问来源 Visitor origin",
+      "collapsed": false,
       "gridPos": {
         "h": 1,
         "w": 24,
@@ -471,49 +450,23 @@
         "y": 5
       },
       "id": 200,
-      "panels": []
+      "panels": [],
+      "title": "访问来源 Visitor origin",
+      "type": "row"
     },
     {
       "datasource": {
         "type": "victoriametrics-logs-datasource",
         "uid": "VictoriaLogs"
       },
-      "description": "公网访客的地理分布(圆点=城市,大小/颜色=请求数)。LAN/VPN/cluster 流量没有坐标,不在此图。数据:GeoLite2-City,仅 internet 网段。",
-      "gridPos": {
-        "h": 10,
-        "w": 12,
-        "x": 0,
-        "y": 6
-      },
-      "id": 10,
-      "targets": [
-        {
-          "datasource": {
-            "type": "victoriametrics-logs-datasource",
-            "uid": "VictoriaLogs"
-          },
-          "editorMode": "code",
-          "expr": "source_stream:=\"envoy-access\" network:~\"${network:regex}\" service:~\"${service:regex}\" network:=\"internet\" | stats by (geo_lat, geo_lon, geo_city) count() as hits",
-          "queryType": "stats",
-          "refId": "A",
-          "hide": false
-        }
-      ],
-      "title": "访问来源地图 Origin map",
-      "type": "geomap",
+      "description": "公网访客的地理分布(圆点=城市,大小=请求数)。LAN/VPN/cluster 没有坐标,不在此图——只有 internet 网段查 GeoLite2。",
       "fieldConfig": {
         "defaults": {
-          "color": {
-            "mode": "thresholds"
-          },
           "custom": {
             "hideFrom": {
               "legend": false,
               "tooltip": false,
               "viz": false
-            },
-            "scaleDistribution": {
-              "type": "linear"
             }
           },
           "mappings": [],
@@ -521,25 +474,24 @@
             "mode": "absolute",
             "steps": [
               {
-                "color": "#4CA2C1",
+                "color": "text",
                 "value": null
-              },
-              {
-                "color": "#1F60C4",
-                "value": 100
-              },
-              {
-                "color": "#8F3BB2",
-                "value": 1000
               }
             ]
           }
         },
         "overrides": []
       },
+      "gridPos": {
+        "h": 11,
+        "w": 12,
+        "x": 0,
+        "y": 6
+      },
+      "id": 10,
       "options": {
         "basemap": {
-          "name": "default",
+          "name": "Basemap",
           "type": "default"
         },
         "controls": {
@@ -552,48 +504,45 @@
         "layers": [
           {
             "config": {
-              "showLegend": false
-            },
-            "filterData": {
-              "id": "byRefId",
-              "options": "A"
+              "showLegend": false,
+              "style": {
+                "color": {
+                  "fixed": "dark-blue"
+                },
+                "opacity": 0.65,
+                "size": {
+                  "field": "hits",
+                  "fixed": 5,
+                  "max": 18,
+                  "min": 3
+                },
+                "symbol": {
+                  "fixed": "img/icons/marker/circle.svg",
+                  "mode": "fixed"
+                },
+                "symbolAlign": {
+                  "horizontal": "center",
+                  "vertical": "center"
+                }
+              }
             },
             "location": {
-              "ganymede": {
-                "latitude": "geo_lat",
-                "longitude": "geo_lon",
-                "mode": "coords"
-              },
+              "latitude": "geo_lat",
+              "longitude": "geo_lon",
               "mode": "coords"
             },
-            "name": "访客 Cities",
-            "opacity": 0.8,
+            "name": "Cities",
             "tooltip": true,
-            "type": "circles"
+            "type": "markers"
           }
         ],
         "view": {
-          "allLayers": true,
           "id": "coords",
-          "lat": 30,
-          "lon": 105,
-          "zoom": 2.2
+          "lat": 28,
+          "lon": 108,
+          "zoom": 2.1
         }
-      }
-    },
-    {
-      "datasource": {
-        "type": "victoriametrics-logs-datasource",
-        "uid": "VictoriaLogs"
       },
-      "description": "按请求数排序的国家排行。内网流量显示为空国家(lan/cluster/vpn 网段不查库)。",
-      "gridPos": {
-        "h": 10,
-        "w": 12,
-        "x": 12,
-        "y": 6
-      },
-      "id": 11,
       "targets": [
         {
           "datasource": {
@@ -601,58 +550,89 @@
             "uid": "VictoriaLogs"
           },
           "editorMode": "code",
-          "expr": "source_stream:=\"envoy-access\" network:~\"${network:regex}\" service:~\"${service:regex}\" | stats by (geo_country, geo_country_name) count() as hits | sort by (hits desc)",
-          "queryType": "stats",
+          "expr": "source_stream:=\"envoy-access\" network:~\"${network:regex}\" network:=\"internet\" | stats by (geo_lat, geo_lon, geo_city) count() as hits",
+          "queryType": "instant",
           "refId": "A",
           "hide": false
         }
       ],
-      "title": "国家/地区排行 Countries",
-      "type": "table",
+      "title": "访问来源地图 Origin map",
+      "transformations": [
+        {
+          "id": "extractFields",
+          "options": {
+            "source": "labels",
+            "format": "json",
+            "replace": true
+          }
+        },
+        {
+          "id": "filterFieldsByName",
+          "options": {
+            "include": {
+              "names": ["geo_lat", "geo_lon", "geo_city", "hits"]
+            }
+          }
+        },
+        {
+          "id": "convertFieldType",
+          "options": {
+            "conversions": [
+              {
+                "destinationType": "number",
+                "targetField": "geo_lat"
+              },
+              {
+                "destinationType": "number",
+                "targetField": "geo_lon"
+              },
+              {
+                "destinationType": "number",
+                "targetField": "hits"
+              }
+            ],
+            "fields": {}
+          }
+        }
+      ],
+      "type": "geomap"
+    },
+    {
+      "datasource": {
+        "type": "victoriametrics-logs-datasource",
+        "uid": "VictoriaLogs"
+      },
+      "description": "公网流量的国家排行——内网(192.168.9.x / Tailscale / pod)没有国家,它们的体量见下方「网络来源构成」。",
       "fieldConfig": {
         "defaults": {
-          "color": {
-            "mode": "thresholds"
-          },
           "custom": {
             "align": "auto",
             "cellOptions": {
               "type": "auto"
             },
             "inspect": false,
-            "filterable": true,
-            "wrapText": false
+            "filterable": false
           },
           "mappings": [],
           "thresholds": {
             "mode": "absolute",
             "steps": [
               {
-                "color": "green",
+                "color": "text",
                 "value": null
               }
             ]
           }
         },
-        "overrides": [
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "hits"
-            },
-            "properties": [
-              {
-                "id": "custom.width",
-                "value": 120
-              },
-              {
-                "id": "unit",
-                "value": "short"
-              }
-            ]
-          }
-        ]
+        "overrides": []
       },
+      "gridPos": {
+        "h": 11,
+        "w": 12,
+        "x": 12,
+        "y": 6
+      },
+      "id": 11,
       "options": {
         "cellHeight": "sm",
         "footer": {
@@ -661,40 +641,8 @@
           "reducer": ["sum"],
           "show": false
         },
-        "showHeader": true,
-        "sortBy": [
-          {
-            "desc": true,
-            "displayName": "hits"
-          }
-        ]
-      }
-    },
-    {
-      "type": "row",
-      "title": "趋势 Trends",
-      "gridPos": {
-        "h": 1,
-        "w": 24,
-        "x": 0,
-        "y": 16
+        "showHeader": true
       },
-      "id": 300,
-      "panels": []
-    },
-    {
-      "datasource": {
-        "type": "victoriametrics-logs-datasource",
-        "uid": "VictoriaLogs"
-      },
-      "description": "按状态码分组的请求趋势。时间桶宽度=Grafana 间隔(变量 $__interval_ms 自动换算为 LogsQL duration)。",
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 0,
-        "y": 17
-      },
-      "id": 20,
       "targets": [
         {
           "datasource": {
@@ -702,14 +650,76 @@
             "uid": "VictoriaLogs"
           },
           "editorMode": "code",
-          "expr": "source_stream:=\"envoy-access\" network:~\"${network:regex}\" service:~\"${service:regex}\" | stats by (status, _time:$__interval_ms ms) count() as hits",
-          "queryType": "statsRange",
+          "expr": "source_stream:=\"envoy-access\" network:~\"${network:regex}\" network:=\"internet\" | stats by (geo_country, geo_country_name) count() as hits | sort by (hits desc)",
+          "queryType": "instant",
           "refId": "A",
           "hide": false
         }
       ],
-      "title": "状态码趋势 Status codes",
-      "type": "timeseries",
+      "title": "国家/地区排行 Countries",
+      "transformations": [
+        {
+          "id": "extractFields",
+          "options": {
+            "source": "labels",
+            "format": "json",
+            "replace": true
+          }
+        },
+        {
+          "id": "filterFieldsByName",
+          "options": {
+            "include": {
+              "names": ["geo_country_name", "geo_country", "hits"]
+            }
+          }
+        },
+        {
+          "id": "convertFieldType",
+          "options": {
+            "conversions": [
+              {
+                "destinationType": "number",
+                "targetField": "hits"
+              }
+            ],
+            "fields": {}
+          }
+        },
+        {
+          "id": "sortBy",
+          "options": {
+            "fields": {},
+            "sort": [
+              {
+                "desc": true,
+                "field": "hits"
+              }
+            ]
+          }
+        }
+      ],
+      "type": "table"
+    },
+    {
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 17
+      },
+      "id": 300,
+      "panels": [],
+      "title": "趋势 Trends",
+      "type": "row"
+    },
+    {
+      "datasource": {
+        "type": "victoriametrics-logs-datasource",
+        "uid": "VictoriaLogs"
+      },
+      "description": "按状态码分组的请求趋势。Range 端点按 Grafana 的 step 自己分桶,表达式里不要写 _time:。",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -723,7 +733,7 @@
             "axisPlacement": "auto",
             "barAlignment": 0,
             "drawStyle": "line",
-            "fillOpacity": 15,
+            "fillOpacity": 12,
             "gradientMode": "none",
             "hideFrom": {
               "legend": false,
@@ -760,6 +770,13 @@
         },
         "overrides": []
       },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 18
+      },
+      "id": 20,
       "options": {
         "legend": {
           "calcs": [],
@@ -771,7 +788,22 @@
           "mode": "multi",
           "sort": "desc"
         }
-      }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "victoriametrics-logs-datasource",
+            "uid": "VictoriaLogs"
+          },
+          "editorMode": "code",
+          "expr": "source_stream:=\"envoy-access\" network:~\"${network:regex}\" service:~\"${service:regex}\" | stats by (status) count() as hits",
+          "queryType": "statsRange",
+          "refId": "A",
+          "hide": false
+        }
+      ],
+      "title": "状态码趋势",
+      "type": "timeseries"
     },
     {
       "datasource": {
@@ -779,28 +811,6 @@
         "uid": "VictoriaLogs"
       },
       "description": "按 service 分组的请求量,可直接看出哪个服务在被扫描/使用。",
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 12,
-        "y": 17
-      },
-      "id": 21,
-      "targets": [
-        {
-          "datasource": {
-            "type": "victoriametrics-logs-datasource",
-            "uid": "VictoriaLogs"
-          },
-          "editorMode": "code",
-          "expr": "source_stream:=\"envoy-access\" network:~\"${network:regex}\" service:~\"${service:regex}\" | stats by (service, _time:$__interval_ms ms) count() as hits",
-          "queryType": "statsRange",
-          "refId": "A",
-          "hide": false
-        }
-      ],
-      "title": "请求量趋势 Requests",
-      "type": "timeseries",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -814,7 +824,7 @@
             "axisPlacement": "auto",
             "barAlignment": 0,
             "drawStyle": "line",
-            "fillOpacity": 15,
+            "fillOpacity": 12,
             "gradientMode": "none",
             "hideFrom": {
               "legend": false,
@@ -851,6 +861,13 @@
         },
         "overrides": []
       },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 18
+      },
+      "id": 21,
       "options": {
         "legend": {
           "calcs": [],
@@ -862,21 +879,7 @@
           "mode": "multi",
           "sort": "desc"
         }
-      }
-    },
-    {
-      "datasource": {
-        "type": "victoriametrics-logs-datasource",
-        "uid": "VictoriaLogs"
       },
-      "description": "每服务的 95 分位延迟(ms)。",
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 0,
-        "y": 25
-      },
-      "id": 22,
       "targets": [
         {
           "datasource": {
@@ -884,14 +887,113 @@
             "uid": "VictoriaLogs"
           },
           "editorMode": "code",
-          "expr": "source_stream:=\"envoy-access\" network:~\"${network:regex}\" service:~\"${service:regex}\" | stats by (service, _time:$__interval_ms ms) quantile(0.95, duration_ms) as p95",
+          "expr": "source_stream:=\"envoy-access\" network:~\"${network:regex}\" service:~\"${service:regex}\" | stats by (service) count() as hits",
+          "queryType": "statsRange",
+          "refId": "A",
+          "hide": false
+        }
+      ],
+      "title": "请求量趋势(按 service)",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "victoriametrics-logs-datasource",
+        "uid": "VictoriaLogs"
+      },
+      "description": "每服务的 95 分位延迟(毫秒)。",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "axisBorderShow": false,
+            "axisCenteredZero": false,
+            "axisColorMode": "text",
+            "axisLabel": "",
+            "axisPlacement": "auto",
+            "barAlignment": 0,
+            "drawStyle": "line",
+            "fillOpacity": 12,
+            "gradientMode": "none",
+            "hideFrom": {
+              "legend": false,
+              "tooltip": false,
+              "viz": false
+            },
+            "insertNulls": false,
+            "lineInterpolation": "linear",
+            "lineWidth": 1,
+            "pointSize": 5,
+            "scaleDistribution": {
+              "type": "linear"
+            },
+            "showPoints": "never",
+            "spanNulls": true,
+            "stacking": {
+              "group": "A",
+              "mode": "none"
+            },
+            "thresholdsStyle": {
+              "mode": "off"
+            }
+          },
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "unit": "ms"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 26
+      },
+      "id": 22,
+      "options": {
+        "legend": {
+          "calcs": [],
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "victoriametrics-logs-datasource",
+            "uid": "VictoriaLogs"
+          },
+          "editorMode": "code",
+          "expr": "source_stream:=\"envoy-access\" network:~\"${network:regex}\" service:~\"${service:regex}\" | stats by (service) quantile(0.95, duration_ms) as p95",
           "queryType": "statsRange",
           "refId": "A",
           "hide": false
         }
       ],
       "title": "p95 延迟趋势",
-      "type": "timeseries",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "victoriametrics-logs-datasource",
+        "uid": "VictoriaLogs"
+      },
+      "description": "lan / cluster / vpn / internet 四类的请求量构成。把 network 变量切到 All/cluster 可看集群内部调用。",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -905,7 +1007,7 @@
             "axisPlacement": "auto",
             "barAlignment": 0,
             "drawStyle": "line",
-            "fillOpacity": 15,
+            "fillOpacity": 12,
             "gradientMode": "none",
             "hideFrom": {
               "legend": false,
@@ -942,6 +1044,13 @@
         },
         "overrides": []
       },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 26
+      },
+      "id": 23,
       "options": {
         "legend": {
           "calcs": [],
@@ -953,21 +1062,7 @@
           "mode": "multi",
           "sort": "desc"
         }
-      }
-    },
-    {
-      "datasource": {
-        "type": "victoriametrics-logs-datasource",
-        "uid": "VictoriaLogs"
       },
-      "description": "lan / cluster / vpn / internet 四类的请求量构成——切到包含 cluster 看内部调用的量。",
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 12,
-        "y": 25
-      },
-      "id": 23,
       "targets": [
         {
           "datasource": {
@@ -975,88 +1070,27 @@
             "uid": "VictoriaLogs"
           },
           "editorMode": "code",
-          "expr": "source_stream:=\"envoy-access\" network:~\"${network:regex}\" service:~\"${service:regex}\" | stats by (network, _time:$__interval_ms ms) count() as hits",
+          "expr": "source_stream:=\"envoy-access\" network:~\"${network:regex}\" service:~\"${service:regex}\" | stats by (network) count() as hits",
           "queryType": "statsRange",
           "refId": "A",
           "hide": false
         }
       ],
       "title": "网络来源构成",
-      "type": "timeseries",
-      "fieldConfig": {
-        "defaults": {
-          "color": {
-            "mode": "palette-classic"
-          },
-          "custom": {
-            "axisBorderShow": false,
-            "axisCenteredZero": false,
-            "axisColorMode": "text",
-            "axisLabel": "",
-            "axisPlacement": "auto",
-            "barAlignment": 0,
-            "drawStyle": "line",
-            "fillOpacity": 15,
-            "gradientMode": "none",
-            "hideFrom": {
-              "legend": false,
-              "tooltip": false,
-              "viz": false
-            },
-            "insertNulls": false,
-            "lineInterpolation": "linear",
-            "lineWidth": 1,
-            "pointSize": 5,
-            "scaleDistribution": {
-              "type": "linear"
-            },
-            "showPoints": "never",
-            "spanNulls": true,
-            "stacking": {
-              "group": "A",
-              "mode": "none"
-            },
-            "thresholdsStyle": {
-              "mode": "off"
-            }
-          },
-          "mappings": [],
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              }
-            ]
-          }
-        },
-        "overrides": []
-      },
-      "options": {
-        "legend": {
-          "calcs": [],
-          "displayMode": "list",
-          "placement": "bottom",
-          "showLegend": true
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        }
-      }
+      "type": "timeseries"
     },
     {
-      "type": "row",
-      "title": "排行 Top lists",
+      "collapsed": false,
       "gridPos": {
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 33
+        "y": 34
       },
       "id": 400,
-      "panels": []
+      "panels": [],
+      "title": "排行 Top lists",
+      "type": "row"
     },
     {
       "datasource": {
@@ -1064,13 +1098,46 @@
         "uid": "VictoriaLogs"
       },
       "description": "前 20 个客户端 IP,带网段分类/国家/ASN。异常扫描源通常在这里现形。",
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            },
+            "inspect": false,
+            "filterable": false
+          },
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
       "gridPos": {
-        "h": 8,
+        "h": 9,
         "w": 12,
         "x": 0,
-        "y": 34
+        "y": 35
       },
       "id": 30,
+      "options": {
+        "cellHeight": "sm",
+        "footer": {
+          "countRows": false,
+          "fields": "",
+          "reducer": ["sum"],
+          "show": false
+        },
+        "showHeader": true
+      },
       "targets": [
         {
           "datasource": {
@@ -1079,57 +1146,92 @@
           },
           "editorMode": "code",
           "expr": "source_stream:=\"envoy-access\" network:~\"${network:regex}\" service:~\"${service:regex}\" | stats by (client_ip, network, geo_country, asn, asn_org) count() as hits | sort by (hits desc) | limit 20",
-          "queryType": "stats",
+          "queryType": "instant",
           "refId": "A",
           "hide": false
         }
       ],
       "title": "Top 访客 IP",
-      "type": "table",
+      "transformations": [
+        {
+          "id": "extractFields",
+          "options": {
+            "source": "labels",
+            "format": "json",
+            "replace": true
+          }
+        },
+        {
+          "id": "filterFieldsByName",
+          "options": {
+            "include": {
+              "names": ["client_ip", "network", "geo_country", "asn", "asn_org", "hits"]
+            }
+          }
+        },
+        {
+          "id": "convertFieldType",
+          "options": {
+            "conversions": [
+              {
+                "destinationType": "number",
+                "targetField": "hits"
+              }
+            ],
+            "fields": {}
+          }
+        },
+        {
+          "id": "sortBy",
+          "options": {
+            "fields": {},
+            "sort": [
+              {
+                "desc": true,
+                "field": "hits"
+              }
+            ]
+          }
+        }
+      ],
+      "type": "table"
+    },
+    {
+      "datasource": {
+        "type": "victoriametrics-logs-datasource",
+        "uid": "VictoriaLogs"
+      },
+      "description": "公网流量的自治系统(运营商/云厂商)排行。云厂商 ASN 占大头=机器人流量。",
       "fieldConfig": {
         "defaults": {
-          "color": {
-            "mode": "thresholds"
-          },
           "custom": {
             "align": "auto",
             "cellOptions": {
               "type": "auto"
             },
             "inspect": false,
-            "filterable": true,
-            "wrapText": false
+            "filterable": false
           },
           "mappings": [],
           "thresholds": {
             "mode": "absolute",
             "steps": [
               {
-                "color": "green",
+                "color": "text",
                 "value": null
               }
             ]
           }
         },
-        "overrides": [
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "hits"
-            },
-            "properties": [
-              {
-                "id": "custom.width",
-                "value": 120
-              },
-              {
-                "id": "unit",
-                "value": "short"
-              }
-            ]
-          }
-        ]
+        "overrides": []
       },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 12,
+        "y": 35
+      },
+      "id": 31,
       "options": {
         "cellHeight": "sm",
         "footer": {
@@ -1138,28 +1240,8 @@
           "reducer": ["sum"],
           "show": false
         },
-        "showHeader": true,
-        "sortBy": [
-          {
-            "desc": true,
-            "displayName": "hits"
-          }
-        ]
-      }
-    },
-    {
-      "datasource": {
-        "type": "victoriametrics-logs-datasource",
-        "uid": "VictoriaLogs"
+        "showHeader": true
       },
-      "description": "前 20 个自治系统(运营商/云厂商)。云厂商 ASN 占大头=机器人流量。",
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 12,
-        "y": 34
-      },
-      "id": 31,
       "targets": [
         {
           "datasource": {
@@ -1167,58 +1249,93 @@
             "uid": "VictoriaLogs"
           },
           "editorMode": "code",
-          "expr": "source_stream:=\"envoy-access\" network:~\"${network:regex}\" service:~\"${service:regex}\" | stats by (asn, asn_org) count() as hits | sort by (hits desc) | limit 20",
-          "queryType": "stats",
+          "expr": "source_stream:=\"envoy-access\" network:~\"${network:regex}\" network:=\"internet\" | stats by (asn, asn_org) count() as hits | sort by (hits desc) | limit 20",
+          "queryType": "instant",
           "refId": "A",
           "hide": false
         }
       ],
       "title": "ASN 排行",
-      "type": "table",
+      "transformations": [
+        {
+          "id": "extractFields",
+          "options": {
+            "source": "labels",
+            "format": "json",
+            "replace": true
+          }
+        },
+        {
+          "id": "filterFieldsByName",
+          "options": {
+            "include": {
+              "names": ["asn_org", "asn", "hits"]
+            }
+          }
+        },
+        {
+          "id": "convertFieldType",
+          "options": {
+            "conversions": [
+              {
+                "destinationType": "number",
+                "targetField": "hits"
+              }
+            ],
+            "fields": {}
+          }
+        },
+        {
+          "id": "sortBy",
+          "options": {
+            "fields": {},
+            "sort": [
+              {
+                "desc": true,
+                "field": "hits"
+              }
+            ]
+          }
+        }
+      ],
+      "type": "table"
+    },
+    {
+      "datasource": {
+        "type": "victoriametrics-logs-datasource",
+        "uid": "VictoriaLogs"
+      },
+      "description": "前 30 个 service×path×status 组合——404 大户就是扫描器在摸的路径。",
       "fieldConfig": {
         "defaults": {
-          "color": {
-            "mode": "thresholds"
-          },
           "custom": {
             "align": "auto",
             "cellOptions": {
               "type": "auto"
             },
             "inspect": false,
-            "filterable": true,
-            "wrapText": false
+            "filterable": false
           },
           "mappings": [],
           "thresholds": {
             "mode": "absolute",
             "steps": [
               {
-                "color": "green",
+                "color": "text",
                 "value": null
               }
             ]
           }
         },
-        "overrides": [
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "hits"
-            },
-            "properties": [
-              {
-                "id": "custom.width",
-                "value": 120
-              },
-              {
-                "id": "unit",
-                "value": "short"
-              }
-            ]
-          }
-        ]
+        "overrides": []
       },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 0,
+        "y": 44
+      },
+      "id": 32,
       "options": {
         "cellHeight": "sm",
         "footer": {
@@ -1227,28 +1344,8 @@
           "reducer": ["sum"],
           "show": false
         },
-        "showHeader": true,
-        "sortBy": [
-          {
-            "desc": true,
-            "displayName": "hits"
-          }
-        ]
-      }
-    },
-    {
-      "datasource": {
-        "type": "victoriametrics-logs-datasource",
-        "uid": "VictoriaLogs"
+        "showHeader": true
       },
-      "description": "前 30 个 service×path×status 组合——404 大户就是扫描器在摸的路径。",
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 0,
-        "y": 42
-      },
-      "id": 32,
       "targets": [
         {
           "datasource": {
@@ -1257,57 +1354,92 @@
           },
           "editorMode": "code",
           "expr": "source_stream:=\"envoy-access\" network:~\"${network:regex}\" service:~\"${service:regex}\" | stats by (service, path, status) count() as hits | sort by (hits desc) | limit 30",
-          "queryType": "stats",
+          "queryType": "instant",
           "refId": "A",
           "hide": false
         }
       ],
       "title": "被访问路径 Top",
-      "type": "table",
+      "transformations": [
+        {
+          "id": "extractFields",
+          "options": {
+            "source": "labels",
+            "format": "json",
+            "replace": true
+          }
+        },
+        {
+          "id": "filterFieldsByName",
+          "options": {
+            "include": {
+              "names": ["service", "path", "status", "hits"]
+            }
+          }
+        },
+        {
+          "id": "convertFieldType",
+          "options": {
+            "conversions": [
+              {
+                "destinationType": "number",
+                "targetField": "hits"
+              }
+            ],
+            "fields": {}
+          }
+        },
+        {
+          "id": "sortBy",
+          "options": {
+            "fields": {},
+            "sort": [
+              {
+                "desc": true,
+                "field": "hits"
+              }
+            ]
+          }
+        }
+      ],
+      "type": "table"
+    },
+    {
+      "datasource": {
+        "type": "victoriametrics-logs-datasource",
+        "uid": "VictoriaLogs"
+      },
+      "description": "前 15 个 User-Agent。",
       "fieldConfig": {
         "defaults": {
-          "color": {
-            "mode": "thresholds"
-          },
           "custom": {
             "align": "auto",
             "cellOptions": {
               "type": "auto"
             },
             "inspect": false,
-            "filterable": true,
-            "wrapText": false
+            "filterable": false
           },
           "mappings": [],
           "thresholds": {
             "mode": "absolute",
             "steps": [
               {
-                "color": "green",
+                "color": "text",
                 "value": null
               }
             ]
           }
         },
-        "overrides": [
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "hits"
-            },
-            "properties": [
-              {
-                "id": "custom.width",
-                "value": 120
-              },
-              {
-                "id": "unit",
-                "value": "short"
-              }
-            ]
-          }
-        ]
+        "overrides": []
       },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 12,
+        "y": 44
+      },
+      "id": 33,
       "options": {
         "cellHeight": "sm",
         "footer": {
@@ -1316,28 +1448,8 @@
           "reducer": ["sum"],
           "show": false
         },
-        "showHeader": true,
-        "sortBy": [
-          {
-            "desc": true,
-            "displayName": "hits"
-          }
-        ]
-      }
-    },
-    {
-      "datasource": {
-        "type": "victoriametrics-logs-datasource",
-        "uid": "VictoriaLogs"
+        "showHeader": true
       },
-      "description": "前 15 个 User-Agent。",
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 12,
-        "y": 42
-      },
-      "id": 33,
       "targets": [
         {
           "datasource": {
@@ -1346,121 +1458,89 @@
           },
           "editorMode": "code",
           "expr": "source_stream:=\"envoy-access\" network:~\"${network:regex}\" service:~\"${service:regex}\" | stats by (user_agent) count() as hits | sort by (hits desc) | limit 15",
-          "queryType": "stats",
+          "queryType": "instant",
           "refId": "A",
           "hide": false
         }
       ],
       "title": "User-Agent Top",
-      "type": "table",
-      "fieldConfig": {
-        "defaults": {
-          "color": {
-            "mode": "thresholds"
-          },
-          "custom": {
-            "align": "auto",
-            "cellOptions": {
-              "type": "auto"
-            },
-            "inspect": false,
-            "filterable": true,
-            "wrapText": false
-          },
-          "mappings": [],
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
+      "transformations": [
+        {
+          "id": "extractFields",
+          "options": {
+            "source": "labels",
+            "format": "json",
+            "replace": true
+          }
+        },
+        {
+          "id": "filterFieldsByName",
+          "options": {
+            "include": {
+              "names": ["user_agent", "hits"]
+            }
+          }
+        },
+        {
+          "id": "convertFieldType",
+          "options": {
+            "conversions": [
               {
-                "color": "green",
-                "value": null
+                "destinationType": "number",
+                "targetField": "hits"
+              }
+            ],
+            "fields": {}
+          }
+        },
+        {
+          "id": "sortBy",
+          "options": {
+            "fields": {},
+            "sort": [
+              {
+                "desc": true,
+                "field": "hits"
               }
             ]
           }
-        },
-        "overrides": [
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "hits"
-            },
-            "properties": [
-              {
-                "id": "custom.width",
-                "value": 120
-              },
-              {
-                "id": "unit",
-                "value": "short"
-              }
-            ]
-          }
-        ]
-      },
-      "options": {
-        "cellHeight": "sm",
-        "footer": {
-          "countRows": false,
-          "fields": "",
-          "reducer": ["sum"],
-          "show": false
-        },
-        "showHeader": true,
-        "sortBy": [
-          {
-            "desc": true,
-            "displayName": "hits"
-          }
-        ]
-      }
+        }
+      ],
+      "type": "table"
     },
     {
-      "type": "row",
-      "title": "原始访问日志 Raw (含 cluster 内部)",
+      "collapsed": false,
       "gridPos": {
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 50
+        "y": 53
       },
       "id": 500,
-      "panels": []
+      "panels": [],
+      "title": "原始访问日志 Raw(含 cluster 内部)",
+      "type": "row"
     },
     {
       "datasource": {
         "type": "victoriametrics-logs-datasource",
         "uid": "VictoriaLogs"
       },
-      "description": "最近的访问记录(最多 500 条)。把 network 变量切到 All/cluster 可看集群内部调用——grafana→authelia 的 OIDC 回调等。",
-      "gridPos": {
-        "h": 10,
-        "w": 24,
-        "x": 0,
-        "y": 51
-      },
-      "id": 40,
-      "targets": [
-        {
-          "datasource": {
-            "type": "victoriametrics-logs-datasource",
-            "uid": "VictoriaLogs"
-          },
-          "editorMode": "code",
-          "expr": "source_stream:=\"envoy-access\" network:~\"${network:regex}\" service:~\"${service:regex}\" | sort by (_time desc) | limit 500",
-          "queryType": "instant",
-          "refId": "A",
-          "hide": false
-        }
-      ],
-      "title": "访问日志",
-      "type": "logs",
+      "description": "最近的访问记录(最多 500 条)。把 network 变量切到 All 或 cluster 可看集群内部调用——grafana→authelia 的 OIDC 回调等。",
       "fieldConfig": {
         "defaults": {},
         "overrides": []
       },
+      "gridPos": {
+        "h": 12,
+        "w": 24,
+        "x": 0,
+        "y": 54
+      },
+      "id": 40,
       "options": {
         "dedupStrategy": "none",
-        "enableInfiniteScrolling": true,
+        "enableInfiniteScrolling": false,
         "enableLogDetails": true,
         "prettifyLogMessage": false,
         "showCommonLabels": false,
@@ -1468,7 +1548,23 @@
         "showTime": true,
         "sortOrder": "Descending",
         "wrapLogMessage": true
-      }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "victoriametrics-logs-datasource",
+            "uid": "VictoriaLogs"
+          },
+          "editorMode": "code",
+          "expr": "source_stream:=\"envoy-access\" network:~\"${network:regex}\" service:~\"${service:regex}\"",
+          "queryType": "instant",
+          "refId": "A",
+          "hide": false,
+          "maxLines": 500
+        }
+      ],
+      "title": "访问日志",
+      "type": "logs"
     }
   ]
 }
