@@ -98,6 +98,7 @@ import sys
 import tempfile
 import textwrap
 import unittest
+import unittest.mock
 
 HERE = pathlib.Path(__file__).resolve().parent
 SCRIPTS = HERE.parent
@@ -576,14 +577,50 @@ def checkout(dest: pathlib.Path) -> None:
             dst.symlink_to(os.readlink(src))
         else:
             shutil.copy2(src, dst)
-    subprocess.run(["git", "-C", str(dest), "init", "-q"], check=True, capture_output=True)
+    subprocess.run(
+        ["git", "-C", str(dest), "init", "-q"],
+        check=True,
+        capture_output=True,
+        env=_hermetic_git_env(),
+    )
     git(dest, "add", "-A")
 
 
+def _hermetic_git_env() -> dict[str, str]:
+    """This process's environment minus git's repo-override variables.
+
+    `PATH` and friends must survive (git resolves through them); only the
+    variables that make `-C` a lie are dropped. A heritable `GIT_DIR` is the one
+    that bites — `GIT_WORK_TREE`/`GIT_INDEX_FILE` ride along with it whenever git
+    exports the set to a hook.
+    """
+    return {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+
+
 def git(root: pathlib.Path, *args: str) -> str:
-    """Run one git command in `root` and return its stdout."""
+    """Run one git command in `root` and return its stdout.
+
+    HERMETIC BY STRIPPING: `GIT_DIR` and friends are dropped from the child's
+    environment before `-C` is allowed to mean anything. This is not paranoia —
+    it is the exact bug this suite had: git EXPORTS its repo variables to hooks,
+    so a `git push` runs `scripts/validate.sh` with `GIT_DIR` pointing at the
+    real checkout, and every `git -C <fixture> add` below then honoured the
+    inherited `GIT_DIR` over its own `-C`, staging fixture files into the REAL
+    index (hundreds of stray entries, observed: `apps/broken/namespace.yaml` and
+    every other fixture path) and reddening the suite from inside the pre-push
+    hook — the developer's checkout corrupted by running the tests. A suite that
+    runs under the pre-push hook cannot trust its caller's git environment, so
+    it inherits none of it: `checkout()`, `FixtureTree`'s init and `commit()`,
+    and `git()` all go through this one env, and
+    `test_a_fixture_git_never_writes_to_a_callers_git_dir` pins it with decoy
+    variables set exactly as a hook sets them.
+    """
     return subprocess.run(
-        ["git", "-C", str(root), *args], capture_output=True, text=True, check=True
+        ["git", "-C", str(root), *args],
+        capture_output=True,
+        text=True,
+        check=True,
+        env=_hermetic_git_env(),
     ).stdout
 
 
@@ -2701,6 +2738,54 @@ class GitScopeTest(unittest.TestCase):
         """The report and exit code this case's copy now produces, debris and all."""
         return lint.run(self.root)
 
+    def test_a_fixture_git_never_writes_to_a_callers_git_dir(self):
+        """The suite must survive the pre-push hook's git environment (the bug this pins).
+
+        `git push` runs lefthook's pre-push, git EXPORTS `GIT_DIR`/`GIT_WORK_TREE`/
+        `GIT_INDEX_FILE` to it, and validate.sh then runs this suite inside that
+        environment. Before the fix, every `git -C <fixture> add` honoured the
+        inherited `GIT_DIR` over its own `-C`: the fixtures staged into the REAL
+        index (hundreds of stray entries), the suite reddened from
+        `GitScopeTest.setUpClass` onward, and the push was refused — a
+        developer's checkout corrupted by running the tests. The cure (every git
+        call goes through `_hermetic_git_env`) is pinned HERE, at the failure it
+        exists for: decoy variables are set exactly as a hook would set them,
+        `checkout()` — the path every case's fixture actually takes — runs inside
+        them, and the write lands in the FIXTURE's own index, not the decoy's,
+        which stays empty. Red before the fix (the decoy index grew the file and
+        the fixture's stayed empty), green after.
+        """
+        with tempfile.TemporaryDirectory() as decoy_tmp, tempfile.TemporaryDirectory() as tree_tmp:
+            decoy = pathlib.Path(decoy_tmp)
+            tree = pathlib.Path(tree_tmp)
+            # A decoy repository, as a hook's GIT_DIR would point at one. Created
+            # hermetically too: under the very environment this case reproduces,
+            # a bare `git init` would honour the OUTER GIT_DIR and create nothing.
+            subprocess.run(
+                ["git", "init", "-q", str(decoy)],
+                check=True,
+                capture_output=True,
+                env=_hermetic_git_env(),
+            )
+            probe = tree / "apps" / "probe" / "namespace.yaml"
+            probe.parent.mkdir(parents=True)
+            probe.write_text("apiVersion: v1\nkind: Namespace\nmetadata:\n  name: probe\n")
+            with unittest.mock.patch.dict(
+                os.environ,
+                {
+                    "GIT_DIR": str(decoy / ".git"),
+                    "GIT_WORK_TREE": str(decoy),
+                    "GIT_INDEX_FILE": str(decoy / ".git" / "index"),
+                },
+            ):
+                # checkout() is the suite's real fixture path (setUpClass builds
+                # every case's template through it): it inits AND stages.
+                checkout(tree)
+            # The FIXTURE's index holds the probe; the decoy's stays empty.
+            # checkout() copies the whole tracked tree, so membership, not equality.
+            self.assertIn("apps/probe/namespace.yaml\n", git(tree, "ls-files") + "\n")
+            self.assertEqual(git(decoy, "ls-files"), "", "decoy index stayed empty")
+
     def test_the_real_tree_and_a_clean_checkout_of_it_agree(self):
         """CI parity without mutating anything.
 
@@ -2859,7 +2944,12 @@ class CliContractTest(unittest.TestCase):
             (modules / name).write_text((SCRIPTS / name).read_text(), encoding="utf-8")
         # A fixture that wants a VERDICT must be a git repository: the reader judges
         # the COMMIT (#330), and a repo-less tree is exit 2 by design.
-        subprocess.run(["git", "init", "-q", str(self.root)], check=True)
+        subprocess.run(
+            ["git", "init", "-q", str(self.root)],
+            check=True,
+            capture_output=True,
+            env=_hermetic_git_env(),
+        )
         self.commit()
 
     def tearDown(self) -> None:
@@ -2868,7 +2958,10 @@ class CliContractTest(unittest.TestCase):
     def commit(self) -> None:
         """Stage everything on disk — the fixture's commit is its working tree."""
         subprocess.run(
-            ["git", "-C", str(self.root), "add", "-A"], check=True, capture_output=True
+            ["git", "-C", str(self.root), "add", "-A"],
+            check=True,
+            capture_output=True,
+            env=_hermetic_git_env(),
         )
 
     def lint(self) -> subprocess.CompletedProcess:

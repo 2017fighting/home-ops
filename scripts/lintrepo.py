@@ -396,8 +396,20 @@ def git_ls_files(root: pathlib.Path) -> frozenset[str]:
     The paths are decoded as UTF-8 with `surrogateescape`, so a byte sequence that
     is not valid UTF-8 survives the round trip instead of raising mid-read.
     """
+    # HERMETIC BY STRIPPING (`GIT_DIR` et al. dropped from the child env): the
+    # lint runs under `git push` (lefthook's pre-push calls scripts/validate.sh,
+    # which calls this), and git EXPORTS its repo variables to hooks — so without
+    # the strip, `git -C <this repo> ls-files` under a hook would answer for the
+    # directory the HOOK was invoked from, not the `-C` target, and the lint
+    # would silently judge a different file set. The bug was observed in the test
+    # suite first (fixtures staging into the real index); the reader has the same
+    # exposure and the same cure. os.environ minus GIT_* keeps PATH and locale,
+    # which git still needs to resolve.
     completed = subprocess.run(
-        ["git", "-C", str(root), "ls-files", "-z"], capture_output=True, check=False
+        ["git", "-C", str(root), "ls-files", "-z"],
+        capture_output=True,
+        check=False,
+        env={k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
     )
     if completed.returncode != 0:
         detail = completed.stderr.decode("utf-8", "replace").strip()

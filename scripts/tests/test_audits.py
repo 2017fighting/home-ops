@@ -100,6 +100,20 @@ STUB = os.path.join(TESTS_DIR, "kubectl-stub.py")
 TALOS_STUB = os.path.join(TESTS_DIR, "talosctl-stub.py")
 FIXTURES = os.path.join(TESTS_DIR, "fixtures")
 
+
+def _git_env() -> dict[str, str]:
+    """This process's environment minus git's repo-override variables.
+
+    Same cure as test_lint.py's `_hermetic_git_env`, stated there in full: git
+    exports GIT_DIR (and friends) to hooks, so when this suite runs inside the
+    pre-push hook (`git push` -> lefthook -> validate.sh -> here), an inherited
+    GIT_DIR outranks every `-C` below and the fixtures' writes land in the REAL
+    index. Dropped here too because these fixtures `git init` their own trees —
+    the audits' derivation has read the index since #334/#330 aligned it with
+    the lint.
+    """
+    return {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+
 # spegel-verify's two node-side files, and clean contents for them. `{{NODE}}` is the talosctl
 # stub's substitution: the real hosts.toml names the node's OWN address, so a fixture that
 # hardcoded one node would be a fixture no other node could pass — and "names a peer" is the
@@ -995,7 +1009,9 @@ class NsAuditDerivation(unittest.TestCase):
         # the same file source as the lint's, #330), so a temporary tree that is not a git
         # repository has no index and is cannot-run. `git init` is enough; no commit is made
         # (it would need a configured identity), and every `write()` below stages what it wrote.
-        subprocess.run(["git", "init", "-q", str(self.root)], check=True, capture_output=True)
+        subprocess.run(
+            ["git", "init", "-q", str(self.root)], check=True, capture_output=True, env=_git_env()
+        )
         self.ns = load_ns_audit()
         # Every temporary tree carries a registry, because every real tree does: this repo's
         # registry is a tracked file, and its absence means "this is not the repo this audit
@@ -1006,12 +1022,15 @@ class NsAuditDerivation(unittest.TestCase):
     def stage(self, *rels: str) -> None:
         """`git add` paths (or `-A`): the index is the file set the derivation reads."""
         args = ["git", "-C", str(self.root), "add"] + (list(rels) if rels else ["-A"])
-        subprocess.run(args, check=True, capture_output=True)
+        subprocess.run(args, check=True, capture_output=True, env=_git_env())
 
     def unstage(self, rel: str) -> None:
         """`git rm --cached`: the file stays on disk and leaves the index."""
         subprocess.run(
-            ["git", "-C", str(self.root), "rm", "-q", "--cached", rel], check=True, capture_output=True
+            ["git", "-C", str(self.root), "rm", "-q", "--cached", rel],
+            check=True,
+            capture_output=True,
+            env=_git_env(),
         )
 
     def write(self, rel: str, body: str, stage: bool = True) -> None:
