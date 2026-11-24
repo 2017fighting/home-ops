@@ -715,6 +715,35 @@ class FixtureTree(unittest.TestCase):
         self.assertIn(rel, self.tracked, f"{rel} is not part of this fixture's commit")
         path.write_text(body.replace(old, new, 1), encoding="utf-8")
 
+    # -- the verdict ------------------------------------------------------
+
+    def findings(self) -> list[lintrepo.Finding]:
+        """Every finding the whole lint yields for this fixture, in report order.
+
+        The reader's shape findings first, then each check's, exactly as
+        `lint.run` assembles them — so a case judges the fixture the way the gate
+        does and a check that fires on a neighbour's damage shows up as an extra
+        label. ONE copy for every check class: four identical bodies (one per
+        class) is how the fifth would have drifted.
+        """
+        snap = self.snapshot()
+        out = list(snap.shape_findings)
+        for check in checks.ORDER:
+            out.extend(check(snap))
+        return out
+
+    def labels(self) -> list[str]:
+        """The sorted finding labels — the shape `assert_only` compares."""
+        return sorted(f.check for f in self.findings())
+
+    def messages(self) -> list[str]:
+        """The finding texts in report order, for a case that asserts on wording."""
+        return [f.msg for f in self.findings()]
+
+    def assert_only(self, label: str, message: str = "") -> None:
+        """Exactly one finding, under `label`. `message` says what the case is about."""
+        self.assertEqual(self.labels(), [label], message or f"expected one [{label}] finding")
+
 
 # ---------------------------------------------------------------------------
 # The reader's contract. `snapshot()` is the only thing in the lint that touches
@@ -1016,19 +1045,6 @@ class LintCheckTest(FixtureTree):
     """One case per numbered check: the label fires, and only that label."""
 
     spine = SPINE
-
-    def findings(self) -> list[lintrepo.Finding]:
-        snap = self.snapshot()
-        out = list(snap.shape_findings)
-        for check in checks.ORDER:
-            out.extend(check(snap))
-        return out
-
-    def labels(self) -> list[str]:
-        return sorted(f.check for f in self.findings())
-
-    def assert_only(self, label: str, message: str = "") -> None:
-        self.assertEqual(self.labels(), [label], message or f"expected one [{label}] finding")
 
     def test_the_spine_alone_is_green(self):
         """The control: every case below is a single edit away from this."""
@@ -1486,19 +1502,6 @@ class RowSchemaTest(FixtureTree):
 
     def schema_lines(self) -> list[str]:
         return [f"{f.check}: {f.msg}" for f in self.schema_findings()]
-
-    def findings(self) -> list[lintrepo.Finding]:
-        snap = self.snapshot()
-        out = list(snap.shape_findings)
-        for check in checks.ORDER:
-            out.extend(check(snap))
-        return out
-
-    def labels(self) -> list[str]:
-        return sorted(f.check for f in self.findings())
-
-    def assert_only(self, label: str) -> None:
-        self.assertEqual(self.labels(), [label])
 
     def add_row_field(self, rel: str, anchor: str, extra: str) -> None:
         """Append one row key to the fixture's named row (indent written exactly)."""
@@ -1980,16 +1983,6 @@ class RegistrationGraphTest(FixtureTree):
             "    - name: edge\n      path: infrastructure/edge\n" + block,
         )
 
-    def findings(self) -> list[lintrepo.Finding]:
-        snap = self.snapshot()
-        out = list(snap.shape_findings)
-        for check in checks.ORDER:
-            out.extend(check(snap))
-        return out
-
-    def labels(self) -> list[str]:
-        return sorted(f.check for f in self.findings())
-
     def cycle_lines(self) -> list[str]:
         return [f.msg for f in self.findings() if f.check == "deps"]
 
@@ -2118,22 +2111,6 @@ class CloudflareEdgeTest(FixtureTree):
     """
 
     spine = SPINE
-
-    def findings(self) -> list[lintrepo.Finding]:
-        snap = self.snapshot()
-        out = list(snap.shape_findings)
-        for check in checks.ORDER:
-            out.extend(check(snap))
-        return out
-
-    def labels(self) -> list[str]:
-        return sorted(f.check for f in self.findings())
-
-    def messages(self) -> list[str]:
-        return [f.msg for f in self.findings()]
-
-    def assert_only(self, label: str, message: str = "") -> None:
-        self.assertEqual(self.labels(), [label], message or f"expected one [{label}] finding")
 
     def test_the_spine_alone_is_green(self):
         """The control, and the negative half of every case below."""
