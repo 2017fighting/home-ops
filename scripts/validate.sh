@@ -45,8 +45,8 @@
 #      sorted output stays deterministic and maps summaries back to roots.
 #
 # Local:   bash scripts/validate.sh            (needs kustomize + kubeconform + uv
-#                                              + flux-operator + shellcheck + mise, which
-#                                              sequences the stage list)
+#                                              + flux-operator + mise, which sequences the
+#                                              stage list — shellcheck is a stage, run by mise)
 #          JOBS=1 ... to force serial rendering while debugging
 # Override kubeconform path: KUBECONFORM=/tmp/kubeconform bash scripts/validate.sh
 set -euo pipefail
@@ -85,18 +85,14 @@ command -v "$KUBECONFORM" >/dev/null || {
     echo "kubeconform not found (set KUBECONFORM=<path>)" >&2
     exit 2
 }
-command -v python3 >/dev/null || {
-    echo "python3 not found in PATH" >&2
-    exit 2
-}
-# The pass below lints every *.sh in the tree (the pre-commit hook only sees the
-# staged ones). Pinned in .mise/config.toml, so a fresh clone has it.
-command -v shellcheck >/dev/null || {
-    echo "shellcheck not found in PATH (mise install)" >&2
-    exit 2
-}
+# Only the tools THIS script runs by name are preflighted. `python3` and
+# `shellcheck` used to be two of them and neither is any more: every Python entry
+# point goes through `uv run --script` (which provisions its own interpreter), and
+# the shell lint is a mise stage (`validate:shellcheck`) that the stage list at the
+# bottom runs — so a preflight for either here tested a tool this file never calls,
+# and would have stopped the pass on a machine that had everything it did need.
 # lint.py carries its own pyyaml (PEP 723 header); uv resolves + caches it on
-# first run, so unlike python3 there is no manual install step to forget.
+# first run, so there is no manual install step to forget.
 command -v uv >/dev/null || {
     echo "uv not found in PATH (mise install)" >&2
     exit 2
