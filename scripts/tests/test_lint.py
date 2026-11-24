@@ -2482,6 +2482,125 @@ class CloudflareEdgeTest(FixtureTree):
         )
         self.assertEqual(self.messages(), [])
 
+    # -- how the sets are COMPOSED (#333 review, A8) -----------------------
+    # The two enforced sets are each a composition: `bypass_host_list` is the
+    # route-derived skip set UNION the hand-written exceptions, and `gated_hosts`
+    # is the complement-filtered route set UNION its exceptions. `TF_DERIVATION`
+    # only asserted that the references still APPEAR in each expression, so a
+    # set operator could be swapped under it with the gate green: `setunion` →
+    # `setsubtract` on `gated_hosts` silently DROPS every exception from the Access
+    # surface (`router-ssh` loses its application), and `setunion` →
+    # `setintersection` on `bypass_host_list` leaves it as the intersection of a
+    # route-derived set with a non-route exception set — the EMPTY set — so every
+    # native/machine name loses the WAF skip, which is the 2026-10-30 outage
+    # arrived at by editing an operator instead of a filter. Both reproduced on the
+    # real `locals.tf` with the lint green. The composition is now MODELLED, and
+    # an operator outside the model is a finding in the same words every time.
+
+    def test_a_union_that_subtracts_the_exceptions_from_the_access_set_is_a_finding(self):
+        """A8, the Access surface: `setunion(..., local.extra_gated_hosts)` → `setsubtract`.
+
+        Every token `TF_DERIVATION` names is still there, so the provenance check
+        passes; only the OPERATOR changed, and with it the meaning: `router-ssh`
+        leaves the Access surface and `cloudflared access ssh` stops logging in.
+        """
+        self.patch(
+            "terraform/cloudflare/locals.tf",
+            "  gated_hosts = setunion(\n",
+            "  gated_hosts = setsubtract(\n",
+        )
+        self.assert_only("edge")
+        self.assertIn("`gated_hosts`", self.messages()[0])
+        self.assertIn("this shape is not modelled", self.messages()[0])
+        self.assertIn("setsubtract", self.messages()[0])
+
+    def test_an_intersection_instead_of_a_union_on_the_waf_skip_is_a_finding(self):
+        """A8, the WAF surface: `bypass_host_list`'s `setunion` → `setintersection`.
+
+        The intersection of a route-derived set with an exception set that holds
+        no route name is empty, so every native/machine hostname is challenged —
+        and `TF_DERIVATION` was content, because both references are still named.
+        """
+        self.patch(
+            "terraform/cloudflare/locals.tf",
+            "  bypass_host_list = sort(tolist(setunion(local.bypass_hosts, local.extra_bypass_hosts)))",
+            "  bypass_host_list = sort(tolist(setintersection(local.bypass_hosts, local.extra_bypass_hosts)))",
+        )
+        self.assert_only("edge")
+        self.assertIn("`bypass_host_list`", self.messages()[0])
+        self.assertIn("this shape is not modelled", self.messages()[0])
+        self.assertIn("setintersection", self.messages()[0])
+
+    def test_a_reversed_class_filter_in_the_route_comprehension_is_a_finding(self):
+        """A8, the filter inside `bypass_hosts`: `contains` → `!contains`.
+
+        The polarity is a PARAMETER of the modelled shape — both directions are
+        structure the check reads — so this is judged by the comparison rather than
+        refused: the polarity finding names the surface, and every native/machine
+        host then reports that Terraform would challenge it. What the model adds is
+        that the polarity is read from the comprehension AS WRITTEN, structurally,
+        instead of scraped off the whole attribute's text.
+        """
+        self.patch(
+            "terraform/cloudflare/locals.tf",
+            '    if contains(["native", "machine"], lookup(local.gate_class, owner, ""))',
+            '    if !contains(["native", "machine"], lookup(local.gate_class, owner, ""))',
+        )
+        messages = self.messages()
+        self.assertTrue(
+            messages[0].startswith("terraform/cloudflare/locals.tf: `bypass_hosts`'s class filter is negated"),
+            messages[0],
+        )
+        self.assertIn("bypass_hosts KEEPS its native/machine classes", messages[0])
+        for host in ("authelia.example.com", "flux-webhook.example.com"):
+            self.assertTrue(any(m.startswith(host) and "CHALLENGE" in m for m in messages), (host, messages))
+
+    def test_a_route_comprehension_filtered_on_something_else_is_a_finding(self):
+        """A8: the comprehension's `if` must place a route under its ROW.
+
+        `lookup(local.gate_class, owner, "")` is what places a route under a row; a
+        filter that does not read it derives a set from the routes alone, and the
+        class of each row stops mattering on that surface. The provenance assertion
+        names the dropped input, and the model marks the set unmodelled — so the
+        comparison places no host on a surface nobody can read (one finding, not a
+        refusal restated). Asserted on the composition as well as the report, so the
+        case cannot pass by the finding alone while the comparison still guesses.
+        """
+        self.patch(
+            "terraform/cloudflare/locals.tf",
+            '    if contains(["native", "machine"], lookup(local.gate_class, owner, ""))',
+            '    if length(hosts) > 0',
+        )
+        self.assert_only("edge")
+        self.assertIn("`bypass_hosts` no longer names ['local.gate_class']", self.messages()[0])
+        snap = self.snapshot()
+        attrs = checks.hcl_locals_attrs(
+            checks.hcl_locals_body(
+                checks.hcl_without_comments(snap.read_text(snap.abs("terraform/cloudflare/locals.tf")))
+            )
+        )
+        model = checks.CfComposition.of(attrs)
+        self.assertFalse(model.composed["bypass_hosts"])
+        self.assertNotIn("bypass_hosts", model.filters)
+
+    def test_the_real_composition_of_both_sets_is_modelled_and_green(self):
+        """The control for the four cases above: the shape the file actually has.
+
+        Pinned by evaluating the model rather than by a patch, so a case that
+        passes because nothing was read cannot pass this: both compositions
+        reduce to the sets the comparison derives from the rows.
+        """
+        snap = self.snapshot()
+        attrs = checks.hcl_locals_attrs(
+            checks.hcl_locals_body(
+                checks.hcl_without_comments(snap.read_text(snap.abs("terraform/cloudflare/locals.tf")))
+            )
+        )
+        model = checks.CfComposition.of(attrs)
+        self.assertEqual(model.composed["bypass_host_list"], True, model.findings)
+        self.assertEqual(model.composed["gated_hosts"], True, model.findings)
+        self.assertEqual(model.findings, [])
+
     def test_a_missing_derivation_attribute_is_a_finding(self):
         """One name this check reads, gone: the deletion is reported by name."""
         self.patch(

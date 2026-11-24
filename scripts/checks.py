@@ -3601,6 +3601,404 @@ def is_zone_hostname(name: str, zone: str) -> bool:
     return name == zone or name.endswith("." + zone)
 
 
+# A tiny HCL EXPRESSION reader for the `locals` block, and the composition it models.
+#
+# WHY A PARSER RATHER THAN MORE REGEXES. `TF_DERIVATION` asserted that references still
+# APPEAR in an attribute's text, which is a provenance check and not a semantics one:
+# `setunion(…, local.extra_gated_hosts)` → `setsubtract(…, local.extra_gated_hosts)` keeps
+# every token and inverts the surface (`router-ssh` drops out of the Access applications);
+# `setunion` → `setintersection` on `bypass_host_list` turns the WAF skip into the
+# intersection of a route-derived set with a non-route exception set — the empty set — so
+# every native/machine name is challenged, the 2026-10-30 outage reached by editing an
+# operator instead of a filter. Both reproduced on the real `locals.tf` with the gate
+# GREEN (#333 review, A8). A regex over the text cannot tell those apart from the real
+# shape; a reader that turns the expression into structure can, and the model below
+# RECOGNISES only the structures the file uses — `setunion`, `toset`, `flatten`, `sort`,
+# `tolist`, one `for … if` comprehension filtered on `contains([...], lookup(...))`, and
+# `local.`/`var.` references — and answers "this shape is not modelled" for everything
+# else. That is the proportion the review asked for: a handful of shapes, refused loudly.
+#
+# The parse is intentionally shallow and total: it never raises on well-formed HCL it
+# does not understand, it produces a node the recogniser then declines to match. The
+# ONE thing it refuses is text it cannot tokenise at all (an unclosed string, a stray
+# bracket), which the recogniser treats as unmodelled too.
+
+
+
+class HclNode:
+    """A parsed HCL expression: a call, a list, a comprehension, a reference, a literal."""
+
+    __slots__ = ("kind", "name", "args", "items", "body", "text")
+
+    def __init__(self, kind: str, name: str = "", args=(), items=(), body=None, text: str = ""):
+        self.kind = kind  # call | list | comp | ref | string | other
+        self.name = name  # the callee for a call, the dotted path for a ref
+        self.args = tuple(args)  # a call's arguments
+        self.items = tuple(items)  # a list's elements
+        self.body = body  # a comprehension's (key, value, iter, value_expr, cond) tuple
+        self.text = text
+
+    def __repr__(self) -> str:  # pragma: no cover - debugging aid
+        if self.kind == "call":
+            return f"{self.name}({', '.join(map(repr, self.args))})"
+        if self.kind == "list":
+            return f"[{', '.join(map(repr, self.items))}]"
+        if self.kind == "comp":
+            return f"[for {self.body[0]}, {self.body[1]} in {self.body[2]!r}: {self.body[3]!r} if {self.body[4]!r}]"
+        return f"{self.kind}:{self.name or self.text}"
+
+
+_TOKEN_RE = re.compile(
+    r'\s*(?:'
+    r'("(?:[^"\\]|\\.)*")'  # 1 string
+    r'|([A-Za-z_][\w.]*)'  # 2 identifier / dotted reference
+    r'|(!=|==|=>|[!()\[\],:{}])'  # 3 punctuation
+    r')'
+)
+
+
+def hcl_parse(expr: str):
+    """Parse one HCL expression into an `HclNode`, or None when it cannot be tokenised."""
+    tokens: list[tuple[str, str]] = []
+    pos = 0
+    while pos < len(expr):
+        m = _TOKEN_RE.match(expr, pos)
+        if not m or m.end() == pos:
+            if expr[pos:].strip() == "":
+                break
+            return None
+        if m.group(1):
+            tokens.append(("str", m.group(1)))
+        elif m.group(2):
+            tokens.append(("id", m.group(2)))
+        else:
+            tokens.append(("p", m.group(3)))
+        pos = m.end()
+
+    idx = 0
+
+    def peek():
+        return tokens[idx] if idx < len(tokens) else (None, None)
+
+    def take(kind=None, value=None):
+        nonlocal idx
+        k, v = peek()
+        if k is None or (kind and k != kind) or (value and v != value):
+            return None
+        idx += 1
+        return v
+
+    def parse_expr() -> HclNode | None:
+        nonlocal idx
+        if take("p", "!"):
+            inner = parse_expr()
+            return HclNode("call", "!", (inner,) if inner else (), text="!") if inner else None
+        k, v = peek()
+        if k == "str":
+            idx += 1
+            return HclNode("string", text=v)
+        if k == "p" and v == "[":
+            return parse_list_or_comp()
+        if k == "p" and v == "(":
+            idx += 1
+            inner = parse_expr()
+            return inner if take("p", ")") else None
+        if k == "id":
+            idx += 1
+            if peek() == ("p", "("):
+                idx += 1
+                args = []
+                if peek() == ("p", ")"):
+                    idx += 1
+                    return HclNode("call", v, args, text=v)
+                while True:
+                    a = parse_expr()
+                    if a is None:
+                        return None
+                    args.append(a)
+                    if take("p", ","):
+                        if peek() == ("p", ")"):  # trailing comma
+                            idx += 1
+                            return HclNode("call", v, args, text=v)
+                        continue
+                    return HclNode("call", v, args, text=v) if take("p", ")") else None
+            return HclNode("ref", v, text=v)
+        return None
+
+    def parse_list_or_comp() -> HclNode | None:
+        nonlocal idx
+        idx += 1  # the `[`
+        # `[for k, v in X : EXPR]` / `[for k, v in X : EXPR if COND]`
+        if peek() == ("id", "for"):
+            idx += 1
+            names = []
+            while True:
+                n = take("id")
+                if n is None:
+                    return None
+                names.append(n)
+                if take("p", ","):
+                    continue
+                break
+            if take("id") != "in":
+                return None
+            iterated = parse_expr()
+            if iterated is None or not take("p", ":"):
+                return None
+            value = parse_expr()
+            if value is None:
+                return None
+            cond = None
+            if peek() == ("id", "if"):
+                idx += 1
+                cond = parse_expr()
+                if cond is None:
+                    return None
+            if not take("p", "]"):
+                return None
+            key = names[0] if len(names) == 2 else ""
+            val = names[-1]
+            return HclNode("comp", body=(key, val, iterated, value, cond))
+        items = []
+        if take("p", "]"):
+            return HclNode("list", items=items)
+        while True:
+            it = parse_expr()
+            if it is None:
+                return None
+            items.append(it)
+            if take("p", ","):
+                if take("p", "]"):  # trailing comma
+                    return HclNode("list", items=items)
+                continue
+            return HclNode("list", items=items) if take("p", "]") else None
+
+    node = parse_expr()
+    if node is None or idx != len(tokens):
+        return None
+    return node
+
+
+# ------------------------------------------------------- the composition model
+# The three attributes Terraform ENFORCES (TF_DERIVED_SETS), each with the structure this
+# check recognises. Written as a predicate over the parsed node so the shape is stated once
+# and the finding can say precisely which piece did not match.
+#
+#   bypass_hosts       toset(flatten([for owner, hosts in local.all_route_hosts : hosts
+#                                    if contains([C…], lookup(local.gate_class, owner, ""))]))
+#                      — the routes whose owner's class is in C, as a flat set. The filter
+#                      KEEPS C.
+#   gated_hosts        setunion(toset(flatten([for owner, hosts in local.all_route_hosts : hosts
+#                                    if !contains([C…], lookup(local.gate_class, owner, ""))])),
+#                            local.extra_gated_hosts)
+#                      — the routes whose owner's class is NOT in C, UNION the hand-written
+#                      exceptions. The filter EXCLUDES C: the complement.
+#   bypass_host_list   sort(tolist(setunion(local.bypass_hosts, local.extra_bypass_hosts)))
+#                      — the route-derived skip set UNION its exceptions, ordered for waf.tf.
+#
+# `local.all_route_hosts`, `local.gate_class` and `local.extra_*` are themselves derived
+# (TF_DERIVATION asserts their inputs), so the model stops at the reference: it checks
+# THAT the composition reads them, not what they compute — one level, because that is
+# the level an operator swap lives at.
+
+def _is_call(node, name: str, arity: int | None = None) -> bool:
+    return (
+        node is not None
+        and node.kind == "call"
+        and node.name == name
+        and (arity is None or len(node.args) == arity)
+    )
+
+
+def _is_ref(node, name: str) -> bool:
+    return node is not None and node.kind == "ref" and node.name == name
+
+
+def _class_filter(node, negated: bool):
+    """Match `contains([c…], lookup(local.gate_class, <var>, ""))`, under `!` or not.
+
+    Returns (matched, classes_read). The class LIST is read, not judged: which classes
+    a surface keeps is the comparison's question, answered per host against the rows
+    (a filter narrowed to `["native"]` reports the `machine` names it challenges, which
+    says more than a refusal would). What is judged HERE is the lookup: a filter that
+    does not place a route under its owner's ROW (`lookup(local.gate_class, owner, "")`)
+    is not the class filter at all.
+    """
+    if negated:
+        if not (_is_call(node, "!") and len(node.args) == 1):
+            return False, ()
+        node = node.args[0]
+    elif _is_call(node, "!"):
+        return False, ()
+    if not _is_call(node, "contains", 2):
+        return False, ()
+    lst, lookup = node.args
+    if lst.kind != "list" or not _is_call(lookup, "lookup", 3):
+        return False, ()
+    if not (_is_ref(lookup.args[0], "local.gate_class") and lookup.args[1].kind == "ref"):
+        return False, ()
+    if not (lookup.args[2].kind == "string" and lookup.args[2].text == '""'):
+        return False, ()
+    if any(it.kind != "string" for it in lst.items):
+        return False, ()
+    return True, tuple(it.text[1:-1] for it in lst.items)
+
+
+def _route_comprehension(node, negated: bool | None = None):
+    """Match `toset(flatten([for owner, hosts in local.all_route_hosts : hosts if FILTER]))`.
+
+    The comprehension's key may be named anything; its VALUE must be the ranged value
+    (`hosts`) and the thing ranged must be `local.all_route_hosts`, because that is the
+    map keyed by route OWNER — the one place a hostname is placed under a row. The
+    filter is the class filter (`_class_filter`); `negated` pins which polarity when
+    given, and None accepts either and reports the one found. Returns
+    `(matched, classes_read, negated_read)`.
+    """
+    if not (_is_call(node, "toset", 1) and _is_call(node.args[0], "flatten", 1)):
+        return False, (), False
+    comp = node.args[0].args[0]
+    if comp is None or comp.kind != "comp":
+        return False, (), False
+    key, val, iterated, value, cond = comp.body
+    if not (_is_ref(iterated, "local.all_route_hosts") and _is_ref(value, val) and key):
+        return False, (), False
+    if cond is None:
+        return False, (), False
+    for polarity in ((negated,) if negated is not None else (False, True)):
+        matched, read = _class_filter(cond, negated=polarity)
+        if matched:
+            return True, read, polarity
+    return False, (), False
+
+
+def _composition_problem(name: str, expr: str, node) -> str | None:
+    """Why `name`'s expression is not the composition this check models, or None.
+
+    The three shapes are matched in full; a mismatch anywhere is the same finding,
+    with the CALLEE that was met where the model expected another one — the piece a
+    reader has to look at first. Text that did not even tokenise is unmodelled too.
+    """
+
+    def unmodelled(met: str) -> str:
+        return (
+            f"{TF_CLOUDFLARE_LOCALS}: `{name}` — this shape is not modelled: check 18 models "
+            f"this set as {TF_MODELLED_SHAPE[name]}, and reads nothing else on purpose — a "
+            f"set composed by an operator it does not model is UNKNOWABLE offline, and "
+            f"comparing it as if it were empty is how a `setunion` → `setsubtract` on "
+            f"`gated_hosts` (every exception silently off the Access surface) and a "
+            f"`setunion` → `setintersection` on `bypass_host_list` (every native/machine name "
+            f"back under the challenge — the 2026-10-30 outage) both stayed green (#333 "
+            f"review). Here the expression has {met!r} where the modelled shape does not. "
+            f"Teach the check the new shape, or keep the one it models"
+        )
+
+    if node is None:
+        return unmodelled(expr.strip()[:40])
+    if name == "bypass_hosts":
+        ok = _route_comprehension(node)[0]
+        if ok:
+            return None
+        callee = node.name if node.kind == "call" else node.kind
+        return unmodelled(callee)
+    if name == "gated_hosts":
+        if not _is_call(node, "setunion", 2):
+            return unmodelled(node.name if node.kind == "call" else node.kind)
+        # Either polarity is the modelled SHAPE; which one `gated_hosts` keeps is the
+        # comparison's judgement (the polarity finding, and every host it moves).
+        ok = _route_comprehension(node.args[0])[0]
+        if not ok:
+            return unmodelled(
+                node.args[0].name if node.args[0].kind == "call" else node.args[0].kind
+            )
+        if not _is_ref(node.args[1], "local.extra_gated_hosts"):
+            return unmodelled(
+                node.args[1].name if node.args[1].kind == "ref" else node.args[1].kind
+            )
+        return None
+    if name == "bypass_host_list":
+        if not (_is_call(node, "sort", 1) and _is_call(node.args[0], "tolist", 1)):
+            return unmodelled(node.name if node.kind == "call" else node.kind)
+        union = node.args[0].args[0]
+        if not _is_call(union, "setunion", 2):
+            return unmodelled(union.name if union.kind == "call" else union.kind)
+        first, second = union.args
+        if not (_is_ref(first, "local.bypass_hosts") and _is_ref(second, "local.extra_bypass_hosts")):
+            return unmodelled(
+                ", ".join(a.name or a.kind for a in (first, second))
+            )
+        return None
+    return unmodelled(name)
+
+
+TF_MODELLED_SHAPE = {
+    "bypass_hosts": (
+        "`toset(flatten([for owner, hosts in local.all_route_hosts : hosts if "
+        'contains(["native", "machine"], lookup(local.gate_class, owner, ""))]))`'
+    ),
+    "gated_hosts": (
+        "`setunion(toset(flatten([for owner, hosts in local.all_route_hosts : hosts if "
+        '!contains(["native", "machine"], lookup(local.gate_class, owner, ""))])), '
+        "local.extra_gated_hosts)`"
+    ),
+    "bypass_host_list": (
+        "`sort(tolist(setunion(local.bypass_hosts, local.extra_bypass_hosts)))`"
+    ),
+}
+
+
+@dataclass(frozen=True)
+class CfComposition:
+    """What `_cf_composition` read of the three enforced attributes.
+
+    `composed[name]` is True only when the WHOLE expression is the modelled shape:
+    the operators, the comprehension's filter and the references. A False one is a
+    finding in `findings` and contributes NOTHING to the comparison — its members are
+    unknowable offline, and a set compared as if it were empty is the finding-free
+    inversion this model exists to refuse. `filters[name]` carries the class list
+    and polarity each route comprehension READS, so the comparison places a host by
+    the filter the file writes rather than by the one the check assumes.
+    """
+
+    composed: dict[str, bool]
+    filters: dict[str, tuple[tuple[str, ...], bool]]
+    findings: list[Finding]
+
+    @classmethod
+    def of(cls, attrs: dict[str, str], quiet: frozenset[str] = frozenset()) -> "CfComposition":
+        """Read the three enforced attributes; `quiet` names those whose refusal is not printed.
+
+        A name in `quiet` is still MODELLED — `composed[name]` is False for an unmodelled
+        shape, so the comparison still places no host on it — but its finding is left out,
+        for a caller that has already reported that attribute more specifically (a literal
+        member, a dropped input). One edit, one finding.
+        """
+        composed: dict[str, bool] = {}
+        filters: dict[str, tuple[tuple[str, ...], bool]] = {}
+        findings: list[Finding] = []
+        for name in TF_DERIVED_SETS:
+            expr = attrs.get(name)
+            if expr is None:
+                continue  # `_cf_shape`'s input assertion reports the missing name
+            problem = _composition_problem(name, expr, hcl_parse(expr))
+            composed[name] = problem is None
+            if problem:
+                if name not in quiet:
+                    findings.append(_find("edge", problem))
+                continue
+            if name in ("bypass_hosts", "gated_hosts"):
+                # The route comprehension is the whole expression for `bypass_hosts`
+                # and the FIRST argument of `gated_hosts`' union; the polarity is
+                # read AS WRITTEN, never the one this surface is expected to have —
+                # the comparison judges the difference, per host.
+                node = hcl_parse(expr)
+                matched, read, negated = _route_comprehension(
+                    node if name == "bypass_hosts" else node.args[0]
+                )
+                if matched:
+                    filters[name] = (read, negated)
+        return cls(composed=composed, filters=filters, findings=findings)
+
+
 def cloudflare_sets(snap: Snapshot) -> list[Finding]:
     out: list[Finding] = []
 
@@ -3716,6 +4114,10 @@ class CfShape:
     # (classes, negated) per class filter, or None where the filter was unreadable.
     skip_filter: tuple[set[str], bool] | None
     gated_filter: tuple[set[str], bool] | None
+    # What the three enforced attributes are COMPOSED of (`CfComposition`): a set
+    # whose expression is not the modelled shape is unmodelled there, and the
+    # comparison then places no host on that surface — see `_cf_compare`.
+    composition: "CfComposition | None" = None
 
 
 def _hostnames(
@@ -3889,47 +4291,60 @@ def _cf_shape(attrs: dict[str, str], zone: str | None) -> CfShape:
                 )
             )
 
-    # -- the class filter each surface is derived from ----------------------
-    # Two derivations, opposite polarity: `bypass_hosts` KEEPS the classes in
-    # its `contains([...])` list, `gated_hosts` keeps the ones its `!contains`
-    # EXCLUDES. Reading both — rather than assuming one implies the other — is
-    # what makes the only interesting drift visible: the two filters going out
-    # of step leaves a hostname on neither surface, or on both.
-    skip_filter = _cf_class_filter(attrs, "bypass_hosts", out)
-    gated_filter = _cf_class_filter(attrs, "gated_hosts", out)
+    # -- how the enforced sets are COMPOSED, and what each filter keeps -------
+    # The composition first (`CfComposition`): a set built by an operator this check
+    # does not model is unknowable, and its refusal finding is the whole answer for
+    # that surface. Only a set whose comprehension IS the modelled class filter has a
+    # class list and a polarity worth judging — the model hands both back as written.
+    #
+    # Then the polarity, which is a judgement rather than a read: `bypass_hosts`
+    # KEEPS the classes in its `contains([...])` list, `gated_hosts` keeps the ones
+    # its `!contains` EXCLUDES. Reading both — rather than assuming one implies the
+    # other — is what makes the only interesting drift visible: the two filters
+    # going out of step leaves a hostname on neither surface, or on both.
+    # One finding per edit: a set whose provenance or whose literal membership is
+    # already reported above does not get the composition's refusal as well. The
+    # composition is still marked unmodelled for that set, so the comparison places
+    # no host on it — the refusal is in the RESULT, just not printed twice.
+    already_reported = {
+        f.msg.split("`")[1] for f in out if f.msg.startswith(TF_CLOUDFLARE_LOCALS) and "`" in f.msg
+    }
+    composition = CfComposition.of(attrs, quiet=already_reported)
+    out.extend(composition.findings)
+    skip_filter = _cf_class_filter(attrs, "bypass_hosts", composition, out)
+    gated_filter = _cf_class_filter(attrs, "gated_hosts", composition, out)
 
     return CfShape(
         findings=out,
         extras=extras,
         skip_filter=skip_filter,
         gated_filter=gated_filter,
+        composition=composition,
     )
 
 
 def _cf_class_filter(
-    attrs: dict[str, str], name: str, out: list[Finding]
+    attrs: dict[str, str], name: str, composition: "CfComposition", out: list[Finding]
 ) -> tuple[set[str], bool] | None:
-    """(classes, negated) for one `contains([...])` filter; (None, False) if unreadable.
+    """(classes, negated) for the class filter `name`'s comprehension keeps, or None.
 
-    Reads the filter and reports what is wrong with it; the caller hands the
-    result to the comparison, which declines to place a host when the filter is
-    None. The message for an unreadable filter is emitted here because this is
-    the only place that knows which expression it tried.
+    The filter comes from `CfComposition`, which read the comprehension as structure:
+    `(classes, negated)` as written, when the comprehension is the modelled class
+    filter. None — and a finding — when it is not, because a filter the model could
+    not place under a row is one the comparison cannot apply either. The polarity
+    finding is unchanged: `bypass_hosts` KEEPS its classes, `gated_hosts` is the
+    complementary filter, and one inversion of polarity is exactly the 2026-10-30
+    decision — losing it silently swaps both surfaces.
     """
-    expr = attrs.get(name) or ""
-    found = HCL_CONTAINS_LIST_RE.search(expr)
-    if not found:
-        out.append(
-            _find(
-                "edge",
-                f"{TF_CLOUDFLARE_LOCALS}: `{name}` carries no `contains([...], …)` Gate Class "
-                f"filter — check 18 cannot read which classes that Cloudflare surface is "
-                f"derived from, so the names it would enforce are unknowable",
-            )
-        )
+    read = composition.filters.get(name)
+    if read is None:
+        # Unmodelled, or modelled with no `if` at all: either way the composition pass
+        # (or the provenance pass before it) has already said so about THIS attribute,
+        # and a second finding for the same edit would read as a second repair. Silent
+        # here; None is what keeps the comparison from placing a host under a filter
+        # nobody read.
         return None, False
-    classes = set(hcl_string_literals(found.group(1)))
-    negated = bool(HCL_NEGATED_CONTAINS_RE.search(expr))
+    classes, negated = set(read[0]), read[1]
     if not classes:
         out.append(
             _find(
@@ -3977,6 +4392,15 @@ def _cf_compare(snap: Snapshot, shape: CfShape) -> list[Finding]:
     extras = shape.extras
     tf_skip_classes, skip_negated = shape.skip_filter or (None, False)
     tf_gated_classes, gated_negated = shape.gated_filter or (None, False)
+    # A surface whose set is composed by an operator the model refused is UNKNOWABLE,
+    # not empty: `_cf_shape` has reported the refusal, and this seam neither places a
+    # host on that surface nor reports a per-host disagreement about it — "Terraform
+    # would CHALLENGE it" would be a guess about a set nobody read. Both halves of the
+    # skip surface must be modelled for it to be known: `bypass_hosts` derives the
+    # route names and `bypass_host_list` is what waf.tf renders.
+    composed = (shape.composition.composed if shape.composition else {}) or {}
+    skip_unknown = not (composed.get("bypass_hosts") and composed.get("bypass_host_list"))
+    gated_unknown = not composed.get("gated_hosts")
 
     # -- the rows, keyed for the comparison ---------------------------------
     reg = rows(snap)
@@ -4027,8 +4451,8 @@ def _cf_compare(snap: Snapshot, shape: CfShape) -> list[Finding]:
     # derivation can reach — a non-HTTP tunnel origin, an R2 custom domain — is
     # legitimately on a surface the rows say nothing about. A name that
     # CONTRADICTS a row is judged once, below, instead of twice.
-    tf_gated = set(extras.get("extra_gated_hosts", set()))
-    tf_skip = set(extras.get("extra_bypass_hosts", set()))
+    tf_gated = set(extras.get("extra_gated_hosts", set())) if not gated_unknown else set()
+    tf_skip = set(extras.get("extra_bypass_hosts", set())) if not skip_unknown else set()
     rules_gated = set(extras.get("extra_gated_hosts", set()))
     rules_skip = set(extras.get("extra_bypass_hosts", set()))
     for owner, hosts in hosts_by_owner.items():
@@ -4040,9 +4464,9 @@ def _cf_compare(snap: Snapshot, shape: CfShape) -> list[Finding]:
         # route), or one outside the four (check 1b's finding, for either ResourceSet).
         if cls not in VALID_EDGE:
             continue
-        if tf_skip_classes is not None and (cls in tf_skip_classes) != skip_negated:
+        if not skip_unknown and tf_skip_classes is not None and (cls in tf_skip_classes) != skip_negated:
             tf_skip |= hosts
-        if tf_gated_classes is not None and (cls in tf_gated_classes) != gated_negated:
+        if not gated_unknown and tf_gated_classes is not None and (cls in tf_gated_classes) != gated_negated:
             tf_gated |= hosts
         if cls in {"native", "machine"}:
             rules_skip |= hosts
@@ -4074,27 +4498,29 @@ def _cf_compare(snap: Snapshot, shape: CfShape) -> list[Finding]:
         want_gated, is_gated = host in rules_gated, host in tf_gated
         want_skip, is_skip = host in rules_skip, host in tf_skip
         disagreement: list[str] = []
-        if is_gated and not want_gated:
-            disagreement.append(
-                "Terraform would put an Access application in front of it, but no row classifies "
-                "it gated/sso — a browser gate on a name nobody asked to gate"
-            )
-        if want_gated and not is_gated:
-            disagreement.append(
-                "Terraform would leave it EDGE-OPEN although its row says the Edge Gate applies "
-                "(gated/sso) — the polarity ADR-0020 inverted, silently"
-            )
-        if is_skip and not want_skip:
-            disagreement.append(
-                "Terraform would exempt it from the zone WAF, but no native/machine row and no "
-                "hand-written exception accounts for it (ADR-0020 §9)"
-            )
-        if want_skip and not is_skip:
-            disagreement.append(
-                "Terraform would CHALLENGE it although its row says native/machine — a client "
-                "with no browser cannot solve the geo challenge, so that is a 403 and not a gate "
-                "(the 2026-10-30 flux-webhook outage)"
-            )
+        if not gated_unknown:
+            if is_gated and not want_gated:
+                disagreement.append(
+                    "Terraform would put an Access application in front of it, but no row "
+                    "classifies it gated/sso — a browser gate on a name nobody asked to gate"
+                )
+            if want_gated and not is_gated:
+                disagreement.append(
+                    "Terraform would leave it EDGE-OPEN although its row says the Edge Gate "
+                    "applies (gated/sso) — the polarity ADR-0020 inverted, silently"
+                )
+        if not skip_unknown:
+            if is_skip and not want_skip:
+                disagreement.append(
+                    "Terraform would exempt it from the zone WAF, but no native/machine row and "
+                    "no hand-written exception accounts for it (ADR-0020 §9)"
+                )
+            if want_skip and not is_skip:
+                disagreement.append(
+                    "Terraform would CHALLENGE it although its row says native/machine — a "
+                    "client with no browser cannot solve the geo challenge, so that is a 403 "
+                    "and not a gate (the 2026-10-30 flux-webhook outage)"
+                )
         if not disagreement:
             continue
         owner = owner_of.get(host)
