@@ -81,6 +81,13 @@ spec:
               repository: docker.io/binwiederhier/ntfy
               tag: "v2.38.1"
               pullPolicy: IfNotPresent
+            # The image's ENTRYPOINT is bare `ntfy` with NO default CMD, so a pod
+            # that hands it nothing prints the help text and exits 0 — a
+            # CrashLoop that looks like a health-probe bug (first deploy,
+            # 2026-11-24). Upstream's own docker-compose passes `serve`; this is
+            # that, without overriding the entrypoint.
+            args:
+              - serve
             env:
               - name: NTFY_DB_PASSWORD # ordered: defined before the URL that references it
                 valueFrom:
