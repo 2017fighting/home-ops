@@ -537,10 +537,8 @@
           }
         ],
         "view": {
-          "id": "coords",
-          "lat": 28,
-          "lon": 108,
-          "zoom": 2.1
+          "allLayers": true,
+          "id": "fit"
         }
       },
       "targets": [
