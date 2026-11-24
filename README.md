@@ -88,7 +88,7 @@ Before a Talos or Kubernetes upgrade, `mise run verify-images --talos v1.14.5 --
 bash scripts/validate.sh
 ```
 
-Renders every build root the way Flux does, schema-validates the result with kubeconform, runs the consistency lint (`scripts/lint.py`) over the registry/namespace/gate/database seams, and runs the offline contract tests for the audits, the GPU mode and the PVE watchdog. This is the same script the pre-push hook and the Validate workflow run, so a local pass and a green CI run mean the same thing. Formatting is checked with `oxfmt --check .` (CI only; the pre-commit hook writes it).
+Renders every build root the way Flux does, schema-validates the result with kubeconform, runs the consistency lint (`scripts/lint.py`) over the registry/namespace/gate/database seams, and runs the offline contract suites the pass spells out as stages in `.mise/config.toml` — the audits', the namespace guardrail's, the renderer's, the stage list's own and the PVE watchdog's, plus shellcheck and the lancache drift check. `mise run validate:checks` is that list by hand. This is the same script the pre-push hook and the Validate workflow run, so a local pass and a green CI run mean the same thing. Formatting is checked with `oxfmt --check .` (CI only; the pre-commit hook writes it).
 
 ## Contributing
 

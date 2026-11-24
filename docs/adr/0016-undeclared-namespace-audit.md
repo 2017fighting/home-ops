@@ -60,11 +60,17 @@ not own — precisely the ownership conflict the prune-marker invariant exists t
   manifest could have created it.
 - `cilium-secrets` belongs to the Cilium chart installed by Terraform
   (`terraform/cilium-values.yaml`), which is outside this repo's Flux scope entirely. Declaring it
-  in `infrastructure/` would put two owners on one namespace.
+  in `infrastructure/` would put two owners on one namespace. *(Corrected 2026-11-23: the
+  conclusion stands, its premise does not — Cilium became a Flux HelmRelease on 2026-10-31
+  (`infrastructure/cilium/helmrelease.yaml`, 0a580cc) and `terraform/cilium-values.yaml` went with
+  it, so the namespace is now rendered by that chart's own templates. It is still not declared by
+  any manifest here, and must not be: the chart owns it, and a file would make Flux a second
+  writer. `scripts/ns-audit.py`'s `ALLOW` entry is the current statement of the reason, with the
+  live label `helm.toolkit.fluxcd.io/name: cilium` it was re-verified against.)*
 
 ## Where the check lives, and why not in lint
 
-`scripts/ns-audit.sh`, run as `mise run ns-audit`. It derives the declared set the way lint does (a
+`scripts/ns-audit.py`, run as `mise run ns-audit`. It derives the declared set the way lint does (a
 `Namespace` document anywhere in the manifest tree, plus one per App Registry row, since the
 registry renders namespaces through `spec.steps`), reads the live set from `kubectl`, and reports
 anything in neither.
@@ -74,6 +80,13 @@ cluster** — it is the offline pre-push gate, which is what lets it run in CI a
 no kubeconfig. An invariant about objects that exist only in the cluster cannot live there. The
 allow-list is in the script with its reasons, so an exception is indistinguishable from
 documentation rather than from drift.
+
+It began as `scripts/ns-audit.sh` and became a member of the audit family like its siblings (#334):
+the three exit codes and the single OK line come from `scripts/audit_common.py` rather than being
+restated in bash, the cluster is read only through the family's one read verb, and the derivation
+is a function a test can call. Two properties are now asserted rather than trusted — every
+allow-list entry states its reason and is still undeclared by this repo, and an empty derivation
+still refuses to report (2, "this script is broken, not the cluster").
 
 It exits 1 on anything found, so it can gate a manual step now and a scheduled job later.
 

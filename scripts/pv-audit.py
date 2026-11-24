@@ -5,7 +5,7 @@
 # ///
 """Audit the cluster for volumes that outlive the manifest that created them (#75).
 
-The sibling of scripts/ns-audit.sh, and the same class of gap: an object that still
+The sibling of scripts/ns-audit.py, and the same class of gap: an object that still
 exists in the cluster while nothing in the repo declares it any more. That script
 covers namespaces; this one covers PersistentVolumes.
 
@@ -39,7 +39,7 @@ Exit:   0 clean — 1 orphaned volumes found — 2 cannot run. 2 means: kubectl 
 
 Streams: everything is diagnostic except the single OK line, which is the only thing
 on stdout — so `mise run pv-audit > /dev/null` still shows the report and a caller can
-read stdout as one line. This matches scripts/ns-audit.sh (whose stdout is likewise
+read stdout as one line. This matches scripts/ns-audit.py (whose stdout is likewise
 only its OK line) rather than scripts/lint.py (which prints violations to stdout); the
 two audits agreeing with each other is the pair a reader is most likely to compare.
 """
@@ -81,7 +81,7 @@ ROW_TOKEN = re.compile(r"<<\s*inputs\.name\s*>>")
 # is "a human judges", so the human needs somewhere to record that judgement — without
 # it, a deliberate recovery point fails the audit with exit 1 forever, which pressures
 # the next reader into deleting the very thing someone chose to keep. Deliberately a
-# repo list rather than a cluster annotation (the shape scripts/ns-audit.sh uses for
+# repo list rather than a cluster annotation (the shape scripts/ns-audit.py uses for
 # the same reason): the decision is reviewable and versioned, and it is what the
 # remove-app runbook can point at. Each entry needs the reason, or it is drift.
 #

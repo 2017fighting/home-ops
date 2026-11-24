@@ -1,0 +1,164 @@
+#!/usr/bin/env python3
+# /// script
+# requires-python = ">=3.11"
+# dependencies = []
+# ///
+"""The validation pass's stage list: named once, ordered by the rows, every suite reachable (#335).
+
+SEAM — `.mise/config.toml` AS DATA, PLUS THE PLAN MISE DERIVES FROM IT. `scripts/validate.sh`
+runs `mise run --continue-on-error --jobs 1 validate:checks` and names no suite; the order
+comes from the `depends` edge the lint's row carries. Why the list is data and why that one
+order is load-bearing is stated once, beside the rows in the config (`validate:checks`).
+So two things can go wrong with nothing else in the repo noticing —
+
+  * the list and reality drift apart: a contract suite that exists in `scripts/tests/` but
+    no stage runs, or a stage naming a script that was renamed/deleted;
+  * the load-bearing order is lost: `test_lint.py` must run BEFORE `lint.py`. As a
+    `depends` edge that is assertable, and it is asserted here — against the REAL config
+    and against mise's own resolved plan, not against a copy of either.
+
+This is the same double life the audit and watchdog suites have: the list the gate runs,
+judged offline, in the same pass. One property deserves its own note — the suite you are
+reading is also a stage of the list, because a suite nothing runs is the defect this file
+exists to catch, and exempting itself would be the exception that hides it.
+
+WHAT IS DELIBERATELY NOT HERE: whether the individual checks pass (their own suites), and
+what the stages print (mise attributes that per stage). This file is about the LIST.
+
+Usage: uv run --script scripts/tests/test_stage_list.py   (also a stage of the list itself)
+"""
+
+import pathlib
+import re
+import subprocess
+import tomllib
+import unittest
+
+HERE = pathlib.Path(__file__).resolve().parent
+SCRIPTS = HERE.parent
+REPO = SCRIPTS.parent
+CONFIG = REPO / ".mise" / "config.toml"
+VALIDATE = SCRIPTS / "validate.sh"
+
+# The row whose `depends` IS the stage list. The one name in code — the config carries it
+# too, and the first two cases below assert the two agree rather than trusting either.
+STAGE_LIST_TASK = "validate:checks"
+
+# The two historic task names that must keep working: `mise run audit-test` and
+# `mise run watchdog-test` predate the list (#335), and a rename that broke them would be
+# a rename nobody asked for.
+LEGACY_ALIASES = ("audit-test", "watchdog-test")
+
+
+def config() -> dict:
+    with open(CONFIG, "rb") as fh:
+        return tomllib.load(fh)
+
+
+def stage_list(tasks: dict) -> list[str]:
+    return list((tasks.get(STAGE_LIST_TASK) or {}).get("depends") or [])
+
+
+def run_body(task: dict) -> str:
+    """What a row runs, whichever way it spells it (one string, or a list of them)."""
+    body = task.get("run") or []
+    return " ".join(body) if isinstance(body, list) else body
+
+
+def suite_scripts() -> list[str]:
+    """Every contract suite in the repo, as the relative path a stage row would name."""
+    return sorted(f"scripts/tests/{p.name}" for p in HERE.glob("test_*.py"))
+
+
+def mise(*args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(["mise", *args], cwd=str(REPO), capture_output=True, text=True, check=False)
+
+
+class StageListTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tasks = config()["tasks"]
+        self.stages = stage_list(self.tasks)
+
+    def test_the_list_names_each_stage_once(self) -> None:
+        self.assertTrue(self.stages, "an empty stage list would run nothing and report green")
+        self.assertEqual(len(self.stages), len(set(self.stages)), f"duplicate stage in {self.stages}")
+
+    def test_every_stage_is_a_task(self) -> None:
+        """A typo'd stage would simply never run — nothing else in the repo checks the name."""
+        self.assertEqual([s for s in self.stages if s not in self.tasks], [], "listed as a stage, not a task")
+
+    def test_every_contract_suite_in_the_repo_is_a_stage(self) -> None:
+        """The gap #335 closed: a suite the pass should run that no stage names."""
+        named = " ".join(run_body(self.tasks[s]) for s in self.stages)
+        self.assertEqual([s for s in suite_scripts() if s not in named], [], "suite(s) no stage of the pass runs")
+
+    def test_each_suite_is_spelled_in_exactly_one_row(self) -> None:
+        """One suite, one row, one place — the duplication this ticket removes."""
+        for script in suite_scripts():
+            holders = [name for name, task in self.tasks.items() if script in run_body(task)]
+            self.assertEqual(len(holders), 1, f"{script} is run by {holders or 'no row'}, want exactly one")
+
+    def test_the_lint_row_carries_the_precedence(self) -> None:
+        """The order is a property of the row that has it, not of a position in any file."""
+        self.assertEqual(
+            self.tasks["validate:lint"].get("depends"),
+            ["validate:test-lint"],
+            "the lint must depend on its own suite: a check-module regression has to surface "
+            "as a test failure, not as findings on the real tree",
+        )
+
+    def test_every_stage_is_reachable_by_hand(self) -> None:
+        """`mise run <stage>` is what lets a contributor run one check — so it must resolve."""
+        for stage in self.stages:
+            out = mise("tasks", "info", stage)
+            self.assertEqual(out.returncode, 0, f"mise tasks info {stage}: {out.stderr}")
+        for alias in LEGACY_ALIASES:
+            out = mise("tasks", "info", alias)
+            self.assertEqual(out.returncode, 0, f"mise tasks info {alias} no longer resolves: {out.stderr}")
+            self.assertIn(alias, out.stdout, "the alias must resolve to a stage of the list")
+
+    def test_the_plan_mise_derives_puts_the_lint_after_its_suite(self) -> None:
+        """`--dry-run` resolves the list without running it — the plan IS the answer here."""
+        plan = mise("run", "--dry-run", "--jobs", "1", STAGE_LIST_TASK)
+        self.assertEqual(plan.returncode, 0, plan.stdout + plan.stderr)
+        # mise prefixes each planned task with `[<name>] $ <command>`; everything else on
+        # those streams is its own chatter.
+        order = re.findall(r"^\[([^\]]+)\] \$ ", plan.stdout + plan.stderr, re.M)
+        self.assertEqual(sorted(order), sorted(self.stages), "the resolved plan and the list disagree")
+        self.assertLess(
+            order.index("validate:test-lint"), order.index("validate:lint"), "the lint's suite must run first"
+        )
+
+    def test_validate_sh_runs_the_list_and_invokes_no_suite_itself(self) -> None:
+        """The script runs the list; a copy of the list in the script is precisely the drift.
+
+        Prose may still NAME these files (the script's header explains what the stages are),
+        so what is asserted is the INVOCATION — a `--script <path>` or a bare `python3 <path>`
+        command, which is the shape the old per-suite blocks had.
+        """
+        script = VALIDATE.read_text(encoding="utf-8")
+        self.assertIn(
+            f"mise run --continue-on-error --jobs 1 {STAGE_LIST_TASK}",
+            script,
+            "validate.sh must run the stage list, not its own copy of it",
+        )
+        for path in [*suite_scripts(), "scripts/lint.py", "scripts/lancache-zones.py"]:
+            for invocation in (f"--script {path}", f"python3 {path}"):
+                self.assertNotIn(invocation, script, f"validate.sh still runs {path} itself, not as a stage")
+
+    def test_the_renders_still_belong_to_the_script(self) -> None:
+        """Two stages genuinely cannot move: the namespace guardrail and the ResourceSet render
+        read a scratch directory the pass owns (the renders), and a task has no way to be handed
+        one. They stay in validate.sh on purpose — assert the boundary rather than let the "every
+        check is a stage" reading quietly drift into moving one of them."""
+        script = VALIDATE.read_text(encoding="utf-8")
+        self.assertIn("scripts/render-namespace-check.py", script)
+        self.assertIn("build resourceset", script)
+        for stage in self.stages:
+            body = run_body(self.tasks[stage])
+            self.assertNotIn("render-namespace-check.py", body, "the guardrail needs the pass's own renders")
+            self.assertNotIn("build resourceset", body, "the ResourceSet render needs the pass's own renders")
+
+
+if __name__ == "__main__":
+    unittest.main()

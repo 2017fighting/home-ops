@@ -12,10 +12,23 @@ at the bottom of a 2 373-line file — are now `scripts/lintrepo.py` (the reader
 the only module that touches disk or git) and `scripts/checks.py` (the
 invariants, each a function of one snapshot).
 
-WHERE THE CHECKS ARE. Numbered 1–17, one function per number in `checks.py`;
+WHERE THE CHECKS ARE. Numbered 1–18, one function per number in `checks.py`;
 the numbers are the ones CONTEXT.md, four manifests and several ADRs cite
 (`scripts/lint.py check 13`). Check 15 retired with its subject (#228,
-ADR-0026) and the number is deliberately not reused — docs reference it.
+ADR-0026) and the number is deliberately not reused — docs reference it. 18 is
+the Gate Class's Cloudflare half (#333, `cloudflare_sets`), which reads
+`terraform/cloudflare/` and is placed last so every earlier report keeps its
+position (ORDER states the reasons).
+
+WHAT THEY JUDGE. WHAT GIT IS TRACKING — the index: the file set is `git ls-files`
+intersected with the scope patterns the reader owns, so a manifest that is not
+staged is invisible until `git add` (and one that IS staged is judged before any
+commit exists) and an ignored path cannot reach the gate at all — which is what
+makes a local pass mean the same thing as a CI pass (#330). The decision, its
+rejected alternative and its consequences are stated once, in
+`scripts/lintrepo.py` under "WHAT THIS GATE JUDGES"; the reader's own cases are
+`SnapshotContractTest`, `ScopeMatcherTest` and `GitScopeTest` in
+`scripts/tests/test_lint.py`.
 
 Exit codes, the contract every caller of this script answers in:
 
@@ -31,8 +44,9 @@ scripts/lint.py` (validate.sh does) provisions and caches it — no pip install.
 
 The depth is at the module interface, not in this file: `snapshot()`, `ORDER`
 and `report()` are each plain, so a test reaches the same seam a caller does —
-`scripts/tests/test_lint.py` asserts one check at a time over a fixture tree,
-and pins the real repository's OK line.
+`scripts/tests/test_lint.py` asserts one check at a time over a fixture tree and
+commit, pins the file-set decision in both directions, and pins the real
+repository's OK line.
 """
 
 import pathlib

@@ -17,9 +17,13 @@ still holds the ordered list, so what runs when is visible from the entry point.
 
 from __future__ import annotations
 
+import difflib
 import os
 import pathlib
 import re
+from collections.abc import Callable
+from collections.abc import Iterator
+from dataclasses import dataclass
 
 import yaml
 
@@ -47,7 +51,16 @@ CNPG_DIR = "infrastructure/database/cnpg-cluster"
 EGRESS_POLICY_DIR = "infrastructure/egress-gateway"
 TF_VARIABLES = "terraform/variables.tf"
 
-VALID_EDGE = {"gated", "sso", "native", "machine"}
+# The four Gate Classes (CONTEXT.md "Gate Class", ADR-0020), in the order that
+# vocabulary lists them, and the same four as a set. ONE declaration: check 1b is the
+# only place a row's `edge:` is JUDGED (both ResourceSets, one `value_problems` entry),
+# and `VALID_EDGE` is the membership test the checks that CONSUME the field use —
+# `gate_classes` (4b) to decide what the Authelia side can classify, `cloudflare_sets`
+# (18) to decide which rows Terraform's derivation can place at all. Nothing else
+# re-states the vocabulary; a second copy is how the pivot's `edge: machin` stayed
+# green (#331).
+GATE_CLASSES = ("gated", "sso", "native", "machine")
+VALID_EDGE = set(GATE_CLASSES)
 # Roles that bypass forward-auth without being an app row: the portal itself (a
 # forward-auth in front of the page that issues forward-auth sessions is a
 # redirect loop) and the routes that are not App Registry rows at all.
@@ -55,9 +68,20 @@ NON_APP_BYPASS = {"authelia.example.com", "flux-webhook.example.com", "grafana.e
 
 
 def rows(snap: Snapshot) -> dict[str, dict]:
-    """The App Registry's input rows, keyed by name."""
+    """The App Registry's input rows, keyed by name.
+
+    A row that is not a mapping, or that carries no string `name`, is left OUT rather
+    than crashing every caller: `name` is the key of the whole interface and check 1b
+    reports the row. Before #331 this lookup raised, so a row written one indentation
+    level short was a traceback out of the pre-push gate — the one answer this file's
+    contract excludes (see db_sets).
+    """
     doc = snap.first_doc(snap.abs(REGISTRY))
-    return {r["name"]: r for r in (doc.get("spec", {}).get("inputs") or [])}
+    return {
+        r["name"]: r
+        for r in (doc.get("spec", {}).get("inputs") or [])
+        if isinstance(r, dict) and isinstance(r.get("name"), str)
+    }
 
 
 def substrate_rows(snap: Snapshot) -> set[str]:
@@ -66,11 +90,69 @@ def substrate_rows(snap: Snapshot) -> set[str]:
 
 
 def pivot_rows(snap: Snapshot) -> list[dict]:
-    return snap.first_doc(snap.abs(PIVOT)).get("spec", {}).get("inputs") or []
+    """The Infra Pivot's input rows — the same guard as `rows`, for the same reason."""
+    return [
+        r
+        for r in (snap.first_doc(snap.abs(PIVOT)).get("spec", {}).get("inputs") or [])
+        if isinstance(r, dict) and isinstance(r.get("name"), str)
+    ]
+
+
+def all_rows(snap: Snapshot) -> dict[str, dict]:
+    """Every registration row across BOTH ResourceSets, keyed by name.
+
+    "All rows" used to be derived three times with two precedence rules and one
+    of them documented: `pivot()` took the union of names, `registration_graph()`
+    let a pivot row overwrite a registry row of the same name, and `cloudflare_sets()`
+    let the registry row win (`reg.get(owner) or pivot.get(owner)`). No name is
+    registered in both today — `test_no_name_is_registered_by_both_resourcesets`
+    pins that on the real tree — so every rule gave the same answer; the day one
+    is, three answers would silently disagree.
+
+    THE PRECEDENCE, once: THE REGISTRY ROW WINS. Because that is the row the
+    classifications are read from — check 4b reads the Gate Class off the App
+    Registry's rows, and check 18's Cloudflare comparison follows it — and because
+    a collision is a bug in its own right rather than a case to resolve: both
+    templates render `metadata.name: << inputs.name >>` into flux-system, so Flux
+    sees one Kustomization with two owners whatever this dict says. A caller that
+    needs the per-ResourceSet view (check 1's "has no App Registry row", check 4's
+    "is not an infra-pivot row") still reads `rows()`/`pivot_rows()` directly.
+
+    `registration_graph` deliberately does NOT come through here: it needs every
+    node a dep NAMES, including names no row declares (a dangling dep is a node
+    with no outgoing edges, and it must still be walked so a loop through it is
+    seen) — its union-of-names behaviour is load-bearing.
+    """
+    merged = {r["name"]: r for r in pivot_rows(snap)}
+    merged.update(rows(snap))
+    return merged
+
+
+def dep_names(row: dict) -> list[str]:
+    """The dep names one row declares, skipping entries that name nothing.
+
+    A `deps` entry is a Flux `dependsOn` OBJECT (`- name: <dep>`,
+    sorting.instructions.md) and the template renders the list verbatim, so a bare
+    string there names no dependency at all. That shape reached this module as
+    `TypeError: string indices must be integers` out of `deps_of` (verified), and check
+    1b reports it — which is only true if the checks that walk rows do not crash on it
+    first. For every row this repository has, the list is unchanged.
+    """
+    return [
+        d["name"]
+        for d in (row.get("deps") or [])
+        if isinstance(d, dict) and isinstance(d.get("name"), str)
+    ]
 
 
 def deps_of(snap: Snapshot, name: str) -> set[str]:
-    return {d["name"] for d in rows(snap).get(name, {}).get("deps", [])}
+    """The dep names the row `name` declares, in EITHER ResourceSet (`all_rows`).
+
+    It used to see App Registry rows only, so a `pg-<name>.yaml` whose name matched
+    an infra-pivot row would have read "no deps" — not a case this repository has,
+    and not one the reader should have an opinion about.
+    """
+    return set(dep_names(all_rows(snap).get(name, {})))
 
 
 def helmreleases(snap: Snapshot, app: str) -> list[pathlib.Path]:
@@ -102,10 +184,11 @@ def route_hosts(snap: Snapshot) -> dict[str, set[str]]:
 
 
 # ---------------------------------------------------------------- 1. registry
-# `no-proxy` was removed with the taint and node pin it described (#199; the egress
-# mechanism it existed for is a pod label now — ADR-0025). A row naming it again is a
-# typo or a design reversal, and either way it must fail here rather than render a
-# ConfigMap with empty values.
+# What a row may CARRY is check 1b's business, and that schema covers BOTH
+# ResourceSets — the `edge` value check used to live in this loop and validated App
+# Registry rows only, which is exactly how the pivot's `edge: machine` could be
+# misspelled with the gate green (#331). What belongs here is the App Registry's own
+# shape: its path convention, and that its row set is the app set.
 def registry(snap: Snapshot) -> list[Finding]:
     out: list[Finding] = []
     reg = rows(snap)
@@ -115,31 +198,687 @@ def registry(snap: Snapshot) -> list[Finding]:
             out.append(
                 _find("registry", f"row {name}: path {row.get('path')!r} != 'apps/{name}'")
             )
-        if "profile" in row:
-            out.append(
-                _find(
-                    "profile",
-                    f"registry row {name}: `profile` is retired (#217, with the whole Workload "
-                    f"Profile vocabulary) — scheduling is expressed by resource limits alone "
-                    f"(nvidia.com/gpu is the GPU pin); remove the field",
-                )
-            )
-        # `edge` is required only where a route exists (checked in 4b), so a
-        # route-less app (hath, autosubs…) may omit it — but never misspell it.
-        if "edge" in row and row["edge"] not in VALID_EDGE:
-            out.append(
-                _find(
-                    "edge",
-                    f"registry row {name}: edge must be one of {sorted(VALID_EDGE)}, "
-                    f"got {row['edge']!r}",
-                )
-            )
     for name in sorted(apps - set(reg)):
         out.append(_find("registry", f"apps/{name} exists but has no App Registry row"))
     for name in sorted(set(reg) - apps):
         out.append(
             _find("registry", f"App Registry row {name} points at missing apps/{name}")
         )
+    return out
+
+
+# ------------------------------------------------- 1b. the row schema (#331)
+# An App Registry row and an Infra Pivot row are the REGISTRATION interface for
+# everything this repo deploys: one row of facts per app / per infra Kustomization,
+# rendered by one shared template. Until #331 that interface was untyped — a row
+# accepted any key, the template silently ignored the ones it did not read, and
+# three failures were probed on the real tree with this gate GREEN:
+#
+#   * `extraNsLabels` misspelled `extraNsLabel` on a privileged app's row: the
+#     rendered Namespace lost all three `pod-security.kubernetes.io/*` labels, so
+#     the app ran under the default (restricted) admission profile instead.
+#   * a registry row carrying `timeout: 30m`: the `app` step hardcodes `timeout: 5m`,
+#     so the rendered Kustomization kept 5m and the field was inert — a caller who
+#     set it believed something that is not true.
+#   * the pivot's `flux-webhook` row carrying `edge: machin`: `edge` was validated for
+#     App Registry rows only, so the class that keeps a non-browser client out of the
+#     zone WAF's challenge could be misspelled with nothing red (and Terraform, which
+#     derives the WAF skip from that very field, would then skip nothing).
+#
+# So a row is judged against the template that renders it. THE SCHEMA IS DATA, in
+# three parts:
+#
+#   ROW_FIELDS     the shared field vocabulary — every key a registration may carry, its
+#                  validator (`kind`, one of the functions in `ROW_VALIDATORS`) and the
+#                  reason it exists. ONE dict for both ResourceSets: the two share the
+#                  vocabulary (`name`, `path`, `edge`, `deps`, `extraNsLabels`, `source`,
+#                  `timeout`, `wait`) and differ only in which fields each template reads.
+#   RowSchema      per ResourceSet: WHICH of those fields a row may carry, and which
+#                  template renders it (`spec.steps` for the registry, `spec.resources`
+#                  for the pivot). `SCHEMAS` is the two-row list — not a second copy of
+#                  the vocabulary, and not a second copy of any judgement.
+#   RETIRED_FIELDS keys that are gone, with the tombstone a row naming one gets. This is
+#                  where a retirement lands (#217 put `profile` here), so the next one
+#                  does not become a branch in the loop.
+#
+# AND THE DECLARATION IS COMPARED TO THE TEMPLATE, so the two cannot drift. For each
+# ResourceSet this check derives the row keys that ResourceSet's OWN template reads
+# (`template_reads`: `inputs.<k>`, `inputs | dig "<k>"`, `index inputs "<k>"` anywhere
+# under `spec` except the rows themselves) and requires
+#
+#       declared fields  ==  template reads  ∪  fields read OUTSIDE the template
+#
+# in both directions, plus two smaller claims the same data answers: a field declared
+# external that the template now reads (drop the citation), and a citation whose file
+# the commit no longer has (the reader moved — update the citation, not the finding).
+# `edge` is the field in the third set: it renders NOTHING in Kubernetes, so its readers
+# are check 4b (the Authelia bypass table) and `terraform/cloudflare/`, which is exactly
+# why a `RowSchema` cannot be derived from its template alone.
+#
+# Requiredness is derived, not declared: a field the template reads WITHOUT a `dig`
+# default is one the operator's `missingkey=error` render cannot do without, so a row
+# that omits it is a finding here rather than an apply-time template error. That is the
+# same data (`template_reads` returns has-default per field) answering the second half
+# of "their defaults".
+#
+# Labels. A finding keeps the label of the thing that is wrong: `registry` / `pivot` for
+# the row interface of that ResourceSet (one registration, one file), `edge` for the Gate
+# Class VALUE (the label the four-class vocabulary already reports under — and the
+# misspelled pivot row is the case that used to have no label at all), `deps` for a dep
+# entry that is not a Flux `dependsOn` object, and `profile` for the retired key.
+# `RowSchema.label` is that choice, stated once per ResourceSet. `schema` is the label for
+# the DECLARATION being wrong rather than a row: a `ROW_FIELDS` entry whose validator the
+# module cannot call is nobody's row, and it disables the type check for both rosters.
+RowProblems = list[tuple[str, str]]
+
+
+def _text_field(schema: "RowSchema", field: str, value: object) -> RowProblems:
+    """A non-empty string (`name`, `source`) — the shape both templates interpolate."""
+    if not isinstance(value, str) or not value:
+        return [(schema.label, f"declares {field}: {value!r} — expected a non-empty string")]
+    return []
+
+
+def _path_field(schema: "RowSchema", field: str, value: object) -> RowProblems:
+    """`path`: a non-empty string, repo-root-relative with no leading `./`."""
+    problems = _text_field(schema, field, value)
+    if not problems and isinstance(value, str) and value.startswith("./"):
+        problems.append(
+            (
+                schema.label,
+                f"declares path: {value!r} — the build root is repo-root-relative with no "
+                f"leading `./`, because both templates prefix it themselves",
+            )
+        )
+    return problems
+
+
+def _gate_class_field(schema: "RowSchema", field: str, value: object) -> RowProblems:
+    """`edge`: one of the four Gate Classes (CONTEXT.md, ADR-0020)."""
+    if value in GATE_CLASSES:
+        return []
+    # ONE finding for one typo, in BOTH ResourceSets, and it carries what the
+    # invalid value DOES as well as what it is: `gated_hosts` is the COMPLEMENT
+    # of Terraform's native/machine filter (terraform/cloudflare/locals.tf,
+    # ADR-0020 §9), so a class outside the four is not inert — the name moves
+    # from the WAF skip to the Access applications, and the client that cannot
+    # answer a browser gate answers 403 `Cf-Mitigated: challenge` instead.
+    # The Cloudflare half of that sentence used to be a second finding (check
+    # 18, #333); it belongs where the judgement is, so one repair is one edit.
+    return [
+        (
+            "edge",
+            f"declares edge: {value!r}, which is not a Gate Class — the four are "
+            f"{' | '.join(GATE_CLASSES)} (CONTEXT.md 'Gate Class', ADR-0020), and nothing "
+            f"outside that set classifies the row — it gates nothing. Terraform derives BOTH "
+            f"Cloudflare surfaces from this one field, and `gated_hosts` is the complement of "
+            f"the native/machine filter, so the row's name loses the zone WAF skip and gains "
+            f"an Access application: a client that cannot answer a browser gate (GitHub's "
+            f"webhook POST, `cloudflared access`) then answers 403 `Cf-Mitigated: challenge`, "
+            f"which reads as an outage rather than as a config error",
+        )
+    ]
+
+
+def _timeout_field(schema: "RowSchema", field: str, value: object) -> RowProblems:
+    """`timeout`: a Go duration, because Flux parses the rendered field as one."""
+    if not isinstance(value, str) or not DURATION_RE.match(value):
+        return [
+            (
+                schema.label,
+                f"declares timeout: {value!r} — expected a Go duration (`30s`, `5m`, `1h30m`), "
+                f"which is what the rendered Kustomization's `timeout` is typed as",
+            )
+        ]
+    return []
+
+
+def _wait_field(schema: "RowSchema", field: str, value: object) -> RowProblems:
+    """`wait`: a bare boolean — the template renders it into `spec.wait`."""
+    if not isinstance(value, bool):
+        return [(schema.label, f"declares wait: {value!r} — expected bare true or false")]
+    return []
+
+
+def _labels_field(schema: "RowSchema", field: str, value: object) -> RowProblems:
+    """`extraNsLabels`: a flat string map the namespace step quotes into labels."""
+    if not isinstance(value, dict):
+        return [
+            (
+                schema.label,
+                f"declares extraNsLabels: {value!r} — expected a mapping of label key to value",
+            )
+        ]
+    problems: RowProblems = []
+    for key, label in sorted(value.items()):
+        if not isinstance(key, str) or not isinstance(label, str):
+            problems.append(
+                (
+                    schema.label,
+                    f"declares extraNsLabels entry {key!r}: {label!r} — both sides must be "
+                    f"strings, because the template quotes the value into the Namespace "
+                    f"labels where a nested value renders as `map[...]`",
+                )
+            )
+        if key in (PRUNE_DISABLED_KEY, OPERATOR_PRUNE_KEY):
+            problems.append(
+                (
+                    schema.label,
+                    f"declares extraNsLabels entry {key!r}, which OVERRIDES the template's "
+                    f"prune-disabled marker — the row's labels are ranged in AFTER the two "
+                    f"markers, so this re-arms the mechanism that can delete the namespace "
+                    f"and everything in it (check 11 reads the template's literal lines and "
+                    f"cannot see a row override)",
+                )
+            )
+    return problems
+
+
+def _deps_field(schema: "RowSchema", field: str, value: object) -> RowProblems:
+    """`deps`: a list of `- name: <dep>` objects — Flux's `dependsOn` shape, verbatim."""
+    if not isinstance(value, list):
+        return [("deps", f"declares deps: {value!r} — expected a list of `{{name: <dep>}}` objects")]
+    problems: RowProblems = []
+    for idx, dep in enumerate(value, 1):
+        if not isinstance(dep, dict):
+            problems.append(
+                (
+                    "deps",
+                    f"declares deps entry #{idx}: {dep!r} — not an object. The template "
+                    f"renders this list straight into Flux `dependsOn`, where only objects "
+                    f"resolve (sorting.instructions.md: `- name: <dep>`)",
+                )
+            )
+            continue
+        extra = sorted(set(dep) - set(DEP_KEYS))
+        if extra:
+            problems.append(
+                (
+                    "deps",
+                    f"declares deps entry #{idx} carrying {extra} — a Flux `dependsOn` "
+                    f"reference is {list(DEP_KEYS)} and nothing else",
+                )
+            )
+        if not isinstance(dep.get("name"), str) or not dep.get("name"):
+            problems.append(("deps", f"declares deps entry #{idx} with no `name` — a dep entry is `- name: <dep>`"))
+    return problems
+
+
+# The whole type vocabulary, as the FUNCTIONS THEMSELVES rather than as names for them.
+# A `kind` string used to select a branch in `value_problems`, so a one-character typo
+# in `ROW_FIELDS` (`"gate_class"` for `"gate-class"`) matched no branch and the check
+# went SILENT — which reads as a pass, the one answer a lint must never give by
+# accident. A callable cannot be mistyped into non-existence: `ROW_FIELDS` either holds
+# one of these or holds something `row_schema` reports (see `undescribed_kind`).
+ROW_VALIDATORS: tuple[Callable[["RowSchema", str, object], RowProblems], ...] = (
+    _text_field,
+    _path_field,
+    _gate_class_field,
+    _timeout_field,
+    _wait_field,
+    _labels_field,
+    _deps_field,
+)
+
+
+def undescribed_kind(field: str) -> str | None:
+    """Why `ROW_FIELDS[field].kind` is not a validator, or None when it is one.
+
+    The declaration is data a future edit can get wrong, and getting it wrong must be a
+    FINDING rather than silence (`kind="gate_class"` matched no branch and the field
+    stopped being checked) or a traceback (`kind` missing entirely would raise out of the
+    pre-push hook, the answer this module's contract excludes).
+    """
+    entry = ROW_FIELDS.get(field)
+    if entry is None:
+        return f"ROW_FIELDS does not describe {field!r}"
+    if not callable(entry.kind) or entry.kind not in ROW_VALIDATORS:
+        return (
+            f"ROW_FIELDS[{field!r}].kind is {entry.kind!r}, which is not one of "
+            f"ROW_VALIDATORS — the field would be accepted without being checked"
+        )
+    return None
+
+
+@dataclass(frozen=True)
+class RowField:
+    """One entry of the registration vocabulary: what it holds, and who reads it.
+
+    `kind` IS the validator — one of the functions in `ROW_VALIDATORS`, taking
+    `(schema, field, value)` and returning `(label, problem)` pairs. That is the type
+    half of the schema, and the reason a field cannot be added by editing a template
+    alone: a template makes a field READ, and this dict makes it CHECKED. Holding the
+    function rather than its name is deliberate: a mistyped name selected no branch and
+    the field went unchecked in silence (see `ROW_VALIDATORS`). `readers` is non-empty
+    for a field whose readers are outside the template that renders the row; those paths
+    must exist in the commit and their text must mention the field, which is what keeps a
+    citation from naming a reader that moved away or stopped reading. The mention is a
+    substring, not a parse: it rules out the wrong-file citation, not a stale comment
+    (see `row_schema`).
+    """
+
+    kind: Callable[["RowSchema", str, object], RowProblems]
+    why: str
+    readers: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class RowSchema:
+    """One ResourceSet's row interface: the file, the template, the permitted fields.
+
+    `where` is the ResourceSet manifest (one of these per registry), `template` names the
+    part of it that renders a row — quoted in a finding so the reader knows WHICH
+    template ignores the key — and `label` is the finding label for its row interface.
+    """
+
+    where: str
+    template: str
+    label: str
+    fields: tuple[str, ...]
+
+
+ROW_FIELDS: dict[str, RowField] = {
+    "name": RowField(
+        _text_field,
+        "the row's identity — the rendered object's name (the app's Namespace, or the "
+        "infra Kustomization's) — and the ONE field no template can default",
+    ),
+    "path": RowField(
+        _path_field,
+        "the build root the rendered Kustomization points at; repo-root-relative and "
+        "WITHOUT a leading `./`, since both templates prefix it themselves",
+    ),
+    "edge": RowField(
+        _gate_class_field,
+        "the row's Gate Class (CONTEXT.md, ADR-0020) — gated | sso | native | machine. It "
+        "renders nothing in Kubernetes: the K8s side follows from the absence of a bypass "
+        "rule in authelia's access_control, and Terraform derives the Cloudflare side "
+        "(Access applications for gated/sso, the zone WAF's skip rule for native/machine)",
+        readers=("terraform/cloudflare/locals.tf",),
+    ),
+    "deps": RowField(
+        _deps_field,
+        "the registration's topology: rendered verbatim as Flux `dependsOn`, so every entry "
+        "is an OBJECT (`- name: <dep>`) — a bare string renders a reference nothing resolves",
+    ),
+    "extraNsLabels": RowField(
+        _labels_field,
+        "extra labels on the Namespace the registry's `namespace` step renders — the only "
+        "way a privileged app gets its pod-security admission profile (set anywhere else, "
+        "or misspelled here, it renders a namespace without it)",
+    ),
+    "source": RowField(
+        _text_field,
+        "the GitRepository a pivot row's Kustomization reads when it is not the default "
+        "flux-system — an external path, so the build root is not in this repo",
+    ),
+    "timeout": RowField(
+        _timeout_field,
+        "the reconciliation timeout the PIVOT renders into its Kustomization (`dig` default "
+        "5m), raised for the components whose apply really takes longer",
+    ),
+    "wait": RowField(
+        _wait_field,
+        "whether the pivot's Kustomization waits for its objects to become healthy (`dig` "
+        "default true) — set false for a component with nothing to health-check",
+    ),
+}
+
+# One entry per retired registration key: (finding label, tombstone). Data, not a branch
+# in the loop — `profile` died with the whole Workload Profile vocabulary in #217 (a row
+# naming it again is a typo or a design reversal, and the ConfigMap it once rendered no
+# longer exists), and the next retirement is a line here.
+RETIRED_FIELDS: dict[str, tuple[str, str]] = {
+    "profile": (
+        "profile",
+        "`profile` is retired (#217, with the whole Workload Profile vocabulary) — "
+        "scheduling is expressed by resource limits alone (nvidia.com/gpu is the GPU pin); "
+        "remove the field",
+    ),
+}
+
+# Flux's `dependsOn` entry is a CrossNamespaceObjectReference: these four keys, nothing
+# else. `name` is the one every entry must carry (an entry without it resolves nothing).
+DEP_KEYS = ("apiVersion", "kind", "name", "namespace")
+
+# Both schemas' rows. Two entries, one vocabulary, one judgement — a third ResourceSet
+# (the hardlink substrate's rows are membership, not registration) would add a row here
+# and nothing else.
+SCHEMAS = (
+    RowSchema(
+        where=REGISTRY,
+        template="spec.steps",
+        label="registry",
+        fields=("name", "path", "edge", "deps", "extraNsLabels"),
+    ),
+    RowSchema(
+        where=PIVOT,
+        template="spec.resources",
+        label="pivot",
+        fields=("name", "path", "edge", "deps", "source", "timeout", "wait"),
+    ),
+)
+
+# `inputs.name` / `inputs | dig "name" <default>` / `index inputs "name"` — the three
+# forms sprig/Go templates reach a row field by, and the only ones this repo uses. Only
+# the `dig` form supplies a default, so it is the one captured separately: see
+# `template_reads`.
+INPUT_DOT_RE = re.compile(r"\binputs\.([A-Za-z_]\w*)")
+INPUT_DIG_RE = re.compile(r'\binputs\s*\|\s*dig\s+"([A-Za-z_]\w*)"')
+INPUT_INDEX_RE = re.compile(r'\bindex\s+\$?inputs\s+"([A-Za-z_]\w*)"')
+
+# A Go duration — what a Flux Kustomization's `timeout` takes: one or more number+unit
+# pairs (`30s`, `5m`, `1h30m`). Checked because the template renders the value straight
+# into a field Flux parses, so `30` (or `30min`) fails at apply, not here.
+DURATION_RE = re.compile(r"^(?:[0-9]+(?:\.[0-9]+)?(?:ns|us|\u00b5s|ms|s|m|h))+$")
+
+
+def _template_strings(node) -> Iterator[str]:
+    """Every string in a parsed subtree — the text a template is written in."""
+    if isinstance(node, str):
+        yield node
+    elif isinstance(node, dict):
+        for value in node.values():
+            yield from _template_strings(value)
+    elif isinstance(node, list):
+        for value in node:
+            yield from _template_strings(value)
+
+
+def strip_yaml_comments(text: str) -> str:
+    """A block scalar's text with the lines that are YAML COMMENTS removed.
+
+    A ResourceSet template that arrives as a block scalar (`resourcesTemplate: |`) is
+    carried as raw text, comments and all, and its content is ALSO a kustomize YAML
+    document — so a `#` line in it is a comment twice over: the operator renders it
+    (YAML) and kustomize applies the result (YAML again). Neither reads it, so
+    `template_reads` must not count one as a read. Verified on the real
+    `clusters/home/app-registry.yaml`: adding `# (was: << inputs | dig "timeout" "5m" >>)`
+    to the namespace step's template renders NOTHING, and the gate then stayed green with
+    `timeout` declared on the schema and `timeout: 30m` on a row while the rendered
+    Kustomization still said `5m` — precisely the inert-field failure check 1b exists
+    for, reintroduced by a comment.
+
+    What is NOT a comment, and survives verbatim:
+
+      * a `#` inside a QUOTED scalar — that is data (`key: "a # b"`), and a read later on
+        the same line is still seen. A quote opens a scalar only where YAML lets a node
+        begin (start of a line, or after `:`,`-`,`,`,`[`,`{`,`?`), so the apostrophe in
+        `don't` does not start swallowing the rest of the template;
+      * a `<< … >>` template expression, skipped whole: it IS the read;
+      * a `#` glued to a non-space character (`path: ./apps/#x`) — YAML starts a comment
+        at the beginning of a line or after whitespace, nowhere else.
+
+    One limit, stated because it is real: a string that was already PARSED (the registry's
+    `spec.steps[*].resources` arrive as objects, and YAML stripped their `#` comments on
+    the way in) has lost its inner quotes, so a `#` inside a parsed value's text is read
+    as a comment here. Nothing in this repo's two templates is in that position — the
+    templates are block scalars, the parsed half carries no `#` at all — and the failure
+    mode is a MISSING read, which `row_schema` reports as "the template never reads it"
+    rather than as a pass.
+    """
+    out: list[str] = []
+    i, n = 0, len(text)
+    # A YAML node may begin at the start of a line and after a separator; a quote there
+    # opens a scalar, anywhere else it is an ordinary character.
+    node_start = True
+    while i < n:
+        c = text[i]
+        if c == "\n":
+            out.append(c)
+            i += 1
+            node_start = True
+            continue
+        if c in " \t\r":
+            out.append(c)
+            i += 1
+            continue  # the run of spaces keeps `node_start` as the separator left it
+        if c == "#" and (node_start or text[i - 1] in " \t"):
+            j = text.find("\n", i)
+            i = n if j < 0 else j  # the newline itself stays
+            continue
+        if text.startswith("<<", i):
+            j = text.find(">>", i + 2)
+            j = n if j < 0 else j + 2
+            out.append(text[i:j])
+            i = j
+            node_start = False
+            continue
+        if c in "\"'" and node_start:
+            j = i + 1
+            while j < n and text[j] != c:
+                j += 2 if (c == '"' and text[j] == "\\") else 1
+            j = min(j + 1, n)
+            out.append(text[i:j])
+            i = j
+            node_start = False
+            continue
+        out.append(c)
+        i += 1
+        node_start = c in ":-,[{?"
+    return "".join(out)
+
+
+def template_reads(doc: dict) -> dict[str, bool]:
+    """The row keys a ResourceSet's own template reads, and whether it defaults them.
+
+    `{field: has_default}` derived from the manifest itself: the render source is
+    `spec.steps[*].resources` / `resourcesTemplate` for the registry and `spec.resources`
+    for the pivot, but this walks every string under `spec` except the ROWS, so a
+    template moved between those keys keeps answering. `has_default` is the `dig` form
+    (`inputs | dig "timeout" "5m"`) — the one form that survives a missing key under the
+    operator's `missingkey=error`, which is what makes a field required or optional.
+    """
+    spec = {k: v for k, v in (doc.get("spec") or {}).items() if k not in ("inputs", "inputsFrom")}
+    reads: dict[str, bool] = {}
+    for text in _template_strings(spec):
+        text = strip_yaml_comments(text)
+        for match in INPUT_DIG_RE.finditer(text):
+            reads[match.group(1)] = True
+        for regex in (INPUT_DOT_RE, INPUT_INDEX_RE):
+            for match in regex.finditer(text):
+                reads.setdefault(match.group(1), False)
+    return reads
+
+
+def value_problems(schema: RowSchema, field: str, value) -> RowProblems:
+    """`(label, problem)` for one field's value — empty when it is well typed.
+
+    The type half of `ROW_FIELDS`: the validator a field declares is called in exactly one
+    place, so a field's type is stated once for both ResourceSets. A problem returns the
+    label too because two of them are not the row-interface label: an `edge` value is the
+    Gate Class vocabulary (label `edge`) and a `deps` entry is Flux's `dependsOn` shape
+    (label `deps`).
+
+    A field `ROW_FIELDS` does not describe — or one whose `kind` is not a validator — is
+    NOT this function's judgement: `row_schema` reports the declaration itself, once, and
+    declines to type-check a value against a type it cannot read. Returning [] here is
+    therefore "no type problem found", never "this field is fine".
+    """
+    entry = ROW_FIELDS.get(field)
+    if entry is None or not callable(entry.kind) or entry.kind not in ROW_VALIDATORS:
+        return []
+    return entry.kind(schema, field, value)
+
+
+def unknown_field_hint(field: str, schema: RowSchema) -> str:
+    """What to say about a key the roster does not permit: where it DOES belong, or a typo.
+
+    Three cases, and they are different mistakes: a field another ResourceSet declares
+    (the registry carrying the pivot's `timeout` — #331's second probe, where the honest
+    answer is "this field belongs to the other registration, and here the template owns
+    the constant"), a near-miss of a field this roster does declare (a typo), and a key
+    that names nothing anywhere.
+    """
+    elsewhere = [
+        other.label
+        for other in SCHEMAS
+        if other.where != schema.where and field in other.fields
+    ]
+    if elsewhere:
+        return (
+            f"{field!r} is a field of the {'/'.join(elsewhere)} rows, not of this "
+            f"registration — a field belongs to the template that renders it"
+        )
+    if field not in ROW_FIELDS:
+        near = difflib.get_close_matches(field, sorted(schema.fields), n=1)
+        if near:
+            return f"Did you mean {near[0]!r}?"
+    return f"Row fields: {', '.join(schema.fields)}"
+
+
+def row_schema(snap: Snapshot) -> list[Finding]:
+    """The row schemas, judged against the templates that render them (#331).
+
+    The declaration is judged BEFORE the rows, in both directions: a `ROW_FIELDS` entry
+    whose `kind` is not a validator, and a `SCHEMAS` entry naming a field `ROW_FIELDS`
+    does not describe, are findings about the schema itself. Both used to be a crash or a
+    silence — the two answers this module's contract forbids (a `KeyError` out of the
+    pre-push hook, and a field accepted without ever being type-checked, which reads as a
+    pass). A field the schema cannot describe is then DROPPED from every comparison below
+    rather than guessed at: the finding above it is the repair.
+    """
+    out: list[Finding] = []
+    # The vocabulary first: a `kind` this module cannot call disables the type check for
+    # that field in BOTH ResourceSets, so it is reported once, at the declaration.
+    for field in sorted(ROW_FIELDS):
+        undescribed = undescribed_kind(field)
+        if undescribed:
+            out.append(
+                _find(
+                    "schema",
+                    f"checks.ROW_FIELDS: {undescribed}. A field whose validator this module "
+                    f"cannot call is accepted on any row without being checked — silence, "
+                    f"which reads as a pass; point `kind` at a function in ROW_VALIDATORS",
+                )
+            )
+    for schema in SCHEMAS:
+        doc = snap.first_doc(snap.abs(schema.where))
+        inputs = (doc.get("spec") or {}).get("inputs") or []
+        reads = template_reads(doc)
+        declared = set(schema.fields)
+        rendered_by = f"{schema.where} {schema.template}"
+        for field in sorted(declared - set(ROW_FIELDS)):
+            out.append(
+                _find(
+                    schema.label,
+                    f"{rendered_by}: SCHEMAS declares {field!r}, which ROW_FIELDS does not "
+                    f"describe — nothing states that field's type, so a row carrying it is "
+                    f"accepted unchecked (and the description below would name a field it "
+                    f"cannot read). Add the ROW_FIELDS entry, or drop the field from this "
+                    f"roster",
+                )
+            )
+        declared &= set(ROW_FIELDS)
+        external = {f for f in declared if ROW_FIELDS[f].readers}
+
+        # -- the schema against the template it claims to describe -----------
+        for field in sorted(declared - set(reads) - external):
+            out.append(
+                _find(
+                    schema.label,
+                    f"{rendered_by}: the row schema declares {field!r}, which this template "
+                    f"never reads — a row carrying it renders exactly as if the field were "
+                    f"absent, the inert-field failure this schema exists to make red. Read it "
+                    f"here, or drop it from SCHEMAS and ROW_FIELDS together",
+                )
+            )
+        for field in sorted(set(reads) - declared):
+            why = (
+                "ROW_FIELDS does not describe it, so no row value is ever type-checked"
+                if field not in ROW_FIELDS
+                else "the schema does not list it, so no row may carry it"
+            )
+            out.append(
+                _find(
+                    schema.label,
+                    f"{rendered_by}: the template reads {field!r} but {why} — a field the "
+                    f"template reads IS the row interface; declare it or stop reading it",
+                )
+            )
+        for field in sorted(declared & set(reads) & external):
+            out.append(
+                _find(
+                    schema.label,
+                    f"{rendered_by}: {field!r} is declared read OUTSIDE the template "
+                    f"({', '.join(ROW_FIELDS[field].readers)}) and the template reads it too — "
+                    f"drop the citation or the template read, so the interface says one thing",
+                )
+            )
+        for field in sorted(declared):
+            for path in ROW_FIELDS[field].readers:
+                # A citation is a READ, not a path: the file must be tracked AND its text
+                # must mention the field. The second half is a substring, deliberately
+                # cheap — it is not a parser, and `edge` inside a comment would satisfy
+                # it — but it rules out the citation that points at the wrong file
+                # (`edge` citing variables.tf, which is present and says nothing about a
+                # Gate Class), which is the way a citation rots after the reader is
+                # renamed rather than deleted.
+                if path not in snap.tracked:
+                    out.append(
+                        _find(
+                            schema.label,
+                            f"{field!r} is declared read outside the template by {path}, which "
+                            f"this commit does not have — the reader moved, so the field's "
+                            f"citation (checks.ROW_FIELDS) is stale; update it rather than "
+                            f"widening this lint's scope",
+                        )
+                    )
+                    continue
+                if field not in snap.read_text(snap.abs(path)):
+                    out.append(
+                        _find(
+                            schema.label,
+                            f"{field!r} is declared read outside the template by {path}, which "
+                            f"no longer mentions {field!r} — the reader stopped reading the "
+                            f"field (or never did), so the citation (checks.ROW_FIELDS) is stale; "
+                            f"point it at the file that reads it, or drop the citation",
+                        )
+                    )
+
+        # -- the rows themselves ---------------------------------------------
+        for idx, row in enumerate(inputs, 1):
+            if not isinstance(row, dict) or not isinstance(row.get("name"), str):
+                out.append(
+                    _find(
+                        schema.label,
+                        f"{schema.where}: input row #{idx} is {row!r}, not a mapping with a "
+                        f"`name` — every row is a registration, and `name` is its key",
+                    )
+                )
+                continue
+            name = row["name"]
+            for field in sorted(set(row) - declared):
+                if field in RETIRED_FIELDS:
+                    label, text = RETIRED_FIELDS[field]
+                    out.append(_find(label, f"{schema.where}: row {name!r}: {text}"))
+                    continue
+                out.append(
+                    _find(
+                        schema.label,
+                        f"{schema.where}: row {name!r} carries {field!r}, which the template "
+                        f"that renders this registration ({rendered_by}) never reads — the "
+                        f"row renders exactly as if the field were absent, so a typo here "
+                        f"changes nothing on the cluster. "
+                        + unknown_field_hint(field, schema),
+                    )
+                )
+            for field in schema.fields:
+                if field not in row:
+                    continue
+                for label, problem in value_problems(schema, field, row[field]):
+                    out.append(_find(label, f"{schema.where}: row {name!r} {problem}"))
+            for field in sorted(f for f in declared if f in reads and not reads[f]):
+                if field not in row:
+                    out.append(
+                        _find(
+                            schema.label,
+                            f"{schema.where}: row {name!r} declares no {field!r} "
+                            f"({ROW_FIELDS[field].why}) — this template reads it with no "
+                            f"`dig` default, so the operator's `missingkey=error` render fails "
+                            f"on the row",
+                        )
+                    )
     return out
 
 
@@ -322,37 +1061,178 @@ def pivot(snap: Snapshot) -> list[Finding]:
     if len(names) != len(pr):
         out.append(_find("pivot", "duplicate infra-pivot row names"))
     for row in pr:
-        for dep in row.get("deps", []):
-            if dep["name"] not in names:
+        for dep in dep_names(row):
+            if dep not in names:
                 out.append(
                     _find(
                         "pivot",
-                        f"infra-pivot row {row['name']}: dep {dep['name']!r} is not an "
+                        f"infra-pivot row {row['name']}: dep {dep!r} is not an "
                         f"infra-pivot row",
                     )
                 )
-        if not row.get("source") and not snap.is_dir(row["path"]):
+        # A row with no `path` is check 1b's finding (the template reads it with no
+        # `dig` default); this check must not turn it into a KeyError on the way past.
+        path = row.get("path")
+        if not row.get("source") and isinstance(path, str) and not snap.is_dir(path):
             out.append(
                 _find(
                     "pivot",
-                    f"infra-pivot row {row['name']}: path {row['path']!r} does not exist "
+                    f"infra-pivot row {row['name']}: path {path!r} does not exist "
                     f"(external-source rows exempt)",
                 )
             )
 
     # every registry dep must resolve to an infra-pivot row or a registered app
-    known_targets = names | set(rows(snap))
-    for name in rows(snap):
-        for dep in rows(snap)[name].get("deps", []):
-            if dep["name"] not in known_targets:
+    known_targets = set(all_rows(snap))
+    for name, row in rows(snap).items():
+        for dep in dep_names(row):
+            if dep not in known_targets:
                 out.append(
                     _find(
                         "deps",
-                        f"registry row {name}: dep {dep['name']!r} is neither an "
+                        f"registry row {name}: dep {dep!r} is neither an "
                         f"infra-pivot row nor a registered app",
                     )
                 )
     return out
+
+
+# ------------------------------------- 4d. the registration graph (#332)
+# A row's `deps` is the ONLY thing that orders a deploy: the App Registry's `app`
+# step and the infra pivot's `resources` both render it into the Kustomization's
+# `spec.dependsOn`, so Flux applies the graph in that order and health-checks
+# between steps. `pivot()` above asserts every edge LANDS on a row — which a cycle
+# does perfectly — so the graph's SHAPE was checked nowhere.
+#
+# Probed on this tree: `moviepilot` added to `jellyfin`'s deps (so `jellyfin →
+# moviepilot` and `moviepilot → jellyfin`) left the gate green. Both edges resolve,
+# both templates render, kubeconform is content — and in-cluster two Kustomizations
+# wait for each other to become Ready, so neither deploys, forever, while
+# `flux get kustomizations` shows two rows that look merely slow.
+#
+# THE GRAPH IS THE MERGE, not two lists. An infra-pivot row may depend on another
+# infra row and a registry row on either, so a loop can run app → infra → app while
+# neither ResourceSet is cyclic on its own — and that is the shape hardest to see by
+# reading either file. Walking each list separately would report nothing on exactly
+# the case this check exists for.
+#
+# WHY THE PATH. "Cycle in the registration graph" over 53 rows sends a reader
+# hunting through both files; the finding names the loop instead (`a → b → a`), and the
+# message leads with it so a failing report is scannable. ONE finding per strongly
+# connected component rather than per simple cycle: a component can hold a
+# combinatorial number of the latter and every one of them is the same repair. The
+# component's alphabetically first row starts the path, so the same loop prints the
+# same line no matter which row the depth-first walk happened to reach first.
+#
+# LABEL: `deps`, the one already used for "this row's dep list is wrong" (`pivot()`
+# files a dep that resolves nowhere under it). Deliberately not `pivot` or `registry`:
+# the loop cannot be attributed to one ResourceSet — that is the whole point — and a
+# reader who sees [deps] knows to look at both rows' `deps` lists.
+#
+# A dep that resolves nowhere is a node with no outgoing edges, so it cannot close a
+# loop and cannot hide one either; `pivot()` reports that edge separately and this
+# check still walks through the name. A name registered by BOTH ResourceSets is ONE
+# node here, deliberately: both templates render `metadata.name: << inputs.name >>`
+# into flux-system, so Flux already sees one Kustomization with two owners.
+def registration_graph(snap: Snapshot) -> list[Finding]:
+    edges: dict[str, set[str]] = {}
+
+    def register(row: dict) -> None:
+        # The dep names come from `dep_names`, the ONE accessor every check that walks
+        # rows uses (#331): a `deps` entry that is not a `- name: <dep>` object is the
+        # row schema's finding, and it contributes no edge here rather than a
+        # traceback out of the pre-push gate. Written as one accessor and not a second
+        # parser, because a shape that reaches one walker differently from the other is
+        # how a cycle would go unnoticed — the check would go GREEN, not red.
+        edges.setdefault(row["name"], set()).update(dep_names(row))
+
+    # NOT `all_rows`, on purpose: a name registered by both ResourceSets is ONE node
+    # here whose edges are the UNION of both rows' deps (`setdefault`…`update` above),
+    # and a dep that resolves nowhere is still a node. `all_rows` would drop the
+    # pivot row's edges under the registry's — and a loop closed by exactly that dep
+    # would go unseen. The collision is a bug either way (see `all_rows`); this check
+    # is the one that must see the whole graph regardless.
+    for row in rows(snap).values():
+        register(row)
+    for row in pivot_rows(snap):
+        register(row)
+
+    out: list[Finding] = []
+    for component in strongly_connected(edges):
+        start = min(component)
+        # A one-row component is a loop only when it depends on itself.
+        if len(component) == 1 and start not in edges.get(start, ()):
+            continue
+        out.append(
+            _find(
+                "deps",
+                f"cycle: {' → '.join(shortest_loop(edges, component, start))} — each row on "
+                f"the path renders its deps into spec.dependsOn, so every Kustomization on it "
+                f"waits for the next to become Ready and none of them ever applies (#332)",
+            )
+        )
+    return out
+
+
+def strongly_connected(edges: dict[str, set[str]]) -> list[list[str]]:
+    """Tarjan's components, each a sorted list, components in a stable order.
+
+    Components are the unit the finding reports: every row in one is on a loop with
+    every other, so it is one repair, and the alternative (enumerate the simple
+    cycles) grows combinatorially with the size of the component.
+    """
+    index: dict[str, int] = {}
+    low: dict[str, int] = {}
+    on_stack: set[str] = set()
+    stack: list[str] = []
+    found: list[list[str]] = []
+    counter = 0
+
+    def visit(node: str) -> None:
+        nonlocal counter
+        index[node] = low[node] = counter
+        counter += 1
+        stack.append(node)
+        on_stack.add(node)
+        for nxt in sorted(edges.get(node, ())):
+            if nxt not in index:
+                visit(nxt)
+                low[node] = min(low[node], low[nxt])
+            elif nxt in on_stack:
+                low[node] = min(low[node], index[nxt])
+        if low[node] == index[node]:
+            component: list[str] = []
+            while True:
+                member = stack.pop()
+                on_stack.discard(member)
+                component.append(member)
+                if member == node:
+                    break
+            found.append(sorted(component))
+
+    for node in sorted(edges):
+        if node not in index:
+            visit(node)
+    return sorted(found)
+
+
+def shortest_loop(edges: dict[str, set[str]], component: list[str], start: str) -> list[str]:
+    """The shortest `start → … → start` path staying inside one component.
+
+    Breadth-first, so the path a reader is shown is the shortest statement of the
+    loop rather than a detour the depth-first walk happened to take.
+    """
+    queue: list[list[str]] = [[start]]
+    seen = {start}
+    while queue:
+        path = queue.pop(0)
+        for nxt in sorted(edges.get(path[-1], ())):
+            if nxt == start:
+                return path + [start]
+            if nxt in component and nxt not in seen:
+                seen.add(nxt)
+                queue.append(path + [nxt])
+    return [start, start]
 
 
 # ------------------------------------------- 5-9. per-app kustomization rules
@@ -476,11 +1356,16 @@ def app_rules(snap: Snapshot) -> list[Finding]:
 # ------------------------------------------------------- 4b. Gate Classes
 # ADR-0020. Two gates: Cloudflare Access (Edge Gate, owned by Terraform) and
 # Authelia's entrypoint forward-auth. Which of them applies is per app, and that is
-# the `edge:` field on the App Registry row — CONTEXT.md "Gate Class".
+# the `edge:` field on the row — CONTEXT.md "Gate Class". BOTH ResourceSets' rows can
+# carry it (check 1b's schema says so); this check judges the App Registry's, because
+# Authelia's `access_control` is a table of NAMES and an app name is a route.
 #
-# The Authelia side is checkable HERE; the Cloudflare side is not. Terraform derives
-# its bypass applications from the same rows, so the rows stay the one input, and
-# this check is what keeps the hand-written bypass list honest against them.
+# The Authelia half of the field is checked HERE: Terraform derives the Access
+# applications from the same rows, so the rows stay the one input, and this check is
+# what keeps the hand-written bypass list honest against them. The Cloudflare half is
+# check 18 (`cloudflare_sets`), which reads `terraform/cloudflare/` and compares the
+# two sets it derives with the same rows and routes — two surfaces of one field, not
+# two opinions about it.
 def gate_classes(snap: Snapshot) -> list[Finding]:
     out: list[Finding] = []
     reg = rows(snap)
@@ -575,8 +1460,8 @@ def gate_classes(snap: Snapshot) -> list[Finding]:
     derived = set(NON_APP_BYPASS)
     # Everything except `gated` bypasses forward-auth — `sso` because the app runs its
     # own OIDC login, `native`/`machine` because the client cannot answer a browser
-    # gate at all. (The Cloudflare side is narrower: only native/machine get an Access
-    # bypass application, which is Terraform's derivation, not checkable here.)
+    # gate at all. (The Cloudflare side is narrower — native/machine are the zone WAF's
+    # skip, gated/sso the Access applications — and it is check 18's comparison.)
     for name, row in reg.items():
         if row.get("edge") in {"sso", "native", "machine"}:
             derived.update(hosts.get(name, set()))
@@ -2115,6 +3000,58 @@ def hcl_variable_body(text: str, name: str) -> str | None:
     return "" if end < 0 else text[m.end() : end]
 
 
+def quoted_variable_default(
+    text: str,
+    name: str,
+    *,
+    label: str,
+    where: str,
+    cannot: str,
+    empty: str,
+    absent: str = "",
+) -> tuple[str | None, list[Finding]]:
+    """The unquoted value of `variable "<name>"`'s `default`, or None with the findings.
+
+    The reader checks 17 (`cluster_name`) and 18 (`zone_name`) each used to carry
+    verbatim: the same four cases, the same judgement on each, 35 lines apart. Two
+    copies of one reader drift — one nested the empty case inside the quoted case,
+    the other made it an `elif` — and the next case added to one would not reach
+    the other. Stated once here:
+
+        absent block       `absent` when given, else `cannot` — a check may name the
+                           thing the block carried rather than what it computed from
+                           it (check 18 names the `${var.zone_name}` every exception
+                           entry is written with)
+        unbalanced braces  `cannot` — a half-read block is no block
+        default not a      the same clause, with the value as written
+        quoted string
+        empty default      `empty` says what an empty value would do to the check's
+                           output (check 17: hostnames with a bare `-` glued on;
+                           check 18: every hostname a bare `.` suffix)
+
+    `label` and `where` are the finding's label and the file the message names, so
+    each check keeps reporting under its own label (`egress`, `edge`) and in its own
+    words. A caller that gets a value gets NO findings; one that gets None gets
+    exactly one, and declines to compute anything further — which both already did.
+    """
+    body = hcl_variable_body(text, name)
+    if body is None:
+        return None, [_find(label, f"{where}: no `variable \"{name}\"` block — {absent or cannot}")]
+    if body == "":
+        return None, [
+            _find(label, f"{where}: `variable \"{name}\"` braces do not balance — {cannot}")
+        ]
+    default = (hcl_attrs(body) or {}).get("default")
+    quoted = isinstance(default, str) and len(default) >= 2 and default.startswith('"') and default.endswith('"')
+    if not quoted:
+        return None, [
+            _find(label, f"{where}: {name}'s default is {default!r}, not a quoted string — {cannot}")
+        ]
+    if not default[1:-1]:
+        return None, [_find(label, f"{where}: {name}'s default is empty — {empty}")]
+    return default[1:-1], []
+
+
 HCL_ATTR_RE = re.compile(r"([A-Za-z_]\w*)\s*=\s*")
 
 
@@ -2159,6 +3096,86 @@ def hcl_attrs(body: str) -> dict[str, str] | None:
 HCL_MAP_ROW_RE = re.compile(r'(?:"([^"]*)"|([A-Za-z_][-\w]*))\s*=\s*\{')
 
 
+def hcl_value_end(text: str, start: int) -> int:
+    """Index where the HCL expression beginning at `start` ends, or -1.
+
+    The SAME reader as `hcl_attrs`, one level deeper. `hcl_attrs` refuses a
+    value that is not a quoted string or a bare literal ON PURPOSE (a nested
+    object is mis-captured and rejected as residue, which is how check 17 turns
+    shape drift into a finding instead of a guess), while a Terraform `locals`
+    block is nothing BUT multi-line expressions — `{ for r in ... }`,
+    `toset(flatten([ ... ]))`. So the value scan is its own function: quoted
+    strings are skipped whole, `{`/`[`/`(` open a bracket only a matching
+    closer ends, and at depth 0 a newline ends a bare value. A closer met at
+    depth 0 is handed back to the caller as the end of the value, which is how a
+    brace the reader did not open turns into residue and therefore into a
+    finding — the flat reader's behaviour, preserved.
+
+    Comments must already be stripped (`hcl_without_comments`), which is what
+    makes a bare `#`-free scan possible.
+    """
+    depth = 0
+    i, n = start, len(text)
+    while i < n:
+        c = text[i]
+        if c == '"':
+            i += 1
+            while i < n and text[i] != '"':
+                i += 2 if text[i] == "\\" else 1
+            i += 1
+            continue
+        if c in "{[(":
+            depth += 1
+        elif c in "}])":
+            if depth == 0:
+                return i
+            depth -= 1
+        elif depth == 0 and c == "\n":
+            return i
+        i += 1
+    return -1
+
+
+def hcl_locals_body(text: str) -> str | None:
+    """Body of the file's top-level `locals { ... }` block, or None.
+
+    `locals` is a block TYPE, not a named one, so `hcl_variable_body`'s pattern
+    does not reach it. "" from an unbalanced block, exactly like that reader —
+    the caller fails loud with different words for absent and unreadable.
+    """
+    m = re.search(r"(?m)^[ \t]*locals[ \t]*\{", text)
+    if not m:
+        return None
+    end = hcl_block_end(text, m.end() - 1)
+    return "" if end < 0 else text[m.end() : end]
+
+
+def hcl_locals_attrs(body: str) -> dict[str, str] | None:
+    """`attr = expression` pairs of a `locals` body, values kept RAW.
+
+    Same contract as `hcl_attrs` — None on residue this reader cannot attribute,
+    so the caller reports shape drift rather than comparing against a phantom
+    empty set — with the value scan above in place of the flat one. Check 17
+    keeps the flat reader because its rows ARE flat, and a nested object there
+    must stay a finding.
+    """
+    attrs: dict[str, str] = {}
+    pos = 0
+    while True:
+        while pos < len(body) and body[pos] in " \t\r\n,":
+            pos += 1
+        if pos >= len(body):
+            return attrs
+        m = HCL_ATTR_RE.match(body, pos)
+        if not m:
+            return None
+        end = hcl_value_end(body, m.end())
+        if end < 0:
+            return None
+        attrs[m.group(1)] = body[m.end() : end].strip()
+        pos = end
+
+
 def egress(snap: Snapshot) -> list[Finding]:
     out: list[Finding] = []
     tf_text = hcl_without_comments(snap.read_text(snap.abs(TF_VARIABLES)))
@@ -2166,45 +3183,16 @@ def egress(snap: Snapshot) -> list[Finding]:
     # The hostname prefix (see the normalization note above): cluster_name's own
     # default, so renaming the cluster fails HERE with a named finding rather than
     # making every policy look like an orphan.
-    cluster_body = hcl_variable_body(tf_text, "cluster_name")
-    cluster_prefix = None
-    if cluster_body is None:
-        out.append(
-            _find(
-                "egress",
-                f"{TF_VARIABLES}: no `variable \"cluster_name\"` block — check 17 cannot turn "
-                f"node keys into hostnames",
-            )
-        )
-    elif cluster_body == "":
-        out.append(
-            _find(
-                "egress",
-                f"{TF_VARIABLES}: `variable \"cluster_name\"` braces do not balance — check 17 "
-                f"cannot turn node keys into hostnames",
-            )
-        )
-    else:
-        cdef = (hcl_attrs(cluster_body) or {}).get("default")
-        if not (isinstance(cdef, str) and len(cdef) >= 2 and cdef.startswith('"') and cdef.endswith('"')):
-            out.append(
-                _find(
-                    "egress",
-                    f"{TF_VARIABLES}: cluster_name's default is {cdef!r}, not a quoted string — "
-                    f"check 17 cannot turn node keys into hostnames",
-                )
-            )
-        else:
-            cluster_prefix = cdef[1:-1]
-            if not cluster_prefix:
-                out.append(
-                    _find(
-                        "egress",
-                        f"{TF_VARIABLES}: cluster_name's default is empty — node hostnames would "
-                        f"be keys with a bare `-` glued on, which no Node answers to",
-                    )
-                )
-                cluster_prefix = None
+    cluster_prefix, problems = quoted_variable_default(
+        tf_text,
+        "cluster_name",
+        label="egress",
+        where=TF_VARIABLES,
+        cannot="check 17 cannot turn node keys into hostnames",
+        empty="node hostnames would be keys with a bare `-` glued on, which no Node "
+        "answers to",
+    )
+    out.extend(problems)
 
     # The node table: `"cp-0" = { vmid = ..., egress_ip = "..." }` rows. Consumed
     # left-to-right with balanced braces, so a nested object inside one row is that
@@ -2487,6 +3475,1127 @@ def egress(snap: Snapshot) -> list[Finding]:
     return out
 
 
+# ---------- 18. Gate Classes, the Cloudflare side (#333): sets <-> rows/routes
+# ADR-0020 (as amended 2026-10-30). The Gate Class decides TWO Cloudflare
+# surfaces, and both are DERIVED from this repo's rows and routes:
+#   gated_hosts       the Access applications            (access.tf)   gated | sso
+#   bypass_host_list  the zone WAF's challenge skip      (waf.tf)      native | machine
+# Two derivations, opposite polarity on purpose: `sso` still authenticates at
+# the edge, `native`/`machine` cannot answer a browser gate at all.
+#
+# The Authelia half of the same field is compared to the rows on every run
+# (check 4b). This one was not — and the probed failure (#333) is exactly that
+# silence: the pivot's `flux-webhook` row carries `edge: machine`, which is what
+# keeps GitHub's webhook POST out of the zone's geo challenge. Change it to
+# `edge: machin` and the gate stayed GREEN. The row then classifies nothing,
+# Terraform's native/machine filter stops matching it, `gated_hosts` is the
+# COMPLEMENT of that filter so the name MOVES into the Access applications, and
+# the next `terraform apply` both hides the receiver behind a browser login and
+# puts the geo challenge back in front of a client that cannot answer either.
+# It reads as an outage, not as a config error.
+#
+# WHAT THIS CHECK NO LONGER SAYS, and why. #333 was written before #331's row
+# schema landed, so it validated the pivot's `edge:` itself — a second finding for a
+# typo check 1b already reports, in both ResourceSets, from one `value_problems`
+# entry. That duplication is gone: the vocabulary judgement (and the Cloudflare
+# consequence sentence that belongs with it) is check 1b's, stated once where the
+# type of the field is stated. What is left here is what only this check can do —
+# comparing the two sets Terraform DERIVES with the rows and routes — and a row
+# whose class is out of the four is simply one this derivation declines to place.
+#
+# THE DECISION: this check READS the Terraform root; it does not execute it.
+# `terraform plan`/`validate` would be the real answer and cannot be this one —
+# the root needs `CLOUDFLARE_API_TOKEN` (terraform/cloudflare/secrets.sops.yaml,
+# decrypted only by `mise run tf-cloudflare-apply`), a state lock in R2 and a
+# network. This assertion has to fail in a pre-push hook on a laptop, offline,
+# in the same ~minute as every other check, so it parses the two files that
+# carry the derivation (`locals.tf`, `variables.tf`) and models what they
+# compute. What that costs is stated where it is paid: the reading half is
+# check 17's HCL reader, extended upward because a `locals` block is not a flat
+# map of scalars (`hcl_locals_body`/`hcl_locals_attrs`/`hcl_value_end` are the
+# same scan, one level deeper), and the reconstruction ASSERTS the inputs the
+# HCL reads (TF_DERIVATION) instead of trusting them — a root that stops reading
+# the rows, or the routes, is a finding rather than a comparison against a
+# derivation that no longer exists.
+#
+# WHAT IS COMPARED, and what each direction means:
+#   * per hostname, what Terraform would enforce (`gated`? `skip`?) against what
+#     the rows say should be enforced. Both directions of both surfaces:
+#       gated forward   an Access application in front of a name no row
+#                       classifies gated/sso — a browser gate on a name that
+#                       never asked for one;
+#       gated reverse   a `gated`/`sso` name left EDGE-OPEN, which is the
+#                       polarity ADR-0020 inverted, back;
+#       skip forward    a WAF exemption no native/machine row accounts for —
+#                       the retired hand-kept allowlist's disease;
+#       skip reverse    the challenge left on a native/machine name, which IS
+#                       the 2026-10-30 outage (measured: every GitHub delivery
+#                       `403` with `Cf-Mitigated: challenge`).
+#   * the two hand-written exception sets are INPUTS, not drift (CONTEXT.md
+#     "Gate Class"): `router-ssh` is a non-HTTP tunnel origin, `geodata` an R2
+#     custom domain, and no derivation can reach either. So a name added there
+#     with no route is legitimate and this check says nothing about it. What is
+#     NOT legitimate: a name that contradicts a row the repo already classifies
+#     (`spine` is `sso`, so exempting it from the WAF is a second opinion), a
+#     name outside the zone (a typo that exempts nothing), a wildcard (that is
+#     the retired wildcard gate), and a hostname typed straight into a DERIVED
+#     set — `gated_hosts`/`bypass_host_list` are composed of references, so a
+#     literal there is the per-name allowlist coming back.
+#
+# LABEL `edge`, not a new one: the Gate Class is what all of this is about, and
+# `[edge]` is already the label a reader branches on for it (check 4b, the
+# SecurityPolicy, the Edge ParentRef). The hostname is what the message leads
+# with, because a set comparison is about names.
+TF_CLOUDFLARE = "terraform/cloudflare"
+TF_CLOUDFLARE_LOCALS = f"{TF_CLOUDFLARE}/locals.tf"
+TF_CLOUDFLARE_VARIABLES = f"{TF_CLOUDFLARE}/variables.tf"
+
+# The two hand-written exception sets, each paired with the ONE Cloudflare
+# surface it feeds (locals.tf). Legitimate because a non-HTTP tunnel origin and
+# an R2 custom domain have no HTTPRoute, hence no App Registry row, hence no
+# derivation that could reach them.
+TF_EXTRA_SETS = {
+    "extra_gated_hosts": "the Access applications in access.tf",
+    "extra_bypass_hosts": "the zone WAF skip rule in waf.tf",
+}
+
+# Names Terraform ENFORCES, all of them derived. A hostname literal in one of
+# these expressions is a hand-written member of a derived set.
+TF_DERIVED_SETS = {
+    "bypass_hosts": "the route-derived half of the WAF skip",
+    "bypass_host_list": "the zone WAF skip rule in waf.tf",
+    "gated_hosts": "the Access applications in access.tf",
+}
+
+# The attributes the reconstruction models, each with the tokens that prove it
+# still reads the same input. A check that models a derivation must assert the
+# derivation is the one it models: change `app_hosts` to a different glob, or
+# stop merging the pivot's rows into `gate_class`, and the comparison below
+# would be describing a root that no longer exists — silently, in the direction
+# that reads as a pass.
+TF_DERIVATION = {
+    "app_rows": ("clusters/home/app-registry.yaml",),
+    "infra_rows": ("clusters/home/infra-pivot.yaml",),
+    "app_hosts": ('fileset("${local.repo}/apps"', "*/httproute.yaml"),
+    "infra_hosts": ('fileset("${local.repo}/infrastructure"', "*/httproute.yaml"),
+    "gate_class": ("local.app_rows", "local.infra_rows", "row.edge"),
+    "all_route_hosts": ("local.app_hosts", "local.infra_hosts"),
+    "bypass_hosts": ("local.all_route_hosts", "local.gate_class"),
+    "bypass_host_list": ("local.bypass_hosts", "local.extra_bypass_hosts"),
+    "gated_hosts": ("local.all_route_hosts", "local.gate_class", "local.extra_gated_hosts"),
+}
+
+HCL_INTERPOLATION_RE = re.compile(r"\$\{([^{}]*)\}")
+HCL_STRING_RE = re.compile(r'"((?:[^"\\]|\\.)*)"')
+HCL_LOCAL_REF_RE = re.compile(r"\blocal\.([A-Za-z_]\w*)")
+HCL_CONTAINS_LIST_RE = re.compile(r"contains\(\s*\[([^\]]*)\]")
+HCL_NEGATED_CONTAINS_RE = re.compile(r"!\s*contains\(")
+
+
+def hcl_string_literals(expr: str) -> list[str]:
+    """Every quoted string in an HCL expression, escapes left as written.
+
+    Values in a `locals` block are interpolated inside quotes
+    (`"router-ssh.${var.zone_name}"`), so a literal is the unit the hostname
+    sets are built from. ONLY the literals: nothing here evaluates an expression,
+    so a construct this reader cannot see through (`toset(var.somewhere_else)`)
+    yields none — which is why every caller that builds a SET from these pairs
+    the read with `_cf_exception_shape` (the exception sets) or refuses the
+    expression (`_cf_composition`, the derived sets): a literal-less expression
+    read on its own is an empty set, and an empty set is the one answer that
+    reads as a pass.
+    """
+    return HCL_STRING_RE.findall(expr)
+
+
+# What an exception-set expression may be built from, as tokens OUTSIDE its string
+# literals: `toset([...])` around a comma-separated list of literals, and nothing
+# else. This is the ONE shape `locals.tf` writes both exception sets in, and the
+# comparison reads members ONLY out of it — a `var.`/`local.` reference, another
+# function or a bare identifier is a piece whose members this reader cannot see,
+# and `_cf_exception_shape` names it rather than letting the literals beside it
+# stand in for the set.
+EXCEPTION_LIST_RE = re.compile(r"^toset\(\s*\[\s*\]\s*\)$|^(?:toset\(\s*)?\[\s*(?:\"(?:[^\"\\]|\\.)*\"\s*,?\s*)+\](?:\s*\)?$)")
+HCL_OUTSIDE_STRINGS_RE = re.compile(r'"(?:[^"\\]|\\.)*"|([^\"]+)')
+
+
+def _cf_exception_shape(expr: str, name: str) -> str | None:
+    """Why `expr` is not an exception set this check can read in full, or None.
+
+    An exception set (`extra_gated_hosts`, `extra_bypass_hosts`) is the ONE place
+    a hostname is legitimately hand-written, so it is written as a literal list and
+    read as one. Anything else in the expression — `toset(var.tunnel_exceptions)`,
+    `setunion(toset([...]), var.more)` — has members this reader cannot see: the
+    variable's default lives in `variables.tf` and is never compared against a
+    row, and a `local.` is a derivation. Reproduced on the real tree (the #333
+    review): `extra_bypass_hosts = toset(var.tunnel_exceptions)` with a default
+    naming an `sso` row's hostname left the gate GREEN while that row's WAF skip
+    was written by hand — the "second opinion about a row" finding, missed.
+
+    Read CLOSED: the expression must be nothing but `toset(["…", …])`, and every
+    token outside the literals must be one of `toset`, `[`, `]`, `,`. What is
+    returned is the finding text, naming the first piece that is none of those —
+    the repair is either to inline the names or to teach the check the new shape,
+    and a reader needs to know WHICH piece to start from. `None` means the whole
+    expression is the modelled shape (an empty list included: that is a real,
+    readable, empty set).
+    """
+    stripped = expr.strip()
+    if EXCEPTION_LIST_RE.match(stripped):
+        return None
+    outside = "".join(
+        m.group(1) or "" for m in HCL_OUTSIDE_STRINGS_RE.finditer(stripped)
+    )
+    residue = sorted(
+        {
+            token
+            for token in re.split(r"[\s,\[\]()]+", outside)
+            if token and token != "toset"
+        }
+    )
+    named = ", ".join(repr(t) for t in residue) if residue else repr(stripped[:40])
+    return (
+        f"{TF_CLOUDFLARE_LOCALS}: `{name}` — this shape is not modelled: check 18 reads an "
+        f"exception set as `toset([\"<name>.${{var.zone_name}}\", …])` and nothing "
+        f"else, and this expression also has {named}, whose members it cannot see "
+        f"(a variable default is never compared against a row, a `local.` is a "
+        f"derivation). The set is NOT compared, on purpose: reading the literals "
+        f"beside it as if they were the whole set is how a hand-written exemption of "
+        f"a row's own hostname went green (#333 review). Inline the names, or teach "
+        f"check 18 the new shape"
+    )
+
+
+def zone_expand(literal: str, zone: str) -> str | None:
+    """One HCL literal with `${var.zone_name}` spliced in, or None.
+
+    Every exception-set entry is written with the zone interpolated, so the
+    comparison needs the zone's VALUE — read from `variables.tf`'s own default,
+    the same way check 17 reads `cluster_name` rather than assuming it. Any
+    other interpolation (`${var.other}`) is unresolvable here and answered with
+    None: the alternative is a set that silently omits the name.
+    """
+    text = HCL_INTERPOLATION_RE.sub(
+        lambda m: zone if m.group(1).strip() == "var.zone_name" else m.group(0), literal
+    )
+    return None if "${" in text else text
+
+
+def is_zone_hostname(name: str, zone: str) -> bool:
+    """True when `name` is the zone itself or a name inside it."""
+    return name == zone or name.endswith("." + zone)
+
+
+# A tiny HCL EXPRESSION reader for the `locals` block, and the composition it models.
+#
+# WHY A PARSER RATHER THAN MORE REGEXES. `TF_DERIVATION` asserted that references still
+# APPEAR in an attribute's text, which is a provenance check and not a semantics one:
+# `setunion(…, local.extra_gated_hosts)` → `setsubtract(…, local.extra_gated_hosts)` keeps
+# every token and inverts the surface (`router-ssh` drops out of the Access applications);
+# `setunion` → `setintersection` on `bypass_host_list` turns the WAF skip into the
+# intersection of a route-derived set with a non-route exception set — the empty set — so
+# every native/machine name is challenged, the 2026-10-30 outage reached by editing an
+# operator instead of a filter. Both reproduced on the real `locals.tf` with the gate
+# GREEN (#333 review, A8). A regex over the text cannot tell those apart from the real
+# shape; a reader that turns the expression into structure can, and the model below
+# RECOGNISES only the structures the file uses — `setunion`, `toset`, `flatten`, `sort`,
+# `tolist`, one `for … if` comprehension filtered on `contains([...], lookup(...))`, and
+# `local.`/`var.` references — and answers "this shape is not modelled" for everything
+# else. That is the proportion the review asked for: a handful of shapes, refused loudly.
+#
+# The parse is intentionally shallow and total: it never raises on well-formed HCL it
+# does not understand, it produces a node the recogniser then declines to match. The
+# ONE thing it refuses is text it cannot tokenise at all (an unclosed string, a stray
+# bracket), which the recogniser treats as unmodelled too.
+
+
+
+class HclNode:
+    """A parsed HCL expression: a call, a list, a comprehension, a reference, a literal."""
+
+    __slots__ = ("kind", "name", "args", "items", "body", "text")
+
+    def __init__(self, kind: str, name: str = "", args=(), items=(), body=None, text: str = ""):
+        self.kind = kind  # call | list | comp | ref | string | other
+        self.name = name  # the callee for a call, the dotted path for a ref
+        self.args = tuple(args)  # a call's arguments
+        self.items = tuple(items)  # a list's elements
+        self.body = body  # a comprehension's (key, value, iter, value_expr, cond) tuple
+        self.text = text
+
+    def __repr__(self) -> str:  # pragma: no cover - debugging aid
+        if self.kind == "call":
+            return f"{self.name}({', '.join(map(repr, self.args))})"
+        if self.kind == "list":
+            return f"[{', '.join(map(repr, self.items))}]"
+        if self.kind == "comp":
+            return f"[for {self.body[0]}, {self.body[1]} in {self.body[2]!r}: {self.body[3]!r} if {self.body[4]!r}]"
+        return f"{self.kind}:{self.name or self.text}"
+
+
+_TOKEN_RE = re.compile(
+    r'\s*(?:'
+    r'("(?:[^"\\]|\\.)*")'  # 1 string
+    r'|([A-Za-z_][\w.]*)'  # 2 identifier / dotted reference
+    r'|(!=|==|=>|[!()\[\],:{}])'  # 3 punctuation
+    r')'
+)
+
+
+def hcl_parse(expr: str):
+    """Parse one HCL expression into an `HclNode`, or None when it cannot be tokenised."""
+    tokens: list[tuple[str, str]] = []
+    pos = 0
+    while pos < len(expr):
+        m = _TOKEN_RE.match(expr, pos)
+        if not m or m.end() == pos:
+            if expr[pos:].strip() == "":
+                break
+            return None
+        if m.group(1):
+            tokens.append(("str", m.group(1)))
+        elif m.group(2):
+            tokens.append(("id", m.group(2)))
+        else:
+            tokens.append(("p", m.group(3)))
+        pos = m.end()
+
+    idx = 0
+
+    def peek():
+        return tokens[idx] if idx < len(tokens) else (None, None)
+
+    def take(kind=None, value=None):
+        nonlocal idx
+        k, v = peek()
+        if k is None or (kind and k != kind) or (value and v != value):
+            return None
+        idx += 1
+        return v
+
+    def parse_expr() -> HclNode | None:
+        nonlocal idx
+        if take("p", "!"):
+            inner = parse_expr()
+            return HclNode("call", "!", (inner,) if inner else (), text="!") if inner else None
+        k, v = peek()
+        if k == "str":
+            idx += 1
+            return HclNode("string", text=v)
+        if k == "p" and v == "[":
+            return parse_list_or_comp()
+        if k == "p" and v == "(":
+            idx += 1
+            inner = parse_expr()
+            return inner if take("p", ")") else None
+        if k == "id":
+            idx += 1
+            if peek() == ("p", "("):
+                idx += 1
+                args = []
+                if peek() == ("p", ")"):
+                    idx += 1
+                    return HclNode("call", v, args, text=v)
+                while True:
+                    a = parse_expr()
+                    if a is None:
+                        return None
+                    args.append(a)
+                    if take("p", ","):
+                        if peek() == ("p", ")"):  # trailing comma
+                            idx += 1
+                            return HclNode("call", v, args, text=v)
+                        continue
+                    return HclNode("call", v, args, text=v) if take("p", ")") else None
+            return HclNode("ref", v, text=v)
+        return None
+
+    def parse_list_or_comp() -> HclNode | None:
+        nonlocal idx
+        idx += 1  # the `[`
+        # `[for k, v in X : EXPR]` / `[for k, v in X : EXPR if COND]`
+        if peek() == ("id", "for"):
+            idx += 1
+            names = []
+            while True:
+                n = take("id")
+                if n is None:
+                    return None
+                names.append(n)
+                if take("p", ","):
+                    continue
+                break
+            if take("id") != "in":
+                return None
+            iterated = parse_expr()
+            if iterated is None or not take("p", ":"):
+                return None
+            value = parse_expr()
+            if value is None:
+                return None
+            cond = None
+            if peek() == ("id", "if"):
+                idx += 1
+                cond = parse_expr()
+                if cond is None:
+                    return None
+            if not take("p", "]"):
+                return None
+            key = names[0] if len(names) == 2 else ""
+            val = names[-1]
+            return HclNode("comp", body=(key, val, iterated, value, cond))
+        items = []
+        if take("p", "]"):
+            return HclNode("list", items=items)
+        while True:
+            it = parse_expr()
+            if it is None:
+                return None
+            items.append(it)
+            if take("p", ","):
+                if take("p", "]"):  # trailing comma
+                    return HclNode("list", items=items)
+                continue
+            return HclNode("list", items=items) if take("p", "]") else None
+
+    node = parse_expr()
+    if node is None or idx != len(tokens):
+        return None
+    return node
+
+
+# ------------------------------------------------------- the composition model
+# The three attributes Terraform ENFORCES (TF_DERIVED_SETS), each with the structure this
+# check recognises. Written as a predicate over the parsed node so the shape is stated once
+# and the finding can say precisely which piece did not match.
+#
+#   bypass_hosts       toset(flatten([for owner, hosts in local.all_route_hosts : hosts
+#                                    if contains([C…], lookup(local.gate_class, owner, ""))]))
+#                      — the routes whose owner's class is in C, as a flat set. The filter
+#                      KEEPS C.
+#   gated_hosts        setunion(toset(flatten([for owner, hosts in local.all_route_hosts : hosts
+#                                    if !contains([C…], lookup(local.gate_class, owner, ""))])),
+#                            local.extra_gated_hosts)
+#                      — the routes whose owner's class is NOT in C, UNION the hand-written
+#                      exceptions. The filter EXCLUDES C: the complement.
+#   bypass_host_list   sort(tolist(setunion(local.bypass_hosts, local.extra_bypass_hosts)))
+#                      — the route-derived skip set UNION its exceptions, ordered for waf.tf.
+#
+# `local.all_route_hosts`, `local.gate_class` and `local.extra_*` are themselves derived
+# (TF_DERIVATION asserts their inputs), so the model stops at the reference: it checks
+# THAT the composition reads them, not what they compute — one level, because that is
+# the level an operator swap lives at.
+
+def _is_call(node, name: str, arity: int | None = None) -> bool:
+    return (
+        node is not None
+        and node.kind == "call"
+        and node.name == name
+        and (arity is None or len(node.args) == arity)
+    )
+
+
+def _is_ref(node, name: str) -> bool:
+    return node is not None and node.kind == "ref" and node.name == name
+
+
+def _class_filter(node, negated: bool):
+    """Match `contains([c…], lookup(local.gate_class, <var>, ""))`, under `!` or not.
+
+    Returns (matched, classes_read). The class LIST is read, not judged: which classes
+    a surface keeps is the comparison's question, answered per host against the rows
+    (a filter narrowed to `["native"]` reports the `machine` names it challenges, which
+    says more than a refusal would). What is judged HERE is the lookup: a filter that
+    does not place a route under its owner's ROW (`lookup(local.gate_class, owner, "")`)
+    is not the class filter at all.
+    """
+    if negated:
+        if not (_is_call(node, "!") and len(node.args) == 1):
+            return False, ()
+        node = node.args[0]
+    elif _is_call(node, "!"):
+        return False, ()
+    if not _is_call(node, "contains", 2):
+        return False, ()
+    lst, lookup = node.args
+    if lst.kind != "list" or not _is_call(lookup, "lookup", 3):
+        return False, ()
+    if not (_is_ref(lookup.args[0], "local.gate_class") and lookup.args[1].kind == "ref"):
+        return False, ()
+    if not (lookup.args[2].kind == "string" and lookup.args[2].text == '""'):
+        return False, ()
+    if any(it.kind != "string" for it in lst.items):
+        return False, ()
+    return True, tuple(it.text[1:-1] for it in lst.items)
+
+
+def _route_comprehension(node, negated: bool | None = None):
+    """Match `toset(flatten([for owner, hosts in local.all_route_hosts : hosts if FILTER]))`.
+
+    The comprehension's key may be named anything; its VALUE must be the ranged value
+    (`hosts`) and the thing ranged must be `local.all_route_hosts`, because that is the
+    map keyed by route OWNER — the one place a hostname is placed under a row. The
+    filter is the class filter (`_class_filter`); `negated` pins which polarity when
+    given, and None accepts either and reports the one found. Returns
+    `(matched, classes_read, negated_read)`.
+    """
+    if not (_is_call(node, "toset", 1) and _is_call(node.args[0], "flatten", 1)):
+        return False, (), False
+    comp = node.args[0].args[0]
+    if comp is None or comp.kind != "comp":
+        return False, (), False
+    key, val, iterated, value, cond = comp.body
+    if not (_is_ref(iterated, "local.all_route_hosts") and _is_ref(value, val) and key):
+        return False, (), False
+    if cond is None:
+        return False, (), False
+    for polarity in ((negated,) if negated is not None else (False, True)):
+        matched, read = _class_filter(cond, negated=polarity)
+        if matched:
+            return True, read, polarity
+    return False, (), False
+
+
+def _composition_problem(name: str, expr: str, node) -> str | None:
+    """Why `name`'s expression is not the composition this check models, or None.
+
+    The three shapes are matched in full; a mismatch anywhere is the same finding,
+    with the CALLEE that was met where the model expected another one — the piece a
+    reader has to look at first. Text that did not even tokenise is unmodelled too.
+    """
+
+    def unmodelled(met: str) -> str:
+        return (
+            f"{TF_CLOUDFLARE_LOCALS}: `{name}` — this shape is not modelled: check 18 models "
+            f"this set as {TF_MODELLED_SHAPE[name]}, and reads nothing else on purpose — a "
+            f"set composed by an operator it does not model is UNKNOWABLE offline, and "
+            f"comparing it as if it were empty is how a `setunion` → `setsubtract` on "
+            f"`gated_hosts` (every exception silently off the Access surface) and a "
+            f"`setunion` → `setintersection` on `bypass_host_list` (every native/machine name "
+            f"back under the challenge — the 2026-10-30 outage) both stayed green (#333 "
+            f"review). Here the expression has {met!r} where the modelled shape does not. "
+            f"Teach the check the new shape, or keep the one it models"
+        )
+
+    if node is None:
+        return unmodelled(expr.strip()[:40])
+    if name == "bypass_hosts":
+        ok = _route_comprehension(node)[0]
+        if ok:
+            return None
+        callee = node.name if node.kind == "call" else node.kind
+        return unmodelled(callee)
+    if name == "gated_hosts":
+        if not _is_call(node, "setunion", 2):
+            return unmodelled(node.name if node.kind == "call" else node.kind)
+        # Either polarity is the modelled SHAPE; which one `gated_hosts` keeps is the
+        # comparison's judgement (the polarity finding, and every host it moves).
+        ok = _route_comprehension(node.args[0])[0]
+        if not ok:
+            return unmodelled(
+                node.args[0].name if node.args[0].kind == "call" else node.args[0].kind
+            )
+        if not _is_ref(node.args[1], "local.extra_gated_hosts"):
+            return unmodelled(
+                node.args[1].name if node.args[1].kind == "ref" else node.args[1].kind
+            )
+        return None
+    if name == "bypass_host_list":
+        if not (_is_call(node, "sort", 1) and _is_call(node.args[0], "tolist", 1)):
+            return unmodelled(node.name if node.kind == "call" else node.kind)
+        union = node.args[0].args[0]
+        if not _is_call(union, "setunion", 2):
+            return unmodelled(union.name if union.kind == "call" else union.kind)
+        first, second = union.args
+        if not (_is_ref(first, "local.bypass_hosts") and _is_ref(second, "local.extra_bypass_hosts")):
+            return unmodelled(
+                ", ".join(a.name or a.kind for a in (first, second))
+            )
+        return None
+    return unmodelled(name)
+
+
+TF_MODELLED_SHAPE = {
+    "bypass_hosts": (
+        "`toset(flatten([for owner, hosts in local.all_route_hosts : hosts if "
+        'contains(["native", "machine"], lookup(local.gate_class, owner, ""))]))`'
+    ),
+    "gated_hosts": (
+        "`setunion(toset(flatten([for owner, hosts in local.all_route_hosts : hosts if "
+        '!contains(["native", "machine"], lookup(local.gate_class, owner, ""))])), '
+        "local.extra_gated_hosts)`"
+    ),
+    "bypass_host_list": (
+        "`sort(tolist(setunion(local.bypass_hosts, local.extra_bypass_hosts)))`"
+    ),
+}
+
+
+@dataclass(frozen=True)
+class CfComposition:
+    """What `_cf_composition` read of the three enforced attributes.
+
+    `composed[name]` is True only when the WHOLE expression is the modelled shape:
+    the operators, the comprehension's filter and the references. A False one is a
+    finding in `findings` and contributes NOTHING to the comparison — its members are
+    unknowable offline, and a set compared as if it were empty is the finding-free
+    inversion this model exists to refuse. `filters[name]` carries the class list
+    and polarity each route comprehension READS, so the comparison places a host by
+    the filter the file writes rather than by the one the check assumes.
+    """
+
+    composed: dict[str, bool]
+    filters: dict[str, tuple[tuple[str, ...], bool]]
+    findings: list[Finding]
+
+    @classmethod
+    def of(cls, attrs: dict[str, str], quiet: frozenset[str] = frozenset()) -> "CfComposition":
+        """Read the three enforced attributes; `quiet` names those whose refusal is not printed.
+
+        A name in `quiet` is still MODELLED — `composed[name]` is False for an unmodelled
+        shape, so the comparison still places no host on it — but its finding is left out,
+        for a caller that has already reported that attribute more specifically (a literal
+        member, a dropped input). One edit, one finding.
+        """
+        composed: dict[str, bool] = {}
+        filters: dict[str, tuple[tuple[str, ...], bool]] = {}
+        findings: list[Finding] = []
+        for name in TF_DERIVED_SETS:
+            expr = attrs.get(name)
+            if expr is None:
+                continue  # `_cf_shape`'s input assertion reports the missing name
+            problem = _composition_problem(name, expr, hcl_parse(expr))
+            composed[name] = problem is None
+            if problem:
+                if name not in quiet:
+                    findings.append(_find("edge", problem))
+                continue
+            if name in ("bypass_hosts", "gated_hosts"):
+                # The route comprehension is the whole expression for `bypass_hosts`
+                # and the FIRST argument of `gated_hosts`' union; the polarity is
+                # read AS WRITTEN, never the one this surface is expected to have —
+                # the comparison judges the difference, per host.
+                node = hcl_parse(expr)
+                matched, read, negated = _route_comprehension(
+                    node if name == "bypass_hosts" else node.args[0]
+                )
+                if matched:
+                    filters[name] = (read, negated)
+        return cls(composed=composed, filters=filters, findings=findings)
+
+
+def cloudflare_sets(snap: Snapshot) -> list[Finding]:
+    out: list[Finding] = []
+
+    # -- the zone, read from its declared default (check 17's reader) --------
+    var_text = hcl_without_comments(snap.read_text(snap.abs(TF_CLOUDFLARE_VARIABLES)))
+    zone, problems = quoted_variable_default(
+        var_text,
+        "zone_name",
+        label="edge",
+        where=TF_CLOUDFLARE_VARIABLES,
+        cannot="check 18 cannot expand the hostnames the Cloudflare sets are built from",
+        empty="every hostname this check compares would then be a bare `.` suffix",
+        absent="check 18 cannot expand the ${var.zone_name} every exception-set entry "
+        "is written with",
+    )
+    out.extend(problems)
+
+    # -- the locals block carrying the derivation ---------------------------
+    locals_text = hcl_without_comments(snap.read_text(snap.abs(TF_CLOUDFLARE_LOCALS)))
+    body = hcl_locals_body(locals_text)
+    if body is None:
+        out.append(
+            _find(
+                "edge",
+                f"{TF_CLOUDFLARE_LOCALS}: no `locals {{ ... }}` block — the Gate Class derivation "
+                f"(both Cloudflare surfaces, ADR-0020) is not in this file any more, so there is "
+                f"nothing to compare the rows against",
+            )
+        )
+        return out
+    if body == "":
+        out.append(
+            _find(
+                "edge",
+                f"{TF_CLOUDFLARE_LOCALS}: the `locals` block's braces do not balance — refusing to "
+                f"compare against a half-read derivation",
+            )
+        )
+        return out
+    attrs = hcl_locals_attrs(body)
+    if attrs is None:
+        out.append(
+            _find(
+                "edge",
+                f"{TF_CLOUDFLARE_LOCALS}: the `locals` body is not a shape this reader can "
+                f"attribute — fix the shape or teach check 18 (the reader is check 17's, one "
+                f"level up: it accepts multi-line expressions, not heredocs)",
+            )
+        )
+        return out
+
+    # From here the check is TWO seams, each a function of what was read above:
+    # the derivation's SHAPE (`_cf_shape`: is this root the one the check models?)
+    # and the comparison (`_cf_compare`: what it enforces, against the rows). Split
+    # because they fail differently — the first answers "can I judge this at all",
+    # the second "is it right" — and because `cloudflare_sets` was one 390-line
+    # body changing for nine unrelated reasons. Assembly is all that is left here.
+    #
+    # The shape pass runs WHATEVER the zone says, because its first half judges the
+    # root rather than hostnames (which inputs it reads, which locals it names) —
+    # that half used to run before the zone gate too, and a root that stopped
+    # reading its rows must be reported even when the zone is unreadable. The
+    # hostname-bearing half, and the comparison, need the zone; the shape pass
+    # takes `None` to mean "skip those" and this returns once it has spoken.
+    shape = _cf_shape(attrs, zone)
+    out.extend(shape.findings)
+    if zone is None:
+        return out  # every hostname below is expressed against the zone
+    out.extend(_cf_compare(snap, shape))
+    return out
+
+
+@dataclass(frozen=True)
+class CfShape:
+    """What `_cf_shape` read of a `locals` block, plus what it could not read.
+
+    Every member is the input `_cf_compare` needs, so a value the shape pass could
+    not read is `None`/absent HERE rather than a silently empty set there — the
+    distinction check 17's "empty-set trap" note is about. `findings` are the
+    shape findings themselves, reported before the comparison's.
+    """
+
+    findings: list[Finding]
+    # The hand-written exception sets that were read in full, keyed by attribute.
+    extras: dict[str, set[str]]
+    # (classes, negated) per class filter, or None where the filter was unreadable.
+    skip_filter: tuple[set[str], bool] | None
+    gated_filter: tuple[set[str], bool] | None
+    # What the three enforced attributes are COMPOSED of (`CfComposition`): a set
+    # whose expression is not the modelled shape is unmodelled there, and the
+    # comparison then places no host on that surface — see `_cf_compare`.
+    composition: "CfComposition | None" = None
+
+
+def _hostnames(
+    attrs: dict[str, str], name: str, zone: str, require_zone: bool
+) -> Iterator[tuple[str | None, str]]:
+    """(hostname, raw-literal) per string in `attrs[name]`, expanded against `zone`.
+
+    `(None, raw)` for a literal this reader cannot resolve. `require_zone`
+    distinguishes the two kinds of expression that carry hostnames: an exception
+    SET is nothing but zone hostnames, so a literal that is not one is the finding
+    itself (a typo exempts nothing); a DERIVED set also carries class names
+    (`contains(["native", "machine"], …)`), so only zone hostnames are members
+    there.
+    """
+    expr = attrs.get(name)
+    if expr is None:
+        return
+    for literal in hcl_string_literals(expr):
+        resolved = zone_expand(literal, zone)
+        if resolved is None:
+            yield None, literal
+        elif not require_zone or is_zone_hostname(resolved, zone):
+            yield resolved, literal
+
+
+def _cf_shape(attrs: dict[str, str], zone: str | None) -> CfShape:
+    """THE DERIVATION'S SHAPE: is this root the one the check models?
+
+    Everything here is a judgement about `locals.tf` alone — no row, no route. A
+    finding means the comparison below cannot trust the sets it would derive, and
+    each one is phrased as the repair. What is READ (and handed on in `CfShape`)
+    is only what was readable in full; an expression this pass could not read is
+    absent from the result, never present as an empty set.
+
+    `zone` is None when `variables.tf` did not yield one (already reported): the
+    half that expands hostnames is then skipped — exactly as the whole tail of
+    this check used to be — while the input and reference assertions still run,
+    because they judge the root and not a name.
+    """
+    out: list[Finding] = []
+
+    # -- the derivation's inputs, asserted rather than assumed --------------
+    for name, tokens in TF_DERIVATION.items():
+        expr = attrs.get(name)
+        if expr is None:
+            out.append(
+                _find(
+                    "edge",
+                    f"{TF_CLOUDFLARE_LOCALS}: the locals block declares no `{name}` — check 18 "
+                    f"reconstructs the Gate Class derivation from these names, so one going away "
+                    f"silently disables the comparison",
+                )
+            )
+            continue
+        missing = [t for t in tokens if t not in expr]
+        if missing:
+            out.append(
+                _find(
+                    "edge",
+                    f"{TF_CLOUDFLARE_LOCALS}: `{name}` no longer names {missing} — check 18 models "
+                    f"this derivation, and a root that stopped reading that input would make the "
+                    f"comparison describe a derivation that no longer exists (teach the check the "
+                    f"new shape rather than leaving the old one green)",
+                )
+            )
+
+    # A reference to a local the block does not declare is a root that cannot
+    # plan — and, worse for this check, a set whose members are unknowable.
+    for name, expr in attrs.items():
+        for ref in sorted(set(HCL_LOCAL_REF_RE.findall(expr))):
+            if ref not in attrs:
+                out.append(
+                    _find(
+                        "edge",
+                        f"{TF_CLOUDFLARE_LOCALS}: `{name}` reads local.{ref}, which this block "
+                        f"does not declare — `terraform plan` fails on it, and the hostname set "
+                        f"it feeds is unknowable offline",
+                    )
+                )
+
+    if zone is None:
+        return CfShape(out, {}, None, None)  # nothing below is readable without the zone
+
+    # -- the hand-written exception sets: legitimate INPUTS -----------------
+    extras: dict[str, set[str]] = {}
+    for name, surface in TF_EXTRA_SETS.items():
+        if name not in attrs:
+            out.append(
+                _find(
+                    "edge",
+                    f"{TF_CLOUDFLARE_LOCALS}: no `{name}` — the hand-written exception set "
+                    f"{surface} is fed by is gone, so every name no derivation can reach (the "
+                    f"non-HTTP tunnel origin, the R2 custom domain — CONTEXT.md \"Gate Class\") "
+                    f"silently loses its exemption",
+                )
+            )
+            continue
+        usable: set[str] = set()
+        for host, raw in _hostnames(attrs, name, zone, require_zone=False):
+            if host is None:
+                out.append(
+                    _find(
+                        "edge",
+                        f"{TF_CLOUDFLARE_LOCALS}: {name} names {raw!r}, which check 18 cannot "
+                        f"resolve — only ${{var.zone_name}} is expanded (from its default in "
+                        f"{TF_CLOUDFLARE_VARIABLES}), so this entry's hostname is unknowable and "
+                        f"the comparison would silently omit it",
+                    )
+                )
+                continue
+            if host == "*" or host.startswith("*."):
+                out.append(
+                    _find(
+                        "edge",
+                        f"{TF_CLOUDFLARE_LOCALS}: {name} contains the wildcard {host!r} — that "
+                        f"exempts every name in the zone, which is the wildcard gate ADR-0020 "
+                        f"retired (it also caught Cloudflare-edge names this repo cannot "
+                        f"classify). Name the origins individually",
+                    )
+                )
+                continue
+            if not is_zone_hostname(host, zone):
+                out.append(
+                    _find(
+                        "edge",
+                        f"{TF_CLOUDFLARE_LOCALS}: {name} contains {host!r}, which is not a "
+                        f"hostname in {zone} — the tunnel serves no such name, so the entry "
+                        f"exempts nothing and only a plan diff would ever say so",
+                    )
+                )
+                continue
+            usable.add(host)
+        # FAIL CLOSED on the set's SHAPE: an expression that is not the modelled
+        # `toset([...])` is left OUT of the comparison entirely rather than emptied.
+        # The literals beside an unreadable piece are not the set — `setunion(toset([...],
+        # var.more)` has two readable names and a third this reader never sees — and a
+        # partial set compared as a whole one is the finding this check missed
+        # (reproduced: a variable default naming an `sso` row's hostname, gate GREEN).
+        # The finding above names the piece; this is the refusal. A literal that IS
+        # in the list but does not resolve (`${var.other_name}`) is different: it is
+        # one reported member of an otherwise readable list, and the rest of that
+        # list is still compared — which is what the case above has always asserted.
+        shape_problem = _cf_exception_shape(attrs[name], name)
+        if shape_problem:
+            out.append(_find("edge", shape_problem))
+            continue
+        extras[name] = usable
+
+    # -- a hand-written member of a DERIVED set -----------------------------
+    for name, surface in TF_DERIVED_SETS.items():
+        for host, raw in _hostnames(attrs, name, zone, require_zone=True):
+            if host is None:
+                out.append(
+                    _find(
+                        "edge",
+                        f"{TF_CLOUDFLARE_LOCALS}: `{name}` names {raw!r}, which check 18 cannot "
+                        f"resolve — a set whose member is unknowable is not compared, so it is "
+                        f"reported rather than skipped",
+                    )
+                )
+                continue
+            out.append(
+                _find(
+                    "edge",
+                    f"{TF_CLOUDFLARE_LOCALS}: `{name}` ({surface}) names {host} LITERALLY, so "
+                    f"Terraform enforces a name the rows do not derive — that set is built from "
+                    f"references (the rows, the routes, the two extra_* sets), and a hand-written "
+                    f"member is the per-name tunnel allowlist coming back (ADR-0020): add the row, "
+                    f"or add the name to extra_gated_hosts/extra_bypass_hosts with a comment "
+                    f"saying why no derivation reaches it",
+                )
+            )
+
+    # -- how the enforced sets are COMPOSED, and what each filter keeps -------
+    # The composition first (`CfComposition`): a set built by an operator this check
+    # does not model is unknowable, and its refusal finding is the whole answer for
+    # that surface. Only a set whose comprehension IS the modelled class filter has a
+    # class list and a polarity worth judging — the model hands both back as written.
+    #
+    # Then the polarity, which is a judgement rather than a read: `bypass_hosts`
+    # KEEPS the classes in its `contains([...])` list, `gated_hosts` keeps the ones
+    # its `!contains` EXCLUDES. Reading both — rather than assuming one implies the
+    # other — is what makes the only interesting drift visible: the two filters
+    # going out of step leaves a hostname on neither surface, or on both.
+    # One finding per edit: a set whose provenance or whose literal membership is
+    # already reported above does not get the composition's refusal as well. The
+    # composition is still marked unmodelled for that set, so the comparison places
+    # no host on it — the refusal is in the RESULT, just not printed twice.
+    already_reported = {
+        f.msg.split("`")[1] for f in out if f.msg.startswith(TF_CLOUDFLARE_LOCALS) and "`" in f.msg
+    }
+    composition = CfComposition.of(attrs, quiet=already_reported)
+    out.extend(composition.findings)
+    skip_filter = _cf_class_filter(attrs, "bypass_hosts", composition, out)
+    gated_filter = _cf_class_filter(attrs, "gated_hosts", composition, out)
+
+    return CfShape(
+        findings=out,
+        extras=extras,
+        skip_filter=skip_filter,
+        gated_filter=gated_filter,
+        composition=composition,
+    )
+
+
+def _cf_class_filter(
+    attrs: dict[str, str], name: str, composition: "CfComposition", out: list[Finding]
+) -> tuple[set[str], bool] | None:
+    """(classes, negated) for the class filter `name`'s comprehension keeps, or None.
+
+    The filter comes from `CfComposition`, which read the comprehension as structure:
+    `(classes, negated)` as written, when the comprehension is the modelled class
+    filter. None — and a finding — when it is not, because a filter the model could
+    not place under a row is one the comparison cannot apply either. The polarity
+    finding is unchanged: `bypass_hosts` KEEPS its classes, `gated_hosts` is the
+    complementary filter, and one inversion of polarity is exactly the 2026-10-30
+    decision — losing it silently swaps both surfaces.
+    """
+    read = composition.filters.get(name)
+    if read is None:
+        # Unmodelled, or modelled with no `if` at all: either way the composition pass
+        # (or the provenance pass before it) has already said so about THIS attribute,
+        # and a second finding for the same edit would read as a second repair. Silent
+        # here; None is what keeps the comparison from placing a host under a filter
+        # nobody read.
+        return None, False
+    classes, negated = set(read[0]), read[1]
+    if not classes:
+        out.append(
+            _find(
+                "edge",
+                f"{TF_CLOUDFLARE_LOCALS}: `{name}` carries no `contains([...], …)` Gate Class "
+                f"filter — check 18 cannot read which classes that Cloudflare surface is "
+                f"derived from, so the names it would enforce are unknowable",
+            )
+        )
+    elif negated != (name == "gated_hosts"):
+        # `bypass_hosts` KEEPS its classes, `gated_hosts` is the complementary
+        # filter — one inversion of polarity is exactly the 2026-10-30
+        # decision, and losing it silently swaps both surfaces. The polarity
+        # sentence differs per surface, so it is picked into a local rather than
+        # written as a conditional inside the f-string.
+        polarity = (
+            "gated_hosts is the COMPLEMENT of the native/machine filter"
+            if name == "gated_hosts"
+            else "bypass_hosts KEEPS its native/machine classes"
+        )
+        out.append(
+            _find(
+                "edge",
+                f"{TF_CLOUDFLARE_LOCALS}: `{name}`'s class filter is "
+                f"{'negated' if negated else 'not negated'}, but "
+                f"{polarity} "
+                f"(ADR-0020 §9: the WAF skip is the class, the Access application is "
+                f"everything else) — inverting this is how a whole class moves to the wrong "
+                f"gate",
+            )
+        )
+    return classes, negated
+
+
+def _cf_compare(snap: Snapshot, shape: CfShape) -> list[Finding]:
+    """WHAT TERRAFORM WILL ENFORCE, against what the rows say.
+
+    The second seam: every judgement here needs the rows or the routes, which is
+    what makes it a comparison rather than a shape assertion. Takes what
+    `_cf_shape` could read — and only that: a filter or a composed set the shape
+    pass refused is absent from `shape`, and a host it would have placed is then
+    placed on NEITHER surface here rather than guessed at.
+    """
+    out: list[Finding] = []
+    extras = shape.extras
+    tf_skip_classes, skip_negated = shape.skip_filter or (None, False)
+    tf_gated_classes, gated_negated = shape.gated_filter or (None, False)
+    # A surface whose set is composed by an operator the model refused is UNKNOWABLE,
+    # not empty: `_cf_shape` has reported the refusal, and this seam neither places a
+    # host on that surface nor reports a per-host disagreement about it — "Terraform
+    # would CHALLENGE it" would be a guess about a set nobody read. Both halves of the
+    # skip surface must be modelled for it to be known: `bypass_hosts` derives the
+    # route names and `bypass_host_list` is what waf.tf renders.
+    composed = (shape.composition.composed if shape.composition else {}) or {}
+    skip_unknown = not (composed.get("bypass_hosts") and composed.get("bypass_host_list"))
+    gated_unknown = not composed.get("gated_hosts")
+
+    # -- the rows, keyed for the comparison ---------------------------------
+    # One derivation for "every row" (`all_rows`), with the pivot's rows kept beside
+    # it because the absence rule below is asked of a PIVOT row alone.
+    registered = all_rows(snap)
+    pivot = {r["name"]: r for r in pivot_rows(snap)}
+    hosts_by_owner = route_hosts(snap)
+    owner_of = {host: owner for owner, hosts in hosts_by_owner.items() for host in hosts}
+
+    def row_of(owner: str) -> dict | None:
+        return registered.get(owner)
+
+    # A row whose class is out of the vocabulary is NOT reported here: check 1b's row
+    # schema owns that judgement for BOTH ResourceSets, from one `value_problems`
+    # entry, and its message carries the Cloudflare consequence this check used to
+    # state in a second finding. One typo, one finding — a reader who saw both would
+    # read two repairs into one. All this check does with such a row is decline to
+    # derive anything from it (`if cls not in VALID_EDGE: continue`, below), because
+    # a class outside Terraform's filters classifies nothing on either side.
+    #
+    # An ABSENT class is still this check's, in one narrow case: a PIVOT row that owns
+    # a route. Absence is legal on a row with no route (`infrastructure/edge` says so
+    # in a comment — its only route is a scratch one, and a class there would gate a
+    # name the staged window exists to measure), check 4b asks the question of App
+    # Registry rows only, and 1b requires only the fields its template reads (`edge`
+    # is read outside both templates). Terraform's `gate_class` is `try(row.edge, "")`
+    # for BOTH registries, so an unclassed route-bearing pivot row lands on the ACCESS
+    # side of the complement filter — the same outage the typo above causes, arrived at
+    # by leaving the field out rather than by misspelling it.
+    for owner in sorted(pivot):
+        if pivot[owner].get("edge") is not None:
+            continue
+        named = ", ".join(sorted(hosts_by_owner.get(owner) or ()))
+        if not named:
+            continue
+        out.append(
+            _find(
+                "edge",
+                f"Infra Pivot row {owner} declares no `edge:` Gate Class, and it owns {named} — "
+                f"Terraform reads both registries' rows into `gate_class` with an empty default, "
+                f"and `gated_hosts` is the complement of the native/machine filter, so the name "
+                f"sits behind an Access application it never asked for and loses the zone WAF "
+                f"skip",
+            )
+        )
+
+    # -- what Terraform will enforce, against what the rows say -------------
+    # Both sides take the hand-written exception sets in, because they are
+    # INPUTS to the derivation, not drift (CONTEXT.md "Gate Class"): a name no
+    # derivation can reach — a non-HTTP tunnel origin, an R2 custom domain — is
+    # legitimately on a surface the rows say nothing about. A name that
+    # CONTRADICTS a row is judged once, below, instead of twice.
+    tf_gated = set(extras.get("extra_gated_hosts", set())) if not gated_unknown else set()
+    tf_skip = set(extras.get("extra_bypass_hosts", set())) if not skip_unknown else set()
+    rules_gated = set(extras.get("extra_gated_hosts", set()))
+    rules_skip = set(extras.get("extra_bypass_hosts", set()))
+    for owner, hosts in hosts_by_owner.items():
+        row = row_of(owner)
+        if row is None:
+            continue  # no registration at all — check 1's finding, not a Cloudflare one
+        cls = row.get("edge")
+        # A row this check cannot place: no class at all (reported above when it owns a
+        # route), or one outside the four (check 1b's finding, for either ResourceSet).
+        if cls not in VALID_EDGE:
+            continue
+        if not skip_unknown and tf_skip_classes is not None and (cls in tf_skip_classes) != skip_negated:
+            tf_skip |= hosts
+        if not gated_unknown and tf_gated_classes is not None and (cls in tf_gated_classes) != gated_negated:
+            tf_gated |= hosts
+        if cls in {"native", "machine"}:
+            rules_skip |= hosts
+        else:
+            rules_gated |= hosts
+
+    for name, surface in TF_EXTRA_SETS.items():
+        for host in sorted(extras.get(name, set())):
+            owner = owner_of.get(host)
+            row = row_of(owner) if owner else None
+            cls = (row or {}).get("edge")
+            if cls not in VALID_EDGE:
+                continue  # no route at all: the legitimate non-HTTP / custom-domain case
+            contradicts = name == "extra_bypass_hosts" and cls in {"gated", "sso"}
+            contradicts = contradicts or (name == "extra_gated_hosts" and cls in {"native", "machine"})
+            if contradicts:
+                out.append(
+                    _find(
+                        "edge",
+                        f"{TF_CLOUDFLARE_LOCALS}: {name} names {host}, but the row owning that "
+                        f"route ({owner}) classifies it `{cls}` — an exception is an input for a "
+                        f"name no derivation can reach (a non-HTTP tunnel origin, an R2 custom "
+                        f"domain), never a second opinion about a name the rows already classify "
+                        f"(CONTEXT.md \"Gate Class\", ADR-0020 §9: {surface})",
+                    )
+                )
+
+    for host in sorted(tf_gated | tf_skip | rules_gated | rules_skip):
+        want_gated, is_gated = host in rules_gated, host in tf_gated
+        want_skip, is_skip = host in rules_skip, host in tf_skip
+        disagreement: list[str] = []
+        if not gated_unknown:
+            if is_gated and not want_gated:
+                disagreement.append(
+                    "Terraform would put an Access application in front of it, but no row "
+                    "classifies it gated/sso — a browser gate on a name nobody asked to gate"
+                )
+            if want_gated and not is_gated:
+                disagreement.append(
+                    "Terraform would leave it EDGE-OPEN although its row says the Edge Gate "
+                    "applies (gated/sso) — the polarity ADR-0020 inverted, silently"
+                )
+        if not skip_unknown:
+            if is_skip and not want_skip:
+                disagreement.append(
+                    "Terraform would exempt it from the zone WAF, but no native/machine row and "
+                    "no hand-written exception accounts for it (ADR-0020 §9)"
+                )
+            if want_skip and not is_skip:
+                disagreement.append(
+                    "Terraform would CHALLENGE it although its row says native/machine — a "
+                    "client with no browser cannot solve the geo challenge, so that is a 403 "
+                    "and not a gate (the 2026-10-30 flux-webhook outage)"
+                )
+        if not disagreement:
+            continue
+        owner = owner_of.get(host)
+        row = row_of(owner) if owner else None
+        who = f" (row {owner}: edge: {row.get('edge')})" if owner and row else ""
+        out.append(
+            _find(
+                "edge",
+                f"{host}{who}: " + "; ".join(disagreement) + f" — the rows and "
+                f"{TF_CLOUDFLARE_LOCALS} must agree on both surfaces (#333)",
+            )
+        )
+    return out
+
+
 ## ---------------------------------------------------------------------------
 ## The order. Declared last because Python needs the functions defined first;
 ## the tuple is still the ONE statement of report order.
@@ -2498,11 +4607,26 @@ def egress(snap: Snapshot) -> list[Finding]:
 # registry-template patch assertions, both of which live in `app_rules`).
 # Re-ordering to follow the numbers would silently reorder every failing report,
 # and this change promises identical output.
+#
+# `row_schema` (check 1b, #331) is NEW, and sits beside the two registration checks
+# because it judges the same two files: next to `registry`, before `pivot`. It reports
+# nothing on this repository (#331's parity criterion), so a report that already had
+# findings reads exactly as it did before it existed; a report that gains one gained it
+# from a row.
+#
+# `registration_graph` (check 4d, #332) follows `pivot` because it walks the dep graph
+# `pivot` has just checked resolves: unresolvable first, then shape.
+#
+# Check 18 (the Cloudflare half of the Gate Class, #333) is APPENDED, which is the
+# only placement that keeps the promise above: every report that exists today prints in
+# the order it printed in before #333.
 ORDER = (
     registry,
+    row_schema,
     substrate,
     db_sets,
     pivot,
+    registration_graph,
     gate_classes,
     ext_auth_source,
     app_rules,
@@ -2514,4 +4638,5 @@ ORDER = (
     storage_classes,
     superpowers,
     egress,
+    cloudflare_sets,
 )

@@ -25,11 +25,61 @@ the tree (14's "no storage class declared", 16's frozen record, 17's node table,
 rather than by the one under test, so the spine below is the smallest tree that
 is green on every check, and each case deletes or edits exactly one thing.
 
+WHY EVERY FIXTURE IS A TREE PLUS A STAGING AREA (#330). The reader judges what
+git is TRACKING — the index, which `git ls-files` reports — not the working tree
+(scripts/lintrepo.py, "WHAT THIS GATE JUDGES"): the file set comes from
+`git ls-files` intersected with the scope patterns, so a fixture states its file
+set the same way git does — as the `tracked` set handed to `snapshot()`. A
+fixture is therefore a TREE PLUS what is staged for it, and the two must be moved
+together or a case silently tests the wrong thing (a file written but not staged
+is a scratch copy the gate declines to judge; a file staged but not written is
+cannot-run). `FixtureTree` owns both and every check case extends it, so a new
+case states which of these it means instead of calling bare `write()`:
+
+  `self.write(rel, body)`                write AND commit (the normal edit)
+  `self.write(rel, body, commit=False)`  a scratch copy: on disk, not committed
+  `self.committed(*rels)`                stage WITHOUT writing the file
+  `self.patch(rel, old, new)`            edit a staged file in place
+  `self.delete(rel)`                     a staged deletion: gone from BOTH
+  `self.untrack(rel)`                    `git rm --cached`: on disk, not staged
+  `self.lose(rel)`                       still staged, gone from the disk
+
+A case about the SCOPE itself belongs with the reader, not with a check:
+`SnapshotContractTest` (the patterns and the one file source),
+`ScopeMatcherTest` (the matchers against a real glob) and `GitScopeTest` (real
+git — staging, ignore rules, the real tree). `GitScopeTest` works on throwaway
+copies of this checkout's commit (`checkout()`); the one case that mutates the real
+worktree writes a single untracked file and removes it with `addCleanup`, because
+that is the arrangement the ticket is about on the tree where it matters.
+
 WHY THE SPINE MIRRORS THE REAL REPO. It carries the App Registry's two
 steps and an edge patch, an Authelia policy table that agrees with the rows, one
-egress node with its policy, and the frozen record's files — i.e. every shape a
-check reads, and nothing else. Extend it when a check starts reading a new kind
+egress node with its policy, the Cloudflare root's own `locals`/`variables` HCL
+reduced to its two owners (#333), and the frozen record's files — i.e. every shape
+a check reads, and nothing else. Extend it when a check starts reading a new kind
 of file; that friction is the point.
+
+ONE CASE PER CHECK, PLUS THREE CLASSES WITH A SUBJECT OF THEIR OWN (#331/#332/#333).
+A check whose cases need more than "edit one thing, expect one label" gets its own
+class, and each one opens with the anchors it edits — the exact strings, whose
+indentation is part of the match — so a case never greps for a fragment:
+
+  `RowSchemaTest`      check 1b judges TWO files against their own templates, so a
+                       case edits a row and asserts the finding came from 1b; the
+                       class also pins the structure that makes it one schema and
+                       not two (one `ROW_FIELDS`, two rosters).
+  `RegistrationGraphTest`  check 4d judges the MERGE of both registries, one case per
+                       loop SHAPE, each asserting the exact PATH named.
+  `CloudflareEdgeTest` check 18 compares two sets Terraform derives with the rows and
+                       routes, so a case edits `locals.tf` or a row and asserts the
+                       exact list of labels.
+
+Both ResourceSets' templates are in the spine — including the `dig` defaults and the
+`extraNsLabels` range — and so is the Cloudflare root's `locals.tf`/`variables.tf`,
+in the same `SPINE` dict: ONE spine, extended by each ticket, never a second one. A
+template edit that changes the row interface fails in `RowSchemaTest` before the real
+tree notices, and a spine edit that breaks a set comparison fails in
+`CloudflareEdgeTest` the same way.
 
 The one case that does NOT use a fixture tree is the golden: it runs
 `scripts/lint.py` over this checkout and compares stdout with
@@ -39,12 +89,16 @@ update it in the same commit (the add-app skill says so).
 Usage: uv run --script scripts/tests/test_lint.py   (also in validate.sh)
 """
 
+import inspect
+import os
 import pathlib
+import shutil
 import subprocess
 import sys
 import tempfile
 import textwrap
 import unittest
+import unittest.mock
 
 HERE = pathlib.Path(__file__).resolve().parent
 SCRIPTS = HERE.parent
@@ -52,6 +106,7 @@ REPO = SCRIPTS.parent
 sys.path.insert(0, str(SCRIPTS))
 
 import checks  # noqa: E402
+import lint  # noqa: E402
 import lintrepo  # noqa: E402
 
 GOLDEN = HERE / "fixtures" / "lint" / "main.stdout"
@@ -93,6 +148,9 @@ SPINE: dict[str, str] = {
                   labels:
                     kustomize.toolkit.fluxcd.io/prune: disabled
                     fluxcd.controlplane.io/prune: disabled
+                    <<- range $k, $v := inputs | dig "extraNsLabels" (dict) >>
+                    << $k >>: << $v | quote >>
+                    <<- end >>
             - name: app
               timeout: 5m
               resources:
@@ -107,6 +165,7 @@ SPINE: dict[str, str] = {
                   spec:
                     path: ./<< inputs.path >>
                     interval: 1h
+                    dependsOn: << inputs.deps | toJson >>
                     patches:
                       - target:
                           kind: HTTPRoute
@@ -121,7 +180,8 @@ SPINE: dict[str, str] = {
                                 namespace: networking
                                 sectionName: websecure
         """,
-    # ---- the pivot: one infra row, so a registry dep can resolve ---------
+    # ---- the pivot: an infra row a registry dep can resolve, plus the one
+    # ---- infra component with a route and a Gate Class of its own -------
     "clusters/home/infra-pivot.yaml": """\
         apiVersion: fluxcd.controlplane.io/v1
         kind: ResourceSet
@@ -132,6 +192,37 @@ SPINE: dict[str, str] = {
           inputs:
             - name: edge
               path: infrastructure/edge
+            - name: flux-webhook
+              path: infrastructure/flux-webhook
+              edge: machine
+              wait: false
+          resources:
+            - apiVersion: kustomize.toolkit.fluxcd.io/v1
+              kind: Kustomization
+              metadata:
+                name: << inputs.name >>
+                namespace: flux-system
+              spec:
+                path: ./<< inputs.path >>
+                sourceRef:
+                  kind: GitRepository
+                  name: << inputs | dig "source" "flux-system" >>
+                timeout: << inputs | dig "timeout" "5m" >>
+                wait: << inputs | dig "wait" true >>
+                dependsOn: << inputs | dig "deps" list | toJson >>
+        """,
+    "infrastructure/flux-webhook/httproute.yaml": """\
+        apiVersion: gateway.networking.k8s.io/v1
+        kind: HTTPRoute
+        metadata:
+          name: flux-webhook
+        spec:
+          hostnames: ["flux-webhook.example.com"]
+          rules:
+            - backendRefs:
+                - name: webhook-receiver
+                  port: 80
+
         """,
     "clusters/home/hardlink-substrate.yaml": """\
         apiVersion: fluxcd.controlplane.io/v1
@@ -334,6 +425,62 @@ SPINE: dict[str, str] = {
                 kubernetes.io/hostname: home-cp-0
             egressIP: 192.168.9.80
         """,
+    # ---- the Cloudflare derivation: check 18 READS this, never runs it --
+    # ONE fixture for both tickets that need it: #331's row schema records that `edge`
+    # is read OUTSIDE its ResourceSet's template and cites this path (a fixture without
+    # it makes that citation unassertable), and #333 compares the sets this block
+    # derives with the rows and routes. The full derivation, because the comparison is
+    # what makes the citation true — a stub would satisfy #331 alone and describe
+    # nothing.
+    "terraform/cloudflare/locals.tf": """\
+        locals {
+          repo = "${path.module}/../.."
+
+          app_rows   = { for r in yamldecode(file("${local.repo}/clusters/home/app-registry.yaml")).spec.inputs : r.name => r }
+          infra_rows = { for r in yamldecode(file("${local.repo}/clusters/home/infra-pivot.yaml")).spec.inputs : r.name => r }
+
+          app_hosts = {
+            for f in fileset("${local.repo}/apps", "*/httproute.yaml") :
+            dirname(f) => try(yamldecode(file("${local.repo}/apps/${f}")).spec.hostnames, [])
+          }
+          infra_hosts = {
+            for f in fileset("${local.repo}/infrastructure", "*/httproute.yaml") :
+            dirname(f) => try(yamldecode(file("${local.repo}/infrastructure/${f}")).spec.hostnames, [])
+          }
+
+          gate_class = merge(
+            { for name, row in local.app_rows : name => try(row.edge, "") },
+            { for name, row in local.infra_rows : name => try(row.edge, "") },
+          )
+
+          all_route_hosts = merge(local.app_hosts, local.infra_hosts)
+
+          bypass_hosts = toset(flatten([
+            for owner, hosts in local.all_route_hosts : hosts
+            if contains(["native", "machine"], lookup(local.gate_class, owner, ""))
+          ]))
+
+          extra_gated_hosts  = toset(["router-ssh.${var.zone_name}"])
+          extra_bypass_hosts = toset(["router-ssh.${var.zone_name}"])
+
+          bypass_host_list = sort(tolist(setunion(local.bypass_hosts, local.extra_bypass_hosts)))
+
+          gated_hosts = setunion(
+            toset(flatten([
+              for owner, hosts in local.all_route_hosts : hosts
+              if !contains(["native", "machine"], lookup(local.gate_class, owner, ""))
+            ])),
+            local.extra_gated_hosts,
+          )
+        }
+        """,
+    "terraform/cloudflare/variables.tf": """\
+        variable "zone_name" {
+          description = "Public domain served through the tunnel."
+          type        = string
+          default     = "example.com"
+        }
+        """,
     # ---- the database set: one inert target + the Cluster role ---------
     "infrastructure/database/cnpg-cluster/pg-grafana.yaml": """\
         apiVersion: postgresql.cnpg.io/v1
@@ -392,6 +539,252 @@ def write(root: pathlib.Path, rel: str, body: str) -> pathlib.Path:
     return path
 
 
+# A manifest the gate WOULD report if it judged it (`[storage]`, check 14: an
+# undeclared storage class). The scope cases below use it because they ask whether
+# the gate SEES a file, not what it thinks of one — so the file has to be one whose
+# verdict is unambiguous if it were seen.
+SCRATCH_MANIFEST = """\
+    ---
+    apiVersion: v1
+    kind: PersistentVolumeClaim
+    metadata:
+      name: scratch
+    spec:
+      storageClassName: truenas-nfs-retian
+      resources:
+        requests:
+          storage: 1Gi
+    """
+
+
+def checkout(dest: pathlib.Path) -> None:
+    """Copy THIS checkout's commit into `dest` as a real git repository.
+
+    The file list is `git ls-files` from the real repo (so it is what git is
+    tracking, not this disk) and the CONTENT is this disk (so a case judges the
+    reader as it is being edited). `.gitignore` comes along, which is what makes
+    the ignore cases real: they run git, not a simulation of it.
+
+    No commit object is created — the INDEX is enough for `git ls-files`, and
+    committing would need a configured identity. That is also the proof of what
+    the gate reads: every case below stages and never commits, so a verdict that
+    moves on `git add` alone has been moved by the index.
+    """
+    for rel in sorted(lintrepo.git_ls_files(REPO)):
+        src, dst = REPO / rel, dest / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        if src.is_symlink():
+            dst.symlink_to(os.readlink(src))
+        else:
+            shutil.copy2(src, dst)
+    subprocess.run(
+        ["git", "-C", str(dest), "init", "-q"],
+        check=True,
+        capture_output=True,
+        env=_hermetic_git_env(),
+    )
+    git(dest, "add", "-A")
+
+
+def _hermetic_git_env() -> dict[str, str]:
+    """This process's environment minus git's repo-override variables.
+
+    `PATH` and friends must survive (git resolves through them); only the
+    variables that make `-C` a lie are dropped. A heritable `GIT_DIR` is the one
+    that bites — `GIT_WORK_TREE`/`GIT_INDEX_FILE` ride along with it whenever git
+    exports the set to a hook.
+    """
+    return {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+
+
+def git(root: pathlib.Path, *args: str) -> str:
+    """Run one git command in `root` and return its stdout.
+
+    HERMETIC BY STRIPPING: `GIT_DIR` and friends are dropped from the child's
+    environment before `-C` is allowed to mean anything. This is not paranoia —
+    it is the exact bug this suite had: git EXPORTS its repo variables to hooks,
+    so a `git push` runs `scripts/validate.sh` with `GIT_DIR` pointing at the
+    real checkout, and every `git -C <fixture> add` below then honoured the
+    inherited `GIT_DIR` over its own `-C`, staging fixture files into the REAL
+    index (hundreds of stray entries, observed: `apps/broken/namespace.yaml` and
+    every other fixture path) and reddening the suite from inside the pre-push
+    hook — the developer's checkout corrupted by running the tests. A suite that
+    runs under the pre-push hook cannot trust its caller's git environment, so
+    it inherits none of it: `checkout()`, `FixtureTree`'s init and `commit()`,
+    and `git()` all go through this one env, and
+    `test_a_fixture_git_never_writes_to_a_callers_git_dir` pins it with decoy
+    variables set exactly as a hook sets them.
+    """
+    return subprocess.run(
+        ["git", "-C", str(root), *args],
+        capture_output=True,
+        text=True,
+        check=True,
+        env=_hermetic_git_env(),
+    ).stdout
+
+
+def pre_change_snapshot(root: pathlib.Path) -> lintrepo.Snapshot:
+    """A FROZEN COPY of the reader's body before #330, kept only to diff against.
+
+    The old reader built its file set by walking `MANIFEST_ROOTS` (ignore rules
+    unread) and took `tracked` from `git ls-files` for check 16 alone. That is the
+    second reader this ticket removes, so it cannot be imported any more — but it is
+    the oracle the parity criterion is stated against, and an oracle that has been
+    edited is not one. Nothing in the lint calls this; only the scope cases do.
+    """
+    root = pathlib.Path(root).resolve()
+    docs: dict[pathlib.Path, list] = {}
+    text: dict[pathlib.Path, str] = {}
+    shape_findings: list[tuple[pathlib.Path, lintrepo.Finding]] = []
+    manifest_paths = sorted(
+        {p for r in lintrepo.MANIFEST_ROOTS for p in root.glob(f"{r}/**/*.y*ml") if p.is_file()}
+    )
+    for path in manifest_paths:
+        text[path] = lintrepo._read(root, path)
+        docs[path] = lintrepo._parse(root, path)
+    for pattern in lintrepo.EXTRA_GLOBS:
+        for path in sorted(root.glob(pattern)):
+            if path.is_file() and path not in text:
+                text[path] = lintrepo._read(root, path)
+    for path in manifest_paths:
+        first = docs[path][0] if docs[path] else None
+        if docs[path] and not isinstance(first, dict):
+            shape_findings.append(
+                (
+                    path,
+                    lintrepo.Finding(
+                        "shape",
+                        f"{path.relative_to(root).as_posix()}: first document is "
+                        f"{type(first).__name__}, not a mapping — a manifest must be a "
+                        f"YAML mapping",
+                    ),
+                )
+            )
+    return lintrepo.Snapshot(
+        root=root,
+        docs=docs,
+        text=text,
+        tracked=lintrepo.git_ls_files(root),
+        apps=tuple(sorted(p.name for p in root.glob("apps/*") if p.is_dir())),
+        files=frozenset(p for r in lintrepo.MANIFEST_ROOTS for p in (root / r).rglob("*") if p.is_file()),
+        dirs=frozenset(p for r in lintrepo.MANIFEST_ROOTS for p in (root / r).rglob("*") if p.is_dir()),
+        shape_findings=tuple(shape_findings),
+    )
+
+
+def verdict(root: pathlib.Path) -> list[str]:
+    """The finding lines `scripts/lint.py` reports for one root.
+
+    `lint.run()` itself — not a re-implementation — with the header dropped so the
+    green case is `[]` and the red one is the findings. In-process rather than
+    through `uv run`: the parity cases run it over three roots, and a subprocess
+    each would be the same work three times.
+    """
+    return lint.run(root)[0].splitlines()[1:]
+
+
+def find_lines(snap: lintrepo.Snapshot) -> list[str]:
+    """The finding lines a SNAPSHOT yields — `lint.run`'s assembly, over any snapshot.
+
+    Separate from `verdict()` so the PRE-CHANGE reader can be judged too: it builds a
+    `Snapshot` with the same fields and a different file set, which is the whole
+    comparison. Both sides of that diff go through this one function, so the
+    comparison cannot be moved by an assembly difference.
+    """
+    findings = []
+    for check in checks.ORDER:
+        findings.extend(check(snap))
+    findings[:0] = snap.shape_report()
+    return [lintrepo.as_line(f) for f in findings]
+
+
+class FixtureTree(unittest.TestCase):
+    """A fixture TREE plus the COMMIT that says what the gate judges (#330).
+
+    `spine` is written and committed by `setUp`; the helpers move the tree and
+    the commit together, because the reader's file set is their intersection and
+    a case that moves only one of them tests something other than it says.
+    """
+
+    spine: dict[str, str] = {}
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = pathlib.Path(self.tmp.name)
+        for rel, body in self.spine.items():
+            write(self.root, rel, body)
+        self.tracked = set(self.spine)
+
+    # -- the commit -------------------------------------------------------
+
+    def snapshot(self) -> "lintrepo.Snapshot":
+        return lintrepo.snapshot(self.root, tracked=frozenset(self.tracked))
+
+    def committed(self, *rels: str) -> None:
+        """Add paths to the commit without writing them (a tracked-only state)."""
+        self.tracked.update(rels)
+
+    def untrack(self, rel: str) -> None:
+        """`git rm --cached`: the file stays on disk, the commit loses it."""
+        self.tracked.discard(rel)
+
+    def delete(self, rel: str) -> None:
+        """A committed deletion: gone from disk AND from the commit."""
+        (self.root / rel).unlink()
+        self.tracked.discard(rel)
+
+    def lose(self, rel: str) -> None:
+        """The incomplete checkout: still in the commit, gone from the disk."""
+        (self.root / rel).unlink()
+
+    # -- the tree ---------------------------------------------------------
+
+    def write(self, rel: str, body: str, commit: bool = True) -> None:
+        """Write a fixture file, and commit it unless it is a scratch copy."""
+        write(self.root, rel, body)
+        if commit:
+            self.tracked.add(rel)
+
+    def patch(self, rel: str, old: str, new: str) -> None:
+        """Replace one anchored fragment, indentation written exactly as it appears."""
+        path = self.root / rel
+        body = path.read_text()
+        self.assertIn(old, body, f"{rel} does not contain the anchor the case patches")
+        self.assertIn(rel, self.tracked, f"{rel} is not part of this fixture's commit")
+        path.write_text(body.replace(old, new, 1), encoding="utf-8")
+
+    # -- the verdict ------------------------------------------------------
+
+    def findings(self) -> list[lintrepo.Finding]:
+        """Every finding the whole lint yields for this fixture, in report order.
+
+        The reader's shape findings first, then each check's, exactly as
+        `lint.run` assembles them — so a case judges the fixture the way the gate
+        does and a check that fires on a neighbour's damage shows up as an extra
+        label. ONE copy for every check class: four identical bodies (one per
+        class) is how the fifth would have drifted.
+        """
+        snap = self.snapshot()
+        out = list(snap.shape_findings)
+        for check in checks.ORDER:
+            out.extend(check(snap))
+        return out
+
+    def labels(self) -> list[str]:
+        """The sorted finding labels — the shape `assert_only` compares."""
+        return sorted(f.check for f in self.findings())
+
+    def messages(self) -> list[str]:
+        """The finding texts in report order, for a case that asserts on wording."""
+        return [f.msg for f in self.findings()]
+
+    def assert_only(self, label: str, message: str = "") -> None:
+        """Exactly one finding, under `label`. `message` says what the case is about."""
+        self.assertEqual(self.labels(), [label], message or f"expected one [{label}] finding")
+
+
 # ---------------------------------------------------------------------------
 # The reader's contract. `snapshot()` is the only thing in the lint that touches
 # the environment, so what a check may rely on is pinned here: parsed documents,
@@ -399,36 +792,32 @@ def write(root: pathlib.Path, rel: str, body: str) -> pathlib.Path:
 # ---------------------------------------------------------------------------
 
 
-class SnapshotContractTest(unittest.TestCase):
-    def setUp(self) -> None:
-        self.tmp = tempfile.TemporaryDirectory()
-        self.root = pathlib.Path(self.tmp.name)
-        write(
-            self.root,
-            "apps/one/helmrelease.yaml",
-            """\
+class SnapshotContractTest(FixtureTree):
+    """The reader's contract, judged THE COMMIT against the scope patterns.
+
+    Everything here is a statement about the ONE file source (#330): what the
+    snapshot holds is the intersection of the commit with `lintrepo.MANIFEST_SCOPE`
+    / `EXTRA_SCOPE`, and the three verdicts a read can produce — a document, an
+    empty document, cannot-run.
+    """
+
+    spine = {
+        "apps/one/helmrelease.yaml": """\
             apiVersion: helm.toolkit.fluxcd.io/v2
             kind: HelmRelease
             metadata:
               name: one
             """,
-        )
-        write(
-            self.root,
-            "infrastructure/cilium/ippool.yaml",
-            """\
+        "infrastructure/cilium/ippool.yaml": """\
             apiVersion: cilium.io/v2
             kind: CiliumLoadBalancerIPPool
             metadata:
               name: pool
             """,
-        )
-
-    def tearDown(self) -> None:
-        self.tmp.cleanup()
-
-    def snapshot(self, tracked=frozenset()):
-        return lintrepo.snapshot(self.root, tracked=tracked)
+        # The one non-manifest path these cases need, so the EXTRA_SCOPE half of
+        # the intersection is exercised as well as the manifest half.
+        "CONTEXT.md": "prose\n",
+    }
 
     def test_manifests_are_parsed_once_and_keyed_by_absolute_path(self):
         snap = self.snapshot()
@@ -436,12 +825,12 @@ class SnapshotContractTest(unittest.TestCase):
         self.assertIn(self.root / "apps/one/helmrelease.yaml", snap.docs)
         self.assertEqual(snap.first_doc(self.root / "apps/one/helmrelease.yaml")["kind"], "HelmRelease")
 
-    def test_apps_is_the_directory_listing(self):
+    def test_apps_are_the_directories_the_commit_has(self):
         snap = self.snapshot()
         self.assertEqual(snap.apps, ("one",))
 
     def test_non_mapping_first_document_is_a_shape_finding_once(self):
-        write(self.root, "apps/one/httproute.yaml", "- not a mapping\n")
+        self.write("apps/one/httproute.yaml", "- not a mapping\n")
         snap = self.snapshot()
         # Recorded, but reported only for a file a check READ — see the next case.
         self.assertEqual(len(snap.shape_findings), 1)
@@ -461,31 +850,31 @@ class SnapshotContractTest(unittest.TestCase):
         is satisfied, exited 0. Reporting it now would be a gate tightening dressed
         as a refactor, so `shape_report()` filters on what the checks touched.
         """
-        write(self.root, "infrastructure/monitoring/zz.yaml", "- a list\n")
+        self.write("infrastructure/monitoring/zz.yaml", "- a list\n")
         snap = self.snapshot()
         self.assertEqual(len(snap.shape_findings), 1)
         self.assertEqual(snap.shape_report(), [], "no check reads it, so no finding")
 
     def test_unparseable_yaml_is_cannot_run_with_a_root_relative_path(self):
-        write(self.root, "apps/one/broken.yaml", "kind: [oops\n")
+        self.write("apps/one/broken.yaml", "kind: [oops\n")
         with self.assertRaises(lintrepo.CannotRun) as caught:
             self.snapshot()
         self.assertTrue(str(caught.exception).startswith("cannot read/parse apps/one/broken.yaml"))
         self.assertNotIn(self.tmp.name, str(caught.exception))
 
     def test_extra_globs_are_read_as_text(self):
-        write(self.root, "CONTEXT.md", "prose\n")
-        write(self.root, "docs/adr/0001-x.md", "an address 192.168.9.66\n")
+        self.write("docs/adr/0001-x.md", "an address 192.168.9.66\n")
         snap = self.snapshot()
         self.assertEqual(snap.read_text(self.root / "CONTEXT.md"), "prose\n")
         self.assertIn(self.root / "docs/adr/0001-x.md", snap.text)
         self.assertNotIn(self.root / "docs/adr/0001-x.md", snap.docs)
 
-    def test_tracked_provider_is_injectable_and_not_run_for_a_fixture(self):
-        snap = self.snapshot(tracked=frozenset({"docs/superpowers/README.md"}))
-        self.assertEqual(snap.tracked, frozenset({"docs/superpowers/README.md"}))
+    def test_the_snapshot_holds_the_commit_a_case_states(self):
+        """`tracked` IS the commit — not merely check 16's input any more (#330)."""
+        snap = self.snapshot()
+        self.assertEqual(snap.tracked, frozenset(self.spine))
 
-    def test_exists_and_is_dir_answer_from_the_listing(self):
+    def test_exists_and_is_dir_answer_from_the_commit(self):
         snap = self.snapshot()
         self.assertTrue(snap.exists("apps/one/helmrelease.yaml"))
         self.assertFalse(snap.exists("apps/one/namespace.yaml"))
@@ -495,6 +884,131 @@ class SnapshotContractTest(unittest.TestCase):
     def test_git_ls_files_is_the_production_provider(self):
         tracked = lintrepo.git_ls_files(pathlib.Path(__file__).resolve().parents[2])
         self.assertIn("scripts/lint.py", tracked)
+
+    # -- the scope, in both directions (#330) -------------------------------
+
+    def storage_messages(self) -> list[str]:
+        return [f.msg for f in checks.storage_classes(self.snapshot())]
+
+    def test_an_uncommitted_manifest_is_not_judged_and_the_same_file_committed_is(self):
+        """The scratch copy, flipped into the commit — one fixture, both directions.
+
+        This is the ticket's core probe. Before #330 the reader walked the tree, so
+        a scratch copy in a manifest root WAS judged — `[storage]`, an undeclared
+        storage class — while the same commit in CI (which has no scratch copy) was
+        green. The only thing that changes between the two halves below is whether
+        `git add` has run.
+        """
+        rel = "apps/one/scratch.yaml"
+        self.write(rel, SCRATCH_MANIFEST, commit=False)
+        uncommitted = self.storage_messages()
+        self.assertFalse([m for m in uncommitted if rel in m], "a scratch copy is not judged")
+        self.assertFalse(self.snapshot().exists(rel))
+        self.assertNotIn(self.root / rel, self.snapshot().docs)
+
+        self.committed(rel)
+        committed = self.storage_messages()
+        self.assertEqual(
+            [m for m in committed if m.startswith(f"{rel}: ")][0].split(",")[0],
+            f"{rel}: spec.storageClassName names storage class 'truenas-nfs-retian'",
+        )
+        # Exactly one finding arrived, and it is the one about this file: nothing
+        # else in the verdict moved, which is what "the index decides" means.
+        self.assertEqual(sorted(set(committed) - set(uncommitted)), [m for m in committed if rel in m])
+
+    def test_a_scoped_path_the_index_lacks_is_cannot_run_not_a_disk_read(self):
+        """A check naming a manifest the index does not have is told so.
+
+        `first_doc` used to fall back to `_parse`, which reads whatever the disk
+        carries — the second reader the ticket exists to remove. The file is here on
+        disk and NOT staged, which is the one arrangement that tells the two apart.
+        """
+        self.write("apps/one/scratch.yaml", SCRATCH_MANIFEST, commit=False)
+        snap = self.snapshot()
+        with self.assertRaises(lintrepo.CannotRun) as caught:
+            snap.first_doc(self.root / "apps/one/scratch.yaml")
+        self.assertEqual(caught.exception.where, "apps/one/scratch.yaml")
+        self.assertIn("not tracked", str(caught.exception))
+        with self.assertRaises(lintrepo.CannotRun):
+            snap.read_text(self.root / "apps/one/scratch.yaml")
+
+    def test_a_committed_file_missing_from_the_disk_is_cannot_run(self):
+        """The incomplete checkout: the commit has it, the disk does not.
+
+        A plain `rm` before `git add`. Not a silent skip and not a finding: there is
+        no verdict to give, and exit 2 is the answer that cannot disagree with CI,
+        where the file is present.
+        """
+        self.lose("apps/one/helmrelease.yaml")
+        with self.assertRaises(lintrepo.CannotRun) as caught:
+            self.snapshot()
+        self.assertEqual(caught.exception.where, "apps/one/helmrelease.yaml")
+
+    def test_apps_and_directories_come_from_the_commit(self):
+        """An untracked app DIRECTORY is not an app; a committed one is.
+
+        The old `apps` listing was `root.glob("apps/*")`, so a scratch directory of
+        manifests became an app missing from the App Registry — a `[registry]`
+        finding for a directory that does not exist in any checkout.
+        """
+        self.write("apps/two/helmrelease.yaml", "apiVersion: v1\nkind: ConfigMap\n", commit=False)
+        self.assertEqual(self.snapshot().apps, ("one",))
+        self.assertFalse(self.snapshot().is_dir("apps/two"))
+        self.committed("apps/two/helmrelease.yaml")
+        self.assertEqual(self.snapshot().apps, ("one", "two"))
+        self.assertTrue(self.snapshot().is_dir("apps/two"))
+
+
+class ScopeMatcherTest(unittest.TestCase):
+    """`is_manifest` / `in_scope` — the patterns, checked against a real glob.
+
+    The reader used `Path.glob` until #330 and now translates the same patterns into
+    matchers, so the translation is the one thing that could silently change what the
+    gate is responsible for. `**/` is the trap: glob reads it as ZERO or more
+    directories, `PurePath.match` does not (verified), so the equivalence is asserted
+    here against a directory tree rather than argued about in a comment.
+    """
+
+    def test_matchers_agree_with_pathlib_glob_on_a_real_tree(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = pathlib.Path(tmp.name)
+        for rel in (
+            "apps/one/helmrelease.yaml",
+            "apps/one/deep/nested/nested.yaml",
+            "apps/.hidden/scratch.yaml",
+            "apps/shallow.yml",
+            "apps/notyaml.txt",
+            "apps/one/notes.txt",
+            "infrastructure/edge/gateway.yaml",
+            "infrastructure/edge/sub/policy.yml",
+            "infrastructure/egress-gateway/policy.yaml",
+            "clusters/home/flux-system/sync.yaml",
+            "CONTEXT.md",
+            "docs/adr/0001-x.md",
+            "docs/adr/sub/nested.md",
+            "docs/superpowers/README.md",
+            "terraform/variables.tf",
+            "terraform/main.tf",
+            "docs/adr/nested/0002-y.md",
+        ):
+            write(root, rel, "# a fixture\n")
+        globbed = {
+            p.relative_to(root).as_posix()
+            for root_dir in lintrepo.MANIFEST_ROOTS
+            for p in root.glob(f"{root_dir}/**/*.y*ml")
+            if p.is_file()
+        }
+        globbed |= {p.relative_to(root).as_posix() for pattern in lintrepo.EXTRA_GLOBS for p in root.glob(pattern)}
+        matched = {
+            p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file() and lintrepo.in_scope(p.relative_to(root))
+        }
+        self.assertEqual(matched, globbed)
+        # And the two named halves are what a new check would use.
+        self.assertTrue(lintrepo.is_manifest("apps/one/deep/nested/nested.yaml"))
+        self.assertFalse(lintrepo.is_manifest("CONTEXT.md"))
+        self.assertTrue(lintrepo.in_scope("CONTEXT.md"))
+        self.assertFalse(lintrepo.in_scope("terraform/main.tf"))
 
 
 class ReportContractTest(unittest.TestCase):
@@ -527,41 +1041,49 @@ class ReportContractTest(unittest.TestCase):
         err = lintrepo.CannotRun("apps/x.yaml", "boom")
         self.assertEqual(lintrepo.error_line(err), "LINT ERROR: cannot read/parse apps/x.yaml: boom")
 
+    def test_order_lists_every_check_exactly_once(self):
+        """ORDER is the ONE statement of what runs, and in what order.
 
-class LintCheckTest(unittest.TestCase):
+        The failure mode a merge of several check-adding tickets has (#331/#332/#333
+        each appended a section and an `ORDER` entry): a check listed TWICE reports
+        every finding twice, and one that never reached the tuple does not run at all —
+        silently, because nothing else counts them. So both halves are asserted: no
+        name repeats, and the tuple is exactly the module's check functions (each one
+        `snap -> list[Finding]`; the readers that also take a snapshot — `rows`,
+        `route_hosts`, `substrate_rows` — return other shapes and are excluded by the
+        annotation, not by a list here that would drift).
+        """
+        names = [check.__name__ for check in checks.ORDER]
+        self.assertEqual(len(names), len(set(names)), f"a check is listed twice: {names}")
+        checks_in_module = {
+            name
+            for name, fn in inspect.getmembers(checks, inspect.isfunction)
+            if list(inspect.signature(fn).parameters) == ["snap"]
+            and str(inspect.signature(fn).return_annotation).endswith("list[Finding]")
+        }
+        self.assertEqual(set(names), checks_in_module)
+        # And each entry is the module attribute of that name — a shadowed local would
+        # otherwise pass the name comparison above.
+        for check in checks.ORDER:
+            self.assertIs(check, getattr(checks, check.__name__))
+
+    def test_a_schema_finding_is_reported_before_the_checks_that_consume_it(self):
+        """Check 1b judges a row; 4b, 4d and 18 CONSUME what it judged.
+
+        The order is a repair sequence: a row whose `edge` is out of the vocabulary, or
+        whose `deps` entry is not an object, is what makes the later checks report a
+        cascade, and a reader should meet the cause first. Not the numbering — the file
+        order — which is why it is pinned here rather than read off the check numbers.
+        """
+        order = [check.__name__ for check in checks.ORDER]
+        for consumer in ("gate_classes", "registration_graph", "cloudflare_sets"):
+            self.assertLess(order.index("row_schema"), order.index(consumer), order)
+
+
+class LintCheckTest(FixtureTree):
     """One case per numbered check: the label fires, and only that label."""
 
-    def setUp(self) -> None:
-        self.tmp = tempfile.TemporaryDirectory()
-        self.root = pathlib.Path(self.tmp.name)
-        for rel, body in SPINE.items():
-            write(self.root, rel, body)
-        self.tracked = sorted(p for p in SPINE if p.startswith("docs/superpowers/"))
-
-    def tearDown(self) -> None:
-        self.tmp.cleanup()
-
-    # -- helpers ------------------------------------------------------------
-
-    def findings(self) -> list[lintrepo.Finding]:
-        snap = lintrepo.snapshot(self.root, tracked=frozenset(self.tracked))
-        out = list(snap.shape_findings)
-        for check in checks.ORDER:
-            out.extend(check(snap))
-        return out
-
-    def labels(self) -> list[str]:
-        return sorted(f.check for f in self.findings())
-
-    def patch(self, rel: str, old: str, new: str) -> None:
-        """Replace one anchored fragment, indentation written exactly as it appears."""
-        path = self.root / rel
-        body = path.read_text()
-        self.assertIn(old, body, f"{rel} does not contain the anchor the case patches")
-        path.write_text(body.replace(old, new, 1), encoding="utf-8")
-
-    def assert_only(self, label: str, message: str = "") -> None:
-        self.assertEqual(self.labels(), [label], message or f"expected one [{label}] finding")
+    spine = SPINE
 
     def test_the_spine_alone_is_green(self):
         """The control: every case below is a single edit away from this."""
@@ -643,13 +1165,13 @@ class LintCheckTest(unittest.TestCase):
     # -- 3. DB sets ---------------------------------------------------------
 
     def test_pg_file_without_its_role_password(self):
-        (self.root / "infrastructure/database/cnpg-cluster/role-password-grafana.sops.yaml").unlink()
+        self.delete("infrastructure/database/cnpg-cluster/role-password-grafana.sops.yaml")
         # [db] twice: the pg/role-password set comparison, and the role pointing
         # at a Secret that no longer exists.
         self.assertEqual(self.labels(), ["db", "db"])
 
     def test_cluster_role_without_its_pg_file(self):
-        (self.root / "infrastructure/database/cnpg-cluster/pg-grafana.yaml").unlink()
+        self.delete("infrastructure/database/cnpg-cluster/pg-grafana.yaml")
         # [db] three times: the pg/role-password pair, the registry-db set, and
         # the Cluster role's missing file.
         self.assertEqual(self.labels(), ["db", "db", "db"])
@@ -747,8 +1269,7 @@ class LintCheckTest(unittest.TestCase):
     # -- 10. build roots ----------------------------------------------------
 
     def test_manifest_in_a_kustomization_root_must_be_listed(self):
-        write(
-            self.root,
+        self.write(
             "infrastructure/edge/kustomization.yaml",
             """\
             apiVersion: kustomize.config.k8s.io/v1beta1
@@ -762,8 +1283,7 @@ class LintCheckTest(unittest.TestCase):
         self.assert_only("root")
 
     def test_a_hand_applied_marker_is_the_way_out(self):
-        write(
-            self.root,
+        self.write(
             "infrastructure/edge/kustomization.yaml",
             """\
             apiVersion: kustomize.config.k8s.io/v1beta1
@@ -779,8 +1299,7 @@ class LintCheckTest(unittest.TestCase):
     # -- 10b. plain roots ---------------------------------------------------
 
     def test_a_kustomization_yaml_reappearing_in_an_app_dir(self):
-        write(
-            self.root,
+        self.write(
             "apps/spine/kustomization.yaml",
             "apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources: []\n",
         )
@@ -790,18 +1309,17 @@ class LintCheckTest(unittest.TestCase):
         self.assertEqual(self.labels(), ["root", "root", "root"])
 
     def test_a_non_manifest_yaml_in_an_app_dir(self):
-        write(self.root, "apps/spine/notes.yaml", "just: a mapping\n")
+        self.write("apps/spine/notes.yaml", "just: a mapping\n")
         self.assert_only("root")
 
     def test_a_yml_file_in_an_app_dir(self):
-        write(self.root, "apps/spine/extra.yml", "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: x\n")
+        self.write("apps/spine/extra.yml", "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: x\n")
         self.assert_only("root")
 
     # -- 11. namespaces -----------------------------------------------------
 
     def test_a_declared_namespace_must_carry_the_prune_label(self):
-        write(
-            self.root,
+        self.write(
             "infrastructure/edge/namespace.yaml",
             """\
             apiVersion: v1
@@ -813,8 +1331,7 @@ class LintCheckTest(unittest.TestCase):
         self.assert_only("namespace")
 
     def test_a_bridge_namespace_file_in_an_app_dir(self):
-        write(
-            self.root,
+        self.write(
             "apps/spine/namespace.yaml",
             """\
             apiVersion: v1
@@ -830,8 +1347,8 @@ class LintCheckTest(unittest.TestCase):
     def test_the_registry_namespace_template_must_own_both_markers(self):
         self.patch(
             "clusters/home/app-registry.yaml",
-            "            fluxcd.controlplane.io/prune: disabled\n    - name: app",
-            "    - name: app",
+            "            fluxcd.controlplane.io/prune: disabled\n",
+            "",
         )
         self.assert_only("namespace")
 
@@ -868,8 +1385,7 @@ class LintCheckTest(unittest.TestCase):
         self.assert_only("vip")
 
     def test_a_vip_use_must_belong_to_its_owner(self):
-        write(
-            self.root,
+        self.write(
             "apps/spine/configmap.yaml",
             """\
             apiVersion: v1
@@ -894,8 +1410,7 @@ class LintCheckTest(unittest.TestCase):
         self.assert_only("storage")
 
     def test_a_snapshot_class_reference_must_resolve(self):
-        write(
-            self.root,
+        self.write(
             "infrastructure/database/cnpg-cluster/backup.yaml",
             """\
             apiVersion: postgresql.cnpg.io/v1
@@ -914,40 +1429,45 @@ class LintCheckTest(unittest.TestCase):
         self.assert_only("storage")
 
     def test_no_declared_storage_class_is_itself_a_finding(self):
-        (self.root / "infrastructure/storage/storageclass.yaml").unlink()
+        self.delete("infrastructure/storage/storageclass.yaml")
         self.assert_only("storage")
 
     # -- 16. the frozen record ----------------------------------------------
 
     def test_an_addition_to_the_frozen_record(self):
-        self.tracked.append("docs/superpowers/plans/2026-11-21-new-plan.md")
+        self.write("docs/superpowers/plans/2026-11-21-new-plan.md", "frozen\n")
         self.assert_only("superpowers")
 
     def test_a_removal_from_the_frozen_record(self):
-        removed = next(p for p in self.tracked if not p.endswith("README.md"))
-        self.tracked.remove(removed)
+        removed = next(
+            p for p in sorted(self.tracked) if p.startswith("docs/superpowers/") and not p.endswith("README.md")
+        )
+        self.delete(removed)
         self.assert_only("superpowers")
 
     def test_a_gutted_tombstone(self):
-        write(self.root, "docs/superpowers/README.md", "nothing to see here\n")
+        self.write("docs/superpowers/README.md", "nothing to see here\n")
         self.assert_only("superpowers")
 
     def test_a_vanished_record_says_so_once(self):
-        self.tracked = []
+        # `git rm --cached -r docs/superpowers`: the files are on the disk in front
+        # of the reader and the commit has none of them, which is the state check 16
+        # has to call out (it did not exist to read through before #330).
+        for rel in [r for r in self.tracked if r.startswith("docs/superpowers/")]:
+            self.untrack(rel)
         self.assert_only("superpowers")
 
     # -- 17. direct egress --------------------------------------------------
 
     def test_a_node_without_its_policy(self):
-        (self.root / "infrastructure/egress-gateway/policy.yaml").unlink()
+        self.delete("infrastructure/egress-gateway/policy.yaml")
         # The empty policy directory is its own finding, then the orphaned node.
         self.assertEqual(self.labels(), ["egress", "egress"])
 
     def test_a_policy_for_a_retired_node(self):
         # One policy per node and one node: a second document for a hostname the
         # node table does not have is an orphan, and it claims nothing else.
-        write(
-            self.root,
+        self.write(
             "infrastructure/egress-gateway/orphan.yaml",
             """\
             apiVersion: cilium.io/v2
@@ -995,6 +1515,1421 @@ class LintCheckTest(unittest.TestCase):
         self.assert_only("egress")
 
 
+class RowSchemaTest(FixtureTree):
+    """The row schema (#331): one registration interface, judged for BOTH ResourceSets.
+
+    A case here states a row and asserts the EXACT finding — including that nothing
+    else fires, which is why these cases extend `FixtureTree` (the spine is green) and
+    why the spine carries the two templates that render rows plus the one file the
+    schema cites as an `edge` reader outside them.
+
+    The three failures #331 probed on the real tree are the three cases below them:
+    a misspelled `extraNsLabels`, a registry row declaring a `timeout` its template
+    never reads, and the pivot's `edge: machin`. Each used to be GREEN.
+    """
+
+    spine = SPINE
+
+    # The two row anchors the cases edit. Written once because every case about a ROW
+    # states the same two lines and changes one of them.
+    SPINE_ROW = "    - name: spine\n      path: apps/spine\n      edge: sso\n"
+    PIVOT_ROW = "    - name: edge\n      path: infrastructure/edge\n"
+
+    def schema_findings(self) -> list[lintrepo.Finding]:
+        """Only check 1b's findings — the check is the subject, not the tree."""
+        return checks.row_schema(self.snapshot())
+
+    def schema_lines(self) -> list[str]:
+        return [f"{f.check}: {f.msg}" for f in self.schema_findings()]
+
+    def add_row_field(self, rel: str, anchor: str, extra: str) -> None:
+        """Append one row key to the fixture's named row (indent written exactly)."""
+        self.patch(rel, anchor, anchor + extra)
+
+    # -- the schema is DATA, compared to the template that renders it -------
+
+    def test_the_spine_is_green(self):
+        """The control: both templates read exactly what the schema declares."""
+        self.assertEqual(self.schema_lines(), [])
+        self.assertEqual(self.labels(), [])
+
+    def test_the_schema_is_one_statement_for_both_resourcesets(self):
+        """One field vocabulary, two rosters — not two copies of the judgements.
+
+        The ticket's "stated once, consumed for both": ROW_FIELDS is the whole
+        vocabulary (a type and a reason per key), SCHEMAS only says which of those keys
+        each ResourceSet's template renders, and one loop plus one `value_problems`
+        judges a row wherever it lives. Asserted structurally, because a second copy
+        would pass every behavioural case below it.
+        """
+        self.assertEqual(len(checks.SCHEMAS), 2)
+        self.assertEqual(len({s.where for s in checks.SCHEMAS}), 2)
+        for schema in checks.SCHEMAS:
+            self.assertTrue(
+                set(schema.fields) <= set(checks.ROW_FIELDS),
+                f"{schema.where} names a field ROW_FIELDS does not describe",
+            )
+        self.assertEqual(
+            {field for schema in checks.SCHEMAS for field in schema.fields},
+            set(checks.ROW_FIELDS),
+            "ROW_FIELDS and the rosters disagree about the vocabulary",
+        )
+        # Registered once, adjacent to the two registration checks (#332 adds its own
+        # section beside them and must not have to move this one).
+        order = [check.__name__ for check in checks.ORDER]
+        self.assertEqual(order[order.index("registry") + 1], "row_schema")
+        self.assertEqual(order[order.index("row_schema") + 1], "substrate")
+
+    def test_a_declared_field_the_template_never_reads(self):
+        """A field added to the roster with nothing rendering it is a finding.
+
+        The registry-`timeout` failure one level up: there a ROW carried a key its
+        template ignored; here the SCHEMA claims one, and the finding names both the
+        field and the template.
+        """
+        original = checks.SCHEMAS
+        self.addCleanup(setattr, checks, "SCHEMAS", original)
+        registry, pivot = original
+        checks.SCHEMAS = (
+            checks.RowSchema(
+                where=registry.where,
+                template=registry.template,
+                label=registry.label,
+                fields=registry.fields + ("timeout",),
+            ),
+            pivot,
+        )
+        lines = self.schema_lines()
+        self.assertEqual(len(lines), 1, lines)
+        self.assertTrue(
+            lines[0].startswith("registry: clusters/home/app-registry.yaml spec.steps: "), lines[0]
+        )
+        self.assertIn("declares 'timeout', which this template never reads", lines[0])
+
+    def test_a_kind_that_is_not_a_validator_is_a_finding(self):
+        """A3: `kind` is the validator itself, so there is no string left to mistype.
+
+        Before this the field's `kind` was a NAME that selected a branch in
+        `value_problems`, and a one-character typo (`"gate_class"` for `"gate-class"`)
+        matched no branch: `value_problems(schema, "edge", "machin")` returned `[]` and
+        the gate read GREEN on a class no template classifies. Both halves are asserted
+        here — the declaration is reported, and the silence that follows it is the very
+        thing the finding names, which is why `value_problems` still returns [] rather
+        than raising.
+        """
+        original = checks.ROW_FIELDS["edge"]
+        self.addCleanup(checks.ROW_FIELDS.__setitem__, "edge", original)
+        checks.ROW_FIELDS["edge"] = checks.RowField("gate_class", original.why, original.readers)
+
+        lines = self.schema_lines()
+        self.assertEqual(len(lines), 1, lines)
+        self.assertTrue(lines[0].startswith("schema: checks.ROW_FIELDS: "), lines[0])
+        self.assertIn("'gate_class', which is not one of ROW_VALIDATORS", lines[0])
+        # The silent half, stated: the typo no longer type-checks anything, and THAT is
+        # what the finding above is for.
+        self.assertEqual(checks.value_problems(checks.SCHEMAS[0], "edge", "machin"), [])
+
+    def test_every_declared_kind_is_a_validator_in_the_vocabulary(self):
+        """The structural half of A3: `kind` holds a callable, and ROW_VALIDATORS lists it."""
+        for field, entry in checks.ROW_FIELDS.items():
+            self.assertIn(entry.kind, checks.ROW_VALIDATORS, f"ROW_FIELDS[{field!r}].kind")
+
+    def test_a_roster_naming_a_field_the_vocabulary_lacks_is_a_finding(self):
+        """A4: `SCHEMAS` naming a field `ROW_FIELDS` does not describe must not traceback.
+
+        The pre-push gate's contract is "findings out, never an exception": a malformed
+        registration used to raise `KeyError` out of `row_schema` (the same shape in
+        `value_problems`), so the one breakage that leaves a field unvalidated took the
+        whole gate down with it instead of reporting itself.
+        """
+        original = checks.SCHEMAS
+        self.addCleanup(setattr, checks, "SCHEMAS", original)
+        registry, pivot = original
+        checks.SCHEMAS = (
+            checks.RowSchema(
+                where=registry.where,
+                template=registry.template,
+                label=registry.label,
+                fields=registry.fields + ("mystery",),
+            ),
+            pivot,
+        )
+        lines = self.schema_lines()
+        self.assertEqual(len(lines), 1, lines)
+        self.assertTrue(lines[0].startswith("registry: clusters/home/app-registry.yaml"), lines[0])
+        self.assertIn("SCHEMAS declares 'mystery', which ROW_FIELDS does not describe", lines[0])
+        # And the type-check path is tolerant for the same reason: no KeyError, no silence
+        # that reads as a verdict.
+        self.assertEqual(checks.value_problems(registry, "mystery", "anything"), [])
+
+    def test_a_yaml_comment_naming_a_field_does_not_satisfy_it(self):
+        """A6: a commented-out read is not a read — the inert field, by the back door.
+
+        Reproduced on this fixture the way it was reproduced on the real tree: a real
+        read in the registry's `namespace` template becomes a COMMENT
+        (`# (was: << inputs | dig "timeout" "5m" >>)`, rendering nothing), `timeout`
+        joins the roster, and a row carries `timeout: 30m`. With the comment counted as
+        a read the gate is GREEN while the rendered Kustomization still says 5m —
+        #331's probed failure, reintroduced by a comment. Both ResourceSets' templates
+        are YAML block scalars inside a kustomize document, so neither reader sees one.
+        """
+        original = checks.SCHEMAS
+        self.addCleanup(setattr, checks, "SCHEMAS", original)
+        registry, pivot = original
+        checks.SCHEMAS = (
+            checks.RowSchema(
+                where=registry.where,
+                template=registry.template,
+                label=registry.label,
+                fields=registry.fields + ("timeout",),
+            ),
+            pivot,
+        )
+        self.patch(
+            "clusters/home/app-registry.yaml",
+            "          labels:\n",
+            "          labels:\n"
+            '            # (was: << inputs | dig "timeout" "5m" >>)\n',
+        )
+        self.add_row_field(
+            "clusters/home/app-registry.yaml",
+            self.SPINE_ROW,
+            "      timeout: 30m\n",
+        )
+        lines = self.schema_lines()
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn("declares 'timeout', which this template never reads", lines[0])
+
+    def test_a_real_template_read_still_satisfies_the_schema(self):
+        """The other direction: the stripper must not eat the read it is looking for.
+
+        The same patch as the case above, minus the `#` — a genuine `timeout` line in the
+        registry's namespace step — leaves the schema satisfied and the row's `30m`
+        type-checked. And a read that shares a line with a `#` inside a QUOTED scalar is
+        still a read, which is why the stripper skips quoted scalars rather than cutting
+        at the first `#` it meets.
+        """
+        original = checks.SCHEMAS
+        self.addCleanup(setattr, checks, "SCHEMAS", original)
+        registry, pivot = original
+        checks.SCHEMAS = (
+            checks.RowSchema(
+                where=registry.where,
+                template=registry.template,
+                label=registry.label,
+                fields=registry.fields + ("timeout",),
+            ),
+            pivot,
+        )
+        self.patch(
+            "clusters/home/app-registry.yaml",
+            "          labels:\n",
+            "          labels:\n"
+            '            note: "a # b" # trailing\n'
+            '            timeout: << inputs | dig "timeout" "5m" >>\n',
+        )
+        self.add_row_field(
+            "clusters/home/app-registry.yaml",
+            self.SPINE_ROW,
+            "      timeout: 30m\n",
+        )
+        self.assertEqual(self.schema_lines(), [])
+        # And the value is judged now that the field is really read.
+        self.patch(
+            "clusters/home/app-registry.yaml",
+            "      timeout: 30m\n",
+            "      timeout: 30min\n",
+        )
+        lines = self.schema_lines()
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn("expected a Go duration", lines[0])
+
+    def test_a_field_the_template_reads_but_the_schema_omits(self):
+        """The other direction: a template cannot grow a field obligation silently.
+
+        This is how a new field gets validated for free — the template reads it, so the
+        schema must declare it, and once declared `value_problems` checks its type.
+        """
+        self.patch(
+            "clusters/home/infra-pivot.yaml",
+            '        dependsOn: << inputs | dig "deps" list | toJson >>',
+            '        dependsOn: << inputs | dig "deps" list | toJson >>\n'
+            '        retryInterval: << inputs | dig "retry" "10s" >>',
+        )
+        lines = self.schema_lines()
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn("the template reads 'retry' but ROW_FIELDS does not describe it", lines[0])
+
+    def test_an_external_citation_the_template_also_reads(self):
+        """A field cannot be "read outside the template" and inside it at once."""
+        self.patch(
+            "clusters/home/app-registry.yaml",
+            '            <<- range $k, $v := inputs | dig "extraNsLabels" (dict) >>',
+            '            gate-class: << inputs.edge >>\n'
+            '            <<- range $k, $v := inputs | dig "extraNsLabels" (dict) >>',
+        )
+        lines = self.schema_lines()
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn("'edge' is declared read OUTSIDE the template", lines[0])
+
+    def test_an_external_citation_naming_a_file_the_commit_lost(self):
+        """A citation is a path, so it is checked — a moved reader must not stay cited."""
+        self.delete("terraform/cloudflare/locals.tf")
+        lines = self.schema_lines()
+        # Both rosters cite it, because both read the class: `edge` is the one field
+        # whose reader is neither template, and Terraform reads BOTH registries' rows.
+        self.assertEqual(len(lines), 2, lines)
+        self.assertIn("declared read outside the template by terraform/cloudflare/locals.tf", lines[0])
+
+    def test_an_external_citation_whose_file_no_longer_reads_the_field_is_stale(self):
+        """C3: a citation is a READ, not a path — the cited file must mention the field.
+
+        The check used to stop at "the file is tracked", so `edge` could cite
+        `terraform/cloudflare/variables.tf` (present, and saying nothing about a Gate
+        Class) and the citation would hold: the field would stay "read outside the
+        template" on the strength of a file that does not read it. The cheap
+        tightening is a substring: the field's name in the reader's text. It is not a
+        parser — `edge` inside a comment would satisfy it — and the docstring says so;
+        what it rules out is the citation that points at the wrong file.
+        """
+        original = checks.ROW_FIELDS["edge"]
+        self.addCleanup(setattr, checks, "ROW_FIELDS", {**checks.ROW_FIELDS, "edge": original})
+        checks.ROW_FIELDS = {
+            **checks.ROW_FIELDS,
+            "edge": checks.RowField(original.kind, original.why, readers=("terraform/cloudflare/variables.tf",)),
+        }
+        lines = self.schema_lines()
+        self.assertEqual(len(lines), 2, lines)
+        for line in lines:
+            self.assertIn("terraform/cloudflare/variables.tf", line)
+            self.assertIn("no longer mentions 'edge'", line)
+
+    def test_the_real_tree_gains_no_finding_from_the_row_schemas(self):
+        """The parity criterion, kept as a case now that the old code is gone (#331).
+
+        The ticket asks for an empty diff against the pre-change implementation on the
+        real tree: BOTH said nothing about this repository's rows, and this pins the
+        half that stays meaningful — the schema describes the two templates as they
+        stand, so a green tree keeps gaining nothing from check 1b.
+        """
+        snap = lintrepo.snapshot(REPO)
+        self.assertEqual([f.msg for f in checks.row_schema(snap)], [])
+
+    # -- "every row", derived ONCE (`all_rows`) ------------------------------
+
+    def test_no_name_is_registered_by_both_resourcesets(self):
+        """The fact `all_rows`' precedence rests on, pinned on the real tree.
+
+        The registry row wins a collision, and the reason that rule is harmless is
+        that there is none to win: both templates render one object per name into
+        flux-system, so a name in both files is one Kustomization with two owners
+        whatever this lint prefers. The day one appears this fails by name, and
+        the precedence stops being an academic choice.
+        """
+        snap = lintrepo.snapshot(REPO)
+        both = sorted(set(checks.rows(snap)) & {r["name"] for r in checks.pivot_rows(snap)})
+        self.assertEqual(both, [], f"registered by BOTH ResourceSets: {both}")
+
+    def test_a_row_is_every_registration_and_the_registry_row_wins(self):
+        """One derivation for "all rows", with the precedence stated once.
+
+        `pivot()` used to take the union of names, `registration_graph()` let the
+        pivot row overwrite, `cloudflare_sets()` let the registry row win — three
+        rules, one documented. `all_rows` is the one rule: registry wins, because
+        that is the row the Gate Class is read from (check 4b, and check 18's
+        comparison after it). Spine plus a pivot row named like the app.
+        """
+        self.patch(
+            "clusters/home/infra-pivot.yaml",
+            "    - name: edge\n      path: infrastructure/edge\n",
+            "    - name: edge\n      path: infrastructure/edge\n"
+            "    - name: spine\n      path: infrastructure/edge\n      edge: machine\n",
+        )
+        snap = self.snapshot()
+        merged = checks.all_rows(snap)
+        self.assertEqual(set(merged), {"authelia", "spine", "edge", "flux-webhook"})
+        self.assertEqual(merged["spine"]["edge"], "sso", "the registry row wins")
+        self.assertEqual(merged["spine"]["path"], "apps/spine")
+        # The per-ResourceSet views are untouched — check 1 and check 4 read those.
+        self.assertEqual(set(checks.rows(snap)), {"authelia", "spine"})
+        self.assertIn("spine", {r["name"] for r in checks.pivot_rows(snap)})
+
+    def test_deps_of_reads_a_dep_declared_by_either_resourceset(self):
+        """`deps_of` sees both rows — it used to see the App Registry's alone."""
+        self.patch(
+            "clusters/home/infra-pivot.yaml",
+            "    - name: edge\n      path: infrastructure/edge\n",
+            "    - name: edge\n      path: infrastructure/edge\n"
+            "    - name: mirror\n      path: infrastructure/edge\n      deps:\n        - name: authelia\n",
+        )
+        snap = self.snapshot()
+        self.assertEqual(checks.deps_of(snap, "mirror"), {"authelia"})
+        self.assertEqual(checks.deps_of(snap, "spine"), {"edge"})
+        self.assertEqual(checks.deps_of(snap, "nowhere"), set())
+
+    # -- the three probed failures ------------------------------------------
+
+    def test_a_misspelled_extraNsLabels_is_a_finding(self):
+        """#331 probe 1: the privileged app's namespace lost its pod-security labels.
+
+        The rendered Namespace silently lost all three `pod-security.kubernetes.io/*`
+        labels because the template reads `extraNsLabels` and the row said
+        `extraNsLabel`. Green before this check; now the row's inert key is named.
+        """
+        self.add_row_field(
+            "clusters/home/app-registry.yaml",
+            self.SPINE_ROW,
+            "      extraNsLabel:\n        pod-security.kubernetes.io/enforce: privileged\n",
+        )
+        self.assert_only("registry")
+        (finding,) = self.schema_findings()
+        self.assertEqual(finding.check, "registry")
+        self.assertIn("row 'spine' carries 'extraNsLabel'", finding.msg)
+        self.assertIn("clusters/home/app-registry.yaml spec.steps", finding.msg)
+        self.assertIn("never reads", finding.msg)
+
+    def test_a_registry_row_declaring_its_own_timeout_is_a_finding(self):
+        """#331 probe 2: `timeout: 30m` rendered 5m and nothing said so.
+
+        The registry's `app` step hardcodes `timeout: 5m`, so a row-level `timeout` is
+        inert — a caller who set it believed something untrue. The acceptance criterion
+        allows either resolution (render it, or report it); reporting it keeps the
+        template's constant authoritative.
+        """
+        self.add_row_field(
+            "clusters/home/app-registry.yaml", self.SPINE_ROW, "      timeout: 30m\n"
+        )
+        self.assert_only("registry")
+        (finding,) = self.schema_findings()
+        self.assertIn("row 'spine' carries 'timeout'", finding.msg)
+        self.assertIn("never reads", finding.msg)
+
+    def test_a_pivot_row_with_a_misspelled_gate_class(self):
+        """#331 probe 3: `edge: machin` on the pivot — validated nowhere before.
+
+        `flux-webhook` is `edge: machine`, which is what keeps GitHub (a non-browser
+        client) out of the zone WAF's challenge. The value check lived in the registry
+        loop, so the pivot's copy of the field went unvalidated. The finding names the
+        class set the value belongs to.
+        """
+        self.add_row_field(
+            "clusters/home/infra-pivot.yaml", self.PIVOT_ROW, "      edge: machin\n"
+        )
+        self.assert_only("edge")
+        (finding,) = self.schema_findings()
+        self.assertIn("clusters/home/infra-pivot.yaml: row 'edge'", finding.msg)
+        self.assertIn("not a Gate Class", finding.msg)
+        for gate_class in checks.GATE_CLASSES:
+            self.assertIn(gate_class, finding.msg)
+
+    # -- values, in both ResourceSets ---------------------------------------
+
+    def test_a_registry_row_with_a_misspelled_gate_class(self):
+        self.patch("clusters/home/app-registry.yaml", "      edge: sso", "      edge: so")
+        # The value finding, plus 4b's "bypass with no classifying row": a value
+        # outside the vocabulary classifies nothing. That cascade is the pre-#331
+        # behaviour and is kept — this case pins that 1b ADDS the value finding.
+        self.assertEqual(self.labels(), ["edge", "edge"])
+
+    def test_a_dep_entry_that_is_a_bare_string(self):
+        """`deps` entries are OBJECTS; the template renders them as Flux `dependsOn`."""
+        self.patch(
+            "clusters/home/app-registry.yaml",
+            self.SPINE_ROW + "      deps:\n        - name: edge\n",
+            self.SPINE_ROW + "      deps:\n        - edge\n",
+        )
+        # The shape finding, and nothing else: the checks that walk deps used to
+        # crash on this shape (`TypeError`), which is why `dep_names` exists.
+        self.assert_only("deps")
+        (finding,) = self.schema_findings()
+        self.assertIn("declares deps entry #1: 'edge' — not an object", finding.msg)
+
+    def test_a_dep_entry_carrying_a_key_dependsOn_does_not_have(self):
+        self.patch(
+            "clusters/home/app-registry.yaml",
+            "      deps:\n        - name: edge\n  steps:",
+            "      deps:\n        - name: edge\n          retry: true\n  steps:",
+        )
+        self.assert_only("deps")
+
+    def test_a_path_with_a_leading_dot_slash(self):
+        """Both templates prefix `./`; a row carrying one renders `././apps/...`."""
+        self.patch("clusters/home/app-registry.yaml", "      path: apps/spine", "      path: ./apps/spine")
+        # The convention lives in 1b now, and check 1's own `!= apps/<name>` states the
+        # same fact from the App Registry's side.
+        self.assertEqual(self.labels(), ["registry", "registry"])
+
+    def test_a_non_boolean_wait(self):
+        self.add_row_field(
+            "clusters/home/infra-pivot.yaml", self.PIVOT_ROW, '      wait: "no"\n'
+        )
+        # Quoted, so it stays a STRING — unquoted `no` is YAML 1.1's false, and a
+        # string here renders into a field Flux types as bool.
+        self.assert_only("pivot")
+
+    def test_a_timeout_that_is_not_a_duration(self):
+        self.add_row_field(
+            "clusters/home/infra-pivot.yaml", self.PIVOT_ROW, "      timeout: 30\n"
+        )
+        self.assert_only("pivot")
+
+    def test_extraNsLabels_with_a_nested_value(self):
+        """A nested label value renders as `map[...]`, which the API server rejects."""
+        self.add_row_field(
+            "clusters/home/app-registry.yaml",
+            self.SPINE_ROW,
+            "      extraNsLabels:\n        pod-security.kubernetes.io/enforce:\n          nested: map\n",
+        )
+        self.assert_only("registry")
+
+    def test_extraNsLabels_overriding_a_prune_marker(self):
+        """The row's labels are ranged in AFTER the markers, so a row can re-arm prune.
+
+        Check 11 reads the template's literal lines and cannot see an override; this is
+        the one place that override is visible offline.
+        """
+        self.add_row_field(
+            "clusters/home/app-registry.yaml",
+            self.SPINE_ROW,
+            "      extraNsLabels:\n        kustomize.toolkit.fluxcd.io/prune: enabled\n",
+        )
+        self.assert_only("registry")
+
+    def test_the_retired_profile_key_is_reported_wherever_it_appears(self):
+        """The tombstone is data now (RETIRED_FIELDS), and it applies to the pivot too."""
+        self.add_row_field(
+            "clusters/home/infra-pivot.yaml", self.PIVOT_ROW, "      profile: gpu\n"
+        )
+        self.assert_only("profile")
+        (finding,) = self.schema_findings()
+        self.assertIn("`profile` is retired (#217", finding.msg)
+
+    def test_a_row_omitting_a_field_its_template_cannot_default(self):
+        """Requiredness is derived, not declared: no `dig` default means the row needs it.
+
+        The operator renders templates with `missingkey=error`, so a row that omits
+        `path` fails the whole ResourceSet render — in-cluster, with a Go template error
+        naming no row. Here it names the row.
+        """
+        self.patch(
+            "clusters/home/app-registry.yaml",
+            "    - name: spine\n      path: apps/spine\n      edge: sso\n",
+            "    - name: spine\n      edge: sso\n",
+        )
+        lines = self.schema_lines()
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn("row 'spine' declares no 'path'", lines[0])
+        self.assertIn("missingkey=error", lines[0])
+
+    def test_a_misspelled_key_names_the_field_it_probably_meant(self):
+        """The finding carries a suggestion when one is that close.
+
+        The ticket's first probe is a one-letter typo on a long key; `difflib` on the
+        declared vocabulary turns "a finding" into "this word, with one letter too
+        few", which is the difference between a reader checking their row and a reader
+        grepping the template.
+        """
+        self.add_row_field(
+            "clusters/home/app-registry.yaml",
+            self.SPINE_ROW,
+            "      extraNsLabel:\n        pod-security.kubernetes.io/enforce: privileged\n",
+        )
+        (finding,) = self.schema_findings()
+        self.assertIn("Did you mean 'extraNsLabels'?", finding.msg)
+
+    def test_a_row_that_is_not_a_mapping(self):
+        """A malformed row is ONE finding, not a traceback out of the pre-push gate."""
+        self.patch(
+            "clusters/home/app-registry.yaml",
+            "    - name: spine\n      path: apps/spine\n",
+            "    - path: apps/spine\n",
+        )
+        # The row shape finding (1b), then check 1's "apps/spine has no row" and 4b's
+        # two "a route-bearing app with no Gate Class" halved pair — the row that
+        # carried the class is gone, which is the damage this case is not about.
+        self.assertEqual(self.labels(), ["edge", "edge", "registry", "registry"])
+        (finding,) = self.schema_findings()
+        # The row index is the one in the FILE (row #2 — authelia is #1), which is what
+        # a reader counts.
+        self.assertIn("input row #2 is", finding.msg)
+        self.assertIn("not a mapping with a `name`", finding.msg)
+
+
+class RegistrationGraphTest(FixtureTree):
+    """4d. The deps graph must be a DAG, and a cycle names its path (#332).
+
+    A row's `deps` is the only thing that orders a deploy: the ResourceSet templates
+    render it into `spec.dependsOn`, so Flux applies the graph in that order and
+    health-checks between steps. Check 4 cannot judge the graph's SHAPE — it asserts
+    every dep RESOLVES, and a cycle resolves perfectly (probed: `moviepilot` added to
+    `jellyfin`'s deps leaves both sides resolving, and the failure only appears
+    in-cluster as two Kustomizations each waiting for the other to become Ready).
+
+    These cases live in their own class rather than extending `LintCheckTest`: one case
+    per loop SHAPE, all four of them spanning the two ResourceSets differently, and
+    each asserts the exact PATH the finding names — a bare "cycle in the graph" would
+    send a reader hunting through every row.
+
+    Anchors: the spine's two dep lists (`authelia`/`spine` → `edge` in the registry, one
+    bare `edge` row in the pivot) and `infra_row()`, which appends a whole row plus the
+    ConfigMap build root it points at — a loop needs rows that RESOLVE, or check 4
+    reports the dangling dep instead and the case stops being about shape.
+    """
+
+    spine = SPINE
+
+    def infra_row(self, name: str, deps: list[str]) -> None:
+        """One extra infra-pivot row, as a plain build root check 4 can resolve.
+
+        A ConfigMap in a directory with no kustomization.yaml is what the pivot calls
+        a build root, so the row's `path` assertion is satisfied without inventing a
+        resource kind another check would then argue about.
+        """
+        self.write(
+            f"infrastructure/{name}/configmap.yaml",
+            f"apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: {name}\n",
+        )
+        block = f"    - name: {name}\n      path: infrastructure/{name}\n"
+        block += "      deps:\n" + "".join(f"        - name: {d}\n" for d in deps)
+        self.patch(
+            "clusters/home/infra-pivot.yaml",
+            "    - name: edge\n      path: infrastructure/edge\n",
+            "    - name: edge\n      path: infrastructure/edge\n" + block,
+        )
+
+    def cycle_lines(self) -> list[str]:
+        return [f.msg for f in self.findings() if f.check == "deps"]
+
+    def test_the_spine_alone_is_green(self):
+        """The control: the merge is a DAG until one of the cases below bends it."""
+        self.assertEqual(self.findings(), [])
+
+    def test_a_cycle_inside_the_app_registry_names_its_path(self):
+        # authelia → edge and spine → edge are both fine; adding each other closes a
+        # loop that resolves on every edge, which is exactly the probed shape.
+        self.patch(
+            "clusters/home/app-registry.yaml",
+            "      deps:\n        - name: edge\n    - name: spine",
+            "      deps:\n        - name: edge\n        - name: spine\n    - name: spine",
+        )
+        self.patch(
+            "clusters/home/app-registry.yaml",
+            "      edge: sso\n      deps:\n        - name: edge\n",
+            "      edge: sso\n      deps:\n        - name: edge\n        - name: authelia\n",
+        )
+        self.assertEqual(self.labels(), ["deps"])
+        self.assertEqual(
+            self.cycle_lines(),
+            [
+                "cycle: authelia → spine → authelia — each row on the path renders its deps "
+                "into spec.dependsOn, so every Kustomization on it waits for the next to become "
+                "Ready and none of them ever applies (#332)"
+            ],
+        )
+
+    def test_a_cycle_inside_the_infra_pivot_names_its_path(self):
+        self.infra_row("alpha", ["beta"])
+        self.infra_row("beta", ["alpha"])
+        self.assertEqual(self.labels(), ["deps"])
+        self.assertEqual(len(self.cycle_lines()), 1, self.cycle_lines())
+        self.assertIn("cycle: alpha → beta → alpha", self.cycle_lines()[0])
+
+    def test_a_cycle_spanning_both_resourcesets_names_its_path(self):
+        """The merge is the graph: neither list is cyclic on its own here.
+
+        The spine's `spine` row already depends on the pivot's `edge` row; the return
+        leg is a pivot row depending on an app, which check 4 rejects on its own (a
+        pivot row's dep must be a pivot row) — so this damage reports twice, and the
+        [deps] line is the one that says WHERE the loop is. That is also the whole
+        argument for the merge: two per-ResourceSet walks would see two acyclic lists
+        and report nothing.
+        """
+        self.patch(
+            "clusters/home/infra-pivot.yaml",
+            "    - name: edge\n      path: infrastructure/edge\n",
+            "    - name: edge\n      path: infrastructure/edge\n      deps:\n        - name: spine\n",
+        )
+        self.assertEqual(self.labels(), ["deps", "pivot"])
+        self.assertEqual(len(self.cycle_lines()), 1, self.cycle_lines())
+        self.assertIn("cycle: edge → spine → edge", self.cycle_lines()[0])
+
+    def test_a_self_dependency_names_its_path(self):
+        self.patch(
+            "clusters/home/app-registry.yaml",
+            "      edge: sso\n      deps:\n        - name: edge\n",
+            "      edge: sso\n      deps:\n        - name: edge\n        - name: spine\n",
+        )
+        self.assertEqual(self.labels(), ["deps"])
+        self.assertEqual(len(self.cycle_lines()), 1, self.cycle_lines())
+        self.assertIn("cycle: spine → spine", self.cycle_lines()[0])
+
+    def test_the_same_loop_prints_the_same_path_from_either_end(self):
+        """Rotation: `b → a → b` and `a → b → a` are one cycle, not two findings.
+
+        The walk enters a loop wherever the depth-first order reaches it first, which
+        depends on unrelated rows; rotating the path to its alphabetically first row
+        is what makes two runs of the same damage print the same line.
+        """
+        self.infra_row("zeta", ["alpha"])
+        self.infra_row("alpha", ["zeta"])
+        self.assertEqual(len(self.cycle_lines()), 1, self.cycle_lines())
+        self.assertIn("cycle: alpha → zeta → alpha", self.cycle_lines()[0])
+
+    def test_a_component_with_several_loops_reports_once(self):
+        """Three rows, two simple cycles, ONE finding — they are one repair.
+
+        alpha → beta → alpha and alpha → gamma → alpha are distinct cycles through the
+        same three rows, so this is one strongly connected component; enumerating the
+        simple cycles would print the same advice twice and grow combinatorially with
+        the size of a real tangle.
+        """
+        self.infra_row("alpha", ["beta", "gamma"])
+        self.infra_row("beta", ["alpha"])
+        self.infra_row("gamma", ["alpha"])
+        self.assertEqual(self.labels(), ["deps"])
+        self.assertEqual(len(self.cycle_lines()), 1, self.cycle_lines())
+        self.assertIn("cycle: alpha → beta → alpha", self.cycle_lines()[0])
+
+    def test_two_unrelated_loops_are_two_findings(self):
+        """Two separate tangles, both named — fixing one must not hide the other."""
+        self.infra_row("alpha", ["beta"])
+        self.infra_row("beta", ["alpha"])
+        self.infra_row("zeta", ["zeta"])
+        self.assertEqual(self.labels(), ["deps", "deps"])
+        self.assertEqual(
+            [m.split(" — ")[0] for m in self.cycle_lines()],
+            ["cycle: alpha → beta → alpha", "cycle: zeta → zeta"],
+        )
+
+
+class CloudflareEdgeTest(FixtureTree):
+    """Check 18: Terraform's Cloudflare sets against the rows and the routes (#333).
+
+    The spine's Cloudflare side is the REAL derivation reduced to two owners:
+    `authelia` is `native` (WAF skip, no Access application) and `spine` is `sso`
+    (Access application, no skip), plus one hand-written non-HTTP exception in
+    both sets — the `router-ssh` shape. Each case below changes exactly one thing
+    in `terraform/cloudflare/locals.tf` or in a row, and asserts the EXACT list of
+    finding labels, so a case cannot pass by firing somebody else's check.
+
+    No case runs terraform: reading the root is the whole point of the check (a
+    `terraform plan` needs credentials and a network, and this must fail in a
+    pre-push hook on a laptop), so every case is offline by construction.
+
+    Anchors: the `locals` attributes themselves (`gated_hosts`, `bypass_hosts`,
+    `bypass_host_list`, the two `extra_*` sets) and the one class filter each derivation
+    applies — patched by their own text, because the point of a case is usually that
+    the EXPRESSION changed, not that a name disappeared. `zone_name`'s default in
+    `variables.tf` is the other anchor: every hostname here is written with
+    `${var.zone_name}` spliced in, so a renamed zone moves all of them at once.
+    """
+
+    spine = SPINE
+
+    def test_the_spine_alone_is_green(self):
+        """The control, and the negative half of every case below."""
+        self.assertEqual(self.messages(), [])
+
+    def test_a_route_bearing_pivot_row_with_no_gate_class(self):
+        """Absence, which is nobody else's question — as distinct from a typo.
+
+        An out-of-vocabulary `edge:` is check 1b's finding, in one place, for both
+        ResourceSets (`RowSchemaTest.test_a_pivot_row_with_a_misspelled_gate_class`);
+        re-asserting it here would be the second finding for one typo this check was
+        written to avoid. A MISSING class is a different mistake and nothing else
+        reports it: check 4b asks an App Registry row for the field, 1b requires only
+        what a template reads, and a class-less row drops out of BOTH Cloudflare
+        surfaces — Terraform reads the rows into `gate_class` with an empty default,
+        so the name lands on the ACCESS side of the complement filter.
+        """
+        self.patch(
+            "clusters/home/infra-pivot.yaml",
+            "      edge: machine\n",
+            "",
+        )
+        self.assert_only("edge")
+        self.assertIn("flux-webhook", self.messages()[0])
+        self.assertIn("declares no `edge:` Gate Class", self.messages()[0])
+        self.assertIn("flux-webhook.example.com", self.messages()[0])
+
+    def test_a_pivot_row_with_no_gate_class_and_no_route_is_green(self):
+        """The negative half: `infrastructure/edge` is such a row, in the spine.
+
+        The staged window that measures the edge serves one scratch route, so a class
+        there would gate a name nothing is meant to see — the row's own comment says
+        so, and this is the case that keeps the rule above from accusing it.
+        """
+        self.assertEqual(self.messages(), [])
+
+    def test_a_hostname_terraform_gates_that_the_rows_do_not(self):
+        """A hand-written name inside `gated_hosts` — the shape this check forbids.
+
+        Terraform's set has it, the derivation from the rows does not: an Access
+        application would appear in front of a name no row classifies gated, and
+        nothing else in the report would say so.
+        """
+        self.patch(
+            "terraform/cloudflare/locals.tf",
+            "  gated_hosts = setunion(\n",
+            '  gated_hosts = setunion(\n            toset(["ghost.${var.zone_name}"]),\n',
+        )
+        self.assert_only("edge")
+        self.assertIn("ghost.example.com", self.messages()[0])
+
+    def test_a_hostname_the_rows_gate_that_terraform_drops(self):
+        """The other direction: the rows say gated, Terraform gates nothing.
+
+        `sso` added to the exclusion list makes every `sso` name edge-OPEN while
+        its row still says the Edge Gate applies — the polarity ADR-0020
+        inverted, back, and invisible to any local probe (the edge is only in the
+        path from outside).
+        """
+        self.patch(
+            "terraform/cloudflare/locals.tf",
+            '      if !contains(["native", "machine"], lookup(local.gate_class, owner, "")',
+            '      if !contains(["native", "machine", "sso"], lookup(local.gate_class, owner, "")',
+        )
+        self.assert_only("edge")
+        self.assertIn("spine.example.com", self.messages()[0])
+        self.assertIn("EDGE-OPEN", self.messages()[0])
+
+    def test_a_waf_exempt_hostname_nothing_accounts_for(self):
+        """A literal in the enforced WAF expression: no row, no exception set.
+
+        The retired hand-kept allowlist's disease, one file over: a name exempt
+        from the zone's geo challenge because somebody typed it there, with
+        nothing in the rows to keep it honest.
+        """
+        self.patch(
+            "terraform/cloudflare/locals.tf",
+            "  bypass_host_list = sort(tolist(setunion(local.bypass_hosts, local.extra_bypass_hosts)))",
+            '  bypass_host_list = sort(tolist(setunion(local.bypass_hosts, local.extra_bypass_hosts, toset(["ghost.${var.zone_name}"]))))',
+        )
+        self.assert_only("edge")
+        self.assertIn("ghost.example.com", self.messages()[0])
+
+    def test_a_non_http_tunnel_origin_is_a_legitimate_exception(self):
+        """AC4: the hand-written sets are INPUTS to the derivation, not drift.
+
+        A name with no row and no route — the `router-ssh` shape — is added to
+        both sets and the gate stays green. This is the case that stops the check
+        from being an accusation against every exception a future reader adds.
+        """
+        self.patch(
+            "terraform/cloudflare/locals.tf",
+            '  extra_gated_hosts  = toset(["router-ssh.${var.zone_name}"])',
+            '  extra_gated_hosts  = toset(["router-ssh.${var.zone_name}", "truenas-ssh.${var.zone_name}"])',
+        )
+        self.patch(
+            "terraform/cloudflare/locals.tf",
+            '  extra_bypass_hosts = toset(["router-ssh.${var.zone_name}"])',
+            '  extra_bypass_hosts = toset(["router-ssh.${var.zone_name}", "truenas-ssh.${var.zone_name}"])',
+        )
+        self.assertEqual(self.messages(), [])
+
+    def test_an_exception_that_contradicts_a_row_is_a_finding(self):
+        """The other half of AC4: a name that DISAGREES with the rows.
+
+        `spine` is `sso`, so the Edge Gate applies to it and the WAF must still
+        challenge it. Exempting it by hand is the retired per-name list wearing a
+        different hat, and it is exactly what a reader cannot see by looking at
+        either file alone.
+        """
+        self.patch(
+            "terraform/cloudflare/locals.tf",
+            '  extra_bypass_hosts = toset(["router-ssh.${var.zone_name}"])',
+            '  extra_bypass_hosts = toset(["router-ssh.${var.zone_name}", "spine.${var.zone_name}"])',
+        )
+        self.assert_only("edge")
+        self.assertIn("spine.example.com", self.messages()[0])
+
+    def test_the_skip_class_filter_must_be_the_one_the_rows_agree_with(self):
+        """AC3 read literally: a class added to the WAF-exempt filter.
+
+        Exempting `sso` from the zone WAF is not a narrative choice — an `sso`
+        name still authenticates at the Edge Gate, and a browser can answer the
+        challenge, so skipping it removes a gate rather than an obstruction.
+        """
+        self.patch(
+            "terraform/cloudflare/locals.tf",
+            '    if contains(["native", "machine"], lookup(local.gate_class, owner, ""))',
+            '    if contains(["native", "machine", "sso"], lookup(local.gate_class, owner, ""))',
+        )
+        self.assert_only("edge")
+        self.assertIn("spine.example.com", self.messages()[0])
+        self.assertIn("exempt it from the zone WAF", self.messages()[0])
+
+    def test_the_access_filter_is_the_complement_of_the_waf_filter(self):
+        """The polarity itself: gating the class the WAF already skips.
+
+        `gated_hosts` is `!contains([...])` on purpose (ADR-0020 §9). Dropping
+        the `!` gates the very names the other surface exempts, and every
+        native/machine name then sits behind a browser login it deliberately
+        does not have.
+        """
+        self.patch(
+            "terraform/cloudflare/locals.tf",
+            '      if !contains(["native", "machine"], lookup(local.gate_class, owner, ""))',
+            '      if contains(["native", "machine"], lookup(local.gate_class, owner, ""))',
+        )
+        messages = self.messages()
+        # The polarity itself, and then every name the inverted filter moves: the
+        # two native/machine hosts gain an Access application they must not have,
+        # and the `sso` one loses the gate its row says it has.
+        self.assertEqual(len(messages), 4, messages)
+        self.assertEqual(self.labels(), ["edge"] * 4)
+        self.assertTrue(messages[0].startswith("terraform/cloudflare/locals.tf: `gated_hosts`'s class filter is not negated"), messages[0])
+        for host, phrase in (
+            ("authelia.example.com", "put an Access application in front of it"),
+            ("flux-webhook.example.com", "put an Access application in front of it"),
+            ("spine.example.com", "EDGE-OPEN"),
+        ):
+            self.assertTrue(
+                any(m.startswith(host) and phrase in m for m in messages), (host, messages)
+            )
+
+    def test_a_machine_name_losing_the_waf_skip_is_the_measured_outage(self):
+        """The reverse direction of AC3, and the exact 2026-10-30 failure.
+
+        The skip filter narrowed to `native` alone leaves the `machine` class
+        challenged: GitHub's webhook POST answered `403` with `Cf-Mitigated:
+        challenge` for every delivery, which is why the WAF rule exists at all.
+        """
+        self.patch(
+            "terraform/cloudflare/locals.tf",
+            '    if contains(["native", "machine"], lookup(local.gate_class, owner, ""))',
+            '    if contains(["native"], lookup(local.gate_class, owner, ""))',
+        )
+        self.assert_only("edge")
+        self.assertIn("flux-webhook.example.com", self.messages()[0])
+        self.assertIn("CHALLENGE", self.messages()[0])
+
+    def test_a_wildcard_in_an_exception_set_is_the_retired_wildcard_gate(self):
+        """A `*.` entry exempts (or gates) the whole zone, Cloudflare-edge names included.
+
+        That is the object ADR-0020 retired on 2026-10-30: it caught workers and
+        R2 custom domains this repo has no say over, and no derivation could
+        reach them. An exception set is a list of origins, never a suffix.
+        """
+        self.patch(
+            "terraform/cloudflare/locals.tf",
+            '  extra_bypass_hosts = toset(["router-ssh.${var.zone_name}"])',
+            '  extra_bypass_hosts = toset(["router-ssh.${var.zone_name}", "*.${var.zone_name}"])',
+        )
+        self.assert_only("edge")
+        self.assertIn("wildcard", self.messages()[0])
+        self.assertIn("*.example.com", self.messages()[0])
+
+    def test_a_heredoc_the_reader_cannot_attribute_is_a_finding(self):
+        """Shape drift, not a guess: an indented heredoc is outside the reader.
+
+        The reader accepts multi-line expressions (a `locals` block is made of
+        them) and refuses everything else by name, so a value it cannot attribute
+        disables the comparison with a finding rather than comparing against a
+        partly-read derivation.
+        """
+        self.patch(
+            "terraform/cloudflare/locals.tf",
+            "  repo = \"${path.module}/../..\"",
+            "  repo = <<-EOT\n    ${path.module}/../..\n  EOT",
+        )
+        self.assert_only("edge")
+        self.assertIn("not a shape this reader can attribute", self.messages()[0])
+
+    def test_an_extra_hostname_outside_the_zone_is_a_finding(self):
+        """A typo in an exception set, caught before an apply reads it as a no-op.
+
+        A hostname the tunnel does not serve is not an exception — it is a
+        misspelling that exempts nothing, in a file whose only reader is a plan
+        diff.
+        """
+        self.patch(
+            "terraform/cloudflare/locals.tf",
+            '  extra_bypass_hosts = toset(["router-ssh.${var.zone_name}"])',
+            '  extra_bypass_hosts = toset(["router-ssh.${var.zone_name}", "geodata.raenzo.co"])',
+        )
+        self.assert_only("edge")
+        self.assertIn("geodata.raenzo.co", self.messages()[0])
+
+    def test_the_waf_expression_must_include_the_exception_set(self):
+        """A surface that forgets its exceptions is the outage this set prevents.
+
+        `bypass_host_list` is what `waf.tf` renders; a version that unions only
+        `local.bypass_hosts` skips nothing for `router-ssh`, and `cloudflared
+        access ssh` cannot answer a Managed Challenge.
+        """
+        self.patch(
+            "terraform/cloudflare/locals.tf",
+            "  bypass_host_list = sort(tolist(setunion(local.bypass_hosts, local.extra_bypass_hosts)))",
+            "  bypass_host_list = sort(tolist(local.bypass_hosts))",
+        )
+        self.assert_only("edge")
+        self.assertIn("extra_bypass_hosts", self.messages()[0])
+
+    def test_the_derivation_must_read_the_rows_and_the_routes(self):
+        """Provenance: the reconstruction assumes the HCL reads the same inputs.
+
+        Two things are modelled rather than executed — applying the class filter
+        to the rows, and reading hostnames off the routes keyed by owner. If the
+        root stops reading them, the model is describing a derivation that no
+        longer exists, so the inputs are asserted rather than assumed.
+        """
+        self.patch(
+            "terraform/cloudflare/locals.tf",
+            '"${local.repo}/apps", "*/httproute.yaml"',
+            '"${local.repo}/apps", "*/routes.yaml"',
+        )
+        self.assert_only("edge")
+        self.assertIn("app_hosts", self.messages()[0])
+
+    def test_an_unreadable_exception_set_is_a_finding_not_an_empty_set(self):
+        """Shape drift fails LOUD: comparing against a phantom empty set is the trap.
+
+        An interpolation this reader cannot resolve is reported, because treating
+        it as "no exceptions" would accuse every correct route-derived name of
+        inverting the class — the empty-set trap check 17 warns about.
+        """
+        self.patch(
+            "terraform/cloudflare/locals.tf",
+            '  extra_bypass_hosts = toset(["router-ssh.${var.zone_name}"])',
+            '  extra_bypass_hosts = toset(["router-ssh.${var.other_name}"])',
+        )
+        self.assert_only("edge")
+        self.assertIn("${var.other_name}", self.messages()[0])
+
+    def test_an_exception_set_built_from_a_variable_is_a_finding_not_empty(self):
+        """A7: an expression with NO literals yielded an empty exception set — silently.
+
+        The reader collected string literals, so `toset(var.tunnel_exceptions)` read
+        as "no exceptions" and the check compared nothing. Reproduced on the real
+        tree: the variable's DEFAULT named an `sso` row's hostname, the WAF skip
+        for it was hand-written by that route, and the gate was GREEN — precisely
+        the second-opinion-about-a-row finding this check exists to file. The
+        docstring's promise is that an unreadable construct is reported as shape
+        drift, never read as an empty set; a set with no literal IS unreadable.
+        """
+        self.patch(
+            "terraform/cloudflare/locals.tf",
+            '  extra_bypass_hosts = toset(["router-ssh.${var.zone_name}"])',
+            "  extra_bypass_hosts = toset(var.tunnel_exceptions)",
+        )
+        self.patch(
+            "terraform/cloudflare/variables.tf",
+            'variable "zone_name" {',
+            'variable "tunnel_exceptions" {\n'
+            "  type        = set(string)\n"
+            '  default     = ["spine.example.com"]\n'
+            "}\n\n"
+            'variable "zone_name" {',
+        )
+        self.assert_only("edge")
+        self.assertIn("extra_bypass_hosts", self.messages()[0])
+        self.assertIn("var.tunnel_exceptions", self.messages()[0])
+        self.assertIn("not modelled", self.messages()[0])
+
+    def test_an_exception_set_partly_built_from_a_variable_names_what_it_could_not_read(self):
+        """A7, the partial case: the literals beside the unreadable piece are not enough.
+
+        `setunion(toset([…]), var.more)` still yields the two literals, so the old
+        reader took them and moved on — `var.more` unchecked, its members (which the
+        review's reproduction loaded with an `sso` name) never compared. The finding
+        has to say WHICH piece it could not read, because the literals are right
+        there in the file and a reader would otherwise assume they were the set.
+        """
+        self.patch(
+            "terraform/cloudflare/locals.tf",
+            '  extra_bypass_hosts = toset(["router-ssh.${var.zone_name}"])',
+            '  extra_bypass_hosts = setunion(toset(["router-ssh.${var.zone_name}"]), var.more)',
+        )
+        self.assert_only("edge")
+        self.assertIn("extra_bypass_hosts", self.messages()[0])
+        self.assertIn("var.more", self.messages()[0])
+
+    def test_a_cloudflare_file_the_index_lacks_is_cannot_run(self):
+        """Absence is "I could not look", not "the repo is wrong" (#330's rule).
+
+        The root is scoped through `EXTRA_GLOBS`, so a file that is not staged is
+        `CannotRun` — the same answer check 17 gets for its node table, and the
+        reason this check cannot silently compare against an empty set.
+        """
+        self.delete("terraform/cloudflare/locals.tf")
+        with self.assertRaises(lintrepo.CannotRun) as caught:
+            for check in checks.ORDER:
+                check(self.snapshot())
+        self.assertEqual(caught.exception.where, "terraform/cloudflare/locals.tf")
+        self.assertIn("not tracked", str(caught.exception))
+
+    def test_the_zone_is_read_from_the_variables_file(self):
+        """`${var.zone_name}` is expanded from its own default, like check 17.
+
+        The exception sets are written with the zone spliced in, so a renamed
+        zone must move every hostname here — read from the same file Terraform
+        reads, never guessed.
+        """
+        self.patch(
+            "terraform/cloudflare/variables.tf",
+            'default     = "example.com"',
+            'default     = "example.net"',
+        )
+        self.assertEqual(self.messages(), [])
+
+    # -- how the sets are COMPOSED (#333 review, A8) -----------------------
+    # The two enforced sets are each a composition: `bypass_host_list` is the
+    # route-derived skip set UNION the hand-written exceptions, and `gated_hosts`
+    # is the complement-filtered route set UNION its exceptions. `TF_DERIVATION`
+    # only asserted that the references still APPEAR in each expression, so a
+    # set operator could be swapped under it with the gate green: `setunion` →
+    # `setsubtract` on `gated_hosts` silently DROPS every exception from the Access
+    # surface (`router-ssh` loses its application), and `setunion` →
+    # `setintersection` on `bypass_host_list` leaves it as the intersection of a
+    # route-derived set with a non-route exception set — the EMPTY set — so every
+    # native/machine name loses the WAF skip, which is the 2026-10-30 outage
+    # arrived at by editing an operator instead of a filter. Both reproduced on the
+    # real `locals.tf` with the lint green. The composition is now MODELLED, and
+    # an operator outside the model is a finding in the same words every time.
+
+    def test_a_union_that_subtracts_the_exceptions_from_the_access_set_is_a_finding(self):
+        """A8, the Access surface: `setunion(..., local.extra_gated_hosts)` → `setsubtract`.
+
+        Every token `TF_DERIVATION` names is still there, so the provenance check
+        passes; only the OPERATOR changed, and with it the meaning: `router-ssh`
+        leaves the Access surface and `cloudflared access ssh` stops logging in.
+        """
+        self.patch(
+            "terraform/cloudflare/locals.tf",
+            "  gated_hosts = setunion(\n",
+            "  gated_hosts = setsubtract(\n",
+        )
+        self.assert_only("edge")
+        self.assertIn("`gated_hosts`", self.messages()[0])
+        self.assertIn("this shape is not modelled", self.messages()[0])
+        self.assertIn("setsubtract", self.messages()[0])
+
+    def test_an_intersection_instead_of_a_union_on_the_waf_skip_is_a_finding(self):
+        """A8, the WAF surface: `bypass_host_list`'s `setunion` → `setintersection`.
+
+        The intersection of a route-derived set with an exception set that holds
+        no route name is empty, so every native/machine hostname is challenged —
+        and `TF_DERIVATION` was content, because both references are still named.
+        """
+        self.patch(
+            "terraform/cloudflare/locals.tf",
+            "  bypass_host_list = sort(tolist(setunion(local.bypass_hosts, local.extra_bypass_hosts)))",
+            "  bypass_host_list = sort(tolist(setintersection(local.bypass_hosts, local.extra_bypass_hosts)))",
+        )
+        self.assert_only("edge")
+        self.assertIn("`bypass_host_list`", self.messages()[0])
+        self.assertIn("this shape is not modelled", self.messages()[0])
+        self.assertIn("setintersection", self.messages()[0])
+
+    def test_a_reversed_class_filter_in_the_route_comprehension_is_a_finding(self):
+        """A8, the filter inside `bypass_hosts`: `contains` → `!contains`.
+
+        The polarity is a PARAMETER of the modelled shape — both directions are
+        structure the check reads — so this is judged by the comparison rather than
+        refused: the polarity finding names the surface, and every native/machine
+        host then reports that Terraform would challenge it. What the model adds is
+        that the polarity is read from the comprehension AS WRITTEN, structurally,
+        instead of scraped off the whole attribute's text.
+        """
+        self.patch(
+            "terraform/cloudflare/locals.tf",
+            '    if contains(["native", "machine"], lookup(local.gate_class, owner, ""))',
+            '    if !contains(["native", "machine"], lookup(local.gate_class, owner, ""))',
+        )
+        messages = self.messages()
+        self.assertTrue(
+            messages[0].startswith("terraform/cloudflare/locals.tf: `bypass_hosts`'s class filter is negated"),
+            messages[0],
+        )
+        self.assertIn("bypass_hosts KEEPS its native/machine classes", messages[0])
+        for host in ("authelia.example.com", "flux-webhook.example.com"):
+            self.assertTrue(any(m.startswith(host) and "CHALLENGE" in m for m in messages), (host, messages))
+
+    def test_a_route_comprehension_filtered_on_something_else_is_a_finding(self):
+        """A8: the comprehension's `if` must place a route under its ROW.
+
+        `lookup(local.gate_class, owner, "")` is what places a route under a row; a
+        filter that does not read it derives a set from the routes alone, and the
+        class of each row stops mattering on that surface. The provenance assertion
+        names the dropped input, and the model marks the set unmodelled — so the
+        comparison places no host on a surface nobody can read (one finding, not a
+        refusal restated). Asserted on the composition as well as the report, so the
+        case cannot pass by the finding alone while the comparison still guesses.
+        """
+        self.patch(
+            "terraform/cloudflare/locals.tf",
+            '    if contains(["native", "machine"], lookup(local.gate_class, owner, ""))',
+            '    if length(hosts) > 0',
+        )
+        self.assert_only("edge")
+        self.assertIn("`bypass_hosts` no longer names ['local.gate_class']", self.messages()[0])
+        snap = self.snapshot()
+        attrs = checks.hcl_locals_attrs(
+            checks.hcl_locals_body(
+                checks.hcl_without_comments(snap.read_text(snap.abs("terraform/cloudflare/locals.tf")))
+            )
+        )
+        model = checks.CfComposition.of(attrs)
+        self.assertFalse(model.composed["bypass_hosts"])
+        self.assertNotIn("bypass_hosts", model.filters)
+
+    def test_the_real_composition_of_both_sets_is_modelled_and_green(self):
+        """The control for the four cases above: the shape the file actually has.
+
+        Pinned by evaluating the model rather than by a patch, so a case that
+        passes because nothing was read cannot pass this: both compositions
+        reduce to the sets the comparison derives from the rows.
+        """
+        snap = self.snapshot()
+        attrs = checks.hcl_locals_attrs(
+            checks.hcl_locals_body(
+                checks.hcl_without_comments(snap.read_text(snap.abs("terraform/cloudflare/locals.tf")))
+            )
+        )
+        model = checks.CfComposition.of(attrs)
+        self.assertEqual(model.composed["bypass_host_list"], True, model.findings)
+        self.assertEqual(model.composed["gated_hosts"], True, model.findings)
+        self.assertEqual(model.findings, [])
+
+    def test_a_missing_derivation_attribute_is_a_finding(self):
+        """One name this check reads, gone: the deletion is reported by name."""
+        self.patch(
+            "terraform/cloudflare/locals.tf",
+            "  extra_gated_hosts  = toset([\"router-ssh.${var.zone_name}\"])\n",
+            "",
+        )
+        self.assertEqual(self.labels(), ["edge", "edge"])
+        self.assertIn("extra_gated_hosts", "\n".join(self.messages()))
+
+
+class GitScopeTest(unittest.TestCase):
+    """The scope against REAL git: staging, ignore rules, and the real repository.
+
+    The cases above hand `snapshot()` a `tracked` set; these let git produce it, in a
+    throwaway copy of this checkout's commit (`checkout()`), so what is asserted is
+    the behaviour the gate has rather than a simulation of it. Each case gets its own
+    copy — a test that mutates a shared tree is order-dependent, and one that mutates
+    THIS checkout leaves debris behind when it is interrupted. `.gitignore` is copied
+    along, so the ignore rules under test are the repository's own.
+    """
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.template = pathlib.Path(cls.tmp.name) / "template"
+        cls.template.mkdir()
+        checkout(cls.template)
+        # Two baselines, computed once: this checkout as the developer has it, and a
+        # clean checkout of the same commit (what CI has). Every case below mutates a
+        # fresh copy and diffs against the second.
+        cls.clean = lint.run(cls.template)
+        cls.real = lint.run(REPO)
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls.tmp.cleanup()
+
+    def setUp(self) -> None:
+        self.root = pathlib.Path(self.tmp.name) / self._testMethodName
+        shutil.copytree(self.template, self.root, symlinks=True)
+
+    def copy_verdict(self) -> tuple[str, int]:
+        """The report and exit code this case's copy now produces, debris and all."""
+        return lint.run(self.root)
+
+    def test_a_fixture_git_never_writes_to_a_callers_git_dir(self):
+        """The suite must survive the pre-push hook's git environment (the bug this pins).
+
+        `git push` runs lefthook's pre-push, git EXPORTS `GIT_DIR`/`GIT_WORK_TREE`/
+        `GIT_INDEX_FILE` to it, and validate.sh then runs this suite inside that
+        environment. Before the fix, every `git -C <fixture> add` honoured the
+        inherited `GIT_DIR` over its own `-C`: the fixtures staged into the REAL
+        index (hundreds of stray entries), the suite reddened from
+        `GitScopeTest.setUpClass` onward, and the push was refused — a
+        developer's checkout corrupted by running the tests. The cure (every git
+        call goes through `_hermetic_git_env`) is pinned HERE, at the failure it
+        exists for: decoy variables are set exactly as a hook would set them,
+        `checkout()` — the path every case's fixture actually takes — runs inside
+        them, and the write lands in the FIXTURE's own index, not the decoy's,
+        which stays empty. Red before the fix (the decoy index grew the file and
+        the fixture's stayed empty), green after.
+        """
+        with tempfile.TemporaryDirectory() as decoy_tmp, tempfile.TemporaryDirectory() as tree_tmp:
+            decoy = pathlib.Path(decoy_tmp)
+            tree = pathlib.Path(tree_tmp)
+            # A decoy repository, as a hook's GIT_DIR would point at one. Created
+            # hermetically too: under the very environment this case reproduces,
+            # a bare `git init` would honour the OUTER GIT_DIR and create nothing.
+            subprocess.run(
+                ["git", "init", "-q", str(decoy)],
+                check=True,
+                capture_output=True,
+                env=_hermetic_git_env(),
+            )
+            probe = tree / "apps" / "probe" / "namespace.yaml"
+            probe.parent.mkdir(parents=True)
+            probe.write_text("apiVersion: v1\nkind: Namespace\nmetadata:\n  name: probe\n")
+            with unittest.mock.patch.dict(
+                os.environ,
+                {
+                    "GIT_DIR": str(decoy / ".git"),
+                    "GIT_WORK_TREE": str(decoy),
+                    "GIT_INDEX_FILE": str(decoy / ".git" / "index"),
+                },
+            ):
+                # checkout() is the suite's real fixture path (setUpClass builds
+                # every case's template through it): it inits AND stages.
+                checkout(tree)
+            # The FIXTURE's index holds the probe; the decoy's stays empty.
+            # checkout() copies the whole tracked tree, so membership, not equality.
+            self.assertIn("apps/probe/namespace.yaml\n", git(tree, "ls-files") + "\n")
+            self.assertEqual(git(decoy, "ls-files"), "", "decoy index stayed empty")
+
+    def test_the_real_tree_and_a_clean_checkout_of_it_agree(self):
+        """CI parity without mutating anything.
+
+        `REPO` is whatever the developer has (it may carry debris); the copy is a
+        clean checkout of the same commit. Both are green, and that is a statement
+        about the commit — exactly the promise validate.sh, the pre-push hook and the
+        Validate workflow make when they say one pass means the other.
+        """
+        self.assertEqual(self.real, self.clean)
+        self.assertEqual(self.clean[1], 0)
+
+    def test_a_scratch_manifest_leaves_the_verdict_of_the_staged_set_alone(self):
+        """CI parity, by mutation: the ticket's core probe, on a real checkout.
+
+        A checkout of what was committed is what CI has. Here that checkout is
+        MUTATED the way a developer mutates one — a copy of a manifest dropped into
+        an app dir and never `git add`ed — and the verdict has to be identical,
+        because the staged set is. Before #330 it was not: the reader walked the
+        tree, so this file produced `[storage]` locally and nothing in CI, the
+        disagreement this ticket removed. The second half shows the case is not
+        vacuous: `git add` and the same bytes move the verdict.
+
+        THIS IS ALSO THE PROOF OF WHAT THE GATE READS (C1). `checkout()` creates
+        an index and no commit object, and nothing below makes one — so the second
+        half moves the verdict on `git add` ALONE, before any commit exists. That
+        is the index, which is what #330's "invisible until `git add`" described,
+        and the wording in lintrepo.py ("WHAT GIT IS TRACKING") is what this pins.
+        Asserted rather than inferred: the copy has no HEAD, and still judges.
+        """
+        rel = "apps/jellyfin/scratch-copy.yaml"
+        write(self.root, rel, SCRATCH_MANIFEST)
+        self.assertEqual(self.copy_verdict(), self.clean, "an untracked manifest changed the verdict")
+
+        git(self.root, "add", "-A")
+        with self.assertRaises(subprocess.CalledProcessError):
+            git(self.root, "rev-parse", "--verify", "HEAD")  # no commit exists here
+        mutated = self.copy_verdict()
+        self.assertNotEqual(mutated, self.clean, "a STAGED manifest must change the verdict")
+        self.assertIn(f"{rel}: spec.storageClassName", mutated[0])
+
+    def test_a_manifest_under_an_ignored_path_never_reaches_the_gate(self):
+        """`.gitignore` is the scope, and it is honoured because the commit is.
+
+        `.kubeconform-cache/` is ignored anywhere (validate.sh writes it), so a
+        manifest-shaped file left under it inside an app dir is debris — and the
+        tree-walking reader judged it as if Flux could apply it. Three assertions, so
+        a future change cannot satisfy one by accident: git says the path is ignored,
+        the commit does not gain it, and the verdict does not move. A fourth names the
+        reader this ticket removed, which DID judge it: the difference is bought, not
+        asserted by construction.
+        """
+        rel = "apps/jellyfin/.kubeconform-cache/probe.yaml"
+        write(self.root, rel, SCRATCH_MANIFEST)
+        self.assertIn(rel, git(self.root, "check-ignore", "--no-index", rel), "fixture is not ignored")
+        git(self.root, "add", "-A")
+        self.assertNotIn(rel, git(self.root, "ls-files"), "an ignored path reached the commit")
+        self.assertEqual(self.copy_verdict(), self.clean, "an ignored manifest reached the gate")
+        self.assertIn(
+            rel,
+            [p.relative_to(self.root).as_posix() for p in pre_change_snapshot(self.root).docs],
+            "the pre-change reader judged this debris — the disagreement #330 removed",
+        )
+
+    def test_a_scratch_manifest_in_THIS_tree_does_not_move_its_verdict(self):
+        """The same mutation on the real worktree — the ticket's "both modes".
+
+        The case above proves it on a copy; this one does it where a developer
+        actually stands, and cleans up after itself. It is also the cheapest proof
+        that the leftover is harmless if the cleanup is ever missed: an untracked
+        file is invisible to the gate by construction, so a dropped probe cannot turn
+        this repository red.
+        """
+        rel = "apps/jellyfin/scope-probe.yaml"
+        path = write(REPO, rel, SCRATCH_MANIFEST)
+        self.addCleanup(path.unlink, missing_ok=True)
+        self.assertNotIn(rel, lintrepo.git_ls_files(REPO), "the probe must stay untracked")
+        self.assertEqual(lint.run(REPO), self.real, "an untracked manifest changed the real verdict")
+        # And the reader this ticket removed DID judge it: the mutation is meaningful.
+        self.assertIn(
+            rel,
+            [p.relative_to(REPO).as_posix() for p in pre_change_snapshot(REPO).docs],
+        )
+
+    def test_a_path_with_a_space_survives_the_commit_reader(self):
+        """`git ls-files -z`: a name with a space is one path, not two.
+
+        The file set is now the commit itself, so a path the reader mangles is a path
+        no check ever sees — silently, and in the direction that reads as a pass. git
+        quotes and escapes such names in its default output, and `stdout.split()`
+        turns one of them into two plausible-looking paths; `-z` is the form that
+        cannot.
+        """
+        rel = "apps/jellyfin/scratch copy.yaml"
+        write(self.root, rel, SCRATCH_MANIFEST)
+        git(self.root, "add", "-A")
+        self.assertIn(rel, lintrepo.git_ls_files(self.root))
+        self.assertIn(f"{rel}: spec.storageClassName", self.copy_verdict()[0])
+
+    def test_the_parity_diff_against_the_pre_change_reader_is_empty(self):
+        """The commit, judged by both readers: identical output, finding for finding.
+
+        The decision is allowed to be "same verdicts" — this ticket's point is that the
+        two readers DISAGREED on debris, not that they disagreed on a clean commit. So
+        the parity claim is stated the only way it can be falsified: run the pre-change
+        reader (a frozen copy of its body, above) and the new one over the SAME tree and
+        diff the reports.
+
+        That tree is a COPY of the commit (this case's own `self.root`, copied from the
+        checkout `setUpClass` made), never the developer's `REPO`. The old reader walks
+        the working tree, so a single untracked stray in the real checkout moved exactly
+        one side of this comparison and turned the suite red — the debris the decision
+        says must not matter, failing the gate that decision belongs to. A clean copy is
+        the tree both readers can be expected to agree on; the case below proves the
+        stray no longer reaches here.
+        """
+        self.assertEqual(find_lines(lintrepo.snapshot(self.root)), find_lines(pre_change_snapshot(self.root)))
+        # Not vacuous: the same verdict is the green one this commit is at.
+        self.assertEqual(verdict(self.root), [])
+
+    def test_an_untracked_stray_cannot_redden_the_parity_case(self):
+        """A5: debris moves ONE of the two readers, so the comparison may never see it.
+
+        `touch apps/jellyfin/leftover.yaml` used to leave the gate GREEN (the commit does
+        not have it) and the suite RED (the comparison ran over the live worktree, and
+        the pre-change reader walks the tree) — `bash scripts/validate.sh` failing on a
+        file no check is responsible for. Both halves are asserted: the new reader's
+        verdict is unchanged by the stray, the old reader's IS moved by it (so the case
+        is not vacuous), and a fresh copy of the commit — what the parity case above
+        runs on — compares empty either way.
+        """
+        rel = "apps/jellyfin/leftover.yaml"
+        write(self.root, rel, SCRATCH_MANIFEST)
+        self.assertEqual(lint.run(self.root), self.clean, "an untracked manifest changed the verdict")
+        self.assertIn(
+            rel,
+            [p.relative_to(self.root).as_posix() for p in pre_change_snapshot(self.root).docs],
+            "the pre-change reader walks the tree, so the stray IS what used to redden the diff",
+        )
+        fresh = pathlib.Path(self.tmp.name) / "parity-copy"
+        shutil.copytree(self.template, fresh, symlinks=True)
+        self.assertEqual(find_lines(lintrepo.snapshot(fresh)), find_lines(pre_change_snapshot(fresh)))
+        self.assertEqual(verdict(fresh), [])
+
+
 class CliContractTest(unittest.TestCase):
     """The entry point at the seam validate.sh uses: exit code and streams."""
 
@@ -1007,22 +2942,39 @@ class CliContractTest(unittest.TestCase):
         modules.mkdir(parents=True, exist_ok=True)
         for name in ("lint.py", "lintrepo.py", "checks.py"):
             (modules / name).write_text((SCRIPTS / name).read_text(), encoding="utf-8")
-        # A fixture that wants a VERDICT must be a git repository: the reader runs
-        # `git ls-files` for check 16, and a repo-less tree is exit 2 by design.
-        subprocess.run(["git", "init", "-q", str(self.root)], check=True)
-        subprocess.run(["git", "-C", str(self.root), "add", "-A"], check=True, capture_output=True)
+        # A fixture that wants a VERDICT must be a git repository: the reader judges
+        # the COMMIT (#330), and a repo-less tree is exit 2 by design.
+        subprocess.run(
+            ["git", "init", "-q", str(self.root)],
+            check=True,
+            capture_output=True,
+            env=_hermetic_git_env(),
+        )
+        self.commit()
 
     def tearDown(self) -> None:
         self.tmp.cleanup()
 
-    def test_the_fixture_tree_judged_by_the_cli_is_green(self):
-        """The spine, through the real entry point — the same verdict as the checks."""
-        result = subprocess.run(
+    def commit(self) -> None:
+        """Stage everything on disk — the fixture's commit is its working tree."""
+        subprocess.run(
+            ["git", "-C", str(self.root), "add", "-A"],
+            check=True,
+            capture_output=True,
+            env=_hermetic_git_env(),
+        )
+
+    def lint(self) -> subprocess.CompletedProcess:
+        return subprocess.run(
             ["uv", "run", "--quiet", "--script", str(self.root / "scripts" / "lint.py")],
             capture_output=True,
             text=True,
             check=False,
         )
+
+    def test_the_fixture_tree_judged_by_the_cli_is_green(self):
+        """The spine, through the real entry point — the same verdict as the checks."""
+        result = self.lint()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(
             result.stdout.strip(),
@@ -1035,13 +2987,12 @@ class CliContractTest(unittest.TestCase):
         # the verdict is 2 ("could not look"), not a finding — the same answer the
         # pre-refactor lint gave. It is why the fixtures that want a VERDICT carry
         # the spine: absence is not a violation, it is missing input.
+        #
+        # Deleted from BOTH the tree and the commit (`rm` + `git add -A`): a file the
+        # commit still has and the disk does not is the incomplete-checkout case below.
         (self.root / "terraform/variables.tf").unlink()
-        result = subprocess.run(
-            ["uv", "run", "--quiet", "--script", str(self.root / "scripts" / "lint.py")],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        self.commit()
+        result = self.lint()
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
         self.assertEqual(result.stdout, "")
         # The LEADING path is root-relative; the OSError's own text carries the
@@ -1053,16 +3004,32 @@ class CliContractTest(unittest.TestCase):
 
     def test_cannot_run_is_exit_two_with_a_relative_path(self):
         write(self.root, "apps/spine/broken.yaml", "kind: [oops\n")
-        result = subprocess.run(
-            ["uv", "run", "--quiet", "--script", str(self.root / "scripts" / "lint.py")],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        self.commit()
+        result = self.lint()
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
         self.assertEqual(result.stdout, "")
         self.assertTrue(result.stderr.startswith("LINT ERROR: cannot read/parse apps/spine/broken.yaml: "))
         self.assertNotIn(self.tmp.name, result.stderr)
+
+    def test_the_commit_decides_the_exit_code_in_both_directions(self):
+        """The scope at the seam the gate is actually called through (#330).
+
+        Same bytes, same tree, one `git add` between them: a scratch copy is exit 0
+        and the committed copy is exit 1. This is the acceptance criterion at the CLI
+        seam rather than at the snapshot seam — the exit code is what validate.sh,
+        the pre-push hook and the workflow all read.
+        """
+        rel = "apps/spine/scratch.yaml"
+        write(self.root, rel, SCRATCH_MANIFEST)
+        uncommitted = self.lint()
+        self.assertEqual(uncommitted.returncode, 0, uncommitted.stdout + uncommitted.stderr)
+        self.assertEqual(uncommitted.stdout.strip(), "CONSISTENCY LINT: OK (2 apps, 0 substrate rows, 1 databases)")
+
+        self.commit()
+        committed = self.lint()
+        self.assertEqual(committed.returncode, 1, committed.stdout + committed.stderr)
+        self.assertTrue(committed.stdout.startswith("CONSISTENCY LINT: 1 violation(s)\n"), committed.stdout)
+        self.assertTrue(committed.stdout.splitlines()[1].startswith(f"  [storage] {rel}: "), committed.stdout)
 
 
 class GoldenTest(unittest.TestCase):

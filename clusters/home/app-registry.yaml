@@ -4,6 +4,13 @@
 # Adding an app = adding a row here (see add-app skill). Rows are
 # alphabetical; topology lives ONLY in deps (no profile grouping).
 #
+# That topology must be a DAG: `deps` renders into the Kustomization's
+# `spec.dependsOn`, so a loop means every Kustomization on it waits for the next
+# to become Ready and none of them ever deploys (#332). The graph is the MERGE
+# with the infra pivot's rows — an app row may depend on an infra row, so a loop
+# can run app → infra → app with neither file cyclic alone — and lint check 4d
+# reports one as a path (`a → b → a`).
+#
 # `profile` (the Workload Profile, CONTEXT.md) is RETIRED (2026-11-12, #217) —
 # the whole vocabulary went at once: `no-proxy` first (#199 — it was the egress
 # mechanism wearing a profile's clothes), then `proxy` (since #199 every node

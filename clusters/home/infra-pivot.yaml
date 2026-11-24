@@ -50,6 +50,14 @@
 # decryption renders UNCONDITIONALLY (app-registry precedent): a no-op for
 # paths with no *.sops.yaml, and the "row forgot the sops flag" failure mode
 # is unrepresentable.
+#
+# A row that owns an HTTPRoute carries `edge:` — its Gate Class (CONTEXT.md
+# "Gate Class"; `monitoring` and `flux-webhook` below do). Terraform reads both
+# registries' rows into one `gate_class` map with an empty default, so a
+# route-bearing row with NO class lands behind an Access application it never
+# asked for and loses the zone WAF skip: lint check 18 files that by name, and
+# a class outside the four is check 1b's finding. `edge` is deliberately absent
+# on a row whose route is not a real name (`edge`, below — its comment says why).
 apiVersion: fluxcd.controlplane.io/v1
 kind: ResourceSet
 metadata:

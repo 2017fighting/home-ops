@@ -39,11 +39,15 @@ zizmor = "1.33.1"
 postinstall = "lefthook install --reset-hooks-path"
 
 [tasks.render]
-# Render one build root the way Flux will. App dirs are PLAIN directories since
-# #72 (no kustomization.yaml — Flux autodetects every *.yaml there), so the plain
-# `kustomize build apps/<app>` that used to work now fails with "unable to find
-# one of 'kustomization.yaml'...". This task synthesises the list Flux derives
-# and builds that instead — the same thing scripts/validate.sh does for these roots.
+# Render ONE build root the way Flux will. The answer lives in scripts/render-root.sh —
+# one implementation of "decide the root's kind, then build it", called by this task and
+# by scripts/validate.sh alike (#335). It used to be a copy here and a copy there, and a
+# copy is the wrong shape for a DECISION: the plain-directory synthesis lists every
+# *.yaml explicitly so kustomize refuses a non-manifest rather than dropping it the way
+# Flux's autodetection does. Read that script's header for the whole rule; the short
+# version is that app dirs are PLAIN roots since #72 (no kustomization.yaml — Flux
+# autodetects every *.yaml in them), so the plain `kustomize build apps/<app>` that used
+# to work now fails with "unable to find one of 'kustomization.yaml'...".
 #
 # The `bash -c '...' _ "$@"` wrapper is load-bearing: mise runs the string through
 # sh and APPENDS the arguments, so a bare `$1` in the task body is empty (verified:
@@ -53,28 +57,152 @@ postinstall = "lefthook install --reset-hooks-path"
 # Usage: mise run render apps/qui      (any build root path works)
 description = "Render a build root as Flux would (handles plain dirs)"
 run = '''
+bash -c 'exec scripts/render-root.sh "${1:?usage: mise run render <build-root-dir>}"' _ "$@"
+'''
+
+# ---------------------------------------------------------------------------
+# The validation pass's stages (#335)
+# ---------------------------------------------------------------------------
+# `scripts/validate.sh` runs its CHECKS from this one list: the row below names each
+# check exactly once, and mise — the sequencer — runs them in the order their own
+# `depends` rows demand. Before #335 the script spelled each suite out and relied on
+# line order for the one precedence that matters, while this file repeated three suites
+# as `[tasks.*-test]` rows: two hand-written lists that already disagreed (one suite had
+# no task at all), and the load-bearing order — the lint's own suite BEFORE the lint, so
+# a regression in a check module reads as a test failure rather than as a pile of
+# findings on the real tree — existed only as "this block is above that one".
+#
+# A stage that must wait for another says so on ITS OWN row (`validate:lint` carries
+# `depends = ["validate:test-lint"]`); nothing else in the repo restates the order. Every
+# row here runs offline, which is what lets it be the gate's: the renders, the ResourceSet
+# render and the namespace guardrail over those renders stay in scripts/validate.sh,
+# because they consume a scratch directory the pass owns and have no standalone form.
+#
+# `mise run validate:checks` is the whole list by hand; each stage also runs alone, and
+# the two historic names (`mise run audit-test`, `mise run watchdog-test`) survive as
+# aliases so nothing anyone types changes.
+[tasks."validate:checks"]
+description = "Every check the validation pass runs, in the order it must run them"
+depends = [
+  "validate:test-lint",
+  "validate:lint",
+  "validate:shellcheck",
+  "validate:test-audits",
+  "validate:test-watchdog",
+  "validate:test-render-namespace",
+  "validate:test-render-root",
+  "validate:test-stage-list",
+  "validate:lancache-zones",
+]
+
+[tasks."validate:test-lint"]
+# The lint's own contract suite. It asserts one numbered check at a time over a minimal
+# fixture tree (scripts/tests/fixtures/lint holds the golden OK line), plus the shapes the
+# CLI can produce — the red report and a cannot-run exit 2.
+#
+# It runs BEFORE the lint because `validate:lint` depends on this row: that edge is the
+# whole of the ordering, and it is stated here rather than as a position in a script.
+description = "Contract tests for the consistency lint (offline)"
+run = "uv run --quiet --script scripts/tests/test_lint.py"
+
+[tasks."validate:lint"]
+# The consistency lint — the authority for every rule the repo states (registry rows,
+# build-root boundaries, namespaces, VIPs, storage classes, the frozen record).
+#
+# `depends` is the point: a broken check module must be reported as a test failure, not as
+# a pile of findings on the real tree. Use `mise run --skip-deps validate:lint` to lint
+# without re-running its suite while iterating on a check's wording.
+description = "The consistency lint, after its own contract suite"
+depends = ["validate:test-lint"]
+run = "uv run --script scripts/lint.py"
+
+[tasks."validate:shellcheck"]
+# Shell lint over EVERY script in the tree (2026-11-02, #166). lefthook's pre-commit hook
+# already runs shellcheck — but only on STAGED *.sh, so a script edited on GitHub, or one
+# added in a commit that touched no shell file, had never been linted anywhere: CI ran no
+# shellcheck at all. This is the same defect floor over every script, which makes the gate
+# independent of how a file got here.
+#
+# scripts/bin/terraform is extensionless (it shadows the binary on PATH, ADR-0011), so the
+# *.sh glob never sees it — it is named explicitly. `set --` and `$#` rather than an array
+# and its length: mise's task templates parse `{#` as an opening comment tag and refuse the
+# body with "Closing comment tag `#}` not found" (verified: `${#files[@]}` fails to load,
+# `$#` is fine), and the positional list is plain POSIX anyway. No apostrophe anywhere in
+# this body either — it sits inside the single quotes of the `bash -c` wrapper, and one
+# would end the argument and hand the rest to sh as syntax (verified). A zero-match run is
+# a failure, never a silent pass: a selector that stopped matching must not report green.
+description = "shellcheck over every shell script in the tree"
+run = '''
 bash -c '
 set -euo pipefail
-dir="${1:?usage: mise run render <build-root-dir>}"
-dir="${dir%/}"
-if [ ! -d "$dir" ]; then printf "render: no such directory: %s\n" "$dir" >&2; exit 1; fi
-if [ -f "$dir/kustomization.yaml" ]; then
-    # A normal kustomize root (infrastructure/, clusters/): build it directly.
-    exec kustomize build "$dir"
+shopt -s nullglob
+set -- scripts/*.sh scripts/tests/*.sh scripts/bin/terraform
+if [ "$#" -eq 0 ]; then
+    echo ":: no shell scripts matched — refine this selector glob" >&2
+    exit 1
 fi
-# A plain root: list every *.yaml by absolute path, exactly as validate.sh does.
-# Flux autodetection skips non-manifests, whereas this listing makes kustomize
-# error on them — stricter on purpose, so a stray file is loud locally rather
-# than silently dropped in the cluster.
-tmp=$(mktemp -d)
-trap "rm -rf $tmp" EXIT
-{
-    printf "apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources:\n"
-    for f in "$dir"/*.yaml; do printf "  - %s\n" "$(realpath "$f")"; done
-} >"$tmp/kustomization.yaml"
-kustomize build --load-restrictor LoadRestrictionsNone "$tmp"
+echo ":: shellcheck $# script(s)"
+exec shellcheck "$@"
 ' _ "$@"
 '''
+
+[tasks."validate:test-audits"]
+# The cluster-side audits' CLI contracts (exit codes, the single OK line, what a finding
+# says), against a stubbed kubectl — offline by construction, which is why it can ride the
+# pass. The family's own regressions all live here: a failed read that read as a finding, a
+# derivation that silently came out empty, stdout that leaked.
+#
+# Renamed from `audit-test` when the pass became one stage list (#335), so every suite the
+# gate runs sorts together under `validate:`; the old name stays as an alias.
+description = "Contract tests for the cluster-side audits (offline)"
+alias = "audit-test"
+run = "uv run --quiet --script scripts/tests/test_audits.py"
+
+[tasks."validate:test-watchdog"]
+# The PVE freeze-shape watchdog's contracts, against a stubbed PVE API: the shape judgement
+# on #175's recorded numbers, plus the CLI surface (exit codes, single OK line, finding
+# wording, evidence snapshot, push payload). Offline by construction, and ridden by the
+# pass for the same reason the audit contracts are.
+#
+# Renamed from `watchdog-test` with the stage list (#335); the old name stays as an alias.
+description = "Contract tests for the PVE freeze-shape watchdog (offline)"
+alias = "watchdog-test"
+run = "uv run --quiet --script scripts/tests/test_pve_freeze_watchdog.py"
+
+[tasks."validate:test-render-namespace"]
+# The namespace guardrail's own contracts (scripts/render-namespace-check.py), beside the
+# audits' and the watchdog's for the same reason: the three codes and the single OK line are
+# its interface. This is the suite the pass ran with no task of its own until #335 — the
+# concrete way the two lists disagreed.
+description = "Contract tests for the namespace guardrail (offline)"
+run = "uv run --quiet --script scripts/tests/test_render_namespace_check.py"
+
+[tasks."validate:test-render-root"]
+# The plain-root renderer's contract (scripts/render-root.sh, #335): that the synthesis is
+# still STRICTER than Flux on a non-manifest *.yaml, and that `mise run render <root>` and
+# the pass's own renderer stay byte-identical for both kinds of root. That parity is what
+# one implementation buys, so it is asserted rather than assumed.
+description = "Contract tests for the build-root renderer (offline)"
+run = "uv run --quiet --script scripts/tests/test_render_root.py"
+
+[tasks."validate:test-stage-list"]
+# The stage list's own contract (scripts/tests/test_stage_list.py, #335): that every contract
+# suite in the repo is a stage, that each is named in exactly one row, that the lint's suite
+# still runs before the lint, and that scripts/validate.sh runs the list instead of a copy of
+# it. It is a stage of the list it checks — a suite nothing runs is exactly the defect this
+# ticket exists to remove, so exempting this one would be the exception that hides it. It
+# reads .mise/config.toml and asks mise for the resolved plan; it runs nothing.
+description = "Contract tests for the validation pass's stage list (offline)"
+run = "uv run --quiet --script scripts/tests/test_stage_list.py"
+
+[tasks."validate:lancache-zones"]
+# The lancache zone list is a regenerated artifact (ADR-0005) and is scoped to the services
+# this cache actually serves (Steam — see ENABLED_SERVICES in the script), so it can
+# silently fall behind uklans/cache-domains — which it did for ~2 weeks. Only reports drift
+# when the upstream clone is present (it is external to this repo); a missing clone prints
+# SKIP and exits 0, so CI stays green without it. `python3`, not `uv`: the script is stdlib.
+description = "Report drift in the regenerated lancache zone list (ADR-0005)"
+run = "python3 scripts/lancache-zones.py"
 
 [tasks.ns-audit]
 # Report namespaces that exist in the cluster but are declared nowhere in the repo
@@ -84,7 +212,7 @@ kustomize build --load-restrictor LoadRestrictionsNone "$tmp"
 #
 # Exits 1 when it finds anything, so it can gate a manual step or a future CI job.
 description = "Audit the cluster for namespaces no manifest declares (#74)"
-run = "bash scripts/ns-audit.sh"
+run = "uv run --script scripts/ns-audit.py"
 
 [tasks.pv-audit]
 # Report PersistentVolumes that are unclaimed and declared nowhere (#75) — the
@@ -165,23 +293,6 @@ run = "uv run --script scripts/image-audit.py"
 # what) is in scripts/tests/test_audits.py, which is.
 description = "Assert the containerd mirror config + Spegel readiness on every node (#239)"
 run = "uv run --script scripts/spegel-verify.py"
-
-[tasks.audit-test]
-# The audits' CLI contracts (exit codes, the single OK line, what a finding says),
-# against a stubbed kubectl — so they run offline and also ride scripts/validate.sh.
-# The family's own regressions all live here: a failed read that read as a finding, a
-# derivation that silently came out empty, stdout that leaked.
-description = "Contract tests for the cluster-side audits (offline)"
-run = "uv run --script scripts/tests/test_audits.py"
-
-[tasks.watchdog-test]
-# The PVE freeze-shape watchdog's contracts, against a stubbed PVE API: the
-# shape judgement on #175's recorded numbers, plus the CLI surface (exit
-# codes, single OK line, finding wording, evidence snapshot, push payload).
-# Offline by construction and also ridden by scripts/validate.sh — the same
-# double life the audit contracts have.
-description = "Contract tests for the PVE freeze-shape watchdog (offline)"
-run = "uv run --script scripts/tests/test_pve_freeze_watchdog.py"
 
 [tasks.pve-freeze-watchdog]
 # One read-only pass over the PVE API (#276): judges the #175 freeze shape per

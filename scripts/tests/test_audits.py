@@ -1,9 +1,14 @@
 #!/usr/bin/env python3
 # /// script
 # requires-python = ">=3.11"
-# dependencies = []
+# dependencies = ["pyyaml"]
 # ///
-"""Contract tests for the cluster-side audits: scripts/pv-audit.py, va-audit.py, pvc-audit.py.
+"""Contract tests for the cluster-side audits: scripts/ns-audit.py, pv-audit.py, va-audit.py, pvc-audit.py.
+
+pyyaml is declared above because one member is imported IN THIS PROCESS (ns-audit's derivation and
+its allow-list, both pure filesystem reads) and that import pulls in the member's own pyyaml. The
+member's own runner declares it too — its PEP 723 header — so the two never depend on each other:
+the import is the suite's, the run is the member's.
 
 WHY THESE EXIST, and why they are offline. The audits answer questions about objects that
 only exist in a cluster, so their own docstrings say a live run is the only real
@@ -21,12 +26,17 @@ actually had is in that last category:
     read is not a fact about the cluster.
 
 None of those need a cluster to catch. All three need a *stub*, which is what
-kubectl-stub.py provides: the audits reach the cluster only through `kubectl`, in the handful of
-shapes that stub serves — a JSON list for the Python members, and for the shell member also a
-jsonpath name list, a `--no-headers` table, `api-resources` and the `cluster-info` preflight. The
-seam tested here is an audit's whole public interface — the exit code, the single OK line on
-stdout, and what a finding says on stderr. Nothing inside any script is touched, so these tests
-survive a rewrite of the internals.
+kubectl-stub.py provides: the audits reach the cluster only through `kubectl`, in the one shape
+that stub serves — a JSON document, because that is what audit_common.kubectl_json asks for and
+it is the family's single read verb. The seam tested here is an audit's whole public interface —
+the exit code, the single OK line on stdout, and what a finding says on stderr. Nothing inside
+any script is touched, so these tests survive a rewrite of the internals.
+
+THE STUB SERVES ONE SHAPE BECAUSE THE FAMILY HAS ONE READ VERB (#334). Until ns-audit became a
+Python member, the stub also rendered a jsonpath name list, a `--no-headers` table and a
+`cluster-info` preflight — the three shapes bash needed to read the cluster its own way. They
+went with it, and that is the point of the ticket rather than a tidiness win: a stub that keeps
+answering calls nobody makes is a stub that hides the day one comes back.
 
 SPEGEL-VERIFY IS THE ONE MEMBER WITH A SECOND SEAM, which is why there is a second stub
 (talosctl-stub.py). It asserts things about files ON the nodes — `/etc/cri/conf.d/...`, which only
@@ -36,13 +46,16 @@ commands keeps it in this file rather than leaving it as the family's one member
 only ever checked live, which is precisely the surface its three codes turn on: clean, a node
 missing its mirror config (1), and a node that could not be read (2).
 
-EVERY MEMBER IS COVERED, and the shell one was the reason to keep going. The contract had
-three independent implementations, and until this file covered all of them the only *untested*
-one was the original the others were copied from — so the tests pinned the copies and left the
-source free to drift. `ns-audit.sh` was last because it can never share the Python helpers: its
-exit helper is a fourth implementation in another language, so for it these tests are the only
-thing that can pin the contract. Covering it found a live violation of that contract, which is
-the argument for the whole file in one example — see its own test.
+EVERY MEMBER IS COVERED, and the shell one is why the coverage became complete. The contract had
+three independent implementations, and until this file covered all of them the only *untested* one
+was the original the others were copied from — so the tests pinned the copies and left the source
+free to drift. ns-audit was last because it could not share the Python helpers: it was a bash
+script whose exit helper was a fourth implementation in another language. Covering it found a live
+violation of the contract — a failed namespace read exiting 1, i.e. reading as a detection,
+because `set -e`/`pipefail` handed kubectl's own status out of the assignment — which is the
+argument for the whole file in one example. #334 is the sequel: the member is Python now, stubbed
+only at the cluster seam and imported for the derivation, so that bug is unreachable rather than
+merely pinned.
 
 A member is a row in MEMBERS plus a subclass that names it and holds whatever that member has
 to assert for itself; the shared contract is stated once, in SharedContract, and is never
@@ -59,11 +72,17 @@ Usage:   uv run --script scripts/tests/test_audits.py        (also run by valida
 Fixtures: scripts/tests/fixtures/README.md says where they came from and how to refresh.
 """
 
+import contextlib
+import importlib.util
+import io
 import json
 import os
+import pathlib
 import shutil
 import subprocess
+import sys
 import tempfile
+import textwrap
 import unittest
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
@@ -71,11 +90,29 @@ from datetime import datetime, timezone
 
 TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(TESTS_DIR))
+SCRIPTS = os.path.join(REPO, "scripts")
+# ns-audit imports audit_common, and the in-process cases below import ns-audit — exactly as
+# test_lint.py puts scripts/ on the path to reach the lint's modules.
+sys.path.insert(0, SCRIPTS)
 STUB = os.path.join(TESTS_DIR, "kubectl-stub.py")
 # The machine-API double, for the one member that reads files on the nodes. See this file's
 # header for why it exists instead of leaving that member's contract unverified offline.
 TALOS_STUB = os.path.join(TESTS_DIR, "talosctl-stub.py")
 FIXTURES = os.path.join(TESTS_DIR, "fixtures")
+
+
+def _git_env() -> dict[str, str]:
+    """This process's environment minus git's repo-override variables.
+
+    Same cure as test_lint.py's `_hermetic_git_env`, stated there in full: git
+    exports GIT_DIR (and friends) to hooks, so when this suite runs inside the
+    pre-push hook (`git push` -> lefthook -> validate.sh -> here), an inherited
+    GIT_DIR outranks every `-C` below and the fixtures' writes land in the REAL
+    index. Dropped here too because these fixtures `git init` their own trees —
+    the audits' derivation has read the index since #334/#330 aligned it with
+    the lint.
+    """
+    return {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
 
 # spegel-verify's two node-side files, and clean contents for them. `{{NODE}}` is the talosctl
 # stub's substitution: the real hosts.toml names the node's OWN address, so a fixture that
@@ -205,10 +242,33 @@ def with_ephemeral(obj: dict, image: str) -> dict:
 UNDECLARED = "zz-audit-test-declared-nowhere"
 
 # A custom resource kind for the namespace audit's second pass: it counts the built-in kinds
-# first, and only if that comes out zero does it ask api-resources what else exists. Any
-# namespaced custom kind would do; a Gateway API route is one this cluster really has, so the
-# shape is not invented. See the member's own test for why that path needs exercising.
+# first, and only if that comes out zero does it ask the API what else exists. Any namespaced
+# custom kind would do; a Gateway API route is one this cluster really has, so the shape is not
+# invented. Dotted `<plural>.<group>`, the form `kubectl api-resources -o name` prints and
+# `kubectl get` accepts. See the member's own test for why that path needs exercising.
 CUSTOM_RESOURCE = "httproutes.gateway.networking.k8s.io"
+
+
+def api_resources(*qualified: str) -> dict:
+    """An APIResourceList naming those resources, as `kubectl api-resources -o json` returns it.
+
+    Constructed rather than captured, and in the shape the real call actually returns: until #334
+    the stub answered a name list, because that is the text the bash member parsed, and the
+    family's read verb cannot parse text. Arguments are QUALIFIED names (`pods`,
+    `httproutes.gateway.networking.k8s.io`) and are split into the two fields the document really
+    carries — `name` is the bare plural, `group` the API group, and the qualified form exists only
+    in `-o name`'s text. Getting that wrong is not cosmetic: `pods` and `pods.metrics.k8s.io`
+    share a bare `name`, so a fixture that conflated them would hide the bug this shape prevents.
+    It is a whole DOCUMENT rather than a list of objects — which is why `run_audit` writes a dict
+    fixture verbatim and wraps only a list.
+    """
+    entries = []
+    for name in qualified:
+        plural, _, group = name.partition(".")
+        entries.append(
+            {"name": plural, "namespaced": True, "kind": plural.capitalize(), **({"group": group} if group else {})}
+        )
+    return {"kind": "APIResourceList", "apiVersion": "v1", "groupVersion": "", "resources": entries}
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -223,8 +283,10 @@ class Member:
     Fields, all of which a member must supply except `runner`, `talos` and `empty_expects`:
       program       the prefix its messages carry, e.g. "pv-audit"
       script        the file to run
-      runner        how to run it — defaulted to `uv run --script` because that is how `mise`
-                    runs the Python members; the shell member overrides it with bash
+      runner        how to run it — defaulted to `uv run --script`, which is how `mise` runs
+                    every member. Kept as a field rather than inlined because it is the one thing
+                    a member could need to differ on, and until #334 one did (`bash`, for
+                    ns-audit); the override went with the bash script, so no row sets it today
       primary       the call whose failure stands for "the cluster is unreachable"
       clean         fixtures for a cluster it must call clean
       finding       fixtures for a cluster it must report on
@@ -336,21 +398,21 @@ MEMBERS = {
         empty_exit=2,
         empty_expects="no pods",
     ),
-    # ns-audit.sh is the one member that can never share the Python helpers — its exit helper
-    # is bash — so for it these tests are the only thing that can pin the contract. It is also
-    # the only member that reads the cluster in more than one shape, which is why the stub
-    # serves a jsonpath name list, a --no-headers table and api-resources as well as JSON.
+    # ns-audit (#74, #334). The original of the family, and the last to become a Python
+    # member: it was bash, reinstating the contract by hand, until #334 gave it the same
+    # single read verb as the rest (audit_common.kubectl_json) and made its derivation
+    # importable. `primary` is therefore the namespaces read itself — there is no
+    # `cluster-info` preflight any more, because the read IS the reachability test and its
+    # failure already says "could not look".
     #
-    # Its `finding` case carries a namespace that nothing declares plus the built-in kinds a
+    # Its `finding` case carries a namespace nothing declares plus the built-in kinds a
     # namespace's contents are counted from: the count is what the audit uses to tell debris
-    # from something needing a human, so the fixtures for those kinds are the input to that
-    # judgement, not decoration. `api-resources` is constructed rather than captured — the
-    # real call returns text, and this is the one shape with no JSON to capture.
+    # from something needing a human, so the fixtures for those kinds are the INPUT to that
+    # judgement, not decoration.
     "ns": Member(
         program="ns-audit",
-        script=os.path.join(REPO, "scripts", "ns-audit.sh"),
-        runner=("bash",),
-        primary="cluster-info",
+        script=os.path.join(REPO, "scripts", "ns-audit.py"),
+        primary="ns",
         clean={"ns": library("ns")["items"]},
         finding={
             "ns": library("ns")["items"]
@@ -405,9 +467,12 @@ class AuditCase(unittest.TestCase):
         Takes the member rather than its name so a caller cannot run one audit against
         another's fixtures — the two travel together everywhere else.
 
-        `fixtures` maps a resource name to a list of objects; only the resources a case
-        actually provides get written, so an audit reaching for anything else fails
-        through the stub rather than silently reading a default.
+        `fixtures` maps a resource name to a LIST of objects — written as the `List` envelope the
+        stub reads — or to a whole DOCUMENT (a dict), which is written verbatim. The second form
+        exists for `api-resources`: `kubectl api-resources -o json` returns an APIResourceList, not
+        a List, and pretending otherwise would make the fixture a shape no cluster produces. Only
+        the resources a case actually provides get written, so an audit reaching for anything else
+        fails through the stub rather than silently reading a default.
 
         `talos` overrides `member.talos` for a case that needs different node-side files;
         pass `{}` for "these files are not on the node", which is the finding this member
@@ -433,8 +498,13 @@ class AuditCase(unittest.TestCase):
         os.chmod(talosctl, 0o755)
 
         for resource, objects in fixtures.items():
+            payload = (
+                objects
+                if isinstance(objects, dict)
+                else {"apiVersion": "v1", "kind": "List", "items": objects}
+            )
             with open(os.path.join(fixture_dir, f"{resource}.json"), "w", encoding="utf-8") as fh:
-                json.dump({"apiVersion": "v1", "kind": "List", "items": objects}, fh)
+                json.dump(payload, fh)
 
         for path, contents in (member.talos if talos is None else talos).items():
             name = path.strip("/").replace("/", "__")
@@ -447,9 +517,10 @@ class AuditCase(unittest.TestCase):
         env["STUB_FILES"] = talos_dir
         # One switch for both stubs: a resource name (kubectl) or a node address (talosctl).
         env["STUB_FAIL"] = ",".join(fail)
-        # How the member is meant to be run: `uv run --script` for the Python ones (their PEP
-        # 723 headers are what provision them), bash for the shell one. Using the declared
-        # runner rather than a fixed invocation is what makes the harness member-agnostic.
+        # How the member is meant to be run: `uv run --script`, from its row, because that is how
+        # `mise run <audit>` runs it and the member's PEP 723 header is what provisions anything it
+        # imports. A field rather than an inline constant because that is the one thing a member
+        # could legitimately differ on — and until #334 one did (`bash`).
         return subprocess.run(
             [*member.runner, member.script],
             capture_output=True,
@@ -499,9 +570,9 @@ class SharedContract:
 
         self.assertEqual(proc.returncode, 2, proc.stdout)
         self.assertEqual(proc.stdout, "")
-        # Not "failed": each member words its own reason ("kubectl … failed" for the Python
-        # ones, "no reachable cluster" for the shell one). What they share is that the message
-        # says who could not look — which is also what makes interleaved logs readable.
+        # Not "failed": each member words its own reason ("kubectl … failed", "cannot read
+        # node …"). What they share is that the message says who could not look — which is also
+        # what makes interleaved logs readable.
         self.assertTrue(proc.stderr.strip(), "a cannot-run message must say why")
         self.assertTrue(
             proc.stderr.startswith(f"{self.member.program}: "), proc.stderr
@@ -814,63 +885,550 @@ class StubContract(AuditCase):
         self.assertEqual(proc.stdout, "")
         self.assertIn("no fixture for pv", proc.stderr)
 
+    def test_a_rendering_nobody_asks_for_is_refused_by_name(self):
+        """The stub serves `-o json` and nothing else, because that is what the family reads.
+
+        A jsonpath name list and a `--no-headers` table were reasonable to serve while ns-audit was
+        bash (#334 removed them with the script). Keeping them would be worse than useless: a
+        member that reached for one would keep passing its contract tests while reading the cluster
+        by a path audit_common does not own — i.e. exactly the split this family has spent three
+        tickets collapsing. A loud refusal is what makes such a member fail instead.
+        """
+        # Both fixtures present, so each call reaches the rendering check rather than the
+        # missing-fixture one — otherwise this case would pass on the stub's other refusal.
+        with self.stub_fixtures({"ns": library("ns")["items"], "all": []}) as fixtures:
+            for argv in (
+                ["get", "ns", "-o", "jsonpath={.items[*].metadata.name}"],
+                ["get", "all", "--no-headers"],
+            ):
+                with self.subTest(argv=argv):
+                    stub = self.run_stub(fixtures, *argv)
+                    self.assertEqual(stub.returncode, 1, stub.stdout)
+                    self.assertEqual(stub.stdout, "")
+                    self.assertIn("kubectl-stub: no output mode", stub.stderr)
+
+    def test_api_resources_is_served_as_the_document_the_real_call_returns(self):
+        """Not a name list: `kubectl api-resources -o json` returns an APIResourceList.
+
+        Until #334 the stub rendered `-o name`'s text, which is what the bash member parsed. A
+        caller reading through kubectl_json would get a JSONDecodeError instead, so this pins the
+        shape: the document parses, and it carries the two fields the namespace audit uses.
+        """
+        listing = api_resources(CUSTOM_RESOURCE)
+        with self.stub_fixtures({"api-resources": listing}) as fixtures:
+            stub = self.run_stub(fixtures, "api-resources", "--verbs=list", "--namespaced", "-o", "json")
+
+        self.assertEqual(stub.returncode, 0, stub.stderr)
+        self.assertEqual(json.loads(stub.stdout), listing)
+
+    @contextlib.contextmanager
+    def stub_fixtures(self, fixtures: dict):
+        """A fixture directory for a call made straight at the stub, rather than through an audit.
+
+        The cases above go through `run_audit`, which is the seam that matters; these two are about
+        the double itself, so they call it the way a member would — on PATH, with a fixture
+        directory — without a member in front of it to blur what failed.
+        """
+        tmp = tempfile.mkdtemp(prefix="stub-test-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        for resource, objects in fixtures.items():
+            with open(os.path.join(tmp, f"{resource}.json"), "w", encoding="utf-8") as fh:
+                json.dump(objects if isinstance(objects, dict) else {"items": objects}, fh)
+        yield tmp
+
+    def run_stub(self, fixtures: str, *argv: str):
+        return subprocess.run(
+            [sys.executable, STUB, *argv],
+            capture_output=True,
+            text=True,
+            env={**os.environ, "STUB_FIXTURES": fixtures},
+            check=False,
+        )
+
+
+NS_AUDIT = os.path.join(SCRIPTS, "ns-audit.py")
+
+
+def load_ns_audit():
+    """ns-audit as a module, for the rules its CLI cannot state (its own seam).
+
+    importlib rather than a package import: `scripts/ns-audit.py` is a PEP 723 script run by
+    `uv run --script`, not a module in a package, and `SCRIPTS` is already on sys.path above so
+    its `audit_common` import resolves. Same shape as test_pve_freeze_watchdog.py's load_module,
+    and the reason is the same: one seam reads the tree (pure, offline, no cluster) and one reads
+    the cluster, so the first can be asserted directly instead of through a subprocess.
+
+    The module's own `program_name()` derives the prefix from sys.argv[0], so an in-process run
+    would report as "test_audits" — a case that asserts a message prefix must therefore patch
+    argv[0], which `in_process()` below does once for every case that calls the entry point.
+    """
+    spec = importlib.util.spec_from_file_location("ns_audit", NS_AUDIT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@contextlib.contextmanager
+def in_process(module, argv0="ns-audit.py"):
+    """Run a member's entry point in this process, as `mise run ns-audit` would invoke it.
+
+    Yields its (stdout, stderr) sink, so a case can assert the streams the way the subprocess
+    cases do. The exit status arrives as the SystemExit `die()` raises — which is deliberate: the
+    guard under test in one case runs BEFORE the first cluster read, so there is nothing for a
+    stubbed kubectl to answer and a subprocess would only be a slower way to reach the same code.
+    """
+    out, err = io.StringIO(), io.StringIO()
+    argv0_was = sys.argv[0]
+    sys.argv[0] = argv0
+    try:
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            yield out, err
+    finally:
+        sys.argv[0] = argv0_was
+
+
+class NsAuditDerivation(unittest.TestCase):
+    """The offline half: which namespaces this repo DECLARES, and which are allow-listed.
+
+    This is the seam #334 exists to create. The bash member derived the declared set in a python
+    heredoc and handed it to the shell as a space-delimited string, so the only thing a test could
+    assert about the derivation was what the finished audit printed — and the allow-list was a
+    string whose reasons were prose. Both halves are callable here: `declared_namespaces(root)`
+    over a temporary tree, and `ALLOW` as data.
+
+    The temporary trees are minimal on purpose. Each case writes the smallest shape that answers
+    its question, because the derivation's whole job is "notice a declaration wherever it lives",
+    and a fixture copied from the real tree would test this checkout rather than the rule.
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = pathlib.Path(self.tmp.name)
+        # A CHECKOUT, not a directory: the derivation reads what git is tracking (the index —
+        # the same file source as the lint's, #330), so a temporary tree that is not a git
+        # repository has no index and is cannot-run. `git init` is enough; no commit is made
+        # (it would need a configured identity), and every `write()` below stages what it wrote.
+        subprocess.run(
+            ["git", "init", "-q", str(self.root)], check=True, capture_output=True, env=_git_env()
+        )
+        self.ns = load_ns_audit()
+        # Every temporary tree carries a registry, because every real tree does: this repo's
+        # registry is a tracked file, and its absence means "this is not the repo this audit
+        # knows", which the derivation reports as a broken run rather than as every app an orphan.
+        # The cases that are not about the registry get the empty one so they test one thing.
+        self.write_registry()
+
+    def stage(self, *rels: str) -> None:
+        """`git add` paths (or `-A`): the index is the file set the derivation reads."""
+        args = ["git", "-C", str(self.root), "add"] + (list(rels) if rels else ["-A"])
+        subprocess.run(args, check=True, capture_output=True, env=_git_env())
+
+    def unstage(self, rel: str) -> None:
+        """`git rm --cached`: the file stays on disk and leaves the index."""
+        subprocess.run(
+            ["git", "-C", str(self.root), "rm", "-q", "--cached", rel],
+            check=True,
+            capture_output=True,
+            env=_git_env(),
+        )
+
+    def write(self, rel: str, body: str, stage: bool = True) -> None:
+        path = self.root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(textwrap.dedent(body), encoding="utf-8")
+        if stage:
+            self.stage(rel)
+
+    def write_registry(self, *rows: str) -> None:
+        """A minimal App Registry with those rows, or none.
+
+        Written as one literal rather than through dedent, because the rows are interpolated and
+        dedent only strips a block's common prefix — a generated row at the wrong indent would
+        parse as a different document and fail the case for a reason it is not about.
+        """
+        inputs = "".join(f"    - name: {row}\n      path: apps/{row}\n" for row in rows)
+        (self.root / "clusters" / "home").mkdir(parents=True, exist_ok=True)
+        (self.root / "clusters" / "home" / "app-registry.yaml").write_text(
+            "apiVersion: fluxcd.controlplane.io/v1\n"
+            "kind: ResourceSet\n"
+            "metadata:\n"
+            "  name: app-registry\n"
+            "spec:\n"
+            "  inputs:\n" + inputs + "  steps: []\n",
+            encoding="utf-8",
+        )
+        self.stage("clusters/home/app-registry.yaml")
+
+    def test_a_namespace_document_anywhere_in_the_manifest_trees_is_a_declaration(self):
+        """Found by what a manifest SAYS, not by its filename — lint's own rule for this kind.
+
+        Two of the repo's protected namespaces are not `namespace.yaml` at all (truenas-csi is
+        declared inside the storage driver's manifest, networking beside the edge component), so a
+        derivation keyed on a conventional filename would have missed both.
+        """
+        self.write("apps/somewhere/namespace.yaml", "apiVersion: v1\nkind: Namespace\nmetadata:\n  name: from-its-own-file\n")
+        self.write(
+            "infrastructure/storage/driver.yaml",
+            """\
+            apiVersion: v1
+            kind: Namespace
+            metadata:
+              name: beside-its-driver
+            ---
+            apiVersion: apps/v1
+            kind: Deployment
+            metadata:
+              name: driver
+              namespace: beside-its-driver
+            """,
+        )
+
+        declared = self.ns.declared_namespaces(str(self.root))
+
+        self.assertEqual(declared, {"from-its-own-file", "beside-its-driver"})
+
+    def test_a_multi_document_manifest_declares_every_document(self):
+        """The safe_load/safe_load_all leg, proven on this member's own reader.
+
+        pv-audit's header records what a single-document read costs: `safe_load` raises
+        ComposerError on a two-document file, the swallow turns that into "declared nothing", and
+        everything the file renders is reported as an orphan. The same shape costs this audit a
+        namespace, and the fixture above already carries two documents — this case states the
+        property on its own so a rewrite back to `safe_load` fails here by name.
+        """
+        self.write(
+            "clusters/home/pair.yaml",
+            """\
+            apiVersion: v1
+            kind: Namespace
+            metadata:
+              name: first
+            ---
+            apiVersion: v1
+            kind: Namespace
+            metadata:
+              name: second
+            """,
+        )
+
+        self.assertEqual(self.ns.declared_namespaces(str(self.root)), {"first", "second"})
+
+    def test_a_comment_naming_a_namespace_is_not_a_declaration(self):
+        """Read as documents rather than grepped — the reason lint parses instead of grepping too.
+
+        A string scan reports a commented-out name as declared, which is the worst direction for
+        this audit: the namespace then stops being a finding while nothing in the repo creates it.
+        """
+        self.write(
+            "apps/qui/configmap.yaml",
+            """\
+            # was: metadata.namespace: mentioned-only-in-a-comment
+            apiVersion: v1
+            kind: ConfigMap
+            metadata:
+              name: settings
+              namespace: mentioned-only-in-a-comment
+            """,
+        )
+
+        self.assertEqual(self.ns.declared_namespaces(str(self.root)), set())
+
+    def test_an_app_registry_row_is_a_declaration(self):
+        """The registry IS the declaration for most of this repo's namespaces (ADR-0016).
+
+        No `kind: Namespace` document exists on disk for an app: the registry renders one per row
+        through spec.steps, so a derivation that only walked documents would report every
+        registered app as an orphan — the failure the bash version's registry read prevents.
+        """
+        self.write_registry("one-app", "another-app")
+
+        self.assertEqual(self.ns.declared_namespaces(str(self.root)), {"one-app", "another-app"})
+
+    def test_terraform_counts_because_a_terraform_declared_namespace_is_deliberate(self):
+        """The one scope difference from lint, asserted rather than left to the prose.
+
+        lint asks "does each namespace declared in a Flux-managed manifest carry the prune marker?",
+        so it walks apps/infrastructure/clusters. This audit asks "is each live namespace declared
+        SOMEWHERE?", and one declared by a Terraform-rendered manifest is deliberate even though no
+        Flux marker protects it — nothing in Flux owns it to prune. Aligning the scopes would report
+        such a namespace as an orphan forever, so this case fails if `terraform/` is dropped from
+        DECLARING_ROOTS. (Today `terraform/` contributes no namespace: its inline Cilium manifests
+        went when Cilium became Flux-managed. The rule is what is being pinned, not a live file.)
+        """
+        self.write(
+            "terraform/manifests/cilium-namespace.yaml",
+            """\
+            apiVersion: v1
+            kind: Namespace
+            metadata:
+              name: installed-by-terraform
+            """,
+        )
+
+        self.assertEqual(self.ns.declared_namespaces(str(self.root)), {"installed-by-terraform"})
+
+    def test_an_untracked_declaration_hides_no_live_namespace(self):
+        """C2: the file set is git's index — the lint's (#330) — not the working tree.
+
+        Until #334's rewrite this walked the tree, so an UNTRACKED declaration on a
+        developer's disk made the live namespace it named read as declared, and the audit
+        — whose output is "which live namespaces should a human look at" — said nothing.
+        The cluster will never have that file (the lint refuses to push until it is
+        staged; Flux applies only what is pushed), so as far as the cluster is concerned
+        the namespace IS an orphan. Written but not staged: not declared. Staged: declared
+        (and no commit is needed, which is the same moment the file becomes pushable).
+        """
+        self.write("apps/fakeapp/namespace.yaml", "apiVersion: v1\nkind: Namespace\nmetadata:\n  name: fakeapp\n", stage=False)
+        self.assertNotIn("fakeapp", self.ns.declared_namespaces(str(self.root)))
+
+        self.stage("apps/fakeapp/namespace.yaml")
+        self.assertIn("fakeapp", self.ns.declared_namespaces(str(self.root)))
+
+        # And the reverse: `git rm --cached` takes it back out while the bytes remain.
+        self.unstage("apps/fakeapp/namespace.yaml")
+        self.assertTrue((self.root / "apps/fakeapp/namespace.yaml").is_file())
+        self.assertNotIn("fakeapp", self.ns.declared_namespaces(str(self.root)))
+
+    def test_a_root_that_is_not_a_checkout_is_a_broken_run_not_a_walk(self):
+        """C2: no index, no verdict — never a fallback to reading the directory.
+
+        A walk would be the second reader this decision removes, and it would disagree
+        with the lint on exactly the debris that matters. The derivation raises, and the
+        entry point exits 2 (the contract suite's empty-derivation case is the same guard
+        on the same message).
+        """
+        with tempfile.TemporaryDirectory() as plain:
+            path = pathlib.Path(plain) / "clusters" / "home"
+            path.mkdir(parents=True)
+            (path / "app-registry.yaml").write_text(
+                "apiVersion: fluxcd.controlplane.io/v1\nkind: ResourceSet\nspec:\n  inputs: []\n",
+                encoding="utf-8",
+            )
+            with self.assertRaises(self.ns.Unreadable):
+                self.ns.declared_namespaces(plain)
+
+    def test_an_unparseable_manifest_is_skipped_and_never_fatal(self):
+        """A file this script cannot read is lint's problem, not the audit's.
+
+        lint fails the push over a malformed manifest, so dying here would make this audit fail
+        for an unrelated reason — and skipping it cannot hide a namespace, because lint already
+        refused the change that broke the file.
+        """
+        self.write("apps/broken/namespace.yaml", "apiVersion: v1\nkind: Namespace\nmetadata: [unclosed\n")
+        self.write("apps/fine/namespace.yaml", "apiVersion: v1\nkind: Namespace\nmetadata:\n  name: fine\n")
+
+        self.assertEqual(self.ns.declared_namespaces(str(self.root)), {"fine"})
+
+    def test_an_unreadable_registry_is_a_broken_run_not_a_skip(self):
+        """The one input whose absence is exit 2: without it, 27 apps become "orphans".
+
+        Unlike a manifest — where skipping cannot hide anything, because lint fails the push —
+        skipping the registry silently converts a missing file into a report of every registered
+        app. That is a broken run, so the derivation raises and the entry point exits 2 (the case
+        that asserts the exit code is NsAuditContract's empty-derivation one, which is the same
+        guard on the same message).
+        """
+        (self.root / "clusters" / "home" / "app-registry.yaml").unlink()
+
+        with self.assertRaises(self.ns.Unreadable):
+            self.ns.declared_namespaces(str(self.root))
+
+
+class NsAuditAllowList(unittest.TestCase):
+    """The allow-list as DATA, which is the property the bash version could not have.
+
+    In bash it was `ALLOW='flux-system cilium-secrets'` — a space-delimited string — with the
+    reasons in a comment above it. A reader had to trust that the two matched; nothing could
+    check that an entry still said why it was there, or that it was still needed. These cases are
+    the "nothing to trust" version: each entry must carry a stated reason, and must still be
+    undeclared by this repo, or the entry is a lie about what is unexplained.
+    """
+
+    def setUp(self):
+        self.ns = load_ns_audit()
+
+    def test_every_allowlisted_namespace_states_its_reason(self):
+        """An entry without a reason is drift wearing an exception's clothes."""
+        for name, reason in self.ns.ALLOW.items():
+            with self.subTest(namespace=name):
+                self.assertIsInstance(reason, str)
+                self.assertTrue(reason.strip(), f"{name} is allow-listed with no reason")
+                # A placeholder ("todo", "n/a", "-") would pass the check above, and the whole
+                # point of the map is a reason a reader can act on.
+                self.assertGreater(
+                    len(reason.split()), 4, f"{name}'s reason is a placeholder, not a reason: {reason!r}"
+                )
+
+    def test_every_allowlisted_namespace_is_still_undeclared(self):
+        """A dead entry silently widens the allow-list, so the repo has to keep earning it.
+
+        Verified against the live repo rather than a fixture: the question is about THIS tree's
+        declarations and this tree's exceptions, and the two can only disagree here. If the repo
+        ever legitimately declares one of these names, the entry has to go — which is what this
+        failure asks for.
+        """
+        declared = self.ns.declared_namespaces(str(self.ns.REPOSITORY))
+
+        for name in self.ns.ALLOW:
+            with self.subTest(namespace=name):
+                self.assertNotIn(name, declared, f"{name} is allow-listed but this repo now declares it")
+
+    def test_a_live_namespace_is_allowlisted_or_ignored_by_rule(self):
+        """Which live names a namespace audit has to answer for, stated directly.
+
+        Four answers, and the audit has to keep them apart: Kubernetes' own names (ignored), an
+        allow-listed name (explained), a declared name (explained), and everything else (a
+        finding). The rules are checked here rather than only through a fixture's totals.
+        """
+        declared = {"declared-app"}
+        allowlisted = next(iter(self.ns.ALLOW))
+
+        self.assertFalse(self.ns.is_reportable(allowlisted, declared))
+        self.assertFalse(self.ns.is_reportable("declared-app", declared))
+        for owned in ("default", "kube-system", "kube-public", "kube-node-lease"):
+            with self.subTest(namespace=owned):
+                self.assertFalse(self.ns.is_reportable(owned, declared))
+        self.assertTrue(self.ns.is_reportable(UNDECLARED, declared))
+
 
 class NsAuditContract(SharedContract, AuditCase):
     member = MEMBERS["ns"]
 
-    def test_a_failed_namespace_read_is_exit_2_not_a_finding(self):
-        """Found by this test existing, and fixed in ns-audit.sh alongside it.
+    def test_the_member_reaches_the_cluster_only_through_the_shared_read_verb(self):
+        """Acceptance criterion 3, stated as an identity rather than as a behaviour.
 
-        The preflight was guarded but the read it guards was not: under `set -e` with
-        `pipefail`, a failed `kubectl get ns` aborted the script with kubectl's own status —
-        1, which is the code that means "undeclared namespaces found". A broken read read as
-        a real finding, which is the exact confusion the family's three codes exist to
-        prevent, and which this script's own header records as the reason they exist. The
-        same file already guarded its content-count call for that reason; this was the one
-        that got missed.
+        The audit is a Python member now, so it must import the family's read verb rather than
+        shell out: `kubectl_json` IS this module's `kubectl_json`, and the module has no
+        `subprocess` attribute at all — i.e. there is no second path to the cluster for the tests
+        to miss. Until #334 this could not be true, which is why the stub had to serve a jsonpath
+        name list, a `--no-headers` table and a `cluster-info` preflight.
+        """
+        ns = load_ns_audit()
+        import audit_common
+
+        self.assertIs(ns.kubectl_json, audit_common.kubectl_json)
+        self.assertFalse(hasattr(ns, "subprocess"), "ns-audit must not reach anything but kubectl_json")
+
+    def test_a_failed_namespace_read_is_exit_2_not_a_finding(self):
+        """The bug this case found in the bash member, now unreachable by construction.
+
+        Under `set -e` with `pipefail`, a failed `kubectl get ns` aborted the shell script with
+        kubectl's own status — 1, the code that means "undeclared namespaces found" — so a broken
+        read read as a detection, the exact confusion the three codes exist to prevent. The bash
+        version had to guard the read by hand (`|| true`) to keep it out of that path; the Python
+        member cannot get it wrong, because `kubectl_json` produces 2 and nothing else on failure.
+        The case stays because the CONTRACT stays: it is asserted per member, not per language.
         """
         proc = self.run_audit(self.member, self.member.clean, fail=("ns",))
 
         self.assertEqual(proc.returncode, 2, proc.stdout)
         self.assertEqual(proc.stdout, "")
+        self.assertIn("kubectl get ns failed", proc.stderr)
+
+    def test_an_empty_derivation_is_a_broken_script_not_a_clean_cluster(self):
+        """Acceptance criterion 2's first half, and the guard the bash member learned to need.
+
+        Verified on the bash original: without the guard an empty derivation reports every
+        namespace as undeclared and exits 1 — the right DIRECTION (nothing passes silently) with
+        the wrong diagnosis, sending the reader after orphans that do not exist. The guard runs
+        before the cluster read, which is why this case can run the entry point in-process: there
+        is nothing yet for a stubbed kubectl to answer.
+        """
+        ns = load_ns_audit()
+        ns.declared_namespaces = lambda root=None: set()
+        try:
+            with in_process(ns) as (out, err):
+                with self.assertRaises(SystemExit) as raised:
+                    ns.main()
+        finally:
+            del ns.declared_namespaces  # the module-global, restored for any later case
+
+        self.assertEqual(raised.exception.code, 2)
+        self.assertEqual(out.getvalue(), "", "could-not-look must never print OK")
+        self.assertIn("this script is broken, not the cluster", err.getvalue())
+        self.assertTrue(err.getvalue().startswith("ns-audit: "), err.getvalue())
 
     def test_ok_line_names_the_live_count(self):
         """The shape is the shared test's business; this pins what the line has to say.
 
-        The declared count is deliberately NOT asserted: it moves with the repo's app list,
-        so pinning it would make this test fail on the day someone adds an app — a false
-        alarm about the audit. The live count is DERIVED from the fixture, so retiring an
-        app (drop it from ns.json, ADR-0023) needs no second edit here: a hardcoded literal
-        was exactly that hidden second edit until 2026-11-13 (glance retirement).
+        The declared count is deliberately NOT asserted: it moves with the repo's app list, so
+        pinning it would make this test fail on the day someone adds an app — a false alarm about
+        the audit. The live count is DERIVED from the fixture, so retiring an app (drop it from
+        ns.json, ADR-0023) needs no second edit here: a hardcoded literal was exactly that hidden
+        second edit until 2026-11-13 (glance retirement).
         """
         proc = self.run_audit(self.member, self.member.clean)
 
         self.assertIn(f"{len(library('ns')['items'])} live namespaces, all accounted for", proc.stdout)
 
+    def test_an_allowlisted_namespace_is_not_a_finding(self):
+        """The clean case carries both of them, so this is what says that is load-bearing.
+
+        flux-system and cilium-secrets are live, undeclared and explained. Take either out of the
+        allow-list and the audit must report it: an exception that stops being needed is drift,
+        and an exception that stops being HONOURED is a bug — this case fails on the second.
+        """
+        live = library("ns")["items"]
+        self.assertTrue({n["metadata"]["name"] for n in live} >= set(self.ns_allowlist()), "fixture precondition")
+
+        proc = self.run_audit(self.member, {"ns": live})
+
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn(f"{len(self.ns_allowlist())} allow-listed", proc.stdout)
+
+    def ns_allowlist(self) -> dict:
+        return load_ns_audit().ALLOW
+
     def test_an_undeclared_namespace_with_contents_needs_a_human(self):
         """One half of the judgement the content count exists for.
 
-        The count is what a reader uses to decide between deleting a namespace and
-        investigating it, so both halves of the wording are pinned rather than one.
+        The count is what a reader uses to decide between deleting a namespace and investigating
+        it, so both halves of the wording are pinned rather than one.
         """
         proc = self.run_audit(self.member, self.member.finding)
 
         self.assertIn(UNDECLARED, proc.stderr)
         self.assertIn("resource(s), needs a human", proc.stderr)
 
+    def test_the_custom_pass_asks_for_qualified_names(self):
+        """`pods` and `pods.metrics.k8s.io` are two resources with ONE `name` in the document.
+
+        The APIResourceList's `name` field is the bare plural and the group is a separate field, so
+        passing the field straight to `kubectl get` silently counts one of the two and skips the
+        other — on this cluster, Pods and PodMetrics. The composed form is what `-o name` prints and
+        what `get` accepts, and it is derived from the document rather than from `-o name`'s text
+        because the family reads documents. This case fails if the composition is dropped.
+        """
+        ns = load_ns_audit()
+        listing = api_resources(
+            "pods",
+            "pods.metrics.k8s.io",
+            "configmaps",
+            "serviceaccounts",
+            "httproutes.gateway.networking.k8s.io",
+        )
+
+        self.assertEqual(
+            ns.custom_types(listing),
+            ["pods", "pods.metrics.k8s.io", "httproutes.gateway.networking.k8s.io"],
+            "the core duplicates are skipped by bare name, and everything else is qualified",
+        )
+
     def test_a_custom_resource_in_the_namespace_also_counts(self):
         """The second pass's *effect*, not just its execution.
 
-        The audit counts the built-in kinds first, and only when that comes out zero does it
-        ask api-resources for the custom ones and count those too. The debris case below
-        proves that pass runs; this proves it counts — a namespace holding only an HTTPRoute
-        is not debris, and before that pass existed it reported zero (the script's own comment
-        records the verification).
+        The audit counts the built-in kinds first, and only when that comes out zero does it ask
+        the API for the custom ones and count those too. The debris case below proves that pass
+        runs; this proves it counts — a namespace holding only an HTTPRoute is not debris, and
+        before that pass existed it reported zero (the bash member's own comment records the
+        verification). The listing is the APIResourceList document the real call returns, because
+        the family reads everything through `kubectl -o json`.
         """
         fixtures = {
             **self.member.finding,
             "pvc": [],  # nothing built-in
-            "api-resources": [{"metadata": {"name": CUSTOM_RESOURCE}}],
+            "api-resources": api_resources(CUSTOM_RESOURCE),
             CUSTOM_RESOURCE: [in_namespace(library("pvc")["items"][0], UNDECLARED)],
         }
 
@@ -879,20 +1437,20 @@ class NsAuditContract(SharedContract, AuditCase):
         self.assertEqual(proc.returncode, 1, proc.stdout)
         self.assertIn("resource(s), needs a human", proc.stderr)
 
-    def test_an_undeclared_namespace_holding_only_defaults_is_called_debris(self):
-        """The other half, and the case that exercises the last two call shapes.
+    def test_the_built_in_duplicates_are_not_asked_for_twice(self):
+        """configmaps and serviceaccounts are already in the built-in list, so the custom pass
+        drops them — and this case is what catches a regression that asks for them again.
 
-        With the built-in kinds coming back empty, the audit asks api-resources for the
-        custom ones and counts those too — so this is the only case that drives the
-        resource-name list and the per-custom-kind table. Before that second pass existed, a
-        namespace holding nothing but an HTTPRoute reported zero and read as debris (the
-        script's own comment records the verification), which is exactly the judgement this
-        wording carries.
+        Nothing here provides a `configmaps` or `serviceaccounts` fixture, so an audit that asked
+        for either in the second pass would fail the read instead of counting: the wording it
+        printed would be "could not read", not "empty", and this assertion would say so. (Asking
+        twice would also double-count in a real cluster, since the stub is not what filters the
+        auto-created pair out — the audit's own AUTO_CREATED set is.)
         """
         fixtures = {
             **self.member.finding,
-            "pvc": [],  # nothing in it beyond the auto-created defaults
-            "api-resources": [{"metadata": {"name": CUSTOM_RESOURCE}}],
+            "pvc": [],
+            "api-resources": api_resources("configmaps", "serviceaccounts", CUSTOM_RESOURCE),
             CUSTOM_RESOURCE: [],
         }
 
@@ -900,6 +1458,45 @@ class NsAuditContract(SharedContract, AuditCase):
 
         self.assertEqual(proc.returncode, 1, proc.stdout)
         self.assertIn("no resources (only the auto-created defaults)", proc.stderr)
+
+    def test_an_undeclared_namespace_holding_only_defaults_is_called_debris(self):
+        """The other half, and the case that exercises the custom pass end to end.
+
+        With the built-in kinds coming back empty, the audit asks for the custom ones and counts
+        those too — so this is the only case that drives the resource list and the second table.
+        Before that pass existed, a namespace holding nothing but an HTTPRoute reported zero and
+        read as debris (the bash member's own comment records the verification), which is exactly
+        the judgement this wording carries.
+        """
+        fixtures = {
+            **self.member.finding,
+            "pvc": [],  # nothing in it beyond the auto-created defaults
+            "api-resources": api_resources(CUSTOM_RESOURCE),
+            CUSTOM_RESOURCE: [],
+        }
+
+        proc = self.run_audit(self.member, fixtures)
+
+        self.assertEqual(proc.returncode, 1, proc.stdout)
+        self.assertIn("no resources (only the auto-created defaults)", proc.stderr)
+
+    def test_a_namespace_it_cannot_inspect_is_not_called_empty(self):
+        """The one wording change from bash, and the reason for it.
+
+        The bash count degraded every failure to 0 — load-bearing, because a non-zero kubectl
+        bubbled out of the assignment and killed the audit after its header — but the degraded 0
+        then printed the same words as a real one. Here the report still completes and still exits
+        1, and the finding says its contents could not be read: "could not look" and "nothing
+        there" are the two answers this family's three codes exist to keep apart.
+        """
+        proc = self.run_audit(self.member, self.member.finding, fail=("pvc",))
+
+        self.assertEqual(proc.returncode, 1, proc.stdout)
+        self.assertIn(UNDECLARED, proc.stderr)
+        self.assertIn("contents could not be read", proc.stderr)
+        self.assertNotIn("no resources (only the auto-created defaults)", proc.stderr)
+        # The cause is still named, so a reader can tell an RBAC denial from a broken cluster.
+        self.assertIn("kubectl", proc.stderr)
 
 
 class PvcAuditContract(SharedContract, AuditCase):

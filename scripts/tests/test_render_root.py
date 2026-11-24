@@ -1,0 +1,241 @@
+#!/usr/bin/env python3
+# /// script
+# requires-python = ">=3.11"
+# dependencies = []
+# ///
+"""The plain-root renderer's contract: one implementation, two entry points (#335).
+
+SEAM — THE RENDERER'S STREAMS, CROSSED THROUGH BOTH CALLERS. `scripts/render-root.sh`
+is the one place that decides "kustomization root, or plain root, and how to build
+each": `scripts/validate.sh` calls it once per build root, and `mise run render` calls
+it for the single root a contributor is iterating on. So the property worth pinning is
+not the script's internals but that the two entry points answer identically — the day
+they disagree, a local render stops predicting the gate, which is the drift the
+duplicated bash invited. Every case below therefore runs the renderer, and the parity
+cases run BOTH callers over the same root and compare stdout byte for byte.
+
+WHY THE NON-MANIFEST CASE IS FIRST. The plain-root synthesis lists every `*.yaml` by
+absolute path instead of letting kustomize autodetect, and that is a DECISION, not an
+implementation detail: Flux's autodetection DROPS a file that is not a manifest
+(silently — it neither applies nor is reported), while an explicit listing makes
+kustomize refuse the whole build. That strictness is the reason a stray file is loud
+locally instead of invisible in the cluster (`scripts/checks.py` check 10b states the
+same rule from the lint's side), and it is the part an extraction loses most easily: a
+rewrite that reaches for `kustomize build --autodetect`, or that copies Flux's
+behaviour "for compatibility", keeps every happy case green and quietly deletes the
+guard. So a non-manifest `*.yaml` in a plain root is asserted to FAIL, through both
+entry points — and, one case over, a kustomization root is asserted to IGNORE the same
+file, because that difference is exactly the "decide root kind" half of the job.
+
+WHERE THE GATE'S OWN BYTES ARE CHECKED. `scripts/validate.sh` deletes its renders, so
+the parity cases below run BOTH entry points over real roots of both kinds and compare
+stdout byte for byte — the property is then checked on every run rather than on the day
+someone remembers. The half that cannot be seen in a render's bytes is the structural
+one: that there is only ONE implementation of the synthesis for the two to share. The
+last cases assert that directly — the synthesis (and its `--load-restrictor`) appears in
+`scripts/render-root.sh` and in no other script or task that could run a render, and
+`scripts/validate.sh`'s renderer is a call into it. Without that, two identical implementations would pass every parity case above
+and drift apart on the first edit to one of them.
+
+Usage: uv run --script scripts/tests/test_render_root.py   (also in validate.sh)
+"""
+
+import os
+import pathlib
+import shutil
+import subprocess
+import tempfile
+import tomllib
+import textwrap
+import unittest
+
+HERE = pathlib.Path(__file__).resolve().parent
+SCRIPTS = HERE.parent
+REPO = SCRIPTS.parent
+RENDER = SCRIPTS / "render-root.sh"
+
+CONFIGMAP = """\
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {name}
+  namespace: {name}
+data:
+  rendered: "yes"
+"""
+
+# A file Flux's autodetection would step over: YAML, .yaml suffix, no apiVersion/kind.
+NOT_A_MANIFEST = """\
+# A scratch note, not a Kubernetes object. kustomize create --autodetect excludes it
+# (verified), so Flux would apply neither it nor anything beside it — silently.
+scratch: true
+"""
+
+KUSTOMIZATION = """\
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - {listed}
+"""
+
+
+def run_renderer(directory: str) -> subprocess.CompletedProcess:
+    """The script, as scripts/validate.sh calls it once per build root."""
+    return subprocess.run(
+        ["bash", str(RENDER), directory], capture_output=True, text=True, check=False
+    )
+
+
+def run_task(directory: str) -> subprocess.CompletedProcess:
+    """`mise run render`, as a contributor calls it. -q drops mise's own chatter."""
+    return subprocess.run(
+        ["mise", "-q", "run", "render", directory],
+        cwd=str(REPO),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+class RenderRootTest(unittest.TestCase):
+    def setUp(self) -> None:
+        for tool in ("kustomize", "mise"):
+            if shutil.which(tool) is None:
+                self.fail(f"{tool} not on PATH — `mise install` provides it (validate.sh requires it too)")
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = self.tmp.name
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def write(self, name: str, body: str) -> None:
+        with open(os.path.join(self.dir, name), "w", encoding="utf-8") as fh:
+            fh.write(textwrap.dedent(body))
+
+    # ---------------------------------------------------------------- plain roots
+    def test_a_plain_root_renders_every_yaml_beside_it(self) -> None:
+        """No kustomization.yaml: the file list IS the directory's manifests."""
+        self.write("one.yaml", CONFIGMAP.format(name="one"))
+        self.write("two.yaml", CONFIGMAP.format(name="two"))
+        out = run_renderer(self.dir)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn("name: one", out.stdout)
+        self.assertIn("name: two", out.stdout)
+
+    def test_a_non_manifest_yaml_in_a_plain_root_fails_loudly(self) -> None:
+        """The stricter-than-Flux decision, which an extraction is most likely to lose."""
+        self.write("one.yaml", CONFIGMAP.format(name="one"))
+        self.write("scratch.yaml", NOT_A_MANIFEST)
+        out = run_renderer(self.dir)
+        self.assertNotEqual(out.returncode, 0, "a non-manifest *.yaml must not render silently")
+        self.assertEqual(out.stdout, "", "a failed render must not leave a partial build on stdout")
+        self.assertIn("scratch.yaml", out.stderr, "the failure must name the file to move or rename")
+
+    def test_the_task_fails_loudly_on_the_same_file(self) -> None:
+        """Entry-point parity of the failure, not just of the happy path."""
+        self.write("one.yaml", CONFIGMAP.format(name="one"))
+        self.write("scratch.yaml", NOT_A_MANIFEST)
+        out = run_task(self.dir)
+        self.assertNotEqual(out.returncode, 0)
+        self.assertEqual(out.stdout, "")
+        self.assertIn("scratch.yaml", out.stderr)
+
+    def test_a_plain_root_with_no_manifests_is_not_a_build_root(self) -> None:
+        """Says so, rather than handing kustomize an unexpanded glob (the old message)."""
+        out = run_renderer(self.dir)
+        self.assertNotEqual(out.returncode, 0)
+        self.assertEqual(out.stdout, "")
+        self.assertIn("no kustomization.yaml and no *.yaml", out.stderr)
+
+    def test_a_missing_directory_is_a_usage_error(self) -> None:
+        out = run_renderer(os.path.join(self.dir, "nope"))
+        self.assertNotEqual(out.returncode, 0)
+        self.assertIn("no such directory", out.stderr)
+
+    # --------------------------------------------------------- kustomization roots
+    def test_a_kustomization_root_is_built_by_kustomize_build(self) -> None:
+        """The kind decision: here the kustomization decides, so an unlisted file is ignored."""
+        self.write("kustomization.yaml", KUSTOMIZATION.format(listed="listed.yaml"))
+        self.write("listed.yaml", CONFIGMAP.format(name="listed"))
+        self.write("unlisted.yaml", NOT_A_MANIFEST)
+        out = run_renderer(self.dir)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn("name: listed", out.stdout)
+        self.assertEqual(
+            out.stdout,
+            subprocess.run(
+                ["kustomize", "build", self.dir], capture_output=True, text=True, check=True
+            ).stdout,
+            "a kustomization root must render exactly as kustomize build renders it",
+        )
+
+    # ------------------------------------------------------------------- parity
+    def test_both_entry_points_agree_byte_for_byte_on_a_plain_root(self) -> None:
+        """A real app dir: plain since #72, no kustomization.yaml to build."""
+        root = str((REPO / "apps" / "whoami").resolve()) + "/"  # trailing slash on purpose
+        gate, task = run_renderer(root), run_task(root)
+        self.assertEqual(gate.returncode, 0, gate.stderr)
+        self.assertEqual(task.returncode, 0, task.stderr)
+        self.assertEqual(task.stdout, gate.stdout, "mise run render stopped matching the gate")
+        self.assertEqual(task.stderr, "", task.stderr)
+
+    def test_both_entry_points_agree_byte_for_byte_on_a_kustomization_root(self) -> None:
+        root = str((REPO / "clusters" / "home" / "flux-system").resolve())
+        gate, task = run_renderer(root), run_task(root)
+        self.assertEqual(gate.returncode, 0, gate.stderr)
+        self.assertEqual(task.returncode, 0, task.stderr)
+        self.assertEqual(task.stdout, gate.stdout, "mise run render stopped matching the gate")
+
+    def test_both_entry_points_agree_on_the_flux_sync_path(self) -> None:
+        """clusters/home is a PLAIN root holding the ResourceSets — the Flux sync.path."""
+        root = str((REPO / "clusters" / "home").resolve())
+        gate, task = run_renderer(root), run_task(root)
+        self.assertEqual(gate.returncode, 0, gate.stderr)
+        self.assertEqual(task.returncode, 0, task.stderr)
+        self.assertEqual(task.stdout, gate.stdout)
+
+    # ------------------------------------------------- exactly one implementation
+    def test_the_synthesis_lives_in_exactly_one_file(self) -> None:
+        """Parity of OUTPUT cannot tell one implementation from two identical copies.
+
+        A second copy renders identically today and diverges the first time one is edited —
+        which is the whole defect #335 removes. So assert the source of truth directly: the
+        synthetic kustomization (and the load restrictor it needs) appears in
+        `scripts/render-root.sh`, and in no OTHER place a renderer could live — the
+        other `scripts/*.sh` and the one task file that could wrap a render,
+        `.mise/config.toml`. That is the whole set of places this pass or `mise run`
+        could reach a second kustomize invocation from.
+
+        What is NOT scanned, on purpose: `scripts/*.py` (a Python file cannot shell
+        out to kustomize from a task body, and none does) and `scripts/tests/` —
+        where THIS file's `KUSTOMIZATION` constant is the same two lines, as a
+        fixture. The scan used to include both and its docstring said "nowhere else in
+        the repo's tooling", which was overclaiming a scope the scan did not have.
+        """
+        owner = (SCRIPTS / "render-root.sh").read_text(encoding="utf-8")
+        self.assertIn("apiVersion: kustomize.config.k8s.io/v1beta1", owner)
+        self.assertIn("--load-restrictor LoadRestrictionsNone", owner)
+        others = [
+            path
+            for path in [REPO / ".mise" / "config.toml", *sorted(SCRIPTS.glob("*.sh"))]
+            if path.name != "render-root.sh"
+            and "apiVersion: kustomize.config.k8s.io/v1beta1" in path.read_text(encoding="utf-8", errors="replace")
+            and "kind: Kustomization" in path.read_text(encoding="utf-8", errors="replace")
+        ]
+        self.assertEqual(others, [], "a second copy of the plain-root synthesis")
+
+    def test_the_gates_renderer_calls_this_script(self) -> None:
+        """`mise run render` and the pass must cross the SAME code path, not equal ones."""
+        gate = (SCRIPTS / "validate.sh").read_text(encoding="utf-8")
+        self.assertIn("bash scripts/render-root.sh", gate)
+        self.assertNotIn("--load-restrictor", gate, "the pass synthesises nothing itself any more")
+        with open(REPO / ".mise" / "config.toml", "rb") as fh:
+            render = tomllib.load(fh)["tasks"]["render"]
+        body = render["run"]
+        body = " ".join(body) if isinstance(body, list) else body
+        self.assertIn("scripts/render-root.sh", body)
+        self.assertNotIn("kustomize build", body, "the task must not build roots itself any more")
+
+
+if __name__ == "__main__":
+    unittest.main()

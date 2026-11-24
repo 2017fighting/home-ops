@@ -15,35 +15,33 @@ dependency or asks for a new rendering should fail loudly here so the fixture or
 gets added on purpose — a silent empty list would let a typo, or an unintended call, pass as
 "nothing found", which is the failure shape every header in this family is written against.
 
-It serves the shapes the family actually asks for, and refuses the rest by name:
+It serves the two shapes the family actually asks for, and refuses the rest by name:
 
-  get <resource> -o json          the JSON list, verbatim from <resource>.json
-  get <resource> -o jsonpath=…    names, one per line — the one expression used, matched
-                                  exactly so a different one fails loudly rather than
-                                  silently rendering something else
-  get <resource> --no-headers     a table row per object, `kind/name`, which is what the
-                                  namespace audit's "is this namespace empty" filter matches
-  get <a>,<b>,… --no-headers      the union of those resources, as kubectl treats a list
-  api-resources …                 resource names, from the api-resources fixture
-  cluster-info                    succeeds, since the namespace audit uses it as a preflight
+  get <resource>… -o json   the JSON list, verbatim from <resource>.json. A comma list
+                            (`all,cm,secret,…`) is the union of those resources, as kubectl
+                            treats it, and `-n <ns>` keeps only that namespace's objects
+  api-resources … -o json   the APIResourceList from api-resources.json, verbatim
 
-Reads:   $STUB_FIXTURES  directory holding <resource>.json (a kubectl list envelope) and
-                         api-resources.json — that one is constructed rather than captured,
-                         because the real call returns text; see fixtures/README.md
+JSON, and only JSON, because that is what audit_common.kubectl_json asks for — the family's
+single read verb. Until #334 this stub also rendered a jsonpath name list, a `--no-headers`
+table and a `cluster-info` preflight, which existed for one reason: ns-audit was bash and read
+the cluster its own way. It is a Python member now, so those three shapes have no caller, and a
+stub that keeps answering calls nobody makes is a stub that hides one when it comes back.
+
+Reads:   $STUB_FIXTURES  directory holding <resource>.json, a kubectl list envelope — plus
+                         api-resources.json for the one call whose real answer is not a List but
+                         an APIResourceList. That one is built per case by the tests rather than
+                         committed, because a capture would be a 62 KB discovery document for the
+                         two fields the audit reads; see fixtures/README.md
          $STUB_FAIL       comma-separated calls that should fail, to exercise the audits'
-                          "cannot run" path: a resource name, or cluster-info/api-resources
-Prints:  the requested rendering on stdout, so the caller parses it exactly as it would
-         parse a cluster's answer
+                          "cannot run" path: a resource name, or api-resources
+Prints:  the requested document on stdout, so the caller parses it exactly as it would parse a
+         cluster's answer
 """
 
 import json
 import os
 import sys
-
-# The one jsonpath the family uses, compared exactly: `kubectl get ns -o jsonpath=…` in
-# ns-audit.sh. Anything else is a call this stub cannot answer honestly, and saying so is
-# better than emitting names for a request that asked for something else.
-NAMES_JSONPATH = '{range .items[*]}{.metadata.name}{"\\n"}{end}'
 
 VALUE_FLAGS = ("-n", "--namespace", "-o", "--output")
 
@@ -65,25 +63,29 @@ def fixtures_dir() -> str:
     return path
 
 
+def document(name: str) -> dict:
+    """One fixture file as a JSON document, whole — the APIResourceList shape needs this."""
+    if should_fail(name):
+        fail(f"simulated failure for {name}")
+    path = os.path.join(fixtures_dir(), f"{name}.json")
+    if not os.path.exists(path):
+        fail(f"no fixture for {name} (expected {path})")
+    with open(path, encoding="utf-8") as fh:
+        return json.load(fh)
+
+
 def load(resource: str) -> list:
     """The objects for one resource, or a loud failure naming what is missing."""
-    if should_fail(resource):
-        fail(f"simulated failure for {resource}")
-    path = os.path.join(fixtures_dir(), f"{resource}.json")
-    if not os.path.exists(path):
-        fail(f"no fixture for {resource} (expected {path})")
-    with open(path, encoding="utf-8") as fh:
-        return json.load(fh)["items"]
+    return document(resource)["items"]
 
 
 def parse(argv: list) -> tuple:
-    """(command, resource, output mode, headers, namespace) from a kubectl argument list.
+    """(command, resource, output mode, namespace) from a kubectl argument list.
 
     Handles the flag-with-a-value forms the family uses (`-n <ns>`, `-o <mode>`) so that a
     namespace name is never mistaken for the subcommand or the resource.
     """
     command = resource = mode = namespace = None
-    headers = True
     i = 0
     while i < len(argv):
         arg = argv[i]
@@ -102,10 +104,6 @@ def parse(argv: list) -> tuple:
             namespace = arg.split("=", 1)[1]
             i += 1
             continue
-        if arg == "--no-headers":
-            headers = False
-            i += 1
-            continue
         if arg.startswith("-"):
             i += 1
             continue
@@ -114,10 +112,10 @@ def parse(argv: list) -> tuple:
         elif resource is None:
             resource = arg
         i += 1
-    return command, resource, mode, headers, namespace
+    return command, resource, mode, namespace
 
 
-def render(resource: str, mode: str, headers: bool, namespace: str) -> str:
+def render(resource: str, mode: str, namespace: str) -> str:
     """The objects for `resource`, rendered the way the caller asked for."""
     objects = [o for part in resource.split(",") for o in load(part)]
 
@@ -131,38 +129,25 @@ def render(resource: str, mode: str, headers: bool, namespace: str) -> str:
     if mode == "json":
         return json.dumps({"apiVersion": "v1", "kind": "List", "items": objects}, indent=1) + "\n"
 
-    if mode and mode.startswith("jsonpath="):
-        expression = mode[len("jsonpath=") :]
-        if expression != NAMES_JSONPATH:
-            fail(f"unsupported jsonpath {expression!r} — this stub renders names only")
-        return "".join(f"{o['metadata']['name']}\n" for o in objects)
-
-    if not headers:
-        # `kind/name`, as kubectl prints a multi-kind request — which is what ns-audit.sh's
-        # filter for the auto-created defaults matches on (`configmap/kube-root-ca.crt`).
-        return "".join(f"{o['kind'].lower()}/{o['metadata']['name']}\n" for o in objects)
-
-    fail("no output mode: expected -o json, -o jsonpath=…, or --no-headers")
+    fail("no output mode: expected -o json")
 
 
 def main(argv: list) -> int:
-    command, resource, mode, headers, namespace = parse(argv)
-
-    if command == "cluster-info":
-        if should_fail("cluster-info"):
-            fail("simulated failure for cluster-info")
-        print("Kubernetes control plane is running at https://stub.invalid")
-        return 0
+    command, resource, mode, namespace = parse(argv)
 
     if command == "api-resources":
-        names = [o["metadata"]["name"] for o in load("api-resources")]
-        sys.stdout.write("".join(f"{n}\n" for n in names))
+        # Served as the document the real call returns for `-o json`, not as `-o name`'s text:
+        # the family reads everything through kubectl_json, so a name list would be a shape no
+        # caller can parse.
+        if mode != "json":
+            fail("api-resources: expected -o json")
+        sys.stdout.write(json.dumps(document("api-resources"), indent=1) + "\n")
         return 0
 
     if command != "get" or not resource:
         fail(f"unsupported invocation: {' '.join(argv)}")
 
-    sys.stdout.write(render(resource, mode, headers, namespace))
+    sys.stdout.write(render(resource, mode, namespace))
     return 0
 
 

@@ -94,9 +94,10 @@ Three further accepted costs, recorded so nobody "fixes" them:
    resources) but the honest blast radius is "secrets in any namespace" — Kubernetes RBAC cannot say
    "only the namespaces you created".
 4. **`paperclip-*` namespaces are undeclared by construction** — they are derived from company slugs
-   in paperclip's database. `scripts/ns-audit.sh` therefore carries a documented PREFIX exemption
+   in paperclip's database. The namespace audit therefore carried a documented PREFIX exemption
    (ADR-0016's rule preserved: an exception with a reason, everything outside the prefix still
-   reported), and the tenant pods' egress is deliberately unrestricted
+   reported — the app and the exemption both went with ADR-0036), and the tenant pods' egress is
+   deliberately unrestricted
    (`egressMode: cilium` with `egressAllowCidrs: ["0.0.0.0/0"]`), because agent work needs GitHub, npm
    and the model gateway and this is a trusted homelab.
 

@@ -24,12 +24,72 @@ Exit semantics, in one place because ten call sites used to restate them:
 Nothing here computes a domain fact. "Which rows are registered", "which
 hostnames a route serves" — those live in checks.py, because they are what the
 checks argue about, not what a file is.
+
+WHAT THIS GATE JUDGES: WHAT GIT IS TRACKING, NOT THE WORKING TREE (#330).
+The file set every check sees is the intersection of two things — what
+`git ls-files` reports and what the scope patterns below cover (MANIFEST_ROOTS
+plus EXTRA_GLOBS). Neither half is the answer on its own. The tree alone judges
+debris: an untracked copy of a manifest with an undeclared storage class was a
+`[storage]` finding, an untracked namespace a `[namespace]` one, an untracked
+`ConfigMap` holding a pool address a `[vip]` one — and the same commit then
+passed in CI, which sees only tracked files. That silent two-way disagreement is
+what this decision removes; `git ls-files` alone would judge the whole
+repository, including every README.
+
+PRECISELY WHAT `git ls-files` REPORTS: THE INDEX — what git is tracking, which
+is a `git add` and not yet a `git commit`. #330 said "the COMMIT", and the
+mechanism is one step shorter than that word: a file that is STAGED is judged,
+before any commit exists, and a `git rm --cached` removes a file from the judged
+set while its bytes are still on the disk. That is the behaviour the ticket's own
+consequence describes ("invisible until `git add`"), and it is what the gate
+should do — the pre-push hook runs after a commit but the gate is useful before
+one, and nothing is gained by waiting for the commit object to exist. The
+wording below says "tracked" where that is what is meant, and "commit" only where
+the committed state really is the subject (what Flux applies, what CI sees).
+
+The alternative — judge the working tree, with the ignore rules applied — was
+rejected for THIS repository because every other statement of the gate
+(CLAUDE.md, .github/workflows/validate.yml, lefthook.yml's pre-push hook) makes
+one promise: a local pass means the same thing as a CI pass. A working-tree
+reader cannot keep it. CI has no untracked files at all, and the local run would
+see whatever a developer happened to leave beside the checkout.
+
+The consequences, stated here because they are the ones a reader will trip on:
+
+  * An ignored path can never reach the gate, by construction. `.gitignore` hides
+    what git does not track — this repo's `tfplan`, `*.tfstate`, `kubeconfig`,
+    `talosconfig`, `.kubeconform-cache/` — and the index holds only what the
+    ignore rules let through, so there is no second place for `.gitignore` to
+    drift from either. (A file that is BOTH tracked and matched by an ignore rule
+    is tracked, so it is judged, and rightly: none exist today —
+    `git ls-files -ci --exclude-standard` is empty.)
+  * A hand-placed manifest that is not tracked is INVISIBLE to every check until
+    `git add` puts it in the index. That is not a hole: Flux applies what is
+    pushed, so an untracked manifest can never reach the cluster and a finding
+    about it could not describe anything the cluster would do. Staging is the
+    entire fix, and it is the same action that starts making the file deployable.
+  * The FILE SET is the index; the BYTES are the working tree. A tracked
+    manifest's content is read off the disk, so an EDIT is judged before it is
+    committed — that is the whole point of a pre-push gate — while a new file is
+    not judged until `git add`. The asymmetry is deliberate: a gate that read
+    content out of the index or the commit object would go green on the error you
+    are about to commit, and the pre-push hook exists to catch exactly that.
+  * A path the index has and the working tree does not (a plain `rm` before
+    `git add`) is cannot-run, not a silent skip: that checkout is incomplete, so
+    there is no verdict to give — the answer this lint already gives every
+    unreadable input, and the only one that cannot disagree with CI.
+
+`Snapshot` has exactly ONE file source for every check, so the answer
+cannot be reintroduced as a second reader: a check that wants a file outside the
+scope edits EXTRA_GLOBS, and a check that names a scoped path the index does not
+have gets `CannotRun` rather than a file read off the disk.
 """
 
 from __future__ import annotations
 
 import os
 import pathlib
+import re
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -39,23 +99,78 @@ import yaml
 
 # Two roots, not one: the manifests the repo ships (what Flux renders) and the
 # few non-manifest paths the checks quote or scan (see EXTRA_GLOBS). Both are
-# walked ONCE, here — check 13 used to re-declare the manifest globs 1 300 lines
-# after the constant that already held them.
+# matched against the index ONCE, here — check 13 used to re-declare the manifest
+# globs 1 300 lines after the constant that already held them.
 MANIFEST_ROOTS = ("apps", "infrastructure", "clusters")
 
 # Paths a check needs that are NOT manifests: check 13 scans prose for VIP
 # literals (the incident behind ADR-0010 was a stale address in a comment), check
 # 16 reads the frozen record's tombstone, check 17 reads the Terraform node table
-# and the egress policy directory. A check that starts needing a new kind of file
-# edits this tuple — the friction is deliberate: it is the one visible record of
-# what this lint knows about the repository beyond its YAML.
+# and the egress policy directory, check 18 reads the Cloudflare edge root's own
+# HCL (it models the Gate Class derivation in `locals.tf`, and expands
+# `${var.zone_name}` from `variables.tf`). A check that starts needing a new kind
+# of file edits this tuple — the friction is deliberate: it is the one visible
+# record of what this lint knows about the repository beyond its YAML.
 EXTRA_GLOBS = (
     "CONTEXT.md",
     "docs/adr/*.md",
     "docs/superpowers/README.md",
     "terraform/variables.tf",
     "infrastructure/egress-gateway/*.yaml",
+    "terraform/cloudflare/*.tf",
 )
+
+
+# The scope, as matchers over repo-relative paths. The reader used to WALK this
+# tree with `Path.glob`; it now matches the index's file list against the same
+# patterns, so the two halves of the decision (`git ls-files` says the file is
+# part of the index, these say the gate is responsible for it) are both pure
+# data — and `ScopeMatcherTest` cross-checks them against a real glob on a real
+# directory tree, which is the only way the rewrite can be trusted.
+#
+# `**/` keeps the meaning glob gives it — ZERO or more directories, so
+# `apps/**/*.y*ml` matches `apps/one.yaml` as well as `apps/one/hr.yaml`
+# (verified against pathlib). `PurePath.match` does NOT read it that way, which
+# is why this is a translation rather than a `.match()` call.
+def _scope_regex(pattern: str) -> re.Pattern[str]:
+    """One glob pattern as a whole-path matcher (`*` stays inside a segment)."""
+    out: list[str] = []
+    i = 0
+    while i < len(pattern):
+        if pattern.startswith("**/", i):
+            out.append(r"(?:[^/]+/)*")
+            i += 3
+        elif pattern[i] == "*":
+            out.append(r"[^/]*")
+            i += 1
+        elif pattern[i] == "?":
+            out.append(r"[^/]")
+            i += 1
+        else:
+            out.append(re.escape(pattern[i]))
+            i += 1
+    return re.compile("".join(out) + r"\Z")
+
+
+MANIFEST_SCOPE = tuple(_scope_regex(f"{root}/**/*.y*ml") for root in MANIFEST_ROOTS)
+EXTRA_SCOPE = tuple(_scope_regex(pattern) for pattern in EXTRA_GLOBS)
+
+
+def is_manifest(rel: str | os.PathLike[str]) -> bool:
+    """True when the repo-relative path is one of the manifests Flux renders."""
+    text = str(rel)
+    return any(rx.match(text) for rx in MANIFEST_SCOPE)
+
+
+def in_scope(rel: str | os.PathLike[str]) -> bool:
+    """True when the gate is responsible for the repo-relative path.
+
+    Every manifest, plus the few non-manifest paths EXTRA_GLOBS names. A path
+    outside this is not read, and a check that asks for one the index does not
+    have is told so rather than handed whatever the disk happens to carry.
+    """
+    text = str(rel)
+    return any(rx.match(text) for rx in MANIFEST_SCOPE + EXTRA_SCOPE)
 
 
 class CannotRun(Exception):
@@ -79,9 +194,12 @@ class Finding:
 
     The label is the first word of the printed line (`  [edge] …`) and is what a
     reader branches on. It stays a plain string that the check chooses, because
-    the split is not one-to-one: `edge` covers the Gate Class, the Edge
-    ParentRef patch and the SecurityPolicy, and calling them one label is what
-    the gate has always reported.
+    the split is not one-to-one: `edge` covers the Gate Class — its value in either
+    ResourceSet (check 1b) and both Cloudflare surfaces (18) — the Edge ParentRef
+    patch and the SecurityPolicy, and calling them one label is what the gate has
+    always reported. `deps` carries two messages for the same reason: a dep that
+    resolves nowhere (`pivot`) and a cycle (`registration_graph`, 4d) are one field
+    read two ways, and a reader who sees `[deps]` knows to look at the dep lists.
     """
 
     check: str
@@ -97,11 +215,13 @@ def as_line(finding: Finding) -> str:
 class Snapshot:
     """Everything the checks read, read once.
 
-    `docs` holds every manifest in MANIFEST_ROOTS, parsed, keyed by absolute
-    path; `text` holds raw text for every path anything here or in a check
+    `docs` holds every manifest the index has, parsed, keyed by absolute path;
+    `text` holds raw text for every scoped path anything here or in a check
     needs (manifests included — a check that greps a file is not obliged to
-    re-parse it). `tracked` is the git-tracked set as `git ls-files` reports it
-    (repo-root-relative), and `apps` is the app-directory listing.
+    re-parse it). `tracked` is what git is tracking — the INDEX, as `git ls-files`
+    reports it, repo-root-relative — under the decision above not merely check
+    16's input but the SOURCE of the file set — and `apps` is the app-directory
+    listing derived from it.
 
     `shape_findings` pair a path with the finding the READER had to produce,
     because it — not a check — is what noticed a non-mapping first document.
@@ -111,9 +231,12 @@ class Snapshot:
     Those that are reported lead the report, so the cause is findable above the
     complaints a half-empty document provokes below.
 
-    `files` and `dirs` are the listing of MANIFEST_ROOTS, so `exists()` and
-    `is_dir()` are set lookups: a check that asks "is there a route file here?"
-    is asking about data, not touching a disk.
+    `files` and `dirs` are the listing of MANIFEST_ROOTS **as the index has
+    it** — a path is a file when git tracks it under a root, a directory when
+    git tracks something beneath it — so `exists()` and `is_dir()`
+    are set lookups and answer the question about a checkout rather than about
+    this disk. A check that asks "is there a route file here?" is asking whether
+    Flux will apply one.
     """
 
     root: pathlib.Path
@@ -143,19 +266,19 @@ class Snapshot:
         return sorted(self.docs)
 
     def exists(self, rel: str | os.PathLike[str]) -> bool:
-        """True when the path is a FILE (or a symlink to one) the reader listed."""
+        """True when the index has this path as a file under a manifest root."""
         return self.abs(rel) in self.files
 
     def is_dir(self, rel: str | os.PathLike[str]) -> bool:
-        """True when the path is a DIRECTORY the reader listed."""
+        """True when the index has something beneath this path."""
         return self.abs(rel) in self.dirs
 
     def files_under(self, rel_dir: str, suffix: str | None = None) -> list[pathlib.Path]:
-        """Files inside one directory of the tree, as the reader saw them.
+        """Files inside one directory, as the index has them.
 
-        Sourced from `text`, which the reader fills for the manifest roots and
-        the extra globs: a caller asking for a directory nobody read gets an
-        empty list, not a disk walk.
+        Sourced from `text`, which the reader fills for every scoped path of the
+        index: a caller asking for a directory nobody read gets an empty list,
+        not a disk walk.
         """
         base = self.abs(rel_dir)
         return sorted(
@@ -165,7 +288,7 @@ class Snapshot:
         )
 
     def subdirs(self, rel_dir: str) -> list[pathlib.Path]:
-        """Immediate subdirectories of a path, from the reader's listing."""
+        """Immediate subdirectories the index has beneath one directory."""
         base = self.abs(rel_dir)
         return sorted(p for p in self.dirs if p.parent == base)
 
@@ -178,6 +301,8 @@ class Snapshot:
 
         A path the reader did not parse is parsed here through `_parse`, which
         fails as it always has (`CannotRun`, exit 2) if the file is not there.
+        A SCOPED path the reader did not parse is not fetched off the disk: it is
+        not in the index, so there is nothing to judge (see `_uncommitted`).
 
         Validating the RAW first document, rather than the first non-null one,
         is what lets `null` be named: filtering falsy documents would turn an
@@ -187,6 +312,8 @@ class Snapshot:
         self.touched.add(path)
         docs = self.docs.get(path)
         if docs is None:
+            if in_scope(self.rel(path)):
+                raise _uncommitted(self.root, path)
             docs = _parse(self.root, path)
         return docs[0] if docs and isinstance(docs[0], dict) else {}
 
@@ -203,18 +330,36 @@ class Snapshot:
         return [finding for path, finding in self.shape_findings if path in self.touched]
 
     def read_text(self, path: pathlib.Path) -> str:
-        """Raw text for a path the snapshot read.
+        """Raw text for a path, from what the reader read of the index.
 
-        A path the reader never walked is read here — and fails exactly as it
-        always has, with `CannotRun` carrying the real `OSError`. That keeps the
-        three codes honest: a check that was supposed to read `terraform/…` and
-        finds nothing there has not judged anything, so it must not report "the
-        repo is wrong". (A file the reader DID read is data; only the fallback
-        touches the disk, and it touches it once.)
+        A path the reader never walked is read here — outside the scope that is
+        the only honest answer (a check quoting a file the gate is not responsible
+        for), and a failure is `CannotRun` carrying the real `OSError`. INSIDE the
+        scope it is cannot-run for the other reason: the index does not have the
+        file, so there is nothing to judge and no disk fallback to disagree with CI
+        (see `_uncommitted`). That keeps the three codes honest: a check that was
+        supposed to read `terraform/…` and finds nothing there has not judged
+        anything, so it must not report "the repo is wrong".
         """
         if path in self.text:
             return self.text[path]
+        if in_scope(self.rel(path)):
+            raise _uncommitted(self.root, path)
         return _read(self.root, path)
+
+
+def _uncommitted(root: pathlib.Path, path: pathlib.Path) -> CannotRun:
+    """The cannot-run answer for a scoped path the index does not have.
+
+    Not a finding: an uncommitted manifest is the case the gate declines to
+    judge, so "the repo is wrong" would be a lie — but a check that was supposed
+    to read this path has judged nothing either, which is exactly `CannotRun`.
+    """
+    return CannotRun(
+        path.relative_to(root).as_posix(),
+        "not tracked — the gate judges what git is tracking (the index), not the "
+        "working tree (scripts/lintrepo.py, WHAT THIS GATE JUDGES). `git add` the file",
+    )
 
 
 def _read(root: pathlib.Path, path: pathlib.Path) -> str:
@@ -234,44 +379,75 @@ def _parse(root: pathlib.Path, path: pathlib.Path) -> list:
 def git_ls_files(root: pathlib.Path) -> frozenset[str]:
     """The git-tracked file set, repo-root-relative.
 
-    An empty answer is NOT an error here: check 16 is what decides that a
-    selector matching nothing is a finding ("a tombstone that guards nothing
-    asserts nothing"), and it must be able to say so. A git that FAILS, on the
-    other hand, is cannot-run — the reader was not able to look.
+    An empty answer is NOT an error here: `git ls-files` in a tree with nothing
+    staged answers nothing, and the checks decide what that means (check 16 calls
+    a selector matching nothing a finding — "a tombstone that guards nothing
+    asserts nothing"). A git that FAILS, on the other hand, is cannot-run — the
+    reader was not able to look.
+
+    `-z`, not plain `ls-files`: this set is now the LINT'S FILE SET (#330), not
+    just check 16's input, so a path that gets mangled is a file no check ever sees
+    — silently, in the direction that reads as a pass. git quotes and escapes any
+    name with a space or a non-ASCII byte in its default output, and splitting that
+    on whitespace invents two paths that do not exist (`apps/x/scratch copy.yaml`
+    became `apps/x/scratch` and `copy.yaml`); `-z` is NUL-terminated and needs no
+    quoting, so it cannot.
+
+    The paths are decoded as UTF-8 with `surrogateescape`, so a byte sequence that
+    is not valid UTF-8 survives the round trip instead of raising mid-read.
     """
+    # HERMETIC BY STRIPPING (`GIT_DIR` et al. dropped from the child env): the
+    # lint runs under `git push` (lefthook's pre-push calls scripts/validate.sh,
+    # which calls this), and git EXPORTS its repo variables to hooks — so without
+    # the strip, `git -C <this repo> ls-files` under a hook would answer for the
+    # directory the HOOK was invoked from, not the `-C` target, and the lint
+    # would silently judge a different file set. The bug was observed in the test
+    # suite first (fixtures staging into the real index); the reader has the same
+    # exposure and the same cure. os.environ minus GIT_* keeps PATH and locale,
+    # which git still needs to resolve.
     completed = subprocess.run(
-        ["git", "-C", str(root), "ls-files"], capture_output=True, text=True, check=False
+        ["git", "-C", str(root), "ls-files", "-z"],
+        capture_output=True,
+        check=False,
+        env={k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
     )
     if completed.returncode != 0:
-        raise CannotRun(
-            str(root), completed.stderr.strip() or f"git exited {completed.returncode}"
-        )
-    return frozenset(completed.stdout.split())
+        detail = completed.stderr.decode("utf-8", "replace").strip()
+        raise CannotRun(str(root), detail or f"git exited {completed.returncode}")
+    return frozenset(
+        rel
+        for rel in completed.stdout.decode("utf-8", "surrogateescape").split("\0")
+        if rel
+    )
 
 
 def snapshot(root: pathlib.Path | str, tracked=None) -> Snapshot:
-    """Read the repository at `root` into a Snapshot.
+    """Read what git is tracking at `root` — the index — into a Snapshot.
 
-    `tracked` is the tracked-files provider: `git_ls_files` in production, and a
-    literal set in a test — the seam that lets a fixture directory (which is not
-    a git repository) be judged by the same code that judges this checkout.
+    `tracked` is that set: `git_ls_files` in production, and a literal set in a
+    test — the seam that lets a fixture directory (which is not a git repository)
+    be judged by the same code that judges this checkout, and the ONE place the
+    file set comes from (see WHAT THIS GATE JUDGES at the top of this module).
+
+    Reading is driven by that set, never by a walk: `root.glob` used to decide
+    what the gate judged, which made an untracked copy of a manifest a finding
+    and left CI — which has only what was committed — green on the same commit.
     """
     root = pathlib.Path(root).resolve()
+    provider = git_ls_files if tracked is None else tracked
+    index = frozenset(provider(root)) if callable(provider) else frozenset(provider)
     docs: dict[pathlib.Path, list] = {}
     text: dict[pathlib.Path, str] = {}
     shape_findings: list[tuple[pathlib.Path, Finding]] = []
     seen_shape: set[pathlib.Path] = set()
 
-    manifest_paths = sorted(
-        {p for r in MANIFEST_ROOTS for p in root.glob(f"{r}/**/*.y*ml") if p.is_file()}
-    )
-    for path in manifest_paths:
-        text[path] = _read(root, path)
-        docs[path] = _parse(root, path)
-    for pattern in EXTRA_GLOBS:
-        for path in sorted(root.glob(pattern)):
-            if path.is_file() and path not in text:
-                text[path] = _read(root, path)
+    for rel in sorted(index):
+        path = root / rel
+        if is_manifest(rel):
+            text[path] = _read(root, path)
+            docs[path] = _parse(root, path)
+        elif in_scope(rel) and path not in text:
+            text[path] = _read(root, path)
 
     # A first document that is not a mapping cannot be read as a manifest. It is
     # reported rather than raised: dying here would take the whole run — and the
@@ -279,7 +455,7 @@ def snapshot(root: pathlib.Path | str, tracked=None) -> Snapshot:
     # lint has rejected since check 10 (see checks.py). Keyed on the REAL path
     # because callers reach the same file through different strings; a file read
     # by several checks is named once.
-    for path in manifest_paths:
+    for path in docs:
         docs_here = docs[path]
         if not docs_here:
             continue
@@ -301,20 +477,33 @@ def snapshot(root: pathlib.Path | str, tracked=None) -> Snapshot:
                 )
             )
 
-    apps = tuple(sorted(p.name for p in root.glob("apps/*") if p.is_dir()))
     # The file and directory listings, so no check has to ask the filesystem
-    # whether a path exists: membership in these sets is the whole test.
-    files = frozenset(p for r in MANIFEST_ROOTS for p in (root / r).rglob("*") if p.is_file())
-    dirs = frozenset(p for r in MANIFEST_ROOTS for p in (root / r).rglob("*") if p.is_dir())
-    provider = git_ls_files if tracked is None else tracked
+    # whether a path exists: membership in these sets is the whole test. Derived
+    # from the index alone — git has no empty directories, so "the index tracks
+    # something below it" IS "the directory exists" — which is why an untracked
+    # scratch directory stops creating findings of its own.
+    roots = tuple(f"{r}/" for r in MANIFEST_ROOTS)
+    files = frozenset(root / rel for rel in index if rel.startswith(roots))
+    dirs: set[pathlib.Path] = set()
+    for path in files:
+        dirs.update(parent for parent in path.parents if parent != root)
+    # An app is a directory the index has with at least one file under it:
+    # `apps/<name>/<something>`. `.gitkeep` is the reason for the length test — it is
+    # tracked and it makes `apps` itself exist, not an app — and the manifest-root
+    # prefix is why `files` is the right source rather than `index`: everything under
+    # apps/ is tracked there, so a directory holding only a README still counts (which
+    # is what the old directory listing did, and what a parity diff will notice if it
+    # ever stops).
+    parts = {path.relative_to(root).parts for path in files}
+    apps = tuple(sorted({q[1] for q in parts if len(q) >= 3 and q[0] == "apps"}))
     return Snapshot(
         root=root,
         docs=docs,
         text=text,
-        tracked=frozenset(provider(root)) if callable(provider) else frozenset(provider),
+        tracked=index,
         apps=apps,
         files=files,
-        dirs=dirs,
+        dirs=frozenset(dirs),
         shape_findings=tuple(shape_findings),
     )
 

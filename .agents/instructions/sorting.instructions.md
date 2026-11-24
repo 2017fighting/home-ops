@@ -25,7 +25,7 @@ spec:
   install # optional — retry strategy (spec.install.strategy.name: RetryOnFailure, not legacy remediation.retries)
   upgrade # optional — retry strategy (spec.upgrade.strategy.name: RetryOnFailure, not legacy remediation.retries)
   chartRef # kind OCIRepository, name app-template — the ONE fleet-wide source
-  valuesFrom # if present — the workload-profile ConfigMap; after chartRef, before values
+  valuesFrom # if present — a ConfigMap this release reads its values from (infra charts: gpu-operator, cert-manager); after chartRef, before values
   values:
     defaultPodOptions # if present (nodeSelector, securityContext, etc.)
     controllers
@@ -46,27 +46,30 @@ Non-app-template HelmReleases (infra charts: traefik, descheduler, …) follow t
 
 ## App registration — `clusters/home/app-registry.yaml` (ResourceSet)
 
-Apps register as ONE input row in `spec.inputs`, alphabetical; the shared template owns interval/retryInterval/timeout/prune/wait/sourceRef and renders decryption unconditionally (no-op without SOPS files), plus the per-app `<app>-workload-profile` ConfigMap from `profile`. Row field order is fixed:
+Apps register as ONE input row in `spec.inputs`, alphabetical; the shared template owns interval/retryInterval/timeout/prune/wait/sourceRef and renders decryption unconditionally (no-op without SOPS files). A row may carry FIVE fields — `name`, `path`, `edge`, `deps`, `extraNsLabels` — and the lint judges that set against this template, so a key the template does not read is a finding (lint check 1b, #331). Row field order is fixed:
 
 ```yaml
 - name: <app>
   path: apps/<app>
-  profile: <proxy|no-proxy|gpu> # universal attribute — explicit on every row, no default
+  edge: <gated|sso|native|machine> # Gate Class; required on every app that has an HTTPRoute
+  extraNsLabels: # only privileged apps; the pod-security admission labels
+    pod-security.kubernetes.io/enforce: privileged
   deps: # objects, not bare strings; write `deps: []` when the app needs none
     - name: <dep>
 ```
 
-`deps` is CONDITIONAL, not universal — it is derived from what the app consumes. The lint enforces these mechanically (re-run `uv run --script scripts/lint.py` to check rather than trusting this list, which can drift): a dep name must resolve to an infra-pivot row or a registered app; an app with an `httproute.yaml` must depend on `traefik`; an app whose HelmRelease requests `nvidia.com/gpu` must depend on `gpu-operator`; a `pg-<app>.yaml` Database CR exists if and only if the row depends on `infra-database-cluster`; and such a row must also depend on `reflector`. Left unchecked: media → `storage`, SSO → `authelia`, another app's API → that app. Two rows legitimately carry NONE: `meilisearch` and `smtp-relay` (`deps: []`) — both are cluster-internal with no HTTPRoute, no GPU, no DB, no media, each with a comment saying so.
+`deps` is CONDITIONAL, not universal — it is derived from what the app consumes. The lint enforces these mechanically (re-run `uv run --script scripts/lint.py` to check rather than trusting this list, which can drift): a dep name must resolve to an infra-pivot row or a registered app; an app with an `httproute.yaml` must depend on `traefik`; an app whose HelmRelease requests `nvidia.com/gpu` must depend on `gpu-operator`; a `pg-<app>.yaml` Database CR exists if and only if the row depends on `infra-database-cluster`; and such a row must also depend on `reflector`. The dep graph must be a DAG (check 4d): since both templates render `deps` into `spec.dependsOn`, a loop — including one that closes through an infra-pivot row — fails with the path named. Left unchecked: media → `storage`, SSO → `authelia`, another app's API → that app. Two rows legitimately carry NONE: `meilisearch` and `smtp-relay` (`deps: []`) — both are cluster-internal with no HTTPRoute, no GPU, no DB, no media, each with a comment saying so.
 
-Row removal runbook: delete the row, then `flux delete kustomization <app> -n flux-system`, then `kubectl delete ns <app>` (rendered KSs and Namespaces carry BOTH `kustomize.toolkit.fluxcd.io/prune` and `fluxcd.controlplane.io/prune` disabled — the operator's GC honors only its own key, so neither is auto-GC'd; empirically verified 2026-10-10). The workload-profile ConfigMap IS garbage-collected (no marker) — drop the HelmRelease's `valuesFrom` entry in the same change or it errors on the missing source.
+Row removal runbook: delete the row, then `flux delete kustomization <app> -n flux-system`, then `kubectl delete ns <app>` (rendered KSs and Namespaces carry BOTH `kustomize.toolkit.fluxcd.io/prune` and `fluxcd.controlplane.io/prune` disabled — the operator's GC honors only its own key, so neither is auto-GC'd; empirically verified 2026-10-10). A `valuesFrom` ConfigMap the app owns IS garbage-collected (no marker) — drop the HelmRelease's `valuesFrom` entry in the same change or it errors on the missing source.
 
 ## Infra Kustomization — `clusters/home/infra-pivot.yaml` (ResourceSet rows)
 
-Infra components register as ONE input row; the shared template owns interval (1h) / retryInterval (10s) / timeout default (5m) / prune / wait default (true) / decryption (rendered unconditionally). Optional fields use `dig` defaults — the operator runs templates `missingkey=error`, and sprig `default` treats `false` as empty, so `dig` is the only correct fallback. Row field order:
+Infra components register as ONE input row; the shared template owns interval (1h) / retryInterval (10s) / timeout default (5m) / prune / wait default (true) / decryption (rendered unconditionally). Optional fields use `dig` defaults — the operator runs templates `missingkey=error`, and sprig `default` treats `false` as empty, so `dig` is the only correct fallback. A row may carry SEVEN fields — `name`, `path`, `source`, `timeout`, `wait`, `edge`, `deps` — and the same check (1b) compares that set to this template, so a key it does not read is a finding. Row field order:
 
 ```yaml
 - name: <ks-name>
   path: infrastructure/<dir> # repo-root-relative, no leading ./
+  edge: <gated|sso|native|machine> # Gate Class — only for a row that owns a route (monitoring, flux-webhook)
   source: <gitrepo> # ONLY when not the default flux-system (e.g. gateway-api); path is then external to this repo
   timeout: 15m # only when not 5m
   wait: false # only when deliberately not waiting
