@@ -3618,6 +3618,84 @@ def cloudflare_sets(snap: Snapshot) -> list[Finding]:
         )
         return out
 
+    # From here the check is TWO seams, each a function of what was read above:
+    # the derivation's SHAPE (`_cf_shape`: is this root the one the check models?)
+    # and the comparison (`_cf_compare`: what it enforces, against the rows). Split
+    # because they fail differently — the first answers "can I judge this at all",
+    # the second "is it right" — and because `cloudflare_sets` was one 390-line
+    # body changing for nine unrelated reasons. Assembly is all that is left here.
+    #
+    # The shape pass runs WHATEVER the zone says, because its first half judges the
+    # root rather than hostnames (which inputs it reads, which locals it names) —
+    # that half used to run before the zone gate too, and a root that stopped
+    # reading its rows must be reported even when the zone is unreadable. The
+    # hostname-bearing half, and the comparison, need the zone; the shape pass
+    # takes `None` to mean "skip those" and this returns once it has spoken.
+    shape = _cf_shape(attrs, zone)
+    out.extend(shape.findings)
+    if zone is None:
+        return out  # every hostname below is expressed against the zone
+    out.extend(_cf_compare(snap, shape))
+    return out
+
+
+@dataclass(frozen=True)
+class CfShape:
+    """What `_cf_shape` read of a `locals` block, plus what it could not read.
+
+    Every member is the input `_cf_compare` needs, so a value the shape pass could
+    not read is `None`/absent HERE rather than a silently empty set there — the
+    distinction check 17's "empty-set trap" note is about. `findings` are the
+    shape findings themselves, reported before the comparison's.
+    """
+
+    findings: list[Finding]
+    # The hand-written exception sets that were read in full, keyed by attribute.
+    extras: dict[str, set[str]]
+    # (classes, negated) per class filter, or None where the filter was unreadable.
+    skip_filter: tuple[set[str], bool] | None
+    gated_filter: tuple[set[str], bool] | None
+
+
+def _hostnames(
+    attrs: dict[str, str], name: str, zone: str, require_zone: bool
+) -> Iterator[tuple[str | None, str]]:
+    """(hostname, raw-literal) per string in `attrs[name]`, expanded against `zone`.
+
+    `(None, raw)` for a literal this reader cannot resolve. `require_zone`
+    distinguishes the two kinds of expression that carry hostnames: an exception
+    SET is nothing but zone hostnames, so a literal that is not one is the finding
+    itself (a typo exempts nothing); a DERIVED set also carries class names
+    (`contains(["native", "machine"], …)`), so only zone hostnames are members
+    there.
+    """
+    expr = attrs.get(name)
+    if expr is None:
+        return
+    for literal in hcl_string_literals(expr):
+        resolved = zone_expand(literal, zone)
+        if resolved is None:
+            yield None, literal
+        elif not require_zone or is_zone_hostname(resolved, zone):
+            yield resolved, literal
+
+
+def _cf_shape(attrs: dict[str, str], zone: str | None) -> CfShape:
+    """THE DERIVATION'S SHAPE: is this root the one the check models?
+
+    Everything here is a judgement about `locals.tf` alone — no row, no route. A
+    finding means the comparison below cannot trust the sets it would derive, and
+    each one is phrased as the repair. What is READ (and handed on in `CfShape`)
+    is only what was readable in full; an expression this pass could not read is
+    absent from the result, never present as an empty set.
+
+    `zone` is None when `variables.tf` did not yield one (already reported): the
+    half that expands hostnames is then skipped — exactly as the whole tail of
+    this check used to be — while the input and reference assertions still run,
+    because they judge the root and not a name.
+    """
+    out: list[Finding] = []
+
     # -- the derivation's inputs, asserted rather than assumed --------------
     for name, tokens in TF_DERIVATION.items():
         expr = attrs.get(name)
@@ -3658,26 +3736,7 @@ def cloudflare_sets(snap: Snapshot) -> list[Finding]:
                 )
 
     if zone is None:
-        return out  # every hostname below is expressed against the zone
-
-    def hostnames(name: str, require_zone: bool):
-        """(hostname, None) per resolvable literal, (None, raw) per one this cannot read.
-
-        `require_zone` distinguishes the two kinds of expression that carry
-        hostnames: an exception SET is nothing but zone hostnames, so a literal
-        that is not one is the finding itself (a typo exempts nothing); a
-        DERIVED set also carries class names (`contains(["native", "machine"],
-        …)`), so only zone hostnames are members there.
-        """
-        expr = attrs.get(name)
-        if expr is None:
-            return
-        for literal in hcl_string_literals(expr):
-            resolved = zone_expand(literal, zone)
-            if resolved is None:
-                yield None, literal
-            elif not require_zone or is_zone_hostname(resolved, zone):
-                yield resolved, literal
+        return CfShape(out, {}, None, None)  # nothing below is readable without the zone
 
     # -- the hand-written exception sets: legitimate INPUTS -----------------
     extras: dict[str, set[str]] = {}
@@ -3694,7 +3753,7 @@ def cloudflare_sets(snap: Snapshot) -> list[Finding]:
             )
             continue
         usable: set[str] = set()
-        for host, raw in hostnames(name, require_zone=False):
+        for host, raw in _hostnames(attrs, name, zone, require_zone=False):
             if host is None:
                 out.append(
                     _find(
@@ -3732,7 +3791,7 @@ def cloudflare_sets(snap: Snapshot) -> list[Finding]:
 
     # -- a hand-written member of a DERIVED set -----------------------------
     for name, surface in TF_DERIVED_SETS.items():
-        for host, raw in hostnames(name, require_zone=True):
+        for host, raw in _hostnames(attrs, name, zone, require_zone=True):
             if host is None:
                 out.append(
                     _find(
@@ -3761,45 +3820,88 @@ def cloudflare_sets(snap: Snapshot) -> list[Finding]:
     # EXCLUDES. Reading both — rather than assuming one implies the other — is
     # what makes the only interesting drift visible: the two filters going out
     # of step leaves a hostname on neither surface, or on both.
-    def class_filter(name: str) -> tuple[set[str], bool] | tuple[None, bool]:
-        """(classes, negated) for one `contains([...])` filter; (None, _) if unreadable."""
-        expr = attrs.get(name) or ""
-        found = HCL_CONTAINS_LIST_RE.search(expr)
-        if not found:
-            return None, False
-        negated = bool(HCL_NEGATED_CONTAINS_RE.search(expr))
-        return set(hcl_string_literals(found.group(1))), negated
+    skip_filter = _cf_class_filter(attrs, "bypass_hosts", out)
+    gated_filter = _cf_class_filter(attrs, "gated_hosts", out)
 
-    tf_skip_classes, skip_negated = class_filter("bypass_hosts")
-    tf_gated_classes, gated_negated = class_filter("gated_hosts")
-    for name, classes, negated in (
-        ("bypass_hosts", tf_skip_classes, skip_negated),
-        ("gated_hosts", tf_gated_classes, gated_negated),
-    ):
-        if not classes:
-            out.append(
-                _find(
-                    "edge",
-                    f"{TF_CLOUDFLARE_LOCALS}: `{name}` carries no `contains([...], …)` Gate Class "
-                    f"filter — check 18 cannot read which classes that Cloudflare surface is "
-                    f"derived from, so the names it would enforce are unknowable",
-                )
+    return CfShape(
+        findings=out,
+        extras=extras,
+        skip_filter=skip_filter,
+        gated_filter=gated_filter,
+    )
+
+
+def _cf_class_filter(
+    attrs: dict[str, str], name: str, out: list[Finding]
+) -> tuple[set[str], bool] | None:
+    """(classes, negated) for one `contains([...])` filter; (None, False) if unreadable.
+
+    Reads the filter and reports what is wrong with it; the caller hands the
+    result to the comparison, which declines to place a host when the filter is
+    None. The message for an unreadable filter is emitted here because this is
+    the only place that knows which expression it tried.
+    """
+    expr = attrs.get(name) or ""
+    found = HCL_CONTAINS_LIST_RE.search(expr)
+    if not found:
+        out.append(
+            _find(
+                "edge",
+                f"{TF_CLOUDFLARE_LOCALS}: `{name}` carries no `contains([...], …)` Gate Class "
+                f"filter — check 18 cannot read which classes that Cloudflare surface is "
+                f"derived from, so the names it would enforce are unknowable",
             )
-        elif negated != (name == "gated_hosts"):
-            # `bypass_hosts` KEEPS its classes, `gated_hosts` is the complementary
-            # filter — one inversion of polarity is exactly the 2026-10-30
-            # decision, and losing it silently swaps both surfaces.
-            out.append(
-                _find(
-                    "edge",
-                    f"{TF_CLOUDFLARE_LOCALS}: `{name}`'s class filter is "
-                    f"{'negated' if negated else 'not negated'}, but "
-                    f"{'gated_hosts is the COMPLEMENT of the native/machine filter' if name == 'gated_hosts' else 'bypass_hosts KEEPS its native/machine classes'} "
-                    f"(ADR-0020 §9: the WAF skip is the class, the Access application is "
-                    f"everything else) — inverting this is how a whole class moves to the wrong "
-                    f"gate",
-                )
+        )
+        return None, False
+    classes = set(hcl_string_literals(found.group(1)))
+    negated = bool(HCL_NEGATED_CONTAINS_RE.search(expr))
+    if not classes:
+        out.append(
+            _find(
+                "edge",
+                f"{TF_CLOUDFLARE_LOCALS}: `{name}` carries no `contains([...], …)` Gate Class "
+                f"filter — check 18 cannot read which classes that Cloudflare surface is "
+                f"derived from, so the names it would enforce are unknowable",
             )
+        )
+    elif negated != (name == "gated_hosts"):
+        # `bypass_hosts` KEEPS its classes, `gated_hosts` is the complementary
+        # filter — one inversion of polarity is exactly the 2026-10-30
+        # decision, and losing it silently swaps both surfaces. The polarity
+        # sentence differs per surface, so it is picked into a local rather than
+        # written as a conditional inside the f-string.
+        polarity = (
+            "gated_hosts is the COMPLEMENT of the native/machine filter"
+            if name == "gated_hosts"
+            else "bypass_hosts KEEPS its native/machine classes"
+        )
+        out.append(
+            _find(
+                "edge",
+                f"{TF_CLOUDFLARE_LOCALS}: `{name}`'s class filter is "
+                f"{'negated' if negated else 'not negated'}, but "
+                f"{polarity} "
+                f"(ADR-0020 §9: the WAF skip is the class, the Access application is "
+                f"everything else) — inverting this is how a whole class moves to the wrong "
+                f"gate",
+            )
+        )
+    return classes, negated
+
+
+def _cf_compare(snap: Snapshot, shape: CfShape) -> list[Finding]:
+    """WHAT TERRAFORM WILL ENFORCE, against what the rows say.
+
+    The second seam: every judgement here needs the rows or the routes, which is
+    what makes it a comparison rather than a shape assertion. Takes what
+    `_cf_shape` could read — and only that: a filter or a composed set the shape
+    pass refused is absent from `shape`, and a host it would have placed is then
+    placed on NEITHER surface here rather than guessed at.
+    """
+    out: list[Finding] = []
+    extras = shape.extras
+    tf_skip_classes, skip_negated = shape.skip_filter or (None, False)
+    tf_gated_classes, gated_negated = shape.gated_filter or (None, False)
 
     # -- the rows, keyed for the comparison ---------------------------------
     reg = rows(snap)
@@ -3843,7 +3945,6 @@ def cloudflare_sets(snap: Snapshot) -> list[Finding]:
                 f"skip",
             )
         )
-
 
     # -- what Terraform will enforce, against what the rows say -------------
     # Both sides take the hand-written exception sets in, because they are
