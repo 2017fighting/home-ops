@@ -1,0 +1,151 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/bjw-s-labs/helm-charts/main/charts/other/app-template/schemas/helmrelease-helm-v2.schema.json
+# ntfy — self-hosted push notification server (ntfy.example.com), reached from
+# outside through the existing Cloudflare Tunnel (ADR-0019/0020: one wildcard
+# ingress rule already carries every name, so nothing per-name is added here).
+# Image is the OFFICIAL upstream image (docker.io/binwiederhier/ntfy, ADR-0026
+# verbatim name); the local clone at /root/clone/ntfy was the config reference
+# only — nothing is built from it.
+#
+# iOS INSTANT PUSH NEEDS THE UPSTREAM RELAY (docs/adr/0042). iOS cannot hold a
+# background connection, so the server forwards a `poll_request` to ntfy.sh,
+# which pushes it through APNs; the phone then fetches the real message from
+# THIS server. Two consequences that must never drift apart:
+#   - `upstream-base-url` is ntfy.sh, NOT this hostname;
+#   - `base-url` must equal the URL typed into the app's Default Server — the
+#     poll topic is sha256(base-url + "/" + topic), so a mismatch shows up as
+#     "New message" with no content, and RENAMING the host re-adds every iOS
+#     subscription.
+# Push requests are unauthenticated and carry no X-Forwarded-For, so ntfy.sh
+# rate-limits them per source IP — the cluster egresses through the router's
+# proxy stack, i.e. one VPS address. Over the free tier the log warns with HTTP
+# 429 and delivery degrades to "eventually"; `upstream-access-token` (a paid
+# ntfy.sh account) is the one-line upgrade path, deliberately not taken yet.
+#
+# DB: cnpg pg-ntfy via NTFY_DATABASE_URL composed from the reflector mirror of
+# ntfy-role-password. With `database-url` set, ntfy keeps the message cache,
+# users/ACL/tokens and web-push subscriptions in postgres and REFUSES
+# (docs §Database options: "must not be set") a cache-file/auth-file — the
+# schema migrates itself at startup (db/schema, version-locked). SQLite was
+# rejected for the same reason pg-qui rejected it: WAL locking over
+# truenas-nfs-retain is unreliable, and this image would hold the message cache
+# there too.
+#
+# Auth: `auth-default-access: deny-all` plus users provisioned declaratively
+# from SOPS (`auth-users`/`auth-access`/`auth-tokens` re-sync on every start,
+# so credentials live in git and survive a rebuild). zhao is a plain `user`
+# with `*:ro` — an admin BYPASSES the ACL entirely, which is the one way to
+# lose the "can read everything, cannot write everything" shape. Each publisher
+# is `wo` on its own topic only.
+#
+# Attachments: the app's ONLY volume (total 1G inside a 5Gi PVC). Everything
+# else is postgres. Web Push (VAPID) is off on purpose — the iOS app is the
+# target, and the PWA path would add a key pair plus an admin e-mail whose only
+# consumer is the browser vendors' push services.
+#
+# behind-proxy: true — the edge (Envoy, ADR-0030) appends X-Forwarded-For and
+# ntfy reads the LEFTMOST entry, the same spoofable-but-accepted premise as
+# Authelia (apps/authelia/configmap.yaml spells the reasoning out); without the
+# flag every visitor collapses into one rate-limit bucket (the cloudflared pod).
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: ntfy
+  namespace: ntfy
+spec:
+  releaseName: ntfy # so app-template's sole service is named ntfy (HTTPRoute backendRef)
+  interval: 30m
+  targetNamespace: ntfy
+  chartRef: # the ONE fleet-wide source; version pinned in infrastructure/sources/app-template.yaml
+    kind: OCIRepository
+    name: app-template
+    namespace: flux-system
+  values:
+    defaultPodOptions:
+      # The image ships no USER, and NFS exports here squash root: run as 1000
+      # with fsGroup so the attachments volume is writable (jellyfin's note: the
+      # CSI NFS PVCs honor fsGroup, OnRootMismatch stops a per-start recursive
+      # chown over the network).
+      securityContext:
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
+    controllers:
+      main:
+        annotations:
+          reloader.stakater.com/auto: "true" # rolling-restart on config/secret change
+        containers:
+          app:
+            image:
+              repository: docker.io/binwiederhier/ntfy
+              tag: "v2.38.1"
+              pullPolicy: IfNotPresent
+            env:
+              - name: NTFY_DB_PASSWORD # ordered: defined before the URL that references it
+                valueFrom:
+                  secretKeyRef:
+                    name: ntfy-role-password # reflector mirror of the database-ns source
+                    key: password
+              - name: NTFY_DATABASE_URL # kubelet expands $(NTFY_DB_PASSWORD) from the earlier env entry
+                value: "postgres://ntfy:$(NTFY_DB_PASSWORD)@pg-cluster-rw.database.svc:5432/ntfy"
+            envFrom:
+              - configMapRef:
+                  name: ntfy-env
+              - secretRef:
+                  name: ntfy-secret # NTFY_AUTH_USERS / NTFY_AUTH_TOKENS (+ zhao's plain password)
+            resources:
+              requests:
+                cpu: 50m
+                memory: 64Mi
+              limits:
+                memory: 256Mi
+            probes:
+              liveness:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /v1/health
+                    port: &port 8080
+                  periodSeconds: 30
+                  failureThreshold: 5
+              readiness:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /v1/health
+                    port: *port
+                  periodSeconds: 10
+              startup:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /v1/health
+                    port: *port
+                  failureThreshold: 30
+                  periodSeconds: 10
+    service:
+      main:
+        controller: main
+        annotations: # Glance dashboard card (a phone push service is worth one)
+          glance/name: ntfy
+          glance/icon: di:ntfy
+          glance/url: https://ntfy.example.com
+          glance/same-tab: "true"
+          glance/description: Push notifications, iOS via the ntfy.sh relay
+        ports:
+          http:
+            # 8080, not the image's default 80: the container runs as uid 1000.
+            port: 8080
+            protocol: TCP
+    persistence:
+      attachments:
+        type: persistentVolumeClaim
+        accessMode: ReadWriteOnce
+        storageClass: truenas-nfs-retain
+        size: 5Gi # attachment-cache-dir; total size is capped at 1G below
+        globalMounts:
+          - path: /var/lib/ntfy/attachments

@@ -1,0 +1,20 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/postgresql.cnpg.io/database_v1.json
+# ntfy — push notification server (binwiederhier/ntfy). Plain postgres: ntfy's
+# schema uses none of cnpg's extensions (no vector, no contrib). It is NOT a
+# "small single-writer state fits SQLite" case: `database-url` makes postgres the
+# store for the message cache AS WELL as users/ACL/tokens, and ntfy's SQLite
+# equivalent would put both on the truenas-nfs-retain PV — the WAL-locking hazard
+# pg-qui's header describes. The engine choice is one-way in practice (a rollback
+# to SQLite means re-seeding users and losing the cache), so it lives in ADR-0042.
+apiVersion: postgresql.cnpg.io/v1
+kind: Database
+metadata:
+  name: pg-ntfy
+  namespace: database
+spec:
+  name: "ntfy"
+  owner: "ntfy"
+  cluster:
+    name: pg-cluster
+  databaseReclaimPolicy: delete

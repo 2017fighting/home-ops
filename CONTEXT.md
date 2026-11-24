@@ -213,6 +213,16 @@ Implementation: `apps/magpie` (ADR-0040, standing where ADR-0037's bifrost did).
 
 Implementation: `apps/magpie/magpie-secret.sops.yaml`, read as `sops -d … | yq -r .stringData.MAGPIE_WEB_KEY`. Rotation = `sops edit` + the controller's reloader restart, and it signs every browser out.
 
+## Notifications
+
+**Push Notification Server**: ntfy — the cluster's one place where a machine posts a notification and a phone receives it, reachable from outside only through the tunnel. Its state is a database (message cache, users, access control, tokens) plus one attachments volume, and it is the only place a topic is subscribed or a message is read. _Avoid_: treating it as a mail path (that is the SMTP relay), reading it as universally reachable — the LAN path and the public path arrive at the same hostname, but only one of them crosses the Edge Gate and the WAF skip — and assuming it can alert on Grafana by itself: nothing publishes to it until a sender is wired.
+
+**Upstream Relay**: the hop through ntfy.sh that makes iOS delivery instant — this server publishes a *poll request* to the upstream, the platform push service (APNs) wakes the phone, and the phone fetches the real message back from this cluster. It is a permanent part of the design, not a fallback: iOS gives an app no background connection, and without the hop delivery degrades to "whenever the phone next wakes up". The relay learns only a topic hash and a message id, never the message. _Avoid_: "proxy"/"mirror" (nothing is copied to it), and "we can drop it later" — the identity the phone subscribes to is derived from this server's own base URL, so the two strings are a matched pair and changing one silently produces "New message" without content.
+
+**Publisher User**: a non-admin account whose entire permission is *write-only* on exactly one topic, credentialed by a fixed declarative access token so a machine's config never has to read a secret out of a running pod. Distinct from the human subscriber, who is a *read-only* account on every topic. The shape exists because an *admin* bypasses the access-control list and would be able to write anywhere — so there is no admin account at all. _Avoid_: "API key" (the credential is the token, the account is the identity), "service account" (that is Kubernetes'), and making a publisher an admin for convenience.
+
+Implementation: `apps/ntfy` + its App Registry row (`edge: native`), ADR-0042. Tokens and the subscriber's password live in `apps/ntfy/ntfy-secret.sops.yaml`; rotating one is `sops edit` plus the reloader's restart.
+
 ## Provisioning
 
 **Terraform State**: The authoritative record of what the PVE VMs and the Talos machine configs are — one S3 object on Cloudflare R2, locked per run, never in git and never a per-machine file. Distinct from a backup: a copy of it is a recovery artifact, the object itself is the truth. _Avoid_: "the tfstate file" (there is no local one — the default workspace maps straight to the remote key), treating a `.backup` sibling as a version, and "state" as a synonym for "the cluster's real state" (LIVE is the cluster; the State is what Terraform *believes*, and Talos reconciles live toward it silently).

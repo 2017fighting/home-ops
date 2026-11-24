@@ -199,6 +199,19 @@ spec:
       edge: gated
       deps:
         - name: edge
+    # ADR-0042 — push notification server. `native` because its only clients are
+    # the iOS app and curl/the CLI, none of which can answer a browser gate: the
+    # field alone derives its Authelia bypass (apps/authelia/configmap.yaml) and
+    # its zone-WAF skip, and ntfy's own `deny-all` ACL is what actually gates it.
+    # State is postgres (pg-ntfy, so both DB deps + the reflector-mirrored role
+    # password) plus one attachments PV; nothing else.
+    - name: ntfy
+      path: apps/ntfy
+      edge: native
+      deps:
+        - name: edge
+        - name: infra-database-cluster
+        - name: reflector
     - name: oh-my-mdc
       path: apps/oh-my-mdc
       # DMM is reached through the router's mihomo Japan egress. A pod that egresses

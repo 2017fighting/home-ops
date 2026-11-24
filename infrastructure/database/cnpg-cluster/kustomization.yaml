@@ -40,6 +40,8 @@ resources:
   - pg-qui.yaml
   - role-password-oh-my-mdc.sops.yaml
   - pg-oh-my-mdc.yaml
+  - role-password-ntfy.sops.yaml
+  - pg-ntfy.yaml
   # Not an app's database (#310): a dedicated `ops` database, declared only so
   # pg_stat_statements has a home that belongs to no app's lifecycle. See the
   # file's header for why it is `retain`, why it cannot be the `postgres`

@@ -264,3 +264,9 @@ spec:
         login: true
         passwordSecret:
           name: oh-my-mdc-role-password
+      # ADR-0042: ntfy keeps its message cache AND its users/ACL/tokens in
+      # postgres (`database-url`), so this role is login-only like every other.
+      - name: ntfy
+        login: true
+        passwordSecret:
+          name: ntfy-role-password
