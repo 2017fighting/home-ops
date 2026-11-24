@@ -1744,6 +1744,29 @@ class RowSchemaTest(FixtureTree):
         self.assertEqual(len(lines), 2, lines)
         self.assertIn("declared read outside the template by terraform/cloudflare/locals.tf", lines[0])
 
+    def test_an_external_citation_whose_file_no_longer_reads_the_field_is_stale(self):
+        """C3: a citation is a READ, not a path — the cited file must mention the field.
+
+        The check used to stop at "the file is tracked", so `edge` could cite
+        `terraform/cloudflare/variables.tf` (present, and saying nothing about a Gate
+        Class) and the citation would hold: the field would stay "read outside the
+        template" on the strength of a file that does not read it. The cheap
+        tightening is a substring: the field's name in the reader's text. It is not a
+        parser — `edge` inside a comment would satisfy it — and the docstring says so;
+        what it rules out is the citation that points at the wrong file.
+        """
+        original = checks.ROW_FIELDS["edge"]
+        self.addCleanup(setattr, checks, "ROW_FIELDS", {**checks.ROW_FIELDS, "edge": original})
+        checks.ROW_FIELDS = {
+            **checks.ROW_FIELDS,
+            "edge": checks.RowField(original.kind, original.why, readers=("terraform/cloudflare/variables.tf",)),
+        }
+        lines = self.schema_lines()
+        self.assertEqual(len(lines), 2, lines)
+        for line in lines:
+            self.assertIn("terraform/cloudflare/variables.tf", line)
+            self.assertIn("no longer mentions 'edge'", line)
+
     def test_the_real_tree_gains_no_finding_from_the_row_schemas(self):
         """The parity criterion, kept as a case now that the old code is gone (#331).
 

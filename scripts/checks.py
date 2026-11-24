@@ -451,8 +451,10 @@ class RowField:
     function rather than its name is deliberate: a mistyped name selected no branch and
     the field went unchecked in silence (see `ROW_VALIDATORS`). `readers` is non-empty
     for a field whose readers are outside the template that renders the row; those paths
-    must exist in the commit, which is what keeps a citation from naming a reader that
-    moved away.
+    must exist in the commit and their text must mention the field, which is what keeps a
+    citation from naming a reader that moved away or stopped reading. The mention is a
+    substring, not a parse: it rules out the wrong-file citation, not a stale comment
+    (see `row_schema`).
     """
 
     kind: Callable[["RowSchema", str, object], RowProblems]
@@ -805,6 +807,13 @@ def row_schema(snap: Snapshot) -> list[Finding]:
             )
         for field in sorted(declared):
             for path in ROW_FIELDS[field].readers:
+                # A citation is a READ, not a path: the file must be tracked AND its text
+                # must mention the field. The second half is a substring, deliberately
+                # cheap — it is not a parser, and `edge` inside a comment would satisfy
+                # it — but it rules out the citation that points at the wrong file
+                # (`edge` citing variables.tf, which is present and says nothing about a
+                # Gate Class), which is the way a citation rots after the reader is
+                # renamed rather than deleted.
                 if path not in snap.tracked:
                     out.append(
                         _find(
@@ -813,6 +822,17 @@ def row_schema(snap: Snapshot) -> list[Finding]:
                             f"this commit does not have — the reader moved, so the field's "
                             f"citation (checks.ROW_FIELDS) is stale; update it rather than "
                             f"widening this lint's scope",
+                        )
+                    )
+                    continue
+                if field not in snap.read_text(snap.abs(path)):
+                    out.append(
+                        _find(
+                            schema.label,
+                            f"{field!r} is declared read outside the template by {path}, which "
+                            f"no longer mentions {field!r} — the reader stopped reading the "
+                            f"field (or never did), so the citation (checks.ROW_FIELDS) is stale; "
+                            f"point it at the file that reads it, or drop the citation",
                         )
                     )
 
