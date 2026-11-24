@@ -11,3 +11,4 @@ resources:
   - configmap-aggregator.yaml
   - helmrelease-agent.yaml
   - helmrelease-aggregator.yaml
+  - geoipupdate-account.sops.yaml

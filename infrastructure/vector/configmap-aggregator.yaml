@@ -8,6 +8,14 @@
 # syslog next, the Talos machines after that — and the reason it exists from the
 # first source rather than being added with the second: it owns the normalized
 # field model, so one query can span a pod and the Node it ran on.
+#
+# The one stream that is PARSED rather than normalized is envoy-access
+# (ADR-0041): the Envoy data plane writes one JSON access record per request,
+# and those records only answer "who came from where, to which service, how did
+# it go" once they carry fields. The route below takes a COPY of each access
+# line after `normalize` has tagged it `app=envoy`; the original keeps flowing
+# into the kubernetes stream unchanged, so nothing that reads pod logs today
+# loses anything.
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -22,6 +30,31 @@ data:
     api:
       enabled: true
       address: 0.0.0.0:8686
+
+    # MaxMind databases for the envoy-access stream (ADR-0041). Neither file is
+    # in the image or in git — the GeoLite2 EULA forbids redistribution — so
+    # the geoipupdate sidecar in the HelmRelease downloads them into the
+    # emptyDir this pod shares at /geoip. `--watch-config` (also in the
+    # HelmRelease) makes Vector reload a table when its file changes (Vector
+    # >= 0.50, vectordotdev/vector#23442), so the weekly refresh needs no
+    # restart and no signal.
+    #
+    # Both tables are `type: geoip`, and that is deliberate: the table reads
+    # the database's own declared type and handles GeoLite2-City AND
+    # GeoLite2-ASN (enrichment_tables/geoip.rs `DatabaseKind`), returning FLAT
+    # fields in both cases — country_code / city_name / latitude / longitude
+    # from the City file, autonomous_system_number / _organization from the ASN
+    # one. The generic `mmdb` table would return the raw nested record instead,
+    # and its custom-type support is the newer, less-trodden path.
+    enrichment_tables:
+      geo_city:
+        type: geoip
+        path: /geoip/GeoLite2-City.mmdb
+        locale: en
+      geo_asn:
+        type: geoip
+        path: /geoip/GeoLite2-ASN.mmdb
+        locale: en
 
     sources:
       kubernetes:
@@ -71,6 +104,132 @@ data:
           del(.file)
           del(.source_type)
 
+      # The fork (ADR-0041). `normalize` has already set .app from the
+      # `app.kubernetes.io/name` label, which the data-plane pods carry as
+      # `envoy` (their own labels, not the controller's — checked live), so the
+      # test is one label plus "the line is a JSON object": every access record
+      # is, and the data plane's own startup/shutdown chatter (stderr, plain
+      # text) is not. The label half matters because half the apps in the
+      # cluster log JSON too — without it this would fork all of them.
+      envoy_access_route:
+        type: route
+        inputs:
+          - normalize
+        route:
+          envoy_access: '.app == "envoy" && starts_with(to_string(.msg) ?? "", "{")'
+
+      envoy_access:
+        type: remap
+        inputs:
+          - envoy_access_route.envoy_access
+        # A record that fails to parse is DROPPED from this stream only. The
+        # original line is still in the kubernetes stream (the route copies,
+        # it does not move), so this is not data loss — it is refusing to
+        # store a malformed copy beside the good one.
+        drop_on_error: true
+        source: |-
+          # ── 1. Parse ────────────────────────────────────────────────────
+          # Envoy Gateway's default access log is one JSON object per line on
+          # stdout. A line that is not an object is not an access record; the
+          # route above already tested starts_with("{"), so a parse failure
+          # here means a truncated line — dropped (drop_on_error), while the
+          # original still lands in the kubernetes stream.
+          parsed, perr = parse_json(.msg)
+          if perr != null {
+            abort
+          }
+
+          # ── 2. Lift the fields worth querying ───────────────────────────
+          # Flat names throughout: every field here is a LogsQL filter target,
+          # and flat names need no quoting in a query.
+          raw_addr = to_string(parsed.downstream_remote_address) ?? ""
+          .client_ip_port = raw_addr
+          .method = to_string(parsed.method) ?? ""
+          .host = to_string(parsed.":authority") ?? ""
+          .path = to_string(parsed."x-envoy-origin-path") ?? ""
+          .duration_ms = to_int(parsed.duration) ?? 0
+          .bytes_sent = to_int(parsed.bytes_sent) ?? 0
+          .bytes_received = to_int(parsed.bytes_received) ?? 0
+          .user_agent = to_string(parsed."user-agent") ?? ""
+          .response_flags = to_string(parsed.response_flags) ?? ""
+          .route = to_string(parsed.route_name) ?? ""
+          .protocol = to_string(parsed.protocol) ?? ""
+          .request_id = to_string(parsed."x-request-id") ?? ""
+          .upstream_host = to_string(parsed.upstream_host) ?? ""
+          .status = to_int(parsed.response_code) ?? 0
+
+          # `service` is the FIRST DNS label of the requested authority — the
+          # same name the App Registry row carries, so the dashboard's service
+          # variable reads like the app list. An authority that is not a name
+          # (a scanner speaking to the Edge VIP by bare address) has no label
+          # to take and becomes the address itself, so it still shows up as
+          # its own row instead of vanishing.
+          authority = .host
+          first_label = downcase(split(authority, ".")[0]) ?? ""
+          if first_label == "" {
+            first_label = authority
+          }
+          .service = first_label
+
+          # ── 3. Classify the client by address ──────────────────────────
+          # By prefix, before any database lookup. These addresses are not
+          # geolocatable — a LAN client is a LAN client wherever MaxMind
+          # thinks its ISP sits — and the classes are the dashboard's noise
+          # dial: cluster is the grafana→authelia callback chatter, excluded
+          # by default but switchable back on.
+          #   lan       192.168.9.0/24    the home LAN
+          #   cluster   10.244.0.0/16     pod addresses (incl. the tunnel connector)
+          #   vpn       100.64.0.0/10     Tailscale CGNAT
+          #   internet  everything else   the only class that is geolocated
+          ip = raw_addr
+          if starts_with(ip, "[") {
+            ip = replace(ip, r'^\[([^\]]+)\].*$', "$1") # [v6]:port → v6
+          } else {
+            ip = split(ip, ":")[0] # v4:port → v4
+          }
+          .client_ip = ip
+          .network = "internet"
+          if ip != "" {
+            if ip_cidr_contains("192.168.9.0/24", ip) ?? false {
+              .network = "lan"
+            } else if ip_cidr_contains("10.244.0.0/16", ip) ?? false {
+              .network = "cluster"
+            } else if ip_cidr_contains("100.64.0.0/10", ip) ?? false {
+              .network = "vpn"
+            }
+          } else {
+            .network = "unknown"
+          }
+
+          # ── 4. Geolocate (public addresses only) ────────────────────────
+          # A lookup miss is the normal case for addresses MaxMind lacks,
+          # and the two-value assignment makes the error the miss signal
+          # rather than a failure. The enrichment tables' own declaration
+          # (top of this file) carries the two-database story.
+          if .network == "internet" {
+            city, cerr = get_enrichment_table_record("geo_city", { "ip": ip })
+            if cerr == null {
+              .geo_country = to_string(city.country_code) ?? ""
+              .geo_country_name = to_string(city.country_name) ?? ""
+              .geo_city = to_string(city.city_name) ?? ""
+              .geo_lat = to_float(city.latitude) ?? null
+              .geo_lon = to_float(city.longitude) ?? null
+            }
+            asn, aerr = get_enrichment_table_record("geo_asn", { "ip": ip })
+            if aerr == null {
+              .asn = to_int(asn.autonomous_system_number) ?? null
+              .asn_org = to_string(asn.autonomous_system_organization) ?? ""
+            }
+          }
+
+          # ── 5. Fold ─────────────────────────────────────────────────────
+          # `.msg` becomes the one-line summary a log table wants to show;
+          # the full raw JSON stays in the kubernetes stream's copy. This
+          # event is ALREADY tagged source_stream=envoy-access (set below) —
+          # but `normalize` set source_stream=kubernetes first, so overwrite.
+          .source_stream = "envoy-access"
+          .msg = .method + " " + .host + .path + " " + to_string(.status) + " " + to_string(.duration_ms) + "ms"
+          del(.message)
       normalize_syslog:
         type: remap
         inputs:
@@ -137,10 +296,16 @@ data:
           del(.source_type)
 
     sinks:
+      # One sink, two inputs — unlike the syslog pair below. envoy_access
+      # already carries the full kubernetes field model (it is a fork of the
+      # same `normalize` output), and it sets its own source_stream value, so
+      # it lands as its own STREAM under the same _stream_fields contract
+      # without minting half-empty stream labels the way syslog would.
       vlsingle:
         type: elasticsearch
         inputs:
           - normalize
+          - envoy_access
         endpoints:
           - http://vlsingle-victoria-metrics-k8s-stack.monitoring.svc.cluster.local:9428/insert/elasticsearch/
         api_version: v8

@@ -42,6 +42,19 @@ configMapGenerator:
     options:
       labels:
         grafana_dashboard: "1"
+  # Envoy access-log dashboard (ADR-0041) — written for THIS repo's field
+  # model (source_stream=envoy-access + network/service/geo_* fields from the
+  # vector aggregator's envoy_access transform), not vendored: no upstream
+  # dashboard exists for this schema (searched; the closest is grafana.com
+  # #24774, nginx+VLogs, different fields). Datasource uid VictoriaLogs is the
+  # chart-generated one (same as the vendored dashboards above use).
+  - name: grafana-dashboard-envoy-access
+    namespace: monitoring
+    files:
+      - envoy-access.json=dashboards/envoy-access.json
+    options:
+      labels:
+        grafana_dashboard: "1"
   # Tesla P4 GPU dashboard (DCGM_FI_DEV_* via the nvidia-dcgm-exporter
   # VMServiceScrape). Headline panel: NVDEC/NVENC engines are separate from
   # GPU_UTIL — a transcode pegs DEC_UTIL at 100 while GPU_UTIL reads ~2-4.

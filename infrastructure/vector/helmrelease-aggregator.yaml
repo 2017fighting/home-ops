@@ -38,6 +38,84 @@ spec:
     role: Stateless-Aggregator
     replicas: 1
 
+    # `--watch-config` beside the chart's default `--config-dir` (ADR-0041):
+    # since Vector 0.50 the flag watches ENRICHMENT TABLE FILES too
+    # (vectordotdev/vector#23442), so the geoipupdate sidecar's weekly mmdb
+    # refresh reaches the running tables without a pod restart. It also makes
+    # the config ConfigMap hot-reload work without reloader for the config
+    # itself — reloader stays (it also rolls on the OTHER config files' edits
+    # and its annotation is the repo-wide convention).
+    args:
+      - --config-dir
+      - /etc/vector/
+      - --watch-config
+
+    # A shared emptyDir for the MaxMind databases (ADR-0041): the initContainer
+    # populates it before Vector starts (Vector REFUSES TO START when an
+    # enrichment table file is missing — measured: "Enrichment Table … i/o
+    # error: No such file or directory" is a fatal config error, so the pod
+    # would CrashLoop until the sidecar's first download finished), and the
+    # sidecar re-downloads weekly into the same volume. The license key is the
+    # SOPS secret beside this file (geoipupdate-account.sops.yaml), read by
+    # both containers as env — the sidecar needs it for the update loop, and
+    # the initContainer needs it for the first pull.
+    extraVolumes:
+      - name: geoip
+        emptyDir:
+          sizeLimit: 512Mi
+    extraVolumeMounts:
+      - name: geoip
+        mountPath: /geoip
+    initContainers:
+      - name: geoip-init
+        image: ghcr.io/maxmind/geoipupdate:v8.0.0
+        envFrom:
+          - secretRef:
+              name: vector-geoipupdate
+        env:
+          - name: GEOIPUPDATE_DB_DIR
+            value: /geoip
+          - name: GEOIPUPDATE_EDITION_IDS
+            value: "GeoLite2-City GeoLite2-ASN"
+        volumeMounts:
+          - name: geoip
+            mountPath: /geoip
+        resources:
+          requests:
+            cpu: 10m
+            memory: 32Mi
+          limits:
+            memory: 128Mi
+    # The weekly refresh sidecar. GEOIPUPDATE_FREQUENCY=24 makes geoipupdate
+    # re-check every 24h (MaxMind publishes weekly; a daily check just finds
+    # nothing new on six days of seven and costs one HTTPS request). A failed
+    # download logs and retries next cycle — the tables keep serving the stale
+    # file, which --watch-config reloads only on an actual file change.
+    extraContainers:
+      - name: geoipupdate
+        image: ghcr.io/maxmind/geoipupdate:v8.0.0
+        envFrom:
+          - secretRef:
+              name: vector-geoipupdate
+        env:
+          - name: GEOIPUPDATE_DB_DIR
+            value: /geoip
+          - name: GEOIPUPDATE_FREQUENCY
+            value: "24"
+          - name: GEOIPUPDATE_EDITION_IDS
+            value: "GeoLite2-City GeoLite2-ASN"
+          - name: GEOIPUPDATE_PRESERVE_FILE_TIMES
+            value: "true"
+        volumeMounts:
+          - name: geoip
+            mountPath: /geoip
+        resources:
+          requests:
+            cpu: 10m
+            memory: 48Mi
+          limits:
+            memory: 128Mi
+
     # See the agent's HelmRelease: the config is a hand-written ConfigMap, and a
     # ConfigMap change does not roll these pods by itself — reloader is what makes
     # an edit here reach the running aggregator.
