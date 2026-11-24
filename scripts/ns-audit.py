@@ -75,6 +75,19 @@ its own templates rather than from a file here), so the difference is latent rat
 is a decision rather than an accident, which is why the derivation test holds a Terraform-only
 namespace.
 
+WHICH FILES ARE READ, and why it is the SAME answer as lint's (#330): what git is tracking. That
+is the one thing the two MUST agree on, even though WHAT they look for differs (above). Until
+#334's rewrite this derivation walked the working tree (`glob`), so an UNTRACKED
+`apps/fakeapp/namespace.yaml` on a developer's disk made a live `fakeapp` namespace read as
+declared — and the audit, whose whole output is "which live namespaces should a human look at",
+said nothing about it. But the cluster will never have that file: the lint refuses to push until
+it is staged and Flux applies only what is pushed, so as far as the CLUSTER is concerned the
+namespace IS an orphan. Reading the index is what makes the audit's answer describe the cluster
+rather than one checkout. The consequence a reader will trip on: a namespace you have just
+written a declaration for, but not yet `git add`ed, still reports as undeclared until you stage
+it — the same moment it becomes pushable. A root that is not a git checkout is cannot-run (exit
+2, `Unreadable`), not a walk: a fallback to the tree would be the second reader again.
+
 THE SEAM. `declared_namespaces(root)` is the whole offline half — pure filesystem, no cluster —
 and `main()` is the whole cluster half, reading through `audit_common.kubectl_json` and nothing
 else. #334 exists for that split: the contract suite now crosses the seam (a temporary manifest
@@ -84,8 +97,9 @@ ended the family's one member that could not import audit_common at all.
 
 Usage:  mise run ns-audit
 Exit:   0 clean — 1 undeclared namespaces found — 2 cannot run: kubectl or pyyaml missing, the
-        cluster unreachable or returning no namespaces, the App Registry unreadable, or the
-        declared set deriving empty. A manifest this script cannot PARSE is not in that list — it
+        cluster unreachable or returning no namespaces, the App Registry unreadable, the root not
+        being a git checkout (there is no index to read declarations from), or the declared set
+        deriving empty. A manifest this script cannot PARSE is not in that list — it
         is skipped on purpose (a file this script cannot read is lint's problem, and lint fails
         the push over it), which is why the derived set is also asserted non-empty.
         Why the split exists, and what each number promises a caller, is in
@@ -99,12 +113,18 @@ Tests:  scripts/tests/test_audits.py, offline, in scripts/validate.sh: the share
 """
 
 import contextlib
-import glob
 import io
 import os
 import sys
 
 from audit_common import die, kubectl_json, ok_line, program_name, report
+
+# The lint's reader, imported rather than re-written: ONE `git ls-files` between the two tools
+# is what makes "which files exist" a question they cannot answer differently (#330's decision;
+# see "WHICH FILES ARE READ" below). `lintrepo` is this directory's module, beside audit_common.
+# It is not a path to the cluster — that one is still `kubectl_json` alone, and the contract
+# suite asserts this module still has no `subprocess` of its own.
+import lintrepo
 
 # Top-level, matching the PEP 723 header that declares it — but guarded, because the contract
 # here is "never a traceback": a missing pyyaml should name the fix, not print an ImportError
@@ -186,20 +206,42 @@ def _documents(path: str) -> list:
         return []
 
 
+def tracked_yaml(root: str) -> list[str]:
+    """Every `*.y*ml` under DECLARING_ROOTS that git is TRACKING, repo-root-relative.
+
+    The lint's own `git_ls_files` — the read its file set comes from (lintrepo.py, "WHAT
+    THIS GATE JUDGES"), called rather than copied, so the two tools cannot disagree about
+    which files exist even by a `-z` forgotten on one side. Filtered to DECLARING_ROOTS here
+    so the "which trees declare a namespace" rule stays in ONE place — the tuple above.
+    Not a git checkout is `Unreadable`: the audit has no second reader to fall back to, by
+    decision (see the module docstring).
+    """
+    try:
+        tracked = lintrepo.git_ls_files(root)
+    except lintrepo.CannotRun as e:
+        raise Unreadable(f"not a git checkout, or git could not list it: {e.err}") from e
+    return [
+        rel
+        for rel in sorted(tracked)
+        if rel.endswith((".yaml", ".yml")) and rel.split("/", 1)[0] in DECLARING_ROOTS
+    ]
+
+
 def namespace_documents(root: str) -> set[str]:
-    """Names declared by a `kind: Namespace` document anywhere in DECLARING_ROOTS.
+    """Names declared by a `kind: Namespace` document in any TRACKED file under DECLARING_ROOTS.
 
     Read as documents rather than grepped, so a comment mentioning a name does not count as a
-    declaration — the same reasoning lint uses for its own scans.
+    declaration — the same reasoning lint uses for its own scans. The FILE list is git's, for
+    the reason the module docstring gives: an untracked declaration describes a namespace the
+    cluster will never have, so it must not hide a live one from this report.
     """
     names: set[str] = set()
-    for dirname in DECLARING_ROOTS:
-        for path in glob.glob(os.path.join(root, dirname, "**", "*.y*ml"), recursive=True):
-            for doc in _documents(path):
-                if isinstance(doc, dict) and doc.get("kind") == "Namespace":
-                    name = (doc.get("metadata") or {}).get("name")
-                    if isinstance(name, str) and name:
-                        names.add(name)
+    for rel in tracked_yaml(root):
+        for doc in _documents(os.path.join(root, rel)):
+            if isinstance(doc, dict) and doc.get("kind") == "Namespace":
+                name = (doc.get("metadata") or {}).get("name")
+                if isinstance(name, str) and name:
+                    names.add(name)
     return names
 
 
@@ -229,12 +271,13 @@ def registry_rows(root: str) -> set[str]:
 
 
 def declared_namespaces(root: str = REPOSITORY) -> set[str]:
-    """Every namespace this repo declares: a Namespace document, or an App Registry row.
+    """Every namespace this repo declares: a TRACKED Namespace document, or an App Registry row.
 
     The offline half of this audit, and the seam the contract suite crosses: `root` is a
-    parameter so a test can point it at a temporary tree instead of this checkout, and the
-    function never touches the cluster. Raises Unreadable for the one input whose absence is a
-    broken run rather than a skip (the registry — see registry_rows).
+    parameter so a test can point it at a temporary CHECKOUT instead of this one, and the
+    function never touches the cluster. Raises Unreadable for the inputs whose absence is a
+    broken run rather than a skip: the registry (see registry_rows), and git — a root that is
+    not a checkout has no index, so there is nothing here that could be said to be declared.
     """
     return namespace_documents(root) | registry_rows(root)
 
@@ -343,7 +386,7 @@ def main() -> int:
     try:
         declared = declared_namespaces()
     except Unreadable as e:
-        die(f"cannot read the App Registry ({e})")
+        die(f"cannot derive the declared set — the App Registry, or git's index ({e})")
 
     # The guard the bash original learned to need: an empty declared set is a BUG IN THIS SCRIPT,
     # not every namespace in the cluster as an orphan. See this module's docstring.

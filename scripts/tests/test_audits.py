@@ -991,6 +991,11 @@ class NsAuditDerivation(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = pathlib.Path(self.tmp.name)
+        # A CHECKOUT, not a directory: the derivation reads what git is tracking (the index —
+        # the same file source as the lint's, #330), so a temporary tree that is not a git
+        # repository has no index and is cannot-run. `git init` is enough; no commit is made
+        # (it would need a configured identity), and every `write()` below stages what it wrote.
+        subprocess.run(["git", "init", "-q", str(self.root)], check=True, capture_output=True)
         self.ns = load_ns_audit()
         # Every temporary tree carries a registry, because every real tree does: this repo's
         # registry is a tracked file, and its absence means "this is not the repo this audit
@@ -998,10 +1003,23 @@ class NsAuditDerivation(unittest.TestCase):
         # The cases that are not about the registry get the empty one so they test one thing.
         self.write_registry()
 
-    def write(self, rel: str, body: str) -> None:
+    def stage(self, *rels: str) -> None:
+        """`git add` paths (or `-A`): the index is the file set the derivation reads."""
+        args = ["git", "-C", str(self.root), "add"] + (list(rels) if rels else ["-A"])
+        subprocess.run(args, check=True, capture_output=True)
+
+    def unstage(self, rel: str) -> None:
+        """`git rm --cached`: the file stays on disk and leaves the index."""
+        subprocess.run(
+            ["git", "-C", str(self.root), "rm", "-q", "--cached", rel], check=True, capture_output=True
+        )
+
+    def write(self, rel: str, body: str, stage: bool = True) -> None:
         path = self.root / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(textwrap.dedent(body), encoding="utf-8")
+        if stage:
+            self.stage(rel)
 
     def write_registry(self, *rows: str) -> None:
         """A minimal App Registry with those rows, or none.
@@ -1021,6 +1039,7 @@ class NsAuditDerivation(unittest.TestCase):
             "  inputs:\n" + inputs + "  steps: []\n",
             encoding="utf-8",
         )
+        self.stage("clusters/home/app-registry.yaml")
 
     def test_a_namespace_document_anywhere_in_the_manifest_trees_is_a_declaration(self):
         """Found by what a manifest SAYS, not by its filename — lint's own rule for this kind.
@@ -1129,6 +1148,46 @@ class NsAuditDerivation(unittest.TestCase):
         )
 
         self.assertEqual(self.ns.declared_namespaces(str(self.root)), {"installed-by-terraform"})
+
+    def test_an_untracked_declaration_hides_no_live_namespace(self):
+        """C2: the file set is git's index — the lint's (#330) — not the working tree.
+
+        Until #334's rewrite this walked the tree, so an UNTRACKED declaration on a
+        developer's disk made the live namespace it named read as declared, and the audit
+        — whose output is "which live namespaces should a human look at" — said nothing.
+        The cluster will never have that file (the lint refuses to push until it is
+        staged; Flux applies only what is pushed), so as far as the cluster is concerned
+        the namespace IS an orphan. Written but not staged: not declared. Staged: declared
+        (and no commit is needed, which is the same moment the file becomes pushable).
+        """
+        self.write("apps/fakeapp/namespace.yaml", "apiVersion: v1\nkind: Namespace\nmetadata:\n  name: fakeapp\n", stage=False)
+        self.assertNotIn("fakeapp", self.ns.declared_namespaces(str(self.root)))
+
+        self.stage("apps/fakeapp/namespace.yaml")
+        self.assertIn("fakeapp", self.ns.declared_namespaces(str(self.root)))
+
+        # And the reverse: `git rm --cached` takes it back out while the bytes remain.
+        self.unstage("apps/fakeapp/namespace.yaml")
+        self.assertTrue((self.root / "apps/fakeapp/namespace.yaml").is_file())
+        self.assertNotIn("fakeapp", self.ns.declared_namespaces(str(self.root)))
+
+    def test_a_root_that_is_not_a_checkout_is_a_broken_run_not_a_walk(self):
+        """C2: no index, no verdict — never a fallback to reading the directory.
+
+        A walk would be the second reader this decision removes, and it would disagree
+        with the lint on exactly the debris that matters. The derivation raises, and the
+        entry point exits 2 (the contract suite's empty-derivation case is the same guard
+        on the same message).
+        """
+        with tempfile.TemporaryDirectory() as plain:
+            path = pathlib.Path(plain) / "clusters" / "home"
+            path.mkdir(parents=True)
+            (path / "app-registry.yaml").write_text(
+                "apiVersion: fluxcd.controlplane.io/v1\nkind: ResourceSet\nspec:\n  inputs: []\n",
+                encoding="utf-8",
+            )
+            with self.assertRaises(self.ns.Unreadable):
+                self.ns.declared_namespaces(plain)
 
     def test_an_unparseable_manifest_is_skipped_and_never_fatal(self):
         """A file this script cannot read is lint's problem, not the audit's.
