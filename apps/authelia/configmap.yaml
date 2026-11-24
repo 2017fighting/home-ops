@@ -83,7 +83,15 @@ data:
       # integration_key: ''
       # Secret can also be set using a secret: https://www.authelia.com/c/secrets
       # secret_key: ''
-      # enable_self_enrollment: false
+      # Self-enrollment ON: new users get a working Duo enrollment link from the
+      # login portal (Duo preauth returns enroll_url; the "注册设备" button opens
+      # it instead of a blank window.open("")). Without it the portal renders the
+      # button anyway when the browser locale is non-English (upstream compares the
+      # TRANSLATED title against the literal "Push Notification" in
+      # MethodContainer.tsx, so the duoSelfEnrollment=false guard never fires) but
+      # the URL stays empty — the blank-page symptom this fixes from the operator
+      # side. Admin-side enrollment in the Duo panel remains the alternative.
+      enable_self_enrollment: true
     ntp:
       address: 'udp://ntp.tencent.com:123'
 
