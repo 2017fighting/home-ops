@@ -25,23 +25,24 @@ the tree (14's "no storage class declared", 16's frozen record, 17's node table,
 rather than by the one under test, so the spine below is the smallest tree that
 is green on every check, and each case deletes or edits exactly one thing.
 
-WHY EVERY FIXTURE IS A COMMIT (#330). The reader judges the COMMIT, not the
-working tree (scripts/lintrepo.py, "WHAT THIS GATE JUDGES"): the file set comes
-from `git ls-files` intersected with the scope patterns, so a fixture states its
-file set the same way git does — as the `tracked` set handed to `snapshot()`. A
-fixture is therefore a TREE PLUS A COMMIT, and the two must be moved together or
-a case silently tests the wrong thing (a file written but not committed is a
-scratch copy the gate declines to judge; a file committed but not written is
+WHY EVERY FIXTURE IS A TREE PLUS A STAGING AREA (#330). The reader judges what
+git is TRACKING — the index, which `git ls-files` reports — not the working tree
+(scripts/lintrepo.py, "WHAT THIS GATE JUDGES"): the file set comes from
+`git ls-files` intersected with the scope patterns, so a fixture states its file
+set the same way git does — as the `tracked` set handed to `snapshot()`. A
+fixture is therefore a TREE PLUS what is staged for it, and the two must be moved
+together or a case silently tests the wrong thing (a file written but not staged
+is a scratch copy the gate declines to judge; a file staged but not written is
 cannot-run). `FixtureTree` owns both and every check case extends it, so a new
 case states which of these it means instead of calling bare `write()`:
 
   `self.write(rel, body)`                write AND commit (the normal edit)
   `self.write(rel, body, commit=False)`  a scratch copy: on disk, not committed
-  `self.committed(*rels)`                add to the commit WITHOUT writing it
-  `self.patch(rel, old, new)`            edit a committed file in place
-  `self.delete(rel)`                     a committed deletion: gone from BOTH
-  `self.untrack(rel)`                    `git rm --cached`: on disk, not committed
-  `self.lose(rel)`                       still committed, gone from the disk
+  `self.committed(*rels)`                stage WITHOUT writing the file
+  `self.patch(rel, old, new)`            edit a staged file in place
+  `self.delete(rel)`                     a staged deletion: gone from BOTH
+  `self.untrack(rel)`                    `git rm --cached`: on disk, not staged
+  `self.lose(rel)`                       still staged, gone from the disk
 
 A case about the SCOPE itself belongs with the reader, not with a check:
 `SnapshotContractTest` (the patterns and the one file source),
@@ -558,13 +559,15 @@ SCRATCH_MANIFEST = """\
 def checkout(dest: pathlib.Path) -> None:
     """Copy THIS checkout's commit into `dest` as a real git repository.
 
-    The file list is `git ls-files` from the real repo (so it is the commit, not
-    this disk) and the CONTENT is this disk (so a case judges the reader as it is
-    being edited). `.gitignore` comes along, which is what makes the ignore cases
-    real: they run git, not a simulation of it.
+    The file list is `git ls-files` from the real repo (so it is what git is
+    tracking, not this disk) and the CONTENT is this disk (so a case judges the
+    reader as it is being edited). `.gitignore` comes along, which is what makes
+    the ignore cases real: they run git, not a simulation of it.
 
-    No commit object is created — the index is enough for `git ls-files`, and
-    committing would need a configured identity.
+    No commit object is created — the INDEX is enough for `git ls-files`, and
+    committing would need a configured identity. That is also the proof of what
+    the gate reads: every case below stages and never commits, so a verdict that
+    moves on `git add` alone has been moved by the index.
     """
     for rel in sorted(lintrepo.git_ls_files(REPO)):
         src, dst = REPO / rel, dest / rel
@@ -873,23 +876,22 @@ class SnapshotContractTest(FixtureTree):
             f"{rel}: spec.storageClassName names storage class 'truenas-nfs-retian'",
         )
         # Exactly one finding arrived, and it is the one about this file: nothing
-        # else in the verdict moved, which is what "the commit decides" means.
+        # else in the verdict moved, which is what "the index decides" means.
         self.assertEqual(sorted(set(committed) - set(uncommitted)), [m for m in committed if rel in m])
 
-    def test_a_scoped_path_the_commit_lacks_is_cannot_run_not_a_disk_read(self):
-        """A check naming a manifest the commit does not have is told so.
+    def test_a_scoped_path_the_index_lacks_is_cannot_run_not_a_disk_read(self):
+        """A check naming a manifest the index does not have is told so.
 
         `first_doc` used to fall back to `_parse`, which reads whatever the disk
         carries — the second reader the ticket exists to remove. The file is here on
-        disk and NOT in the commit, which is the one arrangement that tells the two
-        apart.
+        disk and NOT staged, which is the one arrangement that tells the two apart.
         """
         self.write("apps/one/scratch.yaml", SCRATCH_MANIFEST, commit=False)
         snap = self.snapshot()
         with self.assertRaises(lintrepo.CannotRun) as caught:
             snap.first_doc(self.root / "apps/one/scratch.yaml")
         self.assertEqual(caught.exception.where, "apps/one/scratch.yaml")
-        self.assertIn("not in this commit", str(caught.exception))
+        self.assertIn("not tracked", str(caught.exception))
         with self.assertRaises(lintrepo.CannotRun):
             snap.read_text(self.root / "apps/one/scratch.yaml")
 
@@ -2483,19 +2485,19 @@ class CloudflareEdgeTest(FixtureTree):
         self.assertIn("extra_bypass_hosts", self.messages()[0])
         self.assertIn("var.more", self.messages()[0])
 
-    def test_a_cloudflare_file_the_commit_lacks_is_cannot_run(self):
+    def test_a_cloudflare_file_the_index_lacks_is_cannot_run(self):
         """Absence is "I could not look", not "the repo is wrong" (#330's rule).
 
-        The root is scoped through `EXTRA_GLOBS`, so a file the commit does not
-        have is `CannotRun` — the same answer check 17 gets for its node table,
-        and the reason this check cannot silently compare against an empty set.
+        The root is scoped through `EXTRA_GLOBS`, so a file that is not staged is
+        `CannotRun` — the same answer check 17 gets for its node table, and the
+        reason this check cannot silently compare against an empty set.
         """
         self.delete("terraform/cloudflare/locals.tf")
         with self.assertRaises(lintrepo.CannotRun) as caught:
             for check in checks.ORDER:
                 check(self.snapshot())
         self.assertEqual(caught.exception.where, "terraform/cloudflare/locals.tf")
-        self.assertIn("not in this commit", str(caught.exception))
+        self.assertIn("not tracked", str(caught.exception))
 
     def test_the_zone_is_read_from_the_variables_file(self):
         """`${var.zone_name}` is expanded from its own default, like check 17.
@@ -2687,24 +2689,33 @@ class GitScopeTest(unittest.TestCase):
         self.assertEqual(self.real, self.clean)
         self.assertEqual(self.clean[1], 0)
 
-    def test_a_scratch_manifest_leaves_the_verdict_of_the_same_commit_alone(self):
+    def test_a_scratch_manifest_leaves_the_verdict_of_the_staged_set_alone(self):
         """CI parity, by mutation: the ticket's core probe, on a real checkout.
 
-        A checkout of the commit is what CI has. Here that checkout is MUTATED the
-        way a developer mutates one — a copy of a manifest dropped into an app dir and
-        never `git add`ed — and the verdict has to be identical, because the commit
-        is. Before #330 it was not: the reader walked the tree, so this file produced
-        `[storage]` locally and nothing in CI, the disagreement this ticket removed.
-        The second half shows the case is not vacuous: `git add` and the same bytes
-        move the verdict.
+        A checkout of what was committed is what CI has. Here that checkout is
+        MUTATED the way a developer mutates one — a copy of a manifest dropped into
+        an app dir and never `git add`ed — and the verdict has to be identical,
+        because the staged set is. Before #330 it was not: the reader walked the
+        tree, so this file produced `[storage]` locally and nothing in CI, the
+        disagreement this ticket removed. The second half shows the case is not
+        vacuous: `git add` and the same bytes move the verdict.
+
+        THIS IS ALSO THE PROOF OF WHAT THE GATE READS (C1). `checkout()` creates
+        an index and no commit object, and nothing below makes one — so the second
+        half moves the verdict on `git add` ALONE, before any commit exists. That
+        is the index, which is what #330's "invisible until `git add`" described,
+        and the wording in lintrepo.py ("WHAT GIT IS TRACKING") is what this pins.
+        Asserted rather than inferred: the copy has no HEAD, and still judges.
         """
         rel = "apps/jellyfin/scratch-copy.yaml"
         write(self.root, rel, SCRATCH_MANIFEST)
         self.assertEqual(self.copy_verdict(), self.clean, "an untracked manifest changed the verdict")
 
         git(self.root, "add", "-A")
+        with self.assertRaises(subprocess.CalledProcessError):
+            git(self.root, "rev-parse", "--verify", "HEAD")  # no commit exists here
         mutated = self.copy_verdict()
-        self.assertNotEqual(mutated, self.clean, "a COMMITTED manifest must change the verdict")
+        self.assertNotEqual(mutated, self.clean, "a STAGED manifest must change the verdict")
         self.assertIn(f"{rel}: spec.storageClassName", mutated[0])
 
     def test_a_manifest_under_an_ignored_path_never_reaches_the_gate(self):
