@@ -98,6 +98,36 @@ def pivot_rows(snap: Snapshot) -> list[dict]:
     ]
 
 
+def all_rows(snap: Snapshot) -> dict[str, dict]:
+    """Every registration row across BOTH ResourceSets, keyed by name.
+
+    "All rows" used to be derived three times with two precedence rules and one
+    of them documented: `pivot()` took the union of names, `registration_graph()`
+    let a pivot row overwrite a registry row of the same name, and `cloudflare_sets()`
+    let the registry row win (`reg.get(owner) or pivot.get(owner)`). No name is
+    registered in both today — `test_no_name_is_registered_by_both_resourcesets`
+    pins that on the real tree — so every rule gave the same answer; the day one
+    is, three answers would silently disagree.
+
+    THE PRECEDENCE, once: THE REGISTRY ROW WINS. Because that is the row the
+    classifications are read from — check 4b reads the Gate Class off the App
+    Registry's rows, and check 18's Cloudflare comparison follows it — and because
+    a collision is a bug in its own right rather than a case to resolve: both
+    templates render `metadata.name: << inputs.name >>` into flux-system, so Flux
+    sees one Kustomization with two owners whatever this dict says. A caller that
+    needs the per-ResourceSet view (check 1's "has no App Registry row", check 4's
+    "is not an infra-pivot row") still reads `rows()`/`pivot_rows()` directly.
+
+    `registration_graph` deliberately does NOT come through here: it needs every
+    node a dep NAMES, including names no row declares (a dangling dep is a node
+    with no outgoing edges, and it must still be walked so a loop through it is
+    seen) — its union-of-names behaviour is load-bearing.
+    """
+    merged = {r["name"]: r for r in pivot_rows(snap)}
+    merged.update(rows(snap))
+    return merged
+
+
 def dep_names(row: dict) -> list[str]:
     """The dep names one row declares, skipping entries that name nothing.
 
@@ -116,7 +146,13 @@ def dep_names(row: dict) -> list[str]:
 
 
 def deps_of(snap: Snapshot, name: str) -> set[str]:
-    return set(dep_names(rows(snap).get(name, {})))
+    """The dep names the row `name` declares, in EITHER ResourceSet (`all_rows`).
+
+    It used to see App Registry rows only, so a `pg-<name>.yaml` whose name matched
+    an infra-pivot row would have read "no deps" — not a case this repository has,
+    and not one the reader should have an opinion about.
+    """
+    return set(dep_names(all_rows(snap).get(name, {})))
 
 
 def helmreleases(snap: Snapshot, app: str) -> list[pathlib.Path]:
@@ -1027,9 +1063,9 @@ def pivot(snap: Snapshot) -> list[Finding]:
             )
 
     # every registry dep must resolve to an infra-pivot row or a registered app
-    known_targets = names | set(rows(snap))
-    for name in rows(snap):
-        for dep in dep_names(rows(snap)[name]):
+    known_targets = set(all_rows(snap))
+    for name, row in rows(snap).items():
+        for dep in dep_names(row):
             if dep not in known_targets:
                 out.append(
                     _find(
@@ -1090,6 +1126,12 @@ def registration_graph(snap: Snapshot) -> list[Finding]:
         # how a cycle would go unnoticed — the check would go GREEN, not red.
         edges.setdefault(row["name"], set()).update(dep_names(row))
 
+    # NOT `all_rows`, on purpose: a name registered by both ResourceSets is ONE node
+    # here whose edges are the UNION of both rows' deps (`setdefault`…`update` above),
+    # and a dep that resolves nowhere is still a node. `all_rows` would drop the
+    # pivot row's edges under the registry's — and a loop closed by exactly that dep
+    # would go unseen. The collision is a bug either way (see `all_rows`); this check
+    # is the one that must see the whole graph regardless.
     for row in rows(snap).values():
         register(row)
     for row in pivot_rows(snap):
@@ -4399,13 +4441,15 @@ def _cf_compare(snap: Snapshot, shape: CfShape) -> list[Finding]:
     gated_unknown = not composed.get("gated_hosts")
 
     # -- the rows, keyed for the comparison ---------------------------------
-    reg = rows(snap)
+    # One derivation for "every row" (`all_rows`), with the pivot's rows kept beside
+    # it because the absence rule below is asked of a PIVOT row alone.
+    registered = all_rows(snap)
     pivot = {r["name"]: r for r in pivot_rows(snap)}
     hosts_by_owner = route_hosts(snap)
     owner_of = {host: owner for owner, hosts in hosts_by_owner.items() for host in hosts}
 
     def row_of(owner: str) -> dict | None:
-        return reg.get(owner) or pivot.get(owner)
+        return registered.get(owner)
 
     # A row whose class is out of the vocabulary is NOT reported here: check 1b's row
     # schema owns that judgement for BOTH ResourceSets, from one `value_problems`

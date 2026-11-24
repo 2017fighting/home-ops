@@ -1753,6 +1753,58 @@ class RowSchemaTest(FixtureTree):
         snap = lintrepo.snapshot(REPO)
         self.assertEqual([f.msg for f in checks.row_schema(snap)], [])
 
+    # -- "every row", derived ONCE (`all_rows`) ------------------------------
+
+    def test_no_name_is_registered_by_both_resourcesets(self):
+        """The fact `all_rows`' precedence rests on, pinned on the real tree.
+
+        The registry row wins a collision, and the reason that rule is harmless is
+        that there is none to win: both templates render one object per name into
+        flux-system, so a name in both files is one Kustomization with two owners
+        whatever this lint prefers. The day one appears this fails by name, and
+        the precedence stops being an academic choice.
+        """
+        snap = lintrepo.snapshot(REPO)
+        both = sorted(set(checks.rows(snap)) & {r["name"] for r in checks.pivot_rows(snap)})
+        self.assertEqual(both, [], f"registered by BOTH ResourceSets: {both}")
+
+    def test_a_row_is_every_registration_and_the_registry_row_wins(self):
+        """One derivation for "all rows", with the precedence stated once.
+
+        `pivot()` used to take the union of names, `registration_graph()` let the
+        pivot row overwrite, `cloudflare_sets()` let the registry row win — three
+        rules, one documented. `all_rows` is the one rule: registry wins, because
+        that is the row the Gate Class is read from (check 4b, and check 18's
+        comparison after it). Spine plus a pivot row named like the app.
+        """
+        self.patch(
+            "clusters/home/infra-pivot.yaml",
+            "    - name: edge\n      path: infrastructure/edge\n",
+            "    - name: edge\n      path: infrastructure/edge\n"
+            "    - name: spine\n      path: infrastructure/edge\n      edge: machine\n",
+        )
+        snap = self.snapshot()
+        merged = checks.all_rows(snap)
+        self.assertEqual(set(merged), {"authelia", "spine", "edge", "flux-webhook"})
+        self.assertEqual(merged["spine"]["edge"], "sso", "the registry row wins")
+        self.assertEqual(merged["spine"]["path"], "apps/spine")
+        # The per-ResourceSet views are untouched — check 1 and check 4 read those.
+        self.assertEqual(set(checks.rows(snap)), {"authelia", "spine"})
+        self.assertIn("spine", {r["name"] for r in checks.pivot_rows(snap)})
+
+    def test_deps_of_reads_a_dep_declared_by_either_resourceset(self):
+        """`deps_of` sees both rows — it used to see the App Registry's alone."""
+        self.patch(
+            "clusters/home/infra-pivot.yaml",
+            "    - name: edge\n      path: infrastructure/edge\n",
+            "    - name: edge\n      path: infrastructure/edge\n"
+            "    - name: mirror\n      path: infrastructure/edge\n      deps:\n        - name: authelia\n",
+        )
+        snap = self.snapshot()
+        self.assertEqual(checks.deps_of(snap, "mirror"), {"authelia"})
+        self.assertEqual(checks.deps_of(snap, "spine"), {"edge"})
+        self.assertEqual(checks.deps_of(snap, "nowhere"), set())
+
     # -- the three probed failures ------------------------------------------
 
     def test_a_misspelled_extraNsLabels_is_a_finding(self):
