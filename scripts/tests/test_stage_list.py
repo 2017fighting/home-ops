@@ -28,6 +28,7 @@ what the stages print (mise attributes that per stage). This file is about the L
 Usage: uv run --script scripts/tests/test_stage_list.py   (also a stage of the list itself)
 """
 
+import os
 import pathlib
 import re
 import subprocess
@@ -71,7 +72,15 @@ def suite_scripts() -> list[str]:
 
 
 def mise(*args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(["mise", *args], cwd=str(REPO), capture_output=True, text=True, check=False)
+    # NO_COLOR: under GITHUB_ACTIONS mise colourises even a captured, non-TTY
+    # stream (its Actions-annotation behaviour), and the plan-parsing case below
+    # matches `^[<task>] $` at line start — the CI run of this very suite found
+    # the coloured form and matched ZERO stages ([] != 9, run 45314041633).
+    # NO_COLOR is the portable off switch for the whole output, TTY or not.
+    env = {**os.environ, "NO_COLOR": "1"}
+    return subprocess.run(
+        ["mise", *args], cwd=str(REPO), capture_output=True, text=True, check=False, env=env
+    )
 
 
 class StageListTest(unittest.TestCase):
