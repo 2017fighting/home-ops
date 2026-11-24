@@ -105,7 +105,7 @@ spec:
           - name: GEOIPUPDATE_EDITION_IDS
             value: "GeoLite2-City GeoLite2-ASN"
           - name: GEOIPUPDATE_PRESERVE_FILE_TIMES
-            value: "true"
+            value: "1"
         volumeMounts:
           - name: geoip
             mountPath: /geoip
