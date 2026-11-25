@@ -78,12 +78,12 @@
         "name": "client_ip",
         "refresh": 2,
         "query": {
+          "field": "client_ip",
           "query": "source_stream:=\"envoy-access\" network:=\"internet\"",
           "refId": "VictoriaLogsVariableQueryEditor-VariableQuery",
           "type": "fieldValue"
         },
         "type": "query",
-        "field": "client_ip",
         "sort": 1
       },
       {
@@ -101,12 +101,12 @@
         "name": "country",
         "refresh": 2,
         "query": {
+          "field": "geo_country_name",
           "query": "source_stream:=\"envoy-access\" network:=\"internet\"",
           "refId": "VictoriaLogsVariableQueryEditor-VariableQuery",
           "type": "fieldValue"
         },
         "type": "query",
-        "field": "geo_country_name",
         "sort": 1
       }
     ]
