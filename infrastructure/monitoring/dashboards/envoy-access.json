@@ -828,18 +828,6 @@
             "conversions": [
               {
                 "destinationType": "number",
-                "targetField": "geo_country_name"
-              },
-              {
-                "destinationType": "number",
-                "targetField": "geo_region"
-              },
-              {
-                "destinationType": "number",
-                "targetField": "geo_region_code"
-              },
-              {
-                "destinationType": "number",
                 "targetField": "hits"
               }
             ],
@@ -987,13 +975,11 @@
               },
               {
                 "destinationType": "time",
-                "targetField": "first_seen",
-                "dateFormat": "ISO8601"
+                "targetField": "first_seen"
               },
               {
                 "destinationType": "time",
-                "targetField": "last_seen",
-                "dateFormat": "ISO8601"
+                "targetField": "last_seen"
               }
             ],
             "fields": {}
