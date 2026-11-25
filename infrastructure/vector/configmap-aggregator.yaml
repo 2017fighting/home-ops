@@ -206,11 +206,20 @@ data:
           # and the two-value assignment makes the error the miss signal
           # rather than a failure. The enrichment tables' own declaration
           # (top of this file) carries the two-database story.
+          #
+          # geo_region is MaxMind's most specific subdivision (its
+          # `region_name`): the province / municipality for CN, the state for
+          # US, the county for UK — hence the data source's neutral word,
+          # not "province". A mobile-carrier address resolves as coarsely as
+          # the carrier's pool: the operator's own China Mobile phone reads
+          # Beijing, so a CN / Beijing row is not proof of a visitor.
           if .network == "internet" {
             city, cerr = get_enrichment_table_record("geo_city", { "ip": ip })
             if cerr == null {
               .geo_country = to_string(city.country_code) ?? ""
               .geo_country_name = to_string(city.country_name) ?? ""
+              .geo_region = to_string(city.region_name) ?? ""
+              .geo_region_code = to_string(city.region_code) ?? ""
               .geo_city = to_string(city.city_name) ?? ""
               .geo_lat = to_float(city.latitude) ?? null
               .geo_lon = to_float(city.longitude) ?? null

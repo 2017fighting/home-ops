@@ -62,6 +62,52 @@
         },
         "sort": 1,
         "type": "query"
+      },
+      {
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        },
+        "datasource": {
+          "type": "victoriametrics-logs-datasource",
+          "uid": "VictoriaLogs"
+        },
+        "includeAll": true,
+        "label": "访客 IP",
+        "multi": true,
+        "name": "client_ip",
+        "refresh": 2,
+        "query": {
+          "query": "source_stream:=\"envoy-access\" network:=\"internet\"",
+          "refId": "VictoriaLogsVariableQueryEditor-VariableQuery",
+          "type": "fieldValue"
+        },
+        "type": "query",
+        "field": "client_ip",
+        "sort": 1
+      },
+      {
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        },
+        "datasource": {
+          "type": "victoriametrics-logs-datasource",
+          "uid": "VictoriaLogs"
+        },
+        "includeAll": true,
+        "label": "国家 Country",
+        "multi": true,
+        "name": "country",
+        "refresh": 2,
+        "query": {
+          "query": "source_stream:=\"envoy-access\" network:=\"internet\"",
+          "refId": "VictoriaLogsVariableQueryEditor-VariableQuery",
+          "type": "fieldValue"
+        },
+        "type": "query",
+        "field": "geo_country_name",
+        "sort": 1
       }
     ]
   },
@@ -130,7 +176,7 @@
             "uid": "VictoriaLogs"
           },
           "editorMode": "code",
-          "expr": "source_stream:=\"envoy-access\" network:~\"${network:regex}\" service:~\"${service:regex}\" | stats count() as hits",
+          "expr": "source_stream:=\"envoy-access\" network:~\"${network:regex}\" client_ip:~$client_ip service:~\"${service:regex}\" | stats count() as hits",
           "queryType": "stats",
           "refId": "A",
           "hide": false
@@ -190,7 +236,7 @@
             "uid": "VictoriaLogs"
           },
           "editorMode": "code",
-          "expr": "source_stream:=\"envoy-access\" network:~\"${network:regex}\" service:~\"${service:regex}\" | stats count_uniq(client_ip) as visitors",
+          "expr": "source_stream:=\"envoy-access\" network:~\"${network:regex}\" client_ip:~$client_ip service:~\"${service:regex}\" | stats count_uniq(client_ip) as visitors",
           "queryType": "stats",
           "refId": "A",
           "hide": false
@@ -251,7 +297,7 @@
             "uid": "VictoriaLogs"
           },
           "editorMode": "code",
-          "expr": "source_stream:=\"envoy-access\" network:~\"${network:regex}\" service:~\"${service:regex}\" | stats quantile(0.95, duration_ms) as p95",
+          "expr": "source_stream:=\"envoy-access\" network:~\"${network:regex}\" client_ip:~$client_ip service:~\"${service:regex}\" | stats quantile(0.95, duration_ms) as p95",
           "queryType": "stats",
           "refId": "A",
           "hide": false
@@ -312,7 +358,7 @@
             "uid": "VictoriaLogs"
           },
           "editorMode": "code",
-          "expr": "source_stream:=\"envoy-access\" network:~\"${network:regex}\" service:~\"${service:regex}\" | stats sum(bytes_sent) as bytes",
+          "expr": "source_stream:=\"envoy-access\" network:~\"${network:regex}\" client_ip:~$client_ip service:~\"${service:regex}\" | stats sum(bytes_sent) as bytes",
           "queryType": "stats",
           "refId": "A",
           "hide": false
@@ -372,7 +418,7 @@
             "uid": "VictoriaLogs"
           },
           "editorMode": "code",
-          "expr": "source_stream:=\"envoy-access\" network:~\"${network:regex}\" service:~\"${service:regex}\" status:>=500 | stats count() as errs",
+          "expr": "source_stream:=\"envoy-access\" network:~\"${network:regex}\" client_ip:~$client_ip service:~\"${service:regex}\" status:>=500 | stats count() as errs",
           "queryType": "stats",
           "refId": "A",
           "hide": false
@@ -432,7 +478,7 @@
             "uid": "VictoriaLogs"
           },
           "editorMode": "code",
-          "expr": "source_stream:=\"envoy-access\" network:~\"${network:regex}\" service:~\"${service:regex}\" | stats by (_time:1m) count() as rps | max(rps)",
+          "expr": "source_stream:=\"envoy-access\" network:~\"${network:regex}\" client_ip:~$client_ip service:~\"${service:regex}\" | stats by (_time:1m) count() as rps | max(rps)",
           "queryType": "stats",
           "refId": "A",
           "hide": false
@@ -548,7 +594,7 @@
             "uid": "VictoriaLogs"
           },
           "editorMode": "code",
-          "expr": "source_stream:=\"envoy-access\" network:~\"${network:regex}\" network:=\"internet\" | stats by (geo_lat, geo_lon, geo_city) count() as hits",
+          "expr": "source_stream:=\"envoy-access\" network:~\"${network:regex}\" client_ip:~$client_ip network:=\"internet\" | stats by (geo_lat, geo_lon, geo_city) count() as hits",
           "queryType": "instant",
           "refId": "A",
           "hide": false
@@ -600,7 +646,7 @@
         "type": "victoriametrics-logs-datasource",
         "uid": "VictoriaLogs"
       },
-      "description": "公网流量的国家排行——内网(192.168.9.x / Tailscale / pod)没有国家,它们的体量见下方「网络来源构成」。",
+      "description": "公网流量的国家排行——内网(192.168.9.x / Tailscale / pod)没有国家,它们的体量见下方「网络来源构成」。本表不受「国家」变量影响,始终是全量,所以它仍是「从哪来」的入口;要钻取到省,用「国家」变量切换下方那张表。",
       "fieldConfig": {
         "defaults": {
           "custom": {
@@ -625,7 +671,7 @@
         "overrides": []
       },
       "gridPos": {
-        "h": 11,
+        "h": 6,
         "w": 12,
         "x": 12,
         "y": 6
@@ -648,7 +694,7 @@
             "uid": "VictoriaLogs"
           },
           "editorMode": "code",
-          "expr": "source_stream:=\"envoy-access\" network:~\"${network:regex}\" network:=\"internet\" | stats by (geo_country, geo_country_name) count() as hits | sort by (hits desc)",
+          "expr": "source_stream:=\"envoy-access\" network:~\"${network:regex}\" client_ip:~$client_ip network:=\"internet\" | stats by (geo_country, geo_country_name) count() as hits | sort by (hits desc)",
           "queryType": "instant",
           "refId": "A",
           "hide": false
@@ -700,6 +746,122 @@
       "type": "table"
     },
     {
+      "datasource": {
+        "type": "victoriametrics-logs-datasource",
+        "uid": "VictoriaLogs"
+      },
+      "description": "公网流量按 国家×省/州 分组,由「国家 Country」变量限定(默认 All = 全部国家)。省是 MaxMind 的一级行政区划:中国的省/直辖市、美国的州、英国的郡。空白行 = 该地址在 GeoLite2-City 里只定位到国家(云厂商/中段 IP 常见),或该记录早于省份字段的部署(ADR-0041 不回填)。",
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            },
+            "inspect": false,
+            "filterable": false
+          },
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 5,
+        "w": 12,
+        "x": 12,
+        "y": 12
+      },
+      "id": 12,
+      "options": {
+        "cellHeight": "sm",
+        "footer": {
+          "countRows": false,
+          "fields": "",
+          "reducer": ["sum"],
+          "show": false
+        },
+        "showHeader": true
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "victoriametrics-logs-datasource",
+            "uid": "VictoriaLogs"
+          },
+          "editorMode": "code",
+          "expr": "source_stream:=\"envoy-access\" network:~\"${network:regex}\" client_ip:~$client_ip network:=\"internet\" geo_country_name:~$country | stats by (geo_country_name, geo_region, geo_region_code) count() as hits | sort by (hits desc) | limit 50",
+          "queryType": "instant",
+          "refId": "A",
+          "hide": false
+        }
+      ],
+      "title": "省份/地区排行 Regions",
+      "transformations": [
+        {
+          "id": "extractFields",
+          "options": {
+            "source": "labels",
+            "format": "json",
+            "replace": true
+          }
+        },
+        {
+          "id": "filterFieldsByName",
+          "options": {
+            "include": {
+              "names": ["geo_country_name", "geo_region", "geo_region_code", "hits"]
+            }
+          }
+        },
+        {
+          "id": "convertFieldType",
+          "options": {
+            "conversions": [
+              {
+                "destinationType": "number",
+                "targetField": "geo_country_name"
+              },
+              {
+                "destinationType": "number",
+                "targetField": "geo_region"
+              },
+              {
+                "destinationType": "number",
+                "targetField": "geo_region_code"
+              },
+              {
+                "destinationType": "number",
+                "targetField": "hits"
+              }
+            ],
+            "fields": {}
+          }
+        },
+        {
+          "id": "sortBy",
+          "options": {
+            "fields": {},
+            "sort": [
+              {
+                "desc": true,
+                "field": "hits"
+              }
+            ]
+          }
+        }
+      ],
+      "type": "table"
+    },
+    {
       "collapsed": false,
       "gridPos": {
         "h": 1,
@@ -711,6 +873,171 @@
       "panels": [],
       "title": "趋势 Trends",
       "type": "row"
+    },
+    {
+      "datasource": {
+        "type": "victoriametrics-logs-datasource",
+        "uid": "VictoriaLogs"
+      },
+      "description": "「访客 IP」变量选中的那个 IP 的档案:它是谁(国家/省份/城市/ASN)、来了多久(首见/末见)、干了什么(请求数/服务数/路径数/5xx)。未选 IP 时是请求数最多的那一个,不是 All 的汇总——所以请先在「Top 访客 IP」里点一个 IP。内网(lan/vpn/cluster)地址不查 GeoLite2,它们在这张表里只有计数。",
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            },
+            "inspect": false,
+            "filterable": false
+          },
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 6,
+        "w": 12,
+        "x": 0,
+        "y": 18
+      },
+      "id": 13,
+      "options": {
+        "cellHeight": "md",
+        "footer": {
+          "countRows": false,
+          "fields": "",
+          "reducer": ["sum"],
+          "show": false
+        },
+        "showHeader": true
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "victoriametrics-logs-datasource",
+            "uid": "VictoriaLogs"
+          },
+          "editorMode": "code",
+          "refId": "A",
+          "hide": false,
+          "queryType": "instant",
+          "expr": "source_stream:=\"envoy-access\" network:~\"${network:regex}\" client_ip:~$client_ip service:~\"${service:regex}\" | stats by (client_ip, network, geo_country_name, geo_region, geo_city, asn, asn_org) count() as hits, count_uniq(service) as services, count_uniq(path) as paths, count() if (status:>=500) as errs, min(_time) as first_seen, max(_time) as last_seen | sort by (hits desc) | limit 1"
+        }
+      ],
+      "title": "访客档案 Visitor profile",
+      "transformations": [
+        {
+          "id": "extractFields",
+          "options": {
+            "source": "labels",
+            "format": "json",
+            "replace": true
+          }
+        },
+        {
+          "id": "filterFieldsByName",
+          "options": {
+            "include": {
+              "names": [
+                "client_ip",
+                "network",
+                "geo_country_name",
+                "geo_region",
+                "geo_city",
+                "asn",
+                "asn_org",
+                "hits",
+                "services",
+                "paths",
+                "errs",
+                "first_seen",
+                "last_seen"
+              ]
+            }
+          }
+        },
+        {
+          "id": "convertFieldType",
+          "options": {
+            "conversions": [
+              {
+                "destinationType": "number",
+                "targetField": "hits"
+              },
+              {
+                "destinationType": "number",
+                "targetField": "services"
+              },
+              {
+                "destinationType": "number",
+                "targetField": "paths"
+              },
+              {
+                "destinationType": "number",
+                "targetField": "errs"
+              },
+              {
+                "destinationType": "time",
+                "targetField": "first_seen",
+                "dateFormat": "ISO8601"
+              },
+              {
+                "destinationType": "time",
+                "targetField": "last_seen",
+                "dateFormat": "ISO8601"
+              }
+            ],
+            "fields": {}
+          }
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "network": true,
+              "asn": true
+            },
+            "indexByName": {
+              "client_ip": 0,
+              "network": 1,
+              "geo_country_name": 2,
+              "geo_region": 3,
+              "geo_city": 4,
+              "asn": 5,
+              "asn_org": 6,
+              "hits": 7,
+              "services": 8,
+              "paths": 9,
+              "errs": 10,
+              "first_seen": 11,
+              "last_seen": 12
+            },
+            "renameByName": {
+              "client_ip": "IP",
+              "geo_country_name": "国家",
+              "geo_region": "省份/州",
+              "geo_city": "城市",
+              "asn_org": "ASN 组织",
+              "hits": "请求数",
+              "services": "服务数",
+              "paths": "路径数",
+              "errs": "5xx",
+              "first_seen": "首见",
+              "last_seen": "末见"
+            }
+          }
+        }
+      ],
+      "type": "table"
     },
     {
       "datasource": {
@@ -771,7 +1098,7 @@
       "gridPos": {
         "h": 8,
         "w": 12,
-        "x": 0,
+        "x": 12,
         "y": 18
       },
       "id": 20,
@@ -794,7 +1121,7 @@
             "uid": "VictoriaLogs"
           },
           "editorMode": "code",
-          "expr": "source_stream:=\"envoy-access\" network:~\"${network:regex}\" service:~\"${service:regex}\" | stats by (status) count() as hits",
+          "expr": "source_stream:=\"envoy-access\" network:~\"${network:regex}\" client_ip:~$client_ip service:~\"${service:regex}\" | stats by (status) count() as hits",
           "queryType": "statsRange",
           "refId": "A",
           "hide": false
@@ -862,8 +1189,8 @@
       "gridPos": {
         "h": 8,
         "w": 12,
-        "x": 12,
-        "y": 18
+        "x": 0,
+        "y": 26
       },
       "id": 21,
       "options": {
@@ -885,105 +1212,13 @@
             "uid": "VictoriaLogs"
           },
           "editorMode": "code",
-          "expr": "source_stream:=\"envoy-access\" network:~\"${network:regex}\" service:~\"${service:regex}\" | stats by (service) count() as hits",
+          "expr": "source_stream:=\"envoy-access\" network:~\"${network:regex}\" client_ip:~$client_ip service:~\"${service:regex}\" | stats by (service) count() as hits",
           "queryType": "statsRange",
           "refId": "A",
           "hide": false
         }
       ],
       "title": "请求量趋势(按 service)",
-      "type": "timeseries"
-    },
-    {
-      "datasource": {
-        "type": "victoriametrics-logs-datasource",
-        "uid": "VictoriaLogs"
-      },
-      "description": "每服务的 95 分位延迟(毫秒)。",
-      "fieldConfig": {
-        "defaults": {
-          "color": {
-            "mode": "palette-classic"
-          },
-          "custom": {
-            "axisBorderShow": false,
-            "axisCenteredZero": false,
-            "axisColorMode": "text",
-            "axisLabel": "",
-            "axisPlacement": "auto",
-            "barAlignment": 0,
-            "drawStyle": "line",
-            "fillOpacity": 12,
-            "gradientMode": "none",
-            "hideFrom": {
-              "legend": false,
-              "tooltip": false,
-              "viz": false
-            },
-            "insertNulls": false,
-            "lineInterpolation": "linear",
-            "lineWidth": 1,
-            "pointSize": 5,
-            "scaleDistribution": {
-              "type": "linear"
-            },
-            "showPoints": "never",
-            "spanNulls": true,
-            "stacking": {
-              "group": "A",
-              "mode": "none"
-            },
-            "thresholdsStyle": {
-              "mode": "off"
-            }
-          },
-          "mappings": [],
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              }
-            ]
-          },
-          "unit": "ms"
-        },
-        "overrides": []
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 0,
-        "y": 26
-      },
-      "id": 22,
-      "options": {
-        "legend": {
-          "calcs": [],
-          "displayMode": "list",
-          "placement": "bottom",
-          "showLegend": true
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        }
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "victoriametrics-logs-datasource",
-            "uid": "VictoriaLogs"
-          },
-          "editorMode": "code",
-          "expr": "source_stream:=\"envoy-access\" network:~\"${network:regex}\" service:~\"${service:regex}\" | stats by (service) quantile(0.95, duration_ms) as p95",
-          "queryType": "statsRange",
-          "refId": "A",
-          "hide": false
-        }
-      ],
-      "title": "p95 延迟趋势",
       "type": "timeseries"
     },
     {
@@ -1068,7 +1303,7 @@
             "uid": "VictoriaLogs"
           },
           "editorMode": "code",
-          "expr": "source_stream:=\"envoy-access\" network:~\"${network:regex}\" service:~\"${service:regex}\" | stats by (network) count() as hits",
+          "expr": "source_stream:=\"envoy-access\" network:~\"${network:regex}\" client_ip:~$client_ip service:~\"${service:regex}\" | stats by (network) count() as hits",
           "queryType": "statsRange",
           "refId": "A",
           "hide": false
@@ -1078,12 +1313,104 @@
       "type": "timeseries"
     },
     {
+      "datasource": {
+        "type": "victoriametrics-logs-datasource",
+        "uid": "VictoriaLogs"
+      },
+      "description": "每服务的 95 分位延迟(毫秒)。",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "axisBorderShow": false,
+            "axisCenteredZero": false,
+            "axisColorMode": "text",
+            "axisLabel": "",
+            "axisPlacement": "auto",
+            "barAlignment": 0,
+            "drawStyle": "line",
+            "fillOpacity": 12,
+            "gradientMode": "none",
+            "hideFrom": {
+              "legend": false,
+              "tooltip": false,
+              "viz": false
+            },
+            "insertNulls": false,
+            "lineInterpolation": "linear",
+            "lineWidth": 1,
+            "pointSize": 5,
+            "scaleDistribution": {
+              "type": "linear"
+            },
+            "showPoints": "never",
+            "spanNulls": true,
+            "stacking": {
+              "group": "A",
+              "mode": "none"
+            },
+            "thresholdsStyle": {
+              "mode": "off"
+            }
+          },
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "unit": "ms"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 34
+      },
+      "id": 22,
+      "options": {
+        "legend": {
+          "calcs": [],
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "victoriametrics-logs-datasource",
+            "uid": "VictoriaLogs"
+          },
+          "editorMode": "code",
+          "expr": "source_stream:=\"envoy-access\" network:~\"${network:regex}\" client_ip:~$client_ip service:~\"${service:regex}\" | stats by (service) quantile(0.95, duration_ms) as p95",
+          "queryType": "statsRange",
+          "refId": "A",
+          "hide": false
+        }
+      ],
+      "title": "p95 延迟趋势",
+      "type": "timeseries"
+    },
+    {
       "collapsed": false,
       "gridPos": {
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 34
+        "y": 42
       },
       "id": 400,
       "panels": [],
@@ -1095,7 +1422,7 @@
         "type": "victoriametrics-logs-datasource",
         "uid": "VictoriaLogs"
       },
-      "description": "前 20 个客户端 IP,带网段分类/国家/ASN。异常扫描源通常在这里现形。",
+      "description": "前 20 个客户端 IP,带网段分类/国家/省份/ASN。异常扫描源通常在这里现形。点 IP → 本页只看该 IP(填入「访客 IP」变量,其余面板一起收窄)。",
       "fieldConfig": {
         "defaults": {
           "custom": {
@@ -1117,13 +1444,32 @@
             ]
           }
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "client_ip"
+            },
+            "properties": [
+              {
+                "id": "links",
+                "value": [
+                  {
+                    "title": "只看这个 IP",
+                    "url": "/d/envoy-access?${__url_time_range}&var-client_ip=${__data.fields.client_ip}",
+                    "targetBlank": false
+                  }
+                ]
+              }
+            ]
+          }
+        ]
       },
       "gridPos": {
         "h": 9,
         "w": 12,
         "x": 0,
-        "y": 35
+        "y": 43
       },
       "id": 30,
       "options": {
@@ -1143,7 +1489,7 @@
             "uid": "VictoriaLogs"
           },
           "editorMode": "code",
-          "expr": "source_stream:=\"envoy-access\" network:~\"${network:regex}\" service:~\"${service:regex}\" | stats by (client_ip, network, geo_country, asn, asn_org) count() as hits | sort by (hits desc) | limit 20",
+          "expr": "source_stream:=\"envoy-access\" network:~\"${network:regex}\" service:~\"${service:regex}\" client_ip:~$client_ip | stats by (client_ip, network, geo_country, geo_region, asn, asn_org) count() as hits | sort by (hits desc) | limit 20",
           "queryType": "instant",
           "refId": "A",
           "hide": false
@@ -1163,7 +1509,7 @@
           "id": "filterFieldsByName",
           "options": {
             "include": {
-              "names": ["client_ip", "network", "geo_country", "asn", "asn_org", "hits"]
+              "names": ["client_ip", "network", "geo_country", "geo_region", "asn", "asn_org", "hits"]
             }
           }
         },
@@ -1227,7 +1573,7 @@
         "h": 9,
         "w": 12,
         "x": 12,
-        "y": 35
+        "y": 43
       },
       "id": 31,
       "options": {
@@ -1247,7 +1593,7 @@
             "uid": "VictoriaLogs"
           },
           "editorMode": "code",
-          "expr": "source_stream:=\"envoy-access\" network:~\"${network:regex}\" network:=\"internet\" | stats by (asn, asn_org) count() as hits | sort by (hits desc) | limit 20",
+          "expr": "source_stream:=\"envoy-access\" network:~\"${network:regex}\" client_ip:~$client_ip network:=\"internet\" | stats by (asn, asn_org) count() as hits | sort by (hits desc) | limit 20",
           "queryType": "instant",
           "refId": "A",
           "hide": false
@@ -1331,7 +1677,7 @@
         "h": 9,
         "w": 12,
         "x": 0,
-        "y": 44
+        "y": 52
       },
       "id": 32,
       "options": {
@@ -1351,7 +1697,7 @@
             "uid": "VictoriaLogs"
           },
           "editorMode": "code",
-          "expr": "source_stream:=\"envoy-access\" network:~\"${network:regex}\" service:~\"${service:regex}\" | stats by (service, path, status) count() as hits | sort by (hits desc) | limit 30",
+          "expr": "source_stream:=\"envoy-access\" network:~\"${network:regex}\" client_ip:~$client_ip service:~\"${service:regex}\" | stats by (service, path, status) count() as hits | sort by (hits desc) | limit 30",
           "queryType": "instant",
           "refId": "A",
           "hide": false
@@ -1435,7 +1781,7 @@
         "h": 9,
         "w": 12,
         "x": 12,
-        "y": 44
+        "y": 52
       },
       "id": 33,
       "options": {
@@ -1455,7 +1801,7 @@
             "uid": "VictoriaLogs"
           },
           "editorMode": "code",
-          "expr": "source_stream:=\"envoy-access\" network:~\"${network:regex}\" service:~\"${service:regex}\" | stats by (user_agent) count() as hits | sort by (hits desc) | limit 15",
+          "expr": "source_stream:=\"envoy-access\" network:~\"${network:regex}\" client_ip:~$client_ip service:~\"${service:regex}\" | stats by (user_agent) count() as hits | sort by (hits desc) | limit 15",
           "queryType": "instant",
           "refId": "A",
           "hide": false
@@ -1512,7 +1858,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 53
+        "y": 52
       },
       "id": 500,
       "panels": [],
@@ -1533,7 +1879,7 @@
         "h": 12,
         "w": 24,
         "x": 0,
-        "y": 54
+        "y": 62
       },
       "id": 40,
       "options": {
@@ -1554,7 +1900,7 @@
             "uid": "VictoriaLogs"
           },
           "editorMode": "code",
-          "expr": "source_stream:=\"envoy-access\" network:~\"${network:regex}\" service:~\"${service:regex}\"",
+          "expr": "source_stream:=\"envoy-access\" network:~\"${network:regex}\" client_ip:~$client_ip service:~\"${service:regex}\"",
           "queryType": "instant",
           "refId": "A",
           "hide": false,

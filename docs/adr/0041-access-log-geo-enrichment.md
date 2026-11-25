@@ -42,6 +42,21 @@ country, which status". This record adds the fourth stream and the one decision 
 - **No backfill.** The 14 days of unparsed history stay as they are (queryable as raw JSON); the dashboard fills
   from deployment forward.
 
+## Addendum 2026-11-25 — per-visitor drill-down and region
+
+- **`geo_region` / `geo_region_code`** join the geo fields: MaxMind's most specific subdivision (`region_name` /
+  `region_code` — the province for CN, the state for US). The City database already carried them; only the
+  transform did not lift them. Named for the data source's neutral word, not "province". Same no-backfill rule: the
+  records written before this have no region and group under an empty one.
+- **A `client_ip` variable narrows every panel to one visitor**, and the Top-IP table's `client_ip` cell is a data
+  link that sets it. LAN/VPN/cluster addresses are not offered in the variable — the question it answers is "who is
+  this stranger", and the private ranges are already classified by name.
+- **A `country` variable feeds only the region table.** The country table stays whole so it remains the place to
+  read "where from"; drilling to the province is a second table, not a filter on the first.
+- **A visitor profile table** (origin / ASN / first seen / last seen / request, service, path and 5xx counts) sits at
+  the head of the Trends row; with no IP selected it shows the busiest one, which is the honest fallback — an "All"
+  profile would merge every address into one meaningless row.
+
 ## Considered Options
 
 - **Query-time enrichment** — impossible on OSS VictoriaLogs (the `geoip()` LogsQL function is Enterprise-only);
