@@ -45,7 +45,7 @@ spec:
           app:
             image:
               repository: ghcr.io/2017fighting/qui
-              tag: "v1.35.0"
+              tag: "v1.36.1"
               pullPolicy: IfNotPresent
             resources:
               requests:

@@ -79,7 +79,7 @@ spec:
           app:
             image:
               repository: docker.io/binwiederhier/ntfy
-              tag: "v2.38.1"
+              tag: "v2.38.2"
               pullPolicy: IfNotPresent
             # The image's ENTRYPOINT is bare `ntfy` with NO default CMD, so a pod
             # that hands it nothing prints the help text and exits 0 — a
