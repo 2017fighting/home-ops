@@ -53,12 +53,18 @@ is the decision; the deletion is the easy half.
   screen; none of it is a recovery point. `truenas-nfs-retain` means the PV outlives the PVC
   and the dataset outlives the PV — the PV is deleted by hand and the dataset
   (`nova/k8s/pvc-21e085ae-…`) is reported, not touched.
-- **Edge: one derived line leaves.** `bark.example.com` leaves the zone-WAF skip because the
-  derivation reads the registry row and the HTTPRoute, both gone — the Cloudflare root needs
-  one apply afterwards, and that plan must show exactly that one line disappearing (any other
-  drift is a stop-and-look). It was never an Access application: `machine` derives no Edge
-  Gate. The name keeps answering on the tunnel afterwards — the edge's own 404, no route
-  owning it, which is the point.
+- **Edge: the Cloudflare root needs one apply, and read its plan before trusting it.**
+  `bark.example.com` leaves the zone-WAF skip because the derivation reads the registry row
+  and the HTTPRoute, both gone. It was never an Access application: `machine` derives no
+  Edge Gate. The name keeps answering on the tunnel afterwards — the edge's own 404, no
+  route owning it, which is the point. **The plan was not the one-line diff this decision
+  first wrote down**: it showed `bark` leaving *and* `ntfy.example.com` entering, because the
+  root had not been applied since ntfy's row landed (2026-11-24) — the state still held the
+  previous skip set. Lint check 18 was green throughout, correctly: it compares terraform's
+  *configuration* with the rows, not Cloudflare with either. So "the registry derives it" is
+  true of the config and silent about the zone, and the apply that retires one app is where
+  the previous app's omission surfaces. Read the whole plan; a second line is a finding,
+  not noise.
 - **Outside this repo:** `docker.io/finab/bark-server` stays published by upstream; nothing
   of ours is. The bark iOS app on the phone is removed by hand.
 
@@ -81,6 +87,18 @@ is the decision; the deletion is the easy half.
 
 ## Consequences
 
+- **The teardown, as run (2026-11-25), so the next one has a measured runbook rather than a
+  predicted one.** After the merge the ResourceSet reconciled and did exactly nothing to bark:
+  the rendered Kustomization stayed, re-synced to a revision with no `apps/bark/`, and went
+  `Ready=False` ("path not found") with every object still running — the prune-disarm the
+  runbook warns of, seen live. `flux delete kustomization bark` asked for confirmation and,
+  non-interactive, aborted harmlessly (use `--silent`). Its finalizer removed
+  Deployment/Service/HTTPRoute and helm-controller uninstalled the release; the PVC went with
+  it and the PV went `Released`. The pod's VolumeAttachment detached on its own within
+  seconds — `va-audit` clean — and that is the step worth waiting for rather than assuming
+  (issue #84 is what a detach that does not finish looks like). The apply showed the two-line
+  plan described under Edge; afterwards a second plan said *No changes*, which is the only
+  statement that the zone and the root agree. `ns-audit`, `pv-audit`, `va-audit`: all clean.
 - **27 apps, 8 substrate rows, 13 databases** (28 before): the lint's golden line changes in
   the same commit, by its own rule.
 - **Three audit fixtures lose one object each** (`ns`, `pv`, `volumeattachment`) and the
