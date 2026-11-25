@@ -114,64 +114,6 @@
           "volume.kubernetes.io/provisioner-deletion-secret-name": "",
           "volume.kubernetes.io/provisioner-deletion-secret-namespace": ""
         },
-        "creationTimestamp": "2026-07-10T20:21:40Z",
-        "finalizers": ["kubernetes.io/pv-protection", "external-attacher/csi-truenas-io"],
-        "name": "pvc-21e085ae-4d0b-44c0-a8e6-67352452b48b",
-        "resourceVersion": "953962",
-        "uid": "829b668a-5183-4511-92ff-95cad7994958"
-      },
-      "spec": {
-        "accessModes": ["ReadWriteOnce"],
-        "capacity": {
-          "storage": "1Gi"
-        },
-        "claimRef": {
-          "apiVersion": "v1",
-          "kind": "PersistentVolumeClaim",
-          "name": "bark",
-          "namespace": "bark",
-          "resourceVersion": "953919",
-          "uid": "21e085ae-4d0b-44c0-a8e6-67352452b48b"
-        },
-        "csi": {
-          "driver": "csi.truenas.io",
-          "fsType": "ext4",
-          "volumeAttributes": {
-            "compression": "LZ4",
-            "csi.storage.k8s.io/pv/name": "pvc-21e085ae-4d0b-44c0-a8e6-67352452b48b",
-            "csi.storage.k8s.io/pvc/name": "bark",
-            "csi.storage.k8s.io/pvc/namespace": "bark",
-            "datasetPath": "k8s",
-            "nfs.mountOptions": "hard,nfsvers=4.1,noatime",
-            "nfs.networks": "192.168.9.0/24,10.244.0.0/16",
-            "nfsPath": "/mnt/nova/k8s/pvc-21e085ae-4d0b-44c0-a8e6-67352452b48b",
-            "nfsServer": "truenas.example.com",
-            "pool": "nova",
-            "protocol": "nfs",
-            "storage.kubernetes.io/csiProvisionerIdentity": "1783710553023-3505-csi.truenas.io",
-            "sync": "STANDARD"
-          },
-          "volumeHandle": "nova/k8s/pvc-21e085ae-4d0b-44c0-a8e6-67352452b48b"
-        },
-        "mountOptions": ["hard", "nfsvers=4.1", "noatime"],
-        "persistentVolumeReclaimPolicy": "Retain",
-        "storageClassName": "truenas-nfs-retain",
-        "volumeMode": "Filesystem"
-      },
-      "status": {
-        "lastPhaseTransitionTime": "2026-07-10T20:21:40Z",
-        "phase": "Bound"
-      }
-    },
-    {
-      "apiVersion": "v1",
-      "kind": "PersistentVolume",
-      "metadata": {
-        "annotations": {
-          "pv.kubernetes.io/provisioned-by": "csi.truenas.io",
-          "volume.kubernetes.io/provisioner-deletion-secret-name": "",
-          "volume.kubernetes.io/provisioner-deletion-secret-namespace": ""
-        },
         "creationTimestamp": "2026-07-11T13:21:21Z",
         "finalizers": ["kubernetes.io/pv-protection", "external-attacher/csi-truenas-io"],
         "name": "pvc-5fbaf10f-3841-4969-b9e1-d86c9316f992",

@@ -1,6 +1,4 @@
 {
-  "apiVersion": "v1",
-  "kind": "List",
   "items": [
     {
       "apiVersion": "v1",
@@ -14,13 +12,6 @@
       "kind": "Namespace",
       "metadata": {
         "name": "autosubs"
-      }
-    },
-    {
-      "apiVersion": "v1",
-      "kind": "Namespace",
-      "metadata": {
-        "name": "bark"
       }
     },
     {

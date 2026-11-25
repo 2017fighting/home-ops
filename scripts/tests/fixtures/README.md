@@ -56,19 +56,19 @@ per-object. It is also internally consistent on purpose: every `volumeattachment
   `database/valkey-data-…-0` and `monitoring/vmalertmanager-…-0` — which are the false
   positives the whole design has to avoid; and `openlist/openlist-old-data`, the one
   claim nothing accounts for (issue #85).
-- `pv.json` (10) — the volumes behind the claims above, plus a static NFS PV and an
+- `pv.json` (9) — the volumes behind the claims above, plus a static NFS PV and an
   iSCSI PV so both volume shapes appear.
 - `statefulset.json` (2) — **trimmed** to `metadata.{name,namespace}` and
   `spec.volumeClaimTemplates[].metadata.name`, the only fields `pvc-audit.py` reads.
   The untrimmed operator bodies are ~9 KB each of irrelevant spec. This is the one place
   fidelity was traded away, and only because the audit's read surface is two fields.
-- `volumeattachment.json` (6) — real attachments, all healthy. The two **stuck** ones
+- `volumeattachment.json` (5) — real attachments, all healthy. The two **stuck** ones
   this audit was written for were cleared on 2026-10-13 and are recorded in issue #84
   (`pvc-75f6cf32-…` on `home-cp-0` from `2026-07-14T13:49:54Z`, `pvc-39dd55da-…` on
   `home-cp-2` from `2026-07-15T13:52:49Z`, both holding
   `external-attacher/csi-truenas-io`), so the tests *derive* that shape from a captured
   attachment instead — `terminating()` in the test file says so.
-- `ns.json` (40) — **trimmed** to `metadata.name`, the only field `pv-audit.py` reads from
+- `ns.json` (39) — **trimmed** to `metadata.name`, the only field `pv-audit.py` reads from
   a namespace (it uses the live set to flag a `claimRef` whose namespace no longer exists).
   Kept because a missing fixture is an error in the stub, and that audit asks for
   namespaces: without this file its contract tests would fail for the wrong reason.

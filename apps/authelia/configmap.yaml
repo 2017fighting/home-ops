@@ -123,7 +123,6 @@ data:
             - 'immich.example.com'
             - 'vaultwarden.example.com'
             - 'flux-webhook.example.com'
-            - 'bark.example.com'
             # `native` — magpie (ADR-0040, standing where bifrost did): its callers
             # present gateway keys, not browser sessions, so an ext-auth prompt
             # would lock out every agent while MAGPIE_WEB_KEY is the page's own gate.

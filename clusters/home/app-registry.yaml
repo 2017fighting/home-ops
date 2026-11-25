@@ -86,11 +86,6 @@ spec:
         - name: storage
         - name: gpu-operator
         - name: jellyfin
-    - name: bark
-      path: apps/bark
-      edge: machine
-      deps:
-        - name: edge
     - name: cloudflared
       path: apps/cloudflared
       deps:
