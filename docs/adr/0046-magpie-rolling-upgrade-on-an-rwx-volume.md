@@ -93,8 +93,12 @@ upgrade succeeds and providers/sign-ins are seen intact — until then it is the
 **Ran 2026-11-26.** The chart names its own claim `magpie`, so the old claim and the new
 `magpie-config` coexisted and none of the `claimRef` surgery above was needed: one pod mounted both,
 `tar` carried 639 files / 111,077,279 bytes, and sorted `sha256sum` manifests of the two trees matched
-line for line. Helm pruned the old claim on resume and its PV went `Released` — kept, per `KEEP` in
-`scripts/pv-audit.py`, until the rolling update has run once. The app came back with all four
+line for line. Helm pruned the old claim on resume and its PV went `Released`. It stayed — listed in `KEEP` in
+`scripts/pv-audit.py` rather than failing the audit — until the same day's first rolling upgrade
+proved the handover (two pods on the volume, the old one leaving only once the new one was Ready),
+and was then deleted. Deleting it needs nothing but `Retain` patched to `Delete` on the released PV:
+the provisioner then removes the NFS share, the dataset and the PV object itself, so the dataset is
+gone with the record rather than quietly behind it. The app came back with all four
 providers listed and `magpie healthcheck` exiting 0; the window was about four minutes.
 
 **D6 — #217 is untouched.** No affinity is written: an RWX claim makes the two-pod overlap schedulable
