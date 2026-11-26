@@ -74,7 +74,7 @@ second port no announce can express). Everything else — absent, unreadable, un
 **The tick drops to 15 s**, the punch agent's own cadence, as the fork's default: the cheapest part
 of the latency to remove is the one we own.
 
-**One vocabulary.** The state is **Halted** — `hath_natmap_halted`, `hath_natmap_sync_total{outcome="halted"}`
+**One vocabulary.** The state is **Halted** — `hath_natmap_halted`, `hath_natmap_sync_total{outcome="Halted"}`
 and `HathHaltedByPunch`. "Suspended" names the RPC that implements it; "paused" was the first draft
 of the metric and would have given one state two names.
 

@@ -124,7 +124,7 @@ spec:
               # exits after 3 minutes instead of wedging behind a bound port with nothing
               # registered, `still_alive` is skipped while halted, and the tick drops to 15s.
               # Exports `hath_natmap_halted` / `hath_natmap_punch_file_present` and
-              # `natmap_sync_total{outcome="halted"}` — what HathHaltedByPunch reads.
+              # `natmap_sync_total{outcome="Halted"}` — what HathHaltedByPunch reads.
               # r2 = v1.19.0 + the two natmap fixes carried over from -r1
               # (settings POST via the router proxy; 200 ≠ applied — the form re-renders
               # on rejection, so the response is verified) + `HATH_PUNCH_FILE`: the punch
