@@ -2708,6 +2708,110 @@ class CloudflareEdgeTest(FixtureTree):
         self.assertIn("extra_gated_hosts", "\n".join(self.messages()))
 
 
+class DocsCommandTest(FixtureTree):
+    """Check 19 (#365): a command the front-door docs advertise must resolve.
+
+    Its own spine rather than `SPINE`: the check reads three files no other class needed —
+    the task table, and the two documents — and it is judged on its own through
+    `checks.docs`, so what a case asserts is this check's verdict rather than the shared
+    tree's whole report.
+    """
+
+    spine = {
+        ".mise/config.toml": """\
+            [tools]
+            terraform = "1.17.2"
+
+            [tasks.render]
+            description = "render one build root"
+            run = "bash scripts/render-root.sh"
+
+            [tasks."validate:lint"]
+            description = "the consistency lint"
+            alias = "lint-test"
+            run = "uv run --script scripts/lint.py"
+            """,
+        "scripts/render-root.sh": "#!/usr/bin/env bash\n",
+        "scripts/lint.py": "#!/usr/bin/env python3\n",
+        "scripts/bin/terraform": "#!/usr/bin/env bash\n",
+        "terraform/backend.tf": "# the directory a documented -chdir may name\n",
+        "CLAUDE.md": """\
+            # Repo notes
+
+            ```bash
+            mise run render apps/qui
+            bash scripts/render-root.sh apps/qui
+            PATH="$PWD/scripts/bin:$PATH" terraform -chdir=terraform plan
+            ```
+
+            Prose may name `mise run nonexistent` — that is a sentence, not a command.
+            """,
+        "README.md": """\
+            # README
+
+            ```console
+            mise run lint-test
+            ```
+            """,
+    }
+
+    def doc_findings(self) -> list[lintrepo.Finding]:
+        return checks.docs(self.snapshot())
+
+    def lines(self) -> list[str]:
+        return [f"{finding.check}: {finding.msg}" for finding in self.doc_findings()]
+
+    def test_the_spine_resolves(self):
+        """The control: every name in these documents exists."""
+        self.assertEqual(self.lines(), [])
+
+    def test_an_alias_is_a_legal_command(self):
+        """README cites `lint-test`, which no [tasks.*] is — a row declares it as alias."""
+        self.assertIn("alias = \"lint-test\"", (self.root / ".mise/config.toml").read_text())
+        self.assertEqual(self.lines(), [], "an alias must resolve like a task name")
+
+    def test_a_renamed_task_is_reported_with_the_document_that_cites_it(self):
+        self.patch(".mise/config.toml", "[tasks.render]", "[tasks.render-root]")
+        lines = self.lines()
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn("CLAUDE.md", lines[0])
+        self.assertIn("mise run render", lines[0])
+
+    def test_a_script_that_is_not_tracked_is_reported(self):
+        self.patch(
+            "CLAUDE.md",
+            "bash scripts/render-root.sh apps/qui",
+            "bash scripts/render-root.sh apps/qui\nbash scripts/gone.sh",
+        )
+        lines = self.lines()
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn("scripts/gone.sh", lines[0])
+
+    def test_a_chdir_target_that_is_not_a_directory_is_reported(self):
+        self.patch("CLAUDE.md", "-chdir=terraform", "-chdir=terraform/nope")
+        lines = self.lines()
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn("-chdir=terraform/nope", lines[0])
+
+    def test_prose_outside_a_fenced_block_is_not_judged(self):
+        """Illustrative commands live in sentences on purpose; only blocks are judged."""
+        self.patch(
+            "CLAUDE.md",
+            "that is a sentence, not a command.",
+            "that is a sentence, not a command — `mise run gone` is an example.",
+        )
+        self.assertEqual(self.lines(), [])
+
+    def test_a_task_table_the_commit_does_not_have_is_reported_per_document(self):
+        """Both documents cite a task, so both say they cannot be judged — one line each,
+        naming the document, because "cannot look" is a per-document answer."""
+        self.untrack(".mise/config.toml")
+        lines = self.lines()
+        self.assertEqual(len(lines), 2, lines)
+        self.assertTrue(all("cannot be judged" in line for line in lines), lines)
+        self.assertEqual([line.split(":")[1].strip() for line in lines], ["CLAUDE.md", "README.md"])
+
+
 class GitScopeTest(unittest.TestCase):
     """The scope against REAL git: staging, ignore rules, and the real repository.
 

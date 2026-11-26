@@ -103,7 +103,9 @@ import yaml
 # globs 1 300 lines after the constant that already held them.
 MANIFEST_ROOTS = ("apps", "infrastructure", "clusters")
 
-# Paths a check needs that are NOT manifests: check 13 scans prose for VIP
+# Paths a check needs that are NOT manifests: check 19 reads the two front-door docs and
+# the task table they advertise (a `mise run` name has to resolve, so the table is an
+# input), check 13 scans prose for VIP
 # literals (the incident behind ADR-0010 was a stale address in a comment), check
 # 16 reads the frozen record's tombstone, check 17 reads the Terraform node table
 # and the egress policy directory, check 18 reads the Cloudflare edge root's own
@@ -118,6 +120,9 @@ EXTRA_GLOBS = (
     "terraform/variables.tf",
     "infrastructure/egress-gateway/*.yaml",
     "terraform/cloudflare/*.tf",
+    "CLAUDE.md",
+    "README.md",
+    ".mise/config.toml",
 )
 
 

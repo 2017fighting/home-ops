@@ -11,7 +11,9 @@ invariants whose rationale fills the comments below.
 The numbering is the one this repository cites. CONTEXT.md, five manifests and
 several ADRs name `scripts/lint.py check 13`, `check 4b`, `check 10` by number,
 so the numbers are kept — including the hole at 15, which retired with its
-subject in #228 (ADR-0026) and is deliberately not reused. `scripts/lint.py`
+subject in #228 (ADR-0026) and is deliberately not reused. 19 (the commands the
+docs advertise) is the newest; it judges the front-door documents rather than
+anything Flux applies. `scripts/lint.py`
 still holds the ordered list, so what runs when is visible from the entry point.
 """
 
@@ -21,6 +23,7 @@ import difflib
 import os
 import pathlib
 import re
+import tomllib
 from collections.abc import Callable
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -4600,6 +4603,127 @@ def _cf_compare(snap: Snapshot, shape: CfShape) -> list[Finding]:
     return out
 
 
+# ---------------------------------- 19. the commands the docs advertise (#365)
+# CLAUDE.md is loaded into every agent's context and the README is the front door, and
+# both tell a reader to type things: `mise run <task>`, `bash scripts/<file>`,
+# `terraform -chdir=<dir>`. Nothing verified any of it, so a renamed task or a moved
+# script silently invalidated every document that named it. Not hypothetical — #361 moved
+# the gate, and CLAUDE.md's terraform block went on describing a direnv mapping that no
+# longer existed; a document is the last place a reader looks for a stale name.
+#
+# WHAT IS JUDGED: the FENCED blocks only, and only whether a NAME resolves — the task
+# exists or is declared as an alias, the script is a tracked file, the chdir target is a
+# tracked directory. Prose carries illustrative commands on purpose ("a row naming
+# `profile` now fails lint"), so judging prose would either fire on examples or need an
+# escape syntax nothing else in this repository has.
+#
+# WHAT IS NOT JUDGED, said out loud so a green run is not read as more than it is:
+# whether a documented recipe WORKS — its flags, its arguments, the environment it needs
+# — and whether the sentence beside it is still true. This check catches a name that
+# resolves nowhere; it cannot catch a sentence that lies.
+DOC_COMMANDS = ("CLAUDE.md", "README.md")
+MISE_CONFIG = ".mise/config.toml"
+# `mise run` is spelled task-first in these documents. A flag in that position would be
+# read as the task name, so the finding would name the flag — which reads as "teach the
+# check", the right first reaction, rather than as a mystery.
+MISE_RUN = re.compile(r"\bmise\s+run\s+([A-Za-z0-9][A-Za-z0-9:_.-]*)")
+SCRIPT_REF = re.compile(r"\bscripts/[A-Za-z0-9_.-]+")
+CHDIR_REF = re.compile(r"-chdir=([A-Za-z0-9_./-]+)")
+
+
+def fenced_blocks(text: str) -> list[str]:
+    """The bodies of a markdown document's fenced code blocks, in order.
+
+    An unterminated fence runs to the end of the document rather than raising: a broken
+    fence is a broken document, and the reader should still be told about the names in it.
+    """
+    bodies: list[str] = []
+    lines = text.splitlines()
+    i = 0
+    while i < len(lines):
+        if lines[i].lstrip().startswith("```"):
+            body: list[str] = []
+            i += 1
+            while i < len(lines) and not lines[i].lstrip().startswith("```"):
+                body.append(lines[i])
+                i += 1
+            bodies.append("\n".join(body))
+        i += 1
+    return bodies
+
+
+def mise_task_names(snap: Snapshot) -> set[str] | None:
+    """Every task name and declared alias, or None when the table is not tracked.
+
+    Aliases count: `mise run audit-test` is a legal command in this repository because a
+    row declares that alias, and a check that only knew task names would report it.
+    """
+    path = snap.abs(MISE_CONFIG)
+    if path not in snap.text:
+        return None
+    try:
+        config = tomllib.loads(snap.text[path])
+    except tomllib.TOMLDecodeError as err:
+        raise CannotRun(path, err) from None
+    names: set[str] = set()
+    for name, row in (config.get("tasks") or {}).items():
+        names.add(name)
+        alias = row.get("alias") if isinstance(row, dict) else None
+        if isinstance(alias, str):
+            names.add(alias)
+        elif isinstance(alias, list):
+            names.update(entry for entry in alias if isinstance(entry, str))
+    return names
+
+
+def tracked(snap: Snapshot, rel: str) -> bool:
+    """True for a tracked file, or a directory the index has something beneath."""
+    return rel in snap.tracked or any(path.startswith(rel + "/") for path in snap.tracked)
+
+
+def docs(snap: Snapshot) -> list[Finding]:
+    out: list[Finding] = []
+    names = mise_task_names(snap)
+    for doc in DOC_COMMANDS:
+        path = snap.abs(doc)
+        if path not in snap.text:
+            continue  # not tracked: there is no document here to judge
+        tasks: list[str] = []
+        refs: set[str] = set()
+        chdirs: set[str] = set()
+        for block in fenced_blocks(snap.text[path]):
+            tasks.extend(MISE_RUN.findall(block))
+            refs.update(SCRIPT_REF.findall(block))
+            chdirs.update(CHDIR_REF.findall(block))
+        if tasks and names is None:
+            out.append(
+                _find(
+                    "docs",
+                    f"{doc}: {len(tasks)} `mise run` citation(s) cannot be judged — "
+                    f"{MISE_CONFIG} is not tracked, so there is no task table to resolve them "
+                    f"against",
+                )
+            )
+        elif names is not None:
+            for task in sorted(set(tasks)):
+                if task not in names:
+                    out.append(
+                        _find(
+                            "docs",
+                            f"{doc}: `mise run {task}` — no task or alias by that name in "
+                            f"{MISE_CONFIG}; a renamed task leaves every document that cites it "
+                            f"stale",
+                        )
+                    )
+        for ref in sorted(refs):
+            if not tracked(snap, ref):
+                out.append(_find("docs", f"{doc}: `{ref}` — no tracked file or directory at that path"))
+        for target in sorted(chdirs):
+            if not tracked(snap, target):
+                out.append(_find("docs", f"{doc}: `-chdir={target}` — no tracked directory at that path"))
+    return out
+
+
 ## ---------------------------------------------------------------------------
 ## The order. Declared last because Python needs the functions defined first;
 ## the tuple is still the ONE statement of report order.
@@ -4623,7 +4747,9 @@ def _cf_compare(snap: Snapshot, shape: CfShape) -> list[Finding]:
 #
 # Check 18 (the Cloudflare half of the Gate Class, #333) is APPENDED, which is the
 # only placement that keeps the promise above: every report that exists today prints in
-# the order it printed in before #333.
+# the order it printed in before #333. Check 19 (the commands the docs advertise, #365)
+# follows it for the same reason, and because it is about the documents rather than about
+# anything Flux applies.
 ORDER = (
     registry,
     row_schema,
@@ -4643,4 +4769,5 @@ ORDER = (
     superpowers,
     egress,
     cloudflare_sets,
+    docs,
 )
