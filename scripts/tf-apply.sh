@@ -108,7 +108,28 @@ cloudflare_credentials() {
 if ! git -C "$REPO_ROOT" diff --quiet || ! git -C "$REPO_ROOT" diff --cached --quiet; then
     die "dirty worktree — commit or stash first"
 fi
-git -C "$REPO_ROOT" pull --ff-only || die "cannot fast-forward — resolve divergence before applying"
+# The gate's FIRST network step, split from the fast-forward on purpose: `git pull` exits 1
+# both for a diverged branch and for a line that dropped the connection, and the old single
+# message called both "cannot fast-forward" — a transport failure reported as a verdict
+# about the branch (the same defect class as a failed read reported as a wrong object).
+# Retried for the same reason init is: on 2026-11-26 this line produced `Connection closed
+# … port 22` twice while every other step was fine.
+if ! git -C "$REPO_ROOT" rev-parse --abbrev-ref '@{u}' >/dev/null 2>&1; then
+    die "this branch has no upstream — 'git push -u origin <branch>' once, so the gate can tell a stale checkout from a current one"
+fi
+fetched=""
+for attempt in 1 2 3; do
+    if git -C "$REPO_ROOT" fetch --quiet origin; then
+        fetched=1
+        break
+    fi
+    if [ "$attempt" -lt 3 ]; then
+        printf '%s: fetching from origin failed (attempt %s) — retrying\n' "$label" "$attempt" >&2
+        sleep $((attempt * 3))
+    fi
+done
+[ -n "$fetched" ] || die "cannot reach the remote — refusing to apply a checkout this gate cannot prove is current (this is a transport failure, not a divergence; retry)"
+git -C "$REPO_ROOT" merge --ff-only '@{u}' || die "cannot fast-forward — resolve divergence before applying"
 
 # The R2 credential, for BOTH roots and for the snapshot step (#361). ONE R2 object
 # token: its S3 key pair is what the shim reads state with AND what the archive
@@ -137,17 +158,54 @@ got=$(terraform version | head -1 | awk '{print $2}' | sed 's/^v//')
 [ "$want" = "$got" ] || die "terraform $got but mise pins $want — run 'mise install'"
 
 cd "$root"
-trap 'rm -f tfplan' EXIT
+
+# Providers come from a REPO-LOCAL MIRROR, so init needs no registry (#364).
+#
+# Measured 2026-11-26, because the obvious mechanism does not work: TF_PLUGIN_CACHE_DIR
+# alone still asks registry.terraform.io for the signed checksums, and with this egress
+# path flaking (`EOF` from registry.terraform.io and from GitHub release assets, twice in
+# three runs) init failed on the package download. A `filesystem_mirror` does work: with
+# the mirror warm, a re-init from an empty `.terraform/` finished in 9s with the registry
+# unreachable, and it did not rewrite the lock.
+#
+# A cold mirror is the ONE remaining network step, named and retried: `terraform providers
+# mirror` reads the lock and fills `.terraform-provider-mirror/` (gitignored, the shape
+# `.kubeconform-cache/` already has). Init then runs with `direct` EXCLUDED, so a
+# half-filled mirror fails fast instead of silently falling back to the wire — which is
+# what makes the retry below cheap.
+mirror="$REPO_ROOT/.terraform-provider-mirror"
+mkdir -p "$mirror"
+tfrc="$(mktemp -d)"
+trap 'rm -rf "$tfrc"; rm -f tfplan' EXIT
+cat >"$tfrc/terraformrc" <<EOF
+provider_installation {
+  filesystem_mirror {
+    path    = "$mirror"
+    include = ["registry.terraform.io/*/*"]
+  }
+  direct {
+    exclude = ["registry.terraform.io/*/*"]
+  }
+}
+EOF
+
+init_from_mirror() { TF_CLI_CONFIG_FILE="$tfrc/terraformrc" terraform init -input=false >/dev/null; }
+for attempt in 1 2 3; do
+    if init_from_mirror; then
+        break
+    fi
+    if [ "$attempt" -eq 3 ]; then
+        die "terraform init failed after 3 attempts — the provider mirror could not be filled (registry or egress) or the R2 backend is unreachable"
+    fi
+    printf '%s: init from the provider mirror failed (attempt %s), filling it from the registry\n' "$label" "$attempt" >&2
+    # No TF_CLI_CONFIG_FILE here ON PURPOSE: filling the mirror must reach the registry,
+    # which the config above excludes.
+    terraform providers mirror "$mirror" >/dev/null ||
+        printf '%s: filling the provider mirror failed (attempt %s) — registry or egress\n' "$label" "$attempt" >&2
+    sleep 2
+done
 
 "$creds"
-
-# A Renovate lock bump names a provider version this checkout has never installed,
-# and plan answers "Required plugins are not installed" (seen on the cloudflare
-# root's 5.29.0 bump, 2026-11-12). init is idempotent — a no-op beyond a backend
-# ping when the cache already matches — and stdout is discarded so a clean run stays
-# quiet while terraform's error boxes (stderr) still show. It cannot rewrite the
-# lock unless a platform hash is missing, which Renovate records anyway.
-terraform init -input=false >/dev/null || die "terraform init failed — provider download (registry) or R2 backend unreachable"
 
 # -detailed-exitcode: 0 = no changes, 2 = changes proposed, 1 = error.
 set +e

@@ -31,3 +31,12 @@ talosconfig
 
 # kubeconform schema cache (validate.sh)
 .kubeconform-cache/
+
+# terraform provider mirror (scripts/tf-apply.sh, #364) — providers vendored out of the
+# registry so init cannot be blocked by a flaky egress path; filled on demand, never committed
+.terraform-provider-mirror/
+
+# NOT a mechanism here (the mirror is): TF_PLUGIN_CACHE_DIR still asks the registry for
+# checksums, so nothing should use it — but an experiment can leave 130 MB behind, and a
+# binary blob must never reach a commit that way
+.terraform-plugin-cache/
