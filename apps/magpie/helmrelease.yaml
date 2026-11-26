@@ -34,16 +34,30 @@
 # `OnRootMismatch` keeps the kubelet from recursively chowning the NFS volume on
 # every start.
 #
-# `strategy: Recreate` FOR NOW, and the RWX claim is what lifts it. Upstream's
-# zero-drop rollout needs an RWO volume plus a `podAffinity` pinning the new pod
-# to the old pod's node — and this repo rejects hand-rolled
-# `defaultPodOptions.affinity` (scheduling is resource limits alone, #217). That
-# held only for an RWO volume: on the RWX claim above, upstream leaves the
-# affinity out, so the rollout is expressible and ADR-0046 adopts it. The flip
-# is its own change (ADR-0046 D5, #384), after the /config copy is verified — a
-# bad copy then shows up as an app with no providers, not as a rollout in
-# progress. `terminationGracePeriodSeconds: 30` is still MAGPIE_DRAIN's 20s
-# in-cluster default + 10s to save state; the drain pair grows with the strategy.
+# `strategy: RollingUpdate`, so an upgrade is a handover and not an outage
+# (ADR-0046 D2): the new pod comes up on the same RWX claim, goes Ready, the
+# Service sends it requests, and only then does the old one drain and leave.
+# Upstream's zero-drop template asks for `maxSurge: 1` / `maxUnavailable: 0` —
+# plus a `podAffinity` that only an RWO volume needs; on this RWX claim it says
+# to leave the affinity out, so #217 stays intact and nothing writes
+# `defaultPodOptions.affinity`. The chart takes the surge knobs
+# (`rollingUpdate.maxSurge`/`maxUnavailable`, chart 5.3.0), so they are written
+# out rather than left to the 25%/25% default's arithmetic — the two agree for a
+# single replica, and the written pair cannot drift with a replica count.
+#
+# The handover rests on working `flock` between the two pods
+# (`gateway.serving.lock`): `internal/gateway/serving.go` reads a file system
+# that cannot lock as *"no other magpie"* and would let both renew single-use
+# refresh tokens. That was measured on this storage class before the change —
+# two pods on two nodes, 634 attempts, 66% refused by the server-side lock, no
+# double hold (#384).
+#
+# THE DRAIN PAIR: `MAGPIE_DRAIN=300` is how long an in-flight stream (an agent's
+# turn) may still finish, and `terminationGracePeriodSeconds: 310` is that plus
+# ten seconds to save state. A turn of up to five minutes now survives an
+# upgrade, where the 20s in-cluster default cut it. What no strategy saves: a
+# terminal opened in the page, or a plugin/agent process living in the pod —
+# those end with the pod (ADR-0046 D3).
 #
 # NO LIVENESS PROBE, ON PURPOSE. SIGTERM makes `GET /` answer 503 at once so the
 # readiness probe pulls the pod out of the Service before the drain — a liveness
@@ -79,17 +93,18 @@ spec:
       securityContext:
         fsGroup: 65532 # the image's nonroot uid/gid
         fsGroupChangePolicy: OnRootMismatch
-      terminationGracePeriodSeconds: 30 # MAGPIE_DRAIN (20s in a pod) + 10s to save state
+      terminationGracePeriodSeconds: 310 # MAGPIE_DRAIN (300s) + 10s to save state
     controllers:
       main:
         annotations:
           reloader.stakater.com/auto: "true" # MAGPIE_WEB_KEY rotation -> rolling restart
-        # The RWO /config PVC refuses a second mount, so the old pod has to be
-        # gone before the new one starts. app-template already defaults a
-        # deployment to Recreate (chart 5.3.0); this line holds the invariant if
-        # that default ever flips. Upstream's RollingUpdate template is not
-        # available here — see the header.
-        strategy: Recreate
+        # RollingUpdate explicitly, not by the chart's default (5.3.0's is
+        # Recreate): the two-pod overlap is a decision this app depends on now,
+        # not an inherited default. The header says why it is safe on an RWX claim.
+        strategy: RollingUpdate
+        rollingUpdate:
+          maxSurge: 1 # the second pod starts before the first leaves
+          maxUnavailable: 0 # nothing is unavailable, so no request has nowhere to go
         containers:
           app:
             # `daily@sha256:…`: the Daily channel's CURRENT image, recorded by
@@ -124,6 +139,8 @@ spec:
                   secretKeyRef:
                     name: magpie-secret
                     key: MAGPIE_WEB_KEY
+              - name: MAGPIE_DRAIN # seconds an in-flight stream may finish; the grace period is this + 10s
+                value: "300"
             # MAGPIE_TRUST_PROXY is deliberately UNSET: the edge does not
             # authenticate its clients (Gate Class `native`), so a request
             # arriving with a forwarding header must be judged as one from
@@ -147,8 +164,13 @@ spec:
                     command:
                       - /magpie
                       - healthcheck
-                  periodSeconds: 5
-                  failureThreshold: 3
+                  # SIGTERM makes `GET /` answer 503 at once, so the readiness probe is
+                  # what pulls the pod out of the Service (see the header). It has to
+                  # finish inside the 5s magpie keeps accepting for, or the window is
+                  # spent with the pod still in the endpoints: 2s x 2 = 4s worst case,
+                  # and one flaky probe does not empty a one-replica Service.
+                  periodSeconds: 2
+                  failureThreshold: 2
               startup:
                 enabled: true
                 custom: true
