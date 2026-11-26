@@ -1,8 +1,14 @@
 ---
 # yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/operator.victoriametrics.com/vmrule_v1beta1.json
-# Alert on the H@H node when it has fewer than 2 active connections.
-# If hath goes down entirely, the metric simply disappears — no separate
-# down-alert needed.
+# Two facts about the H@H node, in the two places they are visible:
+#
+#   HathLowConnections — the tracker is sending it less than it should. The client is up and
+#                        reachable but underused.
+#   HathHaltedByPunch  — the client took itself out of rotation because its punch yields no
+#                        mapping (ADR-0045). Not a shortage of traffic: an absence of it.
+#
+# If hath goes down entirely, the metrics simply disappear — no separate down-alert needed,
+# and no absence rule either (an `absent()` would fire on every roll of the pod).
 #
 # vmalert has selectAllByDefault, so it picks this VMRule up automatically.
 # Alertmanager routes to the `email` receiver (hello@example.com) — see
@@ -24,3 +30,25 @@ spec:
           annotations:
             summary: "hath has fewer than 5 active connections"
             description: "hath ({{ $labels.instance }}) has fewer than 5 active connections for 5m — the H@H node may not be serving enough traffic."
+        # THE HALF THE PUNCH ALERTS CANNOT SEE (ADR-0045). `PunchNoHeartbeat` and
+        # `PunchAgentReportsDown` (infrastructure/punch/vmrule.yaml) report the CAUSE — the
+        # punch is down — and they are the right rules to read first. This one reports the
+        # effect the app chose, and it is not redundant: a punch that comes BACK while hath
+        # stays halted fires nothing on the punch side, because from the cluster's view the
+        # punch is `up`. That shape (a rejected `client_start`, typically FAIL_CONNECT_TEST
+        # while the DNAT catches up) is exactly what this rule is for.
+        #
+        # `for: 30m` is the debounce, and it is deliberately loose: a punch outage costs
+        # ~2-3 minutes end to end before hath can see it at all (punchd 15s + controller
+        # ≤15s + kubelet's 60-90s ConfigMap propagation + the client's own 15s tick), and a
+        # router reboot is 1-2 minutes more, both of which heal without a human. A client
+        # left parked for hours still pages, inside ~33 minutes of the punch dying.
+        - alert: HathHaltedByPunch
+          expr: hath_natmap_halted == 1
+          for: 30m
+          labels:
+            severity: warning
+          annotations:
+            summary: "hath has halted itself: its punch yields no mapping — {{ $labels.instance }}"
+            description: >-
+              hath ({{ $labels.instance }}) has been Halted for 30 minutes: its punch file yields no mapping, so it suspended its client with the tracker instead of leaving a dead port registered (ADR-0045). Read the CAUSE from the punch, not from here: `kubectl -n hath get punch hath -o yaml` for `.status.state`, `.status.reason` and `.status.lastSeenAt`, and the rules in infrastructure/punch/vmrule.yaml, which fire per punch. What the client is actually reading is `kubectl -n hath exec deploy/hath -- cat /punch/punch.json`. `hath_natmap_punch_file_present` separates the two shapes: 0 means the file is ABSENT (the punch is down — follow the punch alerts, this one is only the consequence), 1 means a file is there and unusable — `inner_port` not 44388, a protocol other than TCP, empty `ip`, `port` 0, or bad JSON, i.e. compare the Punch CR's `spec.bindPort` with the client's `--port`. The `natmap:` lines in the pod log name which of those it is, and a punch that recovers clears this by itself on the next tick (the client backs off 15s→300s between re-registration attempts).

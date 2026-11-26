@@ -18,7 +18,8 @@
 # natmap port-sync is baked into the fork image (driven by HATH_* env); no sidecar.
 # Since v1.19.0-r2 it reads the PUNCH: `HATH_PUNCH_FILE` names the mounted
 # `<name>-punch` ConfigMap (#352, ADR-0044). The old HTTP endpoint is gone (#353), so the
-# file is the only source.
+# file is the only source — and since r3 a file that yields no mapping HALTS the client
+# instead of leaving a dead port registered (ADR-0045).
 #
 # Ingress: Cilium L4 LoadBalancer on 192.168.9.71 (default-pool .64-.79),
 # announced from cp-0/cp-1 and forwarded cross-node to the pod on cp-2. cp-2
@@ -115,7 +116,16 @@ spec:
           app:
             image:
               repository: ghcr.io/2017fighting/hath-rust
-              # v1.19.0-r2 = v1.19.0 + the two natmap fixes carried over from -r1
+              # v1.19.0-r3 = v1.19.0-r2 + the halt (ADR-0045): the punch file becomes the
+              # ONLY mapping source (the legacy natmap HTTP fallback is deleted), no mapping
+              # suspends the client with the tracker and re-registers it when one returns
+              # (a rejected `client_start` backs off 15s→300s), a document whose `inner_port`
+              # is not 44388 or whose protocol is not TCP is no mapping, the pre-startup sync
+              # exits after 3 minutes instead of wedging behind a bound port with nothing
+              # registered, `still_alive` is skipped while halted, and the tick drops to 15s.
+              # Exports `hath_natmap_halted` / `hath_natmap_punch_file_present` and
+              # `natmap_sync_total{outcome="halted"}` — what HathHaltedByPunch reads.
+              # r2 = v1.19.0 + the two natmap fixes carried over from -r1
               # (settings POST via the router proxy; 200 ≠ applied — the form re-renders
               # on rejection, so the response is verified) + `HATH_PUNCH_FILE`: the punch
               # file is read first and the old HTTP poll is only the fallback (ADR-0044,
@@ -125,7 +135,7 @@ spec:
               # answer to "which H@H nodes is this client talking to" — nothing
               # consumes it any more (spec #206 deleted the consumer), which is
               # exactly why it must not be mistaken for state something owns.
-              tag: v1.19.0-r2@sha256:883e215d5e295673b337c1cf5e138b398326a7ec7fde95b1dfd715be05b72550
+              tag: v1.19.0-r3@sha256:c595e08904fd6d20b9532242149f8b004503d0d78410ad70d7ef79738c02d381
               # IfNotPresent: immutable tags (see header) — Always would add a
               # registry round-trip per restart for no benefit.
               pullPolicy: IfNotPresent

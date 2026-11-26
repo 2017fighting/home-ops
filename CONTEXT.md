@@ -93,7 +93,8 @@ Punch), treating the Public Port as part of the declaration (it is discovered, n
 
 Implementation: `Punch` CR in the app's own dir (`apps/<app>/punch.yaml`) reconciled by
 `punch-controller` (`infrastructure/punch/`), executed by `punchd` on the router, delivered to the app as
-a `<name>-punch` ConfigMap read from a mounted file.
+a `<name>-punch` ConfigMap read from a mounted file — the **Punch File** is the contract, and its
+absence is what a **Halted** app reacts to (ADR-0045).
 
 **Punch Origin**: The LAN-side tuple — `(the router's WAN identity, Bind Port)` — that the router's
 fullcone NAT uses as its mapping key, and therefore the tuple that must not change under a live Punch.
@@ -114,6 +115,19 @@ the only port number that is ever chosen. _Avoid_: "listen port" (the app's own)
 measured 27257 → 38698 and 44388 → 38697 on the same link, allocated independently of the Bind Port.
 _Avoid_: using it in a redirect (no rule ever sees it), calling it the app's listen port, assuming a
 port-preserving carrier (this link is not one).
+
+**Punch File**: The one document a Punch publishes to its app — the `punch.json` key of the mounted
+`<name>-punch` ConfigMap, carrying `{ip, port, inner_port, protocol}`. Its presence is the punch's
+declaration and its absence means the punch is `down`; it is not a heartbeat, so an old file says
+nothing. _Avoid_: reading it as liveness (only absence speaks), calling it an endpoint, treating the
+ConfigMap (what the controller writes) and the file (what the app reads) as the same thing.
+
+**Halted**: An app that a `down` Punch leaves deliberately out of service while it keeps watching for
+one — hath suspends its client with the tracker rather than leave a port registered that nothing
+forwards to, and re-registers when the Punch returns (ADR-0045). Not a crash, not a restart, and not
+an empty state: the process keeps running and keeps reading the Punch File. _Avoid_: "down" (that is
+the Punch's state; the client is its consequence), "stopped"/"crashed", "paused" (the RPC is
+`client_suspend`; the state is **Halted**).
 
 **Port Whitelist**: The router's `proxy_dport` set (tcp 21,22,80,110,143,194,443,465,853,993,995,8080,8443
 + udp 123,443,8443): only those destination ports are ever routed through the proxy core, which is *why* BT peers were

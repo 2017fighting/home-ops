@@ -14,7 +14,9 @@
 # The ConfigMap mount is **required** — unlike qBittorrent's optional one — because
 # hath cannot start without a port to register (its client blocks on the first sync);
 # a missing ConfigMap is therefore a `CreateContainerConfigError`, which is the honest
-# shape of "there is no punch to report".
+# shape of "there is no punch to report". A RUNNING client does not get that gate: it
+# sees the file disappear and halts itself (suspends with the tracker, re-registers when
+# a mapping returns) rather than keep announcing a dead port — ADR-0045.
 #
 # The CRD lives in infrastructure/punch/ and this file is in an app root on purpose:
 # kustomize-controller server-side-dry-runs a Kustomization's whole object list before

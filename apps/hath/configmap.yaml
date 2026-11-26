@@ -6,12 +6,18 @@
 # Non-secret env. Credentials (HATH_KEY, HATH_IPB_PASS_HASH) live in
 # hath-secret.sops.yaml.
 #
-# natmap-sync reads the public NAT mapping from the PUNCH: `HATH_PUNCH_FILE` points at
-# the `<name>-punch` ConfigMap the controller writes (natmap's schema, single key
-# `punch.json`, ADR-0044), read on every tick. The fork's HTTP fallback
-# (`HATH_NATMAP_API_ENDPOINT`/`_INSTANCE`) is NOT set — that endpoint went with the
-# `natmapt` service (#353) — so the file is the only source, and a missing/unparsable
-# one is "no mapping this pass".
+# natmap-sync's only mapping source is the PUNCH: `HATH_PUNCH_FILE` points at the
+# `<name>-punch` ConfigMap the controller writes (natmap's schema, single key `punch.json`,
+# ADR-0044), re-read on every tick (15s, the fork's default — the agent's own cadence).
+# There is no second source: the fork's legacy natmap HTTP fallback
+# (`HATH_NATMAP_API_ENDPOINT`/`_INSTANCE`) was deleted with the punch rework, so a deleted
+# ConfigMap can never resolve to the other hole's port (ADR-0045).
+#
+# NO MAPPING MEANS HALTED, not "keep the old port": a missing, unparsable, non-TCP or
+# wrong-inner_port document makes the client `client_suspend` itself and re-register when a
+# mapping returns (ADR-0045). Nothing here restarts the pod for a port change or a punch
+# outage — the halt is an app state, exported as `hath_natmap_halted` and alerted by
+# `HathHaltedByPunch` in vmrule.yaml.
 #
 # `reloader.stakater.com/match` is what keeps the punch ConfigMap from rolling this
 # pod: the controller rewrites it whenever the carrier reassigns the public port,
@@ -27,8 +33,7 @@ metadata:
 data:
   HATH_ID: "50204"
   HATH_PUNCH_FILE: /punch/punch.json
-  # No `HATH_NATMAP_*` any more (#353): the router's `/natmap/hath.json` went with the
-  # `natmapt` service, so the punch file is the client's only source. A missing file is
-  # "no mapping this pass" — the client retries and keeps the port the tracker already
-  # has, it never invents one.
+  # No `HATH_NATMAP_*` any more (#353): the fork's HTTP source is gone, and the interval
+  # keeps the fork's own default (15s, the punch agent's cadence) rather than a second
+  # copy of the number here.
   HATH_IPB_MEMBER_ID: "5175616"
