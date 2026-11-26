@@ -116,7 +116,15 @@ spec:
           app:
             image:
               repository: ghcr.io/2017fighting/hath-rust
-              # v1.19.0-r3 = v1.19.0-r2 + the halt (ADR-0045): the punch file becomes the
+              # v1.19.0-r4 = v1.19.0-r3 + what the first live drill of the halt found. Two
+              # changes, both from measurement: (1) the halt reads the punch DOCUMENT, so a
+              # `down` punch is `{"ip":"","port":0,…}` (punch v0.2.0) and the file's presence
+              # never carries the signal — a deleted ConfigMap never reaches a mounted volume;
+              # (2) "no mapping" no longer exits at startup, it halts like runtime does,
+              # because a pod restart while the punch is down would otherwise CrashLoop and
+              # the tracker penalises a startup loop (`FAIL_STARTUP_LOOP`). The down document
+              # also logs as a state (`says the punch is down`, info) instead of a defect.
+              # r3 = v1.19.0-r2 + the halt (ADR-0045): the punch file becomes the
               # ONLY mapping source (the legacy natmap HTTP fallback is deleted), no mapping
               # suspends the client with the tracker and re-registers it when one returns
               # (a rejected `client_start` backs off 15s→300s), a document whose `inner_port`
@@ -135,7 +143,7 @@ spec:
               # answer to "which H@H nodes is this client talking to" — nothing
               # consumes it any more (spec #206 deleted the consumer), which is
               # exactly why it must not be mistaken for state something owns.
-              tag: v1.19.0-r3@sha256:c595e08904fd6d20b9532242149f8b004503d0d78410ad70d7ef79738c02d381
+              tag: v1.19.0-r4@sha256:33275b6d82cbf71993f1d0b480c91798536bf5c1a05ad155d8ddd5f624b8419a
               # IfNotPresent: immutable tags (see header) — Always would add a
               # registry round-trip per restart for no benefit.
               pullPolicy: IfNotPresent

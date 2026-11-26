@@ -231,3 +231,35 @@ Everything below was measured on this line, not reasoned from documentation.
    `PUNCH_FALLBACK_MODE`, and hath's `HATH_NATMAP_API_ENDPOINT`/`_INSTANCE`. `prefer` was exactly the
    mode in which a `down` punch's deleted ConfigMap silently became the other hole's port, and with no
    URL left both modes are the same — so the configuration simply stops choosing one.
+
+## Amendment (2026-11-26): `down` writes a document, it does not delete the ConfigMap
+
+The decision above says the controller DELETES `<name>-punch` when a punch is `down`, and that the
+deletion "IS visible" to a running app because the file is re-read every tick. **The second half is
+false, and it was measured rather than reasoned.** kubelet never removes a deleted ConfigMap's files
+from a mounted volume.
+
+On 2026-11-26 this cluster was watched through a deliberate punch outage (`punchd` stopped on the
+router, the natmap children left running so the mapping itself stayed alive). Timeline, all UTC:
+
+| 09:41:16 | `punchd` stopped |
+| 09:42:24 | controller marks the punch `down` ("no status from the punch agent for 80s") and the ConfigMap is gone |
+| 09:44:57 | **2.5 minutes later**, `/punch/punch.json` inside the `hath` pod is byte-identical to the file written at pod start |
+
+The only trace of the deletion was a repeating pod event, `MountVolume.SetUp failed for volume
+"punch" : configmap "hath-punch" not found`. The app could not see absence at all — so an app that
+keyed on it kept announcing a dead port (both consumers did; hath has since grown a halt that reads the
+content, and qBittorrent's sidecar was corrected in the same pass).
+
+So `down` (and `pending`) now **write the same object with a down document** —
+`{"ip":"","port":0,"inner_port":<bindPort>,"protocol":"tcp"}` — which is an UPDATE, and an update is
+projected to the mount in ~60–90s. Consumers read the content of `punch.json` and never test for the
+file. Nothing deletes the object except the CR's own deletion, through the `ownerReference`; the write
+is skipped when the object already carries that document, so a steady state costs no writes.
+
+What this costs, stated because the original text leaned on it: the gate — "a missing ConfigMap is
+`CreateContainerConfigError`, the honest shape of *there is no punch to report*" — is gone. The object
+exists from the controller's first reconcile, so a pod that starts while its punch is down now starts
+and halts instead of never starting. That is why ADR-0045's bounded startup exit was replaced by the
+same halt it applies at runtime: a pod that exits on "no mapping" is a CrashLoop, and the H@H tracker
+treats a startup loop as an offence (`FAIL_STARTUP_LOOP`).

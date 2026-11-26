@@ -29,10 +29,12 @@ Two further gaps surfaced while designing the reaction:
 1. **A `down` punch deletes the ConfigMap, and a running pod keeps its mount.** The file disappears
    from under the client rather than the pod being stopped (ADR-0044). So the app has to be the one
    that reacts.
-2. **The file is a presence signal, not a clock.** It only changes when the controller writes it, so
-   "the file is old" says nothing; "the file is absent" is the only down nobody can fake. Kubelet
-   propagation is the other half: the docs put the delay at the kubelet sync period plus the cache
-   TTL, ~60–90 s, which no amount of application polling removes.
+2. **The file's CONTENT is the only signal, and it arrives on a delay.** Presence is worthless:
+   kubelet never removes a mounted ConfigMap's files, so a deleted object leaves the last payload in
+   the volume and an app cannot see absence at all (measured; ADR-0044's 2026-11-26 amendment). What
+   does arrive is an update — the projected `punch.json` follows the object in ~60–90 s (kubelet sync
+   period + cache TTL), which no amount of application polling removes. So "no mapping" has to be a
+   value the controller *writes*, not a file that stops existing.
 3. **`down` is churny, and a restart is not cheap.** A router reboot is 1–2 minutes of legitimate
    silence (the `PunchNoHeartbeat` rule says so in its own debounce rationale); a carrier
    reassignment heals in a tick or two; a router→cluster silence over the controller's 60 s deadline
@@ -55,11 +57,13 @@ a mapping is back — updating the settings page first if the Public Port change
 `client_start` (typically `FAIL_CONNECT_TEST` while the DNAT has not caught up) keeps the halt and
 backs off 15 s → 300 s, so a punch outage does not become one failed connectivity test per tick.
 
-**No mapping at startup is bounded.** Three minutes, then the process exits. The `<name>-punch` mount
-is required (`apps/hath/helmrelease.yaml`), so the restart is gated by the ConfigMap itself and the
-exit is what makes "cannot register" readable. Tracker and network failures keep the old infinite
-retry: a restart cannot fix them, and CrashLoopBackOff would only delay the retry that was already
-happening.
+**No mapping at startup is the same halt.** A client with nowhere to register suspends and keeps
+polling, exactly as it does at runtime. It does not exit. Exiting was the first design, on the theory
+that the required `<name>-punch` mount would gate the restart — but that gate is only sound while "no
+mapping" means "no ConfigMap", and after the contract change it does not (a `down` punch writes a
+document that says so). The common shape then becomes "punch down, pod restarted", and a process that
+exits there is a CrashLoop — which the H@H tracker punishes (`FAIL_STARTUP_LOOP`: a 15-minute wait).
+A halted client waits for free; the metric and the alert are what make it visible.
 
 **The punch file is the only mapping source.** The natmap HTTP fallback is deleted from the fork —
 flags, code, and its tests. A deleted ConfigMap can then never resolve to another punch's port, and
@@ -117,3 +121,39 @@ for the half the punch alerts cannot see — *the punch came back and hath did n
   kubelet's minute: complexity bought with a fraction of a third of the latency.
 - **Gate readiness on the halt.** The halt is an app state with a metric and an alert; making a
   Cilium L4 LoadBalancer drop its endpoint buys a different failure mode for no new information.
+
+## Amendment (2026-11-26): the drill that falsified the premise, and what replaced it
+
+This ADR was accepted the day before its first live drill falsified a premise it shared with ADR-0044.
+The drill: stop `punchd` on the router, leave the `natmap` children running so the carrier mapping
+survives, and watch the app. Result — a clean negative:
+
+| 09:41:16 | `punchd` stopped |
+| 09:42:24 | controller marks the punch `down` ("no status from the punch agent for 80s"), ConfigMap deleted |
+| 09:44:57 | **2.5 minutes later**, `/punch/punch.json` in the pod is byte-identical to the file projected at pod start |
+
+`hath_natmap_halted` stayed 0 and the client kept serving, because kubelet never removes a deleted
+ConfigMap's files from a mounted volume — the only symptom was `MountVolume.SetUp failed … not found`
+in the pod's events. The halt was inert for exactly the case it existed for. (The mapping in that
+drill was still alive, so the client was not actually serving a dead port; a real punch death would
+have left it doing so indefinitely.)
+
+Three things changed, and they are the current state of this decision:
+
+1. **The down document replaces the deletion** (ADR-0044's 2026-11-26 amendment). `down` and `pending`
+   write `{"ip":"","port":0,…}` into the same key, which is an update and therefore arrives. The halt
+   trigger becomes `parse_punch_mapping` rejecting the document — the rule this ADR already had,
+   finally reachable from a real punch.
+2. **The bounded startup exit is gone** (see the decision above): with a document instead of an
+   absence, "punch down and pod restarted" is ordinary, and an exiting process is a CrashLoop the
+   tracker punishes.
+3. **qBittorrent's consumer was corrected in the same pass.** A down document is not "a punch that
+   cannot be applied": the sidecar now reads it as "the punch says down", stops counting it as a
+   failure, and exports `qbt_punch_up` so an alert can tell "down, expected" from "up, not applied".
+
+What the drill could not test, and still cannot: a Public Port *change*. The carrier handed back the
+same port when the mapping was re-created, so the update path has been exercised only by its unit tests
+and by the state machine's table test.
+
+The lesson is worth more than the feature: "the app re-reads the file every tick, so it will notice the
+file going away" is a plausible sentence that nobody had tried. The punch's own contract said it twice.

@@ -13,11 +13,14 @@
 # (`HATH_NATMAP_API_ENDPOINT`/`_INSTANCE`) was deleted with the punch rework, so a deleted
 # ConfigMap can never resolve to the other hole's port (ADR-0045).
 #
-# NO MAPPING MEANS HALTED, not "keep the old port": a missing, unparsable, non-TCP or
-# wrong-inner_port document makes the client `client_suspend` itself and re-register when a
-# mapping returns (ADR-0045). Nothing here restarts the pod for a port change or a punch
-# outage — the halt is an app state, exported as `hath_natmap_halted` and alerted by
-# `HathHaltedByPunch` in vmrule.yaml.
+# NO MAPPING MEANS HALTED, not "keep the old port": the client `client_suspend`s itself and
+# re-registers when a mapping returns (ADR-0045) — at startup too, so a pod that outlives
+# its punch waits instead of CrashLooping. What counts as "no mapping" is the DOCUMENT's
+# content, never the file's presence: a `down` punch writes `{"ip":"","port":0,…}` into the
+# same key (a deletion never reaches a mounted volume — ADR-0044's 2026-11-26 amendment),
+# and an unparsable, non-TCP or wrong-`inner_port` document is a defect, not a state.
+# Nothing here restarts the pod for a port change or a punch outage — the halt is an app
+# state, exported as `hath_natmap_halted` and alerted by `HathHaltedByPunch` in vmrule.yaml.
 #
 # `reloader.stakater.com/match` is what keeps the punch ConfigMap from rolling this
 # pod: the controller rewrites it whenever the carrier reassigns the public port,

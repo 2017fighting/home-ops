@@ -90,12 +90,17 @@ spec:
           type: RuntimeDefault
       containers:
         - name: controller
-          image: ghcr.io/2017fighting/punch-controller:v0.1.0
+          # v0.2.0 — a punch that is not up SAYS SO in `punch.json` (`{"ip":"","port":0,…}`)
+          # instead of the ConfigMap being deleted; a deletion never reaches a mounted volume,
+          # so the old rule could not tell either consumer that its punch was down (ADR-0044's
+          # 2026-11-26 amendment, measured on this cluster). Also makes the ConfigMap write
+          # idempotent: the resync skips it when the document already matches.
+          image: ghcr.io/2017fighting/punch-controller:v0.2.0
           # IfNotPresent — the repo's usual policy, and here for the usual reason: the tag is
-          # a version, so a node that already has `v0.1.0` has the right bytes and re-pulling
+          # a version, so a node that already has `v0.2.0` has the right bytes and re-pulling
           # buys nothing. The previous `Always` existed only because `:main` could move under
           # a cached layer; a `v*` tag is never re-pushed (punch's ADR-0001 says so in as many
-          # words: a bad release is followed by `v0.1.1`).
+          # words: a bad release is followed by `v0.2.1`).
           ports:
             # Named `http` because two consumers resolve it by NAME: the Service's
             # scrape partner (VMServiceScrape `port: http`) and the container's own

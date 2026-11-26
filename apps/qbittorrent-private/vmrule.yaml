@@ -1,11 +1,13 @@
 ---
 # yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/operator.victoriametrics.com/vmrule_v1beta1.json
-# Two alerts, because the sidecar's single statement — "the port the punch declares is the
-# port qBittorrent announces" — fails in two shapes, and they need opposite premises:
+# ONE alert, because the sidecar has one statement — "the port the punch declares is the
+# port qBittorrent announces" — and one shape in which it can be false by fault:
 #
-#   QbtPunchNotApplied — the file is THERE and the sidecar cannot put it into effect.
-#     `qbt_punch_file_present == 1` says a `Punch` CR has produced a
-#     `qbittorrent-punch` ConfigMap and the mount is showing it; a
+#   QbtPunchNotApplied — the punch SAYS UP and the sidecar cannot put it into effect.
+#     `qbt_punch_up == 1` says `qbittorrent-punch` carries a public tuple this tick (the
+#     file itself is always there, and says `{"ip":"","port":0}` when the punch is down —
+#     a deleted ConfigMap never reaches a mounted volume, ADR-0044's 2026-11-26
+#     amendment); a
 #     `qbt_punch_last_success_timestamp_seconds` that has not advanced in 15 minutes
 #     says the sidecar has failed ~30 consecutive 30s ticks since then. "Confirmed"
 #     means qBittorrent itself agreed: the sidecar reads `announce_port` back on EVERY
@@ -20,26 +22,26 @@
 #     announce loses peer reachability, nothing is exposed (the contrast is
 #     apps/egress-canary's NotDirect, whose critical exists because a proxy leak can
 #     cost the account).
-#   QbtPunchFileGone — the file WAS there and is GONE. `qbt_punch_file_seen == 1` is the
-#     sidecar's latch (set the first time it reads `punch.json`, cleared only by a
-#     container restart), so `present == 0` with `seen == 1` is a transition, not the
-#     normal "no punch declared yet" state. A `down` punch has its ConfigMap DELETED by
-#     design (ADR-0044: "the next start is blocked"), a deleted CR takes it with it, and
-#     either way the sidecar is left holding the last port it confirmed — announcing a
-#     punch that no longer exists, which for qBittorrent means peers still learn a dead
-#     port. It is the ONE surface for that shape: `QbtPunchNotApplied` cannot fire,
-#     because its premise is a visible file.
+# RETIRED (2026-11-26): `QbtPunchFileGone`. Its premise was "a `down` punch has its
+# ConfigMap DELETED, so `qbt_punch_file_present` goes to 0" — and that never happened: a
+# deleted ConfigMap stays in the volume with its last payload, so the file did not go away
+# and the rule could not fire. Worse, the shape it was meant to catch (a punch that is
+# down while the app keeps announcing the last port) is now a state the sidecar can SEE
+# and export: the controller writes `{"ip":"","port":0,…}`, `qbt_punch_up` drops to 0, and
+# the cause is already alerted per punch by infrastructure/punch/vmrule.yaml. A rule here
+# would be a second name for one incident — the mistake vmrule-cloudflared-tunnel.yaml
+# records at length — so the rule is gone rather than reworded. The sidecar still keeps
+# announcing the last confirmed port and still says nothing: for qBittorrent that is
+# deliberate, because re-announcing is the expensive part and no other port exists.
 #
 # WHY `> 0` IS ABSENT FROM THE TIMESTAMP GUARD — on purpose. The egress-canary pattern
 # (`... and last_success > 0`) silences a series that has never succeeded, and here that
 # would be the harmful half: a sidecar that has NEVER applied a port (fresh pod whose
 # every tick fails) would stay quiet forever. Absence of a first success is a failure
-# here, not a warm-up, because the alert already requires a punch to exist before it can
-# fire at all — `file_present == 1` is the guard, so a cluster with no punch (today:
-# the controller is #354) is silent by construction, and `for: 5m` covers the seconds
-# between the file appearing and the first tick reading it. `QbtPunchFileGone` needs no
-# such clause either: `file_seen` IS its warm-up guard, and it is per process, so a fresh
-# container is silent until it has read a file.
+# here, not a warm-up, because the alert already requires a punch that SAYS UP before it
+# can fire at all — `qbt_punch_up == 1` is the guard, so a cluster with no punch yet, or a
+# punch that is down, is silent by construction, and `for: 5m` covers the seconds between
+# the document appearing and the first tick reading it.
 #
 # WHAT THESE RULES DO NOT COVER, stated so nobody assumes they do:
 #   * THE SCRAPE ITSELF — and this is the largest blind spot, because it silences BOTH
@@ -88,27 +90,13 @@ spec:
           # A wrong ConfigMap KEY is NOT this alert: `/punch` is then empty, so
           # `file_present` is 0 and this expression is false. That gap is named in
           # infrastructure/punch/00-crds.yaml and its surface is the sidecar's WARN.
-          expr: (qbt_punch_file_present == 1) and (time() - qbt_punch_last_success_timestamp_seconds > 900)
+          # `qbt_punch_up` is the guard the `file_present` check used to be: "down" is a
+          # document now, so a present file says nothing on its own.
+          expr: (qbt_punch_up == 1) and (time() - qbt_punch_last_success_timestamp_seconds > 900)
           for: 5m
           labels:
             severity: warning
           annotations:
             summary: "qbittorrent-private: a punch is declared, but the sidecar has not applied it for 15m"
             description: >-
-              The announce sidecar is serving a punch file (`qbt_punch_file_present` is 1, so a `Punch` CR exists and its `qbittorrent-punch` ConfigMap is mounted) but has not confirmed a port in effect for over 15 minutes, and `qbt_punch_failures_total` is climbing: qBittorrent's `announce_port` is whatever the last successful apply left there, or nothing at all (`qbt_punch_applied_port` 0 — the app is announcing on the fixed listen port 6881 with no public port). The punch itself is fine on the router side; the break is between the file and the app. Read `kubectl -n qbittorrent-private logs deploy/qbittorrent -c announce --tail=40`: `cannot read /punch/punch.json` or `is not a punch document` means the Controller wrote something malformed (compare `kubectl -n qbittorrent-private get cm qbittorrent-punch -o jsonpath='{.data.punch\.json}'` with the natmap schema `{ip, port, inner_port, protocol}`); `HTTP error ... from WebUI setPreferences` / `... reannounce` means qBittorrent refused the call; `still reads N after 20s` means the deferred configure never landed, and the sidecar is right not to re-announce a port the app is not using; `qBittorrent reports announce_port=N, the punch wants M` repeating every tick means the app keeps dropping the setting (a `qbittorrent-nox` restart loop inside the pod). `kubectl get pod -n qbittorrent-private` first, though: if the pod is young, this is qBittorrent's own startup (the 90m startup-probe budget is for a recheck of ~6900 torrents) and the alert clears on the first successful tick. Fixing it never requires restarting qbt — a `kubectl rollout restart` costs that recheck.
-        - alert: QbtPunchFileGone
-          # 10m = 20 ticks, with no time() in the expression: a deletion is permanent,
-          # so the debounce is the whole threshold. Ten minutes is long enough to step
-          # over a ConfigMap swap or a kubelet symlink refresh (both atomic, but a
-          # scrape can land between two) and far below the hour a stale peer port takes
-          # to matter. It is a transition alert, not a state one — after `for: 10m` it
-          # keeps firing until the file comes back or the sidecar restarts, which is
-          # right: nothing in the pod will fix it.
-          expr: (qbt_punch_file_seen == 1) and (qbt_punch_file_present == 0)
-          for: 10m
-          labels:
-            severity: warning
-          annotations:
-            summary: "qbittorrent-private: the punch file has disappeared — the sidecar is announcing a punch that is no longer declared"
-            description: >-
-              The announce sidecar read `/punch/punch.json` at least once in this container (`qbt_punch_file_seen` is 1) and the file is gone now (`qbt_punch_file_present` is 0). Two shapes, and the CR tells them apart: `kubectl -n qbittorrent-private get punch qbittorrent -o yaml` — `state: down` means the controller DELETED the ConfigMap deliberately (its `.status.reason` says why: `noHeartbeat`, `agentDown`, `bindPortConflict`), and `NotFound` means the CR itself is gone (an app manifest that dropped it, or a bad edit). Either way qBittorrent keeps announcing the last port the sidecar confirmed (`qbt_punch_applied_port`), and that port is dead or now belongs to nothing: the app looks healthy, peers learn a stale endpoint, and NO other alert covers this — `QbtPunchNotApplied` needs a visible file, so it cannot fire. What the sidecar does next is nothing (since #353): the legacy natmapt endpoint is gone, so there is no fallback to announce the OTHER punch's port from — the last applied port simply stays, and this alert is the only signal. To clear it, fix the punch (`kubectl -n qbittorrent-private get punch qbittorrent -o yaml`, then the router: `logread | grep -i punchd`) — never restart qBittorrent, which costs a recheck of ~6900 torrents.
+              The announce sidecar is serving a punch that says it is UP (`qbt_punch_up` is 1, so `qbittorrent-punch` carries a public tuple) but has not confirmed a port in effect for over 15 minutes, and `qbt_punch_failures_total` is climbing: qBittorrent's `announce_port` is whatever the last successful apply left there, or nothing at all (`qbt_punch_applied_port` 0 — the app is announcing on the fixed listen port 6881 with no public port). The punch itself is fine on the router side; the break is between the file and the app. Read `kubectl -n qbittorrent-private logs deploy/qbittorrent -c announce --tail=40`: `cannot read /punch/punch.json` or `is not a punch document` means the Controller wrote something malformed (compare `kubectl -n qbittorrent-private get cm qbittorrent-punch -o jsonpath='{.data.punch\.json}'` with the natmap schema `{ip, port, inner_port, protocol}`); `HTTP error ... from WebUI setPreferences` / `... reannounce` means qBittorrent refused the call; `still reads N after 20s` means the deferred configure never landed, and the sidecar is right not to re-announce a port the app is not using; `qBittorrent reports announce_port=N, the punch wants M` repeating every tick means the app keeps dropping the setting (a `qbittorrent-nox` restart loop inside the pod). `kubectl get pod -n qbittorrent-private` first, though: if the pod is young, this is qBittorrent's own startup (the 90m startup-probe budget is for a recheck of ~6900 torrents) and the alert clears on the first successful tick. Fixing it never requires restarting qbt — a `kubectl rollout restart` costs that recheck.

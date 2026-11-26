@@ -10,13 +10,16 @@
 # Egress VIP `.71` (ADR-0025).
 #
 # What reads this: punch-controller writes `<name>-punch` (here `hath-punch`) beside
-# it with natmap's schema, and the client reads that file through `HATH_PUNCH_FILE`.
-# The ConfigMap mount is **required** — unlike qBittorrent's optional one — because
-# hath cannot start without a port to register (its client blocks on the first sync);
-# a missing ConfigMap is therefore a `CreateContainerConfigError`, which is the honest
-# shape of "there is no punch to report". A RUNNING client does not get that gate: it
-# sees the file disappear and halts itself (suspends with the tracker, re-registers when
-# a mapping returns) rather than keep announcing a dead port — ADR-0045.
+# it with natmap's schema, and the client reads that file through `HATH_PUNCH_FILE`, on
+# every tick, reading its CONTENT.
+#
+# The mount is **required**, and that is now only about the first reconcile: since punch
+# v0.2.0 the object always exists once the controller has seen this CR — `down` and
+# `pending` write `{"ip":"","port":0,…}` rather than deleting it, because a deletion never
+# reaches a mounted volume (ADR-0044's 2026-11-26 amendment). So "no punch" is a document
+# the client reads, not a mount that blocks it: a client that starts while its punch is
+# down halts itself (suspends with the tracker, re-registers when a mapping returns)
+# instead of CrashLooping — ADR-0045 and its 2026-11-26 amendment.
 #
 # The CRD lives in infrastructure/punch/ and this file is in an app root on purpose:
 # kustomize-controller server-side-dry-runs a Kustomization's whole object list before

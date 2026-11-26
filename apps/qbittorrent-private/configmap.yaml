@@ -162,19 +162,24 @@ data:
     optional because the controller lands in #354, and today the pod must start and
     work exactly as it did. Read once per INTERVAL_SECONDS:
 
-      * file present -> its `port` is the ONLY source. A file that is present but
-                        unreadable is a failure to report, never a reason to consult
-                        the HTTP endpoint: the file is the contract.
-      * file absent  -> NOTHING is applied: the last announced port stays, nothing is
-                        fetched, and the state is exported so QbtPunchFileGone sees it
-                        after 10m. This used to be a mode (`PUNCH_FALLBACK_MODE=prefer`
-                        fell back to the router's `natmapt` JSON); since #353 retired
-                        that endpoint the fallback has nowhere to go — `NATMAP_URL` is
-                        unset — and falling back would have been a BUG anyway: a `down`
-                        punch DELETES the ConfigMap (ADR-0044), so the legacy endpoint
-                        would hand back the OTHER punch's port and announce it to every
-                        tracker. The script still implements both modes as a tested
-                        path; no configuration selects one, so the default applies.
+      * file present, `port` > 0 -> its `port` is the ONLY source. A file that is
+                        present but unreadable is a failure to report, never a reason to
+                        consult the HTTP endpoint: the file is the contract.
+      * file present, `port` == 0 -> the punch SAYS DOWN: NOTHING is applied, nothing is
+                        counted as a failure, and `qbt_punch_up` is exported as 0 so an
+                        alert can tell "down, expected" from "up, not applied". The
+                        object is never deleted, so this document — not a missing file —
+                        is how the punch speaks (ADR-0044's 2026-11-26 amendment: a
+                        deletion never reaches a mounted volume).
+      * file absent  -> same as down for the app's purposes (nothing applied, nothing
+                        fetched, `NATMAP_URL` is unset), and the sidecar says what `/punch`
+                        holds. This used to be a mode (`PUNCH_FALLBACK_MODE=prefer` fell
+                        back to the router's `natmapt` JSON); since #353 retired that
+                        endpoint the fallback has nowhere to go, and falling back would
+                        have been a BUG anyway: the legacy endpoint would hand back the
+                        OTHER punch's port and announce it to every tracker. The script
+                        still implements both modes as a tested path; no configuration
+                        selects one, so the default applies.
 
     The mode is logged at startup; an unknown value is reported and treated as `prefer`,
     because a typo in `sidecar-env` must not silently stop the sync.
@@ -256,6 +261,7 @@ data:
     METRICS = {
         "qbt_punch_file_present": 0.0,
         "qbt_punch_file_seen": 0.0,
+        "qbt_punch_up": 0.0,
         "qbt_punch_last_success_timestamp_seconds": 0.0,
         "qbt_punch_applied_port": 0.0,
         "qbt_punch_failures_total": 0.0,
@@ -263,13 +269,15 @@ data:
     METRIC_TYPES = {
         "qbt_punch_file_present": "gauge",
         "qbt_punch_file_seen": "gauge",
+        "qbt_punch_up": "gauge",
         "qbt_punch_last_success_timestamp_seconds": "gauge",
         "qbt_punch_applied_port": "gauge",
         "qbt_punch_failures_total": "counter",
     }
     METRIC_HELP = {
         "qbt_punch_file_present": "1 while the mounted punch ConfigMap file exists (a punch is declared for this app)",
-        "qbt_punch_file_seen": "1 once the punch file has been read in this process; a latch, so present=0 with seen=1 is the file going away",
+        "qbt_punch_file_seen": "1 once the punch file has been read in this process; a latch, so present=0 with seen=1 means the file stopped being readable",
+        "qbt_punch_up": "1 while the punch document carries a public tuple for this app (0: the punch says down, or there is no document)",
         "qbt_punch_last_success_timestamp_seconds": "unix time of the last tick whose punch port was confirmed to be in effect",
         "qbt_punch_applied_port": "the announce_port qBittorrent is confirmed to be announcing; 0 before the first apply",
         "qbt_punch_failures_total": "ticks that failed to read a port or to apply it, since this container started",
@@ -291,13 +299,23 @@ data:
     def read_punch_file():
         """(port, document) from the mounted ConfigMap, or None while the file is absent.
 
-        Absence and failure are different answers: absence is a normal state and selects
-        the fallback (or, with the latch down, nothing), while a file that exists and does
-        not parse is a punch that cannot be applied — the failure `QbtPunchNotApplied`
-        names. `qbt_punch_file_present` and the `qbt_punch_file_seen` latch are set here,
-        at the one place that knows whether the file is there.
+        Three answers, not two: a port to apply, NOTHING to apply (`port` 0 — the punch
+        document saying down), and a failure to report. Absence is the normal "no punch
+        declared" state and selects the fallback (or, with the latch down, nothing), while
+        a document that exists and does not parse is a punch that cannot be applied — the
+        failure `QbtPunchNotApplied` names.
+
+        THE DOWN DOCUMENT IS NOT A FAILURE. A `down` punch writes
+        `{"ip":"","port":0,...}` into the same key; the object is never deleted, because a
+        deletion does not reach a mounted volume (ADR-0044's 2026-11-26 amendment). So
+        `port == 0` is a state to read, and the sidecar applies nothing and counts nothing
+        — it exported `qbt_punch_up` 0 and the punch's own rules report the cause.
+
+        `qbt_punch_file_present`, `qbt_punch_up` and the `qbt_punch_file_seen` latch are
+        set here, at the one place that knows what the file says.
         """
         global _file_seen
+        METRICS["qbt_punch_up"] = 0.0  # until this tick proves otherwise
         try:
             with open(PUNCH_FILE, encoding="utf-8") as f:
                 raw = f.read()
@@ -319,8 +337,12 @@ data:
         if not isinstance(doc, dict) or "port" not in doc:
             raise ValueError(f"{PUNCH_FILE} is not a punch document (no 'port'): {raw[:100]!r}")
         port = int(doc["port"])
+        if port == 0:
+            # The punch saying "down". Apply nothing, count nothing, report it as a state.
+            return 0, doc
         if not 1 <= port <= 65535:
             raise ValueError(f"{PUNCH_FILE} carries an out-of-range port: {doc!r}")
+        METRICS["qbt_punch_up"] = 1.0
         return port, doc
 
 
@@ -378,6 +400,11 @@ data:
         if punch is not None:
             _absent_shape = None
             port, doc = punch
+            if port == 0:
+                return None, (
+                    f"file {PUNCH_FILE} says the punch is down (port 0) — "
+                    "keeping the last announced port"
+                )
             return port, (
                 f"file {PUNCH_FILE} "
                 f"({doc.get('ip')}:{doc.get('inner_port')}/{doc.get('protocol')})"
