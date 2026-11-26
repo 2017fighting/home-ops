@@ -114,10 +114,11 @@ spec:
           app:
             image:
               repository: ghcr.io/2017fighting/hath-rust
-              # v1.19.0-r1 = v1.19.0 + the two natmap fixes carried over from
-              # -r1 (settings POST via the router proxy; 200 ≠ applied — the form
-              # re-renders on rejection, so the response is verified) + the RPC
-              # address list mirrored to /hath/data/rpc_servers. The list lives
+              # v1.19.0-r2 = v1.19.0 + the two natmap fixes carried over from -r1
+              # (settings POST via the router proxy; 200 ≠ applied — the form re-renders
+              # on rejection, so the response is verified) + `HATH_PUNCH_FILE`: the punch
+              # file is read first and the old HTTP poll is only the fallback (ADR-0044,
+              # #352) + the RPC address list mirrored to /hath/data/rpc_servers. The list lives
               # only in memory and the only other trace is a debug line inside a
               # ~3h log rotation window, so the file stays as the one durable
               # answer to "which H@H nodes is this client talking to" — nothing

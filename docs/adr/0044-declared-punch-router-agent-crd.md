@@ -145,7 +145,8 @@ Everything below was measured on this line, not reasoned from documentation.
 ## Consequences
 
 - **One new repository, two binaries.** A single Go module holds the CRD types and both entry points:
-  `punchd` (router; static binary dropped into the router image by `immortalwrt-image`'s `files/`) and
+  `punchd` (router; the `net/punchd` package in `openwrt-feeds`, compiled into the firmware by the
+  pin that `immortalwrt-image`'s `feeds.extra` holds) and
   `punch-controller` (cluster; image by ghcr, deployed from this repo). This repo still writes no
   application code — it vendors the CRD and deploys the controller. One PRE-EXISTING exception,
   named so the claim stays honest rather than absolute: qBittorrent's announce sidecar
