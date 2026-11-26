@@ -97,6 +97,19 @@ KEEP: dict[str, str] = {
         "javdb-rss's state, retained by ADR-0031's retirement (recovery point; "
         "backing dataset nova/k8s/pvc-03fd36c6-9881-430e-b005-e09049018baa)"
     ),
+    # ADR-0046 moved magpie's /config from a chart-managed ReadWriteOnce claim
+    # (`magpie`, deleted on the upgrade) to the hand-written RWX one, because the rolling
+    # update needs two pods on the volume (#384). This PV is the pre-migration copy: every
+    # provider key and subscription sign-in, the only other copy that exists. It is the
+    # rollback point until that rollout has run once and the sign-ins are seen intact;
+    # after that, delete the TrueNAS dataset named by volumeHandle
+    # nova/k8s/pvc-6a66a110-35dc-4d2a-a295-c9e9de219e92, then remove this entry — in that
+    # order, or the audit re-reports the PV as an orphan and someone has to re-derive it.
+    "pvc-6a66a110-35dc-4d2a-a295-c9e9de219e92": (
+        "magpie's /config before ADR-0046's RWX migration (rollback point until "
+        "the rolling update has run; backing dataset "
+        "nova/k8s/pvc-6a66a110-35dc-4d2a-a295-c9e9de219e92)"
+    ),
 }
 
 # Extra context for a finding, so a reader does not have to go back to the cluster for

@@ -90,6 +90,13 @@ bad copy shows up as a fresh-looking app rather than as a rollout in progress), 
 (rolling update, drain pair, header rewritten). The old PV is deleted only after the first rolling
 upgrade succeeds and providers/sign-ins are seen intact — until then it is the rollback.
 
+**Ran 2026-11-26.** The chart names its own claim `magpie`, so the old claim and the new
+`magpie-config` coexisted and none of the `claimRef` surgery above was needed: one pod mounted both,
+`tar` carried 639 files / 111,077,279 bytes, and sorted `sha256sum` manifests of the two trees matched
+line for line. Helm pruned the old claim on resume and its PV went `Released` — kept, per `KEEP` in
+`scripts/pv-audit.py`, until the rolling update has run once. The app came back with all four
+providers listed and `magpie healthcheck` exiting 0; the window was about four minutes.
+
 **D6 — #217 is untouched.** No affinity is written: an RWX claim makes the two-pod overlap schedulable
 anywhere, which is the whole point of D1. The one branch that would need a hand-rolled `podAffinity`
 is the iSCSI fallback below, and that branch is **not taken** (D4 passed; it is recorded only as the
