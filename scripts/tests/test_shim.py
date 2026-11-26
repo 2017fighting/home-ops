@@ -1,0 +1,203 @@
+#!/usr/bin/env python3
+# /// script
+# requires-python = ">=3.11"
+# dependencies = []
+# ///
+"""Contract tests for the terraform shim — the one file that decides which credential terraform sees (#363).
+
+THE SEAM. `scripts/bin/terraform` is a `#!/usr/bin/env bash` wrapper: it decrypts the R2 state
+credential, maps the pair to `AWS_*`, and `exec`s the real binary. So the whole contract lives at
+ONE boundary — the process it launches — and the shim's five answers can be asserted offline by
+putting a `sops` stub and a `terraform` stub on PATH (sops-stub.py, terraform-stub.py beside this
+file). Nothing here needs a cluster, an age key, or a provider download, which is why the suite
+can ride scripts/validate.sh.
+
+THE FIVE ANSWERS, each naming its own cause (a caller has to tell them apart):
+
+  1. the credential file is missing          -> exit 1, the path named
+  2. the file cannot be decrypted            -> exit 1, "cannot decrypt"
+  3. it decrypts, but to an empty value      -> exit 1, "decrypted empty"
+  4. another checkout's copy of THIS SHIM sits earlier on PATH
+                                             -> it is SKIPPED, not exec'd; the answer above wins
+  5. there is no real terraform on PATH      -> exit 1, "no real terraform on PATH"
+
+WHY CASE 4 EXISTS, in its own words. The shim searches PATH for "the real terraform" and used to
+skip only its OWN DIRECTORY. With a second checkout's `scripts/bin` earlier on PATH — a worktree,
+or any shell that inherited a PATH — it exec'd that copy, which then read *that* checkout's
+credential file and named *that* checkout in its error. Reproduced 2026-11-26 against a clone: the
+message pointed at the wrong repository. So the fixture below gives checkout A a credential and
+checkout B none, runs B's shim, and requires that B REFUSES: under the old logic A's shim answers
+instead and the run succeeds, which is exactly the bug.
+
+WHAT IS DELIBERATELY NOT HERE: that sops really decrypts, that terraform really runs, and whether
+the decrypted pair is accepted by R2. This file judges the shim's decisions, not its dependencies'
+correctness — a stubbed seam is the only way to assert an error path without inventing an age key
+that cannot decrypt.
+
+Usage: uv run --script scripts/tests/test_shim.py   (also a stage of scripts/validate.sh)
+"""
+
+import json
+import os
+import pathlib
+import shutil
+import stat
+import subprocess
+import tempfile
+import unittest
+
+HERE = pathlib.Path(__file__).resolve().parent
+SCRIPTS = HERE.parent
+SHIM = SCRIPTS / "bin" / "terraform"
+SOPS_STUB = HERE / "sops-stub.py"
+TERRAFORM_STUB = HERE / "terraform-stub.py"
+
+# A PATH with no terraform on it at all, so "the real binary" is only ever the stub this case
+# chose. The system directories stay because the shim itself uses `cmp` and `dirname`.
+SYSTEM_PATH = "/usr/bin:/bin"
+
+
+class ShimContract(unittest.TestCase):
+    """Two throwaway checkouts of this repo (A and B) plus a stub directory, per case."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = pathlib.Path(self.tmp.name)
+        self.stubs = self.install_stub(SOPS_STUB, "sops", self.root / "stubs")
+        self.install_stub(TERRAFORM_STUB, "terraform", self.stubs)
+        self.sops_log = self.root / "sops.log"
+        self.tf_log = self.root / "terraform.log"
+        self.repo_a = self.checkout("repo-a")
+        self.repo_b = self.checkout("repo-b")
+
+    # -- the tree ---------------------------------------------------------
+
+    def install_stub(self, source, name, directory):
+        """Copy a stub onto a directory that will be a PATH entry, and return that directory."""
+        directory.mkdir(parents=True, exist_ok=True)
+        dest = directory / name
+        shutil.copyfile(source, dest)
+        dest.chmod(dest.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+        return directory
+
+    def checkout(self, name):
+        """A directory shaped like this repo: scripts/bin/terraform and an empty terraform/."""
+        repo = self.root / name
+        (repo / "scripts" / "bin").mkdir(parents=True)
+        shutil.copyfile(SHIM, repo / "scripts" / "bin" / "terraform")
+        (repo / "scripts" / "bin" / "terraform").chmod(0o755)
+        (repo / "terraform").mkdir()
+        return repo
+
+    # A decrypted sops document is a flat `KEY: value` mapping, and the stub reads it — so the
+    # default fixture is a valid pair, and a case that wants different values says so.
+    DEFAULT_DOCUMENT = "TF_BACKEND_ACCESS_KEY_ID: AK-DEFAULT\nTF_BACKEND_SECRET_ACCESS_KEY: SK-DEFAULT\n"
+
+    def credential(self, repo, body=None):
+        body = self.DEFAULT_DOCUMENT if body is None else body
+        path = repo / "terraform" / "r2-credentials.sops.yaml"
+        path.write_text(body, encoding="utf-8")
+        return path
+
+    # -- running it -------------------------------------------------------
+
+    def run_shim(self, repo, path=None, sops_values=None, sops_fail=None):
+        """Run `<repo>/scripts/bin/terraform version` with a controlled PATH and stubs."""
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("STUB_", "AWS_"))}
+        env["PATH"] = path or f"{self.stubs}:{SYSTEM_PATH}"
+        env["STUB_SOPS_LOG"] = str(self.sops_log)
+        env["STUB_TF_LOG"] = str(self.tf_log)
+        if sops_values is not None:
+            env["STUB_SOPS_VALUES"] = json.dumps(sops_values)
+        if sops_fail is not None:
+            env["STUB_SOPS_FAIL"] = sops_fail
+        return subprocess.run(
+            [str(repo / "scripts" / "bin" / "terraform"), "version"],
+            capture_output=True,
+            text=True,
+            env=env,
+            check=False,
+        )
+
+    def logged(self, log):
+        if not pathlib.Path(log).exists():
+            return []
+        return [json.loads(line) for line in pathlib.Path(log).read_text(encoding="utf-8").splitlines() if line]
+
+    def sops_calls(self):
+        return self.logged(self.sops_log)
+
+    def terraform_calls(self):
+        return self.logged(self.tf_log)
+
+    def assert_refused(self, result, needle):
+        self.assertEqual(result.returncode, 1, f"expected refusal, got {result.returncode}: {result.stderr}")
+        self.assertIn(needle, result.stderr)
+        self.assertEqual(self.terraform_calls(), [], "terraform must not run when the credential is refused")
+
+    # -- the five answers -------------------------------------------------
+
+    def test_a_missing_credential_file_refuses_and_names_the_path(self):
+        result = self.run_shim(self.repo_b)
+        self.assert_refused(result, "is missing")
+        self.assertIn(str(self.repo_b / "terraform" / "r2-credentials.sops.yaml"), result.stderr)
+        self.assertEqual(self.sops_calls(), [], "nothing to decrypt, so sops must not be asked")
+
+    def test_an_undecryptable_file_refuses(self):
+        self.credential(self.repo_b)
+        result = self.run_shim(self.repo_b, sops_fail="all")
+        self.assert_refused(result, "cannot decrypt")
+        self.assertIn("age key", result.stderr, "the message must say what to check")
+
+    def test_a_value_that_decrypts_empty_refuses(self):
+        self.credential(self.repo_b)
+        result = self.run_shim(self.repo_b, sops_values={"TF_BACKEND_ACCESS_KEY_ID": ""})
+        self.assert_refused(result, "decrypted empty")
+
+    def test_another_checkout_s_shim_earlier_on_path_is_skipped_not_exec_d(self):
+        """The bug this suite exists for: A's copy must never answer for B's run.
+
+        Both checkouts hold a credential, with DIFFERENT values, and A's bin is earlier on PATH
+        than the stub. Under the directory-only lookup this shim used to have, B's shim exec'd
+        A's copy: A read A's file, exported A's pair, and answered. So the assertion is not "it
+        refused" but "the values that reached terraform are B's, and sops was asked about B's
+        file only" — which is what the run was actually for.
+        """
+        self.credential(self.repo_a, "TF_BACKEND_ACCESS_KEY_ID: AK-FROM-A\nTF_BACKEND_SECRET_ACCESS_KEY: SK-FROM-A\n")
+        creds_b = self.credential(
+            self.repo_b, "TF_BACKEND_ACCESS_KEY_ID: AK-FROM-B\nTF_BACKEND_SECRET_ACCESS_KEY: SK-FROM-B\n"
+        )
+        path = f"{self.repo_a / 'scripts' / 'bin'}:{self.stubs}:{SYSTEM_PATH}"
+        result = self.run_shim(self.repo_b, path=path)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        (call,) = self.terraform_calls()
+        self.assertEqual(call["env"]["AWS_ACCESS_KEY_ID"], "AK-FROM-B", "A's shim answered for B's run")
+        self.assertEqual(call["env"]["AWS_SECRET_ACCESS_KEY"], "SK-FROM-B", "A's shim answered for B's run")
+        self.assertEqual([c["file"] for c in self.sops_calls()], [str(creds_b), str(creds_b)], "A's file was read")
+
+    def test_no_real_terraform_on_path_refuses(self):
+        self.credential(self.repo_b)
+        sops_only = self.install_stub(SOPS_STUB, "sops", self.root / "sops-only")
+        result = self.run_shim(self.repo_b, path=f"{sops_only}:{SYSTEM_PATH}")
+        self.assert_refused(result, "no real terraform on PATH")
+
+    # -- and the thing all five protect -----------------------------------
+
+    def test_the_pair_is_mapped_into_terraforms_environment(self):
+        """The happy path: the credential reaches the real binary as AWS_*, and nothing else does."""
+        creds = self.credential(
+            self.repo_b,
+            "TF_BACKEND_ACCESS_KEY_ID: AK-FROM-THE-FILE\nTF_BACKEND_SECRET_ACCESS_KEY: SK-FROM-THE-FILE\n",
+        )
+        result = self.run_shim(self.repo_b)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        (call,) = self.terraform_calls()
+        self.assertEqual(call["argv"], ["version"])
+        self.assertEqual(call["env"]["AWS_ACCESS_KEY_ID"], "AK-FROM-THE-FILE")
+        self.assertEqual(call["env"]["AWS_SECRET_ACCESS_KEY"], "SK-FROM-THE-FILE")
+        self.assertEqual([c["file"] for c in self.sops_calls()], [str(creds), str(creds)])
+
+
+if __name__ == "__main__":
+    unittest.main()

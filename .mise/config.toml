@@ -88,6 +88,7 @@ depends = [
   "validate:test-lint",
   "validate:lint",
   "validate:shellcheck",
+  "validate:test-shim",
   "validate:test-audits",
   "validate:test-watchdog",
   "validate:test-render-namespace",
@@ -147,6 +148,15 @@ echo ":: shellcheck $# script(s)"
 exec shellcheck "$@"
 ' _ "$@"
 '''
+
+[tasks."validate:test-shim"]
+# The terraform shim's contract (scripts/tests/test_shim.py, #363): the one file that decides
+# which credential terraform sees. Offline by construction — `sops` and the real `terraform` are
+# both stubs on PATH (scripts/tests/*-stub.py), so nothing here needs an age key, a provider
+# download or a cluster. Five answers, each named: credential file missing, undecryptable,
+# decrypted empty, another checkout's copy of the shim on PATH, no real terraform.
+description = "Contract tests for the terraform shim (offline)"
+run = "uv run --quiet --script scripts/tests/test_shim.py"
 
 [tasks."validate:test-audits"]
 # The cluster-side audits' CLI contracts (exit codes, the single OK line, what a finding
