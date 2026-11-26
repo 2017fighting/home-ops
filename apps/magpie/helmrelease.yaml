@@ -27,21 +27,23 @@
 # `pg-bifrost` apparatus goes away with bifrost.
 #
 # `/config` IS THE APP. It holds the only copy of every provider key and
-# subscription sign-in, so the PVC is `truenas-nfs-retain` and losing it means
-# re-doing the deployment. `fsGroup: 65532` matches the image's nonroot user
-# (upstream: a bind mount has to be writable by uid 65532; in k8s `fsGroup` is
-# how that is said); `OnRootMismatch` keeps the kubelet from recursively
-# chowning the NFS volume on every start.
+# subscription sign-in, so it is a hand-written `ReadWriteMany` claim of its own
+# (`config-pvc.yaml`, ADR-0046) and losing it means re-doing the deployment.
+# `fsGroup: 65532` matches the image's nonroot user (upstream: a bind mount has
+# to be writable by uid 65532; in k8s `fsGroup` is how that is said);
+# `OnRootMismatch` keeps the kubelet from recursively chowning the NFS volume on
+# every start.
 #
-# `strategy: Recreate` ON PURPOSE, against upstream's advice. Upstream's
-# zero-drop rolling update needs an RWO volume plus a `podAffinity` pinning the
-# new pod to the old pod's node (so both mount the one volume) — and this repo
-# rejects hand-rolled `defaultPodOptions.affinity` (scheduling is resource
-# limits alone, #217). With one replica and an RWO volume the honest shape is
-# the combination every other stateful app here uses: the old pod leaves first.
-# The drain is what keeps that from being data loss or a cut stream:
-# `terminationGracePeriodSeconds: 30` = MAGPIE_DRAIN's 20s in-cluster default +
-# 10s to save state. Raise both together if a long agent turn ever needs it.
+# `strategy: Recreate` FOR NOW, and the RWX claim is what lifts it. Upstream's
+# zero-drop rollout needs an RWO volume plus a `podAffinity` pinning the new pod
+# to the old pod's node — and this repo rejects hand-rolled
+# `defaultPodOptions.affinity` (scheduling is resource limits alone, #217). That
+# held only for an RWO volume: on the RWX claim above, upstream leaves the
+# affinity out, so the rollout is expressible and ADR-0046 adopts it. The flip
+# is its own change (ADR-0046 D5, #384), after the /config copy is verified — a
+# bad copy then shows up as an app with no providers, not as a rollout in
+# progress. `terminationGracePeriodSeconds: 30` is still MAGPIE_DRAIN's 20s
+# in-cluster default + 10s to save state; the drain pair grows with the strategy.
 #
 # NO LIVENESS PROBE, ON PURPOSE. SIGTERM makes `GET /` answer 503 at once so the
 # readiness probe pulls the pod out of the Service before the drain — a liveness
@@ -167,8 +169,6 @@ spec:
     persistence:
       config:
         type: persistentVolumeClaim
-        accessMode: ReadWriteOnce
-        storageClass: truenas-nfs-retain
-        size: 20Gi
+        existingClaim: magpie-config # apps/magpie/config-pvc.yaml — RWX, ADR-0046
         globalMounts:
           - path: /config
