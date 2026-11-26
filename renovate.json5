@@ -220,6 +220,26 @@
       matchStrings: ["\\n\\s*image:\\s*\\S*/sig-storage/snapshot-controller:(?<currentValue>v[0-9][^\"'\\s]*)"],
       depNameTemplate: "registry.k8s.io/sig-storage/snapshot-controller",
       datasourceTemplate: "docker"
+    },
+    {
+      // punch-controller：我们自己的镜像（ADR-0044 的集群一半），发在 `2017fighting/punch`
+      // 那个仓库，tag 即发布身份（那份仓库的 docs/adr/0001-release-identity.md）。
+      // 同一个坑第三次重演：内置的 kubernetes manager 只扫 `k8s/`，而 Deployment 在
+      // infrastructure/punch/ —— 没有这一行时，镜像停在哪个 tag 没有任何人读，又一个
+      // "没有版本信号"（ADR-0017）。
+      // 不写 versioningTemplate：tag 形状 vX.Y.Z 由 packageRules 里
+      // `ghcr.io/2017fighting/**` 那条 regex versioning 统一解析（与四个 fork 镜像同一口径），
+      // 分组也落在那里——minor/patch 进周 PR 组，不单独成组（它是我们自己拉的镜像，不涉及
+      // "两半信号要一起看"）。
+      // file pattern 只扫这一个文件、正则只捕获 tag：`sha-` 那类 tag 不匹配 v 开头，天然被当
+      // 无效版本丢掉；替换也只动 tag 字符。
+      customType: "regex",
+      description: "punch-controller（仓库自己的镜像，vX.Y.Z tag）",
+      managerFilePatterns: ["/infrastructure/punch/deployment\\.ya?ml$/"],
+      matchStrings: [
+        "\\n\\s*image:\\s*(?<depName>ghcr\\.io/2017fighting/punch-controller):(?<currentValue>v[0-9][^\"'\\s]*)"
+      ],
+      datasourceTemplate: "docker"
     }
   ],
 
