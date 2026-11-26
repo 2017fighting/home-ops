@@ -10,20 +10,19 @@
 # file), `serviceAccountName: punch-controller` (rbac.yaml), container port 8080 on
 # a port NAMED `http` (the Service's numeric targetPort and the VMServiceScrape's
 # by-name lookup both land there), the pod labels the Service and the scrape select
-# on, and the process's own health surface. The one item that is NOT here is the
-# `absent(punch_…)` rule for "the controller stopped publishing" — see
-# kustomization.yaml for why it waits for the image to actually be published.
+# on, and the process's own health surface. The one item that does NOT live here is the
+# `absent(...)` rule for "the controller stopped publishing": it is PunchControllerUnscraped
+# in vmrule.yaml, written against the scrape's own `up` once the image existed.
 #
-# THE IMAGE TAG IS `main`, AND THAT IS A PIN TO A ROLLING TAG ON PURPOSE — for now.
-# `ghcr.io/2017fighting/punch` publishes from its own CI (one Go module, two
-# binaries: this controller and the router's `punchd`), and there is no release tag
-# to point at yet. Renovate cannot track it either: the built-in `kubernetes`
-# manager only scans `k8s/` directories, and this file is not one — the same gap
-# that left truenas-csi's driver unnoticed until 2026-10-12 and snapshot-controller's
-# until ADR-0017 (`renovate.json5`'s customManagers carry one row per such file).
-# When that repository starts publishing version tags, this image moves to one and a
-# regex manager row joins the two beside it; until then `main` + `imagePullPolicy:
-# Always` below is the honest statement that this binary tracks a branch.
+# THE IMAGE TAG IS A VERSION (`v0.1.0`) AND THE PIN IS WATCHED. `2017fighting/punch`
+# publishes `ghcr.io/2017fighting/punch-controller` from its own CI (one Go module, two
+# binaries: this controller and the router's `punchd`) and, per its
+# `docs/adr/0001-release-identity.md`, ONLY on a `v*` tag: the tag is the release identity
+# and both binaries carry it too (`-X main.version`). The built-in `kubernetes` manager
+# scans `k8s/` directories only, so without a row of its own this file would have been an
+# unwatched pin — the gap that left truenas-csi's driver unnoticed until 2026-10-12 and
+# snapshot-controller's until ADR-0017; `renovate.json5`'s customManagers now carry that
+# row for this one file. Bump = Renovate's weekly PR against this line.
 #
 # NO `imagePullSecrets` (ADR-0027 D1), and a private package is not a problem if the
 # CI publishes it that way: every node carries the one ghcr identity from
@@ -91,12 +90,12 @@ spec:
           type: RuntimeDefault
       containers:
         - name: controller
-          image: ghcr.io/2017fighting/punch-controller:main
-          # NOT the repo's usual IfNotPresent, and the difference is the rolling tag
-          # above: with a cached `:main` on the node, IfNotPresent never re-fetches,
-          # so a rebuilt controller would silently never reach the pod — the one
-          # failure mode this Deployment exists to make impossible to miss.
-          imagePullPolicy: Always
+          image: ghcr.io/2017fighting/punch-controller:v0.1.0
+          # IfNotPresent — the repo's usual policy, and here for the usual reason: the tag is
+          # a version, so a node that already has `v0.1.0` has the right bytes and re-pulling
+          # buys nothing. The previous `Always` existed only because `:main` could move under
+          # a cached layer; a `v*` tag is never re-pushed (punch's ADR-0001 says so in as many
+          # words: a bad release is followed by `v0.1.1`).
           ports:
             # Named `http` because two consumers resolve it by NAME: the Service's
             # scrape partner (VMServiceScrape `port: http`) and the container's own

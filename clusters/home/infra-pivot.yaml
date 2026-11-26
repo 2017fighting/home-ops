@@ -275,10 +275,11 @@ spec:
     # slow upstream for minutes; this Deployment is one small static binary and the pod's
     # health gate is a probe on `/metrics`, so 5m is a deadline rather than a constraint.
     #
-    # MERGE ORDER IS A REAL DEPENDENCY HERE: `ghcr.io/2017fighting/punch-controller:main`
-    # must be published (that repository's CI) before this row is live, or `wait: true`
-    # holds it NotReady with ImagePullBackOff — the failure the row's `wait: false` used to
-    # be immune to on purpose. This is a PR-body ordering note, not something YAML can say.
+    # MERGE ORDER IS A REAL DEPENDENCY HERE: `ghcr.io/2017fighting/punch-controller:v0.1.0`
+    # must be pushed (that repository's CI publishes only on a `v*` tag) before this row is
+    # live, or `wait: true` holds it NotReady with ErrImagePull — the failure the row's
+    # `wait: false` used to be immune to on purpose. This is a PR-body ordering note, not
+    # something YAML can say.
     - name: punch
       path: infrastructure/punch
       edge: machine

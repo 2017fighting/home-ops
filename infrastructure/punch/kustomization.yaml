@@ -24,23 +24,20 @@
 # the Service AND the VMServiceScrape select on, whose absence is SILENT in both
 # directions (zero endpoints, zero targets, a 503 route and a mute alert set).
 #
-# WHAT IS STILL MISSING, and why it is missing rather than commented out: the
-# `absent(punch_…)` rule for "the controller stopped publishing". It is the one piece
-# of this root that CANNOT be written yet, and the reason is mechanical, not tidy —
-# `absent()` fires when the series it names has no series, so landing it before the
-# controller (a) publishes anything means it fires from the first evaluation onward,
-# for every punch, forever. That is the opposite of "a rule nobody reviewed": it is a
-# rule that cannot be right until there is something to be wrong about. Landing it in
-# the same breath as the image is published is a one-line change to vmrule.yaml, and it
-# is the last item this root owes the ADR (the two repo-side halves are already
-# covered: the Deployment exists now, and the other three alerts are written against
-# series that will exist).
+# THE FOURTH ALERT LANDED: `PunchControllerUnscraped` in vmrule.yaml. It was owed while
+# the image did not exist (`absent()` fires on the absence, so it would have paged from the
+# first evaluation). The controller has published and its scrape has a series, so the rule
+# is written against the SCRAPE's own `up` — `absent(up{job="punch-controller"} == 1)` —
+# rather than against a punch metric: with zero `Punch` CRs the controller publishes no
+# punch series at all (contractually, see the CRD header), so a metric-absence rule would
+# fire on a cluster that is working exactly as intended. That was the last item this root
+# owed the ADR.
 #
-# ALSO STILL DUE, outside this file: the controller repository's CI must actually
-# publish `ghcr.io/2017fighting/punch-controller:main` before this root is merged to
-# `main` — the pivot row is `wait: true` now, so an unpublished image is a row that
-# never goes Ready rather than a silent ImagePullBackOff. That ordering lives in the
-# PR body, not in YAML.
+# ORDERING, outside this file: the controller repository's CI publishes only on a `v*` tag,
+# so `ghcr.io/2017fighting/punch-controller:v0.1.0` must be pushed before this root's image
+# line names it — the pivot row is `wait: true`, so a missing tag is a row that never goes
+# Ready rather than a silent ImagePullBackOff. That ordering lives in the PR body, not in
+# YAML.
 #
 # The row renders `decryption` unconditionally (see clusters/home/infra-pivot.yaml), so
 # the token Secret needed no row change to arrive — as this file said it would not.
