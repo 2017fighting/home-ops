@@ -6,6 +6,12 @@ provider or a client. Inherits ADR-0037's D2 verbatim (a published gateway is `n
 relates to **ADR-0020** (Gate Class), **ADR-0016** (the namespace this leaves behind) and
 **ADR-0026** (image pins written as upstream names).
 
+**D3 is superseded by [ADR-0046](0046-magpie-rolling-upgrade-on-an-rwx-volume.md) (2026-11-26).** Its
+premise — that upstream's zero-drop rollout could not be expressed here because it needs a
+`podAffinity` #217 forbids — held only for a ReadWriteOnce claim: `truenas-nfs-retain` serves RWX, and
+upstream leaves the affinity out on such a volume. The rest of this ADR stands, and its D3 text is
+kept as written, as the record of a decision whose premise failed.
+
 ## The problem
 
 The cluster has had no working model gateway since 2026-11-18. ADR-0037 built bifrost to be
