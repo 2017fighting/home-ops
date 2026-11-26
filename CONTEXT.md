@@ -76,11 +76,44 @@ Implementation: per-node `egress_ip` in the Terraform node table rendered into `
 the no-egress probe rule).
 
 **Egress VIP**: A Cilium LB address that makes an app's *inbound* independent of the node it runs on —
-`.70` for qBittorrent's fixed BT port, `.71` for hath's client port. The router's `natmap` forwards the
-STUN-discovered public port to the VIP and a **constant** port, so moving a pod between nodes no longer
-means editing the router. Declared once in `infrastructure/cilium/ippool.yaml` (ADR-0010's ownership
-table). _Avoid_: pointing `natmap`'s `forward_target` at a node address — that is exactly the coupling
-this removed.
+`.70` for qBittorrent's fixed BT port, `.71` for hath's client port. A redirect on the router forwards a
+**constant Bind Port** to the VIP, and the STUN-discovered **Public Port** is only what the app
+announces: the two numbers are unrelated (measured 27257 → 38698), and only the first is ever matched
+on. Declared once in `infrastructure/cilium/ippool.yaml` (ADR-0010's ownership table). _Avoid_: pointing
+a redirect at a node address — that is exactly the coupling this removed; and "the router forwards the
+public port" (ADR-0044 corrects that reading: the public port never appears in any rule).
+
+**Punch**: The carrier mapping that makes one app's fixed port reachable from the internet through the
+CGNAT — held open by a `natmap` process on the router, discovered with STUN, and declared as a `Punch`
+object (ADR-0044). It is state on three parties that never share a transaction: the carrier's mapping,
+the router's fullcone NAT plus its redirect, and the app's announcement. The router agent reconciles the
+middle one from the declared object; the carrier is the part nothing can command. _Avoid_: "port
+forward" (that names only the router's half), "the natmap instance" (natmap is the tool that holds the
+Punch), treating the Public Port as part of the declaration (it is discovered, not chosen).
+
+Implementation: `Punch` CR in the app's own dir (`apps/<app>/punch.yaml`) reconciled by
+`punch-controller` (`infrastructure/punch/`), executed by `punchd` on the router, delivered to the app as
+a `<name>-punch` ConfigMap read from a mounted file.
+
+**Punch Origin**: The LAN-side tuple — `(the router's WAN identity, Bind Port)` — that the router's
+fullcone NAT uses as its mapping key, and therefore the tuple that must not change under a live Punch.
+On the router it is stable by construction, which is why the Punch lives there: a pod **cannot** own a
+Punch Origin, because Cilium's egress-gateway SNAT rewrites the source port (measured 27280 → 51674,
+27281 → 60916) and the rewritten port — the one a redirect would have to match — is unknowable inside
+the cluster. _Avoid_: treating the Public Port as the punch's identity (it is the carrier's choice and it
+moves), calling the sweep of a reschedule "a port change" (with a router-side Punch there is no sweep).
+
+**Bind Port**: The local port a `natmap` process holds for one app — declared in the `Punch` object,
+preserved by the router's fullcone NAT as its WAN-side port, and matched on by the redirect. It is NOT
+the app's listen port: the redirect remaps it onto 6881 (qBittorrent) / 44388 (hath). One per Punch, and
+the only port number that is ever chosen. _Avoid_: "listen port" (the app's own), "internal port"
+(ambiguous — natmap's JSON field `inner_port` is this Bind Port while `port` is the **Public Port**).
+
+**Public Port**: The port the carrier's CGNAT assigned to a Punch — the one number an app must announce
+(qBittorrent's `announce_port`, hath's settings page) and the one number nothing can predict or choose:
+measured 27257 → 38698 and 44388 → 38697 on the same link, allocated independently of the Bind Port.
+_Avoid_: using it in a redirect (no rule ever sees it), calling it the app's listen port, assuming a
+port-preserving carrier (this link is not one).
 
 **Port Whitelist**: The router's `proxy_dport` set (tcp 21,22,80,110,143,194,443,465,853,993,995,8080,8443
 + udp 123,443,8443): only those destination ports are ever routed through the proxy core, which is *why* BT peers were

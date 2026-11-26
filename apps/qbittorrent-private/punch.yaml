@@ -1,0 +1,29 @@
+---
+# qBittorrent's punch, as a declared object (ADR-0044, #355) — replacing the
+# `natmapt` UCI section that used to hold the same port on the router as device state.
+#
+# `bindPort` is the LAN-side port the router binds and the number its DNAT matches
+# (`src_dport`), NOT the carrier's public port: the carrier does not preserve ports,
+# so the public one is only ever an announcement (ADR-0044 facts 1-2). It is 27257
+# because that is the port the router's natmap instance already binds, so the router
+# side of this migration is a no-op; the LAN side of the punch is the Egress VIP on
+# the fixed listen port (`bindPort` -> `target`, 6881, ADR-0025).
+#
+# What reads this: punch-controller writes `<name>-punch` (here `qbittorrent-punch`)
+# beside it with the natmap schema, and the `announce` sidecar reads that file — the
+# sidecar's ConfigMap mount is `optional: true`, so before the controller exists
+# (#354) the pod runs exactly as it does today on the legacy NATMAP_URL fetch.
+#
+# The CRD lives in infrastructure/punch/ and this file is in an app root on purpose:
+# kustomize-controller server-side-dry-runs a Kustomization's whole object list before
+# applying any of it, so a CRD and a CR in one root deadlock a from-scratch bootstrap.
+# The app row carries `deps: [punch]` for the ordering that replaces it.
+apiVersion: punch.example.com/v1alpha1
+kind: Punch
+metadata:
+  name: qbittorrent
+  namespace: qbittorrent-private
+spec:
+  target: "192.168.9.70:6881"
+  protocol: TCP
+  bindPort: 27257

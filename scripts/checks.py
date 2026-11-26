@@ -63,8 +63,12 @@ GATE_CLASSES = ("gated", "sso", "native", "machine")
 VALID_EDGE = set(GATE_CLASSES)
 # Roles that bypass forward-auth without being an app row: the portal itself (a
 # forward-auth in front of the page that issues forward-auth sessions is a
-# redirect loop) and the routes that are not App Registry rows at all.
-NON_APP_BYPASS = {"authelia.example.com", "flux-webhook.example.com", "grafana.example.com"}
+# redirect loop) and the routes that are not App Registry rows at all. An INFRA
+# row's hostnames never enter check 4b's derived set (that loop reads the App
+# Registry only), so this set is the ONLY thing that keeps the two directions of
+# the Authelia bypass list agreeing for them: without the entry, a bypass rule in
+# apps/authelia/configmap.yaml is reported as unclassified-and-therefore-ungated.
+NON_APP_BYPASS = {"authelia.example.com", "flux-webhook.example.com", "grafana.example.com", "punch.example.com"}
 
 
 def rows(snap: Snapshot) -> dict[str, dict]:

@@ -243,6 +243,48 @@ spec:
       wait: false
       deps:
         - name: edge
+    # The punch (ADR-0044, #351): the `Punch` CRD, the controller's RBAC / ClusterIP
+    # Service / punch.example.com route / bearer-token Secret / Deployment, and the three
+    # alerts — the router agent's whole cluster-side contract, now with the process that
+    # serves it (infrastructure/punch/deployment.yaml). The one piece still owed there is
+    # the `absent(punch_…)` rule for "the controller stopped publishing": it cannot be
+    # written before the controller has published a series once, because `absent()` fires
+    # on exactly that and would page from the first evaluation onward.
+    #
+    # edge: machine — punchd is a shell script on a timer: no browser, no session, the
+    # credential is a bearer token. An INFRA row's hostname never enters check 4b's
+    # derived set, so the Authelia bypass half is apps/authelia/configmap.yaml plus
+    # scripts/checks.py's NON_APP_BYPASS, both landed with this row.
+    #
+    # deps: monitoring is NOT cosmetic — this root carries a VMRule and a VMServiceScrape,
+    # and those CRDs are installed BY that row's HelmRelease. In the same apply the
+    # server-side dry-run fails and the rules never land: the egress-gateway precedent,
+    # and the gpu-operator row is the counter-example that works only in a steady-state
+    # cluster. Wait on monitoring's own readiness (its timeout is 15m).
+    #
+    # wait: true — the Deployment is here now, so the health gate has something to be
+    # about: Progressing until the controller's pod is Ready, which is the state the route
+    # and the token are supposed to be exercised in (ADR-0044, migration order step 2 —
+    # empty desired list, real listener). It was `wait: false` while the Deployment was
+    # deferred, when `wait: true` would only have held this row open for a workload that
+    # did not exist. The row is a leaf, so nothing downstream gains or loses an ordering
+    # guarantee either way.
+    #
+    # NO `timeout` — the template's default 5m stands. The two rows that raise it
+    # (monitoring 15m, vector 10m) do so because a chart's first pull can queue behind a
+    # slow upstream for minutes; this Deployment is one small static binary and the pod's
+    # health gate is a probe on `/metrics`, so 5m is a deadline rather than a constraint.
+    #
+    # MERGE ORDER IS A REAL DEPENDENCY HERE: `ghcr.io/2017fighting/punch-controller:main`
+    # must be published (that repository's CI) before this row is live, or `wait: true`
+    # holds it NotReady with ImagePullBackOff — the failure the row's `wait: false` used to
+    # be immune to on purpose. This is a PR-body ordering note, not something YAML can say.
+    - name: punch
+      path: infrastructure/punch
+      edge: machine
+      deps:
+        - name: edge
+        - name: monitoring
     - name: snapshot-controller
       path: infrastructure/snapshot-controller
       wait: false

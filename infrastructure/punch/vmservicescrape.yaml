@@ -1,0 +1,51 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/operator.victoriametrics.com/vmservicescrape_v1beta1.json
+# Scrapes the punch controller's own metrics (ADR-0044 made observable, #351).
+#
+# WHY THIS FILE EXISTS APART FROM THE POD IT SCRAPES. The metric NAMES are the
+# controller's contract — the alerts in vmrule.yaml read them, and they are what makes
+# "the punch died" visible at all: natmap is edge-triggered and publishes no heartbeat
+# (ADR-0044 fact 4), so ping-ability of the router is not a proxy for a live mapping.
+# Landing the scrape beside the alerts is the same reasoning the cloudflared scrape
+# records: a contract that only exists once the implementation does is a contract
+# nobody reviewed. The Deployment (deployment.yaml) is now the pod behind it; the two
+# halves of the selector — this file's Service label match and that pod's
+# `app.kubernetes.io/name` — are what turn it into a target, and a mismatch is silent.
+#
+# THE CONTRACT THIS FILE ASSUMES (the controller image, deployment.yaml):
+#   * the Service above exposes a port NAMED `http` (8080) — vmagent resolves the port
+#     by NAME; a scrape naming a port the Service does not have discovers zero targets
+#     and reports nothing (see infrastructure/monitoring/cloudflared-vmpodscrape.yaml
+#     for that failure written out);
+#   * the controller serves GET /metrics on the same listener as the two API
+#     endpoints, in the Prometheus text format;
+#   * it publishes TWO families, labelled `namespace` (the Punch's) and `name` (the
+#     Punch's metadata.name):
+#       punch_last_seen_timestamp_seconds{namespace,name}   unix seconds, CLUSTER clock,
+#                                                          of the last received report;
+#                                                          0 if never seen.
+#       punch_state{namespace,name,state}                   one-hot over
+#                                                          state in {pending,up,down}:
+#                                                          1 for the current state, 0
+#                                                          for the other two
+#                                                          (kube-state-metrics shape).
+#     Renaming either is a BREAKING change to the alerts below, not a cosmetic one.
+#
+# A URL IS ENOUGH HERE, unlike the pod scrapes: the target is a Service with a stable
+# ClusterIP, and there is exactly one replica's worth of state to report (the
+# controller is stateless — the CRs are the state), so no per-pod label churn.
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMServiceScrape
+metadata:
+  name: punch-controller
+  namespace: punch
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: punch-controller
+  endpoints:
+    - port: http
+      path: /metrics
+      scheme: http
+      interval: 30s
+      scrapeTimeout: 10s

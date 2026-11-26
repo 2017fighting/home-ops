@@ -80,7 +80,12 @@ metadata:
         owner: qbittorrent-private
         note: BT ingest on a fixed 6881; the router's natmap target is this address, not a node (ADR-0025)
         pinned_in: apps/qbittorrent-private/helmrelease.yaml
-        consumers: []
+        # The punch's `target` names this address on its INNER side (ADR-0044): the
+        # router DNATs bindPort -> 192.168.9.70:6881, which is why the punch is a
+        # consumer of the VIP and not a second pin. #352's hath Punch will need the
+        # same line in the .71 row when it lands.
+        consumers:
+          - apps/qbittorrent-private/punch.yaml
       - address: 192.168.9.71
         kind: Service VIP
         owner: hath

@@ -1,0 +1,39 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/service-v1.json
+# The controller's in-cluster address. ClusterIP, deliberately (ADR-0044 / ADR-0010):
+# the ONLY address the router ever talks to is the Edge VIP (192.168.9.64), and that
+# belongs to envoy-edge, not to this Service — allocating a pool address here would
+# need an `ippool.yaml` row (lint check 13) and would put a second public-ish listener
+# on the LAN for no reason. The HTTPRoute below is the whole ingress path.
+#
+# The port is NAMED `http` because two consumers find it by name, not by number: the
+# HTTPRoute's backendRef cannot (it uses the number) but the VMServiceScrape MUST —
+# vmagent resolves a Service endpoint's port by name, and a scrape that names a port
+# the Service does not have discovers zero targets and says nothing (the failure
+# written out in infrastructure/monitoring/cloudflared-vmpodscrape.yaml).
+#
+# THERE ARE ENDPOINTS NOW — deployment.yaml is the pod, and it carries the labels this
+# selector matches on. Landing the contract before its implementation is what #351 was;
+# the alerts below are still guarded against their own absence, because their subject is
+# a METRIC the controller publishes, not a pod the selector finds.
+apiVersion: v1
+kind: Service
+metadata:
+  name: punch-controller
+  namespace: punch
+  labels:
+    app.kubernetes.io/name: punch-controller
+    app.kubernetes.io/part-of: punch
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: punch-controller
+  ports:
+    - name: http
+      port: 8080
+      # Numeric, not named, and still correct: the Deployment now names the port `http`
+      # too (deployment.yaml), so the two agree by construction. Keeping the number here
+      # is the same-commit record of the contract — 8080 is `/punches/desired`,
+      # `/punches/status`, `/metrics`.
+      targetPort: 8080
+      protocol: TCP

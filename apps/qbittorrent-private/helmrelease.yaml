@@ -17,8 +17,20 @@
 # - Listen port is fixed to 6881: the stdlib-Python initContainer `check` rewrites
 #   qBittorrent.conf before qbt starts, enforcing Session\Port=6881 and removing
 #   stale Session\AnnouncePort entries.
-# - Announce port is dynamic: the resident sidecar container `announce` polls natmap
-#   every 30s and pushes public port changes via WebUI API (setPreferences announce_port).
+# - Announce port is dynamic: the resident sidecar container `announce` reads the
+#   `qbittorrent-punch` ConfigMap the punch controller writes (ADR-0044, #355) every 30s
+#   and applies public port changes via WebUI API (setPreferences announce_port), then
+#   re-announces every torrent. Legacy NATMAP_URL polling survives only while that file
+#   is absent.
+#
+# Reloader: `search` + `match`, never `auto` (ADR-0044 — "no restarts anywhere on a
+# port change"). `auto: "true"` restarts this pod for ANY ConfigMap/Secret change in
+# the namespace, which includes the controller-written `qbittorrent-punch` on every
+# public-port change — and a qbt restart costs the fastresume recheck of ~6900 torrents
+# that the 90m startup probe below exists for. `search: "true"` here means reloader
+# looks only at ConfigMaps/Secrets carrying `reloader.stakater.com/match: "true"`, so
+# `sidecar-env` (script edits, which SHOULD roll the pod) still does and the punch
+# ConfigMap never does. The punch ConfigMap must never carry `match`.
 #
 # libtorrent 2 migration & startup probe budget:
 # qBittorrent image bumped to 5.2.0_v2.0.12-ls458 (libtorrent 2.0.12). qbt only
@@ -49,7 +61,9 @@ spec:
     controllers:
       main:
         annotations:
-          reloader.stakater.com/auto: "true"
+          # Paired with `reloader.stakater.com/match: "true"` on sidecar-env only — see
+          # the header. Opt-in, not namespace-wide (ADR-0044).
+          reloader.stakater.com/search: "true"
         initContainers:
           check:
             image:
@@ -138,8 +152,17 @@ spec:
             envFrom:
               - configMapRef:
                   name: sidecar-env
+            # Declared so kubernetes_sd (the VMPodScrape below) can find it: a named
+            # containerPort is what the scrape targets, and an undeclared one makes the
+            # scrape silently find 0 targets (smtp-relay precedent). The NUMBER must
+            # match sidecar-env's METRICS_PORT — the env var is what the script binds,
+            # this is what the scrape discovers.
+            ports:
+              - name: metrics
+                containerPort: 9101
+                protocol: TCP
             resources:
-              # Sized for what it reads: one small natmap JSON every 30s. Do NOT
+              # Sized for what it reads: one small punch/natmap JSON every 30s. Do NOT
               # `kubectl exec` heavy WebUI queries into this container — a
               # `/torrents/info?filter=all` response for ~10.6k torrents is far past
               # 64Mi and OOMKills the whole sidecar (observed 2026-11-12 while
@@ -175,6 +198,36 @@ spec:
               - path: /config
             app:
               - path: /config
+      # The punch (ADR-0044, #355): `<name>-punch`, written by punch-controller beside
+      # the Punch CR in apps/qbittorrent-private/punch.yaml, natmap's schema
+      # {ip, port, inner_port, protocol} at key `punch.json`.
+      #
+      # `type: custom` + `volumeSpec.configMap.optional: true` is the only spelling that
+      # works: app-template 5.3.0's persistence item has NO `optional` key (its configMap
+      # branch renders `{name, defaultMode?, items?}`, so a stray `optional: true` is
+      # dropped or rejected — a silent no-op, which is worse). The volume spec is passed
+      # through to the pod untouched, which is where `optional` lives.
+      #
+      # optional: true — REQUIRED, and it is what makes this pod start today: the
+      # controller lands later (#354), and a required mount would hold the pod in
+      # CreateContainerConfigError until it does (that is the gate hath's mount needs,
+      # and the inverse of what this one needs). An absent file means "no punch known",
+      # which the sidecar reports as qbt_punch_file_present 0 — never a reason to refuse
+      # to start qBittorrent.
+      #
+      # Mounted into `announce` only: the app container has no business knowing the
+      # public port, and `globalMounts` would put it in every container of the pod.
+      punch:
+        type: custom
+        volumeSpec:
+          configMap:
+            name: qbittorrent-punch
+            optional: true
+        advancedMounts:
+          main:
+            announce:
+              - path: /punch
+                readOnly: true
       scripts:
         type: configMap
         name: sidecar-env

@@ -3,22 +3,52 @@
 # Sidecar scripts and configuration for qbittorrent-private (spec #206, ticket #211, ADR-0025).
 #
 # Contains:
-# - Environment settings for natmap and qBittorrent endpoints.
+# - Environment settings for the punch (file path, metrics), natmap and qBittorrent endpoints.
 # - init_conf.py: runs in initContainer `check` to set fixed listen port Session\Port=6881
 #   and drop any stale Session\AnnouncePort before qbt boots.
-# - announce.py: resident sidecar `announce` polling natmap every 30s and updating
-#   announce_port via WebUI API (http://127.0.0.1:8082, unauthenticated via WebUI\LocalHostAuth=false).
+# - announce.py: resident sidecar `announce` reading the punch FILE mounted at /punch
+#   every INTERVAL_SECONDS, reading the LIVE announce_port back from qBittorrent on
+#   every tick, and applying the port via the WebUI API (http://127.0.0.1:8082,
+#   unauthenticated via WebUI\LocalHostAuth=false) when the two disagree, then
+#   re-announcing every torrent.
+#
+# The `reloader.stakater.com/match` annotation is the second half of the pair declared
+# on the controller in helmrelease.yaml: reloader only rolls this pod for a ConfigMap
+# that carries it, which excludes the controller-written `qbittorrent-punch` — a punch
+# port change is routine, and a qbt restart costs the recheck of ~6900 torrents.
+# EDITING A SCRIPT HERE still rolls the pod, which is the half worth keeping.
 apiVersion: v1
 kind: ConfigMap
 metadata:
   name: sidecar-env
   namespace: qbittorrent-private
+  annotations:
+    reloader.stakater.com/match: "true"
 data:
+  # Legacy HTTP source — kept ONLY while the punch ConfigMap is absent (see announce.py).
+  # Deleted by the ticket that retires the last `natmapt` section (ADR-0044 step 5),
+  # together with this mode flip; an EMPTY value means "no legacy source" either way.
   NATMAP_URL: http://192.168.9.1/natmap/qb-private.json
+  # What "the punch file is absent" means. `prefer` (default) = the migration
+  # behaviour: the file when present, NATMAP_URL only when it is NOT — which is why a
+  # `down` punch, whose ConfigMap is deleted by design, would silently announce the
+  # OTHER hole's port. `never` = once the file has been read in this process, its
+  # disappearance applies NOTHING (the last announced port stays, and
+  # QbtPunchFileGone fires after 10m). Flip to `never` in ADR-0044 step 5; until the
+  # controller exists no file has ever been read, so the two modes behave the same.
+  PUNCH_FALLBACK_MODE: prefer
   QB_WEBUI_ENDPOINT: http://127.0.0.1:8082
   QB_CONFIG_FILE_PATH: /config/qBittorrent/qBittorrent.conf
   INTERVAL_SECONDS: "30"
   FETCH_TIMEOUT_SECONDS: "10"
+  # The mounted punch ConfigMap (optional mount, /punch in helmrelease.yaml).
+  PUNCH_FILE: /punch/punch.json
+  # How long the sidecar waits for qBittorrent to apply the deferred configure before
+  # declaring the apply failed (it retries on the next tick; the wait is 1s polls).
+  APPLY_WAIT_SECONDS: "20"
+  # Must match the announce container's declared `metrics` containerPort — the env var
+  # is what the script binds, the containerPort is what VMPodScrape discovers.
+  METRICS_PORT: "9101"
   init_conf.py: |
     #!/usr/bin/env python3
     """Initialize qBittorrent configuration before startup (spec #206, ticket #211).
@@ -130,29 +160,138 @@ data:
         main()
   announce.py: |
     #!/usr/bin/env python3
-    """Natmap announce-port sync sidecar for qBittorrent (spec #206, ticket #211).
+    """Announce-port sync sidecar for qBittorrent — the punch is a FILE now (ADR-0044, #355).
 
-    Polls the router natmap endpoint every 30s. When the discovered public port
-    differs from the last applied value, updates qBittorrent's announce_port via
-    the WebUI preferences API without touching the listen port.
+    The public port comes from the `qbittorrent-punch` ConfigMap, which the punch
+    controller writes beside the Punch CR (`<name>-punch`, natmap's schema:
+    {"ip","port","inner_port","protocol"}) and this pod mounts OPTIONALLY at /punch —
+    optional because the controller lands in #354, and today the pod must start and
+    work exactly as it did. Read once per INTERVAL_SECONDS:
+
+      * file present -> its `port` is the ONLY source. A file that is present but
+                        unreadable is a failure to report, never a reason to consult
+                        the HTTP endpoint: the file is the contract.
+      * file absent  -> PUNCH_FALLBACK_MODE decides, because "no file" means two
+                        DIFFERENT things and only one of them is a migration:
+
+        PUNCH_FALLBACK_MODE=prefer (DEFAULT — today's behaviour, unchanged)
+            the legacy NATMAP_URL HTTP fetch, so the app keeps working between now and
+            the ticket that removes this fallback (the one that retires the last
+            `natmapt` section, ADR-0044 step 5).
+        PUNCH_FALLBACK_MODE=never
+            the file's disappearance applies NOTHING: the last announced port stays,
+            nothing is fetched, and the state is exported so the file-gone alert in
+            vmrule.yaml can see it. Falling back there is a BUG, not a fallback — a
+            `down` punch DELETES the ConfigMap (ADR-0044), and the legacy endpoint
+            would then hand back the OTHER punch's port (natmap's `qb-private.json`
+            vs `hath.json`) and announce it to every tracker. So the LATCH is the
+            point: once this process has read the file, its word is final. Before it
+            ever has, there is no port to keep, and the legacy source is still
+            allowed — and NATMAP_URL being UNSET (step 5 deletes it with the package)
+            turns that window off by itself instead of 404ing every tick.
+
+    The mode is logged at startup; an unknown value is reported and treated as `prefer`,
+    because a typo in `sidecar-env` must not silently stop the sync.
+
+    Applying a changed port is THREE steps, and the middle one is the whole reason this
+    script exists (ADR-0044 fact 5). `setAnnouncePort()` only calls
+    `configureDeferred()`, so the new port becomes live but NOTHING is re-announced to
+    the trackers on its own — only a listen-interface change or a system wake would do
+    that, and neither happens here (the listen port stays fixed at 6881).
+
+      1. POST /api/v2/app/setPreferences   {"announce_port": N}
+      2. poll /api/v2/app/preferences until announce_port reads back N, bounded by
+         APPLY_WAIT_SECONDS and logged — this is the deferred configure landing, and
+         re-announcing before it lands would publish the OLD port again;
+      3. POST /api/v2/torrents/reannounce  hashes=all — the WebUI's "all" branch runs
+         forceReannounce() + forceDHTAnnounce() on every torrent, which is what tells
+         the trackers and the DHT the new port.
+
+    THE APPLIED PORT IS A CACHE, NEVER THE SOURCE OF TRUTH. Every tick reads
+    `announce_port` back from qBittorrent and compares it with the declared port, so a
+    `qbittorrent-nox` that restarted INSIDE the pod — its boot drops
+    `Session\\AnnouncePort` (init_conf.py), and it keeps announcing 6881 — is re-applied
+    and fully re-announced on the next tick. Trusting a process-local `applied` variable
+    there would leave `last_success` advancing on a port the app no longer announces,
+    which is the one shape the alert cannot see.
+
+    Nothing here ever restarts qBittorrent: a restart costs the fastresume recheck of
+    ~6900 torrents that the 90m startup-probe budget in helmrelease.yaml exists for.
+
+    /metrics (a stdlib http.server on its own thread; the container's limit is 64Mi and
+    this costs a few hundred KiB) is what the alerts in vmrule.yaml read:
+
+      qbt_punch_file_present                   1 while punch.json exists — a punch IS
+                                               declared for this app (0 today: the
+                                               controller does not exist yet);
+      qbt_punch_file_seen                      1 once punch.json has been READ in this
+                                               process — the latch. `present` going 1 -> 0
+                                               while `seen` stays 1 is the ConfigMap (or
+                                               its key) disappearing under a running
+                                               sidecar, which `QbtPunchFileGone` names;
+      qbt_punch_last_success_timestamp_seconds  last tick whose port was confirmed in
+                                               effect — it advances in the STEADY STATE
+                                               too, otherwise a healthy punch would look
+                                               stale;
+      qbt_punch_applied_port                   the port qBittorrent is confirmed to be
+                                               announcing (0 before the first apply);
+      qbt_punch_failures_total                 failed ticks since this container started.
     """
     import json
     import os
-    import sys
+    import threading
     import time
     import urllib.error
     import urllib.parse
     import urllib.request
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-    NATMAP_URL = os.environ.get(
-        "NATMAP_URL", "http://192.168.9.1/natmap/qb-private.json"
-    )
+    PUNCH_FILE = os.environ.get("PUNCH_FILE", "/punch/punch.json")
+    # EMPTY MEANS "NO LEGACY SOURCE" — not "use a default URL". sidecar-env sets it while the
+    # migration is in progress; ADR-0044 step 5 deletes it with the last `natmapt` section,
+    # and then this sidecar has nowhere to fall back to, which is exactly the state after it.
+    NATMAP_URL = os.environ.get("NATMAP_URL", "")
     WEBUI_ENDPOINT = os.environ.get(
         "QB_WEBUI_ENDPOINT", "http://127.0.0.1:8082"
     ).rstrip("/")
-    SET_PREF_URL = f"{WEBUI_ENDPOINT}/api/v2/app/setPreferences"
+    SET_PREFERENCES_PATH = "/api/v2/app/setPreferences"
+    PREFERENCES_PATH = "/api/v2/app/preferences"
+    REANNOUNCE_PATH = "/api/v2/torrents/reannounce"
+    PREFERENCES_URL = f"{WEBUI_ENDPOINT}{PREFERENCES_PATH}"
     INTERVAL = float(os.environ.get("INTERVAL_SECONDS", "30"))
     TIMEOUT = float(os.environ.get("FETCH_TIMEOUT_SECONDS", "10"))
+    APPLY_WAIT_SECONDS = float(os.environ.get("APPLY_WAIT_SECONDS", "20"))
+    METRICS_PORT = int(os.environ.get("METRICS_PORT", "9101"))
+    FALLBACK_MODE = os.environ.get("PUNCH_FALLBACK_MODE", "prefer").strip().lower()
+
+    # The one writer is the main loop (and read_punch_file, which alone owns
+    # file_present/file_seen); /metrics only reads. Reassignment-free updates of float
+    # values, so a scrape can never observe a half-built dict.
+    METRICS = {
+        "qbt_punch_file_present": 0.0,
+        "qbt_punch_file_seen": 0.0,
+        "qbt_punch_last_success_timestamp_seconds": 0.0,
+        "qbt_punch_applied_port": 0.0,
+        "qbt_punch_failures_total": 0.0,
+    }
+    METRIC_TYPES = {
+        "qbt_punch_file_present": "gauge",
+        "qbt_punch_file_seen": "gauge",
+        "qbt_punch_last_success_timestamp_seconds": "gauge",
+        "qbt_punch_applied_port": "gauge",
+        "qbt_punch_failures_total": "counter",
+    }
+    METRIC_HELP = {
+        "qbt_punch_file_present": "1 while the mounted punch ConfigMap file exists (a punch is declared for this app)",
+        "qbt_punch_file_seen": "1 once the punch file has been read in this process; a latch, so present=0 with seen=1 is the file going away",
+        "qbt_punch_last_success_timestamp_seconds": "unix time of the last tick whose punch port was confirmed to be in effect",
+        "qbt_punch_applied_port": "the announce_port qBittorrent is confirmed to be announcing; 0 before the first apply",
+        "qbt_punch_failures_total": "ticks that failed to read a port or to apply it, since this container started",
+    }
+    USER_AGENT = "home-ops-qb-announce"
+
+    # The latch (see the docstring): has punch.json ever been read in THIS process?
+    _file_seen = False
 
 
     def log(msg: str):
@@ -160,71 +299,297 @@ data:
         print(f"[{timestamp}] [announce] {msg}", flush=True)
 
 
+    # --- the two port sources -------------------------------------------------
+
+
+    def read_punch_file():
+        """(port, document) from the mounted ConfigMap, or None while the file is absent.
+
+        Absence and failure are different answers: absence is a normal state and selects
+        the fallback (or, with the latch down, nothing), while a file that exists and does
+        not parse is a punch that cannot be applied — the failure `QbtPunchNotApplied`
+        names. `qbt_punch_file_present` and the `qbt_punch_file_seen` latch are set here,
+        at the one place that knows whether the file is there.
+        """
+        global _file_seen
+        try:
+            with open(PUNCH_FILE, encoding="utf-8") as f:
+                raw = f.read()
+        except FileNotFoundError:
+            METRICS["qbt_punch_file_present"] = 0.0
+            return None
+        except OSError as e:
+            METRICS["qbt_punch_file_present"] = 1.0
+            _file_seen = True
+            METRICS["qbt_punch_file_seen"] = 1.0
+            raise RuntimeError(f"cannot read {PUNCH_FILE}: {e}") from e
+
+        METRICS["qbt_punch_file_present"] = 1.0
+        # Seen BEFORE the parse: a corrupt file is still a file that has spoken, so its
+        # later disappearance must not be read as "never had a punch".
+        _file_seen = True
+        METRICS["qbt_punch_file_seen"] = 1.0
+        doc = json.loads(raw)
+        if not isinstance(doc, dict) or "port" not in doc:
+            raise ValueError(f"{PUNCH_FILE} is not a punch document (no 'port'): {raw[:100]!r}")
+        port = int(doc["port"])
+        if not 1 <= port <= 65535:
+            raise ValueError(f"{PUNCH_FILE} carries an out-of-range port: {doc!r}")
+        return port, doc
+
+
     def fetch_natmap_port() -> int:
-        req = urllib.request.Request(
-            NATMAP_URL,
-            headers={"User-Agent": "home-ops-qb-announce"},
-        )
+        """The legacy source: the router's natmapt JSON. Removed with that package."""
+        req = urllib.request.Request(NATMAP_URL, headers={"User-Agent": USER_AGENT})
         with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
-            if resp.status != 200:
-                raise RuntimeError(f"HTTP {resp.status} from natmap endpoint")
             raw = resp.read().decode("utf-8", "replace")
-            data = json.loads(raw)
-            if not isinstance(data, dict) or "port" not in data:
-                raise ValueError(f"natmap response missing 'port': {raw[:100]}")
-            return int(data["port"])
+        data = json.loads(raw)
+        if not isinstance(data, dict) or "port" not in data:
+            raise ValueError(f"natmap response missing 'port': {raw[:100]}")
+        return int(data["port"])
 
 
-    def set_announce_port(port: int):
-        payload = urllib.parse.urlencode(
-            {"json": json.dumps({"announce_port": port})}
-        ).encode("utf-8")
-        headers = {
-            "Content-Type": "application/x-www-form-urlencoded",
-            "User-Agent": "home-ops-qb-announce",
-            "Referer": f"{WEBUI_ENDPOINT}/",
-            "Origin": WEBUI_ENDPOINT,
-        }
+    # What /punch held the last time punch.json was absent (see note_absent_punch_dir).
+    _absent_shape = None
+
+
+    def note_absent_punch_dir():
+        """Say what /punch holds while punch.json is absent — once per CHANGE, not per tick.
+
+        The controller must write the key `punch.json` (ADR-0044's ConfigMap contract).
+        A different key lands as "no punch": `qbt_punch_file_present` stays 0 and
+        `QbtPunchNotApplied` cannot fire (its premise is a visible file). This log line,
+        and `QbtPunchFileGone` when the file had been there, are the surfaces that remain
+        — the alternative is an app that quietly announces nothing.
+        """
+        global _absent_shape
+        try:
+            entries = sorted(os.listdir(os.path.dirname(PUNCH_FILE)))
+        except OSError:
+            entries = []
+        if entries == _absent_shape:
+            return
+        _absent_shape = entries
+        if entries:
+            log(
+                f"WARN {PUNCH_FILE} is absent but {os.path.dirname(PUNCH_FILE)} holds "
+                f"{entries} — the ConfigMap key must be {os.path.basename(PUNCH_FILE)}"
+            )
+        else:
+            log(f"No punch file at {PUNCH_FILE} — no punch declared (or its ConfigMap is gone)")
+
+
+    def resolve_port():
+        """(port, source-description) for this tick — `port` is None when nothing may be applied.
+
+        The file first; the HTTP endpoint ONLY if it is absent AND the mode still allows a
+        fallback (PUNCH_FALLBACK_MODE and the latch, see the module docstring). None is
+        `never`'s answer once the file has spoken and gone: keep the last port, announce
+        nothing new, and let the exported state carry the fact.
+        """
+        global _absent_shape
+        punch = read_punch_file()
+        if punch is not None:
+            _absent_shape = None
+            port, doc = punch
+            return port, (
+                f"file {PUNCH_FILE} "
+                f"({doc.get('ip')}:{doc.get('inner_port')}/{doc.get('protocol')})"
+            )
+        note_absent_punch_dir()
+        if FALLBACK_MODE == "never" and _file_seen:
+            return None, (
+                f"no punch file at {PUNCH_FILE} and PUNCH_FALLBACK_MODE=never — "
+                "keeping the last announced port (a deleted ConfigMap is a down punch, "
+                "not a reason to announce the other hole's port)"
+            )
+        if not NATMAP_URL:
+            return None, f"no punch file at {PUNCH_FILE} and no NATMAP_URL configured — applying nothing"
+        return fetch_natmap_port(), f"HTTP fallback {NATMAP_URL} (no punch file)"
+
+
+    # --- talking to qBittorrent ------------------------------------------------
+
+
+    def _webui_post(path: str, payload: dict) -> str:
+        """POST one form-encoded payload to the WebUI and return the body.
+
+        The Referer/Origin pair is not decoration: qBittorrent's WebUI rejects a POST that
+        does not look like it came from its own page. A status >= 400 raises `HTTPError`
+        out of `urlopen`, so what comes back here is always a 2xx body — there is no
+        status to check afterwards.
+        """
         req = urllib.request.Request(
-            SET_PREF_URL,
-            data=payload,
-            headers=headers,
+            f"{WEBUI_ENDPOINT}{path}",
+            data=urllib.parse.urlencode(payload).encode("utf-8"),
+            headers={
+                "Content-Type": "application/x-www-form-urlencoded",
+                "User-Agent": USER_AGENT,
+                "Referer": f"{WEBUI_ENDPOINT}/",
+                "Origin": WEBUI_ENDPOINT,
+            },
             method="POST",
         )
         with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
-            if resp.status != 200:
-                body = resp.read().decode("utf-8", "replace").strip()
-                raise RuntimeError(
-                    f"HTTP {resp.status} from WebUI setPreferences: {body}"
+            return resp.read().decode("utf-8", "replace")
+
+
+    def set_announce_port(port: int):
+        _webui_post(SET_PREFERENCES_PATH, {"json": json.dumps({"announce_port": port})})
+
+
+    def read_announce_port() -> int:
+        req = urllib.request.Request(
+            PREFERENCES_URL, headers={"User-Agent": USER_AGENT, "Referer": f"{WEBUI_ENDPOINT}/"}
+        )
+        with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
+            prefs = json.loads(resp.read().decode("utf-8", "replace"))
+        if not isinstance(prefs, dict):
+            raise ValueError("preferences response is not a JSON object")
+        return int(prefs.get("announce_port", 0) or 0)
+
+
+    def wait_for_announce_port(port: int) -> float:
+        """Block until announce_port reads back, or raise. Returns the seconds it took.
+
+        This is the deferred configure landing (fact 5). It is bounded on purpose: a
+        qBittorrent that never applies it is a failure to report, not a reason to
+        re-announce a port the app is not listening on.
+        """
+        started = time.monotonic()
+        deadline = started + APPLY_WAIT_SECONDS
+        seen = None
+        while True:
+            seen = read_announce_port()
+            if seen == port:
+                return time.monotonic() - started
+            if time.monotonic() >= deadline:
+                raise TimeoutError(
+                    f"announce_port still reads {seen} after {APPLY_WAIT_SECONDS:.0f}s "
+                    f"(wanted {port}) — not re-announcing"
                 )
+            time.sleep(1.0)
+
+
+    def reannounce_all():
+        """forceReannounce()+forceDHTAnnounce() on EVERY torrent (the `all` branch)."""
+        _webui_post(REANNOUNCE_PATH, {"hashes": "all"})
+
+
+    def apply_port(port: int):
+        """The three-step apply of ADR-0044 fact 5, in order and with no shortcuts."""
+        set_announce_port(port)
+        waited = wait_for_announce_port(port)
+        log(f"announce_port={port} in effect after {waited:.1f}s; re-announcing all torrents")
+        reannounce_all()
+        log(f"Re-announced every torrent with hashes=all (announce_port={port})")
+
+
+    # --- /metrics -------------------------------------------------------------
+
+
+    def render_metrics() -> str:
+        lines = []
+        for name, kind in METRIC_TYPES.items():
+            lines.append(f"# HELP {name} {METRIC_HELP[name]}")
+            lines.append(f"# TYPE {name} {kind}")
+            lines.append(f"{name} {METRICS[name]:.3f}" if kind == "gauge" else f"{name} {int(METRICS[name])}")
+        return "\n".join(lines) + "\n"
+
+
+    class MetricsHandler(BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802 - BaseHTTPRequestHandler's spelling
+            if self.path.split("?")[0] != "/metrics":
+                self.send_error(404)
+                return
+            body = render_metrics().encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, fmt, *args):
+            pass  # a scrape every 30s must not fill the log
+
+
+    def start_metrics_server():
+        """Serve /metrics in a daemon thread. A failure here must not stop the sync."""
+        try:
+            server = ThreadingHTTPServer(("0.0.0.0", METRICS_PORT), MetricsHandler)
+        except OSError as e:
+            log(f"WARN cannot serve /metrics on :{METRICS_PORT} ({e}); announce sync continues")
+            return
+        thread = threading.Thread(target=server.serve_forever, name="metrics", daemon=True)
+        thread.start()
+        log(f"Serving /metrics on :{METRICS_PORT}")
+
+
+    # --- the loop -------------------------------------------------------------
+
+
+    def fallback_summary() -> str:
+        if FALLBACK_MODE == "never":
+            return "never (once the file has been read, its absence applies nothing; NATMAP_URL is not used)"
+        if not NATMAP_URL:
+            return "prefer, but NATMAP_URL is unset — nothing to fall back to"
+        return f"prefer (HTTP fallback {NATMAP_URL} only while the file is absent)"
 
 
     def main():
+        start_metrics_server()
         log(
-            f"Starting announce sidecar (natmap={NATMAP_URL}, endpoint={SET_PREF_URL}, interval={INTERVAL}s)"
+            f"Starting announce sidecar: punch file {PUNCH_FILE} (may be absent), "
+            f"PUNCH_FALLBACK_MODE={FALLBACK_MODE} — {fallback_summary()}, "
+            f"endpoint {WEBUI_ENDPOINT}, interval {INTERVAL}s"
         )
-        last_applied = None
+        if FALLBACK_MODE not in ("prefer", "never"):
+            log(f"WARN PUNCH_FALLBACK_MODE={FALLBACK_MODE!r} is not prefer|never; behaving as `prefer`")
+        # The last port CONFIRMED in effect (set + read-back + re-announce). A cache for
+        # logging and for "did the re-announce for this port happen", never the truth:
+        # announce_port is read back from qBittorrent on every tick.
+        applied = 0
+        last_source = None
 
         while True:
             try:
-                public_port = fetch_natmap_port()
-                if public_port != last_applied:
-                    log(
-                        f"Natmap public port is {public_port} (last applied: {last_applied}); updating announce_port"
-                    )
-                    set_announce_port(public_port)
-                    log(
-                        f"Successfully set announce_port={public_port} via WebUI API"
-                    )
-                    last_applied = public_port
+                port, source = resolve_port()
+                if source != last_source:
+                    log(f"Punch port source: {source}")
+                    last_source = source
+                if port is None:
+                    pass  # nothing to apply; the exported state is the whole signal
+                else:
+                    live = read_announce_port()
+                    if live == port and applied == port:
+                        # Steady state, VERIFIED this tick: the cache and the app agree.
+                        # Still a success, or a healthy punch would report a stale timestamp.
+                        METRICS["qbt_punch_last_success_timestamp_seconds"] = time.time()
+                    else:
+                        if live != port:
+                            log(
+                                f"qBittorrent reports announce_port={live or 'none'}, the punch "
+                                f"wants {port} (last confirmed: {applied or 'none'}); applying"
+                            )
+                        else:
+                            log(
+                                f"announce_port already reads {port} but the last confirmed "
+                                f"re-announce was {applied or 'none'}; re-applying"
+                            )
+                        apply_port(port)
+                        applied = port
+                        METRICS["qbt_punch_applied_port"] = float(port)
+                        METRICS["qbt_punch_last_success_timestamp_seconds"] = time.time()
             except urllib.error.HTTPError as e:
+                METRICS["qbt_punch_failures_total"] += 1
                 body = ""
                 try:
                     body = e.read().decode("utf-8", "replace").strip()
                 except Exception:
                     pass
                 log(f"HTTP error during announce sync: {e} - body: {body}")
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001 - one bad tick must not end the sidecar
+                METRICS["qbt_punch_failures_total"] += 1
                 log(f"Failure during announce sync: {type(e).__name__}: {e}")
 
             time.sleep(INTERVAL)

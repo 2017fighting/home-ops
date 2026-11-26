@@ -1,0 +1,168 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/deployment-apps-v1.json
+# The punch controller: the cluster half of ADR-0044 — it serves GET /punches/desired
+# and POST /punches/status behind the bearer token, stamps `lastSeenAt` with the
+# CLUSTER's clock, marks a punch `down` past the deadline, and writes the
+# `<name>-punch` ConfigMap the apps mount.
+#
+# THIS IS THE FILE #351's CHECKLIST WAS WRITTEN FOR, and every item it named is
+# here: the image + tag, the SOPS bearer token (`token` in the Secret beside this
+# file), `serviceAccountName: punch-controller` (rbac.yaml), container port 8080 on
+# a port NAMED `http` (the Service's numeric targetPort and the VMServiceScrape's
+# by-name lookup both land there), the pod labels the Service and the scrape select
+# on, and the process's own health surface. The one item that is NOT here is the
+# `absent(punch_…)` rule for "the controller stopped publishing" — see
+# kustomization.yaml for why it waits for the image to actually be published.
+#
+# THE IMAGE TAG IS `main`, AND THAT IS A PIN TO A ROLLING TAG ON PURPOSE — for now.
+# `ghcr.io/2017fighting/punch` publishes from its own CI (one Go module, two
+# binaries: this controller and the router's `punchd`), and there is no release tag
+# to point at yet. Renovate cannot track it either: the built-in `kubernetes`
+# manager only scans `k8s/` directories, and this file is not one — the same gap
+# that left truenas-csi's driver unnoticed until 2026-10-12 and snapshot-controller's
+# until ADR-0017 (`renovate.json5`'s customManagers carry one row per such file).
+# When that repository starts publishing version tags, this image moves to one and a
+# regex manager row joins the two beside it; until then `main` + `imagePullPolicy:
+# Always` below is the honest statement that this binary tracks a branch.
+#
+# NO `imagePullSecrets` (ADR-0027 D1), and a private package is not a problem if the
+# CI publishes it that way: every node carries the one ghcr identity from
+# `terraform/registry-credentials.sops.yaml` (ADR-0029) and every pod's pull inherits
+# it. A per-app pull secret is the pattern that ADR retired, not a fix for this.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: punch-controller
+  namespace: punch
+  labels:
+    app.kubernetes.io/name: punch-controller
+    app.kubernetes.io/part-of: punch
+spec:
+  # ONE replica, and it is a contract rather than a resource decision: the state is
+  # the Punch CRs (the controller holds nothing in memory across a tick), so a second
+  # replica buys no availability and would mean two writers racing the same status
+  # subresource and the same ConfigMap on every 15s report.
+  replicas: 1
+  revisionHistoryLimit: 2
+  # Replace, never surge — even though a brief overlap would be survivable. The
+  # router keeps its natmaps while the controller is away ("an unreachable cluster is
+  # not an empty list", ADR-0044), so the ~2s of no listener costs nothing, while two
+  # concurrent controllers stamping the same `.status` cost a 409 retry each.
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 0
+      maxUnavailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: punch-controller
+  template:
+    metadata:
+      # `name` is what the Service (service.yaml) and the VMServiceScrape
+      # (vmservicescrape.yaml) select on; `instance` is the second half #351's
+      # checklist names. Both are load-bearing in the same silent way: a pod without
+      # `name` leaves the Service with ZERO endpoints (route 503) and the scrape with
+      # zero targets (every alert in vmrule.yaml then reads `count(...) == 0` and
+      # stays quiet instead of firing). Neither failure has an error message
+      # anywhere — the pod is Running and Ready the whole time.
+      labels:
+        app.kubernetes.io/name: punch-controller
+        app.kubernetes.io/instance: punch-controller
+        app.kubernetes.io/part-of: punch
+    spec:
+      serviceAccountName: punch-controller
+      # No automountServiceAccountToken: false — the controller talks to the
+      # apiserver as this identity, which is exactly the narrow ClusterRole in
+      # rbac.yaml (punches read-only, punches/status, configmaps).
+      securityContext:
+        # The image is a distroless static binary that already runs as its own
+        # `nonroot` user, so the UID is NOT pinned here (contrast
+        # infrastructure/pve-freeze-watchdog, which must override python's root
+        # default), but the UID **is** pinned: distroless publishes its user as the
+        # NAME `nonroot`, and `runAsNonRoot: true` alone makes the kubelet refuse the
+        # pod — "image has non-numeric user (nonroot), cannot verify user is non-root"
+        # (observed on the first live apply, 2026-11-25). 65532 is distroless
+        # nonroot's UID/GID; pinning it is what makes the assertion checkable, and
+        # `runAsNonRoot` stays so an image that came back root fails here.
+        runAsUser: 65532
+        runAsGroup: 65532
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: controller
+          image: ghcr.io/2017fighting/punch-controller:main
+          # NOT the repo's usual IfNotPresent, and the difference is the rolling tag
+          # above: with a cached `:main` on the node, IfNotPresent never re-fetches,
+          # so a rebuilt controller would silently never reach the pod — the one
+          # failure mode this Deployment exists to make impossible to miss.
+          imagePullPolicy: Always
+          ports:
+            # Named `http` because two consumers resolve it by NAME: the Service's
+            # scrape partner (VMServiceScrape `port: http`) and the container's own
+            # probes below. 8080 is the contract in service.yaml/httproute.yaml —
+            # `/punches/desired`, `/punches/status`, `/metrics`.
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          env:
+            # The router's credential (ADR-0044, "The token has two homes"). This is
+            # the cluster home — SOPS, decrypted by Flux in-cluster (secret.sops.yaml
+            # beside this file, key `token`); the router home is a 0600 file on the
+            # device, outside any repository. The controller must validate it
+            # constant-time on EVERY call: the route is reachable from the whole LAN
+            # and (via the tunnel's wildcard) from the internet, ungated by design
+            # (`edge: machine`).
+            - name: PUNCH_BEARER_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: punch-controller
+                  key: token
+          # Probes hit `/metrics`, which is unauthenticated BY DESIGN and deliberately
+          # not routed: the token covers the two API endpoints, and httproute.yaml
+          # routes exactly those two paths, so `/metrics` is reachable only from
+          # inside the cluster (the Service is ClusterIP). A probe that had to carry
+          # the bearer token would put the credential in three more places for no
+          # gain — the scrape in vmservicescrape.yaml already reads this path
+          # anonymously.
+          livenessProbe:
+            httpGet:
+              path: /metrics
+              port: http
+            periodSeconds: 30
+            timeoutSeconds: 5
+            failureThreshold: 3
+          readinessProbe:
+            # Shorter and tighter than liveness: a controller that cannot answer on
+            # its listener must leave the Service's endpoint list, or the router's
+            # tickets get 503s instead of a clean "nobody home" it can retry against.
+            httpGet:
+              path: /metrics
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 2
+          securityContext:
+            allowPrivilegeEscalation: false
+            # Distroless static + no temp files: nothing in this process writes to the
+            # filesystem (the ConfigMaps go to the apiserver), so a read-only root is
+            # free and turns "the image started writing somewhere" into a crashloop
+            # instead of a silent mutation.
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          resources:
+            # A tick is a handful of API calls plus a JSON encode; 32Mi is the same
+            # request pve-freeze-watchdog uses for a Go/python process, and the 96Mi
+            # limit is headroom for a large desired list without inviting a GC-pause
+            # OOM-kill. CPU is REQUEST-ONLY, like every workload in this repo
+            # (infrastructure/kube-dns, cnpg-cluster's stated reason): CFS quota
+            # throttling here would only stretch the process that has to answer
+            # inside the router's 15s tick, and a 10m request is already what this
+            # service uses at rest.
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              memory: 96Mi

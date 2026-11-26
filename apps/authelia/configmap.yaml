@@ -123,6 +123,12 @@ data:
             - 'immich.example.com'
             - 'vaultwarden.example.com'
             - 'flux-webhook.example.com'
+            # `machine` — the punch controller (ADR-0044, #351): punchd on the router is
+            # a shell script on a timer, so the caller can answer no browser gate at all.
+            # The bearer token it sends is validated on every request inside the
+            # controller, which is the only gate this name has (no Cloudflare Access
+            # application either — Gate Class `machine`).
+            - 'punch.example.com'
             # `native` — magpie (ADR-0040, standing where bifrost did): its callers
             # present gateway keys, not browser sessions, so an ext-auth prompt
             # would lock out every agent while MAGPIE_WEB_KEY is the page's own gate.

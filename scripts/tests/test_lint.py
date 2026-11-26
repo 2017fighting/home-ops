@@ -308,6 +308,11 @@ SPINE: dict[str, str] = {
                     - 'authelia.example.com'
                     - 'flux-webhook.example.com'
                     - 'grafana.example.com'
+                    # A NON_APP_BYPASS name with no route in this spine (like grafana
+                    # above): check 4b requires the authelia table and the derived set
+                    # to agree in BOTH directions, and the derived set contains every
+                    # NON_APP_BYPASS member whether or not a route serves it.
+                    - 'punch.example.com'
                     - 'spine.example.com'
                   policy: 'bypass'
                 - domain_regex: '^.*\\.raenzo\\.com$'

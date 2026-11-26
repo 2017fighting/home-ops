@@ -1,0 +1,141 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/operator.victoriametrics.com/vmrule_v1beta1.json
+# Three ways a punch dies, and the reason they are three rules (ADR-0044, #351):
+#
+#   PunchNoHeartbeat     — the AGENT IS SILENT. `lastSeenAt` stops advancing, so the
+#                          controller's own deadline (now - lastSeenAt > 60s) marks the
+#                          CR down. Cause is on the router side of the wire: punchd
+#                          dead, the router rebooting, the carrier dropping the flow, or
+#                          the route/token broken so the report cannot arrive.
+#   PunchAgentReportsDown — the AGENT IS TALKING AND SAYS DOWN: its natmap process
+#                          died, the STUN mapping is gone, or it refuses the declaration
+#                          (`bindPortConflict`). Cause is on the router's inner side or
+#                          in the definition, and the agent already knows.
+#   PunchNeverMapped     — the AGENT IS TALKING AND NEVER HAD ANYTHING: the declaration
+#                          is desired and valid, the controller is publishing series,
+#                          and `up` has never been true — `state` is still `pending`.
+#                          Nothing was lost; nothing was ever made. Two shapes: STUN
+#                          never answered with a public tuple, or the carrier's
+#                          fullcone tuple collided and the mapping it did make is
+#                          unreachable from outside. "Desired but never mapped" is a
+#                          failure in its own right — the punch looks configured, so
+#                          nobody goes looking for it.
+#
+# The first two are separated by the LIVE-TALKING test (`time() - last_seen <= 60s`),
+# which is the controller's own deadline: a punch whose report is fresher than the
+# deadline is one the controller heard from, so a `down` it carries is the agent's
+# verdict rather than the controller's timeout. Without that guard both rules fire for
+# one cause, and the operator gets two names for an incident with one cause — the
+# mistake vmrule-cloudflared-tunnel.yaml records at length. The third needs no such
+# guard because it cannot overlap them: `pending`, `up` and `down` are one-hot, so a
+# punch is in exactly one of the three alerts' states. The one boundary it does share is
+# with NoHeartbeat (a punch can go silent while pending, and then the CR is where the
+# truth is — see that rule's description).
+#
+# EVERY RULE IS GUARDED AGAINST ITS OWN ABSENCE, twice over, because a punch series
+# exists only once the controller is RUNNING and has punches to report (it is
+# deployed — deployment.yaml — but a controller with no `Punch` CRs, or one that just
+# rolled, publishes nothing yet):
+#   * structurally — neither expression can be true while no punch series exists. The
+#     freshness rule keys on a timestamp gauge (a series that does not exist produces
+#     no row, where the obvious `absent(punch_last_seen_timestamp_seconds)` would fire
+#     on every cluster that has not run the controller yet), and the reporting rule
+#     requires `== 1` on a series that has to exist first;
+#   * explicitly — the trailing `and on() count(...) > 0` clause, the #268 pattern from
+#     apps/egress-canary/vmrule.yaml (`and on(instance) egress_canary_exit_absent == 0`)
+#     in its aggregation form. It reads "speak only while the controller is publishing
+#     punch series at all", so a scrubbed/renamed metric or a scrape that finds zero
+#     targets makes these rules QUIET rather than wrong-looking.
+#
+# THE FOURTH WAY IS THE CONTROLLER ITSELF: PunchControllerUnscraped. It was owed until
+# the image existed, because `absent(punch_…)` fires on the absence and would have paged
+# from the first evaluation; the controller has now published (2026-11-26) and its scrape
+# has a series, so the rule can be honest. It is written against the SCRAPE's own `up`
+# and not against a punch metric on purpose: with zero `Punch` CRs the controller
+# publishes no punch series at all (contractually — see the CRD header), so a
+# metric-absence rule would fire on a cluster that is working exactly as intended. `up`
+# exists for as long as the target does, and the rule says "no scrape target has been up
+# for 10 minutes", which is the only statement that stays true in both shapes.
+#
+# `for:` values are the debounce, and both are measured against the agent's own cadence
+# (punchd ticks every 15s, so the deadline is 4 missed ticks):
+#   * NoHeartbeat 5m — a router reboot, the one legitimate silence, costs ~1-2 minutes
+#     and heals by itself on the next tick; 5m is well clear of that, and a real death
+#     is reported inside ~6.5 minutes (60s deadline + 5m + vmalert's 60s interval).
+#   * AgentReportsDown 2m — the agent retries its natmap on every tick and a carrier
+#     reassignment heals on its own, so a 2-minute verdict is 8 attempts, not one.
+#   * ControllerUnscraped 10m — a rollout replaces the single replica (maxSurge 0), so
+#     the scrape gap it creates is seconds; 10m is well clear of that and still reports a
+#     genuinely gone controller inside ~11 minutes.
+#   * NeverMapped 15m — 60 ticks. Mapping takes seconds once STUN answers, and the
+#     carrier reassignment that could postpone it heals inside one or two ticks, so
+#     a quarter of an hour is not a flap being watched. It is also long enough that a
+#     newly created CR — `pending` by definition until its first mapping — never
+#     pages: creating a Punch and reading a page about it in the same minute would
+#     teach the operator to ignore this rule.
+# None is `critical`: a closed port costs upload/peer reachability (qBittorrent) or a
+# non-serving H@H client (hath), which is a degraded punch, not a leak. Contrast
+# apps/egress-canary's NotDirect, whose critical exists because the exposure is silent
+# and possibly irreversible.
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMRule
+metadata:
+  name: punch
+  namespace: punch
+spec:
+  groups:
+    - name: punch
+      rules:
+        - alert: PunchNoHeartbeat
+          # 60s is the controller's OWN deadline for "down" (ADR-0044), reused here so
+          # the operator's verdict and the CR's status can never disagree; the `for:`
+          # below is what turns it into a notification-worthy fact.
+          expr: (time() - punch_last_seen_timestamp_seconds > 60) and (punch_last_seen_timestamp_seconds > 0) and on() (count(punch_last_seen_timestamp_seconds) > 0)
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "the punch agent has stopped reporting — {{ $labels.name }} in {{ $labels.namespace }} has no fresh status"
+            description: >-
+              Punch {{ $labels.name }} (namespace {{ $labels.namespace }}) has had no status report for over 5 minutes, so the controller has marked it `down` and DELETED the `<name>-punch` ConfigMap: the app's next start is blocked and the public port is announcing nothing. Nothing in the cluster can prove an outside host cannot connect — this is "the agent went quiet", not "the mapping is gone". Read the cause in this order: `kubectl -n {{ $labels.namespace }} get punch {{ $labels.name }} -o yaml` for `.status.reason` and `.status.lastSeenAt` (a `lastSeenAt` frozen at a router reboot is the benign shape); `kubectl -n punch get pods` and the Service's endpoints (no Deployment yet means #354 has not landed; no ready pod means the controller is not listening, and then EVERY punch is silent at once, which this rule reports per punch); then the router itself — `logread | grep -i punchd` — where the two shapes are "punchd is not running" and "punchd is running but cannot reach punch.example.com" (the route, the bearer token, or the LAN path: ADR-0044 keeps this exchange off the proxy via honk's `domain(geosite: self-raenzo) -> direct`). A punch that recovers on the next tick clears this by itself.
+        - alert: PunchAgentReportsDown
+          # The `and on(namespace, name)` live-talking guard is the whole separation from
+          # PunchNoHeartbeat above: `punch_state` carries `state`, the timestamp gauge does
+          # not, so the match must be declared explicitly.
+          expr: (punch_state{state="down"} == 1) and on(namespace, name) (time() - punch_last_seen_timestamp_seconds <= 60) and on() (count(punch_state) > 0)
+          for: 2m
+          labels:
+            severity: warning
+          annotations:
+            summary: "the punch agent reports its own mapping dead — {{ $labels.name }} in {{ $labels.namespace }}"
+            description: >-
+              Punch {{ $labels.name }} (namespace {{ $labels.namespace }}) is reporting in and saying `down`: the agent's natmap process is not alive, the STUN mapping was dropped by the carrier, or it refused the declaration. Unlike PunchNoHeartbeat the agent is talking, so the router is reachable and the route/token work — the fault is the mapping itself. `kubectl -n {{ $labels.namespace }} get punch {{ $labels.name }} -o yaml` names it in `.status.reason`: `bindPortConflict` means another Punch already claims `spec.bindPort` (the controller does not pick a different port — there is no admission webhook, ADR-0044), anything else means the mapping died on the router. `logread | grep -i punchd` on the router has the natmap stderr; a mapping reassigned by the carrier heals on the next tick and clears this without intervention. The public port is dead meanwhile, which for qBittorrent means no incoming peers and for hath a client that is not serving.
+        - alert: PunchControllerUnscraped
+          # `absent(a == 1)` is the compact form that covers both shapes — the target vanished
+          # (no series) and the target answered nothing (a series that is not 1) — so there is
+          # no `or` to keep in sync and no second rule to forget.
+          expr: absent(up{job="punch-controller"} == 1)
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "the punch controller has not been scraped successfully for 10 minutes"
+            description: >-
+              No scrape of the punch controller has reported `up` for 10 minutes: the pod is gone or crashlooping, or the Service/scrape no longer resolves to it. Read this as "the cluster stopped hearing the router AND the router stopped hearing the cluster" only after checking the pod first: `kubectl -n punch get deploy,pod -l app.kubernetes.io/name=punch-controller` and `kubectl -n punch logs deploy/punch-controller`. The consequence is bounded and worth stating exactly: with no controller, `GET /punches/desired` is gone, so punchd keeps whatever mappings it already has (an unreachable cluster is not an empty list — ADR-0044) and the public ports stay up; what stops is everything that needs the cluster — `lastSeenAt` freezes, every Punch becomes `down` after 60 s, and the `<name>-punch` ConfigMaps are deleted, which means consumers keep their last announced port and the next pod start is blocked. This rule is why that silence is not merely assumed to be covered.
+        - alert: PunchNeverMapped
+          # No live-talking guard, unlike the two above: `pending` is a state the
+          # controller stamps from the declaration, not a verdict on a report, so the
+          # question here is only "has `up` ever been true for this punch" — and the
+          # one-hot gauge plus the count guard answer exactly that. The double guard is
+          # the #268 form: a series that does not exist fires nothing, and the trailing
+          # `count(...) > 0` keeps this quiet on a cluster with no Punches at all (the
+          # controller publishes no punch series then) rather than looking like a
+          # broken rule.
+          expr: (punch_state{state="pending"} == 1) and on() (count(punch_state) > 0)
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "the punch is desired and has never mapped — {{ $labels.name }} in {{ $labels.namespace }} has been pending for 15 minutes"
+            description: >-
+              Punch {{ $labels.name }} (namespace {{ $labels.namespace }}) has been `pending` for 15 minutes: the declaration is desired and the controller is publishing series, but `state` has not been `up` once — no public tuple has ever been announced. Read it as "desired, the agent is talking, and still nothing maps", which is NOT PunchAgentReportsDown (a mapping that died) and not PunchNoHeartbeat (an agent that went quiet): nothing was lost here, nothing was ever made. Two shapes, and the router decides which. First, the traps in docs/research/punch/01-dnat-rendering.md, because they all produce a punch that reads correctly and forwards nothing: a repeated fw4 include appends the same redirect again on every reload instead of erroring; deleting the include section does not delete `table ip punch`; and a syntax error rolls the whole `nft -f` batch back while `fw4 reload` still exits 0 — which is why punchd must read the ruleset back rather than trust an exit code. So the first thing to read is the router's `nft list ruleset` (the `table ip punch` block: the same `tcp dport … dnat ip to …` line twice is the duplicate-include trap, and no table at all means the punch was never rendered): a redirect that is present and unique means the mapping itself never formed — STUN never answered (an unreachable `-s` server, or the wrong `-i` interface) or the carrier gave a fullcone tuple that collides with one already in use, where the router's conntrack still shows natmap's socket ESTABLISHED while an external SYN gets nothing (`docs/research/punch/01-dnat-rendering.md` §2.2 measured exactly that pair: the punch provides the mapping, the DNAT provides the service — a punch without its redirect is a port that answers `Connection refused`). `logread | grep -i punchd` has the natmap stderr for both; `kubectl -n {{ $labels.namespace }} get punch {{ $labels.name }} -o yaml` closes the reading with `.status.reason` and `.status.lastSeenAt` — an EMPTY `lastSeenAt` means no report has ever arrived at all (the agent never spoke: #354's Deployment, the route, the bearer token), which is the one pending shape the router cannot explain. The rule retires itself the first time a mapping is announced. The public port is dead meanwhile, which for qBittorrent means no incoming peers and for hath a client that is not serving.

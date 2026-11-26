@@ -242,8 +242,15 @@ spec:
       edge: gated
       extraNsLabels:
         pod-security.kubernetes.io/enforce: privileged
+      # punch: apps/qbittorrent-private/punch.yaml is a `Punch` CR, so this Kustomization
+      # must not apply before that CRD exists — kustomize-controller server-side dry-runs
+      # EVERY object of a Kustomization before applying any of them, and one unknown kind
+      # fails them all (the egress-gateway rule, quoted in ADR-0044's CRD header). The
+      # punch row is `wait: false`, so this costs no longer than its apply; retryInterval
+      # covers the seconds between that and the CRD being Established.
       deps:
         - name: edge
+        - name: punch
         - name: storage
     - name: qui
       path: apps/qui

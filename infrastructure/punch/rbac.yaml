@@ -1,0 +1,67 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/serviceaccount-v1.json
+# RBAC for the punch controller (ADR-0044). One file, three objects, one identity.
+#
+# The ServiceAccount is what the controller Deployment runs as
+# (deployment.yaml's `serviceAccountName`), so the grant below is the exact authority
+# that process holds.
+#
+# THE NARROWNESS OF THE ClusterRole IS THE CONTRACT (ADR-0044, Consequences). It is
+# CLUSTER-scoped because the controller writes a ConfigMap into namespaces it does not
+# own — one per app — so a namespaced Role cannot express it. Everything that keeps
+# that acceptable is stated here rather than discovered later:
+#
+#   * `configmaps` is the ONLY core resource. The only write authorized is
+#     `<name>-punch` (`<name>` is the Punch's `metadata.name`, CONTEXT.md) in the
+#     Punch's own namespace, carrying an ownerReference to that CR (so deleting the CR
+#     GCs the ConfigMap). That is a CODE-level rule — RBAC cannot say "this name is
+#     derived from a Punch" — so the controller must refuse any other name and any
+#     other namespace. Widening this list (secrets, pods, any second resource) is a
+#     redesign, not a tweak: the bearer token is what makes the route safe, not the RBAC.
+#   * `punches` is read-only. The declaration belongs to whoever wrote the app's
+#     manifest; a controller able to rewrite `spec` could silently move a punch to
+#     another port, which is exactly the invisible contract ADR-0044 retires.
+#   * `punches/status` is the controller's own surface — get (read back what it
+#     wrote), patch + update (stamp state / publicIP / publicPort / innerPort /
+#     reason / lastSeenAt / observedGeneration). No create, no delete: it never makes
+#     or removes a declaration.
+#   * No `events`, no `namespaces`, no `deployments`, no `leases`. If the controller
+#     later needs one, it gets a line here with its reason.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: punch-controller
+  namespace: punch
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: punch-controller
+rules:
+  - apiGroups: ["punch.example.com"]
+    resources: ["punches"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["punch.example.com"]
+    resources: ["punches/status"]
+    verbs: ["get", "patch", "update"]
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+
+---
+# Binds the one identity to the one role. No `kind: User`, no second subject, no
+# `system:masters`-shaped escape hatch: the controller's authority is exactly the
+# ClusterRole above, and the binding is cluster-scoped only because the role is.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: punch-controller
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: punch-controller
+subjects:
+  - kind: ServiceAccount
+    name: punch-controller
+    namespace: punch

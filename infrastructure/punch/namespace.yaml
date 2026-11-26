@@ -1,0 +1,15 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/namespace-v1.json
+# The punch component's own namespace — the controller, its Service, the route, the
+# scrape and the alerts (ADR-0044). The `Punch` CRs are NOT here: one per app, in the
+# app's own namespace, so the `<name>-punch` ConfigMap the controller writes lands
+# beside the app that reads it.
+#
+# The prune label is mandatory (lint check 11): a Namespace this repo declares is
+# otherwise a legitimate GC target, and deleting one takes everything inside it.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: punch
+  labels:
+    kustomize.toolkit.fluxcd.io/prune: disabled

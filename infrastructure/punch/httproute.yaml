@@ -1,0 +1,49 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/gateway.networking.k8s.io/httproute_v1.json
+# The router's door into the cluster: https://punch.example.com (ADR-0044).
+#
+# NO AUTHENTICATION AT THE EDGE, ON PURPOSE. The caller is `punchd` on the OpenWrt
+# box — a shell script on a timer with no browser and no session — so this row is a
+# Gate Class `machine` (clusters/home/infra-pivot.yaml): Authelia does not gate it
+# (apps/authelia/configmap.yaml lists the name in the bypass table, and
+# scripts/checks.py's NON_APP_BYPASS is the other half of that contract) and there is
+# no Cloudflare Access application. The credential is a bearer token, validated
+# constant-time on EVERY request — including the desired list, which the ADR treats
+# as semi-public (port numbers and LAN targets, not secrets) but which is still not
+# anonymous.
+#
+# ONLY THE TWO ENDPOINTS ARE ROUTED, and that is a decision rather than minimum
+# effort: the Service also serves `/metrics`, and this route is reachable from the
+# public internet (the Cloudflare tunnel's wildcard carries `*.example.com` here). A
+# `PathPrefix: /` would publish the controller's internals on a name the edge
+# deliberately does not gate. Gateway API's PathPrefix matches whole path SEGMENTS,
+# so `/punches/status` matches `/punches/status` and nothing else — there is no
+# second surface here to keep narrowing later.
+#
+# NO `parentRefs`. Infra roots get the edge identity from
+# infrastructure/components/edge-parentref (the component patches spec.parentRefs
+# wholesale); hand-writing it here is the silent-overwrite failure that component
+# exists to prevent.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: punch
+  namespace: punch
+spec:
+  hostnames:
+    - punch.example.com
+  rules:
+    - matches:
+        # GET /punches/desired — the full desired set: {name, namespace, target,
+        # protocol, bindPort} for every Punch in the cluster.
+        - path:
+            type: PathPrefix
+            value: /punches/desired
+        # POST /punches/status — one report per punch per tick; the controller stamps
+        # `lastSeenAt` from ITS clock, never from the payload.
+        - path:
+            type: PathPrefix
+            value: /punches/status
+      backendRefs:
+        - name: punch-controller
+          port: 8080

@@ -1,0 +1,64 @@
+# yaml-language-server: $schema=https://json.schemastore.org/kustomization
+# The punch: the router agent's contract side (ADR-0044, #351).
+#
+# ONE BUILD ROOT, ONE DEPLOYMENT. What lands here is the router agent's whole
+# cluster-side contract (#351), now including the thing that implements it:
+#
+#   the API contract   00-crds.yaml          the `Punch` CRD, hand-written
+#   the identity       rbac.yaml             SA + the deliberately narrow ClusterRole
+#   the address        service.yaml          ClusterIP :8080, port named `http`
+#   the door           httproute.yaml        punch.example.com, Gate Class `machine`
+#   the process        deployment.yaml       the controller image, its token, its probes
+#   the credential     secret.sops.yaml      the bearer token (`token`), SOPS
+#   the observability  vmservicescrape.yaml  the metric NAMES the alerts read
+#                      vmrule.yaml           "the agent went quiet" / "it says down"
+#
+# WHAT THE DEPLOYMENT HAD TO ADD, one line per item of #351's checklist, so the
+# checklist can be retired rather than forgotten: image + tag (deployment.yaml's header
+# says why the tag is `main` and what Renovate will replace it with), the bearer token
+# from the SOPS Secret beside it (`token` key, `PUNCH_BEARER_TOKEN` in the container),
+# `serviceAccountName: punch-controller` (rbac.yaml's grant is its shape),
+# `containerPort: 8080` named `http` so the Service's numeric targetPort and the
+# scrape's by-name lookup both resolve, and the pod labels
+# `app.kubernetes.io/name: punch-controller` + `app.kubernetes.io/instance` — the pair
+# the Service AND the VMServiceScrape select on, whose absence is SILENT in both
+# directions (zero endpoints, zero targets, a 503 route and a mute alert set).
+#
+# WHAT IS STILL MISSING, and why it is missing rather than commented out: the
+# `absent(punch_…)` rule for "the controller stopped publishing". It is the one piece
+# of this root that CANNOT be written yet, and the reason is mechanical, not tidy —
+# `absent()` fires when the series it names has no series, so landing it before the
+# controller (a) publishes anything means it fires from the first evaluation onward,
+# for every punch, forever. That is the opposite of "a rule nobody reviewed": it is a
+# rule that cannot be right until there is something to be wrong about. Landing it in
+# the same breath as the image is published is a one-line change to vmrule.yaml, and it
+# is the last item this root owes the ADR (the two repo-side halves are already
+# covered: the Deployment exists now, and the other three alerts are written against
+# series that will exist).
+#
+# ALSO STILL DUE, outside this file: the controller repository's CI must actually
+# publish `ghcr.io/2017fighting/punch-controller:main` before this root is merged to
+# `main` — the pivot row is `wait: true` now, so an unpublished image is a row that
+# never goes Ready rather than a silent ImagePullBackOff. That ordering lives in the
+# PR body, not in YAML.
+#
+# The row renders `decryption` unconditionally (see clusters/home/infra-pivot.yaml), so
+# the token Secret needed no row change to arrive — as this file said it would not.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - 00-crds.yaml
+  - namespace.yaml
+  - rbac.yaml
+  - secret.sops.yaml
+  - deployment.yaml
+  - service.yaml
+  - httproute.yaml
+  - vmservicescrape.yaml
+  - vmrule.yaml
+
+# The edge identity (Gateway `edge`, listener `websecure`) — infra roots get it from
+# the component; only the App Registry's template patch is allowed to do this for an
+# app, and hand-writing parentRefs anywhere is a silent overwrite.
+components:
+  - ../components/edge-parentref
