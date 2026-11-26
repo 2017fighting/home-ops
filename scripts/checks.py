@@ -12,8 +12,8 @@ The numbering is the one this repository cites. CONTEXT.md, five manifests and
 several ADRs name `scripts/lint.py check 13`, `check 4b`, `check 10` by number,
 so the numbers are kept — including the hole at 15, which retired with its
 subject in #228 (ADR-0026) and is deliberately not reused. 19 (the commands the
-docs advertise) is the newest; it judges the front-door documents rather than
-anything Flux applies. `scripts/lint.py`
+docs advertise) and 20 (structural key order) are the newest; 19 judges the
+front-door documents, 20 the manifests' own field order. `scripts/lint.py`
 still holds the ordered list, so what runs when is visible from the entry point.
 """
 
@@ -4724,6 +4724,92 @@ def docs(snap: Snapshot) -> list[Finding]:
     return out
 
 
+# ---------------------------- 20. structural YAML key order, owned here (#366)
+# The rules for KEY ORDER have lived in `.agents/instructions/sorting.instructions.md`, an
+# always-loaded document whose own first line says that without it "the repo drifts" — a
+# mechanical rule enforced by prose, which is the arrangement that lets it drift anyway.
+# This check takes the STRUCTURAL half of that rule, so the document can stop repeating it:
+#
+#   top level:  apiVersion -> kind -> metadata -> spec -> status
+#   metadata:   name -> namespace -> labels -> annotations -> finalizers
+#
+# Both tuples below are the ONE declaration; a rule change is an edit here, not a revision
+# every agent must re-read. Per-kind field sequences (HelmRelease, HTTPRoute, …) stay in
+# that document for now — a larger table, and a later ticket.
+#
+# WHAT IS JUDGED: the relative order of the keys the table NAMES. A key it does not name is
+# ignored rather than placed — `data` on a ConfigMap, `rules` on a Role, `ownerReferences` —
+# because the document's own instruction for those is "keep the order the surrounding files
+# already use", and inventing an order here would be a second rule.
+#
+# THE NAMESPACE RULE IS NOT HERE, on purpose: "every namespaced object names its namespace"
+# needs to know which kinds are namespaced, and the only place that question is answerable
+# is the render, where the schemas are — `scripts/render-namespace-check.py` already
+# asserts it there. Restating it here would mean a second hand-kept kind table.
+#
+# VENDORED FILES ARE EXEMPT, each entry saying where its protocol lives: those are copies
+# of upstream documents whose re-vendor procedure is "diff the tag, re-apply these N
+# deviations". Their key order is the generator's or upstream's, so reordering one would
+# add an undocumented difference to a file whose trustworthiness IS that list (ADR-0017 and
+# the snapshot-controller kustomization header). Measured when this check landed: they were
+# the only files in the repository that failed the rule.
+TOP_LEVEL_ORDER = ("apiVersion", "kind", "metadata", "spec", "status")
+METADATA_ORDER = ("name", "namespace", "labels", "annotations", "finalizers")
+VENDORED = {
+    "infrastructure/snapshot-controller/00-crds.yaml": "vendored external-snapshotter CRDs — re-vendor procedure in that directory's kustomization header",
+    "infrastructure/snapshot-controller/10-rbac.yaml": "vendored external-snapshotter RBAC — same header",
+    "infrastructure/snapshot-controller/20-controller.yaml": "vendored external-snapshotter controller — same header",
+    "infrastructure/storage/truenas-csi-driver.yaml": "vendored truenas-csi driver — ADR-0017; deviations listed in storage/kustomization.yaml",
+}
+
+
+def breaking_pair(document: dict, order: tuple[str, ...]) -> tuple[str, str] | None:
+    """The first adjacent pair, among keys the table names, that breaks the declared order."""
+    previous: str | None = None
+    for key in document:
+        if key not in order:
+            continue
+        if previous is not None and order.index(key) < order.index(previous):
+            return previous, key
+        previous = key
+    return None
+
+
+def key_order(snap: Snapshot) -> list[Finding]:
+    out: list[Finding] = []
+    for path in sorted(snap.docs):
+        rel = snap.rel(path)
+        if rel in VENDORED:
+            continue
+        documents = snap.docs[path]
+        for number, document in enumerate(documents, start=1):
+            if not isinstance(document, dict):
+                continue  # the reader's shape finding, not this check's
+            where = rel if len(documents) == 1 else f"{rel} (document {number})"
+            pair = breaking_pair(document, TOP_LEVEL_ORDER)
+            if pair is not None:
+                out.append(
+                    _find(
+                        "order",
+                        f"{where}: key order — `{pair[1]}` must come before `{pair[0]}` "
+                        f"(top level: {' -> '.join(TOP_LEVEL_ORDER)}; check 20 owns this rule, "
+                        f"and a vendored file's exemption is the VENDORED table beside it)",
+                    )
+                )
+            metadata = document.get("metadata")
+            if isinstance(metadata, dict):
+                pair = breaking_pair(metadata, METADATA_ORDER)
+                if pair is not None:
+                    out.append(
+                        _find(
+                            "order",
+                            f"{where}: key order — metadata.`{pair[1]}` must come before "
+                            f"metadata.`{pair[0]}` (metadata: {' -> '.join(METADATA_ORDER)})",
+                        )
+                    )
+    return out
+
+
 ## ---------------------------------------------------------------------------
 ## The order. Declared last because Python needs the functions defined first;
 ## the tuple is still the ONE statement of report order.
@@ -4749,7 +4835,7 @@ def docs(snap: Snapshot) -> list[Finding]:
 # only placement that keeps the promise above: every report that exists today prints in
 # the order it printed in before #333. Check 19 (the commands the docs advertise, #365)
 # follows it for the same reason, and because it is about the documents rather than about
-# anything Flux applies.
+# anything Flux applies. Check 20 (structural key order, #366) follows that.
 ORDER = (
     registry,
     row_schema,
@@ -4770,4 +4856,5 @@ ORDER = (
     egress,
     cloudflare_sets,
     docs,
+    key_order,
 )

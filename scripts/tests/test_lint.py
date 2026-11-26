@@ -2708,6 +2708,117 @@ class CloudflareEdgeTest(FixtureTree):
         self.assertIn("extra_gated_hosts", "\n".join(self.messages()))
 
 
+class KeyOrderTest(FixtureTree):
+    """Check 20 (#366): the structural key order, owned by the lint instead of a document.
+
+    Its own spine, and `checks.key_order` called directly, because the check's subject is a
+    manifest's field order — not the shared tree's whole report. The vendored exemption is
+    exercised against the REAL `VENDORED` table (the spine puts a misordered document at a
+    vendored path), so the case cannot pass by monkeypatching the table away.
+    """
+
+    spine = {
+        "apps/one/helmrelease.yaml": """\
+            apiVersion: helm.toolkit.fluxcd.io/v2
+            kind: HelmRelease
+            metadata:
+              name: one
+              namespace: one
+              labels:
+                app: one
+            spec: {}
+            """,
+        # `data` sits between `kind` and `metadata` on purpose: the table does not name it,
+        # so this check must not place it.
+        "apps/two/configmap.yaml": """\
+            apiVersion: v1
+            kind: ConfigMap
+            data:
+              a: b
+            metadata:
+              name: two
+            """,
+        # A real vendored path: the same misordering a vendor copy is allowed to carry.
+        "infrastructure/snapshot-controller/20-controller.yaml": """\
+            kind: Deployment
+            apiVersion: apps/v1
+            metadata:
+              name: snapshot-controller
+            """,
+        "apps/three/multi.yaml": """\
+            ---
+            apiVersion: v1
+            kind: ConfigMap
+            metadata:
+              name: ok
+            ---
+            apiVersion: v1
+            kind: ConfigMap
+            metadata:
+              name: also-ok
+            """,
+        # `metadata` that is not a mapping is the reader's shape finding, not this check's.
+        "apps/four/odd.yaml": """\
+            apiVersion: v1
+            kind: ConfigMap
+            metadata: []
+            """,
+    }
+
+    def order_findings(self) -> list[lintrepo.Finding]:
+        return checks.key_order(self.snapshot())
+
+    def lines(self) -> list[str]:
+        return [f"{finding.check}: {finding.msg}" for finding in self.order_findings()]
+
+    def test_the_spine_is_ordered(self):
+        """Control: an unlisted key between `kind` and `metadata`, a misordered vendored
+        document, and a `metadata` that is not a mapping all pass — the last without
+        crashing, because a non-mapping is the reader's finding to make."""
+        self.assertEqual(self.lines(), [])
+
+    def test_kind_before_api_version_is_reported_with_the_file(self):
+        self.patch(
+            "apps/one/helmrelease.yaml",
+            "apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease",
+            "kind: HelmRelease\napiVersion: helm.toolkit.fluxcd.io/v2",
+        )
+        lines = self.lines()
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn("apps/one/helmrelease.yaml", lines[0])
+        self.assertIn("`apiVersion` must come before `kind`", lines[0])
+
+    def test_metadata_out_of_order_is_reported(self):
+        self.patch("apps/one/helmrelease.yaml", "  name: one\n  namespace: one", "  namespace: one\n  name: one")
+        lines = self.lines()
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn("metadata.`name` must come before metadata.`namespace`", lines[0])
+
+    def test_a_key_the_table_does_not_name_is_never_placed(self):
+        """Move `data` above `apiVersion`: still no finding, because the table is the rule."""
+        self.patch(
+            "apps/two/configmap.yaml",
+            "apiVersion: v1\nkind: ConfigMap\ndata:\n  a: b\nmetadata:",
+            "data:\n  a: b\napiVersion: v1\nkind: ConfigMap\nmetadata:",
+        )
+        self.assertIn("data:", (self.root / "apps/two/configmap.yaml").read_text())
+        self.assertEqual(self.lines(), [])
+
+    def test_a_vendored_document_is_exempt_and_the_table_says_why(self):
+        self.assertIn("infrastructure/snapshot-controller/20-controller.yaml", checks.VENDORED)
+        self.assertEqual(self.lines(), [])
+
+    def test_the_second_document_of_a_file_is_judged_and_named(self):
+        self.patch(
+            "apps/three/multi.yaml",
+            "---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: also-ok",
+            "---\nkind: ConfigMap\napiVersion: v1\nmetadata:\n  name: also-ok",
+        )
+        lines = self.lines()
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn("apps/three/multi.yaml (document 2)", lines[0])
+
+
 class DocsCommandTest(FixtureTree):
     """Check 19 (#365): a command the front-door docs advertise must resolve.
 

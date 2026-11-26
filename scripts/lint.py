@@ -12,7 +12,7 @@ at the bottom of a 2 373-line file — are now `scripts/lintrepo.py` (the reader
 the only module that touches disk or git) and `scripts/checks.py` (the
 invariants, each a function of one snapshot).
 
-WHERE THE CHECKS ARE. Numbered 1–19, one function per number in `checks.py`;
+WHERE THE CHECKS ARE. Numbered 1–20, one function per number in `checks.py`;
 the numbers are the ones CONTEXT.md, four manifests and several ADRs cite
 (`scripts/lint.py check 13`). Check 15 retired with its subject (#228,
 ADR-0026) and the number is deliberately not reused — docs reference it. 18 is
