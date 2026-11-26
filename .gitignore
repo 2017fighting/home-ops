@@ -2,11 +2,6 @@
 # (no *.tfvars rule: terraform.tfvars no longer exists — provider credentials come
 # from the shell env, see ADR-0011)
 
-# repo .envrc (direnv) maps the R2 state-backend creds from ~/.config/tfbackend/env
-# — it is secret-free and MUST be tracked; the user-global gitignore hides .envrc
-# by default, so negate it here
-!.envrc
-
 # terraform state & plugins
 .terraform/
 tfplan

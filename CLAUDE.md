@@ -15,7 +15,7 @@ Flux GitOps repo for a bare-metal **Talos Linux** homelab (3 nodes, Cilium CNI, 
 
 All secrets are **SOPS**-encrypted (`.sops.yaml`). Flux decrypts in-cluster via its SOPS key. To view one locally: `sops -d <file>.sops.yaml`. Never commit plaintext secrets. Database passwords follow the **Role-Password Mirror** (CONTEXT.md): apps read the reflector-mirrored `<app>-role-password` Secret via env `secretKeyRef` — never copy the cnpg password into an app-local SOPS file. Rotation = edit the one source SOPS file; propagation (cnpg reload → mirror → reloader) is automatic.
 
-The sops age private key is chezmoi-managed (`dot_config/sops/age/encrypted_private_keys.txt.age` → `~/.config/sops/age/keys.txt`). Terraform has **no `terraform.tfvars`** (ADR-0011): the PVE token arrives from `~/.config/zsh/env.d/private_*.zsh.age` (interactive shell), while the R2 state-backend credentials live in the chezmoi-managed `~/.config/tfbackend/env` under non-AWS names (`TF_BACKEND_*`) — the repo-root `.envrc` (direnv) exports those names only, and the `terraform` shim it puts first on PATH (`scripts/bin/terraform`) maps them to `AWS_*` **inside the terraform process alone**, so no tool anywhere — inside this checkout or outside it — sees ambient AWS credentials. (They cannot be exported into the shell at all: pi reads an ambient `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY` pair as "this machine has AWS credentials" and then offers the whole amazon-bedrock catalogue, `claude-sonnet` included.) One exception, on purpose: the Cloudflare edge root keeps its two credentials in `terraform/cloudflare/secrets.sops.yaml` (SOPS, decrypted only by `mise run tf-cloudflare-apply`) rather than in `env.d`, because `CLOUDFLARE_API_TOKEN` is already exported there as a `cfut_` user token for wrangler — an env var would make terraform silently authenticate as the wrong identity.
+The sops age private key is chezmoi-managed (`dot_config/sops/age/encrypted_private_keys.txt.age` → `~/.config/sops/age/keys.txt`). Terraform has **no `terraform.tfvars`** (ADR-0011). The R2 credential lives in `terraform/r2-credentials.sops.yaml` — an R2 object token (Object Read & Write, scoped to `home-ops-tfstate`), i.e. just the S3 pair; the bucket, key and endpoint come from each root's `backend.tf`, so the account id is not stored anywhere new. The pair does everything: the state backend (through the shim) and the encrypted archive upload (`scripts/tf-snapshot.sh`, which stopped using wrangler because the Cloudflare REST API refuses this token shape — measured 2026-11-26, S3 200 / REST 403). `scripts/bin/terraform` decrypts it and maps the pair to `AWS_*` **inside the terraform process alone**; the gate (`scripts/tf-apply.sh`) is the only thing that puts that shim on PATH. There is no `.envrc` and no direnv — a credential is attached to the process that needs it, never to a shell or a working directory. That is the point: pi reads an ambient `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY` pair as "this machine has AWS credentials" and then offers the whole amazon-bedrock catalogue (`claude-sonnet` included), measured 2026-11-04 at 66 → 263 available models. A hand-run `terraform` inside the repo therefore has no state credentials and fails loudly; use `PATH="$PWD/scripts/bin:$PATH" terraform …` or the gate. The PVE token still arrives from `~/.config/zsh/env.d/private_*.zsh.age` (interactive shell). One exception, on purpose: the Cloudflare edge root keeps its two credentials in `terraform/cloudflare/secrets.sops.yaml` (SOPS, decrypted only by `mise run tf-cloudflare-apply`) rather than in `env.d`, because `CLOUDFLARE_API_TOKEN` is already exported there as a `cfut_` user token for wrangler — an env var would make terraform silently authenticate as the wrong identity.
 
 The **node registry credential** (ADR-0029 — one ghcr identity per node, inherited by every pod's pull) follows that same exception, for a different reason: it is not needed by any shell tool, and it is needed by every node. It lives in `terraform/registry-credentials.sops.yaml` beside the PVE root and is decrypted only by `mise run tf-apply` into `TF_VAR_ghcr_token`/`TF_VAR_dockerhub_token`. `ghcr_token` has no default, so a checkout without the file fails at `plan` instead of converging the nodes back to anonymous pulls. Rotation = `sops edit` + one apply; never a per-app `imagePullSecrets` (ADR-0027 D1).
 
@@ -71,16 +71,20 @@ mise run pv-audit
 mise run verify-images --dry-run
 mise run verify-images --talos v1.14.5 --k8s v1.35.10
 
-# Terraform (PVE/Talos provisioning only) — state is in R2 (two roots, two keys in the same bucket: `terraform/terraform.tfstate` and `terraform/cloudflare/terraform.tfstate` — ADR-0020). PVE creds come from
-# the global chezmoi env.d (interactive shell); the R2 backend pair is mapped by
-# the repo .envrc (direnv) — so run from an interactive shell inside the repo (ADR-0011)
-terraform -chdir=terraform validate
-terraform -chdir=terraform fmt -check
-terraform -chdir=terraform plan
+# Terraform (PVE/Talos provisioning only) — state is in R2 (two roots, two keys in the
+# same bucket: `terraform/terraform.tfstate` and `terraform/cloudflare/terraform.tfstate`
+# — ADR-0020). PVE creds come from the global chezmoi env.d (interactive shell). Anything
+# that READS STATE needs the R2 credential, which only the shim has (ADR-0011, #361):
+terraform -chdir=terraform fmt -check      # no state access, so no credential
+PATH="$PWD/scripts/bin:$PATH" terraform -chdir=terraform validate
+PATH="$PWD/scripts/bin:$PATH" terraform -chdir=terraform plan
 mise run tf-apply                          # gated apply: clean tree + ff-only pull + plan review
 # Cloudflare edge (Access + tunnel) — its OWN root and state (ADR-0020), same gate:
-terraform -chdir=terraform/cloudflare validate
+PATH="$PWD/scripts/bin:$PATH" terraform -chdir=terraform/cloudflare validate
 mise run tf-cloudflare-apply               # read terraform/cloudflare/README.md BEFORE the first run
+# Archive either root's state by hand (the gate does both after a successful apply):
+mise run tf-snapshot                       # main root
+mise run tf-snapshot terraform/cloudflare  # edge state
 ```
 
 Mutating cluster operations (`kubectl apply`, `flux reconcile`, `flux suspend`, `terraform apply`) change live state — run them deliberately, not as a formatter. Resetting cp-1's Tesla P4 after a hard VM reset is a PVE-host operation with its own ordering rule — `docs/gpu.md`. Apply Terraform through `mise run tf-apply`, not bare `terraform apply` (ADR-0011): the gate is what stops a stale checkout from silently converging the cluster, since Talos `apply-config` reconciles in place without a reboot or an error.

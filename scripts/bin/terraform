@@ -1,44 +1,63 @@
 #!/usr/bin/env bash
-# Terraform with the R2 state-backend credentials, and nothing else (ADR-0011).
+# Terraform with the R2 state-backend credentials, and nothing else (#361, ADR-0011).
 #
-# Terraform's `s3` backend reads only the AWS-standard pair, but an *ambient*
-# pair of those names is read by every AWS-aware tool on the machine as "this
-# box has AWS credentials": `aws`, rclone, and pi all believe it. Pi then lists
-# the whole amazon-bedrock catalogue as available — claude-sonnet included — and
-# a `--model sonnet` (or an agent asking for one) silently resolves against the
-# R2 pair, measured 2026-11-04: 66 available models, 263 with the pair exported.
+# WHAT CHANGED, AND WHY IT IS NARROWER THAN BEFORE. The pair used to be exported
+# into every shell by the repo's .envrc (direnv), sourced from the chezmoi-managed
+# ~/.config/tfbackend/env. Both are gone: the credential lives in
+# terraform/r2-credentials.sops.yaml and is decrypted HERE, so it exists in the
+# terraform process tree alone — not in a shell, not in a working directory, not in
+# any other tool's environment. The reason the names stay non-standard is unchanged:
+# an ambient AWS_ACCESS_KEY_ID pair makes every AWS-aware tool on the machine believe
+# it has AWS credentials. Pi was the one that bit us — it listed the whole
+# amazon-bedrock catalogue (claude-sonnet included): measured 2026-11-04, 66
+# available models, 263 with the pair exported. That is also why this file, not
+# .envrc, is what reaches for the secret: there is nothing left to attach it to but
+# the process that needs it.
 #
-# So the repo's .envrc exports the pair under deliberately non-AWS names
-# (TF_BACKEND_*, from the chezmoi-managed ~/.config/tfbackend/env), puts this
-# file first on PATH, and the mapping to AWS_* happens here — inside the
-# terraform process alone. Provider plugins inherit it as children; the shell
-# terraform was launched from never sees it.
+# WHO CALLS THIS. scripts/tf-apply.sh puts this directory first on PATH for its own
+# process, and scripts/tf-snapshot.sh calls it by path. Nothing puts it on a
+# user's PATH, so a hand-run `terraform` in the repo gets no state credentials and
+# fails loudly instead of quietly planning against a state it cannot read.
 #
 # Recursion guard: this file lives in the same PATH directory it shadows, so the
 # search for the real binary below skips its own directory.
 set -euo pipefail
 
-die() {
-    printf 'terraform: %s\n' "$1" >&2
-    exit 1
-}
+die() { printf 'terraform: %s\n' "$1" >&2; exit 1; }
 
-[ -n "${TF_BACKEND_ACCESS_KEY_ID:-}" ] ||
-    die "TF_BACKEND_ACCESS_KEY_ID is unset — cd into the repo and 'direnv allow' (ADR-0011)"
-[ -n "${TF_BACKEND_SECRET_ACCESS_KEY:-}" ] ||
-    die "TF_BACKEND_SECRET_ACCESS_KEY is unset — cd into the repo and 'direnv allow' (ADR-0011)"
-
-export AWS_ACCESS_KEY_ID="$TF_BACKEND_ACCESS_KEY_ID"
-export AWS_SECRET_ACCESS_KEY="$TF_BACKEND_SECRET_ACCESS_KEY"
-
-# Find the real terraform: the first PATH entry that is not this shim.
 self_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+repo="$(cd -- "$self_dir/../.." && pwd -P)"
+creds="$repo/terraform/r2-credentials.sops.yaml"
+
+[ -r "$creds" ] || die "$creds is missing — it holds the R2 state-backend credential (ADR-0011); see CLAUDE.md Secrets"
+command -v sops >/dev/null || die "sops not found in PATH (mise install)"
+
+access_key_id="$(sops -d --extract '["TF_BACKEND_ACCESS_KEY_ID"]' "$creds" 2>/dev/null)" ||
+    die "cannot decrypt TF_BACKEND_ACCESS_KEY_ID from $creds (age key missing? ~/.config/sops/age/keys.txt)"
+secret_access_key="$(sops -d --extract '["TF_BACKEND_SECRET_ACCESS_KEY"]' "$creds" 2>/dev/null)" ||
+    die "cannot decrypt TF_BACKEND_SECRET_ACCESS_KEY from $creds (age key missing? ~/.config/sops/age/keys.txt)"
+[ -n "$access_key_id" ] && [ -n "$secret_access_key" ] ||
+    die "$creds decrypted empty — refusing to run terraform without state credentials"
+
+export AWS_ACCESS_KEY_ID="$access_key_id"
+export AWS_SECRET_ACCESS_KEY="$secret_access_key"
+
+# Find the real terraform: the first PATH entry that is not this shim. NOT just
+# "not this directory" (the copy this file used to be): this shell's PATH carried
+# ANOTHER checkout's scripts/bin, so a directory-only skip exec'd that checkout's
+# shim, which then read THAT checkout's credential file — verified, and the message
+# it printed named the wrong repo. A worktree-per-session workflow makes that the
+# normal case, not a corner. So skip any candidate that is this very file (same
+# inode) or a copy of it (same bytes), and only then take the first real binary.
+self_path="$self_dir/terraform"
 IFS=: read -r -a path_dirs <<<"$PATH"
 for dir in "${path_dirs[@]}"; do
     [ -n "$dir" ] || continue
     resolved="$(cd -- "$dir" 2>/dev/null && pwd -P)" || continue
-    [ "$resolved" = "$self_dir" ] && continue
-    [ -f "$resolved/terraform" ] && [ -x "$resolved/terraform" ] &&
-        exec "$resolved/terraform" "$@"
+    candidate="$resolved/terraform"
+    [ -f "$candidate" ] && [ -x "$candidate" ] || continue
+    [ "$candidate" -ef "$self_path" ] && continue
+    cmp -s "$candidate" "$self_path" && continue
+    exec "$candidate" "$@"
 done
 die "no real terraform on PATH — run 'mise install' (mise pins the version in .mise/config.toml)"

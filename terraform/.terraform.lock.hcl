@@ -4,6 +4,7 @@
 provider "registry.terraform.io/bpg/proxmox" {
   version = "0.123.1"
   hashes = [
+    "h1:eypAc0L6b5SBhwYtLpC1d9EamQ5WAAtIetPwzGsZCkk=",
     "h1:o2WB8TBLv+zibOCmf2bmeQpWkKwGLpsPMZjLsswl/lI=",
     "zh:0000f7dc8dd600e701ab147b0db5617e756bb04861150e53de37ff17d41d1853",
     "zh:15957a774dd0f5e453a83527b850e05c4d8ee389c7358a0aafdeaea4428912b6",

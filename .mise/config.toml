@@ -3,6 +3,7 @@
 # ADR-0007.
 [tools]
 actionlint = "1.7.12"
+jq = "1.8.2"           # the gate's destroy guard reads the plan JSON (#361); it was installed but declared in neither mise config
 kubeconform = "0.8.0"
 kubectl = "1.35.10"    # match cluster minor (terraform/variables.tf k8s_version); skew ±1
 kustomize = "5.8.3"
@@ -334,199 +335,30 @@ description = "Verify every node can pull the target image set for a Talos/k8s u
 run = "bash scripts/verify-images.sh"
 
 [tasks.tf-apply]
-# Gated Terraform apply (ADR-0011). The state backend locks concurrent applies,
-# and `plan` always reads the newest state — but neither can see a stale
-# checkout, and Talos apply-config converges in place with no reboot and no
-# error. So: fast-forward only, clean tree, pinned terraform, credentials
-# present, and a human has to look at the plan before anything is applied.
-description = "Terraform plan gate + apply (state lives in R2 — ADR-0011)"
-dir = "terraform"
-run = """
-set -euo pipefail
-
-die() { printf 'tf-apply: %s\n' "$1" >&2; exit 1; }
-
-# apply-config is silent, so an out-of-date template is the one failure the
-# backend cannot catch. Refuse to run from anything but a current main.
-git -C .. diff --quiet && git -C .. diff --cached --quiet || die "dirty worktree — commit or stash first"
-git -C .. pull --ff-only || die "cannot fast-forward — resolve divergence before applying"
-
-# mise pins terraform in this file; `terraform` here resolves through mise.
-# Both sides are stripped of a leading "v" before comparing: `terraform version`
-# prints "Terraform v1.16.3" while `mise current` prints "1.16.3", so comparing raw
-# strings fails on every correct setup (this gate shipped broken once).
-want=$(mise current terraform | sed 's/^v//')
-got=$(terraform version | head -1 | awk '{print $2}' | sed 's/^v//')
-[ "$want" = "$got" ] || die "terraform $got but mise pins $want — run 'mise install'"
-
-# R2 backend pair: exported under NON-AWS names by the repo's root .envrc
-# (direnv) from the chezmoi-managed ~/.config/tfbackend/env; scripts/bin/terraform
-# maps them to the AWS_* names the s3 backend reads, inside the terraform process
-# only (ADR-0011). Their presence proves direnv is loaded in this shell, i.e.
-# actually inside a checkout.
-for v in TF_BACKEND_ACCESS_KEY_ID TF_BACKEND_SECRET_ACCESS_KEY; do
-  [ -n "${!v:-}" ] || die "$v is unset — cd into the repo and 'direnv allow' (mapped via .envrc, ADR-0011)"
-done
-# PVE provider trio: still global, chezmoi env.d, interactive shell only.
-for v in PROXMOX_VE_ENDPOINT PROXMOX_VE_API_TOKEN PROXMOX_VE_INSECURE; do
-  [ -n "${!v:-}" ] || die "$v is unset — run this from an interactive shell (chezmoi env.d)"
-done
-
-# Node registry credentials (ADR-0029) live in registry-credentials.sops.yaml beside
-# this root and are decrypted into THIS process only, the Cloudflare root's pattern.
-# Never fatal to skip decrypting — fatal to proceed without it: the plan would drop
-# the RegistryAuthConfig documents, Talos would reconcile that as success, and every
-# private ghcr pull would start failing anonymously hours later.
-[ -r registry-credentials.sops.yaml ] || die "registry-credentials.sops.yaml missing — it holds the node registry credential (ADR-0029). Create it with: printf 'GHCR_USERNAME: 2017fighting\nGHCR_TOKEN: <read:packages PAT>\n' | sops -e /dev/stdin > registry-credentials.sops.yaml"
-sops -d registry-credentials.sops.yaml >/dev/null 2>&1 || die "cannot decrypt registry-credentials.sops.yaml (age key missing? see CLAUDE.md Secrets)"
-TF_VAR_ghcr_username=$(sops -d --extract '["GHCR_USERNAME"]' registry-credentials.sops.yaml) || die "cannot decrypt GHCR_USERNAME"
-TF_VAR_ghcr_token=$(sops -d --extract '["GHCR_TOKEN"]' registry-credentials.sops.yaml) || die "cannot decrypt GHCR_TOKEN"
-[ -n "$TF_VAR_ghcr_token" ] || die "GHCR_TOKEN decrypted empty"
-export TF_VAR_ghcr_username TF_VAR_ghcr_token
-# Docker Hub is OPTIONAL (ADR-0029 D3): present or absent, never half — a token
-# without its username would render `username: ""` and fail at the first pull.
-if sops -d --extract '["DOCKERHUB_TOKEN"]' registry-credentials.sops.yaml >/dev/null 2>&1; then
-  TF_VAR_dockerhub_username=$(sops -d --extract '["DOCKERHUB_USERNAME"]' registry-credentials.sops.yaml) || die "DOCKERHUB_TOKEN present but DOCKERHUB_USERNAME cannot be decrypted — write both or neither"
-  TF_VAR_dockerhub_token=$(sops -d --extract '["DOCKERHUB_TOKEN"]' registry-credentials.sops.yaml) || die "cannot decrypt DOCKERHUB_TOKEN"
-  [ -n "$TF_VAR_dockerhub_username" ] && [ -n "$TF_VAR_dockerhub_token" ] || die "Docker Hub pair decrypted empty — write both or drop both (ADR-0029)"
-  export TF_VAR_dockerhub_username TF_VAR_dockerhub_token
-fi
-
-# A Renovate lock bump names a provider version this checkout has never
-# installed, and plan answers "Required plugins are not installed" (seen on
-# the cloudflare root's 5.29.0 bump, 2026-11-12). init is idempotent — a
-# no-op beyond a backend ping when the cache already matches — and stdout is
-# discarded so a clean run stays quiet while terraform's error boxes (stderr)
-# still show. It cannot rewrite the lock unless a platform hash is missing,
-# which Renovate records anyway.
-terraform init -input=false >/dev/null || die "terraform init failed — provider download (registry) or R2 backend unreachable"
-
-# -detailed-exitcode: 0 = no changes, 2 = changes proposed, 1 = error.
-set +e
-terraform plan -input=false -detailed-exitcode -out=tfplan
-code=$?
-set -e
-case $code in
-  0) rm -f tfplan; echo "tf-apply: no changes."; exit 0 ;;
-  2) : ;;
-  *) rm -f tfplan; die "plan failed ($code) — if the output above names a state lock, either another run is active or an INTERRUPTED one (timeout/SIGTERM) left it: verify nobody else is applying, then run 'terraform force-unlock <ID>'. use_lockfile keeps the lock as an object in R2 and killing terraform does NOT remove it" ;;
-esac
-
-# Replacement/destruction here means someone is about to touch the VMs
-# themselves — never a routine config edit. proxmox_download_file is exempt:
-# a version bump always replaces the ISO artifact (old file deleted, new one
-# downloaded) and nothing live depends on it — blocking there just forces the
-# manual escape hatch on every talos_version bump (2026-10-31).
-if terraform show -json tfplan | jq -e '[.resource_changes[] | select((.change.actions | index("delete")) != null and .type != "proxmox_download_file")] | length > 0' >/dev/null 2>&1; then
-  echo "tf-apply: plan destroys something; inspect it, then apply by hand if intended" >&2
-  exit 1
-fi
-
-echo
-printf 'Apply the plan above? [y/N] '
-read -r answer
-case "$answer" in
-  y|Y) terraform apply tfplan ;;
-  *) rm -f tfplan; echo "tf-apply: aborted."; exit 1 ;;
-esac
-
-# Snapshot what was just applied. R2 has no object versioning (ADR-0011), so
-# this encrypted copy in the append-only archive prefix is the only recoverable
-# record of the previous state's successor. Never fatal: the apply already
-# succeeded, and the authority is the live object, not this copy.
-mise run tf-snapshot || echo "tf-apply: WARNING snapshot failed (apply succeeded)" >&2
-
-# A Talos apply regenerates cri.toml and restarts containerd — and, less obviously, empties
-# /etc/cri/conf.d/hosts of everything its CRI config controller did not generate itself
-# (#239, ADR-0027 addendum 3). That is where Spegel's mirror config lives, and nothing fails
-# when it goes: mirror misses fall back to the WAN by design, so the only symptom is slower
-# pulls on a DaemonSet that still reads 3/3. Assert it rather than assume it, and fail loudly.
-# Last on purpose: the warning is the final thing on screen when an apply half-worked.
-#
-# The "no changes" path above exits before this — nothing was applied, so nothing to re-check.
-#
-# SAY "APPLIED" FIRST when this fails (2026-11-17): the apply has already succeeded and been
-# snapshotted by the time we get here, so a bare "ERROR task failed" reads as "the apply
-# broke", and the operator goes back to re-derive what terraform did. The exit code stays
-# non-zero (something IS wrong) but the sentence names which of the two halves failed.
-mise run spegel-verify || die "APPLIED, post-check failed: the mirror config is missing on at least one node (#239 — the VM restart emptied /etc/cri/conf.d/hosts). Terraform and the state snapshot are DONE; recreate the spegel pods (kubectl -n spegel delete pod --all) and re-run 'mise run spegel-verify'"
-"""
+# The gate itself — and every reason for its steps — is scripts/tf-apply.sh (ADR-0011).
+# This row says only WHICH root. These were two copies of the gate until #361, and they had
+# already drifted: one destroy guard read `resource_changes` with jq, the other grepped the
+# JSON text (so a failed `terraform show` read as "no deletes"); only one root archived its
+# state afterwards. Adding a root now = a branch in that script, not a third copy.
+description = "Terraform plan gate + apply, main root (state in R2 — ADR-0011)"
+run = "bash scripts/tf-apply.sh terraform"
 
 [tasks.tf-cloudflare-apply]
-# Gated apply for the Cloudflare edge root (ADR-0020) — the same gate as tf-apply,
-# for the same reason: this root rewrites the PUBLIC edge, and a stale checkout
-# would converge Access/tunnel/DNS toward yesterday's intent with no diff on screen.
-# Two switches stay manual because they change live traffic: `enable_access` starts
-# ENFORCING the gate, `manage_dns` MOVES traffic onto the new tunnel. The order is
-# in terraform/cloudflare/README.md; do not improvise it.
+# Same gate, different root: the Cloudflare edge (Access + tunnel) has its OWN state key and
+# its own credentials, and `enable_access` / `manage_dns` stay manual because they change
+# live traffic — the order is in terraform/cloudflare/README.md; do not improvise it.
 description = "Cloudflare edge plan gate + apply (own state, ADR-0020)"
-dir = "terraform/cloudflare"
-run = """
-set -euo pipefail
-
-die() { printf 'tf-cloudflare-apply: %s\n' "$1" >&2; exit 1; }
-
-git -C ../.. diff --quiet && git -C ../.. diff --cached --quiet || die "dirty worktree — commit or stash first"
-git -C ../.. pull --ff-only || die "cannot fast-forward — resolve divergence before applying"
-
-want=$(mise current terraform | sed 's/^v//')
-got=$(terraform version | head -1 | awk '{print $2}' | sed 's/^v//')
-[ "$want" = "$got" ] || die "terraform $got but mise pins $want — run 'mise install'"
-
-# R2 backend pair, exported under non-AWS names by the repo root .envrc (direnv)
-# and mapped to AWS_* by scripts/bin/terraform inside the terraform process only
-# — ADR-0011.
-for v in TF_BACKEND_ACCESS_KEY_ID TF_BACKEND_SECRET_ACCESS_KEY; do
-  [ -n "${!v:-}" ] || die "$v is unset — cd into the repo and 'direnv allow' (ADR-0011)"
-done
-# Cloudflare credentials live in secrets.sops.yaml beside this root and are
-# decrypted into THIS process only. Deliberately not the shell environment:
-# `CLOUDFLARE_API_TOKEN` is already exported there as a cfut_ user token for
-# wrangler, terraform would happily use it, and the failure would read as a
-# permission error naming no cause. Rotation = `sops edit secrets.sops.yaml`, then
-# the matching pbkdf2 hash in apps/authelia/configmap.yaml for the OIDC secret.
-[ -r secrets.sops.yaml ] || die "secrets.sops.yaml missing — it holds the edge token (ADR-0020)"
-CLOUDFLARE_API_TOKEN=$(sops -d --extract '["CLOUDFLARE_API_TOKEN"]' secrets.sops.yaml) || die "cannot decrypt CLOUDFLARE_API_TOKEN"
-TF_VAR_authelia_oidc_client_secret=$(sops -d --extract '["TF_VAR_authelia_oidc_client_secret"]' secrets.sops.yaml) || die "cannot decrypt the Authelia OIDC secret"
-[ -n "$CLOUDFLARE_API_TOKEN" ] || die "CLOUDFLARE_API_TOKEN decrypted empty"
-export CLOUDFLARE_API_TOKEN TF_VAR_authelia_oidc_client_secret
-
-# Same papercut as tf-apply: a Renovate lock bump outdates the plugin cache
-# and plan fails with "Required plugins are not installed" — this exact root
-# hit it on the 5.29.0 bump (2026-11-12). init here needs the R2 backend pair
-# (already checked above), not the Cloudflare token — plan is its first consumer.
-terraform init -input=false >/dev/null || die "terraform init failed — provider download (registry) or R2 backend unreachable"
-
-set +e
-terraform plan -input=false -detailed-exitcode -out=tfplan
-code=$?
-set -e
-case $code in
-  0) rm -f tfplan; echo "tf-cloudflare-apply: no changes."; exit 0 ;;
-  2) : ;;
-  *) rm -f tfplan; die "plan failed ($code) — if the output above names a state lock, either another run is active or an INTERRUPTED one (timeout/SIGTERM) left it: verify nobody else is applying, then run 'terraform force-unlock <ID>'. use_lockfile keeps the lock as an object in R2 and killing terraform does NOT remove it" ;;
-esac
-
-# A delete/replace here means the tunnel is being recreated (config_src is
-# RequiresReplace) or an Access object is going away — never a routine edit.
-if terraform show -json tfplan | grep -qF '"actions":["delete"'; then
-  echo "tf-cloudflare-apply: plan destroys or replaces something; inspect it, then apply by hand if intended" >&2
-  exit 1
-fi
-
-echo
-printf 'Apply the plan above? [y/N] '
-read -r answer
-case "$answer" in
-  y|Y) terraform apply tfplan ;;
-  *) rm -f tfplan; echo "tf-cloudflare-apply: aborted."; exit 1 ;;
-esac
-"""
+run = "bash scripts/tf-apply.sh terraform/cloudflare"
 
 [tasks.tf-snapshot]
-description = "Encrypt the current Terraform state into the R2 archive prefix (ADR-0011)"
-run = "bash scripts/tf-snapshot.sh"
-
+description = "Encrypt one root's Terraform state into the R2 archive prefix (ADR-0011)"
+# Defaults to the main root; `mise run tf-snapshot terraform/cloudflare` archives the edge
+# state (the gate does both after a successful apply). The `bash -c '...' _ "$@"` wrapper is
+# load-bearing for the same reason as the render row: mise runs the string through sh and
+# APPENDS the arguments, so a bare `$1` in the task body is empty.
+run = '''
+bash -c 'exec scripts/tf-snapshot.sh "${1:-terraform}"' _ "$@"
+'''
 # ---------------------------------------------------------------------------
 # Read-only lookup shortcuts (2026-11-17)
 # ---------------------------------------------------------------------------
