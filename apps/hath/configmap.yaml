@@ -6,13 +6,12 @@
 # Non-secret env. Credentials (HATH_KEY, HATH_IPB_PASS_HASH) live in
 # hath-secret.sops.yaml.
 #
-# natmap-sync reads the public NAT mapping from the PUNCH first: `HATH_PUNCH_FILE`
-# points at the `<name>-punch` ConfigMap the controller writes (natmap's schema,
-# single key `punch.json`, ADR-0044), read on every tick. `HATH_NATMAP_API_ENDPOINT`/
-# `HATH_NATMAP_INSTANCE` remain as the fallback the fork keeps for the transition —
-# they poll the router's retired `natmapt` endpoint, and are deleted together with
-# that package (#353). A missing/unparsable file is "no mapping this pass": the
-# client retries and keeps the port the tracker already has, it never invents one.
+# natmap-sync reads the public NAT mapping from the PUNCH: `HATH_PUNCH_FILE` points at
+# the `<name>-punch` ConfigMap the controller writes (natmap's schema, single key
+# `punch.json`, ADR-0044), read on every tick. The fork's HTTP fallback
+# (`HATH_NATMAP_API_ENDPOINT`/`_INSTANCE`) is NOT set — that endpoint went with the
+# `natmapt` service (#353) — so the file is the only source, and a missing/unparsable
+# one is "no mapping this pass".
 #
 # `reloader.stakater.com/match` is what keeps the punch ConfigMap from rolling this
 # pod: the controller rewrites it whenever the carrier reassigns the public port,
@@ -28,6 +27,8 @@ metadata:
 data:
   HATH_ID: "50204"
   HATH_PUNCH_FILE: /punch/punch.json
-  HATH_NATMAP_API_ENDPOINT: http://192.168.9.1/natmap
-  HATH_NATMAP_INSTANCE: hath
+  # No `HATH_NATMAP_*` any more (#353): the router's `/natmap/hath.json` went with the
+  # `natmapt` service, so the punch file is the client's only source. A missing file is
+  # "no mapping this pass" — the client retries and keeps the port the tracker already
+  # has, it never invents one.
   HATH_IPB_MEMBER_ID: "5175616"

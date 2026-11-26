@@ -25,18 +25,12 @@ metadata:
   annotations:
     reloader.stakater.com/match: "true"
 data:
-  # Legacy HTTP source — kept ONLY while the punch ConfigMap is absent (see announce.py).
-  # Deleted by the ticket that retires the last `natmapt` section (ADR-0044 step 5),
-  # together with this mode flip; an EMPTY value means "no legacy source" either way.
-  NATMAP_URL: http://192.168.9.1/natmap/qb-private.json
-  # What "the punch file is absent" means. `prefer` (default) = the migration
-  # behaviour: the file when present, NATMAP_URL only when it is NOT — which is why a
-  # `down` punch, whose ConfigMap is deleted by design, would silently announce the
-  # OTHER hole's port. `never` = once the file has been read in this process, its
-  # disappearance applies NOTHING (the last announced port stays, and
-  # QbtPunchFileGone fires after 10m). Flip to `never` in ADR-0044 step 5; until the
-  # controller exists no file has ever been read, so the two modes behave the same.
-  PUNCH_FALLBACK_MODE: prefer
+  # NO LEGACY SOURCE, and no interim mode (#353). The `natmapt` endpoint
+  # (`/natmap/qb-private.json`) went with the package's service, so `NATMAP_URL` is
+  # deliberately unset — the punch file is the ONLY source, and the script's fallback
+  # path has nothing to reach. `PUNCH_FALLBACK_MODE` is unset too: with no URL left,
+  # both of its values behave the same (apply nothing when the file is absent), and
+  # pinning one would imply a choice that no longer exists.
   QB_WEBUI_ENDPOINT: http://127.0.0.1:8082
   QB_CONFIG_FILE_PATH: /config/qBittorrent/qBittorrent.conf
   INTERVAL_SECONDS: "30"
@@ -171,24 +165,16 @@ data:
       * file present -> its `port` is the ONLY source. A file that is present but
                         unreadable is a failure to report, never a reason to consult
                         the HTTP endpoint: the file is the contract.
-      * file absent  -> PUNCH_FALLBACK_MODE decides, because "no file" means two
-                        DIFFERENT things and only one of them is a migration:
-
-        PUNCH_FALLBACK_MODE=prefer (DEFAULT — today's behaviour, unchanged)
-            the legacy NATMAP_URL HTTP fetch, so the app keeps working between now and
-            the ticket that removes this fallback (the one that retires the last
-            `natmapt` section, ADR-0044 step 5).
-        PUNCH_FALLBACK_MODE=never
-            the file's disappearance applies NOTHING: the last announced port stays,
-            nothing is fetched, and the state is exported so the file-gone alert in
-            vmrule.yaml can see it. Falling back there is a BUG, not a fallback — a
-            `down` punch DELETES the ConfigMap (ADR-0044), and the legacy endpoint
-            would then hand back the OTHER punch's port (natmap's `qb-private.json`
-            vs `hath.json`) and announce it to every tracker. So the LATCH is the
-            point: once this process has read the file, its word is final. Before it
-            ever has, there is no port to keep, and the legacy source is still
-            allowed — and NATMAP_URL being UNSET (step 5 deletes it with the package)
-            turns that window off by itself instead of 404ing every tick.
+      * file absent  -> NOTHING is applied: the last announced port stays, nothing is
+                        fetched, and the state is exported so QbtPunchFileGone sees it
+                        after 10m. This used to be a mode (`PUNCH_FALLBACK_MODE=prefer`
+                        fell back to the router's `natmapt` JSON); since #353 retired
+                        that endpoint the fallback has nowhere to go — `NATMAP_URL` is
+                        unset — and falling back would have been a BUG anyway: a `down`
+                        punch DELETES the ConfigMap (ADR-0044), so the legacy endpoint
+                        would hand back the OTHER punch's port and announce it to every
+                        tracker. The script still implements both modes as a tested
+                        path; no configuration selects one, so the default applies.
 
     The mode is logged at startup; an unknown value is reported and treated as `prefer`,
     because a typo in `sidecar-env` must not silently stop the sync.

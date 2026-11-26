@@ -16,8 +16,9 @@
 # serving under a re-pointed v1.18.0 (ghcr had the new digest; nodes didn't
 # re-pull). Ship rebuilds as -rN, never re-point.
 # natmap port-sync is baked into the fork image (driven by HATH_* env); no sidecar.
-# Since v1.19.0-r2 it reads the PUNCH first: `HATH_PUNCH_FILE` names the mounted
-# `<name>-punch` ConfigMap, and the HTTP endpoint is only the fallback (#352, ADR-0044).
+# Since v1.19.0-r2 it reads the PUNCH: `HATH_PUNCH_FILE` names the mounted
+# `<name>-punch` ConfigMap (#352, ADR-0044). The old HTTP endpoint is gone (#353), so the
+# file is the only source.
 #
 # Ingress: Cilium L4 LoadBalancer on 192.168.9.71 (default-pool .64-.79),
 # announced from cp-0/cp-1 and forwarded cross-node to the pod on cp-2. cp-2

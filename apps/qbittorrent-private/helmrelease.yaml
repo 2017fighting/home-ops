@@ -20,8 +20,8 @@
 # - Announce port is dynamic: the resident sidecar container `announce` reads the
 #   `qbittorrent-punch` ConfigMap the punch controller writes (ADR-0044, #355) every 30s
 #   and applies public port changes via WebUI API (setPreferences announce_port), then
-#   re-announces every torrent. Legacy NATMAP_URL polling survives only while that file
-#   is absent.
+#   re-announces every torrent. There is no other source: the legacy NATMAP_URL poll was
+#   removed with the `natmapt` endpoint (#353), so an absent file applies nothing.
 #
 # Reloader: `search` + `match`, never `auto` (ADR-0044 — "no restarts anywhere on a
 # port change"). `auto: "true"` restarts this pod for ANY ConfigMap/Secret change in

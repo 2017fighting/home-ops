@@ -220,8 +220,14 @@ Everything below was measured on this line, not reasoned from documentation.
    one punch on a spare bind port, verified from the VPS end to end.
 4. qBittorrent's punch moves onto the new path (ConfigMap optional, sidecar switched to the file);
    hath's fork ships `HATH_PUNCH_FILE` and its CR is added.
-5. The `natmapt` sections are disabled one at a time, `qb-private`/`hath` last; the package retires with
-   the speed-test instance. In the same change the announce sidecar's `NATMAP_URL` fallback is DELETED
-   — the env var and the fetch together — and `PUNCH_FALLBACK_MODE` flips from `prefer` to `never`:
-   once `natmapt` is gone there is nothing to fall back to, and `prefer` is exactly the mode in which
-   a `down` punch's deleted ConfigMap silently becomes the other hole's port.
+5. The `natmapt` sections are disabled one at a time, `qb-private`/`hath` last, with their
+   `/www/natmap/` endpoint, their `/etc/config/natmap`, their LuCI app and their service: what retires
+   is the *service*, not the package. **`natmapt` itself stays installed, because `/usr/bin/natmap` is
+   the binary `punchd` execs once per punch** — removing the package would take both punches down. The
+   dependency is stated where it is enforced (`openwrt-feeds`' `net/punchd` has `DEPENDS:=+natmapt`)
+   and the image seed selects `natmapt` for that one reason, nothing else from it (no LuCI app, no
+   notify/client subpackages). The speed-test section never had `enable`, so it needed no cutover.
+   In the same change both apps' fallbacks are DELETED: the announce sidecar's `NATMAP_URL` and
+   `PUNCH_FALLBACK_MODE`, and hath's `HATH_NATMAP_API_ENDPOINT`/`_INSTANCE`. `prefer` was exactly the
+   mode in which a `down` punch's deleted ConfigMap silently became the other hole's port, and with no
+   URL left both modes are the same — so the configuration simply stops choosing one.

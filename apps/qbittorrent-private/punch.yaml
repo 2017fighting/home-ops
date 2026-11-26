@@ -11,8 +11,10 @@
 #
 # What reads this: punch-controller writes `<name>-punch` (here `qbittorrent-punch`)
 # beside it with the natmap schema, and the `announce` sidecar reads that file — the
-# sidecar's ConfigMap mount is `optional: true`, so before the controller exists
-# (#354) the pod runs exactly as it does today on the legacy NATMAP_URL fetch.
+# sidecar's ConfigMap mount is `optional: true`, so a punch that goes `down` (the
+# controller deletes the ConfigMap) does not stop the app from *starting*; it starts
+# with no punch and applies nothing. The legacy NATMAP_URL fetch is gone (#353), so the
+# file is the only source.
 #
 # The CRD lives in infrastructure/punch/ and this file is in an app root on purpose:
 # kustomize-controller server-side-dry-runs a Kustomization's whole object list before
