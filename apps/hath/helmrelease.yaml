@@ -16,6 +16,8 @@
 # serving under a re-pointed v1.18.0 (ghcr had the new digest; nodes didn't
 # re-pull). Ship rebuilds as -rN, never re-point.
 # natmap port-sync is baked into the fork image (driven by HATH_* env); no sidecar.
+# Since v1.19.0-r2 it reads the PUNCH first: `HATH_PUNCH_FILE` names the mounted
+# `<name>-punch` ConfigMap, and the HTTP endpoint is only the fallback (#352, ADR-0044).
 #
 # Ingress: Cilium L4 LoadBalancer on 192.168.9.71 (default-pool .64-.79),
 # announced from cp-0/cp-1 and forwarded cross-node to the pod on cp-2. cp-2
@@ -86,7 +88,10 @@ spec:
     controllers:
       main:
         annotations:
-          reloader.stakater.com/auto: "true"
+          # `search` + `match` (on hath-env only), not `auto`: the controller rewrites
+          # `hath-punch` on every public-port change and the client re-reads that file
+          # every tick, so a restart would buy nothing and cost a fresh registration.
+          reloader.stakater.com/search: "true"
         initContainers:
           # hath-rust reads its credential from data/client_login (id-key), not env.
           # Write that file before the app starts. envFrom pulls HATH_ID from the
@@ -118,7 +123,7 @@ spec:
               # answer to "which H@H nodes is this client talking to" — nothing
               # consumes it any more (spec #206 deleted the consumer), which is
               # exactly why it must not be mistaken for state something owns.
-              tag: v1.19.0-r1@sha256:227fd4df39bf4d6a8e18d7a6c22cd6a3474509b6988e544d01de35a2ec342864
+              tag: v1.19.0-r2@sha256:883e215d5e295673b337c1cf5e138b398326a7ec7fde95b1dfd715be05b72550
               # IfNotPresent: immutable tags (see header) — Always would add a
               # registry round-trip per restart for no benefit.
               pullPolicy: IfNotPresent
@@ -220,6 +225,23 @@ spec:
                 subPath: log
               - path: /hath/tmp
                 subPath: tmp
+      # The punch's public port, as a FILE. Required (not optional): hath cannot start
+      # without a port to register — the client blocks on its first sync — so a missing
+      # ConfigMap must stop the pod rather than start a client that cannot report
+      # (ADR-0044, #352). The controller is the only writer; nothing else mounts it.
+      punch:
+        type: custom
+        volumeSpec:
+          configMap:
+            name: hath-punch
+            # `optional` is absent, i.e. required: app-template 5.3.0's persistence
+            # items have no `optional` key (that is why qbt's optional mount is spelled
+            # through `volumeSpec` too), and leaving it out is what we want here.
+        advancedMounts:
+          main:
+            app:
+              - path: /punch
+                readOnly: true
       # `data` holds the RPC address list this fork writes to `data/rpc_servers`
       # (home-ops#195). Nothing reads it any more — spec #206 deleted the consumer
       # together with the whole derived-rule-set chain (ADR-0025) — but it is the

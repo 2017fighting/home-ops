@@ -105,6 +105,10 @@ spec:
         pod-security.kubernetes.io/warn: privileged
       deps:
         - name: storage
+        # `punch` (infrastructure/punch) installs the `Punch` CRD this app's
+        # apps/hath/punch.yaml is an instance of — a CRD and its CR must not share a
+        # build root (server-side dry-run), so the ordering is this row's job (#352).
+        - name: punch
     - name: headlamp
       path: apps/headlamp
       edge: sso

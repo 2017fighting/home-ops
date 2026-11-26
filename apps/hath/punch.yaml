@@ -1,0 +1,35 @@
+---
+# hath's punch, as a declared object (ADR-0044, #352) — replacing the `natmapt`
+# UCI section that used to hold the same port on the router as device state.
+#
+# `bindPort` is the LAN-side port the router binds and the number its DNAT matches,
+# NOT the carrier's public port (ADR-0044 facts 1-2: the carrier does not preserve
+# ports, so the public one is only ever an announcement). 44388 is the number the
+# router's `natmap` instance already binds and the client already listens on, so the
+# migration is a no-op on both ends: `bindPort -> target` is 44388 -> 44388 behind
+# Egress VIP `.71` (ADR-0025).
+#
+# What reads this: punch-controller writes `<name>-punch` (here `hath-punch`) beside
+# it with natmap's schema, and the client reads that file through `HATH_PUNCH_FILE`.
+# The ConfigMap mount is **required** — unlike qBittorrent's optional one — because
+# hath cannot start without a port to register (its client blocks on the first sync);
+# a missing ConfigMap is therefore a `CreateContainerConfigError`, which is the honest
+# shape of "there is no punch to report".
+#
+# The CRD lives in infrastructure/punch/ and this file is in an app root on purpose:
+# kustomize-controller server-side-dry-runs a Kustomization's whole object list before
+# applying any of it, so a CRD and a CR in one root deadlock a from-scratch bootstrap.
+# The app row carries `deps: [punch]` for the ordering that replaces it.
+#
+# The VIP row in infrastructure/cilium/ippool.yaml lists this file as a consumer of
+# `.71`: the router DNATs `bindPort` to that address, so the CR references a declared
+# VIP rather than a second pin.
+apiVersion: punch.example.com/v1alpha1
+kind: Punch
+metadata:
+  name: hath
+  namespace: hath
+spec:
+  target: "192.168.9.71:44388"
+  protocol: TCP
+  bindPort: 44388

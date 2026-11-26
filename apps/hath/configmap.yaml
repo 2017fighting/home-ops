@@ -4,16 +4,30 @@
 # cache; earns credits by serving content). First app on the cluster that needed
 # direct egress (the profile that used to express it is retired, #199).
 # Non-secret env. Credentials (HATH_KEY, HATH_IPB_PASS_HASH) live in
-# hath-secret.sops.yaml. natmap-sync reads the router's current public NAT mapping
-# from HATH_NATMAP_API_ENDPOINT/HATH_NATMAP_INSTANCE and tells hath what to
-# advertise to the H@H network.
+# hath-secret.sops.yaml.
+#
+# natmap-sync reads the public NAT mapping from the PUNCH first: `HATH_PUNCH_FILE`
+# points at the `<name>-punch` ConfigMap the controller writes (natmap's schema,
+# single key `punch.json`, ADR-0044), read on every tick. `HATH_NATMAP_API_ENDPOINT`/
+# `HATH_NATMAP_INSTANCE` remain as the fallback the fork keeps for the transition —
+# they poll the router's retired `natmapt` endpoint, and are deleted together with
+# that package (#353). A missing/unparsable file is "no mapping this pass": the
+# client retries and keeps the port the tracker already has, it never invents one.
+#
+# `reloader.stakater.com/match` is what keeps the punch ConfigMap from rolling this
+# pod: the controller rewrites it whenever the carrier reassigns the public port,
+# and a restart for that would be both pointless (the file is re-read every tick) and
+# expensive. Only edits to THIS ConfigMap roll the pod.
 apiVersion: v1
 kind: ConfigMap
 metadata:
   name: hath-env
   namespace: hath
+  annotations:
+    reloader.stakater.com/match: "true"
 data:
   HATH_ID: "50204"
+  HATH_PUNCH_FILE: /punch/punch.json
   HATH_NATMAP_API_ENDPOINT: http://192.168.9.1/natmap
   HATH_NATMAP_INSTANCE: hath
   HATH_IPB_MEMBER_ID: "5175616"

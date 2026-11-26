@@ -82,8 +82,8 @@ metadata:
         pinned_in: apps/qbittorrent-private/helmrelease.yaml
         # The punch's `target` names this address on its INNER side (ADR-0044): the
         # router DNATs bindPort -> 192.168.9.70:6881, which is why the punch is a
-        # consumer of the VIP and not a second pin. #352's hath Punch will need the
-        # same line in the .71 row when it lands.
+        # consumer of the VIP and not a second pin. `.71` carries the same line for
+        # hath's punch.
         consumers:
           - apps/qbittorrent-private/punch.yaml
       - address: 192.168.9.71
@@ -91,7 +91,10 @@ metadata:
         owner: hath
         note: H@H client port 44388; inbound stops depending on which node runs the pod (ADR-0025)
         pinned_in: apps/hath/helmrelease.yaml
-        consumers: []
+        # Same shape as `.70`: hath's punch `target` names this address on the inner
+        # side, so the CR is a consumer of the VIP, not a second pin (ADR-0044, #352).
+        consumers:
+          - apps/hath/punch.yaml
 spec:
   allowFirstLastIPs: "No"
   blocks:
