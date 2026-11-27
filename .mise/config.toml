@@ -7,7 +7,7 @@ jq = "1.8.2"           # the gate's destroy guard reads the plan JSON (#361); it
 kubeconform = "0.8.0"
 kubectl = "1.35.10"    # match cluster minor (terraform/variables.tf k8s_version); skew ±1
 kustomize = "5.8.3"
-lefthook = "2.2.3"
+lefthook = "2.2.4"
 node = "26.13.1"       # runtime for npm:oxfmt
 "npm:oxfmt" = "0.80.0"
 python = "3.15.2"      # scripts/lancache-zones.py (stdlib); lint.py's pyyaml arrives via uv below
@@ -26,7 +26,7 @@ flux2 = "2.10.1"     # provides `flux`
 # NOT the same binary as flux2: this is the one that renders ResourceSet
 # templates offline (`flux-operator build resourceset`), which scripts/validate.sh
 # now runs on clusters/home/*.yaml. `flux build` has no resourceset subcommand.
-flux-operator = "0.63.1"
+flux-operator = "0.64.0"
 zizmor = "1.33.1"
 
 # [env] deliberately empty: kubeconfig/talosconfig stay wherever they are
