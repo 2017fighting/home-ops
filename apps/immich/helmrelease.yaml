@@ -61,6 +61,21 @@ spec:
               # worker, same container since the merge). Scraped by vmservicescrape.yaml.
               - name: IMMICH_TELEMETRY_INCLUDE
                 value: all
+              # IPv4 on purpose, NOT the unset default `::`. Pre-v3 immich listened on every
+              # interface and the exporter bound `0.0.0.0` itself; v3.4.2 passes this bind
+              # address straight into OTel's PrometheusExporter, which builds its base URL
+              # by string interpolation (`http://${host}:${port}/`). With `::` that is
+              # `http://:::8081/` — not a parseable URL — so the exporter's
+              # `new URL(request.url, base)` throws on EVERY request and the catch-all
+              # answers `400 Bad Request`: metrics, /api/server/ping, even an HTTP/2 preface
+              # (measured 2026-11-27; `0.0.0.0` parses). The process kept serving 2283 fine,
+              # which is why this showed up as vmagent scrape warnings and nothing else.
+              # `host` is only ever fed to `app.listen()`, never to generated URLs, so this
+              # changes the bind address and nothing else. Upstream: immich-app/immich#33466
+              # (the v3.4.2 regression), fix #33450 merged to release/v3.4 but not yet in a
+              # release — delete this env once one carries it.
+              - name: IMMICH_HOST
+                value: 0.0.0.0
             envFrom:
               - configMapRef:
                   name: immich-env
