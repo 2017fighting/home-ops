@@ -108,6 +108,7 @@ sys.path.insert(0, str(SCRIPTS))
 import checks  # noqa: E402
 import lint  # noqa: E402
 import lintrepo  # noqa: E402
+import tfread  # noqa: E402
 
 GOLDEN = HERE / "fixtures" / "lint" / "main.stdout"
 
@@ -2670,12 +2671,13 @@ class CloudflareEdgeTest(FixtureTree):
         self.assert_only("edge")
         self.assertIn("`bypass_hosts` no longer names ['local.gate_class']", self.messages()[0])
         snap = self.snapshot()
-        attrs = checks.hcl_locals_attrs(
-            checks.hcl_locals_body(
-                checks.hcl_without_comments(snap.read_text(snap.abs("terraform/cloudflare/locals.tf")))
-            )
+        attrs = tfread.hcl_locals_attrs(
+            tfread.hcl_locals_body(
+                tfread.hcl_without_comments(snap.read_text(snap.abs("terraform/cloudflare/locals.tf")))
+            ).value
         )
-        model = checks.CfComposition.of(attrs)
+        assert attrs.ok, attrs
+        model = checks.CfComposition.of(attrs.value)
         self.assertFalse(model.composed["bypass_hosts"])
         self.assertNotIn("bypass_hosts", model.filters)
 
@@ -2687,12 +2689,13 @@ class CloudflareEdgeTest(FixtureTree):
         reduce to the sets the comparison derives from the rows.
         """
         snap = self.snapshot()
-        attrs = checks.hcl_locals_attrs(
-            checks.hcl_locals_body(
-                checks.hcl_without_comments(snap.read_text(snap.abs("terraform/cloudflare/locals.tf")))
-            )
+        attrs = tfread.hcl_locals_attrs(
+            tfread.hcl_locals_body(
+                tfread.hcl_without_comments(snap.read_text(snap.abs("terraform/cloudflare/locals.tf")))
+            ).value
         )
-        model = checks.CfComposition.of(attrs)
+        assert attrs.ok, attrs
+        model = checks.CfComposition.of(attrs.value)
         self.assertEqual(model.composed["bypass_host_list"], True, model.findings)
         self.assertEqual(model.composed["gated_hosts"], True, model.findings)
         self.assertEqual(model.findings, [])
@@ -3160,7 +3163,8 @@ class CliContractTest(unittest.TestCase):
             write(self.root, rel, body)
         modules = self.root / "scripts"
         modules.mkdir(parents=True, exist_ok=True)
-        for name in ("lint.py", "lintrepo.py", "checks.py"):
+        # the lint's own modules: the CLI, the reader, the judgements, the HCL text reader
+        for name in ("lint.py", "lintrepo.py", "checks.py", "tfread.py"):
             (modules / name).write_text((SCRIPTS / name).read_text(), encoding="utf-8")
         # A fixture that wants a VERDICT must be a git repository: the reader judges
         # the COMMIT (#330), and a repo-less tree is exit 2 by design.

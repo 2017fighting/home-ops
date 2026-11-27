@@ -10,7 +10,9 @@ the checks in order, print the report, exit. The two things it used to hold —
 seventeen module-scope loops that each read their own files, and a report block
 at the bottom of a 2 373-line file — are now `scripts/lintrepo.py` (the reader,
 the only module that touches disk or git) and `scripts/checks.py` (the
-invariants, each a function of one snapshot).
+invariants, each a function of one snapshot). Beside them sits
+`scripts/tfread.py`, the HCL reader the two Terraform-reading checks share: it
+takes text and answers a value or a reason, so no check parses HCL itself.
 
 WHERE THE CHECKS ARE. Numbered 1–20, one function per number in `checks.py`;
 the numbers are the ones CONTEXT.md, four manifests and several ADRs cite

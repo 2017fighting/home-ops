@@ -34,6 +34,8 @@ from lintrepo import CannotRun
 from lintrepo import Finding
 from lintrepo import Snapshot
 
+import tfread
+
 
 def _find(check: str, msg: str) -> Finding:
     return Finding(check, msg)
@@ -2932,82 +2934,22 @@ def superpowers(snap: Snapshot) -> list[Finding]:
 # in-cluster (the Node's hostname label is `home-cp-0`), which is the silent
 # direction again.
 #
-# The Terraform side is parsed with a small purpose-built reader over the HCL
-# map literal (variables.tf is HCL, and this file's stdlib+PyYAML posture has
-# no HCL parser). It fails LOUD on shape drift: a row it cannot read is a
-# finding, never a silently skipped node, and an unreadable table disables the
-# comparison rather than comparing against a phantom empty set.
+# The Terraform side is read by `scripts/tfread.py` — an HCL reader, because
+# variables.tf is HCL and this file's stdlib+PyYAML posture has no HCL parser. It
+# fails LOUD on shape drift: a row it cannot read is a finding, never a silently
+# skipped node, and an unreadable table disables the comparison rather than
+# comparing against a phantom empty set.
+#
+# TWO HALVES, as check 18 has: `_egress_table` reads both declarations and reports
+# what each says about its OWN shape (a policy with no selectors, two policies on one
+# address, an unreadable node table), and `_egress_compare` compares them — only when
+# both were read. Assembling them is all `egress()` does. The split is #398's, and it
+# exists because the read and the cross-check fail differently: "can I judge this at
+# all" and "is it right".
 HOSTNAME_LABEL = "kubernetes.io/hostname"
 
 
-def hcl_without_comments(text: str) -> str:
-    """HCL text with line (`#`, `//`) and block (`/* */`) comments removed.
-
-    A character walk, not a regex: a `#` or `//` inside a quoted value is DATA
-    (a URL fragment, a MAC), and the brace matcher below runs on the result, so
-    a comment containing a brace must not be allowed to unbalance it. Strings
-    are copied verbatim, with escapes skipped so `\\"` cannot end one early.
-    """
-    out = []
-    i, n = 0, len(text)
-    while i < n:
-        c = text[i]
-        if c == '"':
-            j = i + 1
-            while j < n and text[j] != '"':
-                j += 2 if text[j] == "\\" else 1
-            out.append(text[i:] if j >= n else text[i : j + 1])
-            i = n if j >= n else j + 1
-        elif c == "#" or text.startswith("//", i):
-            j = text.find("\n", i)
-            i = n if j < 0 else j  # the newline itself stays
-        elif text.startswith("/*", i):
-            j = text.find("*/", i + 2)
-            i = n if j < 0 else j + 2
-        else:
-            out.append(c)
-            i += 1
-    return "".join(out)
-
-
-def hcl_block_end(text: str, open_idx: int) -> int:
-    """Index of the `}` closing the `{` at open_idx, or -1 when unbalanced.
-
-    Comments must already be stripped by the caller; quoted strings are
-    skipped so a brace inside a value can neither open nor close a block.
-    """
-    depth = 0
-    i, n = open_idx, len(text)
-    while i < n:
-        c = text[i]
-        if c == '"':
-            i += 1
-            while i < n and text[i] != '"':
-                i += 2 if text[i] == "\\" else 1
-        elif c == "{":
-            depth += 1
-        elif c == "}":
-            depth -= 1
-            if depth == 0:
-                return i
-        i += 1
-    return -1
-
-
-def hcl_variable_body(text: str, name: str) -> str | None:
-    """Body of `variable "<name>" { ... }` in comment-stripped HCL text.
-
-    None when the variable is absent; "" when its braces do not balance. The
-    caller fails loud on both, with different words.
-    """
-    m = re.search(rf'variable\s+"{re.escape(name)}"\s*\{{', text)
-    if not m:
-        return None
-    end = hcl_block_end(text, m.end() - 1)
-    return "" if end < 0 else text[m.end() : end]
-
-
-def quoted_variable_default(
+def _quoted_default_finding(
     text: str,
     name: str,
     *,
@@ -3019,11 +2961,16 @@ def quoted_variable_default(
 ) -> tuple[str | None, list[Finding]]:
     """The unquoted value of `variable "<name>"`'s `default`, or None with the findings.
 
-    The reader checks 17 (`cluster_name`) and 18 (`zone_name`) each used to carry
-    verbatim: the same four cases, the same judgement on each, 35 lines apart. Two
-    copies of one reader drift — one nested the empty case inside the quoted case,
-    the other made it an `elif` — and the next case added to one would not reach
-    the other. Stated once here:
+    THE PHRASING HALF: `tfread.quoted_default` answers which obstacle was met, and
+    this turns it into the sentence the check reports, under the check's label and
+    in the check's own words. It lives here rather than in `tfread` because a label,
+    a path and a cost are facts about the CHECK — the reader knows none of them.
+
+    Checks 17 (`cluster_name`) and 18 (`zone_name`) each used to carry this verbatim —
+    the same four cases, the same judgement on each, 35 lines apart. Two copies of one
+    reader drift (one nested the empty case inside the quoted case, the other made it
+    an `elif`), so the reading half is `tfread.quoted_default` and the four sentences
+    are stated once, here:
 
         absent block       `absent` when given, else `cannot` — a check may name the
                            thing the block carried rather than what it computed from
@@ -3041,281 +2988,75 @@ def quoted_variable_default(
     words. A caller that gets a value gets NO findings; one that gets None gets
     exactly one, and declines to compute anything further — which both already did.
     """
-    body = hcl_variable_body(text, name)
-    if body is None:
+    read = tfread.quoted_default(text, name)
+    if read.reason is tfread.Reason.ABSENT:
         return None, [_find(label, f"{where}: no `variable \"{name}\"` block — {absent or cannot}")]
-    if body == "":
-        return None, [
-            _find(label, f"{where}: `variable \"{name}\"` braces do not balance — {cannot}")
-        ]
-    default = (hcl_attrs(body) or {}).get("default")
-    quoted = isinstance(default, str) and len(default) >= 2 and default.startswith('"') and default.endswith('"')
-    if not quoted:
-        return None, [
-            _find(label, f"{where}: {name}'s default is {default!r}, not a quoted string — {cannot}")
-        ]
-    if not default[1:-1]:
+    if read.reason is tfread.Reason.EMPTY:
         return None, [_find(label, f"{where}: {name}'s default is empty — {empty}")]
-    return default[1:-1], []
+    if not read.ok:
+        # UNBALANCED, or a default that is not a quoted string (the fragment says
+        # which) — one clause, as both have always been reported.
+        return None, [
+            _find(label, f"{where}: {name}'s default is {read.detail}, not a quoted string — {cannot}")
+            if read.reason is tfread.Reason.UNRECOGNISED
+            else _find(label, f"{where}: `variable \"{name}\"` braces do not balance — {cannot}")
+        ]
+    return read.value, []
 
 
-HCL_ATTR_RE = re.compile(r"([A-Za-z_]\w*)\s*=\s*")
-
-
-def hcl_attrs(body: str) -> dict[str, str] | None:
-    """`attr = value` pairs of a flat HCL object body, values kept RAW.
-
-    None on any shape this reader cannot attribute — a heredoc, or residue
-    left between attributes — so the caller reports shape drift instead of
-    guessing at a value it never read. There is no upfront gate on value
-    shape: a nested object is mis-captured as a bare literal (the bare scan
-    stops at the first `,`/`}`/newline it meets inside the braces) and is
-    rejected only downstream, when its orphaned closing brace turns up as
-    residue. Scalars (quoted strings and bare literals) are all the node
-    table uses, and widening the reader must be a deliberate act rather than
-    a silent fallback.
-    """
-    attrs: dict[str, str] = {}
-    pos = 0
-    while True:
-        while pos < len(body) and body[pos] in " \t\r\n,":
-            pos += 1
-        if pos >= len(body):
-            return attrs
-        m = HCL_ATTR_RE.match(body, pos)
-        if not m:
-            return None
-        i = m.end()
-        if i < len(body) and body[i] == '"':
-            j = body.find('"', i + 1)
-            if j < 0:
-                return None
-            attrs[m.group(1)] = body[i : j + 1]
-            pos = j + 1
-        else:
-            j = i
-            while j < len(body) and body[j] not in ",}\n":
-                j += 1
-            attrs[m.group(1)] = body[i:j].strip()
-            pos = j
-
-
+# The node table's row pattern: check 17's walk over one map literal, not a reading
+# rule. `tfread` reads bodies; what a row of THAT table looks like is check 17's
+# knowledge of variables.tf.
 HCL_MAP_ROW_RE = re.compile(r'(?:"([^"]*)"|([A-Za-z_][-\w]*))\s*=\s*\{')
 
 
-def hcl_value_end(text: str, start: int) -> int:
-    """Index where the HCL expression beginning at `start` ends, or -1.
+@dataclass(frozen=True)
+class PolicyRow:
+    """One `CiliumEgressGatewayPolicy` document, as the policy file states it.
 
-    The SAME reader as `hcl_attrs`, one level deeper. `hcl_attrs` refuses a
-    value that is not a quoted string or a bare literal ON PURPOSE (a nested
-    object is mis-captured and rejected as residue, which is how check 17 turns
-    shape drift into a finding instead of a guess), while a Terraform `locals`
-    block is nothing BUT multi-line expressions — `{ for r in ... }`,
-    `toset(flatten([ ... ]))`. So the value scan is its own function: quoted
-    strings are skipped whole, `{`/`[`/`(` open a bracket only a matching
-    closer ends, and at depth 0 a newline ends a bare value. A closer met at
-    depth 0 is handed back to the caller as the end of the value, which is how a
-    brace the reader did not open turns into residue and therefore into a
-    finding — the flat reader's behaviour, preserved.
-
-    Comments must already be stripped (`hcl_without_comments`), which is what
-    makes a bare `#`-free scan possible.
+    Only what the COMPARISON asks of a policy: which node it egresses through, the
+    address it SNATs to, and the name a finding quotes. Its selectors are judged in the
+    read half (`_egress_policy_rows`) and are not carried: the comparison has no use for
+    a source hostname, since equality between the two selectors is a shape question.
     """
-    depth = 0
-    i, n = start, len(text)
-    while i < n:
-        c = text[i]
-        if c == '"':
-            i += 1
-            while i < n and text[i] != '"':
-                i += 2 if text[i] == "\\" else 1
-            i += 1
-            continue
-        if c in "{[(":
-            depth += 1
-        elif c in "}])":
-            if depth == 0:
-                return i
-            depth -= 1
-        elif depth == 0 and c == "\n":
-            return i
-        i += 1
-    return -1
+
+    name: str  # `metadata.name`, or "document #N"
+    gateway_host: str | None  # the node it egresses through
+    egress_ip: str | None  # the address it SNATs to
 
 
-def hcl_locals_body(text: str) -> str | None:
-    """Body of the file's top-level `locals { ... }` block, or None.
+@dataclass(frozen=True)
+class EgressTable:
+    """The two declarations as they read, plus what each said about its OWN shape.
 
-    `locals` is a block TYPE, not a named one, so `hcl_variable_body`'s pattern
-    does not reach it. "" from an unbalanced block, exactly like that reader —
-    the caller fails loud with different words for absent and unreadable.
+    THE READ HALF of check 17 (#398). `nodes` is the Terraform table as written — map key
+    ("cp-0") to raw attrs — and is `None` when it could not be read at all: comparing
+    against a phantom empty table would accuse every correct policy of orphanhood, which
+    is the silent direction this check exists to close. `findings` are the shape failures
+    that make a comparison unsafe — about the node table, or about a policy and its
+    siblings — reported BEFORE it, and the comparison's absence is their only consequence.
     """
-    m = re.search(r"(?m)^[ \t]*locals[ \t]*\{", text)
-    if not m:
-        return None
-    end = hcl_block_end(text, m.end() - 1)
-    return "" if end < 0 else text[m.end() : end]
+
+    cluster_prefix: str | None
+    nodes: dict[str, dict[str, str]] | None
+    policies: tuple[PolicyRow, ...]
+    findings: tuple[Finding, ...]
+
+    @property
+    def comparable(self) -> bool:
+        """Both sides read, and the table is not empty — otherwise there is nothing to judge."""
+        return bool(self.cluster_prefix) and bool(self.nodes)
 
 
-def hcl_locals_attrs(body: str) -> dict[str, str] | None:
-    """`attr = expression` pairs of a `locals` body, values kept RAW.
+def _egress_policy_rows(snap: Snapshot, out: list[Finding]) -> list[PolicyRow]:
+    """Every policy document's row, plus the findings about the file's own shape.
 
-    Same contract as `hcl_attrs` — None on residue this reader cannot attribute,
-    so the caller reports shape drift rather than comparing against a phantom
-    empty set — with the value scan above in place of the flat one. Check 17
-    keeps the flat reader because its rows ARE flat, and a nested object there
-    must stay a finding.
+    The whole build root is read, not just today's one file: it is a plain root Flux
+    autodetects, so a second policy file would apply just as silently as a second document
+    in this one. Appends to `out` rather than returning findings — the caller assembles
+    them in report order (see `require_known_network`).
     """
-    attrs: dict[str, str] = {}
-    pos = 0
-    while True:
-        while pos < len(body) and body[pos] in " \t\r\n,":
-            pos += 1
-        if pos >= len(body):
-            return attrs
-        m = HCL_ATTR_RE.match(body, pos)
-        if not m:
-            return None
-        end = hcl_value_end(body, m.end())
-        if end < 0:
-            return None
-        attrs[m.group(1)] = body[m.end() : end].strip()
-        pos = end
-
-
-def egress(snap: Snapshot) -> list[Finding]:
-    out: list[Finding] = []
-    tf_text = hcl_without_comments(snap.read_text(snap.abs(TF_VARIABLES)))
-
-    # The hostname prefix (see the normalization note above): cluster_name's own
-    # default, so renaming the cluster fails HERE with a named finding rather than
-    # making every policy look like an orphan.
-    cluster_prefix, problems = quoted_variable_default(
-        tf_text,
-        "cluster_name",
-        label="egress",
-        where=TF_VARIABLES,
-        cannot="check 17 cannot turn node keys into hostnames",
-        empty="node hostnames would be keys with a bare `-` glued on, which no Node "
-        "answers to",
-    )
-    out.extend(problems)
-
-    # The node table: `"cp-0" = { vmid = ..., egress_ip = "..." }` rows. Consumed
-    # left-to-right with balanced braces, so a nested object inside one row is that
-    # row's shape drift (reported via hcl_attrs) rather than a phantom row.
-    node_rows: dict[str, dict[str, str]] = {}
-    tf_readable = True
-    nodes_body = hcl_variable_body(tf_text, "nodes")
-    if nodes_body is None:
-        out.append(
-            _find(
-                "egress",
-                f"{TF_VARIABLES}: no `variable \"nodes\"` block — the direct-pool node table "
-                f"itself is gone (ADR-0032 D2)",
-            )
-        )
-        tf_readable = False
-    elif nodes_body == "":
-        out.append(
-            _find(
-                "egress",
-                f"{TF_VARIABLES}: `variable \"nodes\"` braces do not balance — refusing to "
-                f"compare a half-read node table",
-            )
-        )
-        tf_readable = False
-    else:
-        dm = re.search(r"default\s*=\s*\{", nodes_body)
-        if not dm:
-            out.append(
-                _find(
-                    "egress",
-                    f"{TF_VARIABLES}: the nodes variable has no `default = {{ ... }}` map literal "
-                    f"to read",
-                )
-            )
-            tf_readable = False
-        else:
-            dend = hcl_block_end(nodes_body, dm.end() - 1)
-            if dend < 0:
-                out.append(
-                    _find(
-                        "egress",
-                        f"{TF_VARIABLES}: the nodes default map's braces do not balance — "
-                        f"refusing to compare a half-read table",
-                    )
-                )
-                tf_readable = False
-            else:
-                dbody = nodes_body[dm.end() : dend]
-                pos = 0
-                while True:
-                    while pos < len(dbody) and dbody[pos] in " \t\r\n,":
-                        pos += 1
-                    if pos >= len(dbody):
-                        break
-                    rm = HCL_MAP_ROW_RE.match(dbody, pos)
-                    if not rm:
-                        out.append(
-                            _find(
-                                "egress",
-                                f"{TF_VARIABLES}: nodes default: unrecognized content where a "
-                                f'`"name" = {{ ... }}` row should be: {dbody[pos : pos + 40]!r}… — '
-                                f"fix the shape or teach check 17",
-                            )
-                        )
-                        tf_readable = False
-                        break
-                    key = rm.group(1) or rm.group(2)
-                    rend = hcl_block_end(dbody, rm.end() - 1)
-                    if rend < 0:
-                        out.append(
-                            _find(
-                                "egress",
-                                f"{TF_VARIABLES}: nodes default: row {key!r} braces do not "
-                                f"balance — refusing to read past it",
-                            )
-                        )
-                        tf_readable = False
-                        break
-                    rattrs = hcl_attrs(dbody[rm.end() : rend])
-                    if rattrs is None:
-                        # The row is UNKNOWABLE, not policy-less: stop reading the
-                        # table here, like the sibling shape failures above — the
-                        # loop must not `continue` on an unmoved cursor (it would
-                        # rematch this row forever), and comparing against a table
-                        # with a hole in it would accuse the row's own (correct)
-                        # policy of orphanhood. Skipping it silently would be the
-                        # empty-set trap in miniature.
-                        out.append(
-                            _find(
-                                "egress",
-                                f"{TF_VARIABLES}: nodes default: row {key!r} is not a flat "
-                                f"`attr = value` object this reader can parse — fix the shape "
-                                f"or teach check 17",
-                            )
-                        )
-                        tf_readable = False
-                        break
-                    node_rows[key] = rattrs
-                    pos = rend + 1
-                if not node_rows:
-                    out.append(
-                        _find(
-                            "egress",
-                            f"{TF_VARIABLES}: nodes default: ZERO node rows readable — refusing "
-                            f"to compare against what would look like an empty table",
-                        )
-                    )
-                    tf_readable = False
-
-    # The policy side: every CiliumEgressGatewayPolicy document in the dedicated
-    # build root (the whole directory is read, not just today's one file — the
-    # dir is a plain root Flux autodetects, so a second policy file would apply
-    # just as silently as a second document in this one).
-    pols_by_host: dict[str, list[tuple[str, str]]] = {}  # hostname -> [(name, egressIP)]
-    pols_by_ip: dict[str, list[str]] = {}  # egressIP -> [hostname]
+    rows: list[PolicyRow] = []
     policy_files = snap.files_under(EGRESS_POLICY_DIR)
     if not policy_files:
         out.append(
@@ -3339,9 +3080,9 @@ def egress(snap: Snapshot) -> list[Finding]:
                 ((((_s or {}).get("nodeSelector") or {}).get("matchLabels") or {}).get(HOSTNAME_LABEL))
                 for _s in (spec.get("selectors") or [])
             ]
-            # Shape first: a document missing its hostname or address cannot be
-            # judged on content, and must not be silently dropped from the
-            # comparison either — each unreadable piece is its own finding.
+            # Shape first: a document missing its hostname or address cannot be judged on
+            # content, and must not be silently dropped from the comparison either — each
+            # unreadable piece is its own finding.
             if not src_hosts:
                 out.append(_find("egress", f"{prel}: policy {pname}: spec.selectors is empty — it gates nothing"))
             if any(h is None for h in src_hosts):
@@ -3389,13 +3130,23 @@ def egress(snap: Snapshot) -> list[Finding]:
                         f"nodes' egressIPs, so Cilium DROPS the traffic",
                     )
                 )
-            if (isinstance(gw_host, str) and gw_host) and (isinstance(ip, str) and ip):
-                pols_by_host.setdefault(gw_host, []).append((pname, ip))
-                pols_by_ip.setdefault(ip, []).append(gw_host)
+            rows.append(
+                PolicyRow(
+                    name=pname,
+                    gateway_host=gw_host if isinstance(gw_host, str) and gw_host else None,
+                    egress_ip=ip if isinstance(ip, str) and ip else None,
+                )
+            )
 
-    for host in sorted(pols_by_host):
-        if len(pols_by_host[host]) > 1:
-            names = [p for p, _ in pols_by_host[host]]
+    readable = [row for row in rows if row.gateway_host and row.egress_ip]
+    by_host: dict[str, list[str]] = {}
+    by_ip: dict[str, list[str]] = {}
+    for row in readable:
+        by_host.setdefault(row.gateway_host, []).append(row.name)
+        by_ip.setdefault(row.egress_ip, []).append(row.gateway_host)
+    for host in sorted(by_host):
+        if len(by_host[host]) > 1:
+            names = by_host[host]
             out.append(
                 _find(
                     "egress",
@@ -3404,81 +3155,238 @@ def egress(snap: Snapshot) -> list[Finding]:
                     f"undefined",
                 )
             )
-    for ip in sorted(pols_by_ip):
-        if len(pols_by_ip[ip]) > 1:
+    for ip in sorted(by_ip):
+        if len(by_ip[ip]) > 1:
             out.append(
                 _find(
                     "egress",
                     f"{EGRESS_POLICY_DIR}: egressIP {ip} is claimed by policies for "
-                    f"{sorted(pols_by_ip[ip])} — one address, one node (ADR-0032 D2); two nodes "
+                    f"{sorted(by_ip[ip])} — one address, one node (ADR-0032 D2); two nodes "
                     f"announcing one address on this segment is an ARP fight",
                 )
             )
+    return rows
 
-    # The cross-check itself. Skipped (with a finding already emitted) when either
-    # side could not be read: a comparison against a half-parsed table would accuse
-    # correct policies of orphanhood.
-    if cluster_prefix and tf_readable and node_rows:
-        table: dict[str, str] = {}  # full hostname -> egress_ip ("" when none)
-        for key, attrs in node_rows.items():
-            # A missing egress_ip is the type's own default (`optional(string, "")`),
-            # so absent and `""` mean the same thing here: no pool address.
-            raw = attrs.get("egress_ip", '""')
-            if not (isinstance(raw, str) and len(raw) >= 2 and raw.startswith('"') and raw.endswith('"')):
-                out.append(
-                    _find(
-                        "egress",
-                        f"{TF_VARIABLES}: node {key!r}: egress_ip is {raw!r}, not a quoted "
-                        f"string — check 17 cannot read it",
-                    )
-                )
-                continue
-            table[f"{cluster_prefix}-{key}"] = raw[1:-1]
-        for host in sorted(table):
-            tip = table[host]
-            if not tip:
-                out.append(
-                    _find(
-                        "egress",
-                        f"{TF_VARIABLES}: node {host} declares an EMPTY egress_ip — every node "
-                        f"carries one pool address (ADR-0032 D2); add egress_ip or the node's "
-                        f"gated pods are silently proxied",
-                    )
-                )
-                continue
-            mine = pols_by_host.get(host, [])
-            if not mine:
-                out.append(
-                    _find(
-                        "egress",
-                        f"{TF_VARIABLES}: {host} declares egress_ip {tip} but no "
-                        f"CiliumEgressGatewayPolicy in {EGRESS_POLICY_DIR}/ names {host} — its "
-                        f"gated pods match no policy, masquerade to their node IP and are "
-                        f"PROXIED, and nothing in the cluster goes red (ADR-0032 D6); the canary "
-                        f"would only say so a quarter of an hour late",
-                    )
-                )
-            else:
-                for pname, pip in mine:
-                    if pip != tip:
-                        out.append(
-                            _find(
-                                "egress",
-                                f"egress mismatch for {host}: the node table ({TF_VARIABLES}) says "
-                                f"{tip}, policy {pname} says {pip} — one address, one node "
-                                f"(ADR-0032 D2)",
-                            )
-                        )
-        for host in sorted(set(pols_by_host) - set(table)):
+
+def _egress_table(snap: Snapshot) -> EgressTable:
+    """READ both declarations and report their own shape. No cross-check happens here.
+
+    Every failure below leaves `nodes` as None (never `{}`) so the comparison is
+    skipped rather than run against a table with a hole in it — and every failure in
+    either file is reported NOW, before the comparison, because a policy's shape is a
+    fact about that policy and not a consequence of the table.
+    """
+    out: list[Finding] = []
+    tf_text = tfread.hcl_without_comments(snap.read_text(snap.abs(TF_VARIABLES)))
+
+    # The hostname prefix (see the normalization note above): cluster_name's own
+    # default, so renaming the cluster fails HERE with a named finding rather than
+    # making every policy look like an orphan.
+    cluster_prefix, problems = _quoted_default_finding(
+        tf_text,
+        "cluster_name",
+        label="egress",
+        where=TF_VARIABLES,
+        cannot="check 17 cannot turn node keys into hostnames",
+        empty="node hostnames would be keys with a bare `-` glued on, which no Node "
+        "answers to",
+    )
+    out.extend(problems)
+
+    # The node table: `"cp-0" = { vmid = ..., egress_ip = "..." }` rows. Consumed
+    # left-to-right with balanced braces, so a nested object inside one row is that
+    # row's shape drift (reported via tfread.hcl_attrs) rather than a phantom row.
+    nodes: dict[str, dict[str, str]] | None = None
+    nodes_body = tfread.hcl_variable_body(tf_text, "nodes")
+    if nodes_body.reason is tfread.Reason.ABSENT:
+        out.append(
+            _find(
+                "egress",
+                f"{TF_VARIABLES}: no `variable \"nodes\"` block — the direct-pool node table "
+                f"itself is gone (ADR-0032 D2)",
+            )
+        )
+    elif nodes_body.reason is tfread.Reason.UNBALANCED:
+        out.append(
+            _find(
+                "egress",
+                f"{TF_VARIABLES}: `variable \"nodes\"` braces do not balance — refusing to "
+                f"compare a half-read node table",
+            )
+        )
+    else:
+        dm = re.search(r"default\s*=\s*\{", nodes_body.value)
+        if not dm:
             out.append(
                 _find(
                     "egress",
-                    f"{EGRESS_POLICY_DIR}: policy {pols_by_host[host][0][0]} names hostname "
-                    f"{host}, which is not in the node table ({TF_VARIABLES}) — the orphan's "
-                    f"selectors match nothing and nothing in the cluster says so; delete a retired "
-                    f"node's policy in the same change (ADR-0032, trap 9)",
+                    f"{TF_VARIABLES}: the nodes variable has no `default = {{ ... }}` map literal "
+                    f"to read",
                 )
             )
+        else:
+            dend = tfread.hcl_block_end(nodes_body.value, dm.end() - 1)
+            if not dend.ok:
+                out.append(
+                    _find(
+                        "egress",
+                        f"{TF_VARIABLES}: the nodes default map's braces do not balance — "
+                        f"refusing to compare a half-read table",
+                    )
+                )
+            else:
+                node_rows: dict[str, dict[str, str]] = {}
+                dbody = nodes_body.value[dm.end() : dend.value]
+                pos = 0
+                while True:
+                    while pos < len(dbody) and dbody[pos] in " \t\r\n,":
+                        pos += 1
+                    if pos >= len(dbody):
+                        break
+                    rm = HCL_MAP_ROW_RE.match(dbody, pos)
+                    if not rm:
+                        out.append(
+                            _find(
+                                "egress",
+                                f"{TF_VARIABLES}: nodes default: unrecognized content where a "
+                                f'`"name" = {{ ... }}` row should be: {dbody[pos : pos + 40]!r}… — '
+                                f"fix the shape or teach check 17",
+                            )
+                        )
+                        break
+                    key = rm.group(1) or rm.group(2)
+                    rend = tfread.hcl_block_end(dbody, rm.end() - 1)
+                    if not rend.ok:
+                        out.append(
+                            _find(
+                                "egress",
+                                f"{TF_VARIABLES}: nodes default: row {key!r} braces do not "
+                                f"balance — refusing to read past it",
+                            )
+                        )
+                        break
+                    rattrs = tfread.hcl_attrs(dbody[rm.end() : rend.value])
+                    if not rattrs.ok:
+                        # The row is UNKNOWABLE, not policy-less: stop reading the
+                        # table here, like the sibling shape failures above — the
+                        # loop must not `continue` on an unmoved cursor (it would
+                        # rematch this row forever), and comparing against a table
+                        # with a hole in it would accuse the row's own (correct)
+                        # policy of orphanhood. Skipping it silently would be the
+                        # empty-set trap in miniature.
+                        out.append(
+                            _find(
+                                "egress",
+                                f"{TF_VARIABLES}: nodes default: row {key!r} is not a flat "
+                                f"`attr = value` object this reader can parse — fix the shape "
+                                f"or teach check 17",
+                            )
+                        )
+                        break
+                    node_rows[key] = rattrs.value
+                    pos = rend.value + 1
+                if not node_rows:
+                    out.append(
+                        _find(
+                            "egress",
+                            f"{TF_VARIABLES}: nodes default: ZERO node rows readable — refusing "
+                            f"to compare against what would look like an empty table",
+                        )
+                    )
+                else:
+                    nodes = node_rows
+
+    return EgressTable(
+        cluster_prefix=cluster_prefix,
+        nodes=nodes,
+        policies=tuple(_egress_policy_rows(snap, out)),
+        findings=tuple(out),
+    )
+
+
+def _egress_compare(table: EgressTable) -> list[Finding]:
+    """COMPARE the node table with the policies — only ever on a table that was read.
+
+    The read half already refused a half-parsed table, so every finding here is a real
+    disagreement between two declarations the checks could see in full. Both directions,
+    because both are silent in the cluster: a node with no policy (its gated pods are
+    proxied) and a policy with no node (its selectors match nothing).
+    """
+    out: list[Finding] = []
+    policies_by_host: dict[str, list[PolicyRow]] = {}
+    for row in table.policies:
+        if row.gateway_host and row.egress_ip:
+            policies_by_host.setdefault(row.gateway_host, []).append(row)
+
+    table_by_host: dict[str, str] = {}  # full hostname -> egress_ip ("" when none)
+    for key, attrs in table.nodes.items():
+        # A missing egress_ip is the type's own default (`optional(string, "")`),
+        # so absent and `""` mean the same thing here: no pool address.
+        raw = attrs.get("egress_ip", '""')
+        if not (isinstance(raw, str) and len(raw) >= 2 and raw.startswith('"') and raw.endswith('"')):
+            out.append(
+                _find(
+                    "egress",
+                    f"{TF_VARIABLES}: node {key!r}: egress_ip is {raw!r}, not a quoted "
+                    f"string — check 17 cannot read it",
+                )
+            )
+            continue
+        table_by_host[f"{table.cluster_prefix}-{key}"] = raw[1:-1]
+    for host in sorted(table_by_host):
+        tip = table_by_host[host]
+        if not tip:
+            out.append(
+                _find(
+                    "egress",
+                    f"{TF_VARIABLES}: node {host} declares an EMPTY egress_ip — every node "
+                    f"carries one pool address (ADR-0032 D2); add egress_ip or the node's "
+                    f"gated pods are silently proxied",
+                )
+            )
+            continue
+        mine = policies_by_host.get(host, [])
+        if not mine:
+            out.append(
+                _find(
+                    "egress",
+                    f"{TF_VARIABLES}: {host} declares egress_ip {tip} but no "
+                    f"CiliumEgressGatewayPolicy in {EGRESS_POLICY_DIR}/ names {host} — its "
+                    f"gated pods match no policy, masquerade to their node IP and are "
+                    f"PROXIED, and nothing in the cluster goes red (ADR-0032 D6); the canary "
+                    f"would only say so a quarter of an hour late",
+                )
+            )
+        else:
+            for row in mine:
+                if row.egress_ip != tip:
+                    out.append(
+                        _find(
+                            "egress",
+                            f"egress mismatch for {host}: the node table ({TF_VARIABLES}) says "
+                            f"{tip}, policy {row.name} says {row.egress_ip} — one address, one node "
+                            f"(ADR-0032 D2)",
+                        )
+                    )
+    for host in sorted(set(policies_by_host) - set(table_by_host)):
+        out.append(
+            _find(
+                "egress",
+                f"{EGRESS_POLICY_DIR}: policy {policies_by_host[host][0].name} names hostname "
+                f"{host}, which is not in the node table ({TF_VARIABLES}) — the orphan's "
+                f"selectors match nothing and nothing in the cluster says so; delete a retired "
+                f"node's policy in the same change (ADR-0032, trap 9)",
+            )
+        )
+    return out
+
+
+def egress(snap: Snapshot) -> list[Finding]:
+    """Check 17: two declarations, read separately and compared only when both were read."""
+    table = _egress_table(snap)
+    out = list(table.findings)
+    if table.comparable:
+        out.extend(_egress_compare(table))
     return out
 
 
@@ -3518,12 +3426,12 @@ def egress(snap: Snapshot) -> list[Finding]:
 # in the same ~minute as every other check, so it parses the two files that
 # carry the derivation (`locals.tf`, `variables.tf`) and models what they
 # compute. What that costs is stated where it is paid: the reading half is
-# check 17's HCL reader, extended upward because a `locals` block is not a flat
-# map of scalars (`hcl_locals_body`/`hcl_locals_attrs`/`hcl_value_end` are the
-# same scan, one level deeper), and the reconstruction ASSERTS the inputs the
-# HCL reads (TF_DERIVATION) instead of trusting them — a root that stops reading
-# the rows, or the routes, is a finding rather than a comparison against a
-# derivation that no longer exists.
+# `scripts/tfread.py` — the same HCL reader check 17 uses, extended upward because
+# a `locals` block is not a flat map of scalars (`locals_body`/`locals_attrs`/
+# `value_end` are the same scan, one level deeper) — and the reconstruction
+# ASSERTS the inputs the HCL reads (TF_DERIVATION) instead of trusting them: a root
+# that stops reading the rows, or the routes, is a finding rather than a comparison
+# against a derivation that no longer exists.
 #
 # WHAT IS COMPARED, and what each direction means:
 #   * per hostname, what Terraform would enforce (`gated`? `skip`?) against what
@@ -3593,26 +3501,9 @@ TF_DERIVATION = {
 }
 
 HCL_INTERPOLATION_RE = re.compile(r"\$\{([^{}]*)\}")
-HCL_STRING_RE = re.compile(r'"((?:[^"\\]|\\.)*)"')
 HCL_LOCAL_REF_RE = re.compile(r"\blocal\.([A-Za-z_]\w*)")
 HCL_CONTAINS_LIST_RE = re.compile(r"contains\(\s*\[([^\]]*)\]")
 HCL_NEGATED_CONTAINS_RE = re.compile(r"!\s*contains\(")
-
-
-def hcl_string_literals(expr: str) -> list[str]:
-    """Every quoted string in an HCL expression, escapes left as written.
-
-    Values in a `locals` block are interpolated inside quotes
-    (`"router-ssh.${var.zone_name}"`), so a literal is the unit the hostname
-    sets are built from. ONLY the literals: nothing here evaluates an expression,
-    so a construct this reader cannot see through (`toset(var.somewhere_else)`)
-    yields none — which is why every caller that builds a SET from these pairs
-    the read with `_cf_exception_shape` (the exception sets) or refuses the
-    expression (`_cf_composition`, the derived sets): a literal-less expression
-    read on its own is an empty set, and an empty set is the one answer that
-    reads as a pass.
-    """
-    return HCL_STRING_RE.findall(expr)
 
 
 # What an exception-set expression may be built from, as tokens OUTSIDE its string
@@ -3714,161 +3605,6 @@ def is_zone_hostname(name: str, zone: str) -> bool:
 # does not understand, it produces a node the recogniser then declines to match. The
 # ONE thing it refuses is text it cannot tokenise at all (an unclosed string, a stray
 # bracket), which the recogniser treats as unmodelled too.
-
-
-
-class HclNode:
-    """A parsed HCL expression: a call, a list, a comprehension, a reference, a literal."""
-
-    __slots__ = ("kind", "name", "args", "items", "body", "text")
-
-    def __init__(self, kind: str, name: str = "", args=(), items=(), body=None, text: str = ""):
-        self.kind = kind  # call | list | comp | ref | string | other
-        self.name = name  # the callee for a call, the dotted path for a ref
-        self.args = tuple(args)  # a call's arguments
-        self.items = tuple(items)  # a list's elements
-        self.body = body  # a comprehension's (key, value, iter, value_expr, cond) tuple
-        self.text = text
-
-    def __repr__(self) -> str:  # pragma: no cover - debugging aid
-        if self.kind == "call":
-            return f"{self.name}({', '.join(map(repr, self.args))})"
-        if self.kind == "list":
-            return f"[{', '.join(map(repr, self.items))}]"
-        if self.kind == "comp":
-            return f"[for {self.body[0]}, {self.body[1]} in {self.body[2]!r}: {self.body[3]!r} if {self.body[4]!r}]"
-        return f"{self.kind}:{self.name or self.text}"
-
-
-_TOKEN_RE = re.compile(
-    r'\s*(?:'
-    r'("(?:[^"\\]|\\.)*")'  # 1 string
-    r'|([A-Za-z_][\w.]*)'  # 2 identifier / dotted reference
-    r'|(!=|==|=>|[!()\[\],:{}])'  # 3 punctuation
-    r')'
-)
-
-
-def hcl_parse(expr: str):
-    """Parse one HCL expression into an `HclNode`, or None when it cannot be tokenised."""
-    tokens: list[tuple[str, str]] = []
-    pos = 0
-    while pos < len(expr):
-        m = _TOKEN_RE.match(expr, pos)
-        if not m or m.end() == pos:
-            if expr[pos:].strip() == "":
-                break
-            return None
-        if m.group(1):
-            tokens.append(("str", m.group(1)))
-        elif m.group(2):
-            tokens.append(("id", m.group(2)))
-        else:
-            tokens.append(("p", m.group(3)))
-        pos = m.end()
-
-    idx = 0
-
-    def peek():
-        return tokens[idx] if idx < len(tokens) else (None, None)
-
-    def take(kind=None, value=None):
-        nonlocal idx
-        k, v = peek()
-        if k is None or (kind and k != kind) or (value and v != value):
-            return None
-        idx += 1
-        return v
-
-    def parse_expr() -> HclNode | None:
-        nonlocal idx
-        if take("p", "!"):
-            inner = parse_expr()
-            return HclNode("call", "!", (inner,) if inner else (), text="!") if inner else None
-        k, v = peek()
-        if k == "str":
-            idx += 1
-            return HclNode("string", text=v)
-        if k == "p" and v == "[":
-            return parse_list_or_comp()
-        if k == "p" and v == "(":
-            idx += 1
-            inner = parse_expr()
-            return inner if take("p", ")") else None
-        if k == "id":
-            idx += 1
-            if peek() == ("p", "("):
-                idx += 1
-                args = []
-                if peek() == ("p", ")"):
-                    idx += 1
-                    return HclNode("call", v, args, text=v)
-                while True:
-                    a = parse_expr()
-                    if a is None:
-                        return None
-                    args.append(a)
-                    if take("p", ","):
-                        if peek() == ("p", ")"):  # trailing comma
-                            idx += 1
-                            return HclNode("call", v, args, text=v)
-                        continue
-                    return HclNode("call", v, args, text=v) if take("p", ")") else None
-            return HclNode("ref", v, text=v)
-        return None
-
-    def parse_list_or_comp() -> HclNode | None:
-        nonlocal idx
-        idx += 1  # the `[`
-        # `[for k, v in X : EXPR]` / `[for k, v in X : EXPR if COND]`
-        if peek() == ("id", "for"):
-            idx += 1
-            names = []
-            while True:
-                n = take("id")
-                if n is None:
-                    return None
-                names.append(n)
-                if take("p", ","):
-                    continue
-                break
-            if take("id") != "in":
-                return None
-            iterated = parse_expr()
-            if iterated is None or not take("p", ":"):
-                return None
-            value = parse_expr()
-            if value is None:
-                return None
-            cond = None
-            if peek() == ("id", "if"):
-                idx += 1
-                cond = parse_expr()
-                if cond is None:
-                    return None
-            if not take("p", "]"):
-                return None
-            key = names[0] if len(names) == 2 else ""
-            val = names[-1]
-            return HclNode("comp", body=(key, val, iterated, value, cond))
-        items = []
-        if take("p", "]"):
-            return HclNode("list", items=items)
-        while True:
-            it = parse_expr()
-            if it is None:
-                return None
-            items.append(it)
-            if take("p", ","):
-                if take("p", "]"):  # trailing comma
-                    return HclNode("list", items=items)
-                continue
-            return HclNode("list", items=items) if take("p", "]") else None
-
-    node = parse_expr()
-    if node is None or idx != len(tokens):
-        return None
-    return node
 
 
 # ------------------------------------------------------- the composition model
@@ -4071,7 +3807,7 @@ class CfComposition:
             expr = attrs.get(name)
             if expr is None:
                 continue  # `_cf_shape`'s input assertion reports the missing name
-            problem = _composition_problem(name, expr, hcl_parse(expr))
+            problem = _composition_problem(name, expr, tfread.hcl_parse(expr).value)
             composed[name] = problem is None
             if problem:
                 if name not in quiet:
@@ -4082,7 +3818,7 @@ class CfComposition:
                 # and the FIRST argument of `gated_hosts`' union; the polarity is
                 # read AS WRITTEN, never the one this surface is expected to have —
                 # the comparison judges the difference, per host.
-                node = hcl_parse(expr)
+                node = tfread.hcl_parse(expr).value
                 matched, read, negated = _route_comprehension(
                     node if name == "bypass_hosts" else node.args[0]
                 )
@@ -4095,8 +3831,8 @@ def cloudflare_sets(snap: Snapshot) -> list[Finding]:
     out: list[Finding] = []
 
     # -- the zone, read from its declared default (check 17's reader) --------
-    var_text = hcl_without_comments(snap.read_text(snap.abs(TF_CLOUDFLARE_VARIABLES)))
-    zone, problems = quoted_variable_default(
+    var_text = tfread.hcl_without_comments(snap.read_text(snap.abs(TF_CLOUDFLARE_VARIABLES)))
+    zone, problems = _quoted_default_finding(
         var_text,
         "zone_name",
         label="edge",
@@ -4109,9 +3845,9 @@ def cloudflare_sets(snap: Snapshot) -> list[Finding]:
     out.extend(problems)
 
     # -- the locals block carrying the derivation ---------------------------
-    locals_text = hcl_without_comments(snap.read_text(snap.abs(TF_CLOUDFLARE_LOCALS)))
-    body = hcl_locals_body(locals_text)
-    if body is None:
+    locals_text = tfread.hcl_without_comments(snap.read_text(snap.abs(TF_CLOUDFLARE_LOCALS)))
+    body = tfread.hcl_locals_body(locals_text)
+    if body.reason is tfread.Reason.ABSENT:
         out.append(
             _find(
                 "edge",
@@ -4121,7 +3857,7 @@ def cloudflare_sets(snap: Snapshot) -> list[Finding]:
             )
         )
         return out
-    if body == "":
+    if body.reason is tfread.Reason.UNBALANCED:
         out.append(
             _find(
                 "edge",
@@ -4130,8 +3866,8 @@ def cloudflare_sets(snap: Snapshot) -> list[Finding]:
             )
         )
         return out
-    attrs = hcl_locals_attrs(body)
-    if attrs is None:
+    attrs = tfread.hcl_locals_attrs(body.value)
+    if not attrs.ok:
         out.append(
             _find(
                 "edge",
@@ -4155,7 +3891,7 @@ def cloudflare_sets(snap: Snapshot) -> list[Finding]:
     # reading its rows must be reported even when the zone is unreadable. The
     # hostname-bearing half, and the comparison, need the zone; the shape pass
     # takes `None` to mean "skip those" and this returns once it has spoken.
-    shape = _cf_shape(attrs, zone)
+    shape = _cf_shape(attrs.value, zone)
     out.extend(shape.findings)
     if zone is None:
         return out  # every hostname below is expressed against the zone
@@ -4200,7 +3936,7 @@ def _hostnames(
     expr = attrs.get(name)
     if expr is None:
         return
-    for literal in hcl_string_literals(expr):
+    for literal in tfread.hcl_string_literals(expr):
         resolved = zone_expand(literal, zone)
         if resolved is None:
             yield None, literal

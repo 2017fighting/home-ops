@@ -1,0 +1,319 @@
+#!/usr/bin/env python3
+# /// script
+# requires-python = ">=3.11"
+# dependencies = []
+# ///
+"""The HCL reader's contract: one case per reason, over strings, with no repository.
+
+SEAM — `scripts/tfread.py`'s module interface. Every read answers `Read`: a `value`, or
+a `Reason` (`ABSENT`, `EMPTY`, `UNBALANCED`, `UNRECOGNISED`, `PARSE`) plus the fragment of
+the file worth quoting. That is what a test can cross directly, and it is the point of
+the module's existence (#398): the same reader used to be ten functions inside
+`checks.py`, where the only way to exercise a parse was to build a fixture repository and
+assert on a check's finding.
+
+WHY THIS SUITE EXISTS ALONGSIDE `test_lint.py`. The two answer different questions.
+`test_lint.py` pins the REPORT: which labels a damaged tree produces, in which order,
+worded how. This suite pins the READER: which obstacle each shape of text hits, and that
+nothing a file can contain raises. A check's message is not repeated here, and a finding
+is not asserted here — `test_lint.py`'s 44 cases over `terraform/variables.tf` and
+`cloudflare/locals.tf` remain the contract for the two callers.
+
+WHAT IS DELIBERATELY ASSERTED HERE, and why each is a promise rather than an observation:
+
+  * `Read` for every failure, never `None`/`""`/`-1` — the three sentinels the module
+    replaced, each of which a caller had to know by heart (commit 1 of #398 moved the
+    code; commit 2 replaced the sentinels).
+  * file shape NEVER raises. The lint's contract excludes tracebacks out of a pre-push
+    hook, and a half-read table must arrive as "unreadable" rather than empty: an empty
+    set is the one answer that reads as a pass.
+  * the fragment is carried, because the callers quote it (`nodes default: row 'cp-0' is
+    not a flat …`, `…'s default is '5', not a quoted string`).
+  * no dependency on the report: the module imports nothing but the standard library, and
+    names no `Finding` — the reader cannot phrase a finding it does not build.
+
+What is NOT here: whether a check uses a reason correctly (its own suite), and whether the
+reader models every HCL construct in the repository (it deliberately does not — the
+refusal is the contract; `docs/adr/`-level rationale is in the module's header).
+
+Usage: uv run --script scripts/tests/test_tfread.py   (a stage of validate:checks)
+"""
+
+import ast
+import pathlib
+import sys
+import unittest
+
+HERE = pathlib.Path(__file__).resolve().parent
+SCRIPTS = HERE.parent
+sys.path.insert(0, str(SCRIPTS))
+
+import tfread  # noqa: E402
+
+
+class InterfaceTest(unittest.TestCase):
+    """What the module declares about itself: stdlib only, and no `Finding`."""
+
+    def test_the_module_imports_nothing_but_the_standard_library(self):
+        tree = ast.parse(pathlib.Path(tfread.__file__).read_text(encoding="utf-8"))
+        names: set[str] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                names.update(alias.name.split(".")[0] for alias in node.names)
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                names.add(node.module.split(".")[0])
+        self.assertEqual(names, {"re", "dataclasses", "enum", "typing"}, names)
+
+    def test_the_report_types_are_not_in_scope(self):
+        """A reader that could build a `Finding` would own a label and a sentence again."""
+        source = pathlib.Path(tfread.__file__).read_text(encoding="utf-8")
+        self.assertNotIn("import lintrepo", source)
+        self.assertNotIn("Finding(", source)
+
+    def test_ok_is_the_reason_inverted(self):
+        self.assertTrue(tfread.Read(value=[]).ok)
+        self.assertFalse(tfread.Read(reason=tfread.Reason.ABSENT).ok)
+
+
+class CommentStrippingTest(unittest.TestCase):
+    """`hcl_without_comments`: the brace matcher runs on the result, so comments must go."""
+
+    def test_line_comments_go_and_the_newline_stays(self):
+        self.assertEqual(
+            tfread.hcl_without_comments('a = 1 # note {\nb = 2 // also {\n'),
+            "a = 1 \nb = 2 \n",
+        )
+
+    def test_block_comments_go_even_with_a_brace_inside(self):
+        self.assertEqual(tfread.hcl_without_comments("a = 1 /* { } */ b = 2"), "a = 1  b = 2")
+
+    def test_a_hash_inside_a_string_is_data(self):
+        """A URL fragment and a MAC address are not comments — the reason for a char walk."""
+        body = 'url = "http://x/#frag"\nmac = "bc:24:11:09:00:0a"\n'
+        self.assertEqual(tfread.hcl_without_comments(body), body)
+
+    def test_an_escaped_quote_does_not_end_the_string(self):
+        self.assertEqual(tfread.hcl_without_comments('a = "x\\"y # z"'), 'a = "x\\"y # z"')
+
+
+class BlockEndTest(unittest.TestCase):
+    """`hcl_block_end`: one index, or UNBALANCED — never a -1 a caller must compare."""
+
+    def test_a_balanced_block_reports_its_closing_brace(self):
+        text = "{ a = 1 }"
+        self.assertEqual(tfread.hcl_block_end(text, 0), tfread.Read(value=text.index("}")))
+
+    def test_an_unclosed_block_is_unbalanced(self):
+        self.assertEqual(
+            tfread.hcl_block_end("{ a = 1", 0),
+            tfread.Read(reason=tfread.Reason.UNBALANCED),
+        )
+
+    def test_a_brace_inside_a_string_neither_opens_nor_closes(self):
+        text = '{ a = "}" }'
+        self.assertEqual(tfread.hcl_block_end(text, 0), tfread.Read(value=len(text) - 1))
+
+
+class VariableBodyTest(unittest.TestCase):
+    """`hcl_variable_body`: ABSENT names the variable; UNBALANCED says the block is half-read."""
+
+    def test_a_present_variable_answers_its_body(self):
+        read = tfread.hcl_variable_body('variable "zone" {\n  default = "x"\n}\n', "zone")
+        self.assertEqual(read.value, '\n  default = "x"\n')
+
+    def test_a_missing_variable_is_absent_and_names_itself(self):
+        read = tfread.hcl_variable_body('variable "other" {}\n', "zone")
+        self.assertEqual(read.reason, tfread.Reason.ABSENT)
+        self.assertIn('"zone"', read.detail)
+
+    def test_a_half_closed_variable_is_unbalanced_not_absent(self):
+        read = tfread.hcl_variable_body('variable "zone" {\n  default = "x"\n', "zone")
+        self.assertEqual(read.reason, tfread.Reason.UNBALANCED)
+
+    def test_the_name_is_matched_literally(self):
+        """A regex metacharacter in the name must not turn into a pattern."""
+        self.assertEqual(
+            tfread.hcl_variable_body('variable "a.b" { x = 1 }\n', "a.b").value, " x = 1 "
+        )
+
+
+class AttrsTest(unittest.TestCase):
+    """`hcl_attrs`: a flat object's pairs, RAW — and UNRECOGNISED rather than a guess."""
+
+    def test_scalars_are_read_with_their_written_quoting(self):
+        read = tfread.hcl_attrs('a = "x y"\n  b = 1\n')
+        self.assertEqual(read.value, {"a": '"x y"', "b": "1"})
+
+    def test_an_empty_body_is_an_empty_result_not_a_failure(self):
+        self.assertEqual(tfread.hcl_attrs(""), tfread.Read(value={}))
+
+    def test_a_nested_object_is_refused_rather_than_guessed(self):
+        """The flat reader's whole point: a nested row is shape drift, not a literal."""
+        read = tfread.hcl_attrs('a = "x"\n  nested = { x = 1 }\n')
+        self.assertEqual(read.reason, tfread.Reason.UNRECOGNISED)
+        self.assertTrue(read.detail.startswith("}"), read.detail)
+
+    def test_an_unclosed_quote_is_refused(self):
+        self.assertEqual(tfread.hcl_attrs('a = "x\n'), tfread.Read(
+            reason=tfread.Reason.UNRECOGNISED, detail='"x\n'
+        ))
+
+
+class LocalsTest(unittest.TestCase):
+    """`hcl_locals_body` / `hcl_locals_attrs`: the multi-line half of the same reader."""
+
+    def test_a_top_level_locals_block_is_found(self):
+        read = tfread.hcl_locals_body('locals {\n  a = 1\n}\n')
+        self.assertEqual(read.value, "\n  a = 1\n")
+
+    def test_no_locals_block_is_absent(self):
+        self.assertEqual(
+            tfread.hcl_locals_body("a = 1\n").reason, tfread.Reason.ABSENT
+        )
+
+    def test_an_unclosed_locals_block_is_unbalanced(self):
+        self.assertEqual(
+            tfread.hcl_locals_body("locals {\n  a = 1\n").reason, tfread.Reason.UNBALANCED
+        )
+
+    def test_a_multi_line_expression_keeps_its_whole_text(self):
+        """The one difference from `hcl_attrs`: `{ for … }`, `toset(flatten([ … ]))`."""
+        read = tfread.hcl_locals_attrs('x = toset([\n  "a",\n])\n')
+        self.assertEqual(read.value, {"x": 'toset([\n  "a",\n])'})
+
+    def test_residue_is_refused(self):
+        read = tfread.hcl_locals_attrs('x = 1\n  } oops\n')
+        self.assertEqual(read.reason, tfread.Reason.UNRECOGNISED)
+
+
+class QuotedDefaultTest(unittest.TestCase):
+    """`quoted_default`: four obstacles, four reasons, no sentence. The check phrases it."""
+
+    TEXT = 'variable "zone" {\n  default = "eu.example"\n}\n'
+
+    def test_a_quoted_default_answers_unquoted(self):
+        self.assertEqual(tfread.quoted_default(self.TEXT, "zone").value, "eu.example")
+
+    def test_absent_and_unbalanced_survive_from_the_body_read(self):
+        self.assertEqual(
+            tfread.quoted_default('variable "other" {}\n', "zone").reason, tfread.Reason.ABSENT
+        )
+        self.assertEqual(
+            tfread.quoted_default('variable "zone" { default = "eu"\n', "zone").reason,
+            tfread.Reason.UNBALANCED,
+        )
+
+    def test_an_empty_default_is_its_own_reason(self):
+        """It IS a value, and still unusable — a hostname would carry a bare `-` or `.`."""
+        read = tfread.quoted_default('variable "zone" {\n  default = ""\n}\n', "zone")
+        self.assertEqual(read.reason, tfread.Reason.EMPTY)
+
+    def test_a_default_that_is_not_a_quoted_string_carries_it_as_written(self):
+        read = tfread.quoted_default('variable "zone" {\n  default = 5\n}\n', "zone")
+        self.assertEqual(read.reason, tfread.Reason.UNRECOGNISED)
+        # `repr`, because the callers interpolate it into "... default is 5, not a quoted
+        # string" exactly as the pre-module reader did (`{default!r}`).
+        self.assertEqual(read.detail, "'5'")
+
+    def test_a_body_this_reader_refuses_reads_as_an_unknown_default(self):
+        read = tfread.quoted_default('variable "zone" {\n  default = { a = 1 }\n}\n', "zone")
+        self.assertEqual(read.reason, tfread.Reason.UNRECOGNISED)
+        self.assertEqual(read.detail, "None")
+
+
+class StringLiteralsTest(unittest.TestCase):
+    """`hcl_string_literals`: the literals, nothing evaluated — a Set is the caller's read."""
+
+    def test_every_literal_is_returned_in_order(self):
+        self.assertEqual(
+            tfread.hcl_string_literals('setunion(toset(["a.${var.z}", "b"]), local.x)'),
+            ["a.${var.z}", "b"],
+        )
+
+    def test_an_expression_without_literals_yields_none(self):
+        """Which is exactly why the caller pairs this read with a shape assertion."""
+        self.assertEqual(tfread.hcl_string_literals("toset(var.somewhere_else)"), [])
+
+    def test_escapes_are_left_as_written(self):
+        self.assertEqual(tfread.hcl_string_literals('"a\\"b"'), ['a\\"b'])
+
+
+class ParseTest(unittest.TestCase):
+    """`hcl_parse`: a tree, or PARSE — and the tree is deliberately shallow and total."""
+
+    MODELLED = (
+        'toset(flatten([for owner, hosts in local.all_route_hosts : hosts if '
+        'contains(["native"], lookup(local.gate_class, owner, ""))]))'
+    )
+
+    def test_the_modelled_comprehension_parses(self):
+        """The one shape `locals.tf` writes a derived set in — the reason a parser exists."""
+        node = tfread.hcl_parse(self.MODELLED).value
+        self.assertEqual(node.name, "toset")
+        self.assertEqual(node.args[0].name, "flatten")
+
+    def test_an_unclosed_string_cannot_be_tokenised(self):
+        read = tfread.hcl_parse('"unclosed')
+        self.assertEqual(read.reason, tfread.Reason.PARSE)
+        self.assertEqual(read.detail, '"unclosed')
+
+    def test_a_construct_it_does_not_model_still_parses(self):
+        """Unmodelled is the recogniser's answer, not the parser's — the tree is total."""
+        for expr in ("setsubtract(local.a, local.b)", "!contains(local.c, local.d)"):
+            parsed = tfread.hcl_parse(expr)
+            self.assertTrue(parsed.ok, (expr, parsed))
+            self.assertIsNotNone(parsed.value, expr)
+
+    def test_text_the_tokeniser_cannot_pass_is_parse(self):
+        """A ternary is outside the token set on purpose: the repo writes none."""
+        read = tfread.hcl_parse("x ? y : z")
+        self.assertEqual(read.reason, tfread.Reason.PARSE)
+        self.assertEqual(read.detail, "x ? y : z")
+
+
+class TotalTest(unittest.TestCase):
+    """Nothing a file can contain raises: the lint's contract, asserted over garbage."""
+
+    BROKEN = (
+        "{",
+        "}",
+        "{}",
+        '"',
+        "a = ",
+        "a = {",
+        "variable \"x\" {",
+        "locals {",
+        'a = "unclosed',
+        "/* unterminated",
+        "\x00",
+        "variable \"\" {}",
+    )
+
+    def test_every_read_answers_rather_than_raising(self):
+        for text in self.BROKEN:
+            for read in (
+                tfread.hcl_block_end(text, 0),
+                tfread.hcl_variable_body(text, "x"),
+                tfread.hcl_attrs(text),
+                tfread.hcl_locals_body(text),
+                tfread.hcl_locals_attrs(text),
+                tfread.quoted_default(text, "x"),
+                tfread.hcl_parse(text),
+            ):
+                self.assertIsInstance(read, tfread.Read, (text, read))
+
+    def test_a_read_that_failed_always_carries_a_reason(self):
+        for text in self.BROKEN:
+            for read in (
+                tfread.hcl_variable_body(text, "x"),
+                tfread.hcl_locals_body(text),
+                tfread.hcl_locals_attrs(text),
+                tfread.quoted_default(text, "x"),
+            ):
+                if not read.ok:
+                    self.assertIsNotNone(read.reason, (text, read))
+                    self.assertIsNone(read.value, (text, read))
+
+
+if __name__ == "__main__":
+    unittest.main()

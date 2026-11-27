@@ -85,6 +85,7 @@ bash -c 'exec scripts/render-root.sh "${1:?usage: mise run render <build-root-di
 [tasks."validate:checks"]
 description = "Every check the validation pass runs, in the order it must run them"
 depends = [
+  "validate:test-tfread",
   "validate:test-lint",
   "validate:lint",
   "validate:shellcheck",
@@ -97,6 +98,16 @@ depends = [
   "validate:test-announce",
   "validate:lancache-zones",
 ]
+
+[tasks."validate:test-tfread"]
+# The HCL reader's contract (scripts/tfread.py, #398): one case per reason over strings —
+# absent, empty, unbalanced, unrecognised, parse — plus "nothing a file can contain
+# raises", which is the lint's contract stated at the module that has to honour it. It is
+# its own suite rather than more lint cases because the reader is the seam: a case here
+# names a shape of TEXT, not a damaged repository, so it fails in the module that broke
+# rather than in a check's message.
+description = "Contract tests for the HCL reader (offline)"
+run = "uv run --quiet --script scripts/tests/test_tfread.py"
 
 [tasks."validate:test-lint"]
 # The lint's own contract suite. It asserts one numbered check at a time over a minimal
