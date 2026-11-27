@@ -267,9 +267,9 @@ spec:
           port: <port>
 ```
 
-**No `parentRefs` here** — the edge identity (Gateway `traefik` in `networking`, listener `websecure`) is applied by the App Registry template's `spec.patches` (CONTEXT.md "Edge ParentRef"), so the route file carries hostnames/rules/filters only. Do NOT add a `parentRefs` block and do NOT add a component: the template patch owns `spec.parentRefs` wholesale (no merge key) and would silently overwrite a hand-written list — lint rejects both.
+**No `parentRefs` here** — the edge identity (Gateway `edge` in `networking`, listener `websecure`) is applied by the App Registry template's `spec.patches` (CONTEXT.md "Edge ParentRef"), so the route file carries hostnames/rules/filters only. Do NOT add a `parentRefs` block and do NOT add a component: the template patch owns `spec.parentRefs` wholesale (no merge key) and would silently overwrite a hand-written list — lint rejects both.
 
-For **authentication** (CONTEXT.md "Gate Class"), the row's `edge:` field and nothing else. Forward Auth is attached to the `websecure` **entrypoint** (`infrastructure/traefik/values.yaml`), so a `gated` app needs no per-app Middleware and no `extensionRef` filter on the route — what makes it gated is the ABSENCE of a bypass rule in `apps/authelia/configmap.yaml`, whose `access_control` is the cluster's one policy table. `sso` means the app is an Authelia OIDC client and carries the OIDC env/secret in its own HelmRelease (mirror `apps/outline`). The Cloudflare side is derived from the same rows by Terraform, and `scripts/lint.py` asserts the two agree — a row that loses its `native`/`machine` marking becomes an app nobody can reach.
+For **authentication** (CONTEXT.md "Gate Class"), the row's `edge:` field and nothing else. Forward Auth is a Gateway-scoped `SecurityPolicy` (`authelia-ext-auth`, `infrastructure/edge/securitypolicy.yaml` — ADR-0030, which replaced the Traefik entrypoint middleware), so a `gated` app needs no per-app Middleware and no `extensionRef` filter on the route — what makes it gated is the ABSENCE of a bypass rule in `apps/authelia/configmap.yaml`, whose `access_control` is the cluster's one policy table. `sso` means the app is an Authelia OIDC client and carries the OIDC env/secret in its own HelmRelease (mirror `apps/outline`). The Cloudflare side is derived from the same rows by Terraform, and `scripts/lint.py` asserts the two agree — a row that loses its `native`/`machine` marking becomes an app nobody can reach.
 
 ### configmap.yaml (only if non-secret env)
 
@@ -340,21 +340,21 @@ Add ONE input row to `spec.inputs` in `clusters/home/app-registry.yaml` (alphabe
   path: apps/<app>
   edge: <gated|sso|native|machine> # Gate Class — REQUIRED when the app has an HTTPRoute, ignored otherwise
   deps:
-    - name: traefik
+    - name: edge
 ```
 
-**deps matrix** — `deps` is conditional, not universal (lint enforces route⇒`traefik`, GPU⇒`gpu-operator`, and the Database-CR⇔`infra-database-cluster`⇔`reflector` link; `meilisearch` and `smtp-relay` legitimately have none). Start from what the app actually consumes and add:
+**deps matrix** — `deps` is conditional, not universal, and LINT ENFORCES EXACTLY ONE ROW OF THIS TABLE: the Database-CR ↔ `infra-database-cluster` ↔ `reflector` link (check 3). Every other row is a judgement the lint cannot make for you. `smtp-relay` legitimately has no deps at all. Start from what the app actually consumes and add:
 
 | The app needs…                  | add a dep                                         |
 | ------------------------------- | ------------------------------------------------- |
-| an HTTPRoute (ingress)          | `traefik`                                         |
+| an HTTPRoute (ingress)          | `edge`                                            |
 | CNPG postgres (a `Database` CR) | `infra-database-cluster` **and** `reflector`      |
 | the shared media PV             | `storage`                                         |
 | session/auth at runtime (`gated` or `sso`) | `authelia`                   |
 | GPU                             | `gpu-operator`                                    |
 | another app's API               | that app (e.g. `jellyfin`, `qbittorrent-private`) |
 
-`deps` has no completeness check beyond the four lint-enforced links (traefik, gpu-operator, and the Database-CR pair) — a missing media/SSO/app dep reintroduces the apply race the old blocks encoded. Its SHAPE is checked, though: the two ResourceSets' rows form one DAG (lint check 4d, #332), so a dep on an app or infra row that already depends back on this one — directly or through any chain, including the infra pivot's rows — fails with the loop named as a path (`a → b → a`). (App removal runbook: delete the row, then `yes | flux delete kustomization <app> -n flux-system` (no TTY without the pipe; there is no `--yes`), then delete the app's PVCs by their LIVE names (`kubectl -n <app> get pvc` — a claim name need not match the persistence key; glance's key was `assets`, the claim was `glance`) plus the retained PVs behind them, then `kubectl delete ns <app>` — both rendered objects carry the prune-disabled markers, so neither is auto-GC'd. The namespace surviving is exactly why removal needs its own step: skipping it leaves a namespace nothing declares, which is invisible to lint. `mise run ns-audit` reports that class — see ADR-0016.)
+`deps` has NO completeness check beyond the Database-CR pair — a missing edge/media/SSO/GPU/app dep reintroduces the apply race the old blocks encoded, and only the dangling-row half is caught (`pivot()` reports a dep that resolves to no row). Its SHAPE is checked, though: the two ResourceSets' rows form one DAG (lint check 4d, #332), so a dep on an app or infra row that already depends back on this one — directly or through any chain, including the infra pivot's rows — fails with the loop named as a path (`a → b → a`). (App removal runbook: delete the row, then `yes | flux delete kustomization <app> -n flux-system` (no TTY without the pipe; there is no `--yes`), then delete the app's PVCs by their LIVE names (`kubectl -n <app> get pvc` — a claim name need not match the persistence key; glance's key was `assets`, the claim was `glance`) plus the retained PVs behind them, then `kubectl delete ns <app>` — both rendered objects carry the prune-disabled markers, so neither is auto-GC'd. The namespace surviving is exactly why removal needs its own step: skipping it leaves a namespace nothing declares, which is invisible to lint. `mise run ns-audit` reports that class — see ADR-0016.)
 
 ## Step 4: Verify
 
@@ -375,7 +375,7 @@ sops -d apps/<app>/<app>-secret.sops.yaml >/dev/null # if secrets
 ```
 
 After committing + push, confirm reconciliation — for EVERY namespace the commit
-touched, not just the new app: a modified shared app (authelia/traefik/database)
+touched, not just the new app: a modified shared app (edge/authelia/database)
 can CrashLoop under a green Kustomization, and the app behind it then reports
 something misleading (homarr's `invalid_client` was authelia's crashloop,
 2026-11-13):
@@ -391,7 +391,7 @@ Show the user the created files and the registry row, and get confirmation befor
 
 - **Running the lint before staging the new app** — since #330 the lint judges what git is TRACKING (`git ls-files` — the index — ∩ the scope patterns), not the working tree, so an untracked `apps/<app>/` does not exist to it and the brand-new registry row reports as `row <app> points at missing apps/<app>`. `git add` the app dir and the row first (Step 4 does) — staging is enough, no commit is needed; the flip side is that an EDIT to a tracked file is judged the moment it is saved.
 - **Copying a PV+PVC file for the media mount** — the pair is a row in `clusters/home/hardlink-substrate.yaml`; no media-pvc.yaml exists to copy.
-- **Forgetting a `deps` entry** in the registry row (traefik/DB/storage/GPU) — lint catches the traefik/GPU/Database links but NOT a missing media, SSO or app dep; a missing dep reintroduces the apply race. (Decryption needs no flag — the template renders it unconditionally.)
+- **Forgetting a `deps` entry** in the registry row (edge/DB/storage/GPU) — lint catches ONLY the Database pair and a dep that resolves to no row; a missing edge, media, SSO, GPU or app dep is invisible to it, and reintroduces the apply race. (Decryption needs no flag — the template renders it unconditionally.)
 - **Depending on an app that (transitively) depends on this one** — `deps` renders into `spec.dependsOn`, so the loop never converges: both Kustomizations sit `Ready=False` forever while looking merely slow. Lint check 4d names the path (`jellyfin → moviepilot → jellyfin`) and covers loops that cross into the infra pivot's rows, since an app row may depend on infra.
 - **First deploy of a brand-new app: no longer a thing** — the registry's ordered `spec.steps` renders the namespace BEFORE the app's Kustomization, so the operator applies them in dependency order and health-checks between steps. The old failure mode (a build targeting a namespace that doesn't exist yet → operator aborts the whole apply → hand-written bridge file) is gone; do NOT write a bridge file — lint fails on `apps/<app>/namespace.yaml`, and inlining a Namespace doc into app-registry.yaml also fails (that file is asserted to be exactly the one ResourceSet doc). If a first deploy still stalls, look at the row's `deps` first.
 - **Removing a registry row without `flux delete kustomization <app> -n flux-system` and `kubectl delete ns <app>`** — the rendered Kustomization and Namespace both carry prune-disabled markers, so neither is auto-GC'd; they linger and the Kustomization keeps reconciling. Delete both by hand.
