@@ -199,15 +199,20 @@
       // 故障）。
       // depNameTemplate 而非 depName：正则管理器不吃 registryAliases，查询身份
       // 必须由模板显式指向 registry.k8s.io；正则只捕获 tag，替换也只动 tag 字符。
-      // ⚠️ 它与同目录 00-crds.yaml 是一对：CRD bundle vendored 自 external-snapshotter
-      // v8.2.0，controller 镜像却停在 v8.0.1——上游把两者当一个发布物出（现在这个组合是
-      // controller 落后 CRD，而不是反的）。先只提镜像**可以**成立：v8.6.0 的
-      // CSIVolumeGroupSnapshot gate 默认 false，VGS 的 CRD 存在性检查只在 gate 打开时才跑
-      // （main.go 的 ensureCustomResourceDefinitionsExist），我们没传 --feature-gates，
-      // 所以只装那三个 VolumeSnapshot CRD 不会让它起不来。CRD 那一半的追踪在同目录
-      // kustomization.yaml（通用注释管理器的 `re-vendor-target`），两边同组、同一个 PR。
-      // ⚠️ upstream 自己的坑：external-snapshotter **v8.6.0 的 deploy 清单里镜像仍钉
-      // v8.5.0**，别以为"清单 tag == 发布 tag"——re-vendor 时照着那份清单 copy 会拿到旧镜像。
+      // ⚠️ 它与同目录 00-crds.yaml 是一对：上游把 CRD 与 controller 当一个发布物出，这里
+      // 分开 pin。只提镜像**曾经**靠 gate 默认 false 成立（VGS 的 CRD 存在性检查只在 gate
+      // 打开时才跑，不传 --feature-gates 就够）；**v8.7.0 起这个前提没了**——
+      // CSIVolumeGroupSnapshot 转正、默认 true。但"只装那三个 VolumeSnapshot CRD"仍然成立，
+      // 理由换成了检查本身的形状：snapshot-controller 与 csi-snapshotter 的 main.go 都是先
+      // List VGS CRD，失败就 `disabling the VolumeGroupSnapshot feature for this run` 并继续，
+      // 不退出（external-snapshotter#1475 也是这么写的）。代价只是每次启动多一条 warning；
+      // 真要分组快照才需要把 groupsnapshot.storage.k8s.io 那三个 CRD 一起 vendor 进来，而且
+      // driver 得实现 GroupControllerCreateVolumeGroupSnapshot（truenas-csi 不实现）。
+      // CRD 那一半的追踪在同目录 kustomization.yaml（通用注释管理器的 `re-vendor-target`），
+      // 两边同组、同一个 PR。
+      // ⚠️ upstream 自己的坑：external-snapshotter 的 deploy 清单里镜像会落后于发布 tag
+      // （v8.6.0 的清单仍钉 v8.5.0），别以为"清单 tag == 发布 tag"——re-vendor 时照着那份清单
+      // copy 会拿到旧镜像。
       // 匹配用 `\n\s*image:` 而不是裸 `image:`：这个目录的 kustomization.yaml 头部曾把同一串
       // `... image: <registry>/sig-storage/snapshot-controller:v8.0.1.` 重复写了一遍，裸模式会把它也当版本源，
       // 且行尾那个句号会被 `[^"'\s]*` 吞进 currentValue（v8.0.1.）→ 同一 depName 两个版本、

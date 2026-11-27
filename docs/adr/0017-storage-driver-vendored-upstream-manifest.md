@@ -5,7 +5,8 @@ since 2026-07-09, when the file was first copied — and it was written the day 
 outage.
 
 `truenas-csi` is not an app. It is the CSI driver behind **every** PersistentVolume in this cluster
-(49 of them: NFS for app state, iSCSI for `pg-cluster`, `valkey` and `vmsingle`), so a change to it
+(49 of them when this was written, 44 on 2026-11-27 as retired apps gave theirs up: NFS for app state,
+iSCSI for `pg-cluster`, `valkey` and `vmsingle`), so a change to it
 changes the mount, expand and snapshot paths of all of them at once. Upstream publishes three ways
 to install it — one deploy manifest (`deploy/truenas-csi-driver.yaml`), a Helm chart (since v1.3.0)
 and an OLM/operator bundle — and this repo takes the first: a **copy** of that manifest in
@@ -90,7 +91,8 @@ found again.
 
 - Renovate now extracts the driver and its five sidecar images from the vendored file (custom regex
   manager, own group so a driver bump is never merged as a rider on the weekly app-image PR). The
-  pin still needs a human window: it touches all 49 volumes' paths.
+  pin still needs a human window: it touches every volume's paths (49 of them on 2026-10-13, 44 on
+  2026-11-27).
 - Verification after a re-vendor, in order: workloads Ready at the new tag, every PVC `Bound`, the
   cnpg cluster (`database/pg-cluster` — singular; this phase said "both clusters" until 2026-10-13,
   when a run of the protocol found the second one does not exist) healthy, and a real `Backup`
@@ -177,11 +179,20 @@ Four things about that split are worth keeping, because they are not obvious fro
   (`siderolabs/talos` captured `/dev/sda`, and `kubernetes/kubernetes` was captured not at all).
   `[^\n]+` is provably identical under the current semantics and correct under either, so the fix
   came with the pin.
-- An image-only bump of the controller is tolerable meanwhile only because `CSIVolumeGroupSnapshot`
-  defaults to `false` in that release's feature-gate table and the VGS CRD existence check is gated on
-  it, with no `--feature-gates` passed here. Note also that upstream's own `v8.6.0` deploy manifest
-  still pins the v8.5.0 image: the manifest tag is not the release tag, so a re-vendor that copies it
-  verbatim gets a binary older than the tag it thinks it vendored.
+- An image-only bump of the controller is tolerable because the VGS CRD existence check *degrades*
+  rather than failing — but **which** reason has changed once already. Up to v8.6.0 the reason was the
+  feature gate: `CSIVolumeGroupSnapshot` defaulted to `false` and the check is gated on the gate, so
+  passing no `--feature-gates` skipped it entirely. **From v8.7.0 the gate defaults to `true`** (GA,
+  upstream #1475), which retires that reason; what holds now is the check's own shape, read in the
+  source at the tag rather than inferred from a release note: both `cmd/snapshot-controller/main.go`
+  and `cmd/csi-snapshotter/main.go` list the VGS CRDs first and, when that fails, log
+  `VolumeGroupSnapshot CRDs were not found; disabling the VolumeGroupSnapshot feature for this run`
+  and continue. Not vendoring the three `groupsnapshot.storage.k8s.io` CRDs therefore costs one
+  warning per controller start, and nothing else — `truenas-csi` does not implement
+  `GroupControllerCreateVolumeGroupSnapshot`, so group snapshots would buy nothing here even if they
+  were installed. Note also that upstream's own `v8.6.0` deploy manifest still pins the v8.5.0 image:
+  the manifest tag is not the release tag, so a re-vendor that copies it verbatim gets a binary older
+  than the tag it thinks it vendored.
 - **The failure class this ADR names is now watched on charts too (2026-11-13, #232).** Every chart
   pin in the repo had this file's shape — a version, and nothing reading it: `ref.tag` on the
   `OCIRepository` sources that 31 `chartRef` consumers share, the `gateway-api` `GitRepository` tag, and
@@ -202,3 +213,33 @@ token through both an NFS and an iSCSI throwaway volume and removed both, and th
 of the day are `pg-cluster-pre-csi-v860-20261013` (70s) and `pg-cluster-post-csi-v860-20261013` (20s) —
 the latter being the end-to-end proof that `CreateSnapshot` works at v8.6.0. `scripts/validate.sh`
 remained offline-only throughout and proved none of it.
+
+## Amendment (2026-11-27): v8.7.0 turned the gate on, and the graceful path is what holds
+
+`v8.7.0` made `CSIVolumeGroupSnapshot` GA and **default-on** (upstream #1475), which retires the
+reason the Consequences bullet used to give for tolerating an image-only controller bump. Merging
+Renovate's #99 therefore owed two things beyond version numbers, and both were paid before the merge:
+
+- **The CRD half reconciled as a NO-OP, again.** All three `snapshot.storage.k8s.io` CRDs are
+  md5-identical between v8.6.0 and v8.7.1 (parsed YAML compared as well), so `re-vendor-target` moved
+  to v8.7.1 truthfully and no re-vendor was owed. Upstream's `groupsnapshot.storage.k8s.io` bundle
+  stays out of `00-crds.yaml` on purpose: even with it installed, the driver would also have to
+  implement `GroupControllerCreateVolumeGroupSnapshot`, which `truenas-csi` does not.
+- **The graceful path was observed on the live cluster, not trusted from the release note.** Both
+  processes log at startup: `VolumeGroupSnapshot CRDs were not found; disabling the
+  VolumeGroupSnapshot feature for this run`. Worth knowing for the next upgrade: the two halves reach
+  it by **different errors**. The snapshot controller in `kube-system` has RBAC for the group, so its
+  list is answered `404` and it exhausts the retry window (`context deadline exceeded`); the driver's
+  sidecar has no such rule, and an unregistered resource type cannot match one, so it gets `403
+  forbidden`. Same degrade, same warning — the code path is the error return, not the error kind.
+
+The run, for the next person: the eight image lines rolled with **no restarts** (both
+`snapshot-controller` replicas and `truenas-csi-controller`), 44/44 PVCs `Bound`, `pg-cluster`
+healthy on 2 instances, and the reversible smoke test round-tripped one token through an NFS and an
+iSCSI throwaway volume provisioned at the new tags (provision → attach → mount → write/read → delete;
+`Volume deleted` in the provisioner log, no PVs left, namespace removed). Both recovery points
+completed — `pg-cluster-pre-csi-v871-20261127` (17s) and `pg-cluster-post-csi-v871-20261127` (42s,
+20Gi) — and the latter was taken *after* the roll, which is what proves `CreateSnapshot` works at
+v8.7.1. The `.sops` secret, the seven deviations and the `images:` override needed no attention:
+the override owns those tags, so the render changed in image lines and nothing else. Once again
+`scripts/validate.sh` was green offline and proved none of this.
