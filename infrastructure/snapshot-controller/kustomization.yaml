@@ -12,7 +12,7 @@
 #     RECONCILED with 00-crds.yaml. A bump there is a procedure, not a version change.
 #
 # renovate: datasource=github-releases depName=kubernetes-csi/external-snapshotter
-# re-vendor-target: v8.6.0
+# re-vendor-target: v8.7.1
 #
 # The CRD pin is a WORK ITEM, not a version of anything installed: Renovate bumps only this
 # comment — the CRDs in 00-crds.yaml are the artifact, and nothing regenerates them. So a
