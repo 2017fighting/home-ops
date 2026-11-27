@@ -161,7 +161,7 @@ locals {
       # prefix its DHCP lease uses (verified on the live node:
       # `talosctl get addresses` → ens18/192.168.9.10/24), as a SECOND address
       # beside the DHCP one. Non-empty on all three nodes since ADR-0032 D2
-      # (`.80`/`.81`/`.82`, pool 192.168.9.80/30): each node's own `egressIP`,
+      # (`.80`/`.81`/`.82`, inside `var.egress_pool`): each node's own `egressIP`,
       # rendered from the node table so a rebuild cannot lose it.
       interface_addresses = v.egress_ip == "" ? [] : ["${v.egress_ip}/24"]
       # Upstream resolvers — rendered into the template's ResolverConfig so the

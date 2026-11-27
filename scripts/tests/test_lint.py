@@ -406,6 +406,15 @@ SPINE: dict[str, str] = {
           default = "home"
         }
 
+        variable "egress_pool" {
+          type    = string
+          default = "192.168.9.80/30"
+          validation {
+            condition     = can(cidrnetmask(var.egress_pool))
+            error_message = "egress_pool must be a CIDR block."
+          }
+        }
+
         variable "nodes" {
           type = map(object({
             egress_ip = optional(string, "")
@@ -1509,6 +1518,151 @@ class LintCheckTest(FixtureTree):
             '"cp-0" = { egress_ip = "" }',
         )
         self.assert_only("egress")
+
+    def test_an_address_outside_the_pool_is_a_finding(self):
+        """#399: `.84` is outside `egress_pool`, so the router's direct rule never matches.
+
+        Both sides move, so the only thing wrong is the address itself: that agreement
+        is what used to read as a pass, while the router's direct rule covers only the
+        pool — so the node's traffic leaves PROXIED, which is the silent leak ADR-0032
+        D5 exists to prevent, not a drop anyone would notice.
+        """
+        self.patch(
+            "terraform/variables.tf",
+            '"cp-0" = { egress_ip = "192.168.9.80" }',
+            '"cp-0" = { egress_ip = "192.168.9.84" }',
+        )
+        self.patch(
+            "infrastructure/egress-gateway/policy.yaml",
+            "egressIP: 192.168.9.80",
+            "egressIP: 192.168.9.84",
+        )
+        self.assert_only("egress")
+        message = self.messages()[0]
+        self.assertIn("192.168.9.84", message)
+        self.assertIn("192.168.9.80/30", message)
+
+    def test_a_node_table_larger_than_the_pool_is_a_finding(self):
+        """#399: capacity counts ROWS, not addresses.
+
+        A node with no `egress_ip` still needs one (ADR-0032 D2), so a table that has
+        outgrown its pool is a finding while every address that exists is valid — the
+        fifth node in the ticket's /30 is this case one node earlier. The empty address
+        is the comparison's own finding, asserted here so this case cannot pass on it.
+        """
+        self.patch(
+            "terraform/variables.tf",
+            'default = "192.168.9.80/30"',
+            'default = "192.168.9.80/32"',
+        )
+        self.patch(
+            "terraform/variables.tf",
+            '"cp-0" = { egress_ip = "192.168.9.80" }',
+            '"cp-0" = { egress_ip = "192.168.9.80" }\n    "cp-1" = { egress_ip = "" }',
+        )
+        self.assertEqual(self.labels(), ["egress", "egress"])
+        joined = "\n".join(self.messages())
+        self.assertIn("2 nodes but `egress_pool` holds 1 address", joined)
+
+    def test_two_nodes_declaring_one_address_is_a_finding(self):
+        """#399: the table-side twin of the policy-side "one address, one node".
+
+        The ARP fight used to be reported only through the POLICIES, so two rows sharing
+        an address with one policy missing said nothing at all. The address is in-pool,
+        so membership passes and the table's own duplicate is the only new finding; the
+        missing policy is the comparison's.
+        """
+        self.patch(
+            "terraform/variables.tf",
+            '"cp-0" = { egress_ip = "192.168.9.80" }',
+            '"cp-0" = { egress_ip = "192.168.9.80" }\n    "cp-1" = { egress_ip = "192.168.9.80" }',
+        )
+        self.assertEqual(self.labels(), ["egress", "egress"])
+        joined = "\n".join(self.messages())
+        self.assertIn("home-cp-0 and home-cp-1 both declare egress_ip 192.168.9.80", joined)
+
+    def test_a_missing_pool_is_a_finding_not_a_silent_pass(self):
+        """Without the declaration nothing is bounded — and that is not "all in bounds".
+
+        The finding is what keeps the bounds from degrading to a no-op: a pool that
+        disappeared would otherwise make every address trivially inside nothing.
+        """
+        self.patch(
+            "terraform/variables.tf",
+            'variable "egress_pool" {',
+            'variable "egress_pool_retired" {',
+        )
+        self.assert_only("egress")
+        self.assertIn('no `variable "egress_pool"` block', self.messages()[0])
+
+    def test_a_pool_that_is_not_a_cidr_is_a_finding(self):
+        """The value is named, because the fix is to correct it — not to delete it."""
+        self.patch("terraform/variables.tf", 'default = "192.168.9.80/30"', 'default = "not-a-cidr"')
+        self.assert_only("egress")
+        self.assertIn("egress_pool is 'not-a-cidr', not a CIDR block", self.messages()[0])
+
+    def test_an_empty_pool_is_a_finding(self):
+        """An empty declaration bounds nothing — and must not read as "all in bounds"."""
+        self.patch("terraform/variables.tf", 'default = "192.168.9.80/30"', 'default = ""')
+        self.assert_only("egress")
+        self.assertIn("egress_pool's default is empty", self.messages()[0])
+
+    def test_a_pool_overlapping_the_load_balancer_pool_is_a_finding(self):
+        """#399: one address cannot be both a node's SNAT source and a service VIP.
+
+        A /27 widens the pool past .79, so .80 is still inside it and nothing else
+        about the table changes — the overlap is the only thing wrong. Read from
+        `ippool.yaml`, the one declaration of that pool (check 13 owns its own shape).
+        """
+        self.patch(
+            "terraform/variables.tf",
+            'default = "192.168.9.80/30"',
+            'default = "192.168.9.64/27"',
+        )
+        self.assert_only("egress")
+        self.assertIn("overlaps the Cilium load-balancer pool", self.messages()[0])
+
+    def test_an_ipv6_pool_is_a_finding_not_a_traceback(self):
+        """The node table is IPv4, and `ipaddress` is happy to return a v6 network.
+
+        Comparing that network with a v4 address raises, and the gate's contract
+        excludes tracebacks (exit 2 is "cannot look", not "this repo is wrong"), so a
+        pool of the wrong family is named and the bounds are abandoned.
+        """
+        self.patch("terraform/variables.tf", 'default = "192.168.9.80/30"', 'default = "fd00::/120"')
+        self.assert_only("egress")
+        self.assertIn("not an IPv4 CIDR block", self.messages()[0])
+
+    def test_a_pool_that_is_not_a_network_address_names_the_network_it_uses(self):
+        """`.82/30` is a host address, not a network: the bounds use the NETWORK.
+
+        Normalising silently would judge every address against a pool nobody declared
+        and name it back as if it were theirs, so the written value and the network it
+        resolves to are both in the finding.
+        """
+        self.patch(
+            "terraform/variables.tf",
+            'default = "192.168.9.80/30"',
+            'default = "192.168.9.82/30"',
+        )
+        self.assert_only("egress")
+        self.assertIn("'192.168.9.82/30'", self.messages()[0])
+        self.assertIn("its network is 192.168.9.80/30", self.messages()[0])
+
+    def test_an_egress_address_that_is_not_an_ip_address_is_a_finding(self):
+        """A typo must not become "outside the pool" — nor a traceback from `ipaddress`."""
+        self.patch(
+            "terraform/variables.tf",
+            '"cp-0" = { egress_ip = "192.168.9.80" }',
+            '"cp-0" = { egress_ip = "192.168.9.8o" }',
+        )
+        self.patch(
+            "infrastructure/egress-gateway/policy.yaml",
+            "egressIP: 192.168.9.80",
+            "egressIP: 192.168.9.8o",
+        )
+        self.assert_only("egress")
+        self.assertIn("is not an IP address", self.messages()[0])
 
     def test_a_source_and_gateway_hostname_must_be_the_same_node(self):
         # The source selector names one node, the gateway another: the two fields

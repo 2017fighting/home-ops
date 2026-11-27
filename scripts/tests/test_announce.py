@@ -225,6 +225,14 @@ class AnnounceTest(unittest.TestCase):
         sidecar = self.first_apply()
         self.write_punch(SECOND_PORT)
         self.wait(lambda: self.state.reannounces()[-1][2] == SECOND_PORT, "the re-announce of the new port")
+        # The gauge is written when the WHOLE three-step apply returns, which is a few
+        # statements after the re-announce this stub can see — so reading it immediately
+        # races the sidecar (it did, once, in CI: 31001 while the re-announce said 31002).
+        # Wait for the signal being asserted, like every other case here.
+        self.wait(
+            lambda: sidecar.metrics()["qbt_punch_applied_port"] == SECOND_PORT,
+            "the gauge of the new port",
+        )
         self.assertEqual(sidecar.metrics()["qbt_punch_applied_port"], SECOND_PORT)
         self.assertEqual(self.state.natmap_hits, 0)
 

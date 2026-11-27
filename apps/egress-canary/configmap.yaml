@@ -13,7 +13,8 @@
 #     endpoint hath's natmap-sync uses, over the LAN, no credentials).
 # `egress_canary_exit_is_direct` is 1 exactly when those agree. They agree only
 # when the router matched the packet's source against its direct pool
-# (`sip(192.168.9.80/30) -> direct`, in the router repo), i.e. when the packet
+# (`sip(<pool>) -> direct` over `egress_pool` in terraform/variables.tf, in the
+# router repo), i.e. when the packet
 # really left from a pool address — so the series answers "is this node's direct
 # egress still in effect?", which is the one thing ADR-0025 says must be alerted
 # rather than discovered.

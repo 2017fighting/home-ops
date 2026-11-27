@@ -20,6 +20,7 @@ still holds the ordered list, so what runs when is visible from the entry point.
 from __future__ import annotations
 
 import difflib
+import ipaddress
 import os
 import pathlib
 import re
@@ -2946,6 +2947,15 @@ def superpowers(snap: Snapshot) -> list[Finding]:
 # both were read. Assembling them is all `egress()` does. The split is #398's, and it
 # exists because the read and the cross-check fail differently: "can I judge this at
 # all" and "is it right".
+#
+# BOUNDED BY THE DECLARATION (#399). The pool the addresses must live in is
+# `var.egress_pool` in the same file as the table — read here the way `cluster_name` is,
+# so one CIDR serves Terraform's own validation and this check. From it: every
+# `egress_ip` must be inside it, no two nodes may declare one address (the table-side
+# twin of the policies' ARP-fight finding, which is invisible when a policy is missing),
+# the table may not outgrow it, and it must not overlap the Cilium LB pool. All four are
+# facts about the DECLARATION, so they live in the read half and are reported whether or
+# not the policies could be read.
 HOSTNAME_LABEL = "kubernetes.io/hostname"
 
 
@@ -2966,11 +2976,12 @@ def _quoted_default_finding(
     in the check's own words. It lives here rather than in `tfread` because a label,
     a path and a cost are facts about the CHECK — the reader knows none of them.
 
-    Checks 17 (`cluster_name`) and 18 (`zone_name`) each used to carry this verbatim —
-    the same four cases, the same judgement on each, 35 lines apart. Two copies of one
-    reader drift (one nested the empty case inside the quoted case, the other made it
-    an `elif`), so the reading half is `tfread.quoted_default` and the four sentences
-    are stated once, here:
+    Checks 17 (`cluster_name`, `egress_pool`) and 18 (`zone_name`) each used to carry
+    this verbatim — the same four cases, the same judgement on each, 35 lines apart. Two
+    copies of one reader drift (one nested the empty case inside the quoted case, the
+    other made it an `elif`), so the reading half is `tfread.quoted_default` and the four
+    sentences are stated once, here. `empty` describes what an empty value DOES to the
+    caller's judgement — the caller returns no value at all, so nothing downstream runs:
 
         absent block       `absent` when given, else `cannot` — a check may name the
                            thing the block carried rather than what it computed from
@@ -3168,6 +3179,174 @@ def _egress_policy_rows(snap: Snapshot, out: list[Finding]) -> list[PolicyRow]:
     return rows
 
 
+def _egress_pool(
+    snap: Snapshot, tf_text: str
+) -> tuple[ipaddress.IPv4Network | None, list[Finding]]:
+    """The declared direct-egress pool — or None, with the findings that stopped it.
+
+    Read from the same file as the table it bounds (`var.egress_pool`), so ONE CIDR
+    serves Terraform's own validation and this check. None means "not readable", never
+    "no bounds": every leg that uses the pool is skipped rather than judged against
+    nothing, and the finding above says which failure did it.
+
+    The overlap leg lives here rather than in `_egress_bounds` because it is a fact about
+    the DECLARATION alone — it reads nothing from the node table, so a table nobody can
+    parse cannot hide a pool sitting on top of the service VIPs. Its bounds come from
+    `ippool.yaml` via check 13's reader, which owns that pool's own shape and reports a
+    malformed one; this says nothing when they did not parse.
+    """
+    out: list[Finding] = []
+    pool_read, problems = _quoted_default_finding(
+        tf_text,
+        "egress_pool",
+        label="egress",
+        where=TF_VARIABLES,
+        cannot="check 17 cannot bound the node table's egress_ip addresses",
+        empty="every address in the table would then be unjudged, not in bounds",
+        absent="the direct-egress pool itself is gone, so nothing bounds the node table "
+        "(ADR-0032 D2)",
+    )
+    out.extend(problems)
+    if pool_read is None:
+        return None, out
+
+    try:
+        parsed = ipaddress.ip_network(pool_read, strict=False)
+    except ValueError:
+        out.append(
+            _find(
+                "egress",
+                f"{TF_VARIABLES}: egress_pool is {pool_read!r}, not a CIDR block — check 17 "
+                f"cannot bound the node table",
+            )
+        )
+        return None, out
+    # The table is IPv4 and `ipaddress` happily returns a v6 network for one; every
+    # comparison below is between that network's addresses and a node's, which raises
+    # across families. Named here, so the bounds are abandoned rather than the check
+    # tracebacking out of a pre-push hook.
+    if parsed.version != 4:
+        out.append(
+            _find(
+                "egress",
+                f"{TF_VARIABLES}: egress_pool is {pool_read!r}, not an IPv4 CIDR block — "
+                f"the node table's egress_ip addresses are IPv4, so check 17 cannot bound them",
+            )
+        )
+        return None, out
+    # A host address as the pool (`192.168.9.82/30`) is normalised by `ipaddress`; the
+    # bounds would then use a network nobody declared, and every finding would name it
+    # back as if it were theirs. The written value and the network are both reported,
+    # and the bounds use the network — `strict=False` above is what lets them run at all.
+    if str(parsed) != pool_read:
+        out.append(
+            _find(
+                "egress",
+                f"{TF_VARIABLES}: egress_pool is {pool_read!r}, which is not a network address "
+                f"— its network is {parsed}, and that is the one check 17 bounds the table by",
+            )
+        )
+
+    for lo, hi in pool_bounds(snap)[0]:
+        first = ipaddress.ip_address(f"{POOL_PREFIX}{lo}")
+        last = ipaddress.ip_address(f"{POOL_PREFIX}{hi}")
+        if parsed.network_address <= last and first <= parsed.broadcast_address:
+            out.append(
+                _find(
+                    "egress",
+                    f"{TF_VARIABLES}: egress_pool {parsed} overlaps the Cilium load-balancer "
+                    f"pool .{lo}–.{hi} ({POOL}) — one address cannot be both a node's SNAT "
+                    f"source and a service VIP (ADR-0010, ADR-0032); the two pools have to "
+                    f"stay disjoint",
+                )
+            )
+            break
+    return parsed, out
+
+
+def _unquote(raw: str) -> str | None:
+    """The text inside a quoted HCL scalar, or None when the value is not one.
+
+    ONE statement of the rule the bounds check and the comparison both need: the read
+    half parses a row to place its address in the pool, the comparison parses it to
+    compare with a policy. Only the COMPARISON reports a non-quoted value — it is the
+    side with a policy to disagree with, and a row nobody can read is its shape failure.
+    """
+    if isinstance(raw, str) and len(raw) >= 2 and raw.startswith('"') and raw.endswith('"'):
+        return raw[1:-1]
+    return None
+
+
+def _egress_bounds(
+    nodes: dict[str, dict[str, str]], pool: ipaddress.IPv4Network, cluster_prefix: str | None
+) -> list[Finding]:
+    """The node table's addresses against the pool that bounds them (ADR-0032 D2).
+
+    Facts about the DECLARATION — the table and the pool are the same file — so they are
+    judged here, in the read half: a node whose address is wrong is wrong whether or not
+    its policy could be read. The comparison half stays about table <-> policy.
+
+    `cluster_prefix` is `None` when `cluster_name` could not be read: the node is then
+    named by its map key ("cp-0" rather than "home-cp-0"), because a missing prefix is
+    its own finding and no reason to stop judging the addresses.
+    """
+    out: list[Finding] = []
+    # Capacity first: it is the table as a whole, and it explains why a node below may
+    # have nowhere to get an address at all. Every row counts — see the docstring.
+    if len(nodes) > pool.num_addresses:
+        plural = "" if pool.num_addresses == 1 else "es"
+        out.append(
+            _find(
+                "egress",
+                f"{TF_VARIABLES}: {len(nodes)} nodes but `egress_pool` holds "
+                f"{pool.num_addresses} address{plural} ({pool}) — a node beyond the pool has "
+                f"nowhere to get an `egress_ip`, and every node is meant to carry one "
+                f"(ADR-0032 D2): widen the pool, or retire a node",
+            )
+        )
+    seen: dict[str, str] = {}  # address -> the first host that claimed it
+    for key, attrs in nodes.items():
+        raw = attrs.get("egress_ip", '""')
+        value = _unquote(raw)
+        if not value:
+            continue  # unreadable: the comparison reports it; empty: it reports that too
+        host = f"{cluster_prefix}-{key}" if cluster_prefix else key
+        if value in seen:
+            out.append(
+                _find(
+                    "egress",
+                    f"{TF_VARIABLES}: {seen[value]} and {host} both declare egress_ip {value} — "
+                    f"one address, one node (ADR-0032 D2); two nodes announcing one address on "
+                    f"this segment is an ARP fight, and which of them the router sees is "
+                    f"whichever spoke last",
+                )
+            )
+        else:
+            seen[value] = host
+        try:
+            address = ipaddress.ip_address(value)
+        except ValueError:
+            out.append(
+                _find(
+                    "egress",
+                    f"{TF_VARIABLES}: node {host}: egress_ip {value!r} is not an IP address — "
+                    f"check 17 cannot place it in the pool {pool}",
+                )
+            )
+            continue
+        if address not in pool:
+            out.append(
+                _find(
+                    "egress",
+                    f"{TF_VARIABLES}: node {host} has egress_ip {value}, outside the pool "
+                    f"{pool} declared by `egress_pool` — the router's direct rule covers only "
+                    f"that pool, so traffic from this address is PROXIED, not direct: the "
+                    f"silent leak ADR-0032 D5 exists to prevent",
+                )
+            )
+    return out
+
+
 def _egress_table(snap: Snapshot) -> EgressTable:
     """READ both declarations and report their own shape. No cross-check happens here.
 
@@ -3192,6 +3371,9 @@ def _egress_table(snap: Snapshot) -> EgressTable:
         "answers to",
     )
     out.extend(problems)
+
+    pool, pool_findings = _egress_pool(snap, tf_text)
+    out.extend(pool_findings)
 
     # The node table: `"cp-0" = { vmid = ..., egress_ip = "..." }` rows. Consumed
     # left-to-right with balanced braces, so a nested object inside one row is that
@@ -3296,6 +3478,9 @@ def _egress_table(snap: Snapshot) -> EgressTable:
                 else:
                     nodes = node_rows
 
+    if pool is not None and nodes:
+        out.extend(_egress_bounds(nodes, pool, cluster_prefix))
+
     return EgressTable(
         cluster_prefix=cluster_prefix,
         nodes=nodes,
@@ -3323,7 +3508,8 @@ def _egress_compare(table: EgressTable) -> list[Finding]:
         # A missing egress_ip is the type's own default (`optional(string, "")`),
         # so absent and `""` mean the same thing here: no pool address.
         raw = attrs.get("egress_ip", '""')
-        if not (isinstance(raw, str) and len(raw) >= 2 and raw.startswith('"') and raw.endswith('"')):
+        value = _unquote(raw)
+        if value is None:
             out.append(
                 _find(
                     "egress",
@@ -3332,7 +3518,7 @@ def _egress_compare(table: EgressTable) -> list[Finding]:
                 )
             )
             continue
-        table_by_host[f"{table.cluster_prefix}-{key}"] = raw[1:-1]
+        table_by_host[f"{table.cluster_prefix}-{key}"] = value
     for host in sorted(table_by_host):
         tip = table_by_host[host]
         if not tip:

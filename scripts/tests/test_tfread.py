@@ -16,8 +16,9 @@ WHY THIS SUITE EXISTS ALONGSIDE `test_lint.py`. The two answer different questio
 `test_lint.py` pins the REPORT: which labels a damaged tree produces, in which order,
 worded how. This suite pins the READER: which obstacle each shape of text hits, and that
 nothing a file can contain raises. A check's message is not repeated here, and a finding
-is not asserted here — `test_lint.py`'s 44 cases over `terraform/variables.tf` and
-`cloudflare/locals.tf` remain the contract for the two callers.
+is not asserted here — `test_lint.py`'s cases over `terraform/variables.tf`,
+`terraform/cloudflare/locals.tf` and the policy files remain the contract for the
+callers.
 
 WHAT IS DELIBERATELY ASSERTED HERE, and why each is a promise rather than an observation:
 
@@ -152,6 +153,24 @@ class AttrsTest(unittest.TestCase):
         read = tfread.hcl_attrs('a = "x"\n  nested = { x = 1 }\n')
         self.assertEqual(read.reason, tfread.Reason.UNRECOGNISED)
         self.assertTrue(read.detail.startswith("}"), read.detail)
+
+    def test_a_nested_block_is_skipped_not_refused(self):
+        """A `validation { … }` block is legal in a variable body and not an attribute.
+
+        `quoted_default` reads a whole `variable` block, so a validation block beside
+        `default` must not turn the answer into UNRECOGNISED — while an attribute whose
+        VALUE is an object stays refused (the case above), because that is how a nested
+        row in the node table announces shape drift.
+        """
+        body = 'type = string\n  default = "x"\n  validation {\n    condition = true\n  }\n'
+        self.assertEqual(
+            tfread.hcl_attrs(body), tfread.Read(value={"type": "string", "default": '"x"'})
+        )
+
+    def test_an_unclosed_block_is_still_refused(self):
+        """Skipping a block must not swallow a body whose block never closes."""
+        read = tfread.hcl_attrs('a = 1\n  validation {\n    condition = true\n')
+        self.assertEqual(read.reason, tfread.Reason.UNRECOGNISED)
 
     def test_an_unclosed_quote_is_refused(self):
         self.assertEqual(tfread.hcl_attrs('a = "x\n'), tfread.Read(

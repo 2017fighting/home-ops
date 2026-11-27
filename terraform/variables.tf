@@ -70,6 +70,23 @@ variable "dns_servers" {
   default = ["192.168.9.1"] # TODO set pihole if any
 }
 
+# ---------- direct egress ----------
+# The pool the node table's `egress_ip` addresses live in (ADR-0032 D2).
+# ONE declaration: the router's `sip(<this pool>) -> direct` rule is written from it
+# (outside this repo), `scripts/lint.py` check 17 asserts every `egress_ip` is inside
+# it and that it does not overlap the Cilium LB pool, and the comments elsewhere point
+# here instead of restating the CIDR. Terraform renders nothing from it — the addresses
+# are per node, below — so the validation is what keeps a malformed override from
+# reaching `apply` with a pool no address can be checked against.
+variable "egress_pool" {
+  type    = string
+  default = "192.168.9.80/30"
+  validation {
+    condition     = can(cidrnetmask(var.egress_pool))
+    error_message = "egress_pool must be a CIDR block: the node table's egress_ip addresses are asserted to live inside it."
+  }
+}
+
 # ---------- nodes (3× CP+worker) ----------
 variable "nodes" {
   type = map(object({
@@ -78,15 +95,17 @@ variable "nodes" {
     mac  = string
     # This node's own DIRECT-POOL address, pinned on its ens18 IN ADDITION to
     # DHCP (Talos networkd allows both). One per node since ADR-0032 D2: `.80`
-    # on cp-0, `.81` on cp-1, `.82` on cp-2, all inside 192.168.9.80/30 (which
-    # leaves one spare for a fourth node). It is that node's `egressIP` — the
+    # on cp-0, `.81` on cp-1, `.82` on cp-2, all inside `var.egress_pool` (a /30,
+    # which leaves one spare for a fourth node). It is that node's `egressIP` — the
     # source address its own `egress: direct` pods are SNATed to, since each
     # node carries its own CiliumEgressGatewayPolicy and a pod therefore egresses
     # through the node it runs on, not through a gateway role.
     #
-    # The pool is deliberately outside the router's DHCP pool (.100-.249) and
-    # outside the Cilium LB pool (.64-.79), and it must live HERE rather than as
-    # a hand-added `ip addr add`: a rebuilt node would otherwise silently lose
+    # The pool is deliberately outside the router's DHCP range (.100-.249, a router
+    # fact this repo cannot read) and outside the Cilium LB pool — check 17 asserts
+    # the LB-pool gap and that every address above is inside `var.egress_pool`. It
+    # must live HERE rather than as a hand-added `ip addr add`: a rebuilt node would
+    # otherwise silently lose
     # direct egress, and because the address exists physically on exactly one
     # machine, Cilium DROPs gated traffic whose gateway node does not own its IP
     # rather than leaving from another node's address. The set of nodes that

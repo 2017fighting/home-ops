@@ -17,10 +17,15 @@ excludes tracebacks, and a half-read table must arrive as "unreadable" rather th
 empty — comparing against a phantom empty set is how check 17's silent direction would
 come back.
 
-WHAT IT REFUSES, on purpose: heredocs, a nested object inside a flat row, and any
+WHAT IT REFUSES, on purpose: heredocs, a nested object as an attribute's VALUE, and any
 expression the recogniser does not model. The repository uses none of them, and refusing
 loudly is the point: a shape nobody handles is a failing case in
 `scripts/tests/test_tfread.py`, not a finding on the real tree.
+
+WHAT IT SKIPS, on purpose: a nested BLOCK — `validation { … }` inside a variable body.
+Terraform spells a block without `=`, so it is not an attribute; it carries nothing the
+caller asked for, and skipping it is what lets `quoted_default` read a variable that is
+validated (ADR-0032's `egress_pool`, #399). A block that never closes is still refused.
 
 EVERY READ ANSWERS `Read`: a `value`, or a `Reason` (`ABSENT`, `EMPTY`, `UNBALANCED`,
 `UNRECOGNISED`, `PARSE`) plus the fragment of the file worth quoting. A caller writes the
@@ -154,14 +159,23 @@ def hcl_variable_body(text: str, name: str) -> Read[str]:
 
 
 HCL_ATTR_RE = re.compile(r"([A-Za-z_]\w*)\s*=\s*")
+# A nested BLOCK — `validation { … }` in a variable body — is not an attribute: the
+# name is followed by `{`, not `=`. Matched only after the attribute pattern fails, so
+# `default = { … }` (an attribute whose VALUE is an object) is still judged as one.
+HCL_BLOCK_RE = re.compile(r"([A-Za-z_]\w*)\s*\{")
 
 
 def hcl_attrs(body: str) -> Read[dict[str, str]]:
     """`attr = value` pairs of a flat HCL object body, values kept RAW.
 
-    UNRECOGNISED on any shape this reader cannot attribute — a heredoc, or
-    residue left between attributes — so the caller reports shape drift instead
-    of guessing at a value it never read. There is no upfront gate on value
+    UNRECOGNISED on any shape this reader cannot attribute — a heredoc, residue
+    left between attributes, or a block that never closes — so the caller reports
+    shape drift instead of guessing at a value it never read. A nested BLOCK
+    (`validation { … }` in a variable body) is skipped, because Terraform spells it
+    without `=` and it carries nothing this reader was asked for; a nested OBJECT as
+    a value is still refused (it is mis-captured by the flat scan and shows up as
+    residue), which is how a nested node row announces shape drift. There is no
+    upfront gate on value
     shape: a nested object is mis-captured as a bare literal (the bare scan
     stops at the first `,`/`}`/newline it meets inside the braces) and is
     rejected only downstream, when its orphaned closing brace turns up as
@@ -178,6 +192,13 @@ def hcl_attrs(body: str) -> Read[dict[str, str]]:
             return Read(value=attrs)
         m = HCL_ATTR_RE.match(body, pos)
         if not m:
+            block = HCL_BLOCK_RE.match(body, pos)
+            if block:
+                end = hcl_block_end(body, block.end() - 1)
+                if not end.ok:
+                    return Read(reason=Reason.UNRECOGNISED, detail=body[pos : pos + 40])
+                pos = end.value + 1
+                continue
             return Read(reason=Reason.UNRECOGNISED, detail=body[pos : pos + 40])
         i = m.end()
         if i < len(body) and body[i] == '"':

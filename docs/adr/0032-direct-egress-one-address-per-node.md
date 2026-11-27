@@ -6,6 +6,15 @@ being *one gateway node* and becomes *the node the pod is on*. ADR-0025's §1 ("
 single point of egress") is what this ADR exists to retire — along with the claim, measured false on
 2026-11-16, that losing that node degrades to **proxied**: it degrades to nothing at all.
 
+> **Status 2026-11-27 — the pool's bounds are ENFORCED (#399).** This ADR left the pool's size as
+> prose (`.80`–`.83`, "leaves one spare for a fourth node"). It is now `egress_pool` in
+> `terraform/variables.tf` — one declaration, validated there as a CIDR and read by `scripts/lint.py`
+> check 17, which asserts that every `egress_ip` is inside it, that no two nodes declare one address
+> (the table-side twin of D2's "one address, one node" — the policy files alone could not see a
+> duplicate whose policy was missing), that the node table has not outgrown it, and that it stays
+> clear of the Cilium LB pool. The prose above is the decision as it was made; this note is the
+> assertion that now holds.
+
 ## The problem
 
 ADR-0025 put every `egress: direct` flow through one node, `home-cp-0`, SNATed to one address,

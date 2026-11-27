@@ -42,7 +42,10 @@ synonym for "working" (a proxied pull that works is the normal case; see ADR-002
 
 Implementation: `infrastructure/egress-gateway/egress-gateway-policy.yaml` (the label and one policy per
 node), the canary in `apps/egress-canary/` (`egress_canary_exit_is_direct`), and the one router rule that
-makes directness real (`sip(192.168.9.80/30) -> direct`), which lives outside this repo.
+makes directness real (`sip(<pool>) -> direct`, over the pool declared as `egress_pool` in
+`terraform/variables.tf`), which lives outside this repo. That declaration is the one statement of the
+pool's bounds: `scripts/lint.py` check 17 asserts every `egress_ip` is inside it, that no two nodes
+declare one address, that the table has not outgrown it, and that it stays clear of the Cilium LB pool.
 
 **Egress Identity**: The label a workload carries to say "my outbound traffic must leave from the home
 line": `home-ops.example.com/egress: direct` on the pod. It is the whole interface — Cilium's

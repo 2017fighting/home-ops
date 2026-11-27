@@ -8,8 +8,9 @@
 #     A gated flow must leave from its own node's pool address
 #     (192.168.9.80 / .81 / .82, one per node). A node with no policy gating its
 #     pods — or a pod whose label stopped matching — masquerades to its node IP
-#     instead, stops matching the router's `sip(192.168.9.80/30) -> direct` rule,
-#     and is transparently proxied. An announce then reports the VPS IP to the
+#     instead, stops matching the router's `sip(<pool>) -> direct` rule (over the
+#     pool declared as `egress_pool` in terraform/variables.tf), and is
+#     transparently proxied. An announce then reports the VPS IP to the
 #     tracker. That is the design's ONLY silent-leak path, which is why the ADR
 #     calls the canary + alert non-optional rather than nice-to-have. It fires
 #     per `instance`, so the message names the node that is leaking — with one

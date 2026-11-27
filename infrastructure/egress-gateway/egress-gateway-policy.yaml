@@ -49,10 +49,14 @@
 #
 # THE POOL IS A ROUTER RULE, IN ANOTHER REPO. What makes a `.8x` source direct
 # is one line in the router's config (honk-router-eval, `config.honk.dae`):
-# `sip(192.168.9.80/30) -> direct`. One rule, one /30, four addresses (.80/.81/
-# .82 used, one spare), so a fourth node needs a Terraform `egress_ip` and one
-# document here — and no router change at all. An alias OUTSIDE .80-.83 is
-# proxied; widen the router rule and the pool in the same change or not at all.
+# `sip(<pool>) -> direct`. The pool itself is `var.egress_pool` in
+# terraform/variables.tf — the ONE declaration, which scripts/lint.py check 17
+# reads to assert every `egress_ip` below is inside it, that no two nodes share
+# one, that the table has not outgrown it, and that it clears the Cilium LB
+# pool. One /30 is four addresses (three used, one spare), so a fourth node
+# needs a Terraform `egress_ip` and one document here — and no router change at
+# all. An alias OUTSIDE the pool is proxied; widen the router rule and
+# `egress_pool` in the same change or not at all.
 #
 # THE LABEL SELECTOR IS CLUSTER-WIDE on purpose — no namespaceSelector. Every
 # pod that says `home-ops.example.com/egress: direct` today is doing so
