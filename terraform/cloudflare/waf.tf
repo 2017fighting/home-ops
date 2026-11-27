@@ -10,13 +10,38 @@
 #
 # The two dashboard rules are carried over verbatim, with `ref` pinned to the rule
 # ids the import produced so that adopting them is a no-op instead of a recreate.
-# Rule 1 is new, and it is the reason this file exists (see below).
 #
-#   1. skip              http.host in <native/machine hosts>   ← new, derived
-#   2. skip              (ip.src in $my_vps)                   ← dashboard, operator's own hosts
-#   3. managed_challenge (ip.src.country ne CN/HK/JP)           ← dashboard, the geo challenge
+#   1. block             扫描器指纹路径                            ← new 2026-11-27
+#   2. block             ip.geoip.asnum in {135377}               ← new 2026-11-27
+#   3. skip              http.host in <native/machine hosts>       ← derived
+#   4. skip              (ip.src in $my_vps)                       ← dashboard, operator's own hosts
+#   5. managed_challenge (ip.src.country ne CN/HK/JP)              ← dashboard, the geo challenge
 #
-# WHY rule 1 (2026-10-30). Rule 3 is a browser-shaped answer applied to clients that
+# ORDER IS THE DECISION, and the two blocks go ABOVE the skips (2026-11-27). A
+# `skip` written with `ruleset = "current"` ends evaluation of this phase, so a
+# block below the native/machine skip never runs for those ten hosts — and those
+# hosts are where the scans land. Read out of the access-log stream (ADR-0041,
+# `source_stream="envoy-access"`, three days, 2026-11-24→27): 9,169 internet
+# requests, of which 7,486 were one UCloud HK campaign (AS135377, 15 IPs, 375
+# paths, peak 781 req/min) aimed at jellyfin and ntfy, and 441 were an
+# `/.env`-family + phpinfo sweep against a name no HTTPRoute owns. The geo
+# challenge could not have stopped one of them: UCloud is HK, the `.env` sweep
+# came from Google Cloud Osaka and AWS Tokyo (JP), and the remaining 931 requests
+# were 333 Chinese residential IPs — the three countries that rule EXEMPTS. That
+# is why this file gained blocks rather than a fourth skip: the geo rule is a
+# defence against the US/EU scanner, and the scanners on this line are all inside
+# its exemptions.
+#
+# Both blocks fail OPEN, the opposite of the hostname-vs-CIDR argument further
+# down, and that asymmetry is what makes them safe: a hostname skip that rots
+# stops exempting (a 403, visible), while a block that rots stops blocking (one
+# scanner keeps its noise, invisible — the state this change is leaving). So an
+# ASN may be written down where a hostname may not, `probe_paths` may gain a line
+# whenever a scan shows a new fingerprint, and neither list can reach a real
+# client: both match things no app here serves.
+#
+# WHY the native/machine skip (2026-10-30). The geo challenge is a browser-shaped
+# answer applied to clients that
 # have no browser: a terminal Managed Challenge is unsolvable for GitHub's webhook
 # POST, for a Jellyfin TV app, for the Bitwarden mobile app. Every webhook delivery
 # answered `403` with `Cf-Mitigated: challenge` (proven from `gh api
@@ -33,6 +58,38 @@
 # webhook goes back to 403 and nothing in the repo can notice. A hostname is stable,
 # already declared in an HTTPRoute, and drift is a one-line plan diff. The
 # certificate of the `machine` class is the token in the URL, not the network path.
+#
+# The block lists live HERE rather than in `locals.tf` on purpose: `locals.tf` is
+# the derivation that Gate Class check 18 models out of rows and routes, and a
+# path list derives from nothing in this repo — it is evidence about the internet.
+# Keeping it beside its only consumer leaves that model's input untouched.
+locals {
+  # `contains`, not equality: one token covers the family a scanner rotates
+  # through (`/.env`, `/.env.prod`, `/.env.bak`, `/data/json/.env`). Every entry
+  # must be a path NO app in this repo serves — this is a block rule, so a false
+  # positive is an outage, not a challenge — and that is also why it stays short
+  # and boring instead of becoming a wordlist.
+  probe_paths = [
+    "/.env",
+    "phpinfo",
+    "/.git",
+    "/.svn",
+    "/.aws",
+    "/wp-",
+    "xmlrpc.php",
+    "/cgi-bin",
+    "/server-status",
+    "/actuator",
+    "/phpmyadmin",
+    "/druid",
+    "/solr/",
+    "/nacos",
+    "/jolokia",
+    "/telescope",
+  ]
+  probe_expression = join(" or ", [for p in local.probe_paths : format("http.request.uri.path contains %q", p)])
+}
+
 resource "cloudflare_ruleset" "zone_custom" {
   zone_id = var.zone_id
   name    = "default"
@@ -40,6 +97,28 @@ resource "cloudflare_ruleset" "zone_custom" {
   phase   = "http_request_firewall_custom"
 
   rules = [
+    # ── the two blocks, ABOVE the skips on purpose (see the header) ────────────
+    # `logging` is left at its default (on): a block nobody can see in Security
+    # Events looks exactly like a rule that never matches, and this pair's whole
+    # value is "it fired".
+    {
+      ref         = "block-probe-paths"
+      action      = "block"
+      description = "扫描器指纹路径（本集群无任何 app 提供这些路径）"
+      enabled     = true
+      expression  = "(${local.probe_expression})"
+    },
+    {
+      ref         = "block-hostile-asn"
+      action      = "block"
+      description = "已观测的扫描来源 ASN（UCloud HK 135377）"
+      enabled     = true
+      # ASN, not the 15 addresses: one campaign rotated through 101.36.x,
+      # 123.58.x, 152.32.x and 165.154.x inside eleven hours, so an IP list would
+      # have been stale before it was committed. This is a hosting ASN — there is
+      # no visitor behind it to lose.
+      expression = "(ip.geoip.asnum in {135377})"
+    },
     {
       ref         = "bypass-class-skip"
       action      = "skip"

@@ -73,6 +73,29 @@ own hosts from an IP list (`$my_vps`). Both rules were dashboard-written and are
 adopted here — `ruleset.zone_custom` is the whole `default` ruleset, so **a plan diff
 is the only record of a WAF edit**, exactly like the rest of this root.
 
+Two `block` rules sit ABOVE those three (2026-11-27), and the position is the decision:
+a `skip` with `ruleset = "current"` ends the phase, so anything placed below the
+native/machine skip never runs for those ten hosts — the ones the scans hit. They
+answer three days of the access-log stream (ADR-0041): 7,486 requests from UCloud HK
+AS135377, 441 `/.env`-family probes from two cloud IPs, and 931 distributed CN
+requests, not one of which the geo challenge could stop, because every source was
+inside its CN/HK/JP exemption. `block-probe-paths` renders from a short `probe_paths`
+list (paths no app here serves, so a match is never a real client); `block-hostile-asn`
+names the abusing ASN. Both fail open — a stale blocklist keeps its noise — which is
+why a block list may be written down where the hostname skip may not.
+
+The zone is on the **Free** plan, so this now sits at both ceilings: 5 custom rules
+(all five used) and 1 rate-limiting rule (unused). The rate-limit route is not the
+obvious upgrade it looks like: Free's window and block are both 10 s, the skip rule
+currently exempts the native/machine hosts from the `http_ratelimit` phase (so it
+would not reach jellyfin/ntfy without narrowing that `phases` list), and a 10 s wall
+is a speed bump against a scanner that comes straight back. Reaching for it means
+reopening all three of those, not adding a rule.
+
+The `/hook/<token>` and `/<device-key>` credentials still reach the log store as
+`path`; masking them is the aggregator's job
+(`infrastructure/vector/configmap-aggregator.yaml`), not a WAF rule's.
+
 Why it belongs here at all: that challenge is a browser-shaped answer, and three of
 the four Gate Classes are not a browser. A terminal Managed Challenge cannot be
 solved by GitHub's webhook POST, a Jellyfin TV app or the Bitwarden phone app, so for

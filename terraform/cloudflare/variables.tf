@@ -11,7 +11,17 @@
 # file sourced last, so terraform would authenticate as the wrong identity and fail
 # with a permission error that names no cause.
 # Bare `terraform plan` therefore needs them supplied by hand:
-#   eval "$(sops -d --output-type dotenv secrets.sops.yaml | sed 's/^/export /')"
+#   eval "$(sops -d --output-type dotenv secrets.sops.yaml | sed -e '/^#/d' -e 's/^/export /')"
+#
+# The `-e '/^#/d'` is load-bearing, not tidying: `secrets.sops.yaml` opens with a
+# comment block, dotenv output passes comments through, so without the delete the
+# first line becomes a bare `export` — which PRINTS the whole environment, and when
+# that output is piped anywhere (a `| head`, a pager) the SIGPIPE lands inside the
+# `eval` and the real assignments below it never run. Measured 2026-11-27: the token
+# stayed the shell's `cfut_` user token while the sops one is `cfat_`, so the plan
+# would have authenticated as the wrong identity — this header's stated failure,
+# arriving through the hand-run fallback instead of the shell.
+#
 # The provider reads CLOUDFLARE_API_TOKEN from the environment by itself; it is
 # deliberately NOT declared as a variable.
 
