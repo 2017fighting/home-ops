@@ -14,7 +14,15 @@ data:
   DB_PORT: "5432"
   DB_DATABASE_NAME: immich
   DB_USERNAME: immich
-  DB_VECTOR_TYPE: pgvector
+  # DB_VECTOR_EXTENSION is the real immich env var (values: vectorchord |
+  # pgvector). The old key here was DB_VECTOR_TYPE — not an immich variable at
+  # all, so it was silently dead and the extension came from immich's own
+  # detection (it probes installed extensions, vchord first). `vectorchord` is
+  # what that detection already resolved to: the Cluster mounts vchord 1.1.1
+  # via its imageVolume (ADR-0006) and smart_search's index is `USING vchordrq`.
+  # State it explicitly so the reindex path can't quietly fall back to hnsw.
+  # immich accepts vchord >=0.3 <2 (server/src/constants.ts VECTORCHORD_VERSION_RANGE).
+  DB_VECTOR_EXTENSION: vectorchord
   REDIS_HOSTNAME: redis.database.svc
   REDIS_PORT: "6379"
   REDIS_DBINDEX: "3" # TODO verify no collision with outline/authelia valkey use

@@ -41,7 +41,7 @@ spec:
           app:
             image:
               repository: ghcr.io/immich-app/immich-server
-              tag: release@sha256:fc880c1bf665b4aab1e74c15e56ab871225989cd546536e6b77e771869af06bd # pin digest: a tag is not an identity — one pull resolved to a stale `release` (14390f3d, lacked migration 1782500000000-RestoreLivePhotoStillVisibility) -> crashloop. c716dc20 is current release and ships it.
+              tag: release@sha256:fc880c1bf665b4aab1e74c15e56ab871225989cd546536e6b77e771869af06bd # pin digest: a tag is not an identity — one pull resolved to a stale `release` (14390f3d, lacked migration 1782500000000-RestoreLivePhotoStillVisibility) -> crashloop. Bump by digest only, and move machine-learning in the same window: one upstream release, one `org.opencontainers.image.revision`.
               pullPolicy: IfNotPresent
             resources:
               requests:
@@ -108,7 +108,7 @@ spec:
           app:
             image:
               repository: ghcr.io/immich-app/immich-machine-learning
-              tag: release-cuda@sha256:0a8aeaeb6771da78c4f54bc00b429b113267db50aa121aa6e30f78ef86a31e33 # pin digest (same reason as server): one pull resolved to a stale `release-cuda` (cad0c6c3); 0d66acce is current upstream and aligns ML with the server version
+              tag: release-cuda@sha256:0a8aeaeb6771da78c4f54bc00b429b113267db50aa121aa6e30f78ef86a31e33 # pin digest (same reason as server): a stale `release-cuda` (cad0c6c3) once came from a different release than the server's. Renovate opens these two as separate PRs and never pairs them — check both digests' revision label match before merging either.
               pullPolicy: IfNotPresent
             env:
               # Pin every ML cache to the /cache PVC (official chart values.yaml).
