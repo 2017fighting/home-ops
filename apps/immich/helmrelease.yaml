@@ -41,7 +41,7 @@ spec:
           app:
             image:
               repository: ghcr.io/immich-app/immich-server
-              tag: release@sha256:ae13784ffcfcce8f4178113eb6661602a1fd1912f3d539880b8ac0dd95fc8ac2 # pin digest: a tag is not an identity — one pull resolved to a stale `release` (14390f3d, lacked migration 1782500000000-RestoreLivePhotoStillVisibility) -> crashloop. c716dc20 is current release and ships it.
+              tag: release@sha256:fc880c1bf665b4aab1e74c15e56ab871225989cd546536e6b77e771869af06bd # pin digest: a tag is not an identity — one pull resolved to a stale `release` (14390f3d, lacked migration 1782500000000-RestoreLivePhotoStillVisibility) -> crashloop. c716dc20 is current release and ships it.
               pullPolicy: IfNotPresent
             resources:
               requests:
