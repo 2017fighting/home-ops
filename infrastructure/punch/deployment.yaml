@@ -101,7 +101,7 @@ spec:
           # so the old rule could not tell either consumer that its punch was down (ADR-0044's
           # 2026-11-26 amendment, measured on this cluster). Also makes the ConfigMap write
           # idempotent: the resync skips it when the document already matches.
-          image: ghcr.io/2017fighting/punch-controller:v0.2.1
+          image: ghcr.io/2017fighting/punch-controller:v0.2.2
           # IfNotPresent — the repo's usual policy, and here for the usual reason: the tag is
           # a version, so a node that already has `v0.2.1` has the right bytes and re-pulling
           # buys nothing. The previous `Always` existed only because `:main` could move under
