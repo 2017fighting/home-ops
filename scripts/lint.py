@@ -12,7 +12,11 @@ at the bottom of a 2 373-line file — are now `scripts/lintrepo.py` (the reader
 the only module that touches disk or git) and `scripts/checks.py` (the
 invariants, each a function of one snapshot). Beside them sits
 `scripts/tfread.py`, the HCL reader the two Terraform-reading checks share: it
-takes text and answers a value or a reason, so no check parses HCL itself.
+takes text and answers a value or a reason, so no check parses HCL itself. And
+above it, since #404, `scripts/cfmodel.py` — the **Cloudflare Model**
+(CONTEXT.md): the `locals.tf` derivation read into what each Cloudflare surface
+enforces, per hostname, with the unreadable cases as reasons. Same contract, one
+level up: text in, data out, no `Finding`, no path.
 
 WHERE THE CHECKS ARE. Numbered 1–20, one function per number in `checks.py`;
 the numbers are the ones CONTEXT.md, four manifests and several ADRs cite

@@ -105,10 +105,10 @@ SCRIPTS = HERE.parent
 REPO = SCRIPTS.parent
 sys.path.insert(0, str(SCRIPTS))
 
+import cfmodel  # noqa: E402
 import checks  # noqa: E402
 import lint  # noqa: E402
 import lintrepo  # noqa: E402
-import tfread  # noqa: E402
 
 GOLDEN = HERE / "fixtures" / "lint" / "main.stdout"
 
@@ -2806,16 +2806,29 @@ class CloudflareEdgeTest(FixtureTree):
         for host in ("authelia.example.com", "flux-webhook.example.com"):
             self.assertTrue(any(m.startswith(host) and "CHALLENGE" in m for m in messages), (host, messages))
 
+    def model(self) -> "cfmodel.CfModel":
+        """This fixture's derivation, read by the module the check now calls.
+
+        The zone is the fixture's own default, and the locals text is the file as
+        written — comments included, because stripping them is the model's first act.
+        """
+        snap = self.snapshot()
+        return cfmodel.read(
+            snap.read_text(snap.abs("terraform/cloudflare/locals.tf")), "example.com"
+        )
+
     def test_a_route_comprehension_filtered_on_something_else_is_a_finding(self):
         """A8: the comprehension's `if` must place a route under its ROW.
 
         `lookup(local.gate_class, owner, "")` is what places a route under a row; a
         filter that does not read it derives a set from the routes alone, and the
-        class of each row stops mattering on that surface. The provenance assertion
-        names the dropped input, and the model marks the set unmodelled — so the
-        comparison places no host on a surface nobody can read (one finding, not a
-        refusal restated). Asserted on the composition as well as the report, so the
-        case cannot pass by the finding alone while the comparison still guesses.
+        class of each row stops mattering on that surface. The model marks the set
+        unmodelled — so the comparison places no host on a surface nobody can read —
+        and that is the ONE finding for the edit: the token-provenance entry that
+        used to restate it is gone (#404), because the composition refuses the shape
+        structurally and strictly stronger. Asserted on the model as well as the
+        report, so the case cannot pass by the finding alone while the comparison
+        still guesses.
         """
         self.patch(
             "terraform/cloudflare/locals.tf",
@@ -2823,36 +2836,22 @@ class CloudflareEdgeTest(FixtureTree):
             '    if length(hosts) > 0',
         )
         self.assert_only("edge")
-        self.assertIn("`bypass_hosts` no longer names ['local.gate_class']", self.messages()[0])
-        snap = self.snapshot()
-        attrs = tfread.hcl_locals_attrs(
-            tfread.hcl_locals_body(
-                tfread.hcl_without_comments(snap.read_text(snap.abs("terraform/cloudflare/locals.tf")))
-            ).value
-        )
-        assert attrs.ok, attrs
-        model = checks.CfComposition.of(attrs.value)
-        self.assertFalse(model.composed["bypass_hosts"])
-        self.assertNotIn("bypass_hosts", model.filters)
+        self.assertIn("`bypass_hosts` — this shape is not modelled", self.messages()[0])
+        model = self.model()
+        self.assertFalse(model.surface(cfmodel.Surface.WAF_SKIP).knowable)
+        self.assertIsNone(model.surface(cfmodel.Surface.WAF_SKIP).filter)
 
     def test_the_real_composition_of_both_sets_is_modelled_and_green(self):
         """The control for the four cases above: the shape the file actually has.
 
         Pinned by evaluating the model rather than by a patch, so a case that
-        passes because nothing was read cannot pass this: both compositions
-        reduce to the sets the comparison derives from the rows.
+        passes because nothing was read cannot pass this: both surfaces are knowable
+        and the reading reported nothing.
         """
-        snap = self.snapshot()
-        attrs = tfread.hcl_locals_attrs(
-            tfread.hcl_locals_body(
-                tfread.hcl_without_comments(snap.read_text(snap.abs("terraform/cloudflare/locals.tf")))
-            ).value
-        )
-        assert attrs.ok, attrs
-        model = checks.CfComposition.of(attrs.value)
-        self.assertEqual(model.composed["bypass_host_list"], True, model.findings)
-        self.assertEqual(model.composed["gated_hosts"], True, model.findings)
-        self.assertEqual(model.findings, [])
+        model = self.model()
+        self.assertEqual(model.problems, ())
+        self.assertTrue(model.surface(cfmodel.Surface.ACCESS_APPLICATION).knowable)
+        self.assertTrue(model.surface(cfmodel.Surface.WAF_SKIP).knowable)
 
     def test_a_missing_derivation_attribute_is_a_finding(self):
         """One name this check reads, gone: the deletion is reported by name."""
@@ -3317,8 +3316,9 @@ class CliContractTest(unittest.TestCase):
             write(self.root, rel, body)
         modules = self.root / "scripts"
         modules.mkdir(parents=True, exist_ok=True)
-        # the lint's own modules: the CLI, the reader, the judgements, the HCL text reader
-        for name in ("lint.py", "lintrepo.py", "checks.py", "tfread.py"):
+        # the lint's own modules: the CLI, the reader, the judgements, the HCL text
+        # reader, and the Cloudflare model behind check 18 (#404)
+        for name in ("lint.py", "lintrepo.py", "checks.py", "tfread.py", "cfmodel.py"):
             (modules / name).write_text((SCRIPTS / name).read_text(), encoding="utf-8")
         # A fixture that wants a VERDICT must be a git repository: the reader judges
         # the COMMIT (#330), and a repo-less tree is exit 2 by design.

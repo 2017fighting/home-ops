@@ -35,6 +35,7 @@ from lintrepo import CannotRun
 from lintrepo import Finding
 from lintrepo import Snapshot
 
+import cfmodel
 import tfread
 
 
@@ -3611,12 +3612,15 @@ def egress(snap: Snapshot) -> list[Finding]:
 # network. This assertion has to fail in a pre-push hook on a laptop, offline,
 # in the same ~minute as every other check, so it parses the two files that
 # carry the derivation (`locals.tf`, `variables.tf`) and models what they
-# compute. What that costs is stated where it is paid: the reading half is
-# `scripts/tfread.py` — the same HCL reader check 17 uses, extended upward because
-# a `locals` block is not a flat map of scalars (`locals_body`/`locals_attrs`/
-# `value_end` are the same scan, one level deeper) — and the reconstruction
-# ASSERTS the inputs the HCL reads (TF_DERIVATION) instead of trusting them: a root
-# that stops reading the rows, or the routes, is a finding rather than a comparison
+# compute. What that costs is stated where it is paid, and since #404 it is paid
+# in two modules: `scripts/cfmodel.py` reads the `locals` block and answers what
+# the file says Terraform enforces on each Cloudflare surface (placement, or the
+# reason it cannot place a name), and `scripts/tfread.py` is still the one HCL
+# tokeniser under it — the same reader check 17 uses, extended upward because a
+# `locals` block is not a flat map of scalars (`locals_body`/`locals_attrs`/
+# `value_end` are the same scan, one level deeper). The reconstruction ASSERTS the
+# inputs the HCL reads (`cfmodel.INPUTS`) instead of trusting them: a root that
+# stops reading the rows, or the routes, is a finding rather than a comparison
 # against a derivation that no longer exists.
 #
 # WHAT IS COMPARED, and what each direction means:
@@ -3651,299 +3655,31 @@ TF_CLOUDFLARE = "terraform/cloudflare"
 TF_CLOUDFLARE_LOCALS = f"{TF_CLOUDFLARE}/locals.tf"
 TF_CLOUDFLARE_VARIABLES = f"{TF_CLOUDFLARE}/variables.tf"
 
-# The two hand-written exception sets, each paired with the ONE Cloudflare
-# surface it feeds (locals.tf). Legitimate because a non-HTTP tunnel origin and
-# an R2 custom domain have no HTTPRoute, hence no App Registry row, hence no
-# derivation that could reach them.
-TF_EXTRA_SETS = {
+# The two hand-written exception sets, each paired with the ONE Cloudflare surface it
+# feeds (locals.tf). Legitimate because a non-HTTP tunnel origin and an R2 custom domain
+# have no HTTPRoute, hence no App Registry row, hence no derivation that could reach them.
+# The PHRASE stays here rather than in the model because it names a file (`access.tf`,
+# `waf.tf`) and the model may not.
+EXCEPTION_SURFACE = {
     "extra_gated_hosts": "the Access applications in access.tf",
     "extra_bypass_hosts": "the zone WAF skip rule in waf.tf",
 }
 
-# Names Terraform ENFORCES, all of them derived. A hostname literal in one of
-# these expressions is a hand-written member of a derived set.
-TF_DERIVED_SETS = {
+# Names Terraform ENFORCES, all of them derived, each with the phrase its literal-member
+# finding uses. A hostname literal in one of these expressions is a hand-written member of
+# a derived set. `bypass_hosts` and `bypass_host_list` feed ONE Cloudflare surface but are
+# two expressions, so the phrase is per attribute: a literal in the intermediate and a
+# literal on the rendered rule are different repairs.
+DERIVED_SURFACE = {
     "bypass_hosts": "the route-derived half of the WAF skip",
     "bypass_host_list": "the zone WAF skip rule in waf.tf",
     "gated_hosts": "the Access applications in access.tf",
 }
 
-# The attributes the reconstruction models, each with the tokens that prove it
-# still reads the same input. A check that models a derivation must assert the
-# derivation is the one it models: change `app_hosts` to a different glob, or
-# stop merging the pivot's rows into `gate_class`, and the comparison below
-# would be describing a root that no longer exists — silently, in the direction
-# that reads as a pass.
-TF_DERIVATION = {
-    "app_rows": ("clusters/home/app-registry.yaml",),
-    "infra_rows": ("clusters/home/infra-pivot.yaml",),
-    "app_hosts": ('fileset("${local.repo}/apps"', "*/httproute.yaml"),
-    "infra_hosts": ('fileset("${local.repo}/infrastructure"', "*/httproute.yaml"),
-    "gate_class": ("local.app_rows", "local.infra_rows", "row.edge"),
-    "all_route_hosts": ("local.app_hosts", "local.infra_hosts"),
-    "bypass_hosts": ("local.all_route_hosts", "local.gate_class"),
-    "bypass_host_list": ("local.bypass_hosts", "local.extra_bypass_hosts"),
-    "gated_hosts": ("local.all_route_hosts", "local.gate_class", "local.extra_gated_hosts"),
-}
-
-HCL_INTERPOLATION_RE = re.compile(r"\$\{([^{}]*)\}")
-HCL_LOCAL_REF_RE = re.compile(r"\blocal\.([A-Za-z_]\w*)")
-HCL_CONTAINS_LIST_RE = re.compile(r"contains\(\s*\[([^\]]*)\]")
-HCL_NEGATED_CONTAINS_RE = re.compile(r"!\s*contains\(")
-
-
-# What an exception-set expression may be built from, as tokens OUTSIDE its string
-# literals: `toset([...])` around a comma-separated list of literals, and nothing
-# else. This is the ONE shape `locals.tf` writes both exception sets in, and the
-# comparison reads members ONLY out of it — a `var.`/`local.` reference, another
-# function or a bare identifier is a piece whose members this reader cannot see,
-# and `_cf_exception_shape` names it rather than letting the literals beside it
-# stand in for the set.
-EXCEPTION_LIST_RE = re.compile(r"^toset\(\s*\[\s*\]\s*\)$|^(?:toset\(\s*)?\[\s*(?:\"(?:[^\"\\]|\\.)*\"\s*,?\s*)+\](?:\s*\)?$)")
-HCL_OUTSIDE_STRINGS_RE = re.compile(r'"(?:[^"\\]|\\.)*"|([^\"]+)')
-
-
-def _cf_exception_shape(expr: str, name: str) -> str | None:
-    """Why `expr` is not an exception set this check can read in full, or None.
-
-    An exception set (`extra_gated_hosts`, `extra_bypass_hosts`) is the ONE place
-    a hostname is legitimately hand-written, so it is written as a literal list and
-    read as one. Anything else in the expression — `toset(var.tunnel_exceptions)`,
-    `setunion(toset([...]), var.more)` — has members this reader cannot see: the
-    variable's default lives in `variables.tf` and is never compared against a
-    row, and a `local.` is a derivation. Reproduced on the real tree (the #333
-    review): `extra_bypass_hosts = toset(var.tunnel_exceptions)` with a default
-    naming an `sso` row's hostname left the gate GREEN while that row's WAF skip
-    was written by hand — the "second opinion about a row" finding, missed.
-
-    Read CLOSED: the expression must be nothing but `toset(["…", …])`, and every
-    token outside the literals must be one of `toset`, `[`, `]`, `,`. What is
-    returned is the finding text, naming the first piece that is none of those —
-    the repair is either to inline the names or to teach the check the new shape,
-    and a reader needs to know WHICH piece to start from. `None` means the whole
-    expression is the modelled shape (an empty list included: that is a real,
-    readable, empty set).
-    """
-    stripped = expr.strip()
-    if EXCEPTION_LIST_RE.match(stripped):
-        return None
-    outside = "".join(
-        m.group(1) or "" for m in HCL_OUTSIDE_STRINGS_RE.finditer(stripped)
-    )
-    residue = sorted(
-        {
-            token
-            for token in re.split(r"[\s,\[\]()]+", outside)
-            if token and token != "toset"
-        }
-    )
-    named = ", ".join(repr(t) for t in residue) if residue else repr(stripped[:40])
-    return (
-        f"{TF_CLOUDFLARE_LOCALS}: `{name}` — this shape is not modelled: check 18 reads an "
-        f"exception set as `toset([\"<name>.${{var.zone_name}}\", …])` and nothing "
-        f"else, and this expression also has {named}, whose members it cannot see "
-        f"(a variable default is never compared against a row, a `local.` is a "
-        f"derivation). The set is NOT compared, on purpose: reading the literals "
-        f"beside it as if they were the whole set is how a hand-written exemption of "
-        f"a row's own hostname went green (#333 review). Inline the names, or teach "
-        f"check 18 the new shape"
-    )
-
-
-def zone_expand(literal: str, zone: str) -> str | None:
-    """One HCL literal with `${var.zone_name}` spliced in, or None.
-
-    Every exception-set entry is written with the zone interpolated, so the
-    comparison needs the zone's VALUE — read from `variables.tf`'s own default,
-    the same way check 17 reads `cluster_name` rather than assuming it. Any
-    other interpolation (`${var.other}`) is unresolvable here and answered with
-    None: the alternative is a set that silently omits the name.
-    """
-    text = HCL_INTERPOLATION_RE.sub(
-        lambda m: zone if m.group(1).strip() == "var.zone_name" else m.group(0), literal
-    )
-    return None if "${" in text else text
-
-
-def is_zone_hostname(name: str, zone: str) -> bool:
-    """True when `name` is the zone itself or a name inside it."""
-    return name == zone or name.endswith("." + zone)
-
-
-# A tiny HCL EXPRESSION reader for the `locals` block, and the composition it models.
-#
-# WHY A PARSER RATHER THAN MORE REGEXES. `TF_DERIVATION` asserted that references still
-# APPEAR in an attribute's text, which is a provenance check and not a semantics one:
-# `setunion(…, local.extra_gated_hosts)` → `setsubtract(…, local.extra_gated_hosts)` keeps
-# every token and inverts the surface (`router-ssh` drops out of the Access applications);
-# `setunion` → `setintersection` on `bypass_host_list` turns the WAF skip into the
-# intersection of a route-derived set with a non-route exception set — the empty set — so
-# every native/machine name is challenged, the 2026-10-30 outage reached by editing an
-# operator instead of a filter. Both reproduced on the real `locals.tf` with the gate
-# GREEN (#333 review, A8). A regex over the text cannot tell those apart from the real
-# shape; a reader that turns the expression into structure can, and the model below
-# RECOGNISES only the structures the file uses — `setunion`, `toset`, `flatten`, `sort`,
-# `tolist`, one `for … if` comprehension filtered on `contains([...], lookup(...))`, and
-# `local.`/`var.` references — and answers "this shape is not modelled" for everything
-# else. That is the proportion the review asked for: a handful of shapes, refused loudly.
-#
-# The parse is intentionally shallow and total: it never raises on well-formed HCL it
-# does not understand, it produces a node the recogniser then declines to match. The
-# ONE thing it refuses is text it cannot tokenise at all (an unclosed string, a stray
-# bracket), which the recogniser treats as unmodelled too.
-
-
-# ------------------------------------------------------- the composition model
-# The three attributes Terraform ENFORCES (TF_DERIVED_SETS), each with the structure this
-# check recognises. Written as a predicate over the parsed node so the shape is stated once
-# and the finding can say precisely which piece did not match.
-#
-#   bypass_hosts       toset(flatten([for owner, hosts in local.all_route_hosts : hosts
-#                                    if contains([C…], lookup(local.gate_class, owner, ""))]))
-#                      — the routes whose owner's class is in C, as a flat set. The filter
-#                      KEEPS C.
-#   gated_hosts        setunion(toset(flatten([for owner, hosts in local.all_route_hosts : hosts
-#                                    if !contains([C…], lookup(local.gate_class, owner, ""))])),
-#                            local.extra_gated_hosts)
-#                      — the routes whose owner's class is NOT in C, UNION the hand-written
-#                      exceptions. The filter EXCLUDES C: the complement.
-#   bypass_host_list   sort(tolist(setunion(local.bypass_hosts, local.extra_bypass_hosts)))
-#                      — the route-derived skip set UNION its exceptions, ordered for waf.tf.
-#
-# `local.all_route_hosts`, `local.gate_class` and `local.extra_*` are themselves derived
-# (TF_DERIVATION asserts their inputs), so the model stops at the reference: it checks
-# THAT the composition reads them, not what they compute — one level, because that is
-# the level an operator swap lives at.
-
-def _is_call(node, name: str, arity: int | None = None) -> bool:
-    return (
-        node is not None
-        and node.kind == "call"
-        and node.name == name
-        and (arity is None or len(node.args) == arity)
-    )
-
-
-def _is_ref(node, name: str) -> bool:
-    return node is not None and node.kind == "ref" and node.name == name
-
-
-def _class_filter(node, negated: bool):
-    """Match `contains([c…], lookup(local.gate_class, <var>, ""))`, under `!` or not.
-
-    Returns (matched, classes_read). The class LIST is read, not judged: which classes
-    a surface keeps is the comparison's question, answered per host against the rows
-    (a filter narrowed to `["native"]` reports the `machine` names it challenges, which
-    says more than a refusal would). What is judged HERE is the lookup: a filter that
-    does not place a route under its owner's ROW (`lookup(local.gate_class, owner, "")`)
-    is not the class filter at all.
-    """
-    if negated:
-        if not (_is_call(node, "!") and len(node.args) == 1):
-            return False, ()
-        node = node.args[0]
-    elif _is_call(node, "!"):
-        return False, ()
-    if not _is_call(node, "contains", 2):
-        return False, ()
-    lst, lookup = node.args
-    if lst.kind != "list" or not _is_call(lookup, "lookup", 3):
-        return False, ()
-    if not (_is_ref(lookup.args[0], "local.gate_class") and lookup.args[1].kind == "ref"):
-        return False, ()
-    if not (lookup.args[2].kind == "string" and lookup.args[2].text == '""'):
-        return False, ()
-    if any(it.kind != "string" for it in lst.items):
-        return False, ()
-    return True, tuple(it.text[1:-1] for it in lst.items)
-
-
-def _route_comprehension(node, negated: bool | None = None):
-    """Match `toset(flatten([for owner, hosts in local.all_route_hosts : hosts if FILTER]))`.
-
-    The comprehension's key may be named anything; its VALUE must be the ranged value
-    (`hosts`) and the thing ranged must be `local.all_route_hosts`, because that is the
-    map keyed by route OWNER — the one place a hostname is placed under a row. The
-    filter is the class filter (`_class_filter`); `negated` pins which polarity when
-    given, and None accepts either and reports the one found. Returns
-    `(matched, classes_read, negated_read)`.
-    """
-    if not (_is_call(node, "toset", 1) and _is_call(node.args[0], "flatten", 1)):
-        return False, (), False
-    comp = node.args[0].args[0]
-    if comp is None or comp.kind != "comp":
-        return False, (), False
-    key, val, iterated, value, cond = comp.body
-    if not (_is_ref(iterated, "local.all_route_hosts") and _is_ref(value, val) and key):
-        return False, (), False
-    if cond is None:
-        return False, (), False
-    for polarity in ((negated,) if negated is not None else (False, True)):
-        matched, read = _class_filter(cond, negated=polarity)
-        if matched:
-            return True, read, polarity
-    return False, (), False
-
-
-def _composition_problem(name: str, expr: str, node) -> str | None:
-    """Why `name`'s expression is not the composition this check models, or None.
-
-    The three shapes are matched in full; a mismatch anywhere is the same finding,
-    with the CALLEE that was met where the model expected another one — the piece a
-    reader has to look at first. Text that did not even tokenise is unmodelled too.
-    """
-
-    def unmodelled(met: str) -> str:
-        return (
-            f"{TF_CLOUDFLARE_LOCALS}: `{name}` — this shape is not modelled: check 18 models "
-            f"this set as {TF_MODELLED_SHAPE[name]}, and reads nothing else on purpose — a "
-            f"set composed by an operator it does not model is UNKNOWABLE offline, and "
-            f"comparing it as if it were empty is how a `setunion` → `setsubtract` on "
-            f"`gated_hosts` (every exception silently off the Access surface) and a "
-            f"`setunion` → `setintersection` on `bypass_host_list` (every native/machine name "
-            f"back under the challenge — the 2026-10-30 outage) both stayed green (#333 "
-            f"review). Here the expression has {met!r} where the modelled shape does not. "
-            f"Teach the check the new shape, or keep the one it models"
-        )
-
-    if node is None:
-        return unmodelled(expr.strip()[:40])
-    if name == "bypass_hosts":
-        ok = _route_comprehension(node)[0]
-        if ok:
-            return None
-        callee = node.name if node.kind == "call" else node.kind
-        return unmodelled(callee)
-    if name == "gated_hosts":
-        if not _is_call(node, "setunion", 2):
-            return unmodelled(node.name if node.kind == "call" else node.kind)
-        # Either polarity is the modelled SHAPE; which one `gated_hosts` keeps is the
-        # comparison's judgement (the polarity finding, and every host it moves).
-        ok = _route_comprehension(node.args[0])[0]
-        if not ok:
-            return unmodelled(
-                node.args[0].name if node.args[0].kind == "call" else node.args[0].kind
-            )
-        if not _is_ref(node.args[1], "local.extra_gated_hosts"):
-            return unmodelled(
-                node.args[1].name if node.args[1].kind == "ref" else node.args[1].kind
-            )
-        return None
-    if name == "bypass_host_list":
-        if not (_is_call(node, "sort", 1) and _is_call(node.args[0], "tolist", 1)):
-            return unmodelled(node.name if node.kind == "call" else node.kind)
-        union = node.args[0].args[0]
-        if not _is_call(union, "setunion", 2):
-            return unmodelled(union.name if union.kind == "call" else union.kind)
-        first, second = union.args
-        if not (_is_ref(first, "local.bypass_hosts") and _is_ref(second, "local.extra_bypass_hosts")):
-            return unmodelled(
-                ", ".join(a.name or a.kind for a in (first, second))
-            )
-        return None
-    return unmodelled(name)
-
-
+# The shape each enforced set must have, quoted VERBATIM inside the unmodelled-shape
+# finding. It is the one thing about the derivation that stays here (#404): the reader
+# that decides "not modelled" is `scripts/cfmodel.py`, but the sentence a reader is told
+# to match is report text, and report text is this check's.
 TF_MODELLED_SHAPE = {
     "bypass_hosts": (
         "`toset(flatten([for owner, hosts in local.all_route_hosts : hosts if "
@@ -3959,58 +3695,166 @@ TF_MODELLED_SHAPE = {
     ),
 }
 
+# A model that could not read the block at all answers this — and the check returns on it
+# rather than comparing, exactly as it always has: a row-side finding under an unreadable
+# `locals.tf` would read as a second repair for one cause.
+_BLOCK_REASONS = (
+    cfmodel.Reason.NO_LOCALS_BLOCK,
+    cfmodel.Reason.UNBALANCED_LOCALS,
+    cfmodel.Reason.UNREADABLE_LOCALS_BODY,
+)
 
-@dataclass(frozen=True)
-class CfComposition:
-    """What `_cf_composition` read of the three enforced attributes.
 
-    `composed[name]` is True only when the WHOLE expression is the modelled shape:
-    the operators, the comprehension's filter and the references. A False one is a
-    finding in `findings` and contributes NOTHING to the comparison — its members are
-    unknowable offline, and a set compared as if it were empty is the finding-free
-    inversion this model exists to refuse. `filters[name]` carries the class list
-    and polarity each route comprehension READS, so the comparison places a host by
-    the filter the file writes rather than by the one the check assumes.
+def _cf_message(p: cfmodel.Problem, zone: str | None) -> str:
+    """The sentence for one `cfmodel.Problem`. Wording, file names and label are OURS.
+
+    Sixteen reasons, sixteen sentences, one function — so a reader of a finding can find
+    the sentence that produced it without opening the model, and the two can change for
+    different reasons. `met` is the model's token (raw, unquoted); how it is quoted here
+    is a decision about the sentence, which is why it is made here.
     """
+    at = TF_CLOUDFLARE_LOCALS
+    quotes = ", ".join(repr(token) for token in p.met)
+    if p.reason is cfmodel.Reason.NO_LOCALS_BLOCK:
+        return (
+            f"{at}: no `locals {{ ... }}` block — the Gate Class derivation "
+            f"(both Cloudflare surfaces, ADR-0020) is not in this file any more, so there is "
+            f"nothing to compare the rows against"
+        )
+    if p.reason is cfmodel.Reason.UNBALANCED_LOCALS:
+        return (
+            f"{at}: the `locals` block's braces do not balance — refusing to "
+            f"compare against a half-read derivation"
+        )
+    if p.reason is cfmodel.Reason.UNREADABLE_LOCALS_BODY:
+        return (
+            f"{at}: the `locals` body is not a shape this reader can "
+            f"attribute — fix the shape or teach check 18 (the reader is check 17's, one "
+            f"level up: it accepts multi-line expressions, not heredocs)"
+        )
+    if p.reason is cfmodel.Reason.INPUT_ABSENT:
+        return (
+            f"{at}: the locals block declares no `{p.where}` — check 18 "
+            f"reconstructs the Gate Class derivation from these names, so one going away "
+            f"silently disables the comparison"
+        )
+    if p.reason is cfmodel.Reason.INPUT_DROPPED:
+        return (
+            f"{at}: `{p.where}` no longer names {list(p.met)} — check 18 models "
+            f"this derivation, and a root that stopped reading that input would make the "
+            f"comparison describe a derivation that no longer exists (teach the check the "
+            f"new shape rather than leaving the old one green)"
+        )
+    if p.reason is cfmodel.Reason.DANGLING_LOCAL:
+        return (
+            f"{at}: `{p.where}` reads local.{p.met[0]}, which this block "
+            f"does not declare — `terraform plan` fails on it, and the hostname set "
+            f"it feeds is unknowable offline"
+        )
+    if p.reason is cfmodel.Reason.EXCEPTION_SET_ABSENT:
+        return (
+            f"{at}: no `{p.where}` — the hand-written exception set "
+            f"{EXCEPTION_SURFACE[p.where]} is fed by is gone, so every name no derivation can reach (the "
+            f"non-HTTP tunnel origin, the R2 custom domain — CONTEXT.md \"Gate Class\") "
+            f"silently loses its exemption"
+        )
+    if p.reason is cfmodel.Reason.EXCEPTION_MEMBER_UNRESOLVED:
+        return (
+            f"{at}: {p.where} names {p.met[0]!r}, which check 18 cannot "
+            f"resolve — only ${{var.zone_name}} is expanded (from its default in "
+            f"{TF_CLOUDFLARE_VARIABLES}), so this entry's hostname is unknowable and "
+            f"the comparison would silently omit it"
+        )
+    if p.reason is cfmodel.Reason.EXCEPTION_MEMBER_WILDCARD:
+        return (
+            f"{at}: {p.where} contains the wildcard {p.met[0]!r} — that "
+            f"exempts every name in the zone, which is the wildcard gate ADR-0020 "
+            f"retired (it also caught Cloudflare-edge names this repo cannot "
+            f"classify). Name the origins individually"
+        )
+    if p.reason is cfmodel.Reason.EXCEPTION_MEMBER_OUTSIDE_ZONE:
+        return (
+            f"{at}: {p.where} contains {p.met[0]!r}, which is not a "
+            f"hostname in {zone} — the tunnel serves no such name, so the entry "
+            f"exempts nothing and only a plan diff would ever say so"
+        )
+    if p.reason is cfmodel.Reason.EXCEPTION_SHAPE_UNMODELLED:
+        return (
+            f"{at}: `{p.where}` — this shape is not modelled: check 18 reads an "
+            f"exception set as `toset([\"<name>.${{var.zone_name}}\", …])` and nothing "
+            f"else, and this expression also has {quotes}, whose members it cannot see "
+            f"(a variable default is never compared against a row, a `local.` is a "
+            f"derivation). The set is NOT compared, on purpose: reading the literals "
+            f"beside it as if they were the whole set is how a hand-written exemption of "
+            f"a row's own hostname went green (#333 review). Inline the names, or teach "
+            f"check 18 the new shape"
+        )
+    if p.reason is cfmodel.Reason.DERIVED_MEMBER_UNRESOLVED:
+        return (
+            f"{at}: `{p.where}` names {p.met[0]!r}, which check 18 cannot "
+            f"resolve — a set whose member is unknowable is not compared, so it is "
+            f"reported rather than skipped"
+        )
+    if p.reason is cfmodel.Reason.DERIVED_MEMBER_LITERAL:
+        return (
+            f"{at}: `{p.where}` ({DERIVED_SURFACE[p.where]}) names {p.met[0]} LITERALLY, so "
+            f"Terraform enforces a name the rows do not derive — that set is built from "
+            f"references (the rows, the routes, the two extra_* sets), and a hand-written "
+            f"member is the per-name tunnel allowlist coming back (ADR-0020): add the row, "
+            f"or add the name to extra_gated_hosts/extra_bypass_hosts with a comment "
+            f"saying why no derivation reaches it"
+        )
+    if p.reason is cfmodel.Reason.SET_SHAPE_UNMODELLED:
+        return (
+            f"{at}: `{p.where}` — this shape is not modelled: check 18 models "
+            f"this set as {TF_MODELLED_SHAPE[p.where]}, and reads nothing else on purpose — a "
+            f"set composed by an operator it does not model is UNKNOWABLE offline, and "
+            f"comparing it as if it were empty is how a `setunion` → `setsubtract` on "
+            f"`gated_hosts` (every exception silently off the Access surface) and a "
+            f"`setunion` → `setintersection` on `bypass_host_list` (every native/machine name "
+            f"back under the challenge — the 2026-10-30 outage) both stayed green (#333 "
+            f"review). Here the expression has {p.met[0]!r} where the modelled shape does not. "
+            f"Teach the check the new shape, or keep the one it models"
+        )
+    if p.reason is cfmodel.Reason.NO_CLASS_FILTER:
+        return (
+            f"{at}: `{p.where}` carries no `contains([...], …)` Gate Class "
+            f"filter — check 18 cannot read which classes that Cloudflare surface is "
+            f"derived from, so the names it would enforce are unknowable"
+        )
+    if p.reason is cfmodel.Reason.POLARITY_INVERTED:
+        # `bypass_hosts` KEEPS its classes, `gated_hosts` is the complementary filter — one
+        # inversion of polarity is exactly the 2026-10-30 decision, and losing it silently
+        # swaps both surfaces. The sentence differs per surface, so it is picked into a
+        # local rather than written as a conditional inside the f-string.
+        polarity = (
+            "gated_hosts is the COMPLEMENT of the native/machine filter"
+            if p.where == "gated_hosts"
+            else "bypass_hosts KEEPS its native/machine classes"
+        )
+        return (
+            f"{at}: `{p.where}`'s class filter is "
+            f"{'negated' if p.negated else 'not negated'}, but "
+            f"{polarity} "
+            f"(ADR-0020 §9: the WAF skip is the class, the Access application is "
+            f"everything else) — inverting this is how a whole class moves to the wrong "
+            f"gate"
+        )
+    raise AssertionError(p.reason)  # unreachable: every Reason has a sentence here
 
-    composed: dict[str, bool]
-    filters: dict[str, tuple[tuple[str, ...], bool]]
-    findings: list[Finding]
 
-    @classmethod
-    def of(cls, attrs: dict[str, str], quiet: frozenset[str] = frozenset()) -> "CfComposition":
-        """Read the three enforced attributes; `quiet` names those whose refusal is not printed.
+def requested_by(gate_class: str) -> cfmodel.Surface:
+    """The surface a ROW's Gate Class asks for (CONTEXT.md "Gate Class", ADR-0020 §9).
 
-        A name in `quiet` is still MODELLED — `composed[name]` is False for an unmodelled
-        shape, so the comparison still places no host on it — but its finding is left out,
-        for a caller that has already reported that attribute more specifically (a literal
-        member, a dropped input). One edit, one finding.
-        """
-        composed: dict[str, bool] = {}
-        filters: dict[str, tuple[tuple[str, ...], bool]] = {}
-        findings: list[Finding] = []
-        for name in TF_DERIVED_SETS:
-            expr = attrs.get(name)
-            if expr is None:
-                continue  # `_cf_shape`'s input assertion reports the missing name
-            problem = _composition_problem(name, expr, tfread.hcl_parse(expr).value)
-            composed[name] = problem is None
-            if problem:
-                if name not in quiet:
-                    findings.append(_find("edge", problem))
-                continue
-            if name in ("bypass_hosts", "gated_hosts"):
-                # The route comprehension is the whole expression for `bypass_hosts`
-                # and the FIRST argument of `gated_hosts`' union; the polarity is
-                # read AS WRITTEN, never the one this surface is expected to have —
-                # the comparison judges the difference, per host.
-                node = tfread.hcl_parse(expr).value
-                matched, read, negated = _route_comprehension(
-                    node if name == "bypass_hosts" else node.args[0]
-                )
-                if matched:
-                    filters[name] = (read, negated)
-        return cls(composed=composed, filters=filters, findings=findings)
+    The row side of the comparison, stated ONCE — it used to be written twice, as the
+    `rules_skip`/`rules_gated` seeding and again as the `contradicts` expression, and two
+    copies of one mapping is two chances for them to disagree.
+    """
+    return (
+        cfmodel.Surface.WAF_SKIP
+        if gate_class in {"native", "machine"}
+        else cfmodel.Surface.ACCESS_APPLICATION
+    )
 
 
 def cloudflare_sets(snap: Snapshot) -> list[Finding]:
@@ -4030,393 +3874,62 @@ def cloudflare_sets(snap: Snapshot) -> list[Finding]:
     )
     out.extend(problems)
 
-    # -- the locals block carrying the derivation ---------------------------
-    locals_text = tfread.hcl_without_comments(snap.read_text(snap.abs(TF_CLOUDFLARE_LOCALS)))
-    body = tfread.hcl_locals_body(locals_text)
-    if body.reason is tfread.Reason.ABSENT:
-        out.append(
-            _find(
-                "edge",
-                f"{TF_CLOUDFLARE_LOCALS}: no `locals {{ ... }}` block — the Gate Class derivation "
-                f"(both Cloudflare surfaces, ADR-0020) is not in this file any more, so there is "
-                f"nothing to compare the rows against",
-            )
-        )
-        return out
-    if body.reason is tfread.Reason.UNBALANCED:
-        out.append(
-            _find(
-                "edge",
-                f"{TF_CLOUDFLARE_LOCALS}: the `locals` block's braces do not balance — refusing to "
-                f"compare against a half-read derivation",
-            )
-        )
-        return out
-    attrs = tfread.hcl_locals_attrs(body.value)
-    if not attrs.ok:
-        out.append(
-            _find(
-                "edge",
-                f"{TF_CLOUDFLARE_LOCALS}: the `locals` body is not a shape this reader can "
-                f"attribute — fix the shape or teach check 18 (the reader is check 17's, one "
-                f"level up: it accepts multi-line expressions, not heredocs)",
-            )
-        )
-        return out
-
-    # From here the check is TWO seams, each a function of what was read above:
-    # the derivation's SHAPE (`_cf_shape`: is this root the one the check models?)
-    # and the comparison (`_cf_compare`: what it enforces, against the rows). Split
-    # because they fail differently — the first answers "can I judge this at all",
-    # the second "is it right" — and because `cloudflare_sets` was one 390-line
-    # body changing for nine unrelated reasons. Assembly is all that is left here.
-    #
-    # The shape pass runs WHATEVER the zone says, because its first half judges the
-    # root rather than hostnames (which inputs it reads, which locals it names) —
-    # that half used to run before the zone gate too, and a root that stopped
-    # reading its rows must be reported even when the zone is unreadable. The
-    # hostname-bearing half, and the comparison, need the zone; the shape pass
-    # takes `None` to mean "skip those" and this returns once it has spoken.
-    shape = _cf_shape(attrs.value, zone)
-    out.extend(shape.findings)
+    # -- the derivation, read by `scripts/cfmodel.py` -----------------------
+    # What is left here is an adapter and a wording table: hand the model the file's text
+    # and the zone, turn each Problem into its sentence, compare when there is something
+    # to compare against. The model names no file and writes no finding — that is the
+    # seam (#404), and it is why a parser case can be a string instead of a fixture tree.
+    model = cfmodel.read(snap.read_text(snap.abs(TF_CLOUDFLARE_LOCALS)), zone)
+    out.extend(_find("edge", _cf_message(p, zone)) for p in model.problems)
+    if model.problems and model.problems[0].reason in _BLOCK_REASONS:
+        return out  # no readable block: nothing below can be judged, as it never could
     if zone is None:
         return out  # every hostname below is expressed against the zone
-    out.extend(_cf_compare(snap, shape))
+    out.extend(_cf_compare(snap, model))
     return out
 
 
-@dataclass(frozen=True)
-class CfShape:
-    """What `_cf_shape` read of a `locals` block, plus what it could not read.
-
-    Every member is the input `_cf_compare` needs, so a value the shape pass could
-    not read is `None`/absent HERE rather than a silently empty set there — the
-    distinction check 17's "empty-set trap" note is about. `findings` are the
-    shape findings themselves, reported before the comparison's.
-    """
-
-    findings: list[Finding]
-    # The hand-written exception sets that were read in full, keyed by attribute.
-    extras: dict[str, set[str]]
-    # (classes, negated) per class filter, or None where the filter was unreadable.
-    skip_filter: tuple[set[str], bool] | None
-    gated_filter: tuple[set[str], bool] | None
-    # What the three enforced attributes are COMPOSED of (`CfComposition`): a set
-    # whose expression is not the modelled shape is unmodelled there, and the
-    # comparison then places no host on that surface — see `_cf_compare`.
-    composition: "CfComposition | None" = None
-
-
-def _hostnames(
-    attrs: dict[str, str], name: str, zone: str, require_zone: bool
-) -> Iterator[tuple[str | None, str]]:
-    """(hostname, raw-literal) per string in `attrs[name]`, expanded against `zone`.
-
-    `(None, raw)` for a literal this reader cannot resolve. `require_zone`
-    distinguishes the two kinds of expression that carry hostnames: an exception
-    SET is nothing but zone hostnames, so a literal that is not one is the finding
-    itself (a typo exempts nothing); a DERIVED set also carries class names
-    (`contains(["native", "machine"], …)`), so only zone hostnames are members
-    there.
-    """
-    expr = attrs.get(name)
-    if expr is None:
-        return
-    for literal in tfread.hcl_string_literals(expr):
-        resolved = zone_expand(literal, zone)
-        if resolved is None:
-            yield None, literal
-        elif not require_zone or is_zone_hostname(resolved, zone):
-            yield resolved, literal
-
-
-def _cf_shape(attrs: dict[str, str], zone: str | None) -> CfShape:
-    """THE DERIVATION'S SHAPE: is this root the one the check models?
-
-    Everything here is a judgement about `locals.tf` alone — no row, no route. A
-    finding means the comparison below cannot trust the sets it would derive, and
-    each one is phrased as the repair. What is READ (and handed on in `CfShape`)
-    is only what was readable in full; an expression this pass could not read is
-    absent from the result, never present as an empty set.
-
-    `zone` is None when `variables.tf` did not yield one (already reported): the
-    half that expands hostnames is then skipped — exactly as the whole tail of
-    this check used to be — while the input and reference assertions still run,
-    because they judge the root and not a name.
-    """
-    out: list[Finding] = []
-
-    # -- the derivation's inputs, asserted rather than assumed --------------
-    for name, tokens in TF_DERIVATION.items():
-        expr = attrs.get(name)
-        if expr is None:
-            out.append(
-                _find(
-                    "edge",
-                    f"{TF_CLOUDFLARE_LOCALS}: the locals block declares no `{name}` — check 18 "
-                    f"reconstructs the Gate Class derivation from these names, so one going away "
-                    f"silently disables the comparison",
-                )
-            )
-            continue
-        missing = [t for t in tokens if t not in expr]
-        if missing:
-            out.append(
-                _find(
-                    "edge",
-                    f"{TF_CLOUDFLARE_LOCALS}: `{name}` no longer names {missing} — check 18 models "
-                    f"this derivation, and a root that stopped reading that input would make the "
-                    f"comparison describe a derivation that no longer exists (teach the check the "
-                    f"new shape rather than leaving the old one green)",
-                )
-            )
-
-    # A reference to a local the block does not declare is a root that cannot
-    # plan — and, worse for this check, a set whose members are unknowable.
-    for name, expr in attrs.items():
-        for ref in sorted(set(HCL_LOCAL_REF_RE.findall(expr))):
-            if ref not in attrs:
-                out.append(
-                    _find(
-                        "edge",
-                        f"{TF_CLOUDFLARE_LOCALS}: `{name}` reads local.{ref}, which this block "
-                        f"does not declare — `terraform plan` fails on it, and the hostname set "
-                        f"it feeds is unknowable offline",
-                    )
-                )
-
-    if zone is None:
-        return CfShape(out, {}, None, None)  # nothing below is readable without the zone
-
-    # -- the hand-written exception sets: legitimate INPUTS -----------------
-    extras: dict[str, set[str]] = {}
-    for name, surface in TF_EXTRA_SETS.items():
-        if name not in attrs:
-            out.append(
-                _find(
-                    "edge",
-                    f"{TF_CLOUDFLARE_LOCALS}: no `{name}` — the hand-written exception set "
-                    f"{surface} is fed by is gone, so every name no derivation can reach (the "
-                    f"non-HTTP tunnel origin, the R2 custom domain — CONTEXT.md \"Gate Class\") "
-                    f"silently loses its exemption",
-                )
-            )
-            continue
-        usable: set[str] = set()
-        for host, raw in _hostnames(attrs, name, zone, require_zone=False):
-            if host is None:
-                out.append(
-                    _find(
-                        "edge",
-                        f"{TF_CLOUDFLARE_LOCALS}: {name} names {raw!r}, which check 18 cannot "
-                        f"resolve — only ${{var.zone_name}} is expanded (from its default in "
-                        f"{TF_CLOUDFLARE_VARIABLES}), so this entry's hostname is unknowable and "
-                        f"the comparison would silently omit it",
-                    )
-                )
-                continue
-            if host == "*" or host.startswith("*."):
-                out.append(
-                    _find(
-                        "edge",
-                        f"{TF_CLOUDFLARE_LOCALS}: {name} contains the wildcard {host!r} — that "
-                        f"exempts every name in the zone, which is the wildcard gate ADR-0020 "
-                        f"retired (it also caught Cloudflare-edge names this repo cannot "
-                        f"classify). Name the origins individually",
-                    )
-                )
-                continue
-            if not is_zone_hostname(host, zone):
-                out.append(
-                    _find(
-                        "edge",
-                        f"{TF_CLOUDFLARE_LOCALS}: {name} contains {host!r}, which is not a "
-                        f"hostname in {zone} — the tunnel serves no such name, so the entry "
-                        f"exempts nothing and only a plan diff would ever say so",
-                    )
-                )
-                continue
-            usable.add(host)
-        # FAIL CLOSED on the set's SHAPE: an expression that is not the modelled
-        # `toset([...])` is left OUT of the comparison entirely rather than emptied.
-        # The literals beside an unreadable piece are not the set — `setunion(toset([...],
-        # var.more)` has two readable names and a third this reader never sees — and a
-        # partial set compared as a whole one is the finding this check missed
-        # (reproduced: a variable default naming an `sso` row's hostname, gate GREEN).
-        # The finding above names the piece; this is the refusal. A literal that IS
-        # in the list but does not resolve (`${var.other_name}`) is different: it is
-        # one reported member of an otherwise readable list, and the rest of that
-        # list is still compared — which is what the case above has always asserted.
-        shape_problem = _cf_exception_shape(attrs[name], name)
-        if shape_problem:
-            out.append(_find("edge", shape_problem))
-            continue
-        extras[name] = usable
-
-    # -- a hand-written member of a DERIVED set -----------------------------
-    for name, surface in TF_DERIVED_SETS.items():
-        for host, raw in _hostnames(attrs, name, zone, require_zone=True):
-            if host is None:
-                out.append(
-                    _find(
-                        "edge",
-                        f"{TF_CLOUDFLARE_LOCALS}: `{name}` names {raw!r}, which check 18 cannot "
-                        f"resolve — a set whose member is unknowable is not compared, so it is "
-                        f"reported rather than skipped",
-                    )
-                )
-                continue
-            out.append(
-                _find(
-                    "edge",
-                    f"{TF_CLOUDFLARE_LOCALS}: `{name}` ({surface}) names {host} LITERALLY, so "
-                    f"Terraform enforces a name the rows do not derive — that set is built from "
-                    f"references (the rows, the routes, the two extra_* sets), and a hand-written "
-                    f"member is the per-name tunnel allowlist coming back (ADR-0020): add the row, "
-                    f"or add the name to extra_gated_hosts/extra_bypass_hosts with a comment "
-                    f"saying why no derivation reaches it",
-                )
-            )
-
-    # -- how the enforced sets are COMPOSED, and what each filter keeps -------
-    # The composition first (`CfComposition`): a set built by an operator this check
-    # does not model is unknowable, and its refusal finding is the whole answer for
-    # that surface. Only a set whose comprehension IS the modelled class filter has a
-    # class list and a polarity worth judging — the model hands both back as written.
-    #
-    # Then the polarity, which is a judgement rather than a read: `bypass_hosts`
-    # KEEPS the classes in its `contains([...])` list, `gated_hosts` keeps the ones
-    # its `!contains` EXCLUDES. Reading both — rather than assuming one implies the
-    # other — is what makes the only interesting drift visible: the two filters
-    # going out of step leaves a hostname on neither surface, or on both.
-    # One finding per edit: a set whose provenance or whose literal membership is
-    # already reported above does not get the composition's refusal as well. The
-    # composition is still marked unmodelled for that set, so the comparison places
-    # no host on it — the refusal is in the RESULT, just not printed twice.
-    already_reported = {
-        f.msg.split("`")[1] for f in out if f.msg.startswith(TF_CLOUDFLARE_LOCALS) and "`" in f.msg
-    }
-    composition = CfComposition.of(attrs, quiet=already_reported)
-    out.extend(composition.findings)
-    skip_filter = _cf_class_filter(attrs, "bypass_hosts", composition, out)
-    gated_filter = _cf_class_filter(attrs, "gated_hosts", composition, out)
-
-    return CfShape(
-        findings=out,
-        extras=extras,
-        skip_filter=skip_filter,
-        gated_filter=gated_filter,
-        composition=composition,
-    )
-
-
-def _cf_class_filter(
-    attrs: dict[str, str], name: str, composition: "CfComposition", out: list[Finding]
-) -> tuple[set[str], bool] | None:
-    """(classes, negated) for the class filter `name`'s comprehension keeps, or None.
-
-    The filter comes from `CfComposition`, which read the comprehension as structure:
-    `(classes, negated)` as written, when the comprehension is the modelled class
-    filter. None — and a finding — when it is not, because a filter the model could
-    not place under a row is one the comparison cannot apply either. The polarity
-    finding is unchanged: `bypass_hosts` KEEPS its classes, `gated_hosts` is the
-    complementary filter, and one inversion of polarity is exactly the 2026-10-30
-    decision — losing it silently swaps both surfaces.
-    """
-    read = composition.filters.get(name)
-    if read is None:
-        # Unmodelled, or modelled with no `if` at all: either way the composition pass
-        # (or the provenance pass before it) has already said so about THIS attribute,
-        # and a second finding for the same edit would read as a second repair. Silent
-        # here; None is what keeps the comparison from placing a host under a filter
-        # nobody read.
-        return None, False
-    classes, negated = set(read[0]), read[1]
-    if not classes:
-        out.append(
-            _find(
-                "edge",
-                f"{TF_CLOUDFLARE_LOCALS}: `{name}` carries no `contains([...], …)` Gate Class "
-                f"filter — check 18 cannot read which classes that Cloudflare surface is "
-                f"derived from, so the names it would enforce are unknowable",
-            )
-        )
-    elif negated != (name == "gated_hosts"):
-        # `bypass_hosts` KEEPS its classes, `gated_hosts` is the complementary
-        # filter — one inversion of polarity is exactly the 2026-10-30
-        # decision, and losing it silently swaps both surfaces. The polarity
-        # sentence differs per surface, so it is picked into a local rather than
-        # written as a conditional inside the f-string.
-        polarity = (
-            "gated_hosts is the COMPLEMENT of the native/machine filter"
-            if name == "gated_hosts"
-            else "bypass_hosts KEEPS its native/machine classes"
-        )
-        out.append(
-            _find(
-                "edge",
-                f"{TF_CLOUDFLARE_LOCALS}: `{name}`'s class filter is "
-                f"{'negated' if negated else 'not negated'}, but "
-                f"{polarity} "
-                f"(ADR-0020 §9: the WAF skip is the class, the Access application is "
-                f"everything else) — inverting this is how a whole class moves to the wrong "
-                f"gate",
-            )
-        )
-    return classes, negated
-
-
-def _cf_compare(snap: Snapshot, shape: CfShape) -> list[Finding]:
+def _cf_compare(snap: Snapshot, model: cfmodel.CfModel) -> list[Finding]:
     """WHAT TERRAFORM WILL ENFORCE, against what the rows say.
 
-    The second seam: every judgement here needs the rows or the routes, which is
-    what makes it a comparison rather than a shape assertion. Takes what
-    `_cf_shape` could read — and only that: a filter or a composed set the shape
-    pass refused is absent from `shape`, and a host it would have placed is then
-    placed on NEITHER surface here rather than guessed at.
+    The second seam: every judgement here needs the rows or the routes, which is what
+    makes it a comparison rather than a shape assertion. It holds no set algebra — each
+    host on each surface is one `placement`, three-valued, so "Terraform would leave it
+    edge-open" is never said about a set nobody read (#333's phantom-empty-set trap).
     """
     out: list[Finding] = []
-    extras = shape.extras
-    tf_skip_classes, skip_negated = shape.skip_filter or (None, False)
-    tf_gated_classes, gated_negated = shape.gated_filter or (None, False)
-    # A surface whose set is composed by an operator the model refused is UNKNOWABLE,
-    # not empty: `_cf_shape` has reported the refusal, and this seam neither places a
-    # host on that surface nor reports a per-host disagreement about it — "Terraform
-    # would CHALLENGE it" would be a guess about a set nobody read. Both halves of the
-    # skip surface must be modelled for it to be known: `bypass_hosts` derives the
-    # route names and `bypass_host_list` is what waf.tf renders.
-    composed = (shape.composition.composed if shape.composition else {}) or {}
-    skip_unknown = not (composed.get("bypass_hosts") and composed.get("bypass_host_list"))
-    gated_unknown = not composed.get("gated_hosts")
+    access = cfmodel.Surface.ACCESS_APPLICATION
+    waf = cfmodel.Surface.WAF_SKIP
 
     # -- the rows, keyed for the comparison ---------------------------------
-    # One derivation for "every row" (`all_rows`), with the pivot's rows kept beside
-    # it because the absence rule below is asked of a PIVOT row alone.
+    # One derivation for "every row" (`all_rows`), with the pivot's rows kept beside it
+    # because the absence rule below is asked of a PIVOT row alone.
     registered = all_rows(snap)
     pivot = {r["name"]: r for r in pivot_rows(snap)}
     hosts_by_owner = route_hosts(snap)
     owner_of = {host: owner for owner, hosts in hosts_by_owner.items() for host in hosts}
 
-    def row_of(owner: str) -> dict | None:
-        return registered.get(owner)
+    def class_of(host: str) -> str | None:
+        """The Gate Class of the row that owns this host's route, when there is one.
 
-    # A row whose class is out of the vocabulary is NOT reported here: check 1b's row
-    # schema owns that judgement for BOTH ResourceSets, from one `value_problems`
-    # entry, and its message carries the Cloudflare consequence this check used to
-    # state in a second finding. One typo, one finding — a reader who saw both would
-    # read two repairs into one. All this check does with such a row is decline to
-    # derive anything from it (`if cls not in VALID_EDGE: continue`, below), because
-    # a class outside Terraform's filters classifies nothing on either side.
-    #
-    # An ABSENT class is still this check's, in one narrow case: a PIVOT row that owns
-    # a route. Absence is legal on a row with no route (`infrastructure/edge` says so
-    # in a comment — its only route is a scratch one, and a class there would gate a
-    # name the staged window exists to measure), check 4b asks the question of App
-    # Registry rows only, and 1b requires only the fields its template reads (`edge`
-    # is read outside both templates). Terraform's `gate_class` is `try(row.edge, "")`
-    # for BOTH registries, so an unclassed route-bearing pivot row lands on the ACCESS
-    # side of the complement filter — the same outage the typo above causes, arrived at
-    # by leaving the field out rather than by misspelling it.
+        None is DECLINED here rather than placed: a class outside the vocabulary is check
+        1b's finding (one typo, one finding, from the `value_problems` entry that owns the
+        vocabulary for both ResourceSets), and a hostname no route serves has no row to
+        ask. All this check does with such a host is refuse to derive from it.
+        """
+        owner = owner_of.get(host)
+        row = registered.get(owner) if owner else None
+        cls = (row or {}).get("edge")
+        return cls if cls in VALID_EDGE else None
+
+    # An ABSENT class is still this check's, in one narrow case: a PIVOT row that owns a
+    # route. Absence is legal on a row with no route (`infrastructure/edge` says so in a
+    # comment — its only route is a scratch one, and a class there would gate a name the
+    # staged window exists to measure), check 4b asks the question of App Registry rows
+    # only, and 1b requires only the fields its template reads (`edge` is read outside
+    # both templates). Terraform's `gate_class` is `try(row.edge, "")` for BOTH registries,
+    # so an unclassed route-bearing pivot row lands on the ACCESS side of the complement
+    # filter — the same outage the typo above causes, arrived at by leaving the field out.
     for owner in sorted(pivot):
         if pivot[owner].get("edge") is not None:
             continue
@@ -4435,85 +3948,87 @@ def _cf_compare(snap: Snapshot, shape: CfShape) -> list[Finding]:
         )
 
     # -- what Terraform will enforce, against what the rows say -------------
-    # Both sides take the hand-written exception sets in, because they are
-    # INPUTS to the derivation, not drift (CONTEXT.md "Gate Class"): a name no
-    # derivation can reach — a non-HTTP tunnel origin, an R2 custom domain — is
-    # legitimately on a surface the rows say nothing about. A name that
-    # CONTRADICTS a row is judged once, below, instead of twice.
-    tf_gated = set(extras.get("extra_gated_hosts", set())) if not gated_unknown else set()
-    tf_skip = set(extras.get("extra_bypass_hosts", set())) if not skip_unknown else set()
-    rules_gated = set(extras.get("extra_gated_hosts", set()))
-    rules_skip = set(extras.get("extra_bypass_hosts", set()))
+    # Both sides take the hand-written exception sets in, because they are INPUTS to the
+    # derivation, not drift (CONTEXT.md "Gate Class"): a name no derivation can reach — a
+    # non-HTTP tunnel origin, an R2 custom domain — is legitimately on a surface the rows
+    # say nothing about. A name that CONTRADICTS a row is judged once, below, instead of
+    # twice.
+    #
+    # Seeded from `SurfaceModel.handwritten`, which is None when the file's set could not
+    # be read: an unreadable half contributes nothing to either side, rather than an empty
+    # set to both of them.
+    want: dict[cfmodel.Surface, set[str]] = {
+        model.surface(which).surface: set(model.surface(which).handwritten or ())
+        for which in (access, waf)
+    }
     for owner, hosts in hosts_by_owner.items():
-        row = row_of(owner)
+        row = registered.get(owner)
         if row is None:
             continue  # no registration at all — check 1's finding, not a Cloudflare one
         cls = row.get("edge")
-        # A row this check cannot place: no class at all (reported above when it owns a
-        # route), or one outside the four (check 1b's finding, for either ResourceSet).
         if cls not in VALID_EDGE:
-            continue
-        if not skip_unknown and tf_skip_classes is not None and (cls in tf_skip_classes) != skip_negated:
-            tf_skip |= hosts
-        if not gated_unknown and tf_gated_classes is not None and (cls in tf_gated_classes) != gated_negated:
-            tf_gated |= hosts
-        if cls in {"native", "machine"}:
-            rules_skip |= hosts
-        else:
-            rules_gated |= hosts
+            continue  # no class at all (reported above when it owns a route), or 1b's typo
+        want[requested_by(cls)] |= hosts
 
-    for name, surface in TF_EXTRA_SETS.items():
-        for host in sorted(extras.get(name, set())):
-            owner = owner_of.get(host)
-            row = row_of(owner) if owner else None
-            cls = (row or {}).get("edge")
-            if cls not in VALID_EDGE:
+    # An exception that contradicts a row: the one case where a hand-written name is not
+    # an input but a second opinion.
+    for side in model.surfaces:
+        for host in sorted(side.handwritten or ()):
+            cls = class_of(host)
+            if cls is None:
                 continue  # no route at all: the legitimate non-HTTP / custom-domain case
-            contradicts = name == "extra_bypass_hosts" and cls in {"gated", "sso"}
-            contradicts = contradicts or (name == "extra_gated_hosts" and cls in {"native", "machine"})
-            if contradicts:
-                out.append(
-                    _find(
-                        "edge",
-                        f"{TF_CLOUDFLARE_LOCALS}: {name} names {host}, but the row owning that "
-                        f"route ({owner}) classifies it `{cls}` — an exception is an input for a "
-                        f"name no derivation can reach (a non-HTTP tunnel origin, an R2 custom "
-                        f"domain), never a second opinion about a name the rows already classify "
-                        f"(CONTEXT.md \"Gate Class\", ADR-0020 §9: {surface})",
-                    )
+            if requested_by(cls) is side.surface:
+                continue
+            out.append(
+                _find(
+                    "edge",
+                    f"{TF_CLOUDFLARE_LOCALS}: {side.attribute} names {host}, but the row owning that "
+                    f"route ({owner_of[host]}) classifies it `{cls}` — an exception is an input for a "
+                    f"name no derivation can reach (a non-HTTP tunnel origin, an R2 custom "
+                    f"domain), never a second opinion about a name the rows already classify "
+                    f"(CONTEXT.md \"Gate Class\", ADR-0020 §9: {EXCEPTION_SURFACE[side.attribute]})",
                 )
+            )
 
-    for host in sorted(tf_gated | tf_skip | rules_gated | rules_skip):
-        want_gated, is_gated = host in rules_gated, host in tf_gated
-        want_skip, is_skip = host in rules_skip, host in tf_skip
+    # -- both surfaces, host by host ---------------------------------------
+    # Every hostname a route serves, and every hostname the file writes by hand: the two
+    # sides cannot disagree about a name neither of them names.
+    candidates: set[str] = set(owner_of)
+    for side in model.surfaces:
+        candidates |= set(side.handwritten or ())
+    for host in sorted(candidates):
+        cls = class_of(host)
+        if cls is None:
+            continue
+        gated = model.placement(access, cls, host=host)
+        skipped = model.placement(waf, cls, host=host)
+        want_gated, want_skip = host in want[access], host in want[waf]
         disagreement: list[str] = []
-        if not gated_unknown:
-            if is_gated and not want_gated:
-                disagreement.append(
-                    "Terraform would put an Access application in front of it, but no row "
-                    "classifies it gated/sso — a browser gate on a name nobody asked to gate"
-                )
-            if want_gated and not is_gated:
-                disagreement.append(
-                    "Terraform would leave it EDGE-OPEN although its row says the Edge Gate "
-                    "applies (gated/sso) — the polarity ADR-0020 inverted, silently"
-                )
-        if not skip_unknown:
-            if is_skip and not want_skip:
-                disagreement.append(
-                    "Terraform would exempt it from the zone WAF, but no native/machine row and "
-                    "no hand-written exception accounts for it (ADR-0020 §9)"
-                )
-            if want_skip and not is_skip:
-                disagreement.append(
-                    "Terraform would CHALLENGE it although its row says native/machine — a "
-                    "client with no browser cannot solve the geo challenge, so that is a 403 "
-                    "and not a gate (the 2026-10-30 flux-webhook outage)"
-                )
+        if gated is cfmodel.Placement.PRESENT and not want_gated:
+            disagreement.append(
+                "Terraform would put an Access application in front of it, but no row "
+                "classifies it gated/sso — a browser gate on a name nobody asked to gate"
+            )
+        if want_gated and gated is cfmodel.Placement.ABSENT:
+            disagreement.append(
+                "Terraform would leave it EDGE-OPEN although its row says the Edge Gate "
+                "applies (gated/sso) — the polarity ADR-0020 inverted, silently"
+            )
+        if skipped is cfmodel.Placement.PRESENT and not want_skip:
+            disagreement.append(
+                "Terraform would exempt it from the zone WAF, but no native/machine row and "
+                "no hand-written exception accounts for it (ADR-0020 §9)"
+            )
+        if want_skip and skipped is cfmodel.Placement.ABSENT:
+            disagreement.append(
+                "Terraform would CHALLENGE it although its row says native/machine — a "
+                "client with no browser cannot solve the geo challenge, so that is a 403 "
+                "and not a gate (the 2026-10-30 flux-webhook outage)"
+            )
         if not disagreement:
             continue
         owner = owner_of.get(host)
-        row = row_of(owner) if owner else None
+        row = registered.get(owner) if owner else None
         who = f" (row {owner}: edge: {row.get('edge')})" if owner and row else ""
         out.append(
             _find(
