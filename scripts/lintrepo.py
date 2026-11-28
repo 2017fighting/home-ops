@@ -446,10 +446,22 @@ def resourceset_inputs(doc: object) -> list[dict]:
     Returns an empty list unless ``doc`` is a mapping with a ``spec.inputs``
     list; entries without a string ``name`` are omitted so malformed rows never
     crash callers with a KeyError or TypeError.
+
+    SILENT BY CONTRACT, because both callers' shape finding belongs to another
+    check: a ResourceSet document is check 1b's (its ``SCHEMAS`` are the App
+    Registry and the pivot), and ``checks.rows``/``checks.pivot_rows`` want "no
+    rows" so that 1b is the one sentence about a ``spec`` nobody can read. The
+    one document 1b does NOT cover — ``clusters/home/hardlink-substrate.yaml`` —
+    is read by ``checks.substrate_rows`` instead, which names its own shape
+    (a silent helper there would turn an unreadable row set into "this app has
+    no substrate row"). The ``spec`` level is tested rather than defaulted with
+    ``or {}``, which only falls back on a FALSY value: ``spec: 7`` used to reach
+    ``.get`` on an int and raise out of the gate (#416).
     """
     if not isinstance(doc, dict):
         return []
-    raw = (doc.get("spec") or {}).get("inputs")
+    spec = doc.get("spec")
+    raw = spec.get("inputs") if isinstance(spec, dict) else None
     if not isinstance(raw, list):
         return []
     return [

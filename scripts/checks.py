@@ -67,6 +67,54 @@ def _unreadable_shape(where: str, field: str, value: object, want: str, why: str
     return f"{where}: `{field}` is {type(value).__name__}, not {want} — {why}"
 
 
+# The phrase a kind is REPORTED as (`_unreadable_shape`'s `want`). Two entries, because two
+# shapes are what a nested field is ever asked for.
+SHAPE_WORDS = {dict: "a mapping", list: "a list"}
+
+
+def _read_level(
+    out: list[Finding],
+    label: str,
+    where: str,
+    field: str,
+    value: object,
+    kind: type,
+    why: str,
+) -> dict | list | None:
+    """Read ONE level of a parsed document as the shape the check needs from it.
+
+    THE ONE READING of the `(x or {}).get(...)` idiom (#416), which folds two different facts
+    into one answer: `x or {}` only falls back when `x` is FALSY, so a key that is absent reads
+    as the empty default — the level below says exactly what it always said — while a key that
+    is THERE in another shape reaches `.get` on an int (or `for` on one, or iterates a STRING
+    into one entry per letter) and raises out of the pre-push gate.
+
+    Here the two are different answers, which is the rule #414 established: ABSENT is a fact,
+    so the default comes back and the caller reads on; ANOTHER SHAPE is a reason, so one
+    finding worded by `_unreadable_shape` (file + field + what it met + what it costs) is
+    appended to `out` and `None` comes back, and the caller DECLINES the assertions that
+    depended on it instead of answering them from an empty default.
+
+    `kind` is the shape asked for, and it is ONE argument: the absent default is `kind()`, so
+    the shape tested for and the shape the sentence names cannot disagree (`absent=[]` with
+    "not a mapping" used to be representable).
+
+    `out` and `label` are the caller's because one shape can be two subjects' business, and the
+    caller is the one that knows what its own assertions cost. `_header_names` is the same
+    reading for a list of strings, with a WRONG ENTRY named by index. The other shape idiom
+    this module keeps — `if not isinstance(...): continue`, a walk skipping a value it cannot
+    use — is a DECLINE in the same sense, and every site owes its reason where it stands;
+    `test_lint.bare_shape_skips` is the list of them, read off this file's AST.
+    """
+    absent = kind()
+    if value is None:
+        return absent
+    if not isinstance(value, kind):
+        out.append(_find(label, _unreadable_shape(where, field, value, SHAPE_WORDS[kind], why)))
+        return None
+    return value
+
+
 # The labels a finding may report under, declared ONCE. A label names what is WRONG,
 # not which check noticed: `pivot` emits `[pivot]` and `[deps]`, `app_rules` three
 # (`[edge]`, `[chart]`, `[scheduling]`), and the row schema reports under its own
@@ -167,8 +215,75 @@ def rows(snap: Snapshot) -> dict[str, dict]:
     return {r["name"]: r for r in resourceset_inputs(snap.first_doc(snap.abs(REGISTRY)))}
 
 
-def substrate_rows(snap: Snapshot) -> set[str]:
-    return {r["name"] for r in resourceset_inputs(snap.first_doc(snap.abs(SUBSTRATE)))}
+def substrate_rows(snap: Snapshot, out: list[Finding]) -> set[str] | None:
+    """The substrate ResourceSet's member names — or None when the row set is unreadable.
+
+    Read the way `rows()` reads a registration — a row that is not a mapping, or that carries
+    no string `name`, is left OUT rather than crashing the checks around it — with ONE
+    difference: this is the one ResourceSet document CHECK 1B DOES NOT COVER. Its `SCHEMAS`
+    are the App Registry and the pivot, so nothing else in the gate reads this file's own
+    shape, and `lintrepo.resourceset_inputs` would answer an EMPTY row list for a `spec` it
+    cannot read (`rows()` and `pivot_rows()` want exactly that, because 1b names those two).
+    Here that empty list is the defect: the app-side rule below reads "this app mounts PVC
+    `media` with no substrate row", which is an ABSENCE claim — sayable about a file whose row
+    set is empty, never about one whose `spec` is a number (the reproduced defect: `spec: 7`
+    produced that accusation, twice, and nothing about the shape).
+
+    So `spec`, `spec.inputs` and each malformed row are named HERE, under `[substrate]`, and
+    None DECLINES the app-side rule — for a malformed row too, because a member missing from
+    the set has the same consequence as a set nobody could read.
+    """
+    doc = snap.first_doc(snap.abs(SUBSTRATE))
+    spec = _read_level(
+        out,
+        "substrate",
+        SUBSTRATE,
+        "spec",
+        doc.get("spec"),
+        dict,
+        "the media-mount row set cannot be read, so which apps share the substrate is not "
+        "weighed here",
+    )
+    if spec is None:
+        return None
+    inputs = _read_level(
+        out,
+        "substrate",
+        SUBSTRATE,
+        "spec.inputs",
+        spec.get("inputs"),
+        list,
+        "every substrate row is an entry of it, so which apps share the media mount is not "
+        "weighed here",
+    )
+    if inputs is None:
+        return None
+    member: set[str] = set()
+    # A row that names no app is a MISSING member, and a missing member is exactly what the
+    # app-side rule turns into "this app has no substrate row" — so every unreadable row is
+    # named (all of them, in one pass) and the whole set is declined, like an unreadable
+    # `spec` above.
+    readable = True
+    for i, row in enumerate(inputs):
+        name = row.get("name") if isinstance(row, dict) else None
+        if not isinstance(name, str):
+            out.append(
+                _find(
+                    "substrate",
+                    _unreadable_shape(
+                        SUBSTRATE,
+                        f"spec.inputs[{i}]",
+                        row,
+                        "a row with a string `name`",
+                        "a substrate row that names no app cannot be weighed against the apps, "
+                        "so which apps share the media mount is not judged here",
+                    ),
+                )
+            )
+            readable = False
+            continue
+        member.add(name)
+    return member if readable else None
 
 
 def pivot_rows(snap: Snapshot) -> list[dict]:
@@ -252,12 +367,22 @@ def route_files(snap: Snapshot) -> list[pathlib.Path]:
 
 
 def route_hosts(snap: Snapshot) -> dict[str, set[str]]:
-    """Hostnames each owner's route(s) serve — one derivation, four consumers."""
+    """Hostnames each owner's route(s) serve — one derivation, four consumers.
+
+    A route DOCUMENT's shape is check 12's (`[route]`: `spec`, `hostnames`, `rules` and a
+    rule entry that is not a mapping), so a document this cannot read contributes no
+    hostnames rather than a finding of its own — and since 12 has already failed loudly on
+    that file, no hostname goes silently unowned either.
+    """
     hosts: dict[str, set[str]] = {}
     for path in route_files(snap):
-        doc = snap.first_doc(path)
-        spec = doc.get("spec") or {}
-        hosts.setdefault(path.parent.name, set()).update(spec.get("hostnames") or [])
+        spec = snap.first_doc(path).get("spec")
+        if not isinstance(spec, dict):
+            continue  # check 12 names the route document's shape; no hostnames to derive
+        hostnames = spec.get("hostnames")
+        if not isinstance(hostnames, list):
+            continue  # likewise the hostnames list; this map contributes nothing for it
+        hosts.setdefault(path.parent.name, set()).update(h for h in hostnames if isinstance(h, str))
     return hosts
 
 
@@ -832,7 +957,36 @@ def row_schema(snap: Snapshot) -> list[Finding]:
             )
     for schema in SCHEMAS:
         doc = snap.first_doc(snap.abs(schema.where))
-        inputs = (doc.get("spec") or {}).get("inputs") or []
+        # THE RESOURCESET DOCUMENT'S OWN SHAPE IS THIS CHECK'S (1b). `first_doc` guarantees
+        # the top document is a mapping and nothing below it, so `spec` (and the `inputs`
+        # list inside it) is a shape a YAML file can put something else in — and it used to
+        # be an `AttributeError` out of the pre-push gate, one level above the per-row
+        # finding this check already had. Named ONCE here: every other reader of these two
+        # files (`rows`, `pivot_rows`, 6's steps walk, 11's) declines on it, and this is the
+        # finding it declines to repeat.
+        spec = _read_level(
+            out,
+            schema.label,
+            schema.where,
+            "spec",
+            doc.get("spec"),
+            dict,
+            "the row set and the template this schema describes cannot be read, so no row "
+            "of this ResourceSet is weighed here",
+        )
+        if spec is None:
+            continue
+        inputs = _read_level(
+            out,
+            schema.label,
+            schema.where,
+            "spec.inputs",
+            spec.get("inputs"),
+            list,
+            "every registration row is an entry of it, so this ResourceSet's row set is not "
+            "weighed here",
+        )
+        inputs = inputs if inputs is not None else []  # reported above: no row, no silence
         reads = template_reads(doc)
         declared = set(schema.fields)
         rendered_by = f"{schema.where} {schema.template}"
@@ -962,8 +1116,15 @@ def row_schema(snap: Snapshot) -> list[Finding]:
 
 # ------------------------------------------------------- 2. hardlink substrate
 def substrate(snap: Snapshot) -> list[Finding]:
+    """The substrate row set against the apps that mount PVC `media`.
+
+    Both directions are ABSENCE claims about one readable row set, so they are declined
+    entirely while `substrate_rows` cannot read it — the finding that says why is its own.
+    """
     out: list[Finding] = []
-    member = substrate_rows(snap)
+    member = substrate_rows(snap, out)
+    if member is None:
+        return out
     apps = set(snap.apps)
     for name in sorted(member - apps):
         out.append(_find("substrate", f"row {name} points at missing apps/{name}"))
@@ -1063,8 +1224,48 @@ def db_sets(snap: Snapshot) -> list[Finding]:
     # namespaces, deliberately: role name and namespace are allowed to differ
     # (CONTEXT.md Role-Password Mirror documents the override pattern — hapi-hub's
     # namespace holds role `hapi`), so the invariant must not assume they match.
-    cluster_doc = snap.first_doc(snap.abs(f"{CNPG_DIR}/cluster.yaml"))
-    role_list = (cluster_doc.get("spec", {}).get("managed", {}) or {}).get("roles", [])
+    cluster_file = f"{CNPG_DIR}/cluster.yaml"
+    cluster_doc = snap.first_doc(snap.abs(cluster_file))
+    # The Cluster document's own shape is this check's — no other check reads cluster.yaml —
+    # so each level of the chain is read once: an ABSENT one keeps the old answer (a Cluster
+    # declaring no managed role), and one written in another shape is named here with the
+    # three assertions below declined rather than answered from an empty list. "No managed
+    # role" is a claim about a file that was read, and `spec: 7` is not that file.
+    spec = _read_level(
+        out,
+        "db",
+        cluster_file,
+        "spec",
+        cluster_doc.get("spec"),
+        dict,
+        "the managed roles below it — the third leg of the Role-Password Mirror — cannot be "
+        "read, so no role is weighed here",
+    )
+    if spec is None:
+        return out
+    managed = _read_level(
+        out,
+        "db",
+        cluster_file,
+        "spec.managed",
+        spec.get("managed"),
+        dict,
+        "the roles cnpg creates at cluster start cannot be read, so no role is weighed here",
+    )
+    if managed is None:
+        return out
+    role_list = _read_level(
+        out,
+        "db",
+        cluster_file,
+        "spec.managed.roles",
+        managed.get("roles"),
+        list,
+        "the managed role names cannot be read, so neither the pg-* comparison nor the "
+        "duplicate-name and password-Secret assertions below are weighed here",
+    )
+    if role_list is None:
+        return out
     # A malformed role entry must fail the lint, not traceback: this file's contract is
     # exit 2 for unreadable input and exit 1 with a named violation for a broken
     # invariant, never a KeyError. Both shapes below were reachable — a role with no
@@ -1329,7 +1530,11 @@ def app_rules(snap: Snapshot) -> list[Finding]:
     out: list[Finding] = []
     for name in snap.apps:
         route = snap.abs(f"apps/{name}/httproute.yaml")
-        if route in snap.docs and (snap.first_doc(route).get("spec") or {}).get("parentRefs"):
+        # A route DOCUMENT's shape is check 12's (it names a `spec`, a `rules` list and a rule
+        # entry that is not a mapping); this rule reads one key of it, so it declines quietly
+        # on a `spec` it cannot read rather than naming the same shape a second time.
+        route_spec = snap.first_doc(route).get("spec") if route in snap.docs else None
+        if isinstance(route_spec, dict) and route_spec.get("parentRefs"):
             out.append(
                 _find(
                     "edge",
@@ -1342,11 +1547,26 @@ def app_rules(snap: Snapshot) -> list[Finding]:
         for f in helmreleases(snap, name):
             base = f.name
             hr = snap.first_doc(f)
-            chart = hr.get("spec", {}).get("chart")
-            chart_ref = hr.get("spec", {}).get("chartRef")
+            # A HelmRelease's `spec` is THIS check's shape — the chart source it asserts is a
+            # field of it — so it is named here and check 12 declines on it, which is what
+            # keeps one broken file from being reported twice.
+            spec = _read_level(
+                out,
+                "chart",
+                f"apps/{name}/{base}",
+                "spec",
+                hr.get("spec"),
+                dict,
+                "the chart source and the scheduling fields this check asserts cannot be read "
+                "here, so neither is weighed",
+            )
+            if spec is None:
+                continue
+            chart = spec.get("chart")
+            chart_ref = spec.get("chartRef")
             if (
                 chart
-                or not chart_ref
+                or not isinstance(chart_ref, dict)
                 or chart_ref.get("kind") != "OCIRepository"
                 or chart_ref.get("name") != "app-template"
             ):
@@ -1357,9 +1577,36 @@ def app_rules(snap: Snapshot) -> list[Finding]:
                         f"'app-template' (fleet uniformity)",
                     )
                 )
-            dpo = hr.get("spec", {}).get("values", {}).get("defaultPodOptions") or {}
+            # `values` is THIS check's shape, because it is the one read here for EVERY
+            # HelmRelease: check 12 derives the route's backend service name from the same key,
+            # but only inside its per-app route loop, so an app with no `httproute.yaml` never
+            # reaches its read and a wrong-shaped `values` there was nobody's finding. One
+            # owner, and 12 declines. `defaultPodOptions` itself is this check's too
+            # (`[scheduling]`).
+            values = _read_level(
+                out,
+                "scheduling",
+                f"apps/{name}/{base}",
+                "spec.values",
+                spec.get("values"),
+                dict,
+                "the scheduling fields this check asserts cannot be read, so whether one of "
+                "them is hand-rolled is not weighed here",
+            )
+            if values is None:
+                continue
+            dpo = _read_level(
+                out,
+                "scheduling",
+                f"apps/{name}/{base}",
+                "spec.values.defaultPodOptions",
+                values.get("defaultPodOptions"),
+                dict,
+                "the scheduling fields this check asserts cannot be read, so whether one of "
+                "them is hand-rolled is not weighed here",
+            )
             for key in ("nodeSelector", "affinity", "tolerations"):
-                if key in dpo:
+                if isinstance(dpo, dict) and key in dpo:
                     out.append(
                         _find(
                             "scheduling",
@@ -1373,23 +1620,99 @@ def app_rules(snap: Snapshot) -> list[Finding]:
     # offline kustomize render (kustomize build apps/<app> no longer injects parentRefs).
     # Assert its CONTENT here, or a typo in the template (wrong listener, wrong
     # namespace) would reach the cluster with nothing having checked it.
+    #
+    # THE STEPS ABOVE IT ARE NOT THIS CHECK'S SHAPE: `spec` is check 1b's (named once, over
+    # the ResourceSet document) and the `steps` list is check 11's (`spec.steps is missing`,
+    # and the prune annotations every rendered Kustomization must carry), so a `steps` or
+    # `resources` in another shape is declined here — the chain to the PATCHES is this
+    # check's, and that is the one shape the walk below names.
     reg_template = snap.first_doc(snap.abs(REGISTRY))
+    reg_spec = reg_template.get("spec")
+    steps = reg_spec.get("steps") if isinstance(reg_spec, dict) else None
     app_step = next(
         (
             st
-            for st in ((reg_template.get("spec") or {}).get("steps") or [])
+            for st in (steps if isinstance(steps, list) else [])
             if isinstance(st, dict) and st.get("name") == "app"
         ),
         None,
     )
-    edge_patches = [
-        pt
-        for res in ((app_step or {}).get("resources") or [])
-        if isinstance(res, dict) and res.get("kind") == "Kustomization"
-        for pt in (res.get("spec", {}).get("patches") or [])
-        if isinstance(pt, dict) and (pt.get("target") or {}).get("kind") == "HTTPRoute"
-    ]
-    if not edge_patches:
+    resources = app_step.get("resources") if isinstance(app_step, dict) else None
+    # Whether the chain to the patches was readable at all. The "no HTTPRoute patch" sentence
+    # below is a claim that the template STATES no such patch, which is only sayable about a
+    # template this check could follow: over an unreadable `spec`, `steps` or `resources` it
+    # would accuse the file of omitting what nobody could read — the silence the shape rule
+    # forbids, wearing a finding's clothes.
+    chain_readable = app_step is not None and isinstance(resources, list)
+    edge_patches: list[dict] = []
+    for res in resources if isinstance(resources, list) else []:
+        if not (isinstance(res, dict) and res.get("kind") == "Kustomization"):
+            continue  # not a rendered Kustomization: this walk is about the app step's own
+        kspec = _read_level(
+            out,
+            "edge",
+            REGISTRY,
+            "the app step's resources[].spec",
+            res.get("spec"),
+            dict,
+            "the `patches` list lives under it, so whether one of them owns the edge identity "
+            "is not weighed here",
+        )
+        if kspec is None:
+            chain_readable = False
+            continue
+        patches = _read_level(
+            out,
+            "edge",
+            REGISTRY,
+            "the app step's patches",
+            kspec.get("patches"),
+            list,
+            "the patches this template applies cannot be read, so whether one of them owns the "
+            "edge identity is not weighed here",
+        )
+        if patches is None:
+            chain_readable = False
+            continue
+        for pi, pt in enumerate(patches):
+            if not isinstance(pt, dict):
+                # A list of patch OBJECTS: an entry that is not one patches nothing, so it is
+                # named by index — the way `_header_names` names a bad header.
+                out.append(
+                    _find(
+                        "edge",
+                        _unreadable_shape(
+                            REGISTRY,
+                            f"the app step's patches[{pi}]",
+                            pt,
+                            "a mapping",
+                            "a patch entry that is not one applies nothing, so the HTTPRoute "
+                            "patch this check asserts may be missing",
+                        ),
+                    )
+                )
+                chain_readable = False
+                continue
+            target = pt.get("target")
+            if target is not None and not isinstance(target, dict):
+                out.append(
+                    _find(
+                        "edge",
+                        _unreadable_shape(
+                            REGISTRY,
+                            "the app step's patches[].target",
+                            target,
+                            "a mapping",
+                            "a patch target that is not one names no kind, so whether this is "
+                            "the HTTPRoute patch that owns the edge identity is not weighed here",
+                        ),
+                    )
+                )
+                chain_readable = False
+                continue
+            if isinstance(target, dict) and target.get("kind") == "HTTPRoute":
+                edge_patches.append(pt)
+    if not edge_patches and chain_readable:
         out.append(
             _find(
                 "edge",
@@ -1416,7 +1739,37 @@ def app_rules(snap: Snapshot) -> list[Finding]:
                 )
             )
             continue
-        pr = ((doc or {}).get("spec") or {}).get("parentRefs")
+        # A patch BODY is a document decoded from a string, so its top level is a shape too:
+        # `spec: 7` inside it reached `.get` on an int, and a body that decodes to a number or
+        # a list reached it one level up.
+        if not isinstance(doc, dict):
+            out.append(
+                _find(
+                    "edge",
+                    _unreadable_shape(
+                        REGISTRY,
+                        "the HTTPRoute patch body",
+                        doc,
+                        "a mapping",
+                        "the parentRefs it states are the single source of the edge identity, so "
+                        "they are not weighed here",
+                    ),
+                )
+            )
+            continue
+        pr = _read_level(
+            out,
+            "edge",
+            REGISTRY,
+            "the HTTPRoute patch body's spec",
+            doc.get("spec"),
+            dict,
+            "the parentRefs it states are the single source of the edge identity, so they are "
+            "not weighed here",
+        )
+        if pr is None:
+            continue
+        pr = pr.get("parentRefs")
         want = [{"name": "edge", "namespace": "networking", "sectionName": "websecure"}]
         if pr != want:
             out.append(
@@ -1654,6 +2007,9 @@ def gate_bypass(snap: Snapshot) -> list[Finding]:
     for host in sorted(candidates):
         owner = owner_of.get(host)
         row = registered.get(owner) if owner else None
+        # Safe without a guard: `registered` is `all_rows()`, which is built out of `rows()`
+        # and `pivot_rows()` — both yield mappings only (a row that is not one is check 1b's
+        # finding), and `row` is that mapping or `None`.
         declared = (row or {}).get("edge")
         klass = gateclass.row(declared)
         verdict = model.bypass(host)
@@ -1889,15 +2245,76 @@ def _authelia_stray(host: str, owner: str | None, row: dict | None) -> str:
 # say why. Nothing carries the filter today (no match in `apps/`, `infrastructure/`,
 # `clusters/`), so the sweep has nothing to keep green except the decision.
 def retired_route_filters(snap: Snapshot) -> list[Finding]:
-    """A route still mounting `authelia-forward-auth` names a Middleware nobody serves."""
+    """A route still mounting `authelia-forward-auth` names a Middleware nobody serves.
+
+    The route DOCUMENT's shape is check 12's; what this check reads and nothing else walks is
+    the filters list inside a rule — so a `filters` that is not a list, or a filter entry or
+    its `extensionRef` in another shape, is named here and the route-level shapes are
+    declined (12 names them once).
+    """
     out: list[Finding] = []
     legacy_filter: set[str] = set()
     for path in route_files(snap):
-        spec = snap.first_doc(path).get("spec") or {}
-        for rule in spec.get("rules") or []:
-            for flt in rule.get("filters") or []:
-                if (flt.get("extensionRef") or {}).get("name") == "authelia-forward-auth":
-                    legacy_filter.add(snap.rel(path))
+        rel = snap.rel(path)
+        spec = snap.first_doc(path).get("spec")
+        if not isinstance(spec, dict):
+            continue  # check 12's `[route]` finding; there is no rules list to read here
+        rules = spec.get("rules")
+        for ri, rule in enumerate(rules if isinstance(rules, list) else []):
+            if not isinstance(rule, dict):
+                continue  # likewise check 12's, and a rule that is not one filters nothing
+            filters = rule.get("filters")
+            if filters is None:
+                continue
+            if not isinstance(filters, list):
+                out.append(
+                    _find(
+                        "retired",
+                        _unreadable_shape(
+                            rel,
+                            f"spec.rules[{ri}].filters",
+                            filters,
+                            "a list",
+                            "the filters this route mounts cannot be read, so whether one of "
+                            "them is the retired authelia-forward-auth is not weighed here",
+                        ),
+                    )
+                )
+                continue
+            for fi, flt in enumerate(filters):
+                if not isinstance(flt, dict):
+                    out.append(
+                        _find(
+                            "retired",
+                            _unreadable_shape(
+                                rel,
+                                f"spec.rules[{ri}].filters[{fi}]",
+                                flt,
+                                "a mapping",
+                                "a filter that is not a mapping names no Middleware, so whether "
+                                "it is the retired one is not weighed here",
+                            ),
+                        )
+                    )
+                    continue
+                ext = flt.get("extensionRef")
+                if ext is not None and not isinstance(ext, dict):
+                    out.append(
+                        _find(
+                            "retired",
+                            _unreadable_shape(
+                                rel,
+                                f"spec.rules[{ri}].filters[{fi}].extensionRef",
+                                ext,
+                                "a mapping",
+                                "the Middleware this filter names cannot be read, so whether it "
+                                "is the retired one is not weighed here",
+                            ),
+                        )
+                    )
+                    continue
+                if isinstance(ext, dict) and ext.get("name") == "authelia-forward-auth":
+                    legacy_filter.add(rel)
 
     # The per-route distribution is retired (2026-10-29): a leftover filter names a
     # Middleware that no longer exists in any namespace, which Traefik answers with 500.
@@ -1911,15 +2328,10 @@ def retired_route_filters(snap: Snapshot) -> list[Finding]:
 # assertions follow the object. It is its own check because it judges a FILE, not a
 # row — the one subject of the five that reads no row.
 #
-# THE SHAPES ARE JUDGED, NEVER CRASHED ON — the class #414 closed for check 4c, this
-# check's turn. `first_doc` guarantees the TOP document is a mapping and nothing below it,
-# so every read here was an unguarded chain (`metadata.namespace`, `spec` → `extAuth` →
-# `http` → `backendRefs`, and the two header lists) and a YAML file can put anything at any
-# level of one. Each level is read ONCE: an ABSENT level folds to what the level below
-# expects (`spec` → `{}`, `targetRefs` → `[]`), and a level that is THERE in another shape
-# is ONE `_unreadable_shape` finding naming the file, the field and what it met, with the
-# assertions that depend on it DECLINED rather than answered from an empty default. One
-# cause, one finding: the shape sentence replaces the sentence it made unanswerable.
+# WHAT EACH LEVEL OWES (#414's rule, stated once in `_read_level`): the chain this file is
+# read through — `metadata.namespace`, `spec` → `extAuth` → `http` → `backendRefs` and the
+# two header lists — is the gate, so each level is named where it is read and the assertions
+# below an unreadable one are declined.
 def gate_policy(snap: Snapshot) -> list[Finding]:
     """The gate itself: Gateway-scoped, fail-closed, and the headers it needs."""
     # This replaced a string match: the Traefik gate WAS one `--entryPoints.websecure
@@ -1960,11 +2372,9 @@ def gate_policy(snap: Snapshot) -> list[Finding]:
 def _gate_policy_identity(sp_file: str, sp: dict) -> list[Finding]:
     """`kind` and `metadata.namespace` — what makes this file the gate 4b asserts.
 
-    `metadata: 7` was an `AttributeError` out of the pre-push gate. An ABSENT `metadata`
-    still reads as "no namespace" and keeps the old sentence (absent is a fact about the
-    file); a `metadata` in another shape is named once, and the identity sentence it would
-    have answered is declined instead of guessed — that ONE sentence carries the namespace
-    this shape made unreadable.
+    `metadata: 7` was an `AttributeError` out of the pre-push gate, so the mapping is read
+    once (`_read_level`'s rule) and the identity sentence — which carries the namespace that
+    shape made unreadable — is declined rather than guessed.
     """
     metadata = sp.get("metadata")
     if metadata is not None and not isinstance(metadata, dict):
@@ -1981,7 +2391,9 @@ def _gate_policy_identity(sp_file: str, sp: dict) -> list[Finding]:
                 ),
             )
         ]
-    if sp.get("kind") != "SecurityPolicy" or (metadata or {}).get("namespace") != "networking":
+    # The guard above already answered the shape: `metadata` here is None or a mapping.
+    namespace = metadata.get("namespace") if isinstance(metadata, dict) else None
+    if sp.get("kind") != "SecurityPolicy" or namespace != "networking":
         return [_find("gate", f"{sp_file} must declare a SecurityPolicy in `networking`")]
     return []
 
@@ -2342,12 +2754,9 @@ def ext_auth_source(snap: Snapshot) -> list[Finding]:
 def _client_traffic_policy_identity(ctp_file: str, ctp: dict) -> list[Finding]:
     """`kind` and `metadata.namespace` — what makes this file the policy 4c weighs.
 
-    `metadata: 7` was the last read of this class (#414): `first_doc` guarantees the TOP
-    document is a mapping and nothing below it, so `(ctp.get("metadata") or {}).get(
-    "namespace")` raised `AttributeError` out of the pre-push gate. An ABSENT `metadata`
-    still reads as "no namespace" and keeps the old sentence — absent is a fact about the
-    file — while a `metadata` that is there in another shape is named, once, and the
-    namespace assertion it would have answered is declined instead of guessed.
+    `metadata: 7` was the last read of this class (#414): `(ctp.get("metadata") or
+    {}).get("namespace")` raised `AttributeError` out of the pre-push gate, so the mapping is
+    read once and the namespace assertion is declined rather than guessed.
     """
     metadata = ctp.get("metadata")
     if metadata is not None and not isinstance(metadata, dict):
@@ -2365,7 +2774,9 @@ def _client_traffic_policy_identity(ctp_file: str, ctp: dict) -> list[Finding]:
                 ),
             )
         ]
-    if ctp.get("kind") != "ClientTrafficPolicy" or (metadata or {}).get("namespace") != "networking":
+    # The guard above already answered the shape: `metadata` here is None or a mapping.
+    namespace = metadata.get("namespace") if isinstance(metadata, dict) else None
+    if ctp.get("kind") != "ClientTrafficPolicy" or namespace != "networking":
         return [_find("edge", f"{ctp_file} must declare a ClientTrafficPolicy in `networking`")]
     return []
 
@@ -2545,23 +2956,95 @@ GENERATOR_KEYS = ("configMapGenerator", "secretGenerator")  # list[{files:[...]}
 HAND_APPLIED_RE = re.compile(r"^\s*#\s*hand-applied\b", re.M | re.IGNORECASE)
 
 
-def referenced_files(kdoc) -> set[str]:
+def referenced_files(kdoc, out: list[Finding], where: str) -> set[str] | None:
     """Paths the kustomization references, normalised relative to its own root.
 
-    A reference names a PATH, so it vouches for that path and nothing else.
+    A reference names a PATH, so it vouches for that path and nothing else. Every level it
+    walks is a shape a YAML file can put something else in — `resources: 7` raised
+    `TypeError: 'int' object is not iterable` out of the pre-push gate, one layer under the
+    class #416 closed — so each is read with `_read_level` and each non-string entry / non-
+    mapping generator is named here. The label and the file are the caller's (`[root]`,
+    the kustomization): one subject, one sentence.
+
+    None means the reference list cannot be read, and the caller DECLINES the whole boundary
+    rule for that root: over an unreadable list it would accuse every manifest the root
+    contains of never applying.
     """
     if not isinstance(kdoc, dict):
-        return set()
-    raw = []
+        return set()  # the caller reports a kustomization that is not a mapping
+    raw: list[str] = []
     for key in REFERENCE_KEYS:
-        for entry in kdoc.get(key) or []:
-            if isinstance(entry, str):
-                raw.append(entry)
-    for key in GENERATOR_KEYS:
-        for gen in kdoc.get(key) or []:
-            if not isinstance(gen, dict):
+        entries = _read_level(
+            out,
+            "root",
+            where,
+            key,
+            kdoc.get(key),
+            list,
+            "the files this root lists cannot be read, so whether a manifest here ever "
+            "applies is not weighed",
+        )
+        if entries is None:
+            return None
+        for i, entry in enumerate(entries):
+            if not isinstance(entry, str):
+                out.append(
+                    _find(
+                        "root",
+                        _unreadable_shape(
+                            where,
+                            f"{key}[{i}]",
+                            entry,
+                            "a file path",
+                            "an entry that names no file vouches for nothing, so whether the "
+                            "manifest it meant ever applies is not weighed",
+                        ),
+                    )
+                )
                 continue
-            for f in gen.get("files") or []:
+            raw.append(entry)
+    for key in GENERATOR_KEYS:
+        generators = _read_level(
+            out,
+            "root",
+            where,
+            key,
+            kdoc.get(key),
+            list,
+            "the files this root's generators read cannot be read, so whether a manifest here "
+            "ever applies is not weighed",
+        )
+        if generators is None:
+            return None
+        for gi, gen in enumerate(generators):
+            if not isinstance(gen, dict):
+                out.append(
+                    _find(
+                        "root",
+                        _unreadable_shape(
+                            where,
+                            f"{key}[{gi}]",
+                            gen,
+                            "a mapping",
+                            "a generator that is not a mapping names no `files` list, so the "
+                            "files it would read are not weighed",
+                        ),
+                    )
+                )
+                return None
+            files = _read_level(
+                out,
+                "root",
+                where,
+                f"{key}[{gi}].files",
+                gen.get("files"),
+                list,
+                "the files this generator reads cannot be read, so whether they apply is not "
+                "weighed",
+            )
+            if files is None:
+                return None
+            for f in files:
                 # Kustomize's `files` entry is `[key=]source`: the RIGHT side is the
                 # file, the left is the ConfigMap/Secret key it is stored under.
                 # Verified against kustomize itself — `mykey=realfile.txt` stores
@@ -2572,7 +3055,24 @@ def referenced_files(kdoc) -> set[str]:
                 # (a key rarely matches a file) and false-negatives (a key that
                 # happens to equal some filename vouches for it).
                 # split("=", 1) — a filename may itself contain "=".
-                entry = str(f)
+                if not isinstance(f, str):
+                    # Stringified below until #416, so a number became a path nobody could
+                    # match and the file it meant was accused of never applying.
+                    out.append(
+                        _find(
+                            "root",
+                            _unreadable_shape(
+                                where,
+                                f"{key}[{gi}].files",
+                                f,
+                                "a file path",
+                                "an entry that is not a path vouches for no file, so whether the "
+                                "file it meant ever applies is not weighed",
+                            ),
+                        )
+                    )
+                    return None
+                entry = f
                 raw.append(entry.split("=", 1)[1] if "=" in entry else entry)
     # `./name` and `name` are the same reference; normpath settles both plus any
     # redundant separators, so the comparison below is a plain path equality.
@@ -2601,7 +3101,11 @@ def build_roots(snap: Snapshot) -> list[Finding]:
         # (same exclusion validate.sh makes).
         if kdoc.get("kind") == "Component":
             continue
-        refs = referenced_files(kdoc)
+        refs = referenced_files(kdoc, out, snap.rel(kf))
+        if refs is None:
+            # The reference list is unreadable and was named above: over it this rule would
+            # accuse every manifest in the root of never applying.
+            continue
         for path in sorted(p for p in snap.text if p.is_relative_to(root)):
             if path == kf or path.suffix not in (".yaml", ".yml"):
                 continue
@@ -2865,8 +3369,26 @@ def namespaces(snap: Snapshot) -> list[Finding]:
     # asserted HERE, via the template's unconditional marker lines — which is why
     # those literals are load-bearing, not cosmetic.
     reg = snap.first_doc(snap.abs(REGISTRY))
-    steps = (reg.get("spec") or {}).get("steps")
-    if not isinstance(steps, list) or not steps:
+    # The ResourceSet document's `spec` is check 1b's shape (it names it once, for both
+    # ResourceSets), and the steps this check asserts live inside it: an unreadable `spec`
+    # is DECLINED here rather than reported as a missing steps list, because "spec.steps is
+    # missing" would be a sentence about a file whose `spec` nobody read.
+    reg_spec = reg.get("spec")
+    spec_readable = reg_spec is None or isinstance(reg_spec, dict)
+    # `steps` itself is THIS check's (6 reads the same list for the edge patch and declines
+    # on it): an ABSENT one keeps the old sentence below, and one written in another shape is
+    # named — `steps: 7` iterated a number in both readers before #416.
+    steps = _read_level(
+        out,
+        "namespace",
+        REGISTRY,
+        "spec.steps",
+        reg_spec.get("steps") if isinstance(reg_spec, dict) else None,
+        list,
+        "the steps that render the app namespaces — and the prune markers they carry — cannot "
+        "be read, so neither they nor the markers are weighed here",
+    )
+    if spec_readable and steps is not None and not steps:
         out.append(
             _find(
                 "namespace",
@@ -2875,7 +3397,7 @@ def namespaces(snap: Snapshot) -> list[Finding]:
                 "before the app's own Kustomization builds into it",
             )
         )
-    else:
+    elif spec_readable and steps is not None:
         step_names = [s.get("name") for s in steps if isinstance(s, dict)]
         for required in ("namespace", "app"):
             if required not in step_names:
@@ -2924,12 +3446,44 @@ def namespaces(snap: Snapshot) -> list[Finding]:
         # to prevent; without the kustomize key, root-sync-era prune is rearmed.
         app_step = next((s for s in steps if isinstance(s, dict) and s.get("name") == "app"), None)
         if app_step is not None:
+            # A `resources` list in another shape is a namespace this check cannot see the
+            # prune annotations of, and the sentence below already says what that costs: a
+            # reshaped list "would silently stop asserting the prune annotations". Check 6
+            # reads the same list for the HTTPRoute patch and declines on it likewise.
+            app_resources = app_step.get("resources")
             found_ks = False
-            for res in app_step.get("resources") or []:
+            for res in app_resources if isinstance(app_resources, list) else []:
                 if not (isinstance(res, dict) and res.get("kind") == "Kustomization"):
-                    continue
+                    continue  # not a rendered Kustomization: no prune annotations to read
                 found_ks = True
-                ann = ((res.get("metadata") or {}).get("annotations")) or {}
+                # The rendered Kustomization's `metadata` and its annotations are shapes too,
+                # and they are THIS check's (the prune annotations are the subject):
+                # `metadata: 7` was an `AttributeError`, and an annotations map nobody can read
+                # declines the two assertions below rather than reporting a marker per key.
+                metadata = _read_level(
+                    out,
+                    "namespace",
+                    f"{REGISTRY} app step",
+                    "resources[].metadata",
+                    res.get("metadata"),
+                    dict,
+                    "the annotations that decide whether removing a row prunes this app "
+                    "cannot be read, so neither marker is weighed here",
+                )
+                if metadata is None:
+                    continue
+                ann = _read_level(
+                    out,
+                    "namespace",
+                    f"{REGISTRY} app step",
+                    "resources[].metadata.annotations",
+                    metadata.get("annotations"),
+                    dict,
+                    "the annotations that decide whether removing a row prunes this app "
+                    "cannot be read, so neither marker is weighed here",
+                )
+                if ann is None:
+                    continue
                 for key in (PRUNE_DISABLED_KEY, OPERATOR_PRUNE_KEY):
                     if ann.get(key) != PRUNE_DISABLED_VALUE:
                         out.append(
@@ -3054,6 +3608,104 @@ def namespaces(snap: Snapshot) -> list[Finding]:
 #    it prevents is a false accusation.
 def routes(snap: Snapshot) -> list[Finding]:
     out: list[Finding] = []
+    # THE ROUTE DOCUMENT'S SHAPE IS THIS CHECK'S (#416), and it is taken over EVERY route
+    # file, not only the app ones: `first_doc` guarantees the top document is a mapping and
+    # nothing below it, while `spec`, `hostnames`, `rules` and each rule are shapes a YAML
+    # file can put something else in. Three other readers walk the same documents — 6's
+    # parentRefs rule, the retired-filter check, and `route_hosts`, whose map 4b, 4c and 18
+    # all derive from — so the shape is named ONCE here and those readers decline on it.
+    # A rule entry that is not a mapping is named by INDEX (`spec.rules[2]`), the way
+    # `_header_names` names a bad header: "rule 2 is a number" and "no rule carries a
+    # backendRef" are different facts, and only the first one is unreadable.
+    readable_rules: dict[pathlib.Path, list[dict]] = {}
+    for path in route_files(snap):
+        rel = snap.rel(path)
+        spec = _read_level(
+            out,
+            "route",
+            rel,
+            "spec",
+            snap.first_doc(path).get("spec"),
+            dict,
+            "the hostnames this route serves and the backendRefs it sends cannot be read "
+            "here, so neither is weighed",
+        )
+        if spec is None:
+            continue
+        hostnames = _read_level(
+            out,
+            "route",
+            rel,
+            "spec.hostnames",
+            spec.get("hostnames"),
+            list,
+            "the names this route serves cannot be read, so which rows and gate classes "
+            "they are judged against is not weighed here",
+        )
+        for i, host in enumerate(hostnames if isinstance(hostnames, list) else []):
+            if not isinstance(host, str):
+                out.append(
+                    _find(
+                        "route",
+                        _unreadable_shape(
+                            rel,
+                            f"spec.hostnames[{i}]",
+                            host,
+                            "a hostname",
+                            "a hostname is a string, and the name this entry claims to serve "
+                            "cannot be read — so which row's Gate Class it is judged against is "
+                            "not weighed here",
+                        ),
+                    )
+                )
+        rules = _read_level(
+            out,
+            "route",
+            rel,
+            "spec.rules",
+            spec.get("rules"),
+            list,
+            "the backendRefs this route sends cannot be read, so which service it reaches is "
+            "not weighed here",
+        )
+        if rules is None:
+            continue
+        kept: list[dict] = []
+        for i, rule in enumerate(rules):
+            if not isinstance(rule, dict):
+                out.append(
+                    _find(
+                        "route",
+                        _unreadable_shape(
+                            rel,
+                            f"spec.rules[{i}]",
+                            rule,
+                            "a mapping",
+                            "a rule that is not a mapping carries no backendRefs, so which "
+                            "service this route reaches is not weighed here",
+                        ),
+                    )
+                )
+                continue
+            refs = rule.get("backendRefs")
+            if refs is not None and not isinstance(refs, list):
+                out.append(
+                    _find(
+                        "route",
+                        _unreadable_shape(
+                            rel,
+                            f"spec.rules[{i}].backendRefs",
+                            refs,
+                            "a list",
+                            "the services this rule reaches cannot be read, so whether they "
+                            "exist is not weighed here",
+                        ),
+                    )
+                )
+                continue
+            kept.append(rule)
+        readable_rules[path] = kept
+
     for name in sorted(snap.apps):
         route_file = snap.abs(f"apps/{name}/httproute.yaml")
         if not snap.exists(route_file):
@@ -3075,7 +3727,13 @@ def routes(snap: Snapshot) -> list[Finding]:
         declared: dict[str, set[int]] = {}
         for hr_file in hr_files:
             hr = snap.first_doc(hr_file)
-            hr_spec = hr.get("spec", {}) if isinstance(hr, dict) else {}
+            # A HelmRelease's `spec` is check 6's shape (the chart source is the field it
+            # asserts), and so is `values`: 6 reads it for EVERY HelmRelease, while this loop
+            # only reaches the ones with a route. So both are 6's findings and this check
+            # declines them here — the shape arrives once, where every file is weighed.
+            hr_spec = hr.get("spec") if isinstance(hr, dict) else {}
+            if not isinstance(hr_spec, dict):
+                continue  # check 6 owns a HelmRelease `spec` that is not a mapping
             release = hr_spec.get("releaseName")
             # The derivation depends on releaseName existing at all; without it the
             # service name is whatever the chart defaults to, which is not `name`.
@@ -3088,9 +3746,37 @@ def routes(snap: Snapshot) -> list[Finding]:
                     )
                 )
                 continue
-            services = ((hr_spec.get("values") or {}).get("service") or {})
-            global_vals = (hr_spec.get("values") or {}).get("global") or {}
-            if isinstance(global_vals, dict) and global_vals.get("alwaysAppendIdentifierToResourceName"):
+            values = hr_spec.get("values")
+            if not isinstance(values, dict):
+                continue  # check 6 owns a `values` that is not a mapping (absent reads as none)
+            # `values.service` is THIS check's: no other reader looks inside `values`, and a
+            # `service` in another shape is a value the file WROTE — so "no enabled
+            # values.service" is the one thing that cannot be said about it.
+            services = _read_level(
+                out,
+                "route",
+                f"apps/{name}/{hr_file.name}",
+                "spec.values.service",
+                values.get("service"),
+                dict,
+                "the services the chart renders — and so the name this route must send to — "
+                "cannot be read here, so its backend is not weighed",
+            )
+            if services is None:
+                continue
+            global_vals = _read_level(
+                out,
+                "route",
+                f"apps/{name}/{hr_file.name}",
+                "spec.values.global",
+                values.get("global"),
+                dict,
+                "the chart's name-affecting `global` flags cannot be read here, so whether this "
+                "check's `<releaseName>` rule still holds is not weighed",
+            )
+            if global_vals is None:
+                continue
+            if global_vals.get("alwaysAppendIdentifierToResourceName"):
                 out.append(
                     _find(
                         "route",
@@ -3102,9 +3788,7 @@ def routes(snap: Snapshot) -> list[Finding]:
                 )
                 continue
             active = {
-                k: v
-                for k, v in (services.items() if isinstance(services, dict) else [])
-                if isinstance(v, dict) and v.get("enabled", True) is not False
+                k: v for k, v in services.items() if isinstance(v, dict) and v.get("enabled", True) is not False
             }
             if not active:
                 out.append(
@@ -3143,9 +3827,11 @@ def routes(snap: Snapshot) -> list[Finding]:
                 declared[svc_name] = ports
         if not declared:
             continue
-        for rule in ((route.get("spec") or {}).get("rules") or []):
+        for rule in readable_rules.get(route_file, []):
             for ref in rule.get("backendRefs") or []:
                 if not isinstance(ref, dict):
+                    # not a mapping: it names no service, so there is no name to compare with
+                    # the release's (the LIST's own shape was read above).
                     continue
                 ref_name, ref_port = ref.get("name"), ref.get("port")
                 if ref_name not in declared:
@@ -3230,7 +3916,22 @@ COMMENT_OWNER_RE = re.compile(r"^(\S+ VIP)\s+(\S+)\b")
 def pool_bounds(snap: Snapshot) -> tuple[list[tuple[int, int]], list[Finding]]:
     out: list[Finding] = []
     pool_doc = snap.first_doc(snap.abs(POOL))
-    block_list = pool_doc.get("spec", {}).get("blocks")
+    # The pool document's shape is check 13's (it is the only reader of ippool.yaml's own
+    # fields): `spec: 7` reached `.get` on an int, and a `blocks` list in another shape keeps
+    # the old sentence below, which already says what an absent one costs.
+    spec = _read_level(
+        out,
+        "vip",
+        POOL,
+        "spec",
+        pool_doc.get("spec"),
+        dict,
+        "the pool's own address blocks cannot be read, so nothing on this file is bounded or "
+        "weighed here",
+    )
+    if spec is None:
+        return [], out
+    block_list = spec.get("blocks")
     if not isinstance(block_list, list) or not block_list:
         out.append(_find("vip", f"{POOL}: spec.blocks is missing or empty — cannot bound the pool"))
     bounds: list[tuple[int, int]] = []
@@ -3267,7 +3968,37 @@ def vip_ownership(snap: Snapshot) -> list[Finding]:
 
     pool_doc = snap.first_doc(snap.abs(POOL))
     pool_rows: list[dict] = []
-    annot = (pool_doc.get("metadata") or {}).get("annotations") or {}
+    # Addresses whose `consumers` list is unreadable: the row is not a complete statement of
+    # ownership, so no file is accused of using that address without belonging to it.
+    unreadable_consumers: set[str] = set()
+    # The ownership table is an ANNOTATION, so the two levels above it are shapes a YAML file
+    # can put something else in and this check's to name: `metadata: 7` reached `.get` on an
+    # int, and a `metadata` or `annotations` nobody can read leaves no table — which is not
+    # the same fact as a file that declares none, so each is named before this check declines.
+    metadata = _read_level(
+        out,
+        "vip",
+        POOL,
+        "metadata",
+        pool_doc.get("metadata"),
+        dict,
+        "the annotations that carry the ownership table cannot be read, so no address is "
+        "weighed against it here",
+    )
+    if metadata is None:
+        return out
+    annot = _read_level(
+        out,
+        "vip",
+        POOL,
+        "metadata.annotations",
+        metadata.get("annotations"),
+        dict,
+        "the annotations that carry the ownership table cannot be read, so no address is "
+        "weighed against it here",
+    )
+    if annot is None:
+        return out
     raw_table = annot.get(VIP_TABLE_ANNOTATION)
     if not isinstance(raw_table, str):
         out.append(
@@ -3290,6 +4021,26 @@ def vip_ownership(snap: Snapshot) -> list[Finding]:
         if not isinstance(row, dict) or not isinstance(row.get("address"), str):
             out.append(_find("vip", f"{POOL}: table row is not a mapping with an `address`: {row!r}"))
             continue
+        # `consumers` is the row's second half of ownership, and it is read ONCE below as a
+        # list of paths. A row that writes it as anything else used to be filtered out in
+        # silence, which then accused a consumer file of using an address that is not its own
+        # — so the shape is named here and that address's ownership comparison is declined.
+        consumers = row.get("consumers")
+        if consumers is not None and not isinstance(consumers, list):
+            out.append(
+                _find(
+                    "vip",
+                    _unreadable_shape(
+                        POOL,
+                        f"row {row['address']}: consumers",
+                        consumers,
+                        "a list",
+                        "the files that may use this address cannot be read, so which of them "
+                        "owns it is not weighed here",
+                    ),
+                )
+            )
+            unreadable_consumers.add(row["address"])
         pool_rows.append(row)
     declared = {r["address"]: r for r in pool_rows}
     if len(declared) != len(pool_rows):
@@ -3376,7 +4127,11 @@ def vip_ownership(snap: Snapshot) -> list[Finding]:
         # lancache at syncthing's .66 passed).
         allowed_by_addr = {}
         for r in pool_rows:
-            files = {r.get("pinned_in")} | set(r.get("consumers") or [])
+            # `consumers` is a list of paths in the table's own row schema; a row that writes it
+            # as anything else names no consumer, which is a table this check cannot read — so
+            # it is skipped rather than iterated (a STRING would arrive one letter per entry).
+            consumers = r.get("consumers")
+            files = {r.get("pinned_in")} | set(consumers if isinstance(consumers, list) else [])
             allowed_by_addr[r["address"]] = {f for f in files if f}
         for lineno, line in enumerate(snap.read_text(path).splitlines(), 1):
             # Markdown is prose by construction: there is no "data" in a .md file
@@ -3387,6 +4142,8 @@ def vip_ownership(snap: Snapshot) -> list[Finding]:
             code = line.split("#", 1)[0]
             found = {a for a in re.findall(r"\b192\.168\.9\.\d{1,3}\b", line) if in_pool(a)}
             for addr in sorted(found):
+                # Safe: `declared` is built from `pool_rows`, and every entry of it is a mapping
+                # with a string `address` (the loop above reports the rows that are not).
                 owner = (declared.get(addr) or {}).get("owner")
                 in_comment = is_markdown or not re.search(r"\b192\.168\.9\.\d{1,3}\b", code)
                 if addr not in declared:
@@ -3410,6 +4167,8 @@ def vip_ownership(snap: Snapshot) -> list[Finding]:
                     # entry for every prose mention would flag the documentation
                     # instead of the drift. Prose is still held to "must be a
                     # declared address", above.
+                    if addr in unreadable_consumers:
+                        continue  # named at the table: an unread list cannot own a file
                     out.append(
                         _find(
                             "vip",
@@ -3501,7 +4260,7 @@ def storage_classes(snap: Snapshot) -> list[Finding]:
     for path in snap.manifest_files():
         for doc in snap.docs.get(path, []):
             if not isinstance(doc, dict):
-                continue
+                continue  # the reader's shape finding (lintrepo.shape_report), not this check's
             if doc.get("kind") not in ("StorageClass", "VolumeSnapshotClass"):
                 continue
             # `metadata` may be a scalar in a malformed file; guard rather than
@@ -3536,7 +4295,7 @@ def storage_classes(snap: Snapshot) -> list[Finding]:
         # Skip the class definitions themselves; they do not reference one.
         for doc in snap.docs.get(path, []):
             if not isinstance(doc, dict) or doc.get("kind") in ("StorageClass", "VolumeSnapshotClass"):
-                continue
+                continue  # the reader's shape finding, and the class definitions themselves
             # A ConfigMap's `data` holds user content, so its keys are not fields.
             refs = list(storage_refs(doc, in_configmap_data=(doc.get("kind") == "ConfigMap")))
             for where, value, kind in refs:
@@ -3583,6 +4342,7 @@ def storage_classes(snap: Snapshot) -> list[Finding]:
                     if not isinstance(payload, str) or not any(
                         k in payload for k in STORAGE_CLASS_KEYS + SNAPSHOT_CLASS_KEYS
                     ):
+                        # not a string, or naming no class: no embedded document to read here
                         continue
                     try:
                         embedded = yaml.safe_load(payload)
@@ -3747,12 +4507,13 @@ def superpowers(snap: Snapshot) -> list[Finding]:
 # skipped node, and an unreadable table disables the comparison rather than
 # comparing against a phantom empty set.
 #
-# TWO HALVES, as check 18 has: `_egress_table` reads both declarations and reports
-# what each says about its OWN shape (a policy with no selectors, two policies on one
-# address, an unreadable node table), and `_egress_compare` compares them — only when
-# both were read. Assembling them is all `egress()` does. The split is #398's, and it
-# exists because the read and the cross-check fail differently: "can I judge this at
-# all" and "is it right".
+# TWO HALVES, as check 18 has, and since #417 they are `egressmodel.read`'s: it reads both
+# declarations and reports what each says about its OWN shape (a policy whose document is
+# not the shape it reads, a policy with no selectors, two policies on one address, an
+# unreadable node table), and it compares them — only when both were read
+# (`EgressModel.comparable`). All `egress()` does is hand it the parsed files and phrase
+# each `Problem`. The split is #398's, and it exists because the read and the cross-check
+# fail differently: "can I judge this at all" and "is it right".
 #
 # BOUNDED BY THE DECLARATION (#399). The pool the addresses must live in is
 # `var.egress_pool` in the same file as the table — read here the way `cluster_name` is,
@@ -3950,6 +4711,19 @@ def _egress_message(p: egressmodel.Problem) -> str:
             f"{EGRESS_POLICY_DIR}/ holds no *.yaml or *.yml — the per-node direct-egress "
             f"policies are gone (ADR-0032 D1)"
         )
+    if r is egressmodel.Reason.POLICY_NAME_SHAPE_UNMODELLED:
+        field, met_type, want = p.met
+        return (
+            f"{p.where}: `{field}` is {met_type}, not {want} — the name this policy is "
+            f"reported under cannot be read, so it is quoted by document number here"
+        )
+    if r is egressmodel.Reason.POLICY_SHAPE_UNMODELLED:
+        field, met_type, want = p.met
+        return (
+            f"{p.where}: `{field}` is {met_type}, not {want} — the fields inside it cannot be "
+            f"read, so which node this policy gates and which address it egresses through are "
+            f"not weighed here"
+        )
     if r is egressmodel.Reason.POLICY_NO_SELECTORS:
         return f"{p.where}: policy {p.met[0]}: spec.selectors is empty — it gates nothing"
     if r is egressmodel.Reason.POLICY_SELECTOR_MISSING_HOST:
@@ -4026,7 +4800,14 @@ def _egress_message(p: egressmodel.Problem) -> str:
 
 
 def egress(snap: Snapshot) -> list[Finding]:
-    """Check 17: adapt Snapshot to `egressmodel` and phrase every Problem."""
+    """Check 17: adapt Snapshot to `egressmodel` and phrase every Problem.
+
+    A policy DOCUMENT's own shape is the model's `POLICY_SHAPE_UNMODELLED` (this check is the
+    only reader of `infrastructure/egress-gateway/`), and it is the one shape that also says
+    what the comparison may not do: `model.policies_readable` follows the document, never a
+    policy's NAME, so an unreadable `metadata` costs the name it would have been reported
+    under and leaves every sibling's duplicate-host and duplicate-address finding weighed.
+    """
     policy_files = [(snap.rel(pf), snap.docs.get(pf, [])) for pf in snap.files_under(EGRESS_POLICY_DIR)]
     model = egressmodel.read(
         snap.read_text(snap.abs(TF_VARIABLES)),
@@ -4377,6 +5158,8 @@ def _cf_compare(snap: Snapshot, model: cfmodel.CfModel) -> list[Finding]:
         """
         owner = owner_of.get(host)
         row = registered.get(owner) if owner else None
+        # Safe: `registered` is `all_rows()`, whose values are mappings by construction (a
+        # row that is not one is check 1b's finding), so `row` is a mapping or `None`.
         return gateclass.row((row or {}).get("edge"))
 
     # An ABSENT class is still this check's, in one narrow case: a PIVOT row that owns a

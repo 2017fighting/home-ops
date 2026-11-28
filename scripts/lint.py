@@ -80,7 +80,10 @@ def run(root: pathlib.Path) -> tuple[str, int]:
     findings[:0] = snap.shape_report()
     counts = {
         "apps": len(snap.apps),
-        "substrate": len(checks.substrate_rows(snap)),
+        # The OK line's substrate count has no findings channel of its own: the rows are read
+        # with a throwaway list, so a document nobody could read counts zero rows here and
+        # the substrate check's own `[substrate]` finding is what says why.
+        "substrate": len(checks.substrate_rows(snap, []) or ()),
         "databases": len(checks.pg_apps(snap)),
     }
     return lintrepo.report(findings, counts)

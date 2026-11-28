@@ -543,14 +543,20 @@ def _clients(doc: dict) -> tuple[tuple[OidcClient, ...], Problem | None]:
 
     A client that is not a mapping is still a client, with an empty digest: the walk then
     says the secret is not a digest, which is exactly what the file wrote.
+
+    The idiom this reader used to share with `checks.py` is gone (#416): `(providers or
+    {}).get("oidc")` only fell back on a FALSY value, so `identity_providers: 7` reached
+    `.get` on an int. The guards below have ALREADY answered the shape, so each read is a
+    plain `.get` on a value a guard proved is `None` or a mapping — absent reads as nothing,
+    and another shape is the `Problem` returned above.
     """
     providers = doc.get("identity_providers")
     if providers is not None and not isinstance(providers, dict):
         return (), Problem(Reason.OIDC_SHAPE_UNMODELLED, met=("identity_providers",))
-    oidc = (providers or {}).get("oidc")
+    oidc = providers.get("oidc") if providers else None
     if oidc is not None and not isinstance(oidc, dict):
         return (), Problem(Reason.OIDC_SHAPE_UNMODELLED, met=("identity_providers", "oidc"))
-    clients = (oidc or {}).get("clients")
+    clients = oidc.get("clients") if oidc else None
     if clients is not None and not isinstance(clients, list):
         return (), Problem(
             Reason.OIDC_SHAPE_UNMODELLED, met=("identity_providers", "oidc", "clients")
@@ -658,7 +664,7 @@ def read(config_text: str) -> AutheliaModel:
         scoped_rules=tuple(scoped),
         oidc_clients=clients,
         rules=tuple(rules),
-        _default_policy=str((access_control or {}).get("default_policy") or "")
-        if isinstance(access_control, dict)
-        else "",
+        _default_policy=(
+            str(access_control.get("default_policy") or "") if isinstance(access_control, dict) else ""
+        ),
     )

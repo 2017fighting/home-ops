@@ -93,6 +93,7 @@ Usage: uv run --script scripts/tests/test_lint.py   (also in validate.sh)
 
 import ast
 import inspect
+import io
 import os
 import pathlib
 import re
@@ -101,6 +102,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import tokenize
 import unittest
 import unittest.mock
 
@@ -702,7 +704,7 @@ def snap_shaped(fn) -> bool:
     """A check's SHAPE: exactly one parameter, `snap`, and findings back.
 
     The shape is what tells a check from the readers that also take a snapshot
-    (`rows`, `route_hosts`, `substrate_rows`) and return other things — by the
+    (`rows`, `route_hosts`, `pivot_rows`) and return other things — by the
     annotation rather than by a list here that would drift. The module qualifier is
     dropped because a case's own probe writes `list[lintrepo.Finding]` where
     `scripts/checks.py` writes `list[Finding]`; the element type is what is being read.
@@ -752,6 +754,94 @@ CITATION_SKIP = {".git", ".kubeconform-cache", "node_modules", ".venv"}
 # `infrastructure/k8tz/helmrelease.yaml` still cite it as history, so the citation is
 # real and the check is gone, which is exactly the hole this set keeps open.
 RETIRED_NUMBERS = {"15"}
+
+
+# The two SHAPE IDIOMS #416 left in the readers, as CODE rather than as prose: `x or {}`
+# falls back only when `x` is FALSY, so a truthy non-mapping (`spec: 7`, `metadata: [1]`, a
+# rule written as a string) reaches `.get` on an int and raises out of the pre-push gate;
+# and `if not isinstance(x, ...): continue` drops a value the walk cannot use.
+#
+# The scan below blanks STRING and COMMENT tokens first, because the modules quote both
+# idioms in their own explanations of what they stopped doing — a scan that counted those
+# would demand a comment on a comment.
+OR_EMPTY_GET = re.compile(r"\bor \{\}\)\.get\(")
+
+# The modules the LINT GATE runs that read PARSED YAML DOCUMENTS: `checks.py` reads the
+# repository's manifests, `autheliamodel.py` reads the Authelia ConfigMap's payload, and
+# `egressmodel.py` reads the Cilium egress policies (`#417` moved check 17's policy walk
+# there, so the rule follows the code) — each is a document the same way (a `policy: 7` in
+# the Authelia payload and a `spec: 7` on a policy both reached `.get` on an int).
+#
+# NOT in the list, each for a reason that is stated rather than implied:
+#   * `tfread.py` / `cfmodel.py` read HCL TEXT, where `attrs.ok` is the typed guard and there
+#     is no document to read a shape off;
+#   * the cluster-side audits (`ns-audit.py`, `pv-audit.py`, `pvc-audit.py`, `va-audit.py`,
+#     `spegel-verify.py`, `image-audit.py`) read OBJECTS A CLUSTER RETURNED, not committed
+#     documents: their input is runtime state that their own contract suite
+#     (`validate:test-audits`) pins, and #416's sweep was scoped to the gate this module is.
+DOCUMENT_READERS = ("checks.py", "autheliamodel.py", "egressmodel.py")
+
+
+def comment_lines(source: str) -> set[int]:
+    """The 1-based lines that carry a `#` comment."""
+    return {t.start[0] for t in tokenize.generate_tokens(io.StringIO(source).readline) if t.type is tokenize.COMMENT}
+
+
+def or_empty_get_reads(source: str) -> list[tuple[int, bool]]:
+    """Every `(x or {}).get(...)` in `source`'s CODE, with whether it is explained.
+
+    `True` means a comment shares the line or sits on the one above it — the line says why
+    the value is ALREADY a mapping, which is the only case the idiom is still right in.
+    Lines inside a string (a docstring, an error message) are not CODE and are skipped.
+    """
+    rows = [list(line) for line in source.splitlines()]
+    commented = comment_lines(source)
+    for token in tokenize.generate_tokens(io.StringIO(source).readline):
+        if token.type not in (tokenize.COMMENT, tokenize.STRING):
+            continue
+        (start_line, start_col), (end_line, end_col) = token.start, token.end
+        for lineno in range(start_line, end_line + 1):
+            row = rows[lineno - 1]
+            first = start_col if lineno == start_line else 0
+            last = end_col if lineno == end_line else len(row)
+            for i in range(first, min(last, len(row))):
+                row[i] = " "
+    return [
+        (lineno, lineno in commented or (lineno - 1) in commented)
+        for lineno, row in enumerate(rows, 1)
+        if OR_EMPTY_GET.search("".join(row))
+    ]
+
+
+def bare_shape_skips(source: str) -> list[tuple[int, bool]]:
+    """Every `if <an isinstance test>: continue` in `source`, with whether it is explained.
+
+    THE OTHER HALF of the shape rule, listed in ONE place because it is a claim about the
+    whole module: `_read_level` answers a nested field (absent is a fact, another shape is a
+    finding), and these are the walk sites that meet a value they cannot use and skip it.
+    Each one is a DECLINE — the sentence below it is not sayable about the value — so each
+    one owes a reason, on its line or the line above: which other check owns the shape, or
+    what makes the value genuinely nothing to say about.
+
+    Only `continue` is scanned, and only a single-statement body: the same guard written as
+    `return`, or as a comprehension filter, is a different shape of code (it leaves a
+    function or builds a list rather than skipping an entry) and is judged by the check
+    whose document it is. And only `checks.py` is scanned, for the reason stated on
+    `DOCUMENT_READERS`: the cluster-side audits are separate tools with their own suite.
+    """
+    commented = comment_lines(source)
+    skips: list[tuple[int, bool]] = []
+    for node in ast.walk(ast.parse(source)):
+        if not (isinstance(node, ast.If) and len(node.body) == 1 and isinstance(node.body[0], ast.Continue)):
+            continue
+        tests = ast.walk(node.test)
+        if not any(isinstance(n, ast.Call) and getattr(n.func, "id", "") == "isinstance" for n in tests):
+            continue
+        # The reason sits on the `if`, on the `continue` (where a one-line body has no room),
+        # or on the line above the `if`.
+        lines = {node.lineno, node.end_lineno, node.end_lineno - 1}
+        skips.append((node.lineno, bool(lines & commented) or node.lineno - 1 in commented))
+    return sorted(skips)
 
 
 def cited_numbers(root: pathlib.Path) -> set[str]:
@@ -1201,6 +1291,96 @@ class ReportContractTest(unittest.TestCase):
         self.assertTrue(literals, "the source walk found no `_find` literal at all")
         self.assertEqual(sorted(literals - checks.LABELS), [], "a `_find` label outside LABELS")
 
+    def test_the_or_empty_mapping_read_is_gone_or_says_why_it_is_safe(self):
+        """#416: a shape a file can contain must not reach `.get` on an int through `or {}`.
+
+        `(x or {}).get(...)` folds two different facts into one answer: an ABSENT key (a
+        fact about the file, and the level below reads as it always has) and a key that is
+        THERE in another shape (a reason, which used to be an `AttributeError` out of the
+        pre-push gate). The sweep replaced every such read of a parsed document with
+        `checks._read_level`, which asks for the shape and declines the wrong one.
+
+        EVERY module the gate runs that reads a parsed document is scanned — `checks.py` and
+        `autheliamodel.py` (`DOCUMENT_READERS`, which names what is outside the sweep and why)
+        — because the claim is about the gate's readers, not about one file: the model's
+        `(providers or {}).get("oidc")` was the same read, one module over.
+
+        The idiom is not banned — it is still right where the code has already PROVED the
+        value is a mapping (`all_rows()` yields mappings; a guard three lines up returned on
+        anything else) — so the rule is this scan rather than a list that drifts: a surviving
+        hit must carry a comment, on its line or the line above, saying why it is safe. A
+        bare hit is a traceback waiting, and a new one must either go the way of
+        `_read_level` or say what makes its value a mapping.
+        """
+        unexplained = [
+            f"{module}:{lineno}: {source.splitlines()[lineno - 1].strip()}"
+            for module in DOCUMENT_READERS
+            for source in [(SCRIPTS / module).read_text(encoding="utf-8")]
+            for lineno, explained in or_empty_get_reads(source)
+            if not explained
+        ]
+        self.assertEqual(
+            unexplained,
+            [],
+            "these `(x or {}).get(...)` reads say nothing about why their value is a mapping "
+            "— read the shape with `checks._read_level` (absent is a fact, another shape is "
+            "a finding), or comment the line with the reason it is safe",
+        )
+        # The scan is an oracle only if it reads CODE: the module's own prose quotes the
+        # idiom, and the same text written as a string must not count.
+        self.assertEqual(or_empty_get_reads('x = "(a or {}).get(1)"  # (b or {}).get(2)\n'), [])
+        self.assertEqual(or_empty_get_reads("a = (x or {}).get('k')\n"), [(1, False)])
+        self.assertEqual(or_empty_get_reads("# why\na = (x or {}).get('k')\n"), [(2, True)])
+
+    def test_every_bare_shape_skip_says_which_check_owns_it_or_why_it_is_nothing(self):
+        """The second shape idiom, audited in ONE place: `if not isinstance(...): continue`.
+
+        `_read_level` is the ONE reading of a nested field, and it cannot be the only way to
+        survive a shape: a walk that meets a value it cannot use skips it (`a rule that is
+        not a mapping gates nothing here`, `check 12 already named this document`). The
+        decline is right; leaving it UNSTATED is not, because the next reader cannot tell a
+        deliberate decline from a shape nobody thought about. So each site owes a reason on
+        its line or the line above, and this case is the list of them — the sites are read
+        off the AST, so the list cannot drift from the code.
+        """
+        source = (SCRIPTS / "checks.py").read_text(encoding="utf-8")
+        skips = bare_shape_skips(source)
+        self.assertTrue(skips, "the AST walk found no `isinstance` skip at all")
+        unexplained = [
+            f"checks.py:{lineno}: {source.splitlines()[lineno - 1].strip()}"
+            for lineno, explained in skips
+            if not explained
+        ]
+        self.assertEqual(
+            unexplained,
+            [],
+            "these `if not isinstance(...): continue` sites say nothing about what they "
+            "drop — name the check that owns the shape, or what makes the value nothing to "
+            "say about, in a comment on the line or the line above",
+        )
+        self.assertEqual(bare_shape_skips("if not isinstance(x, dict):\n    continue\n"), [(1, False)])
+        self.assertEqual(bare_shape_skips("# why\nif not isinstance(x, dict): continue\n"), [(2, True)])
+        self.assertEqual(bare_shape_skips("if not x:\n    continue\n"), [], "no shape test, no site")
+
+    def test_the_shape_helper_cannot_report_the_wrong_shape(self):
+        """`_read_level`'s expected shape is ONE argument, so the two cannot disagree.
+
+        `absent` used to double as the type oracle (`isinstance(value, type(absent))`), which
+        made `absent=[], want="a mapping"` representable — a sentence saying a value is not a
+        mapping while the check tested for a list. The kind is now the argument and the
+        absent default is `kind()`, so the wrong shape cannot be written; both directions are
+        pinned here, and the absent default is asserted to BE an instance of the kind.
+        """
+        out: list[lintrepo.Finding] = []
+        self.assertEqual(checks._read_level(out, "root", "f.yaml", "spec", 7, dict, "why"), None)
+        self.assertEqual([f.msg for f in out], ["f.yaml: `spec` is int, not a mapping — why"])
+        out = []
+        self.assertEqual(checks._read_level(out, "root", "f.yaml", "resources", 7, list, "why"), None)
+        self.assertEqual([f.msg for f in out], ["f.yaml: `resources` is int, not a list — why"])
+        # Absent is a fact: the default that comes back IS the shape the next level reads.
+        self.assertEqual(checks._read_level([], "root", "f.yaml", "spec", None, dict, "why"), {})
+        self.assertEqual(checks._read_level([], "root", "f.yaml", "resources", None, list, "why"), [])
+
     def test_every_cited_number_resolves_to_a_record(self):
         """`number` is a CITATION KEY, so the prose is the oracle — not the order.
 
@@ -1312,6 +1492,52 @@ class LintCheckTest(FixtureTree):
         # outside the vocabulary classifies nothing.
         self.assertEqual(self.labels(), ["edge", "edge"])
 
+    # -- the ResourceSet document's own shape is 1b's (#416) -----------------
+
+    def test_a_registry_spec_that_is_not_a_mapping_is_1bs_finding_alone(self):
+        """`spec: 7` on a ResourceSet: 1b names it, and nothing inside it is judged.
+
+        The row set, its schema and the two template steps all live under one `spec`, and
+        three readers reach into it — 1b for the rows, 6 for the HTTPRoute patch and 11 for
+        the steps and their prune annotations. Each of them used to arrive at `.get` on an
+        int, so the shape is named ONCE, by the check that owns that document, and the other
+        two decline: neither "spec.steps is missing" nor "no HTTPRoute patch" is sayable
+        about a template nobody could read — the second would accredit the file with
+        omitting what it wrote.
+
+        What DOES follow is the row set being empty for every consumer: the row-set checks
+        then report the apps as unregistered. That is the cascade `rows()`'s docstring
+        already accepts for a malformed ROW, and it is a consequence of the shape rather
+        than a second sentence about it.
+        """
+        self.write(
+            "clusters/home/app-registry.yaml",
+            """\
+            apiVersion: fluxcd.controlplane.io/v1
+            kind: ResourceSet
+            metadata:
+              name: app-registry
+              namespace: flux-system
+            spec: 7
+            """,
+        )
+        messages = self.messages()
+        shapes = [m for m in messages if "`spec` is int" in m]
+        self.assertEqual(len(shapes), 1, f"one shape, one sentence: {messages}")
+        self.assertTrue(shapes[0].startswith("clusters/home/app-registry.yaml: "), messages)
+        self.assertEqual(len([m for m in messages if "is int, not" in m]), 1, messages)
+        self.assertEqual([m for m in messages if "spec.steps is missing" in m], [], messages)
+        self.assertEqual([m for m in messages if "no HTTPRoute patch" in m], [], messages)
+
+    def test_registry_inputs_that_are_not_a_list_are_named_once(self):
+        """`inputs: 7`: the row set is 1b's, and no row is judged out of a number."""
+        self.patch("clusters/home/app-registry.yaml", "  inputs:\n", "  inputs: 7\n  unused:\n")
+        messages = self.messages()
+        shapes = [m for m in messages if "`spec.inputs` is int" in m]
+        self.assertEqual(len(shapes), 1, f"one shape, one sentence: {messages}")
+        self.assertTrue(shapes[0].startswith("clusters/home/app-registry.yaml: "), messages)
+        self.assertEqual(len([m for m in messages if "is int, not" in m]), 1, messages)
+
     # -- 2. substrate -------------------------------------------------------
 
     def test_substrate_row_without_a_media_claim(self):
@@ -1330,6 +1556,81 @@ class LintCheckTest(FixtureTree):
         )
         self.assert_only("substrate")
 
+    # The substrate ResourceSet has NO row schema (check 1b's two rosters are the App
+    # Registry and the pivot), so its own document's shape is the substrate check's — the
+    # one that reads it — and while that shape is unreadable the app-side rule has to
+    # decline: an empty row set is not the same fact as a document nobody could read.
+
+    def test_a_substrate_spec_that_is_not_a_mapping_is_named_and_the_app_rule_declines(self):
+        """`spec: 7` on the substrate ResourceSet: no row set, and no accusation about it.
+
+        The false sentence this replaces: an app that mounts PVC `media` read as one with no
+        substrate row — an ABSENCE claim about a document whose `spec` is a number.
+        """
+        self.patch(
+            "apps/spine/helmrelease.yaml",
+            "  values:",
+            "  values:\n    persistence:\n      media:\n        claimName: media",
+        )
+        self.write(
+            "clusters/home/hardlink-substrate.yaml",
+            """\
+            apiVersion: fluxcd.controlplane.io/v1
+            kind: ResourceSet
+            metadata:
+              name: hardlink-substrate
+              namespace: flux-system
+            spec: 7
+            """,
+        )
+        self.assert_only("substrate")
+        (message,) = self.messages()
+        self.assertTrue(message.startswith("clusters/home/hardlink-substrate.yaml: "), message)
+        self.assertIn("`spec` is int, not a mapping", message)
+        self.assertNotIn("no substrate row", message)
+
+    def test_a_substrate_row_that_names_no_app_is_named_and_the_app_rule_declines(self):
+        """`inputs: [- name: [7]]`: a row the rule cannot see is not an app with no row.
+
+        The set is a MEMBERSHIP question in both directions, so one unreadable row makes it a
+        partial answer — the same reason `spec: 7` declines — and the row is named by index.
+        """
+        self.patch(
+            "apps/spine/helmrelease.yaml",
+            "  values:",
+            "  values:\n    persistence:\n      media:\n        claimName: media",
+        )
+        self.write(
+            "clusters/home/hardlink-substrate.yaml",
+            """\
+            apiVersion: fluxcd.controlplane.io/v1
+            kind: ResourceSet
+            metadata:
+              name: hardlink-substrate
+              namespace: flux-system
+            spec:
+              inputs:
+                - name: [7]
+            """,
+        )
+        self.assert_only("substrate")
+        (message,) = self.messages()
+        self.assertIn("`spec.inputs[0]` is dict, not a row with a string `name`", message)
+        self.assertNotIn("no substrate row", message)
+
+    def test_substrate_inputs_that_are_not_a_list_are_named_once(self):
+        """`inputs: 7`: the row set is a number, so the app rule declines rather than accuses."""
+        self.patch(
+            "apps/spine/helmrelease.yaml",
+            "  values:",
+            "  values:\n    persistence:\n      media:\n        claimName: media",
+        )
+        self.patch("clusters/home/hardlink-substrate.yaml", "  inputs: []", "  inputs: 7")
+        self.assert_only("substrate")
+        (message,) = self.messages()
+        self.assertIn("`spec.inputs` is int, not a list", message)
+        self.assertNotIn("no substrate row", message)
+
     # -- 3. DB sets ---------------------------------------------------------
 
     def test_pg_file_without_its_role_password(self):
@@ -1343,6 +1644,53 @@ class LintCheckTest(FixtureTree):
         # [db] three times: the pg/role-password pair, the registry-db set, and
         # the Cluster role's missing file.
         self.assertEqual(self.labels(), ["db", "db", "db"])
+
+    # The Cluster document's own shape is this check's (#416): nothing else reads
+    # cluster.yaml, so each level of `spec` → `managed` → `roles` is read once and the
+    # assertions that follow are declined rather than answered from an empty list.
+
+    def test_a_cluster_spec_that_is_not_a_mapping_is_named_not_a_traceback(self):
+        """`spec: 7`: the managed roles cannot be read at all, and the finding says so.
+
+        Everything this check asserts about the Cluster — the role names against the pg-*
+        set, the duplicate names, each role's own password Secret — is a claim about
+        `spec.managed.roles`. So the shape sentence REPLACES them instead of arriving on top
+        of an `only-role=[...]` cascade that would read as "the Cluster manages nothing".
+        """
+        self.write(
+            "infrastructure/database/cnpg-cluster/cluster.yaml",
+            """\
+            apiVersion: postgresql.cnpg.io/v1
+            kind: Cluster
+            metadata:
+              name: pg-cluster
+              namespace: database
+            spec: 7
+            """,
+        )
+        self.assert_only("db")
+        (message,) = self.messages()
+        self.assertIn("`spec` is int", message)
+        self.assertIn("cluster.yaml", message)
+        self.assertNotIn("only-role", message)
+
+    def test_cluster_managed_roles_that_are_not_a_list_are_named(self):
+        """`roles: 7` is a list of roles nobody can read, not a Cluster with no roles."""
+        self.write(
+            "infrastructure/database/cnpg-cluster/cluster.yaml",
+            """\
+            apiVersion: postgresql.cnpg.io/v1
+            kind: Cluster
+            metadata:
+              name: pg-cluster
+              namespace: database
+            spec:
+              managed:
+                roles: 7
+            """,
+        )
+        self.assert_only("db")
+        self.assertIn("`spec.managed.roles` is int, not a list", self.messages()[0])
 
     # -- 4. pivot -----------------------------------------------------------
 
@@ -1935,6 +2283,17 @@ class LintCheckTest(FixtureTree):
         )
         self.assert_only("chart")
 
+    def test_a_helmrelease_spec_that_is_not_a_mapping_is_named_by_6(self):
+        """`spec: 7` on a HelmRelease: 6 owns that document's shape, and 12 declines it.
+
+        The chart source is the field 6 asserts, so the shape is named here; 12 derives the
+        route's backend service from the same `spec` and says nothing, rather than adding a
+        "missing spec.releaseName" about a document 6 has already named.
+        """
+        self.patch("apps/spine/helmrelease.yaml", "spec:\n", "spec: 7\nunused:\n")
+        self.assert_only("chart")
+        self.assertIn("`spec` is int, not a mapping", self.messages()[0])
+
     def test_hand_rolled_scheduling_is_a_finding(self):
         self.patch(
             "apps/spine/helmrelease.yaml",
@@ -1951,6 +2310,99 @@ class LintCheckTest(FixtureTree):
         )
         self.assert_only("edge")
 
+    def test_a_route_spec_that_is_not_a_mapping_declines_the_parentrefs_rule(self):
+        """`spec: 7` on an app route: 12 names it, and this rule says nothing (#416).
+
+        The parentRefs rule reads ONE key of the route document, and the document's shape is
+        check 12's — so the shape arrives once, and this rule does not add "hand-writes
+        parentRefs" about a spec nobody read.
+        """
+        self.write(
+            "apps/spine/httproute.yaml",
+            """\
+            apiVersion: gateway.networking.k8s.io/v1
+            kind: HTTPRoute
+            metadata:
+              name: spine
+            spec: 7
+            """,
+        )
+        messages = self.messages()
+        self.assertEqual([m for m in messages if "hand-writes parentRefs" in m], [], messages)
+        self.assertEqual(len([m for m in messages if "`spec` is int" in m]), 1, messages)
+
+    def test_a_patch_target_that_is_not_a_mapping_is_named_not_omitted(self):
+        """`patches: [{target: 7}]`: the target names no kind, so the edge patch is unreadable.
+
+        A patch entry whose `target` is another shape is named, and the "the app step's
+        Kustomization has no HTTPRoute patch" sentence is DECLINED with it: the template
+        wrote a patch, and what it cannot say is which document that patch targets.
+        """
+        self.patch(
+            "clusters/home/app-registry.yaml",
+            "              - target:\n                  kind: HTTPRoute\n",
+            "              - target: 7\n                unused: 1\n",
+        )
+        self.assert_only("edge")
+        (message,) = self.messages()
+        self.assertIn("`the app step's patches[].target` is int, not a mapping", message)
+        self.assertNotIn("no HTTPRoute patch", message)
+
+    def test_a_patch_entry_that_is_not_a_mapping_is_named_by_index(self):
+        """`patches: [7, {...}]`: an entry that is not a mapping patches nothing.
+
+        The last reader class #416's sweep converted and did not pin: `target: 7` inside a
+        patch was a case, and the entry AROUND it was not. The entry is named by index, the
+        way `_header_names` names a bad header, and the remaining (readable) patch still
+        accounts for the edge identity — so the only finding is this one.
+        """
+        self.patch(
+            "clusters/home/app-registry.yaml",
+            "            patches:\n              - target:\n",
+            "            patches:\n              - 7\n              - target:\n",
+        )
+        self.assert_only("edge")
+        (message,) = self.messages()
+        self.assertIn("`the app step's patches[0]` is int, not a mapping", message)
+
+    def test_an_app_steps_resource_spec_that_is_not_a_mapping_declines_the_missing_patch(self):
+        """`resources[0].spec: 7` in the app step: the patch chain is unreadable, not empty.
+
+        The `patches` list lives under that `spec`, so the "has no HTTPRoute patch"
+        sentence is a claim about a template nobody read — the false accusation the
+        `chain_readable` flag exists to prevent, which this level used to slip past.
+        """
+        self.patch(
+            "clusters/home/app-registry.yaml",
+            "          spec:\n            path: ./<< inputs.path >>",
+            "          spec: 7\n          unused-spec:\n            path: ./<< inputs.path >>",
+        )
+        self.assert_only("edge")
+        (message,) = self.messages()
+        self.assertIn("`the app step's resources[].spec` is int, not a mapping", message)
+        self.assertNotIn("no HTTPRoute patch", message)
+
+    def test_a_patch_body_that_is_not_a_mapping_is_named(self):
+        """The HTTPRoute patch's body decodes to a number: there are no parentRefs to weigh."""
+        self.patch(
+            "clusters/home/app-registry.yaml",
+            "                patch: |-\n                  apiVersion: gateway.networking.k8s.io/v1\n",
+            "                patch: '7'\n                unused: |-\n                  apiVersion:"
+            " gateway.networking.k8s.io/v1\n",
+        )
+        self.assert_only("edge")
+        self.assertIn("`the HTTPRoute patch body` is int, not a mapping", self.messages()[0])
+
+    def test_a_patch_body_spec_that_is_not_a_mapping_is_named(self):
+        """`spec: 7` inside the patch body: one level down, the same shape rule."""
+        self.patch(
+            "clusters/home/app-registry.yaml",
+            "                  spec:\n                    parentRefs:\n",
+            "                  spec: 7\n                  unused:\n                    parentRefs:\n",
+        )
+        self.assert_only("edge")
+        self.assertIn("`the HTTPRoute patch body's spec` is int, not a mapping", self.messages()[0])
+
     # -- 10. build roots ----------------------------------------------------
 
     def test_manifest_in_a_kustomization_root_must_be_listed(self):
@@ -1966,6 +2418,44 @@ class LintCheckTest(FixtureTree):
         )
         # envoyproxy.yaml is now unlisted; nothing else in this tree changes.
         self.assert_only("root")
+
+    def test_a_kustomization_resources_that_is_not_a_list_is_named_not_a_traceback(self):
+        """`resources: 7` raised `TypeError: 'int' object is not iterable` out of the gate.
+
+        The same class as #416 one layer down: `kdoc.get("resources") or []` only falls back
+        on a FALSY value. And the shape is a finding rather than a skip, because the file's
+        boundary is exactly what this check weighs: over a reference list nobody can read it
+        would accuse every manifest in the root of never applying.
+        """
+        self.write(
+            "infrastructure/edge/kustomization.yaml",
+            "apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources: 7\n",
+        )
+        self.assert_only("root")
+        (message,) = self.messages()
+        self.assertIn("`resources` is int, not a list", message)
+        # Declined, not guessed: envoyproxy/securitypolicy/clienttrafficpolicy are unlisted by
+        # a list nobody read, which is not the same fact as their being unreferenced.
+        self.assertNotIn("not listed", message)
+
+    def test_a_kustomization_generators_files_that_are_not_a_list_is_named(self):
+        """The sibling read in the same function: `configMapGenerator[].files: 7`."""
+        self.write(
+            "infrastructure/edge/kustomization.yaml",
+            """\
+            apiVersion: kustomize.config.k8s.io/v1beta1
+            kind: Kustomization
+            resources:
+              - securitypolicy.yaml
+              - clienttrafficpolicy.yaml
+              - envoyproxy.yaml
+            configMapGenerator:
+              - name: edge
+                files: 7
+            """,
+        )
+        self.assert_only("root")
+        self.assertIn("`configMapGenerator[0].files` is int, not a list", self.messages()[0])
 
     def test_a_hand_applied_marker_is_the_way_out(self):
         self.write(
@@ -2037,6 +2527,47 @@ class LintCheckTest(FixtureTree):
         )
         self.assert_only("namespace")
 
+    def test_registry_steps_that_are_not_a_list_are_named_not_missing(self):
+        """`steps: 7` iterated a number in 6 and in 11; 11 names it, once.
+
+        An ABSENT steps list keeps its old sentence (absent is a fact about the file). A
+        steps list in ANOTHER shape is a different fact, so it is named — and the "is
+        missing" sentence it would otherwise have produced is declined, because a number is
+        not a file that omits its steps. Check 6 reads the same list for the edge patch and
+        says nothing at all: 11 owns it.
+        """
+        self.patch("clusters/home/app-registry.yaml", "  steps:\n", "  steps: 7\n  unused:\n")
+        self.assert_only("namespace")
+        (message,) = self.messages()
+        self.assertIn("`spec.steps` is int, not a list", message)
+        self.assertNotIn("is missing", message)
+
+    def test_the_app_step_resources_that_are_not_a_list_keep_their_old_sentence(self):
+        """`resources: 7`: the prune-annotation question is unanswerable, and it says so.
+
+        The sentence is the check's own, unchanged — it already says what an "empty or
+        reshaped resources list" costs — and check 6, which reads the same list looking for
+        the HTTPRoute patch, declines on it rather than accusing the template of having no
+        patch.
+        """
+        self.patch(
+            "clusters/home/app-registry.yaml",
+            "      timeout: 5m\n      resources:\n",
+            "      timeout: 5m\n      resources: 7\n      unused:\n",
+        )
+        self.assert_only("namespace")
+        self.assertIn("renders no Kustomization", self.messages()[0])
+
+    def test_the_rendered_kustomization_annotations_that_are_not_a_mapping(self):
+        """`annotations: 7` on the rendered Kustomization: the two markers are declined."""
+        self.patch(
+            "clusters/home/app-registry.yaml",
+            "            annotations:\n",
+            "            annotations: 7\n            unused:\n",
+        )
+        self.assert_only("namespace")
+        self.assertIn("`resources[].metadata.annotations` is int", self.messages()[0])
+
     # -- 12. routes ---------------------------------------------------------
 
     def test_route_backend_service_must_be_derived_from_the_release(self):
@@ -2051,7 +2582,170 @@ class LintCheckTest(FixtureTree):
         self.patch("apps/spine/httproute.yaml", "          port: 8080\n", "")
         self.assert_only("route")
 
+    # The route DOCUMENT's own shape is this check's (#416), over every route file: 6
+    # reads one key of it (parentRefs), the retired-filter check another, and `route_hosts`
+    # derives the hostname map 4b, 4c and 18 share — so the shape is named here, once, and
+    # those three decline on it.
+
+    def test_an_infrastructure_route_document_is_judged_by_12_too(self):
+        """A route file under `infrastructure/` is no app's, and still a route (#416).
+
+        `routes` walks the app dirs for its backendRefs, but the SHAPE walk runs over every
+        route file, because `route_hosts` — whose map 4b, 4c and 18 all derive from — reads
+        them all: an unreadable `spec` one directory over is the same silence. The two
+        `[edge]` findings beside the shape are that derivation losing the hostname it can no
+        longer read, not a second opinion about the shape.
+        """
+        self.write(
+            "infrastructure/flux-webhook/httproute.yaml",
+            """\
+            apiVersion: gateway.networking.k8s.io/v1
+            kind: HTTPRoute
+            metadata:
+              name: flux-webhook
+            spec: 7
+            """,
+        )
+        messages = self.messages()
+        shapes = [m for m in messages if "`spec` is int, not a mapping" in m]
+        self.assertEqual(len(shapes), 1, f"one shape, one sentence: {messages}")
+        self.assertTrue(shapes[0].startswith("infrastructure/flux-webhook/httproute.yaml: "), messages)
+
+    def test_route_rules_that_are_not_a_list_are_named(self):
+        """`rules: 7` is a rules list nobody can read, not a route with no rules (#416)."""
+        self.patch("apps/spine/httproute.yaml", "  rules:\n", "  rules: 7\n  unused:\n")
+        self.assert_only("route")
+        self.assertIn("`spec.rules` is int, not a list", self.messages()[0])
+
+    def test_a_rule_entry_that_is_not_a_mapping_is_named_by_index(self):
+        """`rules: [7]`: the entry is named by INDEX, the way a bad header is.
+
+        "rule 0 is a number" and "no rule carries a backendRef" are different facts, and
+        only the first is unreadable — so the second sentence is declined and the index says
+        which entry to repair.
+        """
+        self.patch(
+            "apps/spine/httproute.yaml",
+            "  rules:\n    - backendRefs:\n",
+            "  rules:\n    - 7\n    - backendRefs:\n",
+        )
+        self.assert_only("route")
+        (message,) = self.messages()
+        self.assertIn("`spec.rules[0]` is int, not a mapping", message)
+        self.assertNotIn("backendRef names service", message)
+
+    def test_a_backend_refs_list_that_is_not_a_list_is_named(self):
+        """`backendRefs: 7` inside a readable rule: named, by the rule's index."""
+        self.patch(
+            "apps/spine/httproute.yaml",
+            "    - backendRefs:\n",
+            "    - backendRefs: 7\n      unused:\n",
+        )
+        self.assert_only("route")
+        self.assertIn("`spec.rules[0].backendRefs` is int, not a list", self.messages()[0])
+
+    def test_helmrelease_values_that_are_not_a_mapping_are_6s_finding(self):
+        """`values: 7`: the shape is named ONCE, by the check that reads it for every app.
+
+        Check 12 derives the route's backend name from the same key, but only inside its
+        per-app loop, which skips an app with no `httproute.yaml` — so a `values` on such an
+        app was nobody's finding. 6 reads `values` in EVERY HelmRelease (its
+        `defaultPodOptions` is a field of it), so 6 owns the shape and 12 declines.
+        """
+        self.patch("apps/spine/helmrelease.yaml", "  values:\n", "  values: 7\n  unused:\n")
+        self.assert_only("scheduling")
+        (message,) = self.messages()
+        self.assertIn("`spec.values` is int, not a mapping", message)
+        self.assertIn("apps/spine/helmrelease.yaml", message)
+
+    def test_values_that_are_not_a_mapping_are_named_for_an_app_with_no_route(self):
+        """The case that made 12's ownership claim false: no route, so 12 never opens it.
+
+        `routes` walks `snap.apps`, skips every app without an `httproute.yaml`, and only
+        then derives the service name from `values` — so 12 could not be the owner of that
+        shape for an app it never reads, and the shape was silent. 6 reads `values` in every
+        HelmRelease, which is why the one sentence lives there.
+        """
+        self.patch(
+            "clusters/home/app-registry.yaml",
+            "    - name: spine\n      path: apps/spine\n      edge: sso\n",
+            "    - name: plain\n      path: apps/plain\n      deps:\n        - name: edge\n"
+            "    - name: spine\n      path: apps/spine\n      edge: sso\n",
+        )
+        self.write(
+            "apps/plain/helmrelease.yaml",
+            """\
+            apiVersion: helm.toolkit.fluxcd.io/v2
+            kind: HelmRelease
+            metadata:
+              name: plain
+            spec:
+              chartRef:
+                kind: OCIRepository
+                name: app-template
+              releaseName: plain
+              values: 7
+            """,
+        )
+        self.assert_only("scheduling")
+        self.assertIn("`spec.values` is int, not a mapping", self.messages()[0])
+
+    def test_a_values_service_that_is_not_a_mapping_is_named_not_called_absent(self):
+        """`values.service: 7`: an absence claim about a service the file DID write.
+
+        `values.get("service") or {}` folded "a service key that is not a mapping" into "no
+        service", so the only finding was "no enabled values.service" — a sentence that says
+        the file wrote nothing where it wrote a number.
+        """
+        self.patch(
+            "apps/spine/helmrelease.yaml",
+            "    service:\n      main:\n        ports:\n          http:\n            port: 8080",
+            "    service: 7",
+        )
+        self.assert_only("route")
+        (message,) = self.messages()
+        self.assertIn("`spec.values.service` is int, not a mapping", message)
+        self.assertNotIn("no enabled values.service", message)
+
     # -- 13. VIP ownership --------------------------------------------------
+
+    def test_a_pool_metadata_that_is_not_a_mapping_is_named_not_a_traceback(self):
+        """`metadata: 7` on the pool: the table is an annotation, so nothing is readable.
+
+        The check is the only reader of ippool.yaml's own fields, so it names the shape and
+        declines — in particular it does NOT report the missing ownership table, which would
+        be a sentence about a file whose `metadata` nobody read.
+        """
+        self.write(
+            "infrastructure/cilium/ippool.yaml",
+            """\
+            apiVersion: cilium.io/v2alpha1
+            kind: CiliumLoadBalancerIPPool
+            metadata: 7
+            spec:
+              blocks:
+                - start: 192.168.9.64
+                  stop: 192.168.9.79
+            """,
+        )
+        self.assert_only("vip")
+        (message,) = self.messages()
+        self.assertIn("`metadata` is int", message)
+        self.assertNotIn("missing the", message)
+
+    def test_a_pool_spec_that_is_not_a_mapping_is_named(self):
+        """`spec: 7` was a `AttributeError` before the table could even be read."""
+        self.write(
+            "infrastructure/cilium/ippool.yaml",
+            """\
+            apiVersion: cilium.io/v2alpha1
+            kind: CiliumLoadBalancerIPPool
+            metadata:
+              name: default-pool
+            spec: 7
+            """,
+        )
+        self.assertIn("`spec` is int, not a mapping", self.messages()[0])
 
     def test_a_vip_literal_must_be_declared_in_the_pool_table(self):
         self.patch(
@@ -2068,6 +2762,23 @@ class LintCheckTest(FixtureTree):
             .replace("envoy-edge          pinned", "someone-else        pinned")
         )
         self.assert_only("vip")
+
+    def test_a_pool_row_consumers_that_is_not_a_list_is_named(self):
+        """`consumers: 7` on an ownership row: the files that may use the address are unread.
+
+        It used to be filtered out in silence (`set(consumers if isinstance(consumers, list)
+        else [])`), so the row's address lost its consumer list and a consumer file was then
+        accused of using an address that is not its own — an absence claim about a value the
+        table did write. Named here, where the reader is, and that ownership comparison is
+        declined while it is unreadable.
+        """
+        self.patch(
+            "infrastructure/cilium/ippool.yaml",
+            "                pinned_in: infrastructure/edge/envoyproxy.yaml",
+            "                pinned_in: infrastructure/edge/envoyproxy.yaml\n                consumers: 7",
+        )
+        self.assert_only("vip")
+        self.assertIn("`row 192.168.9.64: consumers` is int, not a list", self.messages()[0])
 
     def test_a_vip_use_must_belong_to_its_owner(self):
         self.write(
@@ -2242,6 +2953,113 @@ class LintCheckTest(FixtureTree):
             """,
         )
         self.assert_only("egress")
+
+    # The policy DOCUMENT's own shape is this check's (#416) — it is the only reader of
+    # these files, and since #417 the reading is `scripts/egressmodel.py`'s
+    # (`POLICY_SHAPE_UNMODELLED`, phrased here) — and it declines the node-table comparison
+    # when a document could not be read (`EgressModel.policies_readable`), so a shape cannot
+    # arrive as an accusation against a table that read fine.
+
+    def test_a_policy_spec_that_is_not_a_mapping_does_not_accuse_the_node_table(self):
+        """`spec: 7` on the egress policy: one finding, and no orphan.
+
+        The document states nothing this model can read, so its row is missing — and a
+        MISSING row is what makes the comparison report the node table's correct entry as a
+        node no policy gates (`EgressModel.policies_readable`). That accusation is the silent
+        direction this check exists to close, arriving from the policy side, so the shape
+        finding is the whole report.
+        """
+        self.write(
+            "infrastructure/egress-gateway/policy.yaml",
+            """\
+            apiVersion: cilium.io/v2
+            kind: CiliumEgressGatewayPolicy
+            metadata:
+              name: egress-cp-0
+            spec: 7
+            """,
+        )
+        self.assert_only("egress")
+        (message,) = self.messages()
+        self.assertIn("`policy egress-cp-0: spec` is int, not a mapping", message)
+
+    def test_a_selector_entry_that_is_not_a_mapping_is_named_by_index(self):
+        """`selectors: [7]`: the entry is named by index, and its row is declined."""
+        self.patch(
+            "infrastructure/egress-gateway/policy.yaml",
+            "  selectors:\n    - nodeSelector:\n",
+            "  selectors:\n    - 7\n    - nodeSelector:\n",
+        )
+        self.assert_only("egress")
+        (message,) = self.messages()
+        self.assertIn("`policy egress-cp-0: spec.selectors[0]` is int, not a mapping", message)
+        self.assertNotIn("gates nothing", message)
+
+    def test_an_unreadable_policy_name_costs_the_name_not_the_comparison(self):
+        """`metadata: 7` on one policy: its NAME is unread, its row is not.
+
+        `policies_readable` used to be set by the `metadata` shape, so one unreadable name
+        suppressed the node-table comparison for EVERY policy in the build root — including a
+        sibling whose address disagrees. The flag now follows what the comparison actually
+        uses (`gateway_host`, `egress_ip`), so the mismatch below is still weighed.
+        """
+        self.patch(
+            "infrastructure/egress-gateway/policy.yaml",
+            "metadata:\n  name: egress-cp-0",
+            "metadata: 7",
+        )
+        self.patch(
+            "infrastructure/egress-gateway/policy.yaml",
+            "egressIP: 192.168.9.80",
+            "egressIP: 192.168.9.81",
+        )
+        messages = self.messages()
+        self.assertTrue(any("`metadata` is int, not a mapping" in m for m in messages), messages)
+        mismatch = [m for m in messages if "egress mismatch for home-cp-0" in m]
+        self.assertEqual(len(mismatch), 1, f"the address is still weighed: {messages}")
+        # The policy is quoted by document number, which is what an unreadable name costs.
+        self.assertIn("policy document #1", mismatch[0])
+
+    def test_an_unreadable_policy_metadata_does_not_silence_a_sibling_conflict(self):
+        """One policy with `metadata: 7` beside two readable policies on ONE address.
+
+        The ARP fight between those two is a fact about documents this reader read in full,
+        and it must survive a shape in a third: the comparison is derived from the rows
+        (`gateway_host`, `egress_ip`), which is what keeps a name from deciding what can be
+        said about a neighbour.
+        """
+        for host in ("home-cp-1", "home-cp-2"):
+            self.write(
+                f"infrastructure/egress-gateway/{host}.yaml",
+                f"""\
+                apiVersion: cilium.io/v2
+                kind: CiliumEgressGatewayPolicy
+                metadata:
+                  name: egress-{host}
+                spec:
+                  selectors:
+                    - nodeSelector:
+                        matchLabels:
+                          kubernetes.io/hostname: {host}
+                  egressGateway:
+                    nodeSelector:
+                      matchLabels:
+                        kubernetes.io/hostname: {host}
+                    egressIP: 192.168.9.81
+                """,
+            )
+        self.patch(
+            "infrastructure/egress-gateway/policy.yaml",
+            "metadata:\n  name: egress-cp-0",
+            "metadata: 7",
+        )
+        messages = self.messages()
+        self.assertTrue(any("`metadata` is int, not a mapping" in m for m in messages), messages)
+        fights = [m for m in messages if "ARP fight" in m]
+        self.assertEqual(len(fights), 1, f"one address claimed by two nodes, said once: {messages}")
+        self.assertIn("192.168.9.81", fights[0])
+        self.assertIn("home-cp-1", fights[0])
+        self.assertIn("home-cp-2", fights[0])
 
     def test_the_egress_address_must_match_the_node_table(self):
         self.patch(

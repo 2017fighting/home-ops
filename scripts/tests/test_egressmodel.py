@@ -20,6 +20,11 @@ WHAT IS PINNED:
   * node table bounds: capacity exceeded, duplicate `egress_ip`, invalid IP, outside pool;
   * policy document validation: empty policy files, missing selectors/host/IP, source vs
     gateway mismatch, duplicate host or IP across policies;
+  * the policy document's OWN SHAPE: a `spec`, `egressGateway`, a `selectors` entry, its
+    `nodeSelector` or its `matchLabels` in another shape is one `POLICY_SHAPE_UNMODELLED`
+    (never an exception, never an empty default) and `policies_readable` declines the
+    comparison, while an unreadable `metadata` costs the NAME alone and leaves every
+    sibling's duplicate-host/duplicate-address finding weighed;
   * bidirectional table↔policy comparison and non-comparable skip when `nodes` or
     `cluster_name` could not be read;
   * the real repository files (`terraform/variables.tf`, `egress-gateway-policy.yaml`,
@@ -242,6 +247,63 @@ class PolicyAndComparisonTest(unittest.TestCase):
             [p.reason for p in model.problems],
             [egressmodel.Reason.POLICY_DUPLICATE_HOST, egressmodel.Reason.POLICY_DUPLICATE_IP],
         )
+
+    def test_a_policy_document_shape_is_named_and_declines_the_comparison(self):
+        """A document this model cannot read is a REASON, and the comparison steps back.
+
+        Each level a policy document can get wrong — `spec`, `egressGateway`, a `selectors`
+        entry, its `nodeSelector`, its `matchLabels`, the `selectors` list itself — is read
+        once: the field is named with what it met, and `policies_readable` goes False, so the
+        missing row cannot become "this node has no policy" (the accusation the node table's
+        own decline exists to prevent, arriving from the policy side). No empty default stands
+        in for a value nobody read.
+        """
+        cases = (
+            ({"spec": 7}, "policy document #1: spec"),
+            ({"spec": {"selectors": 7}}, "policy document #1: spec.selectors"),
+            ({"spec": {"selectors": [7]}}, "policy document #1: spec.selectors[0]"),
+            ({"spec": {"egressGateway": 7}}, "policy document #1: spec.egressGateway"),
+            (
+                {"spec": {"egressGateway": {"nodeSelector": 7}}},
+                "policy document #1: spec.egressGateway.nodeSelector",
+            ),
+            (
+                {"spec": {"selectors": [{"nodeSelector": {"matchLabels": 7}}]}},
+                "policy document #1: spec.selectors[0].nodeSelector.matchLabels",
+            ),
+        )
+        for patch, field in cases:
+            doc = {"apiVersion": "cilium.io/v2", "kind": "CiliumEgressGatewayPolicy", **patch}
+            model = egressmodel.read(GREEN_TF, [("p.yaml", [doc])], GREEN_LB)
+            shapes = [p for p in model.problems if p.reason is egressmodel.Reason.POLICY_SHAPE_UNMODELLED]
+            self.assertEqual(len(shapes), 1, (patch, model.problems))
+            self.assertEqual(shapes[0].met[0], field, patch)
+            self.assertFalse(model.policies_readable, patch)
+            self.assertFalse(model.comparable, patch)
+            self.assertNotIn(
+                egressmodel.Reason.NODE_MISSING_POLICY, [p.reason for p in model.problems], patch
+            )
+
+    def test_an_unreadable_policy_name_costs_the_name_not_the_comparison(self):
+        """`metadata: 7` is named, and what can be said about the ROW survives it.
+
+        The comparison reads `gateway_host` and `egress_ip` off a row; a policy's NAME is not
+        one of them. So an unreadable name is quoted by document number, and the duplicate
+        address two readable siblings claim is still reported — a name must not decide what
+        can be said about a neighbour.
+        """
+        blind = policy_doc(src_hosts=["home-cp-1"], gw_host="home-cp-1", egress_ip="192.168.9.80")
+        blind["metadata"] = 7
+        siblings = [
+            policy_doc(name=f"p{i}", src_hosts=["home-cp-0"], gw_host="home-cp-0", egress_ip="192.168.9.80")
+            for i in (1, 2)
+        ]
+        model = egressmodel.read(GREEN_TF, [("p.yaml", [blind, *siblings])], GREEN_LB)
+        names = [p for p in model.problems if p.reason is egressmodel.Reason.POLICY_NAME_SHAPE_UNMODELLED]
+        self.assertEqual([p.met[0] for p in names], ["metadata"])
+        self.assertTrue(model.policies_readable)
+        self.assertIn(egressmodel.Reason.POLICY_DUPLICATE_IP, [p.reason for p in model.problems])
+        self.assertIn("document #1", [row.name for row in model.policies])
 
     def test_table_and_policy_comparison_directions(self):
         mismatch_pol = policy_doc(egress_ip="192.168.9.81")
