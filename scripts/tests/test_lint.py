@@ -1545,6 +1545,17 @@ class LintCheckTest(FixtureTree):
         self.assertIn("is not a mapping", message)
         self.assertIn("exempts nothing", message)
 
+    def test_unparseable_authelia_configuration_reports_edge_not_cannot_run(self):
+        """Check 4c consumes `_authelia_model` instead of re-parsing YAML via `CannotRun`."""
+        self.patch(
+            "apps/authelia/configmap.yaml",
+            "    access_control:\n",
+            "    access_control: [\n",
+        )
+        self.assert_only("edge")
+        (message,) = self.messages()
+        self.assertIn("does not parse", message)
+
     def test_a_bypass_list_that_cannot_be_enumerated_declines_the_missing_rule_side(self):
         """A wildcard bypass rule makes the SET of bypassed names unknowable.
 
@@ -4087,6 +4098,7 @@ class CliContractTest(unittest.TestCase):
             "checks.py",
             "tfread.py",
             "cfmodel.py",
+            "egressmodel.py",
             "gateclass.py",
             "autheliamodel.py",
         ):

@@ -58,6 +58,7 @@ sys.path.insert(0, str(SCRIPTS))
 import autheliamodel  # noqa: E402
 import cfmodel  # noqa: E402
 import gateclass  # noqa: E402
+import lintrepo  # noqa: E402
 import tfread  # noqa: E402
 
 
@@ -652,6 +653,16 @@ class ScopedRuleTest(AutheliaModelCase):
         self.assertEqual(verdict.shadowed, 1)
         self.assertEqual(verdict.met, ({"lan": True},))
 
+    def test_rules_expose_every_rule_with_policy_domains_and_scope(self):
+        """Check 4c reads `model.rules` so non-bypass rules use the same rule and scope parser."""
+        model = self.read()
+        self.assertEqual(len(model.rules), 2)
+        self.assertEqual(model.rules[0].policy, "bypass")
+        self.assertEqual(model.rules[0].domains, ("authelia.example.com", "grafana.example.com"))
+        self.assertEqual(model.rules[1].policy, "one_factor")
+        self.assertEqual(model.rules[1].predicates, ("domain_regex", "subject"))
+        self.assertIs(model.rules[1].scope.kind, autheliamodel.NetworkScope.Kind.UNSPECIFIED)
+
 
 class NetworkScopeTest(AutheliaModelCase):
     """`networks:` as a VALUE: one normalization, three states, no `tuple | None`.
@@ -807,18 +818,19 @@ class RealFilesTest(unittest.TestCase):
         merged: dict[str, dict] = {}
         for rel in ("clusters/home/infra-pivot.yaml", "clusters/home/app-registry.yaml"):
             doc = yaml.safe_load((REPO / rel).read_text(encoding="utf-8"))
-            for row in (doc.get("spec") or {}).get("inputs") or []:
-                if isinstance(row, dict) and isinstance(row.get("name"), str):
-                    merged[row["name"]] = row
+            for row in lintrepo.resourceset_inputs(doc):
+                merged[row["name"]] = row
         return merged
 
     def hosts_by_class(self) -> dict[str, set[str]]:
-        """Every route hostname, grouped by the Gate Class of the row that owns it."""
+        """Every tracked route hostname, grouped by the Gate Class of the row that owns it."""
         rows = self.registry_rows()
         out: dict[str, set[str]] = {}
-        for path in sorted(REPO.glob("apps/*/httproute.yaml")) + sorted(
-            REPO.glob("infrastructure/*/httproute.yaml")
-        ):
+        for rel in sorted(lintrepo.git_ls_files(REPO)):
+            parts = rel.split("/")
+            if len(parts) != 3 or parts[0] not in ("apps", "infrastructure") or parts[2] != "httproute.yaml":
+                continue
+            path = REPO / rel
             doc = yaml.safe_load(path.read_text(encoding="utf-8"))
             cls = (rows.get(path.parent.name) or {}).get("edge")
             if not gateclass.is_class(cls):

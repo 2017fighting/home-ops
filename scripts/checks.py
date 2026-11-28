@@ -26,7 +26,6 @@ beside it.
 from __future__ import annotations
 
 import difflib
-import ipaddress
 import os
 import pathlib
 import re
@@ -39,10 +38,12 @@ import yaml
 
 from lintrepo import CannotRun
 from lintrepo import Finding
+from lintrepo import resourceset_inputs
 from lintrepo import Snapshot
 
 import autheliamodel
 import cfmodel
+import egressmodel
 import gateclass
 import tfread
 
@@ -163,26 +164,16 @@ def rows(snap: Snapshot) -> dict[str, dict]:
     level short was a traceback out of the pre-push gate — the one answer this file's
     contract excludes (see db_sets).
     """
-    doc = snap.first_doc(snap.abs(REGISTRY))
-    return {
-        r["name"]: r
-        for r in (doc.get("spec", {}).get("inputs") or [])
-        if isinstance(r, dict) and isinstance(r.get("name"), str)
-    }
+    return {r["name"]: r for r in resourceset_inputs(snap.first_doc(snap.abs(REGISTRY)))}
 
 
 def substrate_rows(snap: Snapshot) -> set[str]:
-    doc = snap.first_doc(snap.abs(SUBSTRATE))
-    return {r["name"] for r in (doc.get("spec", {}).get("inputs") or [])}
+    return {r["name"] for r in resourceset_inputs(snap.first_doc(snap.abs(SUBSTRATE)))}
 
 
 def pivot_rows(snap: Snapshot) -> list[dict]:
     """The Infra Pivot's input rows — the same guard as `rows`, for the same reason."""
-    return [
-        r
-        for r in (snap.first_doc(snap.abs(PIVOT)).get("spec", {}).get("inputs") or [])
-        if isinstance(r, dict) and isinstance(r.get("name"), str)
-    ]
+    return resourceset_inputs(snap.first_doc(snap.abs(PIVOT)))
 
 
 def all_rows(snap: Snapshot) -> dict[str, dict]:
@@ -1496,9 +1487,11 @@ def route_class(snap: Snapshot) -> list[Finding]:
 def _authelia_model(snap: Snapshot) -> autheliamodel.AutheliaModel:
     """`apps/authelia/configmap.yaml`'s `configuration.yml`, read into the model.
 
-    TWO CHECKS READ THIS ONE FILE, for two subjects (#411): the digest walk and the bypass
-    diff. One helper, so the path to the text — ConfigMap → `data` → `configuration.yml`
-    → the text — is written once and neither check has to know how the key is reached.
+    ALL THREE AUTHELIA CHECKS READ THIS ONE MODEL (#411 + follow-up): the digest walk
+    (`authelia_oidc`), the bypass diff (`gate_bypass`), and the Ext Auth source check
+    (`ext_auth_source`). One helper, so the path to the text — ConfigMap → `data` →
+    `configuration.yml` → `autheliamodel.read` — is written once and no check parses
+    `configuration.yml` inline or disagrees on YAML errors.
 
     NOT A CACHE. A cache would be state passed between checks, and a check that runs
     alone (every case in the suite does) would then read a file it did not read; one
@@ -2273,47 +2266,20 @@ def require_known_network(out: list[Finding], cidr: str, where: str) -> None:
 
 def ext_auth_source(snap: Snapshot) -> list[Finding]:
     out: list[Finding] = []
-    authelia = snap.abs(AUTHELIA)
-    data = snap.first_doc(authelia).get("data")
-    config_text = data.get("configuration.yml", "") if isinstance(data, dict) else ""
-    try:
-        authelia_cfg = yaml.safe_load(config_text) or {}
-    except yaml.YAMLError as err:
-        raise CannotRun(authelia, err) from None
-    # THE SHAPES ARE STEPPED OVER, NEVER CRASHED ON. This check reads the SAME table as
+    model = _authelia_model(snap)
+    # THE SHAPES ARE STEPPED OVER, NEVER CRASHED ON. This check reads the SAME model as
     # check 4b — and 4b owns the finding for a table it cannot read (`autheliamodel`
-    # answers "no readable access_control" once, and one cause is one finding). What is
-    # left here is the serving question, so a `rules:` that is not a list, a rule that is
-    # not a mapping and a `data:` that is not a mapping all mean there is nothing this
-    # check can weigh — a traceback would take the whole lint down instead of reporting
-    # the 4b finding that says what is wrong.
-    ac = authelia_cfg.get("access_control") if isinstance(authelia_cfg, dict) else None
-    ac_rules = ac.get("rules") if isinstance(ac, dict) else None
+    # answers `WHOLE_MODEL` reasons once, and one cause is one finding). Consuming the
+    # model here instead of re-parsing `configuration.yml` keeps unparseable YAML as 4b's
+    # `[edge]` finding (exit 1) rather than raising `CannotRun` (exit 2), and shares one
+    # `domain` / `networks` reader.
     servable_names = {h for hosts in route_hosts(snap).values() for h in hosts}
-    # No hand-written exception list any more (#412): every name a rule may guard is a
-    # hostname an HTTPRoute serves, because every such hostname belongs to a ROW now
-    # (`apps/authelia`, `monitoring`, `punch` and `flux-webhook` each own their route, and
-    # the last three are infra-pivot rows). `NON_APP_BYPASS` existed because an infra row's
-    # hostname never entered check 4b's derived set; the table reads both registries, so
-    # the list that compensated for it was a second copy of four rows.
 
-    for idx, rule in enumerate(ac_rules if isinstance(ac_rules, list) else [], 1):
-        if not isinstance(rule, dict):
+    for rule in model.rules:
+        if autheliamodel.NOT_A_MAPPING in rule.predicates:
             continue  # a shape 4b reports; there is no `policy` or `domain` to weigh here
-        policy = rule.get("policy")
-        where = f"authelia access_control rule #{idx} ({policy})"
-        dom = rule.get("domain")
-        if dom is None:
-            domains: list[object] = []
-        elif isinstance(dom, list):
-            domains = [d for d in dom if d is not None]
-        else:
-            domains = [dom]
-        # The model's normalization, not a second reading of the key (#414): `networks: 7`
-        # is UNREADABLE scope, and reading it as `[]` here said "no scope" — the one
-        # reading the model refuses, about a rule both checks read.
-        scope = autheliamodel.networks_scope(rule)
-        for host in domains:
+        where = f"authelia access_control rule #{rule.number} ({rule.policy})"
+        for host in rule.domains:
             if str(host) not in servable_names:
                 out.append(
                     _find(
@@ -2323,7 +2289,7 @@ def ext_auth_source(snap: Snapshot) -> list[Finding]:
                         f"route with that name appears it exempts it without a word",
                     )
                 )
-        if scope.kind is autheliamodel.NetworkScope.Kind.UNREADABLE:
+        if rule.scope.kind is autheliamodel.NetworkScope.Kind.UNREADABLE:
             # One finding, and the two assertions below it are DECLINED rather than
             # answered from a guess: there is no CIDR list to weigh against the networks
             # this cluster has, and "scopes a policy but names no object" is a claim about
@@ -2334,7 +2300,7 @@ def ext_auth_source(snap: Snapshot) -> list[Finding]:
                     _unreadable_shape(
                         where,
                         "networks:",
-                        scope.raw,
+                        rule.scope.raw,
                         "a string or a list of CIDRs",
                         "the network this rule scopes its policy to cannot be weighed against the "
                         "networks this cluster has, and an unreadable scope is not the empty one "
@@ -2343,17 +2309,17 @@ def ext_auth_source(snap: Snapshot) -> list[Finding]:
                 )
             )
             continue
-        if scope.cidrs and not domains:
+        if rule.scope.cidrs and not rule.domains:
             out.append(
                 _find(
                     "edge",
-                    f"{where} scopes a policy to {list(scope.cidrs)} but "
+                    f"{where} scopes a policy to {list(rule.scope.cidrs)} but "
                     f"names no literal `domain` — a `domain_regex` is not accepted for network "
                     f"scoping: the rule must name the object it guards, and 'whatever matches the "
                     f"regex' is the operator fallback's job (which takes no networks)",
                 )
             )
-        for net in scope.cidrs:
+        for net in rule.scope.cidrs:
             require_known_network(out, net, where)
 
     # The boundary those rules are only as good as: the edge's client-IP trust
@@ -3855,565 +3821,219 @@ def _quoted_default_finding(
     return read.value, []
 
 
-# The node table's row pattern: check 17's walk over one map literal, not a reading
-# rule. `tfread` reads bodies; what a row of THAT table looks like is check 17's
-# knowledge of variables.tf.
-HCL_MAP_ROW_RE = re.compile(r'(?:"([^"]*)"|([A-Za-z_][-\w]*))\s*=\s*\{')
+# The Egress Model is `scripts/egressmodel.py`: pure HCL/CIDR/policy reading and
+# comparison with no Snapshot, no Finding, and no check-13 `POOL_PREFIX` coupling.
+# Check 17 stays a thin Snapshot adapter + wording table below, matching `cfmodel`
+# and `autheliamodel`.
+_VAR_CANNOT = {
+    "cluster_name": "check 17 cannot turn node keys into hostnames",
+    "egress_pool": "check 17 cannot bound the node table's egress_ip addresses",
+    "nodes": "refusing to compare a half-read node table",
+}
 
 
-@dataclass(frozen=True)
-class PolicyRow:
-    """One `CiliumEgressGatewayPolicy` document, as the policy file states it.
-
-    Only what the COMPARISON asks of a policy: which node it egresses through, the
-    address it SNATs to, and the name a finding quotes. Its selectors are judged in the
-    read half (`_egress_policy_rows`) and are not carried: the comparison has no use for
-    a source hostname, since equality between the two selectors is a shape question.
-    """
-
-    name: str  # `metadata.name`, or "document #N"
-    gateway_host: str | None  # the node it egresses through
-    egress_ip: str | None  # the address it SNATs to
-
-
-@dataclass(frozen=True)
-class EgressTable:
-    """The two declarations as they read, plus what each said about its OWN shape.
-
-    THE READ HALF of check 17 (#398). `nodes` is the Terraform table as written — map key
-    ("cp-0") to raw attrs — and is `None` when it could not be read at all: comparing
-    against a phantom empty table would accuse every correct policy of orphanhood, which
-    is the silent direction this check exists to close. `findings` are the shape failures
-    that make a comparison unsafe — about the node table, or about a policy and its
-    siblings — reported BEFORE it, and the comparison's absence is their only consequence.
-    """
-
-    cluster_prefix: str | None
-    nodes: dict[str, dict[str, str]] | None
-    policies: tuple[PolicyRow, ...]
-    findings: tuple[Finding, ...]
-
-    @property
-    def comparable(self) -> bool:
-        """Both sides read, and the table is not empty — otherwise there is nothing to judge."""
-        return bool(self.cluster_prefix) and bool(self.nodes)
+def _lb_ranges(snap: Snapshot) -> list[tuple[str, str]]:
+    """Load-balancer pool `(start, stop)` IP strings from `ippool.yaml`."""
+    pool_doc = snap.first_doc(snap.abs(POOL))
+    spec = pool_doc.get("spec") if isinstance(pool_doc, dict) else None
+    blocks = spec.get("blocks") if isinstance(spec, dict) else None
+    if not isinstance(blocks, list):
+        return []
+    return [
+        (str(block["start"]), str(block["stop"]))
+        for block in blocks
+        if isinstance(block, dict) and "start" in block and "stop" in block
+    ]
 
 
-def _egress_policy_rows(snap: Snapshot, out: list[Finding]) -> list[PolicyRow]:
-    """Every policy document's row, plus the findings about the file's own shape.
-
-    The whole build root is read, not just today's one file: it is a plain root Flux
-    autodetects, so a second policy file would apply just as silently as a second document
-    in this one. Appends to `out` rather than returning findings — the caller assembles
-    them in report order (see `require_known_network`).
-    """
-    rows: list[PolicyRow] = []
-    policy_files = snap.files_under(EGRESS_POLICY_DIR)
-    if not policy_files:
-        out.append(
-            _find(
-                "egress",
-                f"{EGRESS_POLICY_DIR}/ holds no *.yaml or *.yml — the per-node direct-egress "
-                f"policies are gone (ADR-0032 D1)",
+def _egress_message(p: egressmodel.Problem) -> str:
+    """The sentence for one `egressmodel.Problem`. File names and wording live here."""
+    r = p.reason
+    if r is egressmodel.Reason.VAR_ABSENT:
+        if p.where == "egress_pool":
+            return (
+                f"{TF_VARIABLES}: no `variable \"egress_pool\"` block — the direct-egress "
+                f"pool itself is gone, so nothing bounds the node table (ADR-0032 D2)"
             )
-        )
-    for pf in policy_files:
-        prel = snap.rel(pf)
-        for pi, doc in enumerate(snap.docs.get(pf, []), 1):
-            if not (isinstance(doc, dict) and doc.get("kind") == "CiliumEgressGatewayPolicy"):
-                continue  # the build root may carry other manifests; policies are this subject
-            pname = ((doc.get("metadata") or {}).get("name")) or f"document #{pi}"
-            spec = doc.get("spec") or {}
-            gw = spec.get("egressGateway") or {}
-            gw_host = ((gw.get("nodeSelector") or {}).get("matchLabels") or {}).get(HOSTNAME_LABEL)
-            ip = gw.get("egressIP")
-            src_hosts = [
-                ((((_s or {}).get("nodeSelector") or {}).get("matchLabels") or {}).get(HOSTNAME_LABEL))
-                for _s in (spec.get("selectors") or [])
-            ]
-            # Shape first: a document missing its hostname or address cannot be judged on
-            # content, and must not be silently dropped from the comparison either — each
-            # unreadable piece is its own finding.
-            if not src_hosts:
-                out.append(_find("egress", f"{prel}: policy {pname}: spec.selectors is empty — it gates nothing"))
-            if any(h is None for h in src_hosts):
-                out.append(
-                    _find(
-                        "egress",
-                        f"{prel}: policy {pname}: a selectors[].nodeSelector names no "
-                        f"{HOSTNAME_LABEL} — check 17 cannot read which node it gates",
-                    )
-                )
-            if not (isinstance(gw_host, str) and gw_host):
-                out.append(
-                    _find(
-                        "egress",
-                        f"{prel}: policy {pname}: egressGateway.nodeSelector names no "
-                        f"{HOSTNAME_LABEL} — check 17 cannot read its gateway node",
-                    )
-                )
-            if not (isinstance(ip, str) and ip):
-                out.append(
-                    _find(
-                        "egress",
-                        f"{prel}: policy {pname}: egressGateway.egressIP is missing or empty — "
-                        f"an address-less policy SNATs to nothing",
-                    )
-                )
-            # D1 / trap 2: the source and gateway selectors are two fields with one
-            # meaning, and the assertion is EQUALITY, not membership — exactly one
-            # distinct source hostname, and it the gateway's own. Split them and the
-            # gateway node does not own the egressIP, so Cilium DROPS the traffic
-            # (`No Egress IP configured`) — loud on the wire, but nothing offline
-            # ever compares the two fields. A second source hostname (cp-1's policy
-            # also gating cp-2's pods) is the same split wearing a list: the gateway
-            # does not own that node's address either, and the extra node's pods
-            # match this policy AS WELL AS their own — the two-policy endpoint
-            # match whose winner Cilium never defined.
-            sane_src = sorted({h for h in src_hosts if isinstance(h, str) and h})
-            if sane_src and gw_host and (len(sane_src) != 1 or sane_src[0] != gw_host):
-                out.append(
-                    _find(
-                        "egress",
-                        f"{prel}: policy {pname}: gates pods on {sane_src} but egresses through "
-                        f"gateway node {gw_host!r} — the selectors must name exactly ONE hostname, "
-                        f"the gateway's own (ADR-0032 D1); the gateway node does not own the other "
-                        f"nodes' egressIPs, so Cilium DROPS the traffic",
-                    )
-                )
-            rows.append(
-                PolicyRow(
-                    name=pname,
-                    gateway_host=gw_host if isinstance(gw_host, str) and gw_host else None,
-                    egress_ip=ip if isinstance(ip, str) and ip else None,
-                )
-            )
-
-    readable = [row for row in rows if row.gateway_host and row.egress_ip]
-    by_host: dict[str, list[str]] = {}
-    by_ip: dict[str, list[str]] = {}
-    for row in readable:
-        by_host.setdefault(row.gateway_host, []).append(row.name)
-        by_ip.setdefault(row.egress_ip, []).append(row.gateway_host)
-    for host in sorted(by_host):
-        if len(by_host[host]) > 1:
-            names = by_host[host]
-            out.append(
-                _find(
-                    "egress",
-                    f"{EGRESS_POLICY_DIR}: hostname {host!r} is named by {len(names)} policies "
-                    f"({names}) — an endpoint would match two and Cilium's choice between them is "
-                    f"undefined",
-                )
-            )
-    for ip in sorted(by_ip):
-        if len(by_ip[ip]) > 1:
-            out.append(
-                _find(
-                    "egress",
-                    f"{EGRESS_POLICY_DIR}: egressIP {ip} is claimed by policies for "
-                    f"{sorted(by_ip[ip])} — one address, one node (ADR-0032 D2); two nodes "
-                    f"announcing one address on this segment is an ARP fight",
-                )
-            )
-    return rows
-
-
-def _egress_pool(
-    snap: Snapshot, tf_text: str
-) -> tuple[ipaddress.IPv4Network | None, list[Finding]]:
-    """The declared direct-egress pool — or None, with the findings that stopped it.
-
-    Read from the same file as the table it bounds (`var.egress_pool`), so ONE CIDR
-    serves Terraform's own validation and this check. None means "not readable", never
-    "no bounds": every leg that uses the pool is skipped rather than judged against
-    nothing, and the finding above says which failure did it.
-
-    The overlap leg lives here rather than in `_egress_bounds` because it is a fact about
-    the DECLARATION alone — it reads nothing from the node table, so a table nobody can
-    parse cannot hide a pool sitting on top of the service VIPs. Its bounds come from
-    `ippool.yaml` via check 13's reader, which owns that pool's own shape and reports a
-    malformed one; this says nothing when they did not parse.
-    """
-    out: list[Finding] = []
-    pool_read, problems = _quoted_default_finding(
-        tf_text,
-        "egress_pool",
-        label="egress",
-        where=TF_VARIABLES,
-        cannot="check 17 cannot bound the node table's egress_ip addresses",
-        empty="every address in the table would then be unjudged, not in bounds",
-        absent="the direct-egress pool itself is gone, so nothing bounds the node table "
-        "(ADR-0032 D2)",
-    )
-    out.extend(problems)
-    if pool_read is None:
-        return None, out
-
-    try:
-        parsed = ipaddress.ip_network(pool_read, strict=False)
-    except ValueError:
-        out.append(
-            _find(
-                "egress",
-                f"{TF_VARIABLES}: egress_pool is {pool_read!r}, not a CIDR block — check 17 "
-                f"cannot bound the node table",
-            )
-        )
-        return None, out
-    # The table is IPv4 and `ipaddress` happily returns a v6 network for one; every
-    # comparison below is between that network's addresses and a node's, which raises
-    # across families. Named here, so the bounds are abandoned rather than the check
-    # tracebacking out of a pre-push hook.
-    if parsed.version != 4:
-        out.append(
-            _find(
-                "egress",
-                f"{TF_VARIABLES}: egress_pool is {pool_read!r}, not an IPv4 CIDR block — "
-                f"the node table's egress_ip addresses are IPv4, so check 17 cannot bound them",
-            )
-        )
-        return None, out
-    # A host address as the pool (`192.168.9.82/30`) is normalised by `ipaddress`; the
-    # bounds would then use a network nobody declared, and every finding would name it
-    # back as if it were theirs. The written value and the network are both reported,
-    # and the bounds use the network — `strict=False` above is what lets them run at all.
-    if str(parsed) != pool_read:
-        out.append(
-            _find(
-                "egress",
-                f"{TF_VARIABLES}: egress_pool is {pool_read!r}, which is not a network address "
-                f"— its network is {parsed}, and that is the one check 17 bounds the table by",
-            )
-        )
-
-    for lo, hi in pool_bounds(snap)[0]:
-        first = ipaddress.ip_address(f"{POOL_PREFIX}{lo}")
-        last = ipaddress.ip_address(f"{POOL_PREFIX}{hi}")
-        if parsed.network_address <= last and first <= parsed.broadcast_address:
-            out.append(
-                _find(
-                    "egress",
-                    f"{TF_VARIABLES}: egress_pool {parsed} overlaps the Cilium load-balancer "
-                    f"pool .{lo}–.{hi} ({POOL}) — one address cannot be both a node's SNAT "
-                    f"source and a service VIP (ADR-0010, ADR-0032); the two pools have to "
-                    f"stay disjoint",
-                )
-            )
-            break
-    return parsed, out
-
-
-def _unquote(raw: str) -> str | None:
-    """The text inside a quoted HCL scalar, or None when the value is not one.
-
-    ONE statement of the rule the bounds check and the comparison both need: the read
-    half parses a row to place its address in the pool, the comparison parses it to
-    compare with a policy. Only the COMPARISON reports a non-quoted value — it is the
-    side with a policy to disagree with, and a row nobody can read is its shape failure.
-    """
-    if isinstance(raw, str) and len(raw) >= 2 and raw.startswith('"') and raw.endswith('"'):
-        return raw[1:-1]
-    return None
-
-
-def _egress_bounds(
-    nodes: dict[str, dict[str, str]], pool: ipaddress.IPv4Network, cluster_prefix: str | None
-) -> list[Finding]:
-    """The node table's addresses against the pool that bounds them (ADR-0032 D2).
-
-    Facts about the DECLARATION — the table and the pool are the same file — so they are
-    judged here, in the read half: a node whose address is wrong is wrong whether or not
-    its policy could be read. The comparison half stays about table <-> policy.
-
-    `cluster_prefix` is `None` when `cluster_name` could not be read: the node is then
-    named by its map key ("cp-0" rather than "home-cp-0"), because a missing prefix is
-    its own finding and no reason to stop judging the addresses.
-    """
-    out: list[Finding] = []
-    # Capacity first: it is the table as a whole, and it explains why a node below may
-    # have nowhere to get an address at all. Every row counts — see the docstring.
-    if len(nodes) > pool.num_addresses:
-        plural = "" if pool.num_addresses == 1 else "es"
-        out.append(
-            _find(
-                "egress",
-                f"{TF_VARIABLES}: {len(nodes)} nodes but `egress_pool` holds "
-                f"{pool.num_addresses} address{plural} ({pool}) — a node beyond the pool has "
-                f"nowhere to get an `egress_ip`, and every node is meant to carry one "
-                f"(ADR-0032 D2): widen the pool, or retire a node",
-            )
-        )
-    seen: dict[str, str] = {}  # address -> the first host that claimed it
-    for key, attrs in nodes.items():
-        raw = attrs.get("egress_ip", '""')
-        value = _unquote(raw)
-        if not value:
-            continue  # unreadable: the comparison reports it; empty: it reports that too
-        host = f"{cluster_prefix}-{key}" if cluster_prefix else key
-        if value in seen:
-            out.append(
-                _find(
-                    "egress",
-                    f"{TF_VARIABLES}: {seen[value]} and {host} both declare egress_ip {value} — "
-                    f"one address, one node (ADR-0032 D2); two nodes announcing one address on "
-                    f"this segment is an ARP fight, and which of them the router sees is "
-                    f"whichever spoke last",
-                )
-            )
-        else:
-            seen[value] = host
-        try:
-            address = ipaddress.ip_address(value)
-        except ValueError:
-            out.append(
-                _find(
-                    "egress",
-                    f"{TF_VARIABLES}: node {host}: egress_ip {value!r} is not an IP address — "
-                    f"check 17 cannot place it in the pool {pool}",
-                )
-            )
-            continue
-        if address not in pool:
-            out.append(
-                _find(
-                    "egress",
-                    f"{TF_VARIABLES}: node {host} has egress_ip {value}, outside the pool "
-                    f"{pool} declared by `egress_pool` — the router's direct rule covers only "
-                    f"that pool, so traffic from this address is PROXIED, not direct: the "
-                    f"silent leak ADR-0032 D5 exists to prevent",
-                )
-            )
-    return out
-
-
-def _egress_table(snap: Snapshot) -> EgressTable:
-    """READ both declarations and report their own shape. No cross-check happens here.
-
-    Every failure below leaves `nodes` as None (never `{}`) so the comparison is
-    skipped rather than run against a table with a hole in it — and every failure in
-    either file is reported NOW, before the comparison, because a policy's shape is a
-    fact about that policy and not a consequence of the table.
-    """
-    out: list[Finding] = []
-    tf_text = tfread.hcl_without_comments(snap.read_text(snap.abs(TF_VARIABLES)))
-
-    # The hostname prefix (see the normalization note above): cluster_name's own
-    # default, so renaming the cluster fails HERE with a named finding rather than
-    # making every policy look like an orphan.
-    cluster_prefix, problems = _quoted_default_finding(
-        tf_text,
-        "cluster_name",
-        label="egress",
-        where=TF_VARIABLES,
-        cannot="check 17 cannot turn node keys into hostnames",
-        empty="node hostnames would be keys with a bare `-` glued on, which no Node "
-        "answers to",
-    )
-    out.extend(problems)
-
-    pool, pool_findings = _egress_pool(snap, tf_text)
-    out.extend(pool_findings)
-
-    # The node table: `"cp-0" = { vmid = ..., egress_ip = "..." }` rows. Consumed
-    # left-to-right with balanced braces, so a nested object inside one row is that
-    # row's shape drift (reported via tfread.hcl_attrs) rather than a phantom row.
-    nodes: dict[str, dict[str, str]] | None = None
-    nodes_body = tfread.hcl_variable_body(tf_text, "nodes")
-    if nodes_body.reason is tfread.Reason.ABSENT:
-        out.append(
-            _find(
-                "egress",
+        if p.where == "nodes":
+            return (
                 f"{TF_VARIABLES}: no `variable \"nodes\"` block — the direct-pool node table "
-                f"itself is gone (ADR-0032 D2)",
+                f"itself is gone (ADR-0032 D2)"
             )
+        return f"{TF_VARIABLES}: no `variable \"{p.where}\"` block — {_VAR_CANNOT[p.where]}"
+    if r is egressmodel.Reason.VAR_EMPTY:
+        if p.where == "cluster_name":
+            return (
+                f"{TF_VARIABLES}: cluster_name's default is empty — node hostnames would be "
+                f"keys with a bare `-` glued on, which no Node answers to"
+            )
+        if p.where == "egress_pool":
+            return (
+                f"{TF_VARIABLES}: egress_pool's default is empty — every address in the table "
+                f"would then be unjudged, not in bounds"
+            )
+        return (
+            f"{TF_VARIABLES}: nodes default: ZERO node rows readable — refusing to compare "
+            f"against what would look like an empty table"
         )
-    elif nodes_body.reason is tfread.Reason.UNBALANCED:
-        out.append(
-            _find(
-                "egress",
-                f"{TF_VARIABLES}: `variable \"nodes\"` braces do not balance — refusing to "
-                f"compare a half-read node table",
+    if r is egressmodel.Reason.VAR_UNBALANCED:
+        if p.where == "nodes" and p.met and p.met[0] != 'variable "nodes"':
+            return (
+                f"{TF_VARIABLES}: nodes {p.met[0]} braces do not balance — refusing to "
+                f"compare a half-read table"
             )
+        return f"{TF_VARIABLES}: `variable \"{p.where}\"` braces do not balance — {_VAR_CANNOT[p.where]}"
+    if r is egressmodel.Reason.VAR_UNRECOGNISED:
+        if p.where == "nodes":
+            return f"{TF_VARIABLES}: nodes default: {p.met[0]} — fix the shape or teach check 17"
+        return (
+            f"{TF_VARIABLES}: {p.where}'s default is {p.met[0]}, not a quoted string — "
+            f"{_VAR_CANNOT[p.where]}"
         )
-    else:
-        dm = re.search(r"default\s*=\s*\{", nodes_body.value)
-        if not dm:
-            out.append(
-                _find(
-                    "egress",
-                    f"{TF_VARIABLES}: the nodes variable has no `default = {{ ... }}` map literal "
-                    f"to read",
-                )
-            )
-        else:
-            dend = tfread.hcl_block_end(nodes_body.value, dm.end() - 1)
-            if not dend.ok:
-                out.append(
-                    _find(
-                        "egress",
-                        f"{TF_VARIABLES}: the nodes default map's braces do not balance — "
-                        f"refusing to compare a half-read table",
-                    )
-                )
-            else:
-                node_rows: dict[str, dict[str, str]] = {}
-                dbody = nodes_body.value[dm.end() : dend.value]
-                pos = 0
-                while True:
-                    while pos < len(dbody) and dbody[pos] in " \t\r\n,":
-                        pos += 1
-                    if pos >= len(dbody):
-                        break
-                    rm = HCL_MAP_ROW_RE.match(dbody, pos)
-                    if not rm:
-                        out.append(
-                            _find(
-                                "egress",
-                                f"{TF_VARIABLES}: nodes default: unrecognized content where a "
-                                f'`"name" = {{ ... }}` row should be: {dbody[pos : pos + 40]!r}… — '
-                                f"fix the shape or teach check 17",
-                            )
-                        )
-                        break
-                    key = rm.group(1) or rm.group(2)
-                    rend = tfread.hcl_block_end(dbody, rm.end() - 1)
-                    if not rend.ok:
-                        out.append(
-                            _find(
-                                "egress",
-                                f"{TF_VARIABLES}: nodes default: row {key!r} braces do not "
-                                f"balance — refusing to read past it",
-                            )
-                        )
-                        break
-                    rattrs = tfread.hcl_attrs(dbody[rm.end() : rend.value])
-                    if not rattrs.ok:
-                        # The row is UNKNOWABLE, not policy-less: stop reading the
-                        # table here, like the sibling shape failures above — the
-                        # loop must not `continue` on an unmoved cursor (it would
-                        # rematch this row forever), and comparing against a table
-                        # with a hole in it would accuse the row's own (correct)
-                        # policy of orphanhood. Skipping it silently would be the
-                        # empty-set trap in miniature.
-                        out.append(
-                            _find(
-                                "egress",
-                                f"{TF_VARIABLES}: nodes default: row {key!r} is not a flat "
-                                f"`attr = value` object this reader can parse — fix the shape "
-                                f"or teach check 17",
-                            )
-                        )
-                        break
-                    node_rows[key] = rattrs.value
-                    pos = rend.value + 1
-                if not node_rows:
-                    out.append(
-                        _find(
-                            "egress",
-                            f"{TF_VARIABLES}: nodes default: ZERO node rows readable — refusing "
-                            f"to compare against what would look like an empty table",
-                        )
-                    )
-                else:
-                    nodes = node_rows
-
-    if pool is not None and nodes:
-        out.extend(_egress_bounds(nodes, pool, cluster_prefix))
-
-    return EgressTable(
-        cluster_prefix=cluster_prefix,
-        nodes=nodes,
-        policies=tuple(_egress_policy_rows(snap, out)),
-        findings=tuple(out),
-    )
-
-
-def _egress_compare(table: EgressTable) -> list[Finding]:
-    """COMPARE the node table with the policies — only ever on a table that was read.
-
-    The read half already refused a half-parsed table, so every finding here is a real
-    disagreement between two declarations the checks could see in full. Both directions,
-    because both are silent in the cluster: a node with no policy (its gated pods are
-    proxied) and a policy with no node (its selectors match nothing).
-    """
-    out: list[Finding] = []
-    policies_by_host: dict[str, list[PolicyRow]] = {}
-    for row in table.policies:
-        if row.gateway_host and row.egress_ip:
-            policies_by_host.setdefault(row.gateway_host, []).append(row)
-
-    table_by_host: dict[str, str] = {}  # full hostname -> egress_ip ("" when none)
-    for key, attrs in table.nodes.items():
-        # A missing egress_ip is the type's own default (`optional(string, "")`),
-        # so absent and `""` mean the same thing here: no pool address.
-        raw = attrs.get("egress_ip", '""')
-        value = _unquote(raw)
-        if value is None:
-            out.append(
-                _find(
-                    "egress",
-                    f"{TF_VARIABLES}: node {key!r}: egress_ip is {raw!r}, not a quoted "
-                    f"string — check 17 cannot read it",
-                )
-            )
-            continue
-        table_by_host[f"{table.cluster_prefix}-{key}"] = value
-    for host in sorted(table_by_host):
-        tip = table_by_host[host]
-        if not tip:
-            out.append(
-                _find(
-                    "egress",
-                    f"{TF_VARIABLES}: node {host} declares an EMPTY egress_ip — every node "
-                    f"carries one pool address (ADR-0032 D2); add egress_ip or the node's "
-                    f"gated pods are silently proxied",
-                )
-            )
-            continue
-        mine = policies_by_host.get(host, [])
-        if not mine:
-            out.append(
-                _find(
-                    "egress",
-                    f"{TF_VARIABLES}: {host} declares egress_ip {tip} but no "
-                    f"CiliumEgressGatewayPolicy in {EGRESS_POLICY_DIR}/ names {host} — its "
-                    f"gated pods match no policy, masquerade to their node IP and are "
-                    f"PROXIED, and nothing in the cluster goes red (ADR-0032 D6); the canary "
-                    f"would only say so a quarter of an hour late",
-                )
-            )
-        else:
-            for row in mine:
-                if row.egress_ip != tip:
-                    out.append(
-                        _find(
-                            "egress",
-                            f"egress mismatch for {host}: the node table ({TF_VARIABLES}) says "
-                            f"{tip}, policy {row.name} says {row.egress_ip} — one address, one node "
-                            f"(ADR-0032 D2)",
-                        )
-                    )
-    for host in sorted(set(policies_by_host) - set(table_by_host)):
-        out.append(
-            _find(
-                "egress",
-                f"{EGRESS_POLICY_DIR}: policy {policies_by_host[host][0].name} names hostname "
-                f"{host}, which is not in the node table ({TF_VARIABLES}) — the orphan's "
-                f"selectors match nothing and nothing in the cluster says so; delete a retired "
-                f"node's policy in the same change (ADR-0032, trap 9)",
-            )
+    if r is egressmodel.Reason.POOL_NOT_CIDR:
+        return (
+            f"{TF_VARIABLES}: egress_pool is {p.met[0]!r}, not a CIDR block — check 17 "
+            f"cannot bound the node table"
         )
-    return out
+    if r is egressmodel.Reason.POOL_NOT_IPV4:
+        return (
+            f"{TF_VARIABLES}: egress_pool is {p.met[0]!r}, not an IPv4 CIDR block — "
+            f"the node table's egress_ip addresses are IPv4, so check 17 cannot bound them"
+        )
+    if r is egressmodel.Reason.POOL_NOT_NETWORK_ADDRESS:
+        return (
+            f"{TF_VARIABLES}: egress_pool is {p.met[0]!r}, which is not a network address "
+            f"— its network is {p.met[1]}, and that is the one check 17 bounds the table by"
+        )
+    if r is egressmodel.Reason.POOL_OVERLAPS_LB:
+        pool_s, first_s, last_s = p.met
+        fp, _, fo = first_s.rpartition(".")
+        lp, _, lo = last_s.rpartition(".")
+        lb_range = f".{fo}–.{lo}" if fp == lp else f"{first_s}–{last_s}"
+        return (
+            f"{TF_VARIABLES}: egress_pool {pool_s} overlaps the Cilium load-balancer "
+            f"pool {lb_range} ({POOL}) — one address cannot be both a node's SNAT "
+            f"source and a service VIP (ADR-0010, ADR-0032); the two pools have to "
+            f"stay disjoint"
+        )
+    if r is egressmodel.Reason.POOL_CAPACITY_EXCEEDED:
+        count, num_addrs, pool_s = p.met
+        plural = "" if num_addrs == "1" else "es"
+        return (
+            f"{TF_VARIABLES}: {count} nodes but `egress_pool` holds "
+            f"{num_addrs} address{plural} ({pool_s}) — a node beyond the pool has "
+            f"nowhere to get an `egress_ip`, and every node is meant to carry one "
+            f"(ADR-0032 D2): widen the pool, or retire a node"
+        )
+    if r is egressmodel.Reason.NODE_DUPLICATE_IP:
+        first_host, host, value = p.met
+        return (
+            f"{TF_VARIABLES}: {first_host} and {host} both declare egress_ip {value} — "
+            f"one address, one node (ADR-0032 D2); two nodes announcing one address on "
+            f"this segment is an ARP fight, and which of them the router sees is "
+            f"whichever spoke last"
+        )
+    if r is egressmodel.Reason.NODE_IP_INVALID:
+        return (
+            f"{TF_VARIABLES}: node {p.where}: egress_ip {p.met[0]!r} is not an IP address — "
+            f"check 17 cannot place it in the pool {p.met[1]}"
+        )
+    if r is egressmodel.Reason.NODE_IP_OUTSIDE_POOL:
+        return (
+            f"{TF_VARIABLES}: node {p.where} has egress_ip {p.met[0]}, outside the pool "
+            f"{p.met[1]} declared by `egress_pool` — the router's direct rule covers only "
+            f"that pool, so traffic from this address is PROXIED, not direct: the "
+            f"silent leak ADR-0032 D5 exists to prevent"
+        )
+    if r is egressmodel.Reason.NO_POLICY_FILES:
+        return (
+            f"{EGRESS_POLICY_DIR}/ holds no *.yaml or *.yml — the per-node direct-egress "
+            f"policies are gone (ADR-0032 D1)"
+        )
+    if r is egressmodel.Reason.POLICY_NO_SELECTORS:
+        return f"{p.where}: policy {p.met[0]}: spec.selectors is empty — it gates nothing"
+    if r is egressmodel.Reason.POLICY_SELECTOR_MISSING_HOST:
+        return (
+            f"{p.where}: policy {p.met[0]}: a selectors[].nodeSelector names no "
+            f"{HOSTNAME_LABEL} — check 17 cannot read which node it gates"
+        )
+    if r is egressmodel.Reason.POLICY_GATEWAY_MISSING_HOST:
+        return (
+            f"{p.where}: policy {p.met[0]}: egressGateway.nodeSelector names no "
+            f"{HOSTNAME_LABEL} — check 17 cannot read its gateway node"
+        )
+    if r is egressmodel.Reason.POLICY_MISSING_IP:
+        return (
+            f"{p.where}: policy {p.met[0]}: egressGateway.egressIP is missing or empty — "
+            f"an address-less policy SNATs to nothing"
+        )
+    if r is egressmodel.Reason.POLICY_SELECTOR_MISMATCH:
+        pname, gw_host, *sane_src = p.met
+        return (
+            f"{p.where}: policy {pname}: gates pods on {sane_src} but egresses through "
+            f"gateway node {gw_host!r} — the selectors must name exactly ONE hostname, "
+            f"the gateway's own (ADR-0032 D1); the gateway node does not own the other "
+            f"nodes' egressIPs, so Cilium DROPS the traffic"
+        )
+    if r is egressmodel.Reason.POLICY_DUPLICATE_HOST:
+        names = list(p.met)
+        return (
+            f"{EGRESS_POLICY_DIR}: hostname {p.where!r} is named by {len(names)} policies "
+            f"({names}) — an endpoint would match two and Cilium's choice between them is "
+            f"undefined"
+        )
+    if r is egressmodel.Reason.POLICY_DUPLICATE_IP:
+        return (
+            f"{EGRESS_POLICY_DIR}: egressIP {p.where} is claimed by policies for "
+            f"{list(p.met)} — one address, one node (ADR-0032 D2); two nodes "
+            f"announcing one address on this segment is an ARP fight"
+        )
+    if r is egressmodel.Reason.NODE_IP_UNQUOTED:
+        return (
+            f"{TF_VARIABLES}: node {p.where!r}: egress_ip is {p.met[0]!r}, not a quoted "
+            f"string — check 17 cannot read it"
+        )
+    if r is egressmodel.Reason.NODE_IP_EMPTY:
+        return (
+            f"{TF_VARIABLES}: node {p.where} declares an EMPTY egress_ip — every node "
+            f"carries one pool address (ADR-0032 D2); add egress_ip or the node's "
+            f"gated pods are silently proxied"
+        )
+    if r is egressmodel.Reason.NODE_MISSING_POLICY:
+        return (
+            f"{TF_VARIABLES}: {p.where} declares egress_ip {p.met[0]} but no "
+            f"CiliumEgressGatewayPolicy in {EGRESS_POLICY_DIR}/ names {p.where} — its "
+            f"gated pods match no policy, masquerade to their node IP and are "
+            f"PROXIED, and nothing in the cluster goes red (ADR-0032 D6); the canary "
+            f"would only say so a quarter of an hour late"
+        )
+    if r is egressmodel.Reason.NODE_POLICY_IP_MISMATCH:
+        tip, row_name, row_ip = p.met
+        return (
+            f"egress mismatch for {p.where}: the node table ({TF_VARIABLES}) says "
+            f"{tip}, policy {row_name} says {row_ip} — one address, one node "
+            f"(ADR-0032 D2)"
+        )
+    if r is egressmodel.Reason.ORPHAN_POLICY:
+        pname, host = p.met
+        return (
+            f"{EGRESS_POLICY_DIR}: policy {pname} names hostname "
+            f"{host}, which is not in the node table ({TF_VARIABLES}) — the orphan's "
+            f"selectors match nothing and nothing in the cluster says so; delete a retired "
+            f"node's policy in the same change (ADR-0032, trap 9)"
+        )
+    raise AssertionError(r)  # unreachable: every Reason has a sentence here
 
 
 def egress(snap: Snapshot) -> list[Finding]:
-    """Check 17: two declarations, read separately and compared only when both were read."""
-    table = _egress_table(snap)
-    out = list(table.findings)
-    if table.comparable:
-        out.extend(_egress_compare(table))
-    return out
+    """Check 17: adapt Snapshot to `egressmodel` and phrase every Problem."""
+    policy_files = [(snap.rel(pf), snap.docs.get(pf, [])) for pf in snap.files_under(EGRESS_POLICY_DIR)]
+    model = egressmodel.read(
+        snap.read_text(snap.abs(TF_VARIABLES)),
+        policy_files,
+        lb_ranges=_lb_ranges(snap),
+    )
+    return [_find("egress", _egress_message(p)) for p in model.problems]
 
 
 # ---------- 18. Gate Classes, the Cloudflare side (#333): sets <-> rows/routes

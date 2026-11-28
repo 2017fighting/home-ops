@@ -87,6 +87,7 @@ description = "Every check the validation pass runs, in the order it must run th
 depends = [
   "validate:test-tfread",
   "validate:test-cfmodel",
+  "validate:test-egressmodel",
   "validate:test-gateclass",
   "validate:test-lint",
   "validate:lint",
@@ -124,6 +125,13 @@ run = "uv run --quiet --script scripts/tests/test_tfread.py"
 # a pile of findings on the real tree.
 description = "Contract tests for the Cloudflare model (offline)"
 run = "uv run --quiet --script scripts/tests/test_cfmodel.py"
+
+[tasks."validate:test-egressmodel"]
+# The Egress Model's contract (scripts/egressmodel.py): pure inputs in, model out —
+# HCL variable parsing, CIDR pool/LB disjointness, policy selector invariants, and
+# table<->policy comparison without FixtureTree or hardcoded /24 prefixes.
+description = "Contract tests for the Egress model (offline)"
+run = "uv run --quiet --script scripts/tests/test_egressmodel.py"
 
 [tasks."validate:test-gateclass"]
 # The Gate Class Table's contract (scripts/gateclass.py, #412) plus its Authelia half

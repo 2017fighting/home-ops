@@ -78,6 +78,19 @@ Implementation: per-node `egress_ip` in the Terraform node table rendered into `
 `apps/egress-canary/` (`egress_canary_exit_is_direct`, `EgressCanaryNotDirect` / `EgressCanaryBlind` /
 the no-egress probe rule).
 
+**Egress Model**: The named reading of direct egress across `terraform/variables.tf` (`cluster_name`,
+`egress_pool`, `nodes`) and `infrastructure/egress-gateway/`'s `CiliumEgressGatewayPolicy` documents —
+checking pool CIDR validity, Cilium LB pool disjointness, per-node address bounds, single-node policy
+selectors, and bidirectional node-table↔policy agreement without coupling to check 13's `/24` prefix.
+Sibling of the **Cloudflare Model** and **Authelia Model**: pure inputs in and structured problems out,
+with no `Snapshot`, no `Finding`, and no sentence — check 17 in `scripts/checks.py` keeps the repo
+paths and all report wording. _Avoid_: calling it "check 17" (check 17 owns the `Snapshot` read and
+wording; the model has no opinion about repo paths).
+
+Implementation: `scripts/egressmodel.py`; its contract suite is `scripts/tests/test_egressmodel.py`
+(stage `validate:test-egressmodel`), its only caller check 17 (`egress`) in `scripts/checks.py`, and
+its HCL reader `scripts/tfread.py`.
+
 **Egress VIP**: A Cilium LB address that makes an app's *inbound* independent of the node it runs on —
 `.70` for qBittorrent's fixed BT port, `.71` for hath's client port. A redirect on the router forwards a
 **constant Bind Port** to the VIP, and the STUN-discovered **Public Port** is only what the app
@@ -228,7 +241,7 @@ Implementation: `scripts/cfmodel.py`; its contract suite is `scripts/tests/test_
 
 **Authelia Model**: The named reading of `apps/authelia/configmap.yaml`'s `configuration.yml` — what the cluster's ONE policy table says about a hostname, answered as **bypass**, **not bypass** or **unknowable**, plus the `networks:` rules it can read (as written), the OIDC clients (`client_id`, the digest, the claims they ask for) and every reason a piece could not be read. Sibling of the **Cloudflare Model**: that one reads Terraform's derivation of the Gate Class, this one reads the policy that answers for it, and both take text in and answer a model out — no path, no `Finding`, no sentence. Its own safety property is the dimension this file has that `locals.tf` has not: ORDER. `access_control` is first-match-wins, so the model walks the rules in order and stops at the first match — a bypass rule below a matching rule answers *not bypassed* and names the rule that shadows it, where a set of every `policy: bypass` domain (the retired reading) called it an exemption. _Avoid_: "the Authelia check" (check 4b owns the comparison with the rows, and the model has no opinion about them); reading a `networks:` rule as an app-level bypass (it answers for a slice of clients — that is Ext Auth's semantics, so the model exposes a READABLE one as written in `scoped_rules` and refuses an unreadable one: `networks: 7` is not `networks: []`, so the names that rule guards come back UNKNOWABLE rather than exempt for every client); treating a rule it cannot evaluate as "no bypass" (a `domain_regex`, a `subject`, a wildcard domain or an unreadable `networks:` makes the host UNKNOWABLE, one finding per cause, each saying "cannot judge").
 
-Implementation: `scripts/autheliamodel.py`; its contract suite is `scripts/tests/test_gateclass.py` (stage `validate:test-gateclass`, shared with the **Gate Class Table**), its only consumers are `authelia_oidc` and check 4b in `scripts/checks.py`.
+Implementation: `scripts/autheliamodel.py`; its contract suite is `scripts/tests/test_gateclass.py` (stage `validate:test-gateclass`, shared with the **Gate Class Table**), its consumers are `authelia_oidc`, check 4b (`gate_bypass`), and check 4c (`ext_auth_source`) in `scripts/checks.py`.
 
 **Gate Class Table**: The four rows above stated as data — `scripts/gateclass.py`: `NAMES` (the four values `edge:` may take) and one row per class carrying its three verdicts (ext-auth, Access application, zone WAF skip), with `row()`/`is_class()` the membership test check 1b validates a row's `edge:` with. It is the vocabulary, not a reader: no repository read, no `Finding`, no sentence, so a fifth class is one row plus whatever each file needs. Its two Cloudflare columns are a CLAIM about two real files, and the claim is asserted in `scripts/tests/test_gateclass.py` against the real `terraform/cloudflare/locals.tf` (through `cfmodel.read`) and the real configmap (through `autheliamodel.read`) — a row that disagrees with a derivation fails as a test, not as a finding about a repository that is internally consistent. _Avoid_: "the class enum" / "the class list" (a list of names states no consequence, and the consequences were what drifted — two literal sets in `scripts/checks.py` and a derivation in `terraform/`, each independently maintained); reading the Cloudflare columns as a second derivation (check 18 still compares the rows with `locals.tf`; the table only says which surface a class belongs on); teaching the table a file (it reads none, which is what keeps it assertable as data).
 

@@ -30,11 +30,11 @@ audit forever.
 
 Usage:  mise run pv-audit
 Exit:   0 clean — 1 orphaned volumes found — 2 cannot run. 2 means: kubectl or pyyaml
-        missing, the cluster unreachable or returning no PVs, or the declared set deriving
-        empty. An individual manifest that cannot be parsed is NOT in that list — it is
-        skipped on purpose (a file this script cannot read is lint's problem, and lint fails
-        the push over it), which is why the declared set is also asserted non-empty below.
-        Why the split exists at all, and what each number promises, is in
+        missing, the cluster unreachable or returning no PVs, git's index unreadable, or the
+        declared set deriving empty. An individual manifest that cannot be parsed is NOT in that
+        list — it is skipped on purpose (a file this script cannot read is lint's problem, and
+        lint fails the push over it), which is why the declared set is also asserted non-empty
+        below. Why the split exists at all, and what each number promises, is in
         scripts/audit_common.py — once for the family rather than retold here.
 
 Streams: everything is diagnostic except the single OK line, which is the only thing
@@ -44,12 +44,16 @@ only its OK line) rather than scripts/lint.py (which prints violations to stdout
 two audits agreeing with each other is the pair a reader is most likely to compare.
 """
 
-import glob
 import os
 import re
 import sys
 
 from audit_common import die, kubectl_json, ok_line, report
+
+# The lint's reader, imported rather than re-written: ONE `git ls-files` between the two tools
+# is what makes "which files exist" a question they cannot answer differently (#330/#334), so
+# untracked manifests never hide live orphaned PVs.
+import lintrepo
 
 # Top-level, matching the PEP 723 header that declares it — but guarded, because the
 # contract here is "never a traceback": a missing pyyaml should name the fix, not
@@ -65,16 +69,8 @@ except ImportError:  # pragma: no cover - depends on how the script was invoked
         "(uv run --script provisions it from the PEP 723 header)"
     )
 
-REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+REPOSITORY = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
-# ResourceSet templates that render PersistentVolumes. A PV is "declared" when a
-# template would render its name for one of that ResourceSet's rows — so the
-# hardlink-substrate volumes are declared even while unclaimed, and must not be
-# reported as orphans (ADR-0016 records why that distinction is the whole point).
-RESOURCE_SET_GLOBS = (
-    os.path.join(REPO, "clusters", "home", "*.yaml"),
-    os.path.join(REPO, "infrastructure", "**", "*.yaml"),
-)
 ROW_TOKEN = re.compile(r"<<\s*inputs\.name\s*>>")
 
 # Reported volumes this repo has decided to KEEP. The audit's answer to a Released PV
@@ -111,35 +107,53 @@ def _backing(spec: dict) -> str:
 
 
 
-def declared_pv_names() -> set[str]:
-    """PV names a ResourceSet template would render, expanded per row.
+class Unreadable(Exception):
+    """Raised when git's index cannot be read (not a checkout, git failed).
 
-    Written as an expansion rather than a hardcoded pattern so a second PV-rendering
-    ResourceSet is covered without touching this file. Anything that is not a
-    PersistentVolume template is ignored.
+    An individual manifest that cannot be read or parsed is NOT Unreadable — it is
+    skipped because lint fails the push over a malformed tracked manifest.
+    """
+
+
+def _documents(path: str) -> list:
+    # safe_load_all, NOT safe_load: a file with more than one document makes
+    # safe_load raise ComposerError, which the except below would swallow —
+    # silently dropping that ResourceSet's declared names and reporting every PV
+    # it renders as an orphan.
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return [doc for doc in yaml.safe_load_all(fh) if doc is not None]
+    except (OSError, yaml.YAMLError):
+        return []  # a manifest this script cannot read is lint's problem
+
+
+def tracked_yaml(root: str) -> list[str]:
+    """Every tracked `*.y*ml` under lint's manifest roots, repo-root-relative."""
+    try:
+        return lintrepo.tracked_yaml(root, lintrepo.MANIFEST_ROOTS)
+    except lintrepo.CannotRun as e:
+        raise Unreadable(f"not a git checkout, or git could not list it: {e.err}") from e
+
+
+def declared_pv_names(root: str = REPOSITORY) -> set[str]:
+    """PV names declared by tracked ResourceSet PV templates or literal PV documents.
+
+    Covers both ResourceSet templates (such as the hardlink substrate, ADR-0016)
+    expanded per row and literal PersistentVolume documents anywhere under the
+    three Flux roots (such as static mirrors, ADR-0001 §amendment 2026-11-06).
+    Reads strictly git's index via :func:`tracked_yaml`, matching ``scripts/lint.py``
+    and ``scripts/ns-audit.py`` so untracked working-tree manifests never mask
+    orphaned cluster volumes. Raises :class:`Unreadable` if ``root`` is not a
+    git checkout.
     """
     names: set[str] = set()
-    for pattern in RESOURCE_SET_GLOBS:
-        for path in glob.glob(pattern, recursive=True):
-            # safe_load_all, NOT safe_load: a file with more than one document makes
-            # safe_load raise ComposerError, which the except below would swallow —
-            # silently dropping that ResourceSet's declared names and reporting every PV
-            # it renders as an orphan. VERIFIED that safe_load raises on a two-document
-            # file while safe_load_all parses both. (The globs span
-            # infrastructure/**/*.yaml, so this is not hypothetical.)
-            try:
-                with open(path, encoding="utf-8") as fh:
-                    docs = list(yaml.safe_load_all(fh))
-            except (OSError, yaml.YAMLError):
-                continue  # a manifest this script cannot read is lint's problem
-            for doc in docs:
-                if not isinstance(doc, dict) or doc.get("kind") != "ResourceSet":
-                    continue
-                rows = [
-                    r.get("name")
-                    for r in ((doc.get("spec") or {}).get("inputs") or [])
-                    if isinstance(r, dict) and r.get("name")
-                ]
+    for rel in tracked_yaml(root):
+        for doc in _documents(os.path.join(root, rel)):
+            if not isinstance(doc, dict):
+                continue
+            kind = doc.get("kind")
+            if kind == "ResourceSet":
+                rows = [r["name"] for r in lintrepo.resourceset_inputs(doc) if r["name"]]
                 for res in (doc.get("spec") or {}).get("resources") or []:
                     if not isinstance(res, dict) or res.get("kind") != "PersistentVolume":
                         continue
@@ -151,39 +165,28 @@ def declared_pv_names() -> set[str]:
                             names.add(ROW_TOKEN.sub(row, template))
                     else:
                         names.add(template)
-
-    # A PV declared as a literal document anywhere in the tree. NOT a theoretical branch: the
-    # repo has carried hand-written static PVs before (a read-only mirror of another app's
-    # volume, ADR-0001 §amendment 2026-11-06 — retired with its consumer by spec #206), and a
-    # static PV is precisely the kind that outlives the thing that needed it. Reading it as
-    # DECLARED is the point: it then reports as "unclaimed but declared" rather than as an
-    # orphan — the audit still catches every live volume this repo cannot account for, which
-    # is what it promises; the judgement about a literal PV nobody claims stays with a human.
-    for pattern in ("apps/**/*.yaml", "infrastructure/**/*.yaml", "clusters/**/*.yaml"):
-        for path in glob.glob(os.path.join(REPO, pattern), recursive=True):
-            try:
-                with open(path, encoding="utf-8") as fh:
-                    for doc in yaml.safe_load_all(fh):
-                        if isinstance(doc, dict) and doc.get("kind") == "PersistentVolume":
-                            n = (doc.get("metadata") or {}).get("name")
-                            if isinstance(n, str) and n:
-                                names.add(n)
-            except (OSError, yaml.YAMLError):
-                continue
+            elif kind == "PersistentVolume":
+                n = (doc.get("metadata") or {}).get("name")
+                if isinstance(n, str) and n:
+                    names.add(n)
     return names
 
 
 def main() -> int:
+    try:
+        declared = declared_pv_names()
+    except Unreadable as e:
+        die(f"cannot derive the declared set — git's index ({e})")
+
+    if not declared:
+        die("no declared PersistentVolumes were derived — this script is broken, not the cluster")
+
     vols = kubectl_json("get", "pv")
     items = vols.get("items") or []
     if not items:
         # An empty list is a fact about the cluster, but a repo with a hardlink
         # substrate always has PVs — treat it as a broken read rather than "clean".
         die("the cluster returned no PersistentVolumes — refusing to report a clean audit")
-
-    declared = declared_pv_names()
-    if not declared:
-        die("no declared PersistentVolumes were derived — this script is broken, not the cluster")
 
     live_ns = {ns["metadata"]["name"] for ns in (kubectl_json("get", "ns").get("items") or [])}
 

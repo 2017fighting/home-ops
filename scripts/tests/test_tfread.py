@@ -206,9 +206,15 @@ class LocalsTest(unittest.TestCase):
 
 
 class QuotedDefaultTest(unittest.TestCase):
-    """`quoted_default`: four obstacles, four reasons, no sentence. The check phrases it."""
+    """`quoted_default` & `unquote`: four obstacles, four reasons, no sentence."""
 
     TEXT = 'variable "zone" {\n  default = "eu.example"\n}\n'
+
+    def test_unquote_strips_only_enclosing_double_quotes(self):
+        self.assertEqual(tfread.unquote('"192.168.9.80"'), "192.168.9.80")
+        self.assertEqual(tfread.unquote('""'), "")
+        self.assertIsNone(tfread.unquote("192.168.9.80"))
+        self.assertIsNone(tfread.unquote('"unclosed'))
 
     def test_a_quoted_default_answers_unquoted(self):
         self.assertEqual(tfread.quoted_default(self.TEXT, "zone").value, "eu.example")
@@ -238,6 +244,61 @@ class QuotedDefaultTest(unittest.TestCase):
         read = tfread.quoted_default('variable "zone" {\n  default = { a = 1 }\n}\n', "zone")
         self.assertEqual(read.reason, tfread.Reason.UNRECOGNISED)
         self.assertEqual(read.detail, "None")
+
+
+class MapDefaultTest(unittest.TestCase):
+    """`hcl_map_default`: flat `map(object(...))` defaults, never a partial table."""
+
+    NODES = (
+        'variable "nodes" {\n'
+        "  type = map(object({\n"
+        "    ip = string\n"
+        "  }))\n"
+        "  default = {\n"
+        '    "cp-0" = { vmid = 110, egress_ip = "192.168.9.80" }\n'
+        '    cp-1   = { vmid = 111, egress_ip = "192.168.9.81" }\n'
+        "  }\n"
+        "}\n"
+    )
+
+    def test_reads_quoted_and_bare_row_keys(self):
+        read = tfread.hcl_map_default(self.NODES, "nodes")
+        self.assertEqual(
+            read.value,
+            {
+                "cp-0": {"vmid": "110", "egress_ip": '"192.168.9.80"'},
+                "cp-1": {"vmid": "111", "egress_ip": '"192.168.9.81"'},
+            },
+        )
+
+    def test_absent_and_unbalanced_variable(self):
+        self.assertEqual(tfread.hcl_map_default('variable "other" {}', "nodes").reason, tfread.Reason.ABSENT)
+        self.assertEqual(
+            tfread.hcl_map_default('variable "nodes" {\n  default = {\n', "nodes").reason,
+            tfread.Reason.UNBALANCED,
+        )
+
+    def test_missing_or_unbalanced_default_map(self):
+        self.assertEqual(
+            tfread.hcl_map_default('variable "nodes" { type = map(string) }', "nodes").reason,
+            tfread.Reason.UNRECOGNISED,
+        )
+        self.assertEqual(
+            tfread.hcl_map_default('variable "nodes" {\n  default = {\n    "cp-0" = { a = 1 }\n', "nodes").reason,
+            tfread.Reason.UNBALANCED,
+        )
+
+    def test_empty_default_map_is_empty(self):
+        read = tfread.hcl_map_default('variable "nodes" { default = {} }', "nodes")
+        self.assertEqual(read.reason, tfread.Reason.EMPTY)
+
+    def test_non_flat_row_and_garbage_refuse_whole_table(self):
+        nested = 'variable "nodes" {\n  default = {\n    "cp-0" = { a = { b = 1 } }\n  }\n}\n'
+        read = tfread.hcl_map_default(nested, "nodes")
+        self.assertEqual(read.reason, tfread.Reason.UNRECOGNISED)
+        self.assertIn("cp-0", read.detail)
+        bad_row = 'variable "nodes" {\n  default = {\n    oops\n  }\n}\n'
+        self.assertEqual(tfread.hcl_map_default(bad_row, "nodes").reason, tfread.Reason.UNRECOGNISED)
 
 
 class StringLiteralsTest(unittest.TestCase):
@@ -317,6 +378,7 @@ class TotalTest(unittest.TestCase):
                 tfread.hcl_locals_body(text),
                 tfread.hcl_locals_attrs(text),
                 tfread.quoted_default(text, "x"),
+                tfread.hcl_map_default(text, "x"),
                 tfread.hcl_parse(text),
             ):
                 self.assertIsInstance(read, tfread.Read, (text, read))
@@ -328,6 +390,7 @@ class TotalTest(unittest.TestCase):
                 tfread.hcl_locals_body(text),
                 tfread.hcl_locals_attrs(text),
                 tfread.quoted_default(text, "x"),
+                tfread.hcl_map_default(text, "x"),
             ):
                 if not read.ok:
                     self.assertIsNotNone(read.reason, (text, read))

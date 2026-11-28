@@ -3,11 +3,12 @@
 
 TEXT IN, A MODEL OUT — and nothing else. `read(config_text)` takes the bytes of
 `apps/authelia/configmap.yaml`'s `configuration.yml`, and answers what Authelia's
-`access_control` says about a hostname, the `networks:` rules as written, the OIDC clients
-and every reason a piece could not be read (#412). It opens no file, names no path, holds
-no `Finding`, writes no sentence, and imports nothing but the standard library and PyYAML.
-It is `cfmodel`'s contract one guest over: that model reads Terraform's DERIVATION of the
-Gate Class, this one reads the hand-written POLICY that answers for it.
+`access_control` says about a hostname, every parsed rule (`rules`), the `networks:` rules
+as written, the OIDC clients and every reason a piece could not be read (#412). It opens
+no file, names no path, holds no `Finding`, writes no sentence, and imports nothing but the
+standard library and PyYAML. It is `cfmodel`'s contract one guest over: that model reads
+Terraform's DERIVATION of the Gate Class, this one reads the hand-written POLICY that
+answers for it.
 
 WHY THIS MODULE EXISTS. Check 4b used to BE this read: it `yaml.safe_load`ed the config
 inline, collected every rule whose policy was `bypass` and which carried no `networks:`,
@@ -311,12 +312,12 @@ class OidcClient:
 
 
 @dataclass(frozen=True)
-class _Rule:
-    """One `access_control` rule, in the shape the walk needs. Not part of the interface."""
+class Rule:
+    """One `access_control` rule, in the shape both `bypass()` and check 4c read."""
 
     number: int
     domains: tuple[object, ...]  # the `domain` entries AS WRITTEN (§ `_domains`)
-    predicates: tuple[str, ...]  # UNMODELLED keys present on this rule
+    predicates: tuple[str, ...]  # UNMODELLED keys present on this rule (or NOT_A_MAPPING)
     bypass: bool  # `policy: bypass`
     policy: str
     # The `networks:` value as ONE answer (§ `NetworkScope`): readable scope, no scope, or
@@ -342,7 +343,7 @@ class AutheliaModel:
     # non-literal domain is among them, so the set of bypassed names is unknowable
     scoped_rules: tuple[ScopedRule, ...]  # the `networks:` rules as written
     oidc_clients: tuple[OidcClient, ...]  # id, digest, claims — in file order
-    _rules: tuple[_Rule, ...] = field(default=(), repr=False, compare=False)
+    rules: tuple[Rule, ...] = ()
     _default_policy: str = field(default="", repr=False, compare=False)
 
     def bypass(self, host: str) -> Verdict:
@@ -356,8 +357,8 @@ class AutheliaModel:
         unreadable = tuple(p for p in self.problems if p.reason in WHOLE_MODEL)
         if unreadable:
             return Verdict(Bypass.UNKNOWABLE, causes=(Cause(unreadable[0].reason, unreadable[0].met),))
-        unclear: _Rule | None = None  # a rule above that might match this hostname
-        for rule in self._rules:
+        unclear: Rule | None = None  # a rule above that might match this hostname
+        for rule in self.rules:
             match = _match(rule, host)
             if match is _Match.NO_MATCH:
                 continue
@@ -386,7 +387,7 @@ class AutheliaModel:
                 return Verdict(
                     Bypass.ABSENT,
                     rule=rule.number,
-                    shadowed=_shadowed_below(self._rules, rule.number, host),
+                    shadowed=_shadowed_below(self.rules, rule.number, host),
                 )
             if unclear is None:
                 unclear = rule
@@ -404,7 +405,7 @@ def _literal(domain: object) -> bool:
     return isinstance(domain, str) and "*" not in domain
 
 
-def _match(rule: _Rule, host: str) -> _Match:
+def _match(rule: Rule, host: str) -> _Match:
     """Whether `rule` decides for `host`, might, or cannot — ONE switch on the scope.
 
     A readable `networks:` rule answers for a slice of clients, so it cannot decide the
@@ -428,7 +429,7 @@ def _match(rule: _Rule, host: str) -> _Match:
     return _Match.NO_MATCH
 
 
-def _causes(rule: _Rule) -> tuple[Cause, ...]:
+def _causes(rule: Rule) -> tuple[Cause, ...]:
     """EVERY reason this rule cannot be placed — one `Cause` per thing the file got wrong.
 
     Per CAUSE, not per rule: a rule can carry a `domain_regex` AND a `networks:` nobody can
@@ -450,7 +451,7 @@ def _causes(rule: _Rule) -> tuple[Cause, ...]:
     return tuple(causes)
 
 
-def _shadowed_below(rules: tuple[_Rule, ...], after: int, host: str) -> int | None:
+def _shadowed_below(rules: tuple[Rule, ...], after: int, host: str) -> int | None:
     """The first bypass rule BELOW `after` that names `host`, or None.
 
     Reported beside a rule that matched first: the bypass rule exists in the file, a reader
@@ -470,7 +471,7 @@ def _empty(problems: list[Problem]) -> AutheliaModel:
         bypass_domains=None,
         scoped_rules=(),
         oidc_clients=(),
-        _rules=(),
+        rules=(),
         _default_policy="",
     )
 
@@ -607,7 +608,7 @@ def read(config_text: str) -> AutheliaModel:
         )
         raw_rules = []
 
-    rules: list[_Rule] = []
+    rules: list[Rule] = []
     named_bypass: set[str] = set()
     scoped: list[ScopedRule] = []
     bypass_is_wide = False
@@ -620,11 +621,11 @@ def read(config_text: str) -> AutheliaModel:
             # and the rule is kept (with the marker in `predicates`) so the numbering below
             # it stays the file's.
             problems.append(Problem(Reason.RULE_SHAPE_UNMODELLED, met=(f"#{number}",)))
-            rules.append(_Rule(number, (), (NOT_A_MAPPING,), False, "", NetworkScope.unspecified()))
+            rules.append(Rule(number, (), (NOT_A_MAPPING,), False, "", NetworkScope.unspecified()))
             continue
         policy = str(raw.get("policy") or "")
         scope = networks_scope(raw)
-        rule = _Rule(
+        rule = Rule(
             number=number,
             domains=_domains(raw),
             predicates=tuple(k for k in UNMODELLED if k in raw),
@@ -656,7 +657,7 @@ def read(config_text: str) -> AutheliaModel:
         bypass_domains=None if bypass_is_wide else frozenset(named_bypass),
         scoped_rules=tuple(scoped),
         oidc_clients=clients,
-        _rules=tuple(rules),
+        rules=tuple(rules),
         _default_policy=str((access_control or {}).get("default_policy") or "")
         if isinstance(access_control, dict)
         else "",

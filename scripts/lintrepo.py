@@ -426,6 +426,39 @@ def git_ls_files(root: pathlib.Path) -> frozenset[str]:
     )
 
 
+def tracked_yaml(root: pathlib.Path | str, roots: tuple[str, ...] = ()) -> list[str]:
+    """Sorted tracked ``.yaml``/``.yml`` paths, optionally filtered to ``roots``.
+
+    Backed by :func:`git_ls_files` so every git-index consumer filters YAML paths
+    through the same seam and raises :class:`CannotRun` on non-checkouts.
+    """
+    tracked = git_ls_files(pathlib.Path(root))
+    return [
+        rel
+        for rel in sorted(tracked)
+        if rel.endswith((".yaml", ".yml")) and (not roots or rel.split("/", 1)[0] in roots)
+    ]
+
+
+def resourceset_inputs(doc: object) -> list[dict]:
+    """The named mapping rows from a ResourceSet document's ``spec.inputs``.
+
+    Returns an empty list unless ``doc`` is a mapping with a ``spec.inputs``
+    list; entries without a string ``name`` are omitted so malformed rows never
+    crash callers with a KeyError or TypeError.
+    """
+    if not isinstance(doc, dict):
+        return []
+    raw = (doc.get("spec") or {}).get("inputs")
+    if not isinstance(raw, list):
+        return []
+    return [
+        row
+        for row in raw
+        if isinstance(row, dict) and isinstance(row.get("name"), str)
+    ]
+
+
 def snapshot(root: pathlib.Path | str, tracked=None) -> Snapshot:
     """Read what git is tracking at `root` — the index — into a Snapshot.
 

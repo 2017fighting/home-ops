@@ -636,6 +636,45 @@ class PvAuditContract(SharedContract, AuditCase):
         # that makes this check useful rather than noisy.
         self.assertIn("1 declared-but-unclaimed", proc.stdout)
 
+    def test_the_member_reaches_the_cluster_only_through_the_shared_read_verb(self):
+        pv = load_pv_audit()
+        import audit_common
+
+        self.assertIs(pv.kubectl_json, audit_common.kubectl_json)
+        self.assertFalse(hasattr(pv, "subprocess"), "pv-audit must not reach anything but kubectl_json")
+
+    def test_an_empty_derivation_is_a_broken_script_not_a_clean_cluster(self):
+        pv = load_pv_audit()
+        pv.declared_pv_names = lambda root=None: set()
+        try:
+            with in_process(pv, argv0="pv-audit.py") as (out, err):
+                with self.assertRaises(SystemExit) as raised:
+                    pv.main()
+        finally:
+            del pv.declared_pv_names
+
+        self.assertEqual(raised.exception.code, 2)
+        self.assertEqual(out.getvalue(), "", "could-not-look must never print OK")
+        self.assertIn("this script is broken, not the cluster", err.getvalue())
+        self.assertTrue(err.getvalue().startswith("pv-audit: "), err.getvalue())
+
+    def test_an_unreadable_index_is_exit_2_not_a_finding(self):
+        pv = load_pv_audit()
+        orig_declared = pv.declared_pv_names
+        with tempfile.TemporaryDirectory() as plain:
+            pv.declared_pv_names = lambda root=plain: orig_declared(root)
+            try:
+                with in_process(pv, argv0="pv-audit.py") as (out, err):
+                    with self.assertRaises(SystemExit) as raised:
+                        pv.main()
+            finally:
+                pv.declared_pv_names = orig_declared
+
+        self.assertEqual(raised.exception.code, 2)
+        self.assertEqual(out.getvalue(), "", "could-not-look must never print OK")
+        self.assertIn("git's index", err.getvalue())
+        self.assertTrue(err.getvalue().startswith("pv-audit: "), err.getvalue())
+
 
 class VaAuditContract(SharedContract, AuditCase):
     member = MEMBERS["va"]
@@ -947,6 +986,15 @@ class StubContract(AuditCase):
 
 
 NS_AUDIT = os.path.join(SCRIPTS, "ns-audit.py")
+PV_AUDIT = os.path.join(SCRIPTS, "pv-audit.py")
+
+
+def _load_audit(name: str, path: str):
+    """Load an audit PEP 723 script as a module so its offline seam is directly testable."""
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def load_ns_audit():
@@ -962,10 +1010,12 @@ def load_ns_audit():
     would report as "test_audits" — a case that asserts a message prefix must therefore patch
     argv[0], which `in_process()` below does once for every case that calls the entry point.
     """
-    spec = importlib.util.spec_from_file_location("ns_audit", NS_AUDIT)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+    return _load_audit("ns_audit", NS_AUDIT)
+
+
+def load_pv_audit():
+    """pv-audit as a module, exposing its offline git-index PV derivation seam."""
+    return _load_audit("pv_audit", PV_AUDIT)
 
 
 @contextlib.contextmanager
@@ -987,37 +1037,20 @@ def in_process(module, argv0="ns-audit.py"):
         sys.argv[0] = argv0_was
 
 
-class NsAuditDerivation(unittest.TestCase):
-    """The offline half: which namespaces this repo DECLARES, and which are allow-listed.
-
-    This is the seam #334 exists to create. The bash member derived the declared set in a python
-    heredoc and handed it to the shell as a space-delimited string, so the only thing a test could
-    assert about the derivation was what the finished audit printed — and the allow-list was a
-    string whose reasons were prose. Both halves are callable here: `declared_namespaces(root)`
-    over a temporary tree, and `ALLOW` as data.
-
-    The temporary trees are minimal on purpose. Each case writes the smallest shape that answers
-    its question, because the derivation's whole job is "notice a declaration wherever it lives",
-    and a fixture copied from the real tree would test this checkout rather than the rule.
-    """
+class _GitCheckoutCase(unittest.TestCase):
+    """Shared temporary git-checkout harness for offline audit derivation tests."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = pathlib.Path(self.tmp.name)
-        # A CHECKOUT, not a directory: the derivation reads what git is tracking (the index —
+        # A CHECKOUT, not a directory: derivations read what git is tracking (the index —
         # the same file source as the lint's, #330), so a temporary tree that is not a git
         # repository has no index and is cannot-run. `git init` is enough; no commit is made
-        # (it would need a configured identity), and every `write()` below stages what it wrote.
+        # (it would need a configured identity), and `write()` stages what it wrote.
         subprocess.run(
             ["git", "init", "-q", str(self.root)], check=True, capture_output=True, env=_git_env()
         )
-        self.ns = load_ns_audit()
-        # Every temporary tree carries a registry, because every real tree does: this repo's
-        # registry is a tracked file, and its absence means "this is not the repo this audit
-        # knows", which the derivation reports as a broken run rather than as every app an orphan.
-        # The cases that are not about the registry get the empty one so they test one thing.
-        self.write_registry()
 
     def stage(self, *rels: str) -> None:
         """`git add` paths (or `-A`): the index is the file set the derivation reads."""
@@ -1039,6 +1072,30 @@ class NsAuditDerivation(unittest.TestCase):
         path.write_text(textwrap.dedent(body), encoding="utf-8")
         if stage:
             self.stage(rel)
+
+
+class NsAuditDerivation(_GitCheckoutCase):
+    """The offline half: which namespaces this repo DECLARES, and which are allow-listed.
+
+    This is the seam #334 exists to create. The bash member derived the declared set in a python
+    heredoc and handed it to the shell as a space-delimited string, so the only thing a test could
+    assert about the derivation was what the finished audit printed — and the allow-list was a
+    string whose reasons were prose. Both halves are callable here: `declared_namespaces(root)`
+    over a temporary tree, and `ALLOW` as data.
+
+    The temporary trees are minimal on purpose. Each case writes the smallest shape that answers
+    its question, because the derivation's whole job is "notice a declaration wherever it lives",
+    and a fixture copied from the real tree would test this checkout rather than the rule.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.ns = load_ns_audit()
+        # Every temporary tree carries a registry, because every real tree does: this repo's
+        # registry is a tracked file, and its absence means "this is not the repo this audit
+        # knows", which the derivation reports as a broken run rather than as every app an orphan.
+        # The cases that are not about the registry get the empty one so they test one thing.
+        self.write_registry()
 
     def write_registry(self, *rows: str) -> None:
         """A minimal App Registry with those rows, or none.
@@ -1233,6 +1290,132 @@ class NsAuditDerivation(unittest.TestCase):
 
         with self.assertRaises(self.ns.Unreadable):
             self.ns.declared_namespaces(str(self.root))
+
+
+class PvAuditDerivation(_GitCheckoutCase):
+    """The offline half: which PersistentVolumes git's index declares via ResourceSets or literal docs."""
+
+    def setUp(self):
+        super().setUp()
+        self.pv = load_pv_audit()
+
+    def test_resourceset_templates_expand_per_row_and_ignore_non_pv_resources(self):
+        self.write(
+            "clusters/home/hardlink-substrate.yaml",
+            """\
+            apiVersion: fluxcd.controlplane.io/v1
+            kind: ResourceSet
+            spec:
+              inputs:
+                - name: plex
+                - name: radarr
+              resources:
+                - apiVersion: v1
+                  kind: Namespace
+                  metadata:
+                    name: << inputs.name >>
+                - apiVersion: v1
+                  kind: PersistentVolume
+                  metadata:
+                    name: media-hardlink-substrate-<< inputs.name >>
+                - apiVersion: v1
+                  kind: PersistentVolume
+                  metadata:
+                    name: static-shared-volume
+            """,
+        )
+
+        self.assertEqual(
+            self.pv.declared_pv_names(str(self.root)),
+            {
+                "media-hardlink-substrate-plex",
+                "media-hardlink-substrate-radarr",
+                "static-shared-volume",
+            },
+        )
+
+    def test_multidoc_yaml_and_literal_pvs_under_manifest_roots_are_included(self):
+        self.write(
+            "infrastructure/storage/pvs.yaml",
+            """\
+            apiVersion: v1
+            kind: Namespace
+            metadata:
+              name: storage
+            ---
+            apiVersion: v1
+            kind: PersistentVolume
+            metadata:
+              name: literal-infra-pv
+            """,
+        )
+        self.write(
+            "apps/demo/pv.yaml",
+            """\
+            apiVersion: v1
+            kind: PersistentVolume
+            metadata:
+              name: literal-app-pv
+            """,
+        )
+        self.write(
+            "docs/example-pv.yaml",
+            """\
+            apiVersion: v1
+            kind: PersistentVolume
+            metadata:
+              name: doc-only-pv
+            """,
+        )
+
+        self.assertEqual(
+            self.pv.declared_pv_names(str(self.root)),
+            {"literal-infra-pv", "literal-app-pv"},
+        )
+
+    def test_an_untracked_declaration_hides_no_live_volume(self):
+        """Untracked PVs on disk do not exist in git's index (#330/#334 contract)."""
+        pv_rel = "apps/demo/pv.yaml"
+        self.write(
+            pv_rel,
+            "apiVersion: v1\nkind: PersistentVolume\nmetadata:\n  name: ghost-pv\n",
+            stage=False,
+        )
+        self.assertNotIn("ghost-pv", self.pv.declared_pv_names(str(self.root)))
+
+        self.stage(pv_rel)
+        self.assertIn("ghost-pv", self.pv.declared_pv_names(str(self.root)))
+
+        self.unstage(pv_rel)
+        self.assertTrue((self.root / pv_rel).is_file())
+        self.assertNotIn("ghost-pv", self.pv.declared_pv_names(str(self.root)))
+
+    def test_a_root_that_is_not_a_checkout_is_a_broken_run_not_a_walk(self):
+        with tempfile.TemporaryDirectory() as plain:
+            path = pathlib.Path(plain) / "apps" / "demo"
+            path.mkdir(parents=True)
+            (path / "pv.yaml").write_text(
+                "apiVersion: v1\nkind: PersistentVolume\nmetadata:\n  name: leaked-pv\n",
+                encoding="utf-8",
+            )
+            with self.assertRaises(self.pv.Unreadable):
+                self.pv.declared_pv_names(plain)
+
+    def test_an_unparseable_manifest_is_skipped_and_never_fatal(self):
+        self.write("apps/broken/pv.yaml", "apiVersion: v1\nkind: PersistentVolume\nmetadata: [unclosed\n")
+        self.write(
+            "apps/fine/pv.yaml",
+            "apiVersion: v1\nkind: PersistentVolume\nmetadata:\n  name: fine-pv\n",
+        )
+
+        self.assertEqual(self.pv.declared_pv_names(str(self.root)), {"fine-pv"})
+
+    def test_live_repo_declares_hardlink_substrate_volumes(self):
+        declared = self.pv.declared_pv_names(self.pv.REPOSITORY)
+        self.assertTrue(
+            any(name.startswith("media-hardlink-substrate-") for name in declared),
+            f"expected hardlink substrate PVs in {sorted(declared)}",
+        )
 
 
 class NsAuditAllowList(unittest.TestCase):

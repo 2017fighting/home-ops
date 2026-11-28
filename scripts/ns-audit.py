@@ -209,22 +209,17 @@ def _documents(path: str) -> list:
 def tracked_yaml(root: str) -> list[str]:
     """Every `*.y*ml` under DECLARING_ROOTS that git is TRACKING, repo-root-relative.
 
-    The lint's own `git_ls_files` — the read its file set comes from (lintrepo.py, "WHAT
-    THIS GATE JUDGES"), called rather than copied, so the two tools cannot disagree about
+    The lint's own `tracked_yaml` / `git_ls_files` — the read its file set comes from (lintrepo.py,
+    "WHAT THIS GATE JUDGES"), called rather than copied, so the two tools cannot disagree about
     which files exist even by a `-z` forgotten on one side. Filtered to DECLARING_ROOTS here
     so the "which trees declare a namespace" rule stays in ONE place — the tuple above.
     Not a git checkout is `Unreadable`: the audit has no second reader to fall back to, by
     decision (see the module docstring).
     """
     try:
-        tracked = lintrepo.git_ls_files(root)
+        return lintrepo.tracked_yaml(root, DECLARING_ROOTS)
     except lintrepo.CannotRun as e:
         raise Unreadable(f"not a git checkout, or git could not list it: {e.err}") from e
-    return [
-        rel
-        for rel in sorted(tracked)
-        if rel.endswith((".yaml", ".yml")) and rel.split("/", 1)[0] in DECLARING_ROOTS
-    ]
 
 
 def namespace_documents(root: str) -> set[str]:
@@ -263,10 +258,9 @@ def registry_rows(root: str) -> set[str]:
     for doc in documents:
         if not isinstance(doc, dict) or doc.get("kind") != "ResourceSet":
             continue
-        for row in (doc.get("spec") or {}).get("inputs") or []:
-            name = row.get("name") if isinstance(row, dict) else None
-            if isinstance(name, str) and name:
-                names.add(name)
+        for row in lintrepo.resourceset_inputs(doc):
+            if row["name"]:
+                names.add(row["name"])
     return names
 
 

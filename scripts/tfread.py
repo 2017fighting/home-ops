@@ -40,7 +40,9 @@ The functions, in the order a caller meets them:
     hcl_locals_body        the body of the single top-level `locals { ... }` block
     hcl_attrs              `attr = value` pairs of a flat object body, values kept RAW
     hcl_locals_attrs       the same, for values that may be multi-line expressions
+    unquote                strip enclosing quotes from a flat scalar, or None
     quoted_default         one variable's `default`, unquoted (the two checks' shared read)
+    hcl_map_default        one variable's `default = { key = { ... } }` map of flat rows
     hcl_string_literals    every quoted string in one expression
     hcl_parse              one expression as a tree, or PARSE when it cannot be tokenised
 """
@@ -163,6 +165,8 @@ HCL_ATTR_RE = re.compile(r"([A-Za-z_]\w*)\s*=\s*")
 # name is followed by `{`, not `=`. Matched only after the attribute pattern fails, so
 # `default = { … }` (an attribute whose VALUE is an object) is still judged as one.
 HCL_BLOCK_RE = re.compile(r"([A-Za-z_]\w*)\s*\{")
+# A map-literal row (`"cp-0" = { ... }` or `cp-0 = { ... }`) inside a variable's `default`.
+HCL_MAP_ROW_RE = re.compile(r'(?:"([^"]*)"|([A-Za-z_][-\w]*))\s*=\s*\{')
 
 
 def hcl_attrs(body: str) -> Read[dict[str, str]]:
@@ -297,6 +301,17 @@ def hcl_locals_attrs(body: str) -> Read[dict[str, str]]:
         pos = end.value
 
 
+def unquote(raw: str) -> str | None:
+    """The text inside a quoted HCL scalar, or None when the value is not one.
+
+    Shared by scalar default reads and flat map-row attribute reads: an unquoted
+    value arrives as None rather than guessing at what the scalar meant.
+    """
+    if isinstance(raw, str) and len(raw) >= 2 and raw.startswith('"') and raw.endswith('"'):
+        return raw[1:-1]
+    return None
+
+
 def quoted_default(text: str, name: str) -> Read[str]:
     """The unquoted value of `variable "<name>"`'s `default`.
 
@@ -314,17 +329,56 @@ def quoted_default(text: str, name: str) -> Read[str]:
         return body
     attrs = hcl_attrs(body.value)
     default = (attrs.value or {}).get("default") if attrs.ok else None
-    quoted = (
-        isinstance(default, str)
-        and len(default) >= 2
-        and default.startswith('"')
-        and default.endswith('"')
-    )
-    if not quoted:
+    inner = unquote(default) if default is not None else None
+    if inner is None:
         return Read(reason=Reason.UNRECOGNISED, detail=repr(default))
-    if not default[1:-1]:
+    if not inner:
         return Read(reason=Reason.EMPTY)
-    return Read(value=default[1:-1])
+    return Read(value=inner)
+
+
+def hcl_map_default(text: str, name: str) -> Read[dict[str, dict[str, str]]]:
+    """Read `variable "<name>"`'s `default = { row = { attr = value } }` map in comment-stripped HCL.
+
+    Every failure returns a `Read` reason and refuses partial rows: comparing against a
+    table with a hole in it would accuse a valid row's policy of orphanhood.
+    """
+    body = hcl_variable_body(text, name)
+    if not body.ok:
+        return Read(reason=body.reason, detail=body.detail)
+
+    dm = re.search(r"\bdefault\s*=\s*\{", body.value)
+    if not dm:
+        return Read(reason=Reason.UNRECOGNISED, detail="no `default = { ... }` map literal")
+
+    dend = hcl_block_end(body.value, dm.end() - 1)
+    if not dend.ok:
+        return Read(reason=Reason.UNBALANCED, detail="default map")
+
+    dbody = body.value[dm.end() : dend.value]
+    rows: dict[str, dict[str, str]] = {}
+    pos = 0
+    while True:
+        while pos < len(dbody) and dbody[pos] in " \t\r\n,":
+            pos += 1
+        if pos >= len(dbody):
+            break
+        rm = HCL_MAP_ROW_RE.match(dbody, pos)
+        if not rm:
+            return Read(reason=Reason.UNRECOGNISED, detail=f"unrecognized row: {dbody[pos : pos + 40]!r}")
+        key = rm.group(1) if rm.group(1) is not None else rm.group(2)
+        rend = hcl_block_end(dbody, rm.end() - 1)
+        if not rend.ok:
+            return Read(reason=Reason.UNBALANCED, detail=f"row {key!r}")
+        rattrs = hcl_attrs(dbody[rm.end() : rend.value])
+        if not rattrs.ok:
+            return Read(reason=Reason.UNRECOGNISED, detail=f"row {key!r} is not flat: {rattrs.detail}")
+        rows[key] = rattrs.value
+        pos = rend.value + 1
+
+    if not rows:
+        return Read(reason=Reason.EMPTY, detail=f'variable "{name}"')
+    return Read(value=rows)
 
 
 HCL_STRING_RE = re.compile(r'"((?:[^"\\]|\\.)*)"')
