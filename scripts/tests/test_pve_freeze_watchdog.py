@@ -524,7 +524,7 @@ class CliContract(unittest.TestCase):
         """A 500 from one endpoint (here: a config the token cannot read) is a
         broken read — an unread VM has NOT been observed healthy."""
         routes = self.routes(self.healthy_tail())
-        routes["/api2/json/nodes/pve/qemu/111/config"] = lambda: (_ for _ in ()).throw(RuntimeError("unreachable"))
+        del routes["/api2/json/nodes/pve/qemu/111/config"]
 
         proc, _ = self.run_watchdog(routes)
 
