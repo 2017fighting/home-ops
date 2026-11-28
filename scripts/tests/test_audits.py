@@ -94,6 +94,7 @@ SCRIPTS = os.path.join(REPO, "scripts")
 # ns-audit imports audit_common, and the in-process cases below import ns-audit — exactly as
 # test_lint.py puts scripts/ on the path to reach the lint's modules.
 sys.path.insert(0, SCRIPTS)
+import audit_common  # noqa: E402
 STUB = os.path.join(TESTS_DIR, "kubectl-stub.py")
 # The machine-API double, for the one member that reads files on the nodes. See this file's
 # header for why it exists instead of leaving that member's contract unverified offline.
@@ -647,13 +648,12 @@ class PvAuditContract(SharedContract, AuditCase):
         pv = load_pv_audit()
         pv.declared_pv_names = lambda root=None: set()
         try:
-            with in_process(pv, argv0="pv-audit.py") as (out, err):
-                with self.assertRaises(SystemExit) as raised:
-                    pv.main()
+            with in_process() as (out, err):
+                rc = audit_common.run_cli(pv.PROGRAM, pv.main)
         finally:
             del pv.declared_pv_names
 
-        self.assertEqual(raised.exception.code, 2)
+        self.assertEqual(rc, 2)
         self.assertEqual(out.getvalue(), "", "could-not-look must never print OK")
         self.assertIn("this script is broken, not the cluster", err.getvalue())
         self.assertTrue(err.getvalue().startswith("pv-audit: "), err.getvalue())
@@ -664,13 +664,12 @@ class PvAuditContract(SharedContract, AuditCase):
         with tempfile.TemporaryDirectory() as plain:
             pv.declared_pv_names = lambda root=plain: orig_declared(root)
             try:
-                with in_process(pv, argv0="pv-audit.py") as (out, err):
-                    with self.assertRaises(SystemExit) as raised:
-                        pv.main()
+                with in_process() as (out, err):
+                    rc = audit_common.run_cli(pv.PROGRAM, pv.main)
             finally:
                 pv.declared_pv_names = orig_declared
 
-        self.assertEqual(raised.exception.code, 2)
+        self.assertEqual(rc, 2)
         self.assertEqual(out.getvalue(), "", "could-not-look must never print OK")
         self.assertIn("git's index", err.getvalue())
         self.assertTrue(err.getvalue().startswith("pv-audit: "), err.getvalue())
@@ -1019,22 +1018,11 @@ def load_pv_audit():
 
 
 @contextlib.contextmanager
-def in_process(module, argv0="ns-audit.py"):
-    """Run a member's entry point in this process, as `mise run ns-audit` would invoke it.
-
-    Yields its (stdout, stderr) sink, so a case can assert the streams the way the subprocess
-    cases do. The exit status arrives as the SystemExit `die()` raises — which is deliberate: the
-    guard under test in one case runs BEFORE the first cluster read, so there is nothing for a
-    stubbed kubectl to answer and a subprocess would only be a slower way to reach the same code.
-    """
+def in_process():
+    """Capture stdout/stderr while calling an audit in-process through `audit_common.run_cli`."""
     out, err = io.StringIO(), io.StringIO()
-    argv0_was = sys.argv[0]
-    sys.argv[0] = argv0
-    try:
-        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            yield out, err
-    finally:
-        sys.argv[0] = argv0_was
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        yield out, err
 
 
 class _GitCheckoutCase(unittest.TestCase):
@@ -1262,7 +1250,7 @@ class NsAuditDerivation(_GitCheckoutCase):
                 "apiVersion: fluxcd.controlplane.io/v1\nkind: ResourceSet\nspec:\n  inputs: []\n",
                 encoding="utf-8",
             )
-            with self.assertRaises(self.ns.Unreadable):
+            with self.assertRaises(audit_common.AuditError):
                 self.ns.declared_namespaces(plain)
 
     def test_an_unparseable_manifest_is_skipped_and_never_fatal(self):
@@ -1288,7 +1276,7 @@ class NsAuditDerivation(_GitCheckoutCase):
         """
         (self.root / "clusters" / "home" / "app-registry.yaml").unlink()
 
-        with self.assertRaises(self.ns.Unreadable):
+        with self.assertRaises(audit_common.AuditError):
             self.ns.declared_namespaces(str(self.root))
 
 
@@ -1398,7 +1386,7 @@ class PvAuditDerivation(_GitCheckoutCase):
                 "apiVersion: v1\nkind: PersistentVolume\nmetadata:\n  name: leaked-pv\n",
                 encoding="utf-8",
             )
-            with self.assertRaises(self.pv.Unreadable):
+            with self.assertRaises(audit_common.AuditError):
                 self.pv.declared_pv_names(plain)
 
     def test_an_unparseable_manifest_is_skipped_and_never_fatal(self):
@@ -1521,13 +1509,12 @@ class NsAuditContract(SharedContract, AuditCase):
         ns = load_ns_audit()
         ns.declared_namespaces = lambda root=None: set()
         try:
-            with in_process(ns) as (out, err):
-                with self.assertRaises(SystemExit) as raised:
-                    ns.main()
+            with in_process() as (out, err):
+                rc = audit_common.run_cli(ns.PROGRAM, ns.main)
         finally:
             del ns.declared_namespaces  # the module-global, restored for any later case
 
-        self.assertEqual(raised.exception.code, 2)
+        self.assertEqual(rc, 2)
         self.assertEqual(out.getvalue(), "", "could-not-look must never print OK")
         self.assertIn("this script is broken, not the cluster", err.getvalue())
         self.assertTrue(err.getvalue().startswith("ns-audit: "), err.getvalue())
@@ -1915,6 +1902,164 @@ class ImageAuditContract(SharedContract, AuditCase):
 
         self.assertEqual(proc.returncode, 1, proc.stderr)
         self.assertIn("ghcr.io/truenas/zot:v2.1.3", proc.stderr)
+
+
+class AuditCommonTest(unittest.TestCase):
+    """Deep-module contract for `audit_common`: explicit program, AuditError, lazy PyYAML."""
+
+    def test_audit_common_does_not_import_yaml_or_touch_sys_argv(self):
+        import ast
+
+        source = pathlib.Path(os.path.join(SCRIPTS, "audit_common.py")).read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        top_imports = {
+            alias.name.split(".")[0]
+            for node in tree.body
+            if isinstance(node, ast.Import)
+            for alias in node.names
+        } | {
+            node.module.split(".")[0]
+            for node in tree.body
+            if isinstance(node, ast.ImportFrom) and node.module
+        }
+        self.assertNotIn("yaml", top_imports, "zero-dependency audits cannot import PyYAML at load")
+        self.assertNotIn("lintrepo", top_imports)
+        attrs = {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)}
+        self.assertNotIn("argv", attrs, "audit_common must use explicit program names, never sys.argv")
+
+    def test_run_cli_translates_audit_error_to_exit_2_without_mutating_argv(self):
+        def boom() -> int:
+            raise audit_common.AuditError("cluster unreachable")
+
+        with in_process() as (out, err):
+            rc = audit_common.run_cli("demo-audit", boom)
+
+        self.assertEqual(rc, 2)
+        self.assertEqual(out.getvalue(), "")
+        self.assertEqual(err.getvalue().strip(), "demo-audit: cluster unreachable")
+
+    def test_try_kubectl_json_returns_reason_without_exiting(self):
+        orig = audit_common.kubectl_json
+        audit_common.kubectl_json = lambda *args: (_ for _ in ()).throw(
+            audit_common.AuditError("kubectl get ns failed: forbidden")
+        )
+        try:
+            doc, reason = audit_common.try_kubectl_json("get", "ns")
+        finally:
+            audit_common.kubectl_json = orig
+
+        self.assertIsNone(doc)
+        self.assertEqual(reason, "kubectl get ns failed: forbidden")
+
+
+class AuditEvaluateInProcessTest(unittest.TestCase):
+    """Direct in-process verification of every audit's pure `evaluate` logic on captured fixtures."""
+
+    def test_ns_audit_evaluate_and_tolerant_contents(self):
+        ns = load_ns_audit()
+        declared = ns.declared_namespaces()
+        live_items = library("ns")["items"]
+        live, undeclared = ns.evaluate(live_items, declared)
+        self.assertEqual(len(live), len(live_items))
+        self.assertEqual(undeclared, [])
+
+        _, undeclared = ns.evaluate(
+            live_items + [{"metadata": {"name": UNDECLARED}}],
+            declared,
+        )
+        self.assertEqual(undeclared, [UNDECLARED])
+        with self.assertRaises(audit_common.AuditError):
+            ns.evaluate([], declared)
+        with self.assertRaises(audit_common.AuditError):
+            ns.evaluate(live_items, set())
+
+        count, reason = ns.contents_of(
+            UNDECLARED,
+            fetch=lambda *args: (None, "namespaces is forbidden"),
+        )
+        self.assertIsNone(count)
+        self.assertEqual(reason, "namespaces is forbidden")
+
+    def test_pv_audit_evaluate(self):
+        pv = load_pv_audit()
+        declared = pv.declared_pv_names()
+        pv_items = library("pv")["items"]
+        live_ns = {n["metadata"]["name"] for n in library("ns")["items"]}
+
+        orphans, unclaimed, kept = pv.evaluate(pv_items, live_ns, declared)
+        self.assertEqual((orphans, unclaimed, kept), ([], [], []))
+
+        orphans, _, _ = pv.evaluate([unclaim(pv_items[1])], live_ns, declared)
+        self.assertEqual([r["name"] for r in orphans], [pv_items[1]["metadata"]["name"]])
+
+        with self.assertRaises(audit_common.AuditError):
+            pv.evaluate([], live_ns, declared)
+
+    def test_pvc_audit_evaluate(self):
+        pvc = _load_audit("pvc_audit", MEMBERS["pvc"].script)
+        clean = MEMBERS["pvc"].clean
+        counts, kept, unexplained = pvc.evaluate(clean["pvc"], clean["pv"], clean["statefulset"])
+        self.assertEqual(unexplained, [])
+        self.assertEqual(kept, [])
+        self.assertGreater(sum(counts.values()), 0)
+
+        finding = MEMBERS["pvc"].finding
+        _, _, unexplained = pvc.evaluate(finding["pvc"], finding["pv"], finding["statefulset"])
+        self.assertIn("openlist/openlist-old-data", [r["name"] for r in unexplained])
+        with self.assertRaises(audit_common.AuditError):
+            pvc.evaluate([], clean["pv"], clean["statefulset"])
+
+    def test_va_audit_evaluate(self):
+        va = _load_audit("va_audit", MEMBERS["va"].script)
+        clean = MEMBERS["va"].clean
+        stuck, dangling = va.evaluate(clean["pv"], clean["volumeattachment"])
+        self.assertEqual((stuck, dangling), ([], []))
+
+        finding = MEMBERS["va"].finding
+        stuck, dangling = va.evaluate(finding["pv"], finding["volumeattachment"])
+        self.assertEqual(stuck, [])
+        self.assertEqual([r["name"] for r in dangling], [MEMBERS["va"].finding_name])
+
+        now = datetime(2026, 11, 28, 12, 0, tzinfo=timezone.utc)
+        stuck_obj = terminating(clean["volumeattachment"][0], "2026-11-28T11:00:00Z")
+        stuck, _ = va.evaluate(clean["pv"], [stuck_obj], now=now)
+        self.assertEqual([r["name"] for r in stuck], [stuck_obj["metadata"]["name"]])
+        with self.assertRaises(audit_common.AuditError):
+            va.evaluate(clean["pv"], [terminating(clean["volumeattachment"][0], "not-a-timestamp")])
+
+    def test_image_audit_evaluate(self):
+        img = _load_audit("image_audit", MEMBERS["image"].script)
+        clean_pods = MEMBERS["image"].clean["pods"]
+        running, findings = img.evaluate(clean_pods)
+        self.assertGreater(running, 0)
+        self.assertEqual(findings, [])
+
+        _, findings = img.evaluate(MEMBERS["image"].finding["pods"])
+        self.assertTrue(findings)
+        with self.assertRaises(audit_common.AuditError):
+            img.evaluate([])
+        with self.assertRaises(audit_common.AuditError):
+            img.evaluate([p for p in library("pods")["items"] if p["status"]["phase"] != "Running"])
+
+    def test_spegel_verify_evaluate(self):
+        sp = _load_audit("spegel_verify", MEMBERS["spegel"].script)
+        targets = sp.nodes_from_items(MEMBERS["spegel"].clean["nodes"])
+        ds_data = {"items": MEMBERS["spegel"].clean["daemonset"]}
+
+        def fake_read(node, path):
+            return SPEGEL_NODE_FILES[path].replace("{{NODE}}", node.address), False, None
+
+        findings, unreadable = sp.evaluate(targets, ds_data, read_fn=fake_read)
+        self.assertEqual((findings, unreadable), ([], []))
+
+        findings, _ = sp.evaluate(
+            targets,
+            ds_data,
+            read_fn=lambda node, path: (
+                (None, True, None) if path == sp.HOSTS_FILE else fake_read(node, path)
+            ),
+        )
+        self.assertEqual(len(findings), len(targets))
 
 
 if __name__ == "__main__":

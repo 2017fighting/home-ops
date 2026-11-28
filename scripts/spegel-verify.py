@@ -53,7 +53,9 @@ Tests:   scripts/tests/test_audits.py holds its CLI contract against stubbed kub
 import subprocess
 import sys
 
-from audit_common import die, kubectl_json, ok_line, report
+from audit_common import AuditError, kubectl_json, ok_line, report, run_cli
+
+PROGRAM = "spegel-verify"
 
 SPEGEL_NAMESPACE = "spegel"
 SPEGEL_DAEMONSET = "spegel"
@@ -89,17 +91,11 @@ class Node:
         self.address = address
 
 
-def nodes() -> list:
-    """Every node with an InternalIP, from the cluster API.
-
-    InternalIP rather than a name because the mirror endpoint has to be an address containerd
-    can dial, and it is the same address the kubelet's NodePort lands on. A node without one
-    is not silently skipped: it cannot be verified, so it is "could not look".
-    """
-    data = kubectl_json("get", "nodes")
+def nodes_from_items(items: list[dict]) -> list[Node]:
+    """Build verified `Node` targets from `get nodes` items, or raise `AuditError`."""
     found = []
     unaddressable = []
-    for item in data.get("items") or []:
+    for item in items:
         name = (item.get("metadata") or {}).get("name") or "?"
         address = next(
             (
@@ -114,18 +110,23 @@ def nodes() -> list:
         else:
             unaddressable.append(name)
     if unaddressable:
-        die(f"node(s) with no InternalIP: {', '.join(unaddressable)} — cannot verify them")
+        raise AuditError(f"node(s) with no InternalIP: {', '.join(unaddressable)} — cannot verify them")
     if not found:
         # Same rule as the rest of the family: an empty read is not a fact about the cluster.
-        die("the cluster reported no nodes — refusing to call that clean")
+        raise AuditError("the cluster reported no nodes — refusing to call that clean")
     return found
+
+
+def nodes() -> list[Node]:
+    """Every node with an InternalIP, from the cluster API."""
+    return nodes_from_items(kubectl_json("get", "nodes").get("items") or [])
 
 
 def read(node: Node, path: str):
     """(text, missing, error) for one file on one node.
 
     Exactly one of `text` and the other two is set: a file that is there, a file that is not
-    (a finding), or a node that could not be read (exit 2).
+    (a finding), or a node that could not be read (error string).
     """
     try:
         proc = subprocess.run(
@@ -135,8 +136,8 @@ def read(node: Node, path: str):
             check=False,
             timeout=READ_TIMEOUT_SECONDS,
         )
-    except FileNotFoundError:
-        die("talosctl not found in PATH — run 'mise install'")
+    except FileNotFoundError as err:
+        raise AuditError("talosctl not found in PATH — run 'mise install'") from err
     except subprocess.TimeoutExpired:
         return None, False, f"talosctl read timed out after {READ_TIMEOUT_SECONDS}s"
 
@@ -150,12 +151,12 @@ def read(node: Node, path: str):
     return None, False, first
 
 
-def mirror_findings(node: Node) -> tuple:
+def mirror_findings(node: Node, *, read_fn=read) -> tuple[list[str], list[str]]:
     """(findings, could_not_look) for the two file assertions on one node."""
     findings = []
     unreadable = []
 
-    text, missing, error = read(node, HOSTS_FILE)
+    text, missing, error = read_fn(node, HOSTS_FILE)
     endpoint = f"http://{node.address}:{NODE_PORT}"
     if missing:
         findings.append(f"{node.name}: {HOSTS_FILE} is missing — this node has no mirror")
@@ -168,7 +169,7 @@ def mirror_findings(node: Node) -> tuple:
             f"{node.name}: {HOSTS_FILE} does not name {endpoint} (mirror target is wrong or absent)"
         )
 
-    text, missing, error = read(node, CRI_CONFIG)
+    text, missing, error = read_fn(node, CRI_CONFIG)
     if missing:
         findings.append(f"{node.name}: {CRI_CONFIG} is missing — no CRI config at all")
     elif error:
@@ -184,14 +185,15 @@ def mirror_findings(node: Node) -> tuple:
     return findings, unreadable
 
 
-def daemonset_findings() -> list:
+def daemonset_findings(data: dict | None = None) -> list[str]:
     """Findings from the Spegel DaemonSet's readiness, read from the cluster API.
 
     Absence is a finding, not "could not look": this DaemonSet is declared in
     infrastructure/spegel/, so an API that answers without it is reporting drift — the same
     judgement ADR-0016 makes about an undeclared namespace (declared here, missing there).
     """
-    data = kubectl_json("-n", SPEGEL_NAMESPACE, "get", "daemonset")
+    if data is None:
+        data = kubectl_json("-n", SPEGEL_NAMESPACE, "get", "daemonset")
     daemonset = next(
         (
             item
@@ -210,7 +212,9 @@ def daemonset_findings() -> list:
     if desired == 0:
         # A DaemonSet scheduled nowhere has not been observed to be healthy — that is not a
         # clean answer, and it is not a finding about a pod either.
-        die(f"{SPEGEL_NAMESPACE}/{SPEGEL_DAEMONSET} is scheduled on 0 nodes — refusing to call that clean")
+        raise AuditError(
+            f"{SPEGEL_NAMESPACE}/{SPEGEL_DAEMONSET} is scheduled on 0 nodes — refusing to call that clean"
+        )
     if ready != desired:
         return [
             f"{SPEGEL_NAMESPACE}/{SPEGEL_DAEMONSET}: {ready}/{desired} ready — "
@@ -219,40 +223,51 @@ def daemonset_findings() -> list:
     return []
 
 
-def main() -> int:
-    targets = nodes()
-    findings = []
-    unreadable = []
-
+def evaluate(
+    targets: list[Node],
+    ds_data: dict,
+    *,
+    read_fn=read,
+) -> tuple[list[str], list[str]]:
+    """Pure node + DaemonSet verification: returns `(findings, unreadable)`."""
+    findings: list[str] = []
+    unreadable: list[str] = []
     for node in targets:
-        node_findings, node_unreadable = mirror_findings(node)
+        node_findings, node_unreadable = mirror_findings(node, read_fn=read_fn)
         findings.extend(node_findings)
         unreadable.extend(node_unreadable)
+    findings.extend(daemonset_findings(ds_data))
+    return findings, unreadable
 
-    findings.extend(daemonset_findings())
+
+def main() -> int:
+    targets = nodes()
+    ds_data = kubectl_json("-n", SPEGEL_NAMESPACE, "get", "daemonset")
+    findings, unreadable = evaluate(targets, ds_data)
 
     # "Could not look" outranks a finding: a finding is certain, an unread node is a hole in
     # the answer, and the caller has to be able to tell those apart. Findings found so far are
     # still printed — the run is not wasted, it just cannot be called clean.
     for line in unreadable:
-        report(line)
+        report(line, program=PROGRAM)
     if unreadable:
         if findings:
-            report(f"and {len(findings)} finding(s) on the nodes that could be read:")
+            report(f"and {len(findings)} finding(s) on the nodes that could be read:", program=PROGRAM)
             for line in findings:
                 print(f"    {line}", file=sys.stderr)
-        sys.exit(2)
+        return 2
 
     if not findings:
         addresses = ", ".join(n.address for n in targets)
         ok_line(
             f"OK — {len(targets)} node(s) mirror to their own Spegel on :{NODE_PORT} ({addresses}), "
             f"cri.toml keeps unpacked layers and points at {MIRROR_DIR}, "
-            f"{SPEGEL_NAMESPACE}/{SPEGEL_DAEMONSET} ready on all of them"
+            f"{SPEGEL_NAMESPACE}/{SPEGEL_DAEMONSET} ready on all of them",
+            program=PROGRAM,
         )
         return 0
 
-    report(f"{len(findings)} finding(s) — peer distribution is off or degraded:")
+    report(f"{len(findings)} finding(s) — peer distribution is off or degraded:", program=PROGRAM)
     for line in findings:
         print(f"    {line}", file=sys.stderr)
     print(
@@ -279,4 +294,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(run_cli(PROGRAM, main))

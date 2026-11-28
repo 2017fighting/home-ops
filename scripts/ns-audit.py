@@ -112,31 +112,27 @@ Tests:  scripts/tests/test_audits.py, offline, in scripts/validate.sh: the share
         (NsAuditAllowList). That last pair is the seam #334 buys: neither needs a cluster.
 """
 
-import contextlib
-import io
 import os
 import sys
+from collections.abc import Callable
 
-from audit_common import die, kubectl_json, ok_line, program_name, report
+from audit_common import (
+    AuditError,
+    kubectl_json,
+    load_yaml_docs,
+    ok_line,
+    report,
+    run_cli,
+    tracked_yaml_docs,
+    try_kubectl_json,
+)
 
-# The lint's reader, imported rather than re-written: ONE `git ls-files` between the two tools
-# is what makes "which files exist" a question they cannot answer differently (#330's decision;
-# see "WHICH FILES ARE READ" below). `lintrepo` is this directory's module, beside audit_common.
-# It is not a path to the cluster — that one is still `kubectl_json` alone, and the contract
-# suite asserts this module still has no `subprocess` of its own.
+# The lint's reader helper (`lintrepo.resourceset_inputs` & `lintrepo.tracked_yaml` via
+# `audit_common.tracked_yaml_docs`): ONE `git ls-files` between lint and audit so untracked files
+# never mask orphaned cluster namespaces (#330).
 import lintrepo
 
-# Top-level, matching the PEP 723 header that declares it — but guarded, because the contract
-# here is "never a traceback": a missing pyyaml should name the fix, not print an ImportError
-# stack. (Same shape as pv-audit's, so a direct `./ns-audit.py` fails the same way everywhere.)
-try:
-    import yaml
-except ImportError:  # pragma: no cover - depends on how the script was invoked
-    die(
-        "pyyaml is not available — run this via 'mise run ns-audit' "
-        "(uv run --script provisions it from the PEP 723 header)"
-    )
-
+PROGRAM = "ns-audit"
 REPOSITORY = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 # The manifest trees that can declare a namespace. `terraform/` is here ON PURPOSE and is the one
@@ -186,42 +182,6 @@ AUTO_CREATED = frozenset({("ConfigMap", "kube-root-ca.crt"), ("ServiceAccount", 
 BUILTIN_KINDS_IN_CUSTOM_PASS = frozenset({"configmaps", "serviceaccounts"})
 
 
-class Unreadable(Exception):
-    """The App Registry could not be read — exit 2, never a finding."""
-
-
-def _documents(path: str) -> list:
-    """Every parsed document in one file, or nothing at all.
-
-    safe_load_all, not safe_load: a two-document manifest makes safe_load raise ComposerError,
-    which the swallow below would turn into "this file declared nothing" — the failure pv-audit's
-    header records (a ResourceSet's names vanishing and everything it renders reported as an
-    orphan). A file this script cannot read is lint's problem, not the audit's: lint fails the
-    push over it, so skipping here keeps the audit from failing for an unrelated reason.
-    """
-    try:
-        with open(path, encoding="utf-8") as fh:
-            return [doc for doc in yaml.safe_load_all(fh) if doc is not None]
-    except (OSError, yaml.YAMLError):
-        return []
-
-
-def tracked_yaml(root: str) -> list[str]:
-    """Every `*.y*ml` under DECLARING_ROOTS that git is TRACKING, repo-root-relative.
-
-    The lint's own `tracked_yaml` / `git_ls_files` — the read its file set comes from (lintrepo.py,
-    "WHAT THIS GATE JUDGES"), called rather than copied, so the two tools cannot disagree about
-    which files exist even by a `-z` forgotten on one side. Filtered to DECLARING_ROOTS here
-    so the "which trees declare a namespace" rule stays in ONE place — the tuple above.
-    Not a git checkout is `Unreadable`: the audit has no second reader to fall back to, by
-    decision (see the module docstring).
-    """
-    try:
-        return lintrepo.tracked_yaml(root, DECLARING_ROOTS)
-    except lintrepo.CannotRun as e:
-        raise Unreadable(f"not a git checkout, or git could not list it: {e.err}") from e
-
-
 def namespace_documents(root: str) -> set[str]:
     """Names declared by a `kind: Namespace` document in any TRACKED file under DECLARING_ROOTS.
 
@@ -231,8 +191,8 @@ def namespace_documents(root: str) -> set[str]:
     cluster will never have, so it must not hide a live one from this report.
     """
     names: set[str] = set()
-    for rel in tracked_yaml(root):
-        for doc in _documents(os.path.join(root, rel)):
+    for _rel, docs in tracked_yaml_docs(root, DECLARING_ROOTS, program_hint=PROGRAM):
+        for doc in docs:
             if isinstance(doc, dict) and doc.get("kind") == "Namespace":
                 name = (doc.get("metadata") or {}).get("name")
                 if isinstance(name, str) and name:
@@ -243,17 +203,12 @@ def namespace_documents(root: str) -> set[str]:
 def registry_rows(root: str) -> set[str]:
     """The namespace each App Registry row renders — the row IS the declaration.
 
-    Raises Unreadable rather than skipping: unlike a manifest, an unreadable registry means the
+    Raises AuditError rather than skipping: unlike a manifest, an unreadable registry means the
     tree is not the tree this audit knows — 27 of this repo's 42 namespaces are declared by a row
     here and by nothing on disk — so a silent skip would report all 27 apps as orphans. That is a
     broken run, not a finding, which is the contract the bash version had and this one keeps.
     """
-    path = os.path.join(root, REGISTRY)
-    try:
-        with open(path, encoding="utf-8") as fh:
-            documents = [doc for doc in yaml.safe_load_all(fh) if doc is not None]
-    except (OSError, yaml.YAMLError) as e:
-        raise Unreadable(e) from e
+    documents = load_yaml_docs(os.path.join(root, REGISTRY), program_hint=PROGRAM)
     names: set[str] = set()
     for doc in documents:
         if not isinstance(doc, dict) or doc.get("kind") != "ResourceSet":
@@ -269,9 +224,8 @@ def declared_namespaces(root: str = REPOSITORY) -> set[str]:
 
     The offline half of this audit, and the seam the contract suite crosses: `root` is a
     parameter so a test can point it at a temporary CHECKOUT instead of this one, and the
-    function never touches the cluster. Raises Unreadable for the inputs whose absence is a
-    broken run rather than a skip: the registry (see registry_rows), and git — a root that is
-    not a checkout has no index, so there is nothing here that could be said to be declared.
+    function never touches the cluster. Raises `AuditError` for the inputs whose absence is a
+    broken run rather than a skip: the registry and git's index.
     """
     return namespace_documents(root) | registry_rows(root)
 
@@ -283,35 +237,6 @@ def is_reportable(name: str, declared: set[str]) -> bool:
     if name in ALLOW:
         return False
     return name not in declared
-
-
-def _tolerant(*args: str) -> tuple:
-    """(document, None) when this detail could be read, (None, reason) when it could not.
-
-    Still `kubectl_json` — the family's one read verb — but with its exit-2 answer caught, for the
-    one read whose failure must not end the run. That is why the catch lives here rather than in
-    audit_common: the module's promise is that a failed read exits 2, and for the reads a VERDICT
-    depends on that promise is exactly right. Here the verdict is already decided; this number is a
-    detail printed under a finding, and dying on it is the regression the bash version's comments
-    record (a namespace whose inspection failed killed the audit after its header, printing neither
-    the per-namespace lines nor the footer).
-
-    The reason is CAPTURED rather than left on stderr: die() writes a labelled line and exits, and
-    a labelled "could not look" line above an exit 1 would read as the audit contradicting itself.
-    It belongs indented under the finding it belongs to — which is also why the label is stripped
-    here: unlabelled detail under a labelled heading is the family's convention (see
-    audit_common's note on what does not go through `report`). Never a partial parse: on failure
-    the document is None, not an empty list that would count as zero objects.
-    """
-    captured = io.StringIO()
-    try:
-        with contextlib.redirect_stderr(captured):
-            return kubectl_json(*args), None
-    except SystemExit:
-        # kubectl missing is NOT reachable here: the namespaces read runs first and would have
-        # exited 2 already, so this is always a real refusal (RBAC, Terminating, a stale type).
-        reason = captured.getvalue().strip() or f"kubectl {' '.join(args)} could not be read"
-        return None, reason.removeprefix(f"{program_name()}: ")
 
 
 def _counted(items: list) -> int:
@@ -352,64 +277,81 @@ def custom_types(listing: dict) -> list[str]:
     return [n for n in names if n not in BUILTIN_KINDS_IN_CUSTOM_PASS]
 
 
-def contents_of(namespace: str) -> tuple:
+def contents_of(
+    namespace: str,
+    *,
+    fetch: Callable[..., tuple[dict | None, str | None]] = try_kubectl_json,
+) -> tuple[int | None, str | None]:
     """(how many objects live in one namespace, None), or (None, reason it could not be read).
 
     Two passes, and the second only on the 0 path — see this module's docstring for why the cheap
     pass is not allowed to be the last word on the word "empty".
     """
-    listed, reason = _tolerant("get", COUNTED_KINDS, "-n", namespace)
+    listed, reason = fetch("get", COUNTED_KINDS, "-n", namespace)
     if listed is None:
         return None, reason
     count = _counted(listed.get("items") or [])
     if count:
         return count, None
-    listing, reason = _tolerant("api-resources", "--verbs=list", "--namespaced")
+    listing, reason = fetch("api-resources", "--verbs=list", "--namespaced")
     if listing is None:
         return None, reason
     types = custom_types(listing)
     if not types:
         return 0, None
-    extra, reason = _tolerant("get", ",".join(types), "-n", namespace)
+    extra, reason = fetch("get", ",".join(types), "-n", namespace)
     if extra is None:
         return None, reason
     return _counted(extra.get("items") or []), None
 
 
-def main() -> int:
-    try:
-        declared = declared_namespaces()
-    except Unreadable as e:
-        die(f"cannot derive the declared set — the App Registry, or git's index ({e})")
-
-    # The guard the bash original learned to need: an empty declared set is a BUG IN THIS SCRIPT,
-    # not every namespace in the cluster as an orphan. See this module's docstring.
+def evaluate(ns_items: list[dict], declared: set[str]) -> tuple[list[str], list[str]]:
+    """Pure namespace audit judgement: `(live_names, sorted_undeclared_names)`."""
     if not declared:
-        die("the declared-namespace derivation produced nothing — this script is broken, not the cluster")
-
+        raise AuditError(
+            "the declared-namespace derivation produced nothing — this script is broken, not the cluster"
+        )
     live = [
         namespace["metadata"]["name"]
-        for namespace in (kubectl_json("get", "ns").get("items") or [])
+        for namespace in ns_items
         if (namespace.get("metadata") or {}).get("name")
     ]
     if not live:
-        die("the cluster returned no namespaces — refusing to report an empty audit")
-
+        raise AuditError("the cluster returned no namespaces — refusing to report an empty audit")
     undeclared = sorted(name for name in live if is_reportable(name, declared))
+    return live, undeclared
+
+
+def main() -> int:
+    try:
+        declared = declared_namespaces()
+    except AuditError as err:
+        raise AuditError(
+            f"cannot derive the declared set — the App Registry, or git's index ({err})"
+        ) from err
+
+    if not declared:
+        raise AuditError(
+            "the declared-namespace derivation produced nothing — this script is broken, not the cluster"
+        )
+
+    live, undeclared = evaluate(kubectl_json("get", "ns").get("items") or [], declared)
     if not undeclared:
         ok_line(
             f"OK — {len(live)} live namespaces, all accounted for "
-            f"({len(declared)} declared, {len(ALLOW)} allow-listed, kube-* ignored)"
+            f"({len(declared)} declared, {len(ALLOW)} allow-listed, kube-* ignored)",
+            program=PROGRAM,
         )
         return 0
 
-    report(f"{len(undeclared)} namespace(s) exist in the cluster and are declared nowhere:")
+    report(
+        f"{len(undeclared)} namespace(s) exist in the cluster and are declared nowhere:",
+        program=PROGRAM,
+    )
     for name in undeclared:
         count, reason = contents_of(name)
         if count is None:
             # Distinct from 0 on purpose: see "ONE DELIBERATE CHANGE FROM BASH" in the docstring.
-            # The cause is a detail line under the finding rather than a labelled line of its own —
-            # a "could not look" line above an exit 1 would read as the audit contradicting itself.
             print(
                 f"    {name} — contents could not be read, needs a human: not obviously debris",
                 file=sys.stderr,
@@ -432,4 +374,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(run_cli(PROGRAM, main))

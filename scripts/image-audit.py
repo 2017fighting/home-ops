@@ -67,7 +67,9 @@ still proves the interface even though it cannot prove the cluster.
 
 import sys
 
-from audit_common import die, kubectl_json, ok_line, report
+from audit_common import AuditError, kubectl_json, ok_line, report, run_cli
+
+PROGRAM = "image-audit"
 
 # The retired-registry literal set — NOT invented here. It is the same two-string
 # set the git-face tombstone banned (ADR-0026 D4: "the literal harbor.example.com
@@ -91,13 +93,10 @@ def retired_hits(image: str) -> list[str]:
     return [literal for literal in RETIRED_LITERALS if literal in image]
 
 
-def main() -> int:
-    listing = kubectl_json("get", "pods", "-A")
-    items = listing.get("items") or []
+def evaluate(items: list[dict]) -> tuple[int, list[tuple[str, str, str, str]]]:
+    """Pure Running-pod image scan: returns `(running_count, findings)` or raises `AuditError`."""
     if not items:
-        # Not "clean": a cluster always has pods, so an empty read says the read
-        # broke — the same refusal pv-audit makes over an empty PV list.
-        die("the cluster returned no pods — refusing to report a clean audit")
+        raise AuditError("the cluster returned no pods — refusing to report a clean audit")
 
     findings: list[tuple[str, str, str, str]] = []  # ns, pod, container, image
     running = 0
@@ -115,19 +114,26 @@ def main() -> int:
                     findings.append((meta.get("namespace"), meta.get("name"), container.get("name"), image))
 
     if running == 0:
-        # Same refusal, one step further in: kube-apiserver alone guarantees
-        # Running pods, so a pod list with none is a read to distrust, and a green
-        # report over it would be this family's exact failure shape.
-        die(f"{len(items)} pods read and none Running — refusing to report a clean audit")
+        raise AuditError(f"{len(items)} pods read and none Running — refusing to report a clean audit")
+    return running, findings
+
+
+def main() -> int:
+    listing = kubectl_json("get", "pods", "-A")
+    running, findings = evaluate(listing.get("items") or [])
 
     if not findings:
-        ok_line(f"OK — {running} Running pods, no image references into the retired registry")
+        ok_line(
+            f"OK — {running} Running pods, no image references into the retired registry",
+            program=PROGRAM,
+        )
         return 0
 
     affected = {(ns, pod) for ns, pod, _, _ in findings}
     report(
         f"{len(findings)} image reference(s) into the retired registry "
-        f"({', '.join(RETIRED_LITERALS)}) across {len(affected)} Running pod(s):"
+        f"({', '.join(RETIRED_LITERALS)}) across {len(affected)} Running pod(s):",
+        program=PROGRAM,
     )
     for ns, pod, container, image in sorted(findings):
         print(f"    {ns}/{pod}/{container}: {image}", file=sys.stderr)
@@ -145,4 +151,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(run_cli(PROGRAM, main))

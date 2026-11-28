@@ -48,27 +48,21 @@ import os
 import re
 import sys
 
-from audit_common import die, kubectl_json, ok_line, report
+from audit_common import (
+    AuditError,
+    kubectl_json,
+    ok_line,
+    report,
+    run_cli,
+    tracked_yaml_docs,
+)
 
 # The lint's reader, imported rather than re-written: ONE `git ls-files` between the two tools
 # is what makes "which files exist" a question they cannot answer differently (#330/#334), so
 # untracked manifests never hide live orphaned PVs.
 import lintrepo
 
-# Top-level, matching the PEP 723 header that declares it — but guarded, because the
-# contract here is "never a traceback": a missing pyyaml should name the fix, not
-# print an ImportError stack. (lint.py imports pyyaml bare and is always run through
-# `uv run --script`; this keeps the same guarantee for a direct `./pv-audit.py`.)
-try:
-    import yaml
-except ImportError:  # pragma: no cover - depends on how the script was invoked
-    # Through die() like every other cannot-run path, so the message carries the audit's
-    # own name without this file repeating it.
-    die(
-        "pyyaml is not available — run this via 'mise run pv-audit' "
-        "(uv run --script provisions it from the PEP 723 header)"
-    )
-
+PROGRAM = "pv-audit"
 REPOSITORY = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 ROW_TOKEN = re.compile(r"<<\s*inputs\.name\s*>>")
@@ -107,48 +101,20 @@ def _backing(spec: dict) -> str:
 
 
 
-class Unreadable(Exception):
-    """Raised when git's index cannot be read (not a checkout, git failed).
-
-    An individual manifest that cannot be read or parsed is NOT Unreadable — it is
-    skipped because lint fails the push over a malformed tracked manifest.
-    """
-
-
-def _documents(path: str) -> list:
-    # safe_load_all, NOT safe_load: a file with more than one document makes
-    # safe_load raise ComposerError, which the except below would swallow —
-    # silently dropping that ResourceSet's declared names and reporting every PV
-    # it renders as an orphan.
-    try:
-        with open(path, encoding="utf-8") as fh:
-            return [doc for doc in yaml.safe_load_all(fh) if doc is not None]
-    except (OSError, yaml.YAMLError):
-        return []  # a manifest this script cannot read is lint's problem
-
-
-def tracked_yaml(root: str) -> list[str]:
-    """Every tracked `*.y*ml` under lint's manifest roots, repo-root-relative."""
-    try:
-        return lintrepo.tracked_yaml(root, lintrepo.MANIFEST_ROOTS)
-    except lintrepo.CannotRun as e:
-        raise Unreadable(f"not a git checkout, or git could not list it: {e.err}") from e
-
-
 def declared_pv_names(root: str = REPOSITORY) -> set[str]:
     """PV names declared by tracked ResourceSet PV templates or literal PV documents.
 
     Covers both ResourceSet templates (such as the hardlink substrate, ADR-0016)
     expanded per row and literal PersistentVolume documents anywhere under the
     three Flux roots (such as static mirrors, ADR-0001 §amendment 2026-11-06).
-    Reads strictly git's index via :func:`tracked_yaml`, matching ``scripts/lint.py``
-    and ``scripts/ns-audit.py`` so untracked working-tree manifests never mask
-    orphaned cluster volumes. Raises :class:`Unreadable` if ``root`` is not a
-    git checkout.
+    Reads strictly git's index via :func:`audit_common.tracked_yaml_docs`, matching
+    ``scripts/lint.py`` and ``scripts/ns-audit.py`` so untracked working-tree manifests
+    never mask orphaned cluster volumes. Raises :class:`AuditError` if ``root`` is not
+    a git checkout.
     """
     names: set[str] = set()
-    for rel in tracked_yaml(root):
-        for doc in _documents(os.path.join(root, rel)):
+    for _rel, docs in tracked_yaml_docs(root, lintrepo.MANIFEST_ROOTS, program_hint=PROGRAM):
+        for doc in docs:
             if not isinstance(doc, dict):
                 continue
             kind = doc.get("kind")
@@ -172,24 +138,20 @@ def declared_pv_names(root: str = REPOSITORY) -> set[str]:
     return names
 
 
-def main() -> int:
-    try:
-        declared = declared_pv_names()
-    except Unreadable as e:
-        die(f"cannot derive the declared set — git's index ({e})")
-
+def evaluate(
+    items: list[dict],
+    live_ns: set[str],
+    declared: set[str],
+) -> tuple[list[dict], list[dict], list[dict]]:
+    """Pure PV audit judgement: returns `(orphans, unclaimed_declared, kept)`."""
     if not declared:
-        die("no declared PersistentVolumes were derived — this script is broken, not the cluster")
-
-    vols = kubectl_json("get", "pv")
-    items = vols.get("items") or []
+        raise AuditError(
+            "no declared PersistentVolumes were derived — this script is broken, not the cluster"
+        )
     if not items:
-        # An empty list is a fact about the cluster, but a repo with a hardlink
-        # substrate always has PVs — treat it as a broken read rather than "clean".
-        die("the cluster returned no PersistentVolumes — refusing to report a clean audit")
-
-    live_ns = {ns["metadata"]["name"] for ns in (kubectl_json("get", "ns").get("items") or [])}
-
+        raise AuditError(
+            "the cluster returned no PersistentVolumes — refusing to report a clean audit"
+        )
     orphans, unclaimed_declared, kept = [], [], []
     for pv in items:
         name = pv["metadata"]["name"]
@@ -212,13 +174,32 @@ def main() -> int:
             "claim_ns_gone": bool(claim_ref.get("namespace")) and claim_ref.get("namespace") not in live_ns,
         }
         if name in KEEP:
-            # Deliberate: recorded in this file with its reason. Reported as such so a
-            # reader sees it is a decision, not something the audit failed to notice.
             kept.append(record)
         elif name in declared:
             unclaimed_declared.append(record)
         else:
             orphans.append(record)
+    return orphans, unclaimed_declared, kept
+
+
+def main() -> int:
+    try:
+        declared = declared_pv_names()
+    except AuditError as err:
+        raise AuditError(f"cannot derive the declared set — git's index ({err})") from err
+
+    if not declared:
+        raise AuditError(
+            "no declared PersistentVolumes were derived — this script is broken, not the cluster"
+        )
+
+    items = kubectl_json("get", "pv").get("items") or []
+    if not items:
+        raise AuditError(
+            "the cluster returned no PersistentVolumes — refusing to report a clean audit"
+        )
+    live_ns = {ns["metadata"]["name"] for ns in (kubectl_json("get", "ns").get("items") or [])}
+    orphans, unclaimed_declared, kept = evaluate(items, live_ns, declared)
 
     # Diagnostics first (stderr), so stdout ends up holding exactly the OK line and
     # nothing else — the contract the docstring states.
@@ -240,11 +221,12 @@ def main() -> int:
             f"OK — {len(items)} PersistentVolumes, "
             f"{len(items) - len(unclaimed_declared) - len(kept)} in use, "
             f"{len(unclaimed_declared)} declared-but-unclaimed, "
-            f"{len(kept)} kept by decision, no orphans"
+            f"{len(kept)} kept by decision, no orphans",
+            program=PROGRAM,
         )
         return 0
 
-    report(f"{len(orphans)} PersistentVolume(s) are unclaimed and declared nowhere:")
+    report(f"{len(orphans)} PersistentVolume(s) are unclaimed and declared nowhere:", program=PROGRAM)
     for r in sorted(orphans, key=lambda x: x["name"]):
         print(f"    {r['name']}", file=sys.stderr)
         print(f"      phase={r['phase']} reclaim={r['reclaim']} driver={r['driver']}", file=sys.stderr)
@@ -269,4 +251,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(run_cli(PROGRAM, main))

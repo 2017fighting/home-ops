@@ -42,7 +42,9 @@ import sys
 import yaml
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from audit_common import die, ok_line, report  # noqa: E402
+from audit_common import AuditError, ok_line, report, run_cli  # noqa: E402
+
+PROGRAM = "render-namespace-check"
 
 # Kinds that are cluster-scoped and therefore legitimately carry no namespace. Grouped
 # by why they are here, so the next addition has an obvious shelf to sit on. Anything
@@ -116,21 +118,20 @@ def documents(path: str):
         with open(path, encoding="utf-8") as fh:
             return [d for d in yaml.safe_load_all(fh) if d]
     except yaml.YAMLError as e:
-        die(f"{path}: unparseable YAML ({e})")
+        raise AuditError(f"{path}: unparseable YAML ({e})") from e
 
 
-def main(argv: list[str]) -> int:
-    if len(argv) < 2:
-        die("usage: render-namespace-check.py <rendered-dir>")
-    root = argv[1]
+def evaluate(root: str) -> tuple[list[str], int, list[str], list[str]]:
+    """Validate rendered YAML files under `root`: `(renders, checked, warnings, findings)`."""
     if not os.path.isdir(root):
-        die(f"no such directory: {root}")
+        raise AuditError(f"no such directory: {root}")
 
     renders = sorted(f for f in os.listdir(root) if f.endswith(".yaml"))
     if not renders:
-        die(f"no renders in {root} — an empty pass is not a clean one")
+        raise AuditError(f"no renders in {root} — an empty pass is not a clean one")
 
     checked = 0
+    warnings: list[str] = []
     findings: list[str] = []
     for name in renders:
         for doc in documents(os.path.join(root, name)):
@@ -144,21 +145,33 @@ def main(argv: list[str]) -> int:
                         findings += missing(item, name)
                 continue
             if not kind:
-                report(f"{name}: object with no kind — cannot classify it")
+                warnings.append(f"{name}: object with no kind — cannot classify it")
                 findings.append(f"{name}: object with no kind")
                 continue
             checked += 1
             findings += missing(doc, name)
+    return renders, checked, warnings, findings
 
+
+def main(argv: list[str]) -> int:
+    if len(argv) < 2:
+        raise AuditError("usage: render-namespace-check.py <rendered-dir>")
+    renders, checked, warnings, findings = evaluate(argv[1])
+    for warning in warnings:
+        report(warning, program=PROGRAM)
     for finding in findings:
-        report(finding)
+        report(finding, program=PROGRAM)
     if findings:
         report(
             f"{len(findings)} object(s) live in a namespace but do not name one; "
-            "kustomize and kubeconform both accept this and Flux's apply is where it breaks"
+            "kustomize and kubeconform both accept this and Flux's apply is where it breaks",
+            program=PROGRAM,
         )
         return 1
-    ok_line(f"OK — {checked} rendered object(s) in {len(renders)} render(s), every namespaced one names its namespace")
+    ok_line(
+        f"OK — {checked} rendered object(s) in {len(renders)} render(s), every namespaced one names its namespace",
+        program=PROGRAM,
+    )
     return 0
 
 
@@ -179,4 +192,4 @@ def missing(doc: dict, render: str) -> list[str]:
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv))
+    sys.exit(run_cli(PROGRAM, lambda: main(sys.argv)))

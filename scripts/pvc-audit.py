@@ -69,7 +69,9 @@ including the three StatefulSet-shaped claims that must NOT be reported.
 import re
 import sys
 
-from audit_common import die, kubectl_json, ok_line, report
+from audit_common import AuditError, kubectl_json, ok_line, report, run_cli
+
+PROGRAM = "pvc-audit"
 
 # A label whose key ends in one of these is a Flux controller recording what it applied
 # into its inventory. Suffix-matched rather than enumerated: helm, kustomize and
@@ -132,21 +134,24 @@ def is_statefulset_claim(namespaced_name: str, prefixes: set[str]) -> bool:
     return False
 
 
-def main() -> int:
-    claims = kubectl_json("get", "pvc", "-A").get("items") or []
+def evaluate(
+    claims: list[dict],
+    pv_items: list[dict],
+    statefulsets: list[dict],
+) -> tuple[dict[str, int], list[dict], list[dict]]:
+    """Pure PVC provenance judgement: returns `(counts, kept, unexplained)`."""
     if not claims:
-        # Same rule as pv-audit refusing to report clean on zero PVs, and the two must
-        # agree: this cluster's hardlink substrate renders claims, so an empty list is a
-        # broken read — and "0 unexplained" would be a green report over nothing.
-        die("the cluster returned no PersistentVolumeClaims — refusing to report a clean audit")
+        # Same rule as pv-audit refusing to report clean on zero PVs: this cluster's hardlink
+        # substrate renders claims, so an empty list is a broken read, never "0 unexplained".
+        raise AuditError(
+            "the cluster returned no PersistentVolumeClaims — refusing to report a clean audit"
+        )
     pvs = {
         pv["metadata"]["name"]: pv
-        for pv in (kubectl_json("get", "pv").get("items") or [])
+        for pv in pv_items
         if (pv.get("metadata") or {}).get("name")
     }
-    prefixes = statefulset_claim_prefixes(
-        kubectl_json("get", "statefulset", "-A").get("items") or []
-    )
+    prefixes = statefulset_claim_prefixes(statefulsets)
 
     counts = {"flux": 0, "owned": 0, "sts": 0, "kept": 0}
     unexplained = []
@@ -177,6 +182,18 @@ def main() -> int:
             counts["sts"] += 1
         else:
             unexplained.append(record)
+    return counts, kept, unexplained
+
+
+def main() -> int:
+    claims = kubectl_json("get", "pvc", "-A").get("items") or []
+    if not claims:
+        raise AuditError(
+            "the cluster returned no PersistentVolumeClaims — refusing to report a clean audit"
+        )
+    pv_items = kubectl_json("get", "pv").get("items") or []
+    statefulsets = kubectl_json("get", "statefulset", "-A").get("items") or []
+    counts, kept, unexplained = evaluate(claims, pv_items, statefulsets)
 
     for r in kept:
         print(f"  kept by decision: {r['name']} — {r['reason']}", file=sys.stderr)
@@ -186,11 +203,12 @@ def main() -> int:
             f"OK — {len(claims)} PersistentVolumeClaims: "
             f"{counts['flux']} applied by Flux, {counts['owned']} owned by a controller, "
             f"{counts['sts']} from a StatefulSet template, "
-            f"{counts['kept']} kept by decision, 0 unexplained"
+            f"{counts['kept']} kept by decision, 0 unexplained",
+            program=PROGRAM,
         )
         return 0
 
-    report(f"{len(unexplained)} PersistentVolumeClaim(s) nothing accounts for:")
+    report(f"{len(unexplained)} PersistentVolumeClaim(s) nothing accounts for:", program=PROGRAM)
     for r in sorted(unexplained, key=lambda x: x["name"]):
         print(f"    {r['name']}", file=sys.stderr)
         print(
@@ -212,4 +230,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(run_cli(PROGRAM, main))

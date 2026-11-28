@@ -61,15 +61,17 @@ what a finding says) against a stubbed kubectl, so those hold offline in validat
 import sys
 from datetime import datetime, timedelta, timezone
 
-from audit_common import die, kubectl_json, ok_line
+from audit_common import AuditError, kubectl_json, ok_line, run_cli
+
+PROGRAM = "va-audit"
 
 # A terminating attachment older than this is not progressing. The attacher resyncs
 # every 5 minutes, so a live detach is finished long before this — see the docstring.
 STUCK_AFTER = timedelta(minutes=15)
 
 
-def age_of(timestamp: str, name: str) -> timedelta:
-    """How long ago an RFC3339 timestamp was, or exit 2 if it cannot be read.
+def age_of(timestamp: str, name: str, *, now: datetime | None = None) -> timedelta:
+    """How long ago an RFC3339 timestamp was, or raise `AuditError` if it cannot be read.
 
     A timestamp the API server wrote is always RFC3339. If it is not, the response is
     suspect — the same reasoning that makes an empty read exit 2 in pv-audit — so this
@@ -77,19 +79,23 @@ def age_of(timestamp: str, name: str) -> timedelta:
     """
     try:
         when = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
-    except (AttributeError, TypeError, ValueError):
-        die(f"VolumeAttachment {name}: unreadable deletionTimestamp {timestamp!r}")
-    return datetime.now(timezone.utc) - when
+    except (AttributeError, TypeError, ValueError) as err:
+        raise AuditError(f"VolumeAttachment {name}: unreadable deletionTimestamp {timestamp!r}") from err
+    return (now or datetime.now(timezone.utc)) - when
 
 
-def main() -> int:
+def evaluate(
+    pv_items: list[dict],
+    attachments: list[dict],
+    *,
+    now: datetime | None = None,
+) -> tuple[list[dict], list[dict]]:
+    """Pure VolumeAttachment judgement: returns `(stuck, dangling)`."""
     live_pvs = {
         pv["metadata"]["name"]
-        for pv in (kubectl_json("get", "pv").get("items") or [])
+        for pv in pv_items
         if (pv.get("metadata") or {}).get("name")
     }
-    attachments = kubectl_json("get", "volumeattachment").get("items") or []
-
     stuck, dangling = [], []
     for va in attachments:
         meta = va.get("metadata") or {}
@@ -104,16 +110,24 @@ def main() -> int:
             "finalizers": meta.get("finalizers") or [],
         }
         if meta.get("deletionTimestamp"):
-            if age_of(meta["deletionTimestamp"], name) > STUCK_AFTER:
+            if age_of(meta["deletionTimestamp"], name, now=now) > STUCK_AFTER:
                 record["since"] = meta["deletionTimestamp"]
                 stuck.append(record)
         elif pv not in live_pvs:
             dangling.append(record)
+    return stuck, dangling
+
+
+def main() -> int:
+    pv_items = kubectl_json("get", "pv").get("items") or []
+    attachments = kubectl_json("get", "volumeattachment").get("items") or []
+    stuck, dangling = evaluate(pv_items, attachments)
 
     if not stuck and not dangling:
         ok_line(
             f"OK — {len(attachments)} VolumeAttachments: "
-            f"no dangling PersistentVolume reference, no stuck detach"
+            f"no dangling PersistentVolume reference, no stuck detach",
+            program=PROGRAM,
         )
         return 0
 
@@ -146,4 +160,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(run_cli(PROGRAM, main))
