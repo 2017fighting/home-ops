@@ -87,7 +87,7 @@ GREEN_LB = [("192.168.9.64", "192.168.9.79")]
 
 
 class InterfaceTest(unittest.TestCase):
-    """The seam's shape: stdlib + tfread only, no Snapshot/Finding/paths."""
+    """The seam's shape: stdlib, tfread, and yamlshape only, no Snapshot/Finding/paths."""
 
     SOURCE = (SCRIPTS / "egressmodel.py").read_text(encoding="utf-8")
     TREE = ast.parse(SOURCE)
@@ -100,9 +100,9 @@ class InterfaceTest(unittest.TestCase):
             elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
                 imported.add(node.module.split(".")[0])
         self.assertEqual(
-            imported - {"__future__", "ipaddress", "collections", "dataclasses", "tfread"},
+            imported - {"__future__", "ipaddress", "collections", "dataclasses", "tfread", "yamlshape"},
             set(),
-            "egressmodel may import stdlib and tfread only",
+            "egressmodel may import stdlib, tfread, and yamlshape only",
         )
 
     def test_holds_no_finding_or_snapshot(self):

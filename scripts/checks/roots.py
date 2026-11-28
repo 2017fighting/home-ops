@@ -9,14 +9,16 @@ import re
 from lintrepo import Finding
 from lintrepo import Snapshot
 
+import yamlshape
 from ._common import (
     OPERATOR_PRUNE_KEY,
     PRUNE_DISABLED_KEY,
     PRUNE_DISABLED_VALUE,
     REGISTRY,
     _find,
-    _read_level,
-    _unreadable_shape,
+    _read_list,
+    _read_mapping,
+    _shape_finding,
     helmreleases,
     route_files,
 )
@@ -83,72 +85,61 @@ def referenced_files(kdoc, out: list[Finding], where: str) -> set[str] | None:
         return set()  # the caller reports a kustomization that is not a mapping
     raw: list[str] = []
     for key in REFERENCE_KEYS:
-        entries = _read_level(
+        entries = _read_list(
             out,
             "root",
             where,
+            kdoc,
             key,
-            kdoc.get(key),
-            list,
-            "the files this root lists cannot be read, so whether a manifest here ever "
+            why="the files this root lists cannot be read, so whether a manifest here ever "
             "applies is not weighed",
         )
         if entries is None:
             return None
-        for i, entry in enumerate(entries):
-            if not isinstance(entry, str):
-                out.append(
-                    _find(
-                        "root",
-                        _unreadable_shape(
-                            where,
-                            f"{key}[{i}]",
-                            entry,
-                            "a file path",
-                            "an entry that names no file vouches for nothing, so whether the "
-                            "manifest it meant ever applies is not weighed",
-                        ),
-                    )
+        good_entries, errs = yamlshape.items(entries, key, str, want="a file path")
+        for err in errs:
+            out.append(
+                _shape_finding(
+                    "root",
+                    where,
+                    err,
+                    "an entry that names no file vouches for nothing, so whether the "
+                    "manifest it meant ever applies is not weighed",
                 )
-                continue
-            raw.append(entry)
+            )
+        raw.extend(entry for _, entry in good_entries)
     for key in GENERATOR_KEYS:
-        generators = _read_level(
+        generators = _read_list(
             out,
             "root",
             where,
+            kdoc,
             key,
-            kdoc.get(key),
-            list,
-            "the files this root's generators read cannot be read, so whether a manifest here "
+            why="the files this root's generators read cannot be read, so whether a manifest here "
             "ever applies is not weighed",
         )
         if generators is None:
             return None
         for gi, gen in enumerate(generators):
-            if not isinstance(gen, dict):
-                out.append(
-                    _find(
-                        "root",
-                        _unreadable_shape(
-                            where,
-                            f"{key}[{gi}]",
-                            gen,
-                            "a mapping",
-                            "a generator that is not a mapping names no `files` list, so the "
-                            "files it would read are not weighed",
-                        ),
-                    )
-                )
-                return None
-            files = _read_level(
+            gen_map = _read_mapping(
                 out,
                 "root",
                 where,
-                f"{key}[{gi}].files",
-                gen.get("files"),
-                list,
-                "the files this generator reads cannot be read, so whether they apply is not "
+                gen,
+                prefix=f"{key}[{gi}]",
+                why="a generator that is not a mapping names no `files` list, so the "
+                "files it would read are not weighed",
+            )
+            if gen_map is None:
+                return None
+            files = _read_list(
+                out,
+                "root",
+                where,
+                gen_map,
+                "files",
+                prefix=f"{key}[{gi}]",
+                why="the files this generator reads cannot be read, so whether they apply is not "
                 "weighed",
             )
             if files is None:
@@ -156,33 +147,19 @@ def referenced_files(kdoc, out: list[Finding], where: str) -> set[str] | None:
             for f in files:
                 # Kustomize's `files` entry is `[key=]source`: the RIGHT side is the
                 # file, the left is the ConfigMap/Secret key it is stored under.
-                # Verified against kustomize itself — `mykey=realfile.txt` stores
-                # the contents OF realfile.txt under key `mykey`, and the repo's
-                # `envoy-proxy-global.json=dashboards/envoy-proxy-global.json` only
-                # resolves because the right side is the path. Taking the LEFT side
-                # (as this first did) extracts the key, which both false-positives
-                # (a key rarely matches a file) and false-negatives (a key that
-                # happens to equal some filename vouches for it).
                 # split("=", 1) — a filename may itself contain "=".
                 if not isinstance(f, str):
-                    # Stringified below until #416, so a number became a path nobody could
-                    # match and the file it meant was accused of never applying.
                     out.append(
-                        _find(
+                        _shape_finding(
                             "root",
-                            _unreadable_shape(
-                                where,
-                                f"{key}[{gi}].files",
-                                f,
-                                "a file path",
-                                "an entry that is not a path vouches for no file, so whether the "
-                                "file it meant ever applies is not weighed",
-                            ),
+                            where,
+                            yamlshape.ShapeError(f"{key}[{gi}].files", type(f).__name__, "a file path"),
+                            "an entry that is not a path vouches for no file, so whether the "
+                            "file it meant ever applies is not weighed",
                         )
                     )
                     return None
-                entry = f
-                raw.append(entry.split("=", 1)[1] if "=" in entry else entry)
+                raw.append(f.split("=", 1)[1] if "=" in f else f)
     # `./name` and `name` are the same reference; normpath settles both plus any
     # redundant separators, so the comparison below is a plain path equality.
     return {os.path.normpath(str(e).strip().removeprefix("./")) for e in raw}
@@ -478,15 +455,19 @@ def namespaces(snap: Snapshot) -> list[Finding]:
     # `steps` itself is THIS check's (6 reads the same list for the edge patch and declines
     # on it): an ABSENT one keeps the old sentence below, and one written in another shape is
     # named — `steps: 7` iterated a number in both readers before #416.
-    steps = _read_level(
-        out,
-        "namespace",
-        REGISTRY,
-        "spec.steps",
-        reg_spec.get("steps") if isinstance(reg_spec, dict) else None,
-        list,
-        "the steps that render the app namespaces — and the prune markers they carry — cannot "
-        "be read, so neither they nor the markers are weighed here",
+    steps = (
+        _read_list(
+            out,
+            "namespace",
+            REGISTRY,
+            reg_spec,
+            "steps",
+            prefix="spec",
+            why="the steps that render the app namespaces — and the prune markers they carry — cannot "
+            "be read, so neither they nor the markers are weighed here",
+        )
+        if spec_readable
+        else None
     )
     if spec_readable and steps is not None and not steps:
         out.append(
@@ -556,30 +537,15 @@ def namespaces(snap: Snapshot) -> list[Finding]:
                 if not (isinstance(res, dict) and res.get("kind") == "Kustomization"):
                     continue  # not a rendered Kustomization: no prune annotations to read
                 found_ks = True
-                # The rendered Kustomization's `metadata` and its annotations are shapes too,
-                # and they are THIS check's (the prune annotations are the subject):
-                # `metadata: 7` was an `AttributeError`, and an annotations map nobody can read
-                # declines the two assertions below rather than reporting a marker per key.
-                metadata = _read_level(
+                ann = _read_mapping(
                     out,
                     "namespace",
                     f"{REGISTRY} app step",
-                    "resources[].metadata",
-                    res.get("metadata"),
-                    dict,
-                    "the annotations that decide whether removing a row prunes this app "
-                    "cannot be read, so neither marker is weighed here",
-                )
-                if metadata is None:
-                    continue
-                ann = _read_level(
-                    out,
-                    "namespace",
-                    f"{REGISTRY} app step",
-                    "resources[].metadata.annotations",
-                    metadata.get("annotations"),
-                    dict,
-                    "the annotations that decide whether removing a row prunes this app "
+                    res,
+                    "metadata",
+                    "annotations",
+                    prefix="resources[]",
+                    why="the annotations that decide whether removing a row prunes this app "
                     "cannot be read, so neither marker is weighed here",
                 )
                 if ann is None:
@@ -720,90 +686,78 @@ def routes(snap: Snapshot) -> list[Finding]:
     readable_rules: dict[pathlib.Path, list[dict]] = {}
     for path in route_files(snap):
         rel = snap.rel(path)
-        spec = _read_level(
+        spec = _read_mapping(
             out,
             "route",
             rel,
+            snap.first_doc(path),
             "spec",
-            snap.first_doc(path).get("spec"),
-            dict,
-            "the hostnames this route serves and the backendRefs it sends cannot be read "
+            why="the hostnames this route serves and the backendRefs it sends cannot be read "
             "here, so neither is weighed",
         )
         if spec is None:
             continue
-        hostnames = _read_level(
+        hostnames = _read_list(
             out,
             "route",
             rel,
-            "spec.hostnames",
-            spec.get("hostnames"),
-            list,
-            "the names this route serves cannot be read, so which rows and gate classes "
+            spec,
+            "hostnames",
+            prefix="spec",
+            why="the names this route serves cannot be read, so which rows and gate classes "
             "they are judged against is not weighed here",
         )
-        for i, host in enumerate(hostnames if isinstance(hostnames, list) else []):
-            if not isinstance(host, str):
+        if hostnames is not None:
+            _, errs = yamlshape.items(hostnames, "spec.hostnames", str, want="a hostname")
+            for err in errs:
                 out.append(
-                    _find(
+                    _shape_finding(
                         "route",
-                        _unreadable_shape(
-                            rel,
-                            f"spec.hostnames[{i}]",
-                            host,
-                            "a hostname",
-                            "a hostname is a string, and the name this entry claims to serve "
-                            "cannot be read — so which row's Gate Class it is judged against is "
-                            "not weighed here",
-                        ),
+                        rel,
+                        err,
+                        "a hostname is a string, and the name this entry claims to serve "
+                        "cannot be read — so which row's Gate Class it is judged against is "
+                        "not weighed here",
                     )
                 )
-        rules = _read_level(
+        rules = _read_list(
             out,
             "route",
             rel,
-            "spec.rules",
-            spec.get("rules"),
-            list,
-            "the backendRefs this route sends cannot be read, so which service it reaches is "
+            spec,
+            "rules",
+            prefix="spec",
+            why="the backendRefs this route sends cannot be read, so which service it reaches is "
             "not weighed here",
         )
         if rules is None:
             continue
         kept: list[dict] = []
         for i, rule in enumerate(rules):
-            if not isinstance(rule, dict):
-                out.append(
-                    _find(
-                        "route",
-                        _unreadable_shape(
-                            rel,
-                            f"spec.rules[{i}]",
-                            rule,
-                            "a mapping",
-                            "a rule that is not a mapping carries no backendRefs, so which "
-                            "service this route reaches is not weighed here",
-                        ),
-                    )
-                )
+            rule_map = _read_mapping(
+                out,
+                "route",
+                rel,
+                rule,
+                prefix=f"spec.rules[{i}]",
+                why="a rule that is not a mapping carries no backendRefs, so which "
+                "service this route reaches is not weighed here",
+            )
+            if rule_map is None:
                 continue
-            refs = rule.get("backendRefs")
-            if refs is not None and not isinstance(refs, list):
-                out.append(
-                    _find(
-                        "route",
-                        _unreadable_shape(
-                            rel,
-                            f"spec.rules[{i}].backendRefs",
-                            refs,
-                            "a list",
-                            "the services this rule reaches cannot be read, so whether they "
-                            "exist is not weighed here",
-                        ),
-                    )
-                )
+            refs = _read_list(
+                out,
+                "route",
+                rel,
+                rule_map,
+                "backendRefs",
+                prefix=f"spec.rules[{i}]",
+                why="the services this rule reaches cannot be read, so whether they "
+                "exist is not weighed here",
+            )
+            if refs is None:
                 continue
-            kept.append(rule)
+            kept.append(rule_map)
         readable_rules[path] = kept
 
     for name in sorted(snap.apps):
@@ -852,26 +806,26 @@ def routes(snap: Snapshot) -> list[Finding]:
             # `values.service` is THIS check's: no other reader looks inside `values`, and a
             # `service` in another shape is a value the file WROTE — so "no enabled
             # values.service" is the one thing that cannot be said about it.
-            services = _read_level(
+            services = _read_mapping(
                 out,
                 "route",
                 f"apps/{name}/{hr_file.name}",
-                "spec.values.service",
-                values.get("service"),
-                dict,
-                "the services the chart renders — and so the name this route must send to — "
+                values,
+                "service",
+                prefix="spec.values",
+                why="the services the chart renders — and so the name this route must send to — "
                 "cannot be read here, so its backend is not weighed",
             )
             if services is None:
                 continue
-            global_vals = _read_level(
+            global_vals = _read_mapping(
                 out,
                 "route",
                 f"apps/{name}/{hr_file.name}",
-                "spec.values.global",
-                values.get("global"),
-                dict,
-                "the chart's name-affecting `global` flags cannot be read here, so whether this "
+                values,
+                "global",
+                prefix="spec.values",
+                why="the chart's name-affecting `global` flags cannot be read here, so whether this "
                 "check's `<releaseName>` rule still holds is not weighed",
             )
             if global_vals is None:

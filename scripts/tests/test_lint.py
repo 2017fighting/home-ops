@@ -116,6 +116,7 @@ import checks  # noqa: E402
 import gateclass  # noqa: E402
 import lint  # noqa: E402
 import lintrepo  # noqa: E402
+import yamlshape  # noqa: E402
 
 GOLDEN = HERE / "fixtures" / "lint" / "main.stdout"
 
@@ -782,7 +783,7 @@ OR_EMPTY_GET = re.compile(r"\bor \{\}\)\.get\(")
 CHECK_MODULES = tuple(
     f"checks/{path.name}" for path in sorted((SCRIPTS / "checks").glob("*.py"))
 )
-DOCUMENT_READERS = (*CHECK_MODULES, "autheliamodel.py", "egressmodel.py")
+DOCUMENT_READERS = (*CHECK_MODULES, "autheliamodel.py", "egressmodel.py", "yamlshape.py")
 
 
 def comment_lines(source: str) -> set[int]:
@@ -1386,23 +1387,47 @@ class ReportContractTest(unittest.TestCase):
         self.assertEqual(bare_shape_skips("if not x:\n    continue\n"), [], "no shape test, no site")
 
     def test_the_shape_helper_cannot_report_the_wrong_shape(self):
-        """`_read_level`'s expected shape is ONE argument, so the two cannot disagree.
+        """`yamlshape` is stdlib-only and enforces consistent deep path + absent-as-empty semantics."""
+        source = (SCRIPTS / "yamlshape.py").read_text(encoding="utf-8")
+        imported: set[str] = set()
+        for node in ast.walk(ast.parse(source)):
+            if isinstance(node, ast.Import):
+                imported.update(alias.name.split(".")[0] for alias in node.names)
+            elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
+                imported.add(node.module.split(".")[0])
+        self.assertEqual(imported - {"__future__", "dataclasses", "typing"}, set())
 
-        `absent` used to double as the type oracle (`isinstance(value, type(absent))`), which
-        made `absent=[], want="a mapping"` representable — a sentence saying a value is not a
-        mapping while the check tested for a list. The kind is now the argument and the
-        absent default is `kind()`, so the wrong shape cannot be written; both directions are
-        pinned here, and the absent default is asserted to BE an instance of the kind.
-        """
-        out: list[lintrepo.Finding] = []
-        self.assertEqual(checks._read_level(out, "root", "f.yaml", "spec", 7, dict, "why"), None)
-        self.assertEqual([f.msg for f in out], ["f.yaml: `spec` is int, not a mapping — why"])
-        out = []
-        self.assertEqual(checks._read_level(out, "root", "f.yaml", "resources", 7, list, "why"), None)
-        self.assertEqual([f.msg for f in out], ["f.yaml: `resources` is int, not a list — why"])
-        # Absent is a fact: the default that comes back IS the shape the next level reads.
-        self.assertEqual(checks._read_level([], "root", "f.yaml", "spec", None, dict, "why"), {})
-        self.assertEqual(checks._read_level([], "root", "f.yaml", "resources", None, list, "why"), [])
+        # Wrong leaf or intermediate shape stops at the offending path segment and declines.
+        val, err = yamlshape.mapping({"spec": 7}, "spec")
+        self.assertIsNone(val)
+        self.assertEqual(err, yamlshape.ShapeError("spec", "int", "a mapping"))
+        assert err is not None
+        self.assertEqual(err.format("f.yaml", "why"), "f.yaml: `spec` is int, not a mapping — why")
+
+        val, err = yamlshape.listing({"spec": {"managed": 7}}, "spec", "managed", "roles")
+        self.assertIsNone(val)
+        self.assertEqual(err, yamlshape.ShapeError("spec.managed", "int", "a mapping"))
+
+        val, err = yamlshape.listing({"spec": {"managed": {"roles": "admin"}}}, "spec", "managed", "roles")
+        self.assertIsNone(val)
+        self.assertEqual(err, yamlshape.ShapeError("spec.managed.roles", "str", "a list"))
+
+        # Absent (`None` or missing at any level) reads as empty `{}` / `[]`.
+        self.assertEqual(yamlshape.mapping({}, "spec", "managed"), ({}, None))
+        self.assertEqual(yamlshape.mapping({"spec": None}, "spec", "managed"), ({}, None))
+        self.assertEqual(yamlshape.listing({}, "spec", "managed", "roles"), ([], None))
+        self.assertEqual(yamlshape.listing({"spec": {"managed": None}}, "spec", "managed", "roles"), ([], None))
+
+        # Prefix joining and indexed list-element validation.
+        good, errs = yamlshape.list_of(
+            {"spec": {"selectors": ["bad", {"ok": True}]}},
+            "spec",
+            "selectors",
+            kind=dict,
+            prefix="policy p: ",
+        )
+        self.assertEqual(good, [(1, {"ok": True})])
+        self.assertEqual(errs, [yamlshape.ShapeError("policy p: spec.selectors[0]", "str", "a mapping")])
 
     def test_every_cited_number_resolves_to_a_record(self):
         """`number` is a CITATION KEY, so the prose is the oracle — not the order.
@@ -4946,6 +4971,7 @@ class CliContractTest(unittest.TestCase):
             "egressmodel.py",
             "gateclass.py",
             "autheliamodel.py",
+            "yamlshape.py",
         ):
             (modules / name).write_text((SCRIPTS / name).read_text(), encoding="utf-8")
         shutil.copytree(SCRIPTS / "checks", modules / "checks")

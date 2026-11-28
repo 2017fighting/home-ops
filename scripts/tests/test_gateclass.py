@@ -225,9 +225,9 @@ class AutheliaInterfaceTest(unittest.TestCase):
             elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
                 imported.add(node.module.split(".")[0])
         self.assertEqual(
-            imported - {"__future__", "dataclasses", "enum", "typing", "yaml"},
+            imported - {"__future__", "dataclasses", "enum", "typing", "yaml", "yamlshape"},
             set(),
-            "autheliamodel may import the standard library and PyYAML only",
+            "autheliamodel may import the standard library, PyYAML, and yamlshape only",
         )
 
     def test_holds_no_finding_and_no_snapshot(self):

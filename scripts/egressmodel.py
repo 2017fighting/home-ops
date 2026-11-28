@@ -6,7 +6,7 @@ reads the Terraform variable declarations (`cluster_name`, `egress_pool`, `nodes
 bounds and Cilium LB pool disjointness, evaluates every parsed `CiliumEgressGatewayPolicy`
 document, compares the two declarations when both were read cleanly, and returns formatted
 diagnostic sentences. It opens no file, holds no `Snapshot` or `Finding`, and imports nothing
-beyond the standard library and `tfread`.
+beyond the standard library, `tfread`, and `yamlshape`.
 
 WHY ONE ENTRY POINT. `scripts/checks.py` (`egress`, check 17) is the sole caller in the
 repository. Returning `Problem(Reason, where, met)` forced a 27-member `Reason` enum, untyped
@@ -22,6 +22,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 import tfread
+import yamlshape
 
 HOSTNAME_LABEL = "kubernetes.io/hostname"
 
@@ -30,8 +31,6 @@ _VAR_CANNOT = {
     "egress_pool": "check 17 cannot bound the node table's egress_ip addresses",
     "nodes": "refusing to compare a half-read node table",
 }
-
-_SHAPE_WORDS = {dict: "a mapping", list: "a list"}
 
 
 @dataclass(frozen=True)
@@ -222,52 +221,24 @@ def _check_node_bounds(
             )
 
 
-def _read_level(
-    block: object,
-    field: str,
-    source: str,
-    kind: type,
-    out: list[str],
-    *,
-    is_name: bool = False,
-) -> dict | list | None:
-    """Read ONE level of a policy document as `kind`, recording a shape refusal if wrong.
-
-    ABSENT is a fact, so the level below reads as empty (`kind()`); ANOTHER SHAPE is recorded
-    and returns None so any policy row that depended on it is declined from table comparison.
-    """
-    if block is None:
-        return kind()
-    if not isinstance(block, kind):
-        got = type(block).__name__
-        want = _SHAPE_WORDS[kind]
-        if is_name:
-            out.append(
-                f"{source}: `{field}` is {got}, not {want} — the name this policy is "
-                f"reported under cannot be read, so it is quoted by document number here"
-            )
-        else:
-            out.append(
-                f"{source}: `{field}` is {got}, not {want} — the fields inside it cannot be "
-                f"read, so which node this policy gates and which address it egresses through are "
-                f"not weighed here"
-            )
-        return None
-    return block
+_NAME_WHY = (
+    "the name this policy is reported under cannot be read, so it is quoted by document number here"
+)
+_FIELD_WHY = (
+    "the fields inside it cannot be read, so which node this policy gates and which address it "
+    "egresses through are not weighed here"
+)
 
 
 def _hostname_label(
     block: dict, field: str, source: str, out: list[str]
 ) -> tuple[object, bool]:
     """The node hostname under `block.nodeSelector.matchLabels`, and whether that read."""
-    ns = _read_level(block.get("nodeSelector"), f"{field}.nodeSelector", source, dict, out)
-    if ns is None:
+    ml, err = yamlshape.mapping(block, "nodeSelector", "matchLabels", prefix=field)
+    if err is not None:
+        out.append(err.format(source, _FIELD_WHY))
         return None, False
-    ml = _read_level(
-        ns.get("matchLabels"), f"{field}.nodeSelector.matchLabels", source, dict, out
-    )
-    if ml is None:
-        return None, False
+    assert ml is not None
     return ml.get(HOSTNAME_LABEL), True
 
 
@@ -288,16 +259,22 @@ def _read_policies(
         for pi, doc in enumerate(docs, 1):
             if not (isinstance(doc, dict) and doc.get("kind") == "CiliumEgressGatewayPolicy"):
                 continue
-            md = _read_level(doc.get("metadata"), "metadata", source, dict, out, is_name=True)
+            md, err = yamlshape.mapping(doc, "metadata")
+            if err is not None:
+                out.append(err.format(source, _NAME_WHY))
             raw_name = md.get("name") if md is not None else None
             pname = raw_name if isinstance(raw_name, str) and raw_name else f"document #{pi}"
             field = f"policy {pname}: "
-            spec = _read_level(doc.get("spec"), f"{field}spec", source, dict, out)
+            spec, err = yamlshape.mapping(doc, "spec", prefix=field)
             if spec is None:
+                assert err is not None
+                out.append(err.format(source, _FIELD_WHY))
                 unreadable_documents += 1
                 continue
-            gw = _read_level(spec.get("egressGateway"), f"{field}spec.egressGateway", source, dict, out)
+            gw, err = yamlshape.mapping(spec, "egressGateway", prefix=f"{field}spec")
             if gw is None:
+                assert err is not None
+                out.append(err.format(source, _FIELD_WHY))
                 unreadable_documents += 1
                 continue
             gw_host, gw_labels_read = _hostname_label(gw, f"{field}spec.egressGateway", source, out)
@@ -305,13 +282,17 @@ def _read_policies(
                 unreadable_documents += 1
                 continue
             ip = gw.get("egressIP")
-            selectors = _read_level(spec.get("selectors"), f"{field}spec.selectors", source, list, out)
+            selectors, err = yamlshape.listing(spec, "selectors", prefix=f"{field}spec")
             if selectors is None:
+                assert err is not None
+                out.append(err.format(source, _FIELD_WHY))
                 unreadable_documents += 1
             src_hosts: list[object] = []
             for si, selector in enumerate(selectors or []):
-                sel = _read_level(selector, f"{field}spec.selectors[{si}]", source, dict, out)
+                sel, err = yamlshape.mapping(selector, prefix=f"{field}spec.selectors[{si}]")
                 if sel is None:
+                    assert err is not None
+                    out.append(err.format(source, _FIELD_WHY))
                     unreadable_documents += 1
                     continue
                 host, readable = _hostname_label(sel, f"{field}spec.selectors[{si}]", source, out)

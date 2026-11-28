@@ -15,8 +15,8 @@ from ._common import (
     POOL,
     TF_VARIABLES,
     _find,
-    _read_level,
-    _unreadable_shape,
+    _read_list,
+    _read_mapping,
     deps_of,
     rows,
 )
@@ -106,43 +106,16 @@ def db_sets(snap: Snapshot) -> list[Finding]:
     # namespace holds role `hapi`), so the invariant must not assume they match.
     cluster_file = f"{CNPG_DIR}/cluster.yaml"
     cluster_doc = snap.first_doc(snap.abs(cluster_file))
-    # The Cluster document's own shape is this check's — no other check reads cluster.yaml —
-    # so each level of the chain is read once: an ABSENT one keeps the old answer (a Cluster
-    # declaring no managed role), and one written in another shape is named here with the
-    # three assertions below declined rather than answered from an empty list. "No managed
-    # role" is a claim about a file that was read, and `spec: 7` is not that file.
-    spec = _read_level(
+    role_list = _read_list(
         out,
         "db",
         cluster_file,
+        cluster_doc,
         "spec",
-        cluster_doc.get("spec"),
-        dict,
-        "the managed roles below it — the third leg of the Role-Password Mirror — cannot be "
-        "read, so no role is weighed here",
-    )
-    if spec is None:
-        return out
-    managed = _read_level(
-        out,
-        "db",
-        cluster_file,
-        "spec.managed",
-        spec.get("managed"),
-        dict,
-        "the roles cnpg creates at cluster start cannot be read, so no role is weighed here",
-    )
-    if managed is None:
-        return out
-    role_list = _read_level(
-        out,
-        "db",
-        cluster_file,
-        "spec.managed.roles",
-        managed.get("roles"),
-        list,
-        "the managed role names cannot be read, so neither the pg-* comparison nor the "
-        "duplicate-name and password-Secret assertions below are weighed here",
+        "managed",
+        "roles",
+        why="the managed roles cnpg creates at cluster start cannot be read, so neither the pg-* "
+        "comparison nor the duplicate-name and password-Secret assertions below are weighed here",
     )
     if role_list is None:
         return out
@@ -271,14 +244,13 @@ def pool_bounds(snap: Snapshot) -> tuple[list[tuple[int, int]], list[Finding]]:
     # The pool document's shape is check 13's (it is the only reader of ippool.yaml's own
     # fields): `spec: 7` reached `.get` on an int, and a `blocks` list in another shape keeps
     # the old sentence below, which already says what an absent one costs.
-    spec = _read_level(
+    spec = _read_mapping(
         out,
         "vip",
         POOL,
+        pool_doc,
         "spec",
-        pool_doc.get("spec"),
-        dict,
-        "the pool's own address blocks cannot be read, so nothing on this file is bounded or "
+        why="the pool's own address blocks cannot be read, so nothing on this file is bounded or "
         "weighed here",
     )
     if spec is None:
@@ -327,26 +299,14 @@ def vip_ownership(snap: Snapshot) -> list[Finding]:
     # can put something else in and this check's to name: `metadata: 7` reached `.get` on an
     # int, and a `metadata` or `annotations` nobody can read leaves no table — which is not
     # the same fact as a file that declares none, so each is named before this check declines.
-    metadata = _read_level(
+    annot = _read_mapping(
         out,
         "vip",
         POOL,
+        pool_doc,
         "metadata",
-        pool_doc.get("metadata"),
-        dict,
-        "the annotations that carry the ownership table cannot be read, so no address is "
-        "weighed against it here",
-    )
-    if metadata is None:
-        return out
-    annot = _read_level(
-        out,
-        "vip",
-        POOL,
-        "metadata.annotations",
-        metadata.get("annotations"),
-        dict,
-        "the annotations that carry the ownership table cannot be read, so no address is "
+        "annotations",
+        why="the annotations that carry the ownership table cannot be read, so no address is "
         "weighed against it here",
     )
     if annot is None:
@@ -377,21 +337,17 @@ def vip_ownership(snap: Snapshot) -> list[Finding]:
         # list of paths. A row that writes it as anything else used to be filtered out in
         # silence, which then accused a consumer file of using an address that is not its own
         # — so the shape is named here and that address's ownership comparison is declined.
-        consumers = row.get("consumers")
-        if consumers is not None and not isinstance(consumers, list):
-            out.append(
-                _find(
-                    "vip",
-                    _unreadable_shape(
-                        POOL,
-                        f"row {row['address']}: consumers",
-                        consumers,
-                        "a list",
-                        "the files that may use this address cannot be read, so which of them "
-                        "owns it is not weighed here",
-                    ),
-                )
-            )
+        consumers = _read_list(
+            out,
+            "vip",
+            POOL,
+            row,
+            "consumers",
+            prefix=f"row {row['address']}: ",
+            why="the files that may use this address cannot be read, so which of them "
+            "owns it is not weighed here",
+        )
+        if consumers is None:
             unreadable_consumers.add(row["address"])
         pool_rows.append(row)
     declared = {r["address"]: r for r in pool_rows}
@@ -669,28 +625,16 @@ def storage_classes(snap: Snapshot) -> list[Finding]:
             # YAML STRING, so a reference inside it is invisible to the key walk above.
             # Re-parse those payloads and check them the same way.
             if doc.get("kind") == "ConfigMap":
-                data = doc.get("data")
-                if data is not None and not isinstance(data, dict):
-                    # `data: 7` used to be an `AttributeError` out of the pre-push gate, and
-                    # a traceback is not an answer: those VALUES are exactly where a class
-                    # reference hides from the key walk, so a `data` nobody can read is a
-                    # finding that names the file and the shape, not a silence.
-                    out.append(
-                        _find(
-                            "storage",
-                            _unreadable_shape(
-                                rel,
-                                "data",
-                                data,
-                                "a mapping",
-                                "a ConfigMap's values (where a `valuesFrom` payload carries a "
-                                "class reference) cannot be read, so nothing inside this one is "
-                                "weighed here",
-                            ),
-                        )
-                    )
-                    data = None
-                for key, payload in ((data or {}).items()):
+                data = _read_mapping(
+                    out,
+                    "storage",
+                    rel,
+                    doc,
+                    "data",
+                    why="a ConfigMap's values (where a `valuesFrom` payload carries a class "
+                    "reference) cannot be read, so nothing inside this one is weighed here",
+                )
+                for key, payload in (data if data is not None else {}).items():
                     if not isinstance(payload, str) or not any(
                         k in payload for k in STORAGE_CLASS_KEYS + SNAPSHOT_CLASS_KEYS
                     ):

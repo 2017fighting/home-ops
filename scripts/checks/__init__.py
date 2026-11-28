@@ -16,7 +16,6 @@ from . import roots as roots
 from . import storage_vip as storage_vip
 from ._common import LABELS as LABELS
 from ._common import Check as Check
-from ._common import _read_level as _read_level
 from ._common import all_rows as all_rows
 from ._common import deps_of as deps_of
 from ._common import pivot_rows as pivot_rows

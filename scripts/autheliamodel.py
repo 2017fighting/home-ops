@@ -6,8 +6,8 @@ TEXT IN, A MODEL OUT — `read(config_text, *, labels=...)` takes the bytes of
 `access_control` says about a hostname (`bypass(host)`), every parsed rule (`rules`),
 the `networks:` rules as written (`scoped_rules`), the OIDC clients (`oidc_clients`), and
 self-formatted `Diagnostic` / `Cause` entries for everything it could not read. It opens no
-file, holds no `Snapshot` or `Finding`, and imports nothing beyond the standard library
-and PyYAML.
+file, holds no `Snapshot` or `Finding`, and imports nothing beyond the standard library,
+PyYAML, and `yamlshape`.
 
 THE WALK, stated once because it is the whole safety argument:
 
@@ -28,6 +28,8 @@ from dataclasses import field
 from enum import Enum
 
 import yaml
+
+import yamlshape
 
 UNMODELLED: tuple[str, ...] = ("domain_regex", "subject", "query", "resources")
 NOT_A_MAPPING = "<not a mapping>"
@@ -339,15 +341,13 @@ def _oidc_shape(at: str, path: str) -> Diagnostic:
 
 def _clients(doc: dict, at: str) -> tuple[tuple[OidcClient, ...], Diagnostic | None]:
     """Every OIDC client as written, and the one shape that stopped that being readable."""
-    providers = doc.get("identity_providers")
-    if providers is not None and not isinstance(providers, dict):
-        return (), _oidc_shape(at, "identity_providers")
-    oidc = providers.get("oidc") if providers else None
-    if oidc is not None and not isinstance(oidc, dict):
-        return (), _oidc_shape(at, "identity_providers.oidc")
-    clients = oidc.get("clients") if oidc else None
-    if clients is not None and not isinstance(clients, list):
-        return (), _oidc_shape(at, "identity_providers.oidc.clients")
+    oidc, err = yamlshape.mapping(doc, "identity_providers", "oidc")
+    if err is not None:
+        return (), _oidc_shape(at, err.field)
+    assert oidc is not None
+    clients, err = yamlshape.listing(oidc, "clients", prefix="identity_providers.oidc")
+    if err is not None:
+        return (), _oidc_shape(at, err.field)
     out: list[OidcClient] = []
     for client in clients or ():
         if not isinstance(client, dict):

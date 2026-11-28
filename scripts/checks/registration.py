@@ -13,14 +13,16 @@ from lintrepo import Finding
 from lintrepo import Snapshot
 
 import gateclass
+import yamlshape
 from ._common import (
     OPERATOR_PRUNE_KEY,
     PIVOT,
     PRUNE_DISABLED_KEY,
     REGISTRY,
     _find,
-    _read_level,
-    _unreadable_shape,
+    _read_list,
+    _read_mapping,
+    _shape_finding,
     all_rows,
     dep_names,
     helmrelease_text,
@@ -608,26 +610,25 @@ def row_schema(snap: Snapshot) -> list[Finding]:
         # finding this check already had. Named ONCE here: every other reader of these two
         # files (`rows`, `pivot_rows`, 6's steps walk, 11's) declines on it, and this is the
         # finding it declines to repeat.
-        spec = _read_level(
+        spec = _read_mapping(
             out,
             schema.label,
             schema.where,
+            doc,
             "spec",
-            doc.get("spec"),
-            dict,
-            "the row set and the template this schema describes cannot be read, so no row "
+            why="the row set and the template this schema describes cannot be read, so no row "
             "of this ResourceSet is weighed here",
         )
         if spec is None:
             continue
-        inputs = _read_level(
+        inputs = _read_list(
             out,
             schema.label,
             schema.where,
-            "spec.inputs",
-            spec.get("inputs"),
-            list,
-            "every registration row is an entry of it, so this ResourceSet's row set is not "
+            spec,
+            "inputs",
+            prefix="spec",
+            why="every registration row is an entry of it, so this ResourceSet's row set is not "
             "weighed here",
         )
         inputs = inputs if inputs is not None else []  # reported above: no row, no silence
@@ -1004,14 +1005,13 @@ def app_rules(snap: Snapshot) -> list[Finding]:
             # A HelmRelease's `spec` is THIS check's shape — the chart source it asserts is a
             # field of it — so it is named here and check 12 declines on it, which is what
             # keeps one broken file from being reported twice.
-            spec = _read_level(
+            spec = _read_mapping(
                 out,
                 "chart",
                 f"apps/{name}/{base}",
+                hr,
                 "spec",
-                hr.get("spec"),
-                dict,
-                "the chart source and the scheduling fields this check asserts cannot be read "
+                why="the chart source and the scheduling fields this check asserts cannot be read "
                 "here, so neither is weighed",
             )
             if spec is None:
@@ -1031,32 +1031,19 @@ def app_rules(snap: Snapshot) -> list[Finding]:
                         f"'app-template' (fleet uniformity)",
                     )
                 )
-            # `values` is THIS check's shape, because it is the one read here for EVERY
-            # HelmRelease: check 12 derives the route's backend service name from the same key,
-            # but only inside its per-app route loop, so an app with no `httproute.yaml` never
-            # reaches its read and a wrong-shaped `values` there was nobody's finding. One
-            # owner, and 12 declines. `defaultPodOptions` itself is this check's too
-            # (`[scheduling]`).
-            values = _read_level(
+            # `values` and `defaultPodOptions` belong to this check: check 12 derives the route's
+            # backend service name from `values` only when an app has an `httproute.yaml`, so
+            # owning both here catches an unreadable `values` for every HelmRelease and lets check
+            # 12 decline on it without double-reporting.
+            dpo = _read_mapping(
                 out,
                 "scheduling",
                 f"apps/{name}/{base}",
-                "spec.values",
-                spec.get("values"),
-                dict,
-                "the scheduling fields this check asserts cannot be read, so whether one of "
-                "them is hand-rolled is not weighed here",
-            )
-            if values is None:
-                continue
-            dpo = _read_level(
-                out,
-                "scheduling",
-                f"apps/{name}/{base}",
-                "spec.values.defaultPodOptions",
-                values.get("defaultPodOptions"),
-                dict,
-                "the scheduling fields this check asserts cannot be read, so whether one of "
+                spec,
+                "values",
+                "defaultPodOptions",
+                prefix="spec",
+                why="the scheduling fields this check asserts cannot be read, so whether one of "
                 "them is hand-rolled is not weighed here",
             )
             for key in ("nodeSelector", "affinity", "tolerations"):
@@ -1102,70 +1089,60 @@ def app_rules(snap: Snapshot) -> list[Finding]:
     for res in resources if isinstance(resources, list) else []:
         if not (isinstance(res, dict) and res.get("kind") == "Kustomization"):
             continue  # not a rendered Kustomization: this walk is about the app step's own
-        kspec = _read_level(
+        kspec = _read_mapping(
             out,
             "edge",
             REGISTRY,
-            "the app step's resources[].spec",
-            res.get("spec"),
-            dict,
-            "the `patches` list lives under it, so whether one of them owns the edge identity "
+            res,
+            "spec",
+            prefix="the app step's resources[]",
+            why="the `patches` list lives under it, so whether one of them owns the edge identity "
             "is not weighed here",
         )
         if kspec is None:
             chain_readable = False
             continue
-        patches = _read_level(
+        patches = _read_list(
             out,
             "edge",
             REGISTRY,
-            "the app step's patches",
-            kspec.get("patches"),
-            list,
-            "the patches this template applies cannot be read, so whether one of them owns the "
+            kspec,
+            "patches",
+            prefix="the app step's ",
+            why="the patches this template applies cannot be read, so whether one of them owns the "
             "edge identity is not weighed here",
         )
         if patches is None:
             chain_readable = False
             continue
         for pi, pt in enumerate(patches):
-            if not isinstance(pt, dict):
-                # A list of patch OBJECTS: an entry that is not one patches nothing, so it is
-                # named by index — the way `_header_names` names a bad header.
-                out.append(
-                    _find(
-                        "edge",
-                        _unreadable_shape(
-                            REGISTRY,
-                            f"the app step's patches[{pi}]",
-                            pt,
-                            "a mapping",
-                            "a patch entry that is not one applies nothing, so the HTTPRoute "
-                            "patch this check asserts may be missing",
-                        ),
-                    )
-                )
+            pt_map = _read_mapping(
+                out,
+                "edge",
+                REGISTRY,
+                pt,
+                prefix=f"the app step's patches[{pi}]",
+                why="a patch entry that is not one applies nothing, so the HTTPRoute "
+                "patch this check asserts may be missing",
+            )
+            if pt_map is None:
                 chain_readable = False
                 continue
-            target = pt.get("target")
-            if target is not None and not isinstance(target, dict):
-                out.append(
-                    _find(
-                        "edge",
-                        _unreadable_shape(
-                            REGISTRY,
-                            "the app step's patches[].target",
-                            target,
-                            "a mapping",
-                            "a patch target that is not one names no kind, so whether this is "
-                            "the HTTPRoute patch that owns the edge identity is not weighed here",
-                        ),
-                    )
-                )
+            target = _read_mapping(
+                out,
+                "edge",
+                REGISTRY,
+                pt_map,
+                "target",
+                prefix="the app step's patches[]",
+                why="a patch target that is not one names no kind, so whether this is "
+                "the HTTPRoute patch that owns the edge identity is not weighed here",
+            )
+            if target is None:
                 chain_readable = False
                 continue
-            if isinstance(target, dict) and target.get("kind") == "HTTPRoute":
-                edge_patches.append(pt)
+            if target.get("kind") == "HTTPRoute":
+                edge_patches.append(pt_map)
     if not edge_patches and chain_readable:
         out.append(
             _find(
@@ -1193,37 +1170,43 @@ def app_rules(snap: Snapshot) -> list[Finding]:
                 )
             )
             continue
-        # A patch BODY is a document decoded from a string, so its top level is a shape too:
-        # `spec: 7` inside it reached `.get` on an int, and a body that decodes to a number or
-        # a list reached it one level up.
-        if not isinstance(doc, dict):
+        # A patch BODY is a document decoded from a string, so an empty/null body (`None`) or a
+        # scalar/list is a body shape error, and `spec: 7` inside it is caught below.
+        if doc is None:
             out.append(
-                _find(
+                _shape_finding(
                     "edge",
-                    _unreadable_shape(
-                        REGISTRY,
-                        "the HTTPRoute patch body",
-                        doc,
-                        "a mapping",
-                        "the parentRefs it states are the single source of the edge identity, so "
-                        "they are not weighed here",
-                    ),
+                    REGISTRY,
+                    yamlshape.ShapeError("the HTTPRoute patch body", "NoneType", "a mapping"),
+                    "the parentRefs it states are the single source of the edge identity, so "
+                    "they are not weighed here",
                 )
             )
             continue
-        pr = _read_level(
+        body_doc = _read_mapping(
             out,
             "edge",
             REGISTRY,
-            "the HTTPRoute patch body's spec",
-            doc.get("spec"),
-            dict,
-            "the parentRefs it states are the single source of the edge identity, so they are "
+            doc,
+            prefix="the HTTPRoute patch body",
+            why="the parentRefs it states are the single source of the edge identity, so "
+            "they are not weighed here",
+        )
+        if body_doc is None:
+            continue
+        pr_spec = _read_mapping(
+            out,
+            "edge",
+            REGISTRY,
+            body_doc,
+            "spec",
+            prefix="the HTTPRoute patch body's ",
+            why="the parentRefs it states are the single source of the edge identity, so they are "
             "not weighed here",
         )
-        if pr is None:
+        if pr_spec is None:
             continue
-        pr = pr.get("parentRefs")
+        pr = pr_spec.get("parentRefs")
         want = [{"name": "edge", "namespace": "networking", "sectionName": "websecure"}]
         if pr != want:
             out.append(

@@ -10,71 +10,57 @@ from lintrepo import Finding
 from lintrepo import Snapshot
 from lintrepo import resourceset_inputs
 
+import yamlshape
+
+
 def _find(check: str, msg: str) -> Finding:
     return Finding(check, msg)
 
 
-def _unreadable_shape(where: str, field: str, value: object, want: str, why: str) -> str:
-    """The sentence for a key whose value is not the shape a check reads.
+def _shape_finding(label: str, where: str, err: yamlshape.ShapeError, why: str) -> Finding:
+    """Render a structured `yamlshape.ShapeError` as a check `Finding` under `label`.
 
-    A YAML file can put anything where a mapping or a list belongs, so EVERY read of a
-    nested field is a shape the check has to survive. `CannotRun` is for a check that could
-    not look at all; this is the other answer — the check looked, found a shape it refuses
-    to guess at, and says which FILE, which FIELD and what it met instead of `want`. The
-    label stays the caller's, because one shape can be two subjects' business.
-
-    `why` finishes the sentence with what the check therefore cannot judge, which is the
-    part only the caller knows.
+    `CannotRun` is for a check that could not look at all; this is the other answer — the check
+    looked, found a shape it refuses to guess at, and names which FILE/OBJECT (`where`), which
+    FIELD, what it met instead of what it expected, and what assertion (`why`) was therefore
+    declined.
     """
-    return f"{where}: `{field}` is {type(value).__name__}, not {want} — {why}"
+    return _find(label, err.format(where, why))
 
 
-# The phrase a kind is REPORTED as (`_unreadable_shape`'s `want`). Two entries, because two
-# shapes are what a nested field is ever asked for.
-SHAPE_WORDS = {dict: "a mapping", list: "a list"}
-
-
-def _read_level(
+def _read_mapping(
     out: list[Finding],
     label: str,
     where: str,
-    field: str,
-    value: object,
-    kind: type,
+    root: object,
+    *path: str,
     why: str,
-) -> dict | list | None:
-    """Read ONE level of a parsed document as the shape the check needs from it.
-
-    THE ONE READING of the `(x or {}).get(...)` idiom (#416), which folds two different facts
-    into one answer: `x or {}` only falls back when `x` is FALSY, so a key that is absent reads
-    as the empty default — the level below says exactly what it always said — while a key that
-    is THERE in another shape reaches `.get` on an int (or `for` on one, or iterates a STRING
-    into one entry per letter) and raises out of the pre-push gate.
-
-    Here the two are different answers, which is the rule #414 established: ABSENT is a fact,
-    so the default comes back and the caller reads on; ANOTHER SHAPE is a reason, so one
-    finding worded by `_unreadable_shape` (file + field + what it met + what it costs) is
-    appended to `out` and `None` comes back, and the caller DECLINES the assertions that
-    depended on it instead of answering them from an empty default.
-
-    `kind` is the shape asked for, and it is ONE argument: the absent default is `kind()`, so
-    the shape tested for and the shape the sentence names cannot disagree (`absent=[]` with
-    "not a mapping" used to be representable).
-
-    `out` and `label` are the caller's because one shape can be two subjects' business, and the
-    caller is the one that knows what its own assertions cost. `_header_names` is the same
-    reading for a list of strings, with a WRONG ENTRY named by index. The other shape idiom
-    this module keeps — `if not isinstance(...): continue`, a walk skipping a value it cannot
-    use — is a DECLINE in the same sense, and every site owes its reason where it stands;
-    `test_lint.bare_shape_skips` is the list of them, read off this file's AST.
-    """
-    absent = kind()
-    if value is None:
-        return absent
-    if not isinstance(value, kind):
-        out.append(_find(label, _unreadable_shape(where, field, value, SHAPE_WORDS[kind], why)))
+    prefix: str = "",
+) -> dict | None:
+    """Read a nested mapping via `yamlshape.mapping`, appending a `Finding` on shape error."""
+    val, err = yamlshape.mapping(root, *path, prefix=prefix)
+    if err is not None:
+        out.append(_shape_finding(label, where, err, why))
         return None
-    return value
+    return val
+
+
+def _read_list(
+    out: list[Finding],
+    label: str,
+    where: str,
+    root: object,
+    *path: str,
+    why: str,
+    prefix: str = "",
+    want: str = "a list",
+) -> list | None:
+    """Read a nested list via `yamlshape.listing`, appending a `Finding` on shape error."""
+    val, err = yamlshape.listing(root, *path, prefix=prefix, want=want)
+    if err is not None:
+        out.append(_shape_finding(label, where, err, why))
+        return None
+    return val
 
 
 # The labels a finding may report under, declared ONCE. A label names what is WRONG,
@@ -200,26 +186,14 @@ def substrate_rows(snap: Snapshot, out: list[Finding]) -> set[str] | None:
     the set has the same consequence as a set nobody could read.
     """
     doc = snap.first_doc(snap.abs(SUBSTRATE))
-    spec = _read_level(
+    inputs = _read_list(
         out,
         "substrate",
         SUBSTRATE,
+        doc,
         "spec",
-        doc.get("spec"),
-        dict,
-        "the media-mount row set cannot be read, so which apps share the substrate is not "
-        "weighed here",
-    )
-    if spec is None:
-        return None
-    inputs = _read_level(
-        out,
-        "substrate",
-        SUBSTRATE,
-        "spec.inputs",
-        spec.get("inputs"),
-        list,
-        "every substrate row is an entry of it, so which apps share the media mount is not "
+        "inputs",
+        why="the media-mount row set cannot be read, so which apps share the substrate is not "
         "weighed here",
     )
     if inputs is None:
@@ -234,16 +208,16 @@ def substrate_rows(snap: Snapshot, out: list[Finding]) -> set[str] | None:
         name = row.get("name") if isinstance(row, dict) else None
         if not isinstance(name, str):
             out.append(
-                _find(
+                _shape_finding(
                     "substrate",
-                    _unreadable_shape(
-                        SUBSTRATE,
+                    SUBSTRATE,
+                    yamlshape.ShapeError(
                         f"spec.inputs[{i}]",
-                        row,
+                        type(row).__name__,
                         "a row with a string `name`",
-                        "a substrate row that names no app cannot be weighed against the apps, "
-                        "so which apps share the media mount is not judged here",
                     ),
+                    "a substrate row that names no app cannot be weighed against the apps, "
+                    "so which apps share the media mount is not judged here",
                 )
             )
             readable = False
