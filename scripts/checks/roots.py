@@ -239,22 +239,51 @@ def build_roots(snap: Snapshot) -> list[Finding]:
 # Note validate.sh renders these roots by listing every *.yaml explicitly, which is
 # STRICTER than Flux (Flux skips non-manifests; kustomize errors on them) — so a
 # non-manifest .yaml fails the validation pass as well as this check, not instead.
+def kustomization_root_dirs(snap: Snapshot) -> list[str]:
+    """Sorted repo-relative directories holding a non-Component `kustomization.yaml`."""
+    roots: list[str] = []
+    for kf in sorted(p for p in snap.docs if p.name == "kustomization.yaml"):
+        kdoc = snap.first_doc(kf)
+        # Components are includes, not build roots (`render-root.sh --list` skips them too).
+        if isinstance(kdoc, dict) and kdoc.get("kind") == "Component":
+            continue
+        roots.append(snap.rel(kf.parent))
+    return roots
+
+
+def plain_root_dirs(snap: Snapshot) -> list[tuple[str, bool]]:
+    """Every plain build root `(rel_dir, is_app)` across apps, infrastructure, and clusters/home.
+
+    Apps are always plain roots (reintroducing `kustomization.yaml` there is forbidden by check
+    10b). Under `infrastructure/*` and `clusters/home`, a directory without `kustomization.yaml`
+    is a plain root whenever it directly holds tracked YAML files (mirroring `render-root.sh
+    --list`, and skipping grouping directories such as `infrastructure/components/`).
+    """
+    roots: list[tuple[str, bool]] = [(f"apps/{name}", True) for name in snap.apps]
+    candidates: list[str] = [snap.rel(sub) for sub in snap.subdirs("infrastructure")]
+    if snap.is_dir("clusters/home"):
+        candidates.append("clusters/home")
+    for rel in sorted(candidates):
+        if snap.exists(f"{rel}/kustomization.yaml"):
+            continue
+        if snap.files_under(rel):
+            roots.append((rel, False))
+    return roots
+
+
 def plain_roots(snap: Snapshot) -> list[Finding]:
     out: list[Finding] = []
-    for name in snap.apps:
-        for f in snap.files_under(f"apps/{name}"):
+    for rel_dir, is_app in plain_root_dirs(snap):
+        kind_noun = "an app dir" if is_app else "a plain root"
+        for f in snap.files_under(rel_dir):
             base = f.name
             if base == "kustomization.yaml":
-                # NOT a skip: the per-app loop that used to report this had its
-                # duplicate block removed, so nothing else asserts it. Leaving it
-                # out made this the single silent hole in the plain-root rules — a
-                # realistic reappearing kustomization.yaml (listing exactly the real
-                # manifests, so check 10 sees a satisfied root) exited 0 with no
-                # finding at all. Verified reachable and silent before fixing.
+                # App dirs are strictly plain (#72): a reappearing kustomization.yaml there is a
+                # finding even if it happens to satisfy check 10.
                 out.append(
                     _find(
                         "root",
-                        f"apps/{name}/{base}: a kustomization.yaml reappeared — app dirs are "
+                        f"{rel_dir}/{base}: a kustomization.yaml reappeared — app dirs are "
                         f"PLAIN build roots now (no such file; Flux autodetects every *.yaml). "
                         f"If one is genuinely needed that is a change of mechanism, not a "
                         f"local fix",
@@ -264,7 +293,7 @@ def plain_roots(snap: Snapshot) -> list[Finding]:
             docs = [doc for doc in snap.docs.get(f, []) if doc is not None]
             if not docs:
                 out.append(
-                    _find("root", f"apps/{name}/{base}: empty YAML — autodetection would drop it silently")
+                    _find("root", f"{rel_dir}/{base}: empty YAML — autodetection would drop it silently")
                 )
                 continue
             for doc in docs:
@@ -272,34 +301,27 @@ def plain_roots(snap: Snapshot) -> list[Finding]:
                     out.append(
                         _find(
                             "root",
-                            f"apps/{name}/{base}: not a Kubernetes manifest (no apiVersion/kind) "
+                            f"{rel_dir}/{base}: not a Kubernetes manifest (no apiVersion/kind) "
                             f"— this is a PLAIN build root now, so autodetection DROPS the file: "
-                            f"it would neither apply nor be reported. Move it out of the app "
-                            f"dir, or name it so it is not a .yaml",
+                            f"it would neither apply nor be reported. Move it out of {rel_dir}, "
+                            f"or name it so it is not a .yaml",
                         )
                     )
                     break
-                # A Component IS a manifest as far as autodetection is concerned (it has
-                # apiVersion+kind), so it gets listed — and kustomize then refuses the
-                # build with "cannot be absolute" (verified). validate.sh catches that,
-                # but lint is the fast authority and must too. Same reasoning for a
-                # Kustomization or a namespace-transformer reappearing as its own file.
                 if doc.get("kind") == "Component":
                     out.append(
                         _find(
                             "root",
-                            f"apps/{name}/{base}: a kustomize Component in an app dir — app "
-                            f"dirs are PLAIN build roots (no components list), so "
-                            f"autodetection lists this file and kustomize refuses the build; "
-                            f"the retired workload-profile and edge-parentref components are "
-                            f"gone from apps",
+                            f"{rel_dir}/{base}: a kustomize Component in {kind_noun} — plain "
+                            f"build roots have no components list, so autodetection lists this "
+                            f"file and kustomize refuses the build",
                         )
                     )
                 if doc.get("kind") == "Kustomization" and "namespace" in doc:
                     out.append(
                         _find(
                             "root",
-                            f"apps/{name}/{base}: a kustomization setting namespace: — "
+                            f"{rel_dir}/{base}: a kustomization setting namespace: — "
                             f"autodetection would apply it, and the kustomize namespace "
                             f"transformer corrupts SOPS metadata pre-decryption "
                             f"(2026-08-21 incident)",
@@ -309,40 +331,35 @@ def plain_roots(snap: Snapshot) -> list[Finding]:
                 out.append(
                     _find(
                         "root",
-                        f"apps/{name}/{base}: `# hand-applied:` in a plain build root — the "
+                        f"{rel_dir}/{base}: `# hand-applied:` in a plain build root — the "
                         f'marker means "do not apply this", but autodetection applies every '
                         f"manifest in the directory, so the file applies regardless and the "
-                        f"marker only misleads. Move it out of the app dir",
+                        f"marker only misleads. Move it out of {rel_dir}",
                     )
                 )
 
-        # Two divergences between what Flux autodetects and what this repo's tooling
-        # renders, both currently empty but silent if they ever appear (a file the
-        # cluster applies and the offline pass never sees, or vice versa):
-        #   - Flux accepts .yml; validate.sh and `mise run render` glob only *.yaml.
-        #   - Flux autodetects with --recursive; both renderers list flat. A nested
-        #     directory would be applied in-cluster and ignored offline.
-        # Asserted as findings rather than "fixed" by widening the globs: the repo is
-        # deliberately all-.yaml and flat, so an exception should be a decision someone
-        # makes on purpose (and the renderers updated with it), not drift that passes.
-        for f in snap.files_under(f"apps/{name}", ".yml"):
+        # Two divergences between what Flux autodetects and what this repo's tooling renders:
+        # `.yml` files and nested directories without their own kustomization.yaml.
+        for f in snap.files_under(rel_dir, ".yml"):
             out.append(
                 _find(
                     "root",
-                    f"apps/{name}/{f.name}: .yml in an app dir — Flux autodetects .yml but the "
+                    f"{rel_dir}/{f.name}: .yml in {kind_noun} — Flux autodetects .yml but the "
                     f"validation pass and `mise run render` glob only *.yaml, so this file "
                     f"would apply in the cluster and never be rendered offline. Rename it to "
                     f".yaml",
                 )
             )
-        for sub in snap.subdirs(f"apps/{name}"):
+        for sub in snap.subdirs(rel_dir):
+            if snap.exists(f"{snap.rel(sub)}/kustomization.yaml"):
+                continue  # nested kustomization root (e.g. clusters/home/flux-system) builds itself
             out.append(
                 _find(
                     "root",
-                    f"apps/{name}/{sub.name}/: subdirectory in an app dir — Flux autodetects "
+                    f"{rel_dir}/{sub.name}/: subdirectory in {kind_noun} — Flux autodetects "
                     f"--recursive (it would apply manifests inside), while the validation pass "
                     f"and `mise run render` list the directory flat and would ignore them. Keep "
-                    f"app dirs flat",
+                    f"plain roots flat",
                 )
             )
     return out

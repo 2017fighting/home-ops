@@ -125,39 +125,13 @@ CRD_SCHEMAS='https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Gro
 # for JSON-filepaths, which oxfmt then rejects — see scripts/lint.py's parser note.)
 LOCAL_CRD_SCHEMAS="$PWD/scripts/schemas/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json"
 
-# Which directories are build roots at all. This is the WALK, not the kind decision: what
-# to do with each root (kustomize build, or synthesise a file list) is render-root.sh's
-# job, because `mise run render` has to be able to answer it for a single root too.
-#
-# Collect them in deterministic order: every kustomization.yaml except Components (those
-# are includes, not build roots — kustomize build refuses them), then Flux-style plain
-# dirs (below).
+# Which directories are build roots at all. render-root.sh --list is the single authority
+# for both root discovery (kustomize roots minus Components + plain dirs) and single-root
+# rendering, so the validation pass and `mise run render` never drift apart.
 roots=()
-while IFS= read -r kf; do
-    if grep -q '^kind: Component' "$kf"; then
-        continue
-    fi
-    roots+=("$(dirname "$kf")")
-done < <(find apps infrastructure clusters -name kustomization.yaml | sort)
-
-# Flux kustomize-controller also builds PLAIN directories: with no
-# kustomization.yaml it synthesizes one from the directory's YAML files
-# (non-recursive). The infra pivot relies on this for sources/, cilium/,
-# cert-manager/, cluster-issuers/, edge/ (infrastructure/envoy-gateway is NOT one:
-# it carries a kustomization.yaml because creation order matters there) — and the Flux
-# sync.path (clusters/home) for the ResourceSets + infra pivot list.
-#
-# App directories are plain too (2026-10-12): their kustomization.yaml held
-# nothing but the boilerplate + a list of the directory's own files, so the 31
-# files were deleted and the app dirs now build the same way the infra ones do.
-# The synthesised list in render-root.sh is flat and non-recursive, which matches Flux
-# here: no app dir has a subdirectory, and a nested kustomization would be its own root
-# anyway (flux-system/ under clusters/home is exactly that case, and is listed above).
-for d in apps/*/ infrastructure/*/ clusters/home/; do
-    [ -f "${d}kustomization.yaml" ] && continue
-    compgen -G "${d}*.yaml" >/dev/null || continue
-    roots+=("${d%/}")
-done
+while IFS= read -r root; do
+    [ -n "$root" ] && roots+=("$root")
+done < <(bash scripts/render-root.sh --list)
 
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT

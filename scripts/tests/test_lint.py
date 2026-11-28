@@ -2539,6 +2539,34 @@ class LintCheckTest(FixtureTree):
         self.write("apps/spine/extra.yml", "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: x\n")
         self.assert_only("root")
 
+    def test_a_non_manifest_yaml_in_a_plain_infra_dir(self):
+        self.write("infrastructure/edge/notes.yaml", "just: a mapping\n")
+        self.assert_only("root")
+
+    def test_a_yml_file_in_a_plain_infra_dir(self):
+        self.write(
+            "infrastructure/edge/extra.yml",
+            "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: x\n  namespace: networking\n",
+        )
+        self.assert_only("root")
+
+    def test_a_nested_dir_without_kustomization_in_clusters_home_is_flagged(self):
+        self.write(
+            "clusters/home/flux-system/kustomization.yaml",
+            "apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources:\n  - inst.yaml\n",
+        )
+        self.write(
+            "clusters/home/flux-system/inst.yaml",
+            "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: inst\n",
+        )
+        self.assertEqual(self.labels(), [], "nested kustomization root builds itself")
+
+        self.write(
+            "clusters/home/stray/extra.yaml",
+            "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: stray\n",
+        )
+        self.assert_only("root")
+
     # -- 11. namespaces -----------------------------------------------------
 
     def test_a_declared_namespace_must_carry_the_prune_label(self):
@@ -4948,6 +4976,21 @@ class GitScopeTest(unittest.TestCase):
         shutil.copytree(self.template, fresh, symlinks=True)
         self.assertEqual(find_lines(lintrepo.snapshot(fresh)), find_lines(pre_change_snapshot(fresh)))
         self.assertEqual(verdict(fresh), [])
+
+    def test_render_root_list_matches_checks_root_discovery(self):
+        """`render-root.sh --list` and `checks.roots` discover the exact same live build roots."""
+        proc = subprocess.run(
+            ["bash", str(SCRIPTS / "render-root.sh"), "--list", str(self.template)],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        shell_roots = set(proc.stdout.splitlines())
+        snap = lintrepo.snapshot(self.template)
+        python_roots = set(checks.roots.kustomization_root_dirs(snap)) | {
+            rel for rel, _ in checks.roots.plain_root_dirs(snap) if snap.files_under(rel, ".yaml")
+        }
+        self.assertEqual(shell_roots, python_roots)
 
 
 class CliContractTest(unittest.TestCase):

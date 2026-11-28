@@ -47,11 +47,12 @@
 # than `realpath`: the latter is GNU coreutils, absent from a stock macOS, and this script
 # is what a contributor runs while iterating on exactly such a machine.
 #
-# Usage: bash scripts/render-root.sh <build-root-dir>     (stdout: the render)
+# Usage: bash scripts/render-root.sh --list [repo-root]  (stdout: one build root per line)
+#        bash scripts/render-root.sh <build-root-dir>     (stdout: the render)
 #        bash scripts/validate.sh                        (every root in the tree)
 #        mise run render <build-root-dir>                (one root, while iterating)
-# Exit:  0 rendered — 1 could not render (the reason is on stderr, naming the file or the
-#        directory), 2 usage. A render failure never leaves a partial build on stdout.
+# Exit:  0 ok — 1 could not render (reason on stderr, naming file or dir) — 2 usage.
+#        A render failure never leaves a partial build on stdout.
 set -euo pipefail
 
 die() {
@@ -59,7 +60,44 @@ die() {
     exit "${2:-1}"
 }
 
-[ "$#" -ge 1 ] || die "usage: bash scripts/render-root.sh <build-root-dir>" 2
+list_roots() {
+    local base="${1:-.}" top kf d
+    [ -d "$base" ] || die "no such directory: $base"
+    (
+        cd "$base" || die "cannot enter $base"
+        while IFS= read -r kf; do
+            if grep -q '^kind: Component' "$kf"; then
+                continue
+            fi
+            printf '%s\n' "$(dirname "$kf")"
+        done < <(
+            for top in apps infrastructure clusters; do
+                [ -d "$top" ] || continue
+                find "$top" -name kustomization.yaml
+            done | sort
+        )
+
+        # Flux kustomize-controller also builds PLAIN directories: with no
+        # kustomization.yaml it synthesizes one from the directory's YAML files
+        # (non-recursive).
+        shopt -s nullglob
+        for d in apps/*/ infrastructure/*/ clusters/home/; do
+            [ -d "$d" ] || continue
+            [ -f "${d}kustomization.yaml" ] && continue
+            local yaml_files=("${d}"*.yaml)
+            [ "${#yaml_files[@]}" -gt 0 ] || continue
+            printf '%s\n' "${d%/}"
+        done
+        shopt -u nullglob
+    )
+}
+
+[ "$#" -ge 1 ] || die "usage: bash scripts/render-root.sh [--list [root] | <build-root-dir>]" 2
+if [ "$1" = "--list" ]; then
+    list_roots "${2:-.}"
+    exit 0
+fi
+
 dir="$1"
 # `apps/homarr/` and `apps/homarr` are the same root; a bare "/" stays "/".
 dir="${dir%/}"

@@ -224,7 +224,7 @@ class RenderRootTest(unittest.TestCase):
         ]
         self.assertEqual(others, [], "a second copy of the plain-root synthesis")
 
-    def test_the_gates_renderer_calls_this_script(self) -> None:
+    def test_the_gates_renderer_calls_this_script(self):
         """`mise run render` and the pass must cross the SAME code path, not equal ones."""
         gate = (SCRIPTS / "validate.sh").read_text(encoding="utf-8")
         self.assertIn("bash scripts/render-root.sh", gate)
@@ -235,6 +235,54 @@ class RenderRootTest(unittest.TestCase):
         body = " ".join(body) if isinstance(body, list) else body
         self.assertIn("scripts/render-root.sh", body)
         self.assertNotIn("kustomize build", body, "the task must not build roots itself any more")
+
+
+class RootDiscoveryTest(unittest.TestCase):
+    """Single-authority build-root listing (`scripts/render-root.sh --list`)."""
+
+    def test_list_discovers_kustomize_minus_components_and_all_plain_roots(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            files = {
+                "apps/whoami/helmrelease.yaml": CONFIGMAP.format(name="whoami"),
+                "apps/empty/.gitkeep": "",
+                "infrastructure/edge/gateway.yaml": CONFIGMAP.format(name="edge"),
+                "infrastructure/components/edge-parentref/kustomization.yaml": (
+                    "apiVersion: kustomize.config.k8s.io/v1alpha1\nkind: Component\nresources: []\n"
+                ),
+                "infrastructure/dns/kustomization.yaml": KUSTOMIZATION.format(listed="hr.yaml"),
+                "clusters/home/app-registry.yaml": CONFIGMAP.format(name="registry"),
+                "clusters/home/flux-system/kustomization.yaml": KUSTOMIZATION.format(listed="inst.yaml"),
+            }
+            for rel, body in files.items():
+                path = root / rel
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(body, encoding="utf-8")
+
+            proc = subprocess.run(
+                ["bash", str(RENDER), "--list", str(root)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(
+            proc.stdout.splitlines(),
+            [
+                "clusters/home/flux-system",
+                "infrastructure/dns",
+                "apps/whoami",
+                "infrastructure/edge",
+                "clusters/home",
+            ],
+        )
+
+    def test_validate_sh_delegates_root_discovery_to_render_root_list(self) -> None:
+        gate = (SCRIPTS / "validate.sh").read_text(encoding="utf-8")
+        self.assertIn("bash scripts/render-root.sh --list", gate)
+        self.assertNotIn("find apps infrastructure clusters -name kustomization.yaml", gate)
+        self.assertNotIn("compgen -G", gate)
 
 
 if __name__ == "__main__":
