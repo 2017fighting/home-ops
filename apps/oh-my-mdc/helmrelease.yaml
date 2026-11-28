@@ -116,7 +116,7 @@ spec:
           app:
             image:
               repository: ghcr.io/2017fighting/oh-my-mdc
-              tag: "0.6.0" # release v0.6.0 — 补录与订阅搬出值班台（集成设置三节）+ 确认条与回执共用
+              tag: "0.6.1" # release v0.6.1 — 前端原生弹窗、无障碍语义、请求并发与交互细节打磨
               pullPolicy: IfNotPresent
             securityContext: # restricted PodSecurity
               allowPrivilegeEscalation: false
