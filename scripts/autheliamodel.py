@@ -28,6 +28,8 @@ that question:
 THE WALK, stated once because it is the whole safety argument:
 
     a rule whose `networks:` slice answers for some clients  -> stepped over (scoped_rules)
+    a rule whose `networks:` cannot be read                 -> scope UNREADABLE, so the hosts
+                                                              it names are UNKNOWABLE (below)
     a rule that matches literally and carries no predicate   -> decides: BYPASS or ABSENT
     a rule that matches literally but carries a predicate    -> UNKNOWABLE (that subject/query)
     a rule this model cannot evaluate (domain_regex, wildcard) -> it MAY match, so it can
@@ -41,13 +43,16 @@ rule only when it decisively matches (then the finding can name it) or when a by
 sits below it (then whether the bypass applies is UNKNOWABLE — the 2026-10 shape: an
 exemption added below the operator fallback, silently never reached).
 
-AN UNREADABLE PIECE IS NEVER AN EMPTY ONE. Six named reasons, and none of them is allowed
-to arrive as "no bypass here": a config text that is missing, unparseable or without
-`access_control` makes EVERY hostname UNKNOWABLE (and is also reported once, in
+AN UNREADABLE PIECE IS NEVER AN EMPTY ONE. Eight named reasons, and none of them is
+allowed to arrive as "no bypass here": a config text that is missing, unparseable or
+without `access_control` makes EVERY hostname UNKNOWABLE (and is also reported once, in
 `problems`, because it makes the model as a whole unreadable); a rule carrying a predicate
-this model does not read (`domain_regex`, `subject`, `query`, `resources`) or a domain that
-is not a literal makes THAT hostname UNKNOWABLE. The check then reports "cannot judge
-<host>: <reason>" rather than passing.
+this model does not read (`domain_regex`, `subject`, `query`, `resources`), a domain that
+is not a literal, or a `networks:` scope that is not the string or list it reads makes
+THAT hostname UNKNOWABLE. A rule can carry more than one of those at once, so the reason
+travels as one `Cause` PER CAUSE: the check reports one "cannot judge <host>: <reason>"
+per cause rather than passing, and never one sentence quoting two fields as if they were
+one.
 
 WHY THE PER-RULE REASONS ARE NOT IN `problems`. The real file's operator fallback IS a
 `domain_regex` with a `subject` — by design, and not a defect — so publishing every
@@ -56,17 +61,51 @@ reason reaches the caller through the host it changes the answer for: that is th
 it matters, and `problems` keeps the reasons that really do disable a whole subject rather
 than one answer.
 
-WHY THE SIXTH REASON IS NOT IN `WHOLE_MODEL`. A file can put anything where a mapping or a
-sequence was expected, and the model walks three levels of that to reach the OIDC clients
-(`identity_providers` → `oidc` → `clients`). The shape it refuses is a `Problem`, because
-"no OIDC clients" and "clients nobody can enumerate" are different facts and only the
-second is a finding — but it says nothing about the GATE, so it does not make a placement
-unknowable: the two subjects are one file, not one answer.
+WHY AN UNREADABLE `networks:` IS NOT "NO `networks:`" — THE DECISION (#414). The two are
+one field apart and opposite in consequence: `networks: []` answers for every client
+(no scope), while `networks: 7` answers for a slice of clients NOBODY CAN NAME. Reading
+the second as the first turned a LAN carve-out into a global bypass exemption — the one
+direction this table must never fail in, because it fails by exempting — so a scope the
+model cannot read makes the hostnames the rule names UNKNOWABLE, the same class as a
+predicate it does not read. Absent scope still means absent: only a value that is not a
+string or a list is refused, and a rule whose scope is unreadable is not exposed in
+`scoped_rules` (there is no slice to expose) while still naming its hosts in
+`bypass_domains`, so a caller asking about those hosts gets "cannot judge" instead of
+silence. It is also its OWN reason (`NETWORKS_UNREADABLE`) rather than a token riding on
+`UNMODELLED_PREDICATE`: a scope and a predicate are two fields a rule can carry at once,
+and a sentence about one may not quote the other (that garbling is #414's third finding).
+
+WHY THE SCOPE IS A VALUE. `networks:` has THREE answers (none, a slice, a slice nobody
+can read) and the reader used to return `tuple | None`, a pair the model then kept as two
+fields of `_Rule` and branched on at four places. `NetworkScope` is one value carrying
+the state, and it is public because check 4c asks the same question of the same rule:
+when 4c read the key inline, a value of any other shape became the EMPTY list — the one
+reading above that is forbidden — so the two checks disagreed about a rule they both read.
+
+WHY A RULE THAT IS NOT A MAPPING IS IN `problems` AND NOT A PER-HOST REASON (#414).
+`rules: [7]` used to be stepped over in silence: it names no `domain`, so no hostname's
+answer changes, and the walk is right to move past it — but "nobody can read this entry"
+is exactly the fact `problems` exists to publish, so it is a reason of its own. It is NOT
+in `WHOLE_MODEL` and it never reaches a `Verdict`: it names no hostname to abstain about,
+and it carries no `policy`, so it cannot exempt one (only `policy: bypass` can, and a
+number has no keys at all).
+
+WHY THE OIDC SHAPE AND A JUNK RULE ARE NOT IN `WHOLE_MODEL`. A file can put anything where
+a mapping or a sequence was expected, and the model walks three levels of that to reach the
+OIDC clients (`identity_providers` → `oidc` → `clients`). The shape it refuses is a
+`Problem`, because "no OIDC clients" and "clients nobody can enumerate" are different
+facts and only the second is a finding — but it says nothing about the GATE, so it does not
+make a placement unknowable: the two subjects are one file, not one answer. The same holds
+for a `rules:` entry that is not a mapping, one level down and for the same reason: a
+garbage rule is a fact about the list, not about where any hostname sits relative to the
+gate.
 
 WHAT IT DOES NOT DECIDE: authorization. `networks:`, `subject:` and `query:` are Ext Auth's
-semantics, not the gate's placement, so a `networks:` rule is exposed as written
+semantics, not the gate's placement, so a READABLE `networks:` rule is exposed as written
 (`scoped_rules`) and the walk steps over it: a LAN carve-out answers for a slice of clients,
-while the gate's placement question is about the app. Nor does it render the bypass list —
+while the gate's placement question is about the app. A `networks:` value that cannot be
+read is the exception stated above — it is refused rather than exposed, because "some
+clients" and "every client" are not the same policy. Nor does it render the bypass list —
 no mechanism computes a domain list from other files (Flux `postBuild` substitutes a value),
 so the list stays hand-typed and this model is what makes the comparison expressible.
 """
@@ -84,10 +123,11 @@ class Reason(Enum):
     """Why a piece of the policy table is not what the model reads. Never a sentence.
 
     The caller owns the label, the file name and the wording; this module owns only which
-    of these six things happened, plus the token worth quoting. Three make the WHOLE model
-    unreadable (`problems`, and every placement UNKNOWABLE); two make one HOSTNAME
-    unknowable and arrive on the `Verdict` that met them; the last makes the OIDC CLIENT
-    list unreadable and arrives in `problems` without touching a placement.
+    of these eight things happened, plus the token worth quoting. Three make the WHOLE
+    model unreadable (`problems`, and every placement UNKNOWABLE); three make one HOSTNAME
+    unknowable and arrive on the `Verdict` that met them, one `Cause` each; two name ONE
+    SUBJECT the model could not read and arrive in `problems` without touching a placement
+    — the OIDC client list, and a `rules:` entry that is not a mapping.
     """
 
     CONFIG_MISSING = "config_missing"  # the config text is empty
@@ -95,12 +135,15 @@ class Reason(Enum):
     NO_ACCESS_CONTROL = "no_access_control"  # no `access_control` mapping, or no `rules` list
     UNMODELLED_PREDICATE = "unmodelled_predicate"  # domain_regex / subject / query / resources
     DOMAIN_NOT_LITERAL = "domain_not_literal"  # a `domain` entry that is not one hostname
+    NETWORKS_UNREADABLE = "networks_unreadable"  # a `networks:` value that is not the scope
     OIDC_SHAPE_UNMODELLED = "oidc_shape_unmodelled"  # identity_providers/oidc/clients shape
+    RULE_SHAPE_UNMODELLED = "rule_shape_unmodelled"  # a `rules:` entry that is not a mapping
 
 
 # The reasons that make every placement unknowable rather than one answer, or none.
-# `OIDC_SHAPE_UNMODELLED` is deliberately absent: it disables the CLIENT list, and a
-# malformed OIDC block says nothing about where a hostname sits relative to the gate.
+# `OIDC_SHAPE_UNMODELLED` and `RULE_SHAPE_UNMODELLED` are deliberately absent: each disables
+# ONE SUBJECT (the client list, the rule list) and says nothing about where a hostname sits
+# relative to the gate.
 WHOLE_MODEL: tuple[Reason, ...] = (
     Reason.CONFIG_MISSING,
     Reason.UNPARSEABLE,
@@ -112,8 +155,9 @@ WHOLE_MODEL: tuple[Reason, ...] = (
 # placement, which is why they are refused rather than evaluated.
 UNMODELLED: tuple[str, ...] = ("domain_regex", "subject", "query", "resources")
 
-# The token an `access_control` rule that is not a mapping carries instead of a predicate:
-# a shape the reader refuses, kept so the rule numbering below it stays the file's.
+# The tokens a rule carries instead of what the model reads: a shape the reader refuses,
+# kept so the rule numbering below it stays the file's, and quoted back to the caller so a
+# finding can say WHICH field it could not read.
 NOT_A_MAPPING = "<not a mapping>"
 
 
@@ -127,14 +171,30 @@ class Bypass(Enum):
 
 @dataclass(frozen=True)
 class Problem:
-    """One thing that makes the whole model unreadable, and the token the caller may quote.
+    """One piece of the table the model could not read, and the token the caller may quote.
 
-    `met` is what the reader met — the parser's complaint, or the shape that was not an
-    `access_control` block. The caller decides how to quote it.
+    `met` is what the reader met — the parser's complaint, the shape that was not an
+    `access_control` block, the path into an OIDC block that is not the mapping or list this
+    model reads, or the number of a `rules:` entry that is not a mapping. The caller decides
+    how to quote it, and whether the reason disables a placement at all (`WHOLE_MODEL`) —
+    most of them disable one subject instead.
     """
 
     reason: Reason
     met: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class Cause:
+    """ONE reason a rule cannot be placed, and the tokens worth quoting FOR IT.
+
+    A list on the `Verdict`, not a single pair, because a rule can be wrong twice: a
+    `domain_regex` and a `networks:` value nobody can read are two fields and two facts,
+    and one sentence about both describes neither (#414). `met` is what the FILE wrote.
+    """
+
+    reason: Reason
+    met: tuple[object, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -144,17 +204,77 @@ class Verdict:
     `rule` is the rule that DECIDED (1-based, as the file orders them) and `shadowed` is
     the bypass rule below it that names this hostname but can never run — the fact the old
     check could not see. Both are None when nothing in the rules decided (the default
-    policy did), and `reason` + `met` are set only on UNKNOWABLE.
+    policy did), and `causes` is filled only on UNKNOWABLE, one `Cause` per thing that made
+    it so.
     """
 
     placement: Bypass
     rule: int | None = None
     shadowed: int | None = None
-    reason: Reason | None = None
-    # The tokens as the FILE wrote them, which is why this is not `tuple[str, ...]`: a
-    # `domain` entry that is a number or a list is quoted as that, never as the string it
-    # would stringify to (the stringifying is the bug this token exists to report).
-    met: tuple[object, ...] = ()
+    causes: tuple[Cause, ...] = ()
+
+    @property
+    def reason(self) -> Reason | None:
+        """The FIRST cause's reason — for a caller that wants one answer, and for tests."""
+        return self.causes[0].reason if self.causes else None
+
+    @property
+    def met(self) -> tuple[object, ...]:
+        """The first cause's tokens — see `causes` for the whole answer.
+
+        The tokens as the FILE wrote them, which is why this is not `tuple[str, ...]`: a
+        `domain` entry that is a number or a list is quoted as that, never as the string it
+        would stringify to (the stringifying is the bug this token exists to report).
+        """
+        return self.causes[0].met if self.causes else ()
+
+
+@dataclass(frozen=True)
+class NetworkScope:
+    """One rule's `networks:` as a VALUE: unspecified, listed, or unreadable.
+
+    THREE answers, because the two the reader used to fold together are one field apart and
+    opposite in consequence: `networks: []` (or no key) answers for every client — no scope
+    — while `networks: 7` answers for a slice of clients NOBODY CAN NAME (module
+    docstring). Neither is a `Reason`: a readable scope is not a problem at all.
+
+    The invariants are structural, which is the point of the value: `LISTED` always carries
+    at least one CIDR (an empty `networks:` is `UNSPECIFIED`), nothing but `LISTED` carries
+    CIDRs, and `UNREADABLE` always carries the value the file wrote — there is no unreadable
+    scope with nothing in it, and no parallel bool to forget to set. Construct one through
+    the three class methods; `__post_init__` refuses the combinations they cannot produce.
+    """
+
+    class Kind(Enum):
+        """The three answers — the one field every consumer switches on."""
+
+        UNSPECIFIED = "unspecified"  # no `networks:` key, or an empty one: every client
+        LISTED = "listed"  # the CIDRs the file wrote: a slice of clients
+        UNREADABLE = "unreadable"  # not the string or list this model reads
+
+    kind: Kind
+    cidrs: tuple[str, ...] = ()  # LISTED only: what the rule answers for, as written
+    raw: object = None  # UNREADABLE only: the value the file wrote, never None
+
+    def __post_init__(self) -> None:
+        if self.kind is NetworkScope.Kind.LISTED and not self.cidrs:
+            raise ValueError("a listed scope carries at least one CIDR; empty is unspecified")
+        if self.kind is not NetworkScope.Kind.LISTED and self.cidrs:
+            raise ValueError("only a listed scope carries CIDRs")
+        if self.kind is NetworkScope.Kind.UNREADABLE and self.raw is None:
+            raise ValueError("an unreadable scope carries the value the file wrote")
+
+    @staticmethod
+    def unspecified() -> NetworkScope:
+        return NetworkScope(NetworkScope.Kind.UNSPECIFIED)
+
+    @staticmethod
+    def listed(cidrs: tuple[str, ...]) -> NetworkScope:
+        return NetworkScope(NetworkScope.Kind.LISTED, cidrs)
+
+    @staticmethod
+    def unreadable(raw: object) -> NetworkScope:
+        return NetworkScope(NetworkScope.Kind.UNREADABLE, raw=raw)
 
 
 @dataclass(frozen=True)
@@ -199,7 +319,9 @@ class _Rule:
     predicates: tuple[str, ...]  # UNMODELLED keys present on this rule
     bypass: bool  # `policy: bypass`
     policy: str
-    networks: tuple[str, ...]
+    # The `networks:` value as ONE answer (§ `NetworkScope`): readable scope, no scope, or
+    # scope nobody can read — never a pair of fields a caller has to keep in step.
+    scope: NetworkScope
 
 
 class _Match(Enum):
@@ -233,7 +355,7 @@ class AutheliaModel:
         """
         unreadable = tuple(p for p in self.problems if p.reason in WHOLE_MODEL)
         if unreadable:
-            return Verdict(Bypass.UNKNOWABLE, reason=unreadable[0].reason, met=unreadable[0].met)
+            return Verdict(Bypass.UNKNOWABLE, causes=(Cause(unreadable[0].reason, unreadable[0].met),))
         unclear: _Rule | None = None  # a rule above that might match this hostname
         for rule in self._rules:
             match = _match(rule, host)
@@ -246,12 +368,17 @@ class AutheliaModel:
                 # match first: both mean "whether this bypass applies is unknowable".
                 stuck = rule if match is not _Match.MATCH else unclear
                 assert stuck is not None
+                causes = _causes(stuck)
+                # A rule the walk cannot place always has a cause — that is what MAYBE
+                # means. Checked rather than assumed because the caller reports one
+                # finding PER cause, and an empty tuple would be the silence this module
+                # exists to prevent.
+                assert causes, f"rule #{stuck.number} cannot be placed and says why not"
                 return Verdict(
                     Bypass.UNKNOWABLE,
                     rule=rule.number,
                     shadowed=unclear.number if unclear is not None else None,
-                    reason=_reason_of(stuck),
-                    met=_met_of(stuck),
+                    causes=causes,
                 )
             if match is _Match.MATCH:
                 # A definite, non-bypass match: this hostname is inside the gate, and a
@@ -278,44 +405,49 @@ def _literal(domain: object) -> bool:
 
 
 def _match(rule: _Rule, host: str) -> _Match:
-    """Whether `rule` decides for `host`, might, or cannot.
+    """Whether `rule` decides for `host`, might, or cannot — ONE switch on the scope.
 
-    A `networks:` rule answers for a slice of clients, so it cannot decide the app's
-    placement: the walk steps over it (`scoped_rules` is where it is exposed). Everything
-    else is one of two questions — does a literal domain name this host, and does the rule
-    carry a predicate this model does not read (or a domain it cannot resolve) — and the
-    answers compose into the three-way match.
+    A readable `networks:` rule answers for a slice of clients, so it cannot decide the
+    app's placement: the walk steps over it (`scoped_rules` is where it is exposed).
+    Everything else is one of two questions — does a literal domain name this host, and
+    does the rule carry a predicate this model does not read (or a domain it cannot
+    resolve) — and the answers compose into the three-way match. An UNREADABLE scope is
+    the third state: the rule still names this host, but the slice of clients it answers
+    for is unknown, so it MAY match rather than deciding, and it can never MATCH —
+    unreadable scope is not absent scope.
     """
-    if rule.networks:
+    if rule.scope.kind is NetworkScope.Kind.LISTED:
         return _Match.NO_MATCH
     wanted = host.lower()
     named = any(_literal(d) and d.lower() == wanted for d in rule.domains)
     unresolvable = "domain_regex" in rule.predicates or any(not _literal(d) for d in rule.domains)
-    if named and not rule.predicates and not unresolvable:
+    if rule.scope.kind is NetworkScope.Kind.UNSPECIFIED and named and not rule.predicates and not unresolvable:
         return _Match.MATCH
     if named or unresolvable:
         return _Match.MAYBE
     return _Match.NO_MATCH
 
 
-def _reason_of(rule: _Rule) -> Reason:
-    """Which of the two per-hostname reasons this rule met. A non-literal domain wins.
+def _causes(rule: _Rule) -> tuple[Cause, ...]:
+    """EVERY reason this rule cannot be placed — one `Cause` per thing the file got wrong.
 
-    A domain that is not one hostname is the more concrete fact (and the more dangerous
-    one — a `*.` bypass rule exempts names nobody listed), so it is named first.
+    Per CAUSE, not per rule: a rule can carry a `domain_regex` AND a `networks:` nobody can
+    read, and those are two fields with two sentences (a check that joined them quoted a
+    predicate as a scope — #414). The order is the order this module reads a rule in: the
+    scope (who the rule answers for), then the predicates, then the names. A domain that is
+    not one hostname is the more concrete fact, and the more dangerous one (a `*.` bypass
+    rule exempts names nobody listed) — but it does not outrank a cause that decides whether
+    the rule applies to this client at all.
     """
-    if "domain_regex" in rule.predicates:
-        return Reason.UNMODELLED_PREDICATE
-    if any(not _literal(d) for d in rule.domains):
-        return Reason.DOMAIN_NOT_LITERAL
-    return Reason.UNMODELLED_PREDICATE
-
-
-def _met_of(rule: _Rule) -> tuple[object, ...]:
-    """The tokens worth quoting for `_reason_of`: the predicate keys, or the domains."""
-    if _reason_of(rule) is Reason.DOMAIN_NOT_LITERAL:
-        return tuple(d for d in rule.domains if not _literal(d))
-    return rule.predicates
+    causes: list[Cause] = []
+    if rule.scope.kind is NetworkScope.Kind.UNREADABLE:
+        causes.append(Cause(Reason.NETWORKS_UNREADABLE, (rule.scope.raw,)))
+    if rule.predicates:
+        causes.append(Cause(Reason.UNMODELLED_PREDICATE, rule.predicates))
+    unnameable = tuple(d for d in rule.domains if not _literal(d))
+    if unnameable:
+        causes.append(Cause(Reason.DOMAIN_NOT_LITERAL, unnameable))
+    return tuple(causes)
 
 
 def _shadowed_below(rules: tuple[_Rule, ...], after: int, host: str) -> int | None:
@@ -359,13 +491,29 @@ def _domains(rule: dict) -> tuple[object, ...]:
     return (raw,)
 
 
-def _networks(rule: dict) -> tuple[str, ...]:
+def networks_scope(rule: dict) -> NetworkScope:
+    """One rule's `networks:` AS A VALUE — the ONE normalization of that field.
+
+    Public because TWO readers ask it of the same rule: the walk below, and check 4c, which
+    weighs the CIDRs and the "scopes a policy but names no object" shape. They must agree
+    about what one rule says; when 4c read the key inline (`rule.get("networks") if
+    isinstance(..., list) else []`), a value in any other shape became the EMPTY list —
+    which is the one reading the module docstring forbids.
+
+    `networks: []` is NO scope (every client), not a listed scope with nothing in it: an
+    empty slice and an absent one answer the same question the same way. Only a value that
+    is neither a string nor a list is refused.
+    """
     raw = rule.get("networks")
+    if raw is None:
+        return NetworkScope.unspecified()
     if isinstance(raw, str):
-        return (raw,)
+        return NetworkScope.listed((raw,))
+    if isinstance(raw, list) and raw:
+        return NetworkScope.listed(tuple(str(n) for n in raw))
     if isinstance(raw, list):
-        return tuple(str(n) for n in raw)
-    return ()
+        return NetworkScope.unspecified()
+    return NetworkScope.unreadable(raw)
 
 
 def _claims(oidc: dict, name: object) -> tuple[str, ...]:
@@ -465,26 +613,31 @@ def read(config_text: str) -> AutheliaModel:
     bypass_is_wide = False
     for number, raw in enumerate(raw_rules, 1):
         if not isinstance(raw, dict):
-            # A rule that is not a mapping is a shape this reader refuses: it names no
+            # A rule that is not a mapping is a shape this reader refuses. It names no
             # hostname (`_match` therefore steps over it) and it cannot carry a policy, so
-            # it can exempt nothing and shadow nothing — it is kept, with the marker in
-            # `predicates` for whoever asks why the rule was read as empty, rather than
-            # dropped from the count that numbers the rules below it.
-            rules.append(_Rule(number, (), (NOT_A_MAPPING,), False, "", ()))
+            # it can exempt nothing and shadow nothing — but it is NOT stepped over in
+            # silence any more (#414): a reason of its own says so, one Problem per entry,
+            # and the rule is kept (with the marker in `predicates`) so the numbering below
+            # it stays the file's.
+            problems.append(Problem(Reason.RULE_SHAPE_UNMODELLED, met=(f"#{number}",)))
+            rules.append(_Rule(number, (), (NOT_A_MAPPING,), False, "", NetworkScope.unspecified()))
             continue
         policy = str(raw.get("policy") or "")
-        networks = _networks(raw)
+        scope = networks_scope(raw)
         rule = _Rule(
             number=number,
             domains=_domains(raw),
             predicates=tuple(k for k in UNMODELLED if k in raw),
             bypass=policy == "bypass",
             policy=policy,
-            networks=networks,
+            scope=scope,
         )
         rules.append(rule)
-        if networks:
-            scoped.append(ScopedRule(number, policy, rule.domains, networks))
+        if scope.kind is NetworkScope.Kind.LISTED:
+            # A readable scope is exposed AS WRITTEN and the walk steps over the rule; an
+            # UNREADABLE one is not exposed (there is no slice to expose) and falls through
+            # to the names below, so a caller asking about them gets "cannot judge".
+            scoped.append(ScopedRule(number, policy, rule.domains, scope.cidrs))
             continue
         if not rule.bypass:
             continue

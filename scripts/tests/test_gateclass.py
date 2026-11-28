@@ -31,8 +31,9 @@ WHAT IS PINNED, in the order the classes appear below:
   * `NAMES`/`is_class()` — the one membership test every consumer uses;
   * the model: the placement question, the ORDERING lattice (`access_control` is
     first-match-wins), the named reasons (one case each — the ones a placement may meet,
-    and the OIDC shape that may not), the `networks:` rules as written, the OIDC
-    clients, and totality (no string, no value, ever raises);
+    and the two shapes that may not: the OIDC client list and a rule that is not a
+    mapping), the `networks:` rules as written and the scope this model REFUSES to read as
+    absent (#414), the OIDC clients, and totality (no string, no value, ever raises);
   * the REAL files as anti-vacuous controls: `terraform/cloudflare/locals.tf` through
     `cfmodel.read` and `apps/authelia/configmap.yaml` through `autheliamodel.read`, so a
     table row that disagrees with a derivation fails as a test — not as a finding about a
@@ -347,8 +348,9 @@ class OrderingTest(AutheliaModelCase):
 class ReasonTest(AutheliaModelCase):
     """The reasons a PLACEMENT cannot be read — one case each, all of them UNKNOWABLE.
 
-    The sixth, `OIDC_SHAPE_UNMODELLED`, is `ShapeTest`'s: it disables the client list and
-    says nothing about where a hostname sits relative to the gate.
+    The last two are `ShapeTest`'s: `OIDC_SHAPE_UNMODELLED` disables the client list and
+    `RULE_SHAPE_UNMODELLED` names one entry of the rule list, and neither says anything
+    about where a hostname sits relative to the gate.
     """
 
     def test_config_text_missing(self):
@@ -433,8 +435,39 @@ class ReasonTest(AutheliaModelCase):
         self.assertIs(verdict.reason, autheliamodel.Reason.DOMAIN_NOT_LITERAL)
         self.assertEqual(verdict.met, (5,))
 
+    def test_two_causes_are_two_answers_not_one_sentence(self):
+        """A rule can be wrong twice, and the two facts do not share a field (#414).
+
+        `networks: 7` AND a `domain_regex` on one rule reached the caller as ONE token
+        tuple — `('domain_regex', 'networks', 7)` — and the check's wording quoted
+        everything that was not the marker as the scope: "scopes its policy with
+        `networks:` 'domain_regex', 7", a predicate named as a scope. One `Cause` per fact
+        is what makes each sentence about one thing.
+        """
+        text = self.edit(
+            "      policy: 'bypass'",
+            "      domain_regex: '^grafana\\..*$'\n      networks: 7\n      policy: 'bypass'",
+        )
+        verdict = self.read(text).bypass("grafana.example.com")
+        self.assertIs(verdict.placement, autheliamodel.Bypass.UNKNOWABLE)
+        self.assertEqual(
+            [(cause.reason, cause.met) for cause in verdict.causes],
+            [
+                (autheliamodel.Reason.NETWORKS_UNREADABLE, (7,)),
+                (autheliamodel.Reason.UNMODELLED_PREDICATE, ("domain_regex",)),
+            ],
+        )
+        # The first cause is the one a caller asking for "the reason" gets, and the pair
+        # is a list, so nothing downstream can re-join the two facts into one token tuple.
+        self.assertIs(verdict.reason, autheliamodel.Reason.NETWORKS_UNREADABLE)
+        self.assertEqual(verdict.met, (7,))
+
     def test_every_reason_is_named_once(self):
-        self.assertEqual(len(autheliamodel.Reason), 6)
+        self.assertEqual(len(autheliamodel.Reason), 8)
+        # An unreadable `networks:` is ONE HOSTNAME's reason: the rule still names its
+        # names, and only the slice of clients it answers for is unknown — so it says
+        # nothing about where a name it does not name sits relative to the gate.
+        self.assertNotIn(autheliamodel.Reason.NETWORKS_UNREADABLE, autheliamodel.WHOLE_MODEL)
 
 
 class ShapeTest(AutheliaModelCase):
@@ -499,9 +532,45 @@ class ShapeTest(AutheliaModelCase):
                 model.bypass(host).placement, autheliamodel.Bypass.UNKNOWABLE, host
             )
 
+    def test_a_rule_that_is_not_a_mapping_is_a_reason_and_moves_no_placement(self):
+        """`rules: [7]`: a shape the model refuses is a `Problem`, not a silence.
+
+        The model used to step over it. It names no `domain` and carries no `policy`, so it
+        can neither match a hostname nor exempt one — which is why this reason is NOT in
+        `WHOLE_MODEL`: one junk list entry says nothing about where any hostname sits
+        relative to the gate, and answering UNKNOWABLE for every hostname would be a
+        per-host abstention invented out of a rule that cannot decide anything.
+        """
+        text = self.edit("  rules:\n", "  rules:\n    - 7\n")
+        model = self.read(text)
+        self.assertEqual(self.reasons(model), [autheliamodel.Reason.RULE_SHAPE_UNMODELLED])
+        self.assertEqual(model.problems[0].met, ("#1",))
+        self.assertNotIn(autheliamodel.Reason.RULE_SHAPE_UNMODELLED, autheliamodel.WHOLE_MODEL)
+        verdict = model.bypass("grafana.example.com")
+        self.assertIs(verdict.placement, autheliamodel.Bypass.BYPASS)
+        # The numbering below it stays the FILE's, which is what lets a finding name the
+        # junk rule without moving every rule number under it.
+        self.assertEqual(verdict.rule, 2)
+
+    def test_a_rule_shape_problem_is_one_per_junk_rule(self):
+        """Two junk rules are two facts: dropping one from the count would renumber the rest."""
+        text = self.edit("  rules:\n", "  rules:\n    - 7\n    - []\n")
+        model = self.read(text)
+        self.assertEqual(
+            self.reasons(model),
+            [autheliamodel.Reason.RULE_SHAPE_UNMODELLED] * 2,
+        )
+        self.assertEqual([p.met for p in model.problems], [("#1",), ("#2",)])
+
 
 class ScopedRuleTest(AutheliaModelCase):
-    """The `networks:` carve-out is exposed AS WRITTEN; what it means is the caller's."""
+    """The `networks:` carve-out: exposed AS WRITTEN when readable, REFUSED when not.
+
+    What a readable carve-out MEANS is the caller's (check 4c checks the CIDR against the
+    networks the cluster has). What it means when the value is not the shape this model
+    reads is the model's decision (#414), because the two candidate readings differ by
+    whether every client is exempt: unreadable scope is not absent scope.
+    """
 
     def test_a_network_scoped_bypass_is_reported_and_not_read_as_a_bypass(self):
         text = self.edit(
@@ -523,6 +592,110 @@ class ScopedRuleTest(AutheliaModelCase):
     def test_a_config_with_no_scoped_rule_says_so_with_an_empty_tuple(self):
         """Empty is a real answer here: `networks:` rules are optional, not unreadable."""
         self.assertEqual(self.read().scoped_rules, ())
+
+    def test_a_networks_value_of_the_wrong_type_is_unreadable_scope(self):
+        """`networks: 7` is UNREADABLE scope, not absent scope (the module's decision).
+
+        Reading it as "no scope" promoted a LAN carve-out to an exemption for every client
+        — the one direction this table must never fail in, because it turns a rule somebody
+        restricted into a global bypass. The hosts the rule names are UNKNOWABLE instead,
+        the same class as a predicate the model does not read.
+        """
+        text = self.edit(
+            "      policy: 'bypass'",
+            "      networks: 7\n      policy: 'bypass'",
+        )
+        model = self.read(text)
+        self.assertEqual(model.scoped_rules, (), "an unreadable scope is not exposed as written")
+        verdict = model.bypass("grafana.example.com")
+        self.assertIs(verdict.placement, autheliamodel.Bypass.UNKNOWABLE)
+        self.assertIs(verdict.reason, autheliamodel.Reason.NETWORKS_UNREADABLE)
+        # The VALUE the file wrote, and nothing else: the field's name is the reason's.
+        self.assertEqual(verdict.met, (7,))
+        # The rule still WRITES these names, so they stay candidates the caller must ask
+        # about — the names are not what is unreadable, the slice of clients is.
+        self.assertEqual(
+            model.bypass_domains, frozenset({"authelia.example.com", "grafana.example.com"})
+        )
+        # One rule's problem, not the table's: a hostname it does not name is still placed.
+        self.assertIs(model.bypass("nobody.example.com").placement, autheliamodel.Bypass.ABSENT)
+
+    def test_an_empty_networks_list_is_not_unreadable_scope(self):
+        """The control: `networks: []` scopes to nothing, which IS no scope.
+
+        Absent and empty are the same answer here (the rule answers for every client), and
+        neither is the shape above: only a value that is not a string or a list is refused.
+        """
+        text = self.edit("      policy: 'bypass'", "      networks: []\n      policy: 'bypass'")
+        model = self.read(text)
+        self.assertEqual(model.problems, ())
+        self.assertEqual(model.scoped_rules, ())
+        self.assertIs(model.bypass("grafana.example.com").placement, autheliamodel.Bypass.BYPASS)
+
+    def test_unreadable_scope_above_a_bypass_rule_can_shadow_it(self):
+        """A rule whose scope cannot be read MAY match, so a bypass below it is not certain.
+
+        This is the ordering half of the same decision: if the unreadable rule were stepped
+        over (as a `networks:` rule with a READABLE slice is), the bypass below it would
+        read as an exemption — a placement the model cannot support.
+        """
+        text = self.edit(
+            "  rules:\n",
+            "  rules:\n"
+            "    - domain: 'grafana.example.com'\n"
+            "      networks: {lan: true}\n"
+            "      policy: 'one_factor'\n",
+        )
+        verdict = self.read(text).bypass("grafana.example.com")
+        self.assertIs(verdict.placement, autheliamodel.Bypass.UNKNOWABLE)
+        self.assertEqual(verdict.rule, 2)  # the bypass rule the junk-scoped rule may shadow
+        self.assertEqual(verdict.shadowed, 1)
+        self.assertEqual(verdict.met, ({"lan": True},))
+
+
+class NetworkScopeTest(AutheliaModelCase):
+    """`networks:` as a VALUE: one normalization, three states, no `tuple | None`.
+
+    The reader used to answer `tuple | None` (`None` = unreadable), which the model then
+    carried as TWO fields of `_Rule` and branched on at four places — the shape the review
+    called a Data Clump beside a Repeated Switch. One value answers it once, and the third
+    state is what makes "unreadable is never empty" structural: `NetworkScope.unreadable`
+    cannot be built without the value the file wrote, and `networks: []` is not a listed
+    scope with nothing in it — it is no scope at all.
+
+    Public because TWO readers ask it: this model's walk, and check 4c, which weighs the
+    CIDRs and the domain-less-scope shape. When 4c read the key inline, a value in any
+    other shape became the EMPTY list — the reading #414 forbids.
+    """
+
+    def test_an_absent_or_empty_scope_is_no_scope(self):
+        for rule in ({}, {"networks": []}, {"networks": None}):
+            scope = autheliamodel.networks_scope(rule)
+            self.assertIs(scope.kind, autheliamodel.NetworkScope.Kind.UNSPECIFIED, rule)
+            self.assertEqual(scope.cidrs, ())
+            self.assertIsNone(scope.raw)
+
+    def test_a_string_or_a_list_is_the_scope_the_file_wrote(self):
+        for rule in (
+            {"networks": "10.244.0.0/16"},
+            {"networks": ["10.244.0.0/16"]},
+        ):
+            scope = autheliamodel.networks_scope(rule)
+            self.assertIs(scope.kind, autheliamodel.NetworkScope.Kind.LISTED, rule)
+            self.assertEqual(scope.cidrs, ("10.244.0.0/16",))
+
+    def test_a_value_that_is_not_a_string_or_a_list_is_unreadable(self):
+        scope = autheliamodel.networks_scope({"networks": 7})
+        self.assertIs(scope.kind, autheliamodel.NetworkScope.Kind.UNREADABLE)
+        self.assertEqual(scope.raw, 7)
+        self.assertEqual(scope.cidrs, ())
+
+    def test_an_unreadable_scope_cannot_be_built_without_the_value_it_refused(self):
+        """The invariant lives in the TYPE: there is no unreadable scope with no value."""
+        with self.assertRaises(ValueError):
+            autheliamodel.NetworkScope(autheliamodel.NetworkScope.Kind.UNREADABLE)
+        with self.assertRaises(ValueError):
+            autheliamodel.NetworkScope(autheliamodel.NetworkScope.Kind.LISTED, ())
 
 
 class OidcClientTest(AutheliaModelCase):

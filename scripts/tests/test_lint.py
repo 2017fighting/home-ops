@@ -1523,20 +1523,27 @@ class LintCheckTest(FixtureTree):
         (message,) = self.messages()
         self.assertIn("`identity_providers` is not the mapping or list", message)
 
-    def test_a_rule_that_is_not_a_mapping_is_stepped_over_not_crashed_on(self):
+    def test_a_rule_that_is_not_a_mapping_is_reported_once_and_exempts_nothing(self):
         """A rule YAML made a number: no `policy`, no `domain`, nothing to weigh.
 
-        Two checks read that rule list — 4b through the model, 4c inline — and both used
-        to reach a `.get` on the number. A rule that names no hostname cannot match one, so
-        the model steps over it (`_match` answers NO_MATCH) and 4c has no serving question
-        to ask: the verdict here is UNCHANGED, one junk rule exempts nothing.
+        Two checks read that rule list — 4b through the model, 4c inline — and both used to
+        reach a `.get` on the number. A rule that names no hostname cannot match one
+        (`_match` answers NO_MATCH), and it carries no `policy`, so it cannot exempt one
+        either; but "nobody can read this entry" is exactly what the model's `problems`
+        exists to make visible (#414), so the silent step-over is ONE finding here — not a
+        `cannot judge` per hostname, which would invent an abstention out of a rule that
+        decides nothing.
         """
         self.patch(
             "apps/authelia/configmap.yaml",
             "      rules:\n",
             "      rules:\n        - 7\n",
         )
-        self.assertEqual(self.labels(), [])
+        self.assert_only("edge")
+        (message,) = self.messages()
+        self.assertIn("`access_control.rules` #1", message)
+        self.assertIn("is not a mapping", message)
+        self.assertIn("exempts nothing", message)
 
     def test_a_bypass_list_that_cannot_be_enumerated_declines_the_missing_rule_side(self):
         """A wildcard bypass rule makes the SET of bypassed names unknowable.
@@ -1573,6 +1580,196 @@ class LintCheckTest(FixtureTree):
         self.assertEqual([m for m in messages if "has no bypass rule" in m], [], messages)
         self.assertEqual([m for m in messages if m.startswith("spine.example.com is")], [], messages)
 
+    # -- 4c: the forward-auth source truth (the ClientTrafficPolicy) -------
+    #
+    # The other reader of a shape a file can contain: `configuration.yml`'s half was
+    # guarded in #412's review, and this one — the edge's client-IP trust — is a CHAIN
+    # (`spec` → `clientIPDetection` → `xForwardedFor` → `trustedCIDRs`), so every level of
+    # it is a shape a YAML file can put something else in. Each case asserts ONE finding
+    # that names the file and the field, because the alternative on this check was a
+    # traceback out of the pre-push gate (and, one level down, a string iterated into a
+    # dozen one-character networks).
+
+    def write_client_traffic_policy(self, spec: str) -> None:
+        """The edge's ClientTrafficPolicy with `spec` written out by the case below.
+
+        Each case states the WHOLE spec, so the one shape it breaks is the only thing
+        wrong: a case that left `targetRefs` out would fail on that finding instead.
+        """
+        self.write(
+            "infrastructure/edge/clienttrafficpolicy.yaml",
+            "apiVersion: gateway.envoyproxy.io/v1alpha1\n"
+            "kind: ClientTrafficPolicy\n"
+            "metadata:\n"
+            "  name: edge\n"
+            "  namespace: networking\n" + spec,
+        )
+
+    def test_a_client_traffic_policy_spec_that_is_not_a_mapping(self):
+        """`spec: 7`: the trust boundary cannot be read at all, and the finding says so."""
+        self.write_client_traffic_policy("spec: 7\n")
+        self.assert_only("edge")
+        (message,) = self.messages()
+        self.assertTrue(message.startswith("infrastructure/edge/clienttrafficpolicy.yaml: "), message)
+        self.assertIn("`spec` is int", message)
+
+    def test_client_traffic_policy_target_refs_that_is_not_a_list(self):
+        """`targetRefs: 7` was a `TypeError` (`for t in 7`) out of the gate.
+
+        The shape finding replaces the "must name Gateway `edge`" one rather than arriving
+        beside it: one cause is one finding, and "the list is a number" is a different
+        fact from "the list names no edge Gateway".
+        """
+        self.write_client_traffic_policy(
+            "spec:\n  targetRefs: 7\n  clientIPDetection:\n    xForwardedFor:\n"
+            "      trustedCIDRs: ['10.244.0.0/16']\n"
+        )
+        self.assert_only("edge")
+        self.assertIn("`spec.targetRefs` is int", self.messages()[0])
+        self.assertNotIn("must name Gateway", self.messages()[0])
+
+    def test_client_ip_detection_that_is_not_a_mapping(self):
+        self.write_client_traffic_policy(
+            "spec:\n  targetRefs:\n    - kind: Gateway\n      name: edge\n  clientIPDetection: 7\n"
+        )
+        self.assert_only("edge")
+        self.assertIn("`spec.clientIPDetection` is int", self.messages()[0])
+
+    def test_trusted_cidrs_that_is_not_a_list_is_unreadable_not_empty(self):
+        """`trustedCIDRs: 7` is not an empty CIDR list — the two mean opposite things.
+
+        Iterating it raised; iterating a STRING would have been worse than a traceback,
+        because `10.244.0.0/16` yields a dozen one-character "networks", each an `[edge]`
+        finding about nothing. So the deepest level of the chain is guarded like the rest:
+        a shape this check cannot read is named, and it is never the empty answer.
+        """
+        self.write_client_traffic_policy(
+            "spec:\n  targetRefs:\n    - kind: Gateway\n      name: edge\n"
+            "  clientIPDetection:\n    xForwardedFor:\n      trustedCIDRs: 7\n"
+        )
+        self.assert_only("edge")
+        (message,) = self.messages()
+        self.assertIn("`spec.clientIPDetection.xForwardedFor.trustedCIDRs` is int", message)
+        self.assertNotIn("is empty or absent", message)
+
+    def test_client_ip_detection_that_is_absent_still_says_the_cidr_list_is_empty(self):
+        """The negative half: an ABSENT chain is not a shape, and keeps its old wording."""
+        self.write_client_traffic_policy("spec:\n  targetRefs:\n    - kind: Gateway\n      name: edge\n")
+        self.assert_only("edge")
+        self.assertIn("trustedCIDRs is empty or absent", self.messages()[0])
+
+    def test_metadata_that_is_not_a_mapping_is_named_not_a_traceback(self):
+        """`metadata: 7` was the last read of its class (#414).
+
+        `first_doc` guarantees the TOP document is a mapping and nothing below it, so
+        `(ctp.get("metadata") or {}).get("namespace")` raised `AttributeError` out of the
+        pre-push gate. An ABSENT `metadata` still reads as "no namespace" (the old
+        sentence, unchanged, because absent is a fact about the file and not a shape); a
+        `metadata` in another shape is named here instead of guessed at.
+        """
+        self.write(
+            "infrastructure/edge/clienttrafficpolicy.yaml",
+            "apiVersion: gateway.envoyproxy.io/v1alpha1\n"
+            "kind: ClientTrafficPolicy\n"
+            "metadata: 7\n"
+            "spec:\n"
+            "  targetRefs:\n"
+            "    - kind: Gateway\n"
+            "      name: edge\n"
+            "  clientIPDetection:\n"
+            "    xForwardedFor:\n"
+            "      trustedCIDRs: ['10.244.0.0/16']\n",
+        )
+        self.assert_only("edge")
+        (message,) = self.messages()
+        self.assertTrue(message.startswith("infrastructure/edge/clienttrafficpolicy.yaml: "), message)
+        self.assertIn("`metadata` is int", message)
+        # One cause, one finding: the namespace assertion it replaces is not the same fact.
+        self.assertNotIn("must declare a ClientTrafficPolicy", message)
+
+    def test_a_networks_scope_that_cannot_be_read_cannot_judge(self):
+        """`networks: 7` on the bypass rule: unreadable scope, not absent scope (#414).
+
+        Read as "no scope", the rule exempted every client from the gate at the names it
+        writes — a LAN carve-out silently promoted to a global bypass exemption. The model
+        refuses the scope instead, so each hostname it names is one "cannot judge", and
+        4c names the scope itself as the shape it is: the rule is the same file field, but
+        the CIDRs it scopes to and whether it names an object at all are 4c's question.
+        """
+        self.patch(
+            "apps/authelia/configmap.yaml",
+            "          policy: 'bypass'",
+            "          networks: 7\n          policy: 'bypass'",
+        )
+        # Three hostnames the rule names, one "cannot judge" each, plus 4c's own finding.
+        self.assertEqual(self.labels(), ["edge"] * 4)
+        judged = [message for message in self.messages() if message.startswith("cannot judge ")]
+        self.assertEqual(len(judged), 3, judged)
+        for message in judged:
+            self.assertIn("scopes its policy with `networks:` 7", message)
+            self.assertIn("slice of clients nobody can name", message)
+
+    def test_a_rule_with_two_causes_is_two_findings_not_one_garbled_sentence(self):
+        """A `domain_regex` AND `networks: 7` on one rule: two facts, two sentences.
+
+        The wording sniffed the model's token tuple (`NETWORKS_UNREADABLE in verdict.met`)
+        and quoted everything else in it as the scope, so the finding read "scopes its
+        policy with `networks:` 'domain_regex', 7, which is not…" — a predicate named as a
+        scope, and the scope itself unread. It switches on the REASON now, once per cause.
+        """
+        self.patch(
+            "apps/authelia/configmap.yaml",
+            "          policy: 'bypass'",
+            "          domain_regex: '^grafana\\..*$'\n          networks: 7\n          policy: 'bypass'",
+        )
+        judged = [message for message in self.messages() if message.startswith("cannot judge ")]
+        # Three hostnames the rule names, and two causes for each of them.
+        self.assertEqual(len(judged), 6, judged)
+        scopes = [message for message in judged if "`networks:` 7" in message]
+        predicates = [message for message in judged if "'domain_regex'" in message]
+        self.assertEqual(len(scopes), 3, judged)
+        self.assertEqual(len(predicates), 3, judged)
+        for message in self.messages():
+            self.assertNotIn("`networks:` 'domain_regex'", message)
+
+    def test_a_networks_value_4c_cannot_read_is_not_the_empty_list(self):
+        """4c read `networks:` inline, and any other shape became `[]` — a silence.
+
+        That is the reading #414 forbids ("no scope" for a slice nobody can name), and it
+        meant the two checks reading ONE rule list disagreed about what the rule scopes
+        to. 4c asks the model's own normalization now, so an unreadable scope is its
+        finding here too — and this rule names no literal domain, so 4b has no hostname to
+        abstain about: the old code said nothing at all about it.
+        """
+        self.patch(
+            "apps/authelia/configmap.yaml",
+            "          policy: 'one_factor'",
+            "          networks: 7\n          policy: 'one_factor'",
+        )
+        self.assert_only("edge")
+        (message,) = self.messages()
+        self.assertIn("rule #2", message)
+        self.assertIn("`networks:` is int", message)
+        self.assertNotIn("names no literal `domain`", message)
+
+    def test_a_readable_networks_scope_is_still_weighed_cidr_by_cidr(self):
+        """The control: a scope the model CAN read keeps both of 4c's old sentences.
+
+        The normalization moved, so the readable path is pinned to read exactly as it did —
+        the CIDR list quoted as the file wrote it, the domain-less scope rejected, and the
+        unknown network named, instead of the empty answer the unreadable shape used to get.
+        """
+        self.patch(
+            "apps/authelia/configmap.yaml",
+            "          policy: 'one_factor'",
+            "          networks: ['10.42.0.0/16']\n          policy: 'one_factor'",
+        )
+        self.assertEqual(self.labels(), ["edge", "edge"])
+        scoped, unknown = self.messages()
+        self.assertIn("scopes a policy to ['10.42.0.0/16']", scoped)
+        self.assertIn("names no literal `domain`", scoped)
+        self.assertIn("10.42.0.0/16, which is not a network this cluster has", unknown)
+
     # -- gate_policy: the SecurityPolicy is the gate itself -----------------
 
     def test_security_policy_must_be_fail_closed(self):
@@ -1582,6 +1779,123 @@ class LintCheckTest(FixtureTree):
             "    failOpen: true",
         )
         self.assert_only("gate")
+
+    # The shapes a file can contain, check 4b's sibling of 4c's chain (#414).
+    #
+    # `first_doc` guarantees the TOP document is a mapping and nothing below it, so every
+    # read of this file was an UNGUARDED chain — `metadata.namespace`, `spec` → `extAuth` →
+    # `http` → `backendRefs`, and the two header lists — and a YAML file can fill any level
+    # of one with anything. Each case breaks ONE field and expects ONE `[gate]` finding that
+    # names the file, the field and what it met, because the alternative was a traceback out
+    # of the pre-push gate. `self.messages()` runs every check, so a read that still raised
+    # would surface here AS that traceback; the assertions that depend on the unreadable
+    # value are declined rather than answered from an empty default (one cause, one finding).
+
+    def test_security_policy_metadata_that_is_not_a_mapping_is_named_not_a_traceback(self):
+        """`metadata: 7`: the namespace is unread, so the identity sentence is declined.
+
+        An ABSENT `metadata` still reads as "no namespace" and keeps its old sentence
+        (absent is a fact about the file); a `metadata` in another shape is named here.
+        """
+        self.patch(
+            "infrastructure/edge/securitypolicy.yaml",
+            "metadata:\n  name: edge\n  namespace: networking",
+            "metadata: 7",
+        )
+        self.assert_only("gate")
+        (message,) = self.messages()
+        self.assertTrue(message.startswith("infrastructure/edge/securitypolicy.yaml: "), message)
+        self.assertIn("`metadata` is int", message)
+        # One cause, one finding: "must declare a SecurityPolicy in `networking`" asserts the
+        # very namespace this shape made unreadable.
+        self.assertNotIn("must declare a SecurityPolicy", message)
+
+    def test_a_security_policy_spec_that_is_not_a_mapping(self):
+        """`spec: 7`: the gate cannot be read at all, and every assertion below it is declined."""
+        self.write(
+            "infrastructure/edge/securitypolicy.yaml",
+            "apiVersion: gateway.envoyproxy.io/v1alpha1\n"
+            "kind: SecurityPolicy\n"
+            "metadata:\n"
+            "  name: edge\n"
+            "  namespace: networking\n"
+            "spec: 7\n",
+        )
+        self.assert_only("gate")
+        (message,) = self.messages()
+        self.assertTrue(message.startswith("infrastructure/edge/securitypolicy.yaml: "), message)
+        self.assertIn("`spec` is int", message)
+        self.assertNotIn("must name Gateway", message)
+
+    def test_security_policy_target_refs_entry_that_is_not_a_mapping(self):
+        """`targetRefs: [7]` was an `AttributeError` (`(7 or {}).get(...)`) out of the gate.
+
+        The entry names no Gateway, and neither does the list — but "the entry is a number"
+        is a different fact from "the list names no edge Gateway", so the shape finding
+        replaces that sentence rather than arriving beside it.
+        """
+        self.patch(
+            "infrastructure/edge/securitypolicy.yaml",
+            "  targetRefs:\n    - kind: Gateway\n      name: edge\n",
+            "  targetRefs: [7]\n",
+        )
+        self.assert_only("gate")
+        (message,) = self.messages()
+        self.assertIn("`targetRefs[0]` is int, not a mapping", message)
+        self.assertNotIn("must name Gateway", message)
+
+    def test_security_policy_ext_auth_that_is_not_a_mapping(self):
+        """`extAuth: 7`: `failOpen`, the path, the backend and both header lists are declined."""
+        self.write(
+            "infrastructure/edge/securitypolicy.yaml",
+            "apiVersion: gateway.envoyproxy.io/v1alpha1\n"
+            "kind: SecurityPolicy\n"
+            "metadata:\n"
+            "  name: edge\n"
+            "  namespace: networking\n"
+            "spec:\n"
+            "  targetRefs:\n"
+            "    - kind: Gateway\n"
+            "      name: edge\n"
+            "  extAuth: 7\n",
+        )
+        self.assert_only("gate")
+        (message,) = self.messages()
+        self.assertIn("`extAuth` is int", message)
+        # Declined, not guessed: no fail-closed, path, backend or header claim is made from
+        # an empty default.
+        self.assertNotIn("failOpen", message)
+
+    def test_security_policy_backend_refs_entry_that_is_not_a_mapping(self):
+        """`backendRefs: [7]`: a number is not a Service, and saying so beats "must reach"."""
+        self.patch(
+            "infrastructure/edge/securitypolicy.yaml",
+            "      backendRefs:\n        - name: authelia\n          port: 9091",
+            "      backendRefs: [7]",
+        )
+        self.assert_only("gate")
+        (message,) = self.messages()
+        self.assertIn("`extAuth.http.backendRefs[0]` is int, not a mapping", message)
+        self.assertNotIn("must reach authelia:9091", message)
+
+    def test_a_header_entry_that_is_not_a_string_is_named_not_stringified(self):
+        """`headersToExtAuth: ["cookie", 7]`: 7 is not a header name Envoy can forward.
+
+        It used to be stringified into the required set, so the gate silently demanded a
+        header called `7` that no request ever carries, and reported the three headers the
+        list really was missing — a requirement invented out of a shape the file did not
+        write. DECIDED: a non-string entry is a FINDING (named, by index), and the
+        completeness assertion over that list is declined while one entry is unreadable.
+        """
+        self.patch(
+            "infrastructure/edge/securitypolicy.yaml",
+            '    headersToExtAuth: ["cookie", "authorization", "x-forwarded-for", "x-forwarded-proto"]',
+            '    headersToExtAuth: ["cookie", 7]',
+        )
+        self.assert_only("gate")
+        (message,) = self.messages()
+        self.assertIn("`extAuth.headersToExtAuth[1]` is int, not a header name", message)
+        self.assertNotIn("is missing", message)
 
     # -- retired_route_filters: the filter is gone, a leftover is a 500 -----
 
@@ -1791,6 +2105,76 @@ class LintCheckTest(FixtureTree):
     def test_no_declared_storage_class_is_itself_a_finding(self):
         self.delete("infrastructure/storage/storageclass.yaml")
         self.assert_only("storage")
+
+    def test_a_configmap_data_that_is_not_a_mapping_is_a_finding(self):
+        """`data: 7` used to be an `AttributeError` out of the pre-push gate.
+
+        A ConfigMap's `data` is where a Helm `valuesFrom` payload hides a
+        `storageClassName`, so a `data` this check cannot read is a class reference it
+        cannot weigh — the lint's contract says a shape a file can contain is a finding
+        that names the file and the shape, never a traceback and never a silence.
+        """
+        self.write(
+            "apps/spine/configmap.yaml",
+            """\
+            apiVersion: v1
+            kind: ConfigMap
+            metadata:
+              name: spine
+            data: 7
+            """,
+        )
+        self.assert_only("storage")
+        (message,) = self.messages()
+        self.assertTrue(message.startswith("apps/spine/configmap.yaml: "), message)
+        self.assertIn("`data` is int", message)
+        self.assertIn("cannot", message)
+
+    def test_a_configmap_data_that_is_a_list_is_a_finding_too(self):
+        """The shape is what is wrong, not the scalar: any non-mapping is unreadable."""
+        self.write(
+            "apps/spine/configmap.yaml",
+            """\
+            apiVersion: v1
+            kind: ConfigMap
+            metadata:
+              name: spine
+            data:
+              - a
+              - b
+            """,
+        )
+        self.assert_only("storage")
+        self.assertIn("`data` is list", self.messages()[0])
+
+    def test_an_unreadable_data_reaches_the_authelia_guard_at_last(self):
+        """The ticket's own consequence: `_authelia_model`'s `data:` guard was unreachable.
+
+        A crash in check 14 took the whole run down BEFORE the model could answer "no config
+        text at all", so that guard was a sentence nobody could execute through the gate.
+        Two subjects of one broken file are now two findings: the shape (14's, which names
+        it) and the unreadable policy table (4b's).
+        """
+        self.write(
+            "apps/authelia/configmap.yaml",
+            """\
+            apiVersion: v1
+            kind: ConfigMap
+            metadata:
+              name: authelia-config
+              namespace: authelia
+            data: 7
+            """,
+        )
+        self.assertEqual(self.labels(), ["edge", "storage"])
+        messages = self.messages()
+        self.assertTrue(
+            any("`configuration.yml` is empty or absent" in m for m in messages), messages
+        )
+        self.assertTrue(
+            any(m.startswith("apps/authelia/configmap.yaml: `data` is int") for m in messages),
+            messages,
+        )
 
     # -- 16. the frozen record ----------------------------------------------
 
@@ -2765,6 +3149,39 @@ class CloudflareEdgeTest(FixtureTree):
         so, and this is the case that keeps the rule above from accusing it.
         """
         self.assertEqual(self.messages(), [])
+
+    def test_the_surface_a_class_requests_is_the_tables_waf_column(self):
+        """`requested_by` is the row → surface mapping, ONE cell away from the table.
+
+        Every case below compares a set this function built, so until now an edit to it was
+        caught 119 cases later, in a message about a hostname — or, worse, not caught at
+        all if the two edits cancelled out. Written out for all four rows, so the failure
+        lands here and names `requested_by`.
+
+        The column it reads is `waf_skip`, NOT `ext_auth`: `gated` and `sso` both ask for an
+        Access application and differ only in who signs in, so "bypass ⇒ WAF skip" — the
+        plausible-looking edit — is exactly what this pins out. The last two assertions are
+        the same fact from the table's side: the two Cloudflare columns are complements,
+        and the requested surface is the one the row asks FOR (never both, never neither).
+        """
+        want = {
+            "gated": cfmodel.Surface.ACCESS_APPLICATION,
+            "sso": cfmodel.Surface.ACCESS_APPLICATION,
+            "native": cfmodel.Surface.WAF_SKIP,
+            "machine": cfmodel.Surface.WAF_SKIP,
+        }
+        self.assertEqual({row.name: checks.requested_by(row) for row in gateclass.ROWS}, want)
+        for row in gateclass.ROWS:
+            self.assertIs(
+                checks.requested_by(row) is cfmodel.Surface.WAF_SKIP,
+                row.waf_skip,
+                row.name,
+            )
+            self.assertIs(
+                checks.requested_by(row) is cfmodel.Surface.ACCESS_APPLICATION,
+                row.access_app,
+                row.name,
+            )
 
     def test_a_hostname_terraform_gates_that_the_rows_do_not(self):
         """A hand-written name inside `gated_hosts` — the shape this check forbids.

@@ -51,6 +51,21 @@ def _find(check: str, msg: str) -> Finding:
     return Finding(check, msg)
 
 
+def _unreadable_shape(where: str, field: str, value: object, want: str, why: str) -> str:
+    """The sentence for a key whose value is not the shape a check reads.
+
+    A YAML file can put anything where a mapping or a list belongs, so EVERY read of a
+    nested field is a shape the check has to survive. `CannotRun` is for a check that could
+    not look at all; this is the other answer — the check looked, found a shape it refuses
+    to guess at, and says which FILE, which FIELD and what it met instead of `want`. The
+    label stays the caller's, because one shape can be two subjects' business.
+
+    `why` finishes the sentence with what the check therefore cannot judge, which is the
+    part only the caller knows.
+    """
+    return f"{where}: `{field}` is {type(value).__name__}, not {want} — {why}"
+
+
 # The labels a finding may report under, declared ONCE. A label names what is WRONG,
 # not which check noticed: `pivot` emits `[pivot]` and `[deps]`, `app_rules` three
 # (`[edge]`, `[chart]`, `[scheduling]`), and the row schema reports under its own
@@ -1591,6 +1606,14 @@ def authelia_oidc(snap: Snapshot) -> list[Finding]:
 # `scripts/gateclass.py`'s ext-auth column — which is what retires the `NON_APP_BYPASS`
 # set: `authelia`, `grafana`, `punch` and `flux-webhook` each own a route and a row, so
 # their hostnames arrive from their own rows like every other name's does.
+#
+# WHAT #414 ADDED: the three shapes the model used to step over or garble. A `networks:`
+# value it cannot read is UNREADABLE SCOPE with its own reason, so the hosts that rule names
+# arrive as "cannot judge" rather than as a global exemption (the model's decision, stated
+# there); a `rules:` entry that is not a mapping is ONE finding of its own here, not a
+# per-host abstention — a junk rule names no hostname and carries no `policy`, so it can
+# exempt nothing; and a rule that is wrong twice is TWO findings, one per cause, because a
+# single sentence quoting both fields described neither.
 def gate_bypass(snap: Snapshot) -> list[Finding]:
     """The policy table against the table's ext-auth column, for every route hostname."""
     out: list[Finding] = []
@@ -1603,6 +1626,17 @@ def gate_bypass(snap: Snapshot) -> list[Finding]:
         # `authelia_oidc`'s finding, and returning here on it would report the policy table
         # as unreadable when it read fine.
         return [_find("edge", _authelia_message(p)) for p in unreadable]
+
+    # A `rules:` entry the model could not read is THIS check's finding, once per entry
+    # (#414) — not a `cannot judge` per hostname: it names no hostname to abstain about and
+    # it carries no `policy`, so it can exempt nothing. Published because "nobody can read
+    # this entry" is the fact the model's `problems` exists to make visible, and because a
+    # silent step-over of a rule list is how a broken file reads as a short one.
+    out.extend(
+        _find("edge", _authelia_rule_shape(p))
+        for p in model.problems
+        if p.reason is autheliamodel.Reason.RULE_SHAPE_UNMODELLED
+    )
 
     registered = all_rows(snap)
     pivot = {r["name"] for r in pivot_rows(snap)}
@@ -1631,7 +1665,7 @@ def gate_bypass(snap: Snapshot) -> list[Finding]:
         klass = gateclass.row(declared)
         verdict = model.bypass(host)
         if verdict.placement is autheliamodel.Bypass.UNKNOWABLE:
-            out.append(_find("edge", _authelia_cannot_judge(host, verdict)))
+            out.extend(_find("edge", message) for message in _authelia_cannot_judge(host, verdict))
             continue
         if klass is not None and klass.ext_auth is gateclass.ExtAuth.BYPASS:
             if verdict.placement is autheliamodel.Bypass.ABSENT and enumerable:
@@ -1681,11 +1715,48 @@ def _authelia_message(p: autheliamodel.Problem) -> str:
     )
 
 
-def _authelia_reason(verdict: autheliamodel.Verdict) -> str:
-    """Why ONE hostname could not be placed, naming the rule that met the reason."""
+def _authelia_rule_shape(p: autheliamodel.Problem) -> str:
+    """A `rules:` entry the model cannot read — one finding, and it moves no placement.
+
+    Its own sentence rather than a per-host abstention, and the sentence says WHY: a rule
+    that is not a mapping names no `domain`, so it can match no hostname, and it carries no
+    `policy`, so it can exempt none — `policy: bypass` is the only thing that exempts, and a
+    number has no keys at all. Which is also why the reason is not in `WHOLE_MODEL`.
+    """
+    where = p.met[0] if p.met else "an entry"
+    return (
+        f"{AUTHELIA}: `configuration.yml`'s `access_control.rules` {where} is not a mapping — "
+        f"the entry names no `domain` and carries no `policy`, so it can match no hostname "
+        f"and exempts nothing (only `policy: bypass` exempts); it also moves no other "
+        f"name's placement, which is why this is one finding and not a `cannot judge` for "
+        f"every hostname in the table"
+    )
+
+
+def _authelia_reason(verdict: autheliamodel.Verdict, cause: autheliamodel.Cause) -> str:
+    """Why ONE hostname could not be placed — one sentence, for ONE cause.
+
+    Switched on the REASON, never on the tokens it carries (#414). `met` is what the file
+    wrote, so a rule carrying a predicate AND an unreadable `networks:` made a wording that
+    sniffed the token tuple quote `'domain_regex', 7` as the scope: a predicate named as a
+    scope, and the scope itself unread. Each cause is its own sentence now, which is why
+    this takes the cause and not the verdict's tokens.
+    """
     where = f"rule #{verdict.rule}" if verdict.rule is not None else "access_control"
-    quoted = ", ".join(repr(token) for token in verdict.met)
-    if verdict.reason is autheliamodel.Reason.DOMAIN_NOT_LITERAL:
+    quoted = ", ".join(repr(token) for token in cause.met)
+    if cause.reason is autheliamodel.Reason.NETWORKS_UNREADABLE:
+        # The scope, not a predicate: the rule was written to answer for a slice of clients
+        # and the slice is what nobody can read (#414, the decision in the model's
+        # docstring). Its own sentence because the one below lists the predicates Ext Auth
+        # evaluates, and `networks:` is not one of them — it is the field the model DOES
+        # read, met in a shape it refuses.
+        return (
+            f"{where} scopes its policy with `networks:` {quoted}, which is not the string or "
+            f"list of CIDRs this check reads — the rule answers for a slice of clients nobody "
+            f"can name, and reading that as no scope at all would exempt every client "
+            f"instead of the ones the rule meant"
+        )
+    if cause.reason is autheliamodel.Reason.DOMAIN_NOT_LITERAL:
         return (
             f"{where} names {quoted}, which is not a literal hostname — the names it exempts "
             f"cannot be resolved, and a wildcard bypass rule exempts names nobody listed"
@@ -1732,19 +1803,26 @@ def _authelia_unenumerable() -> str:
     )
 
 
-def _authelia_cannot_judge(host: str, verdict: autheliamodel.Verdict) -> str:
-    """The finding for a hostname the model refused — never a silence, never a pass."""
+def _authelia_cannot_judge(host: str, verdict: autheliamodel.Verdict) -> list[str]:
+    """The finding(s) for a hostname the model refused — never a silence, never a pass.
+
+    ONE PER CAUSE: a rule can carry a `domain_regex` AND a `networks:` nobody can read, and
+    those are two facts about two fields — the check used to produce a single sentence that
+    quoted them as one ("scopes its policy with `networks:` 'domain_regex', 7"). The rule's
+    own shadowing fact is stated on each of them, because it qualifies the rule, not a field.
+    """
     shadow = (
         f"; it sits below rule #{verdict.shadowed}, which may match the name first "
         f"(access_control is first-match-wins)"
         if verdict.shadowed is not None
         else ""
     )
-    return (
-        f"cannot judge {host}: {_authelia_reason(verdict)}{shadow} — the Gate Class table's "
+    return [
+        f"cannot judge {host}: {_authelia_reason(verdict, cause)}{shadow} — the Gate Class table's "
         f"ext-auth column says this name's placement is decided by {AUTHELIA}, and a "
         f"placement nobody can read is not a placement the rows may assume"
-    )
+        for cause in verdict.causes
+    ]
 
 
 def _authelia_missing(
@@ -1839,9 +1917,18 @@ def retired_route_filters(snap: Snapshot) -> list[Finding]:
 # The ADR-0020 decision moved from a Traefik argument into a SecurityPolicy, so the
 # assertions follow the object. It is its own check because it judges a FILE, not a
 # row — the one subject of the five that reads no row.
+#
+# THE SHAPES ARE JUDGED, NEVER CRASHED ON — the class #414 closed for check 4c, this
+# check's turn. `first_doc` guarantees the TOP document is a mapping and nothing below it,
+# so every read here was an unguarded chain (`metadata.namespace`, `spec` → `extAuth` →
+# `http` → `backendRefs`, and the two header lists) and a YAML file can put anything at any
+# level of one. Each level is read ONCE: an ABSENT level folds to what the level below
+# expects (`spec` → `{}`, `targetRefs` → `[]`), and a level that is THERE in another shape
+# is ONE `_unreadable_shape` finding naming the file, the field and what it met, with the
+# assertions that depend on it DECLINED rather than answered from an empty default. One
+# cause, one finding: the shape sentence replaces the sentence it made unanswerable.
 def gate_policy(snap: Snapshot) -> list[Finding]:
     """The gate itself: Gateway-scoped, fail-closed, and the headers it needs."""
-    out: list[Finding] = []
     # This replaced a string match: the Traefik gate WAS one `--entryPoints.websecure
     # .http.middlewares=…@kubernetescrd` argument, so the check had to scrape a Helm
     # values blob to prove the edge was gated. The object is now the assertion, and the
@@ -1851,50 +1938,210 @@ def gate_policy(snap: Snapshot) -> list[Finding]:
     # absent is a default nobody reads.
     sp_file = f"{EDGE}/securitypolicy.yaml"
     if not snap.exists(sp_file):
-        out.append(_find("gate", f"{sp_file} is missing — nothing gates the edge"))
+        return [_find("gate", f"{sp_file} is missing — nothing gates the edge")]
+    out: list[Finding] = []
+    sp = snap.first_doc(snap.abs(sp_file))
+    out.extend(_gate_policy_identity(sp_file, sp))
+    spec = sp.get("spec")
+    if spec is not None and not isinstance(spec, dict):
+        out.append(
+            _find(
+                "gate",
+                _unreadable_shape(
+                    sp_file,
+                    "spec",
+                    spec,
+                    "a mapping",
+                    "the targetRefs, the extAuth block and the header lists that decide the gate "
+                    "cannot be read here, so not one of them is weighed",
+                ),
+            )
+        )
+        return out
+    spec = spec or {}
+    out.extend(_gate_policy_targets(sp_file, spec))
+    out.extend(_gate_policy_ext_auth(sp_file, spec))
+    return out
+
+
+def _gate_policy_identity(sp_file: str, sp: dict) -> list[Finding]:
+    """`kind` and `metadata.namespace` — what makes this file the gate 4b asserts.
+
+    `metadata: 7` was an `AttributeError` out of the pre-push gate. An ABSENT `metadata`
+    still reads as "no namespace" and keeps the old sentence (absent is a fact about the
+    file); a `metadata` in another shape is named once, and the identity sentence it would
+    have answered is declined instead of guessed — that ONE sentence carries the namespace
+    this shape made unreadable.
+    """
+    metadata = sp.get("metadata")
+    if metadata is not None and not isinstance(metadata, dict):
+        return [
+            _find(
+                "gate",
+                _unreadable_shape(
+                    sp_file,
+                    "metadata",
+                    metadata,
+                    "a mapping",
+                    "the namespace this policy lives in cannot be read, so whether it is the "
+                    "SecurityPolicy in `networking` that gates the edge is not weighed here",
+                ),
+            )
+        ]
+    if sp.get("kind") != "SecurityPolicy" or (metadata or {}).get("namespace") != "networking":
+        return [_find("gate", f"{sp_file} must declare a SecurityPolicy in `networking`")]
+    return []
+
+
+def _gate_policy_targets(sp_file: str, spec: dict) -> list[Finding]:
+    """`targetRefs` — the Gateway the gate attaches to; a route-scoped gate is a regression.
+
+    `targetRefs: 7` iterated a number and `[7]` called `.get` on one: `(t or {}).get("kind")`
+    survived only while every entry was a mapping or falsy. A non-mapping entry names no
+    Gateway, and that is a different fact from "the list names no edge Gateway" — so the
+    entry is named by index and the second sentence is declined, one cause per finding.
+    """
+    targets = spec.get("targetRefs")
+    if targets is not None and not isinstance(targets, list):
+        return [
+            _find(
+                "gate",
+                _unreadable_shape(
+                    sp_file,
+                    "targetRefs",
+                    targets,
+                    "a list",
+                    "which Gateway this policy attaches to cannot be read, so whether the edge "
+                    "is the object it gates is not weighed here",
+                ),
+            )
+        ]
+    unreadable = [
+        _find(
+            "gate",
+            _unreadable_shape(
+                sp_file,
+                f"targetRefs[{i}]",
+                target,
+                "a mapping",
+                "a targetRef that is not a mapping names no Gateway, so whether this policy "
+                "attaches to the edge is not weighed here",
+            ),
+        )
+        for i, target in enumerate(targets or [])
+        if not isinstance(target, dict)
+    ]
+    if unreadable:
+        return unreadable
+    if not any(t.get("kind") == "Gateway" and t.get("name") == "edge" for t in (targets or [])):
+        return [
+            _find(
+                "gate",
+                f"{sp_file}: targetRefs must name Gateway `edge` — a route-scoped gate "
+                f"makes every app opt IN again, which is the regression ADR-0020 removed "
+                f"(5 hand-mounted routes of 28)",
+            )
+        ]
+    return []
+
+
+def _gate_policy_ext_auth(sp_file: str, spec: dict) -> list[Finding]:
+    """The `extAuth` block: fail-closed, the ext-authz endpoint, its backend and its headers.
+
+    Three mappings and three lists deep, each a shape a YAML file can put anything in:
+    `extAuth: 7` raised on the first `.get`, `http: 7` and `backendRefs: 7` on the next ones,
+    and a header list written as a STRING iterated into one header per letter. Each level is
+    guarded where it is read, and the assertions below an unreadable level are declined.
+    """
+    ext = spec.get("extAuth")
+    if ext is not None and not isinstance(ext, dict):
+        return [
+            _find(
+                "gate",
+                _unreadable_shape(
+                    sp_file,
+                    "extAuth",
+                    ext,
+                    "a mapping",
+                    "whether the gate fails closed, the endpoint it calls and the headers it "
+                    "forwards cannot be read here, so none of them is weighed",
+                ),
+            )
+        ]
+    ext = ext or {}
+    out: list[Finding] = []
+    if ext.get("failOpen") is not False:
+        out.append(
+            _find(
+                "gate",
+                f"{sp_file}: extAuth.failOpen must be present and false — `false` is Envoy "
+                f"Gateway's default AND the switch that keeps a broken Authelia from "
+                f"becoming an OPEN edge; an absent key is a decision nobody can read",
+            )
+        )
+    http = ext.get("http")
+    if http is not None and not isinstance(http, dict):
+        out.append(
+            _find(
+                "gate",
+                _unreadable_shape(
+                    sp_file,
+                    "extAuth.http",
+                    http,
+                    "a mapping",
+                    "the ext-authz path, the Service it reaches and the headers it forwards "
+                    "cannot be read here, so none of them is weighed",
+                ),
+            )
+        )
+        return out
+    http = http or {}
+    if http.get("path") != "/api/authz/ext-authz/":
+        out.append(
+            _find(
+                "gate",
+                f"{sp_file}: extAuth.http.path is {http.get('path')!r} — the ext_authz "
+                f"endpoint is /api/authz/ext-authz/ (the forward-auth endpoint answers a "
+                f"different request shape)",
+            )
+        )
+    backends = http.get("backendRefs")
+    if backends is not None and not isinstance(backends, list):
+        out.append(
+            _find(
+                "gate",
+                _unreadable_shape(
+                    sp_file,
+                    "extAuth.http.backendRefs",
+                    backends,
+                    "a list",
+                    "the Service the gate calls for every decision cannot be read, so whether "
+                    "it reaches authelia:9091 is not weighed here",
+                ),
+            )
+        )
     else:
-        sp = snap.first_doc(snap.abs(sp_file))
-        sp_spec = sp.get("spec") or {}
-        if sp.get("kind") != "SecurityPolicy" or ((sp.get("metadata") or {}).get("namespace") != "networking"):
-            out.append(_find("gate", f"{sp_file} must declare a SecurityPolicy in `networking`"))
-        if not any(
-            (t or {}).get("kind") == "Gateway" and (t or {}).get("name") == "edge"
-            for t in (sp_spec.get("targetRefs") or [])
-        ):
-            out.append(
-                _find(
-                    "gate",
-                    f"{sp_file}: targetRefs must name Gateway `edge` — a route-scoped gate "
-                    f"makes every app opt IN again, which is the regression ADR-0020 removed "
-                    f"(5 hand-mounted routes of 28)",
-                )
+        unreadable = [
+            _find(
+                "gate",
+                _unreadable_shape(
+                    sp_file,
+                    f"extAuth.http.backendRefs[{i}]",
+                    backend,
+                    "a mapping",
+                    "a backendRef that is not a mapping names no Service, so whether the gate "
+                    "reaches authelia:9091 is not weighed here",
+                ),
             )
-        ext = sp_spec.get("extAuth") or {}
-        if ext.get("failOpen") is not False:
-            out.append(
-                _find(
-                    "gate",
-                    f"{sp_file}: extAuth.failOpen must be present and false — `false` is Envoy "
-                    f"Gateway's default AND the switch that keeps a broken Authelia from "
-                    f"becoming an OPEN edge; an absent key is a decision nobody can read",
-                )
-            )
-        http = ext.get("http") or {}
-        if http.get("path") != "/api/authz/ext-authz/":
-            out.append(
-                _find(
-                    "gate",
-                    f"{sp_file}: extAuth.http.path is {http.get('path')!r} — the ext_authz "
-                    f"endpoint is /api/authz/ext-authz/ (the forward-auth endpoint answers a "
-                    f"different request shape)",
-                )
-            )
-        if not any(
-            isinstance(b, dict) and b.get("name") == "authelia" and str(b.get("port")) == "9091"
-            for b in (http.get("backendRefs") or [])
-        ):
+            for i, backend in enumerate(backends or [])
+            if not isinstance(backend, dict)
+        ]
+        if unreadable:
+            out.extend(unreadable)
+        elif not any(b.get("name") == "authelia" and str(b.get("port")) == "9091" for b in (backends or [])):
             out.append(_find("gate", f"{sp_file}: extAuth.http.backendRefs must reach authelia:9091"))
-        to_auth = {str(h).lower() for h in (ext.get("headersToExtAuth") or [])}
+    to_auth = _header_names(sp_file, "extAuth.headersToExtAuth", ext.get("headersToExtAuth"), out)
+    if to_auth is not None:
         for need in ("cookie", "authorization", "x-forwarded-for", "x-forwarded-proto"):
             if need not in to_auth:
                 out.append(
@@ -1907,11 +2154,60 @@ def gate_policy(snap: Snapshot) -> list[Finding]:
                         f"Neither errors.",
                     )
                 )
-        to_backend = {str(h).lower() for h in (http.get("headersToBackend") or [])}
+    to_backend = _header_names(sp_file, "extAuth.http.headersToBackend", http.get("headersToBackend"), out)
+    if to_backend is not None:
         for need in ("remote-user", "remote-groups", "remote-email", "remote-name"):
             if need not in to_backend:
                 out.append(_find("gate", f"{sp_file}: extAuth.http.headersToBackend is missing {need!r}"))
     return out
+
+
+def _header_names(sp_file: str, field: str, value: object, out: list[Finding]) -> set[str] | None:
+    """The lowered header names in one Ext Auth list, or `None` when nobody can read them.
+
+    `out` collects the shape findings, and the `None` return is what DECLINES the completeness
+    assertion over a list this check cannot read. DECIDED: an entry that is not a string is a
+    FINDING, not silently stringified — `str(7)` used to enter the required set, inventing a
+    header called `7` that no request can carry while the headers the list really lacked went
+    unreported. A list that is ITSELF another shape is named once for the same reason: `7`
+    raised on the iteration and a STRING yields one header per letter.
+    """
+    if value is not None and not isinstance(value, list):
+        out.append(
+            _find(
+                "gate",
+                _unreadable_shape(
+                    sp_file,
+                    field,
+                    value,
+                    "a list of header names",
+                    "the headers Envoy Gateway forwards cannot be read here, so which of them "
+                    "this list omits is not weighed",
+                ),
+            )
+        )
+        return None
+    names: set[str] = set()
+    unreadable = False
+    for i, entry in enumerate(value or []):
+        if not isinstance(entry, str):
+            out.append(
+                _find(
+                    "gate",
+                    _unreadable_shape(
+                        sp_file,
+                        f"{field}[{i}]",
+                        entry,
+                        "a header name",
+                        "a header is named by a string, so the requirements this list carries "
+                        "cannot be judged while one of its entries is not one",
+                    ),
+                )
+            )
+            unreadable = True
+            continue
+        names.add(entry.lower())
+    return None if unreadable else names
 
 
 # ------------------------------------ 4c. forward-auth source truth (#153)
@@ -1929,7 +2225,12 @@ def gate_policy(snap: Snapshot) -> list[Finding]:
 #      cluster actually has — `10.42.0.0/16` matched nothing and said nothing;
 #   c) the boundary itself stays stated and non-wildcard — an empty trustedCIDRs
 #      collapses every client to the connector pod, and `insecure` lets any peer
-#      forge its own source address.
+#      forge its own source address. (c) is `_client_ip_trust` below: its reads are
+#      a CHAIN, and every level of it is a shape a YAML file can put anything in.
+# ONE `networks:` normalization, and it is the model's (`autheliamodel.networks_scope`):
+# this check reads the same rule list 4b does, so the two may not disagree about what one
+# rule scopes to — reading the key inline made every other shape the EMPTY list, and an
+# empty scope is the one reading #414 forbids.
 # KNOWN_NETWORKS is the ONE place a network may be named, for BOTH questions a CIDR
 # answers (which peer the edge trusts, which network an Authelia rule may scope to).
 # It is measured, never derived: the terraform root once declared `pod_cidr`
@@ -2000,6 +2301,7 @@ def ext_auth_source(snap: Snapshot) -> list[Finding]:
         if not isinstance(rule, dict):
             continue  # a shape 4b reports; there is no `policy` or `domain` to weigh here
         policy = rule.get("policy")
+        where = f"authelia access_control rule #{idx} ({policy})"
         dom = rule.get("domain")
         if dom is None:
             domains: list[object] = []
@@ -2007,29 +2309,52 @@ def ext_auth_source(snap: Snapshot) -> list[Finding]:
             domains = [d for d in dom if d is not None]
         else:
             domains = [dom]
-        nets = [str(n) for n in (rule.get("networks") if isinstance(rule.get("networks"), list) else [])]
+        # The model's normalization, not a second reading of the key (#414): `networks: 7`
+        # is UNREADABLE scope, and reading it as `[]` here said "no scope" — the one
+        # reading the model refuses, about a rule both checks read.
+        scope = autheliamodel.networks_scope(rule)
         for host in domains:
             if str(host) not in servable_names:
                 out.append(
                     _find(
                         "edge",
-                        f"authelia access_control rule #{idx} ({policy}) names {host}, which no "
+                        f"{where} names {host}, which no "
                         f"HTTPRoute serves — it guards no real object today, and the day a "
                         f"route with that name appears it exempts it without a word",
                     )
                 )
-        if nets and not domains:
+        if scope.kind is autheliamodel.NetworkScope.Kind.UNREADABLE:
+            # One finding, and the two assertions below it are DECLINED rather than
+            # answered from a guess: there is no CIDR list to weigh against the networks
+            # this cluster has, and "scopes a policy but names no object" is a claim about
+            # a scope nobody read.
             out.append(
                 _find(
                     "edge",
-                    f"authelia access_control rule #{idx} ({policy}) scopes a policy to {nets} but "
+                    _unreadable_shape(
+                        where,
+                        "networks:",
+                        scope.raw,
+                        "a string or a list of CIDRs",
+                        "the network this rule scopes its policy to cannot be weighed against the "
+                        "networks this cluster has, and an unreadable scope is not the empty one "
+                        "(which is every client)",
+                    ),
+                )
+            )
+            continue
+        if scope.cidrs and not domains:
+            out.append(
+                _find(
+                    "edge",
+                    f"{where} scopes a policy to {list(scope.cidrs)} but "
                     f"names no literal `domain` — a `domain_regex` is not accepted for network "
                     f"scoping: the rule must name the object it guards, and 'whatever matches the "
                     f"regex' is the operator fallback's job (which takes no networks)",
                 )
             )
-        for net in nets:
-            require_known_network(out, net, f"authelia access_control rule #{idx} ({policy})")
+        for net in scope.cidrs:
+            require_known_network(out, net, where)
 
     # The boundary those rules are only as good as: the edge's client-IP trust
     # (ADR-0030 D4). Authelia never validates the address it reads, so this policy is
@@ -2043,38 +2368,170 @@ def ext_auth_source(snap: Snapshot) -> list[Finding]:
         out.append(_find("edge", f"{ctp_file} is missing — the edge states no client-IP trust at all"))
     else:
         ctp = snap.first_doc(snap.abs(ctp_file))
-        ctp_spec = ctp.get("spec") or {}
-        if ctp.get("kind") != "ClientTrafficPolicy" or ((ctp.get("metadata") or {}).get("namespace") != "networking"):
-            out.append(_find("edge", f"{ctp_file} must declare a ClientTrafficPolicy in `networking`"))
-        if not any(
-            (t or {}).get("kind") == "Gateway" and (t or {}).get("name") == "edge"
-            for t in (ctp_spec.get("targetRefs") or [])
-        ):
-            out.append(_find("edge", f"{ctp_file}: targetRefs must name Gateway `edge`"))
-        xff = (ctp_spec.get("clientIPDetection") or {}).get("xForwardedFor") or {}
-        if "numTrustedHops" in xff:
-            out.append(
-                _find(
-                    "edge",
-                    f"{ctp_file}: numTrustedHops is set AND trustedCIDRs is the right shape here — "
-                    f"a hop count assumes one fixed proxy depth, while the tunnel path has one "
-                    f"proxy in front of the edge and the LAN path has none. They are mutually "
-                    f"exclusive fields",
-                )
+        out.extend(_client_traffic_policy_identity(ctp_file, ctp))
+        out.extend(_client_ip_trust(ctp_file, ctp))
+    return out
+
+
+def _client_traffic_policy_identity(ctp_file: str, ctp: dict) -> list[Finding]:
+    """`kind` and `metadata.namespace` — what makes this file the policy 4c weighs.
+
+    `metadata: 7` was the last read of this class (#414): `first_doc` guarantees the TOP
+    document is a mapping and nothing below it, so `(ctp.get("metadata") or {}).get(
+    "namespace")` raised `AttributeError` out of the pre-push gate. An ABSENT `metadata`
+    still reads as "no namespace" and keeps the old sentence — absent is a fact about the
+    file — while a `metadata` that is there in another shape is named, once, and the
+    namespace assertion it would have answered is declined instead of guessed.
+    """
+    metadata = ctp.get("metadata")
+    if metadata is not None and not isinstance(metadata, dict):
+        return [
+            _find(
+                "edge",
+                _unreadable_shape(
+                    ctp_file,
+                    "metadata",
+                    metadata,
+                    "a mapping",
+                    "the namespace this policy lives in cannot be read, so whether it is the "
+                    "ClientTrafficPolicy in `networking` that answers for the edge is not "
+                    "weighed here",
+                ),
             )
-        trusted_ips = [str(n) for n in (xff.get("trustedCIDRs") or [])]
-        if not trusted_ips:
-            out.append(
-                _find(
-                    "edge",
-                    f"{ctp_file}: clientIPDetection.xForwardedFor.trustedCIDRs is empty or absent "
-                    f"— the edge then treats every peer as the client and/or rewrites the chain, "
-                    f"so every request reaches Authelia as the connector's pod address with "
-                    f"nothing red anywhere",
-                )
+        ]
+    if ctp.get("kind") != "ClientTrafficPolicy" or (metadata or {}).get("namespace") != "networking":
+        return [_find("edge", f"{ctp_file} must declare a ClientTrafficPolicy in `networking`")]
+    return []
+
+
+def _client_ip_trust(ctp_file: str, ctp: dict) -> list[Finding]:
+    """The edge's client-IP trust: the boundary every `networks:` rule rests on.
+
+    Its own function because its reads are a CHAIN — `spec` → `clientIPDetection` →
+    `xForwardedFor` → `trustedCIDRs` — and every level of a chain is a shape a YAML file
+    can put something else in. `ctp.get("spec") or {}` then a `.get` on whatever arrived
+    was an `AttributeError` out of the pre-push gate; iterating a `trustedCIDRs` that is a
+    NUMBER was a `TypeError`, and a STRING was worse than either — `10.244.0.0/16` yields a
+    dozen one-character "networks", each a finding about nothing.
+
+    So each level is read once: an ABSENT level is what the level below says happens when
+    nothing is stated (`spec` folds to `{}`, `trustedCIDRs` to `[]`), and a level that is
+    there but not the shape this check reads is ONE finding that names the field and the
+    shape, with the assertions below it declined rather than answered from a guess. An
+    unreadable `trustedCIDRs` is never reported as an empty one: those two mean opposite
+    things about the boundary.
+    """
+    out: list[Finding] = []
+    spec = ctp.get("spec")
+    if spec is not None and not isinstance(spec, dict):
+        return [
+            _find(
+                "edge",
+                _unreadable_shape(
+                    ctp_file,
+                    "spec",
+                    spec,
+                    "a mapping",
+                    "the targetRefs and the client-IP detection this check asserts — the whole "
+                    "X-Forwarded-For boundary — cannot be read here",
+                ),
             )
-        for net in trusted_ips:
-            require_known_network(out, net, f"{ctp_file} clientIPDetection.xForwardedFor.trustedCIDRs")
+        ]
+    spec = spec or {}
+    targets = spec.get("targetRefs")
+    if targets is not None and not isinstance(targets, list):
+        out.append(
+            _find(
+                "edge",
+                _unreadable_shape(
+                    ctp_file,
+                    "spec.targetRefs",
+                    targets,
+                    "a list",
+                    "which Gateway this policy attaches to cannot be read, so whether the edge "
+                    "is the object it gates is not weighed here",
+                ),
+            )
+        )
+    elif not any(
+        isinstance(t, dict) and t.get("kind") == "Gateway" and t.get("name") == "edge"
+        for t in (targets or [])
+    ):
+        out.append(_find("edge", f"{ctp_file}: targetRefs must name Gateway `edge`"))
+    detection = spec.get("clientIPDetection")
+    if detection is not None and not isinstance(detection, dict):
+        out.append(
+            _find(
+                "edge",
+                _unreadable_shape(
+                    ctp_file,
+                    "spec.clientIPDetection",
+                    detection,
+                    "a mapping",
+                    "no hop count or CIDR list is readable inside it, so the trust boundary is "
+                    "not something this check can judge",
+                ),
+            )
+        )
+        return out
+    detection = detection or {}
+    xff = detection.get("xForwardedFor")
+    if xff is not None and not isinstance(xff, dict):
+        out.append(
+            _find(
+                "edge",
+                _unreadable_shape(
+                    ctp_file,
+                    "spec.clientIPDetection.xForwardedFor",
+                    xff,
+                    "a mapping",
+                    "neither `numTrustedHops` nor `trustedCIDRs` is readable here, so the edge's "
+                    "client-IP trust is not something this check can judge",
+                ),
+            )
+        )
+        return out
+    xff = xff or {}
+    if "numTrustedHops" in xff:
+        out.append(
+            _find(
+                "edge",
+                f"{ctp_file}: numTrustedHops is set AND trustedCIDRs is the right shape here — "
+                f"a hop count assumes one fixed proxy depth, while the tunnel path has one "
+                f"proxy in front of the edge and the LAN path has none. They are mutually "
+                f"exclusive fields",
+            )
+        )
+    trusted = xff.get("trustedCIDRs")
+    if trusted is not None and not isinstance(trusted, list):
+        out.append(
+            _find(
+                "edge",
+                _unreadable_shape(
+                    ctp_file,
+                    "spec.clientIPDetection.xForwardedFor.trustedCIDRs",
+                    trusted,
+                    "a list of CIDRs",
+                    "the peers whose X-Forwarded-For the edge believes cannot be read — which is "
+                    "not an empty list, where every request collapses to the connector's pod "
+                    "address",
+                ),
+            )
+        )
+        return out
+    trusted_ips = [str(n) for n in (trusted or [])]
+    if not trusted_ips:
+        out.append(
+            _find(
+                "edge",
+                f"{ctp_file}: clientIPDetection.xForwardedFor.trustedCIDRs is empty or absent "
+                f"— the edge then treats every peer as the client and/or rewrites the chain, "
+                f"so every request reaches Authelia as the connector's pod address with "
+                f"nothing red anywhere",
+            )
+        )
+    for net in trusted_ips:
+        require_known_network(out, net, f"{ctp_file} clientIPDetection.xForwardedFor.trustedCIDRs")
     return out
 
 
@@ -3135,7 +3592,28 @@ def storage_classes(snap: Snapshot) -> list[Finding]:
             # YAML STRING, so a reference inside it is invisible to the key walk above.
             # Re-parse those payloads and check them the same way.
             if doc.get("kind") == "ConfigMap":
-                for key, payload in ((doc.get("data") or {}).items()):
+                data = doc.get("data")
+                if data is not None and not isinstance(data, dict):
+                    # `data: 7` used to be an `AttributeError` out of the pre-push gate, and
+                    # a traceback is not an answer: those VALUES are exactly where a class
+                    # reference hides from the key walk, so a `data` nobody can read is a
+                    # finding that names the file and the shape, not a silence.
+                    out.append(
+                        _find(
+                            "storage",
+                            _unreadable_shape(
+                                rel,
+                                "data",
+                                data,
+                                "a mapping",
+                                "a ConfigMap's values (where a `valuesFrom` payload carries a "
+                                "class reference) cannot be read, so nothing inside this one is "
+                                "weighed here",
+                            ),
+                        )
+                    )
+                    data = None
+                for key, payload in ((data or {}).items()):
                     if not isinstance(payload, str) or not any(
                         k in payload for k in STORAGE_CLASS_KEYS + SNAPSHOT_CLASS_KEYS
                     ):
