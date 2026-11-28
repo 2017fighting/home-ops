@@ -52,9 +52,23 @@ SHIM = SCRIPTS / "bin" / "terraform"
 SOPS_STUB = HERE / "sops-stub.py"
 TERRAFORM_STUB = HERE / "terraform-stub.py"
 
-# A PATH with no terraform on it at all, so "the real binary" is only ever the stub this case
-# chose. The system directories stay because the shim itself uses `cmp` and `dirname`.
-SYSTEM_PATH = "/usr/bin:/bin"
+# The "system" half of the controlled PATH: a directory this fixture BUILDS, holding exactly
+# the programs a shim run reaches through PATH and nothing else.
+#
+#   bash           what runs the shim at all — `#!/usr/bin/env bash` is a PATH lookup too
+#   cmp, dirname   what `scripts/bin/terraform` itself shells out to
+#   python3        what the stubs name in their own `#!/usr/bin/env python3`
+#
+# It used to be the string "/usr/bin:/bin", with a comment asserting no terraform lived there.
+# That is a claim about the HOST, and it is false on any machine with a distro terraform: the
+# fifth answer's search found /usr/bin/terraform, exec'd it, and the case failed with "expected
+# refusal, got 0" — a red gate that said nothing about the shim (#406). Naming the tools makes
+# "no terraform on the system PATH" true by construction, on a laptop and in CI alike.
+#
+# Resolved from THIS process's PATH, which is the ambient one the suite was started with: a
+# machine missing any of them cannot run the shim or its stubs at all, so that is the
+# environment's failure and says so instead of masquerading as one of the five answers.
+SYSTEM_TOOLS = ("bash", "cmp", "dirname", "python3")
 
 
 class ShimContract(unittest.TestCase):
@@ -66,12 +80,27 @@ class ShimContract(unittest.TestCase):
         self.root = pathlib.Path(self.tmp.name)
         self.stubs = self.install_stub(SOPS_STUB, "sops", self.root / "stubs")
         self.install_stub(TERRAFORM_STUB, "terraform", self.stubs)
+        self.system = self.system_path()
         self.sops_log = self.root / "sops.log"
         self.tf_log = self.root / "terraform.log"
         self.repo_a = self.checkout("repo-a")
         self.repo_b = self.checkout("repo-b")
 
     # -- the tree ---------------------------------------------------------
+
+    def system_path(self):
+        """SYSTEM_TOOLS in a directory nothing else fills — never a directory the host owns."""
+        missing = [tool for tool in SYSTEM_TOOLS if shutil.which(tool) is None]
+        if missing:
+            self.fail(
+                f"this machine's PATH has no {', '.join(missing)}: a shim run needs "
+                f"{', '.join(SYSTEM_TOOLS)}, so the shim cannot be tested here"
+            )
+        directory = self.root / "system-bin"
+        directory.mkdir()
+        for tool in SYSTEM_TOOLS:
+            (directory / tool).symlink_to(shutil.which(tool))
+        return directory
 
     def install_stub(self, source, name, directory):
         """Copy a stub onto a directory that will be a PATH entry, and return that directory."""
@@ -105,7 +134,7 @@ class ShimContract(unittest.TestCase):
     def run_shim(self, repo, path=None, sops_values=None, sops_fail=None):
         """Run `<repo>/scripts/bin/terraform version` with a controlled PATH and stubs."""
         env = {k: v for k, v in os.environ.items() if not k.startswith(("STUB_", "AWS_"))}
-        env["PATH"] = path or f"{self.stubs}:{SYSTEM_PATH}"
+        env["PATH"] = path or f"{self.stubs}:{self.system}"
         env["STUB_SOPS_LOG"] = str(self.sops_log)
         env["STUB_TF_LOG"] = str(self.tf_log)
         if sops_values is not None:
@@ -135,6 +164,18 @@ class ShimContract(unittest.TestCase):
         self.assertEqual(result.returncode, 1, f"expected refusal, got {result.returncode}: {result.stderr}")
         self.assertIn(needle, result.stderr)
         self.assertEqual(self.terraform_calls(), [], "terraform must not run when the credential is refused")
+
+    # -- the PATH the cases run on ----------------------------------------
+
+    def test_the_system_path_holds_the_named_tools_and_nothing_else(self):
+        """What makes "no terraform on the system PATH" true rather than assumed (#406).
+
+        The fifth answer is asserted from this directory, so it must contain exactly the
+        programs that case needs — a file appearing beside them (a terraform symlink added to
+        "make it work", a `/usr/bin` prefix creeping back in) silently re-answers the case.
+        """
+        self.assertEqual(sorted(entry.name for entry in self.system.iterdir()), sorted(SYSTEM_TOOLS))
+        self.assertTrue(all(entry.is_symlink() for entry in self.system.iterdir()), "copies drift, links do not")
 
     # -- the five answers -------------------------------------------------
 
@@ -168,7 +209,7 @@ class ShimContract(unittest.TestCase):
         creds_b = self.credential(
             self.repo_b, "TF_BACKEND_ACCESS_KEY_ID: AK-FROM-B\nTF_BACKEND_SECRET_ACCESS_KEY: SK-FROM-B\n"
         )
-        path = f"{self.repo_a / 'scripts' / 'bin'}:{self.stubs}:{SYSTEM_PATH}"
+        path = f"{self.repo_a / 'scripts' / 'bin'}:{self.stubs}:{self.system}"
         result = self.run_shim(self.repo_b, path=path)
         self.assertEqual(result.returncode, 0, result.stderr)
         (call,) = self.terraform_calls()
@@ -179,7 +220,7 @@ class ShimContract(unittest.TestCase):
     def test_no_real_terraform_on_path_refuses(self):
         self.credential(self.repo_b)
         sops_only = self.install_stub(SOPS_STUB, "sops", self.root / "sops-only")
-        result = self.run_shim(self.repo_b, path=f"{sops_only}:{SYSTEM_PATH}")
+        result = self.run_shim(self.repo_b, path=f"{sops_only}:{self.system}")
         self.assert_refused(result, "no real terraform on PATH")
 
     # -- and the thing all five protect -----------------------------------
