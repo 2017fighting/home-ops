@@ -5,9 +5,9 @@
 # NO AUTHENTICATION AT THE EDGE, ON PURPOSE. The caller is `punchd` on the OpenWrt
 # box — a shell script on a timer with no browser and no session — so this row is a
 # Gate Class `machine` (clusters/home/infra-pivot.yaml): Authelia does not gate it
-# (apps/authelia/configmap.yaml lists the name in the bypass table, and
-# scripts/checks.py's NON_APP_BYPASS is the other half of that contract) and there is
-# no Cloudflare Access application. The credential is a bearer token, validated
+# (apps/authelia/configmap.yaml lists the name in the bypass table, and lint check 4b
+# compares that table with this row's `edge:` — an infra row's hostname is judged like
+# any app row's since #412) and there is no Cloudflare Access application. The credential is a bearer token, validated
 # constant-time on EVERY request — including the desired list, which the ADR treats
 # as semi-public (port numbers and LAN targets, not secrets) but which is still not
 # anonymous.

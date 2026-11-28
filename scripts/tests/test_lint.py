@@ -10,10 +10,12 @@ THREE SEAMS, all of them the ones a caller crosses:
   `lintrepo.snapshot()`  the reader — the only module that touches disk or git.
                          Its contract is pinned first: parsed documents, raw text,
                          the tracked set, and the three verdicts a read produces.
-  `checks.ORDER`         the checks — each case copies a small spine into a
-                         temporary directory, overlays the one file its check is
-                         about, and asserts the EXACT list of finding labels: the
-                         check fires, and none of the others fire on the damage.
+  `checks.ORDER`         the checks — one `Check(name, number, fn)` record each
+                         (#410) — and the cases that judge them: each case copies
+                         a small spine into a temporary directory, overlays the one
+                         file its check is about, and asserts the EXACT list of
+                         finding labels: the check fires, and none of the others
+                         fire on the damage.
                          That property is the whole reason the suite exists — a
                          check that also fires on a neighbour's fixture would fail
                          its own case.
@@ -89,9 +91,11 @@ update it in the same commit (the add-app skill says so).
 Usage: uv run --script scripts/tests/test_lint.py   (also in validate.sh)
 """
 
+import ast
 import inspect
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -107,6 +111,7 @@ sys.path.insert(0, str(SCRIPTS))
 
 import cfmodel  # noqa: E402
 import checks  # noqa: E402
+import gateclass  # noqa: E402
 import lint  # noqa: E402
 import lintrepo  # noqa: E402
 
@@ -308,12 +313,6 @@ SPINE: dict[str, str] = {
                 - domain:
                     - 'authelia.example.com'
                     - 'flux-webhook.example.com'
-                    - 'grafana.example.com'
-                    # A NON_APP_BYPASS name with no route in this spine (like grafana
-                    # above): check 4b requires the authelia table and the derived set
-                    # to agree in BOTH directions, and the derived set contains every
-                    # NON_APP_BYPASS member whether or not a route serves it.
-                    - 'punch.example.com'
                     - 'spine.example.com'
                   policy: 'bypass'
                 - domain_regex: '^.*\\.raenzo\\.com$'
@@ -699,6 +698,84 @@ def verdict(root: pathlib.Path) -> list[str]:
     return lint.run(root)[0].splitlines()[1:]
 
 
+def snap_shaped(fn) -> bool:
+    """A check's SHAPE: exactly one parameter, `snap`, and findings back.
+
+    The shape is what tells a check from the readers that also take a snapshot
+    (`rows`, `route_hosts`, `substrate_rows`) and return other things — by the
+    annotation rather than by a list here that would drift. The module qualifier is
+    dropped because a case's own probe writes `list[lintrepo.Finding]` where
+    `scripts/checks.py` writes `list[Finding]`; the element type is what is being read.
+
+    Shape is NOT what says whether a record is owed — publicness is
+    (`unrecorded_checks`, #410).
+    """
+    sig = inspect.signature(fn)
+    returns = str(sig.return_annotation).replace("lintrepo.", "")
+    return list(sig.parameters) == ["snap"] and returns.endswith("list[Finding]")
+
+
+def unrecorded_checks(module=checks) -> list[str]:
+    """The ORDER rule: PUBLIC snap-shaped functions a `Check` record failed to claim.
+
+    Publicness, not shape, is what owes a record (#410): a helper takes a leading
+    underscore (`_find`, `_egress_*`, `_cf_*`), so a check split into pieces — the
+    refactor #411 asks for — adds no records, while a check nobody recorded (the
+    failure mode of a merge that appended a section and forgot the tuple) is named
+    here. Both directions are asserted in `ReportContractTest`.
+
+    Empty means the module agrees with its `ORDER`.
+    """
+    recorded = {check.name for check in module.ORDER}
+    return sorted(
+        name
+        for name, fn in inspect.getmembers(module, inspect.isfunction)
+        if not name.startswith("_") and snap_shaped(fn) and name not in recorded
+    )
+
+
+# `check 4b` / `checks 4b`, as the documents write it. The `\b` before "check" is what
+# keeps `precheck 2>/dev/null` (scripts/wizard-openwrt-log-intake.sh) and `health_check
+# 5s` (infrastructure/dns/configmap-corefile.yaml) out of the citation vocabulary.
+CITATION_RE = re.compile(r"\bchecks? (\d+[a-z]?)\b")
+
+# The suffixes a citation is written in: the markdown that argues, the manifests whose
+# comments explain a field, and the Python/shell/HCL beside them.
+CITATION_SUFFIXES = {".md", ".yaml", ".yml", ".py", ".sh", ".toml", ".tf"}
+
+# Skipped trees: git's own store, the schema cache, and the dependency directories a
+# checkout does not carry.
+CITATION_SKIP = {".git", ".kubeconform-cache", "node_modules", ".venv"}
+
+# A number the documents cite and NO record may claim: 15 retired with its subject in
+# #228 (ADR-0026) and is deliberately not reused — ADR-0028, `.mise/config.toml` and
+# `infrastructure/k8tz/helmrelease.yaml` still cite it as history, so the citation is
+# real and the check is gone, which is exactly the hole this set keeps open.
+RETIRED_NUMBERS = {"15"}
+
+
+def cited_numbers(root: pathlib.Path) -> set[str]:
+    """Every check number the repository's own text cites.
+
+    The INDEPENDENT oracle for `Check.number`: read off the files a human wrote, never
+    from the records being judged. The frozen `docs/superpowers/` record is scanned
+    like any other document — it cites 16, which is a live check, and nothing may edit
+    it to make a case pass (#228).
+    """
+    cited: set[str] = set()
+    for path in root.rglob("*"):
+        if not path.is_file() or path.suffix not in CITATION_SUFFIXES:
+            continue
+        if CITATION_SKIP & set(path.relative_to(root).parts):
+            continue
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        cited.update(CITATION_RE.findall(text))
+    return cited - RETIRED_NUMBERS
+
+
 def find_lines(snap: lintrepo.Snapshot) -> list[str]:
     """The finding lines a SNAPSHOT yields — `lint.run`'s assembly, over any snapshot.
 
@@ -709,7 +786,7 @@ def find_lines(snap: lintrepo.Snapshot) -> list[str]:
     """
     findings = []
     for check in checks.ORDER:
-        findings.extend(check(snap))
+        findings.extend(check.fn(snap))
     findings[:0] = snap.shape_report()
     return [lintrepo.as_line(f) for f in findings]
 
@@ -784,7 +861,7 @@ class FixtureTree(unittest.TestCase):
         snap = self.snapshot()
         out = list(snap.shape_findings)
         for check in checks.ORDER:
-            out.extend(check(snap))
+            out.extend(check.fn(snap))
         return out
 
     def labels(self) -> list[str]:
@@ -1062,41 +1139,116 @@ class ReportContractTest(unittest.TestCase):
         The failure mode a merge of several check-adding tickets has (#331/#332/#333
         each appended a section and an `ORDER` entry): a check listed TWICE reports
         every finding twice, and one that never reached the tuple does not run at all —
-        silently, because nothing else counts them. So both halves are asserted: no
-        name repeats, and the tuple is exactly the module's check functions (each one
-        `snap -> list[Finding]`; the readers that also take a snapshot — `rows`,
-        `route_hosts`, `substrate_rows` — return other shapes and are excluded by the
-        annotation, not by a list here that would drift).
+        silently, because nothing else counts them. So every half is asserted: no name
+        repeats, the tuple is exactly the module's check functions (each one
+        `snap -> list[Finding]`, #410's `Check` records), and each record's `fn` is the
+        function of that name.
         """
-        names = [check.__name__ for check in checks.ORDER]
+        names = [check.name for check in checks.ORDER]
         self.assertEqual(len(names), len(set(names)), f"a check is listed twice: {names}")
-        checks_in_module = {
-            name
-            for name, fn in inspect.getmembers(checks, inspect.isfunction)
-            if list(inspect.signature(fn).parameters) == ["snap"]
-            and str(inspect.signature(fn).return_annotation).endswith("list[Finding]")
-        }
-        self.assertEqual(set(names), checks_in_module)
-        # And each entry is the module attribute of that name — a shadowed local would
-        # otherwise pass the name comparison above.
+        self.assertEqual(unrecorded_checks(), [], "a public check has no record in ORDER")
+        # And each record's `fn` is the module attribute of its name — a shadowed local
+        # or a copied function would otherwise pass the name comparison above.
         for check in checks.ORDER:
-            self.assertIs(check, getattr(checks, check.__name__))
+            self.assertIs(check.fn, getattr(checks, check.name))
+
+    def test_an_underscore_helper_of_the_same_shape_needs_no_record(self):
+        """#411's property, asserted rather than assumed: a helper is not a check.
+
+        A check's identity is its record, so what owes one is PUBLICNESS — a helper
+        takes a leading underscore (`_find`, `_quoted_default_finding`, `_egress_*`,
+        `_cf_*`). Splitting a long check into functions of the same shape therefore
+        must not add checks, and the public twin below is the control that the rule
+        still catches what it exists for: a check merged in without a record.
+        """
+
+        def _probe(snap: lintrepo.Snapshot) -> list[lintrepo.Finding]:
+            return []
+
+        def probe_twin(snap: lintrepo.Snapshot) -> list[lintrepo.Finding]:
+            return []
+
+        for name, fn in (("_probe", _probe), ("probe_twin", probe_twin)):
+            setattr(checks, name, fn)
+            self.addCleanup(checks.__dict__.pop, name, None)
+        self.assertEqual(unrecorded_checks(), ["probe_twin"], "a public check with no record")
+        del checks.probe_twin
+        self.assertEqual(unrecorded_checks(), [], "an underscore helper owes no record")
+
+    def test_every_find_label_is_in_the_declared_vocabulary(self):
+        """`LABELS` is the vocabulary a finding may report under, declared once.
+
+        A label is a fact about a FINDING, not about a check — `pivot` emits `[pivot]`
+        and `[deps]`, `app_rules` three — so the set a report can print is declared as
+        data rather than discovered from the calls that produce it: a typo (`[edg]`)
+        was a label nobody would see until it reached a report. Every literal passed to
+        `_find` must be in the vocabulary.
+
+        Read off the SOURCE, not the module: the point is the literal a check writes
+        down, and a label reached through a variable (`schema.label`, `RETIRED_FIELDS`)
+        is already the row schema's own choice.
+        """
+        source = (SCRIPTS / "checks.py").read_text(encoding="utf-8")
+        literals = {
+            call.args[0].value
+            for call in ast.walk(ast.parse(source))
+            if isinstance(call, ast.Call)
+            and isinstance(call.func, ast.Name)
+            and call.func.id == "_find"
+            and isinstance(call.args[0], ast.Constant)
+            and isinstance(call.args[0].value, str)
+        }
+        self.assertTrue(literals, "the source walk found no `_find` literal at all")
+        self.assertEqual(sorted(literals - checks.LABELS), [], "a `_find` label outside LABELS")
+
+    def test_every_cited_number_resolves_to_a_record(self):
+        """`number` is a CITATION KEY, so the prose is the oracle — not the order.
+
+        CONTEXT.md, the ADRs, CLAUDE.md, the add-app skill and the manifests' comments
+        write "check 4b" / "check 13" by hand; the record exists so that number is readable
+        from the code. So every number a document writes must resolve to a record, and a
+        citation resolving to nothing is the failure. 15 is the one exemption and it is
+        stated in `RETIRED_NUMBERS`, not skipped quietly: the check retired with its
+        subject and the number is deliberately not reused.
+
+        The other half is uniqueness: two records claiming one citation is the same
+        merge hazard as two checks sharing a name, one level up in the vocabulary.
+        """
+        declared = [check.number for check in checks.ORDER if check.number]
+        self.assertEqual(len(declared), len(set(declared)), f"two checks claim one number: {declared}")
+        self.assertEqual(
+            sorted(cited_numbers(REPO) - set(declared)),
+            [],
+            "a document cites a check number no record declares",
+        )
+        self.assertEqual(sorted(set(declared) & RETIRED_NUMBERS), [], "a retired number was filled")
 
     def test_a_schema_finding_is_reported_before_the_checks_that_consume_it(self):
-        """Check 1b judges a row; 4b, 4d and 18 CONSUME what it judged.
+        """Check 1b judges a row; the Gate Class checks, 4d and 18 CONSUME what it judged.
 
         The order is a repair sequence: a row whose `edge` is out of the vocabulary, or
         whose `deps` entry is not an object, is what makes the later checks report a
         cascade, and a reader should meet the cause first. Not the numbering — the file
         order — which is why it is pinned here rather than read off the check numbers.
+
+        The Gate Class contributes the two of its five checks that read a ROW (`edge:`,
+        and the hosts a class derives): `[edge]`'s cascade off a misspelled class is the
+        one this sequence exists for. `authelia_oidc`, `gate_policy` and
+        `retired_route_filters` read no row, so they owe nothing here.
         """
-        order = [check.__name__ for check in checks.ORDER]
-        for consumer in ("gate_classes", "registration_graph", "cloudflare_sets"):
+        order = [check.name for check in checks.ORDER]
+        for consumer in ("route_class", "gate_bypass", "registration_graph", "cloudflare_sets"):
             self.assertLess(order.index("row_schema"), order.index(consumer), order)
 
 
 class LintCheckTest(FixtureTree):
-    """One case per numbered check: the label fires, and only that label."""
+    """One case per check (or per subject, where one field has five): the label fires,
+    and none of the others fire on the damage.
+
+    Since #411 the Gate Class is five checks with five labels, so its cases are grouped
+    by SUBJECT and each states the label its subject emits — `[route]`, `[oidc]`,
+    `[edge]`, `[gate]`, `[retired]` — rather than all saying `[edge]`.
+    """
 
     spine = SPINE
 
@@ -1141,9 +1293,10 @@ class LintCheckTest(FixtureTree):
             "    - name: spine\n      path: apps/spine",
             "    - name: ghost\n      path: apps/ghost",
         )
-        # [registry] for the missing row, [registry] for the app with none, and
-        # the two [edge] findings the lost gate class produces.
-        self.assertEqual(self.labels(), ["edge", "edge", "registry", "registry"])
+        # [registry] for the missing row, [registry] for the app with none, and the lost
+        # class seen from each side: route_class's [route] (spine has a route, no row)
+        # and gate_bypass's [edge] (its bypass rule classifies nothing).
+        self.assertEqual(self.labels(), ["edge", "registry", "registry", "route"])
 
     def test_retired_profile_field(self):
         self.patch(
@@ -1217,14 +1370,76 @@ class LintCheckTest(FixtureTree):
         )
         self.assert_only("deps")
 
-    # -- 4b. Gate Classes ---------------------------------------------------
+    # -- the Gate Class, one subject per check (#411) -----------------------
+    #
+    # ADR-0020's field is judged by FIVE checks, one per subject, and each finding
+    # names the subject that fired rather than the field it belongs to: the route's
+    # class ([route]), the OIDC digests ([oidc]), the Authelia bypass diff ([edge] —
+    # the 4b number and label stay with it, because that is what the ~30 prose sites
+    # mean), the SecurityPolicy ([gate]) and the retired per-route filter ([retired]).
+    # So a case below states its subject's label; "edge" alone was every one of them.
+
+    # -- route_class: the route says which gate it passes through -----------
 
     def test_route_bearing_app_needs_a_gate_class(self):
-        # Two [edge] findings, and both are the missing class seen from each side:
-        # 4b's "route without a class", and its reciprocal "bypass without a row
+        # The missing class seen from each side: route_class's [route] "a route with
+        # no class", and gate_bypass's reciprocal [edge] "a bypass with no row
         # classifying it".
         self.patch("clusters/home/app-registry.yaml", "      edge: sso\n", "")
-        self.assertEqual(self.labels(), ["edge", "edge"])
+        self.assertEqual(self.labels(), ["edge", "route"])
+        # The row side of the stray bypass is NOT this case's sentence: the row exists
+        # and declares no class, and the [route] finding is what says so. The vocabulary
+        # the [route] message names is the Gate Class table's, spelled from it (#412).
+        route = [m for m in self.messages() if "but its registry row declares no" in m]
+        self.assertEqual(len(route), 1, self.messages())
+        self.assertIn("(gated | sso | native | machine)", route[0])
+        stray = [m for m in self.messages() if m.startswith("authelia bypasses spine")]
+        self.assertEqual(len(stray), 1, self.messages())
+        self.assertIn("its row (spine) declares no `edge:` Gate Class", stray[0])
+
+    def test_a_stray_bypass_on_an_app_with_no_row_does_not_blame_a_row(self):
+        """Two shapes, two sentences: a row with no class, and no row at all.
+
+        The deleted-row fixture reaches `_authelia_stray` with an owner it cannot look
+        up, and the message used to say "its row (spine) declares no `edge:` Gate
+        Class" about a row the commit does not have — asserting a cause that is check
+        1's to report. This check only reports the stray bypass either way.
+        """
+        self.patch(
+            "clusters/home/app-registry.yaml",
+            "    - name: spine\n      path: apps/spine",
+            "    - name: other\n      path: apps/other",
+        )
+        stray = [m for m in self.messages() if m.startswith("authelia bypasses spine")]
+        self.assertEqual(len(stray), 1, self.messages())
+        self.assertIn("has no row in either ResourceSet", stray[0])
+        self.assertNotIn("declares no `edge:`", stray[0])
+
+    # -- authelia_oidc: every client_secret is a digest go-crypt can decode -
+
+    def test_an_oidc_digest_must_decode_under_the_crypt_alphabet(self):
+        """The subject no fixture could reach before the split: a hand-minted digest.
+
+        A `+` in the salt crashed the new authelia replica at config load — the old
+        replica kept serving a config without the client — surfacing as `invalid_client`
+        at the app 15 minutes late (2026-11-13, homarr first login). The spine carries no
+        `identity_providers`, so this is the one subject the old 4b block had no case
+        for; the salt is 22 chars with one `+` (the key is a legal 64B encoding) so the
+        alphabet is the one thing wrong.
+        """
+        self.patch(
+            "apps/authelia/configmap.yaml",
+            "    access_control:",
+            "    identity_providers:\n"
+            "      oidc:\n"
+            "        clients:\n"
+            "          - client_id: grafana\n"
+            "            client_secret: '$pbkdf2-sha512$310000$AAAAAAAAAAAAAAAAAAAAA+$" + "A" * 86 + "'\n"
+            "    access_control:",
+        )
+        self.assert_only("oidc")
+
+    # -- gate_bypass: the policy table against the table's ext-auth column -----
 
     def test_authelia_bypass_without_a_matching_row(self):
         self.patch(
@@ -1232,12 +1447,133 @@ class LintCheckTest(FixtureTree):
             "            - 'spine.example.com'",
             "            - 'spine.example.com'\n            - 'ghost.example.com'",
         )
-        # Two findings, both [edge]: the stray bypass, and 4c's "no route serves it".
+        # Two findings under two labels: gate_bypass's [edge] stray bypass, and 4c's
+        # [edge] "no route serves it".
         self.assertEqual(self.labels(), ["edge", "edge"])
 
     def test_gated_app_must_not_be_in_the_bypass_list(self):
         self.patch("clusters/home/app-registry.yaml", "      edge: sso", "      edge: gated")
         self.assertEqual(self.labels(), ["edge"])
+
+    def test_an_infra_rows_hostname_is_judged_by_its_own_row_too(self):
+        """What retires `NON_APP_BYPASS` (#412): `flux-webhook` is a PIVOT row.
+
+        Before the table, an infra row's hostname could not be derived (the old check read
+        the App Registry's rows only), so four names were carried in a literal set beside
+        the check. Now the row that owns the route states the class, and a `gated` pivot row
+        whose hostname the file still bypasses is the same finding as a `gated` app.
+        """
+        self.patch("clusters/home/infra-pivot.yaml", "      edge: machine", "      edge: gated")
+        self.assert_only("edge")
+        (message,) = self.messages()
+        self.assertTrue(message.startswith("authelia bypasses flux-webhook.example.com"), message)
+        self.assertIn("edge: 'gated'", message)
+
+    def test_a_bypass_rule_below_a_matching_rule_never_runs(self):
+        """Order is half of what the file says: `access_control` is first-match-wins.
+
+        The old check collected every `policy: bypass` domain into a set, so a rule this
+        shadows still read as an exemption — green, and the `sso` client still meets
+        forward-auth. The finding names both rules.
+        """
+        self.patch(
+            "apps/authelia/configmap.yaml",
+            "    access_control:\n      default_policy: deny\n      rules:\n",
+            "    access_control:\n      default_policy: deny\n      rules:\n"
+            "        - domain: 'spine.example.com'\n"
+            "          policy: 'one_factor'\n",
+        )
+        self.assert_only("edge")
+        (message,) = self.messages()
+        self.assertTrue(message.startswith("spine.example.com is sso"), message)
+        self.assertIn("A bypass rule at #2 does name it, but rule #1 matches first", message)
+
+    def test_a_predicate_the_model_does_not_read_cannot_judge(self):
+        """An unreadable placement is a finding that says so — never a silence, never a pass."""
+        self.patch(
+            "apps/authelia/configmap.yaml",
+            "          policy: 'bypass'",
+            "          subject: 'group:friends'\n          policy: 'bypass'",
+        )
+        # The one bypass rule names three hostnames, and not one of them can be placed.
+        self.assertEqual(self.labels(), ["edge"] * 3)
+        for message in self.messages():
+            self.assertTrue(message.startswith("cannot judge "), message)
+            self.assertIn("carries 'subject'", message)
+
+    def test_a_policy_table_that_does_not_read_is_one_finding_not_a_silence(self):
+        """No `access_control` at all: every hostname is unknowable, and one cause is one
+        finding — the rule check 18 follows for an unreadable `locals` block."""
+        self.patch("apps/authelia/configmap.yaml", "    access_control:", "    access_controls:")
+        self.assert_only("edge")
+        (message,) = self.messages()
+        self.assertIn("no readable `access_control`", message)
+
+    def test_an_oidc_block_the_model_cannot_read_is_the_oidc_subject_finding(self):
+        """`identity_providers: 7` used to raise out of `read()` and take the lint down.
+
+        It is a REASON now, and it belongs to the digest walk's subject: the policy table
+        is a different subject of the same file, so `gate_bypass`'s read is untouched and
+        no hostname's placement moves because a client block was malformed.
+        """
+        self.patch(
+            "apps/authelia/configmap.yaml", "    access_control:", "    identity_providers: 7\n    access_control:"
+        )
+        self.assert_only("oidc")
+        (message,) = self.messages()
+        self.assertIn("`identity_providers` is not the mapping or list", message)
+
+    def test_a_rule_that_is_not_a_mapping_is_stepped_over_not_crashed_on(self):
+        """A rule YAML made a number: no `policy`, no `domain`, nothing to weigh.
+
+        Two checks read that rule list — 4b through the model, 4c inline — and both used
+        to reach a `.get` on the number. A rule that names no hostname cannot match one, so
+        the model steps over it (`_match` answers NO_MATCH) and 4c has no serving question
+        to ask: the verdict here is UNCHANGED, one junk rule exempts nothing.
+        """
+        self.patch(
+            "apps/authelia/configmap.yaml",
+            "      rules:\n",
+            "      rules:\n        - 7\n",
+        )
+        self.assertEqual(self.labels(), [])
+
+    def test_a_bypass_list_that_cannot_be_enumerated_declines_the_missing_rule_side(self):
+        """A wildcard bypass rule makes the SET of bypassed names unknowable.
+
+        `set(model.bypass_domains or ())` read that `None` as "no bypass rules", so an
+        `sso` app whose rule sits below a matching one was accused of having no rule at
+        all while the file wrote one — the check inventing a cause. The per-host answers
+        still stand (the model reports what it cannot place); the reverse direction is
+        declined, out loud, once.
+        """
+        self.patch(
+            "apps/authelia/configmap.yaml",
+            "    access_control:\n      default_policy: deny\n      rules:\n",
+            "    access_control:\n      default_policy: deny\n      rules:\n"
+            "        - domain: 'spine.example.com'\n"
+            "          policy: 'one_factor'\n",
+        )
+        self.patch(
+            "apps/authelia/configmap.yaml",
+            "            - 'spine.example.com'\n",
+            "",
+        )
+        self.patch(
+            "apps/authelia/configmap.yaml",
+            "        - domain_regex: '^.*",
+            "        - domain: '*.example.com'\n          policy: 'bypass'\n        - domain_regex: '^.*",
+        )
+        messages = self.messages()
+        # Two [edge] findings and no third: the declined direction, plus 4c's own "this rule
+        # guards no hostname a route serves" for the wildcard the case added.
+        self.assertEqual(self.labels(), ["edge", "edge"], messages)
+        notes = [m for m in messages if "cannot be enumerated" in m]
+        self.assertEqual(len(notes), 1, messages)
+        self.assertEqual([m for m in messages if "has no bypass rule" in m], [], messages)
+        self.assertEqual([m for m in messages if m.startswith("spine.example.com is")], [], messages)
+
+    # -- gate_policy: the SecurityPolicy is the gate itself -----------------
 
     def test_security_policy_must_be_fail_closed(self):
         self.patch(
@@ -1245,15 +1581,24 @@ class LintCheckTest(FixtureTree):
             "    failOpen: false",
             "    failOpen: true",
         )
-        self.assert_only("edge")
+        self.assert_only("gate")
+
+    # -- retired_route_filters: the filter is gone, a leftover is a 500 -----
 
     def test_route_must_not_hand_mount_the_retired_filter(self):
+        """Its own check because its failure mode is its own: silence then a 500.
+
+        Nothing carries the filter today (verified — no match anywhere in `apps/`,
+        `infrastructure/`, `clusters/`), and the Middleware it names exists in no
+        namespace, so a route that reintroduces one is served 500 by Traefik with
+        nothing else in the report to say why.
+        """
         self.patch(
             "apps/spine/httproute.yaml",
             "  rules:",
             "  rules:\n    - filters:\n        - extensionRef:\n            name: authelia-forward-auth",
         )
-        self.assert_only("edge")
+        self.assert_only("retired")
 
     # -- 5-9. per-app rules -------------------------------------------------
 
@@ -1736,7 +2081,7 @@ class RowSchemaTest(FixtureTree):
         )
         # Registered once, adjacent to the two registration checks (#332 adds its own
         # section beside them and must not have to move this one).
-        order = [check.__name__ for check in checks.ORDER]
+        order = [check.name for check in checks.ORDER]
         self.assertEqual(order[order.index("registry") + 1], "row_schema")
         self.assertEqual(order[order.index("row_schema") + 1], "substrate")
 
@@ -2079,7 +2424,7 @@ class RowSchemaTest(FixtureTree):
         (finding,) = self.schema_findings()
         self.assertIn("clusters/home/infra-pivot.yaml: row 'edge'", finding.msg)
         self.assertIn("not a Gate Class", finding.msg)
-        for gate_class in checks.GATE_CLASSES:
+        for gate_class in gateclass.NAMES:
             self.assertIn(gate_class, finding.msg)
 
     # -- values, in both ResourceSets ---------------------------------------
@@ -2204,10 +2549,10 @@ class RowSchemaTest(FixtureTree):
             "    - name: spine\n      path: apps/spine\n",
             "    - path: apps/spine\n",
         )
-        # The row shape finding (1b), then check 1's "apps/spine has no row" and 4b's
-        # two "a route-bearing app with no Gate Class" halved pair — the row that
-        # carried the class is gone, which is the damage this case is not about.
-        self.assertEqual(self.labels(), ["edge", "edge", "registry", "registry"])
+        # The row shape finding (1b), then check 1's "apps/spine has no row" and the
+        # lost Gate Class seen from each side — route_class's [route] and gate_bypass's
+        # [edge].
+        self.assertEqual(self.labels(), ["edge", "registry", "registry", "route"])
         (finding,) = self.schema_findings()
         # The row index is the one in the FILE (row #2 — authelia is #1), which is what
         # a reader counts.
@@ -2397,7 +2742,7 @@ class CloudflareEdgeTest(FixtureTree):
         ResourceSets (`RowSchemaTest.test_a_pivot_row_with_a_misspelled_gate_class`);
         re-asserting it here would be the second finding for one typo this check was
         written to avoid. A MISSING class is a different mistake and nothing else
-        reports it: check 4b asks an App Registry row for the field, 1b requires only
+        reports it: `route_class` asks an App Registry row for the field, 1b requires only
         what a template reads, and a class-less row drops out of BOTH Cloudflare
         surfaces — Terraform reads the rows into `gate_class` with an empty default,
         so the name lands on the ACCESS side of the complement filter.
@@ -2715,7 +3060,7 @@ class CloudflareEdgeTest(FixtureTree):
         self.delete("terraform/cloudflare/locals.tf")
         with self.assertRaises(lintrepo.CannotRun) as caught:
             for check in checks.ORDER:
-                check(self.snapshot())
+                check.fn(self.snapshot())
         self.assertEqual(caught.exception.where, "terraform/cloudflare/locals.tf")
         self.assertIn("not tracked", str(caught.exception))
 
@@ -3317,8 +3662,17 @@ class CliContractTest(unittest.TestCase):
         modules = self.root / "scripts"
         modules.mkdir(parents=True, exist_ok=True)
         # the lint's own modules: the CLI, the reader, the judgements, the HCL text
-        # reader, and the Cloudflare model behind check 18 (#404)
-        for name in ("lint.py", "lintrepo.py", "checks.py", "tfread.py", "cfmodel.py"):
+        # reader, the Cloudflare model behind check 18 (#404), and since #412 the Gate
+        # Class table and the Authelia model the two bypass checks read through
+        for name in (
+            "lint.py",
+            "lintrepo.py",
+            "checks.py",
+            "tfread.py",
+            "cfmodel.py",
+            "gateclass.py",
+            "autheliamodel.py",
+        ):
             (modules / name).write_text((SCRIPTS / name).read_text(), encoding="utf-8")
         # A fixture that wants a VERDICT must be a git repository: the reader judges
         # the COMMIT (#330), and a repo-less tree is exit 2 by design.

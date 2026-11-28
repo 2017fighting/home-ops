@@ -18,13 +18,18 @@ above it, since #404, `scripts/cfmodel.py` — the **Cloudflare Model**
 enforces, per hostname, with the unreadable cases as reasons. Same contract, one
 level up: text in, data out, no `Finding`, no path.
 
-WHERE THE CHECKS ARE. Numbered 1–20, one function per number in `checks.py`;
-the numbers are the ones CONTEXT.md, four manifests and several ADRs cite
-(`scripts/lint.py check 13`). Check 15 retired with its subject (#228,
-ADR-0026) and the number is deliberately not reused — docs reference it. 18 is
-the Gate Class's Cloudflare half (#333, `cloudflare_sets`), which reads
-`terraform/cloudflare/` and is placed last so every earlier report keeps its
-position (ORDER states the reasons).
+WHERE THE CHECKS ARE. `checks.py` holds one function per invariant, and a
+`Check(name, number, fn)` record for each in `checks.ORDER` (#410): the number is
+the one CONTEXT.md, the manifests and several ADRs already write by hand
+(`check 4b`, `check 13`), so a citation is readable from the code rather than
+living only in a comment header. Check 15 retired with its subject (#228,
+ADR-0026) and the number is deliberately not reused — the docs reference it, and
+`Check.number` is a citation key, not a position. 18 is the Gate Class's
+Cloudflare half (#333, `cloudflare_sets`), which reads `terraform/cloudflare/`
+and is placed last so every earlier report keeps its position (ORDER states the
+reasons). The identities are not ADDRESSABLE yet: this file reads no `sys.argv`,
+so a document's citation is for a human to grep, not a subcommand (a `check N`
+entry point is its own ticket).
 
 WHAT THEY JUDGE. WHAT GIT IS TRACKING — the index: the file set is `git ls-files`
 intersected with the scope patterns the reader owns, so a manifest that is not
@@ -69,7 +74,7 @@ def run(root: pathlib.Path) -> tuple[str, int]:
     snap = lintrepo.snapshot(root)
     findings: list[lintrepo.Finding] = []
     for check in checks.ORDER:
-        findings.extend(check(snap))
+        findings.extend(check.fn(snap))
     # A shape finding is reported for files a check actually read, which is why
     # it is assembled AFTER the run (see Snapshot.shape_report).
     findings[:0] = snap.shape_report()

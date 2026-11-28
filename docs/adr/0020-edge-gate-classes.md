@@ -43,6 +43,32 @@ edge (ADR-0002) are unchanged.
 > challenge). The auth site MoviePilot authenticates against (`AUTH_SITE: iyuu` + `IYUU_SIGN`) is
 > **not** this app and is unaffected: that is iyuu.cn's token, one of several PT-account auth sources.
 
+> **Status 2026-11-28 — AMENDED: the derivation has a stated counterpart, and the Authelia side is
+> no longer hand-typed-and-diffed.** Nothing decided here changed — the two gates, the four classes,
+> the `edge:` field, the bypass table and its lint agreement all stand — but the table above ("one
+> field and four statements of its consequences") was written down nowhere, so `gated` and `sso` were
+> indistinguishable from either file: both sit on the Access surface, and the ext-auth difference
+> survived only as a comment beside a literal set in `scripts/checks.py`. Two things now state it:
+>
+> - `scripts/gateclass.py` (CONTEXT.md "Gate Class Table") — four rows, three verdicts each:
+>   ext-auth (`none`/`bypass`), Access application, zone WAF skip. `NAMES` is the membership test
+>   check 1b validates `edge:` with, so the vocabulary is data rather than three literals in three
+>   files, and a fifth class is one row plus whatever each file needs.
+> - `scripts/autheliamodel.py` (CONTEXT.md "Authelia Model") — the model `cfmodel` already is, one
+>   guest over: text in, a model out, no path, no finding, no sentence. It answers the placement
+>   question ORDER-AWARE, which is what this ADR's "the Authelia side stays hand-written" sentence
+>   did not notice: `access_control` is **first-match-wins**, so the check's old reading (every
+>   `policy: bypass` domain collected into a set) counted a shadowed rule as an exemption — green
+>   while the client it was meant to exempt still met the gate. A rule carrying a `domain_regex`, a
+>   `subject` or a wildcard domain is now UNKNOWABLE for the names it touches, never "no bypass".
+>
+> Check 4b reads both ResourceSets' rows through the table's ext-auth column, which retired the
+> `NON_APP_BYPASS` literal set (`authelia`, `grafana`, `punch` and `flux-webhook` now arrive from
+> their own rows — the last three are infra-pivot rows, which is why the set existed). Check 18's
+> comparison and wording are untouched: this DERIVATION is still the thing that is enforced, and the
+> table's two Cloudflare columns are asserted against the real `locals.tf` in a test, not read by a
+> check. §6's "never public is an Authelia rule" keeps its shape; what changed is who reads it.
+
 `apps/cloudflared/configmap.yaml` carried one explicit `hostname:` line per public name — 30 of them,
 mirroring the 28 in-cluster HTTPRoute hostnames plus `grafana` and `flux-webhook`, held in agreement
 by convention alone (nothing could assert it offline). It was also the *only* thing gating most of

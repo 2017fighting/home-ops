@@ -141,9 +141,10 @@ scraped by a `VMPodScrape` on the proxy pods (replacing `traefik-vmpodscrape.yam
 `infrastructure/monitoring/dashboards/traefik-official.json` replaced by the upstream Envoy dashboard in the same
 `configMapGenerator` slot, and access logging kept with today's header policy so the Logs leg is unchanged in kind.
 
-**D9 — The invariant moves from a string to an object, and lint follows it.** `scripts/lint.py` check 4b asserts the
-`SecurityPolicy`: it exists in the `edge` root, targets the Gateway (or its gated listener), has `failOpen: false`,
-the ext-authz path, and `headersToExtAuth` covering `cookie` + `authorization` + the forwarded headers. Check 4c's
+**D9 — The invariant moves from a string to an object, and lint follows it.** `scripts/checks.py`'s `gate_policy` check
+(the `[gate]` label) asserts the `SecurityPolicy`: it exists in the `edge` root, targets the Gateway (or its gated
+listener), has `failOpen: false`, the ext-authz path, and `headersToExtAuth` covering `cookie` + `authorization` +
+the forwarded headers. Check 4c's
 client-IP assertion re-points at the `ClientTrafficPolicy` CIDR. The rest of the machinery is unchanged on purpose:
 the App Registry `edge:` field, the Authelia-table agreement, and "every rule names a hostname a route serves" all
 still hold, which is what makes the swap a controller change rather than a policy redesign.

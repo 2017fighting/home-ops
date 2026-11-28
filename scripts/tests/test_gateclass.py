@@ -1,0 +1,754 @@
+#!/usr/bin/env python3
+# /// script
+# requires-python = ">=3.11"
+# dependencies = ["pyyaml"]
+# ///
+"""The Gate Class Table's contract (scripts/gateclass.py) and the Authelia Model's
+(scripts/autheliamodel.py), #412 — the vocabulary as data, and the table as a model.
+
+TWO SEAMS, one file, because they are one claim. `gateclass.ROWS` / `NAMES` / `row()` /
+`is_class()` is the vocabulary; `autheliamodel.read(config_text)` is the reading of the
+policy table the vocabulary's first column talks about. A case here names a ROW of the
+table, a SHAPE OF CONFIG TEXT, or a REAL FILE — never a check's wording — so a failure
+lands in the module that broke rather than in check 4b's sentences. The table is DATA
+(no import, no repository read, no sentence), which is what lets its own correctness be a
+test instead of a finding.
+
+WHY IT IS A SUITE AND NOT A CONSTANT. The four classes have three consequences each —
+Authelia's ext-auth placement, a Cloudflare Access application, the zone WAF's skip — and
+(pre-#412) each was maintained separately: two literal sets in `scripts/checks.py`, a
+derivation in `terraform/cloudflare/locals.tf`, and 18 hand-typed hostnames in
+`apps/authelia/configmap.yaml`. Nothing stated the RELATION, so `gated` and `sso` were
+indistinguishable from either file: both sit on the Access surface, and the difference
+between them lived only in a comment beside a set. The table states it once; the model is
+what makes the first column comparable at all.
+
+WHAT IS PINNED, in the order the classes appear below:
+
+  * each module's reach by AST: `gateclass` imports nothing, `autheliamodel` the standard
+    library and PyYAML, and neither holds a `Finding`, a `Snapshot` or a path in a value;
+  * the four rows and their three verdicts, as literals (the table IS the claim);
+  * `NAMES`/`is_class()` — the one membership test every consumer uses;
+  * the model: the placement question, the ORDERING lattice (`access_control` is
+    first-match-wins), the named reasons (one case each — the ones a placement may meet,
+    and the OIDC shape that may not), the `networks:` rules as written, the OIDC
+    clients, and totality (no string, no value, ever raises);
+  * the REAL files as anti-vacuous controls: `terraform/cloudflare/locals.tf` through
+    `cfmodel.read` and `apps/authelia/configmap.yaml` through `autheliamodel.read`, so a
+    table row that disagrees with a derivation fails as a test — not as a finding about a
+    repository that is internally consistent.
+
+Usage: uv run --script scripts/tests/test_gateclass.py   (a stage of validate:checks)
+"""
+
+from __future__ import annotations
+
+import ast
+import pathlib
+import sys
+import unittest
+
+import yaml
+
+SCRIPTS = pathlib.Path(__file__).resolve().parents[1]
+REPO = SCRIPTS.parent
+sys.path.insert(0, str(SCRIPTS))
+
+import autheliamodel  # noqa: E402
+import cfmodel  # noqa: E402
+import gateclass  # noqa: E402
+import tfread  # noqa: E402
+
+
+class InterfaceTest(unittest.TestCase):
+    """The table's own reach: what it may import, and what it must never do."""
+
+    SOURCE = (SCRIPTS / "gateclass.py").read_text(encoding="utf-8")
+    TREE = ast.parse(SOURCE)
+
+    def test_imports_nothing_but_the_standard_library(self):
+        """The vocabulary cannot read a file, a row or a model — that is the whole point."""
+        imported: set[str] = set()
+        for node in ast.walk(self.TREE):
+            if isinstance(node, ast.Import):
+                imported.update(alias.name.split(".")[0] for alias in node.names)
+            elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
+                imported.add(node.module.split(".")[0])
+        self.assertEqual(imported - {"__future__", "dataclasses", "enum"}, set())
+
+    def test_holds_no_finding_and_no_repository_reader(self):
+        names = {node.id for node in ast.walk(self.TREE) if isinstance(node, ast.Name)}
+        names |= {node.attr for node in ast.walk(self.TREE) if isinstance(node, ast.Attribute)}
+        for forbidden in ("Finding", "Snapshot", "CannotRun", "lintrepo", "checks", "cfmodel", "autheliamodel"):
+            self.assertNotIn(forbidden, names)
+
+    def test_no_code_string_names_a_repository_path(self):
+        """A path in a docstring is history; a path in a VALUE would be a dependency."""
+        docstrings = set()
+        for node in ast.walk(self.TREE):
+            if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef)) and node.body:
+                first = node.body[0]
+                if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant):
+                    docstrings.add(id(first.value))
+        for node in ast.walk(self.TREE):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                if id(node) in docstrings:
+                    continue
+                self.assertNotIn("apps/", node.value)
+                self.assertNotIn("terraform/", node.value)
+
+
+class RowTest(unittest.TestCase):
+    """The four rows, three verdicts each — the table itself, as literals."""
+
+    def test_the_four_classes_are_the_four_names(self):
+        self.assertEqual(gateclass.NAMES, ("gated", "sso", "native", "machine"))
+
+    def test_one_row_per_class_and_no_others(self):
+        self.assertEqual(tuple(row.name for row in gateclass.ROWS), gateclass.NAMES)
+        self.assertEqual(len(gateclass.ROWS), len(gateclass.NAMES))
+
+    def test_the_table(self):
+        """Every cell, pinned: this is the relation nothing in the repo used to state."""
+        want = {
+            #           ext-auth             access app  waf skip
+            "gated": (gateclass.ExtAuth.NONE, True, False),
+            "sso": (gateclass.ExtAuth.BYPASS, True, False),
+            "native": (gateclass.ExtAuth.BYPASS, False, True),
+            "machine": (gateclass.ExtAuth.BYPASS, False, True),
+        }
+        got = {
+            row.name: (row.ext_auth, row.access_app, row.waf_skip) for row in gateclass.ROWS
+        }
+        self.assertEqual(got, want)
+
+    def test_gated_and_sso_differ_only_in_ext_auth(self):
+        """The distinction neither file could express: same Cloudflare surface, one verdict apart."""
+        gated = gateclass.row("gated")
+        sso = gateclass.row("sso")
+        assert gated is not None and sso is not None
+        self.assertIsNot(gated.ext_auth, sso.ext_auth)
+        self.assertEqual((gated.access_app, gated.waf_skip), (sso.access_app, sso.waf_skip))
+
+    def test_native_and_machine_are_mechanically_identical(self):
+        """They are separate rows because a human differs — CONTEXT.md says so, and the
+        table must not quietly merge them into one value."""
+        native = gateclass.row("native")
+        machine = gateclass.row("machine")
+        assert native is not None and machine is not None
+        self.assertNotEqual(native.name, machine.name)
+        self.assertEqual(
+            (native.ext_auth, native.access_app, native.waf_skip),
+            (machine.ext_auth, machine.access_app, machine.waf_skip),
+        )
+
+    def test_the_ext_auth_column_is_the_one_bypass_rule(self):
+        """One bypass rule in `access_control` covers three classes and not the fourth."""
+        bypass = {row.name for row in gateclass.ROWS if row.ext_auth is gateclass.ExtAuth.BYPASS}
+        self.assertEqual(bypass, {"sso", "native", "machine"})
+
+
+class MembershipTest(unittest.TestCase):
+    """`is_class()` is the membership test check 1b validates a row with."""
+
+    def test_every_name_is_a_class(self):
+        for name in gateclass.NAMES:
+            self.assertTrue(gateclass.is_class(name))
+
+    def test_anything_else_is_not(self):
+        for value in ("", "Gated", "native ", "profile", None, 0, True, ["gated"], {"gated"}):
+            self.assertFalse(gateclass.is_class(value), value)
+
+    def test_a_row_is_looked_up_by_name_and_unknown_names_answer_none(self):
+        self.assertIs(gateclass.row("native"), gateclass.ROWS[2])
+        self.assertIsNone(gateclass.row("gated2"))
+
+
+ZONE = "example.com"
+
+# The real `apps/authelia/configmap.yaml` reduced to what the model reads: the ONE bypass
+# rule (the portal plus one `sso` client), the operator fallback, and one OIDC client. Every
+# case below is this string with ONE anchored edit, so a case that reports two reasons is
+# reporting a real second consequence rather than a fixture that was already broken.
+GREEN = """\
+---
+access_control:
+  default_policy: 'deny'
+  rules:
+    - domain:
+        - 'authelia.example.com'
+        - 'grafana.example.com'
+      policy: 'bypass'
+    - domain_regex: '^.*\\.raenzo\\.com$'
+      subject: 'user:zhao'
+      policy: 'one_factor'
+identity_providers:
+  oidc:
+    claims_policies:
+      grafana:
+        id_token: ['groups', 'email']
+    clients:
+      - client_id: 'grafana'
+        client_secret: '$pbkdf2-sha512$310000$yNYANulWf/skkJoAYJo6Hw$orgCEdA/6tkkWqcbre3/E13C.b7nlc7hYZFc.EW0qAKTcuUjiUvXhFUhEV2VIOC729i47hMTCg0XSX5CrF4jsw'
+        claims_policy: 'grafana'
+"""
+
+
+class AutheliaModelCase(unittest.TestCase):
+    """One config text (usually `GREEN` with one edit) and the model it reads to."""
+
+    def read(self, text: str = GREEN) -> autheliamodel.AutheliaModel:
+        return autheliamodel.read(text)
+
+    def edit(self, old: str, new: str) -> str:
+        self.assertIn(old, GREEN, "the case patches an anchor the green text does not have")
+        return GREEN.replace(old, new, 1)
+
+    def reasons(self, model: autheliamodel.AutheliaModel) -> list[autheliamodel.Reason]:
+        return [p.reason for p in model.problems]
+
+
+class AutheliaInterfaceTest(unittest.TestCase):
+    """The model's own reach: text in, a model out, no finding, no path, no sentence."""
+
+    SOURCE = (SCRIPTS / "autheliamodel.py").read_text(encoding="utf-8")
+    TREE = ast.parse(SOURCE)
+
+    def test_imports_the_standard_library_and_pyyaml_and_nothing_else(self):
+        """The dependency list IS the reach: no `checks`, no `lintrepo`, no filesystem."""
+        imported: set[str] = set()
+        for node in ast.walk(self.TREE):
+            if isinstance(node, ast.Import):
+                imported.update(alias.name.split(".")[0] for alias in node.names)
+            elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
+                imported.add(node.module.split(".")[0])
+        self.assertEqual(
+            imported - {"__future__", "dataclasses", "enum", "typing", "yaml"},
+            set(),
+            "autheliamodel may import the standard library and PyYAML only",
+        )
+
+    def test_holds_no_finding_and_no_snapshot(self):
+        names = {node.id for node in ast.walk(self.TREE) if isinstance(node, ast.Name)}
+        names |= {node.attr for node in ast.walk(self.TREE) if isinstance(node, ast.Attribute)}
+        for forbidden in ("Finding", "Snapshot", "CannotRun", "lintrepo", "checks", "cfmodel", "gateclass"):
+            self.assertNotIn(forbidden, names)
+
+    def test_no_code_string_names_a_repository_path(self):
+        docstrings = set()
+        for node in ast.walk(self.TREE):
+            if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef)) and node.body:
+                first = node.body[0]
+                if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant):
+                    docstrings.add(id(first.value))
+        for node in ast.walk(self.TREE):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                if id(node) in docstrings:
+                    continue
+                self.assertNotIn("apps/", node.value, "the model must not name a path")
+
+    def test_the_entry_point_is_read_and_it_takes_text(self):
+        """`read(config_text) -> AutheliaModel`: one argument, the file's bytes as a str."""
+        self.assertTrue(callable(autheliamodel.read))
+        self.assertIsInstance(autheliamodel.read(GREEN), autheliamodel.AutheliaModel)
+        self.assertIsInstance(autheliamodel.read(""), autheliamodel.AutheliaModel)
+
+    def test_the_green_text_is_what_the_model_expects(self):
+        """The control: the reduced real config reads with nothing to report."""
+        model = self.read_model()
+        self.assertEqual(model.problems, ())
+        self.assertIs(model.bypass("authelia.example.com").placement, autheliamodel.Bypass.BYPASS)
+        self.assertIs(model.bypass("unlisted.example.com").placement, autheliamodel.Bypass.ABSENT)
+
+    def read_model(self, text: str = GREEN) -> autheliamodel.AutheliaModel:
+        return autheliamodel.read(text)
+
+    def test_same_text_answers_an_equal_model(self):
+        self.assertEqual(autheliamodel.read(GREEN), autheliamodel.read(GREEN))
+
+
+class BypassTest(AutheliaModelCase):
+    """`bypass(host)` — the placement question, and the rule that decided it."""
+
+    def test_a_listed_name_is_bypassed_by_rule_one(self):
+        verdict = self.read().bypass("grafana.example.com")
+        self.assertIs(verdict.placement, autheliamodel.Bypass.BYPASS)
+        self.assertEqual(verdict.rule, 1)
+        self.assertIsNone(verdict.reason)
+
+    def test_a_name_no_rule_names_is_not_bypassed_by_the_default_policy(self):
+        """The fallback rule is a MAYBE (a regex we do not read), and it cannot make a
+        name bypassed — its policy is `one_factor`, so the answer is certain either way."""
+        verdict = self.read().bypass("lanraragi.example.com")
+        self.assertIs(verdict.placement, autheliamodel.Bypass.ABSENT)
+        self.assertIsNone(verdict.rule)
+
+    def test_hostnames_are_matched_case_insensitively(self):
+        self.assertIs(
+            self.read().bypass("Grafana.Raenzo.COM").placement, autheliamodel.Bypass.BYPASS
+        )
+
+    def test_the_named_bypass_hostnames_are_the_literals_the_rules_write(self):
+        model = self.read()
+        self.assertEqual(
+            model.bypass_domains, frozenset({"authelia.example.com", "grafana.example.com"})
+        )
+
+
+class OrderingTest(AutheliaModelCase):
+    """The lattice: `access_control` is first-match-wins, so ORDER is part of the answer."""
+
+    def test_a_bypass_below_a_matching_rule_is_shadowed_and_answers_absent(self):
+        """The case the old check could not see: it collected every bypass domain, so a
+        rule that never runs read as a green exemption."""
+        text = self.edit(
+            "  rules:\n",
+            "  rules:\n"
+            "    - domain: 'grafana.example.com'\n"
+            "      policy: 'one_factor'\n",
+        )
+        verdict = self.read(text).bypass("grafana.example.com")
+        self.assertIs(verdict.placement, autheliamodel.Bypass.ABSENT)
+        self.assertEqual(verdict.rule, 1)  # the rule that matched first
+        self.assertEqual(verdict.shadowed, 2)  # the bypass rule it never reaches
+
+    def test_the_same_two_rules_swapped_bypass(self):
+        """Order is the whole difference: the bypass rule above answers, the one below does not."""
+        text = self.edit(
+            "  rules:\n",
+            "  rules:\n"
+            "    - domain: 'grafana.example.com'\n"
+            "      policy: 'bypass'\n"
+            "    - domain: 'grafana.example.com'\n"
+            "      policy: 'one_factor'\n",
+        )
+        self.assertIs(self.read(text).bypass("grafana.example.com").placement, autheliamodel.Bypass.BYPASS)
+
+    def test_a_bypass_below_a_rule_that_might_match_is_unknowable(self):
+        """A `domain_regex` above is not a match the model can read, so whether the bypass
+        below ever runs is not something this model may answer."""
+        text = self.edit(
+            "identity_providers:",
+            "    - domain: 'quiet.example.com'\n"
+            "      policy: 'bypass'\n"
+            "identity_providers:",
+        )
+        verdict = self.read(text).bypass("quiet.example.com")
+        self.assertIs(verdict.placement, autheliamodel.Bypass.UNKNOWABLE)
+        self.assertEqual(verdict.rule, 3)
+        self.assertEqual(verdict.shadowed, 2)
+        self.assertIs(verdict.reason, autheliamodel.Reason.UNMODELLED_PREDICATE)
+
+    def test_a_bypass_rule_that_does_not_name_the_host_is_stepped_over(self):
+        verdict = self.read().bypass("unlisted.example.com")
+        self.assertIsNone(verdict.shadowed)
+
+
+class ReasonTest(AutheliaModelCase):
+    """The reasons a PLACEMENT cannot be read — one case each, all of them UNKNOWABLE.
+
+    The sixth, `OIDC_SHAPE_UNMODELLED`, is `ShapeTest`'s: it disables the client list and
+    says nothing about where a hostname sits relative to the gate.
+    """
+
+    def test_config_text_missing(self):
+        model = self.read("")
+        self.assertEqual(self.reasons(model), [autheliamodel.Reason.CONFIG_MISSING])
+        self.assertIs(model.bypass("a.example.com").placement, autheliamodel.Bypass.UNKNOWABLE)
+
+    def test_config_text_that_does_not_parse(self):
+        model = self.read("access_control: [\n")
+        self.assertEqual(self.reasons(model), [autheliamodel.Reason.UNPARSEABLE])
+        self.assertIs(model.bypass("a.example.com").placement, autheliamodel.Bypass.UNKNOWABLE)
+
+    def test_no_access_control(self):
+        model = self.read("session:\n  cookies: []\n")
+        self.assertEqual(self.reasons(model), [autheliamodel.Reason.NO_ACCESS_CONTROL])
+        self.assertIs(model.bypass("a.example.com").placement, autheliamodel.Bypass.UNKNOWABLE)
+
+    def test_an_unmodelled_predicate_makes_a_host_unknowable_never_bypassed(self):
+        """`subject` is Ext Auth's semantics, so a bypass rule carrying one is conditional:
+        the model may not read it as a bypass for every client."""
+        text = self.edit(
+            "        - 'grafana.example.com'\n",
+            "        - 'grafana.example.com'\n        - 'friends.example.com'\n",
+        ).replace(
+            "      policy: 'bypass'",
+            "      subject: 'group:friends'\n      policy: 'bypass'",
+        )
+        verdict = self.read(text).bypass("friends.example.com")
+        self.assertIs(verdict.placement, autheliamodel.Bypass.UNKNOWABLE)
+        self.assertIs(verdict.reason, autheliamodel.Reason.UNMODELLED_PREDICATE)
+        self.assertIn("subject", verdict.met)
+
+    def test_a_domain_that_is_not_a_literal(self):
+        """A wildcard domain is a bypass rule the model refuses to resolve to hostnames."""
+        text = self.edit("        - 'grafana.example.com'", "        - '*.example.com'")
+        verdict = self.read(text).bypass("grafana.example.com")
+        self.assertIs(verdict.placement, autheliamodel.Bypass.UNKNOWABLE)
+        self.assertIs(verdict.reason, autheliamodel.Reason.DOMAIN_NOT_LITERAL)
+        self.assertIsNone(self.read(text).bypass_domains)
+
+    def test_a_domain_that_is_a_number_is_not_a_hostname(self):
+        """`domain: 5` is not the hostname `"5"`.
+
+        The model refused only `*`, so anything that was not a literal was resolved by
+        stringifying it: a number became a hostname, and `DOMAIN_NOT_LITERAL` — the
+        reason that exists so a rule's names cannot silently be guessed — never fired.
+        """
+        text = self.edit("        - 'grafana.example.com'", "        - 5")
+        model = self.read(text)
+        verdict = model.bypass("grafana.example.com")
+        self.assertIs(verdict.placement, autheliamodel.Bypass.UNKNOWABLE)
+        self.assertIs(verdict.reason, autheliamodel.Reason.DOMAIN_NOT_LITERAL)
+        self.assertEqual(verdict.met, (5,))
+        self.assertIsNone(model.bypass_domains)
+        # The token is quoted as the file wrote it, and the hostname it would have been
+        # stringified into is NOT exempted.
+        self.assertIsNot(model.bypass("5").placement, autheliamodel.Bypass.BYPASS)
+
+    def test_a_domain_that_is_a_nested_list_is_not_a_hostname(self):
+        text = self.edit("        - 'grafana.example.com'", "        - ['a.example.com']")
+        verdict = self.read(text).bypass("grafana.example.com")
+        self.assertIs(verdict.reason, autheliamodel.Reason.DOMAIN_NOT_LITERAL)
+        self.assertEqual(verdict.met, (["a.example.com"],))
+
+    def test_a_domain_that_is_a_mapping_is_not_a_hostname(self):
+        """A mapping where a hostname was expected is a domain this model cannot read —
+        not a rule that names nothing (which would read as a rule that exempts nobody)."""
+        text = self.edit("        - 'grafana.example.com'", "        - {name: grafana}")
+        verdict = self.read(text).bypass("grafana.example.com")
+        self.assertIs(verdict.reason, autheliamodel.Reason.DOMAIN_NOT_LITERAL)
+        self.assertEqual(verdict.met, ({"name": "grafana"},))
+
+    def test_a_domain_that_is_a_bare_scalar_is_not_a_hostname(self):
+        """`domain: 5` (not a list): the key is there, and what it names is unreadable."""
+        text = self.edit(
+            "    - domain:\n        - 'authelia.example.com'\n        - 'grafana.example.com'\n",
+            "    - domain: 5\n",
+        )
+        model = self.read(text)
+        self.assertIsNone(model.bypass_domains)
+        verdict = model.bypass("grafana.example.com")
+        self.assertIs(verdict.reason, autheliamodel.Reason.DOMAIN_NOT_LITERAL)
+        self.assertEqual(verdict.met, (5,))
+
+    def test_every_reason_is_named_once(self):
+        self.assertEqual(len(autheliamodel.Reason), 6)
+
+
+class ShapeTest(AutheliaModelCase):
+    """A shape the model does not read is a REASON — never a traceback, never an empty answer.
+
+    `read()` used to do `(doc.get("identity_providers") or {}).get("oidc")`, so a file
+    writing `identity_providers: 7` raised `AttributeError` out of the model and took the
+    whole lint down with a traceback. The same shape written one level down was silently
+    read as "no OIDC clients" — a green digest walk over a config Authelia would refuse at
+    load. Both are one finding now.
+    """
+
+    def without_oidc(self) -> str:
+        """`GREEN` with its whole `identity_providers` block cut, whichever text replaces it."""
+        self.assertIn("identity_providers:", GREEN)
+        return GREEN.split("identity_providers:", 1)[0]
+
+    def test_identity_providers_that_is_not_a_mapping(self):
+        model = self.read(self.without_oidc() + "identity_providers: 7\n")
+        self.assertEqual(self.reasons(model), [autheliamodel.Reason.OIDC_SHAPE_UNMODELLED])
+        self.assertEqual(model.problems[0].met, ("identity_providers",))
+        self.assertEqual(model.oidc_clients, ())
+        # The policy table is a different subject in the same file: it still answers.
+        self.assertIs(model.bypass("grafana.example.com").placement, autheliamodel.Bypass.BYPASS)
+
+    def test_identity_providers_that_is_a_sequence(self):
+        model = self.read(self.without_oidc() + "identity_providers: [one, two]\n")
+        self.assertEqual(self.reasons(model), [autheliamodel.Reason.OIDC_SHAPE_UNMODELLED])
+        self.assertEqual(model.oidc_clients, ())
+
+    def test_oidc_that_is_not_a_mapping(self):
+        model = self.read(self.without_oidc() + "identity_providers:\n  oidc: 7\n")
+        self.assertEqual(self.reasons(model), [autheliamodel.Reason.OIDC_SHAPE_UNMODELLED])
+        self.assertEqual(model.problems[0].met, ("identity_providers", "oidc"))
+
+    def test_clients_that_is_not_a_sequence(self):
+        model = self.read(self.without_oidc() + "identity_providers:\n  oidc:\n    clients: 7\n")
+        self.assertEqual(self.reasons(model), [autheliamodel.Reason.OIDC_SHAPE_UNMODELLED])
+        self.assertEqual(model.problems[0].met, ("identity_providers", "oidc", "clients"))
+
+    def test_a_client_secret_that_is_not_a_string_is_still_weighed(self):
+        """Total, and not silent: the walk gets a digest that is not one and says so."""
+        text = self.edit(
+            "        client_secret: '$pbkdf2-sha512$310000$yNYANulWf/skkJoAYJo6Hw$"
+            "orgCEdA/6tkkWqcbre3/E13C.b7nlc7hYZFc.EW0qAKTcuUjiUvXhFUhEV2VIOC729i47hMTCg0XSX5CrF4jsw'",
+            "        client_secret: [1]",
+        )
+        model = self.read(text)
+        self.assertEqual(model.problems, ())
+        self.assertEqual(model.oidc_clients[0].client_secret, "[1]")
+
+    def test_an_unreadable_oidc_block_does_not_make_a_placement_unknowable(self):
+        """The reason is NOT in `WHOLE_MODEL`: one subject's shape says nothing about the
+        gate's placement, and a model that answered UNKNOWABLE for every hostname would
+        report the same file three times over."""
+        model = self.read(self.without_oidc() + "identity_providers: 7\n")
+        self.assertNotIn(
+            autheliamodel.Reason.OIDC_SHAPE_UNMODELLED, autheliamodel.WHOLE_MODEL
+        )
+        for host in ("grafana.example.com", "nobody.example.com"):
+            self.assertNotEqual(
+                model.bypass(host).placement, autheliamodel.Bypass.UNKNOWABLE, host
+            )
+
+
+class ScopedRuleTest(AutheliaModelCase):
+    """The `networks:` carve-out is exposed AS WRITTEN; what it means is the caller's."""
+
+    def test_a_network_scoped_bypass_is_reported_and_not_read_as_a_bypass(self):
+        text = self.edit(
+            "      policy: 'bypass'",
+            "      networks: ['10.244.0.0/16']\n      policy: 'bypass'",
+        )
+        model = self.read(text)
+        self.assertEqual(len(model.scoped_rules), 1)
+        scoped = model.scoped_rules[0]
+        self.assertEqual(scoped.rule, 1)
+        self.assertEqual(scoped.networks, ("10.244.0.0/16",))
+        self.assertIn("grafana.example.com", scoped.domains)
+        # The app-level question is about every client, and a LAN carve-out answers for a
+        # slice of them: the walk steps over it rather than calling it a bypass.
+        self.assertIs(model.bypass("grafana.example.com").placement, autheliamodel.Bypass.ABSENT)
+        self.assertEqual(model.bypass_domains, frozenset())
+        self.assertEqual(model.problems, ())
+
+    def test_a_config_with_no_scoped_rule_says_so_with_an_empty_tuple(self):
+        """Empty is a real answer here: `networks:` rules are optional, not unreadable."""
+        self.assertEqual(self.read().scoped_rules, ())
+
+
+class OidcClientTest(AutheliaModelCase):
+    """`oidc_clients` — id, digest and claims: what the digest walk reads."""
+
+    def test_the_clients_are_read_with_their_digest_and_claims(self):
+        model = self.read()
+        self.assertEqual(len(model.oidc_clients), 1)
+        client = model.oidc_clients[0]
+        self.assertEqual(client.client_id, "grafana")
+        self.assertTrue(client.client_secret.startswith("$pbkdf2-sha512$"))
+        self.assertEqual(client.claims, ("groups", "email"))
+        self.assertEqual(client.claims_policy, "grafana")
+
+    def test_a_client_with_no_claims_policy_claims_the_empty_list(self):
+        text = self.edit("        claims_policy: 'grafana'\n", "")
+        client = self.read(text).oidc_clients[0]
+        self.assertEqual(client.claims, ())
+        self.assertEqual(client.claims_policy, "")
+
+    def test_a_client_that_is_not_a_mapping_is_still_a_client(self):
+        """Total: the walk needs an id and a digest, and neither may be a traceback."""
+        text = self.edit(
+            "      - client_id: 'grafana'",
+            "      - 'outline'\n      - client_id: 'grafana'",
+        )
+        model = self.read(text)
+        self.assertEqual([c.client_id for c in model.oidc_clients], ["outline", "grafana"])
+        self.assertEqual(model.oidc_clients[0].client_secret, "")
+
+    def test_a_config_with_no_clients_answers_an_empty_tuple(self):
+        """No `clients` list is a legitimate config: this file is not required to run an
+        OIDC provider, so the walk has nothing to weigh and says so with an empty tuple."""
+        text = GREEN.split("    clients:\n", 1)[0]
+        self.assertEqual(self.read(text).oidc_clients, ())
+
+    def test_the_clients_read_even_when_access_control_is_gone(self):
+        """Two subjects, one file: the digest walk must not go blind because the gate did."""
+        text = GREEN.replace(
+            "access_control:\n  default_policy: 'deny'\n  rules:\n"
+            "    - domain:\n        - 'authelia.example.com'\n        - 'grafana.example.com'\n      policy: 'bypass'\n"
+            "    - domain_regex: '^.*\\.raenzo\\.com$'\n      subject: 'user:zhao'\n      policy: 'one_factor'\n",
+            "",
+        )
+        model = self.read(text)
+        self.assertIn(autheliamodel.Reason.NO_ACCESS_CONTROL, self.reasons(model))
+        self.assertEqual([c.client_id for c in model.oidc_clients], ["grafana"])
+
+
+class RealFilesTest(unittest.TestCase):
+    """The control against the files that are actually there — the anti-vacuous cases.
+
+    A table of eight cells can be wrong in a way no inline fixture notices: it can describe
+    a derivation and a policy table that do not exist. So both real files are read —
+    `terraform/cloudflare/locals.tf` through `cfmodel.read`, `apps/authelia/configmap.yaml`
+    through `autheliamodel.read` — and every row's columns are asserted against them. A
+    table row that disagrees with either file fails HERE, as a test, instead of arriving as
+    a finding about a repository that is internally consistent.
+    """
+
+    def zone(self) -> str:
+        """The zone, read the way check 18 reads it: `variables.tf`'s own default."""
+        text = tfread.hcl_without_comments(
+            (REPO / "terraform/cloudflare/variables.tf").read_text(encoding="utf-8")
+        )
+        read = tfread.quoted_default(text, "zone_name")
+        self.assertTrue(read.ok, read)
+        return read.value
+
+    def cf(self) -> cfmodel.CfModel:
+        text = (REPO / "terraform/cloudflare/locals.tf").read_text(encoding="utf-8")
+        model = cfmodel.read(text, self.zone())
+        self.assertEqual(model.problems, (), "the real derivation must read clean")
+        return model
+
+    def test_the_cloudflare_columns_are_what_terraform_derives(self):
+        model = self.cf()
+        for row in gateclass.ROWS:
+            access = model.placement(cfmodel.Surface.ACCESS_APPLICATION, row.name, host="probe")
+            skip = model.placement(cfmodel.Surface.WAF_SKIP, row.name, host="probe")
+            self.assertIs(
+                access,
+                cfmodel.Placement.PRESENT if row.access_app else cfmodel.Placement.ABSENT,
+                (row.name, access),
+            )
+            self.assertIs(
+                skip,
+                cfmodel.Placement.PRESENT if row.waf_skip else cfmodel.Placement.ABSENT,
+                (row.name, skip),
+            )
+
+    def test_no_class_is_on_both_cloudflare_surfaces(self):
+        """The Access application and the WAF skip are complements over the four classes —
+        a name is behind one Cloudflare surface or the other, never both (the non-HTTP
+        tunnel origin's `extra_*` exemption is the one deliberate exception, and it is not
+        a row)."""
+        model = self.cf()
+        for row in gateclass.ROWS:
+            access = model.placement(cfmodel.Surface.ACCESS_APPLICATION, row.name, host="probe")
+            skip = model.placement(cfmodel.Surface.WAF_SKIP, row.name, host="probe")
+            self.assertNotEqual(
+                (access is cfmodel.Placement.PRESENT, skip is cfmodel.Placement.PRESENT),
+                (True, True),
+                row.name,
+            )
+
+    def registry_rows(self) -> dict[str, dict]:
+        """Both ResourceSets' rows, keyed by name — the same merge the lint does."""
+        merged: dict[str, dict] = {}
+        for rel in ("clusters/home/infra-pivot.yaml", "clusters/home/app-registry.yaml"):
+            doc = yaml.safe_load((REPO / rel).read_text(encoding="utf-8"))
+            for row in (doc.get("spec") or {}).get("inputs") or []:
+                if isinstance(row, dict) and isinstance(row.get("name"), str):
+                    merged[row["name"]] = row
+        return merged
+
+    def hosts_by_class(self) -> dict[str, set[str]]:
+        """Every route hostname, grouped by the Gate Class of the row that owns it."""
+        rows = self.registry_rows()
+        out: dict[str, set[str]] = {}
+        for path in sorted(REPO.glob("apps/*/httproute.yaml")) + sorted(
+            REPO.glob("infrastructure/*/httproute.yaml")
+        ):
+            doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+            cls = (rows.get(path.parent.name) or {}).get("edge")
+            if not gateclass.is_class(cls):
+                continue
+            out.setdefault(cls, set()).update((doc.get("spec") or {}).get("hostnames") or [])
+        return out
+
+    def authelia(self) -> autheliamodel.AutheliaModel:
+        doc = yaml.safe_load((REPO / "apps/authelia/configmap.yaml").read_text(encoding="utf-8"))
+        model = autheliamodel.read(doc.get("data", {}).get("configuration.yml", ""))
+        self.assertEqual(model.problems, (), "the real policy table must read clean")
+        return model
+
+    def test_the_ext_auth_column_is_what_the_real_policy_table_says(self):
+        """Per hostname, not per class: the Authelia side is hand-typed, so the claim is
+        about the names the rows actually serve."""
+        model = self.authelia()
+        hosts = self.hosts_by_class()
+        for row in gateclass.ROWS:
+            served = hosts.get(row.name, set())
+            self.assertTrue(served, f"no real route hostname for class {row.name} — the control is vacuous")
+            for host in sorted(served):
+                verdict = model.bypass(host)
+                self.assertIs(
+                    verdict.placement,
+                    autheliamodel.Bypass.BYPASS
+                    if row.ext_auth is gateclass.ExtAuth.BYPASS
+                    else autheliamodel.Bypass.ABSENT,
+                    (row.name, host, verdict),
+                )
+
+    def test_every_class_the_real_rows_use_is_a_row_of_the_table(self):
+        """The vocabulary covers the tree, and the tree covers the vocabulary.
+
+        Both directions matter. A class a row declares but the table lacks is the typo
+        check 1b reports; a row of the table no row uses means the table describes a
+        placement nothing on the tree exercises — one of the two columns would then be
+        asserted only against a synthetic "probe" hostname, which is how a table stops
+        describing the repository (a fifth class arrives WITH its placement, or not at
+        all).
+        """
+        used = {
+            row.get("edge")
+            for row in self.registry_rows().values()
+            if row.get("edge") is not None
+        }
+        self.assertTrue(used, "no row declares a Gate Class — the control is vacuous")
+        self.assertEqual(sorted(str(c) for c in used - set(gateclass.NAMES)), [])
+        self.assertEqual(sorted(set(gateclass.NAMES) - used), [], "a table row nothing uses")
+
+
+BROKEN = (
+    "",
+    "   \n",
+    "\x00",
+    "access_control:",
+    "access_control: []",
+    "access_control:\n  rules: 7\n",
+    "access_control:\n  rules:\n    - 7\n",
+    "access_control:\n  rules:\n    - domain: {a: b}\n      policy: 'bypass'\n",
+    "access_control:\n  rules:\n    - domain_regex: '['\n      policy: 'bypass'\n",
+    "- a\n- b\n",
+    "identity_providers:\n  oidc:\n    clients: [1, 'x', []]\n",
+    "identity_providers:\n  oidc:\n    clients:\n      - client_id: [1]\n",
+    # A mapping or a sequence replaced by a scalar at each level the model's `.get`
+    # chain walks. Every one of these used to reach the model as an empty answer at
+    # best and as an `AttributeError` out of `read()` at worst.
+    "identity_providers: 7\n",
+    "identity_providers: [1, 2]\n",
+    "identity_providers:\n  oidc: 7\n",
+    "identity_providers:\n  oidc:\n    clients: 7\n",
+    "identity_providers:\n  oidc:\n    claims_policies: 7\n    clients:\n      - client_id: x\n        claims_policy: y\n",
+    "access_control:\n  default_policy: 7\n  rules:\n    - domain: 5\n      policy: 'bypass'\n",
+    "access_control:\n  rules:\n    - domain: [5, ['a']]\n      policy: 'bypass'\n",
+)
+
+
+class TotalTest(unittest.TestCase):
+    """The lint's contract at the module that has to honour it: no traceback, ever."""
+
+    def test_every_broken_text_answers_a_model(self):
+        # `None` and `0` are here because the caller reads the key out of a ConfigMap and
+        # a missing `configuration.yml` is exactly that value: the model answers, the
+        # caller reports.
+        for text in (*BROKEN, None, 0, b"x"):
+            model = autheliamodel.read(text)  # type: ignore[arg-type]
+            self.assertIsInstance(model, autheliamodel.AutheliaModel, text)
+            self.assertIsInstance(model.bypass("a.example.com"), autheliamodel.Verdict, text)
+            for problem in model.problems:
+                self.assertIsInstance(problem.reason, autheliamodel.Reason)
+
+    def test_a_reason_is_carried_exactly_when_the_host_is_unknowable(self):
+        """The lattice's invariant: a placed host has no reason, an unplaceable one names it."""
+        for text in (GREEN, "", "access_control:\n  rules: 7\n", BROKEN[7]):
+            model = autheliamodel.read(text)
+            for host in ("authelia.example.com", "nobody.example.com"):
+                verdict = model.bypass(host)
+                self.assertEqual(
+                    verdict.reason is not None,
+                    verdict.placement is autheliamodel.Bypass.UNKNOWABLE,
+                    (text, host, verdict),
+                )
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

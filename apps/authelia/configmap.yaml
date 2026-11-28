@@ -249,7 +249,10 @@ data:
     #      Run step 2 through docker: `docker run --rm authelia/authelia:latest
     #      authelia crypto hash generate pbkdf2 …` — never mint the digest by
     #      hand: go-crypt's alphabet is crypt(3) (./), not base64 (+/), and a
-    #      '+' crashes authelia at config load (lint check 4b catches it).
+    #      '+' crashes authelia at config load (the lint's own digest walk,
+    #      `authelia_oidc` in scripts/checks.py — a [oidc] finding — catches it;
+    #      it has no check number, so cite the name, not "check 4b": 4b is the
+    #      bypass diff since the #411 split).
     identity_providers:
       oidc:
         # hmac_secret supplied via AUTHELIA_IDENTITY_PROVIDERS_OIDC_HMAC_SECRET

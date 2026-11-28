@@ -201,8 +201,9 @@ spec:
         - name: gateway-api-crds
     # VictoriaMetrics k8s-stack + Grafana (grafana.example.com, OIDC). SOPS.
     # edge: sso — Grafana is an Authelia OIDC client, and its route is not an App
-    # Registry row, so its Gate Class is declared here (lint's NON_APP_BYPASS in
-    # scripts/lint.py is the other half of that contract).
+    # Registry row, so its Gate Class is declared here: check 4b reads BOTH ResourceSets'
+    # rows into one table (CONTEXT.md "Gate Class Table"), so this row's hostname is
+    # compared with apps/authelia/configmap.yaml exactly as an app row's is.
     - name: monitoring
       path: infrastructure/monitoring
       edge: sso
@@ -252,9 +253,10 @@ spec:
     # on exactly that and would page from the first evaluation onward.
     #
     # edge: machine — punchd is a shell script on a timer: no browser, no session, the
-    # credential is a bearer token. An INFRA row's hostname never enters check 4b's
-    # derived set, so the Authelia bypass half is apps/authelia/configmap.yaml plus
-    # scripts/checks.py's NON_APP_BYPASS, both landed with this row.
+    # credential is a bearer token. The Authelia bypass half is one line in
+    # apps/authelia/configmap.yaml, and check 4b compares it against THIS row: since #412
+    # both ResourceSets' rows feed the Gate Class table, so an infra hostname needs no
+    # exception list beside the check (the retired NON_APP_BYPASS was that list).
     #
     # deps: monitoring is NOT cosmetic — this root carries a VMRule and a VMServiceScrape,
     # and those CRDs are installed BY that row's HelmRelease. In the same apply the

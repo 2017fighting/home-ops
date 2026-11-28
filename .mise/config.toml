@@ -87,6 +87,7 @@ description = "Every check the validation pass runs, in the order it must run th
 depends = [
   "validate:test-tfread",
   "validate:test-cfmodel",
+  "validate:test-gateclass",
   "validate:test-lint",
   "validate:lint",
   "validate:shellcheck",
@@ -123,6 +124,24 @@ run = "uv run --quiet --script scripts/tests/test_tfread.py"
 # a pile of findings on the real tree.
 description = "Contract tests for the Cloudflare model (offline)"
 run = "uv run --quiet --script scripts/tests/test_cfmodel.py"
+
+[tasks."validate:test-gateclass"]
+# The Gate Class Table's contract (scripts/gateclass.py, #412) plus its Authelia half
+# (scripts/autheliamodel.py): the four rows and their three verdicts, the named reasons
+# (five bear on a placement, one on the client list), the ordering lattice (`access_control`
+# is first-match-wins, so a bypass rule below a matching rule never runs), and both REAL
+# files as the anti-vacuous
+# control — `terraform/cloudflare/locals.tf` through `cfmodel.read`, the real
+# `apps/authelia/configmap.yaml` through `autheliamodel.read`.
+#
+# Its own suite rather than more lint cases, exactly as the two model suites above are: a
+# case here names a SHAPE OF TEXT or a ROW of the table, so a failure lands in the table or
+# the model rather than in a check's wording. It runs after them (whose vocabularies it
+# consumes and asserts against) and before the lint's, because a table row that disagrees
+# with either real file must be a test failure rather than a finding about a repository
+# that is internally consistent.
+description = "Contract tests for the Gate Class table and the Authelia model (offline)"
+run = "uv run --quiet --script scripts/tests/test_gateclass.py"
 
 [tasks."validate:test-lint"]
 # The lint's own contract suite. It asserts one numbered check at a time over a minimal
