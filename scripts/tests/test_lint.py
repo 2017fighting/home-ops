@@ -4440,7 +4440,7 @@ class CloudflareEdgeTest(FixtureTree):
         and the reading reported nothing.
         """
         model = self.model()
-        self.assertEqual(model.problems, ())
+        self.assertEqual(model.diagnostics, ())
         self.assertTrue(model.surface(cfmodel.Surface.ACCESS_APPLICATION).knowable)
         self.assertTrue(model.surface(cfmodel.Surface.WAF_SKIP).knowable)
 

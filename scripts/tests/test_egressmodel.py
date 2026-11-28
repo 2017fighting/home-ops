@@ -3,33 +3,12 @@
 # requires-python = ">=3.11"
 # dependencies = ["pyyaml"]
 # ///
-"""The Egress Model's contract (`scripts/egressmodel.py`): pure inputs in, model out.
+"""The Egress Model's contract (`scripts/egressmodel.py`): pure inputs in, diagnostics out.
 
-SEAM — `egressmodel.read(tf_text, policy_files, lb_ranges)`. Every case here names a shape
-of Terraform HCL, CIDR bounds, or parsed policy documents without needing a repository
-fixture tree (`FixtureTree` + `SPINE`), so a model failure lands here rather than in check
-17's report wording. `test_lint.py` keeps the cross-module `Snapshot` and wording cases.
-
-WHAT IS PINNED:
-
-  * the module's DEPENDENCIES (stdlib + `tfread` only, by AST) and its reach (no `Finding`,
-    no `Snapshot`, no `checks`, no hardcoded repository paths in code strings);
-  * Terraform variable parsing (`cluster_name`, `egress_pool`, `nodes`): absent, empty,
-    unbalanced, unrecognised, non-CIDR, IPv6, host-address normalization, and LB overlap
-    across arbitrary IPv4 ranges (decoupled from Check 13's `POOL_PREFIX`);
-  * node table bounds: capacity exceeded, duplicate `egress_ip`, invalid IP, outside pool;
-  * policy document validation: empty policy files, missing selectors/host/IP, source vs
-    gateway mismatch, duplicate host or IP across policies;
-  * the policy document's OWN SHAPE: a `spec`, `egressGateway`, a `selectors` entry, its
-    `nodeSelector` or its `matchLabels` in another shape is one `POLICY_SHAPE_UNMODELLED`
-    (never an exception, never an empty default) and `policies_readable` declines the
-    comparison, while an unreadable `metadata` costs the NAME alone and leaves every
-    sibling's duplicate-host/duplicate-address finding weighed;
-  * bidirectional table↔policy comparison and non-comparable skip when `nodes` or
-    `cluster_name` could not be read;
-  * the real repository files (`terraform/variables.tf`, `egress-gateway-policy.yaml`,
-    `ippool.yaml`) as the anti-vacuous control;
-  * totality: broken HCL and malformed policy structures never raise.
+SEAM — `egressmodel.diagnose(tf_text, policy_files, lb_ranges, *, paths=...)`. Every case
+here exercises Terraform HCL parsing, CIDR bounds, policy document shape guards, and
+bidirectional table↔policy comparison without needing a repository fixture tree (`FixtureTree`
++ `SPINE`), asserting directly on the diagnostic messages returned by `diagnose()`.
 
 Usage: uv run --script scripts/tests/test_egressmodel.py   (a stage of validate:checks)
 """
@@ -121,7 +100,7 @@ class InterfaceTest(unittest.TestCase):
             elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
                 imported.add(node.module.split(".")[0])
         self.assertEqual(
-            imported - {"__future__", "ipaddress", "collections", "dataclasses", "enum", "tfread"},
+            imported - {"__future__", "ipaddress", "collections", "dataclasses", "tfread"},
             set(),
             "egressmodel may import stdlib and tfread only",
         )
@@ -150,34 +129,32 @@ class PoolAndTableTest(unittest.TestCase):
     """Terraform variable parsing, CIDR validation, and LB-pool disjointness."""
 
     def test_green_baseline_reads_clean(self):
-        model = egressmodel.read(GREEN_TF, GREEN_POLICIES, GREEN_LB)
-        self.assertEqual(model.problems, ())
-        self.assertTrue(model.comparable)
-        self.assertEqual(str(model.pool), "192.168.9.80/30")
-        self.assertEqual(model.cluster_prefix, "home")
+        self.assertEqual(egressmodel.diagnose(GREEN_TF, GREEN_POLICIES, GREEN_LB), ())
 
     def test_missing_or_malformed_pool_cases(self):
-        for old, new, reason in (
-            ('variable "egress_pool"', 'variable "other"', egressmodel.Reason.VAR_ABSENT),
-            ('default = "192.168.9.80/30"', 'default = ""', egressmodel.Reason.VAR_EMPTY),
-            ('default = "192.168.9.80/30"', 'default = 42', egressmodel.Reason.VAR_UNRECOGNISED),
-            ('default = "192.168.9.80/30"', 'default = "bad-cidr"', egressmodel.Reason.POOL_NOT_CIDR),
-            ('default = "192.168.9.80/30"', 'default = "fd00::/120"', egressmodel.Reason.POOL_NOT_IPV4),
+        for old, new, needle in (
+            ('variable "egress_pool"', 'variable "other"', 'no `variable "egress_pool"` block'),
+            ('default = "192.168.9.80/30"', 'default = ""', "egress_pool's default is empty"),
+            ('default = "192.168.9.80/30"', "default = 42", "not a quoted string"),
+            ('default = "192.168.9.80/30"', 'default = "bad-cidr"', "not a CIDR block"),
+            ('default = "192.168.9.80/30"', 'default = "fd00::/120"', "not an IPv4 CIDR block"),
         ):
-            model = egressmodel.read(GREEN_TF.replace(old, new, 1), GREEN_POLICIES, GREEN_LB)
-            self.assertIn(reason, [p.reason for p in model.problems], (old, new))
+            msgs = egressmodel.diagnose(GREEN_TF.replace(old, new, 1), GREEN_POLICIES, GREEN_LB)
+            self.assertTrue(any(needle in m for m in msgs), (old, new, msgs))
 
     def test_host_address_pool_reports_and_still_bounds_table(self):
         tf = GREEN_TF.replace("192.168.9.80/30", "192.168.9.82/30")
-        model = egressmodel.read(tf, GREEN_POLICIES, GREEN_LB)
-        self.assertEqual([p.reason for p in model.problems], [egressmodel.Reason.POOL_NOT_NETWORK_ADDRESS])
-        self.assertEqual(str(model.pool), "192.168.9.80/30")
+        msgs = egressmodel.diagnose(tf, GREEN_POLICIES, GREEN_LB)
+        self.assertEqual(len(msgs), 1, msgs)
+        self.assertIn("not a network address", msgs[0])
+        self.assertIn("192.168.9.80/30", msgs[0])
 
     def test_lb_overlap_works_for_arbitrary_subnets(self):
         tf = GREEN_TF.replace("192.168.9.80/30", "10.0.5.0/28").replace("192.168.9.80", "10.0.5.2")
         policies = [("policy.yaml", [policy_doc(egress_ip="10.0.5.2")])]
-        model = egressmodel.read(tf, policies, [("10.0.5.10", "10.0.5.20")])
-        self.assertEqual([p.reason for p in model.problems], [egressmodel.Reason.POOL_OVERLAPS_LB])
+        msgs = egressmodel.diagnose(tf, policies, [("10.0.5.10", "10.0.5.20")])
+        self.assertEqual(len(msgs), 1, msgs)
+        self.assertIn("overlaps the Cilium load-balancer pool .10–.20", msgs[0])
 
     def test_node_bounds_capacity_duplicates_and_outside_pool(self):
         tf = GREEN_TF.replace(
@@ -188,76 +165,61 @@ class PoolAndTableTest(unittest.TestCase):
             '    "cp-3" = { egress_ip = "bad-ip" }\n'
             '    "cp-4" = { egress_ip = "192.168.9.81" }',
         )
-        model = egressmodel.read(tf, GREEN_POLICIES, GREEN_LB)
-        reasons = {p.reason for p in model.problems}
-        self.assertTrue(
-            {
-                egressmodel.Reason.POOL_CAPACITY_EXCEEDED,
-                egressmodel.Reason.NODE_DUPLICATE_IP,
-                egressmodel.Reason.NODE_IP_OUTSIDE_POOL,
-                egressmodel.Reason.NODE_IP_INVALID,
-            }
-            <= reasons,
-            reasons,
-        )
+        joined = "\n".join(egressmodel.diagnose(tf, GREEN_POLICIES, GREEN_LB))
+        for needle in (
+            "5 nodes but `egress_pool` holds 4 addresses",
+            "both declare egress_ip 192.168.9.80",
+            "outside the pool 192.168.9.80/30",
+            "is not an IP address",
+        ):
+            self.assertIn(needle, joined)
 
     def test_unreadable_nodes_skips_comparison(self):
         tf = GREEN_TF.replace('variable "nodes"', 'variable "nodes_other"')
-        model = egressmodel.read(tf, GREEN_POLICIES, GREEN_LB)
-        self.assertFalse(model.comparable)
-        self.assertEqual([p.reason for p in model.problems], [egressmodel.Reason.VAR_ABSENT])
+        msgs = egressmodel.diagnose(tf, GREEN_POLICIES, GREEN_LB)
+        self.assertEqual(len(msgs), 1, msgs)
+        self.assertIn('no `variable "nodes"` block', msgs[0])
 
 
 class PolicyAndComparisonTest(unittest.TestCase):
     """Policy shape invariants and bidirectional table↔policy checks."""
 
     def test_empty_policy_files_and_missing_fields(self):
-        model = egressmodel.read(GREEN_TF, [], GREEN_LB)
-        self.assertEqual(
-            [p.reason for p in model.problems],
-            [egressmodel.Reason.NO_POLICY_FILES, egressmodel.Reason.NODE_MISSING_POLICY],
-        )
+        msgs = egressmodel.diagnose(GREEN_TF, [], GREEN_LB)
+        self.assertEqual(len(msgs), 2, msgs)
+        self.assertIn("holds no *.yaml or *.yml", msgs[0])
+        self.assertIn("no CiliumEgressGatewayPolicy", msgs[1])
 
         bad = policy_doc(src_hosts=[], gw_host=None, egress_ip=None)
-        model = egressmodel.read(GREEN_TF, [("bad.yaml", [bad])], GREEN_LB)
-        self.assertEqual(
-            {p.reason for p in model.problems},
-            {
-                egressmodel.Reason.POLICY_NO_SELECTORS,
-                egressmodel.Reason.POLICY_GATEWAY_MISSING_HOST,
-                egressmodel.Reason.POLICY_MISSING_IP,
-                egressmodel.Reason.NODE_MISSING_POLICY,
-            },
-        )
+        joined = "\n".join(egressmodel.diagnose(GREEN_TF, [("bad.yaml", [bad])], GREEN_LB))
+        for needle in (
+            "spec.selectors is empty",
+            "egressGateway.nodeSelector names no",
+            "egressGateway.egressIP is missing or empty",
+            "no CiliumEgressGatewayPolicy",
+        ):
+            self.assertIn(needle, joined)
 
     def test_selector_host_missing_and_mismatch(self):
         missing = policy_doc(src_hosts=[None])
-        m1 = egressmodel.read(GREEN_TF, [("p.yaml", [missing])], GREEN_LB)
-        self.assertIn(egressmodel.Reason.POLICY_SELECTOR_MISSING_HOST, [p.reason for p in m1.problems])
+        m1 = egressmodel.diagnose(GREEN_TF, [("p.yaml", [missing])], GREEN_LB)
+        self.assertTrue(any("selectors[].nodeSelector names no" in m for m in m1), m1)
 
         mismatch = policy_doc(src_hosts=["home-cp-1"], gw_host="home-cp-0")
-        m2 = egressmodel.read(GREEN_TF, [("p.yaml", [mismatch])], GREEN_LB)
-        self.assertEqual([p.reason for p in m2.problems], [egressmodel.Reason.POLICY_SELECTOR_MISMATCH])
+        m2 = egressmodel.diagnose(GREEN_TF, [("p.yaml", [mismatch])], GREEN_LB)
+        self.assertEqual(len(m2), 1, m2)
+        self.assertIn("gates pods on ['home-cp-1'] but egresses through gateway node 'home-cp-0'", m2[0])
 
     def test_duplicate_policy_host_and_ip(self):
         p1 = policy_doc(name="p1", src_hosts=["home-cp-0"], gw_host="home-cp-0", egress_ip="192.168.9.80")
         p2 = policy_doc(name="p2", src_hosts=["home-cp-0"], gw_host="home-cp-0", egress_ip="192.168.9.80")
-        model = egressmodel.read(GREEN_TF, [("p.yaml", [p1, p2])], GREEN_LB)
-        self.assertEqual(
-            [p.reason for p in model.problems],
-            [egressmodel.Reason.POLICY_DUPLICATE_HOST, egressmodel.Reason.POLICY_DUPLICATE_IP],
-        )
+        msgs = egressmodel.diagnose(GREEN_TF, [("p.yaml", [p1, p2])], GREEN_LB)
+        self.assertEqual(len(msgs), 2, msgs)
+        self.assertIn("is named by 2 policies", msgs[0])
+        self.assertIn("ARP fight", msgs[1])
 
     def test_a_policy_document_shape_is_named_and_declines_the_comparison(self):
-        """A document this model cannot read is a REASON, and the comparison steps back.
-
-        Each level a policy document can get wrong — `spec`, `egressGateway`, a `selectors`
-        entry, its `nodeSelector`, its `matchLabels`, the `selectors` list itself — is read
-        once: the field is named with what it met, and `policies_readable` goes False, so the
-        missing row cannot become "this node has no policy" (the accusation the node table's
-        own decline exists to prevent, arriving from the policy side). No empty default stands
-        in for a value nobody read.
-        """
+        """A document this model cannot read names the field and declines comparison."""
         cases = (
             ({"spec": 7}, "policy document #1: spec"),
             ({"spec": {"selectors": 7}}, "policy document #1: spec.selectors"),
@@ -274,52 +236,51 @@ class PolicyAndComparisonTest(unittest.TestCase):
         )
         for patch, field in cases:
             doc = {"apiVersion": "cilium.io/v2", "kind": "CiliumEgressGatewayPolicy", **patch}
-            model = egressmodel.read(GREEN_TF, [("p.yaml", [doc])], GREEN_LB)
-            shapes = [p for p in model.problems if p.reason is egressmodel.Reason.POLICY_SHAPE_UNMODELLED]
-            self.assertEqual(len(shapes), 1, (patch, model.problems))
-            self.assertEqual(shapes[0].met[0], field, patch)
-            self.assertFalse(model.policies_readable, patch)
-            self.assertFalse(model.comparable, patch)
-            self.assertNotIn(
-                egressmodel.Reason.NODE_MISSING_POLICY, [p.reason for p in model.problems], patch
-            )
+            msgs = egressmodel.diagnose(GREEN_TF, [("p.yaml", [doc])], GREEN_LB)
+            shape_msgs = [m for m in msgs if "not the" not in m and "not a " in m and field in m]
+            self.assertEqual(len(shape_msgs), 1, (patch, msgs))
+            self.assertFalse(any("no CiliumEgressGatewayPolicy" in m for m in msgs), (patch, msgs))
 
     def test_an_unreadable_policy_name_costs_the_name_not_the_comparison(self):
-        """`metadata: 7` is named, and what can be said about the ROW survives it.
-
-        The comparison reads `gateway_host` and `egress_ip` off a row; a policy's NAME is not
-        one of them. So an unreadable name is quoted by document number, and the duplicate
-        address two readable siblings claim is still reported — a name must not decide what
-        can be said about a neighbour.
-        """
+        """`metadata: 7` is named, and sibling duplicate-IP / comparison checks survive."""
         blind = policy_doc(src_hosts=["home-cp-1"], gw_host="home-cp-1", egress_ip="192.168.9.80")
         blind["metadata"] = 7
         siblings = [
             policy_doc(name=f"p{i}", src_hosts=["home-cp-0"], gw_host="home-cp-0", egress_ip="192.168.9.80")
             for i in (1, 2)
         ]
-        model = egressmodel.read(GREEN_TF, [("p.yaml", [blind, *siblings])], GREEN_LB)
-        names = [p for p in model.problems if p.reason is egressmodel.Reason.POLICY_NAME_SHAPE_UNMODELLED]
-        self.assertEqual([p.met[0] for p in names], ["metadata"])
-        self.assertTrue(model.policies_readable)
-        self.assertIn(egressmodel.Reason.POLICY_DUPLICATE_IP, [p.reason for p in model.problems])
-        self.assertIn("document #1", [row.name for row in model.policies])
+        msgs = egressmodel.diagnose(GREEN_TF, [("p.yaml", [blind, *siblings])], GREEN_LB)
+        self.assertTrue(any("`metadata` is int, not a mapping" in m for m in msgs), msgs)
+        self.assertTrue(any("ARP fight" in m for m in msgs), msgs)
 
     def test_table_and_policy_comparison_directions(self):
         mismatch_pol = policy_doc(egress_ip="192.168.9.81")
         orphan_pol = policy_doc(name="orphan", src_hosts=["home-cp-9"], gw_host="home-cp-9", egress_ip="192.168.9.82")
-        m1 = egressmodel.read(GREEN_TF, [("p.yaml", [mismatch_pol, orphan_pol])], GREEN_LB)
-        self.assertEqual(
-            [p.reason for p in m1.problems],
-            [egressmodel.Reason.NODE_POLICY_IP_MISMATCH, egressmodel.Reason.ORPHAN_POLICY],
-        )
+        m1 = egressmodel.diagnose(GREEN_TF, [("p.yaml", [mismatch_pol, orphan_pol])], GREEN_LB)
+        self.assertEqual(len(m1), 2, m1)
+        self.assertIn("egress mismatch for home-cp-0", m1[0])
+        self.assertIn("names hostname home-cp-9, which is not in the node table", m1[1])
 
         unquoted_tf = GREEN_TF.replace('"192.168.9.80"', "var.some_ip")
-        m2 = egressmodel.read(unquoted_tf, GREEN_POLICIES, GREEN_LB)
-        self.assertEqual(
-            [p.reason for p in m2.problems],
-            [egressmodel.Reason.NODE_IP_UNQUOTED, egressmodel.Reason.ORPHAN_POLICY],
+        m2 = egressmodel.diagnose(unquoted_tf, GREEN_POLICIES, GREEN_LB)
+        self.assertEqual(len(m2), 2, m2)
+        self.assertIn("not a quoted string", m2[0])
+        self.assertIn("not in the node table", m2[1])
+
+    def test_caller_paths_parameterize_diagnostic_labels(self):
+        paths = egressmodel.EgressPaths(
+            variables="custom/vars.tf",
+            policy_dir="custom/policies",
+            lb_pool="custom/pool.yaml",
         )
+        msgs = egressmodel.diagnose(
+            GREEN_TF.replace('variable "nodes"', 'variable "other"'),
+            [],
+            GREEN_LB,
+            paths=paths,
+        )
+        self.assertTrue(any(m.startswith("custom/vars.tf:") for m in msgs), msgs)
+        self.assertTrue(any(m.startswith("custom/policies/") for m in msgs), msgs)
 
 
 class RealFilesAndTotalTest(unittest.TestCase):
@@ -336,13 +297,17 @@ class RealFilesAndTotalTest(unittest.TestCase):
         lb_ranges = [
             (str(b["start"]), str(b["stop"])) for b in (ippool.get("spec") or {}).get("blocks") or []
         ]
-        model = egressmodel.read(
+        msgs = egressmodel.diagnose(
             tf_text,
             [("infrastructure/egress-gateway/egress-gateway-policy.yaml", policy_docs)],
             lb_ranges,
+            paths=egressmodel.EgressPaths(
+                variables="terraform/variables.tf",
+                policy_dir="infrastructure/egress-gateway",
+                lb_pool="infrastructure/cilium/ippool.yaml",
+            ),
         )
-        self.assertEqual(model.problems, ())
-        self.assertEqual(len(model.policies), 3)
+        self.assertEqual(msgs, ())
 
     def test_malformed_inputs_never_raise(self):
         broken_tf = ("", "{", 'variable "nodes" {', 'variable "egress_pool" { default = "x"', "\x00")
@@ -353,8 +318,9 @@ class RealFilesAndTotalTest(unittest.TestCase):
             {"kind": "CiliumEgressGatewayPolicy", "spec": {"selectors": "bad", "egressGateway": 5}},
         )
         for tf in broken_tf:
-            model = egressmodel.read(tf, [("broken.yaml", broken_docs)], [("bad", "range")])
-            self.assertIsInstance(model, egressmodel.EgressModel)
+            msgs = egressmodel.diagnose(tf, [("broken.yaml", broken_docs)], [("bad", "range")])
+            self.assertIsInstance(msgs, tuple)
+            self.assertTrue(all(isinstance(m, str) for m in msgs))
 
 
 if __name__ == "__main__":

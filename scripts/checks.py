@@ -1856,7 +1856,9 @@ def _authelia_model(snap: Snapshot) -> autheliamodel.AutheliaModel:
     """
     data = snap.first_doc(snap.abs(AUTHELIA)).get("data")
     config_text = data.get("configuration.yml", "") if isinstance(data, dict) else ""
-    return autheliamodel.read(config_text)
+    return autheliamodel.read(
+        config_text, labels=autheliamodel.AutheliaLabels(config_file=AUTHELIA)
+    )
 
 
 # The digest walk was interleaved with the bypass diff (it read the same parsed
@@ -1874,11 +1876,7 @@ def authelia_oidc(snap: Snapshot) -> list[Finding]:
     # levels the walk reaches. One cause, one finding, and it is the digest walk's: the
     # policy table's unreadability is `gate_bypass`'s subject, and neither one may answer
     # for the other.
-    out.extend(
-        _find("oidc", _authelia_shape(p))
-        for p in model.problems
-        if p.reason is autheliamodel.Reason.OIDC_SHAPE_UNMODELLED
-    )
+    out.extend(_find("oidc", d.message) for d in model.diagnostics_for("oidc"))
     # A config the model could not read at all (empty, unparseable, no `access_control`) is
     # `gate_bypass`'s finding: it owns the policy table's read, and one cause is one
     # finding. Here the walk simply has no client to weigh — a `clients:` list that is
@@ -1964,25 +1962,16 @@ def gate_bypass(snap: Snapshot) -> list[Finding]:
     """The policy table against the table's ext-auth column, for every route hostname."""
     out: list[Finding] = []
     model = _authelia_model(snap)
-    unreadable = tuple(p for p in model.problems if p.reason in autheliamodel.WHOLE_MODEL)
-    if unreadable:
+    if not model.table_readable:
         # No readable policy table: nothing below can be placed, and one cause is one
         # finding — the rule check 18 follows for an unreadable `locals` block. The model's
-        # other reasons are NOT this subject's: an OIDC block it cannot read is
-        # `authelia_oidc`'s finding, and returning here on it would report the policy table
-        # as unreadable when it read fine.
-        return [_find("edge", _authelia_message(p)) for p in unreadable]
+        # other diagnostics are NOT this subject's: an OIDC block it cannot read is
+        # `authelia_oidc`'s finding.
+        return [_find("edge", d.message) for d in model.diagnostics_for("table")]
 
     # A `rules:` entry the model could not read is THIS check's finding, once per entry
-    # (#414) — not a `cannot judge` per hostname: it names no hostname to abstain about and
-    # it carries no `policy`, so it can exempt nothing. Published because "nobody can read
-    # this entry" is the fact the model's `problems` exists to make visible, and because a
-    # silent step-over of a rule list is how a broken file reads as a short one.
-    out.extend(
-        _find("edge", _authelia_rule_shape(p))
-        for p in model.problems
-        if p.reason is autheliamodel.Reason.RULE_SHAPE_UNMODELLED
-    )
+    # (#414) — not a `cannot judge` per hostname.
+    out.extend(_find("edge", d.message) for d in model.diagnostics_for("rule"))
 
     registered = all_rows(snap)
     pivot = {r["name"] for r in pivot_rows(snap)}
@@ -2032,106 +2021,6 @@ def gate_bypass(snap: Snapshot) -> list[Finding]:
     return out
 
 
-def _authelia_message(p: autheliamodel.Problem) -> str:
-    """The sentence for one whole-model `autheliamodel.Problem`. Wording is OURS.
-
-    Three reasons, three sentences, one function — so a reader of a finding can find the
-    sentence that produced it without opening the model, and the two can change for
-    different reasons. `met` is the model's token (raw, unquoted); how it is quoted here is
-    a decision about the sentence, which is why it is made here.
-    """
-    at = AUTHELIA
-    quotes = ", ".join(repr(token) for token in p.met)
-    if p.reason is autheliamodel.Reason.CONFIG_MISSING:
-        return (
-            f"{at}: `configuration.yml` is empty or absent — the cluster's ONE policy table "
-            f"(CONTEXT.md \"Ext Auth\") states nothing, so no name's ext-auth placement is "
-            f"knowable, and the Gate Class table's first column cannot be compared with "
-            f"anything"
-        )
-    if p.reason is autheliamodel.Reason.UNPARSEABLE:
-        return (
-            f"{at}: `configuration.yml` does not parse ({quotes}) — refusing to compare a "
-            f"half-read policy table with the rows: an unreadable table and a table with no "
-            f"bypass rule are the same answer to a check that only asks membership, and only "
-            f"one of them is true"
-        )
-    # NO_ACCESS_CONTROL
-    return (
-        f"{at}: `configuration.yml` carries no readable `access_control` ({quotes or 'absent'}) "
-        f"— every request that reaches the edge then falls to Authelia's own default, and "
-        f"whether a name is bypassed is unknowable offline"
-    )
-
-
-def _authelia_rule_shape(p: autheliamodel.Problem) -> str:
-    """A `rules:` entry the model cannot read — one finding, and it moves no placement.
-
-    Its own sentence rather than a per-host abstention, and the sentence says WHY: a rule
-    that is not a mapping names no `domain`, so it can match no hostname, and it carries no
-    `policy`, so it can exempt none — `policy: bypass` is the only thing that exempts, and a
-    number has no keys at all. Which is also why the reason is not in `WHOLE_MODEL`.
-    """
-    where = p.met[0] if p.met else "an entry"
-    return (
-        f"{AUTHELIA}: `configuration.yml`'s `access_control.rules` {where} is not a mapping — "
-        f"the entry names no `domain` and carries no `policy`, so it can match no hostname "
-        f"and exempts nothing (only `policy: bypass` exempts); it also moves no other "
-        f"name's placement, which is why this is one finding and not a `cannot judge` for "
-        f"every hostname in the table"
-    )
-
-
-def _authelia_reason(verdict: autheliamodel.Verdict, cause: autheliamodel.Cause) -> str:
-    """Why ONE hostname could not be placed — one sentence, for ONE cause.
-
-    Switched on the REASON, never on the tokens it carries (#414). `met` is what the file
-    wrote, so a rule carrying a predicate AND an unreadable `networks:` made a wording that
-    sniffed the token tuple quote `'domain_regex', 7` as the scope: a predicate named as a
-    scope, and the scope itself unread. Each cause is its own sentence now, which is why
-    this takes the cause and not the verdict's tokens.
-    """
-    where = f"rule #{verdict.rule}" if verdict.rule is not None else "access_control"
-    quoted = ", ".join(repr(token) for token in cause.met)
-    if cause.reason is autheliamodel.Reason.NETWORKS_UNREADABLE:
-        # The scope, not a predicate: the rule was written to answer for a slice of clients
-        # and the slice is what nobody can read (#414, the decision in the model's
-        # docstring). Its own sentence because the one below lists the predicates Ext Auth
-        # evaluates, and `networks:` is not one of them — it is the field the model DOES
-        # read, met in a shape it refuses.
-        return (
-            f"{where} scopes its policy with `networks:` {quoted}, which is not the string or "
-            f"list of CIDRs this check reads — the rule answers for a slice of clients nobody "
-            f"can name, and reading that as no scope at all would exempt every client "
-            f"instead of the ones the rule meant"
-        )
-    if cause.reason is autheliamodel.Reason.DOMAIN_NOT_LITERAL:
-        return (
-            f"{where} names {quoted}, which is not a literal hostname — the names it exempts "
-            f"cannot be resolved, and a wildcard bypass rule exempts names nobody listed"
-        )
-    return (
-        f"{where} carries {quoted} — a predicate Ext Auth evaluates per request "
-        f"(domain_regex/subject/query/resources), which `scripts/autheliamodel.py` does not "
-        f"model, so whether it exempts this name cannot be answered here"
-    )
-
-
-def _authelia_shape(p: autheliamodel.Problem) -> str:
-    """One OIDC block the model cannot read — the digest subject's own sentence.
-
-    The policy table and the client list are two subjects of one file, so an unreadable
-    one is reported by the check that owns it and by no one else: this sentence never says
-    the gate's placement is unknowable, which is what `_authelia_message` is for.
-    """
-    where = ".".join(p.met) or "identity_providers"
-    return (
-        f"{AUTHELIA}: `configuration.yml`'s `{where}` is not the mapping or list this model "
-        f"reads — the OIDC clients cannot be enumerated, so no `client_secret` digest is "
-        f"weighed here; Authelia reads the same shape at config load and crashloops on it"
-    )
-
-
 def _authelia_unenumerable() -> str:
     """The ONE finding for a bypass rule list nobody can enumerate offline.
 
@@ -2167,7 +2056,7 @@ def _authelia_cannot_judge(host: str, verdict: autheliamodel.Verdict) -> list[st
         else ""
     )
     return [
-        f"cannot judge {host}: {_authelia_reason(verdict, cause)}{shadow} — the Gate Class table's "
+        f"cannot judge {host}: {cause.message}{shadow} — the Gate Class table's "
         f"ext-auth column says this name's placement is decided by {AUTHELIA}, and a "
         f"placement nobody can read is not a placement the rows may assume"
         for cause in verdict.causes
@@ -4522,10 +4411,6 @@ def superpowers(snap: Snapshot) -> list[Finding]:
 # twin of the policies' ARP-fight finding, which is invisible when a policy is missing),
 # the table may not outgrow it, and it must not overlap the Cilium LB pool. All four are
 # facts about the DECLARATION, so they live in the read half and are reported whether or
-# not the policies could be read.
-HOSTNAME_LABEL = "kubernetes.io/hostname"
-
-
 def _quoted_default_finding(
     text: str,
     name: str,
@@ -4582,17 +4467,9 @@ def _quoted_default_finding(
     return read.value, []
 
 
-# The Egress Model is `scripts/egressmodel.py`: pure HCL/CIDR/policy reading and
-# comparison with no Snapshot, no Finding, and no check-13 `POOL_PREFIX` coupling.
-# Check 17 stays a thin Snapshot adapter + wording table below, matching `cfmodel`
-# and `autheliamodel`.
-_VAR_CANNOT = {
-    "cluster_name": "check 17 cannot turn node keys into hostnames",
-    "egress_pool": "check 17 cannot bound the node table's egress_ip addresses",
-    "nodes": "refusing to compare a half-read node table",
-}
-
-
+# The Egress Model is `scripts/egressmodel.py`: one entry point (`diagnose`) owning HCL/CIDR/policy
+# reading, comparison, and wording with no Snapshot and no Finding. Check 17 stays a thin Snapshot
+# adapter injecting repo path labels via `EgressPaths`.
 def _lb_ranges(snap: Snapshot) -> list[tuple[str, str]]:
     """Load-balancer pool `(start, stop)` IP strings from `ippool.yaml`."""
     pool_doc = snap.first_doc(snap.abs(POOL))
@@ -4607,214 +4484,17 @@ def _lb_ranges(snap: Snapshot) -> list[tuple[str, str]]:
     ]
 
 
-def _egress_message(p: egressmodel.Problem) -> str:
-    """The sentence for one `egressmodel.Problem`. File names and wording live here."""
-    r = p.reason
-    if r is egressmodel.Reason.VAR_ABSENT:
-        if p.where == "egress_pool":
-            return (
-                f"{TF_VARIABLES}: no `variable \"egress_pool\"` block — the direct-egress "
-                f"pool itself is gone, so nothing bounds the node table (ADR-0032 D2)"
-            )
-        if p.where == "nodes":
-            return (
-                f"{TF_VARIABLES}: no `variable \"nodes\"` block — the direct-pool node table "
-                f"itself is gone (ADR-0032 D2)"
-            )
-        return f"{TF_VARIABLES}: no `variable \"{p.where}\"` block — {_VAR_CANNOT[p.where]}"
-    if r is egressmodel.Reason.VAR_EMPTY:
-        if p.where == "cluster_name":
-            return (
-                f"{TF_VARIABLES}: cluster_name's default is empty — node hostnames would be "
-                f"keys with a bare `-` glued on, which no Node answers to"
-            )
-        if p.where == "egress_pool":
-            return (
-                f"{TF_VARIABLES}: egress_pool's default is empty — every address in the table "
-                f"would then be unjudged, not in bounds"
-            )
-        return (
-            f"{TF_VARIABLES}: nodes default: ZERO node rows readable — refusing to compare "
-            f"against what would look like an empty table"
-        )
-    if r is egressmodel.Reason.VAR_UNBALANCED:
-        if p.where == "nodes" and p.met and p.met[0] != 'variable "nodes"':
-            return (
-                f"{TF_VARIABLES}: nodes {p.met[0]} braces do not balance — refusing to "
-                f"compare a half-read table"
-            )
-        return f"{TF_VARIABLES}: `variable \"{p.where}\"` braces do not balance — {_VAR_CANNOT[p.where]}"
-    if r is egressmodel.Reason.VAR_UNRECOGNISED:
-        if p.where == "nodes":
-            return f"{TF_VARIABLES}: nodes default: {p.met[0]} — fix the shape or teach check 17"
-        return (
-            f"{TF_VARIABLES}: {p.where}'s default is {p.met[0]}, not a quoted string — "
-            f"{_VAR_CANNOT[p.where]}"
-        )
-    if r is egressmodel.Reason.POOL_NOT_CIDR:
-        return (
-            f"{TF_VARIABLES}: egress_pool is {p.met[0]!r}, not a CIDR block — check 17 "
-            f"cannot bound the node table"
-        )
-    if r is egressmodel.Reason.POOL_NOT_IPV4:
-        return (
-            f"{TF_VARIABLES}: egress_pool is {p.met[0]!r}, not an IPv4 CIDR block — "
-            f"the node table's egress_ip addresses are IPv4, so check 17 cannot bound them"
-        )
-    if r is egressmodel.Reason.POOL_NOT_NETWORK_ADDRESS:
-        return (
-            f"{TF_VARIABLES}: egress_pool is {p.met[0]!r}, which is not a network address "
-            f"— its network is {p.met[1]}, and that is the one check 17 bounds the table by"
-        )
-    if r is egressmodel.Reason.POOL_OVERLAPS_LB:
-        pool_s, first_s, last_s = p.met
-        fp, _, fo = first_s.rpartition(".")
-        lp, _, lo = last_s.rpartition(".")
-        lb_range = f".{fo}–.{lo}" if fp == lp else f"{first_s}–{last_s}"
-        return (
-            f"{TF_VARIABLES}: egress_pool {pool_s} overlaps the Cilium load-balancer "
-            f"pool {lb_range} ({POOL}) — one address cannot be both a node's SNAT "
-            f"source and a service VIP (ADR-0010, ADR-0032); the two pools have to "
-            f"stay disjoint"
-        )
-    if r is egressmodel.Reason.POOL_CAPACITY_EXCEEDED:
-        count, num_addrs, pool_s = p.met
-        plural = "" if num_addrs == "1" else "es"
-        return (
-            f"{TF_VARIABLES}: {count} nodes but `egress_pool` holds "
-            f"{num_addrs} address{plural} ({pool_s}) — a node beyond the pool has "
-            f"nowhere to get an `egress_ip`, and every node is meant to carry one "
-            f"(ADR-0032 D2): widen the pool, or retire a node"
-        )
-    if r is egressmodel.Reason.NODE_DUPLICATE_IP:
-        first_host, host, value = p.met
-        return (
-            f"{TF_VARIABLES}: {first_host} and {host} both declare egress_ip {value} — "
-            f"one address, one node (ADR-0032 D2); two nodes announcing one address on "
-            f"this segment is an ARP fight, and which of them the router sees is "
-            f"whichever spoke last"
-        )
-    if r is egressmodel.Reason.NODE_IP_INVALID:
-        return (
-            f"{TF_VARIABLES}: node {p.where}: egress_ip {p.met[0]!r} is not an IP address — "
-            f"check 17 cannot place it in the pool {p.met[1]}"
-        )
-    if r is egressmodel.Reason.NODE_IP_OUTSIDE_POOL:
-        return (
-            f"{TF_VARIABLES}: node {p.where} has egress_ip {p.met[0]}, outside the pool "
-            f"{p.met[1]} declared by `egress_pool` — the router's direct rule covers only "
-            f"that pool, so traffic from this address is PROXIED, not direct: the "
-            f"silent leak ADR-0032 D5 exists to prevent"
-        )
-    if r is egressmodel.Reason.NO_POLICY_FILES:
-        return (
-            f"{EGRESS_POLICY_DIR}/ holds no *.yaml or *.yml — the per-node direct-egress "
-            f"policies are gone (ADR-0032 D1)"
-        )
-    if r is egressmodel.Reason.POLICY_NAME_SHAPE_UNMODELLED:
-        field, met_type, want = p.met
-        return (
-            f"{p.where}: `{field}` is {met_type}, not {want} — the name this policy is "
-            f"reported under cannot be read, so it is quoted by document number here"
-        )
-    if r is egressmodel.Reason.POLICY_SHAPE_UNMODELLED:
-        field, met_type, want = p.met
-        return (
-            f"{p.where}: `{field}` is {met_type}, not {want} — the fields inside it cannot be "
-            f"read, so which node this policy gates and which address it egresses through are "
-            f"not weighed here"
-        )
-    if r is egressmodel.Reason.POLICY_NO_SELECTORS:
-        return f"{p.where}: policy {p.met[0]}: spec.selectors is empty — it gates nothing"
-    if r is egressmodel.Reason.POLICY_SELECTOR_MISSING_HOST:
-        return (
-            f"{p.where}: policy {p.met[0]}: a selectors[].nodeSelector names no "
-            f"{HOSTNAME_LABEL} — check 17 cannot read which node it gates"
-        )
-    if r is egressmodel.Reason.POLICY_GATEWAY_MISSING_HOST:
-        return (
-            f"{p.where}: policy {p.met[0]}: egressGateway.nodeSelector names no "
-            f"{HOSTNAME_LABEL} — check 17 cannot read its gateway node"
-        )
-    if r is egressmodel.Reason.POLICY_MISSING_IP:
-        return (
-            f"{p.where}: policy {p.met[0]}: egressGateway.egressIP is missing or empty — "
-            f"an address-less policy SNATs to nothing"
-        )
-    if r is egressmodel.Reason.POLICY_SELECTOR_MISMATCH:
-        pname, gw_host, *sane_src = p.met
-        return (
-            f"{p.where}: policy {pname}: gates pods on {sane_src} but egresses through "
-            f"gateway node {gw_host!r} — the selectors must name exactly ONE hostname, "
-            f"the gateway's own (ADR-0032 D1); the gateway node does not own the other "
-            f"nodes' egressIPs, so Cilium DROPS the traffic"
-        )
-    if r is egressmodel.Reason.POLICY_DUPLICATE_HOST:
-        names = list(p.met)
-        return (
-            f"{EGRESS_POLICY_DIR}: hostname {p.where!r} is named by {len(names)} policies "
-            f"({names}) — an endpoint would match two and Cilium's choice between them is "
-            f"undefined"
-        )
-    if r is egressmodel.Reason.POLICY_DUPLICATE_IP:
-        return (
-            f"{EGRESS_POLICY_DIR}: egressIP {p.where} is claimed by policies for "
-            f"{list(p.met)} — one address, one node (ADR-0032 D2); two nodes "
-            f"announcing one address on this segment is an ARP fight"
-        )
-    if r is egressmodel.Reason.NODE_IP_UNQUOTED:
-        return (
-            f"{TF_VARIABLES}: node {p.where!r}: egress_ip is {p.met[0]!r}, not a quoted "
-            f"string — check 17 cannot read it"
-        )
-    if r is egressmodel.Reason.NODE_IP_EMPTY:
-        return (
-            f"{TF_VARIABLES}: node {p.where} declares an EMPTY egress_ip — every node "
-            f"carries one pool address (ADR-0032 D2); add egress_ip or the node's "
-            f"gated pods are silently proxied"
-        )
-    if r is egressmodel.Reason.NODE_MISSING_POLICY:
-        return (
-            f"{TF_VARIABLES}: {p.where} declares egress_ip {p.met[0]} but no "
-            f"CiliumEgressGatewayPolicy in {EGRESS_POLICY_DIR}/ names {p.where} — its "
-            f"gated pods match no policy, masquerade to their node IP and are "
-            f"PROXIED, and nothing in the cluster goes red (ADR-0032 D6); the canary "
-            f"would only say so a quarter of an hour late"
-        )
-    if r is egressmodel.Reason.NODE_POLICY_IP_MISMATCH:
-        tip, row_name, row_ip = p.met
-        return (
-            f"egress mismatch for {p.where}: the node table ({TF_VARIABLES}) says "
-            f"{tip}, policy {row_name} says {row_ip} — one address, one node "
-            f"(ADR-0032 D2)"
-        )
-    if r is egressmodel.Reason.ORPHAN_POLICY:
-        pname, host = p.met
-        return (
-            f"{EGRESS_POLICY_DIR}: policy {pname} names hostname "
-            f"{host}, which is not in the node table ({TF_VARIABLES}) — the orphan's "
-            f"selectors match nothing and nothing in the cluster says so; delete a retired "
-            f"node's policy in the same change (ADR-0032, trap 9)"
-        )
-    raise AssertionError(r)  # unreachable: every Reason has a sentence here
-
-
 def egress(snap: Snapshot) -> list[Finding]:
-    """Check 17: adapt Snapshot to `egressmodel` and phrase every Problem.
-
-    A policy DOCUMENT's own shape is the model's `POLICY_SHAPE_UNMODELLED` (this check is the
-    only reader of `infrastructure/egress-gateway/`), and it is the one shape that also says
-    what the comparison may not do: `model.policies_readable` follows the document, never a
-    policy's NAME, so an unreadable `metadata` costs the name it would have been reported
-    under and leaves every sibling's duplicate-host and duplicate-address finding weighed.
-    """
+    """Check 17: adapt Snapshot to `egressmodel.diagnose`."""
     policy_files = [(snap.rel(pf), snap.docs.get(pf, [])) for pf in snap.files_under(EGRESS_POLICY_DIR)]
-    model = egressmodel.read(
+    paths = egressmodel.EgressPaths(variables=TF_VARIABLES, policy_dir=EGRESS_POLICY_DIR, lb_pool=POOL)
+    messages = egressmodel.diagnose(
         snap.read_text(snap.abs(TF_VARIABLES)),
         policy_files,
         lb_ranges=_lb_ranges(snap),
+        paths=paths,
     )
-    return [_find("egress", _egress_message(p)) for p in model.problems]
+    return [_find("egress", msg) for msg in messages]
 
 
 # ---------- 18. Gate Classes, the Cloudflare side (#333): sets <-> rows/routes
@@ -4905,182 +4585,7 @@ EXCEPTION_SURFACE = {
     "extra_bypass_hosts": "the zone WAF skip rule in waf.tf",
 }
 
-# Names Terraform ENFORCES, all of them derived, each with the phrase its literal-member
-# finding uses. A hostname literal in one of these expressions is a hand-written member of
-# a derived set. `bypass_hosts` and `bypass_host_list` feed ONE Cloudflare surface but are
-# two expressions, so the phrase is per attribute: a literal in the intermediate and a
-# literal on the rendered rule are different repairs.
-DERIVED_SURFACE = {
-    "bypass_hosts": "the route-derived half of the WAF skip",
-    "bypass_host_list": "the zone WAF skip rule in waf.tf",
-    "gated_hosts": "the Access applications in access.tf",
-}
 
-# The shape each enforced set must have, quoted VERBATIM inside the unmodelled-shape
-# finding. It is the one thing about the derivation that stays here (#404): the reader
-# that decides "not modelled" is `scripts/cfmodel.py`, but the sentence a reader is told
-# to match is report text, and report text is this check's.
-TF_MODELLED_SHAPE = {
-    "bypass_hosts": (
-        "`toset(flatten([for owner, hosts in local.all_route_hosts : hosts if "
-        'contains(["native", "machine"], lookup(local.gate_class, owner, ""))]))`'
-    ),
-    "gated_hosts": (
-        "`setunion(toset(flatten([for owner, hosts in local.all_route_hosts : hosts if "
-        '!contains(["native", "machine"], lookup(local.gate_class, owner, ""))])), '
-        "local.extra_gated_hosts)`"
-    ),
-    "bypass_host_list": (
-        "`sort(tolist(setunion(local.bypass_hosts, local.extra_bypass_hosts)))`"
-    ),
-}
-
-# A model that could not read the block at all answers this — and the check returns on it
-# rather than comparing, exactly as it always has: a row-side finding under an unreadable
-# `locals.tf` would read as a second repair for one cause.
-_BLOCK_REASONS = (
-    cfmodel.Reason.NO_LOCALS_BLOCK,
-    cfmodel.Reason.UNBALANCED_LOCALS,
-    cfmodel.Reason.UNREADABLE_LOCALS_BODY,
-)
-
-
-def _cf_message(p: cfmodel.Problem, zone: str | None) -> str:
-    """The sentence for one `cfmodel.Problem`. Wording, file names and label are OURS.
-
-    Sixteen reasons, sixteen sentences, one function — so a reader of a finding can find
-    the sentence that produced it without opening the model, and the two can change for
-    different reasons. `met` is the model's token (raw, unquoted); how it is quoted here
-    is a decision about the sentence, which is why it is made here.
-    """
-    at = TF_CLOUDFLARE_LOCALS
-    quotes = ", ".join(repr(token) for token in p.met)
-    if p.reason is cfmodel.Reason.NO_LOCALS_BLOCK:
-        return (
-            f"{at}: no `locals {{ ... }}` block — the Gate Class derivation "
-            f"(both Cloudflare surfaces, ADR-0020) is not in this file any more, so there is "
-            f"nothing to compare the rows against"
-        )
-    if p.reason is cfmodel.Reason.UNBALANCED_LOCALS:
-        return (
-            f"{at}: the `locals` block's braces do not balance — refusing to "
-            f"compare against a half-read derivation"
-        )
-    if p.reason is cfmodel.Reason.UNREADABLE_LOCALS_BODY:
-        return (
-            f"{at}: the `locals` body is not a shape this reader can "
-            f"attribute — fix the shape or teach check 18 (the reader is check 17's, one "
-            f"level up: it accepts multi-line expressions, not heredocs)"
-        )
-    if p.reason is cfmodel.Reason.INPUT_ABSENT:
-        return (
-            f"{at}: the locals block declares no `{p.where}` — check 18 "
-            f"reconstructs the Gate Class derivation from these names, so one going away "
-            f"silently disables the comparison"
-        )
-    if p.reason is cfmodel.Reason.INPUT_DROPPED:
-        return (
-            f"{at}: `{p.where}` no longer names {list(p.met)} — check 18 models "
-            f"this derivation, and a root that stopped reading that input would make the "
-            f"comparison describe a derivation that no longer exists (teach the check the "
-            f"new shape rather than leaving the old one green)"
-        )
-    if p.reason is cfmodel.Reason.DANGLING_LOCAL:
-        return (
-            f"{at}: `{p.where}` reads local.{p.met[0]}, which this block "
-            f"does not declare — `terraform plan` fails on it, and the hostname set "
-            f"it feeds is unknowable offline"
-        )
-    if p.reason is cfmodel.Reason.EXCEPTION_SET_ABSENT:
-        return (
-            f"{at}: no `{p.where}` — the hand-written exception set "
-            f"{EXCEPTION_SURFACE[p.where]} is fed by is gone, so every name no derivation can reach (the "
-            f"non-HTTP tunnel origin, the R2 custom domain — CONTEXT.md \"Gate Class\") "
-            f"silently loses its exemption"
-        )
-    if p.reason is cfmodel.Reason.EXCEPTION_MEMBER_UNRESOLVED:
-        return (
-            f"{at}: {p.where} names {p.met[0]!r}, which check 18 cannot "
-            f"resolve — only ${{var.zone_name}} is expanded (from its default in "
-            f"{TF_CLOUDFLARE_VARIABLES}), so this entry's hostname is unknowable and "
-            f"the comparison would silently omit it"
-        )
-    if p.reason is cfmodel.Reason.EXCEPTION_MEMBER_WILDCARD:
-        return (
-            f"{at}: {p.where} contains the wildcard {p.met[0]!r} — that "
-            f"exempts every name in the zone, which is the wildcard gate ADR-0020 "
-            f"retired (it also caught Cloudflare-edge names this repo cannot "
-            f"classify). Name the origins individually"
-        )
-    if p.reason is cfmodel.Reason.EXCEPTION_MEMBER_OUTSIDE_ZONE:
-        return (
-            f"{at}: {p.where} contains {p.met[0]!r}, which is not a "
-            f"hostname in {zone} — the tunnel serves no such name, so the entry "
-            f"exempts nothing and only a plan diff would ever say so"
-        )
-    if p.reason is cfmodel.Reason.EXCEPTION_SHAPE_UNMODELLED:
-        return (
-            f"{at}: `{p.where}` — this shape is not modelled: check 18 reads an "
-            f"exception set as `toset([\"<name>.${{var.zone_name}}\", …])` and nothing "
-            f"else, and this expression also has {quotes}, whose members it cannot see "
-            f"(a variable default is never compared against a row, a `local.` is a "
-            f"derivation). The set is NOT compared, on purpose: reading the literals "
-            f"beside it as if they were the whole set is how a hand-written exemption of "
-            f"a row's own hostname went green (#333 review). Inline the names, or teach "
-            f"check 18 the new shape"
-        )
-    if p.reason is cfmodel.Reason.DERIVED_MEMBER_UNRESOLVED:
-        return (
-            f"{at}: `{p.where}` names {p.met[0]!r}, which check 18 cannot "
-            f"resolve — a set whose member is unknowable is not compared, so it is "
-            f"reported rather than skipped"
-        )
-    if p.reason is cfmodel.Reason.DERIVED_MEMBER_LITERAL:
-        return (
-            f"{at}: `{p.where}` ({DERIVED_SURFACE[p.where]}) names {p.met[0]} LITERALLY, so "
-            f"Terraform enforces a name the rows do not derive — that set is built from "
-            f"references (the rows, the routes, the two extra_* sets), and a hand-written "
-            f"member is the per-name tunnel allowlist coming back (ADR-0020): add the row, "
-            f"or add the name to extra_gated_hosts/extra_bypass_hosts with a comment "
-            f"saying why no derivation reaches it"
-        )
-    if p.reason is cfmodel.Reason.SET_SHAPE_UNMODELLED:
-        return (
-            f"{at}: `{p.where}` — this shape is not modelled: check 18 models "
-            f"this set as {TF_MODELLED_SHAPE[p.where]}, and reads nothing else on purpose — a "
-            f"set composed by an operator it does not model is UNKNOWABLE offline, and "
-            f"comparing it as if it were empty is how a `setunion` → `setsubtract` on "
-            f"`gated_hosts` (every exception silently off the Access surface) and a "
-            f"`setunion` → `setintersection` on `bypass_host_list` (every native/machine name "
-            f"back under the challenge — the 2026-10-30 outage) both stayed green (#333 "
-            f"review). Here the expression has {p.met[0]!r} where the modelled shape does not. "
-            f"Teach the check the new shape, or keep the one it models"
-        )
-    if p.reason is cfmodel.Reason.NO_CLASS_FILTER:
-        return (
-            f"{at}: `{p.where}` carries no `contains([...], …)` Gate Class "
-            f"filter — check 18 cannot read which classes that Cloudflare surface is "
-            f"derived from, so the names it would enforce are unknowable"
-        )
-    if p.reason is cfmodel.Reason.POLARITY_INVERTED:
-        # `bypass_hosts` KEEPS its classes, `gated_hosts` is the complementary filter — one
-        # inversion of polarity is exactly the 2026-10-30 decision, and losing it silently
-        # swaps both surfaces. The sentence differs per surface, so it is picked into a
-        # local rather than written as a conditional inside the f-string.
-        polarity = (
-            "gated_hosts is the COMPLEMENT of the native/machine filter"
-            if p.where == "gated_hosts"
-            else "bypass_hosts KEEPS its native/machine classes"
-        )
-        return (
-            f"{at}: `{p.where}`'s class filter is "
-            f"{'negated' if p.negated else 'not negated'}, but "
-            f"{polarity} "
-            f"(ADR-0020 §9: the WAF skip is the class, the Access application is "
-            f"everything else) — inverting this is how a whole class moves to the wrong "
-            f"gate"
-        )
-    raise AssertionError(p.reason)  # unreachable: every Reason has a sentence here
 
 
 def requested_by(row: gateclass.GateClass) -> cfmodel.Surface:
@@ -5118,12 +4623,17 @@ def cloudflare_sets(snap: Snapshot) -> list[Finding]:
     # and the zone, turn each Problem into its sentence, compare when there is something
     # to compare against. The model names no file and writes no finding — that is the
     # seam (#404), and it is why a parser case can be a string instead of a fixture tree.
-    model = cfmodel.read(snap.read_text(snap.abs(TF_CLOUDFLARE_LOCALS)), zone)
-    out.extend(_find("edge", _cf_message(p, zone)) for p in model.problems)
-    if model.problems and model.problems[0].reason in _BLOCK_REASONS:
-        return out  # no readable block: nothing below can be judged, as it never could
-    if zone is None:
-        return out  # every hostname below is expressed against the zone
+    model = cfmodel.read(
+        snap.read_text(snap.abs(TF_CLOUDFLARE_LOCALS)),
+        zone,
+        labels=cfmodel.CfLabels(
+            locals_file=TF_CLOUDFLARE_LOCALS,
+            variables_file=TF_CLOUDFLARE_VARIABLES,
+        ),
+    )
+    out.extend(_find("edge", d.message) for d in model.diagnostics)
+    if not model.comparable or zone is None:
+        return out
     out.extend(_cf_compare(snap, model))
     return out
 

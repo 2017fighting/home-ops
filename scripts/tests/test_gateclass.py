@@ -206,12 +206,12 @@ class AutheliaModelCase(unittest.TestCase):
         self.assertIn(old, GREEN, "the case patches an anchor the green text does not have")
         return GREEN.replace(old, new, 1)
 
-    def reasons(self, model: autheliamodel.AutheliaModel) -> list[autheliamodel.Reason]:
-        return [p.reason for p in model.problems]
+    def subjects(self, model: autheliamodel.AutheliaModel) -> list[str]:
+        return [d.subject for d in model.diagnostics]
 
 
 class AutheliaInterfaceTest(unittest.TestCase):
-    """The model's own reach: text in, a model out, no finding, no path, no sentence."""
+    """The model's own reach: text in, a model out, no finding, no path."""
 
     SOURCE = (SCRIPTS / "autheliamodel.py").read_text(encoding="utf-8")
     TREE = ast.parse(SOURCE)
@@ -258,7 +258,9 @@ class AutheliaInterfaceTest(unittest.TestCase):
     def test_the_green_text_is_what_the_model_expects(self):
         """The control: the reduced real config reads with nothing to report."""
         model = self.read_model()
-        self.assertEqual(model.problems, ())
+        self.assertEqual(model.diagnostics, ())
+        self.assertTrue(model.ok)
+        self.assertTrue(model.table_readable)
         self.assertIs(model.bypass("authelia.example.com").placement, autheliamodel.Bypass.BYPASS)
         self.assertIs(model.bypass("unlisted.example.com").placement, autheliamodel.Bypass.ABSENT)
 
@@ -276,7 +278,7 @@ class BypassTest(AutheliaModelCase):
         verdict = self.read().bypass("grafana.example.com")
         self.assertIs(verdict.placement, autheliamodel.Bypass.BYPASS)
         self.assertEqual(verdict.rule, 1)
-        self.assertIsNone(verdict.reason)
+        self.assertEqual(verdict.causes, ())
 
     def test_a_name_no_rule_names_is_not_bypassed_by_the_default_policy(self):
         """The fallback rule is a MAYBE (a regex we do not read), and it cannot make a
@@ -301,8 +303,6 @@ class OrderingTest(AutheliaModelCase):
     """The lattice: `access_control` is first-match-wins, so ORDER is part of the answer."""
 
     def test_a_bypass_below_a_matching_rule_is_shadowed_and_answers_absent(self):
-        """The case the old check could not see: it collected every bypass domain, so a
-        rule that never runs read as a green exemption."""
         text = self.edit(
             "  rules:\n",
             "  rules:\n"
@@ -311,11 +311,10 @@ class OrderingTest(AutheliaModelCase):
         )
         verdict = self.read(text).bypass("grafana.example.com")
         self.assertIs(verdict.placement, autheliamodel.Bypass.ABSENT)
-        self.assertEqual(verdict.rule, 1)  # the rule that matched first
-        self.assertEqual(verdict.shadowed, 2)  # the bypass rule it never reaches
+        self.assertEqual(verdict.rule, 1)
+        self.assertEqual(verdict.shadowed, 2)
 
     def test_the_same_two_rules_swapped_bypass(self):
-        """Order is the whole difference: the bypass rule above answers, the one below does not."""
         text = self.edit(
             "  rules:\n",
             "  rules:\n"
@@ -327,8 +326,6 @@ class OrderingTest(AutheliaModelCase):
         self.assertIs(self.read(text).bypass("grafana.example.com").placement, autheliamodel.Bypass.BYPASS)
 
     def test_a_bypass_below_a_rule_that_might_match_is_unknowable(self):
-        """A `domain_regex` above is not a match the model can read, so whether the bypass
-        below ever runs is not something this model may answer."""
         text = self.edit(
             "identity_providers:",
             "    - domain: 'quiet.example.com'\n"
@@ -339,7 +336,7 @@ class OrderingTest(AutheliaModelCase):
         self.assertIs(verdict.placement, autheliamodel.Bypass.UNKNOWABLE)
         self.assertEqual(verdict.rule, 3)
         self.assertEqual(verdict.shadowed, 2)
-        self.assertIs(verdict.reason, autheliamodel.Reason.UNMODELLED_PREDICATE)
+        self.assertEqual([c.field for c in verdict.causes], ["predicate"])
 
     def test_a_bypass_rule_that_does_not_name_the_host_is_stepped_over(self):
         verdict = self.read().bypass("unlisted.example.com")
@@ -347,31 +344,28 @@ class OrderingTest(AutheliaModelCase):
 
 
 class ReasonTest(AutheliaModelCase):
-    """The reasons a PLACEMENT cannot be read — one case each, all of them UNKNOWABLE.
-
-    The last two are `ShapeTest`'s: `OIDC_SHAPE_UNMODELLED` disables the client list and
-    `RULE_SHAPE_UNMODELLED` names one entry of the rule list, and neither says anything
-    about where a hostname sits relative to the gate.
-    """
+    """The causes a PLACEMENT cannot be read — one case each, all of them UNKNOWABLE."""
 
     def test_config_text_missing(self):
         model = self.read("")
-        self.assertEqual(self.reasons(model), [autheliamodel.Reason.CONFIG_MISSING])
+        self.assertFalse(model.table_readable)
+        self.assertEqual(self.subjects(model), ["table"])
+        self.assertIn("empty or absent", model.diagnostics[0].message)
         self.assertIs(model.bypass("a.example.com").placement, autheliamodel.Bypass.UNKNOWABLE)
 
     def test_config_text_that_does_not_parse(self):
         model = self.read("access_control: [\n")
-        self.assertEqual(self.reasons(model), [autheliamodel.Reason.UNPARSEABLE])
+        self.assertFalse(model.table_readable)
+        self.assertIn("does not parse", model.diagnostics[0].message)
         self.assertIs(model.bypass("a.example.com").placement, autheliamodel.Bypass.UNKNOWABLE)
 
     def test_no_access_control(self):
         model = self.read("session:\n  cookies: []\n")
-        self.assertEqual(self.reasons(model), [autheliamodel.Reason.NO_ACCESS_CONTROL])
+        self.assertFalse(model.table_readable)
+        self.assertIn("no readable `access_control`", model.diagnostics[0].message)
         self.assertIs(model.bypass("a.example.com").placement, autheliamodel.Bypass.UNKNOWABLE)
 
     def test_an_unmodelled_predicate_makes_a_host_unknowable_never_bypassed(self):
-        """`subject` is Ext Auth's semantics, so a bypass rule carrying one is conditional:
-        the model may not read it as a bypass for every client."""
         text = self.edit(
             "        - 'grafana.example.com'\n",
             "        - 'grafana.example.com'\n        - 'friends.example.com'\n",
@@ -381,51 +375,39 @@ class ReasonTest(AutheliaModelCase):
         )
         verdict = self.read(text).bypass("friends.example.com")
         self.assertIs(verdict.placement, autheliamodel.Bypass.UNKNOWABLE)
-        self.assertIs(verdict.reason, autheliamodel.Reason.UNMODELLED_PREDICATE)
-        self.assertIn("subject", verdict.met)
+        self.assertEqual([c.field for c in verdict.causes], ["predicate"])
+        self.assertIn("'subject'", verdict.causes[0].message)
 
     def test_a_domain_that_is_not_a_literal(self):
-        """A wildcard domain is a bypass rule the model refuses to resolve to hostnames."""
         text = self.edit("        - 'grafana.example.com'", "        - '*.example.com'")
         verdict = self.read(text).bypass("grafana.example.com")
         self.assertIs(verdict.placement, autheliamodel.Bypass.UNKNOWABLE)
-        self.assertIs(verdict.reason, autheliamodel.Reason.DOMAIN_NOT_LITERAL)
+        self.assertEqual([c.field for c in verdict.causes], ["domain"])
         self.assertIsNone(self.read(text).bypass_domains)
 
     def test_a_domain_that_is_a_number_is_not_a_hostname(self):
-        """`domain: 5` is not the hostname `"5"`.
-
-        The model refused only `*`, so anything that was not a literal was resolved by
-        stringifying it: a number became a hostname, and `DOMAIN_NOT_LITERAL` — the
-        reason that exists so a rule's names cannot silently be guessed — never fired.
-        """
         text = self.edit("        - 'grafana.example.com'", "        - 5")
         model = self.read(text)
         verdict = model.bypass("grafana.example.com")
         self.assertIs(verdict.placement, autheliamodel.Bypass.UNKNOWABLE)
-        self.assertIs(verdict.reason, autheliamodel.Reason.DOMAIN_NOT_LITERAL)
-        self.assertEqual(verdict.met, (5,))
+        self.assertEqual([c.field for c in verdict.causes], ["domain"])
+        self.assertIn("names 5,", verdict.causes[0].message)
         self.assertIsNone(model.bypass_domains)
-        # The token is quoted as the file wrote it, and the hostname it would have been
-        # stringified into is NOT exempted.
         self.assertIsNot(model.bypass("5").placement, autheliamodel.Bypass.BYPASS)
 
     def test_a_domain_that_is_a_nested_list_is_not_a_hostname(self):
         text = self.edit("        - 'grafana.example.com'", "        - ['a.example.com']")
         verdict = self.read(text).bypass("grafana.example.com")
-        self.assertIs(verdict.reason, autheliamodel.Reason.DOMAIN_NOT_LITERAL)
-        self.assertEqual(verdict.met, (["a.example.com"],))
+        self.assertEqual([c.field for c in verdict.causes], ["domain"])
+        self.assertIn("['a.example.com']", verdict.causes[0].message)
 
     def test_a_domain_that_is_a_mapping_is_not_a_hostname(self):
-        """A mapping where a hostname was expected is a domain this model cannot read —
-        not a rule that names nothing (which would read as a rule that exempts nobody)."""
         text = self.edit("        - 'grafana.example.com'", "        - {name: grafana}")
         verdict = self.read(text).bypass("grafana.example.com")
-        self.assertIs(verdict.reason, autheliamodel.Reason.DOMAIN_NOT_LITERAL)
-        self.assertEqual(verdict.met, ({"name": "grafana"},))
+        self.assertEqual([c.field for c in verdict.causes], ["domain"])
+        self.assertIn("{'name': 'grafana'}", verdict.causes[0].message)
 
     def test_a_domain_that_is_a_bare_scalar_is_not_a_hostname(self):
-        """`domain: 5` (not a list): the key is there, and what it names is unreadable."""
         text = self.edit(
             "    - domain:\n        - 'authelia.example.com'\n        - 'grafana.example.com'\n",
             "    - domain: 5\n",
@@ -433,145 +415,89 @@ class ReasonTest(AutheliaModelCase):
         model = self.read(text)
         self.assertIsNone(model.bypass_domains)
         verdict = model.bypass("grafana.example.com")
-        self.assertIs(verdict.reason, autheliamodel.Reason.DOMAIN_NOT_LITERAL)
-        self.assertEqual(verdict.met, (5,))
+        self.assertEqual([c.field for c in verdict.causes], ["domain"])
+        self.assertIn("names 5,", verdict.causes[0].message)
 
     def test_two_causes_are_two_answers_not_one_sentence(self):
-        """A rule can be wrong twice, and the two facts do not share a field (#414).
-
-        `networks: 7` AND a `domain_regex` on one rule reached the caller as ONE token
-        tuple — `('domain_regex', 'networks', 7)` — and the check's wording quoted
-        everything that was not the marker as the scope: "scopes its policy with
-        `networks:` 'domain_regex', 7", a predicate named as a scope. One `Cause` per fact
-        is what makes each sentence about one thing.
-        """
+        """A rule can be wrong twice, and the two facts do not share a field (#414)."""
         text = self.edit(
             "      policy: 'bypass'",
             "      domain_regex: '^grafana\\..*$'\n      networks: 7\n      policy: 'bypass'",
         )
         verdict = self.read(text).bypass("grafana.example.com")
         self.assertIs(verdict.placement, autheliamodel.Bypass.UNKNOWABLE)
-        self.assertEqual(
-            [(cause.reason, cause.met) for cause in verdict.causes],
-            [
-                (autheliamodel.Reason.NETWORKS_UNREADABLE, (7,)),
-                (autheliamodel.Reason.UNMODELLED_PREDICATE, ("domain_regex",)),
-            ],
-        )
-        # The first cause is the one a caller asking for "the reason" gets, and the pair
-        # is a list, so nothing downstream can re-join the two facts into one token tuple.
-        self.assertIs(verdict.reason, autheliamodel.Reason.NETWORKS_UNREADABLE)
-        self.assertEqual(verdict.met, (7,))
-
-    def test_every_reason_is_named_once(self):
-        self.assertEqual(len(autheliamodel.Reason), 8)
-        # An unreadable `networks:` is ONE HOSTNAME's reason: the rule still names its
-        # names, and only the slice of clients it answers for is unknown — so it says
-        # nothing about where a name it does not name sits relative to the gate.
-        self.assertNotIn(autheliamodel.Reason.NETWORKS_UNREADABLE, autheliamodel.WHOLE_MODEL)
+        self.assertEqual([c.field for c in verdict.causes], ["networks", "predicate"])
+        self.assertIn("`networks:` 7", verdict.causes[0].message)
+        self.assertIn("'domain_regex'", verdict.causes[1].message)
 
 
 class ShapeTest(AutheliaModelCase):
-    """A shape the model does not read is a REASON — never a traceback, never an empty answer.
-
-    `read()` used to do `(doc.get("identity_providers") or {}).get("oidc")`, so a file
-    writing `identity_providers: 7` raised `AttributeError` out of the model and took the
-    whole lint down with a traceback. The same shape written one level down was silently
-    read as "no OIDC clients" — a green digest walk over a config Authelia would refuse at
-    load. Both are one finding now.
-    """
+    """A shape the model does not read is a `Diagnostic` — never a traceback, never an empty answer."""
 
     def without_oidc(self) -> str:
-        """`GREEN` with its whole `identity_providers` block cut, whichever text replaces it."""
         self.assertIn("identity_providers:", GREEN)
         return GREEN.split("identity_providers:", 1)[0]
 
     def test_identity_providers_that_is_not_a_mapping(self):
         model = self.read(self.without_oidc() + "identity_providers: 7\n")
-        self.assertEqual(self.reasons(model), [autheliamodel.Reason.OIDC_SHAPE_UNMODELLED])
-        self.assertEqual(model.problems[0].met, ("identity_providers",))
+        self.assertEqual(self.subjects(model), ["oidc"])
+        self.assertIn("`identity_providers`", model.diagnostics[0].message)
         self.assertEqual(model.oidc_clients, ())
-        # The policy table is a different subject in the same file: it still answers.
         self.assertIs(model.bypass("grafana.example.com").placement, autheliamodel.Bypass.BYPASS)
 
     def test_identity_providers_that_is_a_sequence(self):
         model = self.read(self.without_oidc() + "identity_providers: [one, two]\n")
-        self.assertEqual(self.reasons(model), [autheliamodel.Reason.OIDC_SHAPE_UNMODELLED])
+        self.assertEqual(self.subjects(model), ["oidc"])
         self.assertEqual(model.oidc_clients, ())
 
     def test_oidc_that_is_not_a_mapping(self):
         model = self.read(self.without_oidc() + "identity_providers:\n  oidc: 7\n")
-        self.assertEqual(self.reasons(model), [autheliamodel.Reason.OIDC_SHAPE_UNMODELLED])
-        self.assertEqual(model.problems[0].met, ("identity_providers", "oidc"))
+        self.assertEqual(self.subjects(model), ["oidc"])
+        self.assertIn("`identity_providers.oidc`", model.diagnostics[0].message)
 
     def test_clients_that_is_not_a_sequence(self):
         model = self.read(self.without_oidc() + "identity_providers:\n  oidc:\n    clients: 7\n")
-        self.assertEqual(self.reasons(model), [autheliamodel.Reason.OIDC_SHAPE_UNMODELLED])
-        self.assertEqual(model.problems[0].met, ("identity_providers", "oidc", "clients"))
+        self.assertEqual(self.subjects(model), ["oidc"])
+        self.assertIn("`identity_providers.oidc.clients`", model.diagnostics[0].message)
 
     def test_a_client_secret_that_is_not_a_string_is_still_weighed(self):
-        """Total, and not silent: the walk gets a digest that is not one and says so."""
         text = self.edit(
             "        client_secret: '$pbkdf2-sha512$310000$yNYANulWf/skkJoAYJo6Hw$"
             "orgCEdA/6tkkWqcbre3/E13C.b7nlc7hYZFc.EW0qAKTcuUjiUvXhFUhEV2VIOC729i47hMTCg0XSX5CrF4jsw'",
             "        client_secret: [1]",
         )
         model = self.read(text)
-        self.assertEqual(model.problems, ())
+        self.assertEqual(model.diagnostics, ())
         self.assertEqual(model.oidc_clients[0].client_secret, "[1]")
 
     def test_an_unreadable_oidc_block_does_not_make_a_placement_unknowable(self):
-        """The reason is NOT in `WHOLE_MODEL`: one subject's shape says nothing about the
-        gate's placement, and a model that answered UNKNOWABLE for every hostname would
-        report the same file three times over."""
         model = self.read(self.without_oidc() + "identity_providers: 7\n")
-        self.assertNotIn(
-            autheliamodel.Reason.OIDC_SHAPE_UNMODELLED, autheliamodel.WHOLE_MODEL
-        )
+        self.assertTrue(model.table_readable)
         for host in ("grafana.example.com", "nobody.example.com"):
             self.assertNotEqual(
                 model.bypass(host).placement, autheliamodel.Bypass.UNKNOWABLE, host
             )
 
-    def test_a_rule_that_is_not_a_mapping_is_a_reason_and_moves_no_placement(self):
-        """`rules: [7]`: a shape the model refuses is a `Problem`, not a silence.
-
-        The model used to step over it. It names no `domain` and carries no `policy`, so it
-        can neither match a hostname nor exempt one — which is why this reason is NOT in
-        `WHOLE_MODEL`: one junk list entry says nothing about where any hostname sits
-        relative to the gate, and answering UNKNOWABLE for every hostname would be a
-        per-host abstention invented out of a rule that cannot decide anything.
-        """
+    def test_a_rule_that_is_not_a_mapping_is_a_diagnostic_and_moves_no_placement(self):
         text = self.edit("  rules:\n", "  rules:\n    - 7\n")
         model = self.read(text)
-        self.assertEqual(self.reasons(model), [autheliamodel.Reason.RULE_SHAPE_UNMODELLED])
-        self.assertEqual(model.problems[0].met, ("#1",))
-        self.assertNotIn(autheliamodel.Reason.RULE_SHAPE_UNMODELLED, autheliamodel.WHOLE_MODEL)
+        self.assertEqual(self.subjects(model), ["rule"])
+        self.assertIn("#1 is not a mapping", model.diagnostics[0].message)
+        self.assertTrue(model.table_readable)
         verdict = model.bypass("grafana.example.com")
         self.assertIs(verdict.placement, autheliamodel.Bypass.BYPASS)
-        # The numbering below it stays the FILE's, which is what lets a finding name the
-        # junk rule without moving every rule number under it.
         self.assertEqual(verdict.rule, 2)
 
     def test_a_rule_shape_problem_is_one_per_junk_rule(self):
-        """Two junk rules are two facts: dropping one from the count would renumber the rest."""
         text = self.edit("  rules:\n", "  rules:\n    - 7\n    - []\n")
         model = self.read(text)
-        self.assertEqual(
-            self.reasons(model),
-            [autheliamodel.Reason.RULE_SHAPE_UNMODELLED] * 2,
-        )
-        self.assertEqual([p.met for p in model.problems], [("#1",), ("#2",)])
+        self.assertEqual(self.subjects(model), ["rule", "rule"])
+        self.assertIn("#1 is not a mapping", model.diagnostics[0].message)
+        self.assertIn("#2 is not a mapping", model.diagnostics[1].message)
 
 
 class ScopedRuleTest(AutheliaModelCase):
-    """The `networks:` carve-out: exposed AS WRITTEN when readable, REFUSED when not.
-
-    What a readable carve-out MEANS is the caller's (check 4c checks the CIDR against the
-    networks the cluster has). What it means when the value is not the shape this model
-    reads is the model's decision (#414), because the two candidate readings differ by
-    whether every client is exempt: unreadable scope is not absent scope.
-    """
+    """The `networks:` carve-out: exposed AS WRITTEN when readable, REFUSED when not."""
 
     def test_a_network_scoped_bypass_is_reported_and_not_read_as_a_bypass(self):
         text = self.edit(
@@ -584,24 +510,14 @@ class ScopedRuleTest(AutheliaModelCase):
         self.assertEqual(scoped.rule, 1)
         self.assertEqual(scoped.networks, ("10.244.0.0/16",))
         self.assertIn("grafana.example.com", scoped.domains)
-        # The app-level question is about every client, and a LAN carve-out answers for a
-        # slice of them: the walk steps over it rather than calling it a bypass.
         self.assertIs(model.bypass("grafana.example.com").placement, autheliamodel.Bypass.ABSENT)
         self.assertEqual(model.bypass_domains, frozenset())
-        self.assertEqual(model.problems, ())
+        self.assertEqual(model.diagnostics, ())
 
     def test_a_config_with_no_scoped_rule_says_so_with_an_empty_tuple(self):
-        """Empty is a real answer here: `networks:` rules are optional, not unreadable."""
         self.assertEqual(self.read().scoped_rules, ())
 
     def test_a_networks_value_of_the_wrong_type_is_unreadable_scope(self):
-        """`networks: 7` is UNREADABLE scope, not absent scope (the module's decision).
-
-        Reading it as "no scope" promoted a LAN carve-out to an exemption for every client
-        — the one direction this table must never fail in, because it turns a rule somebody
-        restricted into a global bypass. The hosts the rule names are UNKNOWABLE instead,
-        the same class as a predicate the model does not read.
-        """
         text = self.edit(
             "      policy: 'bypass'",
             "      networks: 7\n      policy: 'bypass'",
@@ -610,36 +526,21 @@ class ScopedRuleTest(AutheliaModelCase):
         self.assertEqual(model.scoped_rules, (), "an unreadable scope is not exposed as written")
         verdict = model.bypass("grafana.example.com")
         self.assertIs(verdict.placement, autheliamodel.Bypass.UNKNOWABLE)
-        self.assertIs(verdict.reason, autheliamodel.Reason.NETWORKS_UNREADABLE)
-        # The VALUE the file wrote, and nothing else: the field's name is the reason's.
-        self.assertEqual(verdict.met, (7,))
-        # The rule still WRITES these names, so they stay candidates the caller must ask
-        # about — the names are not what is unreadable, the slice of clients is.
+        self.assertEqual([c.field for c in verdict.causes], ["networks"])
+        self.assertIn("`networks:` 7", verdict.causes[0].message)
         self.assertEqual(
             model.bypass_domains, frozenset({"authelia.example.com", "grafana.example.com"})
         )
-        # One rule's problem, not the table's: a hostname it does not name is still placed.
         self.assertIs(model.bypass("nobody.example.com").placement, autheliamodel.Bypass.ABSENT)
 
     def test_an_empty_networks_list_is_not_unreadable_scope(self):
-        """The control: `networks: []` scopes to nothing, which IS no scope.
-
-        Absent and empty are the same answer here (the rule answers for every client), and
-        neither is the shape above: only a value that is not a string or a list is refused.
-        """
         text = self.edit("      policy: 'bypass'", "      networks: []\n      policy: 'bypass'")
         model = self.read(text)
-        self.assertEqual(model.problems, ())
+        self.assertEqual(model.diagnostics, ())
         self.assertEqual(model.scoped_rules, ())
         self.assertIs(model.bypass("grafana.example.com").placement, autheliamodel.Bypass.BYPASS)
 
     def test_unreadable_scope_above_a_bypass_rule_can_shadow_it(self):
-        """A rule whose scope cannot be read MAY match, so a bypass below it is not certain.
-
-        This is the ordering half of the same decision: if the unreadable rule were stepped
-        over (as a `networks:` rule with a READABLE slice is), the bypass below it would
-        read as an exemption — a placement the model cannot support.
-        """
         text = self.edit(
             "  rules:\n",
             "  rules:\n"
@@ -649,9 +550,9 @@ class ScopedRuleTest(AutheliaModelCase):
         )
         verdict = self.read(text).bypass("grafana.example.com")
         self.assertIs(verdict.placement, autheliamodel.Bypass.UNKNOWABLE)
-        self.assertEqual(verdict.rule, 2)  # the bypass rule the junk-scoped rule may shadow
+        self.assertEqual(verdict.rule, 2)
         self.assertEqual(verdict.shadowed, 1)
-        self.assertEqual(verdict.met, ({"lan": True},))
+        self.assertIn("{'lan': True}", verdict.causes[0].message)
 
     def test_rules_expose_every_rule_with_policy_domains_and_scope(self):
         """Check 4c reads `model.rules` so non-bypass rules use the same rule and scope parser."""
@@ -752,7 +653,7 @@ class OidcClientTest(AutheliaModelCase):
             "",
         )
         model = self.read(text)
-        self.assertIn(autheliamodel.Reason.NO_ACCESS_CONTROL, self.reasons(model))
+        self.assertEqual(self.subjects(model), ["table"])
         self.assertEqual([c.client_id for c in model.oidc_clients], ["grafana"])
 
 
@@ -779,7 +680,7 @@ class RealFilesTest(unittest.TestCase):
     def cf(self) -> cfmodel.CfModel:
         text = (REPO / "terraform/cloudflare/locals.tf").read_text(encoding="utf-8")
         model = cfmodel.read(text, self.zone())
-        self.assertEqual(model.problems, (), "the real derivation must read clean")
+        self.assertEqual(model.diagnostics, (), "the real derivation must read clean")
         return model
 
     def test_the_cloudflare_columns_are_what_terraform_derives(self):
@@ -841,7 +742,7 @@ class RealFilesTest(unittest.TestCase):
     def authelia(self) -> autheliamodel.AutheliaModel:
         doc = yaml.safe_load((REPO / "apps/authelia/configmap.yaml").read_text(encoding="utf-8"))
         model = autheliamodel.read(doc.get("data", {}).get("configuration.yml", ""))
-        self.assertEqual(model.problems, (), "the real policy table must read clean")
+        self.assertEqual(model.diagnostics, (), "the real policy table must read clean")
         return model
 
     def test_the_ext_auth_column_is_what_the_real_policy_table_says(self):
@@ -919,17 +820,18 @@ class TotalTest(unittest.TestCase):
             model = autheliamodel.read(text)  # type: ignore[arg-type]
             self.assertIsInstance(model, autheliamodel.AutheliaModel, text)
             self.assertIsInstance(model.bypass("a.example.com"), autheliamodel.Verdict, text)
-            for problem in model.problems:
-                self.assertIsInstance(problem.reason, autheliamodel.Reason)
+            for diagnostic in model.diagnostics:
+                self.assertIsInstance(diagnostic, autheliamodel.Diagnostic)
+                self.assertTrue(diagnostic.message)
 
-    def test_a_reason_is_carried_exactly_when_the_host_is_unknowable(self):
-        """The lattice's invariant: a placed host has no reason, an unplaceable one names it."""
+    def test_a_cause_is_carried_exactly_when_the_host_is_unknowable(self):
+        """The lattice's invariant: a placed host has no cause, an unplaceable one names it."""
         for text in (GREEN, "", "access_control:\n  rules: 7\n", BROKEN[7]):
             model = autheliamodel.read(text)
             for host in ("authelia.example.com", "nobody.example.com"):
                 verdict = model.bypass(host)
                 self.assertEqual(
-                    verdict.reason is not None,
+                    bool(verdict.causes),
                     verdict.placement is autheliamodel.Bypass.UNKNOWABLE,
                     (text, host, verdict),
                 )

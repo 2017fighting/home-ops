@@ -110,8 +110,11 @@ class ModelCase(unittest.TestCase):
     def waf(self, model: cfmodel.CfModel) -> cfmodel.SurfaceModel:
         return model.surface(cfmodel.Surface.WAF_SKIP)
 
-    def reasons(self, model: cfmodel.CfModel) -> list[cfmodel.Reason]:
-        return [p.reason for p in model.problems]
+    def subjects(self, model: cfmodel.CfModel) -> list[str]:
+        return [d.subject for d in model.diagnostics]
+
+    def messages(self, model: cfmodel.CfModel) -> list[str]:
+        return [d.message for d in model.diagnostics]
 
     def edit(self, old: str, new: str) -> str:
         self.assertIn(old, GREEN, "the case patches an anchor the green text does not have")
@@ -139,7 +142,7 @@ class InterfaceTest(unittest.TestCase):
         )
 
     def test_holds_no_finding_and_no_snapshot(self):
-        """No report type crosses this seam: the module answers Problems, and nothing else."""
+        """No report type crosses this seam: the module answers Diagnostics and Surfaces."""
         names = {node.id for node in ast.walk(self.TREE) if isinstance(node, ast.Name)}
         names |= {node.attr for node in ast.walk(self.TREE) if isinstance(node, ast.Attribute)}
         for forbidden in ("Finding", "Snapshot", "CannotRun", "lintrepo", "checks"):
@@ -162,7 +165,9 @@ class InterfaceTest(unittest.TestCase):
     def test_the_green_text_is_what_the_model_expects(self):
         """The control: the reduced real derivation reads with nothing to report."""
         model = cfmodel.read(GREEN, ZONE)
-        self.assertEqual(model.problems, ())
+        self.assertEqual(model.diagnostics, ())
+        self.assertTrue(model.ok)
+        self.assertTrue(model.comparable)
         self.assertTrue(model.surface(cfmodel.Surface.ACCESS_APPLICATION).knowable)
         self.assertTrue(model.surface(cfmodel.Surface.WAF_SKIP).knowable)
 
@@ -171,28 +176,34 @@ class InterfaceTest(unittest.TestCase):
 
 
 class BlockTest(ModelCase):
-    """No readable `locals` block: one problem, and a model that knows nothing."""
+    """No readable `locals` block: one blocking diagnostic, and a model that knows nothing."""
 
     def test_a_text_with_no_locals_block(self):
         model = self.read("resource \"x\" \"y\" {}\n")
-        self.assertEqual(self.reasons(model), [cfmodel.Reason.NO_LOCALS_BLOCK])
+        self.assertEqual(len(model.diagnostics), 1)
+        self.assertIn("no `locals { ... }` block", model.diagnostics[0].message)
+        self.assertFalse(model.comparable)
         self.assertFalse(self.access(model).knowable)
         self.assertFalse(self.waf(model).knowable)
 
     def test_braces_that_never_close(self):
         model = self.read("locals {\n  a = 1\n")
-        self.assertEqual(self.reasons(model), [cfmodel.Reason.UNBALANCED_LOCALS])
+        self.assertEqual(len(model.diagnostics), 1)
+        self.assertIn("braces do not balance", model.diagnostics[0].message)
+        self.assertFalse(model.comparable)
 
     def test_a_body_the_reader_cannot_attribute(self):
         model = self.read("locals {\n  a = <<EOF\n  text\n  EOF\n}\n")
-        self.assertEqual(self.reasons(model), [cfmodel.Reason.UNREADABLE_LOCALS_BODY])
+        self.assertEqual(len(model.diagnostics), 1)
+        self.assertIn("not a shape this reader can attribute", model.diagnostics[0].message)
+        self.assertFalse(model.comparable)
         self.assertIsNone(self.access(model).handwritten)
         self.assertIsNone(self.waf(model).handwritten)
 
-    def test_a_block_failure_is_one_problem_not_one_per_surface(self):
+    def test_a_block_failure_is_one_diagnostic_not_one_per_surface(self):
         """The block is one cause: five attributes do not each get a refusal."""
         model = self.read("locals {\n")
-        self.assertEqual(len(model.problems), 1)
+        self.assertEqual(len(model.diagnostics), 1)
 
 
 class InputTest(ModelCase):
@@ -202,9 +213,8 @@ class InputTest(ModelCase):
         model = self.read(self.edit(
             "  gate_class = merge(", "  gate_class_renamed = merge("
         ))
-        self.assertIn(cfmodel.Reason.INPUT_ABSENT, self.reasons(model))
-        absent = [p for p in model.problems if p.reason is cfmodel.Reason.INPUT_ABSENT][0]
-        self.assertEqual(absent.where, "gate_class")
+        absent = [d for d in model.diagnostics if d.subject == "gate_class" and "declares no `gate_class`" in d.message]
+        self.assertTrue(absent, model.diagnostics)
 
     def test_a_derived_set_that_is_gone_is_still_reported(self):
         """Its tokens are no longer asserted; its ABSENCE still is — and the surface dies."""
@@ -219,25 +229,24 @@ class InputTest(ModelCase):
 ''',
             "",
         ))
-        absent = [p for p in model.problems if p.reason is cfmodel.Reason.INPUT_ABSENT]
-        self.assertEqual([p.where for p in absent], ["gated_hosts"])
+        absent = [d for d in model.diagnostics if d.subject == "gated_hosts" and "declares no `gated_hosts`" in d.message]
+        self.assertEqual([d.subject for d in absent], ["gated_hosts"])
         self.assertFalse(self.access(model).knowable)
 
     def test_an_attribute_that_stops_naming_an_input(self):
         model = self.read(self.edit('"*/httproute.yaml") :', '"*/routes.yaml") :'))
-        dropped = [p for p in model.problems if p.reason is cfmodel.Reason.INPUT_DROPPED]
-        self.assertTrue(dropped, self.reasons(model))
-        self.assertEqual(dropped[0].where, "app_hosts")
-        self.assertIn("*/httproute.yaml", dropped[0].met)
+        dropped = [d for d in model.diagnostics if d.subject == "app_hosts" and "no longer names" in d.message]
+        self.assertTrue(dropped, model.diagnostics)
+        self.assertIn("*/httproute.yaml", dropped[0].message)
 
     def test_a_local_the_block_never_declares(self):
         model = self.read(self.edit(
             "  all_route_hosts = merge(local.app_hosts, local.infra_hosts)",
             "  all_route_hosts = merge(local.app_hosts, local.nowhere)",
         ))
-        dangling = [p for p in model.problems if p.reason is cfmodel.Reason.DANGLING_LOCAL]
-        self.assertTrue(dangling, self.reasons(model))
-        self.assertEqual([p.met[0] for p in dangling], ["nowhere"])
+        dangling = [d for d in model.diagnostics if "does not declare" in d.message]
+        self.assertTrue(dangling, model.diagnostics)
+        self.assertTrue(all("local.nowhere" in d.message for d in dangling), dangling)
 
 
 class ExceptionSetTest(ModelCase):
@@ -262,7 +271,10 @@ class ExceptionSetTest(ModelCase):
             '  extra_gated_hosts  = toset(["router-ssh.${var.zone_name}"])\n', ""
         ))
         self.assertIsNone(self.access(model).handwritten)
-        self.assertIn(cfmodel.Reason.EXCEPTION_SET_ABSENT, self.reasons(model))
+        self.assertTrue(
+            any(d.subject == "extra_gated_hosts" and "no `extra_gated_hosts`" in d.message for d in model.diagnostics),
+            model.diagnostics,
+        )
 
     def test_a_set_built_from_a_variable_is_not_read_as_its_literals(self):
         """The #333 reproduction: reading the literals beside an unseen piece went green."""
@@ -271,9 +283,9 @@ class ExceptionSetTest(ModelCase):
             "extra_bypass_hosts = toset(var.tunnel_exceptions)",
         ))
         self.assertIsNone(self.waf(model).handwritten)
-        shape = [p for p in model.problems if p.reason is cfmodel.Reason.EXCEPTION_SHAPE_UNMODELLED]
-        self.assertEqual(shape[0].where, "extra_bypass_hosts")
-        self.assertIn("var.tunnel_exceptions", shape[0].met)
+        shape = [d for d in model.diagnostics if d.subject == "extra_bypass_hosts" and "not modelled" in d.message]
+        self.assertEqual(len(shape), 1, model.diagnostics)
+        self.assertIn("var.tunnel_exceptions", shape[0].message)
 
     def test_a_set_partly_built_from_a_variable_is_not_read_either(self):
         model = self.read(self.edit(
@@ -281,8 +293,8 @@ class ExceptionSetTest(ModelCase):
             'extra_bypass_hosts = setunion(toset(["router-ssh.${var.zone_name}"]), var.more)',
         ))
         self.assertIsNone(self.waf(model).handwritten)
-        shape = [p for p in model.problems if p.reason is cfmodel.Reason.EXCEPTION_SHAPE_UNMODELLED]
-        self.assertIn("var.more", shape[0].met)
+        shape = [d for d in model.diagnostics if d.subject == "extra_bypass_hosts" and "not modelled" in d.message]
+        self.assertIn("var.more", shape[0].message)
 
     def test_one_unresolvable_member_keeps_the_rest_of_the_set(self):
         """A member is unknown; the SET is still read. Two different facts."""
@@ -290,7 +302,7 @@ class ExceptionSetTest(ModelCase):
             'extra_gated_hosts  = toset(["router-ssh.${var.zone_name}"])',
             'extra_gated_hosts  = toset(["router-ssh.${var.zone_name}", "x.${var.other}"])',
         ))
-        self.assertIn(cfmodel.Reason.EXCEPTION_MEMBER_UNRESOLVED, self.reasons(model))
+        self.assertTrue(any("cannot resolve" in d.message for d in model.diagnostics), model.diagnostics)
         self.assertEqual(self.access(model).handwritten, frozenset({"router-ssh.example.com"}))
 
     def test_a_wildcard_is_the_retired_gate(self):
@@ -298,7 +310,7 @@ class ExceptionSetTest(ModelCase):
             'extra_gated_hosts  = toset(["router-ssh.${var.zone_name}"])',
             'extra_gated_hosts  = toset(["*.${var.zone_name}"])',
         ))
-        self.assertIn(cfmodel.Reason.EXCEPTION_MEMBER_WILDCARD, self.reasons(model))
+        self.assertTrue(any("contains the wildcard" in d.message for d in model.diagnostics), model.diagnostics)
         self.assertEqual(self.access(model).handwritten, frozenset())
 
     def test_a_member_outside_the_zone_exempts_nothing(self):
@@ -306,7 +318,7 @@ class ExceptionSetTest(ModelCase):
             'extra_gated_hosts  = toset(["router-ssh.${var.zone_name}"])',
             'extra_gated_hosts  = toset(["router-ssh.example.net"])',
         ))
-        self.assertIn(cfmodel.Reason.EXCEPTION_MEMBER_OUTSIDE_ZONE, self.reasons(model))
+        self.assertTrue(any("not a hostname in" in d.message for d in model.diagnostics), model.diagnostics)
 
 
 class DerivedSetTest(ModelCase):
@@ -317,9 +329,9 @@ class DerivedSetTest(ModelCase):
             "    local.extra_gated_hosts,\n  )",
             '    local.extra_gated_hosts,\n    toset(["smuggled.${var.zone_name}"]),\n  )',
         ))
-        literal = [p for p in model.problems if p.reason is cfmodel.Reason.DERIVED_MEMBER_LITERAL]
-        self.assertEqual(literal[0].where, "gated_hosts")
-        self.assertEqual(literal[0].met, ("smuggled.example.com",))
+        literal = [d for d in model.diagnostics if d.subject == "gated_hosts" and "LITERALLY" in d.message]
+        self.assertEqual(len(literal), 1, model.diagnostics)
+        self.assertIn("smuggled.example.com", literal[0].message)
 
     def test_a_literal_member_does_not_get_the_shape_refusal_too(self):
         """One edit, one finding: the attribute is already reported more specifically."""
@@ -328,7 +340,7 @@ class DerivedSetTest(ModelCase):
             '    local.extra_gated_hosts,\n    toset(["smuggled.${var.zone_name}"]),\n  )',
         ))
         self.assertEqual(
-            [r for r in self.reasons(model) if r is cfmodel.Reason.SET_SHAPE_UNMODELLED], []
+            [d for d in model.diagnostics if "this shape is not modelled" in d.message], []
         )
 
     def test_a_union_that_subtracts_the_exceptions_is_unknown_not_empty(self):
@@ -336,9 +348,9 @@ class DerivedSetTest(ModelCase):
         model = self.read(self.edit(
             "  gated_hosts = setunion(", "  gated_hosts = setsubtract("
         ))
-        shape = [p for p in model.problems if p.reason is cfmodel.Reason.SET_SHAPE_UNMODELLED]
-        self.assertEqual(shape[0].where, "gated_hosts")
-        self.assertEqual(shape[0].met, ("setsubtract",))
+        shape = [d for d in model.diagnostics if d.subject == "gated_hosts" and "this shape is not modelled" in d.message]
+        self.assertEqual(len(shape), 1, model.diagnostics)
+        self.assertIn("setsubtract", shape[0].message)
         self.assertFalse(self.access(model).knowable)
         self.assertIsNone(self.access(model).filter)
 
@@ -347,9 +359,9 @@ class DerivedSetTest(ModelCase):
             "sort(tolist(setunion(local.bypass_hosts, local.extra_bypass_hosts)))",
             "sort(tolist(setintersection(local.bypass_hosts, local.extra_bypass_hosts)))",
         ))
-        shape = [p for p in model.problems if p.reason is cfmodel.Reason.SET_SHAPE_UNMODELLED]
-        self.assertEqual(shape[0].where, "bypass_host_list")
-        self.assertEqual(shape[0].met, ("setintersection",))
+        shape = [d for d in model.diagnostics if d.subject == "bypass_host_list" and "this shape is not modelled" in d.message]
+        self.assertEqual(len(shape), 1, model.diagnostics)
+        self.assertIn("setintersection", shape[0].message)
         self.assertFalse(self.waf(model).knowable)
 
     def test_the_waf_skip_needs_both_of_its_expressions(self):
@@ -358,7 +370,7 @@ class DerivedSetTest(ModelCase):
             "sort(tolist(setunion(local.bypass_hosts, local.extra_bypass_hosts)))",
             "toset([local.bypass_hosts])",
         ))
-        self.assertIsNotNone(self.waf(model).filter)  # the comprehension itself read fine
+        self.assertIsNotNone(self.waf(model).filter)
         self.assertFalse(self.waf(model).knowable)
 
 
@@ -382,11 +394,8 @@ class FilterTest(ModelCase):
             '    if contains(["native", "machine"], lookup(local.gate_class, owner, ""))',
             '    if !contains(["native", "machine"], lookup(local.gate_class, owner, ""))',
         ))
-        polarity = [p for p in model.problems if p.reason is cfmodel.Reason.POLARITY_INVERTED]
-        self.assertEqual(polarity[0].where, "bypass_hosts")
-        self.assertTrue(polarity[0].negated)
-        # ... and the filter is still exposed as written, which is what lets the
-        # comparison place hosts by the file rather than by what the check assumes.
+        polarity = [d for d in model.diagnostics if d.subject == "bypass_hosts" and "class filter is negated" in d.message]
+        self.assertEqual(len(polarity), 1, model.diagnostics)
         waf = self.waf(model).filter
         assert waf is not None
         self.assertFalse(waf.keeps("native"))
@@ -396,16 +405,15 @@ class FilterTest(ModelCase):
             '      if !contains(["native", "machine"], lookup(local.gate_class, owner, ""))',
             '      if contains(["native", "machine"], lookup(local.gate_class, owner, ""))',
         ))
-        polarity = [p for p in model.problems if p.reason is cfmodel.Reason.POLARITY_INVERTED]
-        self.assertEqual(polarity[0].where, "gated_hosts")
-        self.assertFalse(polarity[0].negated)
+        polarity = [d for d in model.diagnostics if d.subject == "gated_hosts" and "class filter is not negated" in d.message]
+        self.assertEqual(len(polarity), 1, model.diagnostics)
 
     def test_an_empty_class_list_names_nothing(self):
         model = self.read(self.edit(
             '    if contains(["native", "machine"], lookup(local.gate_class, owner, ""))',
             '    if contains([], lookup(local.gate_class, owner, ""))',
         ))
-        self.assertIn(cfmodel.Reason.NO_CLASS_FILTER, self.reasons(model))
+        self.assertTrue(any("no `contains([...], …)` Gate Class filter" in d.message for d in model.diagnostics), model.diagnostics)
         waf = self.waf(model).filter
         assert waf is not None
         self.assertEqual(waf.classes, frozenset())
@@ -473,23 +481,18 @@ class PlacementTest(ModelCase):
         model = self.read(zone=None)
         for which in (cfmodel.Surface.ACCESS_APPLICATION, cfmodel.Surface.WAF_SKIP):
             self.assertIs(model.placement(which, "gated", host="a"), cfmodel.Placement.UNKNOWABLE)
-        self.assertEqual(
-            [r for r in self.reasons(model)
-             if r in (cfmodel.Reason.EXCEPTION_MEMBER_WILDCARD,
-                      cfmodel.Reason.EXCEPTION_MEMBER_OUTSIDE_ZONE,
-                      cfmodel.Reason.EXCEPTION_MEMBER_UNRESOLVED)], []
-        )
+        self.assertEqual(model.diagnostics, ())
 
     def test_no_zone_still_judges_the_root(self):
         """The input and reference assertions do not need a hostname."""
         model = self.read(self.edit("  gate_class = merge(", "  gate_class_x = merge("), zone=None)
-        self.assertIn(cfmodel.Reason.INPUT_ABSENT, self.reasons(model))
+        self.assertTrue(any(d.subject == "gate_class" for d in model.diagnostics), model.diagnostics)
 
 
 class OrderTest(ModelCase):
     """The order check 18 reports in, which is why this tuple must not be sorted."""
 
-    def test_problems_come_out_in_report_order(self):
+    def test_diagnostics_come_out_in_report_order(self):
         model = self.read(
             self.edit(
                 "  gate_class = merge(",
@@ -499,30 +502,19 @@ class OrderTest(ModelCase):
                 'extra_gated_hosts  = toset(["*.${var.zone_name}"])',
             )
         )
-        order = [p.reason for p in model.problems]
-        # One rename, and the references to the old name are the consequence: the input
-        # assertion first (it names the attribute), then the dangling references (sorted
-        # by attribute in file order — `gate_class` is read by two comprehensions), then
-        # the member problems, then the composition. That is the report's order.
-        self.assertEqual(order[0], cfmodel.Reason.INPUT_ABSENT)
-        self.assertEqual(order[-1], cfmodel.Reason.EXCEPTION_MEMBER_WILDCARD)
-        self.assertEqual(
-            {r for r in order[1:-1]}, {cfmodel.Reason.DANGLING_LOCAL}
-        )
+        msgs = self.messages(model)
+        self.assertIn("declares no `gate_class`", msgs[0])
+        self.assertIn("contains the wildcard", msgs[-1])
+        self.assertTrue(all("does not declare" in m for m in msgs[1:-1]), msgs)
 
 
 class RealTreeTest(unittest.TestCase):
-    """The control against the file that is actually there.
-
-    A suite of strings can pass while reading nothing; this case cannot. It also fails
-    when the real derivation changes shape — which is the moment a human must teach the
-    model, and is exactly the drift `TF_DERIVATION` used to catch by token.
-    """
+    """The control against the file that is actually there."""
 
     def test_the_real_derivation_reads_clean(self):
         text = (REPO / "terraform/cloudflare/locals.tf").read_text(encoding="utf-8")
         model = cfmodel.read(text, ZONE)
-        self.assertEqual(model.problems, ())
+        self.assertTrue(model.ok, model.diagnostics)
         self.assertTrue(model.surface(cfmodel.Surface.ACCESS_APPLICATION).knowable)
         self.assertTrue(model.surface(cfmodel.Surface.WAF_SKIP).knowable)
         self.assertIs(
@@ -558,11 +550,12 @@ class TotalTest(unittest.TestCase):
                 model = cfmodel.read(text, zone)
                 self.assertIsInstance(model, cfmodel.CfModel, (text, zone))
                 self.assertEqual(len(model.surfaces), 2, (text, zone))
-                for problem in model.problems:
-                    self.assertIsInstance(problem.reason, cfmodel.Reason)
+                for diagnostic in model.diagnostics:
+                    self.assertIsInstance(diagnostic, cfmodel.Diagnostic)
+                    self.assertTrue(diagnostic.message)
 
     def test_an_exception_set_is_fed_by_its_surface_and_no_other(self):
-        """The declaration is checked, not assumed: attribute → surface is one mapping."""
+        """The declaration is checked, not assumed: attribute -> surface is one mapping."""
         self.assertEqual(cfmodel.EXCEPTION_SETS["extra_gated_hosts"], cfmodel.Surface.ACCESS_APPLICATION)
         self.assertEqual(cfmodel.EXCEPTION_SETS["extra_bypass_hosts"], cfmodel.Surface.WAF_SKIP)
         for attribute, (surface, _negated) in cfmodel.DERIVED_SETS.items():
