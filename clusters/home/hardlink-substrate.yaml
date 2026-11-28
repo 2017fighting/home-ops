@@ -45,7 +45,6 @@ spec:
   inputs:
     # media-app membership — alphabetical; one row per co-mounting app
     - name: autosubs
-    - name: iyuu
     - name: jellyfin
     - name: moviepilot
     - name: neokikoeru

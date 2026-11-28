@@ -62,7 +62,7 @@ prune markers (`kustomize.toolkit.fluxcd.io/prune` for kustomize-controller,
 `fluxcd.controlplane.io/prune` for the operator's own GC) unconditionally, so no
 row can render an unprotected namespace.
 
-Privileged apps (privileged pods: hath, iyuu, lancache, qbittorrent-private)
+Privileged apps (privileged pods: hath, lancache, qbittorrent-private)
 add `extraNsLabels` to their registry row instead — the template ranges them
 into the namespace labels alongside the markers:
 

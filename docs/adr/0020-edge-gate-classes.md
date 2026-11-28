@@ -33,6 +33,15 @@ edge (ADR-0002) are unchanged.
 > `gated` row of the table. Nothing in the model moved: the class it sat in lost a member, not a meaning,
 > and the two derived surfaces (the Access application for `mdcng.example.com`, the WAF `skip` rule — of
 > which it was never part) follow on the next `mise run tf-cloudflare-apply`.
+>
+> **Status 2026-11-28 — `iyuu` decommissioned.** The app is gone (row, substrate row and `apps/iyuu`),
+> so `iyuu.example.com` no longer resolves to a route and the `machine` example list below — which the
+> 2026-10-30 note already told the reader to read it out of — now has nothing left to subtract. The
+> class model is untouched: a `gated` row lost a member. Its derived surfaces follow on the next
+> `mise run tf-cloudflare-apply` like `mdcng`'s: Terraform drops the `iyuu.example.com` Access
+> application (the WAF `skip` rule it left in 2026-10-30 is unaffected — a `gated` name keeps its
+> challenge). The auth site MoviePilot authenticates against (`AUTH_SITE: iyuu` + `IYUU_SIGN`) is
+> **not** this app and is unaffected: that is iyuu.cn's token, one of several PT-account auth sources.
 
 `apps/cloudflared/configmap.yaml` carried one explicit `hostname:` line per public name — 30 of them,
 mirroring the 28 in-cluster HTTPRoute hostnames plus `grafana` and `flux-webhook`, held in agreement

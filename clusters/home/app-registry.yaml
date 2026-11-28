@@ -133,14 +133,6 @@ spec:
         - name: infra-database-cluster
         - name: reflector
         - name: edge
-    - name: iyuu
-      path: apps/iyuu
-      edge: gated
-      extraNsLabels:
-        pod-security.kubernetes.io/enforce: privileged
-      deps:
-        - name: edge
-        - name: qbittorrent-private
     - name: jellyfin
       path: apps/jellyfin
       edge: native

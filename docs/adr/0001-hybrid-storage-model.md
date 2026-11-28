@@ -83,3 +83,22 @@ write path, that is a signal the design is being replaced, not extended.
 Cross-referenced from: `apps/egress-sync/hath-rpc-state-pv.yaml` (the object), ADR-0024
 (whose apps this unblocks), and `apps/hath/helmrelease.yaml` (the owner's side of the
 contract).
+
+## Amendment (2026-11-28) — `iyuu` decommissioned
+
+**The co-mount set is now seven.** `iyuu` was a self-hosted cross-seed scheduler whose only surviving
+job — 辅种 — MoviePilot does itself (`IYUUAutoSeed` plugin, running daily since before the removal),
+so its App Registry row, its Hardlink Substrate row and `apps/iyuu` went together, exactly as `mdcng`
+did in 2026-11-03. Set: qbittorrent-private, jellyfin, moviepilot, autosubs, neokikoeru, oh-my-mdc,
+qui. Nothing about the model moved — this is a member leaving, not a meaning changing.
+
+**It also took the last live instance of the 2026-11-06 shape with it.** iyuu read qBittorrent's
+config directory through a static ReadOnlyMany PV of its own (`apps/iyuu/qbt-config-pv.yaml`), whose
+`spec.nfs.path` was qbt's dynamically provisioned PV UID — the cross-app read-only mirror, path and
+all. With it gone, no manifest under `apps/` declares a `PersistentVolume` at all; the only ones left
+are the substrate's rendered pairs. The shape stays written down above as a record of what a
+one-direction cross-app read costs (a path into another app's volume, updated by hand), not as a
+pattern currently in use. qbt's own `qbittorrent-config` claim keeps `ReadWriteMany`: access modes are
+immutable on a bound PVC, so dropping its second reader would mean recreating the volume the whole
+2026-11-12 migration moved onto the cluster, and the comments in `apps/qbittorrent-private/config-pvc.yaml`
+say so.

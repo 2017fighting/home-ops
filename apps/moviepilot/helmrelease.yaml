@@ -4,8 +4,10 @@
 # PV/PVC media (hardlink substrate). Non-secret env in
 # moviepilot-env ConfigMap; secrets in moviepilot-secret.sops.yaml (envFrom
 # both). DB password via the reflector mirror of moviepilot-role-password.
-# Uses iyuu as AUTH_SITE — build after iyuu. Single controller/service → service
-# name is just `moviepilot`.
+# AUTH_SITE=iyuu is MoviePilot's PT-account auth, not this repo's (retired) iyuu app: the value
+# names one of several auth sources a user may pick — iyuu.cn's token here, via IYUU_SIGN in the
+# SOPS secret — and it talks to iyuu.cn, so nothing is built or ordered after another app for it.
+# Single controller/service → service name is just `moviepilot`.
 #
 # V3 cutover (issue #43): image moves to the independent `moviepilot-v3` line.
 # V3 migrates the DB FORWARD and is one-way — from alembic a8c4e2f6b1d9 (2_2_15)
