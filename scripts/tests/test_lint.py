@@ -779,7 +779,10 @@ OR_EMPTY_GET = re.compile(r"\bor \{\}\)\.get\(")
 #     `spegel-verify.py`, `image-audit.py`) read OBJECTS A CLUSTER RETURNED, not committed
 #     documents: their input is runtime state that their own contract suite
 #     (`validate:test-audits`) pins, and #416's sweep was scoped to the gate this module is.
-DOCUMENT_READERS = ("checks.py", "autheliamodel.py", "egressmodel.py")
+CHECK_MODULES = tuple(
+    f"checks/{path.name}" for path in sorted((SCRIPTS / "checks").glob("*.py"))
+)
+DOCUMENT_READERS = (*CHECK_MODULES, "autheliamodel.py", "egressmodel.py")
 
 
 def comment_lines(source: str) -> set[int]:
@@ -867,92 +870,93 @@ def cited_numbers(root: pathlib.Path) -> set[str]:
 
 
 def find_lines(snap: lintrepo.Snapshot) -> list[str]:
-    """The finding lines a SNAPSHOT yields — `lint.run`'s assembly, over any snapshot.
-
-    Separate from `verdict()` so the PRE-CHANGE reader can be judged too: it builds a
-    `Snapshot` with the same fields and a different file set, which is the whole
-    comparison. Both sides of that diff go through this one function, so the
-    comparison cannot be moved by an assembly difference.
-    """
-    findings = []
-    for check in checks.ORDER:
-        findings.extend(check.fn(snap))
-    findings[:0] = snap.shape_report()
+    """The finding lines a SNAPSHOT yields — `checks.evaluate`'s assembly, over any snapshot."""
+    findings, _counts = checks.evaluate(snap)
     return [lintrepo.as_line(f) for f in findings]
 
 
 class FixtureTree(unittest.TestCase):
-    """A fixture TREE plus the COMMIT that says what the gate judges (#330).
+    """A fixture file set plus the COMMIT that says what the gate judges (#330).
 
-    `spine` is written and committed by `setUp`; the helpers move the tree and
-    the commit together, because the reader's file set is their intersection and
-    a case that moves only one of them tests something other than it says.
+    Defaults to pure in-memory `Snapshot.from_files` so check suites incur zero disk I/O;
+    subclasses testing disk/git integration (`SnapshotContractTest`) set `use_disk = True`.
     """
 
     spine: dict[str, str] = {}
+    use_disk: bool = False
 
     def setUp(self) -> None:
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.root = pathlib.Path(self.tmp.name)
-        for rel, body in self.spine.items():
-            write(self.root, rel, body)
+        self.files: dict[str, str] = {
+            rel: textwrap.dedent(body) for rel, body in self.spine.items()
+        }
         self.tracked = set(self.spine)
+        if self.use_disk:
+            self.tmp = tempfile.TemporaryDirectory()
+            self.addCleanup(self.tmp.cleanup)
+            self.root = pathlib.Path(self.tmp.name)
+            for rel, body in self.spine.items():
+                write(self.root, rel, body)
 
     # -- the commit -------------------------------------------------------
 
     def snapshot(self) -> "lintrepo.Snapshot":
-        return lintrepo.snapshot(self.root, tracked=frozenset(self.tracked))
+        if self.use_disk:
+            return lintrepo.snapshot(self.root, tracked=frozenset(self.tracked))
+        return lintrepo.Snapshot.from_files(self.files, tracked=self.tracked)
 
     def committed(self, *rels: str) -> None:
         """Add paths to the commit without writing them (a tracked-only state)."""
         self.tracked.update(rels)
 
     def untrack(self, rel: str) -> None:
-        """`git rm --cached`: the file stays on disk, the commit loses it."""
+        """`git rm --cached`: the file stays on disk/in files, the commit loses it."""
         self.tracked.discard(rel)
 
     def delete(self, rel: str) -> None:
-        """A committed deletion: gone from disk AND from the commit."""
-        (self.root / rel).unlink()
+        """A committed deletion: gone from tree AND from the commit."""
+        if self.use_disk:
+            (self.root / rel).unlink()
+        self.files.pop(rel, None)
         self.tracked.discard(rel)
 
     def lose(self, rel: str) -> None:
-        """The incomplete checkout: still in the commit, gone from the disk."""
-        (self.root / rel).unlink()
+        """The incomplete checkout: still in the commit, gone from the tree."""
+        if self.use_disk:
+            (self.root / rel).unlink()
+        self.files.pop(rel, None)
 
     # -- the tree ---------------------------------------------------------
 
+    def read_fixture(self, rel: str) -> str:
+        if self.use_disk:
+            return (self.root / rel).read_text(encoding="utf-8")
+        return self.files[rel]
+
     def write(self, rel: str, body: str, commit: bool = True) -> None:
         """Write a fixture file, and commit it unless it is a scratch copy."""
-        write(self.root, rel, body)
+        dedented = textwrap.dedent(body)
+        if self.use_disk:
+            write(self.root, rel, body)
+        self.files[rel] = dedented
         if commit:
             self.tracked.add(rel)
 
     def patch(self, rel: str, old: str, new: str) -> None:
         """Replace one anchored fragment, indentation written exactly as it appears."""
-        path = self.root / rel
-        body = path.read_text()
+        body = self.read_fixture(rel)
         self.assertIn(old, body, f"{rel} does not contain the anchor the case patches")
         self.assertIn(rel, self.tracked, f"{rel} is not part of this fixture's commit")
-        path.write_text(body.replace(old, new, 1), encoding="utf-8")
+        updated = body.replace(old, new, 1)
+        if self.use_disk:
+            (self.root / rel).write_text(updated, encoding="utf-8")
+        self.files[rel] = updated
 
     # -- the verdict ------------------------------------------------------
 
     def findings(self) -> list[lintrepo.Finding]:
-        """Every finding the whole lint yields for this fixture, in report order.
-
-        The reader's shape findings first, then each check's, exactly as
-        `lint.run` assembles them — so a case judges the fixture the way the gate
-        does and a check that fires on a neighbour's damage shows up as an extra
-        label. ONE copy for every check class: four identical bodies (one per
-        class) is how the fifth would have drifted.
-        """
-        snap = self.snapshot()
-        out = list(snap.shape_findings)
-        for check in checks.ORDER:
-            out.extend(check.fn(snap))
-        return out
+        """Every finding `checks.evaluate` yields for this fixture, in report order."""
+        findings, _counts = checks.evaluate(self.snapshot())
+        return findings
 
     def labels(self) -> list[str]:
         """The sorted finding labels — the shape `assert_only` compares."""
@@ -982,6 +986,8 @@ class SnapshotContractTest(FixtureTree):
     / `EXTRA_SCOPE`, and the three verdicts a read can produce — a document, an
     empty document, cannot-run.
     """
+
+    use_disk = True
 
     spine = {
         "apps/one/helmrelease.yaml": """\
@@ -1140,6 +1146,19 @@ class SnapshotContractTest(FixtureTree):
         self.assertEqual(self.snapshot().apps, ("one", "two"))
         self.assertTrue(self.snapshot().is_dir("apps/two"))
 
+    def test_from_files_matches_disk_snapshot_contract(self):
+        """In-memory `Snapshot.from_files` matches disk `snapshot()` on docs, apps, and shape."""
+        self.write("apps/one/httproute.yaml", "- not a mapping\n")
+        disk_snap = self.snapshot()
+        mem_snap = lintrepo.Snapshot.from_files(
+            self.files, tracked=self.tracked, root=self.root
+        )
+        self.assertEqual(mem_snap.apps, disk_snap.apps)
+        self.assertEqual(mem_snap.docs, disk_snap.docs)
+        self.assertEqual(mem_snap.shape_findings, disk_snap.shape_findings)
+        self.assertEqual(mem_snap.first_doc(self.root / "apps/one/httproute.yaml"), {})
+        self.assertEqual(mem_snap.shape_report(), disk_snap.shape_report() if (self.root / "apps/one/httproute.yaml") in disk_snap.touched else [mem_snap.shape_findings[0][1]])
+
 
 class ScopeMatcherTest(unittest.TestCase):
     """`is_manifest` / `in_scope` — the patterns, checked against a real glob.
@@ -1278,10 +1297,10 @@ class ReportContractTest(unittest.TestCase):
         down, and a label reached through a variable (`schema.label`, `RETIRED_FIELDS`)
         is already the row schema's own choice.
         """
-        source = (SCRIPTS / "checks.py").read_text(encoding="utf-8")
         literals = {
             call.args[0].value
-            for call in ast.walk(ast.parse(source))
+            for module in CHECK_MODULES
+            for call in ast.walk(ast.parse((SCRIPTS / module).read_text(encoding="utf-8")))
             if isinstance(call, ast.Call)
             and isinstance(call.func, ast.Name)
             and call.func.id == "_find"
@@ -1343,12 +1362,16 @@ class ReportContractTest(unittest.TestCase):
         its line or the line above, and this case is the list of them — the sites are read
         off the AST, so the list cannot drift from the code.
         """
-        source = (SCRIPTS / "checks.py").read_text(encoding="utf-8")
-        skips = bare_shape_skips(source)
+        skips = [
+            (module, lineno, source.splitlines()[lineno - 1].strip(), explained)
+            for module in CHECK_MODULES
+            for source in [(SCRIPTS / module).read_text(encoding="utf-8")]
+            for lineno, explained in bare_shape_skips(source)
+        ]
         self.assertTrue(skips, "the AST walk found no `isinstance` skip at all")
         unexplained = [
-            f"checks.py:{lineno}: {source.splitlines()[lineno - 1].strip()}"
-            for lineno, explained in skips
+            f"{module}:{lineno}: {line}"
+            for module, lineno, line, explained in skips
             if not explained
         ]
         self.assertEqual(
@@ -2756,10 +2779,10 @@ class LintCheckTest(FixtureTree):
         self.assert_only("vip")
 
     def test_the_comment_table_must_agree_with_the_data_table(self):
-        (self.root / "infrastructure/cilium/ippool.yaml").write_text(
-            (self.root / "infrastructure/cilium/ippool.yaml")
-            .read_text()
-            .replace("envoy-edge          pinned", "someone-else        pinned")
+        self.patch(
+            "infrastructure/cilium/ippool.yaml",
+            "envoy-edge          pinned",
+            "someone-else        pinned",
         )
         self.assert_only("vip")
 
@@ -3305,10 +3328,10 @@ class RowSchemaTest(FixtureTree):
         template ignored; here the SCHEMA claims one, and the finding names both the
         field and the template.
         """
-        original = checks.SCHEMAS
-        self.addCleanup(setattr, checks, "SCHEMAS", original)
+        original = checks.registration.SCHEMAS
+        self.addCleanup(setattr, checks.registration, "SCHEMAS", original)
         registry, pivot = original
-        checks.SCHEMAS = (
+        checks.registration.SCHEMAS = (
             checks.RowSchema(
                 where=registry.where,
                 template=registry.template,
@@ -3360,10 +3383,10 @@ class RowSchemaTest(FixtureTree):
         `value_problems`), so the one breakage that leaves a field unvalidated took the
         whole gate down with it instead of reporting itself.
         """
-        original = checks.SCHEMAS
-        self.addCleanup(setattr, checks, "SCHEMAS", original)
+        original = checks.registration.SCHEMAS
+        self.addCleanup(setattr, checks.registration, "SCHEMAS", original)
         registry, pivot = original
-        checks.SCHEMAS = (
+        checks.registration.SCHEMAS = (
             checks.RowSchema(
                 where=registry.where,
                 template=registry.template,
@@ -3391,10 +3414,10 @@ class RowSchemaTest(FixtureTree):
         #331's probed failure, reintroduced by a comment. Both ResourceSets' templates
         are YAML block scalars inside a kustomize document, so neither reader sees one.
         """
-        original = checks.SCHEMAS
-        self.addCleanup(setattr, checks, "SCHEMAS", original)
+        original = checks.registration.SCHEMAS
+        self.addCleanup(setattr, checks.registration, "SCHEMAS", original)
         registry, pivot = original
-        checks.SCHEMAS = (
+        checks.registration.SCHEMAS = (
             checks.RowSchema(
                 where=registry.where,
                 template=registry.template,
@@ -3427,10 +3450,10 @@ class RowSchemaTest(FixtureTree):
         still a read, which is why the stripper skips quoted scalars rather than cutting
         at the first `#` it meets.
         """
-        original = checks.SCHEMAS
-        self.addCleanup(setattr, checks, "SCHEMAS", original)
+        original = checks.registration.SCHEMAS
+        self.addCleanup(setattr, checks.registration, "SCHEMAS", original)
         registry, pivot = original
-        checks.SCHEMAS = (
+        checks.registration.SCHEMAS = (
             checks.RowSchema(
                 where=registry.where,
                 template=registry.template,
@@ -3510,10 +3533,15 @@ class RowSchemaTest(FixtureTree):
         parser — `edge` inside a comment would satisfy it — and the docstring says so;
         what it rules out is the citation that points at the wrong file.
         """
-        original = checks.ROW_FIELDS["edge"]
-        self.addCleanup(setattr, checks, "ROW_FIELDS", {**checks.ROW_FIELDS, "edge": original})
-        checks.ROW_FIELDS = {
-            **checks.ROW_FIELDS,
+        original = checks.registration.ROW_FIELDS["edge"]
+        self.addCleanup(
+            setattr,
+            checks.registration,
+            "ROW_FIELDS",
+            {**checks.registration.ROW_FIELDS, "edge": original},
+        )
+        checks.registration.ROW_FIELDS = {
+            **checks.registration.ROW_FIELDS,
             "edge": checks.RowField(original.kind, original.why, readers=("terraform/cloudflare/variables.tf",)),
         }
         lines = self.schema_lines()
@@ -4548,7 +4576,7 @@ class KeyOrderTest(FixtureTree):
             "apiVersion: v1\nkind: ConfigMap\ndata:\n  a: b\nmetadata:",
             "data:\n  a: b\napiVersion: v1\nkind: ConfigMap\nmetadata:",
         )
-        self.assertIn("data:", (self.root / "apps/two/configmap.yaml").read_text())
+        self.assertIn("data:", self.read_fixture("apps/two/configmap.yaml"))
         self.assertEqual(self.lines(), [])
 
     def test_a_vendored_document_is_exempt_and_the_table_says_why(self):
@@ -4625,7 +4653,7 @@ class DocsCommandTest(FixtureTree):
 
     def test_an_alias_is_a_legal_command(self):
         """README cites `lint-test`, which no [tasks.*] is — a row declares it as alias."""
-        self.assertIn("alias = \"lint-test\"", (self.root / ".mise/config.toml").read_text())
+        self.assertIn("alias = \"lint-test\"", self.read_fixture(".mise/config.toml"))
         self.assertEqual(self.lines(), [], "an alias must resolve like a task name")
 
     def test_a_renamed_task_is_reported_with_the_document_that_cites_it(self):
@@ -4913,7 +4941,6 @@ class CliContractTest(unittest.TestCase):
         for name in (
             "lint.py",
             "lintrepo.py",
-            "checks.py",
             "tfread.py",
             "cfmodel.py",
             "egressmodel.py",
@@ -4921,6 +4948,7 @@ class CliContractTest(unittest.TestCase):
             "autheliamodel.py",
         ):
             (modules / name).write_text((SCRIPTS / name).read_text(), encoding="utf-8")
+        shutil.copytree(SCRIPTS / "checks", modules / "checks")
         # A fixture that wants a VERDICT must be a git repository: the reader judges
         # the COMMIT (#330), and a repo-less tree is exit 2 by design.
         subprocess.run(

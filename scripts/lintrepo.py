@@ -92,6 +92,9 @@ import pathlib
 import re
 import subprocess
 import sys
+from collections.abc import Callable
+from collections.abc import Iterable
+from collections.abc import Mapping
 from dataclasses import dataclass
 from dataclasses import field
 
@@ -255,6 +258,27 @@ class Snapshot:
     # Paths a check asked `first_doc()` about. Mutable by design: it records what
     # the checks did, which the report needs and no earlier reader could know.
     touched: set[pathlib.Path] = field(default_factory=set, compare=False)
+    # Optional in-memory file map for `Snapshot.from_files` so unscoped reads stay off disk.
+    _raw_files: Mapping[str, str] | None = field(default=None, repr=False, compare=False)
+
+    @classmethod
+    def from_files(
+        cls,
+        files: Mapping[str, str],
+        *,
+        tracked: Iterable[str] | None = None,
+        root: pathlib.Path | str = "/repo",
+    ) -> Snapshot:
+        """Build a `Snapshot` purely in memory from repo-relative path -> content."""
+        resolved = pathlib.Path(root).resolve()
+        index = frozenset(files) if tracked is None else frozenset(tracked)
+        return _build_snapshot(
+            resolved,
+            index,
+            reader=lambda r, p: _mem_read(r, p, files),
+            parser=lambda r, p: _mem_parse(r, p, files),
+            raw_files=files,
+        )
 
     # -- lookups the checks use instead of reaching for the disk ---------------
 
@@ -319,7 +343,10 @@ class Snapshot:
         if docs is None:
             if in_scope(self.rel(path)):
                 raise _uncommitted(self.root, path)
-            docs = _parse(self.root, path)
+            if self._raw_files is not None:
+                docs = _mem_parse(self.root, path, self._raw_files)
+            else:
+                docs = _parse(self.root, path)
         return docs[0] if docs and isinstance(docs[0], dict) else {}
 
     def shape_report(self) -> list[Finding]:
@@ -350,6 +377,8 @@ class Snapshot:
             return self.text[path]
         if in_scope(self.rel(path)):
             raise _uncommitted(self.root, path)
+        if self._raw_files is not None:
+            return _mem_read(self.root, path, self._raw_files)
         return _read(self.root, path)
 
 
@@ -379,6 +408,22 @@ def _parse(root: pathlib.Path, path: pathlib.Path) -> list:
         return list(yaml.safe_load_all(_read(root, path)))
     except yaml.YAMLError as err:
         raise CannotRun(path.relative_to(root).as_posix(), err) from None
+
+
+def _mem_read(root: pathlib.Path, path: pathlib.Path, files: Mapping[str, str]) -> str:
+    rel = path.relative_to(root).as_posix()
+    text = files.get(rel)
+    if text is None:
+        raise CannotRun(rel, FileNotFoundError(2, "No such file or directory", rel))
+    return text
+
+
+def _mem_parse(root: pathlib.Path, path: pathlib.Path, files: Mapping[str, str]) -> list:
+    rel = path.relative_to(root).as_posix()
+    try:
+        return list(yaml.safe_load_all(_mem_read(root, path, files)))
+    except yaml.YAMLError as err:
+        raise CannotRun(rel, err) from None
 
 
 def git_ls_files(root: pathlib.Path) -> frozenset[str]:
@@ -471,21 +516,14 @@ def resourceset_inputs(doc: object) -> list[dict]:
     ]
 
 
-def snapshot(root: pathlib.Path | str, tracked=None) -> Snapshot:
-    """Read what git is tracking at `root` — the index — into a Snapshot.
-
-    `tracked` is that set: `git_ls_files` in production, and a literal set in a
-    test — the seam that lets a fixture directory (which is not a git repository)
-    be judged by the same code that judges this checkout, and the ONE place the
-    file set comes from (see WHAT THIS GATE JUDGES at the top of this module).
-
-    Reading is driven by that set, never by a walk: `root.glob` used to decide
-    what the gate judged, which made an untracked copy of a manifest a finding
-    and left CI — which has only what was committed — green on the same commit.
-    """
-    root = pathlib.Path(root).resolve()
-    provider = git_ls_files if tracked is None else tracked
-    index = frozenset(provider(root)) if callable(provider) else frozenset(provider)
+def _build_snapshot(
+    root: pathlib.Path,
+    index: frozenset[str],
+    *,
+    reader: Callable[[pathlib.Path, pathlib.Path], str],
+    parser: Callable[[pathlib.Path, pathlib.Path], list],
+    raw_files: Mapping[str, str] | None = None,
+) -> Snapshot:
     docs: dict[pathlib.Path, list] = {}
     text: dict[pathlib.Path, str] = {}
     shape_findings: list[tuple[pathlib.Path, Finding]] = []
@@ -494,17 +532,11 @@ def snapshot(root: pathlib.Path | str, tracked=None) -> Snapshot:
     for rel in sorted(index):
         path = root / rel
         if is_manifest(rel):
-            text[path] = _read(root, path)
-            docs[path] = _parse(root, path)
+            text[path] = reader(root, path)
+            docs[path] = parser(root, path)
         elif in_scope(rel) and path not in text:
-            text[path] = _read(root, path)
+            text[path] = reader(root, path)
 
-    # A first document that is not a mapping cannot be read as a manifest. It is
-    # reported rather than raised: dying here would take the whole run — and the
-    # pre-push gate — down with it and hide every other finding, which this
-    # lint has rejected since check 10 (see checks.py). Keyed on the REAL path
-    # because callers reach the same file through different strings; a file read
-    # by several checks is named once.
     for path in docs:
         docs_here = docs[path]
         if not docs_here:
@@ -527,23 +559,11 @@ def snapshot(root: pathlib.Path | str, tracked=None) -> Snapshot:
                 )
             )
 
-    # The file and directory listings, so no check has to ask the filesystem
-    # whether a path exists: membership in these sets is the whole test. Derived
-    # from the index alone — git has no empty directories, so "the index tracks
-    # something below it" IS "the directory exists" — which is why an untracked
-    # scratch directory stops creating findings of its own.
     roots = tuple(f"{r}/" for r in MANIFEST_ROOTS)
     files = frozenset(root / rel for rel in index if rel.startswith(roots))
     dirs: set[pathlib.Path] = set()
     for path in files:
         dirs.update(parent for parent in path.parents if parent != root)
-    # An app is a directory the index has with at least one file under it:
-    # `apps/<name>/<something>`. `.gitkeep` is the reason for the length test — it is
-    # tracked and it makes `apps` itself exist, not an app — and the manifest-root
-    # prefix is why `files` is the right source rather than `index`: everything under
-    # apps/ is tracked there, so a directory holding only a README still counts (which
-    # is what the old directory listing did, and what a parity diff will notice if it
-    # ever stops).
     parts = {path.relative_to(root).parts for path in files}
     apps = tuple(sorted({q[1] for q in parts if len(q) >= 3 and q[0] == "apps"}))
     return Snapshot(
@@ -555,7 +575,22 @@ def snapshot(root: pathlib.Path | str, tracked=None) -> Snapshot:
         files=files,
         dirs=frozenset(dirs),
         shape_findings=tuple(shape_findings),
+        _raw_files=raw_files,
     )
+
+
+def snapshot(root: pathlib.Path | str, tracked=None) -> Snapshot:
+    """Read what git is tracking at `root` — the index — into a Snapshot.
+
+    `tracked` is that set: `git_ls_files` in production, and a literal set in a
+    test — the seam that lets a fixture directory (which is not a git repository)
+    be judged by the same code that judges this checkout, and the ONE place the
+    file set comes from (see WHAT THIS GATE JUDGES at the top of this module).
+    """
+    root = pathlib.Path(root).resolve()
+    provider = git_ls_files if tracked is None else tracked
+    index = frozenset(provider(root)) if callable(provider) else frozenset(provider)
+    return _build_snapshot(root, index, reader=_read, parser=_parse)
 
 
 def report(findings: list[Finding], counts: dict[str, int]) -> tuple[str, int]:

@@ -72,20 +72,7 @@ REPO = pathlib.Path(__file__).resolve().parents[1]
 def run(root: pathlib.Path) -> tuple[str, int]:
     """The report text and the exit code for one repository."""
     snap = lintrepo.snapshot(root)
-    findings: list[lintrepo.Finding] = []
-    for check in checks.ORDER:
-        findings.extend(check.fn(snap))
-    # A shape finding is reported for files a check actually read, which is why
-    # it is assembled AFTER the run (see Snapshot.shape_report).
-    findings[:0] = snap.shape_report()
-    counts = {
-        "apps": len(snap.apps),
-        # The OK line's substrate count has no findings channel of its own: the rows are read
-        # with a throwaway list, so a document nobody could read counts zero rows here and
-        # the substrate check's own `[substrate]` finding is what says why.
-        "substrate": len(checks.substrate_rows(snap, []) or ()),
-        "databases": len(checks.pg_apps(snap)),
-    }
+    findings, counts = checks.evaluate(snap)
     return lintrepo.report(findings, counts)
 
 
