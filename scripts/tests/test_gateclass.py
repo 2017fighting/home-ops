@@ -806,12 +806,9 @@ class RealFilesTest(unittest.TestCase):
             cfmodel.Placement.ABSENT,
             host,
         )
-        # Both ways on the REAL tree: a native hostname that opted in (jellyfin, immich, …) and
-        # one that did not (`authelia`, the loop guard's row).
-        enrolled = set(self.enrolled_hosts())
-        opted = {host for host in native if host in enrolled}
-        self.assertTrue(opted, "no native hostname is enrolled — the control is vacuous")
-        self.assertTrue(set(native) - opted, "every native hostname is enrolled — the other half is vacuous")
+        # While the gate is paused no native host is enrolled, so the two-way claim stays a
+        # probe on a real hostname (`enroll=True` / `enroll=False` above) rather than a real pair.
+        self.assertEqual([host for host in native if host in set(self.enrolled_hosts())], [])
 
     def test_no_class_is_on_both_inbound_surfaces(self):
         """The Access application and the WAF skip are complements over the four classes —
@@ -1041,12 +1038,19 @@ class RealFilesTest(unittest.TestCase):
         # subject of the assertion — that the host set is an interpolation of the derivation and
         # never a typed name — still holds, so it is asserted with the list the file renders
         # (`LIST_INTERPOLATION`) and then re-asserted host by host once a row opts in.
-        self.assertTrue(hosts, "no hostname is enrolled — the control is vacuous")
-        self.assertNotIn('"jellyfin.example.com"', expression, "no hostname is typed into the rule")
+        rendered = self.rendered_expression(expression, hosts or ["<none>"])
+        self.assertIn(self.LIST_INTERPOLATION, expression)
         self.assertEqual(
-            self.rendered_expression(expression, hosts),
-            "(http.host in {" + " ".join(f'"{host}"' for host in hosts) + "} and not ip.src in $my_vps)",
+            expression.count(self.LIST_INTERPOLATION),
+            1,
+            "the host set is exactly one interpolation of `local.enrolled_host_list`",
         )
+        self.assertNotIn('"jellyfin.example.com"', expression, "no hostname is typed into the rule")
+        if hosts:
+            self.assertEqual(
+                rendered,
+                "(http.host in {" + " ".join(f'"{host}"' for host in hosts) + "} and not ip.src in $my_vps)",
+            )
         text = self.gate_hcl()
         self.assertRegex(text, r'phase\s*=\s*"http_request_dynamic_redirect"')
         self.assertNotIn("http_request_firewall_custom", text, "the gate must not claim a WAF slot")
@@ -1111,26 +1115,21 @@ class RealFilesTest(unittest.TestCase):
         self.assertNotIn("enroll.example.com", self.enrolled_hosts())
         self.assertIsNot(self.registry_rows()["enroll"].get("enroll"), True)
 
-    def test_the_gate_renders_every_opted_in_row_and_only_those(self):
-        """The row field is the ONLY edit that closes a name, and this is the whole set.
+    def test_the_gate_is_paused_and_this_is_what_turning_it_back_on_changes(self):
+        """The gate is OFF on purpose (2026-11-29), and this line is the statement of it.
 
-        Every `native` row a browser on the same egress can stand in for — the TV, the photos,
-        the model gateway, the phone's notifications, the password manager. `authelia` is absent
-        on purpose (the loop guard below). A name here that no row opted into, or one missing
-        that did, fails this line — which is why re-enabling or removing a row is a deliberate
-        two-file edit rather than a YAML change nobody notices.
+        `ip.src in $my_vps` is accepted by the API in the redirect phase but **not evaluated on
+        every PoP** — measured from the same address that is on that list: SEA answers `302` to
+        the enrollment page, LHR answers the app. In SEA that turns an already-enrolled client
+        into a loop (enroll → back → gated again), which is an outage, not a rough edge.
+
+        So no row opts in, the set is empty, and `enroll.tf` renders `rules = []` — the apex
+        redirect stays (it is outside the conditional). The mechanism below is untouched and
+        still asserted; re-enabling is one uncommented `enroll: true` per row, and this literal
+        becomes the list those rows must name. Run the SEA check in ADR-0047's amendment first.
         """
-        self.assertIs(self.registry_rows()["jellyfin"].get("enroll"), True)
-        self.assertEqual(
-            self.enrolled_hosts(),
-            [
-                "immich.example.com",
-                "jellyfin.example.com",
-                "magpie.example.com",
-                "ntfy.example.com",
-                "vaultwarden.example.com",
-            ],
-        )
+        self.assertEqual(self.enrolled_hosts(), [])
+        self.assertEqual([name for name, row in self.registry_rows().items() if row.get("enroll")], [])
 
     def test_the_idp_can_never_be_gated(self):
         """`authelia` is `native` for exactly one reason: the IdP answers before any session.
