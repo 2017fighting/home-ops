@@ -188,21 +188,23 @@ into a `500`, with no way to reach the page that would fix it until the pod conv
 
 Neither is visible from this repository, and both change what the apply does:
 
-1. **Does the zone already hold Single Redirects written in the dashboard?** Nothing in
-   this root declares that phase today (`grep -rn dynamic_redirect terraform/` finds only
-   this file), so the first run **creates** the `http_request_dynamic_redirect` entry
-   point — *unless* the dashboard already has one, in which case it must be adopted first,
-   exactly as `waf.tf`'s two dashboard rules were:
+1. **Does the zone already hold Single Redirects written in the dashboard?** **Answered
+   2026-11-29: yes, the entry point exists** — `http_request_dynamic_redirect`,
+   ruleset `4ae168895cb8412180320924a31d1e47`, name `default` (visible from
+   `GET /zones/<zone_id>/rulesets`, which the token *can* read). So the first run
+   **adopts** it; it does not create one:
 
    ```bash
-   # dashboard → Rules → Redirect Rules; the ruleset id answers at
-   #   GET /zones/<zone_id>/rulesets/phases/http_request_dynamic_redirect/entrypoint
-   terraform import cloudflare_ruleset.zone_redirect '<zone_id>/<ruleset-id>'
+   PATH="$PWD/scripts/bin:$PATH" terraform -chdir=terraform/cloudflare import \
+     cloudflare_ruleset.zone_redirect 5f26a0199769b30d91ada57d28a3e89e/4ae168895cb8412180320924a31d1e47
    ```
 
-   Skipping it does not fail safe: the apply either errors on an existing entry point or
-   leaves the dashboard's rules outside this state — the drift a plan diff is supposed to
-   be.
+   Same shape as `waf.tf`'s two dashboard rules, and the same caveat: adopting a ruleset
+   makes this root the owner of **all** its rules, so look at dashboard → Rules →
+   Redirect Rules first and express anything hand-made there in `enroll.tf` before the
+   import — otherwise the first apply is a deletion nobody asked for. The phase's own
+   `entrypoint` endpoint cannot answer that question yet (see the fourth policy below);
+   the dashboard can.
 
 2. **Does a redirect filter accept a list reference** (`ip.src in $my_vps`) in this
    account? Using IP/ASN lists in response-side and other CDN rule filters is a very
@@ -230,6 +232,14 @@ bad token), **and** a zone-scoped `Zone WAF: Edit` on the same zone, which is wh
 lets plan/apply read and rewrite `ruleset.zone_custom` (WAF read alone is not
 enough; `Edit` implies it). Missing the WAF policy fails the same opaque way as a
 missing DNS one.
+
+A **fourth** policy is needed for the enroll gate, and it is the one that fails most
+opaquely (measured 2026-11-29): zone-scoped **`Zone → Single redirect: Edit`**. Without
+it, `zones/<zone>/rulesets` and the `http_request_firewall_custom` entry point answer
+`200` while `.../phases/http_request_dynamic_redirect/entrypoint` answers
+`"request is not authorized"` — a message that reads like a bad token and is really a
+missing *phase* permission (the docs tracked the same confusion: cloudflare-docs
+#22808). `terraform import` and the apply both fail on it, so add it before the import.
 
 Both secrets live in `secrets.sops.yaml` **beside this root**, not in the shell:
 
