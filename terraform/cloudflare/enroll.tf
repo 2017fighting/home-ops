@@ -99,9 +99,11 @@ resource "cloudflare_ruleset" "zone_redirect" {
           }
         }
 
-        # On purpose: a gate nobody can see in Security Events looks exactly like a rule that
-        # never fires, and this one is the only evidence that an un-enrolled client arrived.
-        logging = { enabled = true }
+        # NO `logging` HERE, unlike `waf.tf`'s rules: this is a CDN phase, and the API
+        # rejects the logging toggle outside the firewall phases — "it can only be used with
+        # the skip action" (measured 2026-11-29, as the provider's dry run during plan). The
+        # evidence that the gate fired is the 302 itself (`curl -sI https://jellyfin.<zone>`)
+        # plus the enrollment page's own record of who arrived, not a Security Events row.
       },
     ],
   )
