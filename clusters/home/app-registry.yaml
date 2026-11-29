@@ -144,10 +144,9 @@ spec:
       # The Egress Gate (ADR-0047 D1): the clients cannot answer a browser gate, so a browser
       # behind the same NAT enrolls the egress on their behalf. Deleting this line is the
       # rollback for this name alone — the rule renders a shorter host set on the next apply.
-      # enroll: true   <- PAUSED 2026-11-29: `ip.src in $my_vps` is not evaluated in the
-      # redirect phase on every PoP yet (SEA gates an address it should exempt, so an
-      # enrolled client loops). Re-enable when the check in ADR-0047's amendment passes
-      # from SEA; the mechanism itself is untouched.
+      # Egress Gate (ADR-0047): a browser behind the same NAT enrolls this egress for the
+      # client. Delete this line to open this name again; `authelia` never carries it.
+      enroll: true
       deps:
         - name: gpu-operator
         - name: infra-database-cluster
@@ -161,10 +160,9 @@ spec:
       # on its behalf. `enroll: true` is legal on `native` only (the Gate Class Table's
       # fourth column); deleting this ONE line is the rollback — the redirect rule then
       # renders no hosts and the name is edge-open again.
-      # enroll: true   <- PAUSED 2026-11-29: `ip.src in $my_vps` is not evaluated in the
-      # redirect phase on every PoP yet (SEA gates an address it should exempt, so an
-      # enrolled client loops). Re-enable when the check in ADR-0047's amendment passes
-      # from SEA; the mechanism itself is untouched.
+      # Egress Gate (ADR-0047): a browser behind the same NAT enrolls this egress for the
+      # client. Delete this line to open this name again; `authelia` never carries it.
+      enroll: true
       deps:
         - name: gpu-operator
         - name: infra-database-cluster
@@ -206,10 +204,9 @@ spec:
       # The Egress Gate (ADR-0047 D1): the clients cannot answer a browser gate, so a browser
       # behind the same NAT enrolls the egress on their behalf. Deleting this line is the
       # rollback for this name alone — the rule renders a shorter host set on the next apply.
-      # enroll: true   <- PAUSED 2026-11-29: `ip.src in $my_vps` is not evaluated in the
-      # redirect phase on every PoP yet (SEA gates an address it should exempt, so an
-      # enrolled client loops). Re-enable when the check in ADR-0047's amendment passes
-      # from SEA; the mechanism itself is untouched.
+      # Egress Gate (ADR-0047): a browser behind the same NAT enrolls this egress for the
+      # client. Delete this line to open this name again; `authelia` never carries it.
+      enroll: true
       deps:
         - name: edge
     - name: moviepilot
@@ -238,10 +235,9 @@ spec:
       # The Egress Gate (ADR-0047 D1): the clients cannot answer a browser gate, so a browser
       # behind the same NAT enrolls the egress on their behalf. Deleting this line is the
       # rollback for this name alone — the rule renders a shorter host set on the next apply.
-      # enroll: true   <- PAUSED 2026-11-29: `ip.src in $my_vps` is not evaluated in the
-      # redirect phase on every PoP yet (SEA gates an address it should exempt, so an
-      # enrolled client loops). Re-enable when the check in ADR-0047's amendment passes
-      # from SEA; the mechanism itself is untouched.
+      # Egress Gate (ADR-0047): a browser behind the same NAT enrolls this egress for the
+      # client. Delete this line to open this name again; `authelia` never carries it.
+      enroll: true
       deps:
         - name: edge
         - name: infra-database-cluster
@@ -323,10 +319,9 @@ spec:
       # The Egress Gate (ADR-0047 D1): the clients cannot answer a browser gate, so a browser
       # behind the same NAT enrolls the egress on their behalf. Deleting this line is the
       # rollback for this name alone — the rule renders a shorter host set on the next apply.
-      # enroll: true   <- PAUSED 2026-11-29: `ip.src in $my_vps` is not evaluated in the
-      # redirect phase on every PoP yet (SEA gates an address it should exempt, so an
-      # enrolled client loops). Re-enable when the check in ADR-0047's amendment passes
-      # from SEA; the mechanism itself is untouched.
+      # Egress Gate (ADR-0047): a browser behind the same NAT enrolls this egress for the
+      # client. Delete this line to open this name again; `authelia` never carries it.
+      enroll: true
       deps:
         - name: infra-database-cluster
         - name: reflector

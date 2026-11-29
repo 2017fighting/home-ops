@@ -1,110 +1,57 @@
-# THE ENROLL GATE (ADR-0047 D1): a Single Redirect rule, and the only thing in this root
-# that answers a client with a LINK instead of a wall.
+# THE REDIRECT PHASE BELONGS TO THIS ROOT — AND THIS IS NOT (ANY MORE) WHERE THE GATE LIVES.
 #
-# WHY A REDIRECT IN THIS PHASE — the plan ceiling, the phases that cannot redirect and the
-# ordering against the WAF are ADR-0047's facts 1-2 and D1. Read them there rather than here;
-# this file is the rule, not the argument for it.
+# WHY THIS RESOURCE EXISTS AT ALL. The zone's `http_request_dynamic_redirect` entry point was
+# created by the dashboard long before this root, and it held one rule nobody here wrote:
+# `example.com/*` → `www.example.com/${1}`. Adopting a ruleset makes this root the owner of ALL
+# its rules, so the choice is "declare that rule here" or "the first apply deletes it". The `ref`
+# is pinned to the id the API reports, which is what makes adoption a no-op instead of a
+# recreate — the same shape as `waf.tf`'s two adopted rules.
 #
-# WHY THE EXPRESSION IS HALF DERIVED AND HALF WRITTEN DOWN — and which half is which:
+# So: deleting this resource does not "remove the gate", it deletes an apex redirect the
+# operator wants. The gate is elsewhere — see the next paragraph — and that is a deliberate
+# asymmetry: whoever reads this file next must not conclude the file is dead.
 #
-#   http.host in {<hostnames of the rows saying `enroll: true`>}   DERIVED   locals.tf
-#                                                                  (`local.enrolled_host_list`)
-#                                                                HAND-    the operator's own
-#   not ip.src in $my_vps                                      WRITTEN  escape hatch
+# WHY THE GATE IS NOT HERE (ADR-0047, third amendment). It shipped here first: one Single
+# Redirect rule answering an un-enrolled client with a `302` to the enrollment page, excluded by
+# `not ip.src in $my_vps`. The API accepted that expression — and did not EVALUATE it on every
+# PoP. Measured from an address that IS on `$my_vps`: SEA redirected 10/10, LHR/LAX/SJC allowed.
+# In SEA the exclusion silently became "no exclusion", so the redirect fired for clients that had
+# already enrolled and looped them between the app and the page. The gate therefore lives in
+# `waf.tf` as a `block` — same derived host set, same `$my_vps` reference, in the phase where
+# that reference has been reliable for as long as the geo skip has existed. The trade is the
+# 403's missing "go here to enroll": Free cannot customise a block page.
 #
-# The host half is derived for the reason the whole root exists: a name typed here is the
-# retired per-name allowlist coming back, in the one place where it decides who may reach
-# an app at all. The `$my_vps` half is the opposite — it names a DASHBOARD-MANAGED list by
-# reference, so a rename there fails the next apply loudly instead of quietly dropping the
-# exemption. It is also why there is no `var.enable_enroll_gate` (D8): the first apply cannot
-# lock the operator out of their own name, because the operator's egress is on that list. Do
-# not soften it — dropping the half turns the first apply into a self-lockout whose only way
-# back is an SSH session to a VPS on the same list.
+# WHEN THE CAPABILITY IS GLOBAL the redirect comes back here (its expression and its handler
+# contract are recorded in ADR-0047 D1/D7 and in git history), and the WAF block goes away
+# because the fifth custom-rule slot it occupies is worth more than the second form of one gate.
 #
-# THE ORDER THIS FILE LANDS IN IS IN THE README. `terraform/cloudflare/README.md` ("The enroll
-# gate") carries the pre-apply confirmations and the go-live order — the rule must not be the
-# first thing applied, or the redirect answers before the page it points at can.
-#
-# ROLLBACK: README.md, "Rollback: one line" (drop `enroll: true` from the row; the set goes
-# empty and the rule disappears with it).
+# THE OPERATOR NOTES (go-live order, the pre-apply confirmations, the rollback) are in
+# `README.md` under "The enroll gate"; the decisions are ADR-0047. This file is one rule.
 resource "cloudflare_ruleset" "zone_redirect" {
   zone_id = var.zone_id
   name    = "default"
   kind    = "zone"
   phase   = "http_request_dynamic_redirect"
 
-  # An empty host set renders `http.host in {}`, which the API refuses, so the enroll rule is
-  # ABSENT while nothing is enrolled rather than present and always false. That also makes
-  # the empty set the rollback state (see the header) instead of a special case.
-  #
-  # THIS RULESET IS NOT THIS FILE'S ALONE (2026-11-29). The phase's entry point already
-  # existed when this root first adopted it, and it held one dashboard-written rule:
-  # `example.com/*` -> `www.example.com/${1}`. Adopting a ruleset makes this root the owner of
-  # ALL its rules, so that rule is declared here first and unchanged — otherwise the first
-  # apply of the gate would have deleted a redirect nobody asked to remove. Same lesson, same
-  # shape as `waf.tf`'s two adopted rules: `ref` is pinned to the id the API reports, so
-  # adoption is a no-op instead of a recreate, and the list is the whole truth about the
-  # phase.
-  rules = concat(
-    [
-      {
-        ref         = "b715e81d17864490ad906e9843c6d98d"
-        action      = "redirect"
-        description = "从@.example.com重定向到www.example.com"
-        enabled     = true
-        expression  = "(http.request.full_uri wildcard r\"https://example.com/*\")"
+  rules = [
+    {
+      ref         = "b715e81d17864490ad906e9843c6d98d"
+      action      = "redirect"
+      description = "从@.example.com重定向到www.example.com"
+      enabled     = true
+      expression  = "(http.request.full_uri wildcard r\"https://example.com/*\")"
 
-        action_parameters = {
-          from_value = {
-            status_code = 301
-            target_url = {
-              # `$${1}` is HCL's escape for CEL's `${1}` wildcard reference — one dollar
-              # fewer and Terraform would try to interpolate it.
-              expression = "wildcard_replace(http.request.full_uri, r\"https://example.com/*\", r\"https://www.example.com/$${1}\")"
-            }
-            preserve_query_string = true
+      action_parameters = {
+        from_value = {
+          status_code = 301
+          target_url = {
+            # `$${1}` is HCL's escape for CEL's `${1}` wildcard reference — one dollar fewer and
+            # Terraform would try to interpolate it.
+            expression = "wildcard_replace(http.request.full_uri, r\"https://example.com/*\", r\"https://www.example.com/$${1}\")"
           }
+          preserve_query_string = true
         }
-      },
-    ],
-    length(local.enrolled_hosts) == 0 ? [] : [
-      {
-        ref         = "enroll-gate"
-        action      = "redirect"
-        description = "未登记的出口先去登记（ADR-0047 D1）"
-        enabled     = true
-
-        # One expression, rendered from the sorted list — the order is what keeps a no-op
-        # run from rewriting this string (a `toset` has none).
-        expression = "(http.host in {${join(" ", [for h in local.enrolled_host_list : format("%q", h)])}} and not ip.src in $my_vps)"
-
-        action_parameters = {
-          from_value = {
-            status_code = 302
-            target_url = {
-              # Built from the REQUEST, in the expression: the page is `local.enroll_page`
-              # (locals.tf, typed once) and `next` is this request's own HOST — so a client
-              # that enrolls comes back to exactly the name it asked for (D1) instead of the
-              # zone's front door.
-              #
-              # The PATH IS DROPPED, deliberately: the page's whole `next` contract is
-              # `<name>.<zone>` (the guardian's shape — `targetPattern` in the handler, D7), so
-              # it appends `/` itself. Sending `https://<host><path>` would hand the handler a
-              # value whose shape is not the one it checks.
-              expression = "concat(\"https://${local.enroll_page}/?next=\", http.host)"
-            }
-            # The request's query belongs to the app, not to the page: preserving it would
-            # append it to `next`'s own value and land the browser on `/path?…?…`.
-            preserve_query_string = false
-          }
-        }
-
-        # NO `logging` HERE, unlike `waf.tf`'s rules: this is a CDN phase, and the API
-        # rejects the logging toggle outside the firewall phases — "it can only be used with
-        # the skip action" (measured 2026-11-29, as the provider's dry run during plan). The
-        # evidence that the gate fired is the 302 itself (`curl -sI https://jellyfin.<zone>`)
-        # plus the enrollment page's own record of who arrived, not a Security Events row.
-      },
-    ],
-  )
+      }
+    },
+  ]
 }
