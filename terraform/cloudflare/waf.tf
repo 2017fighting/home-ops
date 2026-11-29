@@ -119,29 +119,6 @@ resource "cloudflare_ruleset" "zone_custom" {
       # no visitor behind it to lose.
       expression = "(ip.geoip.asnum in {135377})"
     },
-    # THE EGRESS GATE (ADR-0047 D1, third amendment). `enrolled_host_list` is the same derived
-    # set the redirect rule renders when the redirect form is available — the rows that opt in,
-    # and nothing else (which is why `authelia` is absent: gating the IdP closes the login the
-    # enrollment page needs).
-    #
-    # WHY A BLOCK HERE AND NOT THE REDIRECT IT WAS DESIGNED AS: `ip.src in $my_vps` is accepted
-    # in a redirect filter but not *evaluated* on every PoP (measured 2026-11-29 from an address
-    # ON that list: SEA 10/10 gated, LHR/LAX/SJC allowed). In a PoP that ignores the list the
-    # redirect fires for enrolled clients too, which loops them. Here, in the WAF phase, the
-    # same reference has been reliable for as long as the geo skip has existed.
-    #
-    # THE COST IS THE 403: Free cannot customise a block page, so an un-enrolled human gets a
-    # bare "Sorry, you have been blocked" instead of a link to `enroll.<zone>`. The escape is
-    # documented (README, ADR) and the enrollment page itself is not in this set, so it stays
-    # reachable. It sits ABOVE the native skip because a `skip` with `ruleset = "current"` ends
-    # the phase — the same ordering rule the two blocks at the top already answer to.
-    {
-      ref         = "block-unenrolled-egress"
-      action      = "block"
-      description = "未登记的出口不允许访问 native 主机（ADR-0047）"
-      enabled     = true
-      expression  = "(http.host in {${join(" ", [for h in local.enrolled_host_list : format("%q", h)])}} and not ip.src in $my_vps)"
-    },
     {
       ref         = "bypass-class-skip"
       action      = "skip"
@@ -161,17 +138,23 @@ resource "cloudflare_ruleset" "zone_custom" {
       logging = { enabled = false }
     },
     {
+      ref         = "972052a8193647acb00ae0e7e893ec45"
+      action      = "skip"
+      description = "白名单ip跳过waf"
+      enabled     = true
+      expression  = "(ip.src in $my_vps)"
+      action_parameters = {
+        ruleset = "current"
+        phases  = ["http_ratelimit", "http_request_firewall_managed"]
+      }
+      logging = { enabled = false }
+    },
+    {
       ref         = "af0ebf909da04ac4bfed215153bda43d"
       action      = "managed_challenge"
       description = "质询非正常流量过高的"
       enabled     = true
-      # `not ip.src in $my_vps` USED TO BE A STANDALONE `skip` (ref 972052a8…, adoptered from
-      # the dashboard) covering every phase this rule can reach. It is folded in here to free
-      # the fifth and last custom-rule slot for the egress gate above. What that trades, in one
-      # line: our own addresses no longer skip `http_ratelimit` and the managed ruleset, only
-      # this challenge — acceptable while both are empty on Free, and revisit if the managed
-      # ruleset stops being empty (ADR-0047 third amendment).
-      expression = "(ip.src.country ne \"CN\" and ip.src.country ne \"HK\" and ip.src.country ne \"JP\" and not ip.src in $my_vps)"
+      expression  = "(ip.src.country ne \"CN\" and ip.src.country ne \"HK\" and ip.src.country ne \"JP\")"
     },
   ]
 }

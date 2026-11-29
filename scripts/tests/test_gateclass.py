@@ -806,12 +806,9 @@ class RealFilesTest(unittest.TestCase):
             cfmodel.Placement.ABSENT,
             host,
         )
-        # Both ways on the REAL tree: a native hostname that opted in (jellyfin, immich, …) and
-        # one that did not (`authelia`, the loop guard's row).
-        enrolled = set(self.enrolled_hosts())
-        opted = {host for host in native if host in enrolled}
-        self.assertTrue(opted, "no native hostname is enrolled — the control is vacuous")
-        self.assertTrue(set(native) - opted, "every native hostname is enrolled — the other half is vacuous")
+        # While the gate is paused no native host is enrolled, so the two-way claim stays a
+        # probe on a real hostname (`enroll=True` / `enroll=False` above) rather than a real pair.
+        self.assertEqual([host for host in native if host in set(self.enrolled_hosts())], [])
 
     def test_no_class_is_on_both_inbound_surfaces(self):
         """The Access application and the WAF skip are complements over the four classes —
@@ -955,54 +952,37 @@ class RealFilesTest(unittest.TestCase):
     # the apply gate), and the one mistake that matters — a hostname typed into the rule
     # instead of derived from the rows — is visible in the bytes.
 
-    # The gate lives in the WAF phase, not the redirect phase: `ip.src in $my_vps` is reliable
-    # there and is NOT reliable in `http_request_dynamic_redirect` on every PoP (ADR-0047's third
-    # amendment carries the measurement). `enroll.tf` still owns the redirect PHASE — it holds
-    # the adopted dashboard rule — so both files are read here.
-    GATE_TF = "terraform/cloudflare/waf.tf"
-    RULESET_TF = "terraform/cloudflare/enroll.tf"
-    GATE_REF = "block-unenrolled-egress"
+    GATE_TF = "terraform/cloudflare/enroll.tf"
 
     def gate_tf(self) -> str:
-        """`waf.tf` as text, refusing a missing file rather than passing vacuously."""
+        """`enroll.tf` as text, refusing a missing file rather than passing vacuously."""
         path = REPO / self.GATE_TF
-        self.assertTrue(path.is_file(), f"{self.GATE_TF} holds the Egress Gate (ADR-0047)")
+        self.assertTrue(path.is_file(), f"{self.GATE_TF} is the Enroll Gate (ADR-0047 D1)")
         return path.read_text(encoding="utf-8")
 
     def gate_hcl(self) -> str:
-        """`waf.tf` with its comments stripped — the readers' view.
+        """`enroll.tf` with its comments stripped — the readers' view.
 
         A claim about what Terraform is TOLD may not be satisfied by a comment beside it,
-        which is why every assertion below reads the stripped text.
+        which is why every assertion below reads the stripped text (the file's header
+        necessarily names the phases and the expression shape).
         """
         return tfread.hcl_without_comments(self.gate_tf())
 
-    def ruleset_hcl(self) -> str:
-        """`enroll.tf` with its comments stripped — the redirect phase's owner."""
-        return tfread.hcl_without_comments((REPO / self.RULESET_TF).read_text(encoding="utf-8"))
+    def hcl_string(self, marker: str) -> str:
+        """The ONE `expression = "…"` line in the gate carrying `marker`, escapes undone.
 
-    def rule_expression(self, ref: str) -> str:
-        """The `expression = "…"` of the ONE rule carrying `ref`, escapes undone.
-
-        Addressed by REF, not by a substring of the expression: `waf.tf` holds five rules whose
-        expressions share fragments, so a substring finds the wrong one the day a rule is
-        edited. The value is read by `tfread.hcl_template`, which keeps a `${…}` interpolation
-        whole — no check here parses HCL itself (`scripts/tfread.py`'s header).
+        The marker only FINDS the line; the value is read by `tfread.hcl_template`, which keeps
+        a `${…}` interpolation whole — the rule's expression is a CEL string inside an HCL
+        string, and no check in this repo parses HCL itself (`scripts/tfread.py`'s header).
         """
-        text = self.gate_hcl()
-        at = text.find(f'"{ref}"')
-        self.assertGreaterEqual(at, 0, f"{self.GATE_TF}: no rule carries ref {ref!r}")
-        line = next(
-            (c.strip() for c in text[at:].splitlines() if c.strip().startswith("expression")),
-            None,
-        )
-        self.assertIsNotNone(line, f"rule {ref!r} has no expression")
-        read = tfread.hcl_template(line.partition("=")[2])
+        lines = [line.strip() for line in self.gate_hcl().splitlines() if marker in line]
+        self.assertEqual(len(lines), 1, f"{self.GATE_TF}: expected one line with {marker!r}, got {lines}")
+        name, _, value = lines[0].partition("=")
+        self.assertEqual(name.strip(), "expression", f"{marker!r} is not an `expression = …` line: {lines[0]}")
+        read = tfread.hcl_template(value)
         self.assertTrue(read.ok, read)
         return read.value
-
-    def gate_expression(self) -> str:
-        return self.rule_expression(self.GATE_REF)
 
     # The ONE interpolation the rule renders: `local.enrolled_host_list` (sorted in locals.tf)
     # quoted with `%q` into the `http.host in {...}` set.
@@ -1051,19 +1031,29 @@ class RealFilesTest(unittest.TestCase):
         what this expects. Why the rule is a Single Redirect rather than a WAF rule is
         ADR-0047's (facts 1-2); this pins that it is in that phase and nowhere else.
         """
-        expression = self.gate_expression()
+        expression = self.hcl_string("http.host in {")
         hosts = self.enrolled_hosts()
-        self.assertTrue(hosts, "no hostname is enrolled — the control is vacuous")
-        self.assertNotIn('"jellyfin.example.com"', expression, "no hostname is typed into the rule")
+        # While the gate is paused (ADR-0047 amendment) the real set is empty, and an
+        # expectation built from it would be the empty string compared with itself. The
+        # subject of the assertion — that the host set is an interpolation of the derivation and
+        # never a typed name — still holds, so it is asserted with the list the file renders
+        # (`LIST_INTERPOLATION`) and then re-asserted host by host once a row opts in.
+        rendered = self.rendered_expression(expression, hosts or ["<none>"])
+        self.assertIn(self.LIST_INTERPOLATION, expression)
         self.assertEqual(
-            self.rendered_expression(expression, hosts),
-            "(http.host in {" + " ".join(f'"{host}"' for host in hosts) + "} and not ip.src in $my_vps)",
+            expression.count(self.LIST_INTERPOLATION),
+            1,
+            "the host set is exactly one interpolation of `local.enrolled_host_list`",
         )
-        self.assertRegex(self.gate_hcl(), r'phase\s*=\s*"http_request_firewall_custom"')
-        # The redirect phase is still this root's — it holds an adopted dashboard rule — but it
-        # must not carry a second form of the gate: two forms is how one of them silently stops
-        # being true (ADR-0047's third amendment records the swap back).
-        self.assertNotIn(self.LIST_INTERPOLATION, self.ruleset_hcl(), "the gate does not live in the redirect phase")
+        self.assertNotIn('"jellyfin.example.com"', expression, "no hostname is typed into the rule")
+        if hosts:
+            self.assertEqual(
+                rendered,
+                "(http.host in {" + " ".join(f'"{host}"' for host in hosts) + "} and not ip.src in $my_vps)",
+            )
+        text = self.gate_hcl()
+        self.assertRegex(text, r'phase\s*=\s*"http_request_dynamic_redirect"')
+        self.assertNotIn("http_request_firewall_custom", text, "the gate must not claim a WAF slot")
 
     def test_the_gate_iterates_the_sorted_list(self):
         """A `toset` has no iteration order, so an unsorted `join()` rewrites the expression —
@@ -1080,7 +1070,7 @@ class RealFilesTest(unittest.TestCase):
         self.assertTrue(attrs.ok, attrs)
         self.assertIn("enrolled_host_list", attrs.value, "the rule renders a local the block must declare")
         self.assertEqual(" ".join(attrs.value["enrolled_host_list"].split()), "sort(tolist(local.enrolled_hosts))")
-        expression = self.gate_expression()
+        expression = self.hcl_string("http.host in {")
         self.assertIn("local.enrolled_host_list", expression)
         self.assertNotIn("local.enrolled_hosts", expression, "iterate the SORTED list, not the toset")
 
@@ -1090,27 +1080,27 @@ class RealFilesTest(unittest.TestCase):
         The second half of the expression is hand-written on purpose (a dashboard list,
         referenced by name), and softening it is what turns the first apply into a self-lockout.
         """
-        self.assertIn("not ip.src in $my_vps", self.gate_expression())
+        self.assertIn("not ip.src in $my_vps", self.hcl_string("http.host in {"))
 
-    def test_the_gate_sits_above_the_native_skip(self):
-        """ORDER IS THE DECISION, the same one the two blocks at the top of the file answer to.
+    def test_the_gate_sends_the_client_back_to_the_same_name(self):
+        """302 to the page with THIS request's host as `next`, built in the expression.
 
-        A `skip` with `ruleset = "current"` ends the phase, so a gate placed BELOW
-        `bypass-class-skip` never runs for the very hosts it names — the gate would read as
-        installed and do nothing. This pins the position rather than the intent.
-
-        The 302 form (`concat("https://${local.enroll_page}/?next=", http.host)` — the page's name
-        from ONE local, the host from the request) is deliberately absent: it was the shipped
-        shape until the list reference turned out to be PoP-dependent, and ADR-0047's third
-        amendment is where it comes back from.
+        The handler owns the `next` contract — a bare `<name>.<zone>`, ADR-0047 D7 — and appends
+        the `/` itself, so the rule passes the HOST and nothing else; a URL with a path in it is
+        a value of a shape the page does not accept. The page's own name comes from ONE local
+        (locals.tf), so the rule and the YAML that serves the page cannot drift inside Terraform.
+        A fixed `target_url.value` would send every client to one name, which is the ticket's
+        point in reverse.
         """
-        order = [
-            self.gate_hcl().find(f'"{ref}"')
-            for ref in ("block-unenrolled-egress", "bypass-class-skip")
-        ]
-        self.assertTrue(all(at >= 0 for at in order), f"a rule is missing from {self.GATE_TF}")
-        self.assertLess(order[0], order[1], "the block must be evaluated before the skip that ends the phase")
-        self.assertNotIn("action      = \"redirect\"", self.gate_expression())
+        self.assertRegex(self.gate_hcl(), r"status_code\s*=\s*302")
+        self.assertEqual(
+            self.hcl_string("?next="),
+            'concat("https://${local.enroll_page}/?next=", http.host)',
+        )
+        text = tfread.hcl_without_comments((REPO / "terraform/cloudflare/locals.tf").read_text(encoding="utf-8"))
+        attrs = tfread.hcl_locals_attrs(tfread.hcl_locals_body(text).value)
+        self.assertTrue(attrs.ok, attrs)
+        self.assertEqual(attrs.value.get("enroll_page"), '"enroll.${var.zone_name}"')
 
     def test_the_enroll_page_is_not_in_the_gated_set(self):
         """A redirect on the page itself is a loop, so the one page you need while everything
@@ -1125,26 +1115,21 @@ class RealFilesTest(unittest.TestCase):
         self.assertNotIn("enroll.example.com", self.enrolled_hosts())
         self.assertIsNot(self.registry_rows()["enroll"].get("enroll"), True)
 
-    def test_the_gate_renders_every_opted_in_row_and_only_those(self):
-        """The row field is the ONLY edit that closes a name, and this is the whole set.
+    def test_the_gate_is_paused_and_this_is_what_turning_it_back_on_changes(self):
+        """The gate is OFF on purpose (2026-11-29), and this line is the statement of it.
 
-        Every `native` row a browser on the same egress can stand in for — the TV, the photos,
-        the model gateway, the phone's notifications, the password manager. `authelia` is absent
-        on purpose (the loop guard below). A name here that no row opted into, or one missing
-        that did, fails this line, which is what makes adding or removing a row a deliberate
-        two-file edit instead of a YAML change nobody notices.
+        `ip.src in $my_vps` is accepted by the API in the redirect phase but **not evaluated on
+        every PoP** — measured from the same address that is on that list: SEA answers `302` to
+        the enrollment page, LHR answers the app. In SEA that turns an already-enrolled client
+        into a loop (enroll → back → gated again), which is an outage, not a rough edge.
+
+        So no row opts in, the set is empty, and `enroll.tf` renders `rules = []` — the apex
+        redirect stays (it is outside the conditional). The mechanism below is untouched and
+        still asserted; re-enabling is one uncommented `enroll: true` per row, and this literal
+        becomes the list those rows must name. Run the SEA check in ADR-0047's amendment first.
         """
-        self.assertIs(self.registry_rows()["jellyfin"].get("enroll"), True)
-        self.assertEqual(
-            self.enrolled_hosts(),
-            [
-                "immich.example.com",
-                "jellyfin.example.com",
-                "magpie.example.com",
-                "ntfy.example.com",
-                "vaultwarden.example.com",
-            ],
-        )
+        self.assertEqual(self.enrolled_hosts(), [])
+        self.assertEqual([name for name, row in self.registry_rows().items() if row.get("enroll")], [])
 
     def test_the_idp_can_never_be_gated(self):
         """`authelia` is `native` for exactly one reason: the IdP answers before any session.
@@ -1172,10 +1157,14 @@ class RealFilesTest(unittest.TestCase):
         `concat` OUTSIDE the `enrolled_hosts` conditional, so the rollback (empty set →
         `rules = []`) removes the gate without removing the apex redirect.
         """
-        hcl = " ".join(self.ruleset_hcl().split())
-        self.assertIn('"b715e81d17864490ad906e9843c6d98d"', hcl, "the adopted rule is declared")
-        self.assertIn("http_request_dynamic_redirect", hcl, "and it stays in the phase it was written for")
-        self.assertNotIn(self.LIST_INTERPOLATION, hcl, "the gate is not here (see the WAF block)")
+        hcl = " ".join(self.gate_hcl().split())
+        adopted = hcl.index('"b715e81d17864490ad906e9843c6d98d"')
+        self.assertLess(hcl.index("rules = concat("), adopted, "the adopted rule is part of the ruleset's list")
+        self.assertLess(
+            adopted,
+            hcl.index("length(local.enrolled_hosts) == 0"),
+            "the adopted rule must survive the empty set — otherwise the rollback deletes a redirect",
+        )
         for token in (
             'http.request.full_uri wildcard r\\"https://example.com/*\\"',
             "wildcard_replace(",
