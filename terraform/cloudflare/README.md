@@ -195,8 +195,11 @@ Neither is visible from this repository, and both change what the apply does:
    **adopts** it; it does not create one:
 
    ```bash
+   # provider v5 wants the discriminator segment: `zones/<zone_id>/<ruleset_id>`.
+   # The bare `<zone_id>/<ruleset_id>` that v4 accepted fails with
+   # "invalid discriminator segment" (measured 2026-11-29).
    PATH="$PWD/scripts/bin:$PATH" terraform -chdir=terraform/cloudflare import \
-     cloudflare_ruleset.zone_redirect 5f26a0199769b30d91ada57d28a3e89e/4ae168895cb8412180320924a31d1e47
+     cloudflare_ruleset.zone_redirect zones/5f26a0199769b30d91ada57d28a3e89e/4ae168895cb8412180320924a31d1e47
    ```
 
    Same shape as `waf.tf`'s two dashboard rules, and the same caveat: adopting a ruleset

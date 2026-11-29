@@ -234,3 +234,42 @@ phase, the gate still works — it simply has no operator exemption, so the firs
 operator too, and D8's escape hatch (an SSH session to a VPS on that list, then edit and apply) becomes
 the only way back in. That is a survivable first apply, not a good steady state: the operator's own
 egress would then meet the gate on every request that is not already carrying an enrolled item.
+
+## Amendment (2026-11-29): three facts the first apply measured
+
+The decisions are unchanged; the apply taught three things that the plan could not, and each
+one was load-bearing at the moment it landed.
+
+1. **The phase's entry point already existed, and it was not empty.** It held one
+   dashboard-written rule — `example.com/*` → `www.example.com/${1}`, 301, query preserved.
+   Adopting a ruleset makes this root the owner of *every* rule in it, so declaring only the
+   gate would have deleted that redirect. `enroll.tf` now declares it first, `ref` pinned to
+   the id the API reports, **outside** the `enrolled_hosts` conditional — so the rollback
+   (`rules = []`) removes the gate and leaves the apex redirect alone. Same shape as
+   `waf.tf`'s two adopted rules, and the reason `terraform import` (not a create) was the
+   first step: import id is `zones/<zone_id>/<ruleset_id>` in provider v5 — the bare
+   `<zone_id>/<ruleset_id>` that v4 accepted fails with `invalid discriminator segment`.
+2. **The edge token needed a fourth policy: `Zone → Dynamic URL Redirects: Edit`.** Not
+   "Single redirect" (the name a docs issue reports), and not implied by `Zone WAF: Edit`.
+   Without it `zones/<zone>/rulesets` and the WAF entry point answer `200` while
+   `.../phases/http_request_dynamic_redirect/entrypoint` answers `request is not authorized`
+   — a message that reads like a dead token and is really a missing *phase* permission.
+3. **A redirect rule in a CDN phase cannot carry `logging`.** The provider's dry run during
+   `plan` failed with `it can only be used with the skip action`; removing
+   `logging = { enabled = true }` (which `waf.tf`'s rules do use) made the same plan valid.
+   So the evidence that the gate fired is the `302` itself and the enrollment page's own
+   record of who arrived — not a Security Events row. Accepted cost, not an oversight.
+
+First apply, verified against the live zone through DoH (the LAN path answers from the Edge
+VIP and never meets any of this):
+
+    example.com           -> 301 https://www.example.com/          (the adopted rule, alive)
+    enroll.example.com    -> 302 https://raenzo.cloudflareaccess.com/.../access/login/...
+                                                                  (Edge Gate first, as designed)
+    jellyfin.example.com  -> 302 https://enroll.example.com/?next=jellyfin.example.com
+                                                                  (the gate fires; bare host, no path)
+
+`ip.src in $my_vps` was accepted in a redirect filter, which was the one capability nobody
+could confirm before applying (D1's second pre-apply check). The escape hatch itself is
+unproven from inside the house — an egress that *is* on that list has to be the one to show
+the `302` not appearing.
