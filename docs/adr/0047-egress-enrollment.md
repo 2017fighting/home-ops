@@ -308,3 +308,31 @@ done | sort | uniq -c
 
 Re-enable = uncomment one `enroll: true` per row and let `test_the_gate_is_paused_and_this_is_what_turning_it_back_on_changes`
 fail into its new literal — that failure is the checkpoint, not an obstacle.
+
+### Amendment (2026-11-29, third revision): the WAF phase is not reliable either — the gate is OFF
+
+The previous amendment moved the gate to the WAF phase on the premise that `ip.src in $my_vps`
+is reliable there. **That premise was wrong, and the evidence that produced it was
+mis-attributed.** The geo-challenge skip has looked reliable for weeks because the operator's
+proxied egress is a Hong Kong VPS and the challenge rule exempts `CN`/`HK`/`JP` by *country* — the
+list was never the thing doing the work.
+
+Measured with the block rule live (same client, same minute, `ip.src` ON the list):
+
+    jellyfin   SEA 403        LHR 302 -> /web/
+    ntfy       SEA 403        SJC 200
+
+So the list reference is not evaluated on SEA in **either** phase, and a block is worse than the
+redirect was: a redirect at least tells the browser where to go, while SEA answers `403` to
+clients that are on the list — the operator included. It was reverted within minutes of applying
+(`d488e50`), the fifth WAF slot and the standalone `$my_vps` skip were restored, and the gate is
+off again.
+
+**What this leaves.** No allowlist-based Cloudflare gate can work today from a client that lands
+on SEA, in any phase. The pieces that do not depend on that evaluation are all still in place and
+still true: the enrollment page and its group check, the item shapes, the partition, the prune.
+Enforcement is the one thing waiting. Two ways forward, and the choice is the ticket's, not this
+amendment's: wait for the capability to reach SEA (the check in the previous amendment is the
+test, and it must be run with a candidate rule live — apply, probe, revert if SEA fails, which is
+exactly what happened twice today), or move enforcement in-cluster where `CF-Connecting-IP` is a
+header this repo already trusts and Cloudflare's phase semantics cannot reach.
