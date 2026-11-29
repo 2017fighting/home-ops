@@ -33,44 +33,76 @@ resource "cloudflare_ruleset" "zone_redirect" {
   kind    = "zone"
   phase   = "http_request_dynamic_redirect"
 
-  # An empty host set renders `http.host in {}`, which the API refuses, so the rule is
+  # An empty host set renders `http.host in {}`, which the API refuses, so the enroll rule is
   # ABSENT while nothing is enrolled rather than present and always false. That also makes
   # the empty set the rollback state (see the header) instead of a special case.
-  rules = length(local.enrolled_hosts) == 0 ? [] : [
-    {
-      ref         = "enroll-gate"
-      action      = "redirect"
-      description = "未登记的出口先去登记（ADR-0047 D1）"
-      enabled     = true
+  #
+  # THIS RULESET IS NOT THIS FILE'S ALONE (2026-11-29). The phase's entry point already
+  # existed when this root first adopted it, and it held one dashboard-written rule:
+  # `example.com/*` -> `www.example.com/${1}`. Adopting a ruleset makes this root the owner of
+  # ALL its rules, so that rule is declared here first and unchanged — otherwise the first
+  # apply of the gate would have deleted a redirect nobody asked to remove. Same lesson, same
+  # shape as `waf.tf`'s two adopted rules: `ref` is pinned to the id the API reports, so
+  # adoption is a no-op instead of a recreate, and the list is the whole truth about the
+  # phase.
+  rules = concat(
+    [
+      {
+        ref         = "b715e81d17864490ad906e9843c6d98d"
+        action      = "redirect"
+        description = "从@.example.com重定向到www.example.com"
+        enabled     = true
+        expression  = "(http.request.full_uri wildcard r\"https://example.com/*\")"
 
-      # One expression, rendered from the sorted list — the order is what keeps a no-op
-      # run from rewriting this string (a `toset` has none).
-      expression = "(http.host in {${join(" ", [for h in local.enrolled_host_list : format("%q", h)])}} and not ip.src in $my_vps)"
-
-      action_parameters = {
-        from_value = {
-          status_code = 302
-          target_url = {
-            # Built from the REQUEST, in the expression: the page is `local.enroll_page`
-            # (locals.tf, typed once) and `next` is this request's own HOST — so a client
-            # that enrolls comes back to exactly the name it asked for (D1) instead of the
-            # zone's front door.
-            #
-            # The PATH IS DROPPED, deliberately: the page's whole `next` contract is
-            # `<name>.<zone>` (the guardian's shape — `targetPattern` in the handler, D7), so
-            # it appends `/` itself. Sending `https://<host><path>` would hand the handler a
-            # value whose shape is not the one it checks.
-            expression = "concat(\"https://${local.enroll_page}/?next=\", http.host)"
+        action_parameters = {
+          from_value = {
+            status_code = 301
+            target_url = {
+              # `$${1}` is HCL's escape for CEL's `${1}` wildcard reference — one dollar
+              # fewer and Terraform would try to interpolate it.
+              expression = "wildcard_replace(http.request.full_uri, r\"https://example.com/*\", r\"https://www.example.com/$${1}\")"
+            }
+            preserve_query_string = true
           }
-          # The request's query belongs to the app, not to the page: preserving it would
-          # append it to `next`'s own value and land the browser on `/path?…?…`.
-          preserve_query_string = false
         }
-      }
+      },
+    ],
+    length(local.enrolled_hosts) == 0 ? [] : [
+      {
+        ref         = "enroll-gate"
+        action      = "redirect"
+        description = "未登记的出口先去登记（ADR-0047 D1）"
+        enabled     = true
 
-      # On purpose: a gate nobody can see in Security Events looks exactly like a rule that
-      # never fires, and this one is the only evidence that an un-enrolled client arrived.
-      logging = { enabled = true }
-    },
-  ]
+        # One expression, rendered from the sorted list — the order is what keeps a no-op
+        # run from rewriting this string (a `toset` has none).
+        expression = "(http.host in {${join(" ", [for h in local.enrolled_host_list : format("%q", h)])}} and not ip.src in $my_vps)"
+
+        action_parameters = {
+          from_value = {
+            status_code = 302
+            target_url = {
+              # Built from the REQUEST, in the expression: the page is `local.enroll_page`
+              # (locals.tf, typed once) and `next` is this request's own HOST — so a client
+              # that enrolls comes back to exactly the name it asked for (D1) instead of the
+              # zone's front door.
+              #
+              # The PATH IS DROPPED, deliberately: the page's whole `next` contract is
+              # `<name>.<zone>` (the guardian's shape — `targetPattern` in the handler, D7), so
+              # it appends `/` itself. Sending `https://<host><path>` would hand the handler a
+              # value whose shape is not the one it checks.
+              expression = "concat(\"https://${local.enroll_page}/?next=\", http.host)"
+            }
+            # The request's query belongs to the app, not to the page: preserving it would
+            # append it to `next`'s own value and land the browser on `/path?…?…`.
+            preserve_query_string = false
+          }
+        }
+
+        # On purpose: a gate nobody can see in Security Events looks exactly like a rule that
+        # never fires, and this one is the only evidence that an un-enrolled client arrived.
+        logging = { enabled = true }
+      },
+    ],
+  )
 }

@@ -1084,7 +1084,7 @@ class RealFilesTest(unittest.TestCase):
         """
         self.assertRegex(self.gate_hcl(), r"status_code\s*=\s*302")
         self.assertEqual(
-            self.hcl_string("concat("),
+            self.hcl_string("?next="),
             'concat("https://${local.enroll_page}/?next=", http.host)',
         )
         text = tfread.hcl_without_comments((REPO / "terraform/cloudflare/locals.tf").read_text(encoding="utf-8"))
@@ -1114,6 +1114,36 @@ class RealFilesTest(unittest.TestCase):
         """
         self.assertIs(self.registry_rows()["jellyfin"].get("enroll"), True)
         self.assertEqual(self.enrolled_hosts(), ["jellyfin.example.com"])
+
+    def test_the_adopted_dashboard_rule_is_declared_and_outside_the_conditional(self):
+        """Adopting this ruleset made the root the owner of a rule it did not write.
+
+        Measured 2026-11-29: the phase's entry point already existed and held one
+        dashboard-written rule — `example.com/*` → `www.example.com/${1}`, ref
+        `b715e81d…`. A ruleset's `rules` list is the WHOLE truth about the phase, so
+        declaring only the gate deletes that redirect on the first apply. Same reason
+        `waf.tf` carries its two dashboard rules verbatim.
+
+        The ordering assertion is the load-bearing one: the adopted rule sits in the
+        `concat` OUTSIDE the `enrolled_hosts` conditional, so the rollback (empty set →
+        `rules = []`) removes the gate without removing the apex redirect.
+        """
+        hcl = " ".join(self.gate_hcl().split())
+        adopted = hcl.index('"b715e81d17864490ad906e9843c6d98d"')
+        self.assertLess(hcl.index("rules = concat("), adopted, "the adopted rule is part of the ruleset's list")
+        self.assertLess(
+            adopted,
+            hcl.index("length(local.enrolled_hosts) == 0"),
+            "the adopted rule must survive the empty set — otherwise the rollback deletes a redirect",
+        )
+        for token in (
+            'http.request.full_uri wildcard r\\"https://example.com/*\\"',
+            "wildcard_replace(",
+            "www.example.com/$${1}",
+            "status_code = 301",
+            "preserve_query_string = true",
+        ):
+            self.assertIn(token, hcl, f"the adopted apex→www rule lost {token!r}")
 
 
 BROKEN = (
