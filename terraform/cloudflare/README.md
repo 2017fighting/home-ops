@@ -180,6 +180,12 @@ converged yet turns that `302` into a dead end.
    the TV (or `curl -sI https://jellyfin.<zone>` from the same egress) and expect the app, not
    a `302`.
 
+**PAUSED (2026-11-29, the same day it first applied).** `ip.src in $my_vps` is accepted in a
+redirect filter but not evaluated on every PoP yet — SEA gates an address the list
+exempts, LHR does not, so an already-enrolled client loops. Every row's `enroll: true` is
+commented out and `rules = []`; ADR-0047's second amendment carries the PoP check that
+must pass before any of them is uncommented.
+
 The failure mode this avoids, in one sentence: applying the rule before the page answers
 redirects every un-enrolled egress — the operator's own included, if `$my_vps` were empty —
 into a `500`, with no way to reach the page that would fix it until the pod converges.

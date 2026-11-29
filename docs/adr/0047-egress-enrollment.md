@@ -273,3 +273,38 @@ VIP and never meets any of this):
 could confirm before applying (D1's second pre-apply check). The escape hatch itself is
 unproven from inside the house — an egress that *is* on that list has to be the one to show
 the `302` not appearing.
+
+### Amendment (2026-11-29, later the same day): the gate is PAUSED — the list does not resolve everywhere
+
+The API accepted `ip.src in $my_vps` in the redirect filter (fact 4 above), and that is not the
+same thing as *evaluating* it. Measured from the operator's own egress — an address that is on
+`$my_vps` — the same rule gives opposite answers per PoP:
+
+    SEA   (8/8 requests)  702 -> https://enroll.<zone>/?next=jellyfin.<zone>     (list treated as empty)
+    LHR   (2/2 requests)  302 -> https://jellyfin.<zone>/web/                    (list resolved, exempt)
+
+In SEA, `not ip.src in $my_vps` is therefore always true, so the gate fires for **everyone,
+including clients that already enrolled** — and an enrolled client then loops: enroll writes the
+address, the redirect sends it back, the address is still not exempt. That is an outage, not a
+rough edge, so all five rows had their `enroll: true` commented out with a dated reason and the
+set went empty (`rules = []`); the apex→www rule and the enrollment page stay.
+
+`authelia` was excluded from the start for a different and permanent reason — see the loop guard
+in the Gate Class tests: gating the IdP closes the login the enrollment page itself needs.
+
+**Before re-enabling, run this from an egress that IS on `$my_vps`** (the operator's own, or any
+VPS on the list). The verdict must read `allowed` on every PoP it prints, SEA included:
+
+```bash
+for i in $(seq 1 20); do
+  out=$(curl -s --doh-url https://1.1.1.1/dns-query -D- -o /dev/null -m 15 \
+        https://jellyfin.example.com/)
+  colo=$(printf '%s' "$out" | awk -F- '/^cf-ray:/{print $NF}' | tr -d '\r')
+  loc=$(printf '%s' "$out"  | awk -F': ' '/^location:/{print $2}' | tr -d '\r')
+  case "$loc" in *enroll*) v=GATED ;; *) v=allowed ;; esac
+  echo "$colo $v"
+done | sort | uniq -c
+```
+
+Re-enable = uncomment one `enroll: true` per row and let `test_the_gate_is_paused_and_this_is_what_turning_it_back_on_changes`
+fail into its new literal — that failure is the checkpoint, not an obstacle.
