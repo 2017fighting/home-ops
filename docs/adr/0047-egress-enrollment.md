@@ -1,0 +1,233 @@
+# A `native` app can be closed at the edge: 出口登记 is a partition of `my_vps`, written by a cluster app, read by one redirect rule
+
+Status: Accepted (2026-11-29). Relates to **ADR-0020** (the Gate Classes — `native` is *knowingly
+exposed* there, and this ADR is the first thing that changes that for one member without inventing a
+fifth class), **ADR-0041** (the access-log evidence for what actually lands on those names),
+**ADR-0011** (a credential that reaches state lives inside one process, not in the shell),
+**ADR-0019** (the tunnel is where publication stopped being a policy — the gate is a separate object).
+Amends the *reading* of `rules-dat` **ADR-0005** ("own IPs are one set projected to the WAF
+allowlist"): the list now has two declared partitions, and only one of them is that set.
+
+## The problem
+
+Two of the four `native` rows are reachable by anyone on the internet with only their own login page in
+front: `jellyfin` and `immich`. ADR-0020 accepted that knowingly — the class exists because its clients
+cannot answer a browser gate, so any gate put in front of them is a gate that turns into an outage for a
+TV app rather than a gate. The cost of that acceptance is on the record: three days of the edge's access
+log (ADR-0041, 2026-11-24 → 27) hold 9,169 internet requests, of which 7,486 were one UCloud HK campaign
+aimed at `jellyfin` and `ntfy`, and 441 were an `/.env`-family sweep. The zone WAF now blocks the
+fingerprints and the ASN — but a block list of what has *already* been seen is a different instrument
+from "this name is only open to networks I let in".
+
+The ask, in the operator's words: the first time a client arrives from a new egress IP, it should be
+able to prove it is somebody (Authelia), and that proof should open the name for that egress for a
+while — a knock, not a password. Native clients cannot do the knocking themselves, and they do not have
+to: every machine behind one NAT shares an egress IP, so a browser on the same LAN can do it for them.
+
+## The facts that decide the shape
+
+Each of these was read out of the live configuration or the vendor's API reference, not assumed:
+
+1. **The zone is on the Free plan and sits at both ceilings.** One custom list (taken: `my_vps`), five
+   WAF custom rules (all used, `waf.tf`). A design that needs a second list or a sixth rule does not fit,
+   and a design that needs neither fits without a plan upgrade.
+2. **A WAF custom rule cannot redirect.** `http_request_firewall_custom` offers block / challenge /
+   js_challenge / managed_challenge / skip / log. `redirect` is available only in Single Redirects
+   (`http_request_dynamic_redirect`) and Bulk Redirects; Single Redirects exist on every plan (Free: 10
+   rules) and the phase runs *before* the WAF phase. So the only way to answer an un-enrolled client
+   with a link is a redirect rule — which is also the only way to do it without spending a WAF slot.
+3. **List items have no expiry.** The create-list-items body is `{ip, comment}` and nothing else: there
+   is no `expires_on`, so a TTL is a fact this repo has to keep and enforce itself.
+4. **Authelia 4.39 has no login hook.** The webhook notifier is an open PR (milestone v4.40.0), and the
+   signed-CloudEvents one is open too. Nothing in Authelia will call out "this person just logged in".
+5. **The identity is already injected.** `infrastructure/edge/securitypolicy.yaml`'s `headersToBackend`
+   forwards `Remote-User`, `Remote-Groups`, `Remote-Email`, `Remote-Name` to the backend. An app behind
+   Ext Auth therefore *reads* who logged in — it does not have to become an OIDC client to find out.
+6. **`my_vps` already has an owner, and it is a full reconcile.** It is the second projection of
+   `rules-dat`'s `geosources/self-vps.txt`, written by `mihomo-headless-worker`'s `sync-ips`:
+   `planListItems` computes `remove` for every item not in the declared set. A second writer's items are
+   deleted by the next run of a command whose whole purpose is to make the list match one set.
+7. **The Lists API is not a request-path API.** One pending bulk operation per account, `10040`
+   rate-limiting, and no `PATCH` (a comment change is a delete + create). Fine at a few writes a week,
+   wrong at a write per request.
+8. **An egress address is not a stable identity.** IPv6 privacy addresses rotate within hours, so a
+   `/128` is stale before its TTL; a `/64` is the network and survives. On `100.64.0.0/10` the address is
+   shared with strangers, and carrier NAT on *public* ranges is indistinguishable from a plain customer
+   — so "is this egress shared?" is not a question any rule can answer reliably.
+
+## The decision
+
+**D1 — The gate is a Single Redirect rule, not a WAF rule.**
+
+```
+http.host in {<hostnames of rows with enroll: true>}
+and not ip.src in $my_vps
+  → 302 https://enroll.example.com/?next=https://<http.host><http.request.uri.path>
+```
+
+It costs no WAF slot (fact 1), it is the only phase that can redirect (fact 2), it runs before every
+other gate, and it is stateless — which is what makes the failure mode in D6 recoverable. The exclusion
+`not ip.src in $my_vps` is not an optimisation: it is the escape hatch that keeps the operator's own
+egress out of the redirect the moment the rule lands (D8).
+
+**D2 — The state is a partition of `my_vps`, owned by a comment prefix.**
+
+No second list (fact 1), no Terraform ownership of the list (fact 6 — it is another repo's projection),
+and one written contract: an item whose comment starts `enroll:` belongs to the enrollment writer and to
+nobody else. `sync-ips` gains exactly one rule — skip those items before planning — and its own set keeps
+owning everything else. The prune job reads the same prefix, so ownership is stated once and in one
+direction: `enroll:<user>|<expiry>`.
+
+The one overlap case has a stated winner: if an IP is both in the declared own-IP set and enrolled, the
+own-IP set wins and `sync-ips` deletes the enrolled item (the list is a set of addresses; the duplicates
+would otherwise both be created).
+
+**D3 — Enrollment is a cluster app whose identity comes from Ext Auth.**
+
+`enroll.example.com` is a `gated` row like any other: Edge Gate (Access) then Ext Auth. Authelia
+authorises it with a plain `domain` + `policy: one_factor` rule placed **above** the
+`domain_regex: '^.*\.raenzo\.com$'` fallback — no `subject`, because a rule carrying one is UNKNOWABLE to
+`autheliamodel` (ADR-0020's amendment), and a name whose policy the model cannot read is a name whose
+placement nothing can check. The group fact (`Remote-Groups` ∋ `friends`) lives in the handler, which is
+the same division every other app here makes: Authelia says *who you are*, the app decides *what that
+buys you*.
+
+The handler is four steps — read `Remote-User`, read `CF-Connecting-IP`, write the item, redirect to
+`next` — because no OIDC client, no session, no callback and no CSRF state machine is needed (fact 5).
+
+**D4 — Seven days, and the comment carries the expiry, not the enrollment date.**
+
+`enroll:alice|2026-12-06` is what the item says. The prune job therefore needs no TTL of its own
+(`expiry < today` and it goes), and a second TTL for a different class of item is a change to the writer
+only — no reader moves. Seven days is a knob, not a principle: long enough that a working client does not
+notice the gate, short enough that a visitor who stopped watching stops being trusted without anybody
+remembering to remove them.
+
+**D5 — Granularity: v4 `/32`, v6 `/64`, CGNAT included.**
+
+The address written is the *network* the client arrived from at the granularity that survives (fact 8):
+a `/32`, or a `/64` because a rotating `/128` would expire in hours. A `100.64.0.0/10` source is enrolled
+like anything else: refusing it would break exactly the mobile client this whole mechanism exists for (the
+phone on 5G), and the substitute — "detect a shared egress and refuse" — is not implementable, since the
+signal only exists for RFC 6598 and the carrier's public-NAT addresses look like anybody else's. What
+bounds the grant is not the address class but the TTL, and behind the gate there is still Jellyfin's own
+login.
+
+**D6 — Failure is loud on the page and silent at the gate.**
+
+A failed write answers the enrollment page with the error and a retry, and never with a 302 to `next`: a
+bounce the user cannot see reads as "jellyfin is broken", and the gate would send them straight back, so
+the browser is the only thing that eventually reports the problem. The gate itself keeps no state: the
+next request asks again, so a lost write costs one more attempt, not a wrong grant. An empty list is
+**fail-closed** — everybody is redirected, including the operator's own egress if `my_vps` were emptied —
+and `enroll.example.com` is deliberately not in the gated host set, which is what keeps the one page you
+need reachable while everything else redirects.
+
+**D7 — `?next=` is shape-checked, never fetched.**
+
+`^[a-z0-9-]+\.raenzo\.com$`, then it is concatenated into the `Location`. The value is attacker-supplied
+and its only job is to be a `302` target, which is exactly the shape of an open redirect: the front half
+of the link is a domain the user trusts, and a login that already happened on this flow (12h Authelia
+session) means the victim is not prompted again. The blast radius is phishing reputation rather than
+access — but the console for it is five lines and one regex.
+
+**D8 — No feature flag: the first apply is safe by construction.**
+
+A `var.enable_enroll_gate` was considered and declined. It would guard a rule whose own expression
+already excludes `ip.src in $my_vps` — the operator's egress is on that list, so the first apply cannot
+lock the operator out of their own name, and the escape hatch if the expression is wrong is one of the
+VPS addresses on the same list (an SSH session, not a browser). A flag whose "off" state is reachable
+only before the first apply buys one apply and then rots.
+
+**D9 — The row field is `enroll: true`, and the Gate Class Table gains a fourth column.**
+
+Legal on `edge: native` only: `gated`/`sso` already have browser gates and an IP gate in front of them is
+a second lock on the same door, while `machine` has no human to enroll. `scripts/gateclass.py` grows the
+column (`egress`: `none` / `enroll?`) so "what a class asks of this surface" stays one row per class, and
+the derivation in `terraform/cloudflare/locals.tf` reads the rows — the name set in D1 is derived, never
+hand-written.
+
+## Considered and rejected
+
+- **A Worker does gate + write + prune.** Simplest placement (no tunnel, no cluster) and rejected on this
+  repo's own terms: no code in the repository, no `terraform plan` diff, a secret that lives outside SOPS,
+  and `wrangler` as a second delivery channel beside Flux. The observable consequence of that reject is
+  D3's shape — the cluster pays for keeping it declarative.
+- **The allowlist lives at the origin (Envoy), not in Cloudflare.** No CF token, no external mutable
+  state, and Envoy can answer with a page of our own. Rejected because the list's second consumer is the
+  WAF skip: an enrolled egress should also stop meeting the geo challenge, and that judgement happens at
+  the edge, before the tunnel. An origin-only list would leave the same client challenged on one gate and
+  exempt on the other.
+- **Upgrade to Pro and keep two lists.** The clean ownership split, for $20/month. Rejected only on
+  price/fit: the two sets never need different treatment in a rule (`ip.src in $my_vps or ip.src in
+  $enrolled` is one expression), and D2's prefix rule costs one line in a script this repo already runs.
+- **Enrollment = appending to `rules-dat`'s `extras/self-vps.txt`.** Attractive because the list keeps
+  exactly one writer. Rejected twice over: visitor egress addresses would land in the geoip `self-vps`
+  code, so the router and phones would treat a stranger's network as "ours" (direct egress), and a
+  dat rebuild plus R2 propagation is minutes — a grant that takes five minutes to work is a gate that
+  looks broken.
+- **A WAF `block` instead of a redirect.** One rule instead of one rule, no new phase. Rejected: at the
+  five-rule ceiling it costs an existing rule, Free cannot customise the 403 body, and the first thing the
+  user needs — where do I go to fix this — is the one thing a 403 cannot say.
+- **Sliding TTL (renew on every visit).** Rejected on API shape (fact 7): the gate would write per
+  request, and the Lists API is a one-pending-operation interface.
+- **Enrollment implemented as an Authelia OIDC client.** Rejected on fact 5: the handler would own a
+  session, a callback and CSRF state in exchange for an identity header the edge already supplies.
+- **Per-host grants** (a person may enroll for one app only). The list is IP-level; expressing
+  per-host trust needs a list per host, and Free has one.
+- **Refusing `100.64.0.0/10`.** See D5.
+
+## Consequences
+
+- `native` stops being a synonym for "open to the internet". Two of its four members now have an edge
+  gate; the class's own definition does not move, because the gate is not one a *client* answers — it is
+  answered on the client's behalf, by a browser behind the same NAT.
+- **A TV app learns about the gate only by failing.** Nothing in the flow can tell a Jellyfin client
+  "enroll first"; the human reads "cannot connect" and has to know the page exists. This is the cost ADR-
+  0020 measured for the class, and the gate does not remove it — it moves it to the first visit only.
+- **A new internet-facing, pre-auth endpoint holds an `Account Filter Lists: Edit` token.** That is a
+  wider permission than it needs and the API offers nothing narrower (the token can edit every list in
+  the account). The blast radius is bounded by what the credential cannot do: it cannot read or write
+  WAF rules, DNS, Access or the tunnel, and the worst case in its own scope is emptying `my_vps` — which
+  moves this repo's own egress *behind* the gate rather than opening it. It is a SOPS secret in the app's
+  own file, injected as env, per ADR-0011: no ambient `CLOUDFLARE_*` in any shell.
+- **`rules-dat` ADR-0005's "one set, one source" is now a statement about the geoip projection only.**
+  The Cloudflare list has two declared partitions with owners (D2); the geoip code keeps exactly one
+  source and enrolled addresses must never reach it.
+- **The TTL is the compensating control and it costs a re-login every seven days.** A client that stops
+  being watched silently loses its grant at the expiry — the intended behaviour, and the one thing that
+  makes "somebody else's IP" not permanent.
+- **The zone's redirect phase becomes Terraform's.** Like `waf.tf` before it, an existing dashboard
+  Redirect Rules entry point turns the first apply into an import, not a create.
+
+## Migration order
+
+The order is a contract in two places: the prefix rule must land **before** anything writes an `enroll:`
+item (or the next reconcile deletes it), and the redirect rule must land **after** the enrollment page
+answers (or the first visitor meets a dead end).
+
+1. **`rules-dat`** — amend ADR-0005: the list is the union of two partitions, the geoip projection is one
+   of them, and `extras` never carries a visitor address. No code.
+2. **`mihomo-headless-worker`** — `planListItems` skips items whose comment starts `enroll:` (and deletes
+   one when its address is in the declared set); `CONTEXT.md`'s 豁免名单 entry gains the partition
+   sentence; a test pins the skip.
+3. **`home-ops`, everything but the gate rule** — `scripts/gateclass.py` fourth column; the App Registry
+   row for `enroll` (`edge: gated`) and `enroll: true` on `jellyfin`; the Authelia rule; `apps/enroll`
+   (HelmRelease, HTTPRoute, SOPS secret, hourly prune CronJob); `terraform/cloudflare` gains
+   `local.enrolled_hosts` and the new `enroll.tf`, whose rule is created disabled-or-absent until step 4.
+4. **`home-ops`, the gate** — enable the redirect rule, then enroll the operator's own browser and one
+   TV client from the LAN.
+5. **The image repo** — the handler itself, built to `ghcr.io/2017fighting/enroll` and referenced by tag
+   like every other self-built image here.
+
+Before the first apply of step 3, check the zone for existing Redirect Rules: if the dashboard has any,
+the entry point ruleset is imported first, exactly as `waf.tf`'s two dashboard rules were.
+
+One more thing to verify there, because D1's expression depends on it: **list references in redirect
+filters landed 2026-11-27** (changelog, "Use IP and ASN lists in response-side and other CDN rule
+filters" — before that a `Single Redirect` could not name a list, which is why the community answer to
+the same design was "write the CIDRs into the rule"). If the zone rejects `ip.src in $my_vps` in this
+phase, the gate still works — it simply has no operator exemption, so the first apply redirects the
+operator too, and D8's escape hatch (an SSH session to a VPS on that list, then edit and apply) becomes
+the only way back in. That is a survivable first apply, not a good steady state: the operator's own
+egress would then meet the gate on every request that is not already carrying an enrolled item.
