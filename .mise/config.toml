@@ -102,6 +102,28 @@ depends = [
   "validate:lancache-zones",
 ]
 
+[tasks."enroll-canary"]
+# Does this PoP evaluate `ip.src in $my_vps`? The gate's whole exclusion depends on it, and on
+# 2026-11-29 SEA answered "no" in every phase while LHR/LAX/SJC answered "yes" (ADR-0047's third
+# amendment). The rule lives in the redirect phase and names a hostname nothing serves, so the
+# signal is unambiguous — but ONLY from an egress that is itself on that list: an unlisted
+# address is redirected on every PoP and tells you nothing.
+description = "Ask each PoP whether it resolves the exemption list (needs a listed egress)"
+run = '''
+for _ in $(seq 1 20); do
+  out=$(curl -s --doh-url https://1.1.1.1/dns-query -D- -o /dev/null -m 15 \
+        "https://list-probe.example.com/")
+  colo=$(printf '%s' "$out" | awk -F- '/^cf-ray:/{print $NF}' | tr -d '\r')
+  code=$(printf '%s' "$out" | awk '/^HTTP/{c=$2} END{print c}')
+  case "$code" in
+    302) verdict="LIST IGNORED here" ;;
+    404) verdict="list resolved" ;;
+    *)   verdict="? ($code)" ;;
+  esac
+  printf '%s %s\n' "${colo:-????}" "$verdict"
+done | sort | uniq -c | sort -rn
+'''
+
 [tasks."validate:test-tfread"]
 # The HCL reader's contract (scripts/tfread.py, #398): one case per reason over strings —
 # absent, empty, unbalanced, unrecognised, parse — plus "nothing a file can contain

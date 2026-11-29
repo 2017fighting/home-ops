@@ -180,6 +180,11 @@ converged yet turns that `302` into a dead end.
    the TV (or `curl -sI https://jellyfin.<zone>` from the same egress) and expect the app, not
    a `302`.
 
+**ALARM: `mise run enroll-canary`.** The redirect phase carries one rule that measures the
+missing capability with no blast radius: `list-probe.<zone>` plus `not ip.src in $my_vps`.
+From an egress that IS on the list, `302` means this PoP does not resolve the list and
+`404` means it does. Run it before any attempt to turn the gate back on.
+
 **PAUSED (2026-11-29, the same day it first applied).** `ip.src in $my_vps` is accepted in a
 redirect filter but not evaluated on every PoP yet — SEA gates an address the list
 exempts, LHR does not, so an already-enrolled client loops. Every row's `enroll: true` is

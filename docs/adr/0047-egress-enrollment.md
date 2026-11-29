@@ -328,6 +328,13 @@ clients that are on the list — the operator included. It was reverted within m
 (`d488e50`), the fifth WAF slot and the standalone `$my_vps` skip were restored, and the gate is
 off again.
 
+**A canary, so "waiting" is measurable.** The redirect phase now carries one rule whose only job
+is to ask that question with no blast radius: `list-probe.<zone>` and `not ip.src in $my_vps`,
+redirecting to the enrollment page. From an egress that IS on the list, `302` means the PoP did
+not resolve the list and `404` (the edge through the tunnel) means it did; `mise run enroll-canary`
+prints the tally per PoP. It costs one of the ten redirect rules and nothing else, and it is the
+gate's condition of return.
+
 **What this leaves.** No allowlist-based Cloudflare gate can work today from a client that lands
 on SEA, in any phase. The pieces that do not depend on that evaluation are all still in place and
 still true: the enrollment page and its group check, the item shapes, the partition, the prune.
