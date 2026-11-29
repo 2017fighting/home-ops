@@ -764,7 +764,11 @@ class RealFilesTest(unittest.TestCase):
 
         rows = self.registry_rows()
         opted_in = {name: row for name, row in rows.items() if row.get("enroll") is True}
-        self.assertEqual(len(opted_in), 1, "exactly one row opts in (#425) — the gate rule's whole host set")
+        self.assertEqual(
+            sorted(opted_in),
+            ["immich", "jellyfin", "magpie", "ntfy", "vaultwarden"],
+            "the rows that opt in are the whole host set the gate rule renders (ADR-0047)",
+        )
         may_enroll = {row.name for row in gateclass.ROWS if row.egress is gateclass.Egress.ENROLL}
         for name, row in opted_in.items():
             self.assertIn(
@@ -807,11 +811,13 @@ class RealFilesTest(unittest.TestCase):
             cfmodel.Placement.ABSENT,
             host,
         )
-        self.assertEqual(
-            [name for name, row in self.registry_rows().items() if row.get("enroll")],
-            ["jellyfin"],
-            "one row opts in — the gate rule's whole host set is derived from this field",
-        )
+        # Both ways on the REAL tree, which the class now has: a native hostname that opted in
+        # (jellyfin, immich, …) and one that did not (`authelia`, the loop guard's row). Before
+        # the class had both members this half could only be a probe.
+        enrolled = set(self.enrolled_hosts())
+        opted = {host for host in native if host in enrolled}
+        self.assertTrue(opted, "no native hostname is enrolled — the control is vacuous")
+        self.assertTrue(set(native) - opted, "every native hostname is enrolled — the other half is vacuous")
 
     def test_no_class_is_on_both_inbound_surfaces(self):
         """The Access application and the WAF skip are complements over the four classes —
@@ -1105,15 +1111,38 @@ class RealFilesTest(unittest.TestCase):
         self.assertNotIn("enroll.example.com", self.enrolled_hosts())
         self.assertIsNot(self.registry_rows()["enroll"].get("enroll"), True)
 
-    def test_jellyfin_is_gated_once_its_row_opts_in(self):
-        """The tracer bullet's last cut: the row field is the ONLY edit that closes the name.
+    def test_the_gate_renders_every_opted_in_row_and_only_those(self):
+        """The row field is the ONLY edit that closes a name, and this is the whole set.
 
-        `jellyfin` is `native` — the one class whose Gate Class Table cell says `enroll?` —
-        and this is the whole set, so a second name appearing here means another row opted
-        in without this ticket.
+        2026-11-29 (#425): every `native` row a browser on the same egress can stand in for —
+        the TV, the music app, the phone's notifications, the password manager. `authelia` is
+        absent on purpose (the loop guard below), and a name appearing here that no row opted
+        into, or one missing that did, fails this line.
         """
         self.assertIs(self.registry_rows()["jellyfin"].get("enroll"), True)
-        self.assertEqual(self.enrolled_hosts(), ["jellyfin.example.com"])
+        self.assertEqual(
+            self.enrolled_hosts(),
+            [
+                "immich.example.com",
+                "jellyfin.example.com",
+                "magpie.example.com",
+                "ntfy.example.com",
+                "vaultwarden.example.com",
+            ],
+        )
+
+    def test_the_idp_can_never_be_gated(self):
+        """`authelia` is `native` for exactly one reason: the IdP answers before any session.
+
+        Gating it closes the enrollment page's own login — the gate sends the browser to the
+        enroll page, the enroll page asks Access, Access federates to Authelia, and Authelia
+        is behind the gate. A loop, not a preference, which is why the field on that row is a
+        mistake this suite refuses rather than one a reader has to remember.
+        """
+        rows = self.registry_rows()
+        self.assertEqual(rows["authelia"].get("edge"), "native")
+        self.assertIsNot(rows["authelia"].get("enroll"), True)
+        self.assertNotIn("authelia.example.com", self.enrolled_hosts())
 
     def test_the_adopted_dashboard_rule_is_declared_and_outside_the_conditional(self):
         """Adopting this ruleset made the root the owner of a rule it did not write.

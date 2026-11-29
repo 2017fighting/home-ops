@@ -220,7 +220,9 @@ Neither is visible from this repository, and both change what the apply does:
 
 ### Rollback: one line
 
-Delete `enroll: true` from `jellyfin`'s row in `clusters/home/app-registry.yaml` and re-run
+Delete `enroll: true` from a row in `clusters/home/app-registry.yaml` (2026-11-29: `jellyfin`,
+`immich`, `magpie`, `ntfy`, `vaultwarden`; `authelia` is never one of them — gating the IdP
+closes the enrollment page's own login) and re-run
 `mise run tf-cloudflare-apply`: the host set goes empty, `length(local.enrolled_hosts) == 0`
 renders `rules = []`, and the name is edge-open again — no revert commit, no flag, and no
 dashboard edit.
