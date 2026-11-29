@@ -11,6 +11,12 @@
 locals {
   repo = "${path.module}/../.."
 
+  # The enrollment page's own name (ADR-0047 D1/D6): typed ONCE, here, so the gate rule
+  # (enroll.tf) cannot spell a different one. The page's YAML cannot read a Terraform local —
+  # `apps/enroll/httproute.yaml` and the Authelia rule stay the two literal lines they are,
+  # and a generator for three lines would be a new seam for a string that moves with the zone.
+  enroll_page = "enroll.${var.zone_name}"
+
   app_rows   = { for r in yamldecode(file("${local.repo}/clusters/home/app-registry.yaml")).spec.inputs : r.name => r }
   infra_rows = { for r in yamldecode(file("${local.repo}/clusters/home/infra-pivot.yaml")).spec.inputs : r.name => r }
 
@@ -67,6 +73,31 @@ locals {
   # defined iteration order, and an unsorted `join()` would rewrite the expression
   # (and dirty the plan) between runs for no change of meaning.
   bypass_host_list = sort(tolist(setunion(local.bypass_hosts, local.extra_bypass_hosts)))
+
+  # EGRESS ENROLLMENT (ADR-0047 D1/D9) — the third surface, and the only one that is
+  # derived and has NO hand-written exception set beside it: what a row may declare is
+  # the Gate Class Table's fourth column (`native` = `enroll?`, the other three `none`,
+  # enforced by the lint's row-field check), and the names it covers are those rows'
+  # route hostnames. Two derivations, because the filter has to read a ROW FIELD where
+  # the other two read a row's class:
+  #   enroll_rows    THE FIELD, projected once. Both `try` calls are load-bearing: an app
+  #                  row that says nothing has no `enroll` key, and `all_route_hosts`
+  #                  also holds infra owners, which `app_rows` does not contain at all.
+  #   enrolled_hosts the hostnames, derived exactly the way bypass_hosts is.
+  # One row opts in (`jellyfin`, #425) and that field is the rule's WHOLE host set
+  # (enroll.tf): a second enrolled name is another row, never an edit here.
+  enroll_rows = { for name, row in local.app_rows : name => try(row.enroll, false) }
+
+  enrolled_hosts = toset(flatten([
+    for owner, hosts in local.all_route_hosts : hosts
+    if lookup(local.enroll_rows, owner, false)
+  ]))
+
+  # The gate rule renders ONE expression string out of the set (enroll.tf), and a `toset`
+  # has no defined iteration order — the same reason `bypass_host_list` exists above. Sorted
+  # here, once, so a run that changes nothing does not rewrite the rule's expression (and
+  # dirty the plan) for no change of meaning.
+  enrolled_host_list = sort(tolist(local.enrolled_hosts))
 
   # Exactly the names Access gates — access.tf renders one application per member.
   # Tunnel names only: a Cloudflare-edge name (workers/Pages/R2) has no HTTPRoute in

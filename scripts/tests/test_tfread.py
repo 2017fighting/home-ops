@@ -318,6 +318,40 @@ class StringLiteralsTest(unittest.TestCase):
         self.assertEqual(tfread.hcl_string_literals('"a\\"b"'), ['a\\"b'])
 
 
+class TemplateTest(unittest.TestCase):
+    """`hcl_template`: one quoted string whose `${…}` bodies carry quotes of their own.
+
+    The shape a Cloudflare rule's `expression` is written in: a CEL expression inside an HCL
+    string, with the derived set rendered by an interpolation that quotes each hostname. A flat
+    reader ends the string at the first inner quote; this one keeps the interpolation whole.
+    """
+
+    RULE = (
+        '"(http.host in {${join(" ", [for h in local.enrolled_host_list : format("%q", h)])}} '
+        'and not ip.src in $my_vps)"'
+    )
+
+    def test_an_interpolation_keeps_its_quotes_and_braces(self):
+        read = tfread.hcl_template(self.RULE)
+        self.assertTrue(read.ok, read)
+        self.assertEqual(
+            read.value,
+            "(http.host in {${join(\" \", [for h in local.enrolled_host_list : format(\"%q\", h)])}} "
+            "and not ip.src in $my_vps)",
+        )
+
+    def test_an_escaped_quote_is_the_outer_quoting_and_is_undone(self):
+        self.assertEqual(
+            tfread.hcl_template('"concat(\\"https://page/?next=\\", http.host)"').value,
+            'concat("https://page/?next=", http.host)',
+        )
+
+    def test_a_bare_or_unterminated_value_is_refused_with_its_fragment(self):
+        for raw in ('http.host', '"unterminated', ""):
+            self.assertEqual(tfread.hcl_template(raw).reason, tfread.Reason.UNRECOGNISED, raw)
+        self.assertEqual(tfread.hcl_template("http.host").detail, "http.host")
+
+
 class ParseTest(unittest.TestCase):
     """`hcl_parse`: a tree, or PARSE — and the tree is deliberately shallow and total."""
 

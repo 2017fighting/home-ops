@@ -1,0 +1,81 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/bjw-s-labs/helm-charts/main/charts/other/app-template/schemas/helmrelease-helm-v2.schema.json
+# The egress enrollment page (ADR-0047 D3, #424). `gated`: Cloudflare Access then
+# Authelia's ext-auth answer for `enroll.example.com` — that IS the login. This app
+# has no credentials of its own, no OIDC client and no session: it reads the
+# `Remote-User` / `Remote-Groups` headers the edge injects and decides what they
+# buy. The redirect it writes into is the Cloudflare Exemption List, so its whole
+# configuration is three values in one SOPS Secret (enroll-secret.sops.yaml); the
+# ConfigMap beside it carries only knobs that have working defaults.
+#
+# The image is built in its own repo (2017fighting/enroll) and pinned by tag: this
+# tag is what `.github/workflows/build.yaml` pushed for that git tag.
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: enroll
+  namespace: enroll
+spec:
+  releaseName: enroll
+  interval: 30m
+  timeout: 15m
+  targetNamespace: enroll
+  chartRef:
+    kind: OCIRepository
+    name: app-template
+    namespace: flux-system
+  values:
+    controllers:
+      main:
+        annotations:
+          reloader.stakater.com/auto: "true"
+        containers:
+          app:
+            image:
+              repository: ghcr.io/2017fighting/enroll
+              tag: "v0.1.0"
+              pullPolicy: IfNotPresent
+            envFrom:
+              # The token AND the account/list ids: one Secret, so a page whose list id
+              # was never filled fails at startup naming that key instead of answering
+              # every visitor with a 500.
+              - configMapRef:
+                  name: enroll-env
+              - secretRef:
+                  name: enroll-secret
+            resources:
+              requests:
+                cpu: 10m
+                memory: 32Mi
+              limits:
+                memory: 128Mi
+            securityContext:
+              allowPrivilegeEscalation: false
+              capabilities:
+                drop: [ALL]
+              readOnlyRootFilesystem: true
+            probes:
+              liveness:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /healthz
+                    port: &port 8080
+                  periodSeconds: 30
+                  failureThreshold: 5
+              readiness:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /healthz
+                    port: *port
+                  periodSeconds: 10
+    service:
+      main:
+        controller: main
+        ports:
+          http:
+            port: 8080
+            protocol: TCP

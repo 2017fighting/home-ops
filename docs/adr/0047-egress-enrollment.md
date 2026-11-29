@@ -62,7 +62,7 @@ Each of these was read out of the live configuration or the vendor's API referen
 ```
 http.host in {<hostnames of rows with enroll: true>}
 and not ip.src in $my_vps
-  → 302 https://enroll.example.com/?next=https://<http.host><http.request.uri.path>
+  → 302 https://enroll.example.com/?next=<http.host>
 ```
 
 It costs no WAF slot (fact 1), it is the only phase that can redirect (fact 2), it runs before every
@@ -125,7 +125,10 @@ need reachable while everything else redirects.
 
 **D7 — `?next=` is shape-checked, never fetched.**
 
-`^[a-z0-9-]+\.raenzo\.com$`, then it is concatenated into the `Location`. The value is attacker-supplied
+Its whole contract is one shape, `^[a-z0-9-]+\.raenzo\.com$` — a bare `<name>.<zone>`, no scheme, no
+path, no port, no userinfo — and the value is then concatenated into the `Location` as
+`https://<next>/`. The redirect rule sends exactly that (a host, never a URL: the path is the page's to
+append, and passing one only widens the shape the page has to refuse). The value is attacker-supplied
 and its only job is to be a `302` target, which is exactly the shape of an open redirect: the front half
 of the link is a domain the user trusts, and a login that already happened on this flow (12h Authelia
 session) means the victim is not prompted again. The blast radius is phishing reputation rather than

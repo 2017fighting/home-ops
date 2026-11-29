@@ -147,8 +147,8 @@ OPERATOR_PRUNE_KEY = "fluxcd.controlplane.io/prune"
 PRUNE_DISABLED_VALUE = "disabled"
 
 # The four Gate Classes are `scripts/gateclass.py` — the TABLE (#412): one row per class
-# carrying its three verdicts (Authelia ext-auth, Cloudflare Access application, zone WAF
-# skip). Nothing here re-states the vocabulary: check 1b validates a row's `edge:` through
+# carrying its four verdicts (Authelia ext-auth, Cloudflare Access application, zone WAF
+# skip, and ADR-0047's `egress`). Nothing here re-states the vocabulary: check 1b validates a row's `edge:` through
 # `gateclass.is_class`, and every check that CONSUMES the field asks `gateclass.row` what
 # the class asks of the gate it is about. The ext-auth column is what used to be a literal
 # set here — `{"sso", "native", "machine"}` plus a comment explaining that `gated` was

@@ -168,6 +168,18 @@ data:
         # hostname no route serves, and that is exactly right: a rule guarding nothing
         # bypasses silently the day a route appears.
 
+        # The enrollment page (ADR-0047 D3, #424) — rule #2, ABOVE the fallback
+        # because the `domain_regex` below matches every name in the zone and
+        # would decide this one instead. No `subject`: the group fact
+        # (`Remote-Groups` ∋ friends) lives in the handler, which is the same
+        # division every other app here makes — Authelia says who you are, the app
+        # decides what that buys you. A `subject` here would also make the rule
+        # unreadable to scripts/autheliamodel.py, so nothing could check where it
+        # sits. `one_factor` deliberately: two factors buy nothing on a page whose
+        # only output is "this network, for 7 days".
+        - domain: ['enroll.example.com']
+          policy: 'one_factor'
+
         # Operator fallback: everything else that gets past the gate needs zhao's
         # session at one factor (2FA stays on the admin surface above).
         - domain_regex: '^.*\.raenzo\.com$'

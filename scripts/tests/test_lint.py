@@ -482,6 +482,13 @@ SPINE: dict[str, str] = {
 
           bypass_host_list = sort(tolist(setunion(local.bypass_hosts, local.extra_bypass_hosts)))
 
+          enroll_rows = { for name, row in local.app_rows : name => try(row.enroll, false) }
+
+          enrolled_hosts = toset(flatten([
+            for owner, hosts in local.all_route_hosts : hosts
+            if lookup(local.enroll_rows, owner, false)
+          ]))
+
           gated_hosts = setunion(
             toset(flatten([
               for owner, hosts in local.all_route_hosts : hosts
@@ -3570,9 +3577,11 @@ class RowSchemaTest(FixtureTree):
         """A citation is a path, so it is checked — a moved reader must not stay cited."""
         self.delete("terraform/cloudflare/locals.tf")
         lines = self.schema_lines()
-        # Both rosters cite it, because both read the class: `edge` is the one field
-        # whose reader is neither template, and Terraform reads BOTH registries' rows.
-        self.assertEqual(len(lines), 2, lines)
+        # Both rosters cite it for `edge`, because both read the class: `edge` is the field
+        # whose reader is neither template, and Terraform reads BOTH registries' rows. The
+        # registry cites it once more for `enroll` (ADR-0047 D9), which is a row field and
+        # an app row's: one citation per field per roster.
+        self.assertEqual(len(lines), 3, lines)
         self.assertIn("declared read outside the template by terraform/cloudflare/locals.tf", lines[0])
 
     def test_an_external_citation_whose_file_no_longer_reads_the_field_is_stale(self):
@@ -3835,6 +3844,102 @@ class RowSchemaTest(FixtureTree):
         )
         (finding,) = self.schema_findings()
         self.assertIn("Did you mean 'extraNsLabels'?", finding.msg)
+
+    # -- the row-field rule (ADR-0047 D9): `enroll` is legal on `native` only ------
+
+    NATIVE_ROW = "    - name: authelia\n      path: apps/authelia\n      edge: native\n"
+
+    def test_enroll_true_on_a_native_row_is_the_legal_combination(self):
+        """The control: the ONE class whose cell says `enroll?` may carry the field.
+
+        `enroll` renders nothing in Kubernetes — Terraform reads it (the citation check
+        above requires `terraform/cloudflare/locals.tf` to mention it) — so a legal row is
+        green here and the row's name lands in `local.enrolled_hosts`.
+        """
+        self.add_row_field(
+            "clusters/home/app-registry.yaml", self.NATIVE_ROW, "      enroll: true\n"
+        )
+        self.assertEqual(self.schema_lines(), [])
+        self.assertEqual(self.labels(), [])
+
+    def test_enroll_true_on_a_row_that_is_not_native(self):
+        """ADR-0047 D9: `gated`/`sso` already have a browser gate and `machine` has no human.
+
+        The finding is the Gate Class's (`edge`), because the rule is one the TABLE states:
+        the row asks the enrollment gate for a name whose class says it may not have one.
+        Terraform reads the row FIELD and not the class, so without this check the name
+        would sit on `enrolled_hosts` while the table said `none`.
+        """
+        self.add_row_field(
+            "clusters/home/app-registry.yaml", self.SPINE_ROW, "      enroll: true\n"
+        )
+        self.assert_only("edge")
+        (finding,) = self.schema_findings()
+        self.assertIn("row 'spine'", finding.msg)
+        self.assertIn("enroll: true", finding.msg)
+        self.assertIn("edge: 'sso'", finding.msg)
+        self.assertIn("native", finding.msg)
+
+    def test_enroll_false_is_not_a_way_to_say_no(self):
+        """Absent is the field's only "no": a `false` reads as a decision that is not taken."""
+        self.add_row_field(
+            "clusters/home/app-registry.yaml", self.NATIVE_ROW, "      enroll: false\n"
+        )
+        self.assert_only("registry")
+        (finding,) = self.schema_findings()
+        self.assertIn("declares enroll: False", finding.msg)
+
+    def test_enroll_that_is_not_a_boolean(self):
+        self.add_row_field(
+            "clusters/home/app-registry.yaml", self.NATIVE_ROW, "      enroll: \"true\"\n"
+        )
+        self.assert_only("registry")
+
+    def test_enroll_on_a_pivot_row_names_the_registration_it_belongs_to(self):
+        """The enrollment surface is a route hostname's gate, so the field is an APP row's."""
+        self.add_row_field(
+            "clusters/home/infra-pivot.yaml", self.PIVOT_ROW, "      enroll: true\n"
+        )
+        self.assert_only("pivot")
+        (finding,) = self.schema_findings()
+        self.assertIn("is a field of the registry rows", finding.msg)
+
+    def test_enroll_on_a_pivot_row_is_ONE_finding_whatever_its_class(self):
+        """One mistake, one finding: `enroll` is not a pivot field, so the unknown-key rule owns it.
+
+        The row-field rule the class table states would ALSO fire on a pivot row carrying
+        `edge: machine` + `enroll: true` — two findings for one key, one of them describing a
+        field the roster never accepted. The unknown-key finding is the honest one (it names
+        where the field belongs), so the class rule declines on a schema that does not declare
+        the field at all.
+        """
+        self.patch(
+            "clusters/home/infra-pivot.yaml",
+            "    - name: flux-webhook\n      path: infrastructure/flux-webhook\n      edge: machine\n",
+            "    - name: flux-webhook\n      path: infrastructure/flux-webhook\n"
+            "      edge: machine\n      enroll: true\n",
+        )
+        self.assert_only("pivot")
+        (finding,) = self.schema_findings()
+        self.assertIn("carries 'enroll'", finding.msg)
+        self.assertIn("is a field of the registry rows", finding.msg)
+
+    def test_a_row_that_opts_in_must_serve_a_hostname(self):
+        """An opted-in row with no route contributes NOTHING, which is fail-open.
+
+        `local.enrolled_hosts` (terraform/cloudflare/locals.tf) is built from the route files
+        whose directory is named after the row, so an app with no `apps/<name>/httproute.yaml`
+        puts no name on the enrollment gate: the row says the host is closed while it stays
+        EDGE-OPEN. Check 18 cannot catch this — it models `locals.tf` and deliberately not the
+        rule in `enroll.tf` — so the row interface is where it has to be said.
+        """
+        self.delete("apps/authelia/httproute.yaml")
+        self.add_row_field("clusters/home/app-registry.yaml", self.NATIVE_ROW, "      enroll: true\n")
+        (finding,) = self.schema_findings()
+        self.assertEqual(finding.check, "edge")
+        self.assertIn("row 'authelia'", finding.msg)
+        self.assertIn("apps/authelia/httproute.yaml", finding.msg)
+        self.assertIn("EDGE-OPEN", finding.msg)
 
     def test_a_row_that_is_not_a_mapping(self):
         """A malformed row is ONE finding, not a traceback out of the pre-push gate."""

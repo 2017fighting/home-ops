@@ -3,46 +3,60 @@
 
 TEXT IN, A MODEL OUT — `read(locals_text, zone, *, labels=...)` takes the bytes of
 `terraform/cloudflare/locals.tf`, strips the comments, and answers what the file says
-Terraform will enforce on each of the two Cloudflare surfaces, plus self-formatted
+Terraform will enforce on each of the three Cloudflare surfaces, plus self-formatted
 `Diagnostic` entries for everything it could not read. It opens no file, holds no
 `Snapshot` or `Finding`, and imports nothing beyond the standard library and `tfread`.
 
 WHAT IT ANSWERS: PLACEMENT, NOT ATTRIBUTES. Callers (`checks.cloudflare_sets` and
 `scripts/tests/test_gateclass.py`) ask whether a hostname sits on the zone WAF's skip,
-behind an Access application, or is unknowable:
+behind an Access application, on the enrollment gate, or is unknowable:
 
     model = cfmodel.read(text, "example.com")
     model.placement(cfmodel.Surface.WAF_SKIP, "native", host="spine.example.com")
     # PRESENT | ABSENT | UNKNOWABLE
+    model.placement(cfmodel.Surface.ENROLL, "native", host="spine.example.com", enroll=True)
+
+THE THREE SURFACES ARE NOT THREE COPIES OF ONE THING. The Access application and the WAF
+skip are a partition of the four Gate Classes with a hand-written exception set beside each.
+The enrollment surface (ADR-0047 D9) is neither: it is derived from ONE ROW FIELD
+(`enroll:`, legal on `edge: native` only) and has no exception set at all, so the filter it
+is read through is a different kind (`EnrollFilter`, which keeps a row field) and the class
+argument `placement` takes is inert for it.
 
 THE LATTICE, stated once because it is the whole safety argument:
 
     not knowable                -> UNKNOWABLE   the composition is not the modelled shape
     host in handwritten         -> PRESENT      a hand-written name is on the surface
-    filter.keeps(gate_class)    -> PRESENT
-    handwritten is None         -> UNKNOWABLE   the set might name this host
+    filter.keeps(...)           -> PRESENT      the class, or the row field, is kept
+    the row field was not given -> UNKNOWABLE   only on the enrollment surface
+    a hand-written set is absent-> UNKNOWABLE   the set might name this host
     otherwise                   -> ABSENT
 
 An unmodelled COMPOSITION dominates hand-written membership, on purpose: an operator the
 model refuses can subtract the exceptions (`setunion` -> `setsubtract`), so a name written
 by hand is not known to survive it. And an absent set (`None`) is never folded into `toset([])`.
+The one surface with NO hand-written set says so in `SurfaceModel.attribute` being `None`:
+there the filter's answer is final, because nothing else in the file could name the host.
 """
 
 from __future__ import annotations
 
 import re
+from dataclasses import asdict
 from dataclasses import dataclass
 from enum import Enum
+from typing import Callable
 from typing import Iterator
 
 import tfread
 
 
 class Surface(Enum):
-    """The two Cloudflare surfaces `locals.tf` derives (ADR-0020 §9). Nothing else."""
+    """The three Cloudflare surfaces `locals.tf` derives (ADR-0020 §9, ADR-0047 D9)."""
 
     ACCESS_APPLICATION = "access-application"  # the Edge Gate: one per `gated`/`sso` name
     WAF_SKIP = "waf-skip"  # the zone WAF's do-not-challenge rule (native/machine)
+    ENROLL = "enroll"  # the enrollment gate: the route hostnames of rows saying `enroll: true`
 
 
 class Placement(Enum):
@@ -85,22 +99,84 @@ class ClassFilter:
 
 
 @dataclass(frozen=True)
+class EnrollFilter:
+    """The ROW FIELD filter a route comprehension keeps, AS THE FILE WRITES IT.
+
+    Deliberately not a `ClassFilter` with an invented class: enrollment is a property of one
+    row (`enroll: true`, ADR-0047 D9) and the file filters on that field, so there is no set
+    of class names that would answer the same question. A sum type is the honest shape — it
+    is also what stops `placement` from asking a row-field filter about a Gate Class and
+    getting a plausible boolean back.
+    """
+
+    negated: bool
+
+    def keeps(self, enroll: bool) -> bool:
+        """True when the comprehension's `if` admits a route whose row says `enroll:` this."""
+        return enroll != self.negated
+
+
+Filter = ClassFilter | EnrollFilter
+
+
+class FilterKind(Enum):
+    """What a derived set's comprehension filters on — the one thing the surfaces differ in."""
+
+    GATE_CLASS = "gate-class"  # contains([...], lookup(local.gate_class, owner, ""))
+    ENROLL_FIELD = "enroll-field"  # lookup(local.enroll_rows, owner, false)
+
+
+class Shape(Enum):
+    """How a set's expression must be BUILT — one recogniser per member (`_SHAPES`)."""
+
+    ROUTE_COMPREHENSION = "route-comprehension"  # toset(flatten([for … : hosts if FILTER]))
+    COMPREHENSION_PLUS = "comprehension-plus"  # setunion(<that>, local.<exception set>)
+    SORTED_UNION = "sorted-union"  # sort(tolist(setunion(local.<a>, local.<b>)))
+
+
+@dataclass(frozen=True)
+class SetSpec:
+    """ONE set `locals.tf` declares, with everything the model says about it.
+
+    `SETS` below is the whole surface vocabulary, and this is the row shape that keeps it
+    one: adding a set is a row here — plus a recogniser in `_SHAPES` only when it is built
+    in a way no other set is. It used to be three switches (the composition, the polarity
+    sentence and the "what it feeds" sentence), each needing the new name in three places.
+
+    `filter` is `None` for a HAND-WRITTEN exception set: a literal is an input, not a
+    comprehension, so there is no filter to read and no polarity to judge. `parts` names the
+    `local.` references the shape must mention (`local.extra_gated_hosts`; the two halves of
+    the rendered `bypass_host_list`). `polarity` is why the modelled polarity is the right
+    one — what a flipped filter earns, in one sentence, with no switch reading it.
+    """
+
+    surface: Surface
+    feeds: str  # what this set feeds, with the CfLabels field names as {placeholders}
+    filter: FilterKind | None = None  # None: hand-written, so no comprehension to read
+    negated: bool = False  # the polarity the modelled shape writes, under `!` or not
+    shape: Shape | None = None  # None: built as a literal list, which `_exception_shape` judges
+    parts: tuple[str, ...] = ()  # the `local.` names the shape must reference
+    modelled: str = ""  # the exact expression, quoted when the shape is refused
+    polarity: str = ""  # why this polarity is the one the surface needs
+
+
+@dataclass(frozen=True)
 class SurfaceModel:
     """One Cloudflare surface: what the file says, and whether it says it at all."""
 
     surface: Surface
-    attribute: str  # the hand-written exception set that feeds it
+    attribute: str | None  # the hand-written exception set that feeds it; None: there is none
     handwritten: frozenset[str] | None  # None: absent, or a shape the model refused
-    filter: ClassFilter | None  # None: the composition is not the modelled one
+    filter: Filter | None  # None: the composition is not the modelled one
     knowable: bool  # the surface's whole composition is the modelled shape
 
 
 @dataclass(frozen=True)
 class CfModel:
-    """The derivation as data: self-formatted diagnostics and the two surfaces."""
+    """The derivation as data: self-formatted diagnostics and one model per surface."""
 
     diagnostics: tuple[Diagnostic, ...]  # in the order check 18 reports them
-    surfaces: tuple[SurfaceModel, ...]  # exactly two, in Surface declaration order
+    surfaces: tuple[SurfaceModel, ...]  # one per Surface, in declaration order
 
     @property
     def ok(self) -> bool:
@@ -115,18 +191,35 @@ class CfModel:
         for model in self.surfaces:
             if model.surface is which:
                 return model
-        raise KeyError(which)  # unreachable: both members are always present
+        raise KeyError(which)  # unreachable: every member is always present
 
-    def placement(self, which: Surface, gate_class: str, *, host: str) -> Placement:
-        """Where `which` holds `host`, given the Gate Class of the row that owns it."""
+    def placement(
+        self, which: Surface, gate_class: str, *, host: str, enroll: bool | None = None
+    ) -> Placement:
+        """Where `which` holds `host`, given the row that owns it.
+
+        `gate_class` is that row's `edge:` value; `enroll` is that row's `enroll:` field, and
+        only the enrollment surface asks for it (ADR-0047 D9 — the field is per row, so a
+        class cannot answer it, and a caller that does not pass it gets UNKNOWABLE rather
+        than a placement guessed from a class the file never read).
+        """
         model = self.surface(which)
         if not model.knowable or model.filter is None:
             return Placement.UNKNOWABLE
         if model.handwritten is not None and host in model.handwritten:
             return Placement.PRESENT
-        if model.filter.keeps(gate_class):
+        if isinstance(model.filter, EnrollFilter):
+            if enroll is None:
+                return Placement.UNKNOWABLE
+            keeps = model.filter.keeps(enroll)
+        else:
+            keeps = model.filter.keeps(gate_class)
+        if keeps:
             return Placement.PRESENT
-        if model.handwritten is None:
+        if model.attribute is not None and model.handwritten is None:
+            # The surface HAS a hand-written set and it could not be read: it might name this
+            # host. A surface with none (the enrollment one) has nothing else that could, so
+            # the filter's answer stands.
             return Placement.UNKNOWABLE
         return Placement.ABSENT
 
@@ -137,31 +230,76 @@ INPUTS: dict[str, tuple[str, ...]] = {
     "app_hosts": ('fileset("${local.repo}/apps"', "*/httproute.yaml"),
     "infra_hosts": ('fileset("${local.repo}/infrastructure"', "*/httproute.yaml"),
     "gate_class": ("local.app_rows", "local.infra_rows", "row.edge"),
+    "enroll_rows": ("local.app_rows", "row.enroll"),
     "all_route_hosts": ("local.app_hosts", "local.infra_hosts"),
 }
 
-EXCEPTION_SETS: dict[str, Surface] = {
-    "extra_gated_hosts": Surface.ACCESS_APPLICATION,
-    "extra_bypass_hosts": Surface.WAF_SKIP,
+# THE TABLE. Every set this model knows, in DIAGNOSTIC order: the derived sets first (in
+# the order `read()` reports them), then the hand-written exception sets, because a finding
+# about a derivation is more specific than the one about a literal beside it.
+#
+# Order is load-bearing in one place beyond reporting: `SURFACE_SETS` takes a surface's
+# FIRST derived set to be the one whose comprehension IS its filter, which is why
+# `bypass_hosts` precedes the `bypass_host_list` rendered from it.
+SETS: dict[str, SetSpec] = {
+    "bypass_hosts": SetSpec(
+        Surface.WAF_SKIP,
+        feeds="the route-derived half of the WAF skip",
+        filter=FilterKind.GATE_CLASS,
+        shape=Shape.ROUTE_COMPREHENSION,
+        modelled=(
+            "`toset(flatten([for owner, hosts in local.all_route_hosts : hosts if "
+            'contains(["native", "machine"], lookup(local.gate_class, owner, ""))]))`'
+        ),
+        polarity="bypass_hosts KEEPS its native/machine classes",
+    ),
+    "bypass_host_list": SetSpec(
+        Surface.WAF_SKIP,
+        feeds="the zone WAF skip rule in {waf_tf}",
+        filter=FilterKind.GATE_CLASS,
+        shape=Shape.SORTED_UNION,
+        parts=("local.bypass_hosts", "local.extra_bypass_hosts"),
+        modelled="`sort(tolist(setunion(local.bypass_hosts, local.extra_bypass_hosts)))`",
+        polarity="bypass_host_list KEEPS the classes its `bypass_hosts` call keeps",
+    ),
+    "gated_hosts": SetSpec(
+        Surface.ACCESS_APPLICATION,
+        feeds="the Access applications in {access_tf}",
+        filter=FilterKind.GATE_CLASS,
+        negated=True,
+        shape=Shape.COMPREHENSION_PLUS,
+        parts=("local.extra_gated_hosts",),
+        modelled=(
+            "`setunion(toset(flatten([for owner, hosts in local.all_route_hosts : hosts if "
+            '!contains(["native", "machine"], lookup(local.gate_class, owner, ""))])), '
+            "local.extra_gated_hosts)`"
+        ),
+        polarity="gated_hosts is the COMPLEMENT of the native/machine filter",
+    ),
+    "enrolled_hosts": SetSpec(
+        Surface.ENROLL,
+        feeds="the enrollment gate (ADR-0047 D1)",
+        filter=FilterKind.ENROLL_FIELD,
+        shape=Shape.ROUTE_COMPREHENSION,
+        modelled=(
+            "`toset(flatten([for owner, hosts in local.all_route_hosts : hosts if "
+            "lookup(local.enroll_rows, owner, false)]))`"
+        ),
+        polarity="enrolled_hosts KEEPS the rows that say `enroll: true`",
+    ),
+    "extra_gated_hosts": SetSpec(Surface.ACCESS_APPLICATION, feeds="the Access applications in {access_tf}"),
+    "extra_bypass_hosts": SetSpec(Surface.WAF_SKIP, feeds="the zone WAF skip rule in {waf_tf}"),
 }
 
-DERIVED_SETS: dict[str, tuple[Surface, bool]] = {
-    "bypass_hosts": (Surface.WAF_SKIP, False),
-    "bypass_host_list": (Surface.WAF_SKIP, False),
-    "gated_hosts": (Surface.ACCESS_APPLICATION, True),
-}
+# Two views of the one table, because the two halves are asked different questions: a
+# derived set has a composition and a filter, an exception set has neither.
+DERIVED_SETS: dict[str, SetSpec] = {name: spec for name, spec in SETS.items() if spec.filter is not None}
+EXCEPTION_SETS: dict[str, Surface] = {name: spec.surface for name, spec in SETS.items() if spec.filter is None}
 
-_MODELLED_SHAPE: dict[str, str] = {
-    "bypass_hosts": (
-        "`toset(flatten([for owner, hosts in local.all_route_hosts : hosts if "
-        'contains(["native", "machine"], lookup(local.gate_class, owner, ""))]))`'
-    ),
-    "gated_hosts": (
-        "`setunion(toset(flatten([for owner, hosts in local.all_route_hosts : hosts if "
-        '!contains(["native", "machine"], lookup(local.gate_class, owner, ""))])), '
-        "local.extra_gated_hosts)`"
-    ),
-    "bypass_host_list": "`sort(tolist(setunion(local.bypass_hosts, local.extra_bypass_hosts)))`",
+# What each surface is composed of: every set listed must be the modelled shape for that
+# surface to be knowable, and the FIRST is the one whose comprehension is its filter.
+SURFACE_SETS: dict[Surface, tuple[str, ...]] = {
+    which: tuple(name for name, spec in DERIVED_SETS.items() if spec.surface is which) for which in Surface
 }
 
 EXCEPTION_LIST_RE = re.compile(
@@ -172,27 +310,22 @@ HCL_INTERPOLATION_RE = re.compile(r"\$\{([^{}]*)\}")
 HCL_LOCAL_REF_RE = re.compile(r"\blocal\.([A-Za-z_]\w*)")
 
 
-def _exception_surface(attr: str, labels: CfLabels) -> str:
-    if attr == "extra_gated_hosts":
-        return f"the Access applications in {labels.access_tf}"
-    return f"the zone WAF skip rule in {labels.waf_tf}"
+def _feeds(name: str, labels: CfLabels) -> str:
+    """What the set feeds, with the caller's file labels spliced into the row's sentence."""
+    return SETS[name].feeds.format(**asdict(labels))
 
 
-def _derived_surface(attr: str, labels: CfLabels) -> str:
-    if attr == "bypass_hosts":
-        return "the route-derived half of the WAF skip"
-    if attr == "bypass_host_list":
-        return f"the zone WAF skip rule in {labels.waf_tf}"
-    return f"the Access applications in {labels.access_tf}"
+def _exception_attribute(which: Surface) -> str | None:
+    """The hand-written set a surface is fed by, or None for a surface that has none."""
+    return next((attr for attr, surface in EXCEPTION_SETS.items() if surface is which), None)
 
 
 def _empty(diagnostics: list[Diagnostic]) -> CfModel:
     """A model that knows nothing — what a text without a readable `locals` block answers."""
     return CfModel(
         diagnostics=tuple(diagnostics),
-        surfaces=(
-            SurfaceModel(Surface.ACCESS_APPLICATION, "extra_gated_hosts", None, None, False),
-            SurfaceModel(Surface.WAF_SKIP, "extra_bypass_hosts", None, None, False),
+        surfaces=tuple(
+            SurfaceModel(which, _exception_attribute(which), None, None, False) for which in Surface
         ),
     )
 
@@ -273,62 +406,137 @@ def _class_filter(node, negated: bool):
     return True, tuple(it.text[1:-1] for it in lst.items)
 
 
-def _route_comprehension(node, negated: bool | None = None):
-    """Match `toset(flatten([for owner, hosts in local.all_route_hosts : hosts if FILTER]))`."""
+def _enroll_filter(node, negated: bool) -> bool:
+    """Match `lookup(local.enroll_rows, <var>, false)`, under `!` or not.
+
+    The row-field twin of `_class_filter`, and it is a different question, not a relabelled
+    one: the default is `false` (a row that says nothing has not enrolled), and the map is
+    `local.enroll_rows` — the per-row field, projected once in the file. Anything else is not
+    this shape, and refusing it is what keeps an unread derivation out of the compared sets.
+    """
+    if negated:
+        if not (_is_call(node, "!") and len(node.args) == 1):
+            return False
+        node = node.args[0]
+    elif _is_call(node, "!"):
+        return False
+    if not _is_call(node, "lookup", 3):
+        return False
+    table, owner, default = node.args
+    return (
+        _is_ref(table, "local.enroll_rows") and owner.kind == "ref" and _is_ref(default, "false")
+    )
+
+
+def _matching_filter(cond, kind: FilterKind, negated: bool) -> Filter | None:
+    """The filter `cond` writes, when it is the kind this surface is modelled with."""
+    if kind is FilterKind.ENROLL_FIELD:
+        return EnrollFilter(negated) if _enroll_filter(cond, negated=negated) else None
+    matched, classes = _class_filter(cond, negated=negated)
+    return ClassFilter(frozenset(classes), negated) if matched else None
+
+
+def _route_comprehension(node, kind: FilterKind):
+    """Match `toset(flatten([for owner, hosts in local.all_route_hosts : hosts if FILTER]))`.
+
+    `kind` is the filter this set must be built with — a Gate Class filter or the enrollment
+    row field — so a set written with the other surface's filter is refused here rather than
+    read as its own (the two would otherwise answer each other's questions with a plausible
+    boolean).
+    """
     if not (_is_call(node, "toset", 1) and _is_call(node.args[0], "flatten", 1)):
-        return False, (), False
+        return None
     comp = node.args[0].args[0]
     if comp is None or comp.kind != "comp":
-        return False, (), False
+        return None
     key, val, iterated, value, cond = comp.body
     if not (_is_ref(iterated, "local.all_route_hosts") and _is_ref(value, val) and key):
-        return False, (), False
+        return None
     if cond is None:
-        return False, (), False
-    for polarity in ((negated,) if negated is not None else (False, True)):
-        matched, read = _class_filter(cond, negated=polarity)
-        if matched:
-            return True, read, polarity
-    return False, (), False
+        return None
+    for polarity in (False, True):
+        read = _matching_filter(cond, kind, polarity)
+        if read is not None:
+            return read
+    return None
+
+
+def _comprehension(node, spec: SetSpec) -> str | None:
+    """`toset(flatten([for owner, hosts in local.all_route_hosts : hosts if FILTER]))`."""
+    return None if _route_comprehension(node, spec.filter) is not None else _met(node)
+
+
+def _comprehension_plus(node, spec: SetSpec) -> str | None:
+    """That comprehension, unioned with the surface's hand-written exception set."""
+    if not _is_call(node, "setunion", 2):
+        return _met(node)
+    problem = _comprehension(node.args[0], spec)
+    if problem is not None:
+        return problem
+    return None if _is_ref(node.args[1], spec.parts[0]) else _met(node.args[1])
+
+
+def _sorted_union(node, spec: SetSpec) -> str | None:
+    """`sort(tolist(setunion(local.<a>, local.<b>)))` — two sets rendered as ONE ordered string."""
+    if not (_is_call(node, "sort", 1) and _is_call(node.args[0], "tolist", 1)):
+        return _met(node)
+    union = node.args[0].args[0]
+    if not _is_call(union, "setunion", 2):
+        return _met(union)
+    first, second = union.args
+    if not (_is_ref(first, spec.parts[0]) and _is_ref(second, spec.parts[1])):
+        return ", ".join(_met(a) for a in (first, second))
+    return None
+
+
+# One recogniser per `Shape`, so a new set is a row in `SETS` — and a new recogniser here
+# only when it is built in a way no other set is.
+_SHAPES: dict[Shape, Callable[[object, SetSpec], str | None]] = {
+    Shape.ROUTE_COMPREHENSION: _comprehension,
+    Shape.COMPREHENSION_PLUS: _comprehension_plus,
+    Shape.SORTED_UNION: _sorted_union,
+}
 
 
 def _composition_problem(name: str, expr: str, node) -> str | None:
     """The token that makes `name`'s expression not the composition the model reads, or None."""
+    spec = SETS[name]
+    if spec.shape is None:
+        return None  # a hand-written set's shape is `_exception_shape`'s question, not this one
     if node is None:
         return expr.strip()[:40]
-    if name == "bypass_hosts":
-        return None if _route_comprehension(node)[0] else _met(node)
-    if name == "gated_hosts":
-        if not _is_call(node, "setunion", 2):
-            return _met(node)
-        if not _route_comprehension(node.args[0])[0]:
-            return _met(node.args[0])
-        if not _is_ref(node.args[1], "local.extra_gated_hosts"):
-            return _met(node.args[1])
-        return None
-    if name == "bypass_host_list":
-        if not (_is_call(node, "sort", 1) and _is_call(node.args[0], "tolist", 1)):
-            return _met(node)
-        union = node.args[0].args[0]
-        if not _is_call(union, "setunion", 2):
-            return _met(union)
-        first, second = union.args
-        if not (_is_ref(first, "local.bypass_hosts") and _is_ref(second, "local.extra_bypass_hosts")):
-            return ", ".join(_met(a) for a in (first, second))
-        return None
-    return _met(node)
+    return _SHAPES[spec.shape](node, spec)
 
 
-def _read_filter(expr: str) -> ClassFilter | None:
-    """The class filter a derived set's comprehension keeps, or None if it is not one."""
+def _read_filter(name: str, expr: str) -> Filter | None:
+    """The filter a derived set's comprehension keeps, or None if it is not the modelled one."""
     node = tfread.hcl_parse(expr).value
     if node is None:
         return None
+    kind = DERIVED_SETS[name].filter
     for candidate in (node, node.args[0] if _is_call(node, "setunion", 2) else None):
-        matched, read, negated = _route_comprehension(candidate)
-        if matched:
-            return ClassFilter(frozenset(read), negated)
+        read = _route_comprehension(candidate, kind)
+        if read is not None:
+            return read
     return None
+
+
+def _surface_model(
+    which: Surface,
+    handwritten: dict[str, frozenset[str] | None],
+    filters: dict[str, Filter],
+    composed: dict[str, bool],
+) -> SurfaceModel:
+    """One surface, composed from the sets the declaration says feed it."""
+    keys = SURFACE_SETS[which]
+    attribute = _exception_attribute(which)
+    return SurfaceModel(
+        surface=which,
+        attribute=attribute,
+        handwritten=handwritten.get(attribute) if attribute is not None else None,
+        filter=filters.get(keys[0]),
+        knowable=all(composed.get(key) for key in keys),
+    )
 
 
 def read(locals_text: str, zone: str | None, *, labels: CfLabels = CfLabels()) -> CfModel:
@@ -341,8 +549,8 @@ def read(locals_text: str, zone: str | None, *, labels: CfLabels = CfLabels()) -
             Diagnostic(
                 "",
                 f"{at}: no `locals {{ ... }}` block — the Gate Class derivation "
-                f"(both Cloudflare surfaces, ADR-0020) is not in this file any more, so there is "
-                f"nothing to compare the rows against",
+                f"(all three Cloudflare surfaces, ADR-0020/ADR-0047) is not in this file any "
+                f"more, so there is nothing to compare the rows against",
                 blocks_compare=True,
             )
         ])
@@ -426,7 +634,7 @@ def read(locals_text: str, zone: str | None, *, labels: CfLabels = CfLabels()) -
                     Diagnostic(
                         name,
                         f"{at}: no `{name}` — the hand-written exception set "
-                        f"{_exception_surface(name, labels)} is fed by is gone, so every name no "
+                        f"{_feeds(name, labels)} is fed by is gone, so every name no "
                         f"derivation can reach (the non-HTTP tunnel origin, the R2 custom domain — "
                         f'CONTEXT.md "Gate Class") silently loses its exemption',
                     )
@@ -504,7 +712,7 @@ def read(locals_text: str, zone: str | None, *, labels: CfLabels = CfLabels()) -
                 diagnostics.append(
                     Diagnostic(
                         name,
-                        f"{at}: `{name}` ({_derived_surface(name, labels)}) names {host} LITERALLY, so "
+                        f"{at}: `{name}` ({_feeds(name, labels)}) names {host} LITERALLY, so "
                         f"Terraform enforces a name the rows do not derive — that set is built from "
                         f"references (the rows, the routes, the two extra_* sets), and a hand-written "
                         f"member is the per-name tunnel allowlist coming back (ADR-0020): add the row, "
@@ -515,7 +723,7 @@ def read(locals_text: str, zone: str | None, *, labels: CfLabels = CfLabels()) -
                 reported.add(name)
 
     composed: dict[str, bool] = {}
-    filters: dict[str, ClassFilter] = {}
+    filters: dict[str, Filter] = {}
     if zone is not None:
         for name in DERIVED_SETS:
             expr = attrs.get(name)
@@ -529,7 +737,7 @@ def read(locals_text: str, zone: str | None, *, labels: CfLabels = CfLabels()) -
                         Diagnostic(
                             name,
                             f"{at}: `{name}` — this shape is not modelled: check 18 models "
-                            f"this set as {_MODELLED_SHAPE[name]}, and reads nothing else on purpose — a "
+                            f"this set as {SETS[name].modelled}, and reads nothing else on purpose — a "
                             f"set composed by an operator it does not model is UNKNOWABLE offline, and "
                             f"comparing it as if it were empty is how a `setunion` → `setsubtract` on "
                             f"`gated_hosts` (every exception silently off the Access surface) and a "
@@ -540,17 +748,17 @@ def read(locals_text: str, zone: str | None, *, labels: CfLabels = CfLabels()) -
                         )
                     )
                 continue
-            read_filter = _read_filter(expr)
+            read_filter = _read_filter(name, expr)
             if read_filter is not None:
                 filters[name] = read_filter
 
-        for name, (surface, expects_negated) in DERIVED_SETS.items():
-            if surface is Surface.WAF_SKIP and name != "bypass_hosts":
-                continue
+        for name, derived in DERIVED_SETS.items():
+            if SURFACE_SETS[derived.surface][0] != name:
+                continue  # only the set whose comprehension IS the surface's filter carries one
             read_filter = filters.get(name)
             if read_filter is None:
                 continue
-            if not read_filter.classes:
+            if isinstance(read_filter, ClassFilter) and not read_filter.classes:
                 diagnostics.append(
                     Diagnostic(
                         name,
@@ -559,38 +767,22 @@ def read(locals_text: str, zone: str | None, *, labels: CfLabels = CfLabels()) -
                         f"derived from, so the names it would enforce are unknowable",
                     )
                 )
-            elif read_filter.negated != expects_negated:
-                polarity = (
-                    "gated_hosts is the COMPLEMENT of the native/machine filter"
-                    if name == "gated_hosts"
-                    else "bypass_hosts KEEPS its native/machine classes"
-                )
+            elif read_filter.negated != derived.negated:
+                subject = "class" if isinstance(read_filter, ClassFilter) else "row-field"
                 diagnostics.append(
                     Diagnostic(
                         name,
-                        f"{at}: `{name}`'s class filter is "
+                        f"{at}: `{name}`'s {subject} filter is "
                         f"{'negated' if read_filter.negated else 'not negated'}, but "
-                        f"{polarity} "
+                        f"{derived.polarity} "
                         f"(ADR-0020 §9: the WAF skip is the class, the Access application is "
-                        f"everything else) — inverting this is how a whole class moves to the wrong "
-                        f"gate",
+                        f"everything else; ADR-0047 D1: the enrollment set is the opted-in rows) — "
+                        f"inverting this is how a whole class, or the whole enrollment, moves to the "
+                        f"wrong gate",
                     )
                 )
 
-    def surface_model(which: Surface) -> SurfaceModel:
-        attribute = next(a for a, s in EXCEPTION_SETS.items() if s is which)
-        derives = "gated_hosts" if which is Surface.ACCESS_APPLICATION else "bypass_hosts"
-        keys = ("gated_hosts",) if which is Surface.ACCESS_APPLICATION else ("bypass_hosts", "bypass_host_list")
-        knowable = all(composed.get(k) for k in keys)
-        return SurfaceModel(
-            surface=which,
-            attribute=attribute,
-            handwritten=handwritten.get(attribute),
-            filter=filters.get(derives),
-            knowable=knowable,
-        )
-
     return CfModel(
         diagnostics=tuple(diagnostics),
-        surfaces=(surface_model(Surface.ACCESS_APPLICATION), surface_model(Surface.WAF_SKIP)),
+        surfaces=tuple(_surface_model(which, handwritten, filters, composed) for which in Surface),
     )

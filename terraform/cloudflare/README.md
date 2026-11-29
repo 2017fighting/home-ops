@@ -12,16 +12,20 @@ the App Registry rows (`edge:` / CONTEXT.md "Gate Class") and the HTTPRoutes tho
 apps own — one application per `gated`/`sso` route hostname, nothing for anything
 else — so the rows stay the single input.
 
-Nothing else reads this root, on purpose, except one thing: `scripts/lint.py`
-check 18 (#333). It **reads** `locals.tf`/`variables.tf` — it never executes
-Terraform, because a `plan` needs the token above, a state lock and a network,
-and the failure it exists for has to be caught in a pre-push hook on a laptop. It
-reconstructs both derived sets from the rows and the routes and compares them to
-what this root would enforce — so a Gate Class that classifies nothing (the
-probed `edge: machin` on the pivot's `flux-webhook` row), or a name typed straight
-into `gated_hosts`/`bypass_host_list`, fails the gate instead of reaching the next
-apply. The two `extra_*` sets are read as INPUTS: a name added there with no route
-is legitimate, a name there that contradicts a row is not.
+Nothing else reads this root, on purpose, except two readers, and neither one executes
+Terraform — a `plan` needs the token above, a state lock and a network, and the failure
+they exist for has to be caught on a laptop:
+
+- `scripts/lint.py` check 18 (#333) reads `locals.tf`/`variables.tf`. It reconstructs both
+  derived sets from the rows and the routes and compares them to what this root would
+  enforce — so a Gate Class that classifies nothing (the probed `edge: machin` on the
+  pivot's `flux-webhook` row), or a name typed straight into
+  `gated_hosts`/`bypass_host_list`, fails the gate instead of reaching the next apply. The
+  two `extra_*` sets are read as INPUTS: a name added there with no route is legitimate, a
+  name there that contradicts a row is not.
+- `scripts/tests/test_gateclass.py` reads `enroll.tf` **as text**, for the half check 18
+  deliberately leaves alone (`enroll.tf`'s file header): the redirect rule's host set must
+  be the one `local.enrolled_host_list` renders.
 
 ## What is created
 
@@ -32,7 +36,8 @@ is legitimate, a name there that contradicts a row is not.
 | `access_application.gated[*]` | `gated`/`sso` rows' HTTPRoute hostnames | one app per tunnel name; Cloudflare-edge names (workers/R2/apex) are open by construction |
 | `tunnel_cloudflared.edge` + `_config` | — | remotely managed ingress, one wildcard rule |
 | `dns_record.wildcard` | `manage_dns` | the `*.<zone>` CNAME → the tunnel |
-| `ruleset.zone_custom` | `edge: native` / `edge: machine` rows + two adopted dashboard rules | the zone's WAF: it is the gate BEFORE both gates — see below |
+| `ruleset.zone_custom` | `waf.tf` (adopted; `local.bypass_host_list` for the skip) | the zone's own WAF custom ruleset — the five-rule ceiling `enroll.tf` exists to stay under |
+| `ruleset.zone_redirect` | rows saying `enroll: true` (`local.enrolled_host_list`) | the **Enroll Gate** (`enroll.tf`): `302` to `enroll.<zone>` for an egress the Exemption List has not admitted — no WAF slot |
 
 Two staged switches exist because both change live traffic: `enable_access` starts
 **enforcing** the gate, `manage_dns` **moves traffic** onto the new tunnel.
@@ -125,6 +130,95 @@ objects perfectly uploaded, every non-CN client answered `403 cf-mitigated: chal
 `$my_vps` stays dashboard-managed (it is the operator's own VPS set, not an app
 property); the expression references the list by name, so a rename there makes the
 next apply fail loudly rather than quietly drop the exemption.
+
+## The enroll gate (`enroll.tf`)
+
+`jellyfin` is `edge: native` — the class ADR-0020 accepted as *knowingly* exposed, because
+its clients are TVs and phones that cannot answer a browser gate. The gate closes that name
+at the edge for every egress the **Exemption List** has not admitted, and it closes it with
+a LINK rather than a wall: an un-enrolled request is `302`'d to `enroll.<zone>`, a browser
+behind the same NAT logs in there once, and the address is written into the list's enrolled
+partition with a 7-day expiry (ADR-0047; CONTEXT.md "Egress Enrollment").
+
+One rule, two halves — and they are different kinds on purpose:
+
+```
+http.host in {<hostnames of the rows saying `enroll: true`>}   DERIVED (local.enrolled_host_list)
+and not ip.src in $my_vps                                      the operator's escape hatch
+  -> 302 https://enroll.<zone>/?next=<http.host>
+```
+
+`?next=` is the bare host and nothing else: the page's own contract is `<name>.<zone>` and it
+appends the `/` itself (ADR-0047 D7), so a path in the value is a shape it would have to
+refuse. Why this is a **Single Redirect** and not a sixth WAF rule — the plan ceilings, the
+phases that cannot redirect, and the ordering against the WAF — is ADR-0047, facts 1-2 and
+D1; the `not ip.src in $my_vps` half is D8's whole argument for shipping without a feature
+flag.
+
+An empty host set renders `rules = []` (the rule is absent, not always-false) — which is
+also the rollback state, below.
+
+### Go-live order (the rule is LAST)
+
+ADR-0047's migration order, as the steps a human runs. The order is the safety property: the
+redirect is stateless, so the moment it lands every un-enrolled egress (the operator's
+except on `$my_vps`) that reaches `jellyfin` is sent to a page — and a page that is not
+converged yet turns that `302` into a dead end.
+
+1. **Fill the page's configuration.** `sops edit apps/enroll/enroll-secret.sops.yaml`:
+   `CF_API_TOKEN`, `CF_ACCOUNT_ID`, `CF_LIST_ID` — all three, one edit. Commit, push.
+2. **Let Flux converge the page** (`flux get kustomizations -A | grep enroll`, then
+   `kubectl -n enroll rollout status deploy/enroll`). The pod refuses to start while one of
+   the three is missing and names it in the log — that is the check, not a curl.
+3. **Open `https://enroll.<zone>/` from a phone on the LAN that is NOT your usual browser**
+   (a device whose egress is not on `$my_vps`): you should get the Access/Authelia login and
+   then the page answering `200`. A `500` here means the ids are placeholders — stop and go
+   back to step 1.
+4. **Only now apply the rule:** `mise run tf-cloudflare-apply` (with the two pre-apply
+   confirmations below already answered).
+5. **Confirm a TV client works:** after enrolling from the phone's browser, open Jellyfin on
+   the TV (or `curl -sI https://jellyfin.<zone>` from the same egress) and expect the app, not
+   a `302`.
+
+The failure mode this avoids, in one sentence: applying the rule before the page answers
+redirects every un-enrolled egress — the operator's own included, if `$my_vps` were empty —
+into a `500`, with no way to reach the page that would fix it until the pod converges.
+
+### Two things to confirm BEFORE the first apply
+
+Neither is visible from this repository, and both change what the apply does:
+
+1. **Does the zone already hold Single Redirects written in the dashboard?** Nothing in
+   this root declares that phase today (`grep -rn dynamic_redirect terraform/` finds only
+   this file), so the first run **creates** the `http_request_dynamic_redirect` entry
+   point — *unless* the dashboard already has one, in which case it must be adopted first,
+   exactly as `waf.tf`'s two dashboard rules were:
+
+   ```bash
+   # dashboard → Rules → Redirect Rules; the ruleset id answers at
+   #   GET /zones/<zone_id>/rulesets/phases/http_request_dynamic_redirect/entrypoint
+   terraform import cloudflare_ruleset.zone_redirect '<zone_id>/<ruleset-id>'
+   ```
+
+   Skipping it does not fail safe: the apply either errors on an existing entry point or
+   leaves the dashboard's rules outside this state — the drift a plan diff is supposed to
+   be.
+
+2. **Does a redirect filter accept a list reference** (`ip.src in $my_vps`) in this
+   account? Using IP/ASN lists in response-side and other CDN rule filters is a very
+   recent capability (Cloudflare changelog, 2026-11-27), and this is the first rule here to
+   rely on it. `terraform plan` cannot answer it — the expression is validated by the API,
+   on apply. If it is rejected, the rule still works and simply loses the operator
+   exemption, so the first apply redirects the operator too and the only way back is an SSH
+   session to a VPS on that same list (ADR-0047's pre-apply note). Verify it on a scratch
+   zone, or be at the keyboard with that SSH path open.
+
+### Rollback: one line
+
+Delete `enroll: true` from `jellyfin`'s row in `clusters/home/app-registry.yaml` and re-run
+`mise run tf-cloudflare-apply`: the host set goes empty, `length(local.enrolled_hosts) == 0`
+renders `rules = []`, and the name is edge-open again — no revert commit, no flag, and no
+dashboard edit.
 
 ## Credentials
 
@@ -219,7 +313,10 @@ terraform output gated_hosts    # tunnel names Access gates — everything an ll
 terraform output bypass_hosts   # native/machine names + router-ssh — the WAF skip set; no Access gate on the native/machine half
 
 # from OUTSIDE the LAN (inside, Cluster DNS answers and every check passes anyway):
-curl -sI https://jellyfin.<zone> | head -1        # 200 — native class, no Access app
+curl -sI https://jellyfin.<zone> | head -1        # 302 to enroll.<zone>/?next=… (the Enroll Gate)
+                                                 # for an egress the Exemption List has not
+                                                 # admitted; 200 once enrolled. `native`, so no
+                                                 # Access app either way.
 curl -sI https://lanraragi.<zone> | head -1       # 302 to Cloudflare, then Authelia
 curl -sI https://router-ssh.<zone> | head -1      # 302 to Cloudflare — the gated SSH origin answers HTTP with the Access login, never dropbear
 ssh router-ssh                                    # end-to-end: ProxyCommand → browser Authelia (24h session) → dropbear (key-only)
@@ -233,7 +330,8 @@ invisible from inside the zone's own geography, which is how the webhook stayed 
 with every local probe passing:
 
 ```bash
-# any non-CN/HK/JP vantage: expect the origin's answer (302/404), never 403
+# any non-CN/HK/JP vantage: expect the origin's answer (302/404) or the Enroll Gate's 302 to
+# enroll.<zone>, never 403
 curl -sI https://jellyfin.<zone> | head -1
 curl -sS -o /dev/null -D - -X POST -H 'User-Agent: GitHub-Hookshot/x' \
   https://flux-webhook.<zone>/hook/<token> | grep -iE '^(HTTP|cf-mitigated)'

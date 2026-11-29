@@ -5,6 +5,7 @@ from __future__ import annotations
 import difflib
 import re
 from collections.abc import Callable
+from collections.abc import Collection
 from collections.abc import Iterator
 from dataclasses import dataclass
 
@@ -28,6 +29,7 @@ from ._common import (
     helmrelease_text,
     helmreleases,
     pivot_rows,
+    route_hosts,
     rows,
     substrate_rows,
 )
@@ -223,6 +225,78 @@ def _labels_field(schema: "RowSchema", field: str, value: object) -> RowProblems
     return problems
 
 
+def _enroll_field(schema: "RowSchema", field: str, value: object) -> RowProblems:
+    """`enroll`: bare `true`, and only `true` — absent is how a row declines (ADR-0047 D9)."""
+    if value is True:
+        return []
+    return [
+        (
+            schema.label,
+            f"declares {field}: {value!r} — expected bare true, or no `{field}` key at all "
+            f"(an absent key IS the no). ADR-0047 D9 legalises exactly `true`, so `false` is "
+            f"refused on purpose rather than by oversight: it reads as a decision nobody took, "
+            f"and its only reader (`try(row.enroll, false)` in terraform/cloudflare/locals.tf) "
+            f"cannot tell it from the key being absent, so the row would say something the "
+            f"derivation never sees — drop the key instead",
+        )
+    ]
+
+
+def conjunction_problems(schema: "RowSchema", row: dict, served: Collection[str]) -> RowProblems:
+    """Problems a row's fields have only IN COMBINATION — judged on the ROW, not on a value.
+
+    A `RowField.kind` validator is called with `(schema, field, value)` and sees no other key,
+    so a rule that spans two fields cannot live in one (it would have to guess at a row it
+    cannot see). This is where such a rule goes. There are two, and both are ADR-0047 D9's:
+
+    * `enroll: true` asks the enrollment gate for a name, and only the class whose Gate Class
+      Table cell says `enroll?` may ask — `gated`/`sso` already have a browser gate, so an IP
+      gate would be a second lock on the same door, and a `machine` client has nobody to send
+      to the enrollment page.
+    * an opted-in row must SERVE a hostname. Terraform derives `enrolled_hosts` from the route
+      files whose directory is named after the row, so a row with no readable
+      `apps/<name>/httproute.yaml` puts nothing on the gate — the name stays edge-open while
+      the row says it is closed, which is a fail-open nothing else looks at (check 18 models
+      `locals.tf` and deliberately not the rule in `enroll.tf`).
+
+    `served` is that row's route hostnames (`_common.route_hosts`), passed in rather than read
+    here so this stays a judgement about a row. A roster that does not declare `enroll` at all
+    is left alone: the unknown-key finding already names the field, and one key is one finding.
+    """
+    if "enroll" not in schema.fields or row.get("enroll") is not True:
+        return []
+    problems: RowProblems = []
+    klass = gateclass.row(row.get("edge"))
+    if klass is not None and klass.egress is not gateclass.Egress.ENROLL:
+        may = " / ".join(f"`{row_.name}`" for row_ in gateclass.ROWS if row_.egress is gateclass.Egress.ENROLL)
+        problems.append(
+            (
+                "edge",
+                f"declares enroll: true on edge: {klass.name!r} — egress enrollment is legal on "
+                f"{may} only (ADR-0047 D9, the Gate Class Table's `egress` column): a `gated`/`sso` "
+                f"name already has a browser gate in front of it, so an IP gate is a second lock on "
+                f"the same door, and a `machine` client has no human to send to the enrollment page. "
+                f"Terraform derives the enrollment set from the row FIELD and not from the class, so "
+                f"this row would put its hostnames behind a gate its class says it must not have — "
+                f"drop `enroll`, or make the class `native` if the app really is one",
+            )
+        )
+    if not served:
+        problems.append(
+            (
+                "edge",
+                f"declares enroll: true but no route hostname derives from it — "
+                f"`local.enrolled_hosts` (terraform/cloudflare/locals.tf) is built from the "
+                f"`spec.hostnames` of `apps/{row.get('name')}/httproute.yaml`, so with that file "
+                f"missing, untracked or empty this row puts NOTHING on the enrollment gate and the "
+                f"name stays EDGE-OPEN while the row says it is closed (check 18 cannot see this: "
+                f"it models `locals.tf`, not the rule in `enroll.tf`). Give the app its HTTPRoute, "
+                f"or drop `enroll` until it has one",
+            )
+        )
+    return problems
+
+
 def _deps_field(schema: "RowSchema", field: str, value: object) -> RowProblems:
     """`deps`: a list of `- name: <dep>` objects — Flux's `dependsOn` shape, verbatim."""
     if not isinstance(value, list):
@@ -267,6 +341,7 @@ ROW_VALIDATORS: tuple[Callable[["RowSchema", str, object], RowProblems], ...] = 
     _wait_field,
     _labels_field,
     _deps_field,
+    _enroll_field,
 )
 
 
@@ -345,6 +420,16 @@ ROW_FIELDS: dict[str, RowField] = {
         "(Access applications for gated/sso, the zone WAF's skip rule for native/machine)",
         readers=("terraform/cloudflare/locals.tf",),
     ),
+    "enroll": RowField(
+        _enroll_field,
+        "the row's opt-in to EGRESS ENROLLMENT (ADR-0047 D9, CONTEXT.md \"Egress Enrollment\") "
+        "— `true` or absent, and legal on an `edge: native` row alone (`conjunction_problems` "
+        "holds that half, because it needs the row). It renders NOTHING in Kubernetes: Terraform "
+        "derives the enrollment gate's hostname set from this field (`local.enrolled_hosts`), "
+        "which is why its reader is cited outside both templates — and why the same rule requires "
+        "the row to SERVE a hostname, or the opt-in would gate nothing",
+        readers=("terraform/cloudflare/locals.tf",),
+    ),
     "deps": RowField(
         _deps_field,
         "the registration's topology: rendered verbatim as Flux `dependsOn`, so every entry "
@@ -398,7 +483,7 @@ SCHEMAS = (
         where=REGISTRY,
         template="spec.steps",
         label="registry",
-        fields=("name", "path", "edge", "deps", "extraNsLabels"),
+        fields=("name", "path", "edge", "enroll", "deps", "extraNsLabels"),
     ),
     RowSchema(
         where=PIVOT,
@@ -588,6 +673,9 @@ def row_schema(snap: Snapshot) -> list[Finding]:
     rather than guessed at: the finding above it is the repair.
     """
     out: list[Finding] = []
+    # The route hostnames per owner, read ONCE: an enrolled row must serve at least one, and
+    # that is a rule about the row (ADR-0047 D9, `conjunction_problems`).
+    served = route_hosts(snap)
     # The vocabulary first: a `kind` this module cannot call disables the type check for
     # that field in BOTH ResourceSets, so it is reported once, at the declaration.
     for field in sorted(ROW_FIELDS):
@@ -745,6 +833,9 @@ def row_schema(snap: Snapshot) -> list[Finding]:
                     continue
                 for label, problem in value_problems(schema, field, row[field]):
                     out.append(_find(label, f"{schema.where}: row {name!r} {problem}"))
+            # THEN the fields against each other: a rule one `kind` cannot see (ADR-0047 D9).
+            for label, problem in conjunction_problems(schema, row, served.get(name, ())):
+                out.append(_find(label, f"{schema.where}: row {name!r} {problem}"))
             for field in sorted(f for f in declared if f in reads and not reads[f]):
                 if field not in row:
                     out.append(

@@ -28,3 +28,8 @@ output "gated_hosts" {
   description = "Tunnel hostnames with their own Access application (gated/sso rows) — everything an lldap account may reach; authorization stays in Authelia."
   value       = local.gated_hosts
 }
+
+output "enrolled_hosts" {
+  description = "The enrollment gate's answer set (ADR-0047 D1) AS ENFORCED: the route hostnames of the rows that say `enroll: true`, derived in locals.tf. Sorted, because a `toset` has no order and an unsorted rendering would dirty the plan for no change of meaning. One member (`jellyfin`, #425) — the gate rule renders exactly this; this is how 'what will be gated' is read without a plan diff."
+  value       = local.enrolled_host_list
+}

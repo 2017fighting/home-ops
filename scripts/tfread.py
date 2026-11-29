@@ -44,6 +44,7 @@ The functions, in the order a caller meets them:
     quoted_default         one variable's `default`, unquoted (the two checks' shared read)
     hcl_map_default        one variable's `default = { key = { ... } }` map of flat rows
     hcl_string_literals    every quoted string in one expression
+    hcl_template           the text of one quoted string, with its `${…}` bodies kept whole
     hcl_parse              one expression as a tree, or PARSE when it cannot be tokenised
 """
 
@@ -398,6 +399,50 @@ def hcl_string_literals(expr: str) -> list[str]:
     reads as a pass.
     """
     return HCL_STRING_RE.findall(expr)
+
+
+def hcl_template(raw: str) -> Read[str]:
+    """The text of ONE quoted HCL string, with its `${…}` interpolations kept WHOLE.
+
+    `hcl_attrs`/`hcl_parse` both end a string at its first inner quote, which is right for a
+    scalar (`"x"`) and wrong for a TEMPLATE: `${join(" ", [for h in local.hosts : format("%q", h)])}`
+    carries quotes of its own inside the same HCL string, and Terraform accepts it. So this
+    walks the quotes itself and skips a `${ … }` / `%{ … }` body as one unit (brace-aware), then
+    undoes the outer quoting's `\"`. Only that escape is undone: nothing here evaluates the
+    template, so every other escape is left as the source writes it.
+
+    A value that is not one quoted string is UNRECOGNISED with the fragment carried — the
+    refusal is the point, as everywhere else in this module: the caller has a rule to read and
+    must learn it was not read, not receive its first forty bytes as if they were the answer.
+    """
+    text = raw.strip()
+    if len(text) < 2 or not text.startswith('"') or not text.endswith('"'):
+        return Read(reason=Reason.UNRECOGNISED, detail=text[:60])
+    out: list[str] = []
+    i, end = 1, len(text) - 1
+    while i < end:
+        char = text[i]
+        if char == "\\" and i + 1 < end:
+            out.append('"' if text[i + 1] == '"' else text[i : i + 2])
+            i += 2
+            continue
+        if text.startswith(("${", "%{"), i):
+            depth, j = 0, i
+            while j < end:
+                if text[j] == "{":
+                    depth += 1
+                elif text[j] == "}":
+                    depth -= 1
+                    if depth == 0:
+                        j += 1
+                        break
+                j += 1
+            out.append(text[i:j])
+            i = j
+            continue
+        out.append(char)
+        i += 1
+    return Read(value="".join(out))
 
 
 class HclNode:

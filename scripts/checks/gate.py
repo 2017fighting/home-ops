@@ -27,8 +27,9 @@ from ._common import (
 # ---------------------------------------------- the Gate Class, five checks
 # ADR-0020. Two gates: Cloudflare Access (Edge Gate, owned by Terraform) and
 # Authelia's entrypoint forward-auth. Which of them applies is per app, and that is
-# the `edge:` field on the row — CONTEXT.md "Gate Class", whose three verdicts per class
-# are stated once in `scripts/gateclass.py` (the Gate Class Table, #412). BOTH
+# the `edge:` field on the row — CONTEXT.md "Gate Class", whose four verdicts per class
+# are stated once in `scripts/gateclass.py` (the Gate Class Table, #412; the fourth column,
+# `egress`, is ADR-0047 D9 and its row-field rule is check 1b's). BOTH
 # ResourceSets' rows can carry the field (check 1b's schema says so), and since #412 every
 # check here reads BOTH: an infra row's hostname is compared with the policy table and
 # with `locals.tf` exactly as an App Registry row's is. `route_class` is the one exception
@@ -1160,6 +1161,13 @@ def _cf_compare(snap: Snapshot, model: cfmodel.CfModel) -> list[Finding]:
         model.surface(which).surface: set(model.surface(which).handwritten or ())
         for which in (access, waf)
     }
+    # The ENROLLMENT surface (ADR-0047) is deliberately absent from this comparison, for two
+    # reasons. The one combination worth rejecting — `enroll: true` off `native` — is a
+    # per-ROW judgement that check 1b's row-field rule already makes
+    # (`conjunction_problems`). And what the set enables is a RULE, in a file this check
+    # does not read: since #425 `terraform/cloudflare/enroll.tf` renders one Single Redirect
+    # out of `local.enrolled_host_list`, and its host set is compared with the rows in
+    # `scripts/tests/test_gateclass.py` (read as text) rather than here.
     for owner, hosts in hosts_by_owner.items():
         row = registered.get(owner)
         if row is None:

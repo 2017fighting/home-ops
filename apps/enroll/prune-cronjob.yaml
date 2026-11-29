@@ -1,0 +1,70 @@
+---
+# The hourly prune (ADR-0047 D2/D4, #424). The Exemption List's items have no
+# expiry of their own (fact 3) — the expiry lives in the comment
+# (`enroll:<user>|<YYYY-MM-DD>`), so somebody has to read it back and delete. That
+# is this job: it deletes ONLY items whose comment is exactly that shape and whose
+# date has passed. An item of another shape belongs to the list's other writer
+# (`mihomo-headless-worker`'s own-IP projection) and is never touched, however
+# stale it looks — the negative half is the whole safety property, and it lives in
+# Prune() (prune_test.go).
+#
+# `-dry-run` on the command line answers "what would the next tick delete?"
+# without deleting it: kubectl -n enroll create job --from=cronjob/enroll-prune …
+# after editing args, or just `kubectl -n enroll exec` into a debug pod with the
+# same env. The job is cheap (three API calls) and hourly on purpose: an hour of
+# grace after an expiry date costs nothing, and a *daily* tick would extend every
+# grant by up to a day.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: enroll-prune
+  namespace: enroll
+spec:
+  # :17 rather than :00 — every hourly job in the world fires on the hour, and this
+  # one shares the Cloudflare Lists API with a writer that also has one operation
+  # per account.
+  schedule: "17 * * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  startingDeadlineSeconds: 300
+  jobTemplate:
+    spec:
+      # A 10040 ("one pending bulk operation") is retried in-process by the client;
+      # backoff here is for the real failures — an expired token, an API outage.
+      backoffLimit: 2
+      activeDeadlineSeconds: 120
+      ttlSecondsAfterFinished: 3600
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: enroll-prune
+        spec:
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: prune
+              image: ghcr.io/2017fighting/enroll:v0.1.0
+              imagePullPolicy: IfNotPresent
+              args: ["prune"]
+              envFrom:
+                - configMapRef:
+                    name: enroll-env
+                - secretRef:
+                    name: enroll-secret
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop: [ALL]
+                readOnlyRootFilesystem: true
+              resources:
+                requests:
+                  cpu: 10m
+                  memory: 32Mi
+                limits:
+                  memory: 64Mi

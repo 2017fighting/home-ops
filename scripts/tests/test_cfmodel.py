@@ -25,6 +25,9 @@ WHAT IS PINNED, in the order the classes appear below:
   * the derived sets: a literal member, an operator swap, a filter that stops placing a
     route under its row;
   * the class filter: both polarities as written, an empty class list, an inverted one;
+  * the ENROLLMENT surface (ADR-0047 D9): a surface with no exception set and no class
+    partition — the row field places the name, a class filter is not its shape, and an
+    omitted field is UNKNOWABLE rather than an answer guessed from a class;
   * the PLACEMENT LATTICE — the whole safety argument — one case per line;
   * the real `terraform/cloudflare/locals.tf`, so a case that passes because nothing was
     read cannot pass the suite;
@@ -72,6 +75,10 @@ locals {
     { for name, row in local.infra_rows : name => try(row.edge, "") },
   )
 
+  # ADR-0047 D9: one row field, read once, so the route comprehension below can filter on
+  # it exactly where it filters on the Gate Class.
+  enroll_rows = { for name, row in local.app_rows : name => try(row.enroll, false) }
+
   all_route_hosts = merge(local.app_hosts, local.infra_hosts)
 
   bypass_hosts = toset(flatten([
@@ -91,6 +98,12 @@ locals {
     ])),
     local.extra_gated_hosts,
   )
+
+  # The enrollment surface (ADR-0047 D1): derived from the rows, never hand-written.
+  enrolled_hosts = toset(flatten([
+    for owner, hosts in local.all_route_hosts : hosts
+    if lookup(local.enroll_rows, owner, false)
+  ]))
 }
 """
 
@@ -170,6 +183,7 @@ class InterfaceTest(unittest.TestCase):
         self.assertTrue(model.comparable)
         self.assertTrue(model.surface(cfmodel.Surface.ACCESS_APPLICATION).knowable)
         self.assertTrue(model.surface(cfmodel.Surface.WAF_SKIP).knowable)
+        self.assertTrue(model.surface(cfmodel.Surface.ENROLL).knowable)
 
     def test_same_text_answers_an_equal_model(self):
         self.assertEqual(cfmodel.read(GREEN, ZONE), cfmodel.read(GREEN, ZONE))
@@ -185,6 +199,7 @@ class BlockTest(ModelCase):
         self.assertFalse(model.comparable)
         self.assertFalse(self.access(model).knowable)
         self.assertFalse(self.waf(model).knowable)
+        self.assertFalse(model.surface(cfmodel.Surface.ENROLL).knowable)
 
     def test_braces_that_never_close(self):
         model = self.read("locals {\n  a = 1\n")
@@ -420,6 +435,118 @@ class FilterTest(ModelCase):
         self.assertFalse(waf.keeps("native"))
 
 
+class EnrollSurfaceTest(ModelCase):
+    """The third surface (ADR-0047 D9): derived from a ROW FIELD, not from a Gate Class.
+
+    Everything the first two surfaces are built on assumes a partition of the four classes
+    and a hand-written exception set beside it. Enrollment has neither: one row may say
+    `enroll: true`, and the set is derived with nothing hand-written next to it. So the
+    cases here are the ones that would pass vacuously under the old assumptions — a filter
+    read as a class filter, an exception set invented for it, a placement answered from a
+    class the file never read.
+    """
+
+    def enroll(self, model: cfmodel.CfModel) -> cfmodel.SurfaceModel:
+        return model.surface(cfmodel.Surface.ENROLL)
+
+    def test_the_enroll_surface_is_derived_and_has_no_exception_set(self):
+        """`attribute is None` is a FACT of the design, not a set that could not be read.
+
+        It is also why an unkept name can be ABSENT here while the same answer on the other
+        two surfaces is UNKNOWABLE: nothing besides the comprehension can name a member.
+        """
+        side = self.enroll(self.read())
+        self.assertIsNone(side.attribute)
+        self.assertIsNone(side.handwritten, "a hand-written enrollment is the retired per-name allowlist")
+        self.assertTrue(side.knowable)
+        self.assertIsInstance(side.filter, cfmodel.EnrollFilter)
+
+    def test_the_row_field_places_the_name(self):
+        model = self.read()
+        self.assertIs(
+            model.placement(cfmodel.Surface.ENROLL, "native", host="a", enroll=True),
+            cfmodel.Placement.PRESENT,
+        )
+        self.assertIs(
+            model.placement(cfmodel.Surface.ENROLL, "native", host="a", enroll=False),
+            cfmodel.Placement.ABSENT,
+        )
+
+    def test_the_enroll_surface_reads_the_field_and_not_the_class(self):
+        """`locals.tf` filters on the field, so the class decides nothing here.
+
+        That is not a hole: the combination `enroll: true` off `native` is check 1b's row-field
+        finding (ADR-0047 D9 — the table's fourth column says which classes may opt in), and a
+        model that silently answered ABSENT for it would describe a derivation the file does
+        not write.
+        """
+        model = self.read()
+        for cls in ("gated", "sso", "native", "machine"):
+            self.assertIs(
+                model.placement(cfmodel.Surface.ENROLL, cls, host="a", enroll=True),
+                cfmodel.Placement.PRESENT,
+                cls,
+            )
+            self.assertIs(
+                model.placement(cfmodel.Surface.ENROLL, cls, host="a", enroll=False),
+                cfmodel.Placement.ABSENT,
+                cls,
+            )
+
+    def test_a_caller_that_does_not_say_whether_the_row_enrolls_gets_unknowable(self):
+        """The field is what the surface asks; guessing it from the class would invent an answer."""
+        self.assertIs(
+            self.read().placement(cfmodel.Surface.ENROLL, "native", host="a"),
+            cfmodel.Placement.UNKNOWABLE,
+        )
+
+    def test_the_class_filter_is_not_this_surface_s_shape(self):
+        """A Gate Class filter on `enrolled_hosts` is refused, not read as an enrollment."""
+        model = self.read(
+            self.edit(
+                "    if lookup(local.enroll_rows, owner, false)",
+                '    if contains(["native"], lookup(local.gate_class, owner, ""))',
+            )
+        )
+        shape = [d for d in model.diagnostics if d.subject == "enrolled_hosts" and "not modelled" in d.message]
+        self.assertEqual(len(shape), 1, model.diagnostics)
+        self.assertFalse(self.enroll(model).knowable)
+
+    def test_the_enroll_filter_is_not_the_waf_s_surface_shape(self):
+        """The other direction: the two filters are not interchangeable."""
+        model = self.read(
+            self.edit(
+                '    if contains(["native", "machine"], lookup(local.gate_class, owner, ""))',
+                "    if lookup(local.enroll_rows, owner, false)",
+            )
+        )
+        shape = [d for d in model.diagnostics if d.subject == "bypass_hosts" and "not modelled" in d.message]
+        self.assertEqual(len(shape), 1, model.diagnostics)
+        self.assertFalse(self.waf(model).knowable)
+
+    def test_a_negated_enroll_filter_is_reported_and_still_read(self):
+        """A `!` here is the complement of the opt-in set, which is nobody's intent."""
+        model = self.read(
+            self.edit(
+                "    if lookup(local.enroll_rows, owner, false)",
+                "    if !lookup(local.enroll_rows, owner, false)",
+            )
+        )
+        polarity = [d for d in model.diagnostics if d.subject == "enrolled_hosts" and "row-field filter is negated" in d.message]
+        self.assertEqual(len(polarity), 1, model.diagnostics)
+        read = self.enroll(model).filter
+        assert isinstance(read, cfmodel.EnrollFilter)
+        self.assertTrue(read.keeps(False))
+        self.assertFalse(read.keeps(True))
+
+    def test_an_unread_enroll_comprehension_makes_only_that_surface_unknown(self):
+        """The surfaces are independent: one refused composition does not move the others."""
+        model = self.read(self.edit("    if lookup(local.enroll_rows, owner, false)", "    if true"))
+        self.assertFalse(self.enroll(model).knowable)
+        self.assertTrue(self.waf(model).knowable)
+        self.assertTrue(self.access(model).knowable)
+
+
 class PlacementTest(ModelCase):
     """The lattice: the whole safety argument, one line per branch."""
 
@@ -517,6 +644,7 @@ class RealTreeTest(unittest.TestCase):
         self.assertTrue(model.ok, model.diagnostics)
         self.assertTrue(model.surface(cfmodel.Surface.ACCESS_APPLICATION).knowable)
         self.assertTrue(model.surface(cfmodel.Surface.WAF_SKIP).knowable)
+        self.assertTrue(model.surface(cfmodel.Surface.ENROLL).knowable)
         self.assertIs(
             model.placement(cfmodel.Surface.WAF_SKIP, "native", host="a"), cfmodel.Placement.PRESENT
         )
@@ -549,7 +677,7 @@ class TotalTest(unittest.TestCase):
             for zone in (ZONE, None):
                 model = cfmodel.read(text, zone)
                 self.assertIsInstance(model, cfmodel.CfModel, (text, zone))
-                self.assertEqual(len(model.surfaces), 2, (text, zone))
+                self.assertEqual(len(model.surfaces), len(cfmodel.Surface), (text, zone))
                 for diagnostic in model.diagnostics:
                     self.assertIsInstance(diagnostic, cfmodel.Diagnostic)
                     self.assertTrue(diagnostic.message)
@@ -558,8 +686,21 @@ class TotalTest(unittest.TestCase):
         """The declaration is checked, not assumed: attribute -> surface is one mapping."""
         self.assertEqual(cfmodel.EXCEPTION_SETS["extra_gated_hosts"], cfmodel.Surface.ACCESS_APPLICATION)
         self.assertEqual(cfmodel.EXCEPTION_SETS["extra_bypass_hosts"], cfmodel.Surface.WAF_SKIP)
-        for attribute, (surface, _negated) in cfmodel.DERIVED_SETS.items():
-            self.assertIsInstance(cfmodel.Surface(surface.value), cfmodel.Surface, attribute)
+        for attribute, derived in cfmodel.DERIVED_SETS.items():
+            self.assertIsInstance(cfmodel.Surface(derived.surface.value), cfmodel.Surface, attribute)
+
+    def test_the_enroll_surface_has_no_hand_written_exception_set(self):
+        """ADR-0047 D9: the set is DERIVED, never hand-written, so there is no extra_* for it.
+
+        One mapping, checked both ways: every exception set feeds exactly one surface, and
+        the surface that has none is the enrollment one (a hand-written enrollment could put
+        a name behind a gate no row asks for, which is the retired per-name allowlist).
+        """
+        self.assertEqual(
+            set(cfmodel.EXCEPTION_SETS.values()),
+            {cfmodel.Surface.ACCESS_APPLICATION, cfmodel.Surface.WAF_SKIP},
+        )
+        self.assertIsNone(cfmodel.read(GREEN, ZONE).surface(cfmodel.Surface.ENROLL).attribute)
 
 
 if __name__ == "__main__":

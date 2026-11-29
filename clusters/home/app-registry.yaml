@@ -97,6 +97,19 @@ spec:
       # natmap JSON over the LAN. What makes it interesting is the
       # `egress: direct` label it carries; see apps/egress-canary/helmrelease.yaml.
       deps: []
+    # enroll.example.com — the egress enrollment page (ADR-0047 D3, #424). `gated`:
+    # Edge Gate (Cloudflare Access) + Ext Auth (Authelia) is the WHOLE identity;
+    # the page has no login, no OIDC client and no session, it only reads the
+    # `Remote-User`/`Remote-Groups` headers the edge injects. It writes into the
+    # Cloudflare Exemption List, and its hourly prune job deletes what expired.
+    # Deliberately NOT in the enroll gate's host set (the redirect rule in
+    # terraform/cloudflare): a redirect on the page itself is a loop.
+    - name: enroll
+      path: apps/enroll
+      edge: gated
+      deps:
+        - name: edge # the gateway route + the identity headers Ext Auth injects
+        - name: authelia # the access_control rule that lets friends reach this page
     - name: hath
       path: apps/hath
       extraNsLabels:
@@ -136,6 +149,12 @@ spec:
     - name: jellyfin
       path: apps/jellyfin
       edge: native
+      # The Egress Gate (ADR-0047 D1, #425): a Jellyfin client is a TV or a phone that
+      # cannot answer a browser gate, so a browser behind the same NAT enrolls the egress
+      # on its behalf. `enroll: true` is legal on `native` only (the Gate Class Table's
+      # fourth column); deleting this ONE line is the rollback — the redirect rule then
+      # renders no hosts and the name is edge-open again.
+      enroll: true
       deps:
         - name: gpu-operator
         - name: infra-database-cluster
