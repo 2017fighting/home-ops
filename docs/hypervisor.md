@@ -798,13 +798,6 @@ its ledger row and soak numbers land here.
       the same ~40 s class. Execute after the soak: `swapoff -a` (needs the freed headroom to read
       back current swap — hence the ordering), comment out the `/etc/fstab` swap entry, verify
       `/proc/swaps` empty.
-- [ ] **Watchdog on its own READ-ONLY PVE token** — mint an API token scoped to `Sys.Audit` on
-      `/` (PVE UI: Datacenter → API Tokens) for the freeze watchdog, and swap it into the Secret
-      with `sops edit infrastructure/pve-freeze-watchdog/pve-api.sops.yaml`. Today the pod uses
-      the SAME token as `mise run tf-apply` (chezmoi env.d) — dual-homed, so rotating one home
-      but not the other desyncs the pod from terraform. A dedicated read-only token removes both
-      the privilege sharing (a CronJob has no business holding an admin token) and the dual-home
-      rotation rule — each home then rotates independently.
 
 ## Measuring the soak (no new infrastructure needed)
 
@@ -818,15 +811,13 @@ is what a soak is actually about, and pages-per-second is a unit, not a new fact
 # 24 h of swap-used levels straight from the hypervisor (70 samples, done now)
 mise run pve-api '/nodes/pve/rrddata?timeframe=day' \
   '.data | {points: length, first: .[0].swapused, last: .[-1].swapused, max: (map(.swapused // 0) | max)}'
-
-# the same story as a rate, from the freeze watchdog's push (history starts 2026-11-17)
-mise run vmq 'max_over_time(pve_host_swapout_bytes_per_second[24h])'
 ```
 
-The watchdog derives its rate from `swapused` deltas on the last complete RRD minute every
-3 minutes (`infrastructure/pve-freeze-watchdog/`), so it is the same source the RRD query
-reads — one sampled per minute, the other every third minute. Record both numbers on the
-ticket when the soak lands.
+The RRD is the only source now. Until 2026-11-30 a CronJob sampled it every 3 minutes and
+pushed `pve_host_swapout_bytes_per_second` (the `swapused` delta of the last complete minute)
+into VMSingle, so the rate was a `vmq` away; that component was retired — ADR-0049 — and the
+series stopped with it. Derive the rate from the samples above (bytes between consecutive
+`swapused` points ÷ 60) and record it on the ticket when the soak lands.
 
 ## Pointers
 

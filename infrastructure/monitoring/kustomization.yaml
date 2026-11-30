@@ -15,7 +15,6 @@ resources:
   - vmrule-cloudflared-tunnel.yaml
   - vmrule-spegel.yaml
   - vmrule-node-notready.yaml
-  - vmrule-pve-freeze.yaml
   - httproute.yaml
   - envoy-vmpodscrape.yaml
   - cloudflared-vmpodscrape.yaml

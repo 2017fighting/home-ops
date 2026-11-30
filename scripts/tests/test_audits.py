@@ -1001,8 +1001,8 @@ def load_ns_audit():
 
     importlib rather than a package import: `scripts/ns-audit.py` is a PEP 723 script run by
     `uv run --script`, not a module in a package, and `SCRIPTS` is already on sys.path above so
-    its `audit_common` import resolves. Same shape as test_pve_freeze_watchdog.py's load_module,
-    and the reason is the same: one seam reads the tree (pure, offline, no cluster) and one reads
+    its `audit_common` import resolves. The reason is the same one the audit contracts
+    share: one seam reads the tree (pure, offline, no cluster) and one reads
     the cluster, so the first can be asserted directly instead of through a subprocess.
 
     The module's own `program_name()` derives the prefix from sys.argv[0], so an in-process run

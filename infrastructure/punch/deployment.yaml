@@ -75,9 +75,8 @@ spec:
       # rbac.yaml (punches read-only, punches/status, configmaps).
       securityContext:
         # The image is a distroless static binary that already runs as its own
-        # `nonroot` user, so the UID is NOT pinned here (contrast
-        # infrastructure/pve-freeze-watchdog, which must override python's root
-        # default), but the UID **is** pinned: distroless publishes its user as the
+        # `nonroot` user, so the UID is NOT pinned here (contrast a python or
+        # shell image, which must override its root default), but the UID **is** pinned: distroless publishes its user as the
         # NAME `nonroot`, and `runAsNonRoot: true` alone makes the kubelet refuse the
         # pod — "image has non-numeric user (nonroot), cannot verify user is non-root"
         # (observed on the first live apply, 2026-11-25). 65532 is distroless
@@ -163,8 +162,8 @@ spec:
               drop:
                 - ALL
           resources:
-            # A tick is a handful of API calls plus a JSON encode; 32Mi is the same
-            # request pve-freeze-watchdog uses for a Go/python process, and the 96Mi
+            # A tick is a handful of API calls plus a JSON encode; 32Mi is a Go
+            # process's request for that much work, and the 96Mi
             # limit is headroom for a large desired list without inviting a GC-pause
             # OOM-kill. CPU is REQUEST-ONLY, like every workload in this repo
             # (infrastructure/kube-dns, cnpg-cluster's stated reason): CFS quota

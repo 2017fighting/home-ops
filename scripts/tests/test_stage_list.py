@@ -45,10 +45,10 @@ VALIDATE = SCRIPTS / "validate.sh"
 # too, and the first two cases below assert the two agree rather than trusting either.
 STAGE_LIST_TASK = "validate:checks"
 
-# The two historic task names that must keep working: `mise run audit-test` and
-# `mise run watchdog-test` predate the list (#335), and a rename that broke them would be
-# a rename nobody asked for.
-LEGACY_ALIASES = ("audit-test", "watchdog-test")
+# The historic task name that must keep working: `mise run audit-test` predates the list
+# (#335), and a rename that broke it would be a rename nobody asked for. (`watchdog-test`
+# was the other until the freeze watchdog left — ADR-0049 — and its alias went with it.)
+LEGACY_ALIASES = ("audit-test",)
 
 
 def config() -> dict:

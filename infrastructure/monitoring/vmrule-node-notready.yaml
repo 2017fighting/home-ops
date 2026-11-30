@@ -26,9 +26,8 @@
 # briefly carries TWO labelsets for the same series (with and without the
 # pod/instance labels — seen in the live query), and the collapse requires
 # every one of a node's series to agree it is not Ready — the
-# fewer-false-alarms direction, the same conservatism the freeze watchdog's
-# cap parser takes. A stale duplicate goes silent well inside the `for` window
-# below, so it cannot mask a real transition either.
+# fewer-false-alarms direction: a stale duplicate goes silent well inside the
+# `for` window below, so it cannot mask a real transition either.
 apiVersion: operator.victoriametrics.com/v1beta1
 kind: VMRule
 metadata:

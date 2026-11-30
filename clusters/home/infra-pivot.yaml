@@ -224,18 +224,6 @@ spec:
       deps:
         - name: infra-sources
         - name: monitoring
-    # PVE freeze-shape watchdog (#175/#276): reads the hypervisor's RRD series
-    # every 3rd minute and pushes guest/host gauges into the VMSingle the row
-    # above owns — vmrule-pve-freeze.yaml in THIS monitoring root is the alert
-    # half of the same component (kept there with every other cluster VMRule).
-    # The push is a RUNTIME dependency on monitoring, not an apply-order one:
-    # before VMSingle exists the CronJob simply fails its pushes (exit 2, loud
-    # in the job log) and starts succeeding once it lands — so no deps, and
-    # wait: false (a CronJob has no ready condition to wait on, the descheduler
-    # row's reason). SOPS: the PVE credential lives beside the CronJob.
-    - name: pve-freeze-watchdog
-      path: infrastructure/pve-freeze-watchdog
-      wait: false
     # GitHub push webhook receiver (flux-webhook.example.com). SOPS.
     # edge: machine — GitHub is the caller and cannot answer a browser gate.
     - name: flux-webhook

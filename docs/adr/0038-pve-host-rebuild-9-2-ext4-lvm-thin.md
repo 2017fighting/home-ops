@@ -118,8 +118,8 @@ the PVC-UID coupling in ADR-0013 both describe).
 It lives on the NVMe and in `/etc/pve`, and **none of it is in the seven guest archives**. The
 irreplaceable part is not the files but the identifiers inside them:
 
-- `/etc/pve/priv/token.cfg` — the API token UUIDs for `root@pam!home-ops` (terraform's `tf-apply`
-  and the freeze watchdog, ADR-0011 / `infrastructure/pve-freeze-watchdog/`), `homepage@pve!homepage`
+- `/etc/pve/priv/token.cfg` — the API token UUIDs for `root@pam!home-ops` (terraform's `tf-apply`,
+  ADR-0011; until 2026-11-30 also the freeze watchdog, retired by ADR-0049), `homepage@pve!homepage`
   and `truenas-ups@pve!truenas-ups-token` (the UPS-shutdown identity). A rebuilt token is a *new*
   secret and every consumer must be edited in its own SOPS file — which is why restoring the UUID is
   cheaper than reissuing.

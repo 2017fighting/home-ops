@@ -94,7 +94,6 @@ depends = [
   "validate:shellcheck",
   "validate:test-shim",
   "validate:test-audits",
-  "validate:test-watchdog",
   "validate:test-render-namespace",
   "validate:test-render-root",
   "validate:test-stage-list",
@@ -257,17 +256,6 @@ description = "Contract tests for the cluster-side audits (offline)"
 alias = "audit-test"
 run = "uv run --quiet --script scripts/tests/test_audits.py"
 
-[tasks."validate:test-watchdog"]
-# The PVE freeze-shape watchdog's contracts, against a stubbed PVE API: the shape judgement
-# on #175's recorded numbers, plus the CLI surface (exit codes, single OK line, finding
-# wording, evidence snapshot, push payload). Offline by construction, and ridden by the
-# pass for the same reason the audit contracts are.
-#
-# Renamed from `watchdog-test` with the stage list (#335); the old name stays as an alias.
-description = "Contract tests for the PVE freeze-shape watchdog (offline)"
-alias = "watchdog-test"
-run = "uv run --quiet --script scripts/tests/test_pve_freeze_watchdog.py"
-
 [tasks."validate:test-render-namespace"]
 # The namespace guardrail's own contracts (scripts/render-namespace-check.py), beside the
 # audits' and the watchdog's for the same reason: the three codes and the single OK line are
@@ -403,17 +391,6 @@ run = "uv run --script scripts/image-audit.py"
 # what) is in scripts/tests/test_audits.py, which is.
 description = "Assert the containerd mirror config + Spegel readiness on every node (#239)"
 run = "uv run --script scripts/spegel-verify.py"
-
-[tasks.pve-freeze-watchdog]
-# One read-only pass over the PVE API (#276): judges the #175 freeze shape per
-# VM (read pinned at the VM's own mbps_rd cap, writes and network ~zero, N
-# consecutive RRD minutes) and prints host health. Exit 0 = healthy cluster,
-# 1 = a VM is in the shape (evidence on stderr), 2 = could not look. Needs
-# PROXMOX_VE_ENDPOINT/_API_TOKEN/_INSECURE from the interactive shell
-# (chezmoi env.d); pushes nothing unless VMSINGLE_IMPORT_URL is set, so a
-# local run cannot pollute the real series.
-description = "PVE freeze-shape watchdog: one local read-only pass (#276)"
-run = "uv run --script infrastructure/pve-freeze-watchdog/pve-freeze-watchdog.py --once"
 
 [tasks.verify-images]
 # Pre-upgrade image verification (#166; read-only since the registry retired —
