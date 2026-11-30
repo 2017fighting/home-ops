@@ -322,7 +322,20 @@ Measured with the block rule live (same client, same minute, `ip.src` ON the lis
     jellyfin   SEA 403        LHR 302 -> /web/
     ntfy       SEA 403        SJC 200
 
-So the list reference is not evaluated on SEA in **either** phase, and a block is worse than the
+The blanket reading of that ("SEA does not evaluate list references") turned out to be **too
+broad**, and the correction is worth keeping because it changes what to try next. The same
+account-level list, read by a rule in the *same* WAF phase, is honoured on SEA:
+
+    rule                                         phase            SEA result (listed US egress)
+    list-canary        (redirect)                dynamic_redirect  NOT resolved (13/13 -> 302)
+    block-unenrolled   (block)                   firewall_custom   NOT resolved (403 on listed IP)
+    geo challenge      (`not ip.src in $my_vps`) firewall_custom   RESOLVED (no challenge, 10/10)
+    `bypass-class-skip` (no list at all)         firewall_custom   n/a (host-only, works everywhere)
+
+So the list itself reaches every PoP — it is account-level, and the geo rule proves a rule can read
+it from SEA. What differs is *per rule*, and why is not something this repo can answer from
+outside; it is exactly the kind of thing that has to be measured per candidate rather than
+reasoned about. A block is also worse than the
 redirect was: a redirect at least tells the browser where to go, while SEA answers `403` to
 clients that are on the list — the operator included. It was reverted within minutes of applying
 (`d488e50`), the fifth WAF slot and the standalone `$my_vps` skip were restored, and the gate is
