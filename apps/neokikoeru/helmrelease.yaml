@@ -11,10 +11,17 @@
 # VOLUME /var/lib/neokikoeru (was /opt/neokikoeru/data on vscodev's image); the
 # existing neokikoeru-data PVC is reused as-is — only the mount path moved.
 #
-# PUID/PGID kept at 1000:1000 (image default + matches the existing PVC's file
-# ownership); the fork's example compose runs as root (0), but that's unnecessary
-# here and would chown new DB rows to root. Env MASK→UMASK (this fork's
-# entrypoint reads UMASK, not vscodev's MASK).
+# PUID/PGID: 0:0 is DELIBERATE, not the fork's default-by-oversight. The fork's
+# entrypoint runs `chown -R $PUID:$PGID /var/lib/neokikoeru` BEFORE `serve` whenever
+# either is non-zero. On the 2 GiB TrueNAS NFS PVC that walk is ~28k SETATTRs
+# (641 `covers/doujin` dirs), which on 2026-11-30 (cp-0 reboot, pod rescheduled)
+# never finished inside the 300 s startupProbe window: kubelet SIGKILLed the
+# container (exit 137 — NOT an OOM, cgroup oom_kill stayed 0, working set 5 MiB),
+# the restart began the chown from the top, and the pod looped KubePodNotReady
+# until patched. The files are already 1000:1000, so the chown is a no-op anyway.
+# PUID=0 makes the entrypoint skip it and `exec` the binary directly; the pod's
+# securityContext (below) still runs the process as 1000:1000, so new DB rows
+# and covers keep the ownership the existing PVC has.
 #
 # `asmr` (4.3 TB DLsite ASMR library) on the shared static media PVC
 # (media-hardlink-substrate-neokikoeru in infrastructure/storage) — same NFS
@@ -42,6 +49,16 @@ spec:
       main:
         annotations:
           reloader.stakater.com/auto: "true"
+        # Runs the process as the PVC's owner even though PUID=0 (see header): the
+        # entrypoint's own su-exec is bypassed, so the pod must supply the identity.
+        pod:
+          securityContext:
+            runAsUser: 1000
+            runAsGroup: 1000
+            fsGroup: 1000
+            runAsNonRoot: true
+            seccompProfile:
+              type: RuntimeDefault
         containers:
           app:
             image:
@@ -56,9 +73,9 @@ spec:
                 memory: 96Mi # 7d peak ~51Mi
             env:
               - name: PUID
-                value: "1000"
+                value: "0"
               - name: PGID
-                value: "1000"
+                value: "0"
               - name: UMASK
                 value: "022"
               - name: TZ
