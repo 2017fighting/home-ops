@@ -356,3 +356,36 @@ amendment's: wait for the capability to reach SEA (the check in the previous ame
 test, and it must be run with a candidate rule live — apply, probe, revert if SEA fails, which is
 exactly what happened twice today), or move enforcement in-cluster where `CF-Connecting-IP` is a
 header this repo already trusts and Cloudflare's phase semantics cannot reach.
+
+### Resolution (2026-11-29, same day): the "broken PoP" was a dual-stack ghost — the gate is ON
+
+The two reversals above were chasing a ghost, and the ghost was this repo's own data:
+
+**The home network has two egress addresses and only one of them was on the list.** The router's
+own rules send every `*.example.com` name `direct` (`domain(geosite: self-raenzo) -> direct` in
+`/etc/honk/config.dae`), so a request from inside the house leaves from the **home WAN**, never
+from a VPS — and the home WAN is dual-stack: `120.244.157.23` (on the list, `120.244.157.0/24`)
+and a China Mobile PD prefix `2409:8a00:4812:5f90::/60` (**not** on the list). Anycast then sends
+the two families to different PoPs — IPv4 to LHR/LAX/SJC, IPv6 to **SEA** — so the same curl in the
+same minute answered `404` or `302` depending on which family the connection used, and the obvious
+reading was "SEA is broken".
+
+Every measurement that "proved" it had the same hole: the source was never pinned. Once it is,
+the picture is boring:
+
+    source 120.244.157.23 (listed)   v4   LHR/LAX/SJC   30/30  list resolved
+    source 2409:8a00:…    (unlisted) v6   SEA            8/8   302  <- correct behaviour
+    after adding 2409:8a00:4812:5f90::/60 to extras:v6   SEA          20/20  list resolved
+
+So: the list reference works everywhere; the gate was right both times it was reverted for being
+"broken"; and the fix was one line in `rules-dat/extras/self-vps.txt` (the `/60`, not one `/64` —
+the LAN holds a `/60` PD, so any of sixteen prefixes can be the source). The gate is back in the
+redirect phase, the five rows say `enroll: true`, and the canary stays as the alarm.
+
+**Two rules for whoever probes this next**, both learned the hard way:
+
+1. Pin the address family (`curl -4` / `curl -6`) *and* read the source back
+   (`…/cdn-cgi/trace` prints `ip=` and `colo=` for that exact hostname). An unpinned dual-stack
+   probe measures the network, not the rule.
+2. A `/24` for the IPv4 CGNAT and nothing for IPv6 is the shape that produces a false alarm: the
+   list and the traffic disagree about which family exists.

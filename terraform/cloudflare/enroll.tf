@@ -45,46 +45,76 @@ resource "cloudflare_ruleset" "zone_redirect" {
   # shape as `waf.tf`'s two adopted rules: `ref` is pinned to the id the API reports, so
   # adoption is a no-op instead of a recreate, and the list is the whole truth about the
   # phase.
-  rules = [
-    # THE CANARY (2026-11-29, the day the gate was reverted for the second time). `ip.src in
-    # $my_vps` is not evaluated on every PoP — SEA ignores it in both phases, which is why the
-    # gate is off and why the WAF form was tried and reverted too (ADR-0047's third amendment).
-    # This rule asks that question with ZERO blast radius: it names a hostname nothing serves, so
-    # `302` means "this PoP did not resolve the list" and `404` (the edge through the tunnel)
-    # means it did. `mise run enroll-canary` prints the answer per PoP — and it only means
-    # anything from an egress that IS on the list.
-    {
-      ref         = "list-canary"
-      action      = "redirect"
-      description = "探针：这个 PoP 是否对 $my_vps 求值（ADR-0047 第三个修订）"
-      enabled     = true
-      expression  = "(http.host eq \"list-probe.${var.zone_name}\" and not ip.src in $my_vps)"
+  # An empty host set renders `http.host in {}`, which the API refuses, so the gate rule is
+  # ABSENT while nothing is enrolled rather than present and always false — and the empty set is
+  # the rollback state, not a special case.
+  rules = concat(
+    [
+      {
+        ref         = "list-canary"
+        action      = "redirect"
+        description = "探针：这个 PoP 是否对 $my_vps 求值（ADR-0047 第三个修订）"
+        enabled     = true
+        expression  = "(http.host eq \"list-probe.${var.zone_name}\" and not ip.src in $my_vps)"
 
-      action_parameters = {
-        from_value = {
-          status_code = 302
-          target_url  = { expression = "concat(\"https://${local.enroll_page}/?canary=\", http.host)" }
-        }
-      }
-    },
-    {
-      ref         = "b715e81d17864490ad906e9843c6d98d"
-      action      = "redirect"
-      description = "从@.example.com重定向到www.example.com"
-      enabled     = true
-      expression  = "(http.request.full_uri wildcard r\"https://example.com/*\")"
-
-      action_parameters = {
-        from_value = {
-          status_code = 301
-          target_url = {
-            # `$${1}` is HCL's escape for CEL's `${1}` wildcard reference — one dollar fewer and
-            # Terraform would try to interpolate it.
-            expression = "wildcard_replace(http.request.full_uri, r\"https://example.com/*\", r\"https://www.example.com/$${1}\" )"
+        action_parameters = {
+          from_value = {
+            status_code = 302
+            target_url  = { expression = "concat(\"https://${local.enroll_page}/?canary=\", http.host)" }
           }
-          preserve_query_string = true
         }
-      }
-    },
-  ]
+      },
+      {
+        ref         = "b715e81d17864490ad906e9843c6d98d"
+        action      = "redirect"
+        description = "从@.example.com重定向到www.example.com"
+        enabled     = true
+        expression  = "(http.request.full_uri wildcard r\"https://example.com/*\")"
+
+        action_parameters = {
+          from_value = {
+            status_code = 301
+            target_url = {
+              # `$${1}` is HCL's escape for CEL's `${1}` wildcard reference — one dollar fewer
+              # and Terraform would try to interpolate it.
+              expression = "wildcard_replace(http.request.full_uri, r\"https://example.com/*\", r\"https://www.example.com/$${1}\" )"
+            }
+            preserve_query_string = true
+          }
+        }
+      },
+    ],
+    length(local.enrolled_host_list) == 0 ? [] : [
+      {
+        ref         = "enroll-gate"
+        action      = "redirect"
+        description = "未登记的出口先去登记（ADR-0047 D1）"
+        enabled     = true
+
+        # One expression, rendered from the sorted list — the order is what keeps a no-op run
+        # from rewriting this string (a `toset` has none).
+        expression = "(http.host in {${join(" ", [for h in local.enrolled_host_list : format("%q", h)])}} and not ip.src in $my_vps)"
+
+        action_parameters = {
+          from_value = {
+            status_code = 302
+            target_url = {
+              # The page is `local.enroll_page` (locals.tf, typed once) and `next` is this
+              # request's own HOST — a client that enrolls comes back to exactly the name it
+              # asked for. The PATH IS DROPPED on purpose: the page's contract is
+              # `<name>.<zone>` (D7) and it appends `/` itself.
+              expression = "concat(\"https://${local.enroll_page}/?next=\", http.host)"
+            }
+            # The request's query belongs to the app: preserving it would append it to `next`
+            # and land the browser on `/path?…?…`.
+            preserve_query_string = false
+          }
+        }
+
+        # NO `logging`: a CDN phase rejects that toggle ("it can only be used with the skip
+        # action" — measured 2026-11-29, as the provider's dry run during plan). The evidence
+        # that the gate fired is the 302 itself plus the enrollment page's own record.
+      },
+    ],
+  )
 }
