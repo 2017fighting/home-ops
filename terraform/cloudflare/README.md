@@ -180,6 +180,11 @@ converged yet turns that `302` into a dead end.
    the TV (or `curl -sI https://jellyfin.<zone>` from the same egress) and expect the app, not
    a `302`.
 
+**No `logging` on a rule in this phase.** The API rejects the toggle outside the firewall
+phases ("it can only be used with the skip action", measured 2026-11-29 — the provider's dry
+run during `plan` is where it surfaces, so it looks like a plan failure, not a rule error).
+`waf.tf`'s rules carry `logging`; this file's rules cannot.
+
 **ALARM: `mise run enroll-canary`.** The redirect phase carries one rule that measures the
 missing capability with no blast radius: `list-probe.<zone>` plus `not ip.src in $my_vps`.
 From an egress that IS on the list, `302` means this PoP does not resolve the list and
@@ -206,9 +211,15 @@ Neither is visible from this repository, and both change what the apply does:
    **adopts** it; it does not create one:
 
    ```bash
-   # provider v5 wants the discriminator segment: `zones/<zone_id>/<ruleset_id>`.
-   # The bare `<zone_id>/<ruleset_id>` that v4 accepted fails with
-   # "invalid discriminator segment" (measured 2026-11-29).
+   # Two things a hand-run needs that the gate supplies for you (measured 2026-11-29):
+   #   * BOTH values from `secrets.sops.yaml` — without the OIDC one the import dies on
+   #     "No value for required variable: authelia_oidc_client_secret";
+   #   * provider v5 wants the discriminator segment `zones/<zone_id>/<ruleset_id>`; the bare
+   #     form v4 accepted fails with "invalid discriminator segment".
+   # The env-var prefix keeps both credentials inside this one process (ADR-0011).
+   # run from the REPO ROOT (the paths below are relative to it, like the rest of this file)
+   CLOUDFLARE_API_TOKEN=$(sops -d --extract '["CLOUDFLARE_API_TOKEN"]' terraform/cloudflare/secrets.sops.yaml) \
+   TF_VAR_authelia_oidc_client_secret=$(sops -d --extract '["TF_VAR_authelia_oidc_client_secret"]' terraform/cloudflare/secrets.sops.yaml) \
    PATH="$PWD/scripts/bin:$PATH" terraform -chdir=terraform/cloudflare import \
      cloudflare_ruleset.zone_redirect zones/5f26a0199769b30d91ada57d28a3e89e/4ae168895cb8412180320924a31d1e47
    ```

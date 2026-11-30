@@ -74,6 +74,12 @@ mise run pv-audit
 mise run verify-images --dry-run
 mise run verify-images --talos v1.14.5 --k8s v1.35.10
 
+# The Cloudflare edge answers differently per PoP, and "differs per PoP" is the easiest
+# wrong conclusion here (it cost two reverts of a working gate on 2026-11-29). Before
+# blaming a location: pin the address family, read the source back, and check that source
+# against the list. docs/edge-debugging.md is the two probes; `enroll-canary` is the second.
+mise run enroll-canary
+
 # Terraform (PVE/Talos provisioning only) — state is in R2 (two roots, two keys in the
 # same bucket: `terraform/terraform.tfstate` and `terraform/cloudflare/terraform.tfstate`
 # — ADR-0020). PVE creds come from the global chezmoi env.d (interactive shell). Anything

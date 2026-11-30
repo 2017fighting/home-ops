@@ -103,25 +103,37 @@ depends = [
 ]
 
 [tasks."enroll-canary"]
-# Does this PoP evaluate `ip.src in $my_vps`? The gate's whole exclusion depends on it, and on
-# 2026-11-29 SEA answered "no" in every phase while LHR/LAX/SJC answered "yes" (ADR-0047's third
-# amendment). The rule lives in the redirect phase and names a hostname nothing serves, so the
-# signal is unambiguous — but ONLY from an egress that is itself on that list: an unlisted
-# address is redirected on every PoP and tells you nothing.
-description = "Ask each PoP whether it resolves the exemption list (needs a listed egress)"
+# Does this PoP resolve `ip.src in $my_vps`? The gate's exclusion depends on it, and the canary
+# rule (redirect phase, a hostname nothing serves) is how the question is asked. What the task
+# must NOT do is reproduce the mistake that cost two reverts of a working gate on 2026-11-29:
+# the source address was never pinned, so the connection took the WHOLE-HOME v6 path to SEA and
+# the (then unlisted) v6 address looked like a broken PoP. Hence: family pinned per pass, source
+# read back per sample, verdict next to the address that produced it.
+#
+# The trace comes from `authelia.<zone>`: a `native` row, so no redirect rule of ours and no geo
+# challenge (bypass-class-skip), which makes `/cdn-cgi/trace` answer for any source. `list-probe`
+# cannot serve as its own trace — the canary would answer the trace request too.
+description = "Ask each PoP whether it resolves the exemption list (per family, with the source)"
 run = '''
-for _ in $(seq 1 20); do
-  out=$(curl -s --doh-url https://1.1.1.1/dns-query -D- -o /dev/null -m 15 \
-        "https://list-probe.example.com/")
-  colo=$(printf '%s' "$out" | awk -F- '/^cf-ray:/{print $NF}' | tr -d '\r')
-  code=$(printf '%s' "$out" | awk '/^HTTP/{c=$2} END{print c}')
-  case "$code" in
-    302) verdict="LIST IGNORED here" ;;
-    404) verdict="list resolved" ;;
-    *)   verdict="? ($code)" ;;
-  esac
-  printf '%s %s\n' "${colo:-????}" "$verdict"
+for fam in -4 -6; do
+  for _ in $(seq 1 10); do
+    trace=$(curl "$fam" -s --doh-url https://1.1.1.1/dns-query -m 15 \
+            https://authelia.example.com/cdn-cgi/trace 2>/dev/null)
+    ip=$(printf '%s' "$trace" | awk -F= '/^ip=/{print $2}')
+    colo=$(printf '%s' "$trace" | awk -F= '/^colo=/{print $2}')
+    code=$(curl "$fam" -s --doh-url https://1.1.1.1/dns-query -o /dev/null -w '%{http_code}' \
+           -m 15 https://list-probe.example.com/ 2>/dev/null)
+    case "$code" in
+      404) verdict="resolved" ;;
+      302) verdict="NOT resolved" ;;
+      *)   verdict="? ($code)" ;;
+    esac
+    printf '%s\t%s\t%s\t%s\n' "${ip:-no-trace}" "${colo:-????}" "$verdict" "$fam"
+  done
 done | sort | uniq -c | sort -rn
+echo
+echo "A row whose ip is NOT in \$my_vps is expected to read 'NOT resolved' and proves nothing:"
+echo "check the address against the list before believing the verdict (ADR-0047 Resolution)."
 '''
 
 [tasks."validate:test-tfread"]
