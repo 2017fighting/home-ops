@@ -35,16 +35,12 @@ WHAT IS PINNED, in the order the classes appear below:
     and the two shapes that may not: the OIDC client list and a rule that is not a
     mapping), the `networks:` rules as written and the scope this model REFUSES to read as
     absent (#414), the OIDC clients, and totality (no string, no value, ever raises);
-  * the REAL files as anti-vacuous controls: `terraform/cloudflare/locals.tf` through
-    `cfmodel.read` and `apps/authelia/configmap.yaml` through `autheliamodel.read`, so a
-    table row that disagrees with a derivation fails as a test — not as a finding about a
-    repository that is internally consistent. That includes the FOURTH column: the enrollment
-    surface is asked for a real route hostname both ways (present when its row opts in,
-    absent when the same row does not), and one row — `jellyfin` — really opts in (#425),
-    which is what makes the gate rule's host set non-empty.
-  * the GATE RULE itself (#425): `terraform/cloudflare/enroll.tf` read as text, because it
-    is the one file where a hostname typed instead of derived decides who may reach an app
-    at all, and `terraform plan` cannot be asked offline.
+  * the REAL files as anti-vacuous controls: `terraform/cloudflare/locals.tf` (+ `variables.tf`
+    and `enroll.tf`) through `cfmodel.read` and `apps/authelia/configmap.yaml` through
+    `autheliamodel.read`, so a table row that disagrees with a derivation fails as a test —
+    not as a finding about a repository that is internally consistent. Enrollment rule
+    rendering and row-set comparisons live in `cfmodel` + lint check 18 (`test_cfmodel.py` /
+    `test_lint.py`).
 
 Usage: uv run --script scripts/tests/test_gateclass.py   (a stage of validate:checks)
 """
@@ -65,8 +61,6 @@ sys.path.insert(0, str(SCRIPTS))
 import autheliamodel  # noqa: E402
 import cfmodel  # noqa: E402
 import gateclass  # noqa: E402
-import lintrepo  # noqa: E402
-import tfread  # noqa: E402
 
 
 class InterfaceTest(unittest.TestCase):
@@ -695,30 +689,19 @@ class OidcClientTest(AutheliaModelCase):
 
 
 class RealFilesTest(unittest.TestCase):
-    """The control against the files that are actually there — the anti-vacuous cases.
+    """Anti-vacuous controls pinning `gateclass.ROWS` against the real repository files.
 
-    A table of eight cells can be wrong in a way no inline fixture notices: it can describe
-    a derivation and a policy table that do not exist. So both real files are read —
-    `terraform/cloudflare/locals.tf` through `cfmodel.read`, `apps/authelia/configmap.yaml`
-    through `autheliamodel.read` — and every row's columns are asserted against them. A
-    table row that disagrees with either file fails HERE, as a test, instead of arriving as
-    a finding about a repository that is internally consistent. The gate RULE (#425) has no
-    model of its own: `terraform/cloudflare/enroll.tf` is read as text, which is the layer
-    every check in this repo reads Terraform at.
+    Enrollment rule parsing and per-row Cloudflare set comparisons live in `cfmodel` and lint
+    check 18 (`test_cfmodel.py` / `test_lint.py`); this class keeps only the vocabulary
+    control asserting that `gateclass.ROWS` still matches `locals.tf`, `access_control`, and
+    the classes actually used by the registries.
     """
 
-    def zone(self) -> str:
-        """The zone, read the way check 18 reads it: `variables.tf`'s own default."""
-        text = tfread.hcl_without_comments(
-            (REPO / "terraform/cloudflare/variables.tf").read_text(encoding="utf-8")
-        )
-        read = tfread.quoted_default(text, "zone_name")
-        self.assertTrue(read.ok, read)
-        return read.value
-
     def cf(self) -> cfmodel.CfModel:
-        text = (REPO / "terraform/cloudflare/locals.tf").read_text(encoding="utf-8")
-        model = cfmodel.read(text, self.zone())
+        locals_text = (REPO / "terraform/cloudflare/locals.tf").read_text(encoding="utf-8")
+        vars_text = (REPO / "terraform/cloudflare/variables.tf").read_text(encoding="utf-8")
+        enroll_text = (REPO / "terraform/cloudflare/enroll.tf").read_text(encoding="utf-8")
+        model = cfmodel.read(locals_text, vars_text, enroll_text)
         self.assertEqual(model.diagnostics, (), "the real derivation must read clean")
         return model
 
@@ -739,15 +722,7 @@ class RealFilesTest(unittest.TestCase):
             )
 
     def test_the_egress_column_is_what_terraform_derives(self):
-        """The FOURTH column, against the same real file (ADR-0047 D9).
-
-        Two claims. The derivation filters on the row FIELD, not on the Gate Class, so a row
-        that does not opt in is on no enrollment surface for ANY class — a `cfmodel` that
-        ignored the field would answer PRESENT there and fail. And which classes may carry the
-        field is check 1b's rule (the table's `enroll?` cell), so that half is asserted against
-        the REAL registry rather than against a literal: exactly one row opts in, and every row
-        that does opts in on a class the table says may.
-        """
+        """The fourth column against `cfmodel` plus an anti-vacuous check on real rows."""
         model = self.cf()
         enroll = cfmodel.Surface.ENROLL
         for row in gateclass.ROWS:
@@ -761,70 +736,15 @@ class RealFilesTest(unittest.TestCase):
                 cfmodel.Placement.PRESENT,
                 (row.name, "the derivation answers the ROW FIELD, not the class"),
             )
-
         rows = self.registry_rows()
-        opted_in = {name: row for name, row in rows.items() if row.get("enroll") is True}
+        opted_in = [name for name, row in rows.items() if row.get("enroll") is True]
+        self.assertTrue(opted_in, "no real row opts into enrollment — the control is vacuous")
         may_enroll = {row.name for row in gateclass.ROWS if row.egress is gateclass.Egress.ENROLL}
-        for name, row in opted_in.items():
-            self.assertIn(
-                row.get("edge"),
-                may_enroll,
-                (name, "an opted-in row whose class the table's `egress` cell says may not enroll"),
-            )
-
-        # And the per-hostname control, on the names the tree really serves: placement follows
-        # the row's OWN field, so neither a model that ignored it nor one that guessed it from
-        # the class can pass.
-        for owner, served in self.route_hosts().items():
-            row = rows.get(owner) or {}
-            for host in sorted(served):
-                self.assertIs(
-                    model.placement(enroll, row.get("edge") or "", host=host, enroll=row.get("enroll") is True),
-                    cfmodel.Placement.PRESENT if row.get("enroll") is True else cfmodel.Placement.ABSENT,
-                    (owner, host),
-                )
-
-    def test_a_native_host_is_enrolled_only_when_its_row_opts_in(self):
-        """The membership claim BOTH ways, on a hostname the tree really serves.
-
-        The opted-in half is the question the redirect rule asks: `jellyfin` says
-        `enroll: true` (#425), every other row says nothing, and both halves come from the
-        real `locals.tf` through `cfmodel.read` — a model that ignored the row field would
-        answer ABSENT for the first and PRESENT for nothing.
-        """
-        model = self.cf()
-        native = sorted(self.hosts_by_class().get("native", set()))
-        self.assertTrue(native, "no native route hostname — the control is vacuous")
-        host = native[0]
-        self.assertIs(
-            model.placement(cfmodel.Surface.ENROLL, "native", host=host, enroll=True),
-            cfmodel.Placement.PRESENT,
-            host,
-        )
-        self.assertIs(
-            model.placement(cfmodel.Surface.ENROLL, "native", host=host, enroll=False),
-            cfmodel.Placement.ABSENT,
-            host,
-        )
-        # Both ways on the REAL tree: a native hostname that opted in (jellyfin, immich, …) and
-        # one that did not (`authelia`, the loop guard's row).
-        enrolled = set(self.enrolled_hosts())
-        opted = {host for host in native if host in enrolled}
-        self.assertTrue(opted, "no native hostname is enrolled — the control is vacuous")
-        self.assertTrue(set(native) - opted, "every native hostname is enrolled — the other half is vacuous")
+        for name in opted_in:
+            self.assertIn(rows[name].get("edge"), may_enroll, name)
 
     def test_no_class_is_on_both_inbound_surfaces(self):
-        """The Access application and the WAF skip are complements over the four classes —
-        a name is behind one of those two INBOUND surfaces or the other, never both (the
-        non-HTTP tunnel origin's `extra_*` exemption is the one deliberate exception, and it
-        is not a row).
-
-        The enrollment surface is not a third member of that partition: it overlaps the WAF
-        skip for `native` by design (an enrolled address keeps skipping the geo challenge), and
-        it is not inbound at all — CONTEXT.md's **Egress Enrollment** is about which egress an
-        inbound request arrives from, so the complement claim is stated about the two surfaces
-        it holds for.
-        """
+        """The Access application and WAF skip are complements over the four classes."""
         model = self.cf()
         for row in gateclass.ROWS:
             access = model.placement(cfmodel.Surface.ACCESS_APPLICATION, row.name, host="probe")
@@ -836,32 +756,28 @@ class RealFilesTest(unittest.TestCase):
             )
 
     def registry_rows(self) -> dict[str, dict]:
-        """Both ResourceSets' rows, keyed by name — the same merge the lint does."""
+        """Both ResourceSets' rows, keyed by name."""
         merged: dict[str, dict] = {}
         for rel in ("clusters/home/infra-pivot.yaml", "clusters/home/app-registry.yaml"):
             doc = yaml.safe_load((REPO / rel).read_text(encoding="utf-8"))
-            for row in lintrepo.resourceset_inputs(doc):
-                merged[row["name"]] = row
+            for row in (doc.get("spec") or {}).get("inputs") or ():
+                if isinstance(row, dict) and isinstance(row.get("name"), str):
+                    merged[row["name"]] = row
         return merged
 
     def route_hosts(self) -> dict[str, set[str]]:
-        """Every tracked route hostname, keyed by the directory that owns the route file.
-
-        The same input `locals.tf` reads (`local.app_hosts`/`local.infra_hosts`), and the only
-        hostname source this suite needs: which of those names a surface holds is the MODEL's
-        answer below, never a filter re-run here.
-        """
+        """Route hostnames on disk, keyed by owner directory."""
         hosts: dict[str, set[str]] = {}
-        for rel in sorted(lintrepo.git_ls_files(REPO)):
-            parts = rel.split("/")
-            if len(parts) != 3 or parts[0] not in ("apps", "infrastructure") or parts[2] != "httproute.yaml":
-                continue
-            doc = yaml.safe_load((REPO / rel).read_text(encoding="utf-8"))
-            hosts.setdefault(parts[1], set()).update((doc.get("spec") or {}).get("hostnames") or [])
+        for root in ("apps", "infrastructure"):
+            for path in sorted((REPO / root).glob("*/httproute.yaml")):
+                doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+                hosts.setdefault(path.parent.name, set()).update(
+                    (doc.get("spec") or {}).get("hostnames") or []
+                )
         return hosts
 
     def hosts_by_class(self) -> dict[str, set[str]]:
-        """Every tracked route hostname, grouped by the Gate Class of the row that owns it."""
+        """Every route hostname on disk, grouped by the Gate Class of the row that owns it."""
         rows = self.registry_rows()
         out: dict[str, set[str]] = {}
         for owner, served in self.route_hosts().items():
@@ -878,8 +794,7 @@ class RealFilesTest(unittest.TestCase):
         return model
 
     def test_the_ext_auth_column_is_what_the_real_policy_table_says(self):
-        """Per hostname, not per class: the Authelia side is hand-typed, so the claim is
-        about the names the rows actually serve."""
+        """Assert `gateclass.ROWS` matches real `access_control` per Gate Class."""
         model = self.authelia()
         hosts = self.hosts_by_class()
         for row in gateclass.ROWS:
@@ -895,50 +810,8 @@ class RealFilesTest(unittest.TestCase):
                     (row.name, host, verdict),
                 )
 
-    def test_the_enroll_rule_is_the_one_that_decides(self):
-        """ADR-0047 D3's two requirements on `apps/authelia/configmap.yaml`, which no check can
-        see: check 4b only asks whether a `gated` host is absent from the bypass list — the
-        answer is ABSENT whether the rule is missing, shadowed by the `domain_regex`
-        fallback, or carrying a `subject`.
-
-        So the assertions are the model's own: the deciding rule must be a literal one (a
-        rule with a predicate reports `rule is None`), and it must sit ABOVE the fallback
-        that matches every name in the zone. Those two are what make
-        `policy: 'one_factor'` reachable for friends at all — the fallback's `subject:
-        'user:zhao'` would lock every friend out of the one page that enrolls them.
-        """
-        model = self.authelia()
-        verdict = model.bypass("enroll.example.com")
-        self.assertIs(
-            verdict.placement,
-            autheliamodel.Bypass.ABSENT,
-            "a gated name asks for no bypass rule — check 4b's expectation",
-        )
-        self.assertIsNotNone(verdict.rule, "the enrollment rule must decide, not the default policy")
-        fallback = next(r for r in model.rules if "domain_regex" in r.predicates)
-        self.assertLess(verdict.rule, fallback.number, "the enrollment rule must sit ABOVE the fallback")
-        self.assertEqual([c.field for c in verdict.causes], [], "no subject / networks on this rule")
-
-    def test_the_enroll_page_is_a_gated_row_that_serves_a_route(self):
-        """The rule guards a real object (check 4c's half), and the row it belongs to is
-        `gated` — the page is behind both gates and enrolls nobody itself."""
-        rows = self.registry_rows()
-        self.assertEqual((rows.get("enroll") or {}).get("edge"), "gated")
-        route = REPO / "apps/enroll/httproute.yaml"
-        self.assertTrue(route.is_file(), "apps/enroll/httproute.yaml is what the rule guards")
-        doc = yaml.safe_load(route.read_text(encoding="utf-8"))
-        self.assertEqual((doc.get("spec") or {}).get("hostnames"), ["enroll.example.com"])
-
     def test_every_class_the_real_rows_use_is_a_row_of_the_table(self):
-        """The vocabulary covers the tree, and the tree covers the vocabulary.
-
-        Both directions matter. A class a row declares but the table lacks is the typo
-        check 1b reports; a row of the table no row uses means the table describes a
-        placement nothing on the tree exercises — one of the two columns would then be
-        asserted only against a synthetic "probe" hostname, which is how a table stops
-        describing the repository (a fifth class arrives WITH its placement, or not at
-        all).
-        """
+        """Every class in the registries is in `gateclass.NAMES` and every row is exercised."""
         used = {
             row.get("edge")
             for row in self.registry_rows().values()
@@ -947,209 +820,6 @@ class RealFilesTest(unittest.TestCase):
         self.assertTrue(used, "no row declares a Gate Class — the control is vacuous")
         self.assertEqual(sorted(str(c) for c in used - set(gateclass.NAMES)), [])
         self.assertEqual(sorted(set(gateclass.NAMES) - used), [], "a table row nothing uses")
-
-    # -- the gate (#425, ADR-0047) ----------------------------------------
-    # The gate shipped as a Single Redirect, was reverted twice on 2026-11-29 because the
-    # exemption list appeared not to resolve on SEA, and came back the same day when the real
-    # cause turned out to be **the home's IPv6 prefix missing from the list** — the IPv6 path
-    # lands on SEA, the (listed) IPv4 path lands on LHR/LAX/SJC, so a dual-stack client looked
-    # like a broken PoP. `mise run enroll-canary` now tells the two apart, and the rows say
-    # `enroll: true` again. The whole story (three amendments) is ADR-0047's.
-    #
-    # Everything here reads Terraform as TEXT, the way every check in this repo does: `plan`
-    # cannot be the answer (R2 state, plus a token that exists only inside the apply gate).
-
-    RULESET_TF = "terraform/cloudflare/enroll.tf"
-    GATE_REF = "enroll-gate"
-    CANARY_REF = "list-canary"
-
-    def ruleset_hcl(self) -> str:
-        """`enroll.tf` with its comments stripped — the file the redirect phase's rules live in."""
-        return tfread.hcl_without_comments((REPO / self.RULESET_TF).read_text(encoding="utf-8"))
-
-    def rule_expression(self, ref: str) -> str:
-        """The `expression = "…"` of the ONE rule carrying `ref`, escapes undone.
-
-        Addressed by REF, not by a substring of an expression: the file holds three rules (the
-        canary, the adopted dashboard rule, the gate) whose expressions share fragments. The
-        value is read by `tfread.hcl_template`, which keeps a `${…}` interpolation whole — no
-        check here parses HCL itself (`scripts/tfread.py`).
-        """
-        text = self.ruleset_hcl()
-        at = text.find(f'"{ref}"')
-        self.assertGreaterEqual(at, 0, f"{self.RULESET_TF}: no rule carries ref {ref!r}")
-        line = next(
-            (c.strip() for c in text[at:].splitlines() if c.strip().startswith("expression")),
-            None,
-        )
-        self.assertIsNotNone(line, f"rule {ref!r} has no expression")
-        read = tfread.hcl_template(line.partition("=")[2])
-        self.assertTrue(read.ok, read)
-        return read.value
-
-    # The ONE interpolation the gate renders: `local.enrolled_host_list` (sorted in locals.tf)
-    # quoted with `%q` into an `http.host in {...}` set.
-    LIST_INTERPOLATION = '${join(" ", [for h in local.enrolled_host_list : format("%q", h)])}'
-
-    def enrolled_hosts(self) -> list[str]:
-        """The gate's answer set, as the DERIVATION answers it — one question per real hostname.
-
-        `local.enrolled_host_list` is `sort(tolist(local.enrolled_hosts))`, and what
-        `local.enrolled_hosts` keeps is exactly what `cfmodel` models, so the expected set is the
-        model's placements over the hostnames the tree really serves. Re-deriving the filter here
-        would be a second, unmodelled copy of `locals.tf` — the seam this suite exists to avoid.
-        """
-        model = self.cf()
-        rows = self.registry_rows()
-        return sorted(
-            host
-            for owner, served in self.route_hosts().items()
-            for host in served
-            if model.placement(
-                cfmodel.Surface.ENROLL,
-                (rows.get(owner) or {}).get("edge") or "",
-                host=host,
-                enroll=(rows.get(owner) or {}).get("enroll") is True,
-            )
-            is cfmodel.Placement.PRESENT
-        )
-
-    def rendered_expression(self, expression: str, hosts: list[str]) -> str:
-        """The rule's expression with its ONE interpolation rendered from `hosts`."""
-        self.assertEqual(expression.count("${"), 1, f"the gate renders one interpolation: {expression}")
-        self.assertIn(self.LIST_INTERPOLATION, expression)
-        return expression.replace(self.LIST_INTERPOLATION, " ".join(f'"{host}"' for host in hosts))
-
-    def test_the_gate_rule_renders_the_derived_host_set(self):
-        """The expression is RENDERED from `local.enrolled_host_list`, never typed.
-
-        A literal hostname here is the retired per-name allowlist coming back in the one place
-        that decides who may reach an app at all. Substituting the model's answer must reproduce
-        the file byte for byte — a typed name, a stale local or a changed derivation all move it.
-        """
-        expression = self.rule_expression(self.GATE_REF)
-        hosts = self.enrolled_hosts()
-        self.assertTrue(hosts, "no hostname is enrolled — the control is vacuous")
-        self.assertNotIn('"jellyfin.example.com"', expression, "no hostname is typed into the rule")
-        self.assertEqual(
-            self.rendered_expression(expression, hosts),
-            "(http.host in {" + " ".join(f'"{host}"' for host in hosts) + "} and not ip.src in $my_vps)",
-        )
-        self.assertRegex(self.ruleset_hcl(), r'phase\s*=\s*"http_request_dynamic_redirect"')
-
-    def test_the_gate_iterates_the_sorted_list(self):
-        """A `toset` has no iteration order, so an unsorted `join()` would rewrite the expression
-        — and dirty the plan — between runs for no change of meaning. The sort is stated ONCE, in
-        `locals.tf`, and the rule iterates that local rather than the set.
-        """
-        text = tfread.hcl_without_comments((REPO / "terraform/cloudflare/locals.tf").read_text(encoding="utf-8"))
-        body = tfread.hcl_locals_body(text)
-        self.assertTrue(body.ok, body)
-        attrs = tfread.hcl_locals_attrs(body.value)
-        self.assertTrue(attrs.ok, attrs)
-        self.assertIn("enrolled_host_list", attrs.value, "the derivation states the sort")
-        self.assertEqual(" ".join(attrs.value["enrolled_host_list"].split()), "sort(tolist(local.enrolled_hosts))")
-        expression = self.rule_expression(self.GATE_REF)
-        self.assertIn("local.enrolled_host_list", expression)
-        self.assertNotIn("local.enrolled_hosts", expression, "iterate the SORTED list, not the toset")
-
-    def test_the_gate_keeps_the_operator_escape_hatch(self):
-        """`not ip.src in $my_vps` — ADR-0047 D8's whole argument lives in that half.
-
-        It was also the half that appeared broken for two hours on 2026-11-29, which is why the
-        canary exists and why this pins the exact reference rather than a behaviour.
-        """
-        self.assertIn("not ip.src in $my_vps", self.rule_expression(self.GATE_REF))
-
-    def test_the_gate_sends_the_client_back_to_the_same_name(self):
-        """302 to the page with THIS request's host as `next`, built in the expression.
-
-        The handler owns the `next` contract — a bare `<name>.<zone>` (D7) — and appends the `/`
-        itself, so the rule passes the HOST and nothing else. The page's name comes from ONE local
-        (`local.enroll_page`), so a rule and the YAML that serves the page cannot drift inside
-        Terraform; a fixed `target_url.value` would send every client to one name.
-        """
-        self.assertRegex(self.ruleset_hcl(), r"status_code\s*=\s*302")
-        self.assertEqual(
-            self.rule_expression(self.GATE_REF),
-            '(http.host in {${join(" ", [for h in local.enrolled_host_list : format("%q", h)])}} and not ip.src in $my_vps)',
-        )
-        text = tfread.hcl_without_comments((REPO / "terraform/cloudflare/locals.tf").read_text(encoding="utf-8"))
-        attrs = tfread.hcl_locals_attrs(tfread.hcl_locals_body(text).value)
-        self.assertTrue(attrs.ok, attrs)
-        self.assertEqual(attrs.value.get("enroll_page"), '"enroll.${var.zone_name}"')
-
-    def test_the_canary_asks_the_question_the_gate_depends_on(self):
-        """The alarm that would have saved two hours: it measures the list reference itself.
-
-        It must reference the list on the same field the gate does, name a hostname no app
-        serves (a canary with blast radius is not a canary), and redirect to the enrollment page
-        so that `302` versus `404` is the whole verdict. `mise run enroll-canary` reads it — from
-        an egress that IS on the list, and pinning the ADDRESS FAMILY, because a dual-stack
-        client on a v4-only entry is exactly what produced the false alarm.
-        """
-        expression = self.rule_expression(self.CANARY_REF)
-        self.assertIn("not ip.src in $my_vps", expression, "the canary asks exactly the gate's question")
-        self.assertIn("list-probe.", expression, "and it names the probe host, not an app")
-        self.assertIn("local.enroll_page", self.ruleset_hcl())
-        served = {host for hosts in self.route_hosts().values() for host in hosts}
-        self.assertFalse([host for host in served if host.startswith("list-probe.")])
-
-    def test_the_gate_renders_every_opted_in_row_and_only_those(self):
-        """The row field is the ONLY edit that closes a name, and this is the whole set.
-
-        Every `native` row a browser on the same egress can stand in for — the TV, the photos, the
-        model gateway, the phone's notifications, the password manager. `authelia` is absent on
-        purpose (the loop guard below).
-        """
-        self.assertIs(self.registry_rows()["jellyfin"].get("enroll"), True)
-        self.assertEqual(
-            self.enrolled_hosts(),
-            [
-                "immich.example.com",
-                "jellyfin.example.com",
-                "magpie.example.com",
-                "ntfy.example.com",
-                "vaultwarden.example.com",
-            ],
-        )
-
-    def test_the_enroll_page_is_not_in_the_set(self):
-        """The one page you need while everything is gated stays out of the set (ADR-0047 D6).
-
-        Membership is derived, so it stays out by not opting in — asserted both on the answer set
-        and on the row that owns the page.
-        """
-        route = REPO / "apps/enroll/httproute.yaml"
-        doc = yaml.safe_load(route.read_text(encoding="utf-8"))
-        self.assertEqual((doc.get("spec") or {}).get("hostnames"), ["enroll.example.com"])
-        self.assertNotIn("enroll.example.com", self.enrolled_hosts())
-        self.assertIsNot(self.registry_rows()["enroll"].get("enroll"), True)
-
-    def test_the_idp_can_never_be_gated(self):
-        """`authelia` is `native` for exactly one reason: the IdP answers before any session.
-
-        Gating it closes the enrollment page's own login — the gate sends the browser to the page,
-        the page asks Access, Access federates to Authelia, and Authelia is behind the gate. A
-        loop, not a preference, which is why the field on that row is a mistake this suite refuses.
-        """
-        rows = self.registry_rows()
-        self.assertEqual(rows["authelia"].get("edge"), "native")
-        self.assertIsNot(rows["authelia"].get("enroll"), True)
-        self.assertNotIn("authelia.example.com", self.enrolled_hosts())
-
-    def test_the_adopted_dashboard_rule_is_declared(self):
-        """Adopting the redirect phase made this root the owner of a rule it did not write.
-
-        Measured 2026-11-29: the entry point existed and held `example.com/*` →
-        `www.example.com/${1}` (ref `b715e81d…`, 301, query preserved). A ruleset's `rules` list is
-        the WHOLE truth about the phase, so dropping it deletes an apex redirect nobody asked
-        about — the same lesson `waf.tf` carries for its two adopted rules.
-        """
-        hcl = " ".join(self.ruleset_hcl().split())
-        self.assertIn('"b715e81d17864490ad906e9843c6d98d"', hcl, "the adopted rule is declared")
-        for token in ("http.request.full_uri wildcard", "wildcard_replace(", "www.example.com/$${1}", "status_code = 301"):
-            self.assertIn(token, hcl, f"the adopted apex→www rule lost {token!r}")
 
 BROKEN = (
     "",

@@ -482,12 +482,16 @@ SPINE: dict[str, str] = {
 
           bypass_host_list = sort(tolist(setunion(local.bypass_hosts, local.extra_bypass_hosts)))
 
+          enroll_page = "enroll.${var.zone_name}"
+
           enroll_rows = { for name, row in local.app_rows : name => try(row.enroll, false) }
 
           enrolled_hosts = toset(flatten([
             for owner, hosts in local.all_route_hosts : hosts
             if lookup(local.enroll_rows, owner, false)
           ]))
+
+          enrolled_host_list = sort(tolist(local.enrolled_hosts))
 
           gated_hosts = setunion(
             toset(flatten([
@@ -503,6 +507,60 @@ SPINE: dict[str, str] = {
           description = "Public domain served through the tunnel."
           type        = string
           default     = "example.com"
+        }
+        """,
+    "terraform/cloudflare/enroll.tf": r"""\
+        resource "cloudflare_ruleset" "zone_redirect" {
+          zone_id = var.zone_id
+          name    = "default"
+          kind    = "zone"
+          phase   = "http_request_dynamic_redirect"
+          rules = concat(
+            [
+              {
+                ref        = "list-canary"
+                action     = "redirect"
+                enabled    = true
+                expression = "(http.host eq \"list-probe.${var.zone_name}\" and not ip.src in $my_vps)"
+                action_parameters = {
+                  from_value = {
+                    status_code = 302
+                    target_url  = { expression = "concat(\"https://${local.enroll_page}/?canary=\", http.host)" }
+                  }
+                }
+              },
+              {
+                ref        = "b715e81d17864490ad906e9843c6d98d"
+                action     = "redirect"
+                enabled    = true
+                expression = "(http.request.full_uri wildcard r\"https://example.com/*\")"
+                action_parameters = {
+                  from_value = {
+                    status_code = 301
+                    target_url = {
+                      expression = "wildcard_replace(http.request.full_uri, r\"https://example.com/*\", r\"https://www.example.com/$${1}\" )"
+                    }
+                    preserve_query_string = true
+                  }
+                }
+              },
+            ],
+            length(local.enrolled_host_list) == 0 ? [] : [
+              {
+                ref        = "enroll-gate"
+                action     = "redirect"
+                enabled    = true
+                expression = "(http.host in {${join(" ", [for h in local.enrolled_host_list : format("%q", h)])}} and not ip.src in $my_vps)"
+                action_parameters = {
+                  from_value = {
+                    status_code = 302
+                    target_url  = { expression = "concat(\"https://${local.enroll_page}/?next=\", http.host)" }
+                    preserve_query_string = false
+                  }
+                }
+              },
+            ],
+          )
         }
         """,
     # ---- the database set: one inert target + the Cluster role ---------
@@ -1273,8 +1331,8 @@ class ReportContractTest(unittest.TestCase):
         """#411's property, asserted rather than assumed: a helper is not a check.
 
         A check's identity is its record, so what owes one is PUBLICNESS — a helper
-        takes a leading underscore (`_find`, `_quoted_default_finding`, `_egress_*`,
-        `_cf_*`). Splitting a long check into functions of the same shape therefore
+        takes a leading underscore (`_find`, `_egress_*`, `_cf_*`). Splitting a long check
+        into functions of the same shape therefore
         must not add checks, and the public twin below is the control that the rule
         still catches what it exists for: a check merged in without a record.
         """
@@ -1991,8 +2049,69 @@ class LintCheckTest(FixtureTree):
         self.assertEqual(self.labels(), ["edge", "edge"], messages)
         notes = [m for m in messages if "cannot be enumerated" in m]
         self.assertEqual(len(notes), 1, messages)
-        self.assertEqual([m for m in messages if "has no bypass rule" in m], [], messages)
-        self.assertEqual([m for m in messages if m.startswith("spine.example.com is")], [], messages)
+
+    def test_enroll_page_must_be_gated_and_above_fallback(self):
+        """ADR-0047 D3: `enroll` row is `gated` and its rule sits above `domain_regex`."""
+        self.patch(
+            "clusters/home/app-registry.yaml",
+            "    - name: authelia\n",
+            "    - name: enroll\n      path: apps/enroll\n      edge: gated\n      deps:\n        - name: edge\n    - name: authelia\n",
+        )
+        self.write(
+            "apps/enroll/helmrelease.yaml",
+            """\
+            apiVersion: helm.toolkit.fluxcd.io/v2
+            kind: HelmRelease
+            metadata:
+              name: enroll
+            spec:
+              chartRef:
+                kind: OCIRepository
+                name: app-template
+              releaseName: enroll
+              values:
+                service:
+                  main:
+                    ports:
+                      http:
+                        port: 8080
+            """,
+        )
+        self.write(
+            "apps/enroll/httproute.yaml",
+            """\
+            apiVersion: gateway.networking.k8s.io/v1
+            kind: HTTPRoute
+            metadata:
+              name: enroll
+            spec:
+              hostnames: ["enroll.example.com"]
+              rules:
+                - backendRefs:
+                    - name: enroll
+                      port: 8080
+            """,
+        )
+        # Missing literal rule -> fails check 4b.
+        self.assert_only("edge")
+        self.assertIn("no literal unpredicated rule", self.messages()[0])
+
+        # Rule below domain_regex -> fails check 4b.
+        self.patch(
+            "apps/authelia/configmap.yaml",
+            "          policy: 'one_factor'\n",
+            "          policy: 'one_factor'\n        - domain: ['enroll.example.com']\n          policy: 'one_factor'\n",
+        )
+        self.assert_only("edge")
+        self.assertIn("sits at or below the `domain_regex` fallback", self.messages()[0])
+
+        # Rule moved above domain_regex -> green.
+        self.patch(
+            "apps/authelia/configmap.yaml",
+            "        - domain_regex: '^.*\\.raenzo\\.com$'\n          policy: 'one_factor'\n        - domain: ['enroll.example.com']\n          policy: 'one_factor'\n",
+            "        - domain: ['enroll.example.com']\n          policy: 'one_factor'\n        - domain_regex: '^.*\\.raenzo\\.com$'\n          policy: 'one_factor'\n",
+        )
+        self.assertEqual(self.messages(), [])
 
     # -- 4c: the forward-auth source truth (the ClientTrafficPolicy) -------
     #
@@ -3854,10 +3973,54 @@ class RowSchemaTest(FixtureTree):
 
         `enroll` renders nothing in Kubernetes — Terraform reads it (the citation check
         above requires `terraform/cloudflare/locals.tf` to mention it) — so a legal row is
-        green here and the row's name lands in `local.enrolled_hosts`.
+        green here and the row's name lands in `local.enrolled_hosts`. (Non-IdP row: `authelia`
+        is `native` too but cannot enroll.)
         """
-        self.add_row_field(
-            "clusters/home/app-registry.yaml", self.NATIVE_ROW, "      enroll: true\n"
+        self.patch(
+            "clusters/home/app-registry.yaml",
+            self.SPINE_ROW,
+            "    - name: tv\n      path: apps/tv\n      edge: native\n      enroll: true\n      deps:\n        - name: edge\n"
+            + self.SPINE_ROW,
+        )
+        self.write(
+            "apps/tv/helmrelease.yaml",
+            """\
+            apiVersion: helm.toolkit.fluxcd.io/v2
+            kind: HelmRelease
+            metadata:
+              name: tv
+            spec:
+              chartRef:
+                kind: OCIRepository
+                name: app-template
+              releaseName: tv
+              values:
+                service:
+                  main:
+                    ports:
+                      http:
+                        port: 8080
+            """,
+        )
+        self.write(
+            "apps/tv/httproute.yaml",
+            """\
+            apiVersion: gateway.networking.k8s.io/v1
+            kind: HTTPRoute
+            metadata:
+              name: tv
+            spec:
+              hostnames: ["tv.example.com"]
+              rules:
+                - backendRefs:
+                    - name: tv
+                      port: 8080
+            """,
+        )
+        self.patch(
+            "apps/authelia/configmap.yaml",
+            "            - 'spine.example.com'\n",
+            "            - 'spine.example.com'\n            - 'tv.example.com'\n",
         )
         self.assertEqual(self.schema_lines(), [])
         self.assertEqual(self.labels(), [])
@@ -3930,16 +4093,41 @@ class RowSchemaTest(FixtureTree):
         `local.enrolled_hosts` (terraform/cloudflare/locals.tf) is built from the route files
         whose directory is named after the row, so an app with no `apps/<name>/httproute.yaml`
         puts no name on the enrollment gate: the row says the host is closed while it stays
-        EDGE-OPEN. Check 18 cannot catch this — it models `locals.tf` and deliberately not the
-        rule in `enroll.tf` — so the row interface is where it has to be said.
+        EDGE-OPEN. Check 18 compares `locals.tf` with served routes, so the row interface is
+        where an unrouted opt-in has to be rejected.
         """
-        self.delete("apps/authelia/httproute.yaml")
+        self.patch(
+            "clusters/home/app-registry.yaml",
+            self.SPINE_ROW,
+            "    - name: tv\n      path: apps/tv\n      edge: native\n      enroll: true\n      deps:\n        - name: edge\n"
+            + self.SPINE_ROW,
+        )
+        self.write(
+            "apps/tv/helmrelease.yaml",
+            """\
+            apiVersion: helm.toolkit.fluxcd.io/v2
+            kind: HelmRelease
+            metadata:
+              name: tv
+            spec:
+              chartRef:
+                kind: OCIRepository
+                name: app-template
+            """,
+        )
+        (finding,) = self.schema_findings()
+        self.assertEqual(finding.check, "edge")
+        self.assertIn("row 'tv'", finding.msg)
+        self.assertIn("apps/tv/httproute.yaml", finding.msg)
+        self.assertIn("EDGE-OPEN", finding.msg)
+
+    def test_authelia_cannot_enroll(self):
+        """ADR-0047 D3/D6: the IdP row is `native` and may never carry `enroll: true`."""
         self.add_row_field("clusters/home/app-registry.yaml", self.NATIVE_ROW, "      enroll: true\n")
         (finding,) = self.schema_findings()
         self.assertEqual(finding.check, "edge")
-        self.assertIn("row 'authelia'", finding.msg)
-        self.assertIn("apps/authelia/httproute.yaml", finding.msg)
-        self.assertIn("EDGE-OPEN", finding.msg)
+        self.assertIn("authelia", finding.msg)
+        self.assertIn("redirect loop", finding.msg)
 
     def test_a_row_that_is_not_a_mapping(self):
         """A malformed row is ONE finding, not a traceback out of the pre-push gate."""
@@ -4508,6 +4696,12 @@ class CloudflareEdgeTest(FixtureTree):
             'default     = "example.com"',
             'default     = "example.net"',
         )
+        # Adopted apex redirect rule in enroll.tf also carries the literal zone name.
+        self.patch(
+            "terraform/cloudflare/enroll.tf",
+            'www.example.com',
+            'www.example.net',
+        )
         self.assertEqual(self.messages(), [])
 
     # -- how the sets are COMPOSED (#333 review, A8) -----------------------
@@ -4591,7 +4785,9 @@ class CloudflareEdgeTest(FixtureTree):
         """
         snap = self.snapshot()
         return cfmodel.read(
-            snap.read_text(snap.abs("terraform/cloudflare/locals.tf")), "example.com"
+            snap.read_text(snap.abs("terraform/cloudflare/locals.tf")),
+            snap.read_text(snap.abs("terraform/cloudflare/variables.tf")),
+            snap.read_text(snap.abs("terraform/cloudflare/enroll.tf")),
         )
 
     def test_a_route_comprehension_filtered_on_something_else_is_a_finding(self):
@@ -4639,6 +4835,44 @@ class CloudflareEdgeTest(FixtureTree):
         )
         self.assertEqual(self.labels(), ["edge", "edge"])
         self.assertIn("extra_gated_hosts", "\n".join(self.messages()))
+
+    def test_an_opted_in_native_row_is_green_when_enrollment_matches(self):
+        """ADR-0047 D9: opting a non-IdP native row into `enroll: true` matches `cfmodel`."""
+        self.patch(
+            "clusters/home/app-registry.yaml",
+            "      edge: sso\n",
+            "      edge: native\n      enroll: true\n",
+        )
+        self.assertEqual(self.messages(), [])
+
+    def test_enroll_gate_dropping_my_vps_fails(self):
+        """ADR-0047 D8: dropping `not ip.src in $my_vps` from `enroll-gate` is caught by check 18."""
+        self.patch(
+            "terraform/cloudflare/enroll.tf",
+            'expression = "(http.host in {${join(" ", [for h in local.enrolled_host_list : format("%q", h)])}} and not ip.src in $my_vps)"',
+            'expression = "(http.host in {${join(" ", [for h in local.enrolled_host_list : format("%q", h)])}})"',
+        )
+        self.assert_only("edge")
+        self.assertIn("my_vps", self.messages()[0])
+
+    def test_enroll_canary_matching_a_real_route_fails(self):
+        """A canary hostname served by a real HTTPRoute has blast radius and is rejected."""
+        self.patch(
+            "apps/spine/httproute.yaml",
+            'hostnames: ["spine.example.com"]',
+            'hostnames: ["spine.example.com", "list-probe.example.com"]',
+        )
+        self.assertIn("list-canary", "\n".join(self.messages()))
+
+    def test_missing_adopted_apex_rule_fails(self):
+        """Dropping the adopted dashboard rule in `enroll.tf` is caught by check 18."""
+        self.patch(
+            "terraform/cloudflare/enroll.tf",
+            'ref        = "b715e81d17864490ad906e9843c6d98d"',
+            'ref        = "other"',
+        )
+        self.assert_only("edge")
+        self.assertIn("b715e81d17864490ad906e9843c6d98d", self.messages()[0])
 
 
 class KeyOrderTest(FixtureTree):

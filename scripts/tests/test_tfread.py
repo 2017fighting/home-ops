@@ -148,6 +148,9 @@ class AttrsTest(unittest.TestCase):
     def test_an_empty_body_is_an_empty_result_not_a_failure(self):
         self.assertEqual(tfread.hcl_attrs(""), tfread.Read(value={}))
 
+    def test_locals_attrs_accepts_a_single_line_without_trailing_newline(self):
+        self.assertEqual(tfread.hcl_locals_attrs(' expression = "a" '), tfread.Read(value={"expression": '"a"'}))
+
     def test_a_nested_object_is_refused_rather_than_guessed(self):
         """The flat reader's whole point: a nested row is shape drift, not a literal."""
         read = tfread.hcl_attrs('a = "x"\n  nested = { x = 1 }\n')

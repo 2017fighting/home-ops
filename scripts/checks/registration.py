@@ -266,6 +266,15 @@ def conjunction_problems(schema: "RowSchema", row: dict, served: Collection[str]
     if "enroll" not in schema.fields or row.get("enroll") is not True:
         return []
     problems: RowProblems = []
+    if row.get("name") == "authelia":
+        problems.append(
+            (
+                "edge",
+                "declares enroll: true on `authelia` — the IdP answers before any session, so "
+                "placing it on the Enroll Gate creates a redirect loop with the enrollment page "
+                "(ADR-0047 D3/D6)",
+            )
+        )
     klass = gateclass.row(row.get("edge"))
     if klass is not None and klass.egress is not gateclass.Egress.ENROLL:
         may = " / ".join(f"`{row_.name}`" for row_ in gateclass.ROWS if row_.egress is gateclass.Egress.ENROLL)

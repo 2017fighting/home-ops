@@ -37,6 +37,7 @@ The functions, in the order a caller meets them:
 
     hcl_without_comments   strip `#`, `//` and `/* */`, so a commented-out row reads as absent
     hcl_variable_body      the body of `variable "<name>" { ... }`
+    hcl_resource_body      the body of `resource "<type>" "<name>" { ... }`
     hcl_locals_body        the body of the single top-level `locals { ... }` block
     hcl_attrs              `attr = value` pairs of a flat object body, values kept RAW
     hcl_locals_attrs       the same, for values that may be multi-line expressions
@@ -92,24 +93,49 @@ class Read(Generic[T]):
         return self.reason is None
 
 
+def _skip_quoted_string(text: str, start: int) -> int:
+    """Index just past the closing `"` of the string beginning at `start`, skipping `${...}`/`%{...}`."""
+    i, n = start + 1, len(text)
+    while i < n:
+        c = text[i]
+        if c == "\\" and i + 1 < n:
+            i += 2
+            continue
+        if text.startswith(("${", "%{"), i):
+            depth = 0
+            while i < n:
+                if text[i] == "{":
+                    depth += 1
+                elif text[i] == "}":
+                    depth -= 1
+                    if depth == 0:
+                        i += 1
+                        break
+                i += 1
+            continue
+        if c == '"':
+            return i + 1
+        i += 1
+    return n
+
+
 def hcl_without_comments(text: str) -> str:
     """HCL text with line (`#`, `//`) and block (`/* */`) comments removed.
 
     A character walk, not a regex: a `#` or `//` inside a quoted value is DATA
     (a URL fragment, a MAC), and the brace matcher below runs on the result, so
     a comment containing a brace must not be allowed to unbalance it. Strings
-    are copied verbatim, with escapes skipped so `\\"` cannot end one early.
+    are copied verbatim, with escapes and `${...}` bodies skipped so `\\"` or
+    interpolated quotes cannot end one early.
     """
     out = []
     i, n = 0, len(text)
     while i < n:
         c = text[i]
         if c == '"':
-            j = i + 1
-            while j < n and text[j] != '"':
-                j += 2 if text[j] == "\\" else 1
-            out.append(text[i:] if j >= n else text[i : j + 1])
-            i = n if j >= n else j + 1
+            end = _skip_quoted_string(text, i)
+            out.append(text[i:end])
+            i = end
         elif c == "#" or text.startswith("//", i):
             j = text.find("\n", i)
             i = n if j < 0 else j  # the newline itself stays
@@ -133,10 +159,9 @@ def hcl_block_end(text: str, open_idx: int) -> Read[int]:
     while i < n:
         c = text[i]
         if c == '"':
-            i += 1
-            while i < n and text[i] != '"':
-                i += 2 if text[i] == "\\" else 1
-        elif c == "{":
+            i = _skip_quoted_string(text, i)
+            continue
+        if c == "{":
             depth += 1
         elif c == "}":
             depth -= 1
@@ -146,19 +171,36 @@ def hcl_block_end(text: str, open_idx: int) -> Read[int]:
     return Read(reason=Reason.UNBALANCED)
 
 
+def _named_block_body(text: str, header: re.Pattern[str], label: str) -> Read[str]:
+    m = header.search(text)
+    if not m:
+        return Read(reason=Reason.ABSENT, detail=label)
+    end = hcl_block_end(text, m.end() - 1)
+    if not end.ok:
+        return Read(reason=Reason.UNBALANCED, detail=label)
+    return Read(value=text[m.end() : end.value])
+
+
 def hcl_variable_body(text: str, name: str) -> Read[str]:
     """Body of `variable "<name>" { ... }` in comment-stripped HCL text.
 
     ABSENT when the variable is not there, UNBALANCED when its braces never
     close. The caller fails loud on both, with different words.
     """
-    m = re.search(rf'variable\s+"{re.escape(name)}"\s*\{{', text)
-    if not m:
-        return Read(reason=Reason.ABSENT, detail=f'variable "{name}"')
-    end = hcl_block_end(text, m.end() - 1)
-    if not end.ok:
-        return Read(reason=Reason.UNBALANCED, detail=f'variable "{name}"')
-    return Read(value=text[m.end() : end.value])
+    return _named_block_body(
+        text,
+        re.compile(rf'variable\s+"{re.escape(name)}"\s*\{{'),
+        f'variable "{name}"',
+    )
+
+
+def hcl_resource_body(text: str, resource_type: str, name: str) -> Read[str]:
+    """Body of `resource "<resource_type>" "<name>" { ... }` in comment-stripped HCL text."""
+    return _named_block_body(
+        text,
+        re.compile(rf'resource\s+"{re.escape(resource_type)}"\s+"{re.escape(name)}"\s*\{{'),
+        f'resource "{resource_type}" "{name}"',
+    )
 
 
 HCL_ATTR_RE = re.compile(r"([A-Za-z_]\w*)\s*=\s*")
@@ -243,10 +285,7 @@ def _value_end(text: str, start: int) -> Read[int]:
     while i < n:
         c = text[i]
         if c == '"':
-            i += 1
-            while i < n and text[i] != '"':
-                i += 2 if text[i] == "\\" else 1
-            i += 1
+            i = _skip_quoted_string(text, i)
             continue
         if c in "{[(":
             depth += 1
@@ -257,7 +296,7 @@ def _value_end(text: str, start: int) -> Read[int]:
         elif depth == 0 and c == "\n":
             return Read(value=i)
         i += 1
-    return Read(reason=Reason.UNBALANCED)
+    return Read(value=n) if depth == 0 else Read(reason=Reason.UNBALANCED)
 
 
 def hcl_locals_body(text: str) -> Read[str]:

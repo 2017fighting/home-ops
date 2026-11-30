@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
-"""The Cloudflare Model: Terraform's Gate Class derivation, as data.
+"""The Cloudflare Model: Terraform's Gate Class and Egress Enrollment derivations, as data.
 
-TEXT IN, A MODEL OUT — `read(locals_text, zone, *, labels=...)` takes the bytes of
-`terraform/cloudflare/locals.tf`, strips the comments, and answers what the file says
-Terraform will enforce on each of the three Cloudflare surfaces, plus self-formatted
-`Diagnostic` entries for everything it could not read. It opens no file, holds no
-`Snapshot` or `Finding`, and imports nothing beyond the standard library and `tfread`.
+TEXT IN, A MODEL OUT — `read(locals_text, variables_text, enroll_text, *, labels=...)` takes
+the bytes of `terraform/cloudflare/locals.tf`, `variables.tf`, and `enroll.tf`, strips the
+comments, and answers what the files say Terraform will enforce on each of the three Cloudflare
+surfaces, plus self-formatted `Diagnostic` entries for everything it could not read. It opens no
+file, holds no `Snapshot` or `Finding`, and imports nothing beyond the standard library and `tfread`.
 
 WHAT IT ANSWERS: PLACEMENT, NOT ATTRIBUTES. Callers (`checks.cloudflare_sets` and
 `scripts/tests/test_gateclass.py`) ask whether a hostname sits on the zone WAF's skip,
 behind an Access application, on the enrollment gate, or is unknowable:
 
-    model = cfmodel.read(text, "example.com")
+    model = cfmodel.read(locals_text, variables_text, enroll_text)
     model.placement(cfmodel.Surface.WAF_SKIP, "native", host="spine.example.com")
     # PRESENT | ABSENT | UNKNOWABLE
     model.placement(cfmodel.Surface.ENROLL, "native", host="spine.example.com", enroll=True)
@@ -75,6 +75,7 @@ class CfLabels:
     variables_file: str = "variables.tf"
     access_tf: str = "access.tf"
     waf_tf: str = "waf.tf"
+    enroll_tf: str = "enroll.tf"
 
 
 @dataclass(frozen=True)
@@ -177,6 +178,8 @@ class CfModel:
 
     diagnostics: tuple[Diagnostic, ...]  # in the order check 18 reports them
     surfaces: tuple[SurfaceModel, ...]  # one per Surface, in declaration order
+    zone: str | None = None
+    canary_host: str | None = None
 
     @property
     def ok(self) -> bool:
@@ -320,13 +323,20 @@ def _exception_attribute(which: Surface) -> str | None:
     return next((attr for attr, surface in EXCEPTION_SETS.items() if surface is which), None)
 
 
-def _empty(diagnostics: list[Diagnostic]) -> CfModel:
+def _empty(
+    diagnostics: list[Diagnostic],
+    *,
+    zone: str | None = None,
+    canary_host: str | None = None,
+) -> CfModel:
     """A model that knows nothing — what a text without a readable `locals` block answers."""
     return CfModel(
         diagnostics=tuple(diagnostics),
         surfaces=tuple(
             SurfaceModel(which, _exception_attribute(which), None, None, False) for which in Surface
         ),
+        zone=zone,
+        canary_host=canary_host,
     )
 
 
@@ -521,31 +531,419 @@ def _read_filter(name: str, expr: str) -> Filter | None:
     return None
 
 
+def _read_zone(variables_text: str, labels: CfLabels, out: list[Diagnostic]) -> str | None:
+    """Read `variable "zone_name"` default from `variables.tf` text, appending diagnostics on failure."""
+    at = labels.variables_file
+    read_val = tfread.quoted_default(tfread.hcl_without_comments(variables_text), "zone_name")
+    cannot = "check 18 cannot expand the hostnames the Cloudflare sets are built from"
+    if read_val.reason is tfread.Reason.ABSENT:
+        out.append(
+            Diagnostic(
+                "zone_name",
+                f'{at}: no `variable "zone_name"` block — check 18 cannot expand the '
+                f"${{var.zone_name}} every exception-set entry is written with",
+            )
+        )
+        return None
+    if read_val.reason is tfread.Reason.EMPTY:
+        out.append(
+            Diagnostic(
+                "zone_name",
+                f"{at}: zone_name's default is empty — every hostname this check compares "
+                f"would then be a bare `.` suffix",
+            )
+        )
+        return None
+    if not read_val.ok:
+        msg = (
+            f"{at}: zone_name's default is {read_val.detail}, not a quoted string — {cannot}"
+            if read_val.reason is tfread.Reason.UNRECOGNISED
+            else f'{at}: `variable "zone_name"` braces do not balance — {cannot}'
+        )
+        out.append(Diagnostic("zone_name", msg))
+        return None
+    return read_val.value
+
+
+_ENROLL_GATE_REF = "enroll-gate"
+_CANARY_REF = "list-canary"
+_APEX_REF = "b715e81d17864490ad906e9843c6d98d"
+_ENROLL_LIST_INTERP = '${join(" ", [for h in local.enrolled_host_list : format("%q", h)])}'
+_ENROLL_GATE_EXPR = (
+    f"(http.host in {{{_ENROLL_LIST_INTERP}}} and not ip.src in $my_vps)"
+)
+_CANARY_HOST_RE = re.compile(r'http\.host\s+eq\s+"([^"\\]*(?:\\.[^"\\]*)*)"')
+
+
+def _is_sorted_enrolled_list(expr: str) -> bool:
+    """True when `expr` parses as `sort(tolist(local.enrolled_hosts))`."""
+    parsed = tfread.hcl_parse(expr)
+    if not parsed.ok or parsed.value is None:
+        return False
+    node = parsed.value
+    return (
+        _is_call(node, "sort", 1)
+        and _is_call(node.args[0], "tolist", 1)
+        and _is_ref(node.args[0].args[0], "local.enrolled_hosts")
+    )
+
+
+def _nested_attrs(raw: str | None) -> dict[str, str] | None:
+    """Parse `{ ... }` expression text into raw attribute strings, or None."""
+    if not isinstance(raw, str):
+        return None
+    stripped = raw.strip()
+    if len(stripped) < 2 or not stripped.startswith("{") or not stripped.endswith("}"):
+        return None
+    attrs = tfread.hcl_locals_attrs(stripped[1:-1])
+    return attrs.value if attrs.ok else None
+
+
+def _rule_blocks(rules_expr: str) -> tuple[list[str] | None, str | None]:
+    """Extract top-level `{ ... }` rule object bodies from a `rules = ...` HCL expression."""
+    bodies: list[str] = []
+    i, n = 0, len(rules_expr)
+    while i < n:
+        c = rules_expr[i]
+        if c == '"':
+            i += 1
+            while i < n:
+                if rules_expr[i] == "\\" and i + 1 < n:
+                    i += 2
+                    continue
+                if rules_expr.startswith(("${", "%{"), i):
+                    depth = 0
+                    while i < n:
+                        if rules_expr[i] == "{":
+                            depth += 1
+                        elif rules_expr[i] == "}":
+                            depth -= 1
+                            if depth == 0:
+                                i += 1
+                                break
+                        i += 1
+                    continue
+                if rules_expr[i] == '"':
+                    i += 1
+                    break
+                i += 1
+            continue
+        if c == "{":
+            end = tfread.hcl_block_end(rules_expr, i)
+            if not end.ok or end.value is None:
+                return None, "unbalanced rule block in `rules`"
+            bodies.append(rules_expr[i + 1 : end.value])
+            i = end.value + 1
+            continue
+        i += 1
+    return bodies, None
+
+
+def _rule_target_expr(rule_attrs: dict[str, str]) -> tuple[str | None, str | None]:
+    """Return `(status_code, target_url_expression)` from a redirect rule's `action_parameters`."""
+    params = _nested_attrs(rule_attrs.get("action_parameters"))
+    if params is None:
+        return None, None
+    from_val = _nested_attrs(params.get("from_value"))
+    if from_val is None:
+        return None, None
+    status = from_val.get("status_code", "").strip() or None
+    target_url = _nested_attrs(from_val.get("target_url"))
+    if target_url is None:
+        return status, None
+    expr_raw = target_url.get("expression")
+    if not expr_raw:
+        return status, None
+    tpl = tfread.hcl_template(expr_raw)
+    return status, tpl.value if tpl.ok else None
+
+
+def _read_enroll(
+    enroll_text: str,
+    locals_attrs: dict[str, str] | None,
+    zone: str | None,
+    labels: CfLabels,
+    out: list[Diagnostic],
+) -> tuple[bool, str | None]:
+    """Validate `enroll.tf` and its `locals.tf` wiring; return `(enroll_knowable, canary_host)`."""
+    at_locals = labels.locals_file
+    at_enroll = labels.enroll_tf
+    knowable = True
+    canary_host: str | None = None
+
+    if locals_attrs is not None:
+        sorted_expr = locals_attrs.get("enrolled_host_list")
+        if sorted_expr is None:
+            out.append(
+                Diagnostic(
+                    "enrolled_host_list",
+                    f"{at_locals}: no `enrolled_host_list` — {at_enroll} renders the gate rule "
+                    f"from the sorted list rather than an unordered `toset`",
+                )
+            )
+            knowable = False
+        elif not _is_sorted_enrolled_list(sorted_expr):
+            out.append(
+                Diagnostic(
+                    "enrolled_host_list",
+                    f"{at_locals}: `enrolled_host_list` must be `sort(tolist(local.enrolled_hosts))` — "
+                    f"an unsorted or differently derived list rewrites the gate expression or moves "
+                    f"what {at_enroll} enforces",
+                )
+            )
+            knowable = False
+
+        page_raw = locals_attrs.get("enroll_page")
+        page_val = tfread.unquote(page_raw) if page_raw is not None else None
+        if page_val is None or (
+            zone is not None and _expand(page_val, zone) != f"enroll.{zone}"
+        ):
+            out.append(
+                Diagnostic(
+                    "enroll_page",
+                    f'{at_locals}: `enroll_page` must be `"enroll.${{var.zone_name}}"` — '
+                    f"{at_enroll} redirects un-enrolled requests and the canary there",
+                )
+            )
+
+    stripped = tfread.hcl_without_comments(enroll_text)
+    ruleset_read = tfread.hcl_resource_body(stripped, "cloudflare_ruleset", "zone_redirect")
+    if not ruleset_read.ok or ruleset_read.value is None:
+        why = (
+            "braces do not balance"
+            if ruleset_read.reason is tfread.Reason.UNBALANCED
+            else "block is missing"
+        )
+        out.append(
+            Diagnostic(
+                "enroll_ruleset",
+                f'{at_enroll}: `resource "cloudflare_ruleset" "zone_redirect"` {why} — '
+                f"cannot verify the Enroll Gate redirect rules (ADR-0047 D1)",
+            )
+        )
+        return False, None
+
+    ruleset_attrs_read = tfread.hcl_locals_attrs(ruleset_read.value)
+    if not ruleset_attrs_read.ok or ruleset_attrs_read.value is None:
+        out.append(
+            Diagnostic(
+                "enroll_ruleset",
+                f"{at_enroll}: `zone_redirect` body is not a shape this reader can attribute",
+            )
+        )
+        return False, None
+    ruleset_attrs = ruleset_attrs_read.value
+
+    if tfread.unquote(ruleset_attrs.get("phase", "")) != "http_request_dynamic_redirect":
+        out.append(
+            Diagnostic(
+                "enroll_ruleset",
+                f"{at_enroll}: `zone_redirect` phase must be `http_request_dynamic_redirect` (ADR-0047 D1)",
+            )
+        )
+        knowable = False
+
+    rules_expr = ruleset_attrs.get("rules")
+    if not rules_expr:
+        out.append(
+            Diagnostic(
+                "enroll_rules",
+                f"{at_enroll}: `zone_redirect` declares no `rules` — missing the Enroll Gate, "
+                f"canary, and adopted apex redirect",
+            )
+        )
+        return False, None
+
+    bodies, err = _rule_blocks(rules_expr)
+    if err is not None or bodies is None:
+        out.append(Diagnostic("enroll_rules", f"{at_enroll}: {err or 'cannot read `rules`'}"))
+        return False, None
+
+    rules_by_ref: dict[str, dict[str, str]] = {}
+    for body in bodies:
+        parsed_rule = tfread.hcl_locals_attrs(body)
+        if not parsed_rule.ok or parsed_rule.value is None:
+            out.append(
+                Diagnostic(
+                    "enroll_rules",
+                    f"{at_enroll}: a rule block in `rules` could not be read",
+                )
+            )
+            knowable = False
+            continue
+        ref = tfread.unquote(parsed_rule.value.get("ref", ""))
+        if ref:
+            rules_by_ref[ref] = parsed_rule.value
+
+    gate = rules_by_ref.get(_ENROLL_GATE_REF)
+    if gate is None:
+        out.append(
+            Diagnostic(
+                "enroll_gate",
+                f"{at_enroll}: missing rule `{_ENROLL_GATE_REF}` — the Enroll Gate redirect "
+                f"is absent (ADR-0047 D1)",
+            )
+        )
+        knowable = False
+    else:
+        expr_tpl = tfread.hcl_template(gate.get("expression", ""))
+        expr_val = expr_tpl.value if expr_tpl.ok else None
+        status, target_expr = _rule_target_expr(gate)
+        if not expr_val:
+            out.append(
+                Diagnostic(
+                    "enroll_gate",
+                    f"{at_enroll}: `{_ENROLL_GATE_REF}` has an unreadable `expression`",
+                )
+            )
+            knowable = False
+        else:
+            normalized = " ".join(expr_val.split())
+            if "not ip.src in $my_vps" not in normalized:
+                out.append(
+                    Diagnostic(
+                        "enroll_gate",
+                        f"{at_enroll}: `{_ENROLL_GATE_REF}` must keep `not ip.src in $my_vps` — "
+                        f"dropping the Exemption List escape hatch causes self-lockout (ADR-0047 D8)",
+                    )
+                )
+                knowable = False
+            elif normalized != _ENROLL_GATE_EXPR:
+                out.append(
+                    Diagnostic(
+                        "enroll_gate",
+                        f"{at_enroll}: `{_ENROLL_GATE_REF}` expression must render "
+                        f"`local.enrolled_host_list` via `{_ENROLL_GATE_EXPR}` — a literal host or "
+                        f"unsorted `local.enrolled_hosts` drifts from the rows",
+                    )
+                )
+                knowable = False
+        if tfread.unquote(gate.get("action", "")) != "redirect" or gate.get("enabled", "").strip() == "false":
+            out.append(
+                Diagnostic(
+                    "enroll_gate",
+                    f"{at_enroll}: `{_ENROLL_GATE_REF}` must be an enabled `redirect` rule",
+                )
+            )
+        if status != "302" or not target_expr or "local.enroll_page" not in target_expr or "http.host" not in target_expr:
+            out.append(
+                Diagnostic(
+                    "enroll_gate",
+                    f"{at_enroll}: `{_ENROLL_GATE_REF}` must 302-redirect to `${{local.enroll_page}}/?next=` + `http.host`",
+                )
+            )
+
+    canary = rules_by_ref.get(_CANARY_REF)
+    if canary is None:
+        out.append(
+            Diagnostic(
+                "enroll_canary",
+                f"{at_enroll}: missing rule `{_CANARY_REF}` — `mise run enroll-canary` probes "
+                f"whether each PoP resolves `$my_vps` against this rule (ADR-0047)",
+            )
+        )
+    else:
+        c_expr_tpl = tfread.hcl_template(canary.get("expression", ""))
+        c_expr = c_expr_tpl.value if c_expr_tpl.ok else None
+        _c_status, c_target = _rule_target_expr(canary)
+        if not c_expr or "not ip.src in $my_vps" not in c_expr:
+            out.append(
+                Diagnostic(
+                    "enroll_canary",
+                    f"{at_enroll}: `{_CANARY_REF}` must check `not ip.src in $my_vps`",
+                )
+            )
+        else:
+            host_match = _CANARY_HOST_RE.search(c_expr)
+            if not host_match:
+                out.append(
+                    Diagnostic(
+                        "enroll_canary",
+                        f"{at_enroll}: `{_CANARY_REF}` must match a single `http.host eq \"...\"` probe hostname",
+                    )
+                )
+            elif zone is not None:
+                canary_host = _expand(host_match.group(1), zone)
+        if not c_target or "local.enroll_page" not in c_target:
+            out.append(
+                Diagnostic(
+                    "enroll_canary",
+                    f"{at_enroll}: `{_CANARY_REF}` target_url must redirect to `local.enroll_page`",
+                )
+            )
+
+    apex = rules_by_ref.get(_APEX_REF)
+    if apex is None:
+        out.append(
+            Diagnostic(
+                "enroll_adopted",
+                f"{at_enroll}: missing adopted dashboard rule `{_APEX_REF}` — dropping it deletes "
+                f"the apex-to-www 301 redirect",
+            )
+        )
+    else:
+        a_expr_tpl = tfread.hcl_template(apex.get("expression", ""))
+        a_expr = a_expr_tpl.value if a_expr_tpl.ok else ""
+        a_status, a_target = _rule_target_expr(apex)
+        expected_www = f"www.{zone}/$${{1}}" if zone is not None else "www."
+        if (
+            a_status != "301"
+            or "http.request.full_uri wildcard" not in a_expr
+            or not a_target
+            or "wildcard_replace(" not in a_target
+            or expected_www not in a_target
+        ):
+            out.append(
+                Diagnostic(
+                    "enroll_adopted",
+                    f"{at_enroll}: adopted rule `{_APEX_REF}` must preserve the 301 apex-to-www wildcard redirect",
+                )
+            )
+
+    return knowable, canary_host
+
+
 def _surface_model(
     which: Surface,
     handwritten: dict[str, frozenset[str] | None],
     filters: dict[str, Filter],
     composed: dict[str, bool],
+    *,
+    enroll_knowable: bool = True,
 ) -> SurfaceModel:
     """One surface, composed from the sets the declaration says feed it."""
     keys = SURFACE_SETS[which]
     attribute = _exception_attribute(which)
+    knowable = all(composed.get(key) for key in keys)
+    if which is Surface.ENROLL:
+        knowable = knowable and enroll_knowable
     return SurfaceModel(
         surface=which,
         attribute=attribute,
         handwritten=handwritten.get(attribute) if attribute is not None else None,
         filter=filters.get(keys[0]),
-        knowable=all(composed.get(key) for key in keys),
+        knowable=knowable,
     )
 
 
-def read(locals_text: str, zone: str | None, *, labels: CfLabels = CfLabels()) -> CfModel:
-    """The derivation `locals_text` states, and self-formatted diagnostics for anything unreadable."""
+def read(
+    locals_text: str,
+    variables_text: str | None = None,
+    enroll_text: str | None = None,
+    *,
+    zone: str | None = None,
+    labels: CfLabels = CfLabels(),
+) -> CfModel:
+    """The derivations in `locals.tf`, `variables.tf`, and `enroll.tf`, with diagnostics."""
     at = labels.locals_file
+    diagnostics: list[Diagnostic] = []
+    if variables_text is not None:
+        zone = _read_zone(variables_text, labels, diagnostics)
+
     text = tfread.hcl_without_comments(locals_text)
     body = tfread.hcl_locals_body(text)
     if body.reason is tfread.Reason.ABSENT:
-        return _empty([
+        diagnostics.append(
             Diagnostic(
                 "",
                 f"{at}: no `locals {{ ... }}` block — the Gate Class derivation "
@@ -553,19 +951,21 @@ def read(locals_text: str, zone: str | None, *, labels: CfLabels = CfLabels()) -
                 f"more, so there is nothing to compare the rows against",
                 blocks_compare=True,
             )
-        ])
+        )
+        return _empty(diagnostics, zone=zone)
     if body.reason is tfread.Reason.UNBALANCED:
-        return _empty([
+        diagnostics.append(
             Diagnostic(
                 "",
                 f"{at}: the `locals` block's braces do not balance — refusing to "
                 f"compare against a half-read derivation",
                 blocks_compare=True,
             )
-        ])
+        )
+        return _empty(diagnostics, zone=zone)
     attrs_read = tfread.hcl_locals_attrs(body.value)
     if not attrs_read.ok:
-        return _empty([
+        diagnostics.append(
             Diagnostic(
                 "",
                 f"{at}: the `locals` body is not a shape this reader can "
@@ -573,9 +973,9 @@ def read(locals_text: str, zone: str | None, *, labels: CfLabels = CfLabels()) -
                 f"level up: it accepts multi-line expressions, not heredocs)",
                 blocks_compare=True,
             )
-        ])
+        )
+        return _empty(diagnostics, zone=zone)
     attrs = attrs_read.value
-    diagnostics: list[Diagnostic] = []
 
     for name, tokens in INPUTS.items():
         expr = attrs.get(name)
@@ -782,7 +1182,24 @@ def read(locals_text: str, zone: str | None, *, labels: CfLabels = CfLabels()) -
                     )
                 )
 
+    enroll_knowable, canary_host = (
+        _read_enroll(enroll_text, attrs, zone, labels, diagnostics)
+        if enroll_text is not None
+        else (True, None)
+    )
+
     return CfModel(
         diagnostics=tuple(diagnostics),
-        surfaces=tuple(_surface_model(which, handwritten, filters, composed) for which in Surface),
+        surfaces=tuple(
+            _surface_model(
+                which,
+                handwritten,
+                filters,
+                composed,
+                enroll_knowable=enroll_knowable,
+            )
+            for which in Surface
+        ),
+        zone=zone,
+        canary_host=canary_host,
     )

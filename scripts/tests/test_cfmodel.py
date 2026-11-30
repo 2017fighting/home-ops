@@ -111,8 +111,15 @@ locals {
 class ModelCase(unittest.TestCase):
     """One string (usually `GREEN` with one edit) and the model it reads to."""
 
-    def read(self, text: str = GREEN, zone: str | None = ZONE) -> cfmodel.CfModel:
-        return cfmodel.read(text, zone)
+    def read(
+        self,
+        text: str = GREEN,
+        zone: str | None = ZONE,
+        *,
+        variables_text: str | None = None,
+        enroll_text: str | None = None,
+    ) -> cfmodel.CfModel:
+        return cfmodel.read(text, variables_text, enroll_text, zone=zone)
 
     def surface(self, model: cfmodel.CfModel, which: cfmodel.Surface) -> cfmodel.SurfaceModel:
         return model.surface(which)
@@ -177,7 +184,7 @@ class InterfaceTest(unittest.TestCase):
 
     def test_the_green_text_is_what_the_model_expects(self):
         """The control: the reduced real derivation reads with nothing to report."""
-        model = cfmodel.read(GREEN, ZONE)
+        model = cfmodel.read(GREEN, zone=ZONE)
         self.assertEqual(model.diagnostics, ())
         self.assertTrue(model.ok)
         self.assertTrue(model.comparable)
@@ -186,7 +193,7 @@ class InterfaceTest(unittest.TestCase):
         self.assertTrue(model.surface(cfmodel.Surface.ENROLL).knowable)
 
     def test_same_text_answers_an_equal_model(self):
-        self.assertEqual(cfmodel.read(GREEN, ZONE), cfmodel.read(GREEN, ZONE))
+        self.assertEqual(cfmodel.read(GREEN, zone=ZONE), cfmodel.read(GREEN, zone=ZONE))
 
 
 class BlockTest(ModelCase):
@@ -636,12 +643,16 @@ class OrderTest(ModelCase):
 
 
 class RealTreeTest(unittest.TestCase):
-    """The control against the file that is actually there."""
+    """The control against the files that are actually there."""
 
     def test_the_real_derivation_reads_clean(self):
-        text = (REPO / "terraform/cloudflare/locals.tf").read_text(encoding="utf-8")
-        model = cfmodel.read(text, ZONE)
+        locals_text = (REPO / "terraform/cloudflare/locals.tf").read_text(encoding="utf-8")
+        vars_text = (REPO / "terraform/cloudflare/variables.tf").read_text(encoding="utf-8")
+        enroll_text = (REPO / "terraform/cloudflare/enroll.tf").read_text(encoding="utf-8")
+        model = cfmodel.read(locals_text, vars_text, enroll_text)
         self.assertTrue(model.ok, model.diagnostics)
+        self.assertEqual(model.zone, "example.com")
+        self.assertEqual(model.canary_host, "list-probe.example.com")
         self.assertTrue(model.surface(cfmodel.Surface.ACCESS_APPLICATION).knowable)
         self.assertTrue(model.surface(cfmodel.Surface.WAF_SKIP).knowable)
         self.assertTrue(model.surface(cfmodel.Surface.ENROLL).knowable)
@@ -652,6 +663,115 @@ class RealTreeTest(unittest.TestCase):
             model.placement(cfmodel.Surface.ACCESS_APPLICATION, "native", host="a"),
             cfmodel.Placement.ABSENT,
         )
+
+
+class VariablesAndEnrollTest(ModelCase):
+    """Reading `variables.tf` (`zone_name`) and `enroll.tf` (`zone_redirect`) inside `cfmodel`."""
+
+    VARIABLES_GREEN = 'variable "zone_name" {\n  type = string\n  default = "example.com"\n}\n'
+    LOCALS_WITH_ENROLL = GREEN.replace(
+        "  enrolled_hosts = toset(flatten([",
+        '  enroll_page = "enroll.${var.zone_name}"\n  enrolled_host_list = sort(tolist(local.enrolled_hosts))\n  enrolled_hosts = toset(flatten([',
+    )
+    ENROLL_GREEN = r"""\
+resource "cloudflare_ruleset" "zone_redirect" {
+  zone_id = var.zone_id
+  name    = "default"
+  kind    = "zone"
+  phase   = "http_request_dynamic_redirect"
+  rules = concat(
+    [
+      {
+        ref = "list-canary"
+        action = "redirect"
+        enabled = true
+        expression = "(http.host eq \"list-probe.${var.zone_name}\" and not ip.src in $my_vps)"
+        action_parameters = {
+          from_value = {
+            status_code = 302
+            target_url = { expression = "concat(\"https://${local.enroll_page}/?canary=\", http.host)" }
+          }
+        }
+      },
+      {
+        ref = "b715e81d17864490ad906e9843c6d98d"
+        action = "redirect"
+        enabled = true
+        expression = "(http.request.full_uri wildcard r\"https://example.com/*\")"
+        action_parameters = {
+          from_value = {
+            status_code = 301
+            target_url = {
+              expression = "wildcard_replace(http.request.full_uri, r\"https://example.com/*\", r\"https://www.example.com/$${1}\" )"
+            }
+            preserve_query_string = true
+          }
+        }
+      },
+    ],
+    length(local.enrolled_host_list) == 0 ? [] : [
+      {
+        ref = "enroll-gate"
+        action = "redirect"
+        enabled = true
+        expression = "(http.host in {${join(" ", [for h in local.enrolled_host_list : format("%q", h)])}} and not ip.src in $my_vps)"
+        action_parameters = {
+          from_value = {
+            status_code = 302
+            target_url = { expression = "concat(\"https://${local.enroll_page}/?next=\", http.host)" }
+            preserve_query_string = false
+          }
+        }
+      },
+    ],
+  )
+}
+"""
+
+    def test_variables_and_enroll_read_clean(self):
+        model = self.read(
+            self.LOCALS_WITH_ENROLL,
+            variables_text=self.VARIABLES_GREEN,
+            enroll_text=self.ENROLL_GREEN,
+        )
+        self.assertTrue(model.ok, model.diagnostics)
+        self.assertEqual(model.zone, "example.com")
+        self.assertEqual(model.canary_host, "list-probe.example.com")
+        self.assertTrue(model.surface(cfmodel.Surface.ENROLL).knowable)
+
+    def test_missing_zone_name_variable_leaves_zone_none(self):
+        model = self.read(self.LOCALS_WITH_ENROLL, variables_text='variable "other" { default = "x" }\n')
+        self.assertIsNone(model.zone)
+        self.assertIn("zone_name", self.subjects(model))
+
+    def test_empty_zone_name_variable_leaves_zone_none(self):
+        model = self.read(self.LOCALS_WITH_ENROLL, variables_text='variable "zone_name" { default = "" }\n')
+        self.assertIsNone(model.zone)
+        self.assertIn("zone_name", self.subjects(model))
+
+    def test_literal_host_in_enroll_gate_makes_enroll_surface_unknowable(self):
+        bad_enroll = self.ENROLL_GREEN.replace(
+            '${join(" ", [for h in local.enrolled_host_list : format("%q", h)])}',
+            '"jellyfin.example.com"',
+        )
+        model = self.read(self.LOCALS_WITH_ENROLL, variables_text=self.VARIABLES_GREEN, enroll_text=bad_enroll)
+        self.assertFalse(model.surface(cfmodel.Surface.ENROLL).knowable)
+        self.assertIn("enroll_gate", self.subjects(model))
+
+    def test_dropping_my_vps_escape_hatch_is_reported(self):
+        bad_enroll = self.ENROLL_GREEN.replace(" and not ip.src in $my_vps", "", 2)
+        model = self.read(self.LOCALS_WITH_ENROLL, variables_text=self.VARIABLES_GREEN, enroll_text=bad_enroll)
+        self.assertFalse(model.surface(cfmodel.Surface.ENROLL).knowable)
+        self.assertTrue(any("my_vps" in d.message for d in model.diagnostics))
+
+    def test_unsorted_enrolled_host_list_makes_enroll_surface_unknowable(self):
+        bad_locals = self.LOCALS_WITH_ENROLL.replace(
+            "sort(tolist(local.enrolled_hosts))",
+            "tolist(local.enrolled_hosts)",
+        )
+        model = self.read(bad_locals, variables_text=self.VARIABLES_GREEN, enroll_text=self.ENROLL_GREEN)
+        self.assertFalse(model.surface(cfmodel.Surface.ENROLL).knowable)
+        self.assertIn("enrolled_host_list", self.subjects(model))
 
 
 BROKEN = (
@@ -675,7 +795,7 @@ class TotalTest(unittest.TestCase):
     def test_every_broken_text_answers_a_model(self):
         for text in BROKEN:
             for zone in (ZONE, None):
-                model = cfmodel.read(text, zone)
+                model = cfmodel.read(text, zone=zone)
                 self.assertIsInstance(model, cfmodel.CfModel, (text, zone))
                 self.assertEqual(len(model.surfaces), len(cfmodel.Surface), (text, zone))
                 for diagnostic in model.diagnostics:
@@ -700,7 +820,7 @@ class TotalTest(unittest.TestCase):
             set(cfmodel.EXCEPTION_SETS.values()),
             {cfmodel.Surface.ACCESS_APPLICATION, cfmodel.Surface.WAF_SKIP},
         )
-        self.assertIsNone(cfmodel.read(GREEN, ZONE).surface(cfmodel.Surface.ENROLL).attribute)
+        self.assertIsNone(cfmodel.read(GREEN, zone=ZONE).surface(cfmodel.Surface.ENROLL).attribute)
 
 
 if __name__ == "__main__":

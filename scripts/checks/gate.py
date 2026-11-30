@@ -8,7 +8,6 @@ from lintrepo import Snapshot
 import autheliamodel
 import cfmodel
 import gateclass
-import tfread
 import yamlshape
 from ._common import (
     AUTHELIA,
@@ -259,6 +258,42 @@ def gate_bypass(snap: Snapshot) -> list[Finding]:
                 # gate, not a second opinion about its class. One cause, one finding.
                 continue
             out.append(_find("edge", _authelia_stray(host, owner, row)))
+
+    # ADR-0047 D3: when the enrollment page (`enroll`) is registered, it must be `gated`
+    # and its hostname must be decided by an unpredicated literal rule ABOVE any
+    # `domain_regex` fallback so non-operator users (`group:friends`) can reach it.
+    if "enroll" in app_rows:
+        if app_rows["enroll"].get("edge") != "gated":
+            out.append(
+                _find(
+                    "edge",
+                    "App Registry row `enroll` must declare `edge: gated` — the enrollment page "
+                    "relies on Edge Gate + Ext Auth for identity (ADR-0047 D3)",
+                )
+            )
+        fallback = next((r for r in model.rules if "domain_regex" in r.predicates), None)
+        for host in sorted(route_hosts(snap).get("enroll") or ()):
+            verdict = model.bypass(host)
+            if verdict.placement is not autheliamodel.Bypass.ABSENT:
+                continue
+            if verdict.rule is None:
+                out.append(
+                    _find(
+                        "edge",
+                        f"{AUTHELIA}: {host} (the enrollment page, ADR-0047 D3) has no literal "
+                        f"unpredicated rule deciding it — friends would hit the fallback or "
+                        f"default policy instead of reaching the page",
+                    )
+                )
+            elif fallback is not None and verdict.rule >= fallback.number:
+                out.append(
+                    _find(
+                        "edge",
+                        f"{AUTHELIA}: {host}'s rule (#{verdict.rule}) sits at or below the "
+                        f"`domain_regex` fallback (#{fallback.number}) — `access_control` is "
+                        f"first-match-wins, so the fallback shadows it (ADR-0047 D3)",
+                    )
+                )
     return out
 
 
@@ -890,140 +925,10 @@ def _client_ip_trust(ctp_file: str, ctp: dict) -> list[Finding]:
 
 
 
-def _quoted_default_finding(
-    text: str,
-    name: str,
-    *,
-    label: str,
-    where: str,
-    cannot: str,
-    empty: str,
-    absent: str = "",
-) -> tuple[str | None, list[Finding]]:
-    """The unquoted value of `variable "<name>"`'s `default`, or None with the findings.
-
-    THE PHRASING HALF: `tfread.quoted_default` answers which obstacle was met, and
-    this turns it into the sentence the check reports, under the check's label and
-    in the check's own words. It lives here rather than in `tfread` because a label,
-    a path and a cost are facts about the CHECK — the reader knows none of them.
-
-    Checks 17 (`cluster_name`, `egress_pool`) and 18 (`zone_name`) each used to carry
-    this verbatim — the same four cases, the same judgement on each, 35 lines apart. Two
-    copies of one reader drift (one nested the empty case inside the quoted case, the
-    other made it an `elif`), so the reading half is `tfread.quoted_default` and the four
-    sentences are stated once, here. `empty` describes what an empty value DOES to the
-    caller's judgement — the caller returns no value at all, so nothing downstream runs:
-
-        absent block       `absent` when given, else `cannot` — a check may name the
-                           thing the block carried rather than what it computed from
-                           it (check 18 names the `${var.zone_name}` every exception
-                           entry is written with)
-        unbalanced braces  `cannot` — a half-read block is no block
-        default not a      the same clause, with the value as written
-        quoted string
-        empty default      `empty` says what an empty value would do to the check's
-                           output (check 17: hostnames with a bare `-` glued on;
-                           check 18: every hostname a bare `.` suffix)
-
-    `label` and `where` are the finding's label and the file the message names, so
-    each check keeps reporting under its own label (`egress`, `edge`) and in its own
-    words. A caller that gets a value gets NO findings; one that gets None gets
-    exactly one, and declines to compute anything further — which both already did.
-    """
-    read = tfread.quoted_default(text, name)
-    if read.reason is tfread.Reason.ABSENT:
-        return None, [_find(label, f"{where}: no `variable \"{name}\"` block — {absent or cannot}")]
-    if read.reason is tfread.Reason.EMPTY:
-        return None, [_find(label, f"{where}: {name}'s default is empty — {empty}")]
-    if not read.ok:
-        # UNBALANCED, or a default that is not a quoted string (the fragment says
-        # which) — one clause, as both have always been reported.
-        return None, [
-            _find(label, f"{where}: {name}'s default is {read.detail}, not a quoted string — {cannot}")
-            if read.reason is tfread.Reason.UNRECOGNISED
-            else _find(label, f"{where}: `variable \"{name}\"` braces do not balance — {cannot}")
-        ]
-    return read.value, []
-
-
-
-# ---------- 18. Gate Classes, the Cloudflare side (#333): sets <-> rows/routes
-# ADR-0020 (as amended 2026-10-30). The Gate Class decides TWO Cloudflare
-# surfaces, and both are DERIVED from this repo's rows and routes:
-#   gated_hosts       the Access applications            (access.tf)   gated | sso
-#   bypass_host_list  the zone WAF's challenge skip      (waf.tf)      native | machine
-# Two derivations, opposite polarity on purpose: `sso` still authenticates at
-# the edge, `native`/`machine` cannot answer a browser gate at all.
-#
-# The Authelia half of the same field is compared to the rows on every run
-# (check 4b). This one was not — and the probed failure (#333) is exactly that
-# silence: the pivot's `flux-webhook` row carries `edge: machine`, which is what
-# keeps GitHub's webhook POST out of the zone's geo challenge. Change it to
-# `edge: machin` and the gate stayed GREEN. The row then classifies nothing,
-# Terraform's native/machine filter stops matching it, `gated_hosts` is the
-# COMPLEMENT of that filter so the name MOVES into the Access applications, and
-# the next `terraform apply` both hides the receiver behind a browser login and
-# puts the geo challenge back in front of a client that cannot answer either.
-# It reads as an outage, not as a config error.
-#
-# WHAT THIS CHECK NO LONGER SAYS, and why. #333 was written before #331's row
-# schema landed, so it validated the pivot's `edge:` itself — a second finding for a
-# typo check 1b already reports, in both ResourceSets, from one `value_problems`
-# entry. That duplication is gone: the vocabulary judgement (and the Cloudflare
-# consequence sentence that belongs with it) is check 1b's, stated once where the
-# type of the field is stated. What is left here is what only this check can do —
-# comparing the two sets Terraform DERIVES with the rows and routes — and a row
-# whose class is out of the four is simply one this derivation declines to place.
-#
-# THE DECISION: this check READS the Terraform root; it does not execute it.
-# `terraform plan`/`validate` would be the real answer and cannot be this one —
-# the root needs `CLOUDFLARE_API_TOKEN` (terraform/cloudflare/secrets.sops.yaml,
-# decrypted only by `mise run tf-cloudflare-apply`), a state lock in R2 and a
-# network. This assertion has to fail in a pre-push hook on a laptop, offline,
-# in the same ~minute as every other check, so it parses the two files that
-# carry the derivation (`locals.tf`, `variables.tf`) and models what they
-# compute. What that costs is stated where it is paid, and since #404 it is paid
-# in two modules: `scripts/cfmodel.py` reads the `locals` block and answers what
-# the file says Terraform enforces on each Cloudflare surface (placement, or the
-# reason it cannot place a name), and `scripts/tfread.py` is still the one HCL
-# tokeniser under it — the same reader check 17 uses, extended upward because a
-# `locals` block is not a flat map of scalars (`locals_body`/`locals_attrs`/
-# `value_end` are the same scan, one level deeper). The reconstruction ASSERTS the
-# inputs the HCL reads (`cfmodel.INPUTS`) instead of trusting them: a root that
-# stops reading the rows, or the routes, is a finding rather than a comparison
-# against a derivation that no longer exists.
-#
-# WHAT IS COMPARED, and what each direction means:
-#   * per hostname, what Terraform would enforce (`gated`? `skip`?) against what
-#     the rows say should be enforced. Both directions of both surfaces:
-#       gated forward   an Access application in front of a name no row
-#                       classifies gated/sso — a browser gate on a name that
-#                       never asked for one;
-#       gated reverse   a `gated`/`sso` name left EDGE-OPEN, which is the
-#                       polarity ADR-0020 inverted, back;
-#       skip forward    a WAF exemption no native/machine row accounts for —
-#                       the retired hand-kept allowlist's disease;
-#       skip reverse    the challenge left on a native/machine name, which IS
-#                       the 2026-10-30 outage (measured: every GitHub delivery
-#                       `403` with `Cf-Mitigated: challenge`).
-#   * the two hand-written exception sets are INPUTS, not drift (CONTEXT.md
-#     "Gate Class"): `router-ssh` is a non-HTTP tunnel origin, `geodata` an R2
-#     custom domain, and no derivation can reach either. So a name added there
-#     with no route is legitimate and this check says nothing about it. What is
-#     NOT legitimate: a name that contradicts a row the repo already classifies
-#     (`spine` is `sso`, so exempting it from the WAF is a second opinion), a
-#     name outside the zone (a typo that exempts nothing), a wildcard (that is
-#     the retired wildcard gate), and a hostname typed straight into a DERIVED
-#     set — `gated_hosts`/`bypass_host_list` are composed of references, so a
-#     literal there is the per-name allowlist coming back.
-#
-# LABEL `edge`, not a new one: the Gate Class is what all of this is about, and
-# `[edge]` is already the label a reader branches on for it (check 4b, the
-# SecurityPolicy's own `[gate]`, the Edge ParentRef). The hostname is what the message leads
-# with, because a set comparison is about names.
 TF_CLOUDFLARE = "terraform/cloudflare"
 TF_CLOUDFLARE_LOCALS = f"{TF_CLOUDFLARE}/locals.tf"
 TF_CLOUDFLARE_VARIABLES = f"{TF_CLOUDFLARE}/variables.tf"
+TF_CLOUDFLARE_ENROLL = f"{TF_CLOUDFLARE}/enroll.tf"
 
 # The two hand-written exception sets, each paired with the ONE Cloudflare surface it
 # feeds (locals.tf). Legitimate because a non-HTTP tunnel origin and an R2 custom domain
@@ -1054,35 +959,22 @@ def requested_by(row: gateclass.GateClass) -> cfmodel.Surface:
 def cloudflare_sets(snap: Snapshot) -> list[Finding]:
     out: list[Finding] = []
 
-    # -- the zone, read from its declared default (check 17's reader) --------
-    var_text = tfread.hcl_without_comments(snap.read_text(snap.abs(TF_CLOUDFLARE_VARIABLES)))
-    zone, problems = _quoted_default_finding(
-        var_text,
-        "zone_name",
-        label="edge",
-        where=TF_CLOUDFLARE_VARIABLES,
-        cannot="check 18 cannot expand the hostnames the Cloudflare sets are built from",
-        empty="every hostname this check compares would then be a bare `.` suffix",
-        absent="check 18 cannot expand the ${var.zone_name} every exception-set entry "
-        "is written with",
-    )
-    out.extend(problems)
-
     # -- the derivation, read by `scripts/cfmodel.py` -----------------------
-    # What is left here is an adapter and a wording table: hand the model the file's text
-    # and the zone, turn each Problem into its sentence, compare when there is something
-    # to compare against. The model names no file and writes no finding — that is the
-    # seam (#404), and it is why a parser case can be a string instead of a fixture tree.
+    # What is left here is an adapter and comparison: hand the model `locals.tf`,
+    # `variables.tf`, and `enroll.tf`, emit its diagnostics, and compare all three
+    # Cloudflare surfaces against the rows and routes when readable.
     model = cfmodel.read(
         snap.read_text(snap.abs(TF_CLOUDFLARE_LOCALS)),
-        zone,
+        snap.read_text(snap.abs(TF_CLOUDFLARE_VARIABLES)),
+        snap.read_text(snap.abs(TF_CLOUDFLARE_ENROLL)),
         labels=cfmodel.CfLabels(
             locals_file=TF_CLOUDFLARE_LOCALS,
             variables_file=TF_CLOUDFLARE_VARIABLES,
+            enroll_tf=TF_CLOUDFLARE_ENROLL,
         ),
     )
     out.extend(_find("edge", d.message) for d in model.diagnostics)
-    if not model.comparable or zone is None:
+    if not model.comparable or model.zone is None:
         return out
     out.extend(_cf_compare(snap, model))
     return out
@@ -1099,14 +991,25 @@ def _cf_compare(snap: Snapshot, model: cfmodel.CfModel) -> list[Finding]:
     out: list[Finding] = []
     access = cfmodel.Surface.ACCESS_APPLICATION
     waf = cfmodel.Surface.WAF_SKIP
+    enroll_surf = cfmodel.Surface.ENROLL
 
     # -- the rows, keyed for the comparison ---------------------------------
     # One derivation for "every row" (`all_rows`), with the pivot's rows kept beside it
     # because the absence rule below is asked of a PIVOT row alone.
     registered = all_rows(snap)
+    app_names = set(rows(snap))
     pivot = {r["name"]: r for r in pivot_rows(snap)}
     hosts_by_owner = route_hosts(snap)
     owner_of = {host: owner for owner, hosts in hosts_by_owner.items() for host in hosts}
+
+    if model.canary_host and model.canary_host in owner_of:
+        out.append(
+            _find(
+                "edge",
+                f"{TF_CLOUDFLARE_ENROLL}: `list-canary` matches {model.canary_host}, which "
+                f"{owner_of[model.canary_host]} serves — a canary with blast radius is not a canary",
+            )
+        )
 
     def class_of(host: str) -> gateclass.GateClass | None:
         """The Gate Class TABLE row of the row that owns this host's route, when there is one.
@@ -1161,13 +1064,6 @@ def _cf_compare(snap: Snapshot, model: cfmodel.CfModel) -> list[Finding]:
         model.surface(which).surface: set(model.surface(which).handwritten or ())
         for which in (access, waf)
     }
-    # The ENROLLMENT surface (ADR-0047) is deliberately absent from this comparison, for two
-    # reasons. The one combination worth rejecting — `enroll: true` off `native` — is a
-    # per-ROW judgement that check 1b's row-field rule already makes
-    # (`conjunction_problems`). And what the set enables is a RULE, in a file this check
-    # does not read: since #425 `terraform/cloudflare/enroll.tf` renders one Single Redirect
-    # out of `local.enrolled_host_list`, and its host set is compared with the rows in
-    # `scripts/tests/test_gateclass.py` (read as text) rather than here.
     for owner, hosts in hosts_by_owner.items():
         row = registered.get(owner)
         if row is None:
@@ -1197,7 +1093,7 @@ def _cf_compare(snap: Snapshot, model: cfmodel.CfModel) -> list[Finding]:
                 )
             )
 
-    # -- both surfaces, host by host ---------------------------------------
+    # -- all three surfaces, host by host ----------------------------------
     # Every hostname a route serves, and every hostname the file writes by hand: the two
     # sides cannot disagree about a name neither of them names.
     candidates: set[str] = set(owner_of)
@@ -1207,8 +1103,12 @@ def _cf_compare(snap: Snapshot, model: cfmodel.CfModel) -> list[Finding]:
         klass = class_of(host)
         if klass is None:
             continue
+        owner = owner_of.get(host)
+        row = registered.get(owner) if owner else None
+        want_enroll = bool(row and row.get("enroll") is True and owner in app_names)
         gated = model.placement(access, klass.name, host=host)
         skipped = model.placement(waf, klass.name, host=host)
+        enrolled = model.placement(enroll_surf, klass.name, host=host, enroll=want_enroll)
         want_gated, want_skip = host in want[access], host in want[waf]
         disagreement: list[str] = []
         if gated is cfmodel.Placement.PRESENT and not want_gated:
@@ -1232,16 +1132,29 @@ def _cf_compare(snap: Snapshot, model: cfmodel.CfModel) -> list[Finding]:
                 "client with no browser cannot solve the geo challenge, so that is a 403 "
                 "and not a gate (the 2026-10-30 flux-webhook outage)"
             )
+        if enrolled is cfmodel.Placement.PRESENT and not want_enroll:
+            disagreement.append(
+                "Terraform would put it on the Enroll Gate, but its row does not opt in "
+                "with `enroll: true` (ADR-0047 D1)"
+            )
+        if want_enroll and enrolled is cfmodel.Placement.ABSENT:
+            disagreement.append(
+                "Terraform would leave it off the Enroll Gate although its row declares "
+                "`enroll: true` (ADR-0047 D1)"
+            )
+        if owner in ("authelia", "enroll") and enrolled is cfmodel.Placement.PRESENT:
+            disagreement.append(
+                f"{owner} must never sit on the Enroll Gate — gating it creates a redirect "
+                f"loop with the enrollment flow (ADR-0047 D6)"
+            )
         if not disagreement:
             continue
-        owner = owner_of.get(host)
-        row = registered.get(owner) if owner else None
         who = f" (row {owner}: edge: {row.get('edge')})" if owner and row else ""
         out.append(
             _find(
                 "edge",
                 f"{host}{who}: " + "; ".join(disagreement) + f" — the rows and "
-                f"{TF_CLOUDFLARE_LOCALS} must agree on both surfaces (#333)",
+                f"{TF_CLOUDFLARE_LOCALS} must agree across all surfaces (#333, ADR-0047)",
             )
         )
     return out
