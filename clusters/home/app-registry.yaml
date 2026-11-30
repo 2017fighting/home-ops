@@ -272,6 +272,18 @@ spec:
         - name: smtp-relay # Mail Relay (CONTEXT.md)
         - name: edge
         - name: authelia
+    # The Paseo RELAY, not a Paseo daemon (ADR-0048): it carries daemon<->client
+    # WebSocket sessions between machines that cannot reach each other and serves
+    # no UI. `machine` because neither end is a browser: daemons and Paseo clients
+    # hold `role=server`/`role=client` sockets and authenticate each other through
+    # the Noise handshake plus each daemon's own PASEO_PASSWORD. No PVC, no secret,
+    # one replica (sessions live in memory). `latest` on purpose — upstream ships no
+    # semver tags (see the HelmRelease header and docs/paseo-relay.md).
+    - name: paseo-relay
+      path: apps/paseo-relay
+      edge: machine
+      deps:
+        - name: edge
     - name: qbittorrent-private
       path: apps/qbittorrent-private
       edge: gated

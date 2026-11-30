@@ -205,7 +205,7 @@ def registry_rows(root: str) -> set[str]:
 
     Raises AuditError rather than skipping: unlike a manifest, an unreadable registry means the
     tree is not the tree this audit knows — 27 of this repo's 42 namespaces are declared by a row
-    here and by nothing on disk — so a silent skip would report all 27 apps as orphans. That is a
+    here and by nothing on disk — so a silent skip would report all 28 apps as orphans. That is a
     broken run, not a finding, which is the contract the bash version had and this one keeps.
     """
     documents = load_yaml_docs(os.path.join(root, REGISTRY), program_hint=PROGRAM)

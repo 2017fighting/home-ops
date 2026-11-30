@@ -1,0 +1,29 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/operator.victoriametrics.com/vmservicescrape_v1beta1.json
+# Scrapes the relay's Prometheus telemetry from INSIDE the cluster. `/metrics` lives
+# on the same port as `/ws`, so the route exposes it publicly too (the relay has one
+# listener and no per-path auth): the numbers are counters and gauges about
+# connections and memory, never session content, and this CR is what makes them
+# actually lookable at — ADR-0048 records the exposure as accepted.
+#
+# Useful families when a session misbehaves: `paseo_relay_active_websockets`,
+# `paseo_relay_system_memory_available_bytes` (the OOM guard's input),
+# `paseo_relay_connection_rejections` and `paseo_relay_oom_*`.
+#
+# Selector targets app-template's per-service label; vmagent runs
+# selectAllByDefault, so this CR is auto-discovered with no inline scrape config
+# in monitoring/.
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMServiceScrape
+metadata:
+  name: paseo-relay
+  namespace: paseo-relay
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/service: paseo-relay
+  endpoints:
+    - port: http
+      path: /metrics
+      interval: 30s
+      scrapeTimeout: 10s

@@ -1,0 +1,111 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/bjw-s-labs/helm-charts/main/charts/other/app-template/schemas/helmrelease-helm-v2.schema.json
+# paseo-relay — the cluster's own Paseo *relay*, which is NOT a Paseo daemon and
+# serves no UI (ADR-0048). The relay carries daemon<->client WebSocket sessions
+# between machines that cannot reach each other; the web UI is static files inside
+# a daemon, so "self-hosting the web UI" would mean running a second daemon here
+# that executes no agents — the shape this app deliberately is not.
+#
+# WHO TALKS TO WHOM. Every Paseo daemon (each on its own machine, wherever it is)
+# dials out to wss://relay.example.com and holds a `role=server` socket; each Paseo
+# client (Desktop, Mobile, CLI) dials the same relay as `role=client` with the
+# serverId from its pairing offer. The relay forwards frames and reads none of
+# them: the session is Noise-NK end-to-end encrypted against the daemon's static
+# key (packages/relay/src/secure-channel.ts upstream), and the daemon's own
+# PASEO_PASSWORD is the application-layer credential. The relay authenticates
+# nobody — see the route file for why that is the `machine` Gate Class.
+#
+# ONE PORT, FOUR PATHS: `/ws` is the only session surface; `/health` (liveness),
+# `/ready` (readiness) and `/metrics` (Prometheus) share port 4000. `/ready` answers
+# 503 while the node is draining, below the cluster floor, or out of capacity —
+# which is why readiness, not liveness, is the probe that gates traffic.
+#
+# STATELESS, SINGLE NODE. No PVC: sessions, route ownership and the capacity ledger
+# live in memory, so a pod restart drops every live session once and both ends
+# reconnect (client-side backoff; ADR-0048 accepts it). `spec.replicas` stays at 1 —
+# the BEAM cluster/reroute/healing machinery needs a headless Service and a DNS
+# discovery source, and a personal relay has single-digit sessions, not thousands.
+#
+# `latest` ON PURPOSE (the lancache precedent): upstream publishes only
+# `sha-<commit>`, `latest` and `staging-<date>` — there is no semver to pin
+# (mix.exs is 0.1.0; the README calls the project active development). Renovate
+# has no version to track, so an upgrade is a deliberate pod restart, and
+# `pullPolicy: Always` is the only policy under which "latest" is true — with
+# IfNotPresent the node's cached copy silently wins. The runbook in
+# docs/paseo-relay.md is the upgrade procedure.
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: paseo-relay
+  namespace: paseo-relay
+spec:
+  releaseName: paseo-relay # single service -> Service name `paseo-relay` (HTTPRoute backendRef)
+  interval: 30m
+  targetNamespace: paseo-relay
+  chartRef: # the ONE fleet-wide source; version pinned in infrastructure/sources/app-template.yaml
+    kind: OCIRepository
+    name: app-template
+    namespace: flux-system
+  values:
+    controllers:
+      main:
+        containers:
+          app:
+            image:
+              repository: ghcr.io/getpaseo/paseo-relay
+              tag: "latest"
+              pullPolicy: Always
+            env:
+              TZ: Asia/Shanghai
+              # The node-wide ceiling for COMPLETE WebSocket messages admitted to
+              # delivery, weighted (default 512 MiB = the production relay's number).
+              # 128 MiB is the smallest value that still admits one maximum message —
+              # 32 MiB payload × the conservative 4× `PASEO_RELAY_INGRESS_WEIGHT`
+              # (the relay refuses a budget that cannot admit one) — and every MiB
+              # above it is memory this pod may hold on an 11 GiB node. Raise it only
+              # with the memory limit.
+              PASEO_RELAY_INGRESS_BUDGET_BYTES: "134217728"
+            probes:
+              liveness:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /health
+                    port: &port 4000
+                  periodSeconds: 30
+                  failureThreshold: 5
+              readiness:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /ready
+                    port: *port
+                  periodSeconds: 10
+              startup:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /health
+                    port: *port
+                  failureThreshold: 60
+                  periodSeconds: 10
+            resources:
+              requests:
+                cpu: 50m
+                memory: 128Mi
+              limits:
+                # The BEAM binary is small; the peak is retained in-flight messages
+                # (bounded by the ingress budget above) plus one WebSocket heap fuse
+                # per session. The relay's own OOM guard reads the cgroup v2 limit
+                # and sheds sockets at 10% available rather than being killed.
+                memory: 512Mi
+    service:
+      main:
+        controller: main
+        ports:
+          http:
+            port: 4000
+            protocol: TCP

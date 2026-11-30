@@ -1266,7 +1266,7 @@ class NsAuditDerivation(_GitCheckoutCase):
         self.assertEqual(self.ns.declared_namespaces(str(self.root)), {"fine"})
 
     def test_an_unreadable_registry_is_a_broken_run_not_a_skip(self):
-        """The one input whose absence is exit 2: without it, 27 apps become "orphans".
+        """The one input whose absence is exit 2: without it, 28 apps become "orphans".
 
         Unlike a manifest — where skipping cannot hide anything, because lint fails the push —
         skipping the registry silently converts a missing file into a report of every registered

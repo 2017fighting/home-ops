@@ -129,6 +129,12 @@ data:
             # controller, which is the only gate this name has (no Cloudflare Access
             # application either — Gate Class `machine`).
             - 'punch.example.com'
+            # `machine` — the Paseo relay (ADR-0048): daemons hold `role=server`
+            # sockets and Paseo clients `role=client` ones; neither can follow a
+            # browser redirect, and the relay authenticates nobody itself (the
+            # session is Noise-E2EE against the daemon's pinned static key, and
+            # each daemon's PASEO_PASSWORD is the application credential).
+            - 'relay.example.com'
             # `native` — magpie (ADR-0040, standing where bifrost did): its callers
             # present gateway keys, not browser sessions, so an ext-auth prompt
             # would lock out every agent while MAGPIE_WEB_KEY is the page's own gate.
