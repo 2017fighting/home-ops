@@ -129,8 +129,13 @@ resource "proxmox_virtual_environment_vm" "node" {
   }
 
   boot_order = ["scsi0", "ide3"]
-  on_boot    = true # auto-start with PVE
-  started    = true
+  # NOT auto-started by PVE. The three nodes depend on the TrueNAS VM (the NFS
+  # backend for the media PVCs), so TrueNAS starts them itself once it is up —
+  # a PVE-side `onboot` would race it. Must stay explicit: the provider's
+  # default is `true`, and PVE reads an unset `onboot` back as `false`, so
+  # omitting the line would drift back to on.
+  on_boot = false
+  started = true
 
   depends_on = [proxmox_download_file.talos_iso]
 }
