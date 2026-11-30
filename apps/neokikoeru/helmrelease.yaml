@@ -51,11 +51,17 @@ spec:
           reloader.stakater.com/auto: "true"
         # Runs the process as the PVC's owner even though PUID=0 (see header): the
         # entrypoint's own su-exec is bypassed, so the pod must supply the identity.
+        #
+        # NO fsGroup, on purpose. fsGroup is the kubelet's own recursive chown of every
+        # volume, and it walks the same ~28k NFS files the entrypoint's chown does — the
+        # first cut of this fix shipped it and the pod sat in Init:0/1 for an hour on
+        # `VolumePermissionChangeInProgress ... processed 1444 files` (~6 files/s),
+        # having traded one walk for another. The files are already 1000:1000, so there
+        # is nothing for it to fix; runAsUser/runAsGroup alone is the identity.
         pod:
           securityContext:
             runAsUser: 1000
             runAsGroup: 1000
-            fsGroup: 1000
             runAsNonRoot: true
             seccompProfile:
               type: RuntimeDefault
