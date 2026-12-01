@@ -930,18 +930,6 @@ TF_CLOUDFLARE_LOCALS = f"{TF_CLOUDFLARE}/locals.tf"
 TF_CLOUDFLARE_VARIABLES = f"{TF_CLOUDFLARE}/variables.tf"
 TF_CLOUDFLARE_ENROLL = f"{TF_CLOUDFLARE}/enroll.tf"
 
-# The two hand-written exception sets, each paired with the ONE Cloudflare surface it
-# feeds (locals.tf). Legitimate because a non-HTTP tunnel origin and an R2 custom domain
-# have no HTTPRoute, hence no App Registry row, hence no derivation that could reach them.
-# The PHRASE stays here rather than in the model because it names a file (`access.tf`,
-# `waf.tf`) and the model may not.
-EXCEPTION_SURFACE = {
-    "extra_gated_hosts": "the Access applications in access.tf",
-    "extra_bypass_hosts": "the zone WAF skip rule in waf.tf",
-}
-
-
-
 
 def requested_by(row: gateclass.GateClass) -> cfmodel.Surface:
     """The surface a ROW's Gate Class asks for (CONTEXT.md "Gate Class", ADR-0020 §9).
@@ -957,206 +945,22 @@ def requested_by(row: gateclass.GateClass) -> cfmodel.Surface:
 
 
 def cloudflare_sets(snap: Snapshot) -> list[Finding]:
-    out: list[Finding] = []
-
-    # -- the derivation, read by `scripts/cfmodel.py` -----------------------
-    # What is left here is an adapter and comparison: hand the model `locals.tf`,
-    # `variables.tf`, and `enroll.tf`, emit its diagnostics, and compare all three
-    # Cloudflare surfaces against the rows and routes when readable.
-    model = cfmodel.read(
+    """Compare Terraform's three Cloudflare surfaces against rows and routes via `cfmodel.diagnose`."""
+    labels = cfmodel.CfLabels(
+        locals_file=TF_CLOUDFLARE_LOCALS,
+        variables_file=TF_CLOUDFLARE_VARIABLES,
+        enroll_tf=TF_CLOUDFLARE_ENROLL,
+    )
+    messages = cfmodel.diagnose(
         snap.read_text(snap.abs(TF_CLOUDFLARE_LOCALS)),
         snap.read_text(snap.abs(TF_CLOUDFLARE_VARIABLES)),
         snap.read_text(snap.abs(TF_CLOUDFLARE_ENROLL)),
-        labels=cfmodel.CfLabels(
-            locals_file=TF_CLOUDFLARE_LOCALS,
-            variables_file=TF_CLOUDFLARE_VARIABLES,
-            enroll_tf=TF_CLOUDFLARE_ENROLL,
-        ),
+        app_rows=rows(snap),
+        pivot_rows={r["name"]: r for r in pivot_rows(snap)},
+        route_hosts=route_hosts(snap),
+        class_surfaces={row.name: requested_by(row) for row in gateclass.ROWS},
+        labels=labels,
     )
-    out.extend(_find("edge", d.message) for d in model.diagnostics)
-    if not model.comparable or model.zone is None:
-        return out
-    out.extend(_cf_compare(snap, model))
-    return out
-
-
-def _cf_compare(snap: Snapshot, model: cfmodel.CfModel) -> list[Finding]:
-    """WHAT TERRAFORM WILL ENFORCE, against what the rows say.
-
-    The second seam: every judgement here needs the rows or the routes, which is what
-    makes it a comparison rather than a shape assertion. It holds no set algebra — each
-    host on each surface is one `placement`, three-valued, so "Terraform would leave it
-    edge-open" is never said about a set nobody read (#333's phantom-empty-set trap).
-    """
-    out: list[Finding] = []
-    access = cfmodel.Surface.ACCESS_APPLICATION
-    waf = cfmodel.Surface.WAF_SKIP
-    enroll_surf = cfmodel.Surface.ENROLL
-
-    # -- the rows, keyed for the comparison ---------------------------------
-    # One derivation for "every row" (`all_rows`), with the pivot's rows kept beside it
-    # because the absence rule below is asked of a PIVOT row alone.
-    registered = all_rows(snap)
-    app_names = set(rows(snap))
-    pivot = {r["name"]: r for r in pivot_rows(snap)}
-    hosts_by_owner = route_hosts(snap)
-    owner_of = {host: owner for owner, hosts in hosts_by_owner.items() for host in hosts}
-
-    if model.canary_host and model.canary_host in owner_of:
-        out.append(
-            _find(
-                "edge",
-                f"{TF_CLOUDFLARE_ENROLL}: `list-canary` matches {model.canary_host}, which "
-                f"{owner_of[model.canary_host]} serves — a canary with blast radius is not a canary",
-            )
-        )
-
-    def class_of(host: str) -> gateclass.GateClass | None:
-        """The Gate Class TABLE row of the row that owns this host's route, when there is one.
-
-        None is DECLINED here rather than placed: a class outside the vocabulary is check
-        1b's finding (one typo, one finding, from the `value_problems` entry that owns the
-        vocabulary for both ResourceSets), and a hostname no route serves has no row to
-        ask. All this check does with such a host is refuse to derive from it.
-        """
-        owner = owner_of.get(host)
-        row = registered.get(owner) if owner else None
-        # Safe: `registered` is `all_rows()`, whose values are mappings by construction (a
-        # row that is not one is check 1b's finding), so `row` is a mapping or `None`.
-        return gateclass.row((row or {}).get("edge"))
-
-    # An ABSENT class is still this check's, in one narrow case: a PIVOT row that owns a
-    # route. Absence is legal on a row with no route (`infrastructure/edge` says so in a
-    # comment — its only route is a scratch one, and a class there would gate a name the
-    # staged window exists to measure), `route_class` asks that question of App Registry
-    # rows only, and 1b requires only the fields its template reads (`edge` is read outside
-    # both templates). Terraform's `gate_class` is `try(row.edge, "")` for BOTH registries,
-    # so an unclassed route-bearing pivot row lands on the ACCESS side of the complement
-    # filter — the same outage the typo above causes, arrived at by leaving the field out.
-    for owner in sorted(pivot):
-        if pivot[owner].get("edge") is not None:
-            continue
-        named = ", ".join(sorted(hosts_by_owner.get(owner) or ()))
-        if not named:
-            continue
-        out.append(
-            _find(
-                "edge",
-                f"Infra Pivot row {owner} declares no `edge:` Gate Class, and it owns {named} — "
-                f"Terraform reads both registries' rows into `gate_class` with an empty default, "
-                f"and `gated_hosts` is the complement of the native/machine filter, so the name "
-                f"sits behind an Access application it never asked for and loses the zone WAF "
-                f"skip",
-            )
-        )
-
-    # -- what Terraform will enforce, against what the rows say -------------
-    # Both sides take the hand-written exception sets in, because they are INPUTS to the
-    # derivation, not drift (CONTEXT.md "Gate Class"): a name no derivation can reach — a
-    # non-HTTP tunnel origin, an R2 custom domain — is legitimately on a surface the rows
-    # say nothing about. A name that CONTRADICTS a row is judged once, below, instead of
-    # twice.
-    #
-    # Seeded from `SurfaceModel.handwritten`, which is None when the file's set could not
-    # be read: an unreadable half contributes nothing to either side, rather than an empty
-    # set to both of them.
-    want: dict[cfmodel.Surface, set[str]] = {
-        model.surface(which).surface: set(model.surface(which).handwritten or ())
-        for which in (access, waf)
-    }
-    for owner, hosts in hosts_by_owner.items():
-        row = registered.get(owner)
-        if row is None:
-            continue  # no registration at all — check 1's finding, not a Cloudflare one
-        klass = gateclass.row(row.get("edge"))
-        if klass is None:
-            continue  # no class at all (reported above when it owns a route), or 1b's typo
-        want[requested_by(klass)] |= hosts
-
-    # An exception that contradicts a row: the one case where a hand-written name is not
-    # an input but a second opinion.
-    for side in model.surfaces:
-        for host in sorted(side.handwritten or ()):
-            klass = class_of(host)
-            if klass is None:
-                continue  # no route at all: the legitimate non-HTTP / custom-domain case
-            if requested_by(klass) is side.surface:
-                continue
-            out.append(
-                _find(
-                    "edge",
-                    f"{TF_CLOUDFLARE_LOCALS}: {side.attribute} names {host}, but the row owning that "
-                    f"route ({owner_of[host]}) classifies it `{klass.name}` — an exception is an input for a "
-                    f"name no derivation can reach (a non-HTTP tunnel origin, an R2 custom "
-                    f"domain), never a second opinion about a name the rows already classify "
-                    f"(CONTEXT.md \"Gate Class\", ADR-0020 §9: {EXCEPTION_SURFACE[side.attribute]})",
-                )
-            )
-
-    # -- all three surfaces, host by host ----------------------------------
-    # Every hostname a route serves, and every hostname the file writes by hand: the two
-    # sides cannot disagree about a name neither of them names.
-    candidates: set[str] = set(owner_of)
-    for side in model.surfaces:
-        candidates |= set(side.handwritten or ())
-    for host in sorted(candidates):
-        klass = class_of(host)
-        if klass is None:
-            continue
-        owner = owner_of.get(host)
-        row = registered.get(owner) if owner else None
-        want_enroll = bool(row and row.get("enroll") is True and owner in app_names)
-        gated = model.placement(access, klass.name, host=host)
-        skipped = model.placement(waf, klass.name, host=host)
-        enrolled = model.placement(enroll_surf, klass.name, host=host, enroll=want_enroll)
-        want_gated, want_skip = host in want[access], host in want[waf]
-        disagreement: list[str] = []
-        if gated is cfmodel.Placement.PRESENT and not want_gated:
-            disagreement.append(
-                "Terraform would put an Access application in front of it, but no row "
-                "classifies it gated/sso — a browser gate on a name nobody asked to gate"
-            )
-        if want_gated and gated is cfmodel.Placement.ABSENT:
-            disagreement.append(
-                "Terraform would leave it EDGE-OPEN although its row says the Edge Gate "
-                "applies (gated/sso) — the polarity ADR-0020 inverted, silently"
-            )
-        if skipped is cfmodel.Placement.PRESENT and not want_skip:
-            disagreement.append(
-                "Terraform would exempt it from the zone WAF, but no native/machine row and "
-                "no hand-written exception accounts for it (ADR-0020 §9)"
-            )
-        if want_skip and skipped is cfmodel.Placement.ABSENT:
-            disagreement.append(
-                "Terraform would CHALLENGE it although its row says native/machine — a "
-                "client with no browser cannot solve the geo challenge, so that is a 403 "
-                "and not a gate (the 2026-10-30 flux-webhook outage)"
-            )
-        if enrolled is cfmodel.Placement.PRESENT and not want_enroll:
-            disagreement.append(
-                "Terraform would put it on the Enroll Gate, but its row does not opt in "
-                "with `enroll: true` (ADR-0047 D1)"
-            )
-        if want_enroll and enrolled is cfmodel.Placement.ABSENT:
-            disagreement.append(
-                "Terraform would leave it off the Enroll Gate although its row declares "
-                "`enroll: true` (ADR-0047 D1)"
-            )
-        if owner in ("authelia", "enroll") and enrolled is cfmodel.Placement.PRESENT:
-            disagreement.append(
-                f"{owner} must never sit on the Enroll Gate — gating it creates a redirect "
-                f"loop with the enrollment flow (ADR-0047 D6)"
-            )
-        if not disagreement:
-            continue
-        who = f" (row {owner}: edge: {row.get('edge')})" if owner and row else ""
-        out.append(
-            _find(
-                "edge",
-                f"{host}{who}: " + "; ".join(disagreement) + f" — the rows and "
-                f"{TF_CLOUDFLARE_LOCALS} must agree across all surfaces (#333, ADR-0047)",
-            )
-        )
-    return out
+    return [_find("edge", message) for message in messages]
 
 

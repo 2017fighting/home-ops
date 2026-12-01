@@ -823,5 +823,83 @@ class TotalTest(unittest.TestCase):
         self.assertIsNone(cfmodel.read(GREEN, zone=ZONE).surface(cfmodel.Surface.ENROLL).attribute)
 
 
+class DiagnoseTest(unittest.TestCase):
+    """`cfmodel.diagnose`: pure-data comparison against rows and routes without a Snapshot."""
+
+    CLASS_SURFACES = {
+        "gated": cfmodel.Surface.ACCESS_APPLICATION,
+        "sso": cfmodel.Surface.ACCESS_APPLICATION,
+        "native": cfmodel.Surface.WAF_SKIP,
+        "machine": cfmodel.Surface.WAF_SKIP,
+    }
+    BASE_APPS = {
+        "app-gated": {"name": "app-gated", "edge": "gated"},
+        "app-native": {"name": "app-native", "edge": "native", "enroll": True},
+        "authelia": {"name": "authelia", "edge": "native"},
+    }
+    BASE_PIVOT = {
+        "monitoring": {"name": "monitoring", "edge": "sso"},
+    }
+    BASE_ROUTES = {
+        "app-gated": ["gated.example.com"],
+        "app-native": ["native.example.com"],
+        "authelia": ["authelia.example.com"],
+        "monitoring": ["grafana.example.com"],
+    }
+
+    def diagnose(
+        self,
+        *,
+        locals_text: str = VariablesAndEnrollTest.LOCALS_WITH_ENROLL,
+        variables_text: str = VariablesAndEnrollTest.VARIABLES_GREEN,
+        enroll_text: str = VariablesAndEnrollTest.ENROLL_GREEN,
+        app_rows=None,
+        pivot_rows=None,
+        route_hosts=None,
+        class_surfaces=None,
+    ) -> tuple[str, ...]:
+        return cfmodel.diagnose(
+            locals_text,
+            variables_text,
+            enroll_text,
+            app_rows=self.BASE_APPS if app_rows is None else app_rows,
+            pivot_rows=self.BASE_PIVOT if pivot_rows is None else pivot_rows,
+            route_hosts=self.BASE_ROUTES if route_hosts is None else route_hosts,
+            class_surfaces=self.CLASS_SURFACES if class_surfaces is None else class_surfaces,
+        )
+
+    def test_clean_derivation_and_rows_answer_empty(self):
+        self.assertEqual(self.diagnose(), ())
+
+    def test_rejects_enroll_surface_in_class_surfaces(self):
+        with self.assertRaises(ValueError):
+            self.diagnose(class_surfaces={"native": cfmodel.Surface.ENROLL})
+
+    def test_unreadable_locals_stops_comparison(self):
+        messages = self.diagnose(locals_text="resource \"x\" \"y\" {}\n")
+        self.assertEqual(len(messages), 1)
+        self.assertIn("no `locals { ... }` block", messages[0])
+
+    def test_canary_blast_radius_and_unclassed_pivot_are_reported(self):
+        messages = self.diagnose(
+            pivot_rows={"monitoring": {"name": "monitoring"}},
+            route_hosts={**self.BASE_ROUTES, "app-gated": ["gated.example.com", "list-probe.example.com"]},
+        )
+        self.assertTrue(any("list-canary" in m and "app-gated" in m for m in messages), messages)
+        self.assertTrue(any("Infra Pivot row monitoring" in m and "grafana.example.com" in m for m in messages), messages)
+
+    def test_exception_contradiction_and_enroll_loop_guard(self):
+        locals_text = VariablesAndEnrollTest.LOCALS_WITH_ENROLL.replace(
+            'extra_bypass_hosts = toset(["router-ssh.${var.zone_name}"])',
+            'extra_bypass_hosts = toset(["router-ssh.${var.zone_name}", "gated.example.com"])',
+        )
+        messages = self.diagnose(
+            locals_text=locals_text,
+            app_rows={**self.BASE_APPS, "authelia": {"name": "authelia", "edge": "native", "enroll": True}},
+        )
+        self.assertTrue(any("extra_bypass_hosts names gated.example.com" in m for m in messages), messages)
+        self.assertTrue(any("authelia must never sit on the Enroll Gate" in m for m in messages), messages)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -387,6 +387,73 @@ class ParseTest(unittest.TestCase):
         self.assertEqual(read.reason, tfread.Reason.PARSE)
         self.assertEqual(read.detail, "x ? y : z")
 
+    def test_template_string_with_inner_quotes_parses(self):
+        expr = 'format("prefix-%s", "${join(" ", local.hosts)}")'
+        read = tfread.hcl_parse(expr)
+        self.assertTrue(read.ok, read)
+        self.assertEqual(read.value.kind, "call")
+        self.assertEqual(len(read.value.args), 2)
+        self.assertEqual(read.value.args[1].kind, "string")
+
+
+class ObjectAndListTest(unittest.TestCase):
+    """`hcl_object`, `hcl_objects`, `hcl_get`, `hcl_string_list`: nested HCL reads."""
+
+    def test_hcl_object_parses_attrs_keeping_nested_objects_raw(self):
+        raw = '{\n  status_code = 302\n  target_url = {\n    expression = "https://${local.page}/"\n  }\n}'
+        read = tfread.hcl_object(raw)
+        self.assertTrue(read.ok, read)
+        self.assertEqual(read.value["status_code"], "302")
+        self.assertTrue(read.value["target_url"].startswith("{"))
+
+    def test_hcl_object_rejects_non_object_residue_and_unbalanced(self):
+        self.assertEqual(tfread.hcl_object("[]").reason, tfread.Reason.UNRECOGNISED)
+        self.assertEqual(tfread.hcl_object("{ a = 1 } trailing").reason, tfread.Reason.UNRECOGNISED)
+        self.assertEqual(tfread.hcl_object("{ a = 1").reason, tfread.Reason.UNBALANCED)
+
+    def test_hcl_objects_extracts_top_level_blocks_and_skips_template_braces(self):
+        expr = (
+            '[\n'
+            '  {\n    ref = "enroll-gate"\n    expression = "(http.host in {${join(" ", [for h in local.hosts : format("%q", h)])}})"\n  },\n'
+            '  {\n    ref = "canary"\n    action = "redirect"\n  }\n'
+            ']'
+        )
+        read = tfread.hcl_objects(expr)
+        self.assertTrue(read.ok, read)
+        self.assertEqual([obj["ref"] for obj in read.value], ['"enroll-gate"', '"canary"'])
+        self.assertEqual(tfread.hcl_objects("[]").value, ())
+
+    def test_hcl_objects_fails_closed_on_unbalanced_string_or_brace(self):
+        self.assertEqual(tfread.hcl_objects('[{ a = "unclosed }]').reason, tfread.Reason.UNBALANCED)
+        self.assertEqual(tfread.hcl_objects("[{ a = 1").reason, tfread.Reason.UNBALANCED)
+        self.assertEqual(tfread.hcl_objects("[{ bad body }]").reason, tfread.Reason.UNRECOGNISED)
+
+    def test_hcl_get_walks_nested_objects(self):
+        attrs = {
+            "action_parameters": '{\n  from_value = {\n    status_code = 302\n    target_url = {\n      expression = "x"\n    }\n  }\n}'
+        }
+        self.assertEqual(
+            tfread.hcl_get(attrs, "action_parameters", "from_value", "target_url", "expression").value,
+            '"x"',
+        )
+        self.assertEqual(tfread.hcl_get(attrs, "action_parameters", "missing").reason, tfread.Reason.ABSENT)
+        with self.assertRaises(ValueError):
+            tfread.hcl_get(attrs)
+
+    def test_hcl_string_list_accepts_literal_lists_and_names_unmodelled_tokens(self):
+        self.assertEqual(tfread.hcl_string_list("toset([])").value, ())
+        self.assertEqual(
+            tfread.hcl_string_list('toset(["a.${var.zone}", "b.example.com"])').value,
+            ("a.${var.zone}", "b.example.com"),
+        )
+        var_read = tfread.hcl_string_list("toset(var.tunnel_exceptions)")
+        self.assertEqual(var_read.reason, tfread.Reason.UNRECOGNISED)
+        self.assertEqual(var_read.detail, "var.tunnel_exceptions")
+        union_read = tfread.hcl_string_list('setunion(toset(["a"]), var.more)')
+        self.assertEqual(union_read.reason, tfread.Reason.UNRECOGNISED)
+        self.assertIn("var.more", union_read.detail)
+        self.assertEqual(tfread.hcl_string_list("x ? y : z").reason, tfread.Reason.PARSE)
+
 
 class TotalTest(unittest.TestCase):
     """Nothing a file can contain raises: the lint's contract, asserted over garbage."""
@@ -417,6 +484,9 @@ class TotalTest(unittest.TestCase):
                 tfread.quoted_default(text, "x"),
                 tfread.hcl_map_default(text, "x"),
                 tfread.hcl_parse(text),
+                tfread.hcl_object(text),
+                tfread.hcl_objects(text),
+                tfread.hcl_string_list(text),
             ):
                 self.assertIsInstance(read, tfread.Read, (text, read))
 

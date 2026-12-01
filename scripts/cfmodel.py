@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """The Cloudflare Model: Terraform's Gate Class and Egress Enrollment derivations, as data.
 
-TEXT IN, A MODEL OUT — `read(locals_text, variables_text, enroll_text, *, labels=...)` takes
-the bytes of `terraform/cloudflare/locals.tf`, `variables.tf`, and `enroll.tf`, strips the
-comments, and answers what the files say Terraform will enforce on each of the three Cloudflare
-surfaces, plus self-formatted `Diagnostic` entries for everything it could not read. It opens no
-file, holds no `Snapshot` or `Finding`, and imports nothing beyond the standard library and `tfread`.
+TEXT IN, DIAGNOSTICS OUT — `read(locals_text, variables_text, enroll_text, *, labels=...)`
+reads `terraform/cloudflare/locals.tf`, `variables.tf`, and `enroll.tf` into a queryable
+`CfModel` (used directly by `scripts/tests/test_gateclass.py`), and `diagnose(..., app_rows=...,
+pivot_rows=..., route_hosts=..., class_surfaces=...)` runs the full three-surface comparison
+against **App Registry** / **Infra Pivot** rows and `HTTPRoute` hostnames. It opens no file,
+holds no `Snapshot` or `Finding`, and imports nothing beyond the standard library and `tfread`.
 
 WHAT IT ANSWERS: PLACEMENT, NOT ATTRIBUTES. Callers (`checks.cloudflare_sets` and
 `scripts/tests/test_gateclass.py`) ask whether a hostname sits on the zone WAF's skip,
@@ -46,7 +47,9 @@ from dataclasses import asdict
 from dataclasses import dataclass
 from enum import Enum
 from typing import Callable
+from typing import Collection
 from typing import Iterator
+from typing import Mapping
 
 import tfread
 
@@ -305,10 +308,6 @@ SURFACE_SETS: dict[Surface, tuple[str, ...]] = {
     which: tuple(name for name, spec in DERIVED_SETS.items() if spec.surface is which) for which in Surface
 }
 
-EXCEPTION_LIST_RE = re.compile(
-    r"^toset\(\s*\[\s*\]\s*\)$|^(?:toset\(\s*)?\[\s*(?:\"(?:[^\"\\]|\\.)*\"\s*,?\s*)+\](?:\s*\)?$)"
-)
-HCL_OUTSIDE_STRINGS_RE = re.compile(r'"(?:[^"\\]|\\.)*"|([^\"]+)')
 HCL_INTERPOLATION_RE = re.compile(r"\$\{([^{}]*)\}")
 HCL_LOCAL_REF_RE = re.compile(r"\blocal\.([A-Za-z_]\w*)")
 
@@ -364,16 +363,6 @@ def _members(attrs: dict[str, str], name: str, zone: str, require_zone: bool) ->
             yield None, literal
         elif not require_zone or _in_zone(resolved, zone):
             yield resolved, literal
-
-
-def _exception_shape(expr: str) -> tuple[str, ...] | None:
-    """The tokens that make `expr` something other than a literal list, or None."""
-    stripped = expr.strip()
-    if EXCEPTION_LIST_RE.match(stripped):
-        return None
-    outside = "".join(m.group(1) or "" for m in HCL_OUTSIDE_STRINGS_RE.finditer(stripped))
-    residue = sorted({token for token in re.split(r"[\s,\[\]()]+", outside) if token and token != "toset"})
-    return tuple(residue) if residue else (stripped[:40],)
 
 
 def _is_call(node, name: str, arity: int | None = None) -> bool:
@@ -588,73 +577,14 @@ def _is_sorted_enrolled_list(expr: str) -> bool:
     )
 
 
-def _nested_attrs(raw: str | None) -> dict[str, str] | None:
-    """Parse `{ ... }` expression text into raw attribute strings, or None."""
-    if not isinstance(raw, str):
-        return None
-    stripped = raw.strip()
-    if len(stripped) < 2 or not stripped.startswith("{") or not stripped.endswith("}"):
-        return None
-    attrs = tfread.hcl_locals_attrs(stripped[1:-1])
-    return attrs.value if attrs.ok else None
-
-
-def _rule_blocks(rules_expr: str) -> tuple[list[str] | None, str | None]:
-    """Extract top-level `{ ... }` rule object bodies from a `rules = ...` HCL expression."""
-    bodies: list[str] = []
-    i, n = 0, len(rules_expr)
-    while i < n:
-        c = rules_expr[i]
-        if c == '"':
-            i += 1
-            while i < n:
-                if rules_expr[i] == "\\" and i + 1 < n:
-                    i += 2
-                    continue
-                if rules_expr.startswith(("${", "%{"), i):
-                    depth = 0
-                    while i < n:
-                        if rules_expr[i] == "{":
-                            depth += 1
-                        elif rules_expr[i] == "}":
-                            depth -= 1
-                            if depth == 0:
-                                i += 1
-                                break
-                        i += 1
-                    continue
-                if rules_expr[i] == '"':
-                    i += 1
-                    break
-                i += 1
-            continue
-        if c == "{":
-            end = tfread.hcl_block_end(rules_expr, i)
-            if not end.ok or end.value is None:
-                return None, "unbalanced rule block in `rules`"
-            bodies.append(rules_expr[i + 1 : end.value])
-            i = end.value + 1
-            continue
-        i += 1
-    return bodies, None
-
-
 def _rule_target_expr(rule_attrs: dict[str, str]) -> tuple[str | None, str | None]:
     """Return `(status_code, target_url_expression)` from a redirect rule's `action_parameters`."""
-    params = _nested_attrs(rule_attrs.get("action_parameters"))
-    if params is None:
-        return None, None
-    from_val = _nested_attrs(params.get("from_value"))
-    if from_val is None:
-        return None, None
-    status = from_val.get("status_code", "").strip() or None
-    target_url = _nested_attrs(from_val.get("target_url"))
-    if target_url is None:
+    status_read = tfread.hcl_get(rule_attrs, "action_parameters", "from_value", "status_code")
+    status = status_read.value.strip() or None if status_read.ok and status_read.value else None
+    expr_read = tfread.hcl_get(rule_attrs, "action_parameters", "from_value", "target_url", "expression")
+    if not expr_read.ok or not expr_read.value:
         return status, None
-    expr_raw = target_url.get("expression")
-    if not expr_raw:
-        return status, None
-    tpl = tfread.hcl_template(expr_raw)
+    tpl = tfread.hcl_template(expr_read.value)
     return status, tpl.value if tpl.ok else None
 
 
@@ -754,26 +684,21 @@ def _read_enroll(
         )
         return False, None
 
-    bodies, err = _rule_blocks(rules_expr)
-    if err is not None or bodies is None:
-        out.append(Diagnostic("enroll_rules", f"{at_enroll}: {err or 'cannot read `rules`'}"))
+    rules_read = tfread.hcl_objects(rules_expr)
+    if not rules_read.ok or rules_read.value is None:
+        msg = (
+            "unbalanced rule block in `rules`"
+            if rules_read.reason is tfread.Reason.UNBALANCED
+            else "a rule block in `rules` could not be read"
+        )
+        out.append(Diagnostic("enroll_rules", f"{at_enroll}: {msg}"))
         return False, None
 
     rules_by_ref: dict[str, dict[str, str]] = {}
-    for body in bodies:
-        parsed_rule = tfread.hcl_locals_attrs(body)
-        if not parsed_rule.ok or parsed_rule.value is None:
-            out.append(
-                Diagnostic(
-                    "enroll_rules",
-                    f"{at_enroll}: a rule block in `rules` could not be read",
-                )
-            )
-            knowable = False
-            continue
-        ref = tfread.unquote(parsed_rule.value.get("ref", ""))
+    for parsed_rule in rules_read.value:
+        ref = tfread.unquote(parsed_rule.get("ref", ""))
         if ref:
-            rules_by_ref[ref] = parsed_rule.value
+            rules_by_ref[ref] = parsed_rule
 
     gate = rules_by_ref.get(_ENROLL_GATE_REF)
     if gate is None:
@@ -1076,9 +1001,9 @@ def read(
                     )
                     continue
                 usable.add(host)
-            shape = _exception_shape(attrs[name])
-            if shape is not None:
-                quotes = ", ".join(repr(token) for token in shape)
+            shape_read = tfread.hcl_string_list(attrs[name])
+            if not shape_read.ok:
+                quotes = repr(shape_read.detail)
                 diagnostics.append(
                     Diagnostic(
                         name,
@@ -1203,3 +1128,175 @@ def read(
         zone=zone,
         canary_host=canary_host,
     )
+
+
+def _compare(
+    model: CfModel,
+    *,
+    app_rows: Mapping[str, Mapping[str, object]],
+    pivot_rows: Mapping[str, Mapping[str, object]],
+    route_hosts: Mapping[str, Collection[str]],
+    class_surfaces: Mapping[str, Surface],
+    labels: CfLabels,
+) -> list[str]:
+    """Compare a readable `CfModel` against **App Registry** / **Infra Pivot** rows and routes."""
+    out: list[str] = []
+    access = Surface.ACCESS_APPLICATION
+    waf = Surface.WAF_SKIP
+    enroll_surf = Surface.ENROLL
+
+    registered: dict[str, Mapping[str, object]] = {**pivot_rows, **app_rows}
+    app_names = set(app_rows)
+    owner_of = {host: owner for owner, hosts in route_hosts.items() for host in hosts}
+
+    if model.canary_host and model.canary_host in owner_of:
+        out.append(
+            f"{labels.enroll_tf}: `list-canary` matches {model.canary_host}, which "
+            f"{owner_of[model.canary_host]} serves — a canary with blast radius is not a canary"
+        )
+
+    def class_of(host: str) -> tuple[str, Surface] | None:
+        owner = owner_of.get(host)
+        row = registered.get(owner) if owner else None
+        edge = row.get("edge") if row else None
+        if not isinstance(edge, str):
+            return None
+        surface = class_surfaces.get(edge)
+        return (edge, surface) if surface is not None else None
+
+    for owner in sorted(pivot_rows):
+        if pivot_rows[owner].get("edge") is not None:
+            continue
+        named = ", ".join(sorted(route_hosts.get(owner) or ()))
+        if not named:
+            continue
+        out.append(
+            f"Infra Pivot row {owner} declares no `edge:` Gate Class, and it owns {named} — "
+            f"Terraform reads both registries' rows into `gate_class` with an empty default, "
+            f"and `gated_hosts` is the complement of the native/machine filter, so the name "
+            f"sits behind an Access application it never asked for and loses the zone WAF "
+            f"skip"
+        )
+
+    want: dict[Surface, set[str]] = {
+        which: set(model.surface(which).handwritten or ()) for which in (access, waf)
+    }
+    for owner, hosts in route_hosts.items():
+        row = registered.get(owner)
+        if row is None:
+            continue
+        edge = row.get("edge")
+        surface = class_surfaces.get(edge) if isinstance(edge, str) else None
+        if surface is None:
+            continue
+        want[surface] |= set(hosts)
+
+    for side in model.surfaces:
+        for host in sorted(side.handwritten or ()):
+            classified = class_of(host)
+            if classified is None:
+                continue
+            edge, surface = classified
+            if surface is side.surface:
+                continue
+            assert side.attribute is not None
+            out.append(
+                f"{labels.locals_file}: {side.attribute} names {host}, but the row owning that "
+                f"route ({owner_of[host]}) classifies it `{edge}` — an exception is an input for a "
+                f"name no derivation can reach (a non-HTTP tunnel origin, an R2 custom "
+                f"domain), never a second opinion about a name the rows already classify "
+                f'(CONTEXT.md "Gate Class", ADR-0020 §9: {_feeds(side.attribute, labels)})'
+            )
+
+    candidates: set[str] = set(owner_of)
+    for side in model.surfaces:
+        candidates |= set(side.handwritten or ())
+    for host in sorted(candidates):
+        classified = class_of(host)
+        if classified is None:
+            continue
+        edge, _ = classified
+        owner = owner_of.get(host)
+        row = registered.get(owner) if owner else None
+        want_enroll = bool(row and row.get("enroll") is True and owner in app_names)
+        gated = model.placement(access, edge, host=host)
+        skipped = model.placement(waf, edge, host=host)
+        enrolled = model.placement(enroll_surf, edge, host=host, enroll=want_enroll)
+        want_gated, want_skip = host in want[access], host in want[waf]
+        disagreement: list[str] = []
+        if gated is Placement.PRESENT and not want_gated:
+            disagreement.append(
+                "Terraform would put an Access application in front of it, but no row "
+                "classifies it gated/sso — a browser gate on a name nobody asked to gate"
+            )
+        if want_gated and gated is Placement.ABSENT:
+            disagreement.append(
+                "Terraform would leave it EDGE-OPEN although its row says the Edge Gate "
+                "applies (gated/sso) — the polarity ADR-0020 inverted, silently"
+            )
+        if skipped is Placement.PRESENT and not want_skip:
+            disagreement.append(
+                "Terraform would exempt it from the zone WAF, but no native/machine row and "
+                "no hand-written exception accounts for it (ADR-0020 §9)"
+            )
+        if want_skip and skipped is Placement.ABSENT:
+            disagreement.append(
+                "Terraform would CHALLENGE it although its row says native/machine — a "
+                "client with no browser cannot solve the geo challenge, so that is a 403 "
+                "and not a gate (the 2026-10-30 flux-webhook outage)"
+            )
+        if enrolled is Placement.PRESENT and not want_enroll:
+            disagreement.append(
+                "Terraform would put it on the Enroll Gate, but its row does not opt in "
+                "with `enroll: true` (ADR-0047 D1)"
+            )
+        if want_enroll and enrolled is Placement.ABSENT:
+            disagreement.append(
+                "Terraform would leave it off the Enroll Gate although its row declares "
+                "`enroll: true` (ADR-0047 D1)"
+            )
+        if owner in ("authelia", "enroll") and enrolled is Placement.PRESENT:
+            disagreement.append(
+                f"{owner} must never sit on the Enroll Gate — gating it creates a redirect "
+                f"loop with the enrollment flow (ADR-0047 D6)"
+            )
+        if not disagreement:
+            continue
+        who = f" (row {owner}: edge: {row.get('edge')})" if owner and row else ""
+        out.append(
+            f"{host}{who}: " + "; ".join(disagreement) + f" — the rows and "
+            f"{labels.locals_file} must agree across all surfaces (#333, ADR-0047)"
+        )
+    return out
+
+
+def diagnose(
+    locals_text: str,
+    variables_text: str | None = None,
+    enroll_text: str | None = None,
+    *,
+    app_rows: Mapping[str, Mapping[str, object]],
+    pivot_rows: Mapping[str, Mapping[str, object]],
+    route_hosts: Mapping[str, Collection[str]],
+    class_surfaces: Mapping[str, Surface],
+    zone: str | None = None,
+    labels: CfLabels = CfLabels(),
+) -> tuple[str, ...]:
+    """Read Cloudflare Terraform derivations and compare them against rows and routes."""
+    if Surface.ENROLL in class_surfaces.values():
+        raise ValueError("Surface.ENROLL is per-row `enroll: true`, not a Gate Class surface")
+    model = read(locals_text, variables_text, enroll_text, zone=zone, labels=labels)
+    out = [d.message for d in model.diagnostics]
+    if not model.comparable or model.zone is None:
+        return tuple(out)
+    out.extend(
+        _compare(
+            model,
+            app_rows=app_rows,
+            pivot_rows=pivot_rows,
+            route_hosts=route_hosts,
+            class_surfaces=class_surfaces,
+            labels=labels,
+        )
+    )
+    return tuple(out)

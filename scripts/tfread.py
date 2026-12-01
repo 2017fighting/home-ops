@@ -41,6 +41,10 @@ The functions, in the order a caller meets them:
     hcl_locals_body        the body of the single top-level `locals { ... }` block
     hcl_attrs              `attr = value` pairs of a flat object body, values kept RAW
     hcl_locals_attrs       the same, for values that may be multi-line expressions
+    hcl_object             one `{ attr = expr, ... }` literal parsed via `hcl_locals_attrs`
+    hcl_objects            every top-level `{ ... }` literal in an expression, in order
+    hcl_get                nested attribute lookup across `hcl_object` values
+    hcl_string_list        `[ "..." ]` or `toset([ "..." ])` literal list, or unmodelled tokens
     unquote                strip enclosing quotes from a flat scalar, or None
     quoted_default         one variable's `default`, unquoted (the two checks' shared read)
     hcl_map_default        one variable's `default = { key = { ... } }` map of flat rows
@@ -53,6 +57,7 @@ import re
 from dataclasses import dataclass
 from enum import Enum
 from typing import Generic
+from typing import Mapping
 from typing import TypeVar
 
 
@@ -93,8 +98,11 @@ class Read(Generic[T]):
         return self.reason is None
 
 
-def _skip_quoted_string(text: str, start: int) -> int:
-    """Index just past the closing `"` of the string beginning at `start`, skipping `${...}`/`%{...}`."""
+def _scan_quoted_string(text: str, start: int) -> tuple[int, bool]:
+    """Return `(end_index, closed)` for the double-quoted string beginning at `start`.
+
+    Skips `\"` escapes and `${...}` / `%{...}` interpolation bodies (brace- and inner-string-aware).
+    """
     i, n = start + 1, len(text)
     while i < n:
         c = text[i]
@@ -104,6 +112,11 @@ def _skip_quoted_string(text: str, start: int) -> int:
         if text.startswith(("${", "%{"), i):
             depth = 0
             while i < n:
+                if text[i] == '"':
+                    i, closed = _scan_quoted_string(text, i)
+                    if not closed:
+                        return n, False
+                    continue
                 if text[i] == "{":
                     depth += 1
                 elif text[i] == "}":
@@ -114,9 +127,14 @@ def _skip_quoted_string(text: str, start: int) -> int:
                 i += 1
             continue
         if c == '"':
-            return i + 1
+            return i + 1, True
         i += 1
-    return n
+    return n, False
+
+
+def _skip_quoted_string(text: str, start: int) -> int:
+    """Index just past the closing `"` of the string beginning at `start`, skipping `${...}`/`%{...}`."""
+    return _scan_quoted_string(text, start)[0]
 
 
 def hcl_without_comments(text: str) -> str:
@@ -341,6 +359,73 @@ def hcl_locals_attrs(body: str) -> Read[dict[str, str]]:
         pos = end.value
 
 
+def hcl_object(expr: str) -> Read[dict[str, str]]:
+    """Parse one `{ attr = expr, ... }` HCL object literal into raw attribute strings.
+
+    Comments must already be stripped (`hcl_without_comments`). Nested `{ ... }` attribute
+    values stay raw so callers can descend lazily via `hcl_get` or `hcl_object`.
+    """
+    stripped = expr.strip()
+    if not stripped.startswith("{"):
+        return Read(reason=Reason.UNRECOGNISED, detail=stripped[:40])
+    end = hcl_block_end(stripped, 0)
+    if not end.ok or end.value is None:
+        return Read(reason=Reason.UNBALANCED, detail=stripped[:40])
+    tail = stripped[end.value + 1 :].strip()
+    if tail:
+        return Read(reason=Reason.UNRECOGNISED, detail=tail[:40])
+    return hcl_locals_attrs(stripped[1 : end.value])
+
+
+def hcl_objects(expr: str) -> Read[tuple[dict[str, str], ...]]:
+    """Extract and parse every top-level `{ ... }` object literal in `expr`, in source order.
+
+    Strings and `${...}` / `%{...}` bodies are skipped so template braces are never mistaken for
+    object literals. Fail-closed: any unbalanced string/brace or invalid object body aborts the
+    whole read.
+    """
+    objects: list[dict[str, str]] = []
+    i, n = 0, len(expr)
+    while i < n:
+        c = expr[i]
+        if c == '"':
+            end, closed = _scan_quoted_string(expr, i)
+            if not closed:
+                return Read(reason=Reason.UNBALANCED, detail=expr[i : i + 40])
+            i = end
+            continue
+        if c == "{":
+            end_read = hcl_block_end(expr, i)
+            if not end_read.ok or end_read.value is None:
+                return Read(reason=Reason.UNBALANCED, detail=expr[i : i + 40])
+            attrs = hcl_locals_attrs(expr[i + 1 : end_read.value])
+            if not attrs.ok or attrs.value is None:
+                return Read(reason=attrs.reason, detail=attrs.detail)
+            objects.append(attrs.value)
+            i = end_read.value + 1
+            continue
+        i += 1
+    return Read(value=tuple(objects))
+
+
+def hcl_get(attrs: Mapping[str, str], *path: str) -> Read[str]:
+    """Walk nested `path` keys through `hcl_object`, returning the leaf raw attribute expression."""
+    if not path:
+        raise ValueError("hcl_get requires at least one key")
+    cur: Mapping[str, str] = attrs
+    for idx, key in enumerate(path):
+        raw = cur.get(key)
+        if raw is None:
+            return Read(reason=Reason.ABSENT, detail=key)
+        if idx == len(path) - 1:
+            return Read(value=raw)
+        nested = hcl_object(raw)
+        if not nested.ok or nested.value is None:
+            return Read(reason=nested.reason, detail=nested.detail)
+        cur = nested.value
+    raise AssertionError("unreachable")  # pragma: no cover
+
+
 def unquote(raw: str) -> str | None:
     """The text inside a quoted HCL scalar, or None when the value is not one.
 
@@ -508,11 +593,10 @@ class HclNode:
 
 
 _TOKEN_RE = re.compile(
-    r'\s*(?:'
-    r'("(?:[^"\\]|\\.)*")'  # 1 string
-    r'|([A-Za-z_][\w.]*)'  # 2 identifier / dotted reference
-    r'|(!=|==|=>|[!()\[\],:{}])'  # 3 punctuation
-    r')'
+    r"\s*(?:"
+    r"([A-Za-z_][\w.]*)"  # 1 identifier / dotted reference
+    r"|(!=|==|=>|[!()\[\],:{}])"  # 2 punctuation
+    r")"
 )
 
 
@@ -530,22 +614,72 @@ def hcl_parse(expr: str) -> Read["HclNode"]:
     return Read(value=node)
 
 
+def _collect_non_literal_tokens(node: HclNode, out: set[str]) -> None:
+    if node.kind == "ref":
+        out.add(node.name)
+    elif node.kind == "call":
+        if node.name != "toset":
+            out.add(node.name)
+        for arg in node.args:
+            _collect_non_literal_tokens(arg, out)
+    elif node.kind == "list":
+        for item in node.items:
+            _collect_non_literal_tokens(item, out)
+    elif node.kind == "comp" and node.body is not None:
+        _, _, iterated, value, cond = node.body
+        _collect_non_literal_tokens(iterated, out)
+        _collect_non_literal_tokens(value, out)
+        if cond is not None:
+            _collect_non_literal_tokens(cond, out)
+
+
+def hcl_string_list(expr: str) -> Read[tuple[str, ...]]:
+    """Read `[ "..." ]` or `toset([ "..." ])` into raw inner string literals.
+
+    Returns `Read(value=...)` only when every element is a quoted string literal with no extra
+    expression wrapper. Any other valid expression returns `Reason.UNRECOGNISED` naming the
+    unexpected reference/call tokens in `detail`; unparseable text returns `Reason.PARSE`.
+    """
+    parsed = hcl_parse(expr)
+    if not parsed.ok or parsed.value is None:
+        return Read(reason=parsed.reason, detail=parsed.detail)
+    node = parsed.value
+    target = (
+        node.args[0]
+        if node.kind == "call" and node.name == "toset" and len(node.args) == 1
+        else node
+    )
+    if target.kind == "list" and all(item.kind == "string" for item in target.items):
+        return Read(value=tuple(item.text[1:-1] for item in target.items))
+    tokens: set[str] = set()
+    _collect_non_literal_tokens(node, tokens)
+    detail = ", ".join(sorted(tokens)) if tokens else expr.strip()[:40]
+    return Read(reason=Reason.UNRECOGNISED, detail=detail)
+
+
 def _parse(expr: str):
     """Parse one HCL expression into an `HclNode`, or None when it cannot be tokenised."""
     tokens: list[tuple[str, str]] = []
-    pos = 0
-    while pos < len(expr):
+    pos, n = 0, len(expr)
+    while pos < n:
+        while pos < n and expr[pos].isspace():
+            pos += 1
+        if pos >= n:
+            break
+        if expr[pos] == '"':
+            end, closed = _scan_quoted_string(expr, pos)
+            if not closed:
+                return None
+            tokens.append(("str", expr[pos:end]))
+            pos = end
+            continue
         m = _TOKEN_RE.match(expr, pos)
         if not m or m.end() == pos:
-            if expr[pos:].strip() == "":
-                break
             return None
         if m.group(1):
-            tokens.append(("str", m.group(1)))
-        elif m.group(2):
-            tokens.append(("id", m.group(2)))
+            tokens.append(("id", m.group(1)))
         else:
-            tokens.append(("p", m.group(3)))
+            tokens.append(("p", m.group(2)))
         pos = m.end()
 
     idx = 0
