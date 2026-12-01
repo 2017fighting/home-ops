@@ -83,6 +83,21 @@ The consequences, stated here because they are the ones a reader will trip on:
 cannot be reintroduced as a second reader: a check that wants a file outside the
 scope edits EXTRA_GLOBS, and a check that names a scoped path the index does not
 have gets `CannotRun` rather than a file read off the disk.
+
+THE SEAM UNDER THE SNAPSHOT — `Index` (2026-12-01). The two constructors this
+module used to carry (`snapshot(root)` reading the git index off the disk,
+`from_files(files)` reading a dict in memory) were one reader with two entrances,
+and the reader had grown a branch per entrance: `_raw_files` for the in-memory
+case, `_parse` for the disk case, and a `tracked=` parameter that could be a set
+OR a callable. The seam is now a VALUE — `Index(tracked, text)`: every path the
+index has, and the bytes of the in-scope ones — with ONE implementation above it
+and two adapters that build one (`git_index` in production, a dict in a test).
+`tracked` is the WHOLE index, scope NOT applied, because checks 16 and 1b ask
+"is this path tracked" about `docs/` paths the gate never reads; `text` is only
+what is in scope, because a file outside it is not the gate's to judge and so is
+not its to read either. That split is the same decision as WHAT THIS GATE JUDGES,
+one level down, and it is why a `Snapshot` built from either adapter compares
+equal: there is nothing left in it that says which one built it.
 """
 
 from __future__ import annotations
@@ -92,11 +107,10 @@ import pathlib
 import re
 import subprocess
 import sys
-from collections.abc import Callable
-from collections.abc import Iterable
 from collections.abc import Mapping
 from dataclasses import dataclass
 from dataclasses import field
+from typing import NamedTuple
 
 import yaml
 
@@ -227,9 +241,13 @@ class Snapshot:
     `text` holds raw text for every scoped path anything here or in a check
     needs (manifests included — a check that greps a file is not obliged to
     re-parse it). `tracked` is what git is tracking — the INDEX, as `git ls-files`
-    reports it, repo-root-relative — under the decision above not merely check
-    16's input but the SOURCE of the file set — and `apps` is the app-directory
+    reports it, repo-root-relative, scope NOT applied — not merely check 16's
+    input but the SOURCE of the file set, and `apps` is the app-directory
     listing derived from it.
+
+    Built from an `Index` and nothing else (`from_index`), so two adapters — the
+    git index in production, a dict in a test — produce two Snapshots that compare
+    equal. No field says which one built it.
 
     `shape_findings` pair a path with the finding the READER had to produce,
     because it — not a check — is what noticed a non-mapping first document.
@@ -246,7 +264,6 @@ class Snapshot:
     this disk. A check that asks "is there a route file here?" is asking whether
     Flux will apply one.
     """
-
     root: pathlib.Path
     docs: dict[pathlib.Path, list]
     text: dict[pathlib.Path, str]
@@ -258,26 +275,73 @@ class Snapshot:
     # Paths a check asked `first_doc()` about. Mutable by design: it records what
     # the checks did, which the report needs and no earlier reader could know.
     touched: set[pathlib.Path] = field(default_factory=set, compare=False)
-    # Optional in-memory file map for `Snapshot.from_files` so unscoped reads stay off disk.
-    _raw_files: Mapping[str, str] | None = field(default=None, repr=False, compare=False)
 
     @classmethod
-    def from_files(
-        cls,
-        files: Mapping[str, str],
-        *,
-        tracked: Iterable[str] | None = None,
-        root: pathlib.Path | str = "/repo",
-    ) -> Snapshot:
-        """Build a `Snapshot` purely in memory from repo-relative path -> content."""
-        resolved = pathlib.Path(root).resolve()
-        index = frozenset(files) if tracked is None else frozenset(tracked)
-        return _build_snapshot(
-            resolved,
-            index,
-            reader=lambda r, p: _mem_read(r, p, files),
-            parser=lambda r, p: _mem_parse(r, p, files),
-            raw_files=files,
+    def from_index(cls, index: Index, *, root: pathlib.Path | str = "/repo") -> Snapshot:
+        """Build a `Snapshot` from an `Index` — the ONE constructor.
+
+        Both adapters go through here: `git_index(root)` in production, a dict a
+        test wrote. Nothing in the result records which, which is what lets a
+        contract test assert the two agree by comparing `Snapshot` objects.
+        """
+        root = pathlib.Path(root).resolve()
+        docs: dict[pathlib.Path, list] = {}
+        text: dict[pathlib.Path, str] = {}
+        shape_findings: list[tuple[pathlib.Path, Finding]] = []
+        seen_shape: set[pathlib.Path] = set()
+
+        for rel in sorted(index.tracked):
+            path = root / rel
+            body = index.text.get(rel)
+            if body is None:
+                if in_scope(rel):
+                    # Tracked and in scope, but the adapter read no bytes: the
+                    # production adapter raises at its own read, so this is a
+                    # hand-built Index missing a file it says is tracked.
+                    raise CannotRun(rel, "tracked but not read — the Index is inconsistent")
+                continue
+            text[path] = body
+            if is_manifest(rel):
+                docs[path] = _loads(rel, body)
+
+        for path in docs:
+            docs_here = docs[path]
+            if not docs_here:
+                continue
+            first = docs_here[0]
+            if not isinstance(first, dict):
+                key = pathlib.Path(os.path.realpath(path))
+                if key in seen_shape:
+                    continue
+                seen_shape.add(key)
+                shape_findings.append(
+                    (
+                        path,
+                        Finding(
+                            "shape",
+                            f"{path.relative_to(root).as_posix()}: first document is "
+                            f"{type(first).__name__}, not a mapping — a manifest must be a "
+                            f"YAML mapping",
+                        ),
+                    )
+                )
+
+        roots = tuple(f"{r}/" for r in MANIFEST_ROOTS)
+        files = frozenset(root / rel for rel in index.tracked if rel.startswith(roots))
+        dirs: set[pathlib.Path] = set()
+        for path in files:
+            dirs.update(parent for parent in path.parents if parent != root)
+        parts = {path.relative_to(root).parts for path in files}
+        apps = tuple(sorted({q[1] for q in parts if len(q) >= 3 and q[0] == "apps"}))
+        return cls(
+            root=root,
+            docs=docs,
+            text=text,
+            tracked=index.tracked,
+            apps=apps,
+            files=files,
+            dirs=frozenset(dirs),
+            shape_findings=tuple(shape_findings),
         )
 
     # -- lookups the checks use instead of reaching for the disk ---------------
@@ -328,25 +392,18 @@ class Snapshot:
         `{}` when it holds a non-mapping first document, which the reader has
         already reported as a shape finding (see `_shape_findings`).
 
-        A path the reader did not parse is parsed here through `_parse`, which
-        fails as it always has (`CannotRun`, exit 2) if the file is not there.
-        A SCOPED path the reader did not parse is not fetched off the disk: it is
-        not in the index, so there is nothing to judge (see `_uncommitted`).
-
-        Validating the RAW first document, rather than the first non-null one,
-        is what lets `null` be named: filtering falsy documents would turn an
-        explicit `null` into zero documents, indistinguishable from an empty
-        file — exactly the shape this catches.
+        A path OUTSIDE the scope is parsed here off the disk through `_parse`,
+        which fails as it always has (`CannotRun`, exit 2) if the file is not there.
+        A path IN scope that the index does not have is not fetched off the disk:
+        there is nothing to judge (see `_uncommitted`).
         """
         self.touched.add(path)
         docs = self.docs.get(path)
-        if docs is None:
-            if in_scope(self.rel(path)):
-                raise _uncommitted(self.root, path)
-            if self._raw_files is not None:
-                docs = _mem_parse(self.root, path, self._raw_files)
-            else:
-                docs = _parse(self.root, path)
+        if docs is not None:
+            return docs[0] if docs and isinstance(docs[0], dict) else {}
+        if in_scope(self.rel(path)):
+            raise _uncommitted(self.root, path)
+        docs = _parse(self.root, path)
         return docs[0] if docs and isinstance(docs[0], dict) else {}
 
     def shape_report(self) -> list[Finding]:
@@ -377,9 +434,41 @@ class Snapshot:
             return self.text[path]
         if in_scope(self.rel(path)):
             raise _uncommitted(self.root, path)
-        if self._raw_files is not None:
-            return _mem_read(self.root, path, self._raw_files)
         return _read(self.root, path)
+
+
+class Index(NamedTuple):
+    """What the gate may look at: every tracked path, and the bytes of the in-scope ones.
+
+    The ONE file source under `Snapshot`, and a value — so the two adapters that
+    build one (`git_index`, and a dict in a test) cannot be told apart downstream.
+    `tracked` is the whole index as `git ls-files -z` reports it, scope NOT applied:
+    a check asking "is this path tracked" (16 about the frozen record, 1b about a
+    cited ADR) is asking about `docs/`, which the gate never reads. `text` holds
+    only the in-scope paths' bytes — a manifest, plus EXTRA_GLOBS — because a path
+    outside the scope is not the gate's to judge and so is not its to read either.
+    """
+
+    tracked: frozenset[str]
+    text: Mapping[str, str]
+
+
+def git_index(root: pathlib.Path) -> Index:
+    """Read what git is tracking at `root` — the index — into an `Index`.
+
+    The production adapter. `git ls-files -z` is the file set and the disk is the
+    bytes, so an EDIT to a tracked file is judged before it is committed while a
+    new file is not judged until `git add` (see WHAT THIS GATE JUDGES). A tracked
+    path the disk does not have is cannot-run here, at the read, with the real
+    `OSError` — not a silent skip, because that checkout is incomplete and there is
+    no verdict to give.
+    """
+    root = pathlib.Path(root).resolve()
+    tracked = git_ls_files(root)
+    return Index(
+        tracked,
+        {rel: _read(root, root / rel) for rel in sorted(tracked) if in_scope(rel)},
+    )
 
 
 def _uncommitted(root: pathlib.Path, path: pathlib.Path) -> CannotRun:
@@ -403,27 +492,17 @@ def _read(root: pathlib.Path, path: pathlib.Path) -> str:
         raise CannotRun(path.relative_to(root).as_posix(), err) from None
 
 
-def _parse(root: pathlib.Path, path: pathlib.Path) -> list:
+def _loads(rel: str, body: str) -> list:
+    """Parse one file's text into documents; a YAML error is cannot-run naming the path."""
     try:
-        return list(yaml.safe_load_all(_read(root, path)))
-    except yaml.YAMLError as err:
-        raise CannotRun(path.relative_to(root).as_posix(), err) from None
-
-
-def _mem_read(root: pathlib.Path, path: pathlib.Path, files: Mapping[str, str]) -> str:
-    rel = path.relative_to(root).as_posix()
-    text = files.get(rel)
-    if text is None:
-        raise CannotRun(rel, FileNotFoundError(2, "No such file or directory", rel))
-    return text
-
-
-def _mem_parse(root: pathlib.Path, path: pathlib.Path, files: Mapping[str, str]) -> list:
-    rel = path.relative_to(root).as_posix()
-    try:
-        return list(yaml.safe_load_all(_mem_read(root, path, files)))
+        return list(yaml.safe_load_all(body))
     except yaml.YAMLError as err:
         raise CannotRun(rel, err) from None
+
+
+def _parse(root: pathlib.Path, path: pathlib.Path) -> list:
+    """Read a path off the disk and parse it — for the out-of-scope reads only."""
+    return _loads(path.relative_to(root).as_posix(), _read(root, path))
 
 
 def git_ls_files(root: pathlib.Path) -> frozenset[str]:
@@ -516,81 +595,15 @@ def resourceset_inputs(doc: object) -> list[dict]:
     ]
 
 
-def _build_snapshot(
-    root: pathlib.Path,
-    index: frozenset[str],
-    *,
-    reader: Callable[[pathlib.Path, pathlib.Path], str],
-    parser: Callable[[pathlib.Path, pathlib.Path], list],
-    raw_files: Mapping[str, str] | None = None,
-) -> Snapshot:
-    docs: dict[pathlib.Path, list] = {}
-    text: dict[pathlib.Path, str] = {}
-    shape_findings: list[tuple[pathlib.Path, Finding]] = []
-    seen_shape: set[pathlib.Path] = set()
-
-    for rel in sorted(index):
-        path = root / rel
-        if is_manifest(rel):
-            text[path] = reader(root, path)
-            docs[path] = parser(root, path)
-        elif in_scope(rel) and path not in text:
-            text[path] = reader(root, path)
-
-    for path in docs:
-        docs_here = docs[path]
-        if not docs_here:
-            continue
-        first = docs_here[0]
-        if not isinstance(first, dict):
-            key = pathlib.Path(os.path.realpath(path))
-            if key in seen_shape:
-                continue
-            seen_shape.add(key)
-            shape_findings.append(
-                (
-                    path,
-                    Finding(
-                        "shape",
-                        f"{path.relative_to(root).as_posix()}: first document is "
-                        f"{type(first).__name__}, not a mapping — a manifest must be a "
-                        f"YAML mapping",
-                    ),
-                )
-            )
-
-    roots = tuple(f"{r}/" for r in MANIFEST_ROOTS)
-    files = frozenset(root / rel for rel in index if rel.startswith(roots))
-    dirs: set[pathlib.Path] = set()
-    for path in files:
-        dirs.update(parent for parent in path.parents if parent != root)
-    parts = {path.relative_to(root).parts for path in files}
-    apps = tuple(sorted({q[1] for q in parts if len(q) >= 3 and q[0] == "apps"}))
-    return Snapshot(
-        root=root,
-        docs=docs,
-        text=text,
-        tracked=index,
-        apps=apps,
-        files=files,
-        dirs=frozenset(dirs),
-        shape_findings=tuple(shape_findings),
-        _raw_files=raw_files,
-    )
-
-
-def snapshot(root: pathlib.Path | str, tracked=None) -> Snapshot:
+def snapshot(root: pathlib.Path | str) -> Snapshot:
     """Read what git is tracking at `root` — the index — into a Snapshot.
 
-    `tracked` is that set: `git_ls_files` in production, and a literal set in a
-    test — the seam that lets a fixture directory (which is not a git repository)
-    be judged by the same code that judges this checkout, and the ONE place the
-    file set comes from (see WHAT THIS GATE JUDGES at the top of this module).
+    A delegate to `from_index(git_index(root))`, and the production entry point.
+    A test builds its own `Index` from a dict instead; there is no second path
+    through this function (see the SEAM note at the top of this module).
     """
     root = pathlib.Path(root).resolve()
-    provider = git_ls_files if tracked is None else tracked
-    index = frozenset(provider(root)) if callable(provider) else frozenset(provider)
-    return _build_snapshot(root, index, reader=_read, parser=_parse)
+    return Snapshot.from_index(git_index(root), root=root)
 
 
 def report(findings: list[Finding], counts: dict[str, int]) -> tuple[str, int]:
