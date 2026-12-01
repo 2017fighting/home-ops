@@ -125,7 +125,7 @@ GOLDEN = HERE / "fixtures" / "lint" / "main.stdout"
 # The frozen record's paths, read from the check's own data rather than restated:
 # a case that adds or removes one of them is about check 16, and the spine has to
 # hold the rest.
-SUPERPOWERS_FILES = sorted(checks.SUPERPOWERS_FROZEN)
+SUPERPOWERS_FILES = sorted(checks.docs_order.SUPERPOWERS_FROZEN)
 
 SPINE: dict[str, str] = {
     # ---- the App Registry: two rows, two steps, the edge patch it owns ----
@@ -3464,16 +3464,16 @@ class RowSchemaTest(FixtureTree):
         judges a row wherever it lives. Asserted structurally, because a second copy
         would pass every behavioural case below it.
         """
-        self.assertEqual(len(checks.SCHEMAS), 2)
-        self.assertEqual(len({s.where for s in checks.SCHEMAS}), 2)
-        for schema in checks.SCHEMAS:
+        self.assertEqual(len(checks.registration.SCHEMAS), 2)
+        self.assertEqual(len({s.where for s in checks.registration.SCHEMAS}), 2)
+        for schema in checks.registration.SCHEMAS:
             self.assertTrue(
-                set(schema.fields) <= set(checks.ROW_FIELDS),
+                set(schema.fields) <= set(checks.registration.ROW_FIELDS),
                 f"{schema.where} names a field ROW_FIELDS does not describe",
             )
         self.assertEqual(
-            {field for schema in checks.SCHEMAS for field in schema.fields},
-            set(checks.ROW_FIELDS),
+            {field for schema in checks.registration.SCHEMAS for field in schema.fields},
+            set(checks.registration.ROW_FIELDS),
             "ROW_FIELDS and the rosters disagree about the vocabulary",
         )
         # Registered once, adjacent to the two registration checks (#332 adds its own
@@ -3493,7 +3493,7 @@ class RowSchemaTest(FixtureTree):
         self.addCleanup(setattr, checks.registration, "SCHEMAS", original)
         registry, pivot = original
         checks.registration.SCHEMAS = (
-            checks.RowSchema(
+            checks.registration.RowSchema(
                 where=registry.where,
                 template=registry.template,
                 label=registry.label,
@@ -3519,9 +3519,9 @@ class RowSchemaTest(FixtureTree):
         thing the finding names, which is why `value_problems` still returns [] rather
         than raising.
         """
-        original = checks.ROW_FIELDS["edge"]
-        self.addCleanup(checks.ROW_FIELDS.__setitem__, "edge", original)
-        checks.ROW_FIELDS["edge"] = checks.RowField("gate_class", original.why, original.readers)
+        original = checks.registration.ROW_FIELDS["edge"]
+        self.addCleanup(checks.registration.ROW_FIELDS.__setitem__, "edge", original)
+        checks.registration.ROW_FIELDS["edge"] = checks.registration.RowField("gate_class", original.why, original.readers)
 
         lines = self.schema_lines()
         self.assertEqual(len(lines), 1, lines)
@@ -3529,12 +3529,12 @@ class RowSchemaTest(FixtureTree):
         self.assertIn("'gate_class', which is not one of ROW_VALIDATORS", lines[0])
         # The silent half, stated: the typo no longer type-checks anything, and THAT is
         # what the finding above is for.
-        self.assertEqual(checks.value_problems(checks.SCHEMAS[0], "edge", "machin"), [])
+        self.assertEqual(checks.registration.value_problems(checks.registration.SCHEMAS[0], "edge", "machin"), [])
 
     def test_every_declared_kind_is_a_validator_in_the_vocabulary(self):
         """The structural half of A3: `kind` holds a callable, and ROW_VALIDATORS lists it."""
-        for field, entry in checks.ROW_FIELDS.items():
-            self.assertIn(entry.kind, checks.ROW_VALIDATORS, f"ROW_FIELDS[{field!r}].kind")
+        for field, entry in checks.registration.ROW_FIELDS.items():
+            self.assertIn(entry.kind, checks.registration.ROW_VALIDATORS, f"ROW_FIELDS[{field!r}].kind")
 
     def test_a_roster_naming_a_field_the_vocabulary_lacks_is_a_finding(self):
         """A4: `SCHEMAS` naming a field `ROW_FIELDS` does not describe must not traceback.
@@ -3548,7 +3548,7 @@ class RowSchemaTest(FixtureTree):
         self.addCleanup(setattr, checks.registration, "SCHEMAS", original)
         registry, pivot = original
         checks.registration.SCHEMAS = (
-            checks.RowSchema(
+            checks.registration.RowSchema(
                 where=registry.where,
                 template=registry.template,
                 label=registry.label,
@@ -3562,7 +3562,7 @@ class RowSchemaTest(FixtureTree):
         self.assertIn("SCHEMAS declares 'mystery', which ROW_FIELDS does not describe", lines[0])
         # And the type-check path is tolerant for the same reason: no KeyError, no silence
         # that reads as a verdict.
-        self.assertEqual(checks.value_problems(registry, "mystery", "anything"), [])
+        self.assertEqual(checks.registration.value_problems(registry, "mystery", "anything"), [])
 
     def test_a_yaml_comment_naming_a_field_does_not_satisfy_it(self):
         """A6: a commented-out read is not a read — the inert field, by the back door.
@@ -3579,7 +3579,7 @@ class RowSchemaTest(FixtureTree):
         self.addCleanup(setattr, checks.registration, "SCHEMAS", original)
         registry, pivot = original
         checks.registration.SCHEMAS = (
-            checks.RowSchema(
+            checks.registration.RowSchema(
                 where=registry.where,
                 template=registry.template,
                 label=registry.label,
@@ -3615,7 +3615,7 @@ class RowSchemaTest(FixtureTree):
         self.addCleanup(setattr, checks.registration, "SCHEMAS", original)
         registry, pivot = original
         checks.registration.SCHEMAS = (
-            checks.RowSchema(
+            checks.registration.RowSchema(
                 where=registry.where,
                 template=registry.template,
                 label=registry.label,
@@ -3705,7 +3705,7 @@ class RowSchemaTest(FixtureTree):
         )
         checks.registration.ROW_FIELDS = {
             **checks.registration.ROW_FIELDS,
-            "edge": checks.RowField(original.kind, original.why, readers=("terraform/cloudflare/variables.tf",)),
+            "edge": checks.registration.RowField(original.kind, original.why, readers=("terraform/cloudflare/variables.tf",)),
         }
         lines = self.schema_lines()
         self.assertEqual(len(lines), 2, lines)
@@ -4355,15 +4355,15 @@ class CloudflareEdgeTest(FixtureTree):
             "native": cfmodel.Surface.WAF_SKIP,
             "machine": cfmodel.Surface.WAF_SKIP,
         }
-        self.assertEqual({row.name: checks.requested_by(row) for row in gateclass.ROWS}, want)
+        self.assertEqual({row.name: checks.gate.requested_by(row) for row in gateclass.ROWS}, want)
         for row in gateclass.ROWS:
             self.assertIs(
-                checks.requested_by(row) is cfmodel.Surface.WAF_SKIP,
+                checks.gate.requested_by(row) is cfmodel.Surface.WAF_SKIP,
                 row.waf_skip,
                 row.name,
             )
             self.assertIs(
-                checks.requested_by(row) is cfmodel.Surface.ACCESS_APPLICATION,
+                checks.gate.requested_by(row) is cfmodel.Surface.ACCESS_APPLICATION,
                 row.access_app,
                 row.name,
             )
@@ -4954,7 +4954,7 @@ class KeyOrderTest(FixtureTree):
         self.assertEqual(self.lines(), [])
 
     def test_a_vendored_document_is_exempt_and_the_table_says_why(self):
-        self.assertIn("infrastructure/snapshot-controller/20-controller.yaml", checks.VENDORED)
+        self.assertIn("infrastructure/snapshot-controller/20-controller.yaml", checks.docs_order.VENDORED)
         self.assertEqual(self.lines(), [])
 
     def test_the_second_document_of_a_file_is_judged_and_named(self):

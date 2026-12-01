@@ -1,13 +1,39 @@
 """The lint's checks: every numbered invariant, each a function of a Snapshot.
 
 Organized by domain submodule (`registration`, `gate`, `roots`, `storage_vip`, `docs_order`)
-behind one package interface: `ORDER` (the canonical check list) and `evaluate(snap)`.
+behind one package interface. THE PACKAGE SURFACE IS FOUR THINGS AND NO MORE (2026-12-01,
+architecture review candidate 4):
+
+  the contract    `ORDER` and `evaluate(snap)` — what `scripts/lint.py` calls;
+  the checks      the 24 functions `ORDER` records, each addressable as `checks.<name>` —
+                  `unrecorded_checks()` walks THIS module's public surface and
+                  `ReportContractTest` asserts `check.fn is getattr(checks, check.name)`,
+                  so the re-export is the contract, not a convenience;
+  the vocabulary  `LABELS` — the one declaration of what a `Finding.check` may be, which
+                  the static scan of every `_find` literal in the tree is checked against;
+  the projections  `rows`, `pivot_rows`, `all_rows`, `deps_of`, `substrate_rows` — a
+                  Snapshot's registered rows and their deps, the one reading a caller
+                  outside the checks (a test, a future `check N` subcommand) may want.
+
+Everything else a submodule owns — `ROW_FIELDS`, `SCHEMAS`, `RowSchema`, `VENDORED`, the
+shape readers — is that submodule's business and is reached as `checks.registration.X`,
+`checks.docs_order.X`. The names `evaluate` itself needs (`Check`, `pg_apps`, the two
+lintrepo types) are imported under private aliases for the same reason: they are the
+implementation, not the interface. Until this cut the package re-exported all 50 names,
+and 20 of them had no reader: a 50-line interface over zero implementation, the deletion
+test's textbook pass-through. The submodules are part of the surface too — `checks.registration.X` is the one
+spelling for a submodule's own names — and the `X as X` form throughout is ruff's documented
+spelling of "re-exported on purpose" (F401 would otherwise read the interface as dead imports).
 """
 
 from __future__ import annotations
 
-from lintrepo import Finding
-from lintrepo import Snapshot
+# The reader's two types, under private names: `evaluate`'s signature and `Check`'s
+# field types name them, but a caller reaches them as `lintrepo.Finding` — they are not
+# this package's to hand out. The same goes for `Check` and `pg_apps`: used by
+# `evaluate`, not part of what a caller learns.
+from lintrepo import Finding as _Finding
+from lintrepo import Snapshot as _Snapshot
 
 from . import docs_order as docs_order
 from . import gate as gate
@@ -15,14 +41,12 @@ from . import registration as registration
 from . import roots as roots
 from . import storage_vip as storage_vip
 from ._common import LABELS as LABELS
-from ._common import Check as Check
 from ._common import all_rows as all_rows
 from ._common import deps_of as deps_of
 from ._common import pivot_rows as pivot_rows
 from ._common import rows as rows
 from ._common import substrate_rows as substrate_rows
-from .docs_order import SUPERPOWERS_FROZEN as SUPERPOWERS_FROZEN
-from .docs_order import VENDORED as VENDORED
+from ._common import Check as _Check
 from .docs_order import docs as docs
 from .docs_order import key_order as key_order
 from .docs_order import superpowers as superpowers
@@ -31,28 +55,21 @@ from .gate import cloudflare_sets as cloudflare_sets
 from .gate import ext_auth_source as ext_auth_source
 from .gate import gate_bypass as gate_bypass
 from .gate import gate_policy as gate_policy
-from .gate import requested_by as requested_by
 from .gate import retired_route_filters as retired_route_filters
 from .gate import route_class as route_class
-from .registration import ROW_FIELDS as ROW_FIELDS
-from .registration import ROW_VALIDATORS as ROW_VALIDATORS
-from .registration import SCHEMAS as SCHEMAS
-from .registration import RowField as RowField
-from .registration import RowSchema as RowSchema
 from .registration import app_rules as app_rules
 from .registration import pivot as pivot
 from .registration import registration_graph as registration_graph
 from .registration import registry as registry
 from .registration import row_schema as row_schema
 from .registration import substrate as substrate
-from .registration import value_problems as value_problems
 from .roots import build_roots as build_roots
 from .roots import namespaces as namespaces
 from .roots import plain_roots as plain_roots
 from .roots import routes as routes
 from .storage_vip import db_sets as db_sets
 from .storage_vip import egress as egress
-from .storage_vip import pg_apps as pg_apps
+from .storage_vip import pg_apps as _pg_apps
 from .storage_vip import storage_classes as storage_classes
 from .storage_vip import vip_ownership as vip_ownership
 
@@ -108,42 +125,42 @@ from .storage_vip import vip_ownership as vip_ownership
 # `scripts/tests/test_lint.py` holds both ends: every number a document cites resolves
 # to a record here, and no record claims 15.
 ORDER = (
-    Check("registry", "1", registry),
-    Check("row_schema", "1b", row_schema),
-    Check("substrate", None, substrate),
-    Check("db_sets", "3", db_sets),
-    Check("pivot", "4", pivot),
-    Check("registration_graph", "4d", registration_graph),
-    Check("route_class", None, route_class),
-    Check("authelia_oidc", None, authelia_oidc),
-    Check("gate_bypass", "4b", gate_bypass),
-    Check("gate_policy", None, gate_policy),
-    Check("retired_route_filters", None, retired_route_filters),
-    Check("ext_auth_source", "4c", ext_auth_source),
-    Check("app_rules", "6", app_rules),
-    Check("build_roots", "10", build_roots),
-    Check("plain_roots", "10b", plain_roots),
-    Check("namespaces", "11", namespaces),
-    Check("routes", "12", routes),
-    Check("vip_ownership", "13", vip_ownership),
-    Check("storage_classes", "14", storage_classes),
-    Check("superpowers", "16", superpowers),
-    Check("egress", "17", egress),
-    Check("cloudflare_sets", "18", cloudflare_sets),
-    Check("docs", "19", docs),
-    Check("key_order", "20", key_order),
+    _Check("registry", "1", registry),
+    _Check("row_schema", "1b", row_schema),
+    _Check("substrate", None, substrate),
+    _Check("db_sets", "3", db_sets),
+    _Check("pivot", "4", pivot),
+    _Check("registration_graph", "4d", registration_graph),
+    _Check("route_class", None, route_class),
+    _Check("authelia_oidc", None, authelia_oidc),
+    _Check("gate_bypass", "4b", gate_bypass),
+    _Check("gate_policy", None, gate_policy),
+    _Check("retired_route_filters", None, retired_route_filters),
+    _Check("ext_auth_source", "4c", ext_auth_source),
+    _Check("app_rules", "6", app_rules),
+    _Check("build_roots", "10", build_roots),
+    _Check("plain_roots", "10b", plain_roots),
+    _Check("namespaces", "11", namespaces),
+    _Check("routes", "12", routes),
+    _Check("vip_ownership", "13", vip_ownership),
+    _Check("storage_classes", "14", storage_classes),
+    _Check("superpowers", "16", superpowers),
+    _Check("egress", "17", egress),
+    _Check("cloudflare_sets", "18", cloudflare_sets),
+    _Check("docs", "19", docs),
+    _Check("key_order", "20", key_order),
 )
 
 
-def evaluate(snap: Snapshot) -> tuple[list[Finding], dict[str, int]]:
+def evaluate(snap: _Snapshot) -> tuple[list[_Finding], dict[str, int]]:
     """Run every check in `ORDER`, prepend touched shape findings, and compute report counts."""
-    findings: list[Finding] = []
+    findings: list[_Finding] = []
     for check in ORDER:
         findings.extend(check.fn(snap))
     findings[:0] = snap.shape_report()
     counts = {
         "apps": len(snap.apps),
         "substrate": len(substrate_rows(snap, []) or ()),
-        "databases": len(pg_apps(snap)),
+        "databases": len(_pg_apps(snap)),
     }
     return findings, counts
