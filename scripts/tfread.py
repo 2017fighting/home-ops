@@ -38,6 +38,7 @@ The functions, in the order a caller meets them:
     hcl_without_comments   strip `#`, `//` and `/* */`, so a commented-out row reads as absent
     hcl_variable_body      the body of `variable "<name>" { ... }`
     hcl_resource_body      the body of `resource "<type>" "<name>" { ... }`
+    hcl_terraform_backend_body  the body of `terraform { backend "<type>" { ... } }`
     hcl_locals_body        the body of the single top-level `locals { ... }` block
     hcl_attrs              `attr = value` pairs of a flat object body, values kept RAW
     hcl_locals_attrs       the same, for values that may be multi-line expressions
@@ -218,6 +219,18 @@ def hcl_resource_body(text: str, resource_type: str, name: str) -> Read[str]:
         text,
         re.compile(rf'resource\s+"{re.escape(resource_type)}"\s+"{re.escape(name)}"\s*\{{'),
         f'resource "{resource_type}" "{name}"',
+    )
+
+
+def hcl_terraform_backend_body(text: str, backend_type: str = "s3") -> Read[str]:
+    """Body of `terraform { backend "<backend_type>" { ... } }` in comment-stripped HCL text."""
+    tf_block = _named_block_body(text, re.compile(r"(?m)^[ \t]*terraform[ \t]*\{"), "terraform")
+    if not tf_block.ok or tf_block.value is None:
+        return tf_block
+    return _named_block_body(
+        tf_block.value,
+        re.compile(rf'backend\s+"{re.escape(backend_type)}"\s*\{{'),
+        f'backend "{backend_type}"',
     )
 
 

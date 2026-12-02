@@ -3,7 +3,7 @@
 # ADR-0007.
 [tools]
 actionlint = "1.7.12"
-jq = "1.8.2"           # the gate's destroy guard reads the plan JSON (#361); it was installed but declared in neither mise config
+jq = "1.8.2"           # used by scripts/query.sh pve filters
 kubeconform = "0.8.0"
 kubectl = "1.35.10"    # match cluster minor (terraform/variables.tf k8s_version); skew ±1
 kustomize = "5.8.3"
@@ -93,6 +93,7 @@ depends = [
   "validate:lint",
   "validate:shellcheck",
   "validate:test-shim",
+  "validate:test-tfgate",
   "validate:test-audits",
   "validate:test-render-namespace",
   "validate:test-render-root",
@@ -243,6 +244,15 @@ exec shellcheck "$@"
 # decrypted empty, another checkout's copy of the shim on PATH, no real terraform.
 description = "Contract tests for the terraform shim (offline)"
 run = "uv run --quiet --script scripts/tests/test_shim.py"
+
+[tasks."validate:test-tfgate"]
+# The Terraform apply gate and encrypted R2 snapshot contract (scripts/tfgate.py):
+# `tfread`-backed `backend.tf` parsing, single-pass JSON SOPS decryption with non-empty
+# checks, fail-closed plan JSON destroy guarding, R2 S3 snapshot retries/HEAD recovery,
+# and gated apply via the real `scripts/bin/terraform` shim — offline against stubs and a
+# local HTTP S3 double.
+description = "Contract tests for the Terraform apply gate and R2 snapshot (offline)"
+run = "uv run --quiet --script scripts/tests/test_tfgate.py"
 
 [tasks."validate:test-audits"]
 # The cluster-side audits' CLI contracts (exit codes, the single OK line, what a finding
@@ -409,11 +419,8 @@ description = "Verify every node can pull the target image set for a Talos/k8s u
 run = "bash scripts/verify-images.sh"
 
 [tasks.tf-apply]
-# The gate itself — and every reason for its steps — is scripts/tf-apply.sh (ADR-0011).
-# This row says only WHICH root. These were two copies of the gate until #361, and they had
-# already drifted: one destroy guard read `resource_changes` with jq, the other grepped the
-# JSON text (so a failed `terraform show` read as "no deletes"); only one root archived its
-# state afterwards. Adding a root now = a branch in that script, not a third copy.
+# The gate itself — and every reason for its steps — is scripts/tfgate.py (ADR-0011),
+# invoked through the thin wrapper scripts/tf-apply.sh. Adding a root = a RootSpec entry there.
 description = "Terraform plan gate + apply, main root (state in R2 — ADR-0011)"
 run = "bash scripts/tf-apply.sh terraform"
 

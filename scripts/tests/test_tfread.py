@@ -478,6 +478,7 @@ class TotalTest(unittest.TestCase):
             for read in (
                 tfread.hcl_block_end(text, 0),
                 tfread.hcl_variable_body(text, "x"),
+                tfread.hcl_terraform_backend_body(text, "s3"),
                 tfread.hcl_attrs(text),
                 tfread.hcl_locals_body(text),
                 tfread.hcl_locals_attrs(text),
@@ -494,6 +495,7 @@ class TotalTest(unittest.TestCase):
         for text in self.BROKEN:
             for read in (
                 tfread.hcl_variable_body(text, "x"),
+                tfread.hcl_terraform_backend_body(text, "s3"),
                 tfread.hcl_locals_body(text),
                 tfread.hcl_locals_attrs(text),
                 tfread.quoted_default(text, "x"),
@@ -502,6 +504,42 @@ class TotalTest(unittest.TestCase):
                 if not read.ok:
                     self.assertIsNotNone(read.reason, (text, read))
                     self.assertIsNone(read.value, (text, read))
+
+
+class TerraformBackendBodyTest(unittest.TestCase):
+    """`hcl_terraform_backend_body`: `terraform { backend "<type>" { ... } }`."""
+
+    def test_reads_backend_s3_attrs_and_nested_endpoints(self):
+        text = tfread.hcl_without_comments(
+            '# terraform { backend "s3" { bucket = "wrong" } }\n'
+            'terraform {\n'
+            '  backend "s3" {\n'
+            '    bucket = "home-ops-tfstate"\n'
+            '    key = "terraform/terraform.tfstate"\n'
+            '    endpoints = {\n'
+            '      s3 = "https://acct.r2.cloudflarestorage.com"\n'
+            '    }\n'
+            '  }\n'
+            '}\n'
+        )
+        body = tfread.hcl_terraform_backend_body(text, "s3")
+        self.assertTrue(body.ok, body)
+        attrs = tfread.hcl_locals_attrs(body.value)
+        self.assertTrue(attrs.ok, attrs)
+        self.assertEqual(tfread.unquote(attrs.value["bucket"]), "home-ops-tfstate")
+        endpoint = tfread.hcl_get(attrs.value, "endpoints", "s3")
+        self.assertTrue(endpoint.ok, endpoint)
+        self.assertEqual(tfread.unquote(endpoint.value), "https://acct.r2.cloudflarestorage.com")
+
+    def test_missing_and_unbalanced_blocks_report_reasons(self):
+        self.assertEqual(
+            tfread.hcl_terraform_backend_body('resource "x" "y" {}', "s3").reason,
+            tfread.Reason.ABSENT,
+        )
+        self.assertEqual(
+            tfread.hcl_terraform_backend_body('terraform { backend "s3" { bucket = "a"', "s3").reason,
+            tfread.Reason.UNBALANCED,
+        )
 
 
 if __name__ == "__main__":

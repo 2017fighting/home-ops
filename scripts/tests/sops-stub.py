@@ -4,30 +4,15 @@
 # kubectl-stub.py carries none.)
 """A `sops` that answers from a value table instead of decrypting anything.
 
-The seam scripts/tests/test_shim.py sits on. `scripts/bin/terraform` reads the R2 credential
-with exactly ONE call shape — `sops -d --extract '["<KEY>"]' <file>` — so a stub that serves
-that shape and refuses every other shape lets the shim's whole contract be asserted offline:
-which file it asks about, which keys it needs, and what it does when the answer is missing,
-unreadable, or empty.
+The seam `scripts/tests/test_shim.py` and `scripts/tests/test_tfgate.py` sit on:
+
+  1. `sops -d --extract '["<KEY>"]' <file>` — the one shape `scripts/bin/terraform` uses;
+  2. `sops -d --output-type json <file>` — single-pass JSON decryption used by `scripts/tfgate.py`;
+  3. `sops -e --age <recipient> --input-type binary --output-type binary <file>` — binary snapshot
+     encryption used by `scripts/tfgate.py`'s R2 archive upload.
 
 Deliberately NOT forgiving: an invocation this stub does not implement is an error (exit 3),
-not an empty answer. A shim that grows a second call shape — a `--output-type json`, a
-`--extract` spelling this does not parse — should fail loudly here, so the stub gets extended
-on purpose instead of silently returning a value that means nothing.
-
-The VALUE comes from the credential file itself: a decrypted sops document is a flat
-`KEY: value` mapping, so this stub reads the file the shim names and prints the key it asked for.
-That is what lets two throwaway checkouts hold DIFFERENT credentials, which is the only way to
-prove which checkout's file a run actually read. $STUB_SOPS_VALUES overrides a key, for the
-cases that need an empty or fixed answer.
-
-Reads:   the credential file the shim named (flat `KEY: value` lines) — the value source
-         $STUB_SOPS_VALUES  JSON object overriding any key -> the exact bytes to print
-         $STUB_SOPS_FAIL    comma-separated keys, or `all`, whose decryption should fail
-         $STUB_SOPS_LOG     file to append one JSON line per call: {argv, file, key}
-
-Prints:  the value on stdout, exactly as sops would; nothing on success but that.
-Exit:    0 answered — 1 asked to fail (the undecryptable case) — 3 a shape this stub refuses.
+not an empty answer. Every supported shape respects $STUB_SOPS_FAIL and logs to $STUB_SOPS_LOG.
 """
 
 import json
@@ -46,57 +31,106 @@ def refuse(reason):
     raise SystemExit(3)
 
 
+def _take_flag_value(argv, i, flag):
+    if "=" in argv[i]:
+        return argv[i].partition("=")[2], i + 1
+    if i + 1 >= len(argv):
+        refuse(f"{flag} with no value")
+    return argv[i + 1], i + 2
+
+
 def parse(argv):
-    """`-d --extract '["KEY"]' FILE`, and nothing else."""
-    key = path = None
+    """Parse one of the three supported sops shapes, or refuse with exit 3."""
+    action = None
+    key = path = output_type = input_type = age = None
     i = 0
     while i < len(argv):
         arg = argv[i]
-        if arg == "-d":
+        if arg in ("-d", "-e"):
+            if action is not None:
+                refuse(f"multiple actions in {argv!r}")
+            action = arg
             i += 1
-        elif arg == "--extract":
-            if i + 1 >= len(argv):
-                refuse("--extract with no value")
-            key = argv[i + 1]
-            i += 2
-        elif arg.startswith("--extract="):
-            key = arg.partition("=")[2]
-            i += 1
+        elif arg == "--extract" or arg.startswith("--extract="):
+            key, i = _take_flag_value(argv, i, "--extract")
+        elif arg == "--output-type" or arg.startswith("--output-type="):
+            output_type, i = _take_flag_value(argv, i, "--output-type")
+        elif arg == "--input-type" or arg.startswith("--input-type="):
+            input_type, i = _take_flag_value(argv, i, "--input-type")
+        elif arg == "--age" or arg.startswith("--age="):
+            age, i = _take_flag_value(argv, i, "--age")
         elif arg.startswith("-"):
             refuse(f"unsupported flag {arg!r} in {argv!r}")
         else:
+            if path is not None:
+                refuse(f"multiple file arguments in {argv!r}")
             path = arg
             i += 1
-    if key is None or path is None:
-        refuse(f"not `-d --extract <KEY> <FILE>`: {argv!r}")
-    match = re.fullmatch(r'\["([A-Z_]+)"\]', key)
-    if match is None:
-        refuse(f"--extract is not a one-key lookup: {key!r}")
-    return match.group(1), path
+    if path is None or action is None:
+        refuse(f"not a supported sops invocation: {argv!r}")
+    if action == "-d":
+        if key is not None and output_type is None and input_type is None and age is None:
+            match = re.fullmatch(r'\["([A-Z0-9_]+)"\]', key)
+            if match is None:
+                refuse(f"--extract is not a one-key lookup: {key!r}")
+            return "extract", {"key": match.group(1), "path": path}
+        if output_type == "json" and key is None and input_type is None and age is None:
+            return "json", {"path": path}
+        refuse(f"unsupported -d shape: {argv!r}")
+    if age and input_type == "binary" and output_type == "binary" and key is None:
+        return "encrypt", {"path": path, "age": age}
+    refuse(f"unsupported -e shape: {argv!r}")
 
 
-def value_for(key, path):
-    if key in VALUES:
-        return VALUES[key]
+def _read_document(path):
     document = {}
     for line in pathlib.Path(path).read_text(encoding="utf-8").splitlines():
         name, sep, value = line.partition(":")
         if sep:
             document[name.strip()] = value.strip()
+    document.update(VALUES)
+    return document
+
+
+def value_for(key, path):
+    document = _read_document(path)
     if key not in document:
         refuse(f"{key} is not in {path}")
     return document[key]
 
 
 def main():
-    key, path = parse(sys.argv[1:])
+    mode, opts = parse(sys.argv[1:])
+    path = opts["path"]
     if LOG:
+        entry = {"argv": sys.argv[1:], "file": path}
+        if mode == "extract":
+            entry["key"] = opts["key"]
+        else:
+            entry["mode"] = mode
         with open(LOG, "a", encoding="utf-8") as log:
-            log.write(json.dumps({"argv": sys.argv[1:], "file": path, "key": key}) + "\n")
-    if "all" in FAIL or key in FAIL:
-        print(f"sops-stub: cannot decrypt {path}", file=sys.stderr)
+            log.write(json.dumps(entry) + "\n")
+
+    if mode == "extract":
+        key = opts["key"]
+        if "all" in FAIL or key in FAIL:
+            print(f"sops-stub: cannot decrypt {path}", file=sys.stderr)
+            return 1
+        print(value_for(key, path))
+        return 0
+
+    if mode == "json":
+        if "all" in FAIL or "json" in FAIL:
+            print(f"sops-stub: cannot decrypt {path}", file=sys.stderr)
+            return 1
+        print(json.dumps(_read_document(path)))
+        return 0
+
+    if "all" in FAIL or "encrypt" in FAIL:
+        print(f"sops-stub: cannot encrypt {path}", file=sys.stderr)
         return 1
-    print(value_for(key, path))
+    payload = b"SOPS-AGE:" + opts["age"].encode("utf-8") + b"\n" + pathlib.Path(path).read_bytes()
+    sys.stdout.buffer.write(payload)
     return 0
 
 
