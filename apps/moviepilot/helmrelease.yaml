@@ -48,7 +48,7 @@ spec:
               # Bare `jxxghp/moviepilot-v3` = docker.io. IfNotPresent
               # because the tag is pinned — `Always` only re-fetches a mutable tag.
               repository: jxxghp/moviepilot-v3
-              tag: "3.2.17"
+              tag: "3.2.18"
               pullPolicy: IfNotPresent
             env:
               - name: DB_POSTGRESQL_PASSWORD
