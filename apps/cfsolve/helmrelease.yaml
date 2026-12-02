@@ -1,0 +1,130 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/bjw-s-labs/helm-charts/main/charts/other/app-template/schemas/helmrelease-helm-v2.schema.json
+# Solver (CONTEXT.md): cfsolve-server, a stateless HTTP service that solves
+# Cloudflare Turnstile widgets (→ turnstile token) and challenge pages
+# (→ cf_clearance) without a browser. CLUSTER-ONLY: ClusterIP, no HTTPRoute,
+# no Gate Class — the caller is moviepilot, which posts
+# `http://cfsolve.cfsolve.svc:8080/{turnstile,clearance,clearance/from-response}`
+# (ADR-0050). `GET /` lists the profiles + the exact User-Agent each sends.
+#
+# STATELESS BY DESIGN (upstream ADR-0002): every request carries its own `proxy`
+# and `profile`, and the service keeps nothing between requests — no PVC, no
+# DB, no session. The caller owns the cookie jar; a clearance is only valid from
+# the same exit IP + the profile's User-Agent, so the SOLVE PAIR rule applies:
+# this pod and moviepilot's must leave from the same exit. Today that holds with
+# NO manifest either side — both pods carry Proxied Egress by default (router
+# transparent proxy) and neither carries an Egress Identity label
+# (`home-ops.example.com/egress: direct`). Do not add that label to one of them
+# without the other.
+#
+# REQUESTS: `proxy` is REQUIRED in the body — the caller sends `"direct"` (use
+# the pod's own exit; the router's transparent proxy still applies at L3/L4),
+# never an explicit proxy URL, and `proxy: direct` in cfsolve does NOT mean
+# Direct Egress in this cluster's vocabulary (CONTEXT.md): it means "no
+# per-request proxy", and the router makes the exit what it is. POST
+# smoke-test after any egress change (router proxy stack, egress labels):
+# a TLS error / `upstream_unreachable` on challenges.cloudflare.com means the
+# router started intercepting TLS — cfsolve verifies certs against system
+# roots and its ClientHello IS the fingerprint.
+#
+# AUTH: CFSOLVE_SERVER_TOKEN (SOPS, cfsolve-secret) is the ONLY gate — a solver
+# with no auth is an open relay: it sends arbitrary requests from this pod's
+# exit, to whatever URL the body names. Rotation = `sops edit` + reloader
+# rollout; the caller's bearer must be rotated in step (moviepilot's env).
+# Unset/empty token = open API with a startup WARN — never leave it so.
+#
+# MEMORY: the bound is `MAX_CONCURRENCY ≤ floor((GiB − 0.1) / 0.4)` (upstream
+# docs/deployment.md). 2 + 1 GiB is the smallest sane pairing on a
+# memory-tight cluster (ADR-0036): ~250 MiB peak per solve, ~474 MiB retained
+# after a few serial solves, so the pod idles near 0 and never exceeds one
+# in-flight solve's peak × 2. Daily PT-site sign-ins need far less than this.
+#
+# PROBES: `/ready` (readiness) is 503 until profiles are loaded+verified;
+# `/health` (liveness) is always 200 while the process lives. Both are exempt
+# from the bearer. Image runs as uid 10001 with a read-only rootfs; the only
+# write path (DEBUG_ARTIFACTS_DIR) is unset, so no /tmp tmpfs is needed.
+# Profiles are baked at /app/profiles — do NOT mount over them.
+#
+# Image: our own build (2017fighting/cfsolve, docs/deployment.md there). Tag
+# `0.1.0` is plain semver (git tag is v0.1.0, image tag is not); Renovate's
+# builtin helm-values manager scans this file and the `ghcr.io/2017fighting/**`
+# packageRule's regex versioning accepts the bare form — no custom manager.
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: cfsolve
+  namespace: cfsolve
+spec:
+  releaseName: cfsolve # so app-template's sole service is `cfsolve` (caller DNS name)
+  interval: 30m
+  targetNamespace: cfsolve
+  chartRef: # the ONE fleet-wide source; version pinned in infrastructure/sources/app-template.yaml
+    kind: OCIRepository
+    name: app-template
+    namespace: flux-system
+  values:
+    controllers:
+      main:
+        annotations:
+          reloader.stakater.com/auto: "true" # rolling-restart on token rotation
+        containers:
+          app:
+            image:
+              repository: ghcr.io/2017fighting/cfsolve-server # upstream name, written verbatim (ADR-0026)
+              tag: "0.1.0"
+              pullPolicy: IfNotPresent
+            env:
+              MAX_CONCURRENCY: "2"
+            envFrom:
+              - secretRef:
+                  name: cfsolve-secret # CFSOLVE_SERVER_TOKEN
+            securityContext: # upstream docs/deployment.md "安全", satisfies restricted PSA
+              runAsUser: 10001
+              runAsGroup: 10001
+              runAsNonRoot: true
+              allowPrivilegeEscalation: false
+              readOnlyRootFilesystem: true
+              capabilities:
+                drop:
+                  - ALL
+            probes:
+              liveness:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /health
+                    port: &port 8080
+                  periodSeconds: 30
+                  failureThreshold: 5
+              readiness:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /ready # 503 until profiles are loaded and verified
+                    port: *port
+                  periodSeconds: 10
+              startup:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /ready
+                    port: *port
+                  failureThreshold: 30
+                  periodSeconds: 10
+            resources:
+              requests:
+                cpu: 100m
+                memory: 512Mi
+              limits:
+                cpu: 2
+                memory: 1Gi # with MAX_CONCURRENCY=2: floor((1 − 0.1) / 0.4) = 2 (upstream formula)
+    service:
+      main:
+        controller: main
+        ports:
+          http:
+            port: 8080
+            protocol: TCP

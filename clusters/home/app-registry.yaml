@@ -86,6 +86,17 @@ spec:
         - name: storage
         - name: gpu-operator
         - name: jellyfin
+    # The Solver (CONTEXT.md, ADR-0050): a stateless Cloudflare Turnstile /
+    # cf_clearance solver, CLUSTER-ONLY — ClusterIP, no HTTPRoute, so no `edge:`
+    # and nothing in either Cloudflare surface. Empty deps on purpose (the key is
+    # required by the template): no edge, no DB, no storage, no PVC — every
+    # request carries its own proxy + profile and the service keeps nothing.
+    # Its caller is moviepilot (the `cfsolve` dep on that row); the Solve Pair
+    # rule — same exit for both pods — is a property of what neither declares
+    # (no Egress Identity label on either), see apps/cfsolve/helmrelease.yaml.
+    - name: cfsolve
+      path: apps/cfsolve
+      deps: []
     - name: cloudflared
       path: apps/cloudflared
       deps:
@@ -218,6 +229,7 @@ spec:
         - name: edge
         - name: qbittorrent-private
         - name: jellyfin
+        - name: cfsolve # the Solver (ADR-0050): PT-site sign-ins will solve Turnstile / cf_clearance through it
     - name: neokikoeru
       path: apps/neokikoeru
       edge: gated

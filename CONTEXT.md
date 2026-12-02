@@ -313,6 +313,16 @@ Implementation: `apps/magpie` (ADR-0040, standing where ADR-0037's bifrost did).
 
 Implementation: `apps/magpie/magpie-secret.sops.yaml`, read as `sops -d … | yq -r .stringData.MAGPIE_WEB_KEY`. Rotation = `sops edit` + the controller's reloader restart, and it signs every browser out.
 
+## Challenge solving
+
+**Solver**: cfsolve — the cluster's one service that answers Cloudflare challenges without a browser: a Turnstile widget becomes a turnstile token, a challenge page becomes a `cf_clearance` cookie. It is CLUSTER-ONLY (ClusterIP, no route, no **Gate Class**) and STATELESS: every request carries its own proxy and browser profile, and the service keeps nothing between requests — no session, no cookie jar, no cached clearance. _Avoid_: "FlareSolverr" as a synonym (a headless browser per solve is the thing it replaces), "captcha service" (it answers Cloudflare's two challenge kinds and nothing else), and reading `proxy: "direct"` in a request body as **Direct Egress** — in the Solver's contract it means "no per-request proxy"; the pod's exit is whatever the cluster and the router make it.
+
+Implementation: `apps/cfsolve` (ADR-0050), reachable as `http://cfsolve.cfsolve.svc:8080`; the bearer `CFSOLVE_SERVER_TOKEN` is its only gate.
+
+**Solve Pair**: the caller and the **Solver**, whose two pods must leave the cluster from the SAME exit — a clearance is bound to the exit address and User-Agent that obtained it, so a caller that later sends from another address is challenged again. Today the pair is moviepilot + cfsolve, and the relation is a property of what NEITHER declares: both pods carry **Proxied Egress** by default and neither carries an **Egress Identity** label. _Avoid_: "the proxy setting" (there is none — the router's transparent proxy is the exit), and adding `home-ops.example.com/egress: direct` to one pod of the pair (it silently invalidates every clearance the other obtains; both or neither).
+
+Implementation: no manifest and no lint check — the relation is two absences. It is stated in the two HelmReleases' headers and ordered by the `cfsolve` dep on moviepilot's registry row.
+
 ## Notifications
 
 **Push Notification Server**: ntfy — the cluster's one place where a machine posts a notification and a phone receives it, reachable from outside only through the tunnel. Its state is a database (message cache, users, access control, tokens) plus one attachments volume, and it is the only place a topic is subscribed or a message is read. _Avoid_: treating it as a mail path (that is the SMTP relay), reading it as universally reachable — the LAN path and the public path arrive at the same hostname, but only one of them crosses the Edge Gate and the WAF skip — and assuming it can alert on Grafana by itself: a **Publisher User** and its token have to be wired first, per sender.

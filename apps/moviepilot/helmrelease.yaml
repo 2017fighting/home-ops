@@ -9,6 +9,12 @@
 # SOPS secret — and it talks to iyuu.cn, so nothing is built or ordered after another app for it.
 # Single controller/service → service name is just `moviepilot`.
 #
+# Solve Pair (CONTEXT.md, ADR-0050): this pod and cfsolve's must leave from the SAME
+# exit — a cf_clearance the Solver obtains is only valid from the address that
+# got it, and this app's later requests to a PT site must send from there. It holds
+# because NEITHER pod carries an Egress Identity label (`egress: direct`); both take
+# Proxied Egress through the router. Do not add the label to one of them alone.
+#
 # V3 cutover (issue #43): image moves to the independent `moviepilot-v3` line.
 # V3 migrates the DB FORWARD and is one-way — from alembic a8c4e2f6b1d9 (2_2_15)
 # to c8e4a1f7b2d6 (3_0_39) is 43 hops, and V3's media identity / music / event
