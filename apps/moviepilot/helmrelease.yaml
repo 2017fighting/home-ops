@@ -9,18 +9,35 @@
 # SOPS secret — and it talks to iyuu.cn, so nothing is built or ordered after another app for it.
 # Single controller/service → service name is just `moviepilot`.
 #
-# Solve Pair (CONTEXT.md, ADR-0050): this pod and cfsolve's must leave from the SAME
+# IMAGE — our own build (ghcr.io/2017fighting/moviepilot, fork of jxxghp/moviepilot-v3
+# with the cfsolve backend wired in). `latest` ON PURPOSE (the paseo-relay /
+# lancache precedent): the fork publishes no version tags, so there is nothing
+# to pin and Renovate has no version to track (the `ghcr.io/2017fighting/**`
+# regex versioning rejects `latest` by design). `pullPolicy: Always` is the
+# only policy under which "latest" is true — with IfNotPresent the node's
+# cached copy silently wins and a pod restart re-runs the build it already
+# had. An upgrade is therefore a deliberate rollout restart; the running
+# build is NOT written anywhere in the repo.
+#
+# SOLVE PAIR (CONTEXT.md, ADR-0050): this pod and cfsolve's must leave from the SAME
 # exit — a cf_clearance the Solver obtains is only valid from the address that
 # got it, and this app's later requests to a PT site must send from there. It holds
 # because NEITHER pod carries an Egress Identity label (`egress: direct`); both take
 # Proxied Egress through the router. Do not add the label to one of them alone.
 #
-# V3 cutover (issue #43): image moves to the independent `moviepilot-v3` line.
-# V3 migrates the DB FORWARD and is one-way — from alembic a8c4e2f6b1d9 (2_2_15)
-# to c8e4a1f7b2d6 (3_0_39) is 43 hops, and V3's media identity / music / event
-# tables do not convert back to V2. Rollback = restore the pre-flip pg_dump.
-# A rolling update cannot put V2 and V3 on the DB at once: app-template defaults
-# every controller to `strategy: Recreate` (confirmed on the live Deployment).
+# BROWSER_EMULATION=cfsolve (moviepilot-env): PT-site reads go through the
+# cluster's Solver instead of a browser. The three CFSOLVE_* keys split by
+# secrecy — URL and profile are plain config (ConfigMap); CFSOLVE_TOKEN is the
+# Solver's bearer and must equal its CFSOLVE_SERVER_TOKEN byte for byte, so it
+# is NOT a second copy: cfsolve-secret carries reflection annotations and
+# reflector mirrors it (same name, same keys) into this namespace, read below
+# via secretKeyRef. Rotation = `sops edit` on apps/cfsolve/cfsolve-secret.sops.yaml
+# → mirror update → reloader rollout of BOTH pods (both carry reloader auto).
+#
+# DB: the image is MoviePilot V3, whose DB migration is one-way (V2 → V3 does
+# not convert back; rollback = restore the pre-flip pg_dump). app-template
+# defaults every controller to `strategy: Recreate` (confirmed on the live
+# Deployment), so a rolling update cannot put two versions on the DB at once.
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:
@@ -51,17 +68,25 @@ spec:
         containers:
           app:
             image:
-              # Bare `jxxghp/moviepilot-v3` = docker.io. IfNotPresent
-              # because the tag is pinned — `Always` only re-fetches a mutable tag.
-              repository: jxxghp/moviepilot-v3
-              tag: "3.2.18"
-              pullPolicy: IfNotPresent
+              # Own build; `latest` + Always on purpose — see the IMAGE note in the header.
+              repository: ghcr.io/2017fighting/moviepilot
+              tag: latest
+              pullPolicy: Always
             env:
               - name: DB_POSTGRESQL_PASSWORD
                 valueFrom:
                   secretKeyRef:
                     name: moviepilot-role-password # reflector mirror of the database-ns source
                     key: password
+              # The Solver's bearer: the reflector mirror of cfsolve-secret (same
+              # name, same keys — the mirror keeps both). Key name differs on
+              # purpose: the server reads CFSOLVE_SERVER_TOKEN, this app sends
+              # CFSOLVE_TOKEN; one source, two readers, rotation is one edit.
+              - name: CFSOLVE_TOKEN
+                valueFrom:
+                  secretKeyRef:
+                    name: cfsolve-secret # reflector mirror of the cfsolve-ns source
+                    key: CFSOLVE_SERVER_TOKEN
             envFrom:
               - configMapRef:
                   name: moviepilot-env
@@ -102,9 +127,11 @@ spec:
                   httpGet:
                     path: /health/ready
                     port: *backendPort
-                  # 15 min: the pod serves nothing until BOTH the 43-hop alembic
-                  # migration (2_2_15 -> 3_0_39) and the first-boot CloakBrowser
-                  # kernel install have finished.
+                  # 15 min: the pod serves nothing until BOTH the alembic
+                  # migration and the first-boot CloakBrowser kernel install
+                  # may have finished (neither applies once BROWSER_EMULATION
+                  # is cfsolve and the DB is current, but the bound is for the
+                  # first boot after a reset, not for the steady state).
                   failureThreshold: 90
                   periodSeconds: 10
     service:

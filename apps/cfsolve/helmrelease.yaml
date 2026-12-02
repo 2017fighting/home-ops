@@ -29,9 +29,16 @@
 #
 # AUTH: CFSOLVE_SERVER_TOKEN (SOPS, cfsolve-secret) is the ONLY gate — a solver
 # with no auth is an open relay: it sends arbitrary requests from this pod's
-# exit, to whatever URL the body names. Rotation = `sops edit` + reloader
-# rollout; the caller's bearer must be rotated in step (moviepilot's env).
-# Unset/empty token = open API with a startup WARN — never leave it so.
+# exit, to whatever URL the body names. Unset/empty token = open API with a
+# startup WARN — never leave it so.
+#
+# THE CALLLER'S BEARER IS A MIRROR, NOT A COPY. cfsolve-secret carries the three
+# reflection annotations (regex `^moviepilot$`), so reflector lands it — same
+# name, same keys — in moviepilot's namespace, and that HelmRelease reads key
+# CFSOLVE_SERVER_TOKEN as its `CFSOLVE_TOKEN` via secretKeyRef. Rotation is ONE
+# `sops edit` on this file → mirror update → reloader rollout of both pods
+# (both carry reloader auto). Never add CFSOLVE_TOKEN to moviepilot-secret: a
+# second copy drifts, and the symptom is `code=unauthorized` on every solve.
 #
 # MEMORY: the bound is `MAX_CONCURRENCY ≤ floor((GiB − 0.1) / 0.4)` (upstream
 # docs/deployment.md). 2 + 1 GiB is the smallest sane pairing on a

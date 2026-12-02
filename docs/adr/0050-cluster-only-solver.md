@@ -31,8 +31,12 @@ crawler that lived outside the cluster, and that is not where the caller is.
 **D2 — The token is the only gate, and it is set.** With no edge in front, `CFSOLVE_SERVER_TOKEN`
 (SOPS, reloader-rolled) is what stops this pod being an open relay: a solver sends arbitrary
 requests from its own exit to whatever URL the body names. Upstream starts with the token unset and
-only WARNs; here the secret exists before the first deploy. Rotation is `sops edit` on this file
-plus the caller's bearer in step.
+only WARNs; here the secret exists before the first deploy. The caller's bearer is a MIRROR, not a
+copy: `cfsolve-secret` carries the three reflector annotations (regex `^moviepilot$`) and
+moviepilot reads key `CFSOLVE_SERVER_TOKEN` as its `CFSOLVE_TOKEN` via `secretKeyRef` — the
+Role-Password Mirror pattern applied to a non-DB secret. Rotation is a single `sops edit` that
+propagates to both pods; a second copy in `moviepilot-secret` would drift, and the symptom of a
+drifted copy is `code=unauthorized` on every solve.
 
 **D3 — The Solve Pair shares an exit by declaring nothing.** A clearance is valid only from the
 exit that obtained it, so MoviePilot's later requests must leave from the same address cfsolve's
