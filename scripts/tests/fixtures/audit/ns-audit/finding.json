@@ -1,0 +1,5 @@
+{
+  "exit": 1,
+  "stderr": "ns-audit: 1 namespace(s) exist in the cluster and are declared nowhere:\n    zz-audit-test-declared-nowhere \u2014 1 resource(s), needs a human: not obviously debris\n\n  Each is either debris from a removed app (delete it, and any Released PVs it\n  left behind) or deliberate and missing from the allow-list in\n  scripts/ns-audit.py (add it with the reason). See ADR-0016.\n",
+  "stdout": ""
+}

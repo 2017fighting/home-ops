@@ -30,19 +30,20 @@ would be a guardrail that answers "clean" about the thing it cannot see.
 
 Usage:  bash scripts/validate.sh            (runs this over its own renders)
         uv run --script scripts/render-namespace-check.py <rendered-dir>
-Exit:   0 clean — 1 a namespaced object has no namespace — 2 could not look (no dir, no
-        renders, unparseable YAML). Same three codes as the audits, for the same reason:
-        "found nothing" and "could not see" must not look alike. See scripts/audit_common.py.
+Exit:   the family's 0/1/2 (scripts/audit_common.py), with this member's caveat: a missing
+        directory, an empty renders directory and an unparseable render are all "could not look"
+        (2), never "clean". See the family's contract there.
 """
 
 import os
 import re
 import sys
+from dataclasses import dataclass
 
 import yaml
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from audit_common import AuditError, ok_line, report, run_cli  # noqa: E402
+from audit_common import AuditError, Outcome, Refusal, emit, run_cli  # noqa: E402
 
 PROGRAM = "render-namespace-check"
 
@@ -121,58 +122,85 @@ def documents(path: str):
         raise AuditError(f"{path}: unparseable YAML ({e})") from e
 
 
-def evaluate(root: str) -> tuple[list[str], int, list[str], list[str]]:
-    """Validate rendered YAML files under `root`: `(renders, checked, warnings, findings)`."""
-    if not os.path.isdir(root):
-        raise AuditError(f"no such directory: {root}")
+@dataclass(frozen=True)
+class Assessment:
+    """What the check found: the renders it read, how many objects, warnings and findings."""
 
-    renders = sorted(f for f in os.listdir(root) if f.endswith(".yaml"))
+    renders: tuple[str, ...]
+    checked: int
+    warnings: tuple[str, ...]
+    findings: tuple[str, ...]
+
+
+def judge(root: str) -> Assessment | Refusal:
+    """Validate rendered YAML files under `root` — total, so an unreadable input is a value."""
+    if not os.path.isdir(root):
+        return Refusal(reason=f"no such directory: {root}")
+
+    renders = tuple(sorted(f for f in os.listdir(root) if f.endswith(".yaml")))
     if not renders:
-        raise AuditError(f"no renders in {root} — an empty pass is not a clean one")
+        return Refusal(reason=f"no renders in {root} — an empty pass is not a clean one")
 
     checked = 0
     warnings: list[str] = []
     findings: list[str] = []
-    for name in renders:
-        for doc in documents(os.path.join(root, name)):
-            if not isinstance(doc, dict):
-                continue
-            kind = doc.get("kind")
-            if kind in LIST_KINDS:
-                for item in doc.get("items") or []:
-                    checked += 1
-                    if isinstance(item, dict):
-                        findings += missing(item, name)
-                continue
-            if not kind:
-                warnings.append(f"{name}: object with no kind — cannot classify it")
-                findings.append(f"{name}: object with no kind")
-                continue
-            checked += 1
-            findings += missing(doc, name)
-    return renders, checked, warnings, findings
+    try:
+        for name in renders:
+            for doc in documents(os.path.join(root, name)):
+                if not isinstance(doc, dict):
+                    continue
+                kind = doc.get("kind")
+                if kind in LIST_KINDS:
+                    for item in doc.get("items") or []:
+                        checked += 1
+                        if isinstance(item, dict):
+                            findings += missing(item, name)
+                    continue
+                if not kind:
+                    warnings.append(f"{name}: object with no kind — cannot classify it")
+                    findings.append(f"{name}: object with no kind")
+                    continue
+                checked += 1
+                findings += missing(doc, name)
+    except AuditError as err:
+        # The read failed (an unparseable render): that is "could not look", not a verdict
+        # about the objects — the same answer the exception produced before #450.
+        return Refusal(reason=str(err))
+
+    return Assessment(
+        renders=renders,
+        checked=checked,
+        warnings=tuple(warnings),
+        findings=tuple(findings),
+    )
+
+
+def render(assessment: Assessment) -> Outcome:
+    """The namespace guardrail's report: warnings, the per-object findings, then its sentence."""
+    if assessment.findings:
+        return Outcome.found(
+            warnings=assessment.warnings,
+            findings=assessment.findings,
+            summary=(
+                f"{len(assessment.findings)} object(s) live in a namespace but do not name one; "
+                "kustomize and kubeconform both accept this and Flux's apply is where it breaks"
+            ),
+        )
+    return Outcome.clean(
+        f"OK — {assessment.checked} rendered object(s) in {len(assessment.renders)} render(s), "
+        f"every namespaced one names its namespace",
+        warnings=assessment.warnings,
+    )
 
 
 def main(argv: list[str]) -> int:
     if len(argv) < 2:
+        # A caller mistake, not a verdict: the family's read boundary turns this into exit 2.
         raise AuditError("usage: render-namespace-check.py <rendered-dir>")
-    renders, checked, warnings, findings = evaluate(argv[1])
-    for warning in warnings:
-        report(warning, program=PROGRAM)
-    for finding in findings:
-        report(finding, program=PROGRAM)
-    if findings:
-        report(
-            f"{len(findings)} object(s) live in a namespace but do not name one; "
-            "kustomize and kubeconform both accept this and Flux's apply is where it breaks",
-            program=PROGRAM,
-        )
-        return 1
-    ok_line(
-        f"OK — {checked} rendered object(s) in {len(renders)} render(s), every namespaced one names its namespace",
-        program=PROGRAM,
-    )
-    return 0
+    judged = judge(argv[1])
+    if isinstance(judged, Refusal):
+        return emit(PROGRAM, Outcome.from_refusal(judged))
+    return emit(PROGRAM, render(judged))
 
 
 def missing(doc: dict, render: str) -> list[str]:

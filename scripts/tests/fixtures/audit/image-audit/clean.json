@@ -1,0 +1,5 @@
+{
+  "exit": 0,
+  "stderr": "",
+  "stdout": "image-audit: OK \u2014 3 Running pods, no image references into the retired registry\n"
+}

@@ -43,18 +43,12 @@ Scope is every container class a pod spec can carry — `initContainers` first,
 because that is where the k8tz injection lands and the reason a naive
 "spec.containers" walk reported the 2026-11-17 inventory as clean.
 
-Exit:   0 clean — 1 retired references found — 2 cannot run. 2 means: kubectl
-        missing, the cluster unreachable, a read that came back empty (a cluster
-        always has pods, and with kube-apiserver running it always has Running
-        ones, so an empty or all-terminated read is a broken read rather than a
-        fact about the cluster — never a clean audit). The contract itself, and
-        why "found something" and "could not look" are different numbers, is in
-        scripts/audit_common.py — once for the family rather than retold here.
+Exit:   the family's 0/1/2 (scripts/audit_common.py), with this member's caveat: an empty read, or
+        a read of only terminated pods, is exit 2 — a cluster the API answers for always has
+        Running pods, so either shape is a broken read rather than a fact, and never a clean audit.
 
-Streams: everything is diagnostic except the single OK line, which is the only
-thing on stdout. Findings go to stderr one per line as
-`namespace/pod/container: image`, so the report can be read as a work queue
-without losing the object coordinates.
+Streams: `emit` splits them (scripts/audit_common.py): everything is diagnostic except the single
+thing on stdout — so findings can be read as a work queue without losing the object coordinates.
 
 Usage:  mise run image-audit
 
@@ -66,8 +60,9 @@ still proves the interface even though it cannot prove the cluster.
 """
 
 import sys
+from dataclasses import dataclass
 
-from audit_common import AuditError, kubectl_json, ok_line, report, run_cli
+from audit_common import Outcome, Refusal, emit, kubectl_json, refuse_empty, run_cli
 
 PROGRAM = "image-audit"
 
@@ -93,10 +88,18 @@ def retired_hits(image: str) -> list[str]:
     return [literal for literal in RETIRED_LITERALS if literal in image]
 
 
-def evaluate(items: list[dict]) -> tuple[int, list[tuple[str, str, str, str]]]:
-    """Pure Running-pod image scan: returns `(running_count, findings)` or raises `AuditError`."""
+@dataclass(frozen=True)
+class Assessment:
+    """What the image audit found: how many pods could still be rescheduled, and the refs."""
+
+    running: int
+    findings: tuple[tuple[str, str, str, str], ...]  # ns, pod, container, image
+
+
+def judge(items: list[dict]) -> Assessment | Refusal:
+    """Pure Running-pod image scan — total, so a broken read is a value."""
     if not items:
-        raise AuditError("the cluster returned no pods — refusing to report a clean audit")
+        return refuse_empty("pods")
 
     findings: list[tuple[str, str, str, str]] = []  # ns, pod, container, image
     running = 0
@@ -114,40 +117,48 @@ def evaluate(items: list[dict]) -> tuple[int, list[tuple[str, str, str, str]]]:
                     findings.append((meta.get("namespace"), meta.get("name"), container.get("name"), image))
 
     if running == 0:
-        raise AuditError(f"{len(items)} pods read and none Running — refusing to report a clean audit")
-    return running, findings
+        return Refusal(
+            reason=f"{len(items)} pods read and none Running — refusing to report a clean audit"
+        )
+    return Assessment(running=running, findings=tuple(sorted(findings)))
+
+
+def render(assessment: Assessment) -> Outcome:
+    """The image audit's report: the coordinates, and why deleting the pod is not the fix."""
+    if not assessment.findings:
+        return Outcome.clean(
+            f"OK — {assessment.running} Running pods, no image references into the retired registry",
+        )
+
+    affected = {(ns, pod) for ns, pod, _, _ in assessment.findings}
+    details = [
+        f"    {ns}/{pod}/{container}: {image}"
+        for ns, pod, container, image in assessment.findings
+    ]
+    return Outcome.found(
+        summary=(
+            f"{len(assessment.findings)} image reference(s) into the retired registry "
+            f"({', '.join(RETIRED_LITERALS)}) across {len(affected)} Running pod(s):"
+        ),
+        details=tuple(details),
+        epilogue=(
+            "\n"
+            "  These pods run only on node-local containerd cache: the registry answers\n"
+            "  502, so any reschedule to a node without a local copy is ImagePullBackOff.\n"
+            "  The ref lives in the controller's template (a release Helm has not\n"
+            "  re-rendered since ADR-0026) or was injected at admission (k8tz's\n"
+            "  bootstrap image) — the pod itself is not the source, so deleting pods\n"
+            "  alone repeats the finding. See #267 and ADR-0026."
+        ),
+    )
 
 
 def main() -> int:
     listing = kubectl_json("get", "pods", "-A")
-    running, findings = evaluate(listing.get("items") or [])
-
-    if not findings:
-        ok_line(
-            f"OK — {running} Running pods, no image references into the retired registry",
-            program=PROGRAM,
-        )
-        return 0
-
-    affected = {(ns, pod) for ns, pod, _, _ in findings}
-    report(
-        f"{len(findings)} image reference(s) into the retired registry "
-        f"({', '.join(RETIRED_LITERALS)}) across {len(affected)} Running pod(s):",
-        program=PROGRAM,
-    )
-    for ns, pod, container, image in sorted(findings):
-        print(f"    {ns}/{pod}/{container}: {image}", file=sys.stderr)
-    print(
-        "\n"
-        "  These pods run only on node-local containerd cache: the registry answers\n"
-        "  502, so any reschedule to a node without a local copy is ImagePullBackOff.\n"
-        "  The ref lives in the controller's template (a release Helm has not\n"
-        "  re-rendered since ADR-0026) or was injected at admission (k8tz's\n"
-        "  bootstrap image) — the pod itself is not the source, so deleting pods\n"
-        "  alone repeats the finding. See #267 and ADR-0026.",
-        file=sys.stderr,
-    )
-    return 1
+    judged = judge(listing.get("items") or [])
+    if isinstance(judged, Refusal):
+        return emit(PROGRAM, Outcome.from_refusal(judged))
+    return emit(PROGRAM, render(judged))
 
 
 if __name__ == "__main__":

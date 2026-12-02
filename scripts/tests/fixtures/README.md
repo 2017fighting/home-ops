@@ -153,3 +153,27 @@ Re-run the commands above and re-apply the selection (the object names are liste
 `scripts/tests/test_audits.py` and in the bullets here). Check the consistency property
 above before committing: a fixture where a claim's volume is missing from `pv.json` turns
 the "clean" case into a finding and the test failure will look like a real bug.
+
+## The recorded outputs (`audit/`)
+
+`audit/<program>/<clean|finding>.json` is one member's whole output — `exit`, `stdout` and
+`stderr` — for the two cases the shared contract runs. They were captured from the CLIs as they
+stood BEFORE #450 (the refactor that moved the report into `audit_common`), so the family's
+`test_the_recorded_clean_and_finding_output_is_unchanged` is a real before/after: same verdicts,
+same bytes, one protocol instead of seven. All seven programmes are recorded, including
+`render-namespace-check`, whose cases are writes into a scratch renders directory rather than
+captured cluster objects.
+
+The **empty-read** case is deliberately not recorded. #450 unified its six phrasings to the two
+family templates in `audit_common` (`refuse_empty`, `refuse_blank_derivation`), so those lines
+are the one place the output is allowed to differ; the shared contract still pins the exit code
+and the member-specific subject there.
+
+Re-record with:
+
+```bash
+UPDATE_GOLDEN=1 uv run --script scripts/tests/test_audits.py
+```
+
+That rewrites every golden from the current binaries — which is why it belongs to a change that
+says why the output moved, and never to a change that just needed the suite green.

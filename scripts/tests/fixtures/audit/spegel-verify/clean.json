@@ -1,0 +1,5 @@
+{
+  "exit": 0,
+  "stderr": "",
+  "stdout": "spegel-verify: OK \u2014 3 node(s) mirror to their own Spegel on :30020 (192.168.9.10, 192.168.9.11, 192.168.9.12), cri.toml keeps unpacked layers and points at /etc/cri/conf.d/hosts, spegel/spegel ready on all of them\n"
+}

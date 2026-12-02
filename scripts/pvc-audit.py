@@ -55,12 +55,12 @@ WHAT THIS DOES NOT CATCH, deliberately, so nobody mistakes it for more than it i
   - it checks the provenance of the LIVE object, not that its manifest still exists.
 
 Usage:  mise run pvc-audit
-Exit:   0 clean — 1 unexplained claims found — 2 cannot run (missing kubectl,
-        unreachable cluster, unparseable response). Why the split exists, and what each
-        number promises a caller, is in scripts/audit_common.py — once for the family
-        rather than retold here.
-Streams: everything diagnostic on stderr except the single OK line, which is the only
-        thing on stdout — so `mise run pvc-audit > /dev/null` still shows the report.
+Exit:   the family's 0/1/2 (scripts/audit_common.py), with this member's caveat: a claims read that
+        comes back empty is exit 2, because this cluster's hardlink substrate always renders
+        claims.
+Streams: `emit` splits them (scripts/audit_common.py): everything diagnostic on stderr except the
+        single OK line, which is the only thing on stdout — so `mise run pvc-audit > /dev/null`
+        still shows the report.
 
 Tests: scripts/tests/test_audits.py holds the CLI contract against a stubbed kubectl,
 including the three StatefulSet-shaped claims that must NOT be reported.
@@ -68,8 +68,9 @@ including the three StatefulSet-shaped claims that must NOT be reported.
 
 import re
 import sys
+from dataclasses import dataclass
 
-from audit_common import AuditError, kubectl_json, ok_line, report, run_cli
+from audit_common import Outcome, Refusal, emit, kubectl_json, refuse_empty, run_cli
 
 PROGRAM = "pvc-audit"
 
@@ -134,18 +135,26 @@ def is_statefulset_claim(namespaced_name: str, prefixes: set[str]) -> bool:
     return False
 
 
-def evaluate(
+@dataclass(frozen=True)
+class Assessment:
+    """What the provenance audit found: the four buckets, the kept claims, and the read's size."""
+
+    counts: dict[str, int]
+    kept: tuple[dict, ...]
+    unexplained: tuple[dict, ...]
+    total: int
+
+
+def judge(
     claims: list[dict],
     pv_items: list[dict],
     statefulsets: list[dict],
-) -> tuple[dict[str, int], list[dict], list[dict]]:
-    """Pure PVC provenance judgement: returns `(counts, kept, unexplained)`."""
+) -> Assessment | Refusal:
+    """Pure PVC provenance judgement — total, so an empty read is a value, not a raise."""
     if not claims:
         # Same rule as pv-audit refusing to report clean on zero PVs: this cluster's hardlink
         # substrate renders claims, so an empty list is a broken read, never "0 unexplained".
-        raise AuditError(
-            "the cluster returned no PersistentVolumeClaims — refusing to report a clean audit"
-        )
+        return refuse_empty("PersistentVolumeClaims")
     pvs = {
         pv["metadata"]["name"]: pv
         for pv in pv_items
@@ -182,51 +191,62 @@ def evaluate(
             counts["sts"] += 1
         else:
             unexplained.append(record)
-    return counts, kept, unexplained
+    return Assessment(
+        counts=counts,
+        kept=tuple(kept),
+        unexplained=tuple(unexplained),
+        total=len(claims),
+    )
+
+
+def render(assessment: Assessment) -> Outcome:
+    """The provenance audit's report: kept-by-decision, then the unaccounted claims."""
+    notes = [
+        f"  kept by decision: {r['name']} — {r['reason']}" for r in assessment.kept
+    ]
+    counts = assessment.counts
+
+    if not assessment.unexplained:
+        return Outcome.clean(
+            f"OK — {assessment.total} PersistentVolumeClaims: "
+            f"{counts['flux']} applied by Flux, {counts['owned']} owned by a controller, "
+            f"{counts['sts']} from a StatefulSet template, "
+            f"{counts['kept']} kept by decision, 0 unexplained",
+            notes=notes,
+        )
+
+    details: list[str] = []
+    for r in sorted(assessment.unexplained, key=lambda x: x["name"]):
+        details.append(f"    {r['name']}")
+        details.append(
+            f"      phase={r['phase']} size={r['size']} storageClass={r['class']} created={r['created']}"
+        )
+        details.append(f"      pv={r['pv']} backing={r['backing']}")
+
+    return Outcome.found(
+        summary=f"{len(assessment.unexplained)} PersistentVolumeClaim(s) nothing accounts for:",
+        notes=notes,
+        details=tuple(details),
+        epilogue=(
+            "\n  No manifest, Flux inventory label, owner reference or StatefulSet template\n"
+            "  accounts for these — a claim created by hand looks\n"
+            "  exactly like this. Retain means the backing dataset survives the object, so\n"
+            "  nothing here is deleted automatically: a claim can hold something a human chose\n"
+            "  to keep. To release one, delete the PVC and then its PV (the PV deletion is what\n"
+            "  frees the dataset), and record the judgement in KEEP above if it should stay.\n"
+            "  See issue #85."
+        ),
+    )
 
 
 def main() -> int:
     claims = kubectl_json("get", "pvc", "-A").get("items") or []
-    if not claims:
-        raise AuditError(
-            "the cluster returned no PersistentVolumeClaims — refusing to report a clean audit"
-        )
     pv_items = kubectl_json("get", "pv").get("items") or []
     statefulsets = kubectl_json("get", "statefulset", "-A").get("items") or []
-    counts, kept, unexplained = evaluate(claims, pv_items, statefulsets)
-
-    for r in kept:
-        print(f"  kept by decision: {r['name']} — {r['reason']}", file=sys.stderr)
-
-    if not unexplained:
-        ok_line(
-            f"OK — {len(claims)} PersistentVolumeClaims: "
-            f"{counts['flux']} applied by Flux, {counts['owned']} owned by a controller, "
-            f"{counts['sts']} from a StatefulSet template, "
-            f"{counts['kept']} kept by decision, 0 unexplained",
-            program=PROGRAM,
-        )
-        return 0
-
-    report(f"{len(unexplained)} PersistentVolumeClaim(s) nothing accounts for:", program=PROGRAM)
-    for r in sorted(unexplained, key=lambda x: x["name"]):
-        print(f"    {r['name']}", file=sys.stderr)
-        print(
-            f"      phase={r['phase']} size={r['size']} storageClass={r['class']} created={r['created']}",
-            file=sys.stderr,
-        )
-        print(f"      pv={r['pv']} backing={r['backing']}", file=sys.stderr)
-    print(
-        "\n  No manifest, Flux inventory label, owner reference or StatefulSet template\n"
-        "  accounts for these — a claim created by hand looks\n"
-        "  exactly like this. Retain means the backing dataset survives the object, so\n"
-        "  nothing here is deleted automatically: a claim can hold something a human chose\n"
-        "  to keep. To release one, delete the PVC and then its PV (the PV deletion is what\n"
-        "  frees the dataset), and record the judgement in KEEP above if it should stay.\n"
-        "  See issue #85.",
-        file=sys.stderr,
-    )
-    return 1
+    judged = judge(claims, pv_items, statefulsets)
+    if isinstance(judged, Refusal):
+        return emit(PROGRAM, Outcome.from_refusal(judged))
+    return emit(PROGRAM, render(judged))
 
 
 if __name__ == "__main__":

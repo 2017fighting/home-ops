@@ -29,30 +29,32 @@ below is where that human records it, so keeping one does not mean failing this
 audit forever.
 
 Usage:  mise run pv-audit
-Exit:   0 clean — 1 orphaned volumes found — 2 cannot run. 2 means: kubectl or pyyaml
-        missing, the cluster unreachable or returning no PVs, git's index unreadable, or the
-        declared set deriving empty. An individual manifest that cannot be parsed is NOT in that
-        list — it is skipped on purpose (a file this script cannot read is lint's problem, and
-        lint fails the push over it), which is why the declared set is also asserted non-empty
-        below. Why the split exists at all, and what each number promises, is in
-        scripts/audit_common.py — once for the family rather than retold here.
+Exit:   the family's 0/1/2 (scripts/audit_common.py), with this member's caveat: 2 also covers
+        git's index being unreadable and a declared set that derives empty. An individual manifest
+        that cannot be parsed is NOT in that list — it is skipped on purpose (a file this script
+        cannot read is lint's problem, and lint fails the push over it), which is why the declared
+        set is also asserted non-empty.
 
-Streams: everything is diagnostic except the single OK line, which is the only thing
-on stdout — so `mise run pv-audit > /dev/null` still shows the report and a caller can
-read stdout as one line. This matches scripts/ns-audit.py (whose stdout is likewise
-only its OK line) rather than scripts/lint.py (which prints violations to stdout); the
+Streams: `emit` splits them (scripts/audit_common.py): everything is diagnostic except the single
+OK line, which is the only thing on stdout — so `mise run pv-audit > /dev/null` still shows the
+report and a caller can read stdout as one line. This matches scripts/ns-audit.py (whose stdout is
+likewise only its OK line) rather than scripts/lint.py (which prints violations to stdout); the
 two audits agreeing with each other is the pair a reader is most likely to compare.
 """
 
 import os
 import re
 import sys
+from dataclasses import dataclass
 
 from audit_common import (
     AuditError,
+    Outcome,
+    Refusal,
+    emit,
     kubectl_json,
-    ok_line,
-    report,
+    refuse_blank_derivation,
+    refuse_empty,
     run_cli,
     tracked_yaml_docs,
 )
@@ -138,20 +140,26 @@ def declared_pv_names(root: str = REPOSITORY) -> set[str]:
     return names
 
 
-def evaluate(
+@dataclass(frozen=True)
+class Assessment:
+    """What the PV audit found: the three buckets, and the read's own size for the OK line."""
+
+    orphans: tuple[dict, ...]
+    unclaimed: tuple[dict, ...]
+    kept: tuple[dict, ...]
+    total: int
+
+
+def judge(
     items: list[dict],
     live_ns: set[str],
     declared: set[str],
-) -> tuple[list[dict], list[dict], list[dict]]:
-    """Pure PV audit judgement: returns `(orphans, unclaimed_declared, kept)`."""
+) -> Assessment | Refusal:
+    """Pure PV audit judgement — total, so an unreadable input is a value."""
     if not declared:
-        raise AuditError(
-            "no declared PersistentVolumes were derived — this script is broken, not the cluster"
-        )
+        return refuse_blank_derivation("PersistentVolumes")
     if not items:
-        raise AuditError(
-            "the cluster returned no PersistentVolumes — refusing to report a clean audit"
-        )
+        return refuse_empty("PersistentVolumes")
     orphans, unclaimed_declared, kept = [], [], []
     for pv in items:
         name = pv["metadata"]["name"]
@@ -179,7 +187,61 @@ def evaluate(
             unclaimed_declared.append(record)
         else:
             orphans.append(record)
-    return orphans, unclaimed_declared, kept
+    return Assessment(
+        orphans=tuple(orphans),
+        unclaimed=tuple(unclaimed_declared),
+        kept=tuple(kept),
+        total=len(items),
+    )
+
+
+def render(assessment: Assessment) -> Outcome:
+    """The PV audit's report: both diagnostics on every run, then the verdict."""
+    notes = [
+        f"  kept by decision: {r['name']} (phase {r['phase']}) — {KEEP[r['name']]}"
+        for r in assessment.kept
+    ] + [
+        f"  unclaimed but declared: {r['name']} (phase {r['phase']}) — bound to no claim "
+        f"while still declared here; not an orphan (ADR-0016 for a substrate row,"
+        f" ADR-0001 §amendment 2026-11-06 for the read-only mirror)"
+        for r in assessment.unclaimed
+    ]
+
+    if not assessment.orphans:
+        return Outcome.clean(
+            f"OK — {assessment.total} PersistentVolumes, "
+            f"{assessment.total - len(assessment.unclaimed) - len(assessment.kept)} in use, "
+            f"{len(assessment.unclaimed)} declared-but-unclaimed, "
+            f"{len(assessment.kept)} kept by decision, no orphans",
+            notes=notes,
+        )
+
+    details: list[str] = []
+    for r in sorted(assessment.orphans, key=lambda x: x["name"]):
+        details.append(f"    {r['name']}")
+        details.append(f"      phase={r['phase']} reclaim={r['reclaim']} driver={r['driver']}")
+        details.append(f"      volumeHandle={r['handle']}")
+        if r["handle"] == "-":
+            # No CSI handle: for a static volume the NFS coordinates are what name the
+            # backing storage, and the AC asks for the fields needed to act.
+            details.append(f"      backing={r['backing']}")
+        if r["claim"]:
+            gone = "  <- that namespace NO LONGER EXISTS" if r["claim_ns_gone"] else ""
+            details.append(f"      claimRef={r['claim_ns']}/{r['claim']}{gone}")
+        else:
+            details.append("      claimRef=none (never claimed)")
+
+    return Outcome.found(
+        summary=f"{len(assessment.orphans)} PersistentVolume(s) are unclaimed and declared nowhere:",
+        notes=notes,
+        details=tuple(details),
+        epilogue=(
+            "\n  Retain means the backing dataset still exists: this is invisible storage,\n"
+            "  not data loss. The volumeHandle is what names it now that the claim is gone,\n"
+            "  so record it before deleting anything. Nothing here is deleted automatically —\n"
+            "  a Released volume may be a deliberate recovery point. See ADR-0016."
+        ),
+    )
 
 
 def main() -> int:
@@ -189,65 +251,16 @@ def main() -> int:
         raise AuditError(f"cannot derive the declared set — git's index ({err})") from err
 
     if not declared:
-        raise AuditError(
-            "no declared PersistentVolumes were derived — this script is broken, not the cluster"
-        )
+        # Same reason as ns-audit's: the judge refuses a blank derivation, but getting there
+        # would read the cluster first, and there is nothing to judge.
+        return emit(PROGRAM, Outcome.from_refusal(refuse_blank_derivation("PersistentVolumes")))
 
     items = kubectl_json("get", "pv").get("items") or []
-    if not items:
-        raise AuditError(
-            "the cluster returned no PersistentVolumes — refusing to report a clean audit"
-        )
     live_ns = {ns["metadata"]["name"] for ns in (kubectl_json("get", "ns").get("items") or [])}
-    orphans, unclaimed_declared, kept = evaluate(items, live_ns, declared)
-
-    # Diagnostics first (stderr), so stdout ends up holding exactly the OK line and
-    # nothing else — the contract the docstring states.
-    for r in kept:
-        print(
-            f"  kept by decision: {r['name']} (phase {r['phase']}) — {KEEP[r['name']]}",
-            file=sys.stderr,
-        )
-    for r in unclaimed_declared:
-        print(
-            f"  unclaimed but declared: {r['name']} (phase {r['phase']}) — bound to no claim "
-            f"while still declared here; not an orphan (ADR-0016 for a substrate row,"
-            f" ADR-0001 §amendment 2026-11-06 for the read-only mirror)",
-            file=sys.stderr,
-        )
-
-    if not orphans:
-        ok_line(
-            f"OK — {len(items)} PersistentVolumes, "
-            f"{len(items) - len(unclaimed_declared) - len(kept)} in use, "
-            f"{len(unclaimed_declared)} declared-but-unclaimed, "
-            f"{len(kept)} kept by decision, no orphans",
-            program=PROGRAM,
-        )
-        return 0
-
-    report(f"{len(orphans)} PersistentVolume(s) are unclaimed and declared nowhere:", program=PROGRAM)
-    for r in sorted(orphans, key=lambda x: x["name"]):
-        print(f"    {r['name']}", file=sys.stderr)
-        print(f"      phase={r['phase']} reclaim={r['reclaim']} driver={r['driver']}", file=sys.stderr)
-        print(f"      volumeHandle={r['handle']}", file=sys.stderr)
-        if r["handle"] == "-":
-            # No CSI handle: for a static volume the NFS coordinates are what name the
-            # backing storage, and the AC asks for the fields needed to act.
-            print(f"      backing={r['backing']}", file=sys.stderr)
-        if r["claim"]:
-            gone = "  <- that namespace NO LONGER EXISTS" if r["claim_ns_gone"] else ""
-            print(f"      claimRef={r['claim_ns']}/{r['claim']}{gone}", file=sys.stderr)
-        else:
-            print("      claimRef=none (never claimed)", file=sys.stderr)
-    print(
-        "\n  Retain means the backing dataset still exists: this is invisible storage,\n"
-        "  not data loss. The volumeHandle is what names it now that the claim is gone,\n"
-        "  so record it before deleting anything. Nothing here is deleted automatically —\n"
-        "  a Released volume may be a deliberate recovery point. See ADR-0016.",
-        file=sys.stderr,
-    )
-    return 1
+    judged = judge(items, live_ns, declared)
+    if isinstance(judged, Refusal):
+        return emit(PROGRAM, Outcome.from_refusal(judged))
+    return emit(PROGRAM, render(judged))
 
 
 if __name__ == "__main__":

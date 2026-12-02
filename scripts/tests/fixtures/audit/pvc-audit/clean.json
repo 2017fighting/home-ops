@@ -1,0 +1,5 @@
+{
+  "exit": 0,
+  "stderr": "",
+  "stdout": "pvc-audit: OK \u2014 7 PersistentVolumeClaims: 3 applied by Flux, 2 owned by a controller, 2 from a StatefulSet template, 0 kept by decision, 0 unexplained\n"
+}

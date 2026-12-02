@@ -95,7 +95,6 @@ depends = [
   "validate:test-shim",
   "validate:test-tfgate",
   "validate:test-audits",
-  "validate:test-render-namespace",
   "validate:test-render-root",
   "validate:test-stage-list",
   "validate:test-announce",
@@ -265,14 +264,6 @@ run = "uv run --quiet --script scripts/tests/test_tfgate.py"
 description = "Contract tests for the cluster-side audits (offline)"
 alias = "audit-test"
 run = "uv run --quiet --script scripts/tests/test_audits.py"
-
-[tasks."validate:test-render-namespace"]
-# The namespace guardrail's own contracts (scripts/render-namespace-check.py), beside the
-# audits' and the watchdog's for the same reason: the three codes and the single OK line are
-# its interface. This is the suite the pass ran with no task of its own until #335 — the
-# concrete way the two lists disagreed.
-description = "Contract tests for the namespace guardrail (offline)"
-run = "uv run --quiet --script scripts/tests/test_render_namespace_check.py"
 
 [tasks."validate:test-render-root"]
 # The plain-root renderer's contract (scripts/render-root.sh, #335): that the synthesis is

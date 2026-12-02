@@ -1,0 +1,5 @@
+{
+  "exit": 0,
+  "stderr": "",
+  "stdout": "pv-audit: OK \u2014 9 PersistentVolumes, 9 in use, 0 declared-but-unclaimed, 0 kept by decision, no orphans\n"
+}

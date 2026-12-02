@@ -47,21 +47,22 @@ attachment is a dangling reference, which is a loud, self-consistent finding rat
 than a false "clean".
 
 Usage:  mise run va-audit
-Exit:   0 clean — 1 attachments found — 2 cannot run (missing kubectl, unreachable
-        cluster, unparseable response, a timestamp that cannot be read). Why the split
-        exists, and what each number promises a caller, is in scripts/audit_common.py —
-        once for the family rather than retold here.
-Streams: everything diagnostic on stderr except the single OK line, which is the only
-        thing on stdout — so `mise run va-audit > /dev/null` still shows the report.
+Exit:   the family's 0/1/2 (scripts/audit_common.py), with this member's caveat: an empty volume
+        read is exit 1, not 2 — with attachments present and no volumes, every attachment is a
+        dangling reference, which is a loud, self-consistent finding rather than a false clean.
+Streams: `emit` splits them (scripts/audit_common.py): everything diagnostic on stderr except the
+        single OK line, which is the only thing on stdout — so `mise run va-audit > /dev/null`
+        still shows the report.
 
 Tests: scripts/tests/test_audits.py holds the CLI contract (exit codes, the OK line,
 what a finding says) against a stubbed kubectl, so those hold offline in validate.sh.
 """
 
 import sys
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
-from audit_common import AuditError, kubectl_json, ok_line, run_cli
+from audit_common import AuditError, Outcome, emit, kubectl_json, run_cli
 
 PROGRAM = "va-audit"
 
@@ -84,13 +85,27 @@ def age_of(timestamp: str, name: str, *, now: datetime | None = None) -> timedel
     return (now or datetime.now(timezone.utc)) - when
 
 
-def evaluate(
+@dataclass(frozen=True)
+class Assessment:
+    """What the attachment audit found: the two legs, and the read's own size for the OK line."""
+
+    stuck: tuple[dict, ...]
+    dangling: tuple[dict, ...]
+    total: int
+
+
+def judge(
     pv_items: list[dict],
     attachments: list[dict],
     *,
     now: datetime | None = None,
-) -> tuple[list[dict], list[dict]]:
-    """Pure VolumeAttachment judgement: returns `(stuck, dangling)`."""
+) -> Assessment:
+    """Pure VolumeAttachment judgement: `(stuck, dangling)`.
+
+    No `Refusal` here, on purpose: an empty volume read is the finding this member reads INTO
+    (every attachment dangles), which the family's contract leaves to each member. An unreadable
+    timestamp still raises — the API wrote it, so it is a broken response, not a judgement.
+    """
     live_pvs = {
         pv["metadata"]["name"]
         for pv in pv_items
@@ -115,48 +130,55 @@ def evaluate(
                 stuck.append(record)
         elif pv not in live_pvs:
             dangling.append(record)
-    return stuck, dangling
+    return Assessment(stuck=tuple(stuck), dangling=tuple(dangling), total=len(attachments))
+
+
+def render(assessment: Assessment) -> Outcome:
+    """The attachment audit's report: two labelled groups, then the remedy that works."""
+    if not assessment.stuck and not assessment.dangling:
+        return Outcome.clean(
+            f"OK — {assessment.total} VolumeAttachments: "
+            f"no dangling PersistentVolume reference, no stuck detach",
+        )
+
+    details: list[str] = []
+    for label, records in (
+        ("stuck detach", assessment.stuck),
+        ("dangling PersistentVolume reference", assessment.dangling),
+    ):
+        if not records:
+            continue
+        details.append(f"  {len(records)} VolumeAttachment(s) with a {label}:")
+        for r in sorted(records, key=lambda x: x["name"]):
+            details.append(f"    {r['name']}")
+            details.append(f"      node={r['node']} pv={r['pv']}")
+            if r["attached"] is not None:
+                details.append(f"      attached={r['attached']} finalizers={r['finalizers']}")
+            if r.get("since"):
+                details.append(f"      terminating since {r['since']}")
+
+    return Outcome.found(
+        details=tuple(details),
+        epilogue=(
+            "\n  Before acting on these, check two things: does the PersistentVolume still\n"
+            "  exist, and is anything still mounting the claim? If the PV is still there the\n"
+            "  detach is not mere bookkeeping — the node may still be using the volume, and\n"
+            "  clearing the finalizer early can lose data. Find out why the unmount is not\n"
+            "  finishing first.\n"
+            "  Once the PV is gone and nothing references the claim, the finalizer is the only\n"
+            "  thing left holding the attachment, and `kubectl delete volumeattachment <name>`\n"
+            "  HANGS on it — deletion waits for the finalizer by default. Clear it with\n"
+            "    kubectl patch volumeattachment <name> --type=merge \\\n"
+            "      -p '{\"metadata\":{\"finalizers\":null}}'\n"
+            "  See issue #84."
+        ),
+    )
 
 
 def main() -> int:
     pv_items = kubectl_json("get", "pv").get("items") or []
     attachments = kubectl_json("get", "volumeattachment").get("items") or []
-    stuck, dangling = evaluate(pv_items, attachments)
-
-    if not stuck and not dangling:
-        ok_line(
-            f"OK — {len(attachments)} VolumeAttachments: "
-            f"no dangling PersistentVolume reference, no stuck detach",
-            program=PROGRAM,
-        )
-        return 0
-
-    for label, records in (("stuck detach", stuck), ("dangling PersistentVolume reference", dangling)):
-        if not records:
-            continue
-        print(f"  {len(records)} VolumeAttachment(s) with a {label}:", file=sys.stderr)
-        for r in sorted(records, key=lambda x: x["name"]):
-            print(f"    {r['name']}", file=sys.stderr)
-            print(f"      node={r['node']} pv={r['pv']}", file=sys.stderr)
-            if r["attached"] is not None:
-                print(f"      attached={r['attached']} finalizers={r['finalizers']}", file=sys.stderr)
-            if r.get("since"):
-                print(f"      terminating since {r['since']}", file=sys.stderr)
-    print(
-        "\n  Before acting on these, check two things: does the PersistentVolume still\n"
-        "  exist, and is anything still mounting the claim? If the PV is still there the\n"
-        "  detach is not mere bookkeeping — the node may still be using the volume, and\n"
-        "  clearing the finalizer early can lose data. Find out why the unmount is not\n"
-        "  finishing first.\n"
-        "  Once the PV is gone and nothing references the claim, the finalizer is the only\n"
-        "  thing left holding the attachment, and `kubectl delete volumeattachment <name>`\n"
-        "  HANGS on it — deletion waits for the finalizer by default. Clear it with\n"
-        "    kubectl patch volumeattachment <name> --type=merge \\\n"
-        "      -p '{\"metadata\":{\"finalizers\":null}}'\n"
-        "  See issue #84.",
-        file=sys.stderr,
-    )
-    return 1
+    return emit(PROGRAM, render(judge(pv_items, attachments)))
 
 
 if __name__ == "__main__":

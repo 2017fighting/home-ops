@@ -93,19 +93,19 @@ and `main()` is the whole cluster half, reading through `audit_common.kubectl_js
 else. #334 exists for that split: the contract suite now crosses the seam (a temporary manifest
 tree for the derivation, a stubbed kubectl for the read) instead of stubbing a shell script's
 pipelines and its space-delimited hand-off, and the allow-list became assertable data. It also
-ended the family's one member that could not import audit_common at all.
+ended the family's one member that could not import audit_common at all. Since #450 the cluster
+half is split again the way every member's is: `judge()` is the pure judgement (total, so a read
+that came back empty is a `Refusal` value), `render()` writes this audit's sentences, and `main()`
+is the only place that reads the cluster.
 
 Usage:  mise run ns-audit
-Exit:   0 clean — 1 undeclared namespaces found — 2 cannot run: kubectl or pyyaml missing, the
-        cluster unreachable or returning no namespaces, the App Registry unreadable, the root not
-        being a git checkout (there is no index to read declarations from), or the declared set
-        deriving empty. A manifest this script cannot PARSE is not in that list — it
-        is skipped on purpose (a file this script cannot read is lint's problem, and lint fails
-        the push over it), which is why the derived set is also asserted non-empty.
-        Why the split exists, and what each number promises a caller, is in
-        scripts/audit_common.py — once for the family rather than retold here.
-Streams: everything diagnostic on stderr except the single OK line, which is the only thing on
-        stdout — so `mise run ns-audit > /dev/null` still shows the report.
+Exit:   the family's 0/1/2 (scripts/audit_common.py), with this member's caveat: 2 also covers
+        the App Registry or git's index being unreadable (there is no declaration set without
+        them) and a declared set that derives empty. A manifest this script cannot PARSE is not
+        in that list — it is skipped on purpose (a file this script cannot read is lint's problem,
+        and lint fails the push over it), which is why the derived set is also asserted non-empty.
+Streams: `emit` splits them (scripts/audit_common.py): the single OK line on stdout, everything
+        diagnostic on stderr — so `mise run ns-audit > /dev/null` still shows the report.
 Tests:  scripts/tests/test_audits.py, offline, in scripts/validate.sh: the shared CLI contract
         against a stubbed kubectl (NsAuditContract), and — by importing this module — the
         derivation's own rules over temporary trees (NsAuditDerivation) and the allow-list's
@@ -115,13 +115,17 @@ Tests:  scripts/tests/test_audits.py, offline, in scripts/validate.sh: the share
 import os
 import sys
 from collections.abc import Callable
+from dataclasses import dataclass
 
 from audit_common import (
     AuditError,
+    Outcome,
+    Refusal,
+    emit,
     kubectl_json,
     load_yaml_docs,
-    ok_line,
-    report,
+    refuse_blank_derivation,
+    refuse_empty,
     run_cli,
     tracked_yaml_docs,
     try_kubectl_json,
@@ -305,21 +309,78 @@ def contents_of(
     return _counted(extra.get("items") or []), None
 
 
-def evaluate(ns_items: list[dict], declared: set[str]) -> tuple[list[str], list[str]]:
-    """Pure namespace audit judgement: `(live_names, sorted_undeclared_names)`."""
+@dataclass(frozen=True)
+class Assessment:
+    """The namespace audit's judgement: what is live, and which live names nothing declares.
+
+    `declared` is the count rather than the set: the OK line is its only reader, and carrying a
+    set would invite a caller to re-derive the very thing the judge just decided.
+    """
+
+    live: tuple[str, ...]
+    undeclared: tuple[str, ...]
+    declared: int
+
+
+def judge(ns_items: list[dict], declared: set[str]) -> Assessment | Refusal:
+    """Pure namespace audit judgement — total, so an unreadable input is a value.
+
+    The two refusals are the family's sentences (`refuse_blank_derivation`,
+    `refuse_empty`); which one fires first is the order `main()` used to spell out twice, and it
+    is still the order here: a blank DERIVATION is a broken script before an empty READ is a
+    fact about the cluster.
+    """
     if not declared:
-        raise AuditError(
-            "the declared-namespace derivation produced nothing — this script is broken, not the cluster"
-        )
-    live = [
+        return refuse_blank_derivation("namespaces")
+    live = tuple(
         namespace["metadata"]["name"]
         for namespace in ns_items
         if (namespace.get("metadata") or {}).get("name")
-    ]
+    )
     if not live:
-        raise AuditError("the cluster returned no namespaces — refusing to report an empty audit")
-    undeclared = sorted(name for name in live if is_reportable(name, declared))
-    return live, undeclared
+        return refuse_empty("namespaces")
+    return Assessment(
+        live=live,
+        undeclared=tuple(sorted(name for name in live if is_reportable(name, declared))),
+        declared=len(declared),
+    )
+
+
+def render(assessment: Assessment, contents: dict[str, tuple[int | None, str | None]]) -> Outcome:
+    """The namespace audit's report: the counts it looked up, and ADR-0016's advice."""
+    if not assessment.undeclared:
+        return Outcome.clean(
+            f"OK — {len(assessment.live)} live namespaces, all accounted for "
+            f"({assessment.declared} declared, {len(ALLOW)} allow-listed, kube-* ignored)",
+        )
+
+    details: list[str] = []
+    for name in assessment.undeclared:
+        count, reason = contents[name]
+        if count is None:
+            # Distinct from 0 on purpose: see "ONE DELIBERATE CHANGE FROM BASH" in the docstring.
+            details.append(
+                f"    {name} — contents could not be read, needs a human: not obviously debris"
+            )
+            details.append(f"      {reason}")
+        elif count == 0:
+            details.append(f"    {name} — no resources (only the auto-created defaults)")
+        else:
+            details.append(
+                f"    {name} — {count} resource(s), needs a human: not obviously debris"
+            )
+
+    return Outcome.found(
+        summary=(
+            f"{len(assessment.undeclared)} namespace(s) exist in the cluster and are declared nowhere:"
+        ),
+        details=tuple(details),
+        epilogue=(
+            "\n  Each is either debris from a removed app (delete it, and any Released PVs it\n"
+            "  left behind) or deliberate and missing from the allow-list in\n"
+            "  scripts/ns-audit.py (add it with the reason). See ADR-0016."
+        ),
+    )
 
 
 def main() -> int:
@@ -331,46 +392,16 @@ def main() -> int:
         ) from err
 
     if not declared:
-        raise AuditError(
-            "the declared-namespace derivation produced nothing — this script is broken, not the cluster"
-        )
+        # The judge refuses a blank derivation too, but reaching it would mean reading the
+        # cluster first — and a broken derivation is not a fact to read about. No read happens
+        # when there is nothing to judge.
+        return emit(PROGRAM, Outcome.from_refusal(refuse_blank_derivation("namespaces")))
 
-    live, undeclared = evaluate(kubectl_json("get", "ns").get("items") or [], declared)
-    if not undeclared:
-        ok_line(
-            f"OK — {len(live)} live namespaces, all accounted for "
-            f"({len(declared)} declared, {len(ALLOW)} allow-listed, kube-* ignored)",
-            program=PROGRAM,
-        )
-        return 0
-
-    report(
-        f"{len(undeclared)} namespace(s) exist in the cluster and are declared nowhere:",
-        program=PROGRAM,
-    )
-    for name in undeclared:
-        count, reason = contents_of(name)
-        if count is None:
-            # Distinct from 0 on purpose: see "ONE DELIBERATE CHANGE FROM BASH" in the docstring.
-            print(
-                f"    {name} — contents could not be read, needs a human: not obviously debris",
-                file=sys.stderr,
-            )
-            print(f"      {reason}", file=sys.stderr)
-        elif count == 0:
-            print(f"    {name} — no resources (only the auto-created defaults)", file=sys.stderr)
-        else:
-            print(
-                f"    {name} — {count} resource(s), needs a human: not obviously debris",
-                file=sys.stderr,
-            )
-    print(
-        "\n  Each is either debris from a removed app (delete it, and any Released PVs it\n"
-        "  left behind) or deliberate and missing from the allow-list in\n"
-        "  scripts/ns-audit.py (add it with the reason). See ADR-0016.",
-        file=sys.stderr,
-    )
-    return 1
+    judged = judge(kubectl_json("get", "ns").get("items") or [], declared)
+    if isinstance(judged, Refusal):
+        return emit(PROGRAM, Outcome.from_refusal(judged))
+    contents = {name: contents_of(name) for name in judged.undeclared}
+    return emit(PROGRAM, render(judged, contents))
 
 
 if __name__ == "__main__":

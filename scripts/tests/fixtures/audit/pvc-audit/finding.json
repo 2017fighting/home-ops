@@ -1,0 +1,5 @@
+{
+  "exit": 1,
+  "stderr": "pvc-audit: 1 PersistentVolumeClaim(s) nothing accounts for:\n    openlist/openlist-old-data\n      phase=Bound size=1Gi storageClass=truenas-nfs-retain created=2026-07-15T17:22:37Z\n      pv=pvc-b68281cb-65b7-4bbc-aa37-77d5851c8ed6 backing=truenas.example.com:/mnt/nova/k8s/pvc-b68281cb-65b7-4bbc-aa37-77d5851c8ed6\n\n  No manifest, Flux inventory label, owner reference or StatefulSet template\n  accounts for these \u2014 a claim created by hand looks\n  exactly like this. Retain means the backing dataset survives the object, so\n  nothing here is deleted automatically: a claim can hold something a human chose\n  to keep. To release one, delete the PVC and then its PV (the PV deletion is what\n  frees the dataset), and record the judgement in KEEP above if it should stay.\n  See issue #85.\n",
+  "stdout": ""
+}

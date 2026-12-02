@@ -1,0 +1,5 @@
+{
+  "exit": 1,
+  "stderr": "  1 VolumeAttachment(s) with a dangling PersistentVolume reference:\n    csi-10b2d74214d397f0a6c0b54806622ea4a49d3a2c73579c686654e404fb3b2748\n      node=home-cp-2 pv=pvc-1c49ea3a-1a09-45c6-920a-7cad240ac59f\n      attached=True finalizers=['external-attacher/csi-truenas-io']\n\n  Before acting on these, check two things: does the PersistentVolume still\n  exist, and is anything still mounting the claim? If the PV is still there the\n  detach is not mere bookkeeping \u2014 the node may still be using the volume, and\n  clearing the finalizer early can lose data. Find out why the unmount is not\n  finishing first.\n  Once the PV is gone and nothing references the claim, the finalizer is the only\n  thing left holding the attachment, and `kubectl delete volumeattachment <name>`\n  HANGS on it \u2014 deletion waits for the finalizer by default. Clear it with\n    kubectl patch volumeattachment <name> --type=merge \\\n      -p '{\"metadata\":{\"finalizers\":null}}'\n  See issue #84.\n",
+  "stdout": ""
+}

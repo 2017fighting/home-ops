@@ -1,0 +1,5 @@
+{
+  "exit": 1,
+  "stderr": "pv-audit: 1 PersistentVolume(s) are unclaimed and declared nowhere:\n    pvc-1c49ea3a-1a09-45c6-920a-7cad240ac59f\n      phase=Released reclaim=Retain driver=csi.truenas.io\n      volumeHandle=nova/k8s/pvc-1c49ea3a-1a09-45c6-920a-7cad240ac59f\n      claimRef=none (never claimed)\n\n  Retain means the backing dataset still exists: this is invisible storage,\n  not data loss. The volumeHandle is what names it now that the claim is gone,\n  so record it before deleting anything. Nothing here is deleted automatically \u2014\n  a Released volume may be a deliberate recovery point. See ADR-0016.\n",
+  "stdout": ""
+}

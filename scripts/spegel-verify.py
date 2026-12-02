@@ -38,13 +38,12 @@ spegel#66). A metric would need a new DaemonSet exporting the contents of a host
 a workload to babysit, to answer a question `talosctl read` answers directly.
 
 Usage:   mise run spegel-verify        (also the last step of `mise run tf-apply`)
-Exit:    0 clean — 1 a node (or the DaemonSet) is not configured — 2 could not look (missing
-         talosctl, unreachable cluster or node, unparseable response). Why the split exists,
-         and what each number promises a caller, is in scripts/audit_common.py — once for the
-         family rather than retold here. A failed read is NEVER reported as a finding, and an
-         empty node list is exit 2 rather than "clean, nothing to check".
-Streams: everything diagnostic on stderr except the single OK line, which is the only thing on
-         stdout — so `mise run spegel-verify > /dev/null` still shows the report.
+Exit:    the family's 0/1/2 (scripts/audit_common.py), with this member's caveat: an empty node
+         list is 2, and an unreadable node outranks a finding — the nodes that WERE read are
+         still reported, but the run cannot be called clean.
+Streams: `emit` splits them (scripts/audit_common.py): everything diagnostic on stderr except the
+         single OK line, which is the only thing on stdout — so `mise run spegel-verify >
+         /dev/null` still shows the report.
 Tests:   scripts/tests/test_audits.py holds its CLI contract against stubbed kubectl and
          talosctl (`scripts/tests/talosctl-stub.py`), including the three answers that must
          stay distinct: clean, a node missing its config, and a node that could not be read.
@@ -52,8 +51,17 @@ Tests:   scripts/tests/test_audits.py holds its CLI contract against stubbed kub
 
 import subprocess
 import sys
+from dataclasses import dataclass
 
-from audit_common import AuditError, kubectl_json, ok_line, report, run_cli
+from audit_common import (
+    AuditError,
+    Outcome,
+    Refusal,
+    emit,
+    kubectl_json,
+    refuse_empty,
+    run_cli,
+)
 
 PROGRAM = "spegel-verify"
 
@@ -91,8 +99,17 @@ class Node:
         self.address = address
 
 
-def nodes_from_items(items: list[dict]) -> list[Node]:
-    """Build verified `Node` targets from `get nodes` items, or raise `AuditError`."""
+@dataclass(frozen=True)
+class Assessment:
+    """What the mirror audit found: node findings, the nodes it could not read, and the targets."""
+
+    findings: tuple[str, ...]
+    unreadable: tuple[str, ...]
+    targets: tuple["Node", ...]
+
+
+def nodes_from_items(items: list[dict]) -> list[Node] | Refusal:
+    """Verified `Node` targets from `get nodes` items — total, so a broken read is a value."""
     found = []
     unaddressable = []
     for item in items:
@@ -110,16 +127,13 @@ def nodes_from_items(items: list[dict]) -> list[Node]:
         else:
             unaddressable.append(name)
     if unaddressable:
-        raise AuditError(f"node(s) with no InternalIP: {', '.join(unaddressable)} — cannot verify them")
+        return Refusal(
+            reason=f"node(s) with no InternalIP: {', '.join(unaddressable)} — cannot verify them"
+        )
     if not found:
         # Same rule as the rest of the family: an empty read is not a fact about the cluster.
-        raise AuditError("the cluster reported no nodes — refusing to call that clean")
+        return refuse_empty("nodes")
     return found
-
-
-def nodes() -> list[Node]:
-    """Every node with an InternalIP, from the cluster API."""
-    return nodes_from_items(kubectl_json("get", "nodes").get("items") or [])
 
 
 def read(node: Node, path: str):
@@ -185,15 +199,13 @@ def mirror_findings(node: Node, *, read_fn=read) -> tuple[list[str], list[str]]:
     return findings, unreadable
 
 
-def daemonset_findings(data: dict | None = None) -> list[str]:
-    """Findings from the Spegel DaemonSet's readiness, read from the cluster API.
+def daemonset_findings(data: dict) -> list[str] | Refusal:
+    """Findings from the Spegel DaemonSet's readiness, or a `Refusal` when it proves nothing.
 
     Absence is a finding, not "could not look": this DaemonSet is declared in
     infrastructure/spegel/, so an API that answers without it is reporting drift — the same
     judgement ADR-0016 makes about an undeclared namespace (declared here, missing there).
     """
-    if data is None:
-        data = kubectl_json("-n", SPEGEL_NAMESPACE, "get", "daemonset")
     daemonset = next(
         (
             item
@@ -212,8 +224,11 @@ def daemonset_findings(data: dict | None = None) -> list[str]:
     if desired == 0:
         # A DaemonSet scheduled nowhere has not been observed to be healthy — that is not a
         # clean answer, and it is not a finding about a pod either.
-        raise AuditError(
-            f"{SPEGEL_NAMESPACE}/{SPEGEL_DAEMONSET} is scheduled on 0 nodes — refusing to call that clean"
+        return Refusal(
+            reason=(
+                f"{SPEGEL_NAMESPACE}/{SPEGEL_DAEMONSET} is scheduled on 0 nodes — "
+                f"refusing to call that clean"
+            )
         )
     if ready != desired:
         return [
@@ -223,74 +238,88 @@ def daemonset_findings(data: dict | None = None) -> list[str]:
     return []
 
 
-def evaluate(
-    targets: list[Node],
+def judge(
+    items: list[dict],
     ds_data: dict,
     *,
     read_fn=read,
-) -> tuple[list[str], list[str]]:
-    """Pure node + DaemonSet verification: returns `(findings, unreadable)`."""
+) -> Assessment | Refusal:
+    """Pure node + DaemonSet verification — total, so an empty or broken read is a value."""
+    targets = nodes_from_items(items)
+    if isinstance(targets, Refusal):
+        return targets
     findings: list[str] = []
     unreadable: list[str] = []
     for node in targets:
         node_findings, node_unreadable = mirror_findings(node, read_fn=read_fn)
         findings.extend(node_findings)
         unreadable.extend(node_unreadable)
-    findings.extend(daemonset_findings(ds_data))
-    return findings, unreadable
+    ds = daemonset_findings(ds_data)
+    if isinstance(ds, Refusal):
+        return ds
+    findings.extend(ds)
+    return Assessment(
+        findings=tuple(findings),
+        unreadable=tuple(unreadable),
+        targets=tuple(targets),
+    )
+
+
+def render(assessment: Assessment) -> Outcome:
+    """The mirror audit's report: unreadable nodes outrank findings, and the recovery notes."""
+    if assessment.unreadable:
+        # A finding is certain; an unread node is a hole in the answer. Everything found so far
+        # is still printed — the run is not wasted, it just cannot be called clean.
+        return Outcome.could_not_look(
+            (
+                f"and {len(assessment.findings)} finding(s) on the nodes that could be read:"
+                if assessment.findings
+                else None
+            ),
+            warnings=assessment.unreadable,
+            details=tuple(f"    {line}" for line in assessment.findings),
+        )
+
+    if not assessment.findings:
+        addresses = ", ".join(n.address for n in assessment.targets)
+        return Outcome.clean(
+            f"OK — {len(assessment.targets)} node(s) mirror to their own Spegel on :{NODE_PORT} ({addresses}), "
+            f"cri.toml keeps unpacked layers and points at {MIRROR_DIR}, "
+            f"{SPEGEL_NAMESPACE}/{SPEGEL_DAEMONSET} ready on all of them",
+        )
+
+    return Outcome.found(
+        summary=f"{len(assessment.findings)} finding(s) — peer distribution is off or degraded:",
+        details=tuple(f"    {line}" for line in assessment.findings),
+        epilogue=(
+            "\n  Nothing failed: a mirror miss falls back to the upstream registry by design, so the\n"
+            "  symptom is WAN pulls at 8-15s instead of peer pulls at ~0.3s. What to do depends on\n"
+            "  which line above you got:\n"
+            "\n"
+            "  - hosts.toml missing: the file is written by Spegel's init container today and by\n"
+            "    Talos machine config once the native mirror lands (ADR-0027 addendum 3). Recreating\n"
+            "    the pods re-runs the init container — `kubectl -n spegel rollout restart ds/spegel`\n"
+            "    — which is the recovery until then; do not hand-write the file.\n"
+            "  - endpoint names a peer or nothing: the machine config (native) and the init\n"
+            "    container's --mirror-targets (today) disagree with this node's address.\n"
+            "  - discard_unpacked_layers / config_path: the machine config's CRI customization\n"
+            "    stopped reaching the plugin (ADR-0027 D2) — Spegel exits, or it serves a directory\n"
+            "    containerd never reads.\n"
+            "  - DaemonSet not ready: that is an ordinary pod problem first (kubectl -n spegel\n"
+            "    describe), and the mirror config being fine does not help the pulls.\n"
+            "\n"
+            "  See issue #239. ADR-0027 D5's 7-day staleness rule is the backstop, not this check."
+        ),
+    )
 
 
 def main() -> int:
-    targets = nodes()
+    items = kubectl_json("get", "nodes").get("items") or []
     ds_data = kubectl_json("-n", SPEGEL_NAMESPACE, "get", "daemonset")
-    findings, unreadable = evaluate(targets, ds_data)
-
-    # "Could not look" outranks a finding: a finding is certain, an unread node is a hole in
-    # the answer, and the caller has to be able to tell those apart. Findings found so far are
-    # still printed — the run is not wasted, it just cannot be called clean.
-    for line in unreadable:
-        report(line, program=PROGRAM)
-    if unreadable:
-        if findings:
-            report(f"and {len(findings)} finding(s) on the nodes that could be read:", program=PROGRAM)
-            for line in findings:
-                print(f"    {line}", file=sys.stderr)
-        return 2
-
-    if not findings:
-        addresses = ", ".join(n.address for n in targets)
-        ok_line(
-            f"OK — {len(targets)} node(s) mirror to their own Spegel on :{NODE_PORT} ({addresses}), "
-            f"cri.toml keeps unpacked layers and points at {MIRROR_DIR}, "
-            f"{SPEGEL_NAMESPACE}/{SPEGEL_DAEMONSET} ready on all of them",
-            program=PROGRAM,
-        )
-        return 0
-
-    report(f"{len(findings)} finding(s) — peer distribution is off or degraded:", program=PROGRAM)
-    for line in findings:
-        print(f"    {line}", file=sys.stderr)
-    print(
-        "\n  Nothing failed: a mirror miss falls back to the upstream registry by design, so the\n"
-        "  symptom is WAN pulls at 8-15s instead of peer pulls at ~0.3s. What to do depends on\n"
-        "  which line above you got:\n"
-        "\n"
-        "  - hosts.toml missing: the file is written by Spegel's init container today and by\n"
-        "    Talos machine config once the native mirror lands (ADR-0027 addendum 3). Recreating\n"
-        "    the pods re-runs the init container — `kubectl -n spegel rollout restart ds/spegel`\n"
-        "    — which is the recovery until then; do not hand-write the file.\n"
-        "  - endpoint names a peer or nothing: the machine config (native) and the init\n"
-        "    container's --mirror-targets (today) disagree with this node's address.\n"
-        "  - discard_unpacked_layers / config_path: the machine config's CRI customization\n"
-        "    stopped reaching the plugin (ADR-0027 D2) — Spegel exits, or it serves a directory\n"
-        "    containerd never reads.\n"
-        "  - DaemonSet not ready: that is an ordinary pod problem first (kubectl -n spegel\n"
-        "    describe), and the mirror config being fine does not help the pulls.\n"
-        "\n"
-        "  See issue #239. ADR-0027 D5's 7-day staleness rule is the backstop, not this check.",
-        file=sys.stderr,
-    )
-    return 1
+    judged = judge(items, ds_data)
+    if isinstance(judged, Refusal):
+        return emit(PROGRAM, Outcome.from_refusal(judged))
+    return emit(PROGRAM, render(judged))
 
 
 if __name__ == "__main__":

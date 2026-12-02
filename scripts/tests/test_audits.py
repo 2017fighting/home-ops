@@ -3,7 +3,7 @@
 # requires-python = ">=3.11"
 # dependencies = ["pyyaml"]
 # ///
-"""Contract tests for the cluster-side audits: scripts/ns-audit.py, pv-audit.py, va-audit.py, pvc-audit.py.
+"""Contract tests for the audit family: its report contract, and the seven members that answer in it.
 
 pyyaml is declared above because one member is imported IN THIS PROCESS (ns-audit's derivation and
 its allow-list, both pure filesystem reads) and that import pulls in the member's own pyyaml. The
@@ -62,6 +62,17 @@ to assert for itself; the shared contract is stated once, in SharedContract, and
 repeated per member. Collapsing the Python implementations into one was issue #88, and it
 happened under these tests.
 
+THE REPORT IS NOW THE FAMILY'S TOO (#450). `audit_common` owns the exit codes AND the report
+(`Outcome` + `emit`); a member keeps its reads, returns a `judge`/`render`/`Outcome`, and prints
+nothing itself. The two shapes that used to be conventions the assertions below had to police —
+"a clean run puts exactly one line on stdout", "a finding puts nothing there" — are now the
+type's, so `AuditCommonTest` pins the grammar directly (constructors refuse illegal combinations,
+`emit` answers the code) and every member's cases pin the output itself: `fixtures/audit/`
+records each member's clean and finding output from the PRE-#450 CLIs, and the shared
+`test_the_recorded_clean_and_finding_output_is_unchanged` compares byte for byte. The empty-read
+case is deliberately not recorded — #450 unifies its six phrasings to the two family templates,
+which is the one output change the refactor is allowed to make.
+
 DELIBERATELY OUT OF SCOPE: whether the invariants are the right ones, and whether the live
 cluster satisfies them. The fixtures are a snapshot; `mise run ns-audit` / `pv-audit` /
 `va-audit` / `pvc-audit` are what answer those. What is *not* out of scope is the contract they
@@ -73,6 +84,7 @@ Fixtures: scripts/tests/fixtures/README.md says where they came from and how to 
 """
 
 import contextlib
+import dataclasses
 import importlib.util
 import io
 import json
@@ -100,6 +112,11 @@ STUB = os.path.join(TESTS_DIR, "kubectl-stub.py")
 # header for why it exists instead of leaving that member's contract unverified offline.
 TALOS_STUB = os.path.join(TESTS_DIR, "talosctl-stub.py")
 FIXTURES = os.path.join(TESTS_DIR, "fixtures")
+# The recorded clean/finding output of every member (#450). Captured from the PRE-change CLIs,
+# so the parity claim in the shared contract is a real before/after rather than a snapshot of
+# whatever the rewrite happened to print. `UPDATE_GOLDEN=1` re-records them on purpose.
+GOLDEN = os.path.join(FIXTURES, "audit")
+UPDATE_GOLDEN = bool(os.environ.get("UPDATE_GOLDEN"))
 
 
 def _git_env() -> dict[str, str]:
@@ -142,6 +159,11 @@ def library(resource: str) -> dict:
 def fixtures_for(*resources: str) -> dict:
     """Fixture sets by resource name, for a case that is clean by construction."""
     return {r: library(r)["items"] for r in resources}
+
+
+def golden_path(member: "Member", case: str) -> str:
+    """Where one member's recorded output for one case lives (`fixtures/audit/<program>/`)."""
+    return os.path.join(GOLDEN, member.program, f"{case}.json")
 
 
 def drop(objs: list, name: str) -> list:
@@ -242,6 +264,25 @@ def with_ephemeral(obj: dict, image: str) -> dict:
 # gains it is a mistake rather than a coincidence.
 UNDECLARED = "zz-audit-test-declared-nowhere"
 
+# The two renders render-namespace-check's clean and finding cases are about: the same object,
+# once with the field it exists to require and once without. Written as files (the member's
+# subject is a directory), so they are deliberately not captured fixtures — a render is
+# constructed by kustomize, and the shape under test is exactly `metadata.namespace` being
+# present or absent.
+RNS_NAMESPACED = """\
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: whoami
+  namespace: whoami
+"""
+RNS_UNNAMESPACED = """\
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: whoami
+"""
+
 # A custom resource kind for the namespace audit's second pass: it counts the built-in kinds
 # first, and only if that comes out zero does it ask the API what else exists. Any namespaced
 # custom kind would do; a Gateway API route is one this cluster really has, so the shape is not
@@ -296,6 +337,10 @@ class Member:
       empty_exit    1 or 2: what it does instead of reporting clean — see the shared
                     empty-read test for why both answers are correct for some member
       empty_expects wording its stderr must carry in that case ("" to assert nothing)
+      file_based    True for a member whose subject is a DIRECTORY rather than the cluster
+                    (render-namespace-check): `clean`/`finding`/`empty_read` are then a file
+                    map, path -> contents, written under the case's renders directory
+      args          extra argv after the script; `{renders}` expands to that directory
       talos         node-side files, path -> contents, for the one member that reads through the
                     Talos machine API; `{{NODE}}` in the contents is the node's address, and a
                     path left out is a file that is not there (a finding, not an error)
@@ -313,6 +358,8 @@ class Member:
     empty_read: dict
     empty_exit: int
     empty_expects: str = ""
+    file_based: bool = False
+    args: tuple[str, ...] = ()
     talos: dict = dataclass_field(default_factory=dict)
     talos_finding: dict = None
 
@@ -454,6 +501,24 @@ MEMBERS = {
         talos=SPEGEL_NODE_FILES,
         talos_finding={SPEGEL_CRI: SPEGEL_NODE_FILES[SPEGEL_CRI]},
     ),
+    # render-namespace-check (#450). The one member whose subject is a DIRECTORY, not the
+    # cluster: its cases are files (`file_based`) and its argv carries `{renders}`. It joins
+    # MEMBERS so the one shared contract — the three codes, the single OK line, stdout kept
+    # clean — runs over it too; `run_blind` is overridden below because its "could not look"
+    # is a missing directory, which no kubectl stub can produce.
+    "rns": Member(
+        program="render-namespace-check",
+        script=os.path.join(REPO, "scripts", "render-namespace-check.py"),
+        primary="renders",
+        file_based=True,
+        args=("{renders}",),
+        clean={"001__apps__whoami.yaml": RNS_NAMESPACED},
+        finding={"001__apps__whoami.yaml": RNS_UNNAMESPACED},
+        finding_name="whoami",
+        empty_read={},
+        empty_exit=2,
+        empty_expects="no renders",
+    ),
 }
 
 
@@ -462,7 +527,14 @@ class AuditCase(unittest.TestCase):
 
     maxDiff = None
 
-    def run_audit(self, member: Member, fixtures: dict, fail: tuple[str, ...] = (), talos: dict = None):
+    def run_audit(
+        self,
+        member: Member,
+        fixtures: dict,
+        fail: tuple[str, ...] = (),
+        talos: dict = None,
+        args: tuple[str, ...] | None = None,
+    ):
         """Run one audit with a stubbed kubectl (and talosctl). Returns the CompletedProcess.
 
         Takes the member rather than its name so a caller cannot run one audit against
@@ -485,9 +557,11 @@ class AuditCase(unittest.TestCase):
         bindir = os.path.join(tmp, "bin")
         fixture_dir = os.path.join(tmp, "fixtures")
         talos_dir = os.path.join(tmp, "talos-files")
+        renders_dir = os.path.join(tmp, "renders")
         os.makedirs(bindir)
         os.makedirs(fixture_dir)
         os.makedirs(talos_dir)
+        os.makedirs(renders_dir)
         kubectl = os.path.join(bindir, "kubectl")
         shutil.copyfile(STUB, kubectl)
         os.chmod(kubectl, 0o755)
@@ -498,14 +572,23 @@ class AuditCase(unittest.TestCase):
         shutil.copyfile(TALOS_STUB, talosctl)
         os.chmod(talosctl, 0o755)
 
-        for resource, objects in fixtures.items():
-            payload = (
-                objects
-                if isinstance(objects, dict)
-                else {"apiVersion": "v1", "kind": "List", "items": objects}
-            )
-            with open(os.path.join(fixture_dir, f"{resource}.json"), "w", encoding="utf-8") as fh:
-                json.dump(payload, fh)
+        if member.file_based:
+            # A directory-shaped subject: the keys are file names and the values their
+            # contents, written under the directory `{renders}` names in the member's argv.
+            for rel, body in fixtures.items():
+                target = os.path.join(renders_dir, rel)
+                os.makedirs(os.path.dirname(target), exist_ok=True)
+                with open(target, "w", encoding="utf-8") as fh:
+                    fh.write(textwrap.dedent(body))
+        else:
+            for resource, objects in fixtures.items():
+                payload = (
+                    objects
+                    if isinstance(objects, dict)
+                    else {"apiVersion": "v1", "kind": "List", "items": objects}
+                )
+                with open(os.path.join(fixture_dir, f"{resource}.json"), "w", encoding="utf-8") as fh:
+                    json.dump(payload, fh)
 
         for path, contents in (member.talos if talos is None else talos).items():
             name = path.strip("/").replace("/", "__")
@@ -522,14 +605,27 @@ class AuditCase(unittest.TestCase):
         # `mise run <audit>` runs it and the member's PEP 723 header is what provisions anything it
         # imports. A field rather than an inline constant because that is the one thing a member
         # could legitimately differ on — and until #334 one did (`bash`).
+        extra = [
+            a.replace("{renders}", renders_dir)
+            for a in (member.args if args is None else args)
+        ]
         return subprocess.run(
-            [*member.runner, member.script],
+            [*member.runner, member.script, *extra],
             capture_output=True,
             text=True,
             env=env,
             cwd=REPO,
             check=False,
         )
+
+    def run_blind(self, member: Member):
+        """A run that can only answer "could not look" — the member's own way of failing.
+
+        The base is a stub failure of the member's `primary` read, which is how every cluster
+        reader breaks. A member with no cluster read overrides this: render-namespace-check's
+        "could not look" is a missing directory, which no kubectl stub can produce.
+        """
+        return self.run_audit(member, member.clean, fail=(member.primary,))
 
 
 class SharedContract:
@@ -567,7 +663,7 @@ class SharedContract:
         self.assertIn(self.member.finding_name, proc.stderr)
 
     def test_an_unreachable_cluster_is_exit_2_not_a_finding(self):
-        proc = self.run_audit(self.member, self.member.clean, fail=(self.member.primary,))
+        proc = self.run_blind(self.member)
 
         self.assertEqual(proc.returncode, 2, proc.stdout)
         self.assertEqual(proc.stdout, "")
@@ -599,6 +695,32 @@ class SharedContract:
         self.assertEqual(proc.stdout, "", "an empty read must never be reported as clean")
         if self.member.empty_expects:
             self.assertIn(self.member.empty_expects, proc.stderr)
+
+    def test_the_recorded_clean_and_finding_output_is_unchanged(self):
+        """Byte-parity with the pre-#450 CLIs, per member, on the two cases that print.
+
+        The empty-read case is deliberately NOT recorded: #450 unifies its six phrasings to the
+        two family templates, which is the one output change the refactor is allowed to make.
+        Everything else — the OK line, every finding, every detail block, the order they print
+        in — must be what the CLI printed before, or the "same verdicts, one protocol" claim is
+        false. Re-record with `UPDATE_GOLDEN=1`, in a change that says why.
+        """
+        for case in ("clean", "finding"):
+            fixtures = getattr(self.member, case)
+            talos = self.member.talos_finding if case == "finding" else None
+            proc = self.run_audit(self.member, fixtures, talos=talos)
+            recorded = {"exit": proc.returncode, "stdout": proc.stdout, "stderr": proc.stderr}
+            path = golden_path(self.member, case)
+            if UPDATE_GOLDEN:
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, "w", encoding="utf-8") as fh:
+                    # oxfmt's JSON shape, so a re-capture lands formatter-clean.
+                    json.dump(recorded, fh, indent=2, sort_keys=True)
+                    fh.write("\n")
+                continue
+            with open(path, encoding="utf-8") as fh:
+                expected = json.load(fh)
+            self.assertEqual(recorded, expected, f"{self.member.program}: {case} output moved")
 
 
 class PvAuditContract(SharedContract, AuditCase):
@@ -646,12 +768,18 @@ class PvAuditContract(SharedContract, AuditCase):
 
     def test_an_empty_derivation_is_a_broken_script_not_a_clean_cluster(self):
         pv = load_pv_audit()
+
+        def no_read(*args):
+            raise AssertionError("a blank derivation must not read the cluster")
+
         pv.declared_pv_names = lambda root=None: set()
+        pv.kubectl_json = no_read
         try:
             with in_process() as (out, err):
                 rc = audit_common.run_cli(pv.PROGRAM, pv.main)
         finally:
             del pv.declared_pv_names
+            del pv.kubectl_json
 
         self.assertEqual(rc, 2)
         self.assertEqual(out.getvalue(), "", "could-not-look must never print OK")
@@ -1507,12 +1635,18 @@ class NsAuditContract(SharedContract, AuditCase):
         is nothing yet for a stubbed kubectl to answer.
         """
         ns = load_ns_audit()
+
+        def no_read(*args):
+            raise AssertionError("a blank derivation must not read the cluster")
+
         ns.declared_namespaces = lambda root=None: set()
+        ns.kubectl_json = no_read
         try:
             with in_process() as (out, err):
                 rc = audit_common.run_cli(ns.PROGRAM, ns.main)
         finally:
             del ns.declared_namespaces  # the module-global, restored for any later case
+            del ns.kubectl_json
 
         self.assertEqual(rc, 2)
         self.assertEqual(out.getvalue(), "", "could-not-look must never print OK")
@@ -1904,8 +2038,114 @@ class ImageAuditContract(SharedContract, AuditCase):
         self.assertIn("ghcr.io/truenas/zot:v2.1.3", proc.stderr)
 
 
+class RenderNamespaceCheckContract(SharedContract, AuditCase):
+    """The seventh member: a directory of renders, and the 2026-11-17 shape it exists for.
+
+    Its contract is shared like the other six; what is member-specific is that a *render* is
+    the subject, so each case writes files rather than capturing cluster objects.
+    """
+
+    member = MEMBERS["rns"]
+
+    def run_blind(self, member: Member):
+        """No cluster to fail here: "could not look" is a directory that does not exist."""
+        return self.run_audit(member, member.clean, args=("/nonexistent-renders",))
+
+    def test_generated_configmap_without_namespace_fails(self) -> None:
+        """The 2026-11-17 shape, hash suffix included: the generator had no `namespace:`."""
+        proc = self.run_audit(
+            self.member,
+            {
+                "001__infrastructure__pve-freeze-watchdog.yaml": """\
+                ---
+                apiVersion: v1
+                kind: ConfigMap
+                metadata:
+                  name: pve-freeze-watchdog-622g6c624d
+                """
+            },
+        )
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("ConfigMap/pve-freeze-watchdog-622g6c624d has no metadata.namespace", proc.stderr)
+        self.assertIn("configMapGenerator", proc.stderr)
+        self.assertEqual(proc.stdout.strip(), "")
+
+    def test_cluster_scoped_kinds_are_exempt(self) -> None:
+        proc = self.run_audit(
+            self.member,
+            {
+                "001__infrastructure__cilium.yaml": """\
+                ---
+                apiVersion: cilium.io/v2alpha1
+                kind: CiliumLoadBalancerIPPool
+                metadata:
+                  name: default-pool
+                ---
+                apiVersion: rbac.authorization.k8s.io/v1
+                kind: ClusterRole
+                metadata:
+                  name: something
+                ---
+                apiVersion: v1
+                kind: Namespace
+                metadata:
+                  name: monitoring
+                """
+            },
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+
+    def test_unknown_kind_without_namespace_fails(self) -> None:
+        """The allowlist's failure mode is the safe one: unknown means 'demand a namespace'."""
+        proc = self.run_audit(
+            self.member,
+            {
+                "001__apps__app.yaml": """\
+                ---
+                apiVersion: example.com/v1
+                kind: Widget
+                metadata:
+                  name: w
+                """
+            },
+        )
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        self.assertIn("Widget/w", proc.stderr)
+
+    def test_list_items_are_unwrapped(self) -> None:
+        proc = self.run_audit(
+            self.member,
+            {
+                "001__apps__list.yaml": """\
+                ---
+                apiVersion: v1
+                kind: List
+                items:
+                  - apiVersion: v1
+                    kind: ConfigMap
+                    metadata:
+                      name: loose
+                """
+            },
+        )
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        self.assertIn("ConfigMap/loose has no metadata.namespace", proc.stderr)
+
+    def test_unparseable_render_is_could_not_look(self) -> None:
+        proc = self.run_audit(self.member, {"001__apps__broken.yaml": "kind: [unclosed\n"})
+        self.assertEqual(proc.returncode, 2, proc.stderr)
+        self.assertIn("unparseable YAML", proc.stderr)
+        self.assertEqual(proc.stdout, "", "could-not-look must never print OK")
+
+    def test_missing_argument_is_could_not_look(self) -> None:
+        member = dataclasses.replace(self.member, args=())
+        proc = self.run_audit(member, {})
+        self.assertEqual(proc.returncode, 2, proc.stderr)
+        self.assertIn("usage:", proc.stderr)
+
+
 class AuditCommonTest(unittest.TestCase):
-    """Deep-module contract for `audit_common`: explicit program, AuditError, lazy PyYAML."""
+    """Deep-module contract for `audit_common`: the report grammar, the read verb, lazy PyYAML."""
 
     def test_audit_common_does_not_import_yaml_or_touch_sys_argv(self):
         import ast
@@ -1951,27 +2191,135 @@ class AuditCommonTest(unittest.TestCase):
         self.assertIsNone(doc)
         self.assertEqual(reason, "kubectl get ns failed: forbidden")
 
+    def test_the_outcome_constructors_cannot_build_an_illegal_report(self):
+        """The report's invariants are the type's, not a convention the suite polices.
 
-class AuditEvaluateInProcessTest(unittest.TestCase):
-    """Direct in-process verification of every audit's pure `evaluate` logic on captured fixtures."""
+        A clean outcome has the one stdout line and nothing that would make it a non-clean
+        answer; a non-clean outcome has to say something and can never carry a stdout line.
+        Both are checked here through the public constructors AND through a hand-built
+        dataclass, because `@dataclass(frozen=True)` still accepts an explicit field list.
+        """
+        clean = audit_common.Outcome.clean("OK — 3 things")
+        self.assertIs(clean.status, audit_common.Status.CLEAN)
+        self.assertEqual(clean.ok_line, "OK — 3 things")
+        self.assertEqual(clean.notes, ())
 
-    def test_ns_audit_evaluate_and_tolerant_contents(self):
+        found = audit_common.Outcome.found(summary="two things:", details=("    a",))
+        self.assertIs(found.status, audit_common.Status.FOUND)
+        blind = audit_common.Outcome.could_not_look("the cluster returned no pods")
+        self.assertIs(blind.status, audit_common.Status.COULD_NOT_LOOK)
+
+        CLEAN, FOUND, BLIND = (
+            audit_common.Status.CLEAN,
+            audit_common.Status.FOUND,
+            audit_common.Status.COULD_NOT_LOOK,
+        )
+        for bad in (
+            lambda: audit_common.Outcome(CLEAN, ok_line="OK", summary="and then"),
+            lambda: audit_common.Outcome(CLEAN, ok_line="OK", details=("    detail",)),
+            lambda: audit_common.Outcome(CLEAN),  # no OK line at all
+            lambda: audit_common.Outcome(FOUND),  # says nothing
+            lambda: audit_common.Outcome(FOUND, ok_line="OK", summary="x"),
+            lambda: audit_common.Outcome(BLIND),  # says nothing
+        ):
+            with self.assertRaises(ValueError):
+                bad()
+
+        # A refusal that says nothing is not constructible either, so `from_refusal` cannot
+        # build a blind report with no reason.
+        with self.assertRaises(ValueError):
+            audit_common.Refusal()
+
+    def test_emit_writes_the_grammar_in_one_order_and_answers_the_code(self):
+        """The six stderr slots print in the documented order; only CLEAN prints to stdout."""
+        outcome = audit_common.Outcome.found(
+            notes=("  kept by decision: x",),
+            warnings=("a warning",),
+            findings=("a finding",),
+            summary="the summary:",
+            details=("    detail",),
+            epilogue="\n  the advice",
+        )
+        with in_process() as (out, err):
+            code = audit_common.emit("demo-audit", outcome)
+
+        self.assertEqual(code, 1)
+        self.assertEqual(out.getvalue(), "", "a finding must not leak onto stdout")
+        self.assertEqual(
+            err.getvalue().splitlines(),
+            [
+                "  kept by decision: x",
+                "demo-audit: a warning",
+                "demo-audit: a finding",
+                "demo-audit: the summary:",
+                "    detail",
+                "",
+                "  the advice",
+            ],
+        )
+
+        with in_process() as (out, err):
+            code = audit_common.emit(
+                "demo-audit", audit_common.Outcome.clean("OK — fine", notes=("  note",))
+            )
+        self.assertEqual(code, 0)
+        self.assertEqual(out.getvalue(), "demo-audit: OK — fine\n")
+        self.assertEqual(err.getvalue(), "  note\n")
+
+        with in_process() as (out, err):
+            code = audit_common.emit(
+                "demo-audit", audit_common.Outcome.could_not_look("cannot see")
+            )
+        self.assertEqual(code, 2)
+        self.assertEqual(out.getvalue(), "", "could-not-look must never print OK")
+        self.assertEqual(err.getvalue(), "demo-audit: cannot see\n")
+
+    def test_the_two_guards_are_the_family_sentences(self):
+        self.assertEqual(
+            audit_common.refuse_empty("pods").reason,
+            "the cluster returned no pods — refusing to report a clean audit",
+        )
+        self.assertEqual(
+            audit_common.refuse_blank_derivation("namespaces").reason,
+            "no namespaces were derived — this script is broken, not the cluster",
+        )
+        projected = audit_common.Outcome.from_refusal(audit_common.refuse_empty("nodes"))
+        self.assertIs(projected.status, audit_common.Status.COULD_NOT_LOOK)
+        self.assertEqual(
+            projected.summary,
+            "the cluster returned no nodes — refusing to report a clean audit",
+        )
+
+
+class AuditJudgeInProcessTest(unittest.TestCase):
+    """Every member's pure `judge` and the values it answers in — no subprocess, no cluster.
+
+    These cases assert DATA (which volume is an orphan, which claim nothing accounts for) or a
+    `Refusal`'s reason, which is the judgement a rendered report cannot show. Since #450 the
+    judges are TOTAL — an empty read is a `Refusal` value rather than a raised `AuditError` —
+    so what used to be `assertRaises` is now an assertion about what came back.
+    """
+
+    def test_ns_judge_and_tolerant_contents(self):
         ns = load_ns_audit()
         declared = ns.declared_namespaces()
         live_items = library("ns")["items"]
-        live, undeclared = ns.evaluate(live_items, declared)
-        self.assertEqual(len(live), len(live_items))
-        self.assertEqual(undeclared, [])
+        assessed = ns.judge(live_items, declared)
+        self.assertIsInstance(assessed, ns.Assessment)
+        self.assertEqual(len(assessed.live), len(live_items))
+        self.assertEqual(assessed.undeclared, ())
+        self.assertEqual(assessed.declared, len(declared))
 
-        _, undeclared = ns.evaluate(
-            live_items + [{"metadata": {"name": UNDECLARED}}],
-            declared,
-        )
-        self.assertEqual(undeclared, [UNDECLARED])
-        with self.assertRaises(audit_common.AuditError):
-            ns.evaluate([], declared)
-        with self.assertRaises(audit_common.AuditError):
-            ns.evaluate(live_items, set())
+        assessed = ns.judge(live_items + [{"metadata": {"name": UNDECLARED}}], declared)
+        self.assertEqual(assessed.undeclared, (UNDECLARED,))
+
+        empty = ns.judge([], declared)
+        self.assertIsInstance(empty, audit_common.Refusal)
+        self.assertIn("the cluster returned no namespaces", empty.reason)
+
+        blank = ns.judge(live_items, set())
+        self.assertIsInstance(blank, audit_common.Refusal)
+        self.assertIn("this script is broken, not the cluster", blank.reason)
 
         count, reason = ns.contents_of(
             UNDECLARED,
@@ -1980,86 +2328,93 @@ class AuditEvaluateInProcessTest(unittest.TestCase):
         self.assertIsNone(count)
         self.assertEqual(reason, "namespaces is forbidden")
 
-    def test_pv_audit_evaluate(self):
+    def test_pv_judge(self):
         pv = load_pv_audit()
         declared = pv.declared_pv_names()
         pv_items = library("pv")["items"]
         live_ns = {n["metadata"]["name"] for n in library("ns")["items"]}
 
-        orphans, unclaimed, kept = pv.evaluate(pv_items, live_ns, declared)
-        self.assertEqual((orphans, unclaimed, kept), ([], [], []))
+        assessed = pv.judge(pv_items, live_ns, declared)
+        self.assertEqual((assessed.orphans, assessed.unclaimed, assessed.kept), ((), (), ()))
+        self.assertEqual(assessed.total, len(pv_items))
 
-        orphans, _, _ = pv.evaluate([unclaim(pv_items[1])], live_ns, declared)
-        self.assertEqual([r["name"] for r in orphans], [pv_items[1]["metadata"]["name"]])
+        assessed = pv.judge([unclaim(pv_items[1])], live_ns, declared)
+        self.assertEqual([r["name"] for r in assessed.orphans], [pv_items[1]["metadata"]["name"]])
 
-        with self.assertRaises(audit_common.AuditError):
-            pv.evaluate([], live_ns, declared)
+        self.assertIsInstance(pv.judge([], live_ns, declared), audit_common.Refusal)
 
-    def test_pvc_audit_evaluate(self):
+    def test_pvc_judge(self):
         pvc = _load_audit("pvc_audit", MEMBERS["pvc"].script)
         clean = MEMBERS["pvc"].clean
-        counts, kept, unexplained = pvc.evaluate(clean["pvc"], clean["pv"], clean["statefulset"])
-        self.assertEqual(unexplained, [])
-        self.assertEqual(kept, [])
-        self.assertGreater(sum(counts.values()), 0)
+        assessed = pvc.judge(clean["pvc"], clean["pv"], clean["statefulset"])
+        self.assertEqual(assessed.unexplained, ())
+        self.assertEqual(assessed.kept, ())
+        self.assertGreater(sum(assessed.counts.values()), 0)
 
         finding = MEMBERS["pvc"].finding
-        _, _, unexplained = pvc.evaluate(finding["pvc"], finding["pv"], finding["statefulset"])
-        self.assertIn("openlist/openlist-old-data", [r["name"] for r in unexplained])
-        with self.assertRaises(audit_common.AuditError):
-            pvc.evaluate([], clean["pv"], clean["statefulset"])
+        assessed = pvc.judge(finding["pvc"], finding["pv"], finding["statefulset"])
+        self.assertIn("openlist/openlist-old-data", [r["name"] for r in assessed.unexplained])
+        self.assertIsInstance(
+            pvc.judge([], clean["pv"], clean["statefulset"]), audit_common.Refusal
+        )
 
-    def test_va_audit_evaluate(self):
+    def test_va_judge(self):
         va = _load_audit("va_audit", MEMBERS["va"].script)
         clean = MEMBERS["va"].clean
-        stuck, dangling = va.evaluate(clean["pv"], clean["volumeattachment"])
-        self.assertEqual((stuck, dangling), ([], []))
+        assessed = va.judge(clean["pv"], clean["volumeattachment"])
+        self.assertEqual((assessed.stuck, assessed.dangling), ((), ()))
 
         finding = MEMBERS["va"].finding
-        stuck, dangling = va.evaluate(finding["pv"], finding["volumeattachment"])
-        self.assertEqual(stuck, [])
-        self.assertEqual([r["name"] for r in dangling], [MEMBERS["va"].finding_name])
+        assessed = va.judge(finding["pv"], finding["volumeattachment"])
+        self.assertEqual(assessed.stuck, ())
+        self.assertEqual([r["name"] for r in assessed.dangling], [MEMBERS["va"].finding_name])
 
         now = datetime(2026, 11, 28, 12, 0, tzinfo=timezone.utc)
         stuck_obj = terminating(clean["volumeattachment"][0], "2026-11-28T11:00:00Z")
-        stuck, _ = va.evaluate(clean["pv"], [stuck_obj], now=now)
-        self.assertEqual([r["name"] for r in stuck], [stuck_obj["metadata"]["name"]])
+        assessed = va.judge(clean["pv"], [stuck_obj], now=now)
+        self.assertEqual([r["name"] for r in assessed.stuck], [stuck_obj["metadata"]["name"]])
+        # An unreadable timestamp is a broken RESPONSE, so it stays an exception rather than a
+        # judgement — the one thing this member still refuses to read as data.
         with self.assertRaises(audit_common.AuditError):
-            va.evaluate(clean["pv"], [terminating(clean["volumeattachment"][0], "not-a-timestamp")])
+            va.judge(clean["pv"], [terminating(clean["volumeattachment"][0], "not-a-timestamp")])
 
-    def test_image_audit_evaluate(self):
+    def test_image_judge(self):
         img = _load_audit("image_audit", MEMBERS["image"].script)
         clean_pods = MEMBERS["image"].clean["pods"]
-        running, findings = img.evaluate(clean_pods)
-        self.assertGreater(running, 0)
-        self.assertEqual(findings, [])
+        assessed = img.judge(clean_pods)
+        self.assertGreater(assessed.running, 0)
+        self.assertEqual(assessed.findings, ())
 
-        _, findings = img.evaluate(MEMBERS["image"].finding["pods"])
-        self.assertTrue(findings)
-        with self.assertRaises(audit_common.AuditError):
-            img.evaluate([])
-        with self.assertRaises(audit_common.AuditError):
-            img.evaluate([p for p in library("pods")["items"] if p["status"]["phase"] != "Running"])
+        assessed = img.judge(MEMBERS["image"].finding["pods"])
+        self.assertTrue(assessed.findings)
+        self.assertIsInstance(img.judge([]), audit_common.Refusal)
+        self.assertIsInstance(
+            img.judge([p for p in library("pods")["items"] if p["status"]["phase"] != "Running"]),
+            audit_common.Refusal,
+        )
 
-    def test_spegel_verify_evaluate(self):
+    def test_spegel_judge(self):
         sp = _load_audit("spegel_verify", MEMBERS["spegel"].script)
-        targets = sp.nodes_from_items(MEMBERS["spegel"].clean["nodes"])
+        items = MEMBERS["spegel"].clean["nodes"]
         ds_data = {"items": MEMBERS["spegel"].clean["daemonset"]}
 
         def fake_read(node, path):
             return SPEGEL_NODE_FILES[path].replace("{{NODE}}", node.address), False, None
 
-        findings, unreadable = sp.evaluate(targets, ds_data, read_fn=fake_read)
-        self.assertEqual((findings, unreadable), ([], []))
+        assessed = sp.judge(items, ds_data, read_fn=fake_read)
+        self.assertIsInstance(assessed, sp.Assessment)
+        self.assertEqual((assessed.findings, assessed.unreadable), ((), ()))
 
-        findings, _ = sp.evaluate(
-            targets,
+        assessed = sp.judge(
+            items,
             ds_data,
             read_fn=lambda node, path: (
                 (None, True, None) if path == sp.HOSTS_FILE else fake_read(node, path)
             ),
         )
-        self.assertEqual(len(findings), len(targets))
+        self.assertEqual(len(assessed.findings), len(assessed.targets))
+
+        self.assertIsInstance(sp.judge([], ds_data, read_fn=fake_read), audit_common.Refusal)
 
 
 if __name__ == "__main__":
