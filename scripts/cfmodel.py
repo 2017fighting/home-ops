@@ -1273,11 +1273,6 @@ def _compare(
                 "Terraform would leave it off the Enroll Gate although its row declares "
                 "`enroll: true` (ADR-0047 D1)"
             )
-        if owner in ("authelia", "enroll") and enrolled is Placement.PRESENT:
-            disagreement.append(
-                f"{owner} must never sit on the Enroll Gate — gating it creates a redirect "
-                f"loop with the enrollment flow (ADR-0047 D6)"
-            )
         if not disagreement:
             continue
         who = f" (row {owner}: edge: {edge})"
@@ -1286,6 +1281,21 @@ def _compare(
             f"{labels.locals_file} must agree across all surfaces (#333, ADR-0047)"
         )
     return out
+
+
+def compare(
+    model: CfModel,
+    *,
+    ask_of: AskOf,
+    hostnames: Collection[str],
+    labels: CfLabels = CfLabels(),
+) -> tuple[str, ...]:
+    """Compare a parsed `CfModel` against what the rows ask for through `ask_of`."""
+    out = [d.message for d in model.diagnostics]
+    if not model.comparable or model.zone is None:
+        return tuple(out)
+    out.extend(_compare(model, ask_of=ask_of, hostnames=hostnames, labels=labels))
+    return tuple(out)
 
 
 def diagnose(
@@ -1305,8 +1315,4 @@ def diagnose(
     enumerate. Nothing here reads a registry — the seam is the port.
     """
     model = read(locals_text, variables_text, enroll_text, zone=zone, labels=labels)
-    out = [d.message for d in model.diagnostics]
-    if not model.comparable or model.zone is None:
-        return tuple(out)
-    out.extend(_compare(model, ask_of=ask_of, hostnames=hostnames, labels=labels))
-    return tuple(out)
+    return compare(model, ask_of=ask_of, hostnames=hostnames, labels=labels)

@@ -17,9 +17,7 @@ from ._common import (
     _read_list,
     _read_mapping,
     _shape_finding,
-    pivot_rows,
     route_files,
-    rows,
 )
 
 # ---------------------------------------------- the Gate Class, five checks
@@ -61,10 +59,12 @@ from ._common import (
 def route_class(snap: Snapshot) -> list[Finding]:
     """Every route-bearing app says which gates it passes through."""
     out: list[Finding] = []
-    reg = rows(snap)
     gate = _host_classes(snap)
     for name in sorted(snap.apps):
-        if gate.hosts_of(name) and "edge" not in reg.get(name, {}):
+        if not gate.hosts_of(name):
+            continue
+        row = gate.row_of(name, origin=hostclass.Registry.APP)
+        if row is None or "edge" not in row:
             out.append(
                 _find(
                     "route",
@@ -212,11 +212,9 @@ def gate_bypass(snap: Snapshot) -> list[Finding]:
     # (#414) — not a `cannot judge` per hostname.
     out.extend(_find("edge", d.message) for d in model.diagnostics_for("rule"))
 
-    # THE HOST CLASSES, once: `HostClasses` owns host -> owner -> row -> Gate Class, so this
-    # check no longer builds `owner_of` and the registry merge itself (#441).
+    # THE HOST CLASSES, once: `HostClasses` owns host -> owner -> origin -> row -> Gate Class,
+    # so this check no longer reads `rows(snap)` or `pivot_rows(snap)` itself (#441).
     gate = _host_classes(snap)
-    pivot = {r["name"] for r in pivot_rows(snap)}
-    app_rows = rows(snap)
     # THE FILE'S OWN NAMES ARE THE SECOND HALF OF THE CANDIDATE SET, and they exist only
     # when the model could enumerate them: `bypass_domains` is None when a bypass rule
     # names a domain that is not a literal hostname (a wildcard exempts names nobody
@@ -252,7 +250,7 @@ def gate_bypass(snap: Snapshot) -> list[Finding]:
                 out.append(_find("edge", _authelia_missing(host, klass.name, verdict, model)))
             continue
         if verdict.placement is autheliamodel.Bypass.BYPASS:
-            if declared is None and owner in pivot and owner not in app_rows:
+            if declared is None and answer is not None and answer.origin is hostclass.Registry.PIVOT:
                 # A PIVOT row with no class whose hostname the file bypasses: the absence is
                 # check 18's finding, not this check's ("Terraform reads both registries' rows
                 # into `gate_class` with an empty default"), and `route_class` asks the question
@@ -264,8 +262,9 @@ def gate_bypass(snap: Snapshot) -> list[Finding]:
     # ADR-0047 D3: when the enrollment page (`enroll`) is registered, it must be `gated`
     # and its hostname must be decided by an unpredicated literal rule ABOVE any
     # `domain_regex` fallback so non-operator users (`group:friends`) can reach it.
-    if "enroll" in app_rows:
-        if app_rows["enroll"].get("edge") != "gated":
+    enroll_row = gate.row_of("enroll", origin=hostclass.Registry.APP)
+    if enroll_row is not None:
+        if enroll_row.get("edge") != "gated":
             out.append(
                 _find(
                     "edge",
@@ -941,7 +940,7 @@ TF_CLOUDFLARE_ENROLL = f"{TF_CLOUDFLARE}/enroll.tf"
 
 
 def cloudflare_sets(snap: Snapshot) -> list[Finding]:
-    """Compare Terraform's three Cloudflare surfaces against what the rows ask, via `cfmodel.diagnose`."""
+    """Compare Terraform's three Cloudflare surfaces against what the rows ask, via `cfmodel.compare`."""
     labels = cfmodel.CfLabels(
         locals_file=TF_CLOUDFLARE_LOCALS,
         variables_file=TF_CLOUDFLARE_VARIABLES,
@@ -952,38 +951,67 @@ def cloudflare_sets(snap: Snapshot) -> list[Finding]:
     # `cfmodel`'s subject any more (#441): the model now asks a port what a host's row asks,
     # and "which registry the row came from" is a fact about the registries. Emitted first so
     # the row-side findings still precede the comparison's.
-    messages = _unclassed_pivot_rows(snap, gate)
+    messages = _unclassed_pivot_rows(gate)
+    model = cfmodel.read(
+        snap.read_text(snap.abs(TF_CLOUDFLARE_LOCALS)),
+        snap.read_text(snap.abs(TF_CLOUDFLARE_VARIABLES)),
+        snap.read_text(snap.abs(TF_CLOUDFLARE_ENROLL)),
+        labels=labels,
+    )
     messages.extend(
-        cfmodel.diagnose(
-            snap.read_text(snap.abs(TF_CLOUDFLARE_LOCALS)),
-            snap.read_text(snap.abs(TF_CLOUDFLARE_VARIABLES)),
-            snap.read_text(snap.abs(TF_CLOUDFLARE_ENROLL)),
+        cfmodel.compare(
+            model,
             ask_of=gate.ask_of,
             hostnames=gate.hosts(),
             labels=labels,
         )
     )
+    if model.comparable and model.zone is not None:
+        messages.extend(_enroll_self_lockout(model, gate))
     return [_find("edge", message) for message in messages]
 
 
-def _unclassed_pivot_rows(snap: Snapshot, gate: hostclass.HostClasses) -> list[str]:
+def _enroll_self_lockout(
+    model: cfmodel.CfModel,
+    gate: hostclass.HostClasses,
+) -> list[str]:
+    """Assert `authelia` and `enroll` never land on the Enroll Gate (ADR-0047 D6).
+
+    This policy belongs to the repo's checks rather than `cfmodel._compare`, keeping
+    `cfmodel` free of hardcoded App Registry row names across the `AskOf` port.
+    """
+    out: list[str] = []
+    for owner in ("authelia", "enroll"):
+        for host in sorted(gate.hosts_of(owner)):
+            ask = gate.ask_of(host)
+            if ask is None or ask.klass is None:
+                continue
+            enrolled = model.placement(
+                cfmodel.Surface.ENROLL, ask.klass, host=host, enroll=ask.enroll
+            )
+            if enrolled is cfmodel.Placement.PRESENT:
+                out.append(
+                    f"{host} (row {owner}: edge: {ask.klass}): {owner} must never sit on the "
+                    f"Enroll Gate — gating it creates a redirect loop with the enrollment flow "
+                    f"(ADR-0047 D6)"
+                )
+    return out
+
+
+def _unclassed_pivot_rows(gate: hostclass.HostClasses) -> list[str]:
     """The Infra Pivot rows that own a hostname and declare no `edge:` Gate Class.
 
     Terraform reads both registries' rows into one `gate_class` map with an empty default and
     `gated_hosts` is the complement of the native/machine filter, so such a name sits behind
     an Access application it never asked for and loses the zone WAF skip — an untouched
     name that only `terraform plan` crosses. The App Registry half of the same absence is
-    `route_class`'s finding, which is why this reads the pivot registry only.
+    `route_class`'s finding, which is why this reads `Registry.PIVOT` only.
     """
     out: list[str] = []
-    for row in sorted(pivot_rows(snap), key=lambda r: str(r.get("name"))):
-        if row.get("edge") is not None:
-            continue
-        named = ", ".join(sorted(gate.hosts_of(str(row.get("name")))))
-        if not named:
-            continue
+    for owner, hosts in gate.unclassed_routes(hostclass.Registry.PIVOT):
+        named = ", ".join(sorted(hosts))
         out.append(
-            f"Infra Pivot row {row.get('name')} declares no `edge:` Gate Class, and it owns {named} — "
+            f"Infra Pivot row {owner} declares no `edge:` Gate Class, and it owns {named} — "
             f"Terraform reads both registries' rows into `gate_class` with an empty default, "
             f"and `gated_hosts` is the complement of the native/machine filter, so the name "
             f"sits behind an Access application it never asked for and loses the zone WAF "

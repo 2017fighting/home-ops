@@ -269,12 +269,20 @@ class HostClassTest(unittest.TestCase):
     ## ---------------------------------------------------------------- the lookup
 
     def test_a_routed_hostname_carries_its_owner_row_and_class(self):
-        answer = self.gate().class_of("native.example.com")
+        gate = self.gate()
+        answer = gate.class_of("native.example.com")
         self.assertIsNotNone(answer)
         self.assertEqual(answer.host, "native.example.com")
         self.assertEqual(answer.owner, "app-native")
+        self.assertIs(answer.origin, hostclass.Registry.APP)
         self.assertIs(answer.row, self.APPS["app-native"])
         self.assertIs(answer.klass, gateclass.row("native"))
+
+        pivot_answer = gate.class_of("grafana.example.com")
+        self.assertIsNotNone(pivot_answer)
+        self.assertIs(pivot_answer.origin, hostclass.Registry.PIVOT)
+        self.assertIs(gate.row_of("monitoring", origin=hostclass.Registry.PIVOT), self.PIVOT["monitoring"])
+        self.assertIsNone(gate.row_of("monitoring", origin=hostclass.Registry.APP))
 
     def test_a_hostname_no_route_serves_has_no_answer(self):
         """None here is "nothing to classify", not "a row failed to classify"."""
@@ -288,11 +296,17 @@ class HostClassTest(unittest.TestCase):
         the difference between them and "no route at all".
         """
         routes = {**self.ROUTES, "edge": ["edge.example.com"]}
-        answer = self.gate(routes=routes).class_of("edge.example.com")
+        pivot = {**self.PIVOT, "flux-webhook": {"name": "flux-webhook"}}
+        routes_with_pivot = {**routes, "flux-webhook": ["flux.example.com"]}
+        gate = self.gate(pivot=pivot, routes=routes_with_pivot)
+        answer = gate.class_of("edge.example.com")
         self.assertIsNotNone(answer)
         self.assertEqual(answer.owner, "edge")
+        self.assertIs(answer.origin, hostclass.Registry.APP)
         self.assertIs(answer.row, self.APPS["edge"])
         self.assertIsNone(answer.klass)
+        self.assertEqual(gate.unclassed_routes(hostclass.Registry.APP), [("edge", frozenset({"edge.example.com"}))])
+        self.assertEqual(gate.unclassed_routes(hostclass.Registry.PIVOT), [("flux-webhook", frozenset({"flux.example.com"}))])
 
     def test_an_owner_with_no_row_answers_a_classified_carrying_no_row(self):
         """A route file with no registration: check 1's subject, and this module says so."""
@@ -300,6 +314,7 @@ class HostClassTest(unittest.TestCase):
         answer = self.gate(routes=routes).class_of("ghost.example.com")
         self.assertIsNotNone(answer)
         self.assertEqual(answer.owner, "ghost")
+        self.assertIsNone(answer.origin)
         self.assertIsNone(answer.row)
         self.assertIsNone(answer.klass)
 
@@ -915,15 +930,21 @@ class RealFilesTest(unittest.TestCase):
                 row.name,
             )
 
+    def read_registry(self, rel: str) -> dict[str, dict]:
+        """One ResourceSet's rows, keyed by name."""
+        doc = yaml.safe_load((REPO / rel).read_text(encoding="utf-8"))
+        return {
+            row["name"]: row
+            for row in (doc.get("spec") or {}).get("inputs") or ()
+            if isinstance(row, dict) and isinstance(row.get("name"), str)
+        }
+
     def registry_rows(self) -> dict[str, dict]:
         """Both ResourceSets' rows, keyed by name."""
-        merged: dict[str, dict] = {}
-        for rel in ("clusters/home/infra-pivot.yaml", "clusters/home/app-registry.yaml"):
-            doc = yaml.safe_load((REPO / rel).read_text(encoding="utf-8"))
-            for row in (doc.get("spec") or {}).get("inputs") or ():
-                if isinstance(row, dict) and isinstance(row.get("name"), str):
-                    merged[row["name"]] = row
-        return merged
+        return {
+            **self.read_registry("clusters/home/infra-pivot.yaml"),
+            **self.read_registry("clusters/home/app-registry.yaml"),
+        }
 
     def route_hosts(self) -> dict[str, set[str]]:
         """Route hostnames on disk, keyed by owner directory."""
@@ -937,14 +958,17 @@ class RealFilesTest(unittest.TestCase):
         return hosts
 
     def hosts_by_class(self) -> dict[str, set[str]]:
-        """Every route hostname on disk, grouped by the Gate Class of the row that owns it."""
-        rows = self.registry_rows()
+        """Every route hostname on disk, grouped via `HostClasses` by Gate Class."""
+        gate = hostclass.HostClasses(
+            self.read_registry("clusters/home/app-registry.yaml"),
+            self.read_registry("clusters/home/infra-pivot.yaml"),
+            self.route_hosts(),
+        )
         out: dict[str, set[str]] = {}
-        for owner, served in self.route_hosts().items():
-            cls = (rows.get(owner) or {}).get("edge")
-            if not gateclass.is_class(cls):
-                continue
-            out.setdefault(cls, set()).update(served)
+        for host in gate.hosts():
+            classified = gate.class_of(host)
+            if classified is not None and classified.klass is not None:
+                out.setdefault(classified.klass.name, set()).add(host)
         return out
 
     def authelia(self) -> autheliamodel.AutheliaModel:

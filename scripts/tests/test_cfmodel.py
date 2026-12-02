@@ -827,32 +827,24 @@ class DiagnoseTest(unittest.TestCase):
     """`cfmodel.diagnose`: pure-data comparison against a PORT, without a Snapshot or a registry.
 
     The row side arrives as `ask_of` (#441) — the port `cfmodel` declares, which
-    `checks/hostclass.HostClasses.ask_of` satisfies in production. The small adapter below is
-    the whole of what a caller owes the model: one answer per hostname, plus the candidate set a
-    callable cannot enumerate. Building it out of `app_rows`/`pivot_rows`/`route_hosts` here
-    keeps every case reading like a repository ("this row, that route") while the model itself
-    only ever sees `Ask` values.
+    `checks/hostclass.HostClasses.ask_of` satisfies in production. Each case supplies an
+    explicit `{host: Ask}` mapping so the port stays a plain lookup without re-deriving
+    `HostClasses` inside this suite.
     """
 
-    CLASS_SURFACES = {
-        "gated": cfmodel.Surface.ACCESS_APPLICATION,
-        "sso": cfmodel.Surface.ACCESS_APPLICATION,
-        "native": cfmodel.Surface.WAF_SKIP,
-        "machine": cfmodel.Surface.WAF_SKIP,
-    }
-    BASE_APPS = {
-        "app-gated": {"name": "app-gated", "edge": "gated"},
-        "app-native": {"name": "app-native", "edge": "native", "enroll": True},
-        "authelia": {"name": "authelia", "edge": "native"},
-    }
-    BASE_PIVOT = {
-        "monitoring": {"name": "monitoring", "edge": "sso"},
-    }
-    BASE_ROUTES = {
-        "app-gated": ["gated.example.com"],
-        "app-native": ["native.example.com"],
-        "authelia": ["authelia.example.com"],
-        "monitoring": ["grafana.example.com"],
+    BASE_ASKS: dict[str, cfmodel.Ask] = {
+        "gated.example.com": cfmodel.Ask(
+            "app-gated", "gated", frozenset({cfmodel.Surface.ACCESS_APPLICATION}), False
+        ),
+        "native.example.com": cfmodel.Ask(
+            "app-native", "native", frozenset({cfmodel.Surface.WAF_SKIP}), True
+        ),
+        "authelia.example.com": cfmodel.Ask(
+            "authelia", "native", frozenset({cfmodel.Surface.WAF_SKIP}), False
+        ),
+        "grafana.example.com": cfmodel.Ask(
+            "monitoring", "sso", frozenset({cfmodel.Surface.ACCESS_APPLICATION}), False
+        ),
     }
 
     def diagnose(
@@ -861,40 +853,15 @@ class DiagnoseTest(unittest.TestCase):
         locals_text: str = VariablesAndEnrollTest.LOCALS_WITH_ENROLL,
         variables_text: str = VariablesAndEnrollTest.VARIABLES_GREEN,
         enroll_text: str = VariablesAndEnrollTest.ENROLL_GREEN,
-        app_rows=None,
-        pivot_rows=None,
-        route_hosts=None,
-        class_surfaces=None,
+        asks: dict[str, cfmodel.Ask] | None = None,
     ) -> tuple[str, ...]:
-        apps = self.BASE_APPS if app_rows is None else app_rows
-        pivot = self.BASE_PIVOT if pivot_rows is None else pivot_rows
-        routes = self.BASE_ROUTES if route_hosts is None else route_hosts
-        by_class = self.CLASS_SURFACES if class_surfaces is None else class_surfaces
-        # The precedence the registries themselves state: the App Registry row wins.
-        registered = {**pivot, **apps}
-        owner_of = {host: owner for owner, hosts in routes.items() for host in hosts}
-
-        def ask_of(host: str) -> cfmodel.Ask | None:
-            owner = owner_of.get(host)
-            if owner is None:
-                return None
-            row = registered.get(owner) or {}
-            edge = row.get("edge")
-            klass = edge if isinstance(edge, str) else None
-            surface = by_class.get(klass) if klass is not None else None
-            return cfmodel.Ask(
-                owner=owner,
-                klass=klass,
-                surfaces=frozenset({surface}) if surface is not None else frozenset(),
-                enroll=row.get("enroll") is True and owner in apps,
-            )
-
+        port = self.BASE_ASKS if asks is None else asks
         return cfmodel.diagnose(
             locals_text,
             variables_text,
             enroll_text,
-            ask_of=ask_of,
-            hostnames=set(owner_of),
+            ask_of=port.get,
+            hostnames=set(port),
         )
 
     def test_clean_derivation_and_rows_answer_empty(self):
@@ -935,21 +902,22 @@ class DiagnoseTest(unittest.TestCase):
         question, and `CloudflareEdgeTest` asks it of a real Snapshot.
         """
         messages = self.diagnose(
-            route_hosts={**self.BASE_ROUTES, "app-gated": ["gated.example.com", "list-probe.example.com"]},
+            asks={
+                **self.BASE_ASKS,
+                "list-probe.example.com": cfmodel.Ask(
+                    "app-gated", "gated", frozenset({cfmodel.Surface.ACCESS_APPLICATION}), False
+                ),
+            },
         )
         self.assertTrue(any("list-canary" in m and "app-gated" in m for m in messages), messages)
 
-    def test_exception_contradiction_and_enroll_loop_guard(self):
+    def test_exception_contradiction_is_reported(self):
         locals_text = VariablesAndEnrollTest.LOCALS_WITH_ENROLL.replace(
             'extra_bypass_hosts = toset(["router-ssh.${var.zone_name}"])',
             'extra_bypass_hosts = toset(["router-ssh.${var.zone_name}", "gated.example.com"])',
         )
-        messages = self.diagnose(
-            locals_text=locals_text,
-            app_rows={**self.BASE_APPS, "authelia": {"name": "authelia", "edge": "native", "enroll": True}},
-        )
+        messages = self.diagnose(locals_text=locals_text)
         self.assertTrue(any("extra_bypass_hosts names gated.example.com" in m for m in messages), messages)
-        self.assertTrue(any("authelia must never sit on the Enroll Gate" in m for m in messages), messages)
 
 
 if __name__ == "__main__":

@@ -19,16 +19,20 @@ here would make one repo fault yield two findings and would couple the policy ta
 first-match-wins ladder to `locals.tf`'s lattice. The row→class step is not the evidence
 being weighed; it is what both sides are weighed against.
 
-THE INTERFACE, five methods over three indexes built once at construction:
+THE INTERFACE, seven methods over indexes built once at construction:
 
-    class_of(host)      the Host Class (owner, row, Gate Class row), or None when no route
-                        serves the name; a row that declares no `edge:` keeps its `Classified`
-                        with `klass` None, because whose finding that absence is depends on
-                        which registry the row came from
-    owner_of(host)      the row that owns the route, or None
-    hosts()             every hostname a route serves, both Flux roots
-    hosts_of(owner)     one row's hostnames
-    ask_of(host)        a `cfmodel.Ask`, which is the port check 18's comparison consumes
+    class_of(host)              the Host Class (owner, origin, row, Gate Class row), or None
+                                when no route serves the name; a row that declares no `edge:`
+                                keeps its `Classified` with `klass` None, because whose
+                                finding that absence is depends on which registry the row came
+                                from (`Registry.APP` vs `Registry.PIVOT`)
+    owner_of(host)              the row that owns the route, or None
+    hosts()                     every hostname a route serves, both Flux roots
+    hosts_of(owner)             one row's hostnames
+    row_of(owner, *, origin=…)  one registered row (optionally scoped to APP or PIVOT), or None
+    unclassed_routes(origin)    sorted `(owner, hosts)` for route-bearing rows in `origin`
+                                declaring no `edge:`
+    ask_of(host)                a `cfmodel.Ask`, which is the port check 18's comparison consumes
 
 and one function beside the class, because it is a fact about the TABLE and not about a
 repository: `surfaces(klass)` — what that class asks of the Cloudflare surfaces, reading BOTH
@@ -65,6 +69,7 @@ from __future__ import annotations
 from collections.abc import Collection
 from collections.abc import Mapping
 from dataclasses import dataclass
+from enum import Enum
 
 import cfmodel
 import gateclass
@@ -76,16 +81,24 @@ from ._common import route_hosts
 from ._common import rows
 
 
+class Registry(Enum):
+    """Which ResourceSet owns a registered row (`App Registry` vs `Infra Pivot`)."""
+
+    APP = "app"
+    PIVOT = "pivot"
+
+
 @dataclass(frozen=True)
 class Classified:
-    """Which row owns a hostname, and the class that row's `edge:` got — the lookup's answer.
+    """Which row owns a hostname, which registry it lives in, and its Gate Class.
 
     THREE-VALUED on purpose, because the three absences are different findings and a caller
-    lost the difference twice before this existed: `row is None` means no ResourceSet registers
-    the owner (check 1's finding), `klass is None` with a row means the row declares no class or
-    a value no `Gate Class Table` row matches (check 4b's `route_class`, or check 1b's typo),
-    and no `Classified` at all means no route serves the name (nothing to classify). A caller
-    that only needs the verdict reads `klass`; one that has to name the absence reads `row`.
+    lost the difference twice before this existed: `row is None` (and `origin is None`) means
+    no ResourceSet registers the owner (check 1's finding), `klass is None` with a row means
+    the row declares no class or a value no `Gate Class Table` row matches (check 4b's
+    `route_class`, check 18's unclassed pivot check, or check 1b's typo), and no `Classified`
+    at all means no route serves the name (nothing to classify). A caller that only needs the
+    verdict reads `klass`; one that has to name the absence reads `origin` and `row`.
 
     `row` is the registry row as written, not a projection of it — the caller that needs
     another field of the same row reads it here rather than looking the row up a second time,
@@ -94,6 +107,7 @@ class Classified:
 
     host: str
     owner: str
+    origin: Registry | None
     row: Mapping[str, object] | None
     klass: gateclass.GateClass | None
 
@@ -133,7 +147,10 @@ class HostClasses:
         """Index the three projections once: names, owners, and the hostnames per owner."""
         # The precedence, stated once: the App Registry row wins (see the module docstring).
         self._registered: dict[str, Mapping[str, object]] = {**pivot, **app_rows}
-        self._app_names = frozenset(app_rows)
+        self._origin: dict[str, Registry] = {
+            **{name: Registry.PIVOT for name in pivot},
+            **{name: Registry.APP for name in app_rows},
+        }
         self._routes: dict[str, frozenset[str]] = {
             owner: frozenset(hosts) for owner, hosts in route_hosts.items()
         }
@@ -166,6 +183,26 @@ class HostClasses:
         """The row that owns `host`'s route, or None when no route serves it."""
         return self._owner_of.get(host)
 
+    def row_of(self, owner: str, *, origin: Registry | None = None) -> Mapping[str, object] | None:
+        """The registered row for `owner` (optionally constrained to one ResourceSet), or None."""
+        if origin is not None and self._origin.get(owner) is not origin:
+            return None
+        return self._registered.get(owner)
+
+    def unclassed_routes(self, origin: Registry) -> list[tuple[str, frozenset[str]]]:
+        """Sorted `(owner, hosts)` for route-bearing rows in `origin` that declare no `edge:`."""
+        out: list[tuple[str, frozenset[str]]] = []
+        for owner in sorted(self._origin):
+            if self._origin[owner] is not origin:
+                continue
+            hosts = self._routes.get(owner)
+            if not hosts:
+                continue
+            if self._registered[owner].get("edge") is not None:
+                continue
+            out.append((owner, hosts))
+        return out
+
     def class_of(self, host: str) -> Classified | None:
         """`host`'s Host Class — None only when no route serves the name.
 
@@ -176,14 +213,15 @@ class HostClasses:
         `gate_class` map with an empty default, so the name silently loses the WAF skip and
         gains an Access application), an App Registry row is check 4b's (`route_class`), and a
         typo'd value is check 1b's. One cause, one finding — so this declines to classify and
-        hands the caller the row it needs to say which.
+        hands the caller the origin and row it needs to say which.
         """
         owner = self._owner_of.get(host)
         if owner is None:
             return None
         row = self._registered.get(owner)
+        origin = self._origin.get(owner)
         klass = gateclass.row(row.get("edge")) if row is not None else None
-        return Classified(host, owner, row, klass)
+        return Classified(host, owner, origin, row, klass)
 
     ## ---------------------------------------------------------------- the class's ask
 
@@ -203,5 +241,5 @@ class HostClasses:
             owner=answer.owner,
             klass=answer.klass.name if answer.klass is not None else None,
             surfaces=surfaces(answer.klass) if answer.klass is not None else frozenset(),
-            enroll=bool(answer.row) and answer.row.get("enroll") is True and answer.owner in self._app_names,
+            enroll=bool(answer.row) and answer.row.get("enroll") is True and answer.origin is Registry.APP,
         )

@@ -4658,6 +4658,24 @@ class CloudflareEdgeTest(FixtureTree):
         self.assertIn("extra_bypass_hosts", self.messages()[0])
         self.assertIn("var.more", self.messages()[0])
 
+    def test_authelia_on_enroll_gate_is_a_finding(self):
+        """ADR-0047 D6: `authelia` on the Enroll Gate creates a redirect loop.
+
+        Moved from `cfmodel` into `checks/gate.py` so `cfmodel` carries no hardcoded
+        App Registry row names across the `AskOf` port.
+        """
+        self.patch(
+            "clusters/home/app-registry.yaml",
+            "    - name: authelia\n      path: apps/authelia\n      edge: native\n",
+            "    - name: authelia\n      path: apps/authelia\n      edge: native\n      enroll: true\n",
+        )
+        # Check 1b also flags `enroll: true` on `authelia`; test check 18 directly as well as full lint.
+        messages = [f.msg for f in checks.cloudflare_sets(self.snapshot())]
+        self.assertTrue(
+            any("authelia must never sit on the Enroll Gate" in m for m in messages),
+            messages,
+        )
+
     def test_a_cloudflare_file_the_index_lacks_is_cannot_run(self):
         """Absence is "I could not look", not "the repo is wrong" (#330's rule).
 
