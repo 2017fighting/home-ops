@@ -5,7 +5,7 @@ WHY THIS MODULE EXISTS. Two checks must read Terraform's own text: 17 compares
 `variables.tf`'s node table with the `CiliumEgressGatewayPolicy` files, 18 compares
 `terraform/cloudflare/locals.tf`'s derived sets with the registration rows and routes.
 Both arrive here. Before this module the reader had no name — ten functions in
-checks.py's namespace, three ways of saying "could not read" (`-1`, `None`, `""`), and
+`scripts/checks/`'s namespace, three ways of saying "could not read" (`-1`, `None`, `""`), and
 no test that did not first build a fixture repository. Check 18's own comment said "the
 reader is check 17's, one level up", which is a seam described in prose because it did
 not exist in code.

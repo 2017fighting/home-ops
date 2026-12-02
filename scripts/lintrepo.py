@@ -8,8 +8,7 @@ because the alternative (the shape `scripts/lint.py` was in until 2026-11-21) is
 seventeen module-scope loops that each re-derive their own inputs: the only
 interface is then the process, and a single check cannot be exercised alone.
 
-Imported by `scripts/lint.py` (the CLI) and by `scripts/checks.py` (the
-judgements). Not a script: `uv run --script scripts/lint.py` is the entry point,
+Imported by `scripts/lint.py` (the CLI) and by `scripts/checks/` (the judgements). Not a script: `uv run --script scripts/lint.py` is the entry point,
 and it puts this directory on `sys.path` the way it already runs every sibling.
 
 Exit semantics, in one place because ten call sites used to restate them:
@@ -22,7 +21,7 @@ Exit semantics, in one place because ten call sites used to restate them:
     missing input.
 
 Nothing here computes a domain fact. "Which rows are registered", "which
-hostnames a route serves" — those live in checks.py, because they are what the
+hostnames a route serves" — those live in checks/, because they are what the
 checks argue about, not what a file is.
 
 WHAT THIS GATE JUDGES: WHAT GIT IS TRACKING, NOT THE WORKING TREE (#330).

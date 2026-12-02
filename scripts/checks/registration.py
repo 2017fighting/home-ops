@@ -15,6 +15,7 @@ from lintrepo import Snapshot
 
 import gateclass
 import yamlshape
+from . import hostclass
 from ._common import (
     OPERATOR_PRUNE_KEY,
     PIVOT,
@@ -29,7 +30,6 @@ from ._common import (
     helmrelease_text,
     helmreleases,
     pivot_rows,
-    route_hosts,
     rows,
     substrate_rows,
 )
@@ -259,8 +259,8 @@ def conjunction_problems(schema: "RowSchema", row: dict, served: Collection[str]
       the row says it is closed, which is a fail-open nothing else looks at (check 18 models
       `locals.tf` and deliberately not the rule in `enroll.tf`).
 
-    `served` is that row's route hostnames (`_common.route_hosts`), passed in rather than read
-    here so this stays a judgement about a row. A roster that does not declare `enroll` at all
+    `served` is that row's route hostnames (`hostclass.HostClasses.hosts_of`), passed in rather
+    than read here so this stays a judgement about a row. A roster that does not declare `enroll` at all
     is left alone: the unknown-key finding already names the field, and one key is one finding.
     """
     if "enroll" not in schema.fields or row.get("enroll") is not True:
@@ -682,9 +682,10 @@ def row_schema(snap: Snapshot) -> list[Finding]:
     rather than guessed at: the finding above it is the repair.
     """
     out: list[Finding] = []
-    # The route hostnames per owner, read ONCE: an enrolled row must serve at least one, and
-    # that is a rule about the row (ADR-0047 D9, `conjunction_problems`).
-    served = route_hosts(snap)
+    # The route hostnames per owner, read ONCE through the **Host Class** module (#441): an
+    # enrolled row must serve at least one, and that is a rule about the row (ADR-0047 D9,
+    # `conjunction_problems`). The projection is the module's; the judgement stays here.
+    gate = hostclass.HostClasses.of(snap)
     # The vocabulary first: a `kind` this module cannot call disables the type check for
     # that field in BOTH ResourceSets, so it is reported once, at the declaration.
     for field in sorted(ROW_FIELDS):
@@ -843,7 +844,7 @@ def row_schema(snap: Snapshot) -> list[Finding]:
                 for label, problem in value_problems(schema, field, row[field]):
                     out.append(_find(label, f"{schema.where}: row {name!r} {problem}"))
             # THEN the fields against each other: a rule one `kind` cannot see (ADR-0047 D9).
-            for label, problem in conjunction_problems(schema, row, served.get(name, ())):
+            for label, problem in conjunction_problems(schema, row, gate.hosts_of(name)):
                 out.append(_find(label, f"{schema.where}: row {name!r} {problem}"))
             for field in sorted(f for f in declared if f in reads and not reads[f]):
                 if field not in row:

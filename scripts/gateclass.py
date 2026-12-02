@@ -3,7 +3,7 @@
 
 WHY THIS MODULE EXISTS. The Gate Class is ONE field (`edge:` on a registration row) with
 four statements of its consequences, and until #412 nobody stated the relation between
-them: `scripts/checks.py` held `{"sso", "native", "machine"}` (Authelia bypasses these) and
+them: `scripts/checks/gate.py` held `{"sso", "native", "machine"}` (Authelia bypasses these) and
 `{"native", "machine"}` (the zone WAF skips these), `terraform/cloudflare/locals.tf`
 DERIVED the Cloudflare surfaces from the field again, and
 `apps/authelia/configmap.yaml` wrote the bypass list by hand. The ext-auth norm survived

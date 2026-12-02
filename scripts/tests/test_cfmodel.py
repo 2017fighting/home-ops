@@ -824,7 +824,15 @@ class TotalTest(unittest.TestCase):
 
 
 class DiagnoseTest(unittest.TestCase):
-    """`cfmodel.diagnose`: pure-data comparison against rows and routes without a Snapshot."""
+    """`cfmodel.diagnose`: pure-data comparison against a PORT, without a Snapshot or a registry.
+
+    The row side arrives as `ask_of` (#441) — the port `cfmodel` declares, which
+    `checks/hostclass.HostClasses.ask_of` satisfies in production. The small adapter below is
+    the whole of what a caller owes the model: one answer per hostname, plus the candidate set a
+    callable cannot enumerate. Building it out of `app_rows`/`pivot_rows`/`route_hosts` here
+    keeps every case reading like a repository ("this row, that route") while the model itself
+    only ever sees `Ask` values.
+    """
 
     CLASS_SURFACES = {
         "gated": cfmodel.Surface.ACCESS_APPLICATION,
@@ -858,35 +866,78 @@ class DiagnoseTest(unittest.TestCase):
         route_hosts=None,
         class_surfaces=None,
     ) -> tuple[str, ...]:
+        apps = self.BASE_APPS if app_rows is None else app_rows
+        pivot = self.BASE_PIVOT if pivot_rows is None else pivot_rows
+        routes = self.BASE_ROUTES if route_hosts is None else route_hosts
+        by_class = self.CLASS_SURFACES if class_surfaces is None else class_surfaces
+        # The precedence the registries themselves state: the App Registry row wins.
+        registered = {**pivot, **apps}
+        owner_of = {host: owner for owner, hosts in routes.items() for host in hosts}
+
+        def ask_of(host: str) -> cfmodel.Ask | None:
+            owner = owner_of.get(host)
+            if owner is None:
+                return None
+            row = registered.get(owner) or {}
+            edge = row.get("edge")
+            klass = edge if isinstance(edge, str) else None
+            surface = by_class.get(klass) if klass is not None else None
+            return cfmodel.Ask(
+                owner=owner,
+                klass=klass,
+                surfaces=frozenset({surface}) if surface is not None else frozenset(),
+                enroll=row.get("enroll") is True and owner in apps,
+            )
+
         return cfmodel.diagnose(
             locals_text,
             variables_text,
             enroll_text,
-            app_rows=self.BASE_APPS if app_rows is None else app_rows,
-            pivot_rows=self.BASE_PIVOT if pivot_rows is None else pivot_rows,
-            route_hosts=self.BASE_ROUTES if route_hosts is None else route_hosts,
-            class_surfaces=self.CLASS_SURFACES if class_surfaces is None else class_surfaces,
+            ask_of=ask_of,
+            hostnames=set(owner_of),
         )
 
     def test_clean_derivation_and_rows_answer_empty(self):
         self.assertEqual(self.diagnose(), ())
 
-    def test_rejects_enroll_surface_in_class_surfaces(self):
-        with self.assertRaises(ValueError):
-            self.diagnose(class_surfaces={"native": cfmodel.Surface.ENROLL})
+    def test_the_port_alone_answers_the_comparison(self):
+        """The model reads no registry: `Ask` values in, agreement or disagreement out.
+
+        A case that passes a port and no rows is the seam stated as a fact — the canary host is
+        the only reason the model needs the owning row's NAME, and it takes it from the same
+        `ask_of` answer it weighs the surfaces with.
+        """
+        self.assertEqual(
+            cfmodel.diagnose(
+                VariablesAndEnrollTest.LOCALS_WITH_ENROLL,
+                VariablesAndEnrollTest.VARIABLES_GREEN,
+                VariablesAndEnrollTest.ENROLL_GREEN,
+                ask_of=lambda host: (
+                    cfmodel.Ask("app-native", "native", frozenset({cfmodel.Surface.WAF_SKIP}), True)
+                    if host == "list-canary.example.com"
+                    else None
+                ),
+                hostnames={"list-canary.example.com"},
+            ),
+            (),
+        )
 
     def test_unreadable_locals_stops_comparison(self):
         messages = self.diagnose(locals_text="resource \"x\" \"y\" {}\n")
         self.assertEqual(len(messages), 1)
         self.assertIn("no `locals { ... }` block", messages[0])
 
-    def test_canary_blast_radius_and_unclassed_pivot_are_reported(self):
+    def test_canary_blast_radius_is_reported(self):
+        """A canary hostname a row serves is a canary with blast radius.
+
+        The unclassed-Infra-Pivot-row half of this case moved to `test_lint.py` (#441): the
+        model no longer reads a registry, so "which registry the row came from" is check 18's
+        question, and `CloudflareEdgeTest` asks it of a real Snapshot.
+        """
         messages = self.diagnose(
-            pivot_rows={"monitoring": {"name": "monitoring"}},
             route_hosts={**self.BASE_ROUTES, "app-gated": ["gated.example.com", "list-probe.example.com"]},
         )
         self.assertTrue(any("list-canary" in m and "app-gated" in m for m in messages), messages)
-        self.assertTrue(any("Infra Pivot row monitoring" in m and "grafana.example.com" in m for m in messages), messages)
 
     def test_exception_contradiction_and_enroll_loop_guard(self):
         locals_text = VariablesAndEnrollTest.LOCALS_WITH_ENROLL.replace(

@@ -36,7 +36,7 @@
 # subdirectory, and a nested directory carrying its own kustomization would be a build
 # root in its own right (clusters/home/flux-system is that case). Both divergences from
 # Flux's rules — `.yml` files, nested directories — are lint findings rather than widened
-# globs (checks.py, check 10b): the repo is deliberately all-`.yaml` and flat, so an
+# globs (scripts/checks/roots.py, check 10b): the repo is deliberately all-`.yaml` and flat, so an
 # exception should be a decision someone makes on purpose, and the renderers change in the
 # same commit.
 #

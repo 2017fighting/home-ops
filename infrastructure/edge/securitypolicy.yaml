@@ -7,7 +7,7 @@
 # preserves — a per-route SecurityPolicy would silently restore the old
 # hand-mounted shape (5 of 28 routes gated).
 #
-# `scripts/checks.py`'s `gate_policy` check asserts this file's contents (failOpen false, the
+# `scripts/checks/gate.py`'s `gate_policy` check asserts this file's contents (failOpen false, the
 # ext-authz path, the header sets) because the failure mode is an OPEN edge, not
 # an error: delete `failOpen` and the policy still validates; drop `cookie` from
 # headersToExtAuth and every user is simply logged out forever with no error

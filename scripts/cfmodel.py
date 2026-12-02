@@ -3,10 +3,25 @@
 
 TEXT IN, DIAGNOSTICS OUT — `read(locals_text, variables_text, enroll_text, *, labels=...)`
 reads `terraform/cloudflare/locals.tf`, `variables.tf`, and `enroll.tf` into a queryable
-`CfModel` (used directly by `scripts/tests/test_gateclass.py`), and `diagnose(..., app_rows=...,
-pivot_rows=..., route_hosts=..., class_surfaces=...)` runs the full three-surface comparison
-against **App Registry** / **Infra Pivot** rows and `HTTPRoute` hostnames. It opens no file,
-holds no `Snapshot` or `Finding`, and imports nothing beyond the standard library and `tfread`.
+`CfModel` (used directly by `scripts/tests/test_gateclass.py`), and `diagnose(..., ask_of=...,
+hostnames=...)` runs the full three-surface comparison against what the **App Registry** /
+**Infra Pivot** rows ASK for. It opens no file, holds no `Snapshot` or `Finding`, and imports
+nothing beyond the standard library and `tfread`.
+
+THE ROW SIDE IS A PORT, not a copy of the registries (#441). `diagnose` used to take
+`app_rows`, `pivot_rows`, `route_hosts` and `class_surfaces`, and rebuild
+`registered`/`owner_of`/`class_of` from them — a second derivation of `host → owner → row →
+Gate Class` beside the one in `checks/gate.py`, and one whose own input (`class_surfaces`) was
+the OUTPUT of that derivation handed back in. Now it asks: `ask_of(host)` is a
+`Callable[[str], Ask | None]` declared HERE because this model is entitled to state the port
+it needs, and `scripts/checks/hostclass.py` satisfies it structurally. The dependency still
+runs one way, checks → cfmodel, and neither module imports the other's types.
+
+`hostnames` is a second parameter rather than something `ask_of` could give: a callable
+answers about ONE hostname and cannot be enumerated, and the comparison has to visit the
+candidate set (every routed name, plus each surface's hand-written exceptions) exactly once.
+It is the caller's answer to "which names is there anything to ask about", which is
+`hostclass.HostClasses.hosts()`.
 
 WHAT IT ANSWERS: PLACEMENT, NOT ATTRIBUTES. Callers (`checks.cloudflare_sets` and
 `scripts/tests/test_gateclass.py`) ask whether a hostname sits on the zone WAF's skip,
@@ -49,7 +64,7 @@ from enum import Enum
 from typing import Callable
 from typing import Collection
 from typing import Iterator
-from typing import Mapping
+from typing import Protocol
 
 import tfread
 
@@ -68,6 +83,40 @@ class Placement(Enum):
     PRESENT = "present"
     ABSENT = "absent"
     UNKNOWABLE = "unknowable"  # the file does not let this check place it
+
+
+@dataclass(frozen=True)
+class Ask:
+    """What ONE hostname's owning row asks of the three surfaces — the row side of the comparison.
+
+    `klass` is the row's `edge:` value AS WRITTEN, which is why it may be None: a route-bearing
+    row that declares no `edge:` is an `Ask` with no class rather than no answer, because the
+    canary and disagreement messages below name the owning row whatever its class is — an
+    `ask_of` that answered None there would lose the message, and the absence is a finding
+    the check that owns the row reports (see `checks/hostclass.py`).
+
+    `surfaces` is what that class asks for, read off BOTH table columns, so a class that
+    wanted both a WAF skip and an Access application is one dataclass away instead of being
+    unrepresentable. `enroll` is the ROW FIELD as the comparison needs it: true only on an App
+    Registry row saying `enroll: true`, because Terraform derives `local.enrolled_hosts` from
+    `local.app_rows` alone (ADR-0047 D1).
+    """
+
+    owner: str
+    klass: str | None
+    surfaces: frozenset[Surface]
+    enroll: bool
+
+
+class AskOf(Protocol):
+    """The port `diagnose` asks through: what one hostname's owning row asks of the surfaces.
+
+    Declared by the CONSUMER (#441 Q13). `scripts/checks/hostclass.py` satisfies it
+    structurally — `HostClasses.ask_of` — so no import is needed in either direction, and a
+    case can pass a two-line function instead of building a repository snapshot.
+    """
+
+    def __call__(self, host: str) -> Ask | None: ...
 
 
 @dataclass(frozen=True)
@@ -1133,92 +1182,61 @@ def read(
 def _compare(
     model: CfModel,
     *,
-    app_rows: Mapping[str, Mapping[str, object]],
-    pivot_rows: Mapping[str, Mapping[str, object]],
-    route_hosts: Mapping[str, Collection[str]],
-    class_surfaces: Mapping[str, Surface],
+    ask_of: AskOf,
+    hostnames: Collection[str],
     labels: CfLabels,
 ) -> list[str]:
-    """Compare a readable `CfModel` against **App Registry** / **Infra Pivot** rows and routes."""
+    """Compare a readable `CfModel` against what the rows ASK for, through the `ask_of` port."""
     out: list[str] = []
     access = Surface.ACCESS_APPLICATION
     waf = Surface.WAF_SKIP
     enroll_surf = Surface.ENROLL
 
-    registered: dict[str, Mapping[str, object]] = {**pivot_rows, **app_rows}
-    app_names = set(app_rows)
-    owner_of = {host: owner for owner, hosts in route_hosts.items() for host in hosts}
-
-    if model.canary_host and model.canary_host in owner_of:
+    canary = ask_of(model.canary_host) if model.canary_host else None
+    if canary is not None:
         out.append(
             f"{labels.enroll_tf}: `list-canary` matches {model.canary_host}, which "
-            f"{owner_of[model.canary_host]} serves — a canary with blast radius is not a canary"
-        )
-
-    def class_of(host: str) -> tuple[str, Surface] | None:
-        owner = owner_of.get(host)
-        row = registered.get(owner) if owner else None
-        edge = row.get("edge") if row else None
-        if not isinstance(edge, str):
-            return None
-        surface = class_surfaces.get(edge)
-        return (edge, surface) if surface is not None else None
-
-    for owner in sorted(pivot_rows):
-        if pivot_rows[owner].get("edge") is not None:
-            continue
-        named = ", ".join(sorted(route_hosts.get(owner) or ()))
-        if not named:
-            continue
-        out.append(
-            f"Infra Pivot row {owner} declares no `edge:` Gate Class, and it owns {named} — "
-            f"Terraform reads both registries' rows into `gate_class` with an empty default, "
-            f"and `gated_hosts` is the complement of the native/machine filter, so the name "
-            f"sits behind an Access application it never asked for and loses the zone WAF "
-            f"skip"
+            f"{canary.owner} serves — a canary with blast radius is not a canary"
         )
 
     want: dict[Surface, set[str]] = {
         which: set(model.surface(which).handwritten or ()) for which in (access, waf)
     }
-    for owner, hosts in route_hosts.items():
-        row = registered.get(owner)
-        if row is None:
+    asked: dict[str, Ask] = {}
+    for host in hostnames:
+        ask = ask_of(host)
+        if ask is None:
             continue
-        edge = row.get("edge")
-        surface = class_surfaces.get(edge) if isinstance(edge, str) else None
-        if surface is None:
-            continue
-        want[surface] |= set(hosts)
+        asked[host] = ask
+        for surface in ask.surfaces:
+            want[surface].add(host)
 
     for side in model.surfaces:
         for host in sorted(side.handwritten or ()):
-            classified = class_of(host)
-            if classified is None:
+            ask = ask_of(host)
+            if ask is None or ask.klass is None:
                 continue
-            edge, surface = classified
-            if surface is side.surface:
+            if side.surface in ask.surfaces:
                 continue
             assert side.attribute is not None
             out.append(
                 f"{labels.locals_file}: {side.attribute} names {host}, but the row owning that "
-                f"route ({owner_of[host]}) classifies it `{edge}` — an exception is an input for a "
+                f"route ({ask.owner}) classifies it `{ask.klass}` — an exception is an input for a "
                 f"name no derivation can reach (a non-HTTP tunnel origin, an R2 custom "
                 f"domain), never a second opinion about a name the rows already classify "
                 f'(CONTEXT.md "Gate Class", ADR-0020 §9: {_feeds(side.attribute, labels)})'
             )
 
-    candidates: set[str] = set(owner_of)
+    candidates: set[str] = set(hostnames)
     for side in model.surfaces:
         candidates |= set(side.handwritten or ())
     for host in sorted(candidates):
-        classified = class_of(host)
-        if classified is None:
+        answer = asked.get(host) or ask_of(host)
+        if answer is None or answer.klass is None:
             continue
-        edge, _ = classified
-        owner = owner_of.get(host)
-        row = registered.get(owner) if owner else None
-        want_enroll = bool(row and row.get("enroll") is True and owner in app_names)
+        edge = answer.klass
+        owner = answer.owner
+        want_enroll = answer.enroll
         gated = model.placement(access, edge, host=host)
         skipped = model.placement(waf, edge, host=host)
         enrolled = model.placement(enroll_surf, edge, host=host, enroll=want_enroll)
@@ -1262,7 +1280,7 @@ def _compare(
             )
         if not disagreement:
             continue
-        who = f" (row {owner}: edge: {row.get('edge')})" if owner and row else ""
+        who = f" (row {owner}: edge: {edge})"
         out.append(
             f"{host}{who}: " + "; ".join(disagreement) + f" — the rows and "
             f"{labels.locals_file} must agree across all surfaces (#333, ADR-0047)"
@@ -1275,28 +1293,20 @@ def diagnose(
     variables_text: str | None = None,
     enroll_text: str | None = None,
     *,
-    app_rows: Mapping[str, Mapping[str, object]],
-    pivot_rows: Mapping[str, Mapping[str, object]],
-    route_hosts: Mapping[str, Collection[str]],
-    class_surfaces: Mapping[str, Surface],
+    ask_of: AskOf,
+    hostnames: Collection[str],
     zone: str | None = None,
     labels: CfLabels = CfLabels(),
 ) -> tuple[str, ...]:
-    """Read Cloudflare Terraform derivations and compare them against rows and routes."""
-    if Surface.ENROLL in class_surfaces.values():
-        raise ValueError("Surface.ENROLL is per-row `enroll: true`, not a Gate Class surface")
+    """Read Cloudflare Terraform derivations and compare them against what the rows ask for.
+
+    `ask_of` is the row side, answered by `checks/hostclass.py` in production and by a
+    two-line function in a case; `hostnames` is the candidate set that callable cannot
+    enumerate. Nothing here reads a registry — the seam is the port.
+    """
     model = read(locals_text, variables_text, enroll_text, zone=zone, labels=labels)
     out = [d.message for d in model.diagnostics]
     if not model.comparable or model.zone is None:
         return tuple(out)
-    out.extend(
-        _compare(
-            model,
-            app_rows=app_rows,
-            pivot_rows=pivot_rows,
-            route_hosts=route_hosts,
-            class_surfaces=class_surfaces,
-            labels=labels,
-        )
-    )
+    out.extend(_compare(model, ask_of=ask_of, hostnames=hostnames, labels=labels))
     return tuple(out)

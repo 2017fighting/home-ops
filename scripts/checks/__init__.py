@@ -37,6 +37,7 @@ from lintrepo import Snapshot as _Snapshot
 
 from . import docs_order as docs_order
 from . import gate as gate
+from . import hostclass as hostclass
 from . import registration as registration
 from . import roots as roots
 from . import storage_vip as storage_vip

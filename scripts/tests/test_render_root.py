@@ -19,7 +19,7 @@ absolute path instead of letting kustomize autodetect, and that is a DECISION, n
 implementation detail: Flux's autodetection DROPS a file that is not a manifest
 (silently — it neither applies nor is reported), while an explicit listing makes
 kustomize refuse the whole build. That strictness is the reason a stray file is loud
-locally instead of invisible in the cluster (`scripts/checks.py` check 10b states the
+locally instead of invisible in the cluster (`scripts/checks/roots.py` check 10b states the
 same rule from the lint's side), and it is the part an extraction loses most easily: a
 rewrite that reaches for `kustomize build --autodetect`, or that copies Flux's
 behaviour "for compatibility", keeps every happy case green and quietly deletes the

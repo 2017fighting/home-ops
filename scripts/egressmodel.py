@@ -8,7 +8,7 @@ document, compares the two declarations when both were read cleanly, and returns
 diagnostic sentences. It opens no file, holds no `Snapshot` or `Finding`, and imports nothing
 beyond the standard library, `tfread`, and `yamlshape`.
 
-WHY ONE ENTRY POINT. `scripts/checks.py` (`egress`, check 17) is the sole caller in the
+WHY ONE ENTRY POINT. `scripts/checks/storage_vip.py` (`egress`, check 17) is the sole caller in the
 repository. Returning `Problem(Reason, where, met)` forced a 27-member `Reason` enum, untyped
 positional `met` unpacking, and a 190-line `if/elif` wording switch across the seam. Collapsing
 detection and phrasing behind `diagnose()` keeps invariant logic and explanation together while

@@ -724,7 +724,7 @@ def snap_shaped(fn) -> bool:
     (`rows`, `route_hosts`, `pivot_rows`) and return other things — by the
     annotation rather than by a list here that would drift. The module qualifier is
     dropped because a case's own probe writes `list[lintrepo.Finding]` where
-    `scripts/checks.py` writes `list[Finding]`; the element type is what is being read.
+    a check in `scripts/checks/` writes `list[Finding]`; the element type is what is being read.
 
     Shape is NOT what says whether a record is owed — publicness is
     (`unrecorded_checks`, #410).
@@ -783,7 +783,7 @@ RETIRED_NUMBERS = {"15"}
 # would demand a comment on a comment.
 OR_EMPTY_GET = re.compile(r"\bor \{\}\)\.get\(")
 
-# The modules the LINT GATE runs that read PARSED YAML DOCUMENTS: `checks.py` reads the
+# The modules the LINT GATE runs that read PARSED YAML DOCUMENTS: `scripts/checks/` reads the
 # repository's manifests, `autheliamodel.py` reads the Authelia ConfigMap's payload, and
 # `egressmodel.py` reads the Cilium egress policies (`#417` moved check 17's policy walk
 # there, so the rule follows the code) — each is a document the same way (a `policy: 7` in
@@ -846,7 +846,7 @@ def bare_shape_skips(source: str) -> list[tuple[int, bool]]:
     Only `continue` is scanned, and only a single-statement body: the same guard written as
     `return`, or as a comprehension filter, is a different shape of code (it leaves a
     function or builds a list rather than skipping an entry) and is judged by the check
-    whose document it is. And only `checks.py` is scanned, for the reason stated on
+    whose document it is. And only `scripts/checks/` is scanned, for the reason stated on
     `DOCUMENT_READERS`: the cluster-side audits are separate tools with their own suite.
     """
     commented = comment_lines(source)
@@ -1367,7 +1367,7 @@ class ReportContractTest(unittest.TestCase):
         pre-push gate). The sweep replaced every such read of a parsed document with
         `checks._read_level`, which asks for the shape and declines the wrong one.
 
-        EVERY module the gate runs that reads a parsed document is scanned — `checks.py` and
+        EVERY module the gate runs that reads a parsed document is scanned — `scripts/checks/` and
         `autheliamodel.py` (`DOCUMENT_READERS`, which names what is outside the sweep and why)
         — because the claim is about the gate's readers, not about one file: the model's
         `(providers or {}).get("oidc")` was the same read, one module over.
@@ -4335,38 +4335,44 @@ class CloudflareEdgeTest(FixtureTree):
         """
         self.assertEqual(self.messages(), [])
 
-    def test_the_surface_a_class_requests_is_the_tables_waf_column(self):
-        """`requested_by` is the row → surface mapping, ONE cell away from the table.
+    def test_the_surface_a_class_requests_is_the_tables_two_cloudflare_columns(self):
+        """`hostclass.surfaces` is the row → surface mapping, ONE cell away from the table.
 
-        Every case below compares a set this function built, so until now an edit to it was
-        caught 119 cases later, in a message about a hostname — or, worse, not caught at
-        all if the two edits cancelled out. Written out for all four rows, so the failure
-        lands here and names `requested_by`.
+        Every case below compares a set this function built, so an edit to it was caught 119
+        cases later, in a message about a hostname — or, worse, not caught at all if two
+        edits cancelled out. Written out for all four rows, so the failure lands here.
 
-        The column it reads is `waf_skip`, NOT `ext_auth`: `gated` and `sso` both ask for an
-        Access application and differ only in who signs in, so "bypass ⇒ WAF skip" — the
-        plausible-looking edit — is exactly what this pins out. The last two assertions are
-        the same fact from the table's side: the two Cloudflare columns are complements,
-        and the requested surface is the one the row asks FOR (never both, never neither).
+        It reads BOTH columns, `access_app` and `waf_skip`, and that is the point of the
+        rewrite (#441): the mapping used to read `waf_skip` alone and call
+        `ACCESS_APPLICATION` its complement, which stored the current partition as a rule. The
+        cases below still assert the partition — two cells each, complements today — but from
+        the table's side, cell by cell, so a class that asked for both (or neither) would be
+        reported by the mapping rather than silently given a surface nobody declared.
+
+        `ENROLL` is not in the answer for any row: the enrollment surface is derived from a
+        ROW FIELD, not from a class (ADR-0047 D9), and a class that claimed it would put every
+        name of that class on the Enroll Gate.
         """
         want = {
-            "gated": cfmodel.Surface.ACCESS_APPLICATION,
-            "sso": cfmodel.Surface.ACCESS_APPLICATION,
-            "native": cfmodel.Surface.WAF_SKIP,
-            "machine": cfmodel.Surface.WAF_SKIP,
+            "gated": {cfmodel.Surface.ACCESS_APPLICATION},
+            "sso": {cfmodel.Surface.ACCESS_APPLICATION},
+            "native": {cfmodel.Surface.WAF_SKIP},
+            "machine": {cfmodel.Surface.WAF_SKIP},
         }
-        self.assertEqual({row.name: checks.gate.requested_by(row) for row in gateclass.ROWS}, want)
+        got = {row.name: set(checks.hostclass.surfaces(row)) for row in gateclass.ROWS}
+        self.assertEqual(got, want)
         for row in gateclass.ROWS:
-            self.assertIs(
-                checks.gate.requested_by(row) is cfmodel.Surface.WAF_SKIP,
+            self.assertEqual(
+                cfmodel.Surface.WAF_SKIP in checks.hostclass.surfaces(row),
                 row.waf_skip,
                 row.name,
             )
-            self.assertIs(
-                checks.gate.requested_by(row) is cfmodel.Surface.ACCESS_APPLICATION,
+            self.assertEqual(
+                cfmodel.Surface.ACCESS_APPLICATION in checks.hostclass.surfaces(row),
                 row.access_app,
                 row.name,
             )
+            self.assertNotIn(cfmodel.Surface.ENROLL, checks.hostclass.surfaces(row), row.name)
 
     def test_a_hostname_terraform_gates_that_the_rows_do_not(self):
         """A hand-written name inside `gated_hosts` — the shape this check forbids.

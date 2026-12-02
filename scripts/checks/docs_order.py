@@ -111,7 +111,7 @@ def superpowers(snap: Snapshot) -> list[Finding]:
                 "superpowers",
                 f"{path}: listed in the frozen record but no longer tracked — six files reference "
                 f"this tree by path, so a removal is not silent maintenance; a deliberate change "
-                f"edits SUPERPOWERS_PLANS/SUPERPOWERS_SPECS in scripts/checks.py (ADR-0028)",
+                f"edits SUPERPOWERS_PLANS/SUPERPOWERS_SPECS in scripts/checks/docs_order.py (ADR-0028)",
             )
         )
     if SUPERPOWERS_MARKER not in snap.read_text(snap.abs(SUPERPOWERS_TOMBSTONE)):

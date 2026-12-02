@@ -9,7 +9,7 @@ SEAM — `scripts/tfread.py`'s module interface. Every read answers `Read`: a `v
 a `Reason` (`ABSENT`, `EMPTY`, `UNBALANCED`, `UNRECOGNISED`, `PARSE`) plus the fragment of
 the file worth quoting. That is what a test can cross directly, and it is the point of
 the module's existence (#398): the same reader used to be ten functions inside
-`checks.py`, where the only way to exercise a parse was to build a fixture repository and
+`scripts/checks/`, where the only way to exercise a parse was to build a fixture repository and
 assert on a check's finding.
 
 WHY THIS SUITE EXISTS ALONGSIDE `test_lint.py`. The two answer different questions.

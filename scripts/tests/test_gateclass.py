@@ -6,18 +6,20 @@
 """The Gate Class Table's contract (scripts/gateclass.py) and the Authelia Model's
 (scripts/autheliamodel.py), #412 — the vocabulary as data, and the table as a model.
 
-TWO SEAMS, one file, because they are one claim. `gateclass.ROWS` / `NAMES` / `row()` /
+THREE SEAMS, one file, because they are one claim. `gateclass.ROWS` / `NAMES` / `row()` /
 `is_class()` is the vocabulary; `autheliamodel.read(config_text)` is the reading of the
-policy table the vocabulary's first column talks about. A case here names a ROW of the
-table, a SHAPE OF CONFIG TEXT, or a REAL FILE — never a check's wording — so a failure
-lands in the module that broke rather than in check 4b's sentences. The table is DATA
-(no import, no repository read, no sentence), which is what lets its own correctness be a
-test instead of a finding.
+policy table the vocabulary's first column talks about; and `hostclass.HostClasses` (#441) is
+which class a HOSTNAME got, from the row that owns its route. A case here names a ROW of the
+table, a SHAPE OF CONFIG TEXT, a HOSTNAME with its rows and routes, or a REAL FILE — never a
+check's wording — so a failure lands in the module that broke rather than in check 4b's
+sentences. The table is DATA (no import, no repository read, no sentence), which is what lets
+its own correctness be a test instead of a finding, and the derivation over it is plain data
+in / plain answers out for the same reason.
 
 WHY IT IS A SUITE AND NOT A CONSTANT. The four classes have four consequences each —
 Authelia's ext-auth placement, a Cloudflare Access application, the zone WAF's skip, and
 whether the row may opt into egress enrollment (ADR-0047 D9). Pre-#412 each was maintained
-separately: two literal sets in `scripts/checks.py`, a
+separately: two literal sets in `scripts/checks/gate.py`, a
 derivation in `terraform/cloudflare/locals.tf`, and 18 hand-typed hostnames in
 `apps/authelia/configmap.yaml`. Nothing stated the RELATION, so `gated` and `sso` were
 indistinguishable from either file: both sit on the Access surface, and the difference
@@ -61,6 +63,7 @@ sys.path.insert(0, str(SCRIPTS))
 import autheliamodel  # noqa: E402
 import cfmodel  # noqa: E402
 import gateclass  # noqa: E402
+from checks import hostclass  # noqa: E402
 
 
 class InterfaceTest(unittest.TestCase):
@@ -225,6 +228,163 @@ identity_providers:
         client_secret: '$pbkdf2-sha512$310000$yNYANulWf/skkJoAYJo6Hw$orgCEdA/6tkkWqcbre3/E13C.b7nlc7hYZFc.EW0qAKTcuUjiUvXhFUhEV2VIOC729i47hMTCg0XSX5CrF4jsw'
         claims_policy: 'grafana'
 """
+
+
+class HostClassTest(unittest.TestCase):
+    """`checks/hostclass.py`: hostname → owner → row → Gate Class, as data (#441).
+
+    THE THIRD SEAM, and the reason it is in this file: it is the SAME CLAIM one level up. The
+    table says what each class asks of a gate; this module says which class a hostname got, from
+    the row that owns its route. Both answer "what does the edge do with this name", both are
+    asserted against real files (`RealFilesTest` below) and both fail as a test rather than as a
+    finding about a repository that is internally consistent.
+
+    Every case builds the module from three literals — the App Registry rows, the pivot rows and
+    the routes — which is what the plain-data constructor is for. The Snapshot adapter
+    (`HostClasses.of`) is exercised through check 4b and check 18 in `test_lint.py`, where a
+    repository exists to adapt.
+    """
+
+    APPS = {
+        "app-gated": {"name": "app-gated", "edge": "gated"},
+        "app-native": {"name": "app-native", "edge": "native", "enroll": True},
+        "app-quiet": {"name": "app-quiet", "edge": "sso"},
+        "edge": {"name": "edge"},
+    }
+    PIVOT = {"monitoring": {"name": "monitoring", "edge": "sso"}}
+    ROUTES = {
+        "app-gated": ["gated.example.com"],
+        "app-native": ["native.example.com", "native-alt.example.com"],
+        "app-quiet": ["quiet.example.com"],
+        "monitoring": ["grafana.example.com"],
+    }
+
+    def gate(self, apps=None, pivot=None, routes=None) -> hostclass.HostClasses:
+        return hostclass.HostClasses(
+            self.APPS if apps is None else apps,
+            self.PIVOT if pivot is None else pivot,
+            self.ROUTES if routes is None else routes,
+        )
+
+    ## ---------------------------------------------------------------- the lookup
+
+    def test_a_routed_hostname_carries_its_owner_row_and_class(self):
+        answer = self.gate().class_of("native.example.com")
+        self.assertIsNotNone(answer)
+        self.assertEqual(answer.host, "native.example.com")
+        self.assertEqual(answer.owner, "app-native")
+        self.assertIs(answer.row, self.APPS["app-native"])
+        self.assertIs(answer.klass, gateclass.row("native"))
+
+    def test_a_hostname_no_route_serves_has_no_answer(self):
+        """None here is "nothing to classify", not "a row failed to classify"."""
+        self.assertIsNone(self.gate().class_of("nowhere.example.com"))
+
+    def test_a_row_with_no_edge_keeps_its_row_and_reports_no_class(self):
+        """The three absences are distinguishable, which is why `row` is on the answer.
+
+        A row that declares no `edge:` is check 4b's finding (`route_class`) and a route-bearing
+        PIVOT row's is check 18's; both read `row` to say which, so an answer of None would lose
+        the difference between them and "no route at all".
+        """
+        routes = {**self.ROUTES, "edge": ["edge.example.com"]}
+        answer = self.gate(routes=routes).class_of("edge.example.com")
+        self.assertIsNotNone(answer)
+        self.assertEqual(answer.owner, "edge")
+        self.assertIs(answer.row, self.APPS["edge"])
+        self.assertIsNone(answer.klass)
+
+    def test_an_owner_with_no_row_answers_a_classified_carrying_no_row(self):
+        """A route file with no registration: check 1's subject, and this module says so."""
+        routes = {**self.ROUTES, "ghost": ["ghost.example.com"]}
+        answer = self.gate(routes=routes).class_of("ghost.example.com")
+        self.assertIsNotNone(answer)
+        self.assertEqual(answer.owner, "ghost")
+        self.assertIsNone(answer.row)
+        self.assertIsNone(answer.klass)
+
+    def test_a_name_both_registries_register_is_classified_by_the_app_row(self):
+        """The precedence `all_rows` states, pinned where the derivation now lives."""
+        pivot = {**self.PIVOT, "app-gated": {"name": "app-gated", "edge": "native"}}
+        answer = self.gate(pivot=pivot).class_of("gated.example.com")
+        self.assertEqual(answer.klass, gateclass.row("gated"), "the App Registry row must win")
+
+    def test_hosts_is_every_routed_name_and_hosts_of_is_one_rows(self):
+        gate = self.gate()
+        self.assertEqual(
+            gate.hosts(),
+            frozenset(
+                {
+                    "gated.example.com",
+                    "native.example.com",
+                    "native-alt.example.com",
+                    "quiet.example.com",
+                    "grafana.example.com",
+                }
+            ),
+        )
+        self.assertEqual(gate.hosts_of("app-native"), frozenset({"native.example.com", "native-alt.example.com"}))
+        self.assertEqual(gate.hosts_of("nothing-registers-this"), frozenset())
+        self.assertEqual(gate.owner_of("grafana.example.com"), "monitoring")
+        self.assertIsNone(gate.owner_of("nowhere.example.com"))
+
+    ## ---------------------------------------------------------------- the port
+
+    def test_ask_of_answers_the_comparisons_three_facts(self):
+        ask = self.gate().ask_of("native.example.com")
+        self.assertEqual(ask.owner, "app-native")
+        self.assertEqual(ask.klass, "native")
+        self.assertEqual(ask.surfaces, frozenset({cfmodel.Surface.WAF_SKIP}))
+        self.assertTrue(ask.enroll, "the row says `enroll: true`")
+
+    def test_ask_of_is_none_only_when_no_route_serves_the_name(self):
+        self.assertIsNone(self.gate().ask_of("nowhere.example.com"))
+
+    def test_ask_of_keeps_the_row_when_it_declares_no_class(self):
+        """`klass` None, not None-the-answer: check 18 names the owning row in its messages."""
+        routes = {**self.ROUTES, "edge": ["edge.example.com"]}
+        ask = self.gate(routes=routes).ask_of("edge.example.com")
+        self.assertEqual(ask.owner, "edge")
+        self.assertIsNone(ask.klass)
+        self.assertEqual(ask.surfaces, frozenset())
+
+    def test_enrolment_is_the_row_field_and_only_on_an_app_registry_row(self):
+        """ADR-0047 D1: Terraform derives `enrolled_hosts` from `local.app_rows` alone.
+
+        So the same `enroll: true` on a PIVOT row is not an enrolment, and this is the one
+        place that decides it for check 18 — the model used to test `owner in app_names`
+        itself, inside `_compare`, one parameter away from the rows it was handed.
+        """
+        apps = {**self.APPS, "app-quiet": {"name": "app-quiet", "edge": "sso", "enroll": True}}
+        pivot = {**self.PIVOT, "monitoring": {"name": "monitoring", "edge": "native", "enroll": True}}
+        gate = self.gate(apps=apps, pivot=pivot)
+        self.assertTrue(gate.ask_of("quiet.example.com").enroll)
+        self.assertFalse(gate.ask_of("grafana.example.com").enroll, "a pivot row cannot enrol")
+        self.assertFalse(gate.ask_of("gated.example.com").enroll)
+
+    def test_surfaces_never_asks_for_the_enrolment_surface(self):
+        """The enrollment surface is a ROW FIELD, not a class's request (ADR-0047 D9).
+
+        The subject moved here from `test_cfmodel.py` when `diagnose` stopped taking a
+        caller-supplied `class_surfaces` mapping (#441): the mapping could name `ENROLL` and the
+        model refused it with a `ValueError`. Now the mapping is this module's answer, which
+        cannot — asserted for every row rather than for the one shape a caller might write.
+        """
+        for row in gateclass.ROWS:
+            self.assertNotIn(cfmodel.Surface.ENROLL, hostclass.surfaces(row), row.name)
+
+    def test_a_class_asking_for_both_surfaces_says_so(self):
+        """Both columns are read, so the partition is the four rows' shape and not a rule.
+
+        A fifth class that wants a WAF skip AND an Access application is one row with two
+        `True`s; `requested_by`'s `WAF_SKIP if waf_skip else ACCESS_APPLICATION` would have
+        silently given it one of the two.
+        """
+        both = gateclass.GateClass("both", gateclass.ExtAuth.BYPASS, access_app=True, waf_skip=True, egress=gateclass.Egress.NONE)
+        self.assertEqual(
+            hostclass.surfaces(both),
+            frozenset({cfmodel.Surface.ACCESS_APPLICATION, cfmodel.Surface.WAF_SKIP}),
+        )
 
 
 class AutheliaModelCase(unittest.TestCase):
