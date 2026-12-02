@@ -10,7 +10,6 @@
     "**/*.md",
     ".mise/",
     ".agents/skills/",
-    ".claude/skills/ecc/",
     ".claude/ecc/",
     ".kubeconform-cache/",
     ".pi/",
