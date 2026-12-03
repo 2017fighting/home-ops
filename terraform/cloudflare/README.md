@@ -97,20 +97,6 @@ curl -sI --resolve ntfy.<zone>:443:<ip> https://ntfy.<zone>/v1/health   # 200, n
 proxied CNAME at the tunnel and the `cdn`/`origin-*` names go with it. Delete the Worker route if
 you want the manual half gone too.
 
-### Why there is no 優選 (preferred-IP) here — ADR-0052
-
-A community edge list (优选) would need a name whose record is **DNS-only** so the client's
-resolver, not Cloudflare, picks the edge, with a Cloudflare for SaaS custom hostname keeping the
-name served from this zone. That was built, applied and measured in 2026-12-03, and it does not
-work **on one domain**: a custom hostname that is a subdomain of the zone providing it is not
-served from a DNS-only record — the edge answers `403`, page title *"DNS points to prohibited
-IP"* (error 1000) — reproduced on a fresh name with `ssl.status: active`, so it is the same-zone
-precedence, not a stale object. Two more facts from the attempt, worth keeping: `ssl_com`'s
-certificate needs the `_acme-challenge` TXT values placed by hand (HTTP DCV does not complete for
-it), and `ownership_verification` is nulled by the API once a hostname activates (so it cannot
-back a Terraform-managed TXT record). Re-opening it needs a second domain outside this account —
-`docs/adr/0052-preferred-ip-is-refused.md` has the measurements and the reasoning.
-
 ### The one non-route public name
 
 `router-ssh.<zone>` → `ssh://192.168.9.1:22` (the router's dropbear) is the only public name
