@@ -7,7 +7,8 @@
 The seam `scripts/tests/test_shim.py` and `scripts/tests/test_tfgate.py` sit on:
 
   1. `sops -d --extract '["<KEY>"]' <file>` — the one shape `scripts/bin/terraform` uses;
-  2. `sops -d --output-type json <file>` — single-pass JSON decryption used by `scripts/tfgate.py`;
+  2. `sops -d --output-type json <file>` — single-pass JSON decryption used by `scripts/tfgate.py`
+     (plus `--input-type yaml /dev/stdin` used by `scripts/ntfy-credentials-check.py`);
   3. `sops -e --age <recipient> --input-type binary --output-type binary <file>` — binary snapshot
      encryption used by `scripts/tfgate.py`'s R2 archive upload.
 
@@ -74,7 +75,12 @@ def parse(argv):
             if match is None:
                 refuse(f"--extract is not a one-key lookup: {key!r}")
             return "extract", {"key": match.group(1), "path": path}
-        if output_type == "json" and key is None and input_type is None and age is None:
+        if (
+            output_type == "json"
+            and key is None
+            and age is None
+            and input_type in (None, "yaml")
+        ):
             return "json", {"path": path}
         refuse(f"unsupported -d shape: {argv!r}")
     if age and input_type == "binary" and output_type == "binary" and key is None:
@@ -97,7 +103,8 @@ def _unquote(value: str) -> str:
 
 def _read_document(path):
     document = {}
-    for line in pathlib.Path(path).read_text(encoding="utf-8").splitlines():
+    text = sys.stdin.read() if path == "/dev/stdin" else pathlib.Path(path).read_text(encoding="utf-8")
+    for line in text.splitlines():
         name, sep, value = line.partition(":")
         if sep:
             document[name.strip()] = _unquote(value.strip())

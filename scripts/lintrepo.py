@@ -504,6 +504,15 @@ def _parse(root: pathlib.Path, path: pathlib.Path) -> list:
     return _loads(path.relative_to(root).as_posix(), _read(root, path))
 
 
+def _clean_git_env() -> dict[str, str]:
+    # HERMETIC BY STRIPPING (`GIT_DIR` et al. dropped from the child env): checks
+    # run under `git push` (lefthook's pre-push calls validate.sh and
+    # ntfy-credentials-check), and git EXPORTS its repo variables to hooks — so
+    # without the strip, `git -C <repo>` under a hook would answer for the
+    # directory the HOOK was invoked from, not the `-C` target.
+    return {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+
+
 def git_ls_files(root: pathlib.Path) -> frozenset[str]:
     """The git-tracked file set, repo-root-relative.
 
@@ -524,20 +533,11 @@ def git_ls_files(root: pathlib.Path) -> frozenset[str]:
     The paths are decoded as UTF-8 with `surrogateescape`, so a byte sequence that
     is not valid UTF-8 survives the round trip instead of raising mid-read.
     """
-    # HERMETIC BY STRIPPING (`GIT_DIR` et al. dropped from the child env): the
-    # lint runs under `git push` (lefthook's pre-push calls scripts/validate.sh,
-    # which calls this), and git EXPORTS its repo variables to hooks — so without
-    # the strip, `git -C <this repo> ls-files` under a hook would answer for the
-    # directory the HOOK was invoked from, not the `-C` target, and the lint
-    # would silently judge a different file set. The bug was observed in the test
-    # suite first (fixtures staging into the real index); the reader has the same
-    # exposure and the same cure. os.environ minus GIT_* keeps PATH and locale,
-    # which git still needs to resolve.
     completed = subprocess.run(
         ["git", "-C", str(root), "ls-files", "-z"],
         capture_output=True,
         check=False,
-        env={k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
+        env=_clean_git_env(),
     )
     if completed.returncode != 0:
         detail = completed.stderr.decode("utf-8", "replace").strip()
@@ -547,6 +547,24 @@ def git_ls_files(root: pathlib.Path) -> frozenset[str]:
         for rel in completed.stdout.decode("utf-8", "surrogateescape").split("\0")
         if rel
     )
+
+
+def git_show(root: pathlib.Path | str, rev_path: str) -> bytes:
+    """Return the raw bytes of ``rev_path`` (e.g. ``HEAD:path``) under ``root``.
+
+    Strips ``GIT_*`` hook overrides via :func:`_clean_git_env` and raises
+    :class:`CannotRun` on non-zero exit.
+    """
+    completed = subprocess.run(
+        ["git", "-C", str(root), "show", rev_path],
+        capture_output=True,
+        check=False,
+        env=_clean_git_env(),
+    )
+    if completed.returncode != 0:
+        detail = completed.stderr.decode("utf-8", "replace").strip()
+        raise CannotRun(str(root), detail or f"git show {rev_path} exited {completed.returncode}")
+    return completed.stdout
 
 
 def tracked_yaml(root: pathlib.Path | str, roots: tuple[str, ...] = ()) -> list[str]:

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # /// script
 # requires-python = ">=3.11"
-# dependencies = []
+# dependencies = ["pyyaml"]
 # ///
 """Check ntfy's declarative credentials against ntfy's OWN startup rules (ADR-0043).
 
@@ -28,19 +28,20 @@ bcrypt COST, which the first draft of this check did not have.
   tokens  cmd/serve.go parseTokens;  user/util.go ValidToken
   access  cmd/serve.go parseAccess;  user/types.go ParsePermission
 
-Usage: uv run --script scripts/ntfy-credentials-check.py
+Usage: uv run --script scripts/ntfy-credentials-check.py [--repo PATH]
 Exit:   0 ok or skipped — 1 a credential ntfy would reject — 2 cannot run
 """
 
-from __future__ import annotations
-
+import argparse
 import json
 import os
 import pathlib
 import re
 import subprocess
+from dataclasses import dataclass
 
-from audit_common import AuditError, Outcome, emit, run_cli
+import lintrepo
+from audit_common import AuditError, Outcome, _require_yaml, emit, run_cli
 
 PROGRAM = "ntfy-credentials-check"
 REPO = pathlib.Path(__file__).resolve().parent.parent
@@ -82,6 +83,14 @@ ROLES = {"user", "admin"}  # user/types.go Role — anything else is refused by 
 
 class Problem(Exception):
     """One credential ntfy would refuse to start on."""
+
+
+@dataclass(frozen=True)
+class Assessment:
+    """Pure judgement of ntfy's declarative credentials and access table."""
+
+    users: dict[str, str]
+    problems: tuple[str, ...]
 
 
 def split_list(value: str, what: str) -> list[str]:
@@ -158,26 +167,47 @@ def check_access(raw: str, users: dict[str, str]) -> None:
             raise Problem(f"NTFY_AUTH_ACCESS[{n}] {name}: permission {perm!r} is not one of {sorted(PERMISSIONS)}")
 
 
-def access_from_configmap() -> str:
-    # NTFY_AUTH_ACCESS lives in the ConfigMap, not the Secret (it is a permission table,
-    # not a credential — apps/ntfy/configmap.yaml). No decryption needed, plain YAML text
-    # — read from HEAD for the same reason the Secret is (see decrypt()).
-    rel = CONFIGMAP.relative_to(REPO).as_posix()
-    blob = subprocess.run(["git", "show", f"HEAD:{rel}"], capture_output=True, cwd=REPO)
-    if blob.returncode != 0:
-        raise AuditError(f"{rel} is not committed on HEAD")
-    text = blob.stdout.decode()
-    m = re.search(r"^ {2}NTFY_AUTH_ACCESS:\s*(.+?)\s*$", text, flags=re.M)
-    if not m:
-        raise AuditError(f"{rel}: NTFY_AUTH_ACCESS not found")
-    value = m.group(1).split(" #", 1)[0].strip()
-    if value.startswith('"') and value.endswith('"'):
-        return value[1:-1]
+def read_access_from_yaml(text: str, *, source: str = "apps/ntfy/configmap.yaml") -> str:
+    """Extract `data.NTFY_AUTH_ACCESS` from ConfigMap YAML using PyYAML."""
+    yaml = _require_yaml(PROGRAM)
+    try:
+        docs = [doc for doc in yaml.safe_load_all(text) if doc is not None]
+    except yaml.YAMLError as err:
+        raise AuditError(f"{source}: invalid YAML: {err}") from None
+    if len(docs) != 1 or not isinstance(docs[0], dict):
+        raise AuditError(f"{source}: expected one ConfigMap YAML mapping")
+    data = docs[0].get("data")
+    if not isinstance(data, dict) or "NTFY_AUTH_ACCESS" not in data:
+        raise AuditError(f"{source}: NTFY_AUTH_ACCESS not found")
+    value = data["NTFY_AUTH_ACCESS"]
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise AuditError(f"{source}: NTFY_AUTH_ACCESS must be a string, got {type(value).__name__}")
     return value
 
 
-def decrypt() -> dict[str, str]:
-    """stringData of the Secret as COMMITTED, decrypted. Raises Problem if it cannot.
+def _repo_paths(repo: pathlib.Path) -> tuple[pathlib.Path, pathlib.Path]:
+    if repo == REPO:
+        return SECRET, CONFIGMAP
+    return repo / "apps/ntfy/ntfy-secret.sops.yaml", repo / "apps/ntfy/configmap.yaml"
+
+
+def access_from_configmap(repo: pathlib.Path = REPO) -> str:
+    # NTFY_AUTH_ACCESS lives in the ConfigMap, not the Secret (it is a permission table,
+    # not a credential — apps/ntfy/configmap.yaml). Read from HEAD for the same reason
+    # the Secret is (see decrypt()), with GIT_* stripped via lintrepo.git_show.
+    _, configmap = _repo_paths(repo)
+    rel = configmap.relative_to(repo).as_posix()
+    try:
+        blob = lintrepo.git_show(repo, f"HEAD:{rel}")
+    except lintrepo.CannotRun:
+        raise AuditError(f"{rel} is not committed on HEAD") from None
+    return read_access_from_yaml(blob.decode("utf-8", "replace"), source=rel)
+
+
+def decrypt(repo: pathlib.Path = REPO) -> dict[str, str]:
+    """stringData of the Secret as COMMITTED, decrypted. Raises AuditError if it cannot.
 
     Read from `HEAD:` rather than the working tree, on purpose: this runs in pre-push, and
     what is being pushed is the commit — a working-tree file that differs from it (edited
@@ -185,19 +215,18 @@ def decrypt() -> dict[str, str]:
     there is no plaintext on disk at any point; `--input-type` is given because sops
     names the creation rule by PATH, and a pipe has none.
     """
-    if not SECRET.exists():
-        raise AuditError(f"{SECRET.relative_to(REPO)} not found")
-    blob = subprocess.run(
-        ["git", "show", f"HEAD:{SECRET.relative_to(REPO).as_posix()}"],
-        capture_output=True,
-        cwd=REPO,
-    )
-    if blob.returncode != 0:
-        raise AuditError(f"{SECRET.relative_to(REPO)} is not committed on HEAD (new file? commit it first)")
+    secret, _ = _repo_paths(repo)
+    rel = secret.relative_to(repo).as_posix()
+    if not secret.exists():
+        raise AuditError(f"{rel} not found")
+    try:
+        blob = lintrepo.git_show(repo, f"HEAD:{rel}")
+    except lintrepo.CannotRun:
+        raise AuditError(f"{rel} is not committed on HEAD (new file? commit it first)") from None
     try:
         proc = subprocess.run(
             ["sops", "-d", "--input-type", "yaml", "--output-type", "json", "/dev/stdin"],
-            input=blob.stdout,
+            input=blob,
             capture_output=True,
         )
     except FileNotFoundError:
@@ -206,15 +235,16 @@ def decrypt() -> dict[str, str]:
         # The one expected cause on a machine without the age key. Report the reason
         # verbatim but never any decrypted content (there is none on this path).
         raise AuditError(
-            f"sops could not decrypt {SECRET.relative_to(REPO)} (HEAD): "
+            f"sops could not decrypt {rel} (HEAD): "
             f"{proc.stderr.decode(errors='replace').strip()[:200]}"
         )
     try:
-        return json.loads(proc.stdout)["stringData"]
+        string_data = json.loads(proc.stdout)["stringData"]
     except (json.JSONDecodeError, KeyError, TypeError) as err:
-        raise AuditError(
-            f"decrypted {SECRET.relative_to(REPO)} is not a Secret with stringData: {err}"
-        ) from None
+        raise AuditError(f"decrypted {rel} is not a Secret with stringData: {err}") from None
+    if not isinstance(string_data, dict):
+        raise AuditError(f"decrypted {rel}: stringData is not a mapping")
+    return string_data
 
 
 # What to do about a finding, as ONE item: a paragraph a reader acts on, not fields to lay out.
@@ -224,23 +254,16 @@ REMEDY = (
 )
 
 
-def problems(secret: dict, access_text: str) -> tuple[dict[str, str], list[str]]:
-    """`(users, problems)` — every credential ntfy's own startup rules would reject.
+def judge(secret: dict, access_text: str) -> Assessment:
+    """Judge `(users, problems)` over literal secret stringData and access text.
 
-    ONE entry over the two texts (the Secret's stringData and the ConfigMap's permission table),
-    because the three rule functions were never separately usable: `check_tokens` and
-    `check_access` both need the users table `check_users` returns, so the ordering contract lived
-    in `main()` where no test could reach it. The transport is still the caller's: `main` decides
-    what to read and how to decrypt, so this answers over literals.
-
-    A broken users table IS the whole answer: the other two are checked against it, so findings
-    about tokens or topics read against a table that does not parse would be findings about the
-    wrong thing.
+    A broken users table IS the whole answer: tokens and access are checked against it, so
+    findings against an unparseable table would be findings about the wrong thing.
     """
     try:
         users = check_users(secret.get("NTFY_AUTH_USERS", ""))
     except Problem as err:
-        return {}, [str(err)]
+        return Assessment(users={}, problems=(str(err),))
     found: list[str] = []
     for check in (
         lambda: check_tokens(secret.get("NTFY_AUTH_TOKENS", ""), users),
@@ -250,7 +273,24 @@ def problems(secret: dict, access_text: str) -> tuple[dict[str, str], list[str]]
             check()
         except Problem as err:
             found.append(str(err))
-    return users, found
+    return Assessment(users=users, problems=tuple(found))
+
+
+def problems(secret: dict, access_text: str) -> tuple[dict[str, str], list[str]]:
+    """Back-compatible `(users, problems)` tuple wrapper around :func:`judge`."""
+    assessed = judge(secret, access_text)
+    return assessed.users, list(assessed.problems)
+
+
+def render(assessed: Assessment) -> Outcome:
+    """Project an `Assessment` into the family's `Outcome` grammar."""
+    if not assessed.problems:
+        return Outcome.clean(f"OK ({len(assessed.users)} users match ntfy's startup rules)")
+    return Outcome.found(
+        summary="FAIL — ntfy would refuse to start on this:",
+        details=tuple(f"  {problem}" for problem in assessed.problems),
+        epilogue=REMEDY,
+    )
 
 
 def age_key_present() -> bool:
@@ -258,8 +298,9 @@ def age_key_present() -> bool:
     return bool(os.environ.get("SOPS_AGE_KEY_FILE")) or (pathlib.Path.home() / ".config/sops/age/keys.txt").exists()
 
 
-def main() -> int:
-    if not SECRET.exists():
+def main(repo: pathlib.Path = REPO) -> int:
+    secret, _ = _repo_paths(repo)
+    if not secret.exists():
         return emit(PROGRAM, Outcome.skip("apps/ntfy is not in this checkout"))
     # The age key is chezmoi-managed. Its absence is the normal state of CI and of a fresh
     # clone, and the lint still fully covers everything that is NOT the ciphertext — so this is
@@ -269,19 +310,12 @@ def main() -> int:
             PROGRAM, Outcome.skip("no age key on this machine — CI has none; see CLAUDE.md Secrets")
         )
 
-    users, found = problems(decrypt(), access_from_configmap())
-    if not found:
-        return emit(PROGRAM, Outcome.clean(f"OK ({len(users)} users match ntfy's startup rules)"))
-
-    return emit(
-        PROGRAM,
-        Outcome.found(
-            summary="FAIL — ntfy would refuse to start on this:",
-            details=tuple(f"  {problem}" for problem in found),
-            epilogue=REMEDY,
-        ),
-    )
+    assessed = judge(decrypt(repo), access_from_configmap(repo))
+    return emit(PROGRAM, render(assessed))
 
 
 if __name__ == "__main__":
-    raise SystemExit(run_cli(PROGRAM, main))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--repo", type=pathlib.Path, default=REPO, help="repository root to inspect")
+    args = parser.parse_args()
+    raise SystemExit(run_cli(PROGRAM, lambda: main(args.repo)))
