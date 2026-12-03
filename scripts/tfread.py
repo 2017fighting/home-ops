@@ -1,14 +1,13 @@
 #!/usr/bin/env python3
 """The HCL reader: Terraform text in, a value or a reason out.
 
-WHY THIS MODULE EXISTS. Two checks must read Terraform's own text: 17 compares
-`variables.tf`'s node table with the `CiliumEgressGatewayPolicy` files, 18 compares
-`terraform/cloudflare/locals.tf`'s derived sets with the registration rows and routes.
-Both arrive here. Before this module the reader had no name — ten functions in
-`scripts/checks/`'s namespace, three ways of saying "could not read" (`-1`, `None`, `""`), and
-no test that did not first build a fixture repository. Check 18's own comment said "the
-reader is check 17's, one level up", which is a seam described in prose because it did
-not exist in code.
+WHY THIS MODULE EXISTS. Three callers must read Terraform's own text without executing HCL:
+check 17 (`egressmodel.py`) compares `terraform/variables.tf`'s node table with the
+`CiliumEgressGatewayPolicy` files, `tfgate.py` reads `backend.tf`'s `s3` block, and
+`public_surface` (`checks/gate.py`) reads `terraform/cloudflare/locals.tf` and `tunnel.tf`.
+Before this module the reader had no name — ten functions in `scripts/checks/`'s namespace,
+three ways of saying "could not read" (`-1`, `None`, `""`), and no test that did not first
+build a fixture repository.
 
 WHAT THIS MODULE DOES NOT DECIDE: which file it was handed, whose label a finding would
 carry, or why a value matters. It produces no `Finding`, and it raises on nothing a file
@@ -17,10 +16,10 @@ excludes tracebacks, and a half-read table must arrive as "unreadable" rather th
 empty — comparing against a phantom empty set is how check 17's silent direction would
 come back.
 
-WHAT IT REFUSES, on purpose: heredocs, a nested object as an attribute's VALUE, and any
-expression the recogniser does not model. The repository uses none of them, and refusing
-loudly is the point: a shape nobody handles is a failing case in
-`scripts/tests/test_tfread.py`, not a finding on the real tree.
+WHAT IT REFUSES, on purpose: heredocs, a nested object as an attribute's VALUE in flat
+bodies (`hcl_attrs`), and any body whose braces never balance. The repository uses none of
+those in the shapes this module reads, and refusing loudly is the point: a shape nobody
+handles is a failing case in `scripts/tests/test_tfread.py`, not a finding on the real tree.
 
 WHAT IT SKIPS, on purpose: a nested BLOCK — `validation { … }` inside a variable body.
 Terraform spells a block without `=`, so it is not an attribute; it carries nothing the
@@ -28,30 +27,25 @@ caller asked for, and skipping it is what lets `quoted_default` read a variable 
 validated (ADR-0032's `egress_pool`, #399). A block that never closes is still refused.
 
 EVERY READ ANSWERS `Read`: a `value`, or a `Reason` (`ABSENT`, `EMPTY`, `UNBALANCED`,
-`UNRECOGNISED`, `PARSE`) plus the fragment of the file worth quoting. A caller writes the
-sentence, names the file and picks the label. `hcl_without_comments` and
-`hcl_string_literals` are the two that cannot fail — they return their value plainly,
-because a reason nothing can ever carry is a branch no test can reach.
+`UNRECOGNISED`) plus the fragment of the file worth quoting. A caller writes the sentence,
+names the file and picks the label. `hcl_without_comments` cannot fail — it returns its
+text plainly, because a reason nothing can ever carry is a branch no test can reach.
 
 The functions, in the order a caller meets them:
 
-    hcl_without_comments   strip `#`, `//` and `/* */`, so a commented-out row reads as absent
-    hcl_variable_body      the body of `variable "<name>" { ... }`
-    hcl_resource_body      the body of `resource "<type>" "<name>" { ... }`
-    hcl_terraform_backend_body  the body of `terraform { backend "<type>" { ... } }`
-    hcl_locals_body        the body of the single top-level `locals { ... }` block
-    hcl_attrs              `attr = value` pairs of a flat object body, values kept RAW
-    hcl_locals_attrs       the same, for values that may be multi-line expressions
-    hcl_object             one `{ attr = expr, ... }` literal parsed via `hcl_locals_attrs`
-    hcl_objects            every top-level `{ ... }` literal in an expression, in order
-    hcl_get                nested attribute lookup across `hcl_object` values
-    hcl_string_list        `[ "..." ]` or `toset([ "..." ])` literal list, or unmodelled tokens
-    unquote                strip enclosing quotes from a flat scalar, or None
-    quoted_default         one variable's `default`, unquoted (the two checks' shared read)
-    hcl_map_default        one variable's `default = { key = { ... } }` map of flat rows
-    hcl_string_literals    every quoted string in one expression
-    hcl_template           the text of one quoted string, with its `${…}` bodies kept whole
-    hcl_parse              one expression as a tree, or PARSE when it cannot be tokenised
+    hcl_without_comments       strip `#`, `//` and `/* */`, so commented code reads as absent
+    hcl_block_end              index of the matching `}` for an opening `{`
+    hcl_variable_body          the body of `variable "<name>" { ... }`
+    hcl_resource_body          the body of `resource "<type>" "<name>" { ... }`
+    hcl_terraform_backend_body the body of `terraform { backend "<type>" { ... } }`
+    hcl_locals_body            the body of the single top-level `locals { ... }` block
+    hcl_attrs                  `attr = value` pairs of a flat object body, values kept RAW
+    hcl_locals_attrs           the same, for values that may be multi-line expressions
+    hcl_object                 one `{ attr = expr, ... }` literal parsed via `hcl_locals_attrs`
+    hcl_get                    nested attribute lookup across `hcl_object` values
+    unquote                    strip enclosing quotes from a flat scalar, or None
+    quoted_default             one variable's `default`, unquoted
+    hcl_map_default            one variable's `default = { key = { ... } }` map of flat rows
 """
 
 import re
@@ -73,7 +67,6 @@ class Reason(Enum):
     EMPTY = "empty"  # present, and its value is the empty string
     UNBALANCED = "unbalanced"  # a block or bracket that never closes
     UNRECOGNISED = "unrecognised"  # a shape this reader refuses rather than guesses at
-    PARSE = "parse"  # an expression it cannot tokenise at all
 
 
 T = TypeVar("T")
@@ -390,37 +383,6 @@ def hcl_object(expr: str) -> Read[dict[str, str]]:
     return hcl_locals_attrs(stripped[1 : end.value])
 
 
-def hcl_objects(expr: str) -> Read[tuple[dict[str, str], ...]]:
-    """Extract and parse every top-level `{ ... }` object literal in `expr`, in source order.
-
-    Strings and `${...}` / `%{...}` bodies are skipped so template braces are never mistaken for
-    object literals. Fail-closed: any unbalanced string/brace or invalid object body aborts the
-    whole read.
-    """
-    objects: list[dict[str, str]] = []
-    i, n = 0, len(expr)
-    while i < n:
-        c = expr[i]
-        if c == '"':
-            end, closed = _scan_quoted_string(expr, i)
-            if not closed:
-                return Read(reason=Reason.UNBALANCED, detail=expr[i : i + 40])
-            i = end
-            continue
-        if c == "{":
-            end_read = hcl_block_end(expr, i)
-            if not end_read.ok or end_read.value is None:
-                return Read(reason=Reason.UNBALANCED, detail=expr[i : i + 40])
-            attrs = hcl_locals_attrs(expr[i + 1 : end_read.value])
-            if not attrs.ok or attrs.value is None:
-                return Read(reason=attrs.reason, detail=attrs.detail)
-            objects.append(attrs.value)
-            i = end_read.value + 1
-            continue
-        i += 1
-    return Read(value=tuple(objects))
-
-
 def hcl_get(attrs: Mapping[str, str], *path: str) -> Read[str]:
     """Walk nested `path` keys through `hcl_object`, returning the leaf raw attribute expression."""
     if not path:
@@ -517,283 +479,3 @@ def hcl_map_default(text: str, name: str) -> Read[dict[str, dict[str, str]]]:
     if not rows:
         return Read(reason=Reason.EMPTY, detail=f'variable "{name}"')
     return Read(value=rows)
-
-
-HCL_STRING_RE = re.compile(r'"((?:[^"\\]|\\.)*)"')
-
-
-def hcl_string_literals(expr: str) -> list[str]:
-    """Every quoted string in an HCL expression, escapes left as written.
-
-    Values in a `locals` block are interpolated inside quotes
-    (`"router-ssh.${var.zone_name}"`), so a literal is the unit the hostname
-    sets are built from. ONLY the literals: nothing here evaluates an expression,
-    so a construct this reader cannot see through (`toset(var.somewhere_else)`)
-    yields none — which is why every caller that builds a SET from these pairs
-    the read with `_cf_exception_shape` (the exception sets) or refuses the
-    expression (`_cf_composition`, the derived sets): a literal-less expression
-    read on its own is an empty set, and an empty set is the one answer that
-    reads as a pass.
-    """
-    return HCL_STRING_RE.findall(expr)
-
-
-def hcl_template(raw: str) -> Read[str]:
-    """The text of ONE quoted HCL string, with its `${…}` interpolations kept WHOLE.
-
-    `hcl_attrs`/`hcl_parse` both end a string at its first inner quote, which is right for a
-    scalar (`"x"`) and wrong for a TEMPLATE: `${join(" ", [for h in local.hosts : format("%q", h)])}`
-    carries quotes of its own inside the same HCL string, and Terraform accepts it. So this
-    walks the quotes itself and skips a `${ … }` / `%{ … }` body as one unit (brace-aware), then
-    undoes the outer quoting's `\"`. Only that escape is undone: nothing here evaluates the
-    template, so every other escape is left as the source writes it.
-
-    A value that is not one quoted string is UNRECOGNISED with the fragment carried — the
-    refusal is the point, as everywhere else in this module: the caller has a rule to read and
-    must learn it was not read, not receive its first forty bytes as if they were the answer.
-    """
-    text = raw.strip()
-    if len(text) < 2 or not text.startswith('"') or not text.endswith('"'):
-        return Read(reason=Reason.UNRECOGNISED, detail=text[:60])
-    out: list[str] = []
-    i, end = 1, len(text) - 1
-    while i < end:
-        char = text[i]
-        if char == "\\" and i + 1 < end:
-            out.append('"' if text[i + 1] == '"' else text[i : i + 2])
-            i += 2
-            continue
-        if text.startswith(("${", "%{"), i):
-            depth, j = 0, i
-            while j < end:
-                if text[j] == "{":
-                    depth += 1
-                elif text[j] == "}":
-                    depth -= 1
-                    if depth == 0:
-                        j += 1
-                        break
-                j += 1
-            out.append(text[i:j])
-            i = j
-            continue
-        out.append(char)
-        i += 1
-    return Read(value="".join(out))
-
-
-class HclNode:
-    """A parsed HCL expression: a call, a list, a comprehension, a reference, a literal."""
-
-    __slots__ = ("kind", "name", "args", "items", "body", "text")
-
-    def __init__(self, kind: str, name: str = "", args=(), items=(), body=None, text: str = ""):
-        self.kind = kind  # call | list | comp | ref | string | other
-        self.name = name  # the callee for a call, the dotted path for a ref
-        self.args = tuple(args)  # a call's arguments
-        self.items = tuple(items)  # a list's elements
-        self.body = body  # a comprehension's (key, value, iter, value_expr, cond) tuple
-        self.text = text
-
-    def __repr__(self) -> str:  # pragma: no cover - debugging aid
-        if self.kind == "call":
-            return f"{self.name}({', '.join(map(repr, self.args))})"
-        if self.kind == "list":
-            return f"[{', '.join(map(repr, self.items))}]"
-        if self.kind == "comp":
-            return f"[for {self.body[0]}, {self.body[1]} in {self.body[2]!r}: {self.body[3]!r} if {self.body[4]!r}]"
-        return f"{self.kind}:{self.name or self.text}"
-
-
-_TOKEN_RE = re.compile(
-    r"\s*(?:"
-    r"([A-Za-z_][\w.]*)"  # 1 identifier / dotted reference
-    r"|(!=|==|=>|[!()\[\],:{}])"  # 2 punctuation
-    r")"
-)
-
-
-def hcl_parse(expr: str) -> Read["HclNode"]:
-    """One expression as a tree, or PARSE when it cannot be tokenised at all.
-
-    The recogniser above this module then declines to match a shape it does not
-    model — that is `_parse` returning a node it does not recognise, not a read
-    failure. Only text the tokeniser cannot get through is a reason here, and it
-    is the one thing the parse refuses.
-    """
-    node = _parse(expr)
-    if node is None:
-        return Read(reason=Reason.PARSE, detail=expr[:60])
-    return Read(value=node)
-
-
-def _collect_non_literal_tokens(node: HclNode, out: set[str]) -> None:
-    if node.kind == "ref":
-        out.add(node.name)
-    elif node.kind == "call":
-        if node.name != "toset":
-            out.add(node.name)
-        for arg in node.args:
-            _collect_non_literal_tokens(arg, out)
-    elif node.kind == "list":
-        for item in node.items:
-            _collect_non_literal_tokens(item, out)
-    elif node.kind == "comp" and node.body is not None:
-        _, _, iterated, value, cond = node.body
-        _collect_non_literal_tokens(iterated, out)
-        _collect_non_literal_tokens(value, out)
-        if cond is not None:
-            _collect_non_literal_tokens(cond, out)
-
-
-def hcl_string_list(expr: str) -> Read[tuple[str, ...]]:
-    """Read `[ "..." ]` or `toset([ "..." ])` into raw inner string literals.
-
-    Returns `Read(value=...)` only when every element is a quoted string literal with no extra
-    expression wrapper. Any other valid expression returns `Reason.UNRECOGNISED` naming the
-    unexpected reference/call tokens in `detail`; unparseable text returns `Reason.PARSE`.
-    """
-    parsed = hcl_parse(expr)
-    if not parsed.ok or parsed.value is None:
-        return Read(reason=parsed.reason, detail=parsed.detail)
-    node = parsed.value
-    target = (
-        node.args[0]
-        if node.kind == "call" and node.name == "toset" and len(node.args) == 1
-        else node
-    )
-    if target.kind == "list" and all(item.kind == "string" for item in target.items):
-        return Read(value=tuple(item.text[1:-1] for item in target.items))
-    tokens: set[str] = set()
-    _collect_non_literal_tokens(node, tokens)
-    detail = ", ".join(sorted(tokens)) if tokens else expr.strip()[:40]
-    return Read(reason=Reason.UNRECOGNISED, detail=detail)
-
-
-def _parse(expr: str):
-    """Parse one HCL expression into an `HclNode`, or None when it cannot be tokenised."""
-    tokens: list[tuple[str, str]] = []
-    pos, n = 0, len(expr)
-    while pos < n:
-        while pos < n and expr[pos].isspace():
-            pos += 1
-        if pos >= n:
-            break
-        if expr[pos] == '"':
-            end, closed = _scan_quoted_string(expr, pos)
-            if not closed:
-                return None
-            tokens.append(("str", expr[pos:end]))
-            pos = end
-            continue
-        m = _TOKEN_RE.match(expr, pos)
-        if not m or m.end() == pos:
-            return None
-        if m.group(1):
-            tokens.append(("id", m.group(1)))
-        else:
-            tokens.append(("p", m.group(2)))
-        pos = m.end()
-
-    idx = 0
-
-    def peek():
-        return tokens[idx] if idx < len(tokens) else (None, None)
-
-    def take(kind=None, value=None):
-        nonlocal idx
-        k, v = peek()
-        if k is None or (kind and k != kind) or (value and v != value):
-            return None
-        idx += 1
-        return v
-
-    def parse_expr() -> HclNode | None:
-        nonlocal idx
-        if take("p", "!"):
-            inner = parse_expr()
-            return HclNode("call", "!", (inner,) if inner else (), text="!") if inner else None
-        k, v = peek()
-        if k == "str":
-            idx += 1
-            return HclNode("string", text=v)
-        if k == "p" and v == "[":
-            return parse_list_or_comp()
-        if k == "p" and v == "(":
-            idx += 1
-            inner = parse_expr()
-            return inner if take("p", ")") else None
-        if k == "id":
-            idx += 1
-            if peek() == ("p", "("):
-                idx += 1
-                args = []
-                if peek() == ("p", ")"):
-                    idx += 1
-                    return HclNode("call", v, args, text=v)
-                while True:
-                    a = parse_expr()
-                    if a is None:
-                        return None
-                    args.append(a)
-                    if take("p", ","):
-                        if peek() == ("p", ")"):  # trailing comma
-                            idx += 1
-                            return HclNode("call", v, args, text=v)
-                        continue
-                    return HclNode("call", v, args, text=v) if take("p", ")") else None
-            return HclNode("ref", v, text=v)
-        return None
-
-    def parse_list_or_comp() -> HclNode | None:
-        nonlocal idx
-        idx += 1  # the `[`
-        # `[for k, v in X : EXPR]` / `[for k, v in X : EXPR if COND]`
-        if peek() == ("id", "for"):
-            idx += 1
-            names = []
-            while True:
-                n = take("id")
-                if n is None:
-                    return None
-                names.append(n)
-                if take("p", ","):
-                    continue
-                break
-            if take("id") != "in":
-                return None
-            iterated = parse_expr()
-            if iterated is None or not take("p", ":"):
-                return None
-            value = parse_expr()
-            if value is None:
-                return None
-            cond = None
-            if peek() == ("id", "if"):
-                idx += 1
-                cond = parse_expr()
-                if cond is None:
-                    return None
-            if not take("p", "]"):
-                return None
-            key = names[0] if len(names) == 2 else ""
-            val = names[-1]
-            return HclNode("comp", body=(key, val, iterated, value, cond))
-        items = []
-        if take("p", "]"):
-            return HclNode("list", items=items)
-        while True:
-            it = parse_expr()
-            if it is None:
-                return None
-            items.append(it)
-            if take("p", ","):
-                if take("p", "]"):  # trailing comma
-                    return HclNode("list", items=items)
-                continue
-            return HclNode("list", items=items) if take("p", "]") else None
-
-    node = parse_expr()
-    if node is None or idx != len(tokens):
-        return None
-    return node

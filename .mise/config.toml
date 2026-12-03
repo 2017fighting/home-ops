@@ -102,8 +102,7 @@ depends = [
 
 [tasks."validate:test-tfread"]
 # The HCL reader's contract (scripts/tfread.py, #398): one case per reason over strings —
-# absent, empty, unbalanced, unrecognised, parse — plus "nothing a file can contain
-# raises", which is the lint's contract stated at the module that has to honour it. It is
+# absent, empty, unbalanced, unrecognised — plus "nothing a file can contain raises", which is the lint's contract stated at the module that has to honour it. It is
 # its own suite rather than more lint cases because the reader is the seam: a case here
 # names a shape of TEXT, not a damaged repository, so it fails in the module that broke
 # rather than in a check's message.
