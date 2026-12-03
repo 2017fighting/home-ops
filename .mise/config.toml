@@ -235,13 +235,12 @@ description = "Contract tests for the validation pass's stage list (offline)"
 run = "uv run --quiet --script scripts/tests/test_stage_list.py"
 
 [tasks."validate:test-announce"]
-# The announce sidecar's own contract (scripts/tests/test_announce.py, #355 + the #349
-# review): the three-step apply in order, a mid-run port change, a qBittorrent that lost
-# `announce_port` re-applied on the next tick (`applied` is a cache), `PUNCH_FALLBACK_MODE`
-# `never` applying NOTHING once the file has gone, and a corrupt file failing without a
-# fallback. It extracts the script from apps/qbittorrent-private/configmap.yaml and runs it
-# against a stub WebUI on 127.0.0.1 — offline by construction, like the audits' stub.
-# Nothing in-cluster is reachable from here; the live half is the VMPodScrape and the rules.
+# The announce sidecar's own contract (scripts/tests/test_announce.py, #355): extracts
+# `data["announce.py"]` from apps/qbittorrent-private/configmap.yaml and runs
+# `AnnounceSyncer` in-process over a fake WebUI + clock (three-step apply in order,
+# mid-run port change, qBittorrent restart re-apply, `port == 0` down document &
+# recovery, landing timeout, corrupt file, absent dir WARN) plus a real subprocess `/metrics`
+# smoke test against HttpWebUI. Nothing in-cluster is reachable from here.
 description = "Contract tests for the qBittorrent announce sidecar (offline)"
 run = "uv run --quiet --script scripts/tests/test_announce.py"
 
