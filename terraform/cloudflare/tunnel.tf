@@ -114,7 +114,7 @@ resource "cloudflare_dns_record" "saas_origin" {
   content = "${cloudflare_zero_trust_tunnel_cloudflared.edge.id}.cfargotunnel.com"
   proxied = true
   ttl     = 1
-  comment = "Cloudflare for SaaS fallback origin (ADR-0052) — fetched for the 优选 names, matched by no ingress rule"
+  comment = "Cloudflare for SaaS fallback origin (ADR-0052) — fetched for the 优选 names, no ingress rule"
 }
 
 # ── the retired wildcard, kept ONLY for the cutover window ─────────────────────────────────
