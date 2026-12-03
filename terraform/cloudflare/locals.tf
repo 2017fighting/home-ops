@@ -58,20 +58,76 @@ locals {
 
   # Everything the internet may resolve. One list, three consumers (tunnel ingress, DNS
   # records, WAF skip), and `sort` because a `toset` has no iteration order — an unsorted
-  # rendering would rewrite all three (and dirty the plan) between runs for no change.
+  # rendering would rewrite all three (and dirty the plan) between runs for no change. The DNS
+  # consumer grew a SECOND SHAPE in ADR-0052 (`preferred` rows resolve DNS-only) but it is still
+  # this one list: `dns_record.public` keeps one record per name and switches attributes, never a
+  # second allowlist.
   public_host_list = sort(tolist(setunion(local.public_hosts, local.extra_public_hosts)))
 
   # The HTTP half: what the tunnel sends to the edge's data plane. `router-ssh` is not in
   # here — it is an SSH origin, and sending it to Envoy would answer 400.
   public_http_host_list = sort(tolist(local.public_hosts))
 
-  # geodata.<zone> is the fourth WAF-skip name and NOT a tunnel name: it is an R2 custom
+  # ── the 优选 field: the names whose RESOLUTION is not Cloudflare's (ADR-0052) ───────────────
+  # `preferred: <host>` on a public row says "this name's record is a DNS-ONLY CNAME to
+  # <host>" — a community edge list (`cloudflare.182682.xyz` today) whose IPs answer faster
+  # from mainland China than the anycast address Cloudflare would have assigned. A DNS-only
+  # answer is returned to the client verbatim, so the CLIENT's resolver picks the edge; that
+  # is the whole mechanism, and it is why the record cannot stay proxied.
+  #
+  # It is a row field rather than a switch here for ADR-0051's reason: the decision belongs to
+  # the row that publishes the name. The target is a THIRD PARTY's DNS name, which is also why
+  # it lives in a row and not in `tunnel.tf` — `scripts/checks/gate.py`'s literal sweep refuses
+  # a hostname typed there (that is how a name gets published that no row asked for), and
+  # `scripts/checks/registration.py` type-checks the value as a bare DNS name.
+  #
+  # NOTHING ELSE DERIVES FROM THIS MAP except the records: the ingress stays keyed on
+  # `public_http_host_list` and the WAF skip on `waf_skip_host_list`, because a preferred name
+  # still enters through the same tunnel and still answers from this zone — only the edge it
+  # lands on changes (saas.tf holds the rule that keeps it answering).
+  preferred_targets = {
+    for name, row in local.all_rows : name => try(row.preferred, null)
+    if try(row.preferred, null) != null
+  }
+
+  preferred_hosts = {
+    for pair in flatten([
+      for owner, hosts in local.all_route_hosts : [
+        for host in hosts : { host = host, target = local.preferred_targets[owner] }
+      ]
+      if lookup(local.public_rows, owner, false) && contains(keys(local.preferred_targets), owner)
+    ]) : pair.host => pair.target
+  }
+
+  # A list as well as a map: the map carries the target into the record (`tunnel.tf`), the list
+  # is what `proxied` is inverted against — one record, two attribute values.
+  preferred_host_list = sort(keys(local.preferred_hosts))
+
+  # The fallback origin Cloudflare for SaaS fetches a preferred name from (`saas.tf`). It has
+  # to be a PROXIED record in this zone whose target is the tunnel, and the request keeps the
+  # CUSTOM HOSTNAME in `Host` — so `ntfy.<zone>`'s existing ingress rule and HTTPRoute answer
+  # it, and no second name, route or listener appears anywhere. What this name does NOT have is
+  # an ingress rule, so a request that types it into a browser gets the tunnel's
+  # `http_status:404` catch-all: it exists for Cloudflare to fetch, which is the honest shape
+  # for a landing pad (a name that answers 404 is not a published app).
+  saas_fallback_origin = "saas-origin.${var.zone_name}"
+
+  # geodata.<zone> is a WAF-skip name and NOT a tunnel name: it is an R2 custom
   # domain serving the geosite/geoip dat files that honk (router) and mihomo (phone)
   # download. Both are headless — a terminal Managed Challenge is an outage, not a gate —
   # and the phone can be behind a US/JP exit while roaming, so no IP- or country-based
   # exemption reaches it. Same one-field reason as the public names: no browser, no cookie.
-  extra_waf_skip_hosts = toset(["geodata.${var.zone_name}"])
-  waf_skip_host_list   = sort(tolist(setunion(toset(local.public_host_list), local.extra_waf_skip_hosts)))
+  #
+  # The SaaS fallback origin (ADR-0052) joins it for the same reason, and only while a preferred
+  # row exists: Cloudflare fetches a custom hostname FROM that name, with ITS OWN `Host`, so the
+  # skip rule's hostname test would not match the preferred name it is fetching for — a Managed
+  # Challenge would be delivered to a machine as if it were the app. Empty set = no name added,
+  # so a root with no `preferred:` row has exactly the skip list ADR-0051 left it.
+  extra_waf_skip_hosts = setunion(
+    toset(["geodata.${var.zone_name}"]),
+    length(local.preferred_hosts) > 0 ? toset([local.saas_fallback_origin]) : toset([]),
+  )
+  waf_skip_host_list = sort(tolist(setunion(toset(local.public_host_list), local.extra_waf_skip_hosts)))
 
   # The ONE Access application left (ADR-0051): `router-ssh`, because a bare SSH port behind
   # a tunnel is the only shape here worth a person-shaped door. Not route-derived — the name

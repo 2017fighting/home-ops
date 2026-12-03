@@ -19,6 +19,11 @@ output "waf_skip_hosts" {
   value       = local.waf_skip_host_list
 }
 
+output "preferred_hosts" {
+  description = "The 优选 names AS ENFORCED (ADR-0052): hostname → the community edge list its DNS-only CNAME points at. Each one is also a Cloudflare for SaaS custom hostname, which is what keeps it answering from this zone once its record stops being proxied. Empty unless a row says `preferred:`."
+  value       = local.preferred_hosts
+}
+
 output "access_hosts" {
   description = "The names carrying a Cloudflare Access application — exactly `router-ssh`. Not derived from a Gate Class: ADR-0051 retired the per-row application, and this is the one person-shaped door left."
   value       = local.access_host_list

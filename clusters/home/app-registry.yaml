@@ -37,6 +37,15 @@
 # and the zone WAF's skip rule from these rows, so this field IS the whole public surface —
 # and `scripts/checks/gate.py`'s `public_surface` fails on a wildcard record or on a
 # hostname literal no row asks for.
+#
+# `preferred` is the PREFERRED-IP RESOLUTION (ADR-0052, optional): a bare DNS name —
+# `cloudflare.182682.xyz` — that the row's names CNAME to, DNS-only, instead of being proxied
+# at the tunnel. The client's resolver then picks the Cloudflare edge, which is how a mainland
+# client lands on a faster one. Legal only together with `public: true` (an unpublished name has
+# no record for the target to answer to), and the target is a THIRD PARTY's DNS: the name's rule
+# layer moves to a Cloudflare for SaaS custom hostname (`terraform/cloudflare/saas.tf`), which is
+# why this is a decision for a row and not a switch in Terraform.
+#
 # The template renders TWO objects per row,
 # in dependency order (`spec.steps`): the app's Namespace and the Flux
 # Kustomization.
@@ -231,6 +240,16 @@ spec:
       # re-subscribing every iOS topic. It is one of the two HTTPRoute names in the tunnel
       # ingress (`flux-webhook` is the other; `router-ssh` is the rowless third).
       public: true
+      # `preferred` (ADR-0052): the iOS app is the one client in mainland China, and it is the
+      # one that fetches a message BODY per notification — so this name resolves through a
+      # community edge list (`cloudflare.182682.xyz`) instead of the anycast IP Cloudflare
+      # assigns. The name itself does not move: `Host` stays `ntfy.<zone>`, so ADR-0042's
+      # `base-url` and every subscribed topic are untouched, and a Cloudflare for SaaS custom
+      # hostname (`terraform/cloudflare/saas.tf`) is what keeps the name answering from this
+      # zone. Two names are deliberately NOT preferred: `flux-webhook` (the caller is GitHub,
+      # which is not in China — a China-optimised edge is the wrong direction) and
+      # `router-ssh` (a break-glass path must not depend on a third party's DNS).
+      preferred: cloudflare.182682.xyz
       deps:
         - name: edge
         - name: infra-database-cluster

@@ -80,10 +80,41 @@ resource "cloudflare_dns_record" "public" {
   zone_id = var.zone_id
   name    = each.key
   type    = "CNAME"
+  # ONE resource, TWO shapes (ADR-0052), and no second record for the 优选 name: DNS allows one
+  # CNAME per name, so a `dns_record.preferred` beside this one would collide at the API — and a
+  # delete/create pair would leave the name unresolvable for the length of an apply. Flipping a
+  # row's `preferred:` is therefore an IN-PLACE update of this record: same id, new target, and
+  # `proxied` inverted.
+  #
+  # `proxied = false` is the mechanism: a DNS-only answer is handed to the client's resolver
+  # verbatim, so the row's target (a community edge list) — not Cloudflare — decides which
+  # Cloudflare edge the request lands on. The name still answers from THIS zone, because a
+  # Cloudflare for SaaS custom hostname (`saas.tf`) outranks the zone's own record for it, and
+  # the request reaches the tunnel carrying this very hostname in `Host` — so the ingress rule
+  # and the HTTPRoute need no change at all.
+  content = lookup(local.preferred_hosts, each.key, "${cloudflare_zero_trust_tunnel_cloudflared.edge.id}.cfargotunnel.com")
+  proxied = !contains(local.preferred_host_list, each.key)
+  ttl     = 1
+  # Per shape, not one text for both: the comment is what a dashboard reader sees next to the
+  # record, and "proxied at the tunnel" is a lie about a DNS-only one.
+  comment = contains(local.preferred_host_list, each.key) ? "优选 (ADR-0052) — DNS-only, client picks the edge; served by the SaaS custom hostname in saas.tf" : "public allowlist (ADR-0051) — terraform/cloudflare owns this"
+}
+
+# The SaaS fallback origin (`saas.tf`): the one PROXIED record a preferred name needs, because
+# Cloudflare for SaaS will only fetch a custom hostname from a proxied record of this zone. No
+# ingress rule matches it, so it answers the `http_status:404` catch-all if anyone types it —
+# its only reader is Cloudflare's fetcher. It is declared here, with the records, because it IS
+# one: the same file owns every name this zone resolves.
+resource "cloudflare_dns_record" "saas_origin" {
+  count = var.manage_dns && length(local.preferred_hosts) > 0 ? 1 : 0
+
+  zone_id = var.zone_id
+  name    = local.saas_fallback_origin
+  type    = "CNAME"
   content = "${cloudflare_zero_trust_tunnel_cloudflared.edge.id}.cfargotunnel.com"
   proxied = true
   ttl     = 1
-  comment = "public allowlist (ADR-0051) — terraform/cloudflare owns this"
+  comment = "Cloudflare for SaaS fallback origin (ADR-0052) — fetched for the 优选 names, matched by no ingress rule"
 }
 
 # ── the retired wildcard, kept ONLY for the cutover window ─────────────────────────────────
