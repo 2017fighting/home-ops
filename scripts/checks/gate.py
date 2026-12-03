@@ -951,11 +951,6 @@ def public_surface(snap: Snapshot) -> list[Finding]:
       4. no hostname LITERAL survives in `tunnel.tf` outside that set — the one shape that
          would publish a name nobody registered.
 
-    Unchanged by ADR-0052, and deliberately: a `preferred` row changes the SHAPE of that name's
-    record (`content` and `proxied`, in `tunnel.tf`) and adds a Cloudflare for SaaS custom
-    hostname (`saas.tf`), but the name still comes from the same set — so claims 2 and 4 are
-    what keep a 优选 target from being typed here as a second allowlist.
-
     And the tombstone: `enroll.tf` must not exist. It was the Egress Gate's redirect rule
     (ADR-0047), the only thing in the root that answered a client with a link, and a file
     coming back would mean the gate did.

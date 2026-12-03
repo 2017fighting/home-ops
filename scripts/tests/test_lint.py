@@ -458,8 +458,6 @@ SPINE: dict[str, str] = {
     "terraform/cloudflare/locals.tf": """\
         # `edge:` is NOT read here (ADR-0051): the Gate Class no longer names a Cloudflare
         # surface. It is the citation for the field, and this line is why the citation holds.
-        # `preferred` (ADR-0052) is read here too, and only here: a row that carries a CNAME
-        # target moves its names from the proxied record to a DNS-only one.
         locals {
           public_rows = { for name, row in local.all_rows : name => try(row.public, false) }
 
@@ -468,25 +466,10 @@ SPINE: dict[str, str] = {
             if lookup(local.public_rows, owner, false)
           ]))
 
-          preferred_targets = {
-            for name, row in local.all_rows : name => try(row.preferred, null)
-            if try(row.preferred, null) != null
-          }
-
-          preferred_hosts = {
-            for pair in flatten([
-              for owner, hosts in local.all_route_hosts : [
-                for host in hosts : { host = host, target = local.preferred_targets[owner] }
-              ]
-              if lookup(local.public_rows, owner, false) && contains(keys(local.preferred_targets), owner)
-            ]) : pair.host => pair.target
-          }
-
           extra_public_hosts = toset(["router-ssh.${var.zone_name}"])
 
           public_host_list      = sort(tolist(setunion(local.public_hosts, local.extra_public_hosts)))
           public_http_host_list = sort(tolist(local.public_hosts))
-          preferred_host_list   = sort(keys(local.preferred_hosts))
           waf_skip_host_list    = local.public_host_list
         }
         """,
@@ -516,8 +499,6 @@ SPINE: dict[str, str] = {
 
         resource "cloudflare_dns_record" "public" {
           for_each = toset(local.public_host_list)
-          content  = lookup(local.preferred_hosts, each.key, "${var.tunnel_id}.cfargotunnel.com")
-          proxied  = !contains(local.preferred_host_list, each.key)
         }
         """,
     # ---- the database set: one inert target + the Cluster role ---------
@@ -3576,13 +3557,12 @@ class RowSchemaTest(FixtureTree):
         """A citation is a path, so it is checked — a moved reader must not stay cited."""
         self.delete("terraform/cloudflare/locals.tf")
         lines = self.schema_lines()
-        # SIX citations: both rosters read three fields in this file. `public` because
+        # FOUR citations: both rosters read both fields in this file. `public` because
         # Terraform derives the allowlist from it (ADR-0051 — `flux-webhook` is a pivot row
-        # and a published name), `preferred` because it moves one name's record to a DNS-only
-        # CNAME (ADR-0052), and `edge` because the file states, in one line, that the Gate
-        # Class is NOT read there any more (the citation is what records "no external
+        # and a published name), and `edge` because the file states, in one line, that the
+        # Gate Class is NOT read there any more (the citation is what records "no external
         # reader", instead of leaving a reader to re-derive it).
-        self.assertEqual(len(lines), 6, lines)
+        self.assertEqual(len(lines), 4, lines)
         self.assertIn("declared read outside the template by terraform/cloudflare/locals.tf", lines[0])
 
     def test_an_external_citation_whose_file_no_longer_reads_the_field_is_stale(self):
@@ -3932,87 +3912,6 @@ class RowSchemaTest(FixtureTree):
         self.assert_only("registry")
         (finding,) = self.schema_findings()
         self.assertIn("declares public: False", finding.msg)
-
-    def add_tv_row(self, fields: str) -> None:
-        """A `native` row that SERVES a hostname, plus the row fields a case is about (ADR-0052).
-
-        Mirrors the legal-combination fixture above (helmrelease + route + the Authelia
-        bypass entry check 4b weighs), so the two findings the callers assert are the only
-        ones on the tree.
-        """
-        self.patch(
-            "clusters/home/app-registry.yaml",
-            self.SPINE_ROW,
-            "    - name: tv\n      path: apps/tv\n      edge: native\n" + fields + "      deps:\n"
-            "        - name: edge\n" + self.SPINE_ROW,
-        )
-        self.write(
-            "apps/tv/helmrelease.yaml",
-            """\
-            apiVersion: helm.toolkit.fluxcd.io/v2
-            kind: HelmRelease
-            metadata:
-              name: tv
-            spec:
-              chartRef:
-                kind: OCIRepository
-                name: app-template
-              releaseName: tv
-              values:
-                service:
-                  main:
-                    ports:
-                      http:
-                        port: 8080
-            """,
-        )
-        self.write(
-            "apps/tv/httproute.yaml",
-            """\
-            apiVersion: gateway.networking.k8s.io/v1
-            kind: HTTPRoute
-            metadata:
-              name: tv
-            spec:
-              hostnames: ["tv.example.com"]
-              rules:
-                - backendRefs:
-                    - name: tv
-                      port: 8080
-            """,
-        )
-        self.patch(
-            "apps/authelia/configmap.yaml",
-            "            - 'spine.example.com'\n",
-            "            - 'spine.example.com'\n            - 'tv.example.com'\n",
-        )
-
-    def test_a_preferred_target_that_is_not_a_bare_dns_name(self):
-        """ADR-0052's value IS the record's `content`, so a URL — or `true` — is refused.
-
-        `true` would leave the derivation with nothing to point at (unlike `public: true`, whose
-        reader can invent the only value there is), and a scheme or a path becomes a CNAME that
-        resolves nowhere or is rejected by the API mid-apply. The row interface refuses both
-        before Terraform ever sees them.
-        """
-        self.add_tv_row("      public: true\n      preferred: https://cloudflare.182682.xyz\n")
-        self.assert_only("registry")
-        (finding,) = self.schema_findings()
-        self.assertIn("declares preferred", finding.msg)
-        self.assertIn("bare, lower-case DNS name", finding.msg)
-
-    def test_preferred_without_public_is_a_finding(self):
-        """ADR-0052: an unpublished name has no record, so the target is never read.
-
-        `local.preferred_hosts` walks the PUBLIC rows, so a `preferred` on a private row is
-        #331's inert-field failure in a new place — the row states a resolution path no
-        derivation consults. Judged in `conjunction_problems`, BEFORE the `public` early
-        return, because this is exactly the row that early return would wave through.
-        """
-        self.add_tv_row("      preferred: cloudflare.182682.xyz\n")
-        self.assert_only("registry")
-        (finding,) = self.schema_findings()
-        self.assertIn("without `public: true`", finding.msg)
 
     def test_public_that_is_not_a_boolean(self):
         self.add_row_field(

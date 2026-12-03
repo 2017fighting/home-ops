@@ -12,15 +12,6 @@ three projections of ONE set, derived from the rows that say `public: true`
 (`local.public_hosts`) plus the one rowless origin (`local.extra_public_hosts`, `router-ssh`),
 with the route hostnames read from the HTTPRoutes those rows own.
 
-Since ADR-0052 that set has **two resolution shapes**, and one name uses the second: a row that
-says `preferred: <dns-name>` gets a **DNS-only** CNAME at that community edge list instead of a
-proxied one at the tunnel, so the client's resolver picks the Cloudflare edge — and a Cloudflare
-for SaaS custom hostname (`saas.tf`) is what keeps the name answering from this zone. It is still
-one set and one record per name (`dns_record.public` switches `content` and `proxied` for a
-preferred name — never a second record, which DNS and the API would both refuse), and the ingress,
-the WAF skip and the Access surface are untouched by it. Today: `ntfy` only, because
-`flux-webhook`'s caller is GitHub and `router-ssh` is break-glass — see the ADR for both.
-
 **What this root used to be, so a reader does not go looking**: 16 Cloudflare Access
 applications (one per `gated`/`sso` route hostname, federated to Authelia over OIDC), a
 `*.<zone>` wildcard record, and the Egress Gate's redirect rule. All of it retired with the
@@ -34,11 +25,7 @@ wildcard hostname, both projections present, no stray hostname literal, `enroll.
 | object | derived from | why |
 |---|---|---|
 | `tunnel_cloudflared.edge` + `_config` | `local.public_http_host_list` + `local.extra_public_hosts` | remotely managed ingress: one rule per public HTTP name, one SSH origin, a `404` catch-all |
-| `dns_record.public[*]` | `local.public_host_list`, plus `local.preferred_hosts`/`preferred_host_list` for the shape | one CNAME per public name: **proxied** at the tunnel, or **DNS-only** at the row's `preferred:` target (ADR-0052 — same record, `content` and `proxied` switched). **No wildcard**: a name absent from the set does not resolve |
-| `dns_record.saas_origin[0]` | `local.saas_fallback_origin` (present when any row is preferred) | the proxied record the SaaS fallback origin fetches from; **no ingress rule matches it**, so it answers the `404` catch-all |
-| `custom_hostname_fallback_origin.preferred[0]` | `saas.tf`, `local.saas_fallback_origin` | zone-level knob: where Cloudflare fetches a custom hostname from |
-| `custom_hostname.preferred[*]` | `local.preferred_hosts` (`saas.tf`) | the RULE layer that keeps a DNS-only name answering from this zone (TXT DCV) |
-| `dns_record.custom_hostname_verification[*]` | the custom hostname's `ownership_verification` | the ownership TXT Cloudflare asks for, created from the resource so activation needs no dashboard step |
+| `dns_record.public[*]` | `local.public_host_list` | one proxied CNAME per public name. **No wildcard**: a name absent from the set does not resolve |
 | `dns_record.wildcard[0]` | `manage_wildcard` (default **false**) | the RETIRED `*.<zone>` record, present only during the cutover window |
 | `ruleset.zone_custom` | `waf.tf` (adopted; `local.waf_skip_host_list` for the skip) | the zone's own WAF custom ruleset |
 | `ruleset.zone_redirect` | `redirect.tf` (adopted, one rule) | `example.com/*` → `www.example.com/*`; not ours in concept, owned here so a dashboard edit shows up in a plan |
@@ -47,6 +34,20 @@ wildcard hostname, both projections present, no stray hostname literal, `enroll.
 
 Three switches change live traffic: `enable_access` (enforce the one application),
 `manage_dns` (own the explicit records), `manage_wildcard` (the cutover window only).
+
+### Why there is no 優選 (preferred-IP) here — ADR-0052
+
+A community edge list (优选) would need a name whose record is **DNS-only** so the client's
+resolver, not Cloudflare, picks the edge, with a Cloudflare for SaaS custom hostname keeping the
+name served from this zone. That was built, applied and measured in 2026-12-03, and it does not
+work **on one domain**: a custom hostname that is a subdomain of the zone providing it is not
+served from a DNS-only record — the edge answers `403`, page title *"DNS points to prohibited
+IP"* (error 1000) — reproduced on a fresh name with `ssl.status: active`, so it is the same-zone
+precedence, not a stale object. Two more facts from the attempt, worth keeping: `ssl_com`'s
+certificate needs the `_acme-challenge` TXT values placed by hand (HTTP DCV does not complete for
+it), and `ownership_verification` is nulled by the API once a hostname activates (so it cannot
+back a Terraform-managed TXT record). Re-opening it needs a second domain outside this account —
+`docs/adr/0052-preferred-ip-is-refused.md` has the measurements and the reasoning.
 
 ### The one non-route public name
 
@@ -109,10 +110,7 @@ used) and 1 rate-limiting rule (unused). Do not plan a sixth.
 `native`/`machine` classes) was the right rule; with three names it is the narrower and more
 direct statement. `geodata.<zone>` stays on top of the list and is not a tunnel name: it is an
 **R2 custom domain** serving the `geosite.dat`/`geoip.dat` files that the router's `honk` and
-the phone's `mihomo` download. `saas-origin.<zone>` (ADR-0052) joins it whenever a row is
-`preferred:` — Cloudflare fetches the custom hostname FROM that name with its own `Host`, so a
-hostname-matched skip would otherwise challenge a machine's fetch and serve the challenge page in
-place of the app. Both are headless — a terminal Managed Challenge is an outage,
+the phone's `mihomo` download. Both are headless — a terminal Managed Challenge is an outage,
 not a gate — and the phone may be behind a US/JP exit while roaming, so no IP- or
 country-shaped exemption reaches it either. Its token is the URL. Leaving the challenge on is
 what `rules-dat`'s CI verify step caught the first time: objects perfectly uploaded, every
@@ -124,7 +122,7 @@ rather than quietly drop the exemption.
 
 ## Credentials
 
-The token needs five policies, and each one's absence fails differently:
+The token needs four policies, and each one's absence fails differently:
 
 - account-scoped **`Access: *`** and **`Cloudflare Tunnel: Edit`**;
 - zone-scoped **`DNS Write`** whose resource includes the zone
@@ -137,13 +135,7 @@ The token needs five policies, and each one's absence fails differently:
   `http_request_firewall_custom` entry point answer `200` while
   `.../phases/http_request_dynamic_redirect/entrypoint` answers `"request is not authorized"`
   — a message that reads like a bad token and is really a missing *phase* permission (the docs
-  tracked the same confusion: cloudflare-docs #22808);
-- zone-scoped **`SSL and Certificates: Edit`**, added by ADR-0052: `/zones/<zone>/custom_hostnames`
-  and its `fallback_origin` accept `SSL and Certificates Read`/`Write` and nothing else, and
-  Cloudflare's own permission catalog names the write scope exactly that. Without it the plan
-  fails as `FORBIDDEN` on the custom-hostname read (an authenticating token, a missing
-  permission — the shape that reads like a bad credential), and the four policies above do not
-  imply it.
+  tracked the same confusion: cloudflare-docs #22808).
 
 The token lives in `secrets.sops.yaml` **beside this root**, not in the shell:
 
@@ -161,95 +153,6 @@ Rotating it: refresh it in the dashboard (same policies, zone included), `sops e
 value in, and the next `tf-cloudflare-apply` picks it up. (ADR-0051 removed the second secret
 this root used to need: `TF_VAR_authelia_oidc_client_secret` was the plaintext half of
 Authelia's `cloudflare-access` client, and Access no longer federates to Authelia.)
-
-## 优选: the one name that resolves through a community edge (ADR-0052)
-
-A row with `preferred: <dns-name>` publishes its names through a community Cloudflare edge list
-instead of the anycast address Cloudflare assigns. Two objects make that work, and they are the
-whole change:
-
-- **the record stops being proxied** (`dns_record.preferred`) — a DNS-only answer is handed to
-the client's resolver, which is the point; and
-- **a SaaS custom hostname takes over the rule layer** (`saas.tf`) — Cloudflare's
-  *Certificate and hostname priority* is the reason both are needed: a grey record's zone
-  settings are not applied, and an EXACT custom hostname outranks the zone's own record, so the
-  request that lands on the preferred edge is still answered from this zone.
-
-The name itself does not move: `Host` stays the custom hostname, so the tunnel ingress rule and
-the `HTTPRoute` that already match it serve the traffic unchanged — no second name, no second
-route, and no `base-url` change on `ntfy`'s iOS clients (ADR-0042).
-
-### 优选 cutover, in this order
-
-Two applies again, and this time the first one carries no traffic change: the custom hostname
-must be `active` before the record stops being proxied, or the name is unanswered for as long as
-TXT validation takes. `-target` is the tool here — there is no flag to add, because unlike the
-wildcard cutover the end state is the default.
-
-```bash
-cd terraform/cloudflare
-# hand-run credentials, one `--extract` per key. NOT the `dotenv | sed 's/^/export /'` form used
-# for a bare plan above: `TF_VAR_access_allowed_idp_ids` is a JSON ARRAY, so `export X=["a","b"]`
-# is parsed by the shell as `X=[a,b]` and bash refuses the `export` — measured 2026-12-03, and
-# the failure is quiet enough to leave the list empty (the Access precondition then refuses the
-# plan, which is at least loud, but for the wrong reason).
-export CLOUDFLARE_API_TOKEN="$(sops -d --extract '["CLOUDFLARE_API_TOKEN"]' secrets.sops.yaml)"
-export TF_VAR_access_allowed_idp_ids="$(sops -d --extract '["TF_VAR_access_allowed_idp_ids"]' secrets.sops.yaml)"
-
-# 1. the rule layer + its origin, while every public record is still proxied
-PATH="$PWD/../../scripts/bin:$PATH" terraform apply -input=false \
-  -target=cloudflare_dns_record.saas_origin \
-  -target=cloudflare_custom_hostname_fallback_origin.preferred \
-  -target=cloudflare_custom_hostname.preferred \
-  -target=cloudflare_dns_record.custom_hostname_verification
-
-# 2. wait for state=active on every preferred hostname
-for h in $(PATH="$PWD/../../scripts/bin:$PATH" terraform output -json preferred_hosts | jq -r 'keys[]'); do
-  curl -s -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
-    "https://api.cloudflare.com/client/v4/zones/5f26a0199769b30d91ada57d28a3e89e/custom_hostnames?hostname=$h" \
-    | jq -r --arg h "$h" '.result[0] | "\($h) \(.status)"'
-done
-
-# 3. the record flip — the only step a client can notice, and an IN-PLACE update (ADR-0052 D2)
-PATH="$PWD/../../scripts/bin:$PATH" terraform plan -input=false -out=tfplan
-PATH="$PWD/../../scripts/bin:$PATH" terraform apply -input=false tfplan && rm -f tfplan
-```
-
-`mise run tf-cloudflare-apply` cannot run step 1 (it takes no `-target`), so the hand-run above is
-the sanctioned path — the same exception the ADR-0051 cutover already documents. Step 3 needs no
-hand-run for the gate's sake: nothing is destroyed, because the preferred name keeps ITS record
-and only changes two attributes.
-
-### Verifying it, and telling the failure modes apart
-
-```bash
-dig +short ntfy.example.com                        # the edge list's IPs, not the tunnel's 104.x/2606:4700…
-dig CNAME ntfy.example.com +short                  # the 优选 domain's chain, unhidden
-curl -sI https://ntfy.example.com/v1/health        # 200 — served by the custom hostname, through this zone
-```
-
-- `NXDOMAIN` / a name that does not resolve at all → the third party's DNS is the problem
-  (target gone, or no longer Cloudflare-fronted). Nothing here changed.
-- resolves, but Cloudflare answers **direct-IP access / a 1xxx page** instead of the app → the
-  custom hostname is not `active` (blocked, pending, deleted). The zone's own record no longer
-  serves it, because the record is DNS-only.
-- resolves and answers the tunnel's `404` → the request reached the connector with a `Host` no
-  ingress rule matches; that is what `saas-origin.<zone>` (proxied, no rule) does on purpose.
-
-One probe is not on this list and matters for expectations, not for correctness: if the client
-resolves `*.example.com` through the tailnet (the phone's roaming profile carries
-`domainSuffix('example.com','tailscale')`) or sits on the LAN (Cluster DNS answers the internal
-VIP, ADR-0005), it never reaches a Cloudflare edge at all — the preferred path is only used by a
-client resolving publicly with no tailnet in the way.
-
-### Rollback
-
-- **One name back on the proxy**: drop `preferred:` from its row and apply. The record returns to
-  a proxied CNAME at the tunnel IN PLACE, and the SaaS objects disappear with the empty set. That
-  apply destroys a `cloudflare_custom_hostname`, so the gate refuses it — hand-run it.
-- **The rule layer alone is NOT a rollback**: destroying `custom_hostname.preferred` while the
-  record stays DNS-only leaves a name that answers direct-IP access. Flip the record back in the
-  same apply — which is what dropping the field does.
 
 ## Cutover (ADR-0051), in this order
 
@@ -330,7 +233,6 @@ cutover again, not `manage_wildcard=true` (which would re-publish all 25 names).
 ```bash
 PATH="$PWD/scripts/bin:$PATH" terraform -chdir=terraform/cloudflare plan   # the only WAF record
 terraform -chdir=terraform/cloudflare output public_hosts                  # the allowlist as enforced
-terraform -chdir=terraform/cloudflare output preferred_hosts               # the 优选 names as enforced (ADR-0052)
 terraform -chdir=terraform/cloudflare output waf_skip_hosts                # the skip as enforced
 ```
 

@@ -225,32 +225,6 @@ def _labels_field(schema: "RowSchema", field: str, value: object) -> RowProblems
     return problems
 
 
-def _preferred_field(schema: "RowSchema", field: str, value: object) -> RowProblems:
-    """`preferred`: the BARE CNAME target, as a DNS name — not a URL, not `true` (ADR-0052).
-
-    The value IS the resolution target, so the shape is the check: it is copied verbatim into
-    `cloudflare_dns_record.preferred[*].content` (`terraform/cloudflare/tunnel.tf`), where a
-    scheme (`https://…`), a path, or a trailing dot is either rejected by the API or silently
-    becomes a different record. Lower case is required because Terraform compares the string
-    to its own state: an upper-case name would show a permanent diff for one record whose
-    meaning never changed.
-    """
-    if isinstance(value, str) and PREFERRED_TARGET_RE.match(value):
-        return []
-    return [
-        (
-            schema.label,
-            f"declares {field}: {value!r} — expected a bare, lower-case DNS name such as "
-            f"`cloudflare.182682.xyz` (ADR-0052). The value is copied straight into the "
-            f"record's `content` (`terraform/cloudflare/tunnel.tf`), so a scheme, a path, a "
-            f"port, an underscore, a trailing dot or upper case is refused here rather than "
-            f"becoming a CNAME that resolves nowhere — and `true` is refused because the field "
-            f"carries the target, not a switch (unlike `public: true`, its reader cannot "
-            f"invent one)",
-        )
-    ]
-
-
 def _public_field(schema: "RowSchema", field: str, value: object) -> RowProblems:
     """`public`: bare `true`, and only `true` — absent is how a row stays private (ADR-0051)."""
     if value is True:
@@ -273,8 +247,7 @@ def conjunction_problems(schema: "RowSchema", row: dict, served: Collection[str]
 
     A `RowField.kind` validator is called with `(schema, field, value)` and sees no other key,
     so a rule that spans two fields cannot live in one (it would have to guess at a row it
-    cannot see). This is where such a rule goes. There are three: two are ADR-0051's and one
-    is ADR-0052's.
+    cannot see). This is where such a rule goes. There are two, and both are ADR-0051's:
 
     * `public: true` keeps a name on the internet, and only the class whose Gate Class Table
       cell says `public?` may ask — a `gated`/`sso` name behind no Cloudflare Access
@@ -284,34 +257,15 @@ def conjunction_problems(schema: "RowSchema", row: dict, served: Collection[str]
       records from the route files whose directory is named after the row
       (`local.public_hosts`), so a row with no readable `apps/<name>/httproute.yaml` publishes
       NOTHING — the row would say "public" and the derivation would name no host.
-    * `preferred` needs `public: true` (ADR-0052), and that one is checked BEFORE the early
-      return below: it is the row that early return would otherwise wave through, whose
-      target `local.preferred_hosts` never reads.
 
     `served` is that row's route hostnames (`hostclass.HostClasses.hosts_of`), passed in rather
     than read here so this stays a judgement about a row. A roster that does not declare
     `public` at all is left alone: the unknown-key finding already names the field, and one
     key is one finding.
     """
-    # `preferred` (ADR-0052) is judged BEFORE the `public` early return below, because the
-    # row that matters here is exactly the one that early return would wave through: a
-    # resolution target on a name no record exists for. `local.preferred_hosts` walks the
-    # PUBLIC rows, so the target would never be read — a row stating something no derivation
-    # sees, which is #331's inert-field failure in a new place.
-    problems: RowProblems = []
-    if "preferred" in schema.fields and "preferred" in row and row.get("public") is not True:
-        problems.append(
-            (
-                schema.label,
-                "declares `preferred` without `public: true` — 优选 only changes HOW a "
-                "published name resolves (a DNS-only CNAME at the target instead of a proxied "
-                "CNAME at the tunnel, ADR-0052), and a row without `public: true` has no record "
-                "at all (ADR-0051) — so `local.preferred_hosts` skips it and the target is "
-                "never consulted. Add `public: true`, or drop `preferred`",
-            )
-        )
     if "public" not in schema.fields or row.get("public") is not True:
-        return problems
+        return []
+    problems: RowProblems = []
     if row.get("name") == "authelia":
         problems.append(
             (
@@ -397,7 +351,6 @@ ROW_VALIDATORS: tuple[Callable[["RowSchema", str, object], RowProblems], ...] = 
     _labels_field,
     _deps_field,
     _public_field,
-    _preferred_field,
 )
 
 
@@ -489,18 +442,6 @@ ROW_FIELDS: dict[str, RowField] = {
         "row to SERVE a hostname, or it would publish nothing",
         readers=("terraform/cloudflare/locals.tf",),
     ),
-    "preferred": RowField(
-        _preferred_field,
-        "the row's PREFERRED-IP RESOLUTION (ADR-0052) — a bare DNS name, the community Cloudflare "
-        "edge list this row's names CNAME to (`cloudflare.182682.xyz`), or absent. Terraform "
-        "then publishes the name's record DNS-ONLY pointing there (`local.preferred_hosts`) "
-        "instead of a proxied CNAME at the tunnel, and a Cloudflare for SaaS custom hostname "
-        "(`saas.tf`) keeps the name answering from this zone, since a DNS-only answer makes the "
-        "CLIENT's resolver choose the edge. Legal only on a public row (`conjunction_problems`): "
-        "an unpublished name has no record for the target to answer to. Renders NOTHING in "
-        "Kubernetes",
-        readers=("terraform/cloudflare/locals.tf",),
-    ),
     "deps": RowField(
         _deps_field,
         "the registration's topology: rendered verbatim as Flux `dependsOn`, so every entry "
@@ -554,13 +495,13 @@ SCHEMAS = (
         where=REGISTRY,
         template="spec.steps",
         label="registry",
-        fields=("name", "path", "edge", "public", "preferred", "deps", "extraNsLabels"),
+        fields=("name", "path", "edge", "public", "deps", "extraNsLabels"),
     ),
     RowSchema(
         where=PIVOT,
         template="spec.resources",
         label="pivot",
-        fields=("name", "path", "edge", "public", "preferred", "deps", "source", "timeout", "wait"),
+        fields=("name", "path", "edge", "public", "deps", "source", "timeout", "wait"),
     ),
 )
 
@@ -576,13 +517,6 @@ INPUT_INDEX_RE = re.compile(r'\bindex\s+\$?inputs\s+"([A-Za-z_]\w*)"')
 # pairs (`30s`, `5m`, `1h30m`). Checked because the template renders the value straight
 # into a field Flux parses, so `30` (or `30min`) fails at apply, not here.
 DURATION_RE = re.compile(r"^(?:[0-9]+(?:\.[0-9]+)?(?:ns|us|\u00b5s|ms|s|m|h))+$")
-
-# A bare DNS name, the shape a CNAME `content` takes: labels of lower-case letters, digits and
-# interior hyphens, at least two of them, no trailing dot. Deliberately narrower than RFC 1035
-# (no `_`-prefixed labels, no IDN in punycode-encoded form is fine, no upper case) — a
-# `preferred` value is copied into a record verbatim (ADR-0052), so the strict shape IS the
-# check that keeps a mistyped URL or a zone-relative shorthand from becoming a dead CNAME.
-PREFERRED_TARGET_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$")
 
 
 def _template_strings(node) -> Iterator[str]:
