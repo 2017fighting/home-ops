@@ -5,11 +5,9 @@ from __future__ import annotations
 from lintrepo import Finding
 from lintrepo import Snapshot
 
-import re
-
 import autheliamodel
 import gateclass
-import tfread
+import publicsurface
 import yamlshape
 from . import hostclass
 from ._common import (
@@ -19,9 +17,7 @@ from ._common import (
     _read_list,
     _read_mapping,
     _shape_finding,
-    pivot_rows,
     read_routes,
-    rows,
 )
 
 # ---------------------------------------------- the Gate Class, five checks
@@ -68,12 +64,12 @@ def route_class(snap: Snapshot) -> list[Finding]:
     only — cannot be judged without one. One absence, one finding, whichever registry wrote it.
     """
     out: list[Finding] = []
-    gate = _host_classes(snap)
+    gate = hostclass.HostClasses.of(snap)
+    unclassed_apps = {name for name, _ in gate.unclassed_routes(hostclass.Registry.APP)}
     for name in sorted(snap.apps):
         if not gate.hosts_of(name):
             continue
-        row = gate.row_of(name, origin=hostclass.Registry.APP)
-        if row is None or "edge" not in row:
+        if name in unclassed_apps or gate.row_of(name, origin=hostclass.Registry.APP) is None:
             out.append(
                 _find(
                     "route",
@@ -81,14 +77,11 @@ def route_class(snap: Snapshot) -> list[Finding]:
                     f"Gate Class ({' | '.join(gateclass.NAMES)})",
                 )
             )
-    for row in sorted(pivot_rows(snap), key=lambda r: str(r.get("name"))):
-        name = str(row.get("name"))
-        if row.get("edge") is not None or not gate.hosts_of(name):
-            continue
+    for name, hosts in gate.unclassed_routes(hostclass.Registry.PIVOT):
         out.append(
             _find(
                 "route",
-                f"Infra Pivot row {name} owns {' | '.join(sorted(gate.hosts_of(name)))} but "
+                f"Infra Pivot row {name} owns {' | '.join(sorted(hosts))} but "
                 f"declares no `edge:` Gate Class ({' | '.join(gateclass.NAMES)}) — without one "
                 f"check 4b cannot weigh the Authelia bypass table against it, and `public: true` "
                 f"(legal on native/machine only) cannot be judged",
@@ -235,7 +228,7 @@ def gate_bypass(snap: Snapshot) -> list[Finding]:
 
     # THE HOST CLASSES, once: `HostClasses` owns host -> owner -> origin -> row -> Gate Class,
     # so this check no longer reads `rows(snap)` or `pivot_rows(snap)` itself (#441).
-    gate = _host_classes(snap)
+    gate = hostclass.HostClasses.of(snap)
     # THE FILE'S OWN NAMES ARE THE SECOND HALF OF THE CANDIDATE SET, and they exist only
     # when the model could enumerate them: `bypass_domains` is None when a bypass rule
     # names a domain that is not a literal hostname (a wildcard exempts names nobody
@@ -742,7 +735,7 @@ def ext_auth_source(snap: Snapshot) -> list[Finding]:
     # model here instead of re-parsing `configuration.yml` keeps unparseable YAML as 4b's
     # `[edge]` finding (exit 1) rather than raising `CannotRun` (exit 2), and shares one
     # `domain` / `networks` reader.
-    servable_names = _host_classes(snap).hosts()
+    servable_names = hostclass.HostClasses.of(snap).hosts()
 
     for rule in model.rules:
         if autheliamodel.NOT_A_MAPPING in rule.predicates:
@@ -910,192 +903,13 @@ TF_CLOUDFLARE = "terraform/cloudflare"
 TF_CLOUDFLARE_LOCALS = f"{TF_CLOUDFLARE}/locals.tf"
 TF_CLOUDFLARE_TUNNEL = f"{TF_CLOUDFLARE}/tunnel.tf"
 TF_CLOUDFLARE_SAAS = f"{TF_CLOUDFLARE}/saas.tf"
-TF_CLOUDFLARE_VARIABLES = f"{TF_CLOUDFLARE}/variables.tf"
 TF_CLOUDFLARE_ENROLL = f"{TF_CLOUDFLARE}/enroll.tf"
-
-# A quoted string that IS a hostname: no scheme, no `:`/`/`, at least one dot. Enough to catch
-# `immich.example.com` and to leave `https://…`, `ssh://…`, `http_status:404` and
-# `edge.${var.zone_name}` alone.
-_HOSTNAME_LITERAL = re.compile(r'"([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)"')
-
-
-def _check_public_locals(locals_text: str, out: list[str]) -> None:
-    """Verify `terraform/cloudflare/locals.tf` derives the allowlist from `row.public` + `extra_public_hosts`."""
-    locals_code = tfread.hcl_without_comments(locals_text)
-    body = tfread.hcl_locals_body(locals_code)
-    if not body.ok or body.value is None:
-        out.append(
-            f"{TF_CLOUDFLARE_LOCALS}: `locals` block is {body.reason.value if body.reason else 'unreadable'} "
-            f"— cannot verify how `public_hosts` and `extra_public_hosts` are derived"
-        )
-        return
-    attrs = tfread.hcl_locals_attrs(body.value)
-    if not attrs.ok or attrs.value is None:
-        out.append(
-            f"{TF_CLOUDFLARE_LOCALS}: `locals` attributes could not be parsed ({attrs.detail}) "
-            f"— cannot verify how `public_hosts` and `extra_public_hosts` are derived"
-        )
-        return
-    exprs = attrs.value
-    if not any("row.public" in expr for expr in exprs.values()):
-        out.append(
-            f"{TF_CLOUDFLARE_LOCALS} no longer derives from `row.public` — the field the allowlist "
-            f"is projected from — so the derivation would have to be writing it somewhere else, and "
-            f"the two files stop being one statement"
-        )
-    if "extra_public_hosts" not in exprs or not any(
-        "local.extra_public_hosts" in expr for expr in exprs.values()
-    ):
-        out.append(
-            f"{TF_CLOUDFLARE_LOCALS} no longer derives from `local.extra_public_hosts` — the "
-            f"rowless non-HTTP origin (`router-ssh`) — so the derivation would have to be writing it "
-            f"somewhere else, and the two files stop being one statement"
-        )
-    # ADR-0053: the skip set is the THIRD consumer of the 優選 origin names, and the one whose
-    # absence is invisible from here — a challenged origin fetch answers 403 to a client in the
-    # wrong country and to nobody else.
-    if not any("local.preferred_origin_hosts" in expr for expr in exprs.values()):
-        out.append(
-            f"{TF_CLOUDFLARE_LOCALS} no longer puts `local.preferred_origin_hosts` in the WAF skip "
-            f"set — every request to a preferred name is FETCHED from `origin-<name>.<zone>` on "
-            f"behalf of the person who made it (ADR-0053), so the zone's geo challenge would be "
-            f"answered to their client, which cannot solve one"
-        )
-
-
-def _check_public_tunnel(tunnel_text: str, allowed_hosts: set[str], out: list[str]) -> None:
-    """Verify `terraform/cloudflare/tunnel.tf` derives ingress/DNS without wildcards or stray literals."""
-    tunnel_code = tfread.hcl_without_comments(tunnel_text)
-    cfg = tfread.hcl_resource_body(tunnel_code, "cloudflare_zero_trust_tunnel_cloudflared_config", "edge")
-    if not cfg.ok or cfg.value is None:
-        out.append(
-            f"{TF_CLOUDFLARE_TUNNEL}: resource `cloudflare_zero_trust_tunnel_cloudflared_config.edge` "
-            f"is {cfg.reason.value if cfg.reason else 'unreadable'} — cannot verify tunnel ingress"
-        )
-    else:
-        if re.search(r'hostname\s*=\s*"\*\.', cfg.value):
-            out.append(
-                f"{TF_CLOUDFLARE_TUNNEL} publishes a WILDCARD hostname — that is the decision "
-                f"ADR-0051 reversed: a wildcard makes every name in the zone resolve, whether a "
-                f"row asked for it or not, so the allowlist stops being one"
-            )
-        if "local.public_http_host_list" not in cfg.value:
-            out.append(
-                f"{TF_CLOUDFLARE_TUNNEL} no longer derives the HTTP half of the ingress from "
-                f"`local.public_http_host_list` — a list restated here is the retired per-name "
-                f"allowlist coming back (ADR-0020's objection was that nothing could assert 30 "
-                f"hand-kept lines; the answer is the derivation, not a shorter copy)"
-            )
-
-    dns = tfread.hcl_resource_body(tunnel_code, "cloudflare_dns_record", "public")
-    if not dns.ok or dns.value is None:
-        out.append(
-            f"{TF_CLOUDFLARE_TUNNEL}: resource `cloudflare_dns_record.public` is "
-            f"{dns.reason.value if dns.reason else 'unreadable'} — cannot verify DNS allowlist"
-        )
-    elif "local.public_host_list" not in dns.value:
-        out.append(
-            f"{TF_CLOUDFLARE_TUNNEL} no longer derives the DNS records from `local.public_host_list` "
-            f"— a list restated here is the retired per-name allowlist coming back (ADR-0020's "
-            f"objection was that nothing could assert 30 hand-kept lines; the answer is the "
-            f"derivation, not a shorter copy)"
-        )
-
-    named = {
-        host
-        for host in _HOSTNAME_LITERAL.findall(tunnel_code)
-        if not host.endswith((".cluster.local", ".cloudflareaccess.com"))
-    }
-    stray = sorted(named - allowed_hosts)
-    if stray:
-        out.append(
-            f"{TF_CLOUDFLARE_TUNNEL} names {', '.join(stray)} literally — every published "
-            f"name comes from `local.public_http_host_list` / `local.public_host_list` "
-            f"(rows with `public: true`, plus `router-ssh`). A literal here publishes, or "
-            f"un-publishes, a name no row asked for, and nothing else in the repo can see it"
-        )
-
-
-def _check_public_saas(saas_text: str, out: list[str]) -> None:
-    """Verify `terraform/cloudflare/saas.tf` keeps the 優選 origin a REFERENCE, not a copy (ADR-0053).
-
-    `local.preferred_origin_hosts` is the one value three files must agree on: `tunnel.tf` gives
-    each origin its ingress rule (and rewrites `Host` back), `saas.tf` names it as the custom
-    hostname's `custom_origin_server`, and `locals.tf` puts it in the WAF skip set. Two of those
-    are comprehensions and none can be executed offline, so the shape that would drift — a literal
-    origin name in the hostname, or a hand-written fallback name — is what this pins.
-    """
-    code = tfread.hcl_without_comments(saas_text)
-    host = tfread.hcl_resource_body(code, "cloudflare_custom_hostname", "preferred")
-    if not host.ok or host.value is None:
-        out.append(
-            f"{TF_CLOUDFLARE_SAAS}: resource `cloudflare_custom_hostname.preferred` is "
-            f"{host.reason.value if host.reason else 'unreadable'} — it is what attributes a DNS-only "
-            f"published name to the zone (ADR-0053); without it every preferred name answers `1000`"
-        )
-        return
-    # `hcl_attrs` UNRECOGNISES a body holding a nested object (`ssl = { … }`), which this
-    # resource has on purpose, so the one attribute that matters is read by its own line: a
-    # shape drift in anything else is not this check's subject.
-    origin_match = re.search(r"(?m)^\s*custom_origin_server\s*=\s*(.+?)\s*$", host.value)
-    if origin_match is None:
-        out.append(
-            f"{TF_CLOUDFLARE_SAAS} no longer sets `custom_origin_server` — the fetch then goes to "
-            f"the fallback origin, which is a required field pointing at TEST-NET-1 here, and "
-            f"ADR-0052 measured the real alternative at `530 / 1016`"
-        )
-    elif "local.preferred_origin_hosts" not in origin_match.group(1):
-        out.append(
-            f"{TF_CLOUDFLARE_SAAS} pins `custom_origin_server = {origin_match.group(1)}`, which is "
-            f"not a reference to `local.preferred_origin_hosts` — that map is the same key the "
-            f"tunnel's ingress rule and the WAF skip read, so a literal is a second copy of the "
-            f"derivation and a mismatch is an outage nothing offline would see"
-        )
-    if not any("local.preferred_fallback" in line for line in code.splitlines()):
-        out.append(
-            f"{TF_CLOUDFLARE_SAAS} no longer reads `local.preferred_fallback` — the fallback origin's "
-            f"name is derived in `locals.tf` so that a second copy cannot drift from the record it "
-            f"sits on"
-        )
-    # Same rule as `tunnel.tf`: a hostname typed here publishes, or fetches, a name no row asked
-    # for. A token with no letter in it is not a hostname — `192.0.2.1` is the deliberate
-    # TEST-NET-1 content and `1.0` is a TLS floor, and the regex cannot tell the three shapes apart.
-    named = {
-        host
-        for host in _HOSTNAME_LITERAL.findall(code)
-        if re.search(r"[A-Za-z]", host)
-    }
-    if named:
-        out.append(
-            f"{TF_CLOUDFLARE_SAAS} names {', '.join(sorted(named))} literally — the custom hostname "
-            f"set comes from `local.preferred_hosts` and the fallback origin from "
-            f"`local.preferred_fallback`; a literal is a name with no row behind it"
-        )
-
-
-def _diagnose_public_surface(
-    tunnel_text: str,
-    locals_text: str,
-    saas_text: str,
-    *,
-    allowed_hosts: set[str],
-) -> list[str]:
-    """Pure HCL checks for ADR-0051's public allowlist across `tunnel.tf` and `locals.tf` (plus
-    ADR-0053's `saas.tf`, which is the serving half of a preferred name)."""
-    out: list[str] = []
-    _check_public_tunnel(tunnel_text, allowed_hosts, out)
-    _check_public_locals(locals_text, out)
-    _check_public_saas(saas_text, out)
-    return out
 
 
 # Cloudflare Access applications and the zone WAF's skip rule were compared against the rows
-# by `cfmodel.diagnose` (`cloudflare_sets`, check 18) until ADR-0051. That model existed to
-# distrust a DERIVATION: one `edge:` field with three statements about two Cloudflare products,
-# each a comprehension in `locals.tf` whose shape nothing can execute offline. The derivation
-# is gone — the public surface is one ROW FIELD with three projections of ONE set — so the
-# subject retired with it, and `cfmodel.py` plus its suite went in the same change. What
-# remains is small enough to assert directly via `tfread`, which is what this check does.
+# by `cfmodel.diagnose` (`cloudflare_sets`, check 18) until ADR-0051. What remains is small
+# enough to evaluate in `scripts/publicsurface.py` via `tfread`, with this check acting as
+# the `Snapshot` + `HostClasses` adapter.
 def public_surface(snap: Snapshot) -> list[Finding]:
     """The public allowlist (ADR-0051): one field, one set, three projections, no wildcard.
 
@@ -1103,16 +917,7 @@ def public_surface(snap: Snapshot) -> list[Finding]:
     every name in the zone resolved whether it was published or not. Now a name resolves only
     if a row asked for it, and the files that decide are `terraform/cloudflare/tunnel.tf`
     together with the `locals.tf` set it projects. Nobody can execute that HCL offline, so
-    this check pins the facts whose decay would be silent:
-
-      1. the ingress names no wildcard (the decision itself);
-      2. both surfaces are DERIVED from the set (`local.public_http_host_list` for the ingress,
-         `local.public_host_list` for the DNS records) inside their resource blocks;
-      3. the `locals` block builds the set from `row.public` and `local.extra_public_hosts`;
-      4. no hostname LITERAL survives in `tunnel.tf` outside that set — the one shape that
-         would publish a name nobody registered;
-      5. the 優選 name's serving half (ADR-0053) reads the SAME `local.preferred_origin_hosts`
-         map as the ingress rule and the WAF skip, so the three cannot drift apart.
+    this check pins the facts whose decay would be silent via `publicsurface.diagnose`.
 
     And the tombstone: `enroll.tf` must not exist. It was the Egress Gate's redirect rule
     (ADR-0047), the only thing in the root that answered a client with a link, and a file
@@ -1145,20 +950,19 @@ def public_surface(snap: Snapshot) -> list[Finding]:
             )
         )
 
-    gate = _host_classes(snap)
-    public_owners = {
-        str(row.get("name"))
-        for row in (*rows(snap).values(), *pivot_rows(snap))
-        if row.get("public") is True
-    }
-    asked = {host for owner in public_owners for host in gate.hosts_of(owner)}
+    gate = hostclass.HostClasses.of(snap)
     zone = _zone_of(gate)
-    allowed = asked | ({f"router-ssh.{zone}"} if zone else set())
-    messages = _diagnose_public_surface(
+    allowed = set(gate.public_hosts()) | ({f"router-ssh.{zone}"} if zone else set())
+    messages = publicsurface.diagnose(
         snap.read_text(snap.abs(TF_CLOUDFLARE_TUNNEL)),
         snap.read_text(snap.abs(TF_CLOUDFLARE_LOCALS)),
         snap.read_text(snap.abs(TF_CLOUDFLARE_SAAS)),
         allowed_hosts=allowed,
+        paths=publicsurface.PublicSurfacePaths(
+            locals=TF_CLOUDFLARE_LOCALS,
+            tunnel=TF_CLOUDFLARE_TUNNEL,
+            saas=TF_CLOUDFLARE_SAAS,
+        ),
     )
     out.extend(_find("edge", msg) for msg in messages)
     return out
@@ -1170,10 +974,5 @@ def _zone_of(gate: hostclass.HostClasses) -> str:
         if "." in host:
             return host.split(".", 1)[1]
     return ""
-
-
-def _host_classes(snap: Snapshot) -> hostclass.HostClasses:
-    """The Snapshot adapter for the **Host Class** module, in one place (#441)."""
-    return hostclass.HostClasses.of(snap)
 
 

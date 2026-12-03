@@ -339,6 +339,19 @@ class HostClassTest(unittest.TestCase):
         self.assertEqual(gate.owner_of("grafana.example.com"), "monitoring")
         self.assertIsNone(gate.owner_of("nowhere.example.com"))
 
+    def test_public_hosts_reads_only_published_route_owners(self):
+        pivot = {
+            **self.PIVOT,
+            "flux-webhook": {"name": "flux-webhook", "edge": "machine", "public": True},
+            "unrouted": {"name": "unrouted", "edge": "native", "public": True},
+        }
+        routes = {**self.ROUTES, "flux-webhook": ["flux.example.com"]}
+        gate = self.gate(pivot=pivot, routes=routes)
+        self.assertEqual(
+            gate.public_hosts(),
+            frozenset({"native.example.com", "native-alt.example.com", "flux.example.com"}),
+        )
+
 
 class AutheliaModelCase(unittest.TestCase):
     """One config text (usually `GREEN` with one edit) and the model it reads to."""

@@ -87,6 +87,7 @@ description = "Every check the validation pass runs, in the order it must run th
 depends = [
   "validate:test-tfread",
   "validate:test-egressmodel",
+  "validate:test-publicsurface",
   "validate:test-gateclass",
   "validate:test-lint",
   "validate:lint",
@@ -116,6 +117,13 @@ run = "uv run --quiet --script scripts/tests/test_tfread.py"
 # table<->policy comparison without FixtureTree or hardcoded /24 prefixes.
 description = "Contract tests for the Egress model (offline)"
 run = "uv run --quiet --script scripts/tests/test_egressmodel.py"
+
+[tasks."validate:test-publicsurface"]
+# The Public Surface Model's contract (scripts/publicsurface.py): pure HCL in,
+# diagnostics out — ADR-0051/0053 tunnel, locals, and custom-hostname invariants without
+# FixtureTree or hardcoded repo paths.
+description = "Contract tests for the Public Surface model (offline)"
+run = "uv run --quiet --script scripts/tests/test_publicsurface.py"
 
 [tasks."validate:test-gateclass"]
 # The Gate Class Table's contract (scripts/gateclass.py, #412) plus its Authelia half

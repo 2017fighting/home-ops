@@ -16,7 +16,7 @@ policy table rather than restate it — so a shared `diff` here would make one r
 two findings and would couple the table's first-match-wins ladder to the rows. The row→class
 step is not the evidence being weighed; it is what both sides are weighed against.
 
-THE INTERFACE, six methods over indexes built once at construction:
+THE INTERFACE, seven methods over indexes built once at construction:
 
     class_of(host)              the Host Class (owner, origin, row, Gate Class row), or None
                                 when no route serves the name; a row that declares no `edge:`
@@ -26,6 +26,7 @@ THE INTERFACE, six methods over indexes built once at construction:
     owner_of(host)              the row that owns the route, or None
     hosts()                     every hostname a route serves, both Flux roots
     hosts_of(owner)             one row's hostnames
+    public_hosts()              every routed hostname whose owning row declares `public: true`
     row_of(owner, *, origin=…)  one registered row (optionally scoped to APP or PIVOT), or None
     unclassed_routes(origin)    sorted `(owner, hosts)` for route-bearing rows in `origin`
                                 declaring no `edge:`
@@ -146,6 +147,15 @@ class HostClasses:
     def hosts_of(self, owner: str) -> frozenset[str]:
         """The hostnames one row's route(s) serve — empty for a row with no route."""
         return self._routes.get(owner, frozenset())
+
+    def public_hosts(self) -> frozenset[str]:
+        """Every routed hostname whose registered owning row declares `public: true`."""
+        return frozenset(
+            host
+            for owner, row in self._registered.items()
+            if row.get("public") is True
+            for host in self._routes.get(owner, ())
+        )
 
     def owner_of(self, host: str) -> str | None:
         """The row that owns `host`'s route, or None when no route serves it."""
