@@ -130,7 +130,7 @@ resource "cloudflare_dns_record" "preferred_origin" {
   content = "${cloudflare_zero_trust_tunnel_cloudflared.edge.id}.cfargotunnel.com"
   proxied = true
   ttl     = 1
-  comment = "優選 origin for ${each.key} (ADR-0052) — fetched by the Worker in saas.tf"
+  comment = "優選 origin for ${each.key} (ADR-0052) — fetched by worker.js"
 }
 
 
