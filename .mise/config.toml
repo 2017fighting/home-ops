@@ -199,8 +199,8 @@ run = "uv run --quiet --script scripts/tests/test_shim.py"
 # The Terraform apply gate and encrypted R2 snapshot contract (scripts/tfgate.py):
 # `tfread`-backed `backend.tf` parsing, single-pass JSON SOPS decryption with non-empty
 # checks, fail-closed plan JSON destroy guarding, R2 S3 snapshot retries/HEAD recovery,
-# and gated apply via the real `scripts/bin/terraform` shim — offline against stubs and a
-# local HTTP S3 double.
+# and gated apply injecting single-pass R2 credentials directly into `terraform` — offline
+# against shared stubs and a local HTTP S3 double.
 description = "Contract tests for the Terraform apply gate and R2 snapshot (offline)"
 run = "uv run --quiet --script scripts/tests/test_tfgate.py"
 

@@ -13,9 +13,9 @@ Exercises the deep Terraform gate & R2 archive module across its real seams:
   * `run_snapshot` / `tf-snapshot.sh`: `curl --aws-sigv4` against an in-process S3 HTTP double
     (GET retry, 404 fail-fast, binary `sops -e`, lost PUT response HEAD recovery, 403 refusal,
     and post-upload `Content-Length` verification);
-  * `run_apply` / `tf-apply.sh`: git cleanliness/ff-only remote, R2 preflight, `mise` version
-    pin, mirror retry, plan/guard/prompt/apply through the real `scripts/bin/terraform` shim,
-    and non-fatal snapshot post-check.
+  * `run_apply` / `tf-apply.sh`: git cleanliness/ff-only remote, single-pass R2 preflight,
+    `mise` version pin, mirror retry, plan/guard/prompt/apply resolving the real `terraform`
+    binary directly (no redundant shim decryption), and non-fatal snapshot post-check.
 
 Usage: uv run --quiet --script scripts/tests/test_tfgate.py   (stage `validate:test-tfgate`)
 """
@@ -43,6 +43,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 SCRIPTS = HERE.parent
 SHIM = SCRIPTS / "bin" / "terraform"
 SOPS_STUB = HERE / "sops-stub.py"
+TERRAFORM_STUB = HERE / "terraform-stub.py"
 APPLY_SH = SCRIPTS / "tf-apply.sh"
 SNAPSHOT_SH = SCRIPTS / "tf-snapshot.sh"
 
@@ -50,62 +51,6 @@ sys.path.insert(0, str(SCRIPTS))
 import tfgate  # noqa: E402
 
 SYSTEM_TOOLS = ("bash", "cmp", "curl", "dirname", "git", "python3")
-
-FAKE_TERRAFORM_PY = """#!/usr/bin/env python3
-import json
-import os
-import pathlib
-import sys
-
-log_path = os.environ.get("TEST_TF_LOG")
-if log_path:
-    entry = {
-        "argv": sys.argv[1:],
-        "cwd": os.getcwd(),
-        "env": {
-            k: os.environ.get(k)
-            for k in (
-                "AWS_ACCESS_KEY_ID",
-                "AWS_SECRET_ACCESS_KEY",
-                "TF_VAR_ghcr_username",
-                "TF_VAR_ghcr_token",
-                "TF_VAR_dockerhub_username",
-                "TF_VAR_dockerhub_token",
-                "CLOUDFLARE_API_TOKEN",
-                "TF_VAR_access_allowed_idp_ids",
-                "TF_CLI_CONFIG_FILE",
-            )
-            if k in os.environ
-        },
-    }
-    with open(log_path, "a", encoding="utf-8") as fh:
-        fh.write(json.dumps(entry) + "\\n")
-
-args = sys.argv[1:]
-cmd = args[0] if args else ""
-if cmd == "version":
-    ver = os.environ.get("TEST_TF_VERSION", "1.17.2")
-    print(f"Terraform v{ver}")
-    raise SystemExit(0)
-if cmd == "init":
-    rc = int(os.environ.get("TEST_TF_INIT_RC", "0"))
-    raise SystemExit(rc)
-if cmd == "providers":
-    raise SystemExit(0)
-if cmd == "plan":
-    for i, arg in enumerate(args):
-        if arg.startswith("-out="):
-            pathlib.Path(arg.partition("=")[2]).write_text("fake-plan", encoding="utf-8")
-    raise SystemExit(int(os.environ.get("TEST_TF_PLAN_RC", "0")))
-if cmd == "show":
-    if os.environ.get("TEST_TF_SHOW_FAIL") == "1":
-        raise SystemExit(1)
-    print(os.environ.get("TEST_TF_PLAN_JSON", '{"resource_changes": []}'))
-    raise SystemExit(0)
-if cmd == "apply":
-    raise SystemExit(int(os.environ.get("TEST_TF_APPLY_RC", "0")))
-raise SystemExit(0)
-"""
 
 FAKE_MISE_PY = """#!/usr/bin/env python3
 import os
@@ -361,7 +306,7 @@ class _RepoFixtureMixin:
         sops_dest.chmod(0o755)
 
         tf_dest = stubs / "terraform"
-        tf_dest.write_text(FAKE_TERRAFORM_PY, encoding="utf-8")
+        shutil.copyfile(TERRAFORM_STUB, tf_dest)
         tf_dest.chmod(0o755)
 
         mise_dest = stubs / "mise"
@@ -539,6 +484,11 @@ class ApplyGateContractTest(_RepoFixtureMixin, unittest.TestCase):
             return []
         return [json.loads(line) for line in self.tf_log.read_text(encoding="utf-8").splitlines() if line]
 
+    def _sops_calls(self) -> list[dict]:
+        if not self.sops_log.exists():
+            return []
+        return [json.loads(line) for line in self.sops_log.read_text(encoding="utf-8").splitlines() if line]
+
     def test_dirty_worktree_refuses_before_terraform(self) -> None:
         (self.repo / "dirty.txt").write_text("x", encoding="utf-8")
         subprocess.run(["git", "-C", str(self.repo), "add", "dirty.txt"], check=True, env=self.env)
@@ -561,12 +511,22 @@ class ApplyGateContractTest(_RepoFixtureMixin, unittest.TestCase):
         self.assertIn("mise pins 1.17.2", str(err.exception))
 
     def test_plan_no_changes_exits_0_without_apply(self) -> None:
+        # Even if `scripts/bin` sits on caller PATH, `tfgate` resolves the real binary and
+        # decrypts R2 credentials only once rather than re-entering the shim on every call.
+        env = {**self.env, "PATH": f"{self.repo / 'scripts' / 'bin'}:{self.env['PATH']}"}
         out = io.StringIO()
         with redirect_stdout(out):
-            rc = tfgate.run_apply(self.repo, "terraform", environ=self.env, sleep_fn=lambda _: None)
+            rc = tfgate.run_apply(self.repo, "terraform", environ=env, sleep_fn=lambda _: None)
         self.assertEqual(rc, 0)
         self.assertIn("tf-apply: no changes.", out.getvalue())
         self.assertFalse(any(c["argv"][0] == "apply" for c in self._tf_calls()))
+        r2_calls = [c for c in self._sops_calls() if c["file"].endswith("r2-credentials.sops.yaml")]
+        self.assertEqual(len(r2_calls), 1, r2_calls)
+        version_call = next(c for c in self._tf_calls() if c["argv"][0] == "version")
+        self.assertNotIn("AWS_ACCESS_KEY_ID", version_call["env"])
+        init_call = next(c for c in self._tf_calls() if c["argv"][0] == "init")
+        self.assertEqual(init_call["env"]["AWS_ACCESS_KEY_ID"], "ak-test")
+        self.assertEqual(init_call["env"]["AWS_SECRET_ACCESS_KEY"], "sk-test")
 
     def test_destroy_guard_blocks_non_exempt_and_allows_exempt_then_aborts_on_n(self) -> None:
         plan_json = json.dumps(
