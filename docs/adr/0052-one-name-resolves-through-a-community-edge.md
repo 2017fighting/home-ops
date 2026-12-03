@@ -75,13 +75,15 @@ without the rewrite a second HTTPRoute would be needed on the derived name. With
 HTTPRoute serves the traffic unchanged — no second route, no rename, and therefore no `base-url`
 change on ntfy's iOS clients (ADR-0042: the poll topic is `sha256(base-url + "/" + topic)`).
 
-**D4 — The Worker is deployed out of band, and that is stated rather than papered over.**
-`cloudflare_workers_script` would need the root's token to carry `Account → Workers Scripts: Edit`
-and `Zone → Workers Routes: Edit`, which it does not (measured: `No access to the specified
-resource`), and a plan that cannot read the script would fail for the whole root. So `worker.js` is
-versioned beside the root, deployed by one command in the README with the account's user token, and
-everything else — records, ingress, the `preferred` contract — stays declared. Adding those two
-scopes is the prerequisite for bringing it in, not a design change.
+**D4 — The Worker is DECLARED, like everything else it depends on.**
+`worker.tf` owns `cloudflare_workers_script.preferred` (`content = file("worker.js")`) and one
+`cloudflare_workers_route` per preferred name, with `script = cloudflare_workers_script…
+preferred[0].id`. This started out of band — the root's token had no Workers scope, and a plan that
+could not read the script would have failed for the whole root — and came in the moment
+`Account → Workers Scripts: Edit` and `Zone → Workers Routes: Edit` were added to that token
+(`terraform import` for both ids, then an in-place update that re-uploaded the same bytes). One
+script serves every preferred name: it derives `origin-<first-label>.<zone>` from the request, the
+same key the ingress rules use.
 
 ## Consequences
 
@@ -101,8 +103,8 @@ scopes is the prerequisite for bringing it in, not a design change.
   change`), which is the check that this is declared and not a leftover.
 - **The rollback is the field**: drop `preferred: true` from the row and apply — the record returns
   in place to a proxied CNAME at the tunnel, and the `cdn`/`origin-*` names disappear with it
-  (`count`/`for_each` over empty sets). The Worker route and script are the only manual side, and
-  they become inert.
+  (`count`/`for_each` over empty sets), and so do the Worker route and the script itself — every
+  half of this shape is declared.
 
 ## Considered options
 

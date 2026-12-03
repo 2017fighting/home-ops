@@ -61,29 +61,15 @@ Two measured facts decide that shape, and both are counter-intuitive:
   fetch a Tunnel-backed fallback origin at all (`530 / 1016`). ADR-0052 has the four shapes and
   their measurements.
 
-**The Worker is deployed out of band** — the root's token has no Workers scope, and a plan that
-could not read the script would fail for the whole root. `worker.js` beside this file is the source
-of truth; deploy it with the account's user token (`cfut_…`, the one `wrangler` uses):
-
-```bash
-ACCOUNT=5f53ad3c8be24cd8ab64dc0fea85c9bc
-# PUT the script (classic syntax; the API rejects a module body as application/javascript)
-curl -X PUT -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
-  -H 'content-type: application/javascript' --data-binary @worker.js \
-  "https://api.cloudflare.com/client/v4/accounts/$ACCOUNT/workers/scripts/ntfy-preferred"
-# the route is per preferred name, and it is what makes the grey record work at all
-curl -X POST -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" -H 'content-type: application/json' \
-  "https://api.cloudflare.com/client/v4/zones/<zone_id>/workers/routes" \
-  -d '{"pattern":"ntfy.example.com/*","script":"ntfy-preferred"}'
-```
-
-Adding the two scopes (`Account → Workers Scripts: Edit`, `Zone → Workers Routes: Edit`) to the
-root's token would let `cloudflare_workers_script` take this over; until then the deploy is a
-documented manual step and everything around it is declared.
+**The Worker is declared** (`worker.tf`): one script (`worker.js` beside this root, uploaded as
+its `content`) and one zone route per preferred name. It was out of band for an afternoon — the
+root's token had no Workers scope, and a plan that could not read the script would have failed for
+the whole root — and came in once `Account → Workers Scripts: Edit` and `Zone → Workers Routes:
+Edit` were added. One script serves every preferred name.
 
 **A second preferred name** needs nothing but its own row: the cdn hop is shared, the origin name
 (`origin-<first-label>.<zone>`), its ingress rule and its record all derive from the field — plus
-one Worker route for it, which is the manual half above.
+one Worker route for it (declared, `worker.tf`).
 
 **Before trusting a list**, probe it — a name that resolves into a range which does not serve this
 hostname answers `1000` instead of the app:

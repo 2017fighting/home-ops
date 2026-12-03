@@ -1,8 +1,8 @@
 // The 優選 Worker (ADR-0052): what makes a DNS-only published name work at all.
 //
-// DEPLOYED OUT OF BAND. The edge root's token has no Workers scope, so this file is the source of
-// truth and the deploy is one command (`terraform/cloudflare/README.md`, "優選"). Nothing in
-// `scripts/checks` can see it; the route it backs is the only thing that references it.
+// DECLARED IN `worker.tf`: `cloudflare_workers_script.preferred` uploads this file as its
+// `content`, and one `cloudflare_workers_route` per preferred name points at it. One script serves
+// every preferred name — the derivation below is per request.
 //
 // WHAT IT IS FOR. A published name whose record is DNS-only (so the client's resolver, not
 // Cloudflare, picks the edge) is refused by the edge — `403`, "DNS points to prohibited IP", error
