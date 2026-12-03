@@ -510,6 +510,31 @@
       semanticCommitType: "ci",
       semanticCommitScope: "github-action",
       commitMessageTopic: "action {{depName}}"
+    },
+    {
+      // magpie 的每日 digest 自动合并（#455 之后每天一条，此前每条都靠人手合）。
+      //
+      // 为什么它值得一个例外：`daily@sha256:…` 钉的是上游 Daily 频道的**当前**镜像
+      // （apps/magpie/helmrelease.yaml 头部那段），上游每天重发一版，于是每个工作
+      // 日都有一条只改这一个 40 位摘要的 PR —— 人工合并的那一步除了确认 validate
+      // 跑绿没有别的信息量，而 validate 本来就是 Renovate 合并的前提（下面
+      // platformAutomerge 那段：ignoreTests 默认 false，check 不绿它不合）。
+      //
+      // 升级本身的形状是安全的：ADR-0046 把 magpie 的升级做成同一 RWX claim 上的
+      // 滚动交接（maxSurge 1 / maxUnavailable 0、MAGPIE_DRAIN 300s），状态在
+      // /config 上、不随镜像版本走，所以一次 digest 重指不会掉状态也不掉在途请求。
+      //
+      // 只放 digest：这个 pin 的更新类型现在只有 digest（tag 段是 `daily`，不是版本
+      // 号）。将来若有人把它改成 `vX.Y.Z@sha256:…` 这种带版本号的形式，version 级别的
+      // 更新会回落到普通 PR —— 那属于要读 changelog 的变更，不该被这条规则顺手合掉。
+      //
+      // 不写 semantic* 任何一项：让它沿用 datasource=docker 那条（container 作用域 +
+      // "image <dep>" 标题），标题与现在人手合的这几条 PR 完全一致，历史可比。
+      description: "magpie Daily 频道的每日 digest 自动合并（#455）",
+      matchPackageNames: ["ghcr.io/yetone/magpie"],
+      matchUpdateTypes: ["digest"],
+      automerge: true,
+      automergeType: "pr"
     }
   ]
 }
