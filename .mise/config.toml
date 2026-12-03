@@ -97,6 +97,7 @@ depends = [
   "validate:test-render-root",
   "validate:test-stage-list",
   "validate:test-announce",
+  "validate:test-verify-images",
   "validate:lancache-zones",
 ]
 
@@ -244,6 +245,14 @@ run = "uv run --quiet --script scripts/tests/test_stage_list.py"
 description = "Contract tests for the qBittorrent announce sidecar (offline)"
 run = "uv run --quiet --script scripts/tests/test_announce.py"
 
+[tasks."validate:test-verify-images"]
+# Pre-upgrade image verification contract (scripts/verify-images.py): offline tests over
+# pure version planning, terraform schematic derivation, k8s minor chaining, serial pull
+# retries/timeouts/heartbeats, and CLI exit codes (0/1/2) + stdout/stderr split against
+# stubbed kubectl/talosctl and a local HTTP double.
+description = "Contract tests for pre-upgrade image verification (offline)"
+run = "uv run --quiet --script scripts/tests/test_verify_images.py"
+
 [tasks."validate:lancache-zones"]
 # The lancache zone list is a regenerated artifact (ADR-0005) and is scoped to the services
 # this cache actually serves (Steam — see ENABLED_SERVICES in the script), so it can
@@ -357,9 +366,10 @@ run = "uv run --script scripts/spegel-verify.py"
 # Not part of validate.sh: it needs the live cluster and really pulls (minutes
 # over the WAN), and that pass is offline by design (spec #183) — the same
 # reason the audits stay out of it. Running it against the current versions is
-# the idempotency check.
+# the idempotency check. Its offline contract suite (`validate:test-verify-images`)
+# runs in validate.sh.
 description = "Verify every node can pull the target image set for a Talos/k8s upgrade (read-only, #166/#223)"
-run = "bash scripts/verify-images.sh"
+run = "uv run --script scripts/verify-images.py"
 
 [tasks.tf-apply]
 # The gate itself — and every reason for its steps — is scripts/tfgate.py (ADR-0011),
