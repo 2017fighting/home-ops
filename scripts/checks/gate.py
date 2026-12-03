@@ -20,7 +20,7 @@ from ._common import (
     _read_mapping,
     _shape_finding,
     pivot_rows,
-    route_files,
+    read_routes,
     rows,
 )
 
@@ -406,15 +406,9 @@ def retired_route_filters(snap: Snapshot) -> list[Finding]:
     """
     out: list[Finding] = []
     legacy_filter: set[str] = set()
-    for path in route_files(snap):
-        rel = snap.rel(path)
-        spec = snap.first_doc(path).get("spec")
-        if not isinstance(spec, dict):
-            continue  # check 12's `[route]` finding; there is no rules list to read here
-        rules = spec.get("rules")
-        for ri, rule in enumerate(rules if isinstance(rules, list) else []):
-            if not isinstance(rule, dict):
-                continue  # likewise check 12's, and a rule that is not one filters nothing
+    for route in read_routes(snap):
+        rel = route.rel
+        for ri, rule in route.rule_mappings:
             filters = _read_list(
                 out,
                 "retired",

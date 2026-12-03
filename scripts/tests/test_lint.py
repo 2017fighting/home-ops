@@ -1529,6 +1529,9 @@ class LintCheckTest(FixtureTree):
         # The value finding, plus 4b's "bypass with no classifying row": a value
         # outside the vocabulary classifies nothing.
         self.assertEqual(self.labels(), ["edge", "edge"])
+        msg = next(m for m in self.messages() if "declares edge:" in m)
+        self.assertIn("check 4b", msg)
+        self.assertNotIn("gated_hosts", msg)
 
     # -- the ResourceSet document's own shape is 1b's (#416) -----------------
 
@@ -2337,6 +2340,9 @@ class LintCheckTest(FixtureTree):
             "  values:\n    defaultPodOptions:\n      nodeSelector:\n        gpu: 'true'",
         )
         self.assert_only("scheduling")
+        (msg,) = self.messages()
+        self.assertIn("resource limits", msg)
+        self.assertNotIn("workload-profile component", msg)
 
     def test_route_hand_writing_parent_refs(self):
         self.patch(

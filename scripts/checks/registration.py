@@ -30,6 +30,8 @@ from ._common import (
     helmrelease_text,
     helmreleases,
     pivot_rows,
+    read_app_registry_template,
+    read_routes,
     rows,
     substrate_rows,
 )
@@ -148,25 +150,18 @@ def _gate_class_field(schema: "RowSchema", field: str, value: object) -> RowProb
     """`edge`: one of the four Gate Classes (CONTEXT.md, ADR-0020, `scripts/gateclass.py`)."""
     if gateclass.is_class(value):
         return []
-    # ONE finding for one typo, in BOTH ResourceSets, and it carries what the
-    # invalid value DOES as well as what it is: `gated_hosts` is the COMPLEMENT
-    # of Terraform's native/machine filter (terraform/cloudflare/locals.tf,
-    # ADR-0020 §9), so a class outside the four is not inert — the name moves
-    # from the WAF skip to the Access applications, and the client that cannot
-    # answer a browser gate answers 403 `Cf-Mitigated: challenge` instead.
-    # The Cloudflare half of that sentence used to be a second finding (check
-    # 18, #333); it belongs where the judgement is, so one repair is one edit.
+    # ONE finding for one typo, in BOTH ResourceSets, carrying what the invalid
+    # value actually leaves unguarded today: check 4b derives Authelia's bypass
+    # table from this class (`scripts/gateclass.py`), while ADR-0051 retired
+    # per-class Cloudflare derivation in favor of `public: true`.
     return [
         (
             "edge",
             f"declares edge: {value!r}, which is not a Gate Class — the four are "
-            f"{' | '.join(gateclass.NAMES)} (CONTEXT.md 'Gate Class', ADR-0020), and nothing "
-            f"outside that set classifies the row — it gates nothing. Terraform derives BOTH "
-            f"Cloudflare surfaces from this one field, and `gated_hosts` is the complement of "
-            f"the native/machine filter, so the row's name loses the zone WAF skip and gains "
-            f"an Access application: a client that cannot answer a browser gate (GitHub's "
-            f"webhook POST, `cloudflared access`) then answers 403 `Cf-Mitigated: challenge`, "
-            f"which reads as an outage rather than as a config error",
+            f"{' | '.join(gateclass.NAMES)} (CONTEXT.md 'Gate Class', ADR-0020, "
+            f"`scripts/gateclass.py`), and nothing outside that set classifies the row — "
+            f"check 4b cannot decide its Authelia bypass requirement (`native`/`machine` vs "
+            f"`sso`/`gated`), so forward-auth alignment on that hostname goes unverified",
         )
     ]
 
@@ -1087,13 +1082,12 @@ def shortest_loop(edges: dict[str, set[str]], component: list[str], start: str) 
 # override). Both are asserted on the documents that DO exist in the dir.
 def app_rules(snap: Snapshot) -> list[Finding]:
     out: list[Finding] = []
+    routes_by_path = {route.path: route for route in read_routes(snap)}
     for name in snap.apps:
-        route = snap.abs(f"apps/{name}/httproute.yaml")
-        # A route DOCUMENT's shape is check 12's (it names a `spec`, a `rules` list and a rule
-        # entry that is not a mapping); this rule reads one key of it, so it declines quietly
-        # on a `spec` it cannot read rather than naming the same shape a second time.
-        route_spec = snap.first_doc(route).get("spec") if route in snap.docs else None
-        if isinstance(route_spec, dict) and route_spec.get("parentRefs"):
+        route_doc = routes_by_path.get(snap.abs(f"apps/{name}/httproute.yaml"))
+        # A route DOCUMENT's shape is check 12's (`RouteDoc.parent_refs` returns None when `spec`
+        # is absent or unreadable, declining silently here).
+        if route_doc is not None and route_doc.parent_refs:
             out.append(
                 _find(
                     "edge",
@@ -1155,8 +1149,9 @@ def app_rules(snap: Snapshot) -> list[Finding]:
                     out.append(
                         _find(
                             "scheduling",
-                            f"apps/{name}/{base}: hand-rolled defaultPodOptions.{key} — the "
-                            f"workload-profile component owns scheduling",
+                            f"apps/{name}/{base}: hand-rolled defaultPodOptions.{key} — "
+                            f"scheduling uses resource limits, not node selectors, affinities, "
+                            f"or tolerations (#217)",
                         )
                     )
 
@@ -1166,33 +1161,12 @@ def app_rules(snap: Snapshot) -> list[Finding]:
     # Assert its CONTENT here, or a typo in the template (wrong listener, wrong
     # namespace) would reach the cluster with nothing having checked it.
     #
-    # THE STEPS ABOVE IT ARE NOT THIS CHECK'S SHAPE: `spec` is check 1b's (named once, over
-    # the ResourceSet document) and the `steps` list is check 11's (`spec.steps is missing`,
-    # and the prune annotations every rendered Kustomization must carry), so a `steps` or
-    # `resources` in another shape is declined here — the chain to the PATCHES is this
-    # check's, and that is the one shape the walk below names.
-    reg_template = snap.first_doc(snap.abs(REGISTRY))
-    reg_spec = reg_template.get("spec")
-    steps = reg_spec.get("steps") if isinstance(reg_spec, dict) else None
-    app_step = next(
-        (
-            st
-            for st in (steps if isinstance(steps, list) else [])
-            if isinstance(st, dict) and st.get("name") == "app"
-        ),
-        None,
-    )
-    resources = app_step.get("resources") if isinstance(app_step, dict) else None
-    # Whether the chain to the patches was readable at all. The "no HTTPRoute patch" sentence
-    # below is a claim that the template STATES no such patch, which is only sayable about a
-    # template this check could follow: over an unreadable `spec`, `steps` or `resources` it
-    # would accuse the file of omitting what nobody could read — the silence the shape rule
-    # forbids, wearing a finding's clothes.
-    chain_readable = app_step is not None and isinstance(resources, list)
+    # Shared projection: `read_app_registry_template` declines unreadable `spec` (1b's)
+    # and `steps` (11's), so the chain check only asserts patch shapes (`patches` / `target`).
+    tmpl = read_app_registry_template(snap)
+    chain_readable = tmpl.app_chain_readable
     edge_patches: list[dict] = []
-    for res in resources if isinstance(resources, list) else []:
-        if not (isinstance(res, dict) and res.get("kind") == "Kustomization"):
-            continue  # not a rendered Kustomization: this walk is about the app step's own
+    for res in tmpl.app_kustomizations:
         kspec = _read_mapping(
             out,
             "edge",
