@@ -130,111 +130,22 @@ trap 'rm -rf "$WORK"' EXIT
 RDIR="$WORK/rendered"
 mkdir -p "$RDIR"
 
-# Build-root discovery, plain-root synthesis, and parallel kustomize rendering live in
-# scripts/buildroots.py behind this CLI adapter (#335): one git-index authority shared with
-# scripts/checks/roots.py, and one uv invocation instead of 54 concurrent workers.
-bash scripts/render-root.sh --render-all "$RDIR" --jobs "$JOBS"
-
-shopt -s nullglob
-rendered_entries=("$RDIR"/*)
-idx="${#rendered_entries[@]}"
-shopt -u nullglob
-
-# Promote one ResourceSet render's result: on failure keep the captured stderr as
-# <out>.buildfail and drop the partial stdout, so the kubeconform pass never
-# sees a half-rendered file.
-#
-# Callers MUST capture the exit code as `cmd || rc=$?` and pass it in. Under
-# `set -e` a bare `cmd` followed by `save_render "$out" "$?"` never reaches this
-# function — the shell exits first and no .buildfail is ever written, which
-# loses the diagnostic AND the failure attribution. Verified: with `|| rc=$?`
-# the capture happens, without it the script dies beforehand.
-save_render() { # $1=out path  $2=exit status of the render that produced $1.err
-    if [ "$2" -ne 0 ]; then
-        rm -f "$1"
-        mv "$1.err" "$1.buildfail"
-    else
-        rm -f "$1.err"
-    fi
-}
-
 fails=0
 
-# ---------------------------------------------------------------------------
-# ResourceSet render (clusters/home/*.yaml)
-# ---------------------------------------------------------------------------
-# The three ResourceSets are the ONE place where a row of data becomes real
-# objects, and kustomize cannot see inside them: it renders the ResourceSet CR
-# itself, never the `<< ... >>` template. So a bad sprig filter or a missing
-# input field was previously unrepresentable here and first executed in-cluster,
-# where the operator's error is the first anyone hears of it. Rendering the
-# templates offline turns that interface into part of the test surface — the
-# same treatment kustomize output already gets.
-#
-# Offline by construction: `build resourceset` reads the manifest and evaluates
-# the templates in-process (no cluster, no kubeconfig read). It writes to
-# stdout, so each render lands beside the kustomize renders and rides the same
-# kubeconform pass below — schema sources, cache and -n workers included.
-#
-# Inputs are the ResourceSet's OWN `spec.inputs`; the operator runs templates
-# with missingkey=error, so a row that omits a field the template reads fails
-# here exactly as it would in-cluster.
-#
-# This MUST run before the .buildfail scan and the kubeconform pass below, so
-# its failures are reported and its objects validated like any other render.
-# Sequential, not batched: three files is ~40ms total, and it keeps idx
-# monotonic with the sorted kustomize renders.
-#
-# The `kind:` match is deliberately loose — `[[:space:]]*"?ResourceSet"?[[:space:]]*$`
-# — after a CRLF copy of a ResourceSet with a BROKEN template passed this whole
-# pass GREEN: `grep -q '^kind: ResourceSet$'` did not match `kind: ResourceSet\r`,
-# the file was skipped instead of rendered, and nothing said so. A silent skip is
-# the exact failure this section exists to prevent, so skipping silently is not an
-# option: the matched count is asserted non-zero below and printed, and a file
-# that is skipped for any other reason is reported rather than passed over.
-rset_files=()
-shopt -s nullglob
-for rset in clusters/home/*.yaml; do
-    grep -qE '^kind:[[:space:]]*"?ResourceSet"?[[:space:]]*$' "$rset" || continue
-    rset_files+=("$rset")
-done
-# Zero matches means the selector itself broke (regex edited, files moved) —
-# fail loudly rather than sail through having rendered nothing.
-if [ "${#rset_files[@]}" -eq 0 ]; then
-    echo ":: no ResourceSets matched in clusters/home — refine this selector's regex" >&2
+# Build-root discovery, plain-root synthesis, parallel kustomize rendering, ResourceSet template
+# rendering, and per-root failure attribution all live in scripts/buildroots.py behind this CLI
+# adapter (#335): one git-index authority shared with scripts/checks/roots.py, and one uv
+# invocation instead of per-root workers or sidecar failure files.
+if ! bash scripts/render-root.sh --render-all "$RDIR" --jobs "$JOBS" --require-resourcesets --flux-operator "$FLUX_OPERATOR"; then
     fails=$((fails + 1))
 fi
-echo ":: ResourceSet render: ${#rset_files[@]} file(s)"
-for rset in ${rset_files[@]+"${rset_files[@]}"}; do
-    name="$(basename "$rset" .yaml)"
-    out="$RDIR/$(printf '%03d' "$idx")__rset__${name}.yaml"
-    rc=0
-    "$FLUX_OPERATOR" build resourceset -f "$rset" >"$out" 2>"$out.err" || rc=$?
-    save_render "$out" "$rc"
-    idx=$((idx + 1))
-done
-
-# Report render failures (stderr captured above) in root order, and attribute
-# each to the renderer that produced it.
-shopt -s nullglob
-for bf in "$RDIR"/*.buildfail; do
-    label=${bf##*/}
-    label=${label#*__}
-    label=${label%.buildfail}
-    label=${label%.yaml}
-    label=${label//__//}
-    case "$label" in
-        rset/*) echo ":: ${label#rset/} — ResourceSet render FAILED" >&2 ;;
-        *) echo ":: $label — kustomize build FAILED" >&2 ;;
-    esac
-    sed 's/^/    /' "$bf" >&2
-    fails=$((fails + 1))
-done
 
 # One kubeconform pass over every render (internal -workers = $JOBS). Output
 # lines carry the NNN__<root>.yaml filename, so | sort regroups each root's
 # details before its Summary deterministically.
+shopt -s nullglob
 renders=("$RDIR"/*.yaml)
+shopt -u nullglob
 if [ "${#renders[@]}" -gt 0 ]; then
     if ! (cd "$RDIR" && "$KUBECONFORM" -summary -ignore-missing-schemas \
         -schema-location "$CORE_SCHEMAS" \
@@ -283,8 +194,8 @@ if [ "$fails" -ne 0 ]; then
     # "check(s)", not "build root(s)": the counter carries the namespace guardrail, the
     # contract suites and the render/conform pass alike, so the old wording under-reported
     # which kind of failure a reader was looking at. Each contributing block prints its own
-    # attribution above this line (a .buildfail per root, mise's per-stage report for the
-    # stage list), so the counter only has to say HOW MANY kinds failed.
+    # attribution above this line (buildroots.py attributes each failed root on stderr,
+    # mise emits per-stage failures), so the counter only has to say HOW MANY kinds failed.
     echo "VALIDATE: $fails check(s) failed" >&2
     exit 1
 fi

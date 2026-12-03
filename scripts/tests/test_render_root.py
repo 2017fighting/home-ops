@@ -326,7 +326,32 @@ class RootDiscoveryTest(unittest.TestCase):
         self.assertEqual(proc.stdout, "")
         self.assertIn("render-root:", proc.stderr)
 
-    def test_render_all_renders_tracked_roots_and_writes_buildfail_on_error(self) -> None:
+    def _write_flux_operator_stub(self, path: pathlib.Path) -> pathlib.Path:
+        path.write_text(
+            textwrap.dedent("""\
+                #!/usr/bin/env python3
+                import pathlib
+                import sys
+
+                if sys.argv[1:4] != ["build", "resourceset", "-f"] or len(sys.argv) != 5:
+                    sys.stderr.write(f"unexpected args: {sys.argv[1:]}\\n")
+                    raise SystemExit(2)
+                rset = pathlib.Path(sys.argv[4])
+                text = rset.read_text(encoding="utf-8")
+                if "FAIL_TEMPLATE" in text:
+                    sys.stderr.write("template evaluation failed\\n")
+                    raise SystemExit(1)
+                sys.stdout.write(
+                    "apiVersion: v1\\nkind: ConfigMap\\nmetadata:\\n"
+                    f"  name: rendered-{rset.stem}\\n  namespace: default\\n"
+                )
+            """),
+            encoding="utf-8",
+        )
+        path.chmod(0o755)
+        return path
+
+    def test_render_all_renders_tracked_roots_and_attributes_failures_on_stderr(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp) / "repo"
             out_dir = pathlib.Path(tmp) / "out"
@@ -351,19 +376,149 @@ class RootDiscoveryTest(unittest.TestCase):
                 env=_hermetic_git_env(),
             )
 
-            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(proc.returncode, 1, proc.stderr)
             self.assertIn(":: rendering 2 build roots on 2 workers", proc.stdout)
             files = sorted(p.name for p in out_dir.iterdir())
-            self.assertEqual(files, ["000__apps__broken.yaml.buildfail", "001__apps__whoami.yaml"])
-            self.assertIn("note.yaml", (out_dir / "000__apps__broken.yaml.buildfail").read_text())
+            self.assertEqual(files, ["001__apps__whoami.yaml"])
+            self.assertIn(":: apps/broken — kustomize build FAILED", proc.stderr)
+            self.assertIn("    ", proc.stderr)
+            self.assertIn("note.yaml", proc.stderr)
             self.assertIn("name: whoami", (out_dir / "001__apps__whoami.yaml").read_text())
+
+    def test_render_all_renders_tracked_resourcesets_and_ignores_untracked(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp) / "repo"
+            out_dir = pathlib.Path(tmp) / "out"
+            stub = self._write_flux_operator_stub(pathlib.Path(tmp) / "flux-operator")
+            rset_crlf = (
+                "apiVersion: fluxcd.controlplane.io/v1\r\n"
+                "kind: \"ResourceSet\"\r\n"
+                "metadata:\r\n"
+                "  name: apps\r\n"
+                "  namespace: flux-system\r\n"
+            )
+            self._init_git(
+                root,
+                {
+                    "apps/whoami/cm.yaml": CONFIGMAP.format(name="whoami"),
+                    "clusters/home/apps.yaml": rset_crlf,
+                },
+            )
+            (root / "clusters" / "home" / "untracked.yaml").write_text(
+                "apiVersion: fluxcd.controlplane.io/v1\nkind: ResourceSet\nmetadata:\n  name: untracked\n# FAIL_TEMPLATE if accidentally picked up\n",
+                encoding="utf-8",
+            )
+
+            proc = subprocess.run(
+                [
+                    "bash",
+                    str(RENDER),
+                    "--render-all",
+                    str(out_dir),
+                    "--jobs",
+                    "2",
+                    "--repo",
+                    str(root),
+                    "--require-resourcesets",
+                    "--flux-operator",
+                    str(stub),
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+                env=_hermetic_git_env(),
+            )
+
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn(":: ResourceSet render: 1 file(s)", proc.stdout)
+            files = sorted(p.name for p in out_dir.iterdir())
+            self.assertEqual(
+                files,
+                ["000__apps__whoami.yaml", "001__clusters__home.yaml", "002__rset__apps.yaml"],
+            )
+            self.assertIn("rendered-apps", (out_dir / "002__rset__apps.yaml").read_text())
+
+    def test_render_all_attributes_resourceset_failure_and_omits_partial_output(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp) / "repo"
+            out_dir = pathlib.Path(tmp) / "out"
+            stub = self._write_flux_operator_stub(pathlib.Path(tmp) / "flux-operator")
+            self._init_git(
+                root,
+                {
+                    "apps/whoami/cm.yaml": CONFIGMAP.format(name="whoami"),
+                    "clusters/home/apps.yaml": "apiVersion: fluxcd.controlplane.io/v1\nkind: ResourceSet\nmetadata:\n  name: apps\n",
+                    "clusters/home/broken.yaml": "apiVersion: fluxcd.controlplane.io/v1\nkind: ResourceSet\nmetadata:\n  name: broken\n# FAIL_TEMPLATE\n",
+                },
+            )
+
+            proc = subprocess.run(
+                [
+                    "bash",
+                    str(RENDER),
+                    "--render-all",
+                    str(out_dir),
+                    "--jobs",
+                    "2",
+                    "--repo",
+                    str(root),
+                    "--flux-operator",
+                    str(stub),
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+                env=_hermetic_git_env(),
+            )
+
+            self.assertEqual(proc.returncode, 1, proc.stderr)
+            files = sorted(p.name for p in out_dir.iterdir())
+            self.assertIn("002__rset__apps.yaml", files)
+            self.assertNotIn("003__rset__broken.yaml", files)
+            self.assertFalse(any(name.endswith(".buildfail") for name in files), files)
+            self.assertIn(":: clusters/home/broken.yaml — ResourceSet render FAILED", proc.stderr)
+            self.assertIn("    template evaluation failed", proc.stderr)
+
+    def test_render_all_require_resourcesets_fails_when_none_matched(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp) / "repo"
+            out_dir = pathlib.Path(tmp) / "out"
+            stub = self._write_flux_operator_stub(pathlib.Path(tmp) / "flux-operator")
+            self._init_git(root, {"apps/whoami/cm.yaml": CONFIGMAP.format(name="whoami")})
+
+            proc = subprocess.run(
+                [
+                    "bash",
+                    str(RENDER),
+                    "--render-all",
+                    str(out_dir),
+                    "--jobs",
+                    "1",
+                    "--repo",
+                    str(root),
+                    "--require-resourcesets",
+                    "--flux-operator",
+                    str(stub),
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+                env=_hermetic_git_env(),
+            )
+
+            self.assertEqual(proc.returncode, 1)
+            self.assertIn(":: no ResourceSets matched in clusters/home", proc.stderr)
 
     def test_validate_sh_delegates_root_discovery_to_render_root_list(self) -> None:
         gate = (SCRIPTS / "validate.sh").read_text(encoding="utf-8")
         self.assertIn("bash scripts/render-root.sh --render-all", gate)
+        self.assertIn("--require-resourcesets", gate)
         self.assertNotIn("find apps infrastructure clusters -name kustomization.yaml", gate)
         self.assertNotIn("compgen -G", gate)
         self.assertNotIn("render_root()", gate)
+        self.assertNotIn(".buildfail", gate)
+        self.assertNotIn("save_render", gate)
+        self.assertNotIn("rset_files", gate)
 
 
 if __name__ == "__main__":

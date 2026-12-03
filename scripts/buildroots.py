@@ -7,13 +7,19 @@
 
 THE SINGLE AUTHORITY for both questions a Flux build root asks in this repo:
 
-  1. WHICH DIRECTORIES ARE BUILD ROOTS?
+  1. WHICH DIRECTORIES AND RESOURCESETS ARE BUILD ROOTS?
      - Kustomization roots: directories under `apps/`, `infrastructure/`, `clusters/` holding a
        `kustomization.yaml` whose `kind` is not `Component`.
      - Plain roots: app directories (`apps/<name>`) and immediate subdirs of `infrastructure/`
        plus `clusters/home` that hold no `kustomization.yaml` and directly contain YAML files.
        For gated listing/rendering (`--list`, `--render-all`), only tracked directories with at
        least one tracked `*.yaml` file are renderable, matching what CI sees (`lintrepo`).
+     - ResourceSets (`--render-all`): tracked immediate `clusters/home/*.yaml` files carrying a
+       `ResourceSet` document (`flux-operator build resourceset -f <file>`). Kustomize renders
+       only the ResourceSet CR itself, never its `<< ... >>` Go template, so offline rendering
+       turns template syntax/sprig errors and missing `spec.inputs` fields into local failures
+       instead of first executing in-cluster. Parsed via YAML rather than regex so CRLF or
+       quoting cannot cause a silent skip.
 
   2. HOW IS ONE ROOT RENDERED?
      - Kustomization root (`kustomization.yaml` present): `kustomize build <dir>`.
@@ -22,6 +28,8 @@ THE SINGLE AUTHORITY for both questions a Flux build root asks in this repo:
        LoadRestrictionsNone`. Listing every `*.yaml` explicitly is STRICTER than Flux's
        `--autodetect` on purpose: a non-manifest `*.yaml` fails locally instead of being silently
        dropped in-cluster (`scripts/checks/roots.py`, check 10b).
+     - `--render-all` attributes every failed kustomize/plain root and ResourceSet directly on
+       stderr and exits 1 (omitting partial output files) rather than spilling sidecar files.
 
 GATED VS LOCAL INTERACTION:
   - `--list` and `--render-all` read git's index via `lintrepo.git_ls_files` so `validate.sh`
@@ -31,7 +39,7 @@ GATED VS LOCAL INTERACTION:
 
 Usage:
   scripts/buildroots.py --list [repo-root]
-  scripts/buildroots.py --render-all <out-dir> [--jobs N] [--repo ROOT]
+  scripts/buildroots.py --render-all <out-dir> [--jobs N] [--repo ROOT] [--require-resourcesets] [--flux-operator BIN]
   scripts/buildroots.py <build-root-dir>
 """
 
@@ -46,6 +54,7 @@ import pathlib
 import subprocess
 import sys
 import tempfile
+from typing import TextIO
 
 import yaml
 
@@ -66,15 +75,16 @@ class BuildRootsError(Exception):
 
 @dataclass(frozen=True)
 class RootInventory:
-    """Classified build roots for one repository state."""
+    """Classified build roots and ResourceSets for one repository state."""
 
     kustomization_roots: tuple[str, ...]
     plain_roots: tuple[tuple[str, bool], ...]
     renderable_plain_roots: tuple[str, ...]
+    resourcesets: tuple[str, ...] = ()
 
     @property
     def renderable_roots(self) -> tuple[str, ...]:
-        """All renderable build roots in deterministic order."""
+        """All renderable kustomization/plain build roots in deterministic order."""
         return (*self.kustomization_roots, *self.renderable_plain_roots)
 
 
@@ -86,20 +96,48 @@ def _is_component_docs(docs: list[object]) -> bool:
     return False
 
 
+def _is_resourceset_docs(docs: list[object]) -> bool:
+    return any(isinstance(doc, dict) and doc.get("kind") == "ResourceSet" for doc in docs)
+
+
+def _is_clusters_home_yaml(rel: str) -> bool:
+    parts = pathlib.PurePosixPath(rel).parts
+    return (
+        len(parts) == 3
+        and parts[0] == "clusters"
+        and parts[1] == "home"
+        and parts[2].endswith(".yaml")
+        and parts[2] != "kustomization.yaml"
+    )
+
+
+def _read_yaml_docs(root: pathlib.Path, rel: str) -> list[object]:
+    path = root / rel
+    try:
+        return list(yaml.safe_load_all(path.read_text(encoding="utf-8")))
+    except (OSError, yaml.YAMLError) as err:
+        raise BuildRootsError(f"cannot read/parse {rel}: {err}", code=2) from err
+
+
 def classify_roots(
     tracked: Collection[str],
     component_kustomizations: Collection[str],
+    resourcesets: Collection[str] = (),
 ) -> RootInventory:
-    """Classify kustomization roots and plain roots from tracked paths."""
+    """Classify kustomization roots, plain roots, and ResourceSets from tracked paths."""
     component_set = set(component_kustomizations)
+    rset_set = set(resourcesets)
     kustomization_dirs: list[str] = []
     app_names: set[str] = set()
     infra_dirs: set[str] = set()
     has_clusters_home = False
     direct_files: dict[str, set[str]] = {}
     direct_yaml_files: dict[str, set[str]] = {}
+    matched_resourcesets: list[str] = []
 
     for rel in sorted(tracked):
+        if rel in rset_set and _is_clusters_home_yaml(rel):
+            matched_resourcesets.append(rel)
         parts = pathlib.PurePosixPath(rel).parts
         if len(parts) < 2 or parts[0] not in lintrepo.MANIFEST_ROOTS:
             continue
@@ -137,21 +175,27 @@ def classify_roots(
         kustomization_roots=tuple(sorted(kustomization_dirs)),
         plain_roots=tuple(plain_entries),
         renderable_plain_roots=renderable_plain,
+        resourcesets=tuple(matched_resourcesets),
     )
 
 
 def classify_snapshot(snap: lintrepo.Snapshot) -> RootInventory:
-    """Classify build roots from an already-loaded `lintrepo.Snapshot`."""
+    """Classify build roots and ResourceSets from an already-loaded `lintrepo.Snapshot`."""
     component_kustomizations = {
         snap.rel(path)
         for path in snap.docs
         if path.name == "kustomization.yaml" and _is_component_docs(snap.docs[path])
     }
-    return classify_roots(snap.tracked, component_kustomizations)
+    resourcesets = {
+        snap.rel(path)
+        for path in snap.docs
+        if _is_clusters_home_yaml(snap.rel(path)) and _is_resourceset_docs(snap.docs[path])
+    }
+    return classify_roots(snap.tracked, component_kustomizations, resourcesets=resourcesets)
 
 
 def discover_tracked(repo_root: pathlib.Path) -> RootInventory:
-    """Discover build roots from git's index at `repo_root`, reading only `kustomization.yaml`s."""
+    """Discover tracked build roots and ResourceSets from git's index at `repo_root`."""
     root = repo_root.resolve()
     if not root.is_dir():
         raise BuildRootsError(f"no such directory: {repo_root}", code=2)
@@ -160,21 +204,22 @@ def discover_tracked(repo_root: pathlib.Path) -> RootInventory:
     except lintrepo.CannotRun as err:
         raise BuildRootsError(str(err), code=2) from err
 
+    manifest_prefixes = tuple(f"{r}/" for r in lintrepo.MANIFEST_ROOTS)
     component_kustomizations: set[str] = set()
+    resourcesets: set[str] = set()
     for rel in sorted(tracked):
-        if not rel.startswith(tuple(f"{r}/" for r in lintrepo.MANIFEST_ROOTS)):
+        if _is_clusters_home_yaml(rel):
+            if _is_resourceset_docs(_read_yaml_docs(root, rel)):
+                resourcesets.add(rel)
+            continue
+        if not rel.startswith(manifest_prefixes):
             continue
         if pathlib.PurePosixPath(rel).name != "kustomization.yaml":
             continue
-        path = root / rel
-        try:
-            docs = list(yaml.safe_load_all(path.read_text(encoding="utf-8")))
-        except (OSError, yaml.YAMLError) as err:
-            raise BuildRootsError(f"cannot read/parse {rel}: {err}", code=2) from err
-        if _is_component_docs(docs):
+        if _is_component_docs(_read_yaml_docs(root, rel)):
             component_kustomizations.add(rel)
 
-    return classify_roots(tracked, component_kustomizations)
+    return classify_roots(tracked, component_kustomizations, resourcesets=resourcesets)
 
 
 def _plain_kustomization_yaml(files: list[pathlib.Path]) -> str:
@@ -187,6 +232,19 @@ def _plain_kustomization_yaml(files: list[pathlib.Path]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _run_renderer(cmd: list[str], *, missing_msg: str) -> tuple[int, str, str]:
+    try:
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except FileNotFoundError as err:
+        raise BuildRootsError(missing_msg, code=2) from err
+    return proc.returncode, proc.stdout, proc.stderr
+
+
 def render_dir(directory: pathlib.Path | str) -> tuple[int, str, str]:
     """Render one kustomization root or plain root, returning `(returncode, stdout, stderr)`."""
     raw = str(directory)
@@ -195,16 +253,10 @@ def render_dir(directory: pathlib.Path | str) -> tuple[int, str, str]:
         raise BuildRootsError(f"no such directory: {raw}", code=1)
 
     if (path / "kustomization.yaml").is_file():
-        try:
-            proc = subprocess.run(
-                ["kustomize", "build", str(path)],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-        except FileNotFoundError as err:
-            raise BuildRootsError("kustomize not found in PATH", code=2) from err
-        return proc.returncode, proc.stdout, proc.stderr
+        return _run_renderer(
+            ["kustomize", "build", str(path)],
+            missing_msg="kustomize not found in PATH",
+        )
 
     abs_dir = path.resolve()
     files = sorted(
@@ -223,16 +275,29 @@ def render_dir(directory: pathlib.Path | str) -> tuple[int, str, str]:
             _plain_kustomization_yaml(files),
             encoding="utf-8",
         )
-        try:
-            proc = subprocess.run(
-                ["kustomize", "build", "--load-restrictor", "LoadRestrictionsNone", tmp],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-        except FileNotFoundError as err:
-            raise BuildRootsError("kustomize not found in PATH", code=2) from err
-        return proc.returncode, proc.stdout, proc.stderr
+        return _run_renderer(
+            ["kustomize", "build", "--load-restrictor", "LoadRestrictionsNone", tmp],
+            missing_msg="kustomize not found in PATH",
+        )
+
+
+def render_resourceset(
+    path: pathlib.Path | str,
+    *,
+    flux_operator: str | None = None,
+) -> tuple[int, str, str]:
+    """Render one ResourceSet manifest offline via `flux-operator build resourceset`."""
+    flux_bin = flux_operator or os.environ.get("FLUX_OPERATOR") or "flux-operator"
+    return _run_renderer(
+        [flux_bin, "build", "resourceset", "-f", str(path)],
+        missing_msg=f"{flux_bin} not found (set FLUX_OPERATOR=<path>); mise install provides it",
+    )
+
+
+def _write_failure(err: TextIO, header: str, stderr: str) -> None:
+    print(header, file=err)
+    for line in stderr.splitlines():
+        print(f"    {line}", file=err)
 
 
 def render_all(
@@ -240,32 +305,60 @@ def render_all(
     out_dir: pathlib.Path,
     *,
     jobs: int,
+    require_resourcesets: bool = False,
+    flux_operator: str | None = None,
+    err_stream: TextIO | None = None,
 ) -> int:
-    """Discover tracked build roots under `repo_root` and render them in parallel to `out_dir`.
+    """Discover tracked build roots and ResourceSets and render them to `out_dir`.
 
-    Successful renders land as `NNN__<root-path>.yaml`; failures drop partial stdout and write
-    captured stderr to `NNN__<root-path>.yaml.buildfail` so callers (such as `scripts/validate.sh`)
-    can attribute every root failure before exiting.
+    Successful renders land as `NNN__<root-path>.yaml` (kustomization/plain roots) and
+    `NNN__rset__<name>.yaml` (ResourceSets). Any failing root omits partial output, prints
+    its attributed error to `err_stream` (default stderr), and makes this function return `1`.
     """
+    err = sys.stderr if err_stream is None else err_stream
+    root = repo_root.resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
-    roots = discover_tracked(repo_root).renderable_roots
+    inv = discover_tracked(root)
+    roots = inv.renderable_roots
+    rsets = inv.resourcesets
     workers = max(1, jobs)
     print(f":: rendering {len(roots)} build roots on {workers} workers", flush=True)
 
-    def _run_one(item: tuple[int, str]) -> None:
+    def _run_root(item: tuple[int, str]) -> tuple[str, str] | None:
         idx, rel = item
-        stem = f"{idx:03d}__{rel.replace('/', '__')}.yaml"
-        out_path = out_dir / stem
-        rc, stdout, stderr = render_dir(repo_root / rel)
+        out_path = out_dir / f"{idx:03d}__{rel.replace('/', '__')}.yaml"
+        rc, stdout, stderr = render_dir(root / rel)
+        if rc == 0:
+            out_path.write_text(stdout, encoding="utf-8")
+            return None
+        out_path.unlink(missing_ok=True)
+        return (f":: {rel} — kustomize build FAILED", stderr)
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        failures = [res for res in pool.map(_run_root, enumerate(roots)) if res is not None]
+
+    # Sequential ResourceSet pass: a small handful of files (~40ms total) continuing monotonic
+    # numbering right after the kustomize renders so kubeconform sorts everything deterministically.
+    if rsets or require_resourcesets:
+        print(f":: ResourceSet render: {len(rsets)} file(s)", flush=True)
+    if require_resourcesets and not rsets:
+        failures.append((":: no ResourceSets matched in clusters/home", ""))
+
+    idx = len(roots)
+    for rset in rsets:
+        name = pathlib.PurePosixPath(rset).stem
+        out_path = out_dir / f"{idx:03d}__rset__{name}.yaml"
+        idx += 1
+        rc, stdout, stderr = render_resourceset(root / rset, flux_operator=flux_operator)
         if rc == 0:
             out_path.write_text(stdout, encoding="utf-8")
         else:
             out_path.unlink(missing_ok=True)
-            (out_dir / f"{stem}.buildfail").write_text(stderr, encoding="utf-8")
+            failures.append((f":: {rset} — ResourceSet render FAILED", stderr))
 
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        list(pool.map(_run_one, enumerate(roots)))
-    return len(roots)
+    for header, stderr in failures:
+        _write_failure(err, header, stderr)
+    return 1 if failures else 0
 
 
 def _default_jobs() -> int:
@@ -275,7 +368,7 @@ def _default_jobs() -> int:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="render-root",
-        description="Discover and render Flux build roots (kustomization or plain).",
+        description="Discover and render Flux build roots (kustomization, plain, or ResourceSet).",
     )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument(
@@ -286,7 +379,7 @@ def main(argv: list[str] | None = None) -> int:
     mode.add_argument(
         "--render-all",
         metavar="OUT_DIR",
-        help="Render every tracked build root in parallel into OUT_DIR",
+        help="Render every tracked build root (and tracked ResourceSets) into OUT_DIR",
     )
     parser.add_argument(
         "--jobs",
@@ -298,6 +391,16 @@ def main(argv: list[str] | None = None) -> int:
         "--repo",
         default=".",
         help="Repository root for --render-all (default: current directory)",
+    )
+    parser.add_argument(
+        "--require-resourcesets",
+        action="store_true",
+        help="Fail --render-all if zero ResourceSet files exist under clusters/home",
+    )
+    parser.add_argument(
+        "--flux-operator",
+        default=None,
+        help="flux-operator binary for ResourceSet rendering (default: FLUX_OPERATOR env or flux-operator)",
     )
     parser.add_argument(
         "target",
@@ -313,8 +416,13 @@ def main(argv: list[str] | None = None) -> int:
                 print(rel)
             return 0
         if args.render_all is not None:
-            render_all(pathlib.Path(args.repo), pathlib.Path(args.render_all), jobs=args.jobs)
-            return 0
+            return render_all(
+                pathlib.Path(args.repo),
+                pathlib.Path(args.render_all),
+                jobs=args.jobs,
+                require_resourcesets=args.require_resourcesets,
+                flux_operator=args.flux_operator,
+            )
         if not args.target:
             print(
                 "render-root: usage: bash scripts/render-root.sh [--list [root] | --render-all <out> | <build-root-dir>]",

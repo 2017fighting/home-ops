@@ -156,17 +156,20 @@ class StageListTest(unittest.TestCase):
                 self.assertNotIn(invocation, script, f"validate.sh still runs {path} itself, not as a stage")
 
     def test_the_renders_still_belong_to_the_script(self) -> None:
-        """Two stages genuinely cannot move: the namespace guardrail and the ResourceSet render
-        read a scratch directory the pass owns (the renders), and a task has no way to be handed
-        one. They stay in validate.sh on purpose — assert the boundary rather than let the "every
-        check is a stage" reading quietly drift into moving one of them."""
+        """The batch render (which populates the scratch dir) and namespace guardrail stay
+        owned by `validate.sh`, while the render implementation itself lives in `buildroots.py`:
+        no `validate:checks` stage has access to the render scratch directory."""
         script = VALIDATE.read_text(encoding="utf-8")
+        buildroots = (REPO / "scripts" / "buildroots.py").read_text(encoding="utf-8")
         self.assertIn("scripts/render-namespace-check.py", script)
-        self.assertIn("build resourceset", script)
+        self.assertIn("scripts/render-root.sh --render-all", script)
+        self.assertIn("--require-resourcesets", script)
+        self.assertIn('"build", "resourceset"', buildroots)
         for stage in self.stages:
             body = run_body(self.tasks[stage])
             self.assertNotIn("render-namespace-check.py", body, "the guardrail needs the pass's own renders")
             self.assertNotIn("build resourceset", body, "the ResourceSet render needs the pass's own renders")
+            self.assertNotIn("--render-all", body, "the batch render owns the scratch directory")
 
 
 if __name__ == "__main__":
