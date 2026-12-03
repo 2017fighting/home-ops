@@ -238,12 +238,13 @@ COMMENT_ROW_RE = re.compile(r"^\s*#\s*\.(\d{1,3})\s+(?:-\s*\.?(\d{1,3})\s+)?(.*)
 COMMENT_OWNER_RE = re.compile(r"^(\S+ VIP)\s+(\S+)\b")
 
 
-def pool_bounds(snap: Snapshot) -> tuple[list[tuple[int, int]], list[Finding]]:
+def ippool_blocks(snap: Snapshot) -> tuple[list[dict], list[Finding]]:
+    """Read valid `spec.blocks` mappings from `POOL`, reporting `[vip]` shape/block findings."""
     out: list[Finding] = []
     pool_doc = snap.first_doc(snap.abs(POOL))
-    # The pool document's shape is check 13's (it is the only reader of ippool.yaml's own
-    # fields): `spec: 7` reached `.get` on an int, and a `blocks` list in another shape keeps
-    # the old sentence below, which already says what an absent one costs.
+    # The pool document's shape is check 13's (it is the only check owning `[vip]` findings for
+    # ippool.yaml): `spec: 7` reached `.get` on an int, and a `blocks` list in another shape
+    # keeps the old sentence below, which already says what an absent one costs.
     spec = _read_mapping(
         out,
         "vip",
@@ -258,11 +259,20 @@ def pool_bounds(snap: Snapshot) -> tuple[list[tuple[int, int]], list[Finding]]:
     block_list = spec.get("blocks")
     if not isinstance(block_list, list) or not block_list:
         out.append(_find("vip", f"{POOL}: spec.blocks is missing or empty — cannot bound the pool"))
-    bounds: list[tuple[int, int]] = []
-    for block in block_list if isinstance(block_list, list) else []:
+        return [], out
+    blocks: list[dict] = []
+    for block in block_list:
         if not (isinstance(block, dict) and "start" in block and "stop" in block):
             out.append(_find("vip", f"{POOL}: block {block!r} is not a mapping with start/stop"))
             continue
+        blocks.append(block)
+    return blocks, out
+
+
+def pool_bounds(snap: Snapshot) -> tuple[list[tuple[int, int]], list[Finding]]:
+    blocks, out = ippool_blocks(snap)
+    bounds: list[tuple[int, int]] = []
+    for block in blocks:
         try:
             bounds.append(
                 (
@@ -708,28 +718,16 @@ def storage_classes(snap: Snapshot) -> list[Finding]:
 # The Egress Model is `scripts/egressmodel.py`: one entry point (`diagnose`) owning HCL/CIDR/policy
 # reading, comparison, and wording with no Snapshot and no Finding. Check 17 stays a thin Snapshot
 # adapter injecting repo path labels via `EgressPaths`.
-def _lb_ranges(snap: Snapshot) -> list[tuple[str, str]]:
-    """Load-balancer pool `(start, stop)` IP strings from `ippool.yaml`."""
-    pool_doc = snap.first_doc(snap.abs(POOL))
-    spec = pool_doc.get("spec") if isinstance(pool_doc, dict) else None
-    blocks = spec.get("blocks") if isinstance(spec, dict) else None
-    if not isinstance(blocks, list):
-        return []
-    return [
-        (str(block["start"]), str(block["stop"]))
-        for block in blocks
-        if isinstance(block, dict) and "start" in block and "stop" in block
-    ]
-
-
 def egress(snap: Snapshot) -> list[Finding]:
     """Check 17: adapt Snapshot to `egressmodel.diagnose`."""
     policy_files = [(snap.rel(pf), snap.docs.get(pf, [])) for pf in snap.files_under(EGRESS_POLICY_DIR)]
+    blocks, _ = ippool_blocks(snap)
+    lb_ranges = [(str(block["start"]), str(block["stop"])) for block in blocks]
     paths = egressmodel.EgressPaths(variables=TF_VARIABLES, policy_dir=EGRESS_POLICY_DIR, lb_pool=POOL)
     messages = egressmodel.diagnose(
         snap.read_text(snap.abs(TF_VARIABLES)),
         policy_files,
-        lb_ranges=_lb_ranges(snap),
+        lb_ranges=lb_ranges,
         paths=paths,
     )
     return [_find("egress", msg) for msg in messages]

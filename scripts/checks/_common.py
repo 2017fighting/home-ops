@@ -381,39 +381,64 @@ def route_hosts(snap: Snapshot) -> dict[str, set[str]]:
 
 
 @dataclass(frozen=True)
+class TemplateShapeProblem:
+    """One YAML shape error inside `clusters/home/app-registry.yaml`'s template structure."""
+
+    where: str
+    err: yamlshape.ShapeError
+    why: str
+
+    def finding(self, label: str) -> Finding:
+        """Render this structural problem under the owning check's `[label]`."""
+        return _shape_finding(label, self.where, self.err, self.why)
+
+
+@dataclass(frozen=True)
 class AppRegistryTemplate:
     """Shared structural projection of `clusters/home/app-registry.yaml`'s template steps.
 
-    Check 1b (`row_schema`) owns `spec` (`[registry]`), check 11 (`namespaces`)
-    owns `spec.steps` (`[namespace]`), and check 6 (`app_rules`) owns the
-    `patches` chain inside the `app` step (`[edge]`). One reader lets checks 6
-    and 11 share `spec` readability, step lookup, and `app`-step Kustomizations.
+    Check 1b (`row_schema`) owns `spec` (`[registry]`), check 11 (`namespaces`) owns
+    `spec.steps` and the `app` step Kustomization prune annotations (`[namespace]`), and
+    check 6 (`app_rules`) owns the `patches` chain inside the `app` step (`[edge]`). One
+    reader projects all three with `TemplateShapeProblem` context so checks preserve their
+    own finding labels without repeating nested traversal.
     """
 
     spec: dict | None
     spec_readable: bool
     steps: list | None
+    steps_problem: TemplateShapeProblem | None
     namespace_step: dict | None
     app_step: dict | None
-    app_resources: list | None
     app_kustomizations: tuple[dict, ...]
+    app_kustomization_annotations: tuple[tuple[dict | None, TemplateShapeProblem | None], ...]
+    http_route_patches: tuple[dict, ...]
+    patch_chain_problems: tuple[TemplateShapeProblem, ...]
+    patch_chain_readable: bool
 
     def step_names(self) -> list[object]:
         return [s.get("name") for s in (self.steps or ()) if isinstance(s, dict)]
 
-    @property
-    def app_chain_readable(self) -> bool:
-        return self.app_step is not None and isinstance(self.app_resources, list)
-
 
 def read_app_registry_template(snap: Snapshot) -> AppRegistryTemplate:
-    """Project `clusters/home/app-registry.yaml`'s `spec.steps` and `app` step once."""
+    """Project `clusters/home/app-registry.yaml`'s steps, annotations, and HTTPRoute patches once."""
     reg = snap.first_doc(snap.abs(REGISTRY))
     raw_spec = reg.get("spec")
     spec_readable = raw_spec is None or isinstance(raw_spec, dict)
-    spec = raw_spec if isinstance(raw_spec, dict) else None
-    raw_steps = spec.get("steps") if spec is not None else None
-    steps = raw_steps if isinstance(raw_steps, list) else None
+    spec = (raw_spec or {}) if spec_readable else None
+
+    steps: list | None = None
+    steps_problem: TemplateShapeProblem | None = None
+    if spec_readable:
+        steps, steps_err = yamlshape.listing(spec, "steps", prefix="spec")
+        if steps_err is not None:
+            steps_problem = TemplateShapeProblem(
+                REGISTRY,
+                steps_err,
+                why="the steps that render the app namespaces — and the prune markers they carry — cannot "
+                "be read, so neither they nor the markers are weighed here",
+            )
+
     ns_step = next(
         (s for s in (steps or ()) if isinstance(s, dict) and s.get("name") == "namespace"),
         None,
@@ -429,14 +454,94 @@ def read_app_registry_template(snap: Snapshot) -> AppRegistryTemplate:
         for res in (app_resources or ())
         if isinstance(res, dict) and res.get("kind") == "Kustomization"
     )
+
+    ann_entries: list[tuple[dict | None, TemplateShapeProblem | None]] = []
+    http_route_patches: list[dict] = []
+    patch_problems: list[TemplateShapeProblem] = []
+    patch_chain_readable = app_step is not None and isinstance(app_resources, list)
+
+    for res in kustomizations:
+        ann, ann_err = yamlshape.mapping(res, "metadata", "annotations", prefix="resources[]")
+        ann_prob = (
+            TemplateShapeProblem(
+                f"{REGISTRY} app step",
+                ann_err,
+                why="the annotations that decide whether removing a row prunes this app "
+                "cannot be read, so neither marker is weighed here",
+            )
+            if ann_err is not None
+            else None
+        )
+        ann_entries.append((ann, ann_prob))
+
+        kspec, err = yamlshape.mapping(res, "spec", prefix="the app step's resources[]")
+        if kspec is None:
+            patch_chain_readable = False
+            if err is not None:
+                patch_problems.append(
+                    TemplateShapeProblem(
+                        REGISTRY,
+                        err,
+                        why="the `patches` list lives under it, so whether one of them owns the edge identity "
+                        "is not weighed here",
+                    )
+                )
+            continue
+        patches, err = yamlshape.listing(kspec, "patches", prefix="the app step's ")
+        if patches is None:
+            patch_chain_readable = False
+            if err is not None:
+                patch_problems.append(
+                    TemplateShapeProblem(
+                        REGISTRY,
+                        err,
+                        why="the patches this template applies cannot be read, so whether one of them owns the "
+                        "edge identity is not weighed here",
+                    )
+                )
+            continue
+        for pi, pt in enumerate(patches):
+            pt_map, err = yamlshape.mapping(pt, prefix=f"the app step's patches[{pi}]")
+            if pt_map is None:
+                patch_chain_readable = False
+                if err is not None:
+                    patch_problems.append(
+                        TemplateShapeProblem(
+                            REGISTRY,
+                            err,
+                            why="a patch entry that is not one applies nothing, so the HTTPRoute "
+                            "patch this check asserts may be missing",
+                        )
+                    )
+                continue
+            target, err = yamlshape.mapping(pt_map, "target", prefix="the app step's patches[]")
+            if target is None:
+                patch_chain_readable = False
+                if err is not None:
+                    patch_problems.append(
+                        TemplateShapeProblem(
+                            REGISTRY,
+                            err,
+                            why="a patch target that is not one names no kind, so whether this is "
+                            "the HTTPRoute patch that owns the edge identity is not weighed here",
+                        )
+                    )
+                continue
+            if target.get("kind") == "HTTPRoute":
+                http_route_patches.append(pt_map)
+
     return AppRegistryTemplate(
         spec=spec,
         spec_readable=spec_readable,
         steps=steps,
+        steps_problem=steps_problem,
         namespace_step=ns_step,
         app_step=app_step,
-        app_resources=app_resources,
         app_kustomizations=kustomizations,
+        app_kustomization_annotations=tuple(ann_entries),
+        http_route_patches=tuple(http_route_patches),
+        patch_chain_problems=tuple(patch_problems),
+        patch_chain_readable=patch_chain_readable,
     )
 
 

@@ -15,7 +15,6 @@ from ._common import (
     OPERATOR_PRUNE_KEY,
     PRUNE_DISABLED_KEY,
     PRUNE_DISABLED_VALUE,
-    REGISTRY,
     _find,
     _read_list,
     _read_mapping,
@@ -238,14 +237,9 @@ def build_roots(snap: Snapshot) -> list[Finding]:
 # Note validate.sh renders these roots by listing every *.yaml explicitly, which is
 # STRICTER than Flux (Flux skips non-manifests; kustomize errors on them) — so a
 # non-manifest .yaml fails the validation pass as well as this check, not instead.
-def plain_root_dirs(snap: Snapshot) -> list[tuple[str, bool]]:
-    """Every plain build root `(rel_dir, is_app)` via `buildroots.classify_snapshot`."""
-    return list(buildroots.classify_snapshot(snap).plain_roots)
-
-
 def plain_roots(snap: Snapshot) -> list[Finding]:
     out: list[Finding] = []
-    for rel_dir, is_app in plain_root_dirs(snap):
+    for rel_dir, is_app in buildroots.classify_snapshot(snap).plain_roots:
         kind_noun = "an app dir" if is_app else "a plain root"
         for f in snap.files_under(rel_dir):
             base = f.name
@@ -435,22 +429,9 @@ def namespaces(snap: Snapshot) -> list[Finding]:
     # asserted HERE, via the template's unconditional marker lines — which is why
     # those literals are load-bearing, not cosmetic.
     tmpl = read_app_registry_template(snap)
-    spec_readable = tmpl.spec_readable
-    steps = (
-        _read_list(
-            out,
-            "namespace",
-            REGISTRY,
-            tmpl.spec,
-            "steps",
-            prefix="spec",
-            why="the steps that render the app namespaces — and the prune markers they carry — cannot "
-            "be read, so neither they nor the markers are weighed here",
-        )
-        if spec_readable
-        else None
-    )
-    if spec_readable and steps is not None and not steps:
+    if tmpl.steps_problem is not None:
+        out.append(tmpl.steps_problem.finding("namespace"))
+    elif tmpl.spec_readable and tmpl.steps is not None and not tmpl.steps:
         out.append(
             _find(
                 "namespace",
@@ -459,7 +440,7 @@ def namespaces(snap: Snapshot) -> list[Finding]:
                 "before the app's own Kustomization builds into it",
             )
         )
-    elif spec_readable and steps is not None:
+    elif tmpl.spec_readable and tmpl.steps is not None:
         step_names = tmpl.step_names()
         for required in ("namespace", "app"):
             if required not in step_names:
@@ -510,19 +491,11 @@ def namespaces(snap: Snapshot) -> list[Finding]:
             # An empty or non-list `resources` yields no Kustomizations (`found_ks=False`),
             # triggering the explicit finding below rather than falling silently green.
             found_ks = False
-            for res in tmpl.app_kustomizations:
+            for ann, prob in tmpl.app_kustomization_annotations:
                 found_ks = True
-                ann = _read_mapping(
-                    out,
-                    "namespace",
-                    f"{REGISTRY} app step",
-                    res,
-                    "metadata",
-                    "annotations",
-                    prefix="resources[]",
-                    why="the annotations that decide whether removing a row prunes this app "
-                    "cannot be read, so neither marker is weighed here",
-                )
+                if prob is not None:
+                    out.append(prob.finding("namespace"))
+                    continue
                 if ann is None:
                     continue
                 for key in (PRUNE_DISABLED_KEY, OPERATOR_PRUNE_KEY):

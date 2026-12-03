@@ -1211,64 +1211,8 @@ def app_rules(snap: Snapshot) -> list[Finding]:
     # Shared projection: `read_app_registry_template` declines unreadable `spec` (1b's)
     # and `steps` (11's), so the chain check only asserts patch shapes (`patches` / `target`).
     tmpl = read_app_registry_template(snap)
-    chain_readable = tmpl.app_chain_readable
-    edge_patches: list[dict] = []
-    for res in tmpl.app_kustomizations:
-        kspec = _read_mapping(
-            out,
-            "edge",
-            REGISTRY,
-            res,
-            "spec",
-            prefix="the app step's resources[]",
-            why="the `patches` list lives under it, so whether one of them owns the edge identity "
-            "is not weighed here",
-        )
-        if kspec is None:
-            chain_readable = False
-            continue
-        patches = _read_list(
-            out,
-            "edge",
-            REGISTRY,
-            kspec,
-            "patches",
-            prefix="the app step's ",
-            why="the patches this template applies cannot be read, so whether one of them owns the "
-            "edge identity is not weighed here",
-        )
-        if patches is None:
-            chain_readable = False
-            continue
-        for pi, pt in enumerate(patches):
-            pt_map = _read_mapping(
-                out,
-                "edge",
-                REGISTRY,
-                pt,
-                prefix=f"the app step's patches[{pi}]",
-                why="a patch entry that is not one applies nothing, so the HTTPRoute "
-                "patch this check asserts may be missing",
-            )
-            if pt_map is None:
-                chain_readable = False
-                continue
-            target = _read_mapping(
-                out,
-                "edge",
-                REGISTRY,
-                pt_map,
-                "target",
-                prefix="the app step's patches[]",
-                why="a patch target that is not one names no kind, so whether this is "
-                "the HTTPRoute patch that owns the edge identity is not weighed here",
-            )
-            if target is None:
-                chain_readable = False
-                continue
-            if target.get("kind") == "HTTPRoute":
-                edge_patches.append(pt_map)
-    if not edge_patches and chain_readable:
+    out.extend(prob.finding("edge") for prob in tmpl.patch_chain_problems)
+    if not tmpl.http_route_patches and tmpl.patch_chain_readable:
         out.append(
             _find(
                 "edge",
@@ -1278,71 +1222,76 @@ def app_rules(snap: Snapshot) -> list[Finding]:
                 "the cluster with NO parentRefs and never attaches",
             )
         )
-    for pt in edge_patches:
-        body = pt.get("patch")
-        if not isinstance(body, str):
-            out.append(
-                _find("edge", "clusters/home/app-registry.yaml: the HTTPRoute patch body is not a string")
-            )
-            continue
-        try:
-            doc = yaml.safe_load(body)
-        except Exception as err:
-            out.append(
-                _find(
-                    "edge",
-                    f"clusters/home/app-registry.yaml: the HTTPRoute patch body does not parse: {err}",
-                )
-            )
-            continue
-        # A patch BODY is a document decoded from a string, so an empty/null body (`None`) or a
-        # scalar/list is a body shape error, and `spec: 7` inside it is caught below.
-        if doc is None:
-            out.append(
-                _shape_finding(
-                    "edge",
-                    REGISTRY,
-                    yamlshape.ShapeError("the HTTPRoute patch body", "NoneType", "a mapping"),
-                    "the parentRefs it states are the single source of the edge identity, so "
-                    "they are not weighed here",
-                )
-            )
-            continue
-        body_doc = _read_mapping(
-            out,
-            "edge",
-            REGISTRY,
-            doc,
-            prefix="the HTTPRoute patch body",
-            why="the parentRefs it states are the single source of the edge identity, so "
-            "they are not weighed here",
-        )
-        if body_doc is None:
-            continue
-        pr_spec = _read_mapping(
-            out,
-            "edge",
-            REGISTRY,
-            body_doc,
-            "spec",
-            prefix="the HTTPRoute patch body's ",
-            why="the parentRefs it states are the single source of the edge identity, so they are "
-            "not weighed here",
-        )
-        if pr_spec is None:
-            continue
-        pr = pr_spec.get("parentRefs")
-        want = [{"name": "edge", "namespace": "networking", "sectionName": "websecure"}]
-        if pr != want:
-            out.append(
-                _find(
-                    "edge",
-                    f"clusters/home/app-registry.yaml: the HTTPRoute patch parentRefs is {pr!r}, "
-                    f"expected {want!r} — this is the single source of the edge identity for "
-                    f"every app route (CONTEXT.md 'Edge ParentRef'); the values are asserted, "
-                    f"not inferred",
-                )
-            )
+    for pt in tmpl.http_route_patches:
+        _check_edge_patch_body(pt, out)
     return out
+
+
+def _check_edge_patch_body(pt: dict, out: list[Finding]) -> None:
+    """Validate one `app` step `HTTPRoute` patch YAML body and expected `spec.parentRefs`."""
+    body = pt.get("patch")
+    if not isinstance(body, str):
+        out.append(
+            _find("edge", "clusters/home/app-registry.yaml: the HTTPRoute patch body is not a string")
+        )
+        return
+    try:
+        doc = yaml.safe_load(body)
+    except Exception as err:
+        out.append(
+            _find(
+                "edge",
+                f"clusters/home/app-registry.yaml: the HTTPRoute patch body does not parse: {err}",
+            )
+        )
+        return
+    # A patch BODY is a document decoded from a string, so an empty/null body (`None`) or a
+    # scalar/list is a body shape error, and `spec: 7` inside it is caught below.
+    if doc is None:
+        out.append(
+            _shape_finding(
+                "edge",
+                REGISTRY,
+                yamlshape.ShapeError("the HTTPRoute patch body", "NoneType", "a mapping"),
+                "the parentRefs it states are the single source of the edge identity, so "
+                "they are not weighed here",
+            )
+        )
+        return
+    body_doc = _read_mapping(
+        out,
+        "edge",
+        REGISTRY,
+        doc,
+        prefix="the HTTPRoute patch body",
+        why="the parentRefs it states are the single source of the edge identity, so "
+        "they are not weighed here",
+    )
+    if body_doc is None:
+        return
+    pr_spec = _read_mapping(
+        out,
+        "edge",
+        REGISTRY,
+        body_doc,
+        "spec",
+        prefix="the HTTPRoute patch body's ",
+        why="the parentRefs it states are the single source of the edge identity, so they are "
+        "not weighed here",
+    )
+    if pr_spec is None:
+        return
+    pr = pr_spec.get("parentRefs")
+    want = [{"name": "edge", "namespace": "networking", "sectionName": "websecure"}]
+    if pr != want:
+        out.append(
+            _find(
+                "edge",
+                f"clusters/home/app-registry.yaml: the HTTPRoute patch parentRefs is {pr!r}, "
+                f"expected {want!r} — this is the single source of the edge identity for "
+                f"every app route (CONTEXT.md 'Edge ParentRef'); the values are asserted, "
+                f"not inferred",
+            )
+        )
 
 

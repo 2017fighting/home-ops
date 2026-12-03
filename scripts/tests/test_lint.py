@@ -4720,7 +4720,7 @@ class GitScopeTest(unittest.TestCase):
         self.assertEqual(shell_roots, set(inv.renderable_roots))
         self.assertEqual(
             set(inv.renderable_plain_roots),
-            {rel for rel, _ in checks.roots.plain_root_dirs(snap) if snap.files_under(rel, ".yaml")},
+            {rel for rel, _ in inv.plain_roots if snap.files_under(rel, ".yaml")},
         )
 
 
