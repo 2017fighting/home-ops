@@ -9,6 +9,7 @@ import re
 from lintrepo import Finding
 from lintrepo import Snapshot
 
+import buildroots
 import yamlshape
 from ._common import (
     OPERATOR_PRUNE_KEY,
@@ -167,7 +168,8 @@ def referenced_files(kdoc, out: list[Finding], where: str) -> set[str] | None:
 
 def build_roots(snap: Snapshot) -> list[Finding]:
     out: list[Finding] = []
-    for kf in sorted(p for p in snap.docs if p.name == "kustomization.yaml"):
+    for rel_dir in buildroots.classify_snapshot(snap).kustomization_roots:
+        kf = snap.abs(f"{rel_dir}/kustomization.yaml")
         root = kf.parent
         kdoc = snap.first_doc(kf)
         # This check reads EVERY kustomization, so a malformed one reaches it
@@ -182,10 +184,6 @@ def build_roots(snap: Snapshot) -> list[Finding]:
                     "single YAML document with apiVersion/kind/resources)",
                 )
             )
-            continue
-        # Components are includes, not build roots — kustomize build refuses them
-        # (same exclusion validate.sh makes).
-        if kdoc.get("kind") == "Component":
             continue
         refs = referenced_files(kdoc, out, snap.rel(kf))
         if refs is None:
@@ -239,36 +237,9 @@ def build_roots(snap: Snapshot) -> list[Finding]:
 # Note validate.sh renders these roots by listing every *.yaml explicitly, which is
 # STRICTER than Flux (Flux skips non-manifests; kustomize errors on them) — so a
 # non-manifest .yaml fails the validation pass as well as this check, not instead.
-def kustomization_root_dirs(snap: Snapshot) -> list[str]:
-    """Sorted repo-relative directories holding a non-Component `kustomization.yaml`."""
-    roots: list[str] = []
-    for kf in sorted(p for p in snap.docs if p.name == "kustomization.yaml"):
-        kdoc = snap.first_doc(kf)
-        # Components are includes, not build roots (`render-root.sh --list` skips them too).
-        if isinstance(kdoc, dict) and kdoc.get("kind") == "Component":
-            continue
-        roots.append(snap.rel(kf.parent))
-    return roots
-
-
 def plain_root_dirs(snap: Snapshot) -> list[tuple[str, bool]]:
-    """Every plain build root `(rel_dir, is_app)` across apps, infrastructure, and clusters/home.
-
-    Apps are always plain roots (reintroducing `kustomization.yaml` there is forbidden by check
-    10b). Under `infrastructure/*` and `clusters/home`, a directory without `kustomization.yaml`
-    is a plain root whenever it directly holds tracked YAML files (mirroring `render-root.sh
-    --list`, and skipping grouping directories such as `infrastructure/components/`).
-    """
-    roots: list[tuple[str, bool]] = [(f"apps/{name}", True) for name in snap.apps]
-    candidates: list[str] = [snap.rel(sub) for sub in snap.subdirs("infrastructure")]
-    if snap.is_dir("clusters/home"):
-        candidates.append("clusters/home")
-    for rel in sorted(candidates):
-        if snap.exists(f"{rel}/kustomization.yaml"):
-            continue
-        if snap.files_under(rel):
-            roots.append((rel, False))
-    return roots
+    """Every plain build root `(rel_dir, is_app)` via `buildroots.classify_snapshot`."""
+    return list(buildroots.classify_snapshot(snap).plain_roots)
 
 
 def plain_roots(snap: Snapshot) -> list[Finding]:

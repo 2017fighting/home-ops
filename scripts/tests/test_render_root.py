@@ -79,6 +79,11 @@ resources:
 """
 
 
+def _hermetic_git_env() -> dict[str, str]:
+    """Environment stripped of `GIT_*` overrides so pre-push hook runs isolate temp repos."""
+    return {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+
+
 def run_renderer(directory: str) -> subprocess.CompletedProcess:
     """The script, as scripts/validate.sh calls it once per build root."""
     return subprocess.run(
@@ -201,24 +206,21 @@ class RenderRootTest(unittest.TestCase):
         A second copy renders identically today and diverges the first time one is edited —
         which is the whole defect #335 removes. So assert the source of truth directly: the
         synthetic kustomization (and the load restrictor it needs) appears in
-        `scripts/render-root.sh`, and in no OTHER place a renderer could live — the
-        other `scripts/*.sh` and the one task file that could wrap a render,
-        `.mise/config.toml`. That is the whole set of places this pass or `mise run`
-        could reach a second kustomize invocation from.
-
-        What is NOT scanned, on purpose: `scripts/*.py` (a Python file cannot shell
-        out to kustomize from a task body, and none does) and `scripts/tests/` —
-        where THIS file's `KUSTOMIZATION` constant is the same two lines, as a
-        fixture. The scan used to include both and its docstring said "nowhere else in
-        the repo's tooling", which was overclaiming a scope the scan did not have.
+        `scripts/buildroots.py`, and in no OTHER tooling file (`scripts/*.py`, `scripts/*.sh`,
+        or `.mise/config.toml`).
         """
-        owner = (SCRIPTS / "render-root.sh").read_text(encoding="utf-8")
+        owner = (SCRIPTS / "buildroots.py").read_text(encoding="utf-8")
         self.assertIn("apiVersion: kustomize.config.k8s.io/v1beta1", owner)
-        self.assertIn("--load-restrictor LoadRestrictionsNone", owner)
+        self.assertIn("LoadRestrictionsNone", owner)
+        candidates = [
+            REPO / ".mise" / "config.toml",
+            *sorted(SCRIPTS.glob("*.sh")),
+            *sorted(SCRIPTS.glob("*.py")),
+        ]
         others = [
             path
-            for path in [REPO / ".mise" / "config.toml", *sorted(SCRIPTS.glob("*.sh"))]
-            if path.name != "render-root.sh"
+            for path in candidates
+            if path.name != "buildroots.py"
             and "apiVersion: kustomize.config.k8s.io/v1beta1" in path.read_text(encoding="utf-8", errors="replace")
             and "kind: Kustomization" in path.read_text(encoding="utf-8", errors="replace")
         ]
@@ -227,8 +229,11 @@ class RenderRootTest(unittest.TestCase):
     def test_the_gates_renderer_calls_this_script(self):
         """`mise run render` and the pass must cross the SAME code path, not equal ones."""
         gate = (SCRIPTS / "validate.sh").read_text(encoding="utf-8")
-        self.assertIn("bash scripts/render-root.sh", gate)
+        self.assertIn("bash scripts/render-root.sh --render-all", gate)
         self.assertNotIn("--load-restrictor", gate, "the pass synthesises nothing itself any more")
+        shim = (SCRIPTS / "render-root.sh").read_text(encoding="utf-8")
+        self.assertIn("scripts/buildroots.py", shim)
+        self.assertNotIn("kustomize build", shim)
         with open(REPO / ".mise" / "config.toml", "rb") as fh:
             render = tomllib.load(fh)["tasks"]["render"]
         body = render["run"]
@@ -238,32 +243,40 @@ class RenderRootTest(unittest.TestCase):
 
 
 class RootDiscoveryTest(unittest.TestCase):
-    """Single-authority build-root listing (`scripts/render-root.sh --list`)."""
+    """Single-authority git-index build-root listing and batch render (`scripts/buildroots.py`)."""
+
+    def _init_git(self, root: pathlib.Path, files: dict[str, str]) -> None:
+        for rel, body in files.items():
+            path = root / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(body, encoding="utf-8")
+        env = _hermetic_git_env()
+        subprocess.run(["git", "init", "-q", str(root)], check=True, capture_output=True, env=env)
+        subprocess.run(["git", "-C", str(root), "add", "-A"], check=True, capture_output=True, env=env)
 
     def test_list_discovers_kustomize_minus_components_and_all_plain_roots(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
-            files = {
-                "apps/whoami/helmrelease.yaml": CONFIGMAP.format(name="whoami"),
-                "apps/empty/.gitkeep": "",
-                "infrastructure/edge/gateway.yaml": CONFIGMAP.format(name="edge"),
-                "infrastructure/components/edge-parentref/kustomization.yaml": (
-                    "apiVersion: kustomize.config.k8s.io/v1alpha1\nkind: Component\nresources: []\n"
-                ),
-                "infrastructure/dns/kustomization.yaml": KUSTOMIZATION.format(listed="hr.yaml"),
-                "clusters/home/app-registry.yaml": CONFIGMAP.format(name="registry"),
-                "clusters/home/flux-system/kustomization.yaml": KUSTOMIZATION.format(listed="inst.yaml"),
-            }
-            for rel, body in files.items():
-                path = root / rel
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text(body, encoding="utf-8")
-
+            self._init_git(
+                root,
+                {
+                    "apps/whoami/helmrelease.yaml": CONFIGMAP.format(name="whoami"),
+                    "apps/empty/.gitkeep": "",
+                    "infrastructure/edge/gateway.yaml": CONFIGMAP.format(name="edge"),
+                    "infrastructure/components/edge-parentref/kustomization.yaml": (
+                        "apiVersion: kustomize.config.k8s.io/v1alpha1\nkind: Component\nresources: []\n"
+                    ),
+                    "infrastructure/dns/kustomization.yaml": KUSTOMIZATION.format(listed="hr.yaml"),
+                    "clusters/home/app-registry.yaml": CONFIGMAP.format(name="registry"),
+                    "clusters/home/flux-system/kustomization.yaml": KUSTOMIZATION.format(listed="inst.yaml"),
+                },
+            )
             proc = subprocess.run(
                 ["bash", str(RENDER), "--list", str(root)],
                 capture_output=True,
                 text=True,
                 check=False,
+                env=_hermetic_git_env(),
             )
 
         self.assertEqual(proc.returncode, 0, proc.stderr)
@@ -278,11 +291,79 @@ class RootDiscoveryTest(unittest.TestCase):
             ],
         )
 
+    def test_list_ignores_untracked_dirs_while_single_render_reads_disk(self) -> None:
+        """Gated `--list` matches CI's git index; local single-root render works before `git add`."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            self._init_git(root, {"apps/whoami/cm.yaml": CONFIGMAP.format(name="whoami")})
+            untracked = root / "apps" / "scratch" / "cm.yaml"
+            untracked.parent.mkdir(parents=True, exist_ok=True)
+            untracked.write_text(CONFIGMAP.format(name="scratch"), encoding="utf-8")
+
+            listed = subprocess.run(
+                ["bash", str(RENDER), "--list", str(root)],
+                capture_output=True,
+                text=True,
+                check=True,
+                env=_hermetic_git_env(),
+            )
+            self.assertEqual(listed.stdout.splitlines(), ["apps/whoami"])
+
+            single = run_renderer(str(untracked.parent))
+            self.assertEqual(single.returncode, 0, single.stderr)
+            self.assertIn("name: scratch", single.stdout)
+
+    def test_list_refuses_non_git_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = subprocess.run(
+                ["bash", str(RENDER), "--list", tmp],
+                capture_output=True,
+                text=True,
+                check=False,
+                env=_hermetic_git_env(),
+            )
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertEqual(proc.stdout, "")
+        self.assertIn("render-root:", proc.stderr)
+
+    def test_render_all_renders_tracked_roots_and_writes_buildfail_on_error(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp) / "repo"
+            out_dir = pathlib.Path(tmp) / "out"
+            self._init_git(
+                root,
+                {
+                    "apps/broken/note.yaml": NOT_A_MANIFEST,
+                    "apps/whoami/cm.yaml": CONFIGMAP.format(name="whoami"),
+                },
+            )
+            # Untracked directory must be ignored by --render-all just like --list.
+            (root / "apps" / "untracked").mkdir(parents=True)
+            (root / "apps" / "untracked" / "cm.yaml").write_text(
+                CONFIGMAP.format(name="untracked"), encoding="utf-8"
+            )
+
+            proc = subprocess.run(
+                ["bash", str(RENDER), "--render-all", str(out_dir), "--jobs", "2", "--repo", str(root)],
+                capture_output=True,
+                text=True,
+                check=False,
+                env=_hermetic_git_env(),
+            )
+
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn(":: rendering 2 build roots on 2 workers", proc.stdout)
+            files = sorted(p.name for p in out_dir.iterdir())
+            self.assertEqual(files, ["000__apps__broken.yaml.buildfail", "001__apps__whoami.yaml"])
+            self.assertIn("note.yaml", (out_dir / "000__apps__broken.yaml.buildfail").read_text())
+            self.assertIn("name: whoami", (out_dir / "001__apps__whoami.yaml").read_text())
+
     def test_validate_sh_delegates_root_discovery_to_render_root_list(self) -> None:
         gate = (SCRIPTS / "validate.sh").read_text(encoding="utf-8")
-        self.assertIn("bash scripts/render-root.sh --list", gate)
+        self.assertIn("bash scripts/render-root.sh --render-all", gate)
         self.assertNotIn("find apps infrastructure clusters -name kustomization.yaml", gate)
         self.assertNotIn("compgen -G", gate)
+        self.assertNotIn("render_root()", gate)
 
 
 if __name__ == "__main__":

@@ -113,6 +113,7 @@ SCRIPTS = HERE.parent
 REPO = SCRIPTS.parent
 sys.path.insert(0, str(SCRIPTS))
 
+import buildroots  # noqa: E402
 import checks  # noqa: E402
 import gateclass  # noqa: E402
 import lint  # noqa: E402
@@ -4711,19 +4712,22 @@ class GitScopeTest(unittest.TestCase):
         self.assertEqual(verdict(fresh), [])
 
     def test_render_root_list_matches_checks_root_discovery(self):
-        """`render-root.sh --list` and `checks.roots` discover the exact same live build roots."""
+        """`render-root.sh --list` and `checks.roots` share one git-index discovery model."""
         proc = subprocess.run(
             ["bash", str(SCRIPTS / "render-root.sh"), "--list", str(self.template)],
             capture_output=True,
             text=True,
             check=True,
+            env=_hermetic_git_env(),
         )
         shell_roots = set(proc.stdout.splitlines())
         snap = lintrepo.snapshot(self.template)
-        python_roots = set(checks.roots.kustomization_root_dirs(snap)) | {
-            rel for rel, _ in checks.roots.plain_root_dirs(snap) if snap.files_under(rel, ".yaml")
-        }
-        self.assertEqual(shell_roots, python_roots)
+        inv = buildroots.classify_snapshot(snap)
+        self.assertEqual(shell_roots, set(inv.renderable_roots))
+        self.assertEqual(
+            set(inv.renderable_plain_roots),
+            {rel for rel, _ in checks.roots.plain_root_dirs(snap) if snap.files_under(rel, ".yaml")},
+        )
 
 
 class CliContractTest(unittest.TestCase):
@@ -4741,6 +4745,7 @@ class CliContractTest(unittest.TestCase):
         # bypass checks read through (the Cloudflare model behind check 18 retired with
         # the derivation it read, ADR-0051)
         for name in (
+            "buildroots.py",
             "lint.py",
             "lintrepo.py",
             "tfread.py",

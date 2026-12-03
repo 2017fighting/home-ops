@@ -125,24 +125,24 @@ CRD_SCHEMAS='https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Gro
 # for JSON-filepaths, which oxfmt then rejects — see scripts/lint.py's parser note.)
 LOCAL_CRD_SCHEMAS="$PWD/scripts/schemas/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json"
 
-# Which directories are build roots at all. render-root.sh --list is the single authority
-# for both root discovery (kustomize roots minus Components + plain dirs) and single-root
-# rendering, so the validation pass and `mise run render` never drift apart.
-roots=()
-while IFS= read -r root; do
-    [ -n "$root" ] && roots+=("$root")
-done < <(bash scripts/render-root.sh --list)
-
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 RDIR="$WORK/rendered"
 mkdir -p "$RDIR"
 
-# Promote one render's result: on failure keep the captured stderr as
+# Build-root discovery, plain-root synthesis, and parallel kustomize rendering live in
+# scripts/buildroots.py behind this CLI adapter (#335): one git-index authority shared with
+# scripts/checks/roots.py, and one uv invocation instead of 54 concurrent workers.
+bash scripts/render-root.sh --render-all "$RDIR" --jobs "$JOBS"
+
+shopt -s nullglob
+rendered_entries=("$RDIR"/*)
+idx="${#rendered_entries[@]}"
+shopt -u nullglob
+
+# Promote one ResourceSet render's result: on failure keep the captured stderr as
 # <out>.buildfail and drop the partial stdout, so the kubeconform pass never
-# sees a half-rendered file. Shared by both renderers (kustomize and
-# flux-operator) — the .buildfail convention and the scan below are one
-# mechanism, so the promotion belongs in one place.
+# sees a half-rendered file.
 #
 # Callers MUST capture the exit code as `cmd || rc=$?` and pass it in. Under
 # `set -e` a bare `cmd` followed by `save_render "$out" "$?"` never reaches this
@@ -157,32 +157,6 @@ save_render() { # $1=out path  $2=exit status of the render that produced $1.err
         rm -f "$1.err"
     fi
 }
-
-# Render one root: scripts/render-root.sh -> $RDIR/NNN__<root-path>.yaml. That script is
-# the ONE implementation of "decide the root's kind, then build it" (#335) — the same one
-# `mise run render <root>` runs, so a contributor's local render and this pass cannot
-# disagree. Read its header for the two decisions it encodes (kustomization root vs plain
-# root; and the plain-root synthesis being STRICTER than Flux on purpose, so a
-# non-manifest *.yaml fails loudly instead of being dropped silently).
-#
-# On failure the stderr is kept as NNN__...yaml.buildfail and the output file removed so
-# the kubeconform pass never sees a partial render. Runs in a background subshell, one per
-# root, batched to $JOBS.
-render_root() { # $1=index $2=root path
-    local idx="$1" dir="$2" out rc=0
-    out="$RDIR/$(printf '%03d' "$idx")__${dir//\//__}.yaml"
-    bash scripts/render-root.sh "$dir" >"$out" 2>"$out.err" || rc=$?
-    save_render "$out" "$rc"
-}
-
-idx=0
-echo ":: rendering ${#roots[@]} build roots on $JOBS workers"
-for r in ${roots[@]+"${roots[@]}"}; do # 同上：空数组在 bash 3.2 + set -u 下会报错
-    render_root "$idx" "$r" &
-    if (( (idx + 1) % JOBS == 0 )); then wait; fi
-    idx=$((idx + 1))
-done
-wait
 
 fails=0
 
