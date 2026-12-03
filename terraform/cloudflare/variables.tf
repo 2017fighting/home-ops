@@ -101,5 +101,5 @@ variable "manage_wildcard" {
 variable "preferred_cname" {
   description = "Community edge list (優選) that `cdn.<zone>` CNAMEs at, for rows with `preferred: true`."
   type        = string
-  default     = "saas.sin.fan"
+  default     = "cloudflare.182682.xyz"
 }
