@@ -2,8 +2,10 @@
 # to the edge). The ONE credential this root needs lives in `secrets.sops.yaml`
 # beside it, decrypted by `mise run tf-cloudflare-apply` into that process only:
 #   CLOUDFLARE_API_TOKEN — account-scoped Access + Tunnel, plus a zone-scoped DNS
-#                          policy (the zone must be in its resources or record
-#                          calls answer 403)
+#                          policy for Rulesets, DNS records and SSL and Certificates
+#                          (the zone must be in its resources or record calls answer
+#                          403). The Workers scopes ADR-0052 D4 added are unused
+#                          since ADR-0053 retired the Worker.
 # (ADR-0051 removed the second one: `TF_VAR_authelia_oidc_client_secret` was the
 # plaintext half of Authelia's `cloudflare-access` OIDC client, and Access no longer
 # federates to Authelia — its token exchange is made from Cloudflare's servers, so it
@@ -90,14 +92,16 @@ variable "manage_wildcard" {
   default     = false
 }
 
-# The community edge list at the end of the 優選 hop (ADR-0052): `cdn.<zone>` is a DNS-only CNAME
-# at this value, and every `preferred:` row resolves through `cdn.<zone>` — so switching lists (or
-# replacing it with A records this repo computes) is this one string.
+# The community edge list at the end of the 優選 hop (ADR-0052, ADR-0053): `cdn.<zone>` is a
+# DNS-only CNAME at this value, and every `preferred:` row resolves through `cdn.<zone>` — so
+# switching lists (or replacing it with A records this repo computes) is this one string.
 #
-# NOT every list works: a name that resolves into a Cloudflare range which does not serve custom
-# hostnames answers `1000 DNS points to prohibited IP` before the SaaS rule is consulted. Measured
-# 2026-12-03: `cloudflare.182682.xyz`'s chain includes `162.159.160.253` and fails; `saas.sin.fan`
-# serves. Keep a value that has been probed — `terraform/cloudflare/README.md` has the probe.
+# NOT every list works: the addresses have to be Cloudflare's, and the hostname has to be attributed
+# to this zone — which is what the custom hostname in `saas.tf` does. A list that resolves elsewhere
+# answers `1000 DNS points to prohibited IP` for every preferred name. Measured 2026-12-03 with the
+# custom hostname in place: `cloudflare.182682.xyz` (the default) serves `200`, so ADR-0052's note
+# that its chain "fails" described the shape WITHOUT a custom hostname, not this list.
+# `terraform/cloudflare/README.md` has the probe.
 variable "preferred_cname" {
   description = "Community edge list (優選) that `cdn.<zone>` CNAMEs at, for rows with `preferred: true`."
   type        = string

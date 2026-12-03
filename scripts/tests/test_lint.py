@@ -473,12 +473,16 @@ SPINE: dict[str, str] = {
           ])
           preferred_origin_hosts = { for host in local.preferred_hosts : host => "origin-${host}" }
           preferred_cdn          = "cdn.${var.zone_name}"
+          preferred_fallback     = "fallback.${var.zone_name}"
 
           extra_public_hosts = toset(["router-ssh.${var.zone_name}"])
 
           public_host_list      = sort(tolist(setunion(local.public_hosts, local.extra_public_hosts)))
           public_http_host_list = sort(tolist(local.public_hosts))
-          waf_skip_host_list    = local.public_host_list
+          waf_skip_host_list = sort(tolist(setunion(
+            local.public_host_list,
+            values(local.preferred_origin_hosts),
+          )))
         }
         """,
     # Present so the citation case has a TRACKED file that mentions no row field: `edge` and
@@ -507,6 +511,29 @@ SPINE: dict[str, str] = {
 
         resource "cloudflare_dns_record" "public" {
           for_each = toset(local.public_host_list)
+        }
+        """,
+    # The serving half of a preferred name (ADR-0053): the custom hostname and the fallback
+    # origin that Cloudflare requires before it will activate one. `custom_origin_server` and
+    # `local.preferred_fallback` are the two references `public_surface` pins.
+    "terraform/cloudflare/saas.tf": """\
+        resource "cloudflare_custom_hostname" "preferred" {
+          for_each = local.preferred_hosts
+
+          hostname             = each.key
+          custom_origin_server = local.preferred_origin_hosts[each.key]
+        }
+
+        resource "cloudflare_custom_hostname_fallback_origin" "preferred" {
+          count  = length(local.preferred_hosts) > 0 ? 1 : 0
+          origin = local.preferred_fallback
+        }
+
+        resource "cloudflare_dns_record" "preferred_fallback" {
+          count   = var.manage_dns && length(local.preferred_hosts) > 0 ? 1 : 0
+          name    = local.preferred_fallback
+          type    = "A"
+          content = "192.0.2.1"
         }
         """,
     # ---- the database set: one inert target + the Cluster role ---------
@@ -4295,6 +4322,52 @@ class PublicSurfaceTest(FixtureTree):
         self.assertEqual(len(findings), 1, findings)
         self.assertEqual(findings[0].check, "edge")
         self.assertIn("unbalanced", findings[0].msg)
+
+    def test_missing_saas_tf_declines_loudly(self):
+        self.delete("terraform/cloudflare/saas.tf")
+        findings = self.surface_findings()
+        self.assertEqual(len(findings), 1, findings)
+        self.assertEqual(findings[0].check, "edge")
+        self.assertIn("saas.tf is missing", findings[0].msg)
+        self.assertIn("1000", findings[0].msg)
+
+    def test_custom_origin_server_must_stay_a_reference(self):
+        # Not a literal — a literal also trips the stray-literal case below — but still a SECOND
+        # copy of the derivation, which is the shape that drifts silently.
+        self.patch(
+            "terraform/cloudflare/saas.tf",
+            "custom_origin_server = local.preferred_origin_hosts[each.key]",
+            'custom_origin_server = "origin-${each.key}.${var.zone_name}"',
+        )
+        self.assert_only("edge")
+        self.assertIn("local.preferred_origin_hosts", self.messages()[0])
+
+        self.setUp()
+        self.patch(
+            "terraform/cloudflare/saas.tf",
+            "  custom_origin_server = local.preferred_origin_hosts[each.key]\n",
+            "",
+        )
+        self.assert_only("edge")
+        self.assertIn("no longer sets `custom_origin_server`", self.messages()[0])
+
+    def test_hostname_literal_in_saas_tf_is_a_finding_but_testnet_is_not(self):
+        self.patch(
+            "terraform/cloudflare/saas.tf",
+            "  origin = local.preferred_fallback",
+            '  origin = "fallback.example.com"',
+        )
+        self.assert_only("edge")
+        self.assertIn("fallback.example.com", self.messages()[0])
+
+    def test_skip_set_must_include_the_preferred_origin_names(self):
+        self.patch(
+            "terraform/cloudflare/locals.tf",
+            "    values(local.preferred_origin_hosts),\n",
+            "",
+        )
+        self.assert_only("edge")
+        self.assertIn("local.preferred_origin_hosts", self.messages()[0])
 
     def test_published_row_host_and_router_ssh_are_allowed_literals(self):
         self.patch(

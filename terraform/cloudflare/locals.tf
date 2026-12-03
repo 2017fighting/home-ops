@@ -67,7 +67,7 @@ locals {
   # here — it is an SSH origin, and sending it to Envoy would answer 400.
   public_http_host_list = sort(tolist(local.public_hosts))
 
-  # ── the 優選 hop: the one name whose RESOLUTION is not Cloudflare's (ADR-0052) ────────────────
+  # ── the 優選 hop: the one name whose RESOLUTION is not Cloudflare's (ADR-0052, ADR-0053) ────────
   # `preferred: true` on a public row says "this name's record is a DNS-only CNAME at
   # `cdn.<zone>`, which is itself a DNS-only CNAME at a community edge list
   # (`var.preferred_cname`)". The client's resolver then picks the Cloudflare edge instead of
@@ -77,15 +77,20 @@ locals {
   # WHY A HOP AND NOT THE LIST IN THE ROW: one place to switch the edge list for every preferred
   # name. `cdn.<zone>` exists only as that chain — no ingress rule and no HTTPRoute mention it.
   #
-  # WHY THE NAME NEEDS A WORKER (measured 2026-12-03, ADR-0052): a DNS-only record ALONE is
-  # refused — `403`, "DNS points to prohibited IP" (error 1000), because the edge does not
-  # attribute a grey hostname to the zone. A Worker route changes that: the hostname becomes zone
-  # traffic and the Worker runs, which is also why NO Cloudflare-for-SaaS layer is needed
-  # (measured: a grey name with a route answered 200; the same shape via a custom hostname answered
-  # 1000, and the custom hostname's origin fetch could not reach the tunnel at all — `530 / 1016`).
-  # The Worker calls this cluster's tunnel by name (`preferred_origin_hosts`), and that ingress rule
-  # rewrites `Host` back to the public name, which is what lets the EXISTING HTTPRoute serve it with
-  # no second route and no rename.
+  # WHY THE NAME NEEDS CLOUDFLARE FOR SAAS (ADR-0053; measured 2026-12-03): a DNS-only record ALONE
+  # is refused — `403`, "DNS points to prohibited IP" (error 1000) — because the edge does not
+  # attribute a grey hostname to the zone. A custom hostname DOES attribute it, and the field
+  # ADR-0052's failed attempt was missing is `custom_origin_server`: with the origin pinned to
+  # `origin-<name>.<zone>` (below), the fetch reaches this cluster's tunnel, where a fallback origin
+  # on the tunnel itself could not (`530 / 1016` — a Tunnel-backed origin resolves to Cloudflare's
+  # own anycast addresses). `saas.tf` declares all of it. The Worker that served this shape before
+  # is gone (ADR-0053): it was the same mechanism with one extra hop and no certificate of its own.
+  #
+  # WHY THE ORIGIN NAME AND NOT THE PUBLIC ONE: a custom hostname cannot fetch the name it is
+  # serving (the fetch would be resolved again, and the public record is grey anyway).
+  # `origin-<name>.<zone>` is a proxied CNAME at the tunnel, and its ingress rule rewrites `Host`
+  # back to the public name, which is what lets the EXISTING HTTPRoute serve it with no second
+  # route and no rename (and therefore no `base-url` change on ntfy's iOS clients, ADR-0042).
   preferred_rows = {
     for name, row in local.all_rows : name => true
     if try(row.preferred, false)
@@ -97,8 +102,11 @@ locals {
   ]))
 
   # One origin name per preferred NAME, derived from its first label: `ntfy.<zone>` is fetched as
-  # `origin-ntfy.<zone>`. The Worker's mapping and the ingress rule share this key, so a second
-  # preferred name needs no edit anywhere but its own row.
+  # `origin-ntfy.<zone>`. THREE consumers share this one key — the tunnel ingress rule, the
+  # custom hostname's `custom_origin_server` (saas.tf) and the WAF skip below — so a second
+  # preferred name needs no edit anywhere but its own row, and a mismatch between them is an
+  # outage with no symptom until someone in the wrong country fetches it. `public_surface`
+  # (scripts/checks/gate.py) pins that the two HCL consumers still read this map.
   preferred_origin_hosts = {
     for host in local.preferred_hosts : host => "origin-${split(".", host)[0]}.${var.zone_name}"
   }
@@ -106,13 +114,33 @@ locals {
   # The shared hop every preferred name CNAMEs at (a DNS-only chain; it answers nothing itself).
   preferred_cdn = "cdn.${var.zone_name}"
 
+  # The fallback origin Cloudflare for SaaS requires before it will activate ANY custom hostname,
+  # and the one name in this file that serves nothing: every preferred name pins its own
+  # `custom_origin_server`, so no request ever falls back. `saas.tf` gives it a proxied record at
+  # TEST-NET-1 (192.0.2.1) instead of a real origin — the field is a prerequisite, not a route
+  # (ADR-0053 D4). Deleting the name is not an option: the zone then loses the custom hostname
+  # with it.
+  preferred_fallback = "fallback.${var.zone_name}"
+
   # geodata.<zone> is the fourth WAF-skip name and NOT a tunnel name: it is an R2 custom
   # domain serving the geosite/geoip dat files that honk (router) and mihomo (phone)
   # download. Both are headless — a terminal Managed Challenge is an outage, not a gate —
   # and the phone can be behind a US/JP exit while roaming, so no IP- or country-based
   # exemption reaches it. Same one-field reason as the public names: no browser, no cookie.
   extra_waf_skip_hosts = toset(["geodata.${var.zone_name}"])
-  waf_skip_host_list   = sort(tolist(setunion(toset(local.public_host_list), local.extra_waf_skip_hosts)))
+
+  # THE 優選 ORIGINS ARE IN THE SET TOO (ADR-0053), and the reason is the client, not the name:
+  # every request to a preferred name is FETCHED from `origin-<name>.<zone>` on behalf of the
+  # person who made it, so the zone's geo challenge (`ip.src.country ne CN/HK/JP`) would answer
+  # that fetch — not the visitor — with a page no ntfy client can solve. The claim in ADR-0052's
+  # consequences ("carries the same gate as the name it mirrors") was true of the app's own ACLs
+  # and false of this file until now; the origin name is not a second door, it is the same door
+  # seen from Cloudflare's side. NOT verified from a source outside `$my_vps` — a US VPS on that
+  # list answers 200 either way, so this is defence, not a measurement (ADR-0053).
+  waf_skip_host_list = sort(tolist(setunion(
+    setunion(toset(local.public_host_list), toset(values(local.preferred_origin_hosts))),
+    local.extra_waf_skip_hosts,
+  )))
 
   # The ONE Access application left (ADR-0051): `router-ssh`, because a bare SSH port behind
   # a tunnel is the only shape here worth a person-shaped door. Not route-derived — the name

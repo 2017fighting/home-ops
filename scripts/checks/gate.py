@@ -909,6 +909,7 @@ def _client_ip_trust(ctp_file: str, ctp: dict) -> list[Finding]:
 TF_CLOUDFLARE = "terraform/cloudflare"
 TF_CLOUDFLARE_LOCALS = f"{TF_CLOUDFLARE}/locals.tf"
 TF_CLOUDFLARE_TUNNEL = f"{TF_CLOUDFLARE}/tunnel.tf"
+TF_CLOUDFLARE_SAAS = f"{TF_CLOUDFLARE}/saas.tf"
 TF_CLOUDFLARE_VARIABLES = f"{TF_CLOUDFLARE}/variables.tf"
 TF_CLOUDFLARE_ENROLL = f"{TF_CLOUDFLARE}/enroll.tf"
 
@@ -949,6 +950,16 @@ def _check_public_locals(locals_text: str, out: list[str]) -> None:
             f"{TF_CLOUDFLARE_LOCALS} no longer derives from `local.extra_public_hosts` — the "
             f"rowless non-HTTP origin (`router-ssh`) — so the derivation would have to be writing it "
             f"somewhere else, and the two files stop being one statement"
+        )
+    # ADR-0053: the skip set is the THIRD consumer of the 優選 origin names, and the one whose
+    # absence is invisible from here — a challenged origin fetch answers 403 to a client in the
+    # wrong country and to nobody else.
+    if not any("local.preferred_origin_hosts" in expr for expr in exprs.values()):
+        out.append(
+            f"{TF_CLOUDFLARE_LOCALS} no longer puts `local.preferred_origin_hosts` in the WAF skip "
+            f"set — every request to a preferred name is FETCHED from `origin-<name>.<zone>` on "
+            f"behalf of the person who made it (ADR-0053), so the zone's geo challenge would be "
+            f"answered to their client, which cannot solve one"
         )
 
 
@@ -1005,16 +1016,76 @@ def _check_public_tunnel(tunnel_text: str, allowed_hosts: set[str], out: list[st
         )
 
 
+def _check_public_saas(saas_text: str, out: list[str]) -> None:
+    """Verify `terraform/cloudflare/saas.tf` keeps the 優選 origin a REFERENCE, not a copy (ADR-0053).
+
+    `local.preferred_origin_hosts` is the one value three files must agree on: `tunnel.tf` gives
+    each origin its ingress rule (and rewrites `Host` back), `saas.tf` names it as the custom
+    hostname's `custom_origin_server`, and `locals.tf` puts it in the WAF skip set. Two of those
+    are comprehensions and none can be executed offline, so the shape that would drift — a literal
+    origin name in the hostname, or a hand-written fallback name — is what this pins.
+    """
+    code = tfread.hcl_without_comments(saas_text)
+    host = tfread.hcl_resource_body(code, "cloudflare_custom_hostname", "preferred")
+    if not host.ok or host.value is None:
+        out.append(
+            f"{TF_CLOUDFLARE_SAAS}: resource `cloudflare_custom_hostname.preferred` is "
+            f"{host.reason.value if host.reason else 'unreadable'} — it is what attributes a DNS-only "
+            f"published name to the zone (ADR-0053); without it every preferred name answers `1000`"
+        )
+        return
+    # `hcl_attrs` UNRECOGNISES a body holding a nested object (`ssl = { … }`), which this
+    # resource has on purpose, so the one attribute that matters is read by its own line: a
+    # shape drift in anything else is not this check's subject.
+    origin_match = re.search(r"(?m)^\s*custom_origin_server\s*=\s*(.+?)\s*$", host.value)
+    if origin_match is None:
+        out.append(
+            f"{TF_CLOUDFLARE_SAAS} no longer sets `custom_origin_server` — the fetch then goes to "
+            f"the fallback origin, which is a required field pointing at TEST-NET-1 here, and "
+            f"ADR-0052 measured the real alternative at `530 / 1016`"
+        )
+    elif "local.preferred_origin_hosts" not in origin_match.group(1):
+        out.append(
+            f"{TF_CLOUDFLARE_SAAS} pins `custom_origin_server = {origin_match.group(1)}`, which is "
+            f"not a reference to `local.preferred_origin_hosts` — that map is the same key the "
+            f"tunnel's ingress rule and the WAF skip read, so a literal is a second copy of the "
+            f"derivation and a mismatch is an outage nothing offline would see"
+        )
+    if not any("local.preferred_fallback" in line for line in code.splitlines()):
+        out.append(
+            f"{TF_CLOUDFLARE_SAAS} no longer reads `local.preferred_fallback` — the fallback origin's "
+            f"name is derived in `locals.tf` so that a second copy cannot drift from the record it "
+            f"sits on"
+        )
+    # Same rule as `tunnel.tf`: a hostname typed here publishes, or fetches, a name no row asked
+    # for. A token with no letter in it is not a hostname — `192.0.2.1` is the deliberate
+    # TEST-NET-1 content and `1.0` is a TLS floor, and the regex cannot tell the three shapes apart.
+    named = {
+        host
+        for host in _HOSTNAME_LITERAL.findall(code)
+        if re.search(r"[A-Za-z]", host)
+    }
+    if named:
+        out.append(
+            f"{TF_CLOUDFLARE_SAAS} names {', '.join(sorted(named))} literally — the custom hostname "
+            f"set comes from `local.preferred_hosts` and the fallback origin from "
+            f"`local.preferred_fallback`; a literal is a name with no row behind it"
+        )
+
+
 def _diagnose_public_surface(
     tunnel_text: str,
     locals_text: str,
+    saas_text: str,
     *,
     allowed_hosts: set[str],
 ) -> list[str]:
-    """Pure HCL checks for ADR-0051's public allowlist across `tunnel.tf` and `locals.tf`."""
+    """Pure HCL checks for ADR-0051's public allowlist across `tunnel.tf` and `locals.tf` (plus
+    ADR-0053's `saas.tf`, which is the serving half of a preferred name)."""
     out: list[str] = []
     _check_public_tunnel(tunnel_text, allowed_hosts, out)
     _check_public_locals(locals_text, out)
+    _check_public_saas(saas_text, out)
     return out
 
 
@@ -1039,7 +1110,9 @@ def public_surface(snap: Snapshot) -> list[Finding]:
          `local.public_host_list` for the DNS records) inside their resource blocks;
       3. the `locals` block builds the set from `row.public` and `local.extra_public_hosts`;
       4. no hostname LITERAL survives in `tunnel.tf` outside that set — the one shape that
-         would publish a name nobody registered.
+         would publish a name nobody registered;
+      5. the 優選 name's serving half (ADR-0053) reads the SAME `local.preferred_origin_hosts`
+         map as the ingress rule and the WAF skip, so the three cannot drift apart.
 
     And the tombstone: `enroll.tf` must not exist. It was the Egress Gate's redirect rule
     (ADR-0047), the only thing in the root that answered a client with a link, and a file
@@ -1051,6 +1124,16 @@ def public_surface(snap: Snapshot) -> list[Finding]:
     for rel in (TF_CLOUDFLARE_TUNNEL, TF_CLOUDFLARE_LOCALS):
         if rel not in snap.tracked:
             return [_find("edge", f"{rel} is missing — the public surface has no declaration at all")]
+    if TF_CLOUDFLARE_SAAS not in snap.tracked:
+        return [
+            _find(
+                "edge",
+                f"{TF_CLOUDFLARE_SAAS} is missing — a `preferred: true` row publishes a DNS-only "
+                f"record, and a grey name with no custom hostname is refused by the edge with "
+                f"`1000 DNS points to prohibited IP` (ADR-0053). Nothing else in the repo declares "
+                f"the thing that serves it",
+            )
+        ]
     if TF_CLOUDFLARE_ENROLL in snap.tracked:
         out.append(
             _find(
@@ -1074,6 +1157,7 @@ def public_surface(snap: Snapshot) -> list[Finding]:
     messages = _diagnose_public_surface(
         snap.read_text(snap.abs(TF_CLOUDFLARE_TUNNEL)),
         snap.read_text(snap.abs(TF_CLOUDFLARE_LOCALS)),
+        snap.read_text(snap.abs(TF_CLOUDFLARE_SAAS)),
         allowed_hosts=allowed,
     )
     out.extend(_find("edge", msg) for msg in messages)

@@ -1,0 +1,105 @@
+# Cloudflare for SaaS (ADR-0053): what serves a DNS-only published name at all, and the layer
+# ADR-0052 refused on evidence that was true of every field except one.
+#
+# THE SHAPE, end to end, for one preferred row:
+#
+#   client → ntfy.<zone>                    (DNS-only CNAME)
+#          → cdn.<zone>                     (DNS-only CNAME at var.preferred_cname)
+#          → a community list's edge IP     (the client's resolver picked it)
+#          → Cloudflare edge, SNI ntfy.<zone>
+#          → the CUSTOM HOSTNAME below      ← this file; the only thing that attributes a grey
+#                                             hostname to the zone, and the only thing that
+#                                             answers it with a certificate of its own
+#          → origin-ntfy.<zone>             (custom_origin_server, proxied CNAME at the tunnel)
+#          → tunnel ingress rewrites Host back to ntfy.<zone> (tunnel.tf)
+#          → Envoy → the app's existing HTTPRoute
+#
+# WHY THE ORIGIN IS A SECOND NAME IN THIS ZONE, and not the fallback origin: a custom hostname
+# cannot fetch the name it is serving, and ADR-0052 measured the obvious alternative — a fallback
+# origin pointed at the tunnel — answering `530 / 1016`, because a Tunnel-backed origin resolves to
+# Cloudflare's own anycast addresses. `origin-<name>.<zone>` is a proxied RECORD in this zone, so
+# the fetch enters Cloudflare's edge like any other request and the tunnel serves it.
+#
+# WHY `custom_origin_server` IS THE WHOLE DIFFERENCE. ADR-0052 built this shape too, without that
+# field, and it failed twice over: `1000` for a same-zone hostname and `1016` on the origin fetch.
+# With the field pinned, the origin fetch has somewhere to go — measured 2026-12-03: `200` through
+# the 優選 chain from a CN source, certificate `CN=ntfy.example.com` (SSL Corporation / Cloudflare
+# TLS Issuing ECC CA 4), `_cf-custom-hostname` TXT written by Cloudflare itself (a same-zone
+# custom hostname validates its own DNS control — no hand-placed `_acme-challenge` record, which
+# ADR-0052's fact 2 had needed).
+#
+# WHY THE `_cf-custom-hostname` TXT IS NOT DECLARED HERE. It is Cloudflare's, not ours: for a
+# hostname inside the SaaS zone, Cloudflare creates the ownership record itself when the custom
+# hostname is created, and the API NULLS `ownership_verification` once the hostname activates — so
+# a Terraform-managed copy could not be removed or re-derived, and declaring it would leave a
+# permanent plan diff. The record is visible in the zone (grey TXT, no comment); leave it.
+#
+# WHAT THE TOKEN NEEDS: `Zone → SSL and Certificates: Edit`. The Workers scopes ADR-0052 D4 added
+# (`Account → Workers Scripts`, `Zone → Workers Routes`) are no longer used by this root.
+
+# One custom hostname per preferred row. `for_each` over the SAME set the DNS shape and the ingress
+# rule read, so a second preferred name needs no edit here either — and dropping `preferred: true`
+# from its row destroys the hostname, the origin record and the ingress rule together.
+resource "cloudflare_custom_hostname" "preferred" {
+  for_each = local.preferred_hosts
+
+  zone_id  = var.zone_id
+  hostname = each.key
+
+  # The load-bearing field (ADR-0053). A LITERAL here would be the one way to break this shape
+  # without any file disagreeing with another: `public_surface` asserts it stays a reference.
+  custom_origin_server = local.preferred_origin_hosts[each.key]
+
+  # `txt` + `dv` + the CA and TLS floor the zone already holds: a same-zone hostname's DCV record
+  # is created by Cloudflare itself, so the method states intent rather than a chore. Pinning them
+  # is what keeps this resource a NO-OP on every plan — `ssl` is one nested object, so an unset
+  # field reads as "remove it" and would re-order a certificate that is already issued and serving
+  # (`ssl_com` with the same CA is what the live hostname has). A re-created hostname inherits the
+  # same shape instead of silently asking for one the CA cannot complete here.
+  ssl = {
+    method                = "txt"
+    type                  = "dv"
+    certificate_authority = "ssl_com"
+    settings = {
+      min_tls_version = "1.0"
+    }
+  }
+
+  # The origin name must exist before the hostname is created, and the grey public record before
+  # Cloudflare will attribute it. On a fresh apply the order is otherwise Terraform's guess.
+  depends_on = [
+    cloudflare_dns_record.public,
+    cloudflare_dns_record.preferred_cdn,
+    cloudflare_dns_record.preferred_origin,
+  ]
+}
+
+# The zone-level prerequisite (ADR-0053 D4): Cloudflare refuses to activate any custom hostname
+# until the SaaS zone names a fallback origin, and refuses to name one that is not a proxied record
+# in the zone. Nothing routes through it here — every preferred name pins its own origin — which is
+# why its record is TEST-NET-1 rather than an app.
+resource "cloudflare_custom_hostname_fallback_origin" "preferred" {
+  count = length(local.preferred_hosts) > 0 ? 1 : 0
+
+  zone_id = var.zone_id
+  origin  = local.preferred_fallback
+
+  depends_on = [cloudflare_dns_record.preferred_fallback]
+}
+
+# `fallback.<zone>`: a REQUIRED FIELD's DNS record, not a route. `192.0.2.1` is TEST-NET-1 — an
+# address that is never a server, so a request that reaches this name (nothing should) fails
+# visibly instead of quietly serving whatever a real origin would. Proxied because that is the
+# condition Cloudflare checks; the zone WAF's geo challenge would also answer it, which is fine for
+# a name no client is given.
+resource "cloudflare_dns_record" "preferred_fallback" {
+  count = var.manage_dns && length(local.preferred_hosts) > 0 ? 1 : 0
+
+  zone_id = var.zone_id
+  name    = local.preferred_fallback
+  type    = "A"
+  content = "192.0.2.1"
+  proxied = true
+  ttl     = 1
+  comment = "fallback origin (ADR-0053) — a required field, not a route; nothing fetches it"
+}

@@ -1,6 +1,12 @@
 # One published name resolves through a community edge list, and a Worker is what serves it
 
-Status: Accepted (2026-12-03), after four shapes were built and measured — three of them did not
+Status: **Superseded by ADR-0053 (D2–D4), the same day.** Shape 2 below does work; what it was
+missing is one field — `custom_origin_server` — and ADR-0053 declares it. D1 is **not** superseded:
+`preferred:` is still the row field and every preferred name still resolves through the one
+`cdn.<zone>` hop. The four measurements and the derived origin name are kept verbatim: they are
+why ADR-0053 pins an origin instead of trusting the fallback, and shape 2 is the one it repairs.
+
+Originally: Accepted (2026-12-03), after four shapes were built and measured — three of them did not
 work, and the failures are the useful part of this record. Amends ADR-0051 D3: the DNS projection
 of the public allowlist is no longer one shape for every name. Keeps ADR-0051 D1/D2 (three names,
 one tunnel, one Access application) and adds nothing to the WAF.
@@ -54,6 +60,11 @@ shape adopted here — they are recorded because a future attempt at the two-dom
 both.
 
 ## The decision
+
+> **D2–D4 are superseded by ADR-0053**, which serves the preferred name with a Cloudflare for SaaS
+> custom hostname instead of a Worker. **D1 below is still the decision**, and D3's derived origin
+> name survives word for word — it is what the custom hostname's `custom_origin_server` now names.
+> Everything here is kept as the record of what was tried, and of what failed trying it.
 
 **D1 — `preferred: true` is a ROW FIELD, and it is the whole switch.** Bare `true`, legal only with
 `public: true` (a preferred name is still published; an unpublished row has no record to change).

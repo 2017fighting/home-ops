@@ -46,11 +46,11 @@ resource "cloudflare_zero_trust_tunnel_cloudflared_config" "edge" {
           origin_server_name = "edge.${var.zone_name}"
         }
       }],
-      # ── the 優選 origins (`local.preferred_origin_hosts`, ADR-0052) ───────────────────────
-      # The Worker fetches THESE names (Cloudflare's "Workers as your fallback origin" — a
-      # custom hostname cannot be fetched from the tunnel itself: 1016), and each rule rewrites
-      # `Host` back to the public name, so the HTTPRoute that already serves it answers. One rule
-      # per preferred name, derived — the Worker's mapping (`saas.tf`) uses the same key.
+      # ── the 優選 origins (`local.preferred_origin_hosts`, ADR-0053) ───────────────────────
+      # The SaaS custom hostname fetches THESE names (`custom_origin_server`, saas.tf) — it cannot
+      # fetch the name it is serving — and each rule rewrites `Host` back to the public name, so the
+      # HTTPRoute that already serves it answers. One rule per preferred name, derived; the
+      # custom hostname and the WAF skip read the same key.
       [for host, origin in local.preferred_origin_hosts : {
         hostname = origin
         service  = "https://envoy-edge.envoy-gateway-system.svc.cluster.local"
@@ -88,6 +88,11 @@ data "cloudflare_zero_trust_tunnel_cloudflared_token" "edge" {
 # is what decides whether a name exists at all, and a wildcard would keep answering for names
 # nobody publishes (ADR-0020's accepted cost, now refused). NXDOMAIN is a better answer than
 # Cloudflare's 1033: it says "no such host", which is the truth.
+#
+# Every `comment` below stays under 100 characters — Cloudflare's cap (error 9313), which has now
+# refused an apply twice (2026-11-27, 2026-12-03). An interpolated name is the trap: the limit
+# applies to the RENDERED string, so a sentence that fits with `ntfy.example.com` in it is at 74 of
+# the 100 here.
 resource "cloudflare_dns_record" "public" {
   for_each = var.manage_dns ? toset(local.public_host_list) : toset([])
 
@@ -100,7 +105,7 @@ resource "cloudflare_dns_record" "public" {
   content = contains(local.preferred_hosts, each.key) ? local.preferred_cdn : "${cloudflare_zero_trust_tunnel_cloudflared.edge.id}.cfargotunnel.com"
   proxied = !contains(local.preferred_hosts, each.key)
   ttl     = 1
-  comment = contains(local.preferred_hosts, each.key) ? "優選 (ADR-0052) — DNS-only at cdn.<zone>; served by the SaaS custom hostname + Worker in saas.tf" : "public allowlist (ADR-0051) — terraform/cloudflare owns this"
+  comment = contains(local.preferred_hosts, each.key) ? "優選 (ADR-0053) — DNS-only at cdn.<zone>; served by the SaaS custom hostname in saas.tf" : "public allowlist (ADR-0051) — terraform/cloudflare owns this"
 }
 
 # ── the 優選 hop's own names (ADR-0052) ─────────────────────────────────────────────────────
@@ -118,9 +123,9 @@ resource "cloudflare_dns_record" "preferred_cdn" {
   comment = "優選 hop (ADR-0052) — DNS-only CNAME at the community edge list"
 }
 
-# `origin-<name>.<zone>`: what the Worker fetches (proxied, at the tunnel). No ingress rule would
-# match it without the `Host` rewrite in the ingress above, and nothing outside the Worker calls
-# it — its only consumer is `saas.tf`'s Worker.
+# `origin-<name>.<zone>`: what the custom hostname fetches (proxied, at the tunnel). No ingress rule
+# would match it without the `Host` rewrite in the ingress above, and nothing outside Cloudflare calls
+# it — its only consumer is `saas.tf`'s `custom_origin_server`.
 resource "cloudflare_dns_record" "preferred_origin" {
   for_each = var.manage_dns ? local.preferred_origin_hosts : tomap({})
 
@@ -130,7 +135,7 @@ resource "cloudflare_dns_record" "preferred_origin" {
   content = "${cloudflare_zero_trust_tunnel_cloudflared.edge.id}.cfargotunnel.com"
   proxied = true
   ttl     = 1
-  comment = "優選 origin for ${each.key} (ADR-0052) — fetched by worker.js"
+  comment = "優選 origin for ${each.key} (ADR-0053) — fetched as custom_origin_server"
 }
 
 

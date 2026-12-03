@@ -33,6 +33,20 @@ origin. Two traps decide *which* hostname you ask:
   `flux-webhook`) are the ones whose rules exist to let a browserless client through. Use a
   name from a tailnet-less vantage, or accept that the trace comes back from the edge itself:
   after ADR-0051 there is no `authelia.<zone>` to borrow (it is DNS-only from outside).
+- **A LAN resolver answers this zone, and that is not the edge you meant.** The cluster's own
+  CoreDNS serves `*.example.com` from the routes, so `ntfy.<zone>` resolves to the **Edge VIP**
+  (`192.168.9.64`) at a machine on the LAN: a plain `curl`/`openssl` then measures the LAN edge,
+  reports the zone's `*.example.com` certificate, and looks exactly like a broken CDN name. Pin the
+  public path with `--doh-url https://1.1.1.1/dns-query` (or `--resolve` at one address from the
+  public chain). Measured 2026-12-03: the first probe of the SaaS shape did exactly this and
+  blamed the zone certificate for a name whose own certificate is `CN=ntfy.<zone>`.
+- **An operator vantage is exempt by construction, so it cannot test the challenge.** Every VPS in
+  `~/.ssh/config` is on `$my_vps`, which the zone WAF's skip rule exempts before the geo challenge
+  is consulted: a request from San Jose and one from Tokyo answered `200` on a name and an origin
+  that a stranger's US client might be challenged on. The tell was a probe to `fallback.<zone>`
+  (proxied at `192.0.2.1`) **timing out on the origin** instead of answering `403
+  cf-mitigated: challenge`. If the verdict needs an un-exempt source, find one — a same-zone
+  guess from `$my_vps` is a measurement of `$my_vps`.
 
 ### 2. Does the rule behave, and at which PoP
 

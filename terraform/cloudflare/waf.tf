@@ -53,7 +53,10 @@
 # on the internet the set is what the rows SAY is published, which is a smaller and more
 # direct statement — a name nobody publishes needs no exemption. `geodata.<zone>` stays
 # on top of it: an R2 custom domain whose clients (honk, mihomo) are headless too, and the
-# phone can roam behind a US/JP exit, so no geo exemption reaches it.
+# phone can roam behind a US/JP exit, so no geo exemption reaches it. Since ADR-0053 the
+# 優選 origin names are in it as well, and the reason is that they are not a second door:
+# every request to a preferred name is FETCHED from `origin-<name>.<zone>` on behalf of the
+# visitor, so a challenge there is answered to the visitor's client, not to Cloudflare.
 #
 # WHY by hostname and not by GitHub's IP ranges. GitHub publishes them
 # (api.github.com/meta → `hooks`), but they change, they are per-service, and a
