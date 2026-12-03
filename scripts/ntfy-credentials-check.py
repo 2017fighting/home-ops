@@ -39,8 +39,10 @@ import os
 import pathlib
 import re
 import subprocess
-import sys
 
+from audit_common import AuditError, Outcome, emit, run_cli
+
+PROGRAM = "ntfy-credentials-check"
 REPO = pathlib.Path(__file__).resolve().parent.parent
 SECRET = REPO / "apps/ntfy/ntfy-secret.sops.yaml"
 CONFIGMAP = REPO / "apps/ntfy/configmap.yaml"
@@ -163,11 +165,11 @@ def access_from_configmap() -> str:
     rel = CONFIGMAP.relative_to(REPO).as_posix()
     blob = subprocess.run(["git", "show", f"HEAD:{rel}"], capture_output=True, cwd=REPO)
     if blob.returncode != 0:
-        raise Problem(f"{rel} is not committed on HEAD")
+        raise AuditError(f"{rel} is not committed on HEAD")
     text = blob.stdout.decode()
     m = re.search(r"^ {2}NTFY_AUTH_ACCESS:\s*(.+?)\s*$", text, flags=re.M)
     if not m:
-        raise Problem(f"{rel}: NTFY_AUTH_ACCESS not found")
+        raise AuditError(f"{rel}: NTFY_AUTH_ACCESS not found")
     value = m.group(1).split(" #", 1)[0].strip()
     if value.startswith('"') and value.endswith('"'):
         return value[1:-1]
@@ -184,14 +186,14 @@ def decrypt() -> dict[str, str]:
     names the creation rule by PATH, and a pipe has none.
     """
     if not SECRET.exists():
-        raise Problem(f"{SECRET.relative_to(REPO)} not found")
+        raise AuditError(f"{SECRET.relative_to(REPO)} not found")
     blob = subprocess.run(
         ["git", "show", f"HEAD:{SECRET.relative_to(REPO).as_posix()}"],
         capture_output=True,
         cwd=REPO,
     )
     if blob.returncode != 0:
-        raise Problem(f"{SECRET.relative_to(REPO)} is not committed on HEAD (new file? commit it first)")
+        raise AuditError(f"{SECRET.relative_to(REPO)} is not committed on HEAD (new file? commit it first)")
     try:
         proc = subprocess.run(
             ["sops", "-d", "--input-type", "yaml", "--output-type", "json", "/dev/stdin"],
@@ -199,44 +201,87 @@ def decrypt() -> dict[str, str]:
             capture_output=True,
         )
     except FileNotFoundError:
-        raise Problem("sops is not installed (mise install provides it)") from None
+        raise AuditError("sops is not installed (mise install provides it)") from None
     if proc.returncode != 0:
         # The one expected cause on a machine without the age key. Report the reason
         # verbatim but never any decrypted content (there is none on this path).
-        raise Problem(f"sops could not decrypt {SECRET.relative_to(REPO)} (HEAD): {proc.stderr.decode(errors='replace').strip()[:200]}")
+        raise AuditError(
+            f"sops could not decrypt {SECRET.relative_to(REPO)} (HEAD): "
+            f"{proc.stderr.decode(errors='replace').strip()[:200]}"
+        )
     try:
         return json.loads(proc.stdout)["stringData"]
     except (json.JSONDecodeError, KeyError, TypeError) as err:
-        raise Problem(f"decrypted {SECRET.relative_to(REPO)} is not a Secret with stringData: {err}") from None
+        raise AuditError(
+            f"decrypted {SECRET.relative_to(REPO)} is not a Secret with stringData: {err}"
+        ) from None
+
+
+# What to do about a finding, as ONE item: a paragraph a reader acts on, not fields to lay out.
+REMEDY = (
+    "  (this is exactly what took ntfy down on 2026-11-25: parseTokens rejects the WHOLE list,\n"
+    "   the server exits, and a fail-only channel goes silent — fix the value, do not merge)"
+)
+
+
+def problems(secret: dict, access_text: str) -> tuple[dict[str, str], list[str]]:
+    """`(users, problems)` — every credential ntfy's own startup rules would reject.
+
+    ONE entry over the two texts (the Secret's stringData and the ConfigMap's permission table),
+    because the three rule functions were never separately usable: `check_tokens` and
+    `check_access` both need the users table `check_users` returns, so the ordering contract lived
+    in `main()` where no test could reach it. The transport is still the caller's: `main` decides
+    what to read and how to decrypt, so this answers over literals.
+
+    A broken users table IS the whole answer: the other two are checked against it, so findings
+    about tokens or topics read against a table that does not parse would be findings about the
+    wrong thing.
+    """
+    try:
+        users = check_users(secret.get("NTFY_AUTH_USERS", ""))
+    except Problem as err:
+        return {}, [str(err)]
+    found: list[str] = []
+    for check in (
+        lambda: check_tokens(secret.get("NTFY_AUTH_TOKENS", ""), users),
+        lambda: check_access(access_text, users),
+    ):
+        try:
+            check()
+        except Problem as err:
+            found.append(str(err))
+    return users, found
+
+
+def age_key_present() -> bool:
+    """Whether this machine holds the age key. CI and a fresh clone do not."""
+    return bool(os.environ.get("SOPS_AGE_KEY_FILE")) or (pathlib.Path.home() / ".config/sops/age/keys.txt").exists()
 
 
 def main() -> int:
     if not SECRET.exists():
-        print("ntfy-credentials-check: SKIP (apps/ntfy is not in this checkout)", file=sys.stderr)
-        return 0
+        return emit(PROGRAM, Outcome.skip("apps/ntfy is not in this checkout"))
     # The age key is chezmoi-managed. Its absence is the normal state of CI and of a fresh
-    # clone, and the lint still fully covers everything that is NOT the ciphertext — so
-    # this is a skip with a reason, not a pass and not a failure.
-    if not os.environ.get("SOPS_AGE_KEY_FILE") and not (pathlib.Path.home() / ".config/sops/age/keys.txt").exists():
-        print("ntfy-credentials-check: SKIP (no age key on this machine — CI has none; see CLAUDE.md Secrets)", file=sys.stderr)
-        return 0
-    try:
-        data = decrypt()
-        users = check_users(data.get("NTFY_AUTH_USERS", ""))
-        check_tokens(data.get("NTFY_AUTH_TOKENS", ""), users)
-        check_access(access_from_configmap(), users)
-    except Problem as err:
-        print("ntfy-credentials-check: FAIL — ntfy would refuse to start on this:", file=sys.stderr)
-        print(f"  {err}", file=sys.stderr)
-        print(
-            "  (this is exactly what took ntfy down on 2026-11-25: parseTokens rejects the WHOLE list,\n"
-            "   the server exits, and a fail-only channel goes silent — fix the value, do not merge)",
-            file=sys.stderr,
+    # clone, and the lint still fully covers everything that is NOT the ciphertext — so this is
+    # a skip with a reason, not a pass and not a failure.
+    if not age_key_present():
+        return emit(
+            PROGRAM, Outcome.skip("no age key on this machine — CI has none; see CLAUDE.md Secrets")
         )
-        return 1
-    print(f"ntfy-credentials-check: OK ({len(users)} users match ntfy's startup rules)")
-    return 0
+
+    users, found = problems(decrypt(), access_from_configmap())
+    if not found:
+        return emit(PROGRAM, Outcome.clean(f"OK ({len(users)} users match ntfy's startup rules)"))
+
+    return emit(
+        PROGRAM,
+        Outcome.found(
+            summary="FAIL — ntfy would refuse to start on this:",
+            details=tuple(f"  {problem}" for problem in found),
+            epilogue=REMEDY,
+        ),
+    )
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(run_cli(PROGRAM, main))

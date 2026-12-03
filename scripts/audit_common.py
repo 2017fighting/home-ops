@@ -9,6 +9,17 @@ THE CONTRACT, which every member answers in:
     1   found something — a finding, printed on stderr
     2   could not look — missing tool, unreachable cluster, unreadable response
 
+A FOURTH ANSWER, `Skipped`, shares CLEAN's exit code and nothing else: the check could not be
+ASKED here — no age key on this machine, no `uklans/cache-domains` clone in a fresh checkout —
+which is neither a pass nor a refusal. It prints one `<program>: SKIP (…)` line on STDERR, so it
+can never be mistaken for the OK line by a caller reading stdout alone, and it exits 0 because a
+gate that legitimately cannot look must not go red. That is the whole reason it is a constructor
+of its own rather than `clean()` with a prefix: `ntfy-credentials-check` printed its skip to
+stdout and `lancache-zones` exited 1 for an unreadable input — the code real drift uses — which
+are the two states this answer removes. A distinct exit code 3 was the alternative and is rejected
+here: lefthook, every `mise` row and `scripts/validate.sh` would each have to learn that 3 is
+neither green nor red, and two non-fatal answers do not need two numbers.
+
 Two success-free answers rather than one, because a caller has to be able to tell "nothing is
 wrong" from "I could not see". Failed cluster reads, malformed JSON, missing binaries, and broken
 git-index derivations raise `AuditError` rather than calling `sys.exit(2)` deep in library code;
@@ -110,11 +121,12 @@ def run_cli(program: str, fn: Callable[[], int]) -> int:
 
 # ---------------------------------------------------------------- the report
 class Status(Enum):
-    """Which of the three contract answers an `Outcome` is — and therefore its exit code."""
+    """Which of the four contract answers an `Outcome` is — and therefore its exit code."""
 
     CLEAN = "clean"  # 0
     FOUND = "found"  # 1
     COULD_NOT_LOOK = "could-not-look"  # 2
+    SKIPPED = "skipped"  # 0 — not asked here; stderr, so it cannot read as a pass
 
 
 @dataclass(frozen=True)
@@ -147,6 +159,17 @@ class Outcome:
             if self.findings or self.summary is not None or self.details or self.epilogue is not None:
                 raise ValueError("a clean outcome carries only its stdout line and diagnostic lines")
             return
+        if self.status is Status.SKIPPED:
+            # A skip says one thing — why it could not be asked — and has no finding to show. The
+            # slots that make a non-clean answer are refused for the same reason CLEAN refuses
+            # them: a shape that says two things at once reads as the wrong one of them.
+            if self.summary is None:
+                raise ValueError("a skipped outcome needs its reason")
+            if self.ok_line is not None:
+                raise ValueError("only a clean outcome has a stdout line")
+            if self.warnings or self.findings or self.details or self.epilogue is not None:
+                raise ValueError("a skipped outcome carries only its reason and diagnostic lines")
+            return
         if self.ok_line is not None:
             raise ValueError("only a clean outcome has a stdout line")
         if not (self.warnings or self.findings or self.summary or self.details or self.epilogue):
@@ -161,6 +184,17 @@ class Outcome:
         an epilogue, because those are the shapes that make a non-clean answer.
         """
         return cls(Status.CLEAN, ok_line=line, notes=tuple(notes), warnings=tuple(warnings))
+
+    @classmethod
+    def skip(cls, why: str, *, notes: Sequence[str] = ()) -> "Outcome":
+        """The check could not be asked here: one stderr line, exit 0, and not a pass.
+
+        `why` is the member's own reason (no age key, no upstream clone); the family supplies the
+        `SKIP (…)` word and the stream, because those are what make a skip unreadable as an OK
+        line. `notes` is for the diagnostic lines a skip may still carry, in the same raw form
+        `clean()` takes.
+        """
+        return cls(Status.SKIPPED, summary=f"SKIP ({why})", notes=tuple(notes))
 
     @classmethod
     def found(
@@ -253,7 +287,7 @@ def refuse_blank_derivation(subject: str) -> Refusal:
     return Refusal(reason=f"no {subject} were derived — this script is broken, not the cluster")
 
 
-_CODES = {Status.CLEAN: 0, Status.FOUND: 1, Status.COULD_NOT_LOOK: 2}
+_CODES = {Status.CLEAN: 0, Status.FOUND: 1, Status.COULD_NOT_LOOK: 2, Status.SKIPPED: 0}
 
 
 def emit(program: str, outcome: Outcome) -> int:

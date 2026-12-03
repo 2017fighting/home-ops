@@ -29,6 +29,12 @@ Usage:
 
 Without --write it only reports drift and exits 1 if the Corefile differs from
 upstream. Stdlib only.
+
+ANSWERS THROUGH THE FAMILY'S `Outcome` (2026-12-02): Clean on a match, Found on drift,
+Skipped when there is no upstream clone to compare against, and CouldNotLook when the
+Corefile's zone line cannot be found — that case used to exit 1, the same code real drift
+exits, and the skip used to print on stdout, where a caller reading one line cannot tell it
+from a pass.
 """
 
 from __future__ import annotations
@@ -36,8 +42,13 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import pathlib
 import re
 import sys
+
+from audit_common import AuditError, Outcome, emit, run_cli
+
+PROGRAM = "lancache-zones"
 
 # The zone line sits immediately before the `:53 {` that opens the lancache
 # server block.
@@ -62,14 +73,10 @@ def normalize(upstream_dir: str) -> list[str] | None:
     """
     manifest = os.path.join(upstream_dir, "cache_domains.json")
     if not os.path.exists(manifest):
-        # The upstream clone is external to this repo, so a missing one is not a
-        # failure — CI and fresh checkouts simply cannot run the comparison.
-        # Reported loudly rather than silently: a skipped check must never look
-        # like a passed one.
-        print(
-            f"SKIP: no uklans/cache-domains clone at {upstream_dir} — "
-            f"cannot verify the lancache zone list against upstream"
-        )
+        # The upstream clone is external to this repo, so a missing one is not a failure — CI and
+        # fresh checkouts simply cannot run the comparison. Answered as `None` and turned into an
+        # `Outcome.skip` by main(): this function reads, it does not report, and a skip printed
+        # HERE used to land on stdout, where a caller reading one line cannot tell it from a pass.
         return None
     with open(manifest) as fh:
         domains = json.load(fh)["cache_domains"]
@@ -97,10 +104,16 @@ def normalize(upstream_dir: str) -> list[str] | None:
 
 
 def current(corefile: str) -> list[str]:
-    with open(corefile) as fh:
-        match = ZONE_RE.search(fh.read())
+    """The zones the Corefile serves today, or a refusal if its zone line cannot be read."""
+    try:
+        with open(corefile) as fh:
+            text = fh.read()
+    except OSError as err:
+        raise AuditError(f"cannot read {corefile}: {err}") from err
+    match = ZONE_RE.search(text)
     if not match:
-        sys.exit(f"error: could not find the lancache zone line in {corefile}")
+        # Not a finding: nothing here says the list is wrong, only that this check cannot see it.
+        raise AuditError(f"could not find the lancache zone line in {corefile}")
     return match.group(3).split()
 
 
@@ -119,43 +132,48 @@ def main() -> int:
 
     upstream = normalize(args.upstream)
     if upstream is None:
-        return 0
+        # Non-fatal on purpose: CI and a fresh checkout have no external clone, so this must not
+        # fail a gate — but it is a SKIP on stderr, never an OK line on stdout.
+        return emit(
+            PROGRAM,
+            Outcome.skip(
+                f"no uklans/cache-domains clone at {args.upstream} — "
+                f"cannot verify the lancache zone list against upstream"
+            ),
+        )
     mine = current(args.corefile)
+    services = ", ".join(sorted(ENABLED_SERVICES))
 
     missing = sorted(set(upstream) - set(mine))
     extra = sorted(set(mine) - set(upstream))
     if not missing and not extra:
-        print(
-            f"OK: {len(mine)} zones match upstream "
-            f"(services: {', '.join(sorted(ENABLED_SERVICES))}; {args.upstream})"
+        return emit(
+            PROGRAM,
+            Outcome.clean(f"{len(mine)} zones match upstream (services: {services}; {args.upstream})"),
         )
-        return 0
-
-    print(
-        f"DRIFT: corefile {len(mine)} zones, upstream "
-        f"{len(upstream)} for {', '.join(sorted(ENABLED_SERVICES))}"
-    )
-    for z in missing:
-        print(f"  upstream only: {z}")
-    for z in extra:
-        print(f"  corefile only: {z}")
 
     if not args.write:
-        print("\nre-run with --write to regenerate")
-        return 1
+        return emit(
+            PROGRAM,
+            Outcome.found(
+                summary=f"DRIFT — corefile {len(mine)} zones, upstream {len(upstream)} for {services}",
+                details=tuple(
+                    [f"  upstream only: {z}" for z in missing]
+                    + [f"  corefile only: {z}" for z in extra]
+                ),
+                epilogue="\n  re-run with --write to regenerate",
+            ),
+        )
 
-    with open(args.corefile) as fh:
-        text = fh.read()
+    text = pathlib.Path(args.corefile).read_text()
     match = ZONE_RE.search(text)
-    # Zones are sorted and space-separated on one line: the Caddyfile parser
-    # rejects line-wrapped server-block zone labels (verified 1.8.2), so this
-    # must stay a single line even when the scope grows.
+    # Zones are sorted and space-separated on one line: the Caddyfile parser rejects line-wrapped
+    # server-block zone labels (verified 1.8.2), so this must stay a single line even when the
+    # scope grows.
     replacement = match.group(1) + match.group(2) + " ".join(upstream) + match.group(4)
-    with open(args.corefile, "w") as fh:
-        fh.write(text[: match.start()] + replacement + text[match.end() :])
-    print(f"\nwrote {len(upstream)} zones to {args.corefile}")
-    return 0
+    pathlib.Path(args.corefile).write_text(text[: match.start()] + replacement + text[match.end() :])
+    return emit(PROGRAM, Outcome.clean(f"wrote {len(upstream)} zones to {args.corefile}"))
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(run_cli(PROGRAM, main))

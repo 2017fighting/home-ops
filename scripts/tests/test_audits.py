@@ -1114,6 +1114,8 @@ class StubContract(AuditCase):
 
 NS_AUDIT = os.path.join(SCRIPTS, "ns-audit.py")
 PV_AUDIT = os.path.join(SCRIPTS, "pv-audit.py")
+NTFY = os.path.join(SCRIPTS, "ntfy-credentials-check.py")
+LANCACHE = os.path.join(SCRIPTS, "lancache-zones.py")
 
 
 def _load_audit(name: str, path: str):
@@ -1143,6 +1145,16 @@ def load_ns_audit():
 def load_pv_audit():
     """pv-audit as a module, exposing its offline git-index PV derivation seam."""
     return _load_audit("pv_audit", PV_AUDIT)
+
+
+def load_ntfy():
+    """ntfy-credentials-check as a module: its rules are pure, its reads are not.
+
+    The member joined the family on 2026-12-02 — it needs no cluster, so the whole point of
+    importing it is that its judgement (`problems`) and its answers (skip / found / refusal)
+    are reachable without a `sops` binary, an age key or a committed ciphertext.
+    """
+    return _load_audit("ntfy_credentials_check", NTFY)
 
 
 @contextlib.contextmanager
@@ -2290,6 +2302,44 @@ class AuditCommonTest(unittest.TestCase):
             "the cluster returned no nodes — refusing to report a clean audit",
         )
 
+    def test_a_skip_shares_cleans_code_and_nothing_else(self):
+        """The fourth answer: exit 0, one stderr line, and no OK line to mistake it for.
+
+        This is the property a distinct exit code would have bought, held by the STREAM instead —
+        which is what keeps lefthook, `mise` and `validate.sh` from each having to learn a fourth
+        number (see the module header's rejected alternative).
+        """
+        outcome = audit_common.Outcome.skip("no age key on this machine")
+        self.assertIs(outcome.status, audit_common.Status.SKIPPED)
+        with in_process() as (out, err):
+            code = audit_common.emit("demo-audit", outcome)
+
+        self.assertEqual(code, 0)
+        self.assertEqual(out.getvalue(), "", "a skip must never look like the OK line")
+        self.assertEqual(err.getvalue(), "demo-audit: SKIP (no age key on this machine)\n")
+
+    def test_a_skip_may_carry_diagnostic_notes(self):
+        outcome = audit_common.Outcome.skip("no clone here", notes=("  checked /root/clone",))
+        with in_process() as (out, err):
+            code = audit_common.emit("demo-audit", outcome)
+        self.assertEqual(code, 0)
+        self.assertEqual(out.getvalue(), "")
+        self.assertEqual(err.getvalue(), "  checked /root/clone\ndemo-audit: SKIP (no clone here)\n")
+
+    def test_a_skip_cannot_carry_a_finding_or_a_stdout_line(self):
+        """The type refuses the shapes that would make a skip read as the wrong answer."""
+        SKIPPED = audit_common.Status.SKIPPED
+        for bad in (
+            lambda: audit_common.Outcome(SKIPPED),  # no reason at all
+            lambda: audit_common.Outcome(SKIPPED, summary="x", ok_line="OK"),
+            lambda: audit_common.Outcome(SKIPPED, summary="x", warnings=("w",)),
+            lambda: audit_common.Outcome(SKIPPED, summary="x", findings=("f",)),
+            lambda: audit_common.Outcome(SKIPPED, summary="x", details=("    d",)),
+            lambda: audit_common.Outcome(SKIPPED, summary="x", epilogue="advice"),
+        ):
+            with self.assertRaises(ValueError):
+                bad()
+
 
 class AuditJudgeInProcessTest(unittest.TestCase):
     """Every member's pure `judge` and the values it answers in — no subprocess, no cluster.
@@ -2415,6 +2465,233 @@ class AuditJudgeInProcessTest(unittest.TestCase):
         self.assertEqual(len(assessed.findings), len(assessed.targets))
 
         self.assertIsInstance(sp.judge([], ds_data, read_fn=fake_read), audit_common.Refusal)
+
+
+class LancacheAnswersTest(unittest.TestCase):
+    """The member whose two conflations joined it to the family: all four answers, over temp files.
+
+    Run as a subprocess with the SYSTEM interpreter, because `lancache-zones.py` is stdlib by
+    contract (`.mise/config.toml` runs it with `python3`, not `uv`) — a case needing uv could not
+    prove that, and a case proving it is what keeps the row honest.
+    """
+
+    ZONE = "lancache.steamcontent.com"
+
+    def corefile(self, directory: pathlib.Path, zone_line: str | None) -> pathlib.Path:
+        path = directory / "configmap-corefile.yaml"
+        body = (
+            "data:\n"
+            "  Corefile: |\n"
+            "    .:53 {\n"
+            "        forward . 1.1.1.1\n"
+            "    }\n"
+        )
+        if zone_line is not None:
+            # The marker comment is what the reader anchors on; a Corefile without it is the
+            # unreadable case, which used to read as drift.
+            body += (
+                "    # lancache: all queries under these zones are served by the cache\n"
+                f"    {zone_line}:53 {{\n        hosts {{\n        }}\n    }}\n"
+            )
+        path.write_text(body, encoding="utf-8")
+        return path
+
+    def upstream(self, directory: pathlib.Path, zones: list[str]) -> pathlib.Path:
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / "cache_domains.json").write_text(
+            '{"cache_domains": [{"name": "steam", "domain_files": ["steam.txt"]}]}',
+            encoding="utf-8",
+        )
+        # Half the entries carry the upstream `*.` prefix, so the normalisation is exercised too.
+        (directory / "steam.txt").write_text(
+            "\n".join(f"*.{zone}" if i % 2 == 0 else zone for i, zone in enumerate(zones)) + "\n",
+            encoding="utf-8",
+        )
+        return directory
+
+    def run_lancache(self, *args: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [sys.executable, LANCACHE, *args],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def test_a_matching_corefile_is_clean(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            proc = self.run_lancache(
+                "--corefile",
+                str(self.corefile(root, self.ZONE)),
+                "--upstream",
+                str(self.upstream(root / "upstream", [self.ZONE])),
+            )
+
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(len(proc.stdout.splitlines()), 1, proc.stdout)
+        self.assertIn("1 zones match upstream (services: steam;", proc.stdout)
+        self.assertEqual(proc.stderr, "")
+
+    def test_drift_is_exit_1_and_names_the_zone(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            proc = self.run_lancache(
+                "--corefile",
+                str(self.corefile(root, self.ZONE)),
+                "--upstream",
+                str(self.upstream(root / "upstream", [self.ZONE, "extra.steamcontent.com"])),
+            )
+
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        self.assertEqual(proc.stdout, "", "a finding is stderr's, and only stderr's")
+        self.assertIn("DRIFT", proc.stderr)
+        self.assertIn("upstream only: extra.steamcontent.com", proc.stderr)
+        self.assertIn("re-run with --write to regenerate", proc.stderr)
+
+    def test_an_unreadable_corefile_is_exit_2_not_drift(self):
+        """The defect: this exited 1, the code real drift uses."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            proc = self.run_lancache(
+                "--corefile",
+                str(self.corefile(root, None)),
+                "--upstream",
+                str(self.upstream(root / "upstream", [self.ZONE])),
+            )
+
+        self.assertEqual(proc.returncode, 2, proc.stderr)
+        self.assertIn("could not find the lancache zone line", proc.stderr)
+        self.assertNotIn("DRIFT", proc.stderr)
+        self.assertEqual(proc.stdout, "")
+
+    def test_a_missing_upstream_clone_is_a_skip_on_stderr_not_a_line_on_stdout(self):
+        """The other defect: `SKIP:` used to be printed on stdout, where the OK line lives."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            proc = self.run_lancache(
+                "--corefile",
+                str(self.corefile(root, self.ZONE)),
+                "--upstream",
+                str(root / "absent"),
+            )
+
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stdout, "", "a skip must not look like the OK line")
+        self.assertIn("SKIP (no uklans/cache-domains clone", proc.stderr)
+
+
+class NtfyCredentialsTest(unittest.TestCase):
+    """The other member that joined on 2026-12-02, and the member with no cluster at all.
+
+    Two things are pinned: the judgement is now a function of two TEXTS (so the ordering contract
+    lives in one call instead of `main`), and a transport failure is a REFUSAL (exit 2) rather than
+    a credential finding — the exact collapse that made a missing `sops` read as "ntfy would refuse
+    to start".
+    """
+
+    HASH = "$2a$10$" + "a" * 53
+
+    def setUp(self):
+        self.ntfy = load_ntfy()
+
+    def secret(self, **overrides) -> dict:
+        data = {
+            "NTFY_AUTH_USERS": f"publisher:{self.HASH}:user",
+            "NTFY_AUTH_TOKENS": "publisher:tk_" + "b" * 29,
+        }
+        data.update(overrides)
+        return data
+
+    def run_main(self) -> tuple[int, str, str]:
+        with in_process() as (out, err):
+            code = audit_common.run_cli(self.ntfy.PROGRAM, self.ntfy.main)
+        return code, out.getvalue(), err.getvalue()
+
+    # -- the judgement, over two literals ----------------------------------
+
+    def test_a_good_secret_has_no_problems(self):
+        users, found = self.ntfy.problems(self.secret(), "publisher:alerts:write-only")
+        self.assertEqual(found, [])
+        self.assertEqual(users, {"publisher": "user"})
+
+    def test_a_token_one_character_too_long_is_named(self):
+        """The 2026-11-25 outage: `tk_` + 30 was generated where ntfy wants `tk_` + 29."""
+        _users, found = self.ntfy.problems(
+            self.secret(NTFY_AUTH_TOKENS="publisher:tk_" + "b" * 30), ""
+        )
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("NTFY_AUTH_TOKENS", found[0])
+        self.assertIn("exactly 32", found[0])
+
+    def test_both_texts_are_judged_in_one_call(self):
+        """A case that had to call three functions would not pin the ordering contract."""
+        _users, found = self.ntfy.problems(
+            self.secret(), "publisher:alerts:write-only,publisher:bad topic!:rw"
+        )
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("topic pattern", found[0])
+
+    def test_a_broken_users_table_is_the_whole_answer(self):
+        """Tokens and access are checked AGAINST it, so its failure short-circuits the judgement."""
+        users, found = self.ntfy.problems(
+            self.secret(NTFY_AUTH_USERS="publisher:not-a-bcrypt-hash:user"), "publisher:alerts:rw"
+        )
+        self.assertEqual(users, {})
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("bcrypt", found[0])
+
+    # -- the answers -------------------------------------------------------
+
+    def test_a_machine_with_no_age_key_answers_skip_not_pass(self):
+        orig = self.ntfy.age_key_present
+        self.ntfy.age_key_present = lambda: False
+        self.addCleanup(setattr, self.ntfy, "age_key_present", orig)
+
+        code, out, err = self.run_main()
+
+        self.assertEqual(code, 0)
+        self.assertEqual(out, "", "a skip must not look like the OK line")
+        self.assertIn("SKIP (no age key on this machine", err)
+
+    def test_a_transport_failure_is_exit_2_not_a_credential_finding(self):
+        """The defect, in one assertion: a missing `sops` was exit 1 under "would refuse to start"."""
+        orig_age, orig_decrypt = self.ntfy.age_key_present, self.ntfy.decrypt
+        self.ntfy.age_key_present = lambda: True
+
+        def boom():
+            raise audit_common.AuditError("sops is not installed (mise install provides it)")
+
+        self.ntfy.decrypt = boom
+        self.addCleanup(setattr, self.ntfy, "age_key_present", orig_age)
+        self.addCleanup(setattr, self.ntfy, "decrypt", orig_decrypt)
+
+        code, out, err = self.run_main()
+
+        self.assertEqual(code, 2, err)
+        self.assertEqual(out, "")
+        self.assertIn("sops is not installed", err)
+        self.assertNotIn("would refuse to start", err)
+
+    def test_a_rejected_credential_is_found_and_says_what_happens(self):
+        orig_age, orig_decrypt, orig_access = (
+            self.ntfy.age_key_present,
+            self.ntfy.decrypt,
+            self.ntfy.access_from_configmap,
+        )
+        self.ntfy.age_key_present = lambda: True
+        self.ntfy.decrypt = lambda: self.secret(NTFY_AUTH_TOKENS="publisher:tk_" + "b" * 30)
+        self.ntfy.access_from_configmap = lambda: ""
+        self.addCleanup(setattr, self.ntfy, "age_key_present", orig_age)
+        self.addCleanup(setattr, self.ntfy, "decrypt", orig_decrypt)
+        self.addCleanup(setattr, self.ntfy, "access_from_configmap", orig_access)
+
+        code, out, err = self.run_main()
+
+        self.assertEqual(code, 1, err)
+        self.assertEqual(out, "")
+        self.assertIn("FAIL — ntfy would refuse to start on this:", err)
+        self.assertIn("exactly 32", err)
+        self.assertIn("parseTokens rejects the WHOLE list", err)
 
 
 if __name__ == "__main__":

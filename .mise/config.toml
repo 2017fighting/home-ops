@@ -298,8 +298,10 @@ run = "uv run --quiet --script scripts/tests/test_announce.py"
 # The lancache zone list is a regenerated artifact (ADR-0005) and is scoped to the services
 # this cache actually serves (Steam — see ENABLED_SERVICES in the script), so it can
 # silently fall behind uklans/cache-domains — which it did for ~2 weeks. Only reports drift
-# when the upstream clone is present (it is external to this repo); a missing clone prints
-# SKIP and exits 0, so CI stays green without it. `python3`, not `uv`: the script is stdlib.
+# when the upstream clone is present (it is external to this repo); with no clone it answers
+# `Outcome.skip` on STDERR and exits 0, so CI stays green without it — and a skip never looks
+# like the OK line (since 2026-12-02: it used to print `SKIP:` on stdout, and a Corefile it
+# could not read exited 1, the code real drift uses). `python3`, not `uv`: stdlib only.
 description = "Report drift in the regenerated lancache zone list (ADR-0005)"
 run = "python3 scripts/lancache-zones.py"
 
