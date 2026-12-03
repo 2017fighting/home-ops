@@ -6,7 +6,7 @@
 """The HCL reader's contract: one case per reason, over strings, with no repository.
 
 SEAM — `scripts/tfread.py`'s module interface. Every read answers `Read`: a `value`, or
-a `Reason` (`ABSENT`, `EMPTY`, `UNBALANCED`, `UNRECOGNISED`, `PARSE`) plus the fragment of
+a `Reason` (`ABSENT`, `EMPTY`, `UNBALANCED`, `UNRECOGNISED`) plus the fragment of
 the file worth quoting. That is what a test can cross directly, and it is the point of
 the module's existence (#398): the same reader used to be ten functions inside
 `scripts/checks/`, where the only way to exercise a parse was to build a fixture repository and
@@ -208,6 +208,25 @@ class LocalsTest(unittest.TestCase):
         self.assertEqual(read.reason, tfread.Reason.UNRECOGNISED)
 
 
+class ResourceBodyTest(unittest.TestCase):
+    """`hcl_resource_body`: ABSENT names the resource; UNBALANCED says the block is half-read."""
+
+    def test_a_present_resource_answers_its_body(self):
+        text = 'resource "cloudflare_dns_record" "public" {\n  for_each = toset(local.public_host_list)\n}\n'
+        read = tfread.hcl_resource_body(text, "cloudflare_dns_record", "public")
+        self.assertEqual(read.value, "\n  for_each = toset(local.public_host_list)\n")
+
+    def test_a_missing_resource_is_absent_and_names_itself(self):
+        read = tfread.hcl_resource_body('resource "cloudflare_dns_record" "other" {}\n', "cloudflare_dns_record", "public")
+        self.assertEqual(read.reason, tfread.Reason.ABSENT)
+        self.assertIn("cloudflare_dns_record", read.detail)
+        self.assertIn("public", read.detail)
+
+    def test_a_half_closed_resource_is_unbalanced(self):
+        read = tfread.hcl_resource_body('resource "cloudflare_dns_record" "public" {\n  zone_id = "x"\n', "cloudflare_dns_record", "public")
+        self.assertEqual(read.reason, tfread.Reason.UNBALANCED)
+
+
 class QuotedDefaultTest(unittest.TestCase):
     """`quoted_default` & `unquote`: four obstacles, four reasons, no sentence."""
 
@@ -304,100 +323,8 @@ class MapDefaultTest(unittest.TestCase):
         self.assertEqual(tfread.hcl_map_default(bad_row, "nodes").reason, tfread.Reason.UNRECOGNISED)
 
 
-class StringLiteralsTest(unittest.TestCase):
-    """`hcl_string_literals`: the literals, nothing evaluated — a Set is the caller's read."""
-
-    def test_every_literal_is_returned_in_order(self):
-        self.assertEqual(
-            tfread.hcl_string_literals('setunion(toset(["a.${var.z}", "b"]), local.x)'),
-            ["a.${var.z}", "b"],
-        )
-
-    def test_an_expression_without_literals_yields_none(self):
-        """Which is exactly why the caller pairs this read with a shape assertion."""
-        self.assertEqual(tfread.hcl_string_literals("toset(var.somewhere_else)"), [])
-
-    def test_escapes_are_left_as_written(self):
-        self.assertEqual(tfread.hcl_string_literals('"a\\"b"'), ['a\\"b'])
-
-
-class TemplateTest(unittest.TestCase):
-    """`hcl_template`: one quoted string whose `${…}` bodies carry quotes of their own.
-
-    The shape a Cloudflare rule's `expression` is written in: a CEL expression inside an HCL
-    string, with the derived set rendered by an interpolation that quotes each hostname. A flat
-    reader ends the string at the first inner quote; this one keeps the interpolation whole.
-    """
-
-    RULE = (
-        '"(http.host in {${join(" ", [for h in local.enrolled_host_list : format("%q", h)])}} '
-        'and not ip.src in $my_vps)"'
-    )
-
-    def test_an_interpolation_keeps_its_quotes_and_braces(self):
-        read = tfread.hcl_template(self.RULE)
-        self.assertTrue(read.ok, read)
-        self.assertEqual(
-            read.value,
-            "(http.host in {${join(\" \", [for h in local.enrolled_host_list : format(\"%q\", h)])}} "
-            "and not ip.src in $my_vps)",
-        )
-
-    def test_an_escaped_quote_is_the_outer_quoting_and_is_undone(self):
-        self.assertEqual(
-            tfread.hcl_template('"concat(\\"https://page/?next=\\", http.host)"').value,
-            'concat("https://page/?next=", http.host)',
-        )
-
-    def test_a_bare_or_unterminated_value_is_refused_with_its_fragment(self):
-        for raw in ('http.host', '"unterminated', ""):
-            self.assertEqual(tfread.hcl_template(raw).reason, tfread.Reason.UNRECOGNISED, raw)
-        self.assertEqual(tfread.hcl_template("http.host").detail, "http.host")
-
-
-class ParseTest(unittest.TestCase):
-    """`hcl_parse`: a tree, or PARSE — and the tree is deliberately shallow and total."""
-
-    MODELLED = (
-        'toset(flatten([for owner, hosts in local.all_route_hosts : hosts if '
-        'contains(["native"], lookup(local.gate_class, owner, ""))]))'
-    )
-
-    def test_the_modelled_comprehension_parses(self):
-        """The one shape `locals.tf` writes a derived set in — the reason a parser exists."""
-        node = tfread.hcl_parse(self.MODELLED).value
-        self.assertEqual(node.name, "toset")
-        self.assertEqual(node.args[0].name, "flatten")
-
-    def test_an_unclosed_string_cannot_be_tokenised(self):
-        read = tfread.hcl_parse('"unclosed')
-        self.assertEqual(read.reason, tfread.Reason.PARSE)
-        self.assertEqual(read.detail, '"unclosed')
-
-    def test_a_construct_it_does_not_model_still_parses(self):
-        """Unmodelled is the recogniser's answer, not the parser's — the tree is total."""
-        for expr in ("setsubtract(local.a, local.b)", "!contains(local.c, local.d)"):
-            parsed = tfread.hcl_parse(expr)
-            self.assertTrue(parsed.ok, (expr, parsed))
-            self.assertIsNotNone(parsed.value, expr)
-
-    def test_text_the_tokeniser_cannot_pass_is_parse(self):
-        """A ternary is outside the token set on purpose: the repo writes none."""
-        read = tfread.hcl_parse("x ? y : z")
-        self.assertEqual(read.reason, tfread.Reason.PARSE)
-        self.assertEqual(read.detail, "x ? y : z")
-
-    def test_template_string_with_inner_quotes_parses(self):
-        expr = 'format("prefix-%s", "${join(" ", local.hosts)}")'
-        read = tfread.hcl_parse(expr)
-        self.assertTrue(read.ok, read)
-        self.assertEqual(read.value.kind, "call")
-        self.assertEqual(len(read.value.args), 2)
-        self.assertEqual(read.value.args[1].kind, "string")
-
-
-class ObjectAndListTest(unittest.TestCase):
-    """`hcl_object`, `hcl_objects`, `hcl_get`, `hcl_string_list`: nested HCL reads."""
+class ObjectAndGetTest(unittest.TestCase):
+    """`hcl_object` and `hcl_get`: nested HCL object reads."""
 
     def test_hcl_object_parses_attrs_keeping_nested_objects_raw(self):
         raw = '{\n  status_code = 302\n  target_url = {\n    expression = "https://${local.page}/"\n  }\n}'
@@ -411,23 +338,6 @@ class ObjectAndListTest(unittest.TestCase):
         self.assertEqual(tfread.hcl_object("{ a = 1 } trailing").reason, tfread.Reason.UNRECOGNISED)
         self.assertEqual(tfread.hcl_object("{ a = 1").reason, tfread.Reason.UNBALANCED)
 
-    def test_hcl_objects_extracts_top_level_blocks_and_skips_template_braces(self):
-        expr = (
-            '[\n'
-            '  {\n    ref = "enroll-gate"\n    expression = "(http.host in {${join(" ", [for h in local.hosts : format("%q", h)])}})"\n  },\n'
-            '  {\n    ref = "canary"\n    action = "redirect"\n  }\n'
-            ']'
-        )
-        read = tfread.hcl_objects(expr)
-        self.assertTrue(read.ok, read)
-        self.assertEqual([obj["ref"] for obj in read.value], ['"enroll-gate"', '"canary"'])
-        self.assertEqual(tfread.hcl_objects("[]").value, ())
-
-    def test_hcl_objects_fails_closed_on_unbalanced_string_or_brace(self):
-        self.assertEqual(tfread.hcl_objects('[{ a = "unclosed }]').reason, tfread.Reason.UNBALANCED)
-        self.assertEqual(tfread.hcl_objects("[{ a = 1").reason, tfread.Reason.UNBALANCED)
-        self.assertEqual(tfread.hcl_objects("[{ bad body }]").reason, tfread.Reason.UNRECOGNISED)
-
     def test_hcl_get_walks_nested_objects(self):
         attrs = {
             "action_parameters": '{\n  from_value = {\n    status_code = 302\n    target_url = {\n      expression = "x"\n    }\n  }\n}'
@@ -439,20 +349,6 @@ class ObjectAndListTest(unittest.TestCase):
         self.assertEqual(tfread.hcl_get(attrs, "action_parameters", "missing").reason, tfread.Reason.ABSENT)
         with self.assertRaises(ValueError):
             tfread.hcl_get(attrs)
-
-    def test_hcl_string_list_accepts_literal_lists_and_names_unmodelled_tokens(self):
-        self.assertEqual(tfread.hcl_string_list("toset([])").value, ())
-        self.assertEqual(
-            tfread.hcl_string_list('toset(["a.${var.zone}", "b.example.com"])').value,
-            ("a.${var.zone}", "b.example.com"),
-        )
-        var_read = tfread.hcl_string_list("toset(var.tunnel_exceptions)")
-        self.assertEqual(var_read.reason, tfread.Reason.UNRECOGNISED)
-        self.assertEqual(var_read.detail, "var.tunnel_exceptions")
-        union_read = tfread.hcl_string_list('setunion(toset(["a"]), var.more)')
-        self.assertEqual(union_read.reason, tfread.Reason.UNRECOGNISED)
-        self.assertIn("var.more", union_read.detail)
-        self.assertEqual(tfread.hcl_string_list("x ? y : z").reason, tfread.Reason.PARSE)
 
 
 class TotalTest(unittest.TestCase):
@@ -466,6 +362,7 @@ class TotalTest(unittest.TestCase):
         "a = ",
         "a = {",
         "variable \"x\" {",
+        'resource "a" "b" {',
         "locals {",
         'a = "unclosed',
         "/* unterminated",
@@ -478,16 +375,14 @@ class TotalTest(unittest.TestCase):
             for read in (
                 tfread.hcl_block_end(text, 0),
                 tfread.hcl_variable_body(text, "x"),
+                tfread.hcl_resource_body(text, "a", "b"),
                 tfread.hcl_terraform_backend_body(text, "s3"),
                 tfread.hcl_attrs(text),
                 tfread.hcl_locals_body(text),
                 tfread.hcl_locals_attrs(text),
                 tfread.quoted_default(text, "x"),
                 tfread.hcl_map_default(text, "x"),
-                tfread.hcl_parse(text),
                 tfread.hcl_object(text),
-                tfread.hcl_objects(text),
-                tfread.hcl_string_list(text),
             ):
                 self.assertIsInstance(read, tfread.Read, (text, read))
 
@@ -495,6 +390,7 @@ class TotalTest(unittest.TestCase):
         for text in self.BROKEN:
             for read in (
                 tfread.hcl_variable_body(text, "x"),
+                tfread.hcl_resource_body(text, "a", "b"),
                 tfread.hcl_terraform_backend_body(text, "s3"),
                 tfread.hcl_locals_body(text),
                 tfread.hcl_locals_attrs(text),

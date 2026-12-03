@@ -13,13 +13,15 @@ This module collapses the shared operational gates that used to be duplicated ac
   * `tfread.py`-backed parsing of `terraform { backend "s3" { ... } }` in `backend.tf`
     (replacing comment-unaware `grep`/`sed`).
   * Pure-Python plan destroy guard over `terraform show -json tfplan` (no `jq` dependency).
-  * `scripts/bin/terraform` stays the thin `PATH` shim (`test_shim.py`, ADR-0011) so R2 state
-    credentials exist only inside `terraform` processes and `tfgate`'s R2 S3 client.
+  * `scripts/bin/terraform` stays the standalone `PATH` shim for manual invocations
+    (`test_shim.py`, ADR-0011), while `tfgate` resolves the real `terraform` binary directly
+    and injects its single-pass decrypted `AWS_*` pair into `terraform` subprocesses only.
 """
 
 from __future__ import annotations
 
 import datetime
+import filecmp
 import json
 import os
 import pathlib
@@ -345,7 +347,29 @@ def _git_clean_and_ff_pull(
         raise GateError("cannot fast-forward — resolve divergence before applying")
 
 
-def _check_terraform_version(*, env: Mapping[str, str]) -> None:
+def _real_terraform(repo_root: pathlib.Path, env: Mapping[str, str]) -> str:
+    """Locate the real `terraform` binary on `PATH`, skipping any copy of `scripts/bin/terraform`."""
+    shim = repo_root / "scripts" / "bin" / "terraform"
+    has_shim = shim.is_file()
+    for entry in (env.get("PATH") or "").split(os.pathsep):
+        if not entry:
+            continue
+        candidate = pathlib.Path(entry) / "terraform"
+        if not candidate.is_file() or not os.access(candidate, os.X_OK):
+            continue
+        if has_shim:
+            try:
+                if candidate.samefile(shim) or filecmp.cmp(candidate, shim, shallow=False):
+                    continue
+            except OSError:
+                continue
+        return str(candidate)
+    raise GateError(
+        "no real terraform on PATH — run 'mise install' (mise pins the version in .mise/config.toml)"
+    )
+
+
+def _check_terraform_version(*, terraform_bin: str = "terraform", env: Mapping[str, str]) -> None:
     mise_proc = subprocess.run(
         ["mise", "current", "terraform"],
         capture_output=True,
@@ -358,7 +382,7 @@ def _check_terraform_version(*, env: Mapping[str, str]) -> None:
     want = mise_proc.stdout.strip().lstrip("v")
 
     tf_proc = subprocess.run(
-        ["terraform", "version"],
+        [terraform_bin, "version"],
         capture_output=True,
         text=True,
         env=env,
@@ -379,6 +403,7 @@ def _init_from_mirror(
     root_dir: pathlib.Path,
     label: str,
     *,
+    terraform_bin: str = "terraform",
     env: Mapping[str, str],
     sleep_fn: Callable[[float], None],
 ) -> None:
@@ -401,7 +426,7 @@ def _init_from_mirror(
         mirror_env = {**env, "TF_CLI_CONFIG_FILE": str(rc_path)}
         for attempt in range(1, 4):
             proc = subprocess.run(
-                ["terraform", "init", "-input=false"],
+                [terraform_bin, "init", "-input=false"],
                 cwd=root_dir,
                 env=mirror_env,
                 stdout=subprocess.DEVNULL,
@@ -420,7 +445,7 @@ def _init_from_mirror(
                 file=sys.stderr,
             )
             fill = subprocess.run(
-                ["terraform", "providers", "mirror", str(mirror)],
+                [terraform_bin, "providers", "mirror", str(mirror)],
                 cwd=root_dir,
                 env=env,
                 stdout=subprocess.DEVNULL,
@@ -450,20 +475,29 @@ def run_apply(
         raise GateError("usage: bash scripts/tf-apply.sh <terraform|terraform/cloudflare>")
 
     base_env = dict(os.environ if environ is None else environ)
-    base_env["PATH"] = f"{repo_root / 'scripts' / 'bin'}:{base_env.get('PATH', '')}"
 
     _git_clean_and_ff_pull(repo_root, spec.label, env=base_env, sleep_fn=sleep_fn)
-    read_r2_credentials(repo_root, env=base_env)
-    _check_terraform_version(env=base_env)
+    access_key, secret_key = read_r2_credentials(repo_root, env=base_env)
+    tf_bin = _real_terraform(repo_root, base_env)
+    _check_terraform_version(terraform_bin=tf_bin, env=base_env)
+
+    # Inject R2 credentials into terraform subprocesses only (never caller env, never via shim).
+    r2_env = {
+        **base_env,
+        "AWS_ACCESS_KEY_ID": access_key,
+        "AWS_SECRET_ACCESS_KEY": secret_key,
+    }
 
     root_dir = repo_root / spec.root
     plan_file = root_dir / "tfplan"
     try:
-        _init_from_mirror(repo_root, root_dir, spec.label, env=base_env, sleep_fn=sleep_fn)
-        tf_env = _provider_env(spec, root_dir, base_env)
+        _init_from_mirror(
+            repo_root, root_dir, spec.label, terraform_bin=tf_bin, env=r2_env, sleep_fn=sleep_fn
+        )
+        tf_env = _provider_env(spec, root_dir, r2_env)
 
         plan_proc = subprocess.run(
-            ["terraform", "plan", "-input=false", "-detailed-exitcode", "-out=tfplan"],
+            [tf_bin, "plan", "-input=false", "-detailed-exitcode", "-out=tfplan"],
             cwd=root_dir,
             env=tf_env,
             check=False,
@@ -481,7 +515,7 @@ def run_apply(
             )
 
         show_proc = subprocess.run(
-            ["terraform", "show", "-json", "tfplan"],
+            [tf_bin, "show", "-json", "tfplan"],
             cwd=root_dir,
             env=tf_env,
             capture_output=True,
@@ -510,7 +544,7 @@ def run_apply(
             return 1
 
         apply_proc = subprocess.run(
-            ["terraform", "apply", "tfplan"],
+            [tf_bin, "apply", "tfplan"],
             cwd=root_dir,
             env=tf_env,
             check=False,

@@ -306,23 +306,137 @@ def route_files(snap: Snapshot) -> list[pathlib.Path]:
     )
 
 
-def route_hosts(snap: Snapshot) -> dict[str, set[str]]:
-    """Hostnames each owner's route(s) serve — one derivation, four consumers.
+@dataclass(frozen=True)
+class RouteDoc:
+    """Shared structural projection of one `httproute.yaml` document.
 
-    A route DOCUMENT's shape is check 12's (`[route]`: `spec`, `hostnames`, `rules` and a
-    rule entry that is not a mapping), so a document this cannot read contributes no
-    hostnames rather than a finding of its own — and since 12 has already failed loudly on
-    that file, no hostname goes silently unowned either.
+    Check 12 (`routes`) owns `[route]` shape findings (`spec`, `hostnames`,
+    `rules`); downstream readers (`route_hosts`, `app_rules`,
+    `retired_route_filters`) read the pre-validated slots and decline
+    silently on unreadable outer fields rather than duplicating `.get` chains.
     """
-    hosts: dict[str, set[str]] = {}
+
+    path: pathlib.Path
+    rel: str
+    owner: str
+    doc: dict
+    spec: dict | None
+    hostnames: list | None
+    rules: list | None
+
+    @property
+    def valid_hostnames(self) -> list[str]:
+        if not isinstance(self.hostnames, list):
+            return []
+        return [h for h in self.hostnames if isinstance(h, str)]
+
+    @property
+    def parent_refs(self) -> object:
+        return self.spec.get("parentRefs") if isinstance(self.spec, dict) else None
+
+    @property
+    def rule_mappings(self) -> list[tuple[int, dict]]:
+        if not isinstance(self.rules, list):
+            return []
+        return [
+            (idx, rule)
+            for idx, rule in enumerate(self.rules)
+            if isinstance(rule, dict)
+        ]
+
+
+def read_routes(snap: Snapshot) -> list[RouteDoc]:
+    """Read every `httproute.yaml` under `apps/` or `infrastructure/` once."""
+    out: list[RouteDoc] = []
     for path in route_files(snap):
-        spec = snap.first_doc(path).get("spec")
-        if not isinstance(spec, dict):
-            continue  # check 12 names the route document's shape; no hostnames to derive
-        hostnames = spec.get("hostnames")
-        if not isinstance(hostnames, list):
-            continue  # likewise the hostnames list; this map contributes nothing for it
-        hosts.setdefault(path.parent.name, set()).update(h for h in hostnames if isinstance(h, str))
+        doc = snap.first_doc(path)
+        raw_spec = doc.get("spec")
+        spec = raw_spec if isinstance(raw_spec, dict) else None
+        raw_hosts = spec.get("hostnames") if spec is not None else None
+        hostnames = raw_hosts if isinstance(raw_hosts, list) else None
+        raw_rules = spec.get("rules") if spec is not None else None
+        rules = raw_rules if isinstance(raw_rules, list) else None
+        out.append(
+            RouteDoc(
+                path=path,
+                rel=snap.rel(path),
+                owner=path.parent.name,
+                doc=doc,
+                spec=spec,
+                hostnames=hostnames,
+                rules=rules,
+            )
+        )
+    return out
+
+
+def route_hosts(snap: Snapshot) -> dict[str, set[str]]:
+    """Hostnames each owner's route(s) serve — one derivation, four consumers."""
+    hosts: dict[str, set[str]] = {}
+    for route in read_routes(snap):
+        if route.hostnames is None:
+            continue  # check 12 names missing/non-list `spec` and `spec.hostnames`
+        hosts.setdefault(route.owner, set()).update(route.valid_hostnames)
     return hosts
+
+
+@dataclass(frozen=True)
+class AppRegistryTemplate:
+    """Shared structural projection of `clusters/home/app-registry.yaml`'s template steps.
+
+    Check 1b (`row_schema`) owns `spec` (`[registry]`), check 11 (`namespaces`)
+    owns `spec.steps` (`[namespace]`), and check 6 (`app_rules`) owns the
+    `patches` chain inside the `app` step (`[edge]`). One reader lets checks 6
+    and 11 share `spec` readability, step lookup, and `app`-step Kustomizations.
+    """
+
+    spec: dict | None
+    spec_readable: bool
+    steps: list | None
+    namespace_step: dict | None
+    app_step: dict | None
+    app_resources: list | None
+    app_kustomizations: tuple[dict, ...]
+
+    def step_names(self) -> list[object]:
+        return [s.get("name") for s in (self.steps or ()) if isinstance(s, dict)]
+
+    @property
+    def app_chain_readable(self) -> bool:
+        return self.app_step is not None and isinstance(self.app_resources, list)
+
+
+def read_app_registry_template(snap: Snapshot) -> AppRegistryTemplate:
+    """Project `clusters/home/app-registry.yaml`'s `spec.steps` and `app` step once."""
+    reg = snap.first_doc(snap.abs(REGISTRY))
+    raw_spec = reg.get("spec")
+    spec_readable = raw_spec is None or isinstance(raw_spec, dict)
+    spec = raw_spec if isinstance(raw_spec, dict) else None
+    raw_steps = spec.get("steps") if spec is not None else None
+    steps = raw_steps if isinstance(raw_steps, list) else None
+    ns_step = next(
+        (s for s in (steps or ()) if isinstance(s, dict) and s.get("name") == "namespace"),
+        None,
+    )
+    app_step = next(
+        (s for s in (steps or ()) if isinstance(s, dict) and s.get("name") == "app"),
+        None,
+    )
+    raw_resources = app_step.get("resources") if isinstance(app_step, dict) else None
+    app_resources = raw_resources if isinstance(raw_resources, list) else None
+    kustomizations = tuple(
+        res
+        for res in (app_resources or ())
+        if isinstance(res, dict) and res.get("kind") == "Kustomization"
+    )
+    return AppRegistryTemplate(
+        spec=spec,
+        spec_readable=spec_readable,
+        steps=steps,
+        namespace_step=ns_step,
+        app_step=app_step,
+        app_resources=app_resources,
+        app_kustomizations=kustomizations,
+    )
 
 

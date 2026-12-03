@@ -9,6 +9,7 @@ import re
 from lintrepo import Finding
 from lintrepo import Snapshot
 
+import buildroots
 import yamlshape
 from ._common import (
     OPERATOR_PRUNE_KEY,
@@ -20,7 +21,8 @@ from ._common import (
     _read_mapping,
     _shape_finding,
     helmreleases,
-    route_files,
+    read_app_registry_template,
+    read_routes,
 )
 
 # ------------------------------------------- 10. build-root file boundaries
@@ -167,7 +169,8 @@ def referenced_files(kdoc, out: list[Finding], where: str) -> set[str] | None:
 
 def build_roots(snap: Snapshot) -> list[Finding]:
     out: list[Finding] = []
-    for kf in sorted(p for p in snap.docs if p.name == "kustomization.yaml"):
+    for rel_dir in buildroots.classify_snapshot(snap).kustomization_roots:
+        kf = snap.abs(f"{rel_dir}/kustomization.yaml")
         root = kf.parent
         kdoc = snap.first_doc(kf)
         # This check reads EVERY kustomization, so a malformed one reaches it
@@ -182,10 +185,6 @@ def build_roots(snap: Snapshot) -> list[Finding]:
                     "single YAML document with apiVersion/kind/resources)",
                 )
             )
-            continue
-        # Components are includes, not build roots — kustomize build refuses them
-        # (same exclusion validate.sh makes).
-        if kdoc.get("kind") == "Component":
             continue
         refs = referenced_files(kdoc, out, snap.rel(kf))
         if refs is None:
@@ -239,36 +238,9 @@ def build_roots(snap: Snapshot) -> list[Finding]:
 # Note validate.sh renders these roots by listing every *.yaml explicitly, which is
 # STRICTER than Flux (Flux skips non-manifests; kustomize errors on them) — so a
 # non-manifest .yaml fails the validation pass as well as this check, not instead.
-def kustomization_root_dirs(snap: Snapshot) -> list[str]:
-    """Sorted repo-relative directories holding a non-Component `kustomization.yaml`."""
-    roots: list[str] = []
-    for kf in sorted(p for p in snap.docs if p.name == "kustomization.yaml"):
-        kdoc = snap.first_doc(kf)
-        # Components are includes, not build roots (`render-root.sh --list` skips them too).
-        if isinstance(kdoc, dict) and kdoc.get("kind") == "Component":
-            continue
-        roots.append(snap.rel(kf.parent))
-    return roots
-
-
 def plain_root_dirs(snap: Snapshot) -> list[tuple[str, bool]]:
-    """Every plain build root `(rel_dir, is_app)` across apps, infrastructure, and clusters/home.
-
-    Apps are always plain roots (reintroducing `kustomization.yaml` there is forbidden by check
-    10b). Under `infrastructure/*` and `clusters/home`, a directory without `kustomization.yaml`
-    is a plain root whenever it directly holds tracked YAML files (mirroring `render-root.sh
-    --list`, and skipping grouping directories such as `infrastructure/components/`).
-    """
-    roots: list[tuple[str, bool]] = [(f"apps/{name}", True) for name in snap.apps]
-    candidates: list[str] = [snap.rel(sub) for sub in snap.subdirs("infrastructure")]
-    if snap.is_dir("clusters/home"):
-        candidates.append("clusters/home")
-    for rel in sorted(candidates):
-        if snap.exists(f"{rel}/kustomization.yaml"):
-            continue
-        if snap.files_under(rel):
-            roots.append((rel, False))
-    return roots
+    """Every plain build root `(rel_dir, is_app)` via `buildroots.classify_snapshot`."""
+    return list(buildroots.classify_snapshot(snap).plain_roots)
 
 
 def plain_roots(snap: Snapshot) -> list[Finding]:
@@ -462,22 +434,14 @@ def namespaces(snap: Snapshot) -> list[Finding]:
     # safe_load_all returns exactly one ResourceSet). Their protection is instead
     # asserted HERE, via the template's unconditional marker lines — which is why
     # those literals are load-bearing, not cosmetic.
-    reg = snap.first_doc(snap.abs(REGISTRY))
-    # The ResourceSet document's `spec` is check 1b's shape (it names it once, for both
-    # ResourceSets), and the steps this check asserts live inside it: an unreadable `spec`
-    # is DECLINED here rather than reported as a missing steps list, because "spec.steps is
-    # missing" would be a sentence about a file whose `spec` nobody read.
-    reg_spec = reg.get("spec")
-    spec_readable = reg_spec is None or isinstance(reg_spec, dict)
-    # `steps` itself is THIS check's (6 reads the same list for the edge patch and declines
-    # on it): an ABSENT one keeps the old sentence below, and one written in another shape is
-    # named — `steps: 7` iterated a number in both readers before #416.
+    tmpl = read_app_registry_template(snap)
+    spec_readable = tmpl.spec_readable
     steps = (
         _read_list(
             out,
             "namespace",
             REGISTRY,
-            reg_spec,
+            tmpl.spec,
             "steps",
             prefix="spec",
             why="the steps that render the app namespaces — and the prune markers they carry — cannot "
@@ -496,7 +460,7 @@ def namespaces(snap: Snapshot) -> list[Finding]:
             )
         )
     elif spec_readable and steps is not None:
-        step_names = [s.get("name") for s in steps if isinstance(s, dict)]
+        step_names = tmpl.step_names()
         for required in ("namespace", "app"):
             if required not in step_names:
                 out.append(
@@ -507,7 +471,7 @@ def namespaces(snap: Snapshot) -> list[Finding]:
                         f"the app's own Kustomization builds into it",
                     )
                 )
-        ns_step = next((s for s in steps if isinstance(s, dict) and s.get("name") == "namespace"), None)
+        ns_step = tmpl.namespace_step
         if ns_step is not None:
             tpl = ns_step.get("resourcesTemplate")
             if not isinstance(tpl, str):
@@ -542,17 +506,11 @@ def namespaces(snap: Snapshot) -> list[Finding]:
         # key does not stay the operator's GC) and the KS deletion finalizer prunes
         # the app's objects, the exact destruction the manual-runbook documents exist
         # to prevent; without the kustomize key, root-sync-era prune is rearmed.
-        app_step = next((s for s in steps if isinstance(s, dict) and s.get("name") == "app"), None)
-        if app_step is not None:
-            # A `resources` list in another shape is a namespace this check cannot see the
-            # prune annotations of, and the sentence below already says what that costs: a
-            # reshaped list "would silently stop asserting the prune annotations". Check 6
-            # reads the same list for the HTTPRoute patch and declines on it likewise.
-            app_resources = app_step.get("resources")
+        if tmpl.app_step is not None:
+            # An empty or non-list `resources` yields no Kustomizations (`found_ks=False`),
+            # triggering the explicit finding below rather than falling silently green.
             found_ks = False
-            for res in app_resources if isinstance(app_resources, list) else []:
-                if not (isinstance(res, dict) and res.get("kind") == "Kustomization"):
-                    continue  # not a rendered Kustomization: no prune annotations to read
+            for res in tmpl.app_kustomizations:
                 found_ks = True
                 ann = _read_mapping(
                     out,
@@ -701,13 +659,13 @@ def routes(snap: Snapshot) -> list[Finding]:
     # `_header_names` names a bad header: "rule 2 is a number" and "no rule carries a
     # backendRef" are different facts, and only the first one is unreadable.
     readable_rules: dict[pathlib.Path, list[dict]] = {}
-    for path in route_files(snap):
-        rel = snap.rel(path)
+    for route in read_routes(snap):
+        path, rel = route.path, route.rel
         spec = _read_mapping(
             out,
             "route",
             rel,
-            snap.first_doc(path),
+            route.doc,
             "spec",
             why="the hostnames this route serves and the backendRefs it sends cannot be read "
             "here, so neither is weighed",
@@ -780,10 +738,6 @@ def routes(snap: Snapshot) -> list[Finding]:
     for name in sorted(snap.apps):
         route_file = snap.abs(f"apps/{name}/httproute.yaml")
         if not snap.exists(route_file):
-            continue
-        route = snap.first_doc(route_file)
-        if not isinstance(route, dict):
-            out.append(_find("route", f"apps/{name}/httproute.yaml: not a mapping"))
             continue
         hr_files = helmreleases(snap, name)
         if not hr_files:

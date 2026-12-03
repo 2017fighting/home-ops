@@ -113,6 +113,7 @@ SCRIPTS = HERE.parent
 REPO = SCRIPTS.parent
 sys.path.insert(0, str(SCRIPTS))
 
+import buildroots  # noqa: E402
 import checks  # noqa: E402
 import gateclass  # noqa: E402
 import lint  # noqa: E402
@@ -1535,6 +1536,9 @@ class LintCheckTest(FixtureTree):
         # The value finding, plus 4b's "bypass with no classifying row": a value
         # outside the vocabulary classifies nothing.
         self.assertEqual(self.labels(), ["edge", "edge"])
+        msg = next(m for m in self.messages() if "declares edge:" in m)
+        self.assertIn("check 4b", msg)
+        self.assertNotIn("gated_hosts", msg)
 
     # -- the ResourceSet document's own shape is 1b's (#416) -----------------
 
@@ -2343,6 +2347,9 @@ class LintCheckTest(FixtureTree):
             "  values:\n    defaultPodOptions:\n      nodeSelector:\n        gpu: 'true'",
         )
         self.assert_only("scheduling")
+        (msg,) = self.messages()
+        self.assertIn("resource limits", msg)
+        self.assertNotIn("workload-profile component", msg)
 
     def test_route_hand_writing_parent_refs(self):
         self.patch(
@@ -4170,6 +4177,187 @@ class RegistrationGraphTest(FixtureTree):
         )
 
 
+class PublicSurfaceTest(FixtureTree):
+    """ADR-0051's public allowlist (`public_surface`): `locals.tf`, `tunnel.tf`, and `enroll.tf`."""
+
+    spine = SPINE
+
+    def surface_findings(self) -> list[lintrepo.Finding]:
+        return checks.public_surface(self.snapshot())
+
+    def test_missing_tunnel_or_locals_declines_loudly(self):
+        self.delete("terraform/cloudflare/tunnel.tf")
+        self.assert_only("edge")
+        self.assertIn("tunnel.tf is missing", self.messages()[0])
+
+        self.setUp()
+        self.delete("terraform/cloudflare/locals.tf")
+        findings = self.surface_findings()
+        self.assertEqual(len(findings), 1, findings)
+        self.assertEqual(findings[0].check, "edge")
+        self.assertIn("locals.tf is missing", findings[0].msg)
+
+    def test_reintroducing_enroll_tf_is_an_edge_finding(self):
+        self.write("terraform/cloudflare/enroll.tf", "# retired\n")
+        self.assert_only("edge")
+        self.assertIn("enroll.tf is back", self.messages()[0])
+
+    def test_wildcard_hostname_in_tunnel_ingress_is_a_finding(self):
+        self.patch(
+            "terraform/cloudflare/tunnel.tf",
+            "[for host in local.public_http_host_list : { hostname = host }],",
+            '[for host in local.public_http_host_list : { hostname = host }],\n'
+            '        { hostname = "*.example.com", service = "http_status:404" },',
+        )
+        self.assert_only("edge")
+        self.assertIn("WILDCARD", self.messages()[0])
+
+    def test_retired_wildcard_dns_record_and_commented_wildcards_are_ignored(self):
+        self.patch(
+            "terraform/cloudflare/tunnel.tf",
+            'resource "cloudflare_dns_record" "public" {\n  for_each = toset(local.public_host_list)\n}',
+            'resource "cloudflare_dns_record" "public" {\n'
+            '  for_each = toset(local.public_host_list)\n'
+            '}\n\n'
+            '// hostname = "*.example.com"\n'
+            '/* hostname = "*.example.com" */\n'
+            'resource "cloudflare_dns_record" "wildcard" {\n'
+            '  count = 0\n'
+            '  name  = "*.${var.zone_name}"\n'
+            '}',
+        )
+        self.assertEqual(self.labels(), [])
+
+    def test_stray_hostname_literal_in_tunnel_fires_even_after_string_hash_and_ignores_comments(self):
+        self.patch(
+            "terraform/cloudflare/tunnel.tf",
+            '[{ service = "http_status:404" }],',
+            '[\n'
+            '        { service = "https://envoy.example.com/#frag", hostname = "rogue.example.com" },\n'
+            '      ],',
+        )
+        self.patch(
+            "terraform/cloudflare/tunnel.tf",
+            "# The ingress derives",
+            '// "commented.example.com"\n/* "block.example.com" */\n# The ingress derives',
+        )
+        self.assert_only("edge")
+        self.assertIn("rogue.example.com", self.messages()[0])
+        self.assertNotIn("commented.example.com", self.messages()[0])
+        self.assertNotIn("block.example.com", self.messages()[0])
+
+    def test_tunnel_derivation_must_live_in_the_named_resources_not_comments(self):
+        self.patch(
+            "terraform/cloudflare/tunnel.tf",
+            "[for host in local.public_http_host_list : { hostname = host }],",
+            '# [for host in local.public_http_host_list : { hostname = host }],\n'
+            '        // local.public_http_host_list\n'
+            '        { hostname = "router-ssh.example.com", service = "ssh://192.168.9.1:22" },',
+        )
+        self.assert_only("edge")
+        self.assertIn("local.public_http_host_list", self.messages()[0])
+
+        self.setUp()
+        self.patch(
+            "terraform/cloudflare/tunnel.tf",
+            "for_each = toset(local.public_host_list)",
+            '/* local.public_host_list */\n  for_each = toset(["router-ssh.example.com"])',
+        )
+        self.assert_only("edge")
+        self.assertIn("local.public_host_list", self.messages()[0])
+
+    def test_locals_commented_out_row_public_or_extra_public_hosts_is_a_finding(self):
+        self.patch(
+            "terraform/cloudflare/locals.tf",
+            "public_rows = { for name, row in local.all_rows : name => try(row.public, false) }",
+            "# row.public\n  public_rows = { for name, row in local.all_rows : name => false }",
+        )
+        # Note: registration.py's `public` external-reader check still sees `public` in
+        # `public_rows`; here `public_surface` catches that `row.public` is only in a comment.
+        self.assert_only("edge")
+        self.assertIn("row.public", self.messages()[0])
+
+        self.setUp()
+        self.patch(
+            "terraform/cloudflare/locals.tf",
+            "public_host_list      = sort(tolist(setunion(local.public_hosts, local.extra_public_hosts)))",
+            "// local.extra_public_hosts\n  public_host_list      = sort(tolist(local.public_hosts))",
+        )
+        self.assert_only("edge")
+        self.assertIn("local.extra_public_hosts", self.messages()[0])
+
+    def test_unreadable_or_missing_locals_block_is_a_finding_not_a_traceback(self):
+        self.write(
+            "terraform/cloudflare/locals.tf",
+            "# edge public\nlocals {\n  public_rows = {\n",
+        )
+        findings = self.surface_findings()
+        self.assertEqual(len(findings), 1, findings)
+        self.assertEqual(findings[0].check, "edge")
+        self.assertIn("unbalanced", findings[0].msg)
+
+    def test_published_row_host_and_router_ssh_are_allowed_literals(self):
+        self.patch(
+            "clusters/home/app-registry.yaml",
+            "    - name: spine\n      path: apps/spine\n      edge: sso\n",
+            "    - name: tv\n      path: apps/tv\n      edge: native\n      public: true\n"
+            "      deps:\n        - name: edge\n"
+            "    - name: spine\n      path: apps/spine\n      edge: sso\n",
+        )
+        self.write(
+            "apps/tv/helmrelease.yaml",
+            """\
+            apiVersion: helm.toolkit.fluxcd.io/v2
+            kind: HelmRelease
+            metadata:
+              name: tv
+              namespace: tv
+            spec:
+              releaseName: tv
+              chartRef:
+                kind: OCIRepository
+                name: app-template
+              values:
+                service:
+                  main:
+                    ports:
+                      http:
+                        port: 80
+            """,
+        )
+        self.write(
+            "apps/tv/httproute.yaml",
+            """\
+            apiVersion: gateway.networking.k8s.io/v1
+            kind: HTTPRoute
+            metadata:
+              name: tv
+              namespace: tv
+            spec:
+              hostnames:
+                - tv.example.com
+              rules:
+                - backendRefs:
+                    - name: tv
+                      port: 80
+            """,
+        )
+        self.patch(
+            "apps/authelia/configmap.yaml",
+            "            - 'spine.example.com'\n",
+            "            - 'spine.example.com'\n            - 'tv.example.com'\n",
+        )
+        self.patch(
+            "terraform/cloudflare/tunnel.tf",
+            '[{ service = "http_status:404" }],',
+            '[\n'
+            '        { hostname = "tv.example.com", service = "http_status:404" },\n'
+            '        { hostname = "router-ssh.example.com", service = "ssh://192.168.9.1:22" },\n'
+            '      ],',
+        )
+        self.assertEqual(self.labels(), [])
+
+
 class KeyOrderTest(FixtureTree):
     """Check 20 (#366): the structural key order, owned by the lint instead of a document.
 
@@ -4572,19 +4760,22 @@ class GitScopeTest(unittest.TestCase):
         self.assertEqual(verdict(fresh), [])
 
     def test_render_root_list_matches_checks_root_discovery(self):
-        """`render-root.sh --list` and `checks.roots` discover the exact same live build roots."""
+        """`render-root.sh --list` and `checks.roots` share one git-index discovery model."""
         proc = subprocess.run(
             ["bash", str(SCRIPTS / "render-root.sh"), "--list", str(self.template)],
             capture_output=True,
             text=True,
             check=True,
+            env=_hermetic_git_env(),
         )
         shell_roots = set(proc.stdout.splitlines())
         snap = lintrepo.snapshot(self.template)
-        python_roots = set(checks.roots.kustomization_root_dirs(snap)) | {
-            rel for rel, _ in checks.roots.plain_root_dirs(snap) if snap.files_under(rel, ".yaml")
-        }
-        self.assertEqual(shell_roots, python_roots)
+        inv = buildroots.classify_snapshot(snap)
+        self.assertEqual(shell_roots, set(inv.renderable_roots))
+        self.assertEqual(
+            set(inv.renderable_plain_roots),
+            {rel for rel, _ in checks.roots.plain_root_dirs(snap) if snap.files_under(rel, ".yaml")},
+        )
 
 
 class CliContractTest(unittest.TestCase):
@@ -4602,6 +4793,7 @@ class CliContractTest(unittest.TestCase):
         # bypass checks read through (the Cloudflare model behind check 18 retired with
         # the derivation it read, ADR-0051)
         for name in (
+            "buildroots.py",
             "lint.py",
             "lintrepo.py",
             "tfread.py",

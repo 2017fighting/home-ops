@@ -102,8 +102,7 @@ depends = [
 
 [tasks."validate:test-tfread"]
 # The HCL reader's contract (scripts/tfread.py, #398): one case per reason over strings —
-# absent, empty, unbalanced, unrecognised, parse — plus "nothing a file can contain
-# raises", which is the lint's contract stated at the module that has to honour it. It is
+# absent, empty, unbalanced, unrecognised — plus "nothing a file can contain raises", which is the lint's contract stated at the module that has to honour it. It is
 # its own suite rather than more lint cases because the reader is the seam: a case here
 # names a shape of TEXT, not a damaged repository, so it fails in the module that broke
 # rather than in a check's message.
@@ -200,8 +199,8 @@ run = "uv run --quiet --script scripts/tests/test_shim.py"
 # The Terraform apply gate and encrypted R2 snapshot contract (scripts/tfgate.py):
 # `tfread`-backed `backend.tf` parsing, single-pass JSON SOPS decryption with non-empty
 # checks, fail-closed plan JSON destroy guarding, R2 S3 snapshot retries/HEAD recovery,
-# and gated apply via the real `scripts/bin/terraform` shim — offline against stubs and a
-# local HTTP S3 double.
+# and gated apply injecting single-pass R2 credentials directly into `terraform` — offline
+# against shared stubs and a local HTTP S3 double.
 description = "Contract tests for the Terraform apply gate and R2 snapshot (offline)"
 run = "uv run --quiet --script scripts/tests/test_tfgate.py"
 
@@ -236,13 +235,12 @@ description = "Contract tests for the validation pass's stage list (offline)"
 run = "uv run --quiet --script scripts/tests/test_stage_list.py"
 
 [tasks."validate:test-announce"]
-# The announce sidecar's own contract (scripts/tests/test_announce.py, #355 + the #349
-# review): the three-step apply in order, a mid-run port change, a qBittorrent that lost
-# `announce_port` re-applied on the next tick (`applied` is a cache), `PUNCH_FALLBACK_MODE`
-# `never` applying NOTHING once the file has gone, and a corrupt file failing without a
-# fallback. It extracts the script from apps/qbittorrent-private/configmap.yaml and runs it
-# against a stub WebUI on 127.0.0.1 — offline by construction, like the audits' stub.
-# Nothing in-cluster is reachable from here; the live half is the VMPodScrape and the rules.
+# The announce sidecar's own contract (scripts/tests/test_announce.py, #355): extracts
+# `data["announce.py"]` from apps/qbittorrent-private/configmap.yaml and runs
+# `AnnounceSyncer` in-process over a fake WebUI + clock (three-step apply in order,
+# mid-run port change, qBittorrent restart re-apply, `port == 0` down document &
+# recovery, landing timeout, corrupt file, absent dir WARN) plus a real subprocess `/metrics`
+# smoke test against HttpWebUI. Nothing in-cluster is reachable from here.
 description = "Contract tests for the qBittorrent announce sidecar (offline)"
 run = "uv run --quiet --script scripts/tests/test_announce.py"
 

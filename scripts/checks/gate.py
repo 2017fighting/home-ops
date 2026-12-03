@@ -9,6 +9,7 @@ import re
 
 import autheliamodel
 import gateclass
+import tfread
 import yamlshape
 from . import hostclass
 from ._common import (
@@ -19,7 +20,7 @@ from ._common import (
     _read_mapping,
     _shape_finding,
     pivot_rows,
-    route_files,
+    read_routes,
     rows,
 )
 
@@ -405,15 +406,9 @@ def retired_route_filters(snap: Snapshot) -> list[Finding]:
     """
     out: list[Finding] = []
     legacy_filter: set[str] = set()
-    for path in route_files(snap):
-        rel = snap.rel(path)
-        spec = snap.first_doc(path).get("spec")
-        if not isinstance(spec, dict):
-            continue  # check 12's `[route]` finding; there is no rules list to read here
-        rules = spec.get("rules")
-        for ri, rule in enumerate(rules if isinstance(rules, list) else []):
-            if not isinstance(rule, dict):
-                continue  # likewise check 12's, and a rule that is not one filters nothing
+    for route in read_routes(snap):
+        rel = route.rel
+        for ri, rule in route.rule_mappings:
             filters = _read_list(
                 out,
                 "retired",
@@ -923,9 +918,104 @@ TF_CLOUDFLARE_ENROLL = f"{TF_CLOUDFLARE}/enroll.tf"
 _HOSTNAME_LITERAL = re.compile(r'"([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)"')
 
 
-def _code_lines(text: str) -> list[str]:
-    """`text` with every `#` comment stripped — a hostname in prose is history, not a rule."""
-    return [line.split("#", 1)[0] for line in text.splitlines()]
+def _check_public_locals(locals_text: str, out: list[str]) -> None:
+    """Verify `terraform/cloudflare/locals.tf` derives the allowlist from `row.public` + `extra_public_hosts`."""
+    locals_code = tfread.hcl_without_comments(locals_text)
+    body = tfread.hcl_locals_body(locals_code)
+    if not body.ok or body.value is None:
+        out.append(
+            f"{TF_CLOUDFLARE_LOCALS}: `locals` block is {body.reason.value if body.reason else 'unreadable'} "
+            f"— cannot verify how `public_hosts` and `extra_public_hosts` are derived"
+        )
+        return
+    attrs = tfread.hcl_locals_attrs(body.value)
+    if not attrs.ok or attrs.value is None:
+        out.append(
+            f"{TF_CLOUDFLARE_LOCALS}: `locals` attributes could not be parsed ({attrs.detail}) "
+            f"— cannot verify how `public_hosts` and `extra_public_hosts` are derived"
+        )
+        return
+    exprs = attrs.value
+    if not any("row.public" in expr for expr in exprs.values()):
+        out.append(
+            f"{TF_CLOUDFLARE_LOCALS} no longer derives from `row.public` — the field the allowlist "
+            f"is projected from — so the derivation would have to be writing it somewhere else, and "
+            f"the two files stop being one statement"
+        )
+    if "extra_public_hosts" not in exprs or not any(
+        "local.extra_public_hosts" in expr for expr in exprs.values()
+    ):
+        out.append(
+            f"{TF_CLOUDFLARE_LOCALS} no longer derives from `local.extra_public_hosts` — the "
+            f"rowless non-HTTP origin (`router-ssh`) — so the derivation would have to be writing it "
+            f"somewhere else, and the two files stop being one statement"
+        )
+
+
+def _check_public_tunnel(tunnel_text: str, allowed_hosts: set[str], out: list[str]) -> None:
+    """Verify `terraform/cloudflare/tunnel.tf` derives ingress/DNS without wildcards or stray literals."""
+    tunnel_code = tfread.hcl_without_comments(tunnel_text)
+    cfg = tfread.hcl_resource_body(tunnel_code, "cloudflare_zero_trust_tunnel_cloudflared_config", "edge")
+    if not cfg.ok or cfg.value is None:
+        out.append(
+            f"{TF_CLOUDFLARE_TUNNEL}: resource `cloudflare_zero_trust_tunnel_cloudflared_config.edge` "
+            f"is {cfg.reason.value if cfg.reason else 'unreadable'} — cannot verify tunnel ingress"
+        )
+    else:
+        if re.search(r'hostname\s*=\s*"\*\.', cfg.value):
+            out.append(
+                f"{TF_CLOUDFLARE_TUNNEL} publishes a WILDCARD hostname — that is the decision "
+                f"ADR-0051 reversed: a wildcard makes every name in the zone resolve, whether a "
+                f"row asked for it or not, so the allowlist stops being one"
+            )
+        if "local.public_http_host_list" not in cfg.value:
+            out.append(
+                f"{TF_CLOUDFLARE_TUNNEL} no longer derives the HTTP half of the ingress from "
+                f"`local.public_http_host_list` — a list restated here is the retired per-name "
+                f"allowlist coming back (ADR-0020's objection was that nothing could assert 30 "
+                f"hand-kept lines; the answer is the derivation, not a shorter copy)"
+            )
+
+    dns = tfread.hcl_resource_body(tunnel_code, "cloudflare_dns_record", "public")
+    if not dns.ok or dns.value is None:
+        out.append(
+            f"{TF_CLOUDFLARE_TUNNEL}: resource `cloudflare_dns_record.public` is "
+            f"{dns.reason.value if dns.reason else 'unreadable'} — cannot verify DNS allowlist"
+        )
+    elif "local.public_host_list" not in dns.value:
+        out.append(
+            f"{TF_CLOUDFLARE_TUNNEL} no longer derives the DNS records from `local.public_host_list` "
+            f"— a list restated here is the retired per-name allowlist coming back (ADR-0020's "
+            f"objection was that nothing could assert 30 hand-kept lines; the answer is the "
+            f"derivation, not a shorter copy)"
+        )
+
+    named = {
+        host
+        for host in _HOSTNAME_LITERAL.findall(tunnel_code)
+        if not host.endswith((".cluster.local", ".cloudflareaccess.com"))
+    }
+    stray = sorted(named - allowed_hosts)
+    if stray:
+        out.append(
+            f"{TF_CLOUDFLARE_TUNNEL} names {', '.join(stray)} literally — every published "
+            f"name comes from `local.public_http_host_list` / `local.public_host_list` "
+            f"(rows with `public: true`, plus `router-ssh`). A literal here publishes, or "
+            f"un-publishes, a name no row asked for, and nothing else in the repo can see it"
+        )
+
+
+def _diagnose_public_surface(
+    tunnel_text: str,
+    locals_text: str,
+    *,
+    allowed_hosts: set[str],
+) -> list[str]:
+    """Pure HCL checks for ADR-0051's public allowlist across `tunnel.tf` and `locals.tf`."""
+    out: list[str] = []
+    _check_public_tunnel(tunnel_text, allowed_hosts, out)
+    _check_public_locals(locals_text, out)
+    return out
 
 
 # Cloudflare Access applications and the zone WAF's skip rule were compared against the rows
@@ -934,7 +1024,7 @@ def _code_lines(text: str) -> list[str]:
 # each a comprehension in `locals.tf` whose shape nothing can execute offline. The derivation
 # is gone — the public surface is one ROW FIELD with three projections of ONE set — so the
 # subject retired with it, and `cfmodel.py` plus its suite went in the same change. What
-# remains is small enough to assert directly, which is what this check does.
+# remains is small enough to assert directly via `tfread`, which is what this check does.
 def public_surface(snap: Snapshot) -> list[Finding]:
     """The public allowlist (ADR-0051): one field, one set, three projections, no wildcard.
 
@@ -946,8 +1036,8 @@ def public_surface(snap: Snapshot) -> list[Finding]:
 
       1. the ingress names no wildcard (the decision itself);
       2. both surfaces are DERIVED from the set (`local.public_http_host_list` for the ingress,
-         `local.public_host_list` for the DNS records) rather than restated;
-      3. the field is what builds the set (`row.public`, `local.extra_public_hosts`);
+         `local.public_host_list` for the DNS records) inside their resource blocks;
+      3. the `locals` block builds the set from `row.public` and `local.extra_public_hosts`;
       4. no hostname LITERAL survives in `tunnel.tf` outside that set — the one shape that
          would publish a name nobody registered.
 
@@ -972,48 +1062,6 @@ def public_surface(snap: Snapshot) -> list[Finding]:
             )
         )
 
-    tunnel_code = _code_lines(snap.read_text(snap.abs(TF_CLOUDFLARE_TUNNEL)))
-    tunnel = "\n".join(tunnel_code)
-    locals_text = snap.read_text(snap.abs(TF_CLOUDFLARE_LOCALS))
-
-    if re.search(r'hostname\s*=\s*"\*.', tunnel):
-        out.append(
-            _find(
-                "edge",
-                f"{TF_CLOUDFLARE_TUNNEL} publishes a WILDCARD hostname — that is the decision "
-                f"ADR-0051 reversed: a wildcard makes every name in the zone resolve, whether a "
-                f"row asked for it or not, so the allowlist stops being one",
-            )
-        )
-    for token, why in (
-        ("local.public_http_host_list", "the HTTP half of the ingress"),
-        ("local.public_host_list", "the DNS records"),
-    ):
-        if token not in tunnel:
-            out.append(
-                _find(
-                    "edge",
-                    f"{TF_CLOUDFLARE_TUNNEL} no longer derives {why} from `{token}` — a list "
-                    f"restated here is the retired per-name allowlist coming back (ADR-0020's "
-                    f"objection was that nothing could assert 30 hand-kept lines; the answer is "
-                    f"the derivation, not a shorter copy)",
-                )
-            )
-    for token, why in (
-        ("row.public", "the field the allowlist is projected from"),
-        ("local.extra_public_hosts", "the rowless non-HTTP origin (`router-ssh`)"),
-    ):
-        if token not in locals_text:
-            out.append(
-                _find(
-                    "edge",
-                    f"{TF_CLOUDFLARE_LOCALS} no longer mentions `{token}` — {why} — so the "
-                    f"derivation would have to be writing it somewhere else, and the two files "
-                    f"stop being one statement",
-                )
-            )
-
-    # The literal sweep: a name typed into tunnel.tf must be one the rows asked for.
     gate = _host_classes(snap)
     public_owners = {
         str(row.get("name"))
@@ -1023,23 +1071,12 @@ def public_surface(snap: Snapshot) -> list[Finding]:
     asked = {host for owner in public_owners for host in gate.hosts_of(owner)}
     zone = _zone_of(gate)
     allowed = asked | ({f"router-ssh.{zone}"} if zone else set())
-    named = {
-        host
-        for line in tunnel_code
-        for host in _HOSTNAME_LITERAL.findall(line)
-        if not host.endswith((".cluster.local", ".cloudflareaccess.com"))
-    }
-    stray = sorted(named - allowed)
-    if stray:
-        out.append(
-            _find(
-                "edge",
-                f"{TF_CLOUDFLARE_TUNNEL} names {', '.join(stray)} literally — every published "
-                f"name comes from `local.public_http_host_list` / `local.public_host_list` "
-                f"(rows with `public: true`, plus `router-ssh`). A literal here publishes, or "
-                f"un-publishes, a name no row asked for, and nothing else in the repo can see it",
-            )
-        )
+    messages = _diagnose_public_surface(
+        snap.read_text(snap.abs(TF_CLOUDFLARE_TUNNEL)),
+        snap.read_text(snap.abs(TF_CLOUDFLARE_LOCALS)),
+        allowed_hosts=allowed,
+    )
+    out.extend(_find("edge", msg) for msg in messages)
     return out
 
 
