@@ -53,6 +53,7 @@ from audit_common import (
     Refusal,
     emit,
     kubectl_json,
+    pv_backing,
     refuse_blank_derivation,
     refuse_empty,
     run_cli,
@@ -90,17 +91,6 @@ KEEP: dict[str, str] = {
         "backing dataset nova/k8s/pvc-03fd36c6-9881-430e-b005-e09049018baa)"
     ),
 }
-
-# Extra context for a finding, so a reader does not have to go back to the cluster for
-# it. The AC requires the fields needed to ACT on a finding; for a static volume the
-# volumeHandle is absent (there is no CSI handle), so the NFS coordinates are what name
-# the backing storage instead.
-def _backing(spec: dict) -> str:
-    nfs = spec.get("nfs") or {}
-    if nfs:
-        return f"{nfs.get('server')}:{nfs.get('path')}"
-    return "-"
-
 
 
 def declared_pv_names(root: str = REPOSITORY) -> set[str]:
@@ -176,7 +166,7 @@ def judge(
             "reclaim": spec.get("persistentVolumeReclaimPolicy"),
             "driver": csi.get("driver") or ("static" if spec.get("nfs") else "unknown"),
             "handle": csi.get("volumeHandle") or "-",
-            "backing": _backing(spec),
+            "backing": pv_backing(pv),
             "claim_ns": claim_ref.get("namespace"),
             "claim": claim_ref.get("name"),
             "claim_ns_gone": bool(claim_ref.get("namespace")) and claim_ref.get("namespace") not in live_ns,

@@ -207,11 +207,16 @@ def namespace_documents(root: str) -> set[str]:
 def registry_rows(root: str) -> set[str]:
     """The namespace each App Registry row renders — the row IS the declaration.
 
-    Raises AuditError rather than skipping: unlike a manifest, an unreadable registry means the
-    tree is not the tree this audit knows — 27 of this repo's 42 namespaces are declared by a row
-    here and by nothing on disk — so a silent skip would report all 28 apps as orphans. That is a
-    broken run, not a finding, which is the contract the bash version had and this one keeps.
+    Verifies the registry is tracked in git's index and raises AuditError if untracked or
+    unreadable: unlike a manifest, an absent or unreadable registry means 27 of this repo's 42
+    namespaces vanish and report as orphans, which is a broken run, not a finding.
     """
+    try:
+        tracked = lintrepo.git_ls_files(root)
+    except lintrepo.CannotRun as err:
+        raise AuditError(f"not a git checkout, or git could not list it: {err.err}") from err
+    if "clusters/home/app-registry.yaml" not in tracked:
+        raise AuditError("clusters/home/app-registry.yaml is not tracked in git's index")
     documents = load_yaml_docs(os.path.join(root, REGISTRY), program_hint=PROGRAM)
     names: set[str] = set()
     for doc in documents:

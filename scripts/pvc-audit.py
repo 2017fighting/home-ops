@@ -70,7 +70,7 @@ import re
 import sys
 from dataclasses import dataclass
 
-from audit_common import Outcome, Refusal, emit, kubectl_json, refuse_empty, run_cli
+from audit_common import Outcome, Refusal, emit, kubectl_json, pv_backing, refuse_empty, run_cli
 
 PROGRAM = "pvc-audit"
 
@@ -112,20 +112,6 @@ def statefulset_claim_prefixes(items: list) -> set[str]:
             if namespace and name and template_name:
                 prefixes.add(f"{namespace}/{template_name}-{name}-")
     return prefixes
-
-
-def backing_of(pv: dict | None) -> str:
-    """Where the volume really lives, for a reader who has to go look at it."""
-    if not pv:
-        return "-"
-    spec = pv.get("spec") or {}
-    attrs = (spec.get("csi") or {}).get("volumeAttributes") or {}
-    if attrs.get("nfsPath"):
-        return f"{attrs.get('nfsServer')}:{attrs.get('nfsPath')}"
-    nfs = spec.get("nfs") or {}
-    if nfs:
-        return f"{nfs.get('server')}:{nfs.get('path')}"
-    return (spec.get("csi") or {}).get("volumeHandle") or "-"
 
 
 def is_statefulset_claim(namespaced_name: str, prefixes: set[str]) -> bool:
@@ -177,7 +163,7 @@ def judge(
             "class": spec.get("storageClassName") or "-",
             "created": meta.get("creationTimestamp") or "-",
             "pv": spec.get("volumeName") or "-",
-            "backing": backing_of(pvs.get(spec.get("volumeName"))),
+            "backing": pv_backing(pvs.get(spec.get("volumeName"))),
         }
         if namespaced in KEEP:
             counts["kept"] += 1

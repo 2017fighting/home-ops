@@ -393,3 +393,17 @@ def tracked_yaml_docs(
         (rel, load_yaml_docs(os.path.join(root, rel), skip_unreadable=True, program_hint=program_hint))
         for rel in rels
     ]
+
+
+def pv_backing(pv: dict[str, Any] | None) -> str:
+    """Where a PersistentVolume's data lives, for a reader who has to inspect or delete it."""
+    if not pv:
+        return "-"
+    spec = pv.get("spec") or {}
+    attrs = (spec.get("csi") or {}).get("volumeAttributes") or {}
+    if attrs.get("nfsPath"):
+        return f"{attrs.get('nfsServer')}:{attrs.get('nfsPath')}"
+    nfs = spec.get("nfs") or {}
+    if nfs:
+        return f"{nfs.get('server')}:{nfs.get('path')}"
+    return (spec.get("csi") or {}).get("volumeHandle") or "-"

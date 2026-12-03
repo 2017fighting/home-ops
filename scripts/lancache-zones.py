@@ -40,6 +40,8 @@ from a pass.
 from __future__ import annotations
 
 import argparse
+from collections.abc import Sequence
+from dataclasses import dataclass
 import json
 import os
 import pathlib
@@ -103,18 +105,118 @@ def normalize(upstream_dir: str) -> list[str] | None:
     return sorted(final)
 
 
-def current(corefile: str) -> list[str]:
-    """The zones the Corefile serves today, or a refusal if its zone line cannot be read."""
-    try:
-        with open(corefile) as fh:
-            text = fh.read()
-    except OSError as err:
-        raise AuditError(f"cannot read {corefile}: {err}") from err
+@dataclass(frozen=True)
+class CorefileState:
+    """One parsed Corefile containing the lancache zone block."""
+
+    text: str
+    span_start: int
+    span_end: int
+    prefix: str
+    suffix: str
+    zones: tuple[str, ...]
+
+    def rewritten(self, zones: Sequence[str]) -> str:
+        """Return Corefile text with the single-line lancache zone list replaced by `zones`.
+
+        Zones stay sorted and space-separated on one line because Caddyfile rejects
+        line-wrapped server-block zone labels (verified 1.8.2).
+        """
+        replacement = self.prefix + " ".join(zones) + self.suffix
+        return self.text[: self.span_start] + replacement + self.text[self.span_end :]
+
+
+def parse_corefile(text: str, *, label: str = "Corefile") -> CorefileState:
+    """Parse the lancache server-block zone line out of Corefile text."""
     match = ZONE_RE.search(text)
     if not match:
         # Not a finding: nothing here says the list is wrong, only that this check cannot see it.
-        raise AuditError(f"could not find the lancache zone line in {corefile}")
-    return match.group(3).split()
+        raise AuditError(f"could not find the lancache zone line in {label}")
+    return CorefileState(
+        text=text,
+        span_start=match.start(),
+        span_end=match.end(),
+        prefix=match.group(1) + match.group(2),
+        suffix=match.group(4),
+        zones=tuple(match.group(3).split()),
+    )
+
+
+def read_corefile(corefile: str) -> CorefileState:
+    """Read and parse `corefile` once for both drift judgement and optional `--write`."""
+    try:
+        text = pathlib.Path(corefile).read_text(encoding="utf-8")
+    except OSError as err:
+        raise AuditError(f"cannot read {corefile}: {err}") from err
+    return parse_corefile(text, label=corefile)
+
+
+@dataclass(frozen=True)
+class Assessment:
+    """Pure comparison result between upstream lancache zones and Corefile zones."""
+
+    upstream: tuple[str, ...] | None
+    mine: tuple[str, ...]
+    missing: tuple[str, ...]
+    extra: tuple[str, ...]
+    services: str
+    upstream_label: str
+
+
+def judge(
+    upstream: Sequence[str] | None,
+    mine: Sequence[str] = (),
+    *,
+    services: Sequence[str] = sorted(ENABLED_SERVICES),
+    upstream_label: str = DEFAULT_UPSTREAM,
+) -> Assessment:
+    """Compare normalized upstream zones against current Corefile zones (pure, total)."""
+    svc_label = ", ".join(sorted(services))
+    if upstream is None:
+        return Assessment(
+            upstream=None,
+            mine=tuple(mine),
+            missing=(),
+            extra=(),
+            services=svc_label,
+            upstream_label=upstream_label,
+        )
+    up_zones = tuple(upstream)
+    cur_zones = tuple(mine)
+    return Assessment(
+        upstream=up_zones,
+        mine=cur_zones,
+        missing=tuple(sorted(set(up_zones) - set(cur_zones))),
+        extra=tuple(sorted(set(cur_zones) - set(up_zones))),
+        services=svc_label,
+        upstream_label=upstream_label,
+    )
+
+
+def render(assessment: Assessment, *, wrote_path: str | None = None) -> Outcome:
+    """Project an `Assessment` into the family's `Outcome` grammar."""
+    if assessment.upstream is None:
+        # Non-fatal on purpose: CI and a fresh checkout have no external clone, so this must not
+        # fail a gate — but it is a SKIP on stderr, never an OK line on stdout.
+        return Outcome.skip(
+            f"no uklans/cache-domains clone at {assessment.upstream_label} — "
+            f"cannot verify the lancache zone list against upstream"
+        )
+    if not assessment.missing and not assessment.extra:
+        return Outcome.clean(
+            f"{len(assessment.mine)} zones match upstream "
+            f"(services: {assessment.services}; {assessment.upstream_label})"
+        )
+    if wrote_path is not None:
+        return Outcome.clean(f"wrote {len(assessment.upstream)} zones to {wrote_path}")
+    return Outcome.found(
+        summary=f"DRIFT — corefile {len(assessment.mine)} zones, upstream {len(assessment.upstream)} for {assessment.services}",
+        details=tuple(
+            [f"  upstream only: {z}" for z in assessment.missing]
+            + [f"  corefile only: {z}" for z in assessment.extra]
+        ),
+        epilogue="\n  re-run with --write to regenerate",
+    )
 
 
 def main() -> int:
@@ -132,47 +234,14 @@ def main() -> int:
 
     upstream = normalize(args.upstream)
     if upstream is None:
-        # Non-fatal on purpose: CI and a fresh checkout have no external clone, so this must not
-        # fail a gate — but it is a SKIP on stderr, never an OK line on stdout.
-        return emit(
-            PROGRAM,
-            Outcome.skip(
-                f"no uklans/cache-domains clone at {args.upstream} — "
-                f"cannot verify the lancache zone list against upstream"
-            ),
-        )
-    mine = current(args.corefile)
-    services = ", ".join(sorted(ENABLED_SERVICES))
+        return emit(PROGRAM, render(judge(None, upstream_label=args.upstream)))
 
-    missing = sorted(set(upstream) - set(mine))
-    extra = sorted(set(mine) - set(upstream))
-    if not missing and not extra:
-        return emit(
-            PROGRAM,
-            Outcome.clean(f"{len(mine)} zones match upstream (services: {services}; {args.upstream})"),
-        )
-
-    if not args.write:
-        return emit(
-            PROGRAM,
-            Outcome.found(
-                summary=f"DRIFT — corefile {len(mine)} zones, upstream {len(upstream)} for {services}",
-                details=tuple(
-                    [f"  upstream only: {z}" for z in missing]
-                    + [f"  corefile only: {z}" for z in extra]
-                ),
-                epilogue="\n  re-run with --write to regenerate",
-            ),
-        )
-
-    text = pathlib.Path(args.corefile).read_text()
-    match = ZONE_RE.search(text)
-    # Zones are sorted and space-separated on one line: the Caddyfile parser rejects line-wrapped
-    # server-block zone labels (verified 1.8.2), so this must stay a single line even when the
-    # scope grows.
-    replacement = match.group(1) + match.group(2) + " ".join(upstream) + match.group(4)
-    pathlib.Path(args.corefile).write_text(text[: match.start()] + replacement + text[match.end() :])
-    return emit(PROGRAM, Outcome.clean(f"wrote {len(upstream)} zones to {args.corefile}"))
+    corefile = read_corefile(args.corefile)
+    assessed = judge(upstream, corefile.zones, upstream_label=args.upstream)
+    if args.write and (assessed.missing or assessed.extra):
+        pathlib.Path(args.corefile).write_text(corefile.rewritten(assessed.upstream or ()), encoding="utf-8")
+        return emit(PROGRAM, render(assessed, wrote_path=args.corefile))
+    return emit(PROGRAM, render(assessed))
 
 
 if __name__ == "__main__":

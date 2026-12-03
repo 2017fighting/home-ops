@@ -1122,6 +1122,7 @@ def _load_audit(name: str, path: str):
     """Load an audit PEP 723 script as a module so its offline seam is directly testable."""
     spec = importlib.util.spec_from_file_location(name, path)
     module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
     spec.loader.exec_module(module)
     return module
 
@@ -1155,6 +1156,11 @@ def load_ntfy():
     are reachable without a `sops` binary, an age key or a committed ciphertext.
     """
     return _load_audit("ntfy_credentials_check", NTFY)
+
+
+def load_lancache():
+    """lancache-zones as a module, exposing pure `judge()`, `render()`, and `parse_corefile()`."""
+    return _load_audit("lancache_zones", LANCACHE)
 
 
 @contextlib.contextmanager
@@ -1419,6 +1425,15 @@ class NsAuditDerivation(_GitCheckoutCase):
         with self.assertRaises(audit_common.AuditError):
             self.ns.declared_namespaces(str(self.root))
 
+    def test_an_untracked_registry_is_rejected_not_read_from_disk(self):
+        """An unstaged registry file on disk must not satisfy git-index derivation."""
+        self.write_registry("hidden")
+        self.unstage("clusters/home/app-registry.yaml")
+        self.assertTrue((self.root / "clusters/home/app-registry.yaml").is_file())
+
+        with self.assertRaises(audit_common.AuditError):
+            self.ns.declared_namespaces(str(self.root))
+
 
 class PvAuditDerivation(_GitCheckoutCase):
     """The offline half: which PersistentVolumes git's index declares via ResourceSets or literal docs."""
@@ -1426,6 +1441,31 @@ class PvAuditDerivation(_GitCheckoutCase):
     def setUp(self):
         super().setUp()
         self.pv = load_pv_audit()
+
+    def test_pv_backing_resolves_csi_nfs_static_nfs_and_handle_fallbacks(self):
+        self.assertEqual(audit_common.pv_backing(None), "-")
+        self.assertEqual(
+            audit_common.pv_backing(
+                {
+                    "spec": {
+                        "csi": {
+                            "volumeHandle": "nova/k8s/pvc-1",
+                            "volumeAttributes": {"nfsServer": "nas.local", "nfsPath": "/mnt/nova/pvc-1"},
+                        }
+                    }
+                }
+            ),
+            "nas.local:/mnt/nova/pvc-1",
+        )
+        self.assertEqual(
+            audit_common.pv_backing({"spec": {"nfs": {"server": "nas.local", "path": "/exports/app"}}}),
+            "nas.local:/exports/app",
+        )
+        self.assertEqual(
+            audit_common.pv_backing({"spec": {"csi": {"volumeHandle": "nova/k8s/pvc-2"}}}),
+            "nova/k8s/pvc-2",
+        )
+        self.assertEqual(audit_common.pv_backing({"spec": {}}), "-")
 
     def test_resourceset_templates_expand_per_row_and_ignore_non_pv_resources(self):
         self.write(
@@ -2578,6 +2618,45 @@ class LancacheAnswersTest(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(proc.stdout, "", "a skip must not look like the OK line")
         self.assertIn("SKIP (no uklans/cache-domains clone", proc.stderr)
+
+    def test_judge_and_render_cover_match_drift_skip_and_write(self):
+        lz = load_lancache()
+
+        skipped = lz.judge(None, upstream_label="/absent")
+        skip_outcome = lz.render(skipped)
+        self.assertIs(skip_outcome.status, audit_common.Status.SKIPPED)
+        self.assertIn("SKIP (no uklans/cache-domains clone at /absent", skip_outcome.summary)
+
+        clean = lz.judge([self.ZONE], [self.ZONE], upstream_label="/up")
+        clean_outcome = lz.render(clean)
+        self.assertIs(clean_outcome.status, audit_common.Status.CLEAN)
+        self.assertEqual(clean_outcome.ok_line, "1 zones match upstream (services: steam; /up)")
+
+        drift = lz.judge([self.ZONE, "extra.steamcontent.com"], [self.ZONE, "stale.example"], upstream_label="/up")
+        drift_outcome = lz.render(drift)
+        self.assertIs(drift_outcome.status, audit_common.Status.FOUND)
+        self.assertEqual(
+            drift_outcome.details,
+            ("  upstream only: extra.steamcontent.com", "  corefile only: stale.example"),
+        )
+        wrote_outcome = lz.render(drift, wrote_path="/tmp/Corefile")
+        self.assertIs(wrote_outcome.status, audit_common.Status.CLEAN)
+        self.assertEqual(wrote_outcome.ok_line, "wrote 2 zones to /tmp/Corefile")
+
+    def test_write_updates_corefile_single_line_and_succeeds_on_rerun(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            core = self.corefile(root, self.ZONE)
+            up = self.upstream(root / "upstream", ["b.steamcontent.com", "a.steamcontent.com"])
+
+            wrote = self.run_lancache("--write", "--corefile", str(core), "--upstream", str(up))
+            self.assertEqual(wrote.returncode, 0, wrote.stderr)
+            self.assertIn(f"wrote 2 zones to {core}", wrote.stdout)
+            self.assertIn("    a.steamcontent.com b.steamcontent.com:53 {", core.read_text(encoding="utf-8"))
+
+            check = self.run_lancache("--corefile", str(core), "--upstream", str(up))
+            self.assertEqual(check.returncode, 0, check.stderr)
+            self.assertIn("2 zones match upstream", check.stdout)
 
 
 SOPS_STUB = os.path.join(TESTS_DIR, "sops-stub.py")
