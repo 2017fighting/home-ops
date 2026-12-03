@@ -25,7 +25,10 @@ wildcard hostname, both projections present, no stray hostname literal, `enroll.
 | object | derived from | why |
 |---|---|---|
 | `tunnel_cloudflared.edge` + `_config` | `local.public_http_host_list` + `local.extra_public_hosts` | remotely managed ingress: one rule per public HTTP name, one SSH origin, a `404` catch-all |
-| `dns_record.public[*]` | `local.public_host_list` | one proxied CNAME per public name. **No wildcard**: a name absent from the set does not resolve |
+| `dns_record.public[*]` | `local.public_host_list` + `local.preferred_hosts` for the shape | one CNAME per public name: **proxied** at the tunnel, or **DNS-only** at `cdn.<zone>` for a `preferred:` row (ADR-0052 — same record, `content`/`proxied` switched). **No wildcard**: a name absent from the set does not resolve |
+| `dns_record.preferred_cdn[0]` | `local.preferred_cdn` (`cdn.<zone>`, present when any row is preferred) | the shared hop every 優選 name CNAMEs at; its own target is `var.preferred_cname` |
+| `dns_record.preferred_origin[*]` | `local.preferred_origin_hosts` | `origin-<name>.<zone>`, proxied at the tunnel — what `worker.js` fetches |
+| `worker.js` + its zone route | **out of band** (ADR-0052 D4) | the Worker that serves a DNS-only name at all, and fetches the ingress name above |
 | `dns_record.wildcard[0]` | `manage_wildcard` (default **false**) | the RETIRED `*.<zone>` record, present only during the cutover window |
 | `ruleset.zone_custom` | `waf.tf` (adopted; `local.waf_skip_host_list` for the skip) | the zone's own WAF custom ruleset |
 | `ruleset.zone_redirect` | `redirect.tf` (adopted, one rule) | `example.com/*` → `www.example.com/*`; not ours in concept, owned here so a dashboard edit shows up in a plan |
@@ -34,6 +37,65 @@ wildcard hostname, both projections present, no stray hostname literal, `enroll.
 
 Three switches change live traffic: `enable_access` (enforce the one application),
 `manage_dns` (own the explicit records), `manage_wildcard` (the cutover window only).
+
+### 優選: the one name that resolves through a community edge (ADR-0052)
+
+A row with `preferred: true` publishes its names through a community edge list instead of the
+anycast address Cloudflare assigns. The chain, as enforced:
+
+```
+ntfy.<zone>          CNAME cdn.<zone>                 (DNS-only)   ← one record, two shapes
+cdn.<zone>           CNAME $var.preferred_cname       (DNS-only)   ← the one place to switch lists
+Worker route         ntfy.<zone>/*  -> worker.js  ->  fetch origin-ntfy.<zone>
+origin-ntfy.<zone>   CNAME <tunnel>.cfargotunnel.com  (proxied)    ← ingress rewrites Host back
+<zone> ingress       origin-ntfy.<zone> -> envoy, httpHostHeader = ntfy.<zone>
+```
+
+Two measured facts decide that shape, and both are counter-intuitive:
+
+- **A DNS-only record alone is refused** (`403`, *"DNS points to prohibited IP"*, error 1000): the
+  edge does not attribute a grey hostname to the zone. **A Worker route is what fixes it** — the
+  hostname becomes zone traffic and the Worker runs before origin resolution.
+- **No Cloudflare-for-SaaS layer is needed, and it does not work here.** The custom-hostname route
+  answered 1000 for the same shape (the zone's record wins inside its own SaaS zone) and could not
+  fetch a Tunnel-backed fallback origin at all (`530 / 1016`). ADR-0052 has the four shapes and
+  their measurements.
+
+**The Worker is deployed out of band** — the root's token has no Workers scope, and a plan that
+could not read the script would fail for the whole root. `worker.js` beside this file is the source
+of truth; deploy it with the account's user token (`cfut_…`, the one `wrangler` uses):
+
+```bash
+ACCOUNT=5f53ad3c8be24cd8ab64dc0fea85c9bc
+# PUT the script (classic syntax; the API rejects a module body as application/javascript)
+curl -X PUT -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+  -H 'content-type: application/javascript' --data-binary @worker.js \
+  "https://api.cloudflare.com/client/v4/accounts/$ACCOUNT/workers/scripts/ntfy-preferred"
+# the route is per preferred name, and it is what makes the grey record work at all
+curl -X POST -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" -H 'content-type: application/json' \
+  "https://api.cloudflare.com/client/v4/zones/<zone_id>/workers/routes" \
+  -d '{"pattern":"ntfy.example.com/*","script":"ntfy-preferred"}'
+```
+
+Adding the two scopes (`Account → Workers Scripts: Edit`, `Zone → Workers Routes: Edit`) to the
+root's token would let `cloudflare_workers_script` take this over; until then the deploy is a
+documented manual step and everything around it is declared.
+
+**A second preferred name** needs nothing but its own row: the cdn hop is shared, the origin name
+(`origin-<first-label>.<zone>`), its ingress rule and its record all derive from the field — plus
+one Worker route for it, which is the manual half above.
+
+**Before trusting a list**, probe it — a name that resolves into a range which does not serve this
+hostname answers `1000` instead of the app:
+
+```bash
+dig +short cdn.<zone>                       # the chain you expect
+curl -sI --resolve ntfy.<zone>:443:<ip> https://ntfy.<zone>/v1/health   # 200, not a 1xxx page
+```
+
+**Rollback**: drop `preferred: true` from the row and apply — the record returns in place to a
+proxied CNAME at the tunnel and the `cdn`/`origin-*` names go with it. Delete the Worker route if
+you want the manual half gone too.
 
 ### Why there is no 優選 (preferred-IP) here — ADR-0052
 

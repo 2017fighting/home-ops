@@ -89,3 +89,17 @@ variable "manage_wildcard" {
   type        = bool
   default     = false
 }
+
+# The community edge list at the end of the 優選 hop (ADR-0052): `cdn.<zone>` is a DNS-only CNAME
+# at this value, and every `preferred:` row resolves through `cdn.<zone>` — so switching lists (or
+# replacing it with A records this repo computes) is this one string.
+#
+# NOT every list works: a name that resolves into a Cloudflare range which does not serve custom
+# hostnames answers `1000 DNS points to prohibited IP` before the SaaS rule is consulted. Measured
+# 2026-12-03: `cloudflare.182682.xyz`'s chain includes `162.159.160.253` and fails; `saas.sin.fan`
+# serves. Keep a value that has been probed — `terraform/cloudflare/README.md` has the probe.
+variable "preferred_cname" {
+  description = "Community edge list (優選) that `cdn.<zone>` CNAMEs at, for rows with `preferred: true`."
+  type        = string
+  default     = "saas.sin.fan"
+}

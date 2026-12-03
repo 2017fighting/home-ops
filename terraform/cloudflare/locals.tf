@@ -58,12 +58,53 @@ locals {
 
   # Everything the internet may resolve. One list, three consumers (tunnel ingress, DNS
   # records, WAF skip), and `sort` because a `toset` has no iteration order — an unsorted
-  # rendering would rewrite all three (and dirty the plan) between runs for no change.
+  # rendering would rewrite all three (and dirty the plan) between runs for no change. The DNS
+  # consumer grew a SECOND SHAPE (ADR-0052: `preferred` rows are DNS-only at `cdn.<zone>`) but it
+  # is still this one list — `dns_record.public` keeps one record per name and switches attributes.
   public_host_list = sort(tolist(setunion(local.public_hosts, local.extra_public_hosts)))
 
   # The HTTP half: what the tunnel sends to the edge's data plane. `router-ssh` is not in
   # here — it is an SSH origin, and sending it to Envoy would answer 400.
   public_http_host_list = sort(tolist(local.public_hosts))
+
+  # ── the 優選 hop: the one name whose RESOLUTION is not Cloudflare's (ADR-0052) ────────────────
+  # `preferred: true` on a public row says "this name's record is a DNS-only CNAME at
+  # `cdn.<zone>`, which is itself a DNS-only CNAME at a community edge list
+  # (`var.preferred_cname`)". The client's resolver then picks the Cloudflare edge instead of
+  # accepting the anycast address Cloudflare assigns — the whole point, and the reason the record
+  # cannot stay proxied.
+  #
+  # WHY A HOP AND NOT THE LIST IN THE ROW: one place to switch the edge list for every preferred
+  # name. `cdn.<zone>` exists only as that chain — no ingress rule and no HTTPRoute mention it.
+  #
+  # WHY THE NAME NEEDS A WORKER (measured 2026-12-03, ADR-0052): a DNS-only record ALONE is
+  # refused — `403`, "DNS points to prohibited IP" (error 1000), because the edge does not
+  # attribute a grey hostname to the zone. A Worker route changes that: the hostname becomes zone
+  # traffic and the Worker runs, which is also why NO Cloudflare-for-SaaS layer is needed
+  # (measured: a grey name with a route answered 200; the same shape via a custom hostname answered
+  # 1000, and the custom hostname's origin fetch could not reach the tunnel at all — `530 / 1016`).
+  # The Worker calls this cluster's tunnel by name (`preferred_origin_hosts`), and that ingress rule
+  # rewrites `Host` back to the public name, which is what lets the EXISTING HTTPRoute serve it with
+  # no second route and no rename.
+  preferred_rows = {
+    for name, row in local.all_rows : name => true
+    if try(row.preferred, false)
+  }
+
+  preferred_hosts = toset(flatten([
+    for owner, hosts in local.all_route_hosts : hosts
+    if lookup(local.preferred_rows, owner, false)
+  ]))
+
+  # One origin name per preferred NAME, derived from its first label: `ntfy.<zone>` is fetched as
+  # `origin-ntfy.<zone>`. The Worker's mapping and the ingress rule share this key, so a second
+  # preferred name needs no edit anywhere but its own row.
+  preferred_origin_hosts = {
+    for host in local.preferred_hosts : host => "origin-${split(".", host)[0]}.${var.zone_name}"
+  }
+
+  # The shared hop every preferred name CNAMEs at (a DNS-only chain; it answers nothing itself).
+  preferred_cdn = "cdn.${var.zone_name}"
 
   # geodata.<zone> is the fourth WAF-skip name and NOT a tunnel name: it is an R2 custom
   # domain serving the geosite/geoip dat files that honk (router) and mihomo (phone)

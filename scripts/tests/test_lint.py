@@ -466,6 +466,13 @@ SPINE: dict[str, str] = {
             if lookup(local.public_rows, owner, false)
           ]))
 
+          preferred_hosts = toset([
+            for owner, hosts in local.all_route_hosts : hosts
+            if lookup(local.preferred_rows, owner, false)
+          ])
+          preferred_origin_hosts = { for host in local.preferred_hosts : host => "origin-${host}" }
+          preferred_cdn          = "cdn.${var.zone_name}"
+
           extra_public_hosts = toset(["router-ssh.${var.zone_name}"])
 
           public_host_list      = sort(tolist(setunion(local.public_hosts, local.extra_public_hosts)))
@@ -3557,12 +3564,13 @@ class RowSchemaTest(FixtureTree):
         """A citation is a path, so it is checked — a moved reader must not stay cited."""
         self.delete("terraform/cloudflare/locals.tf")
         lines = self.schema_lines()
-        # FOUR citations: both rosters read both fields in this file. `public` because
+        # SIX citations: both rosters read three fields in this file. `public` because
         # Terraform derives the allowlist from it (ADR-0051 — `flux-webhook` is a pivot row
-        # and a published name), and `edge` because the file states, in one line, that the
+        # and a published name), `preferred` because it changes a name's record shape and adds
+        # the 優選 hop (ADR-0052), and `edge` because the file states, in one line, that the
         # Gate Class is NOT read there any more (the citation is what records "no external
         # reader", instead of leaving a reader to re-derive it).
-        self.assertEqual(len(lines), 4, lines)
+        self.assertEqual(len(lines), 6, lines)
         self.assertIn("declared read outside the template by terraform/cloudflare/locals.tf", lines[0])
 
     def test_an_external_citation_whose_file_no_longer_reads_the_field_is_stale(self):
@@ -3912,6 +3920,40 @@ class RowSchemaTest(FixtureTree):
         self.assert_only("registry")
         (finding,) = self.schema_findings()
         self.assertIn("declares public: False", finding.msg)
+
+    def test_preferred_must_be_bare_true(self):
+        """ADR-0052: the field is a switch, not a target — the list lives in `var.preferred_cname`.
+
+        Two findings, and that is the row's fault rather than the check's: the fixture's `native`
+        row is not published, so it earns `preferred`'s type finding AND the conjunction one. The
+        assertion is therefore on the VALUE's sentence, not on one finding.
+        """
+        self.add_row_field(
+            "clusters/home/app-registry.yaml",
+            self.NATIVE_ROW,
+            "      preferred: saas.sin.fan\n",
+        )
+        self.assertEqual(set(self.labels()), {"registry"})
+        self.assertTrue(
+            any("declares preferred: 'saas.sin.fan'" in line for line in self.schema_lines()),
+            self.schema_lines(),
+        )
+
+    def test_preferred_without_public_is_a_finding(self):
+        """ADR-0052: the 優選 hop only changes how a PUBLISHED name resolves.
+
+        `local.preferred_hosts` walks the public rows, so a `preferred` on a private row states a
+        resolution path no derivation reads (#331's inert field). Judged in
+        `conjunction_problems`, BEFORE the `public` early return, because that early return would
+        otherwise wave this row through.
+        """
+        self.add_row_field(
+            "clusters/home/app-registry.yaml",
+            self.SPINE_ROW,
+            "      preferred: true\n",
+        )
+        self.assert_only("registry")
+        self.assertIn("without `public: true`", self.schema_lines()[0])
 
     def test_public_that_is_not_a_boolean(self):
         self.add_row_field(

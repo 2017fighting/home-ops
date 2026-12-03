@@ -225,6 +225,27 @@ def _labels_field(schema: "RowSchema", field: str, value: object) -> RowProblems
     return problems
 
 
+def _preferred_field(schema: "RowSchema", field: str, value: object) -> RowProblems:
+    """`preferred`: bare `true`, like `public` — the target is infrastructure, not a row (ADR-0052).
+
+    Unlike the first draft of this field, it carries no DNS name: the target is ONE community
+    edge list for the whole zone (`var.preferred_cname`, `terraform/cloudflare`), because the hop
+    exists to be shared by every preferred name. A row saying which list to use would invite two
+    different lists for two names and make the `cdn.<zone>` hop meaningless.
+    """
+    if value is True:
+        return []
+    return [
+        (
+            schema.label,
+            f"declares {field}: {value!r} — expected bare true, or no `{field}` key at all "
+            f"(an absent key IS the no). The target is not a row property: every preferred name "
+            f"resolves through the same `cdn.<zone>` hop, whose own CNAME is "
+            f"`var.preferred_cname` (ADR-0052)",
+        )
+    ]
+
+
 def _public_field(schema: "RowSchema", field: str, value: object) -> RowProblems:
     """`public`: bare `true`, and only `true` — absent is how a row stays private (ADR-0051)."""
     if value is True:
@@ -263,9 +284,23 @@ def conjunction_problems(schema: "RowSchema", row: dict, served: Collection[str]
     `public` at all is left alone: the unknown-key finding already names the field, and one
     key is one finding.
     """
-    if "public" not in schema.fields or row.get("public") is not True:
-        return []
+    # `preferred` (ADR-0052) is judged BEFORE the `public` early return below: a preferred name
+    # is still published, and `local.preferred_hosts` walks the PUBLIC rows — so a `preferred`
+    # on a private row states a resolution path no derivation reads (#331's inert field).
     problems: RowProblems = []
+    if "preferred" in schema.fields and "preferred" in row and row.get("public") is not True:
+        problems.append(
+            (
+                schema.label,
+                "declares `preferred` without `public: true` — the 優選 hop only changes HOW a "
+                "published name resolves (a DNS-only CNAME at `cdn.<zone>` instead of a proxied "
+                "one at the tunnel, ADR-0052), and a row without `public: true` has no record at "
+                "all (ADR-0051), so `local.preferred_hosts` skips it. Add `public: true`, or "
+                "drop `preferred`",
+            )
+        )
+    if "public" not in schema.fields or row.get("public") is not True:
+        return problems
     if row.get("name") == "authelia":
         problems.append(
             (
@@ -351,6 +386,7 @@ ROW_VALIDATORS: tuple[Callable[["RowSchema", str, object], RowProblems], ...] = 
     _labels_field,
     _deps_field,
     _public_field,
+    _preferred_field,
 )
 
 
@@ -442,6 +478,17 @@ ROW_FIELDS: dict[str, RowField] = {
         "row to SERVE a hostname, or it would publish nothing",
         readers=("terraform/cloudflare/locals.tf",),
     ),
+    "preferred": RowField(
+        _preferred_field,
+        "the row's PREFERRED-IP HOP (ADR-0052) — bare `true`, legal only with `public: true`. "
+        "The row's names then resolve through `cdn.<zone>` (a DNS-only CNAME at a community "
+        "edge list) instead of a proxied CNAME at the tunnel, and Terraform adds the Cloudflare "
+        "for SaaS custom hostname plus the Worker route that keep the name served: a tunnel "
+        "cannot be a SaaS origin (Cloudflare resolves it to its own IPs and answers 1016), so "
+        "the Worker fetches `<origin>-<name>.<zone>` instead. Renders NOTHING in Kubernetes, so "
+        "its reader is cited outside both templates",
+        readers=("terraform/cloudflare/locals.tf",),
+    ),
     "deps": RowField(
         _deps_field,
         "the registration's topology: rendered verbatim as Flux `dependsOn`, so every entry "
@@ -495,13 +542,13 @@ SCHEMAS = (
         where=REGISTRY,
         template="spec.steps",
         label="registry",
-        fields=("name", "path", "edge", "public", "deps", "extraNsLabels"),
+        fields=("name", "path", "edge", "public", "preferred", "deps", "extraNsLabels"),
     ),
     RowSchema(
         where=PIVOT,
         template="spec.resources",
         label="pivot",
-        fields=("name", "path", "edge", "public", "deps", "source", "timeout", "wait"),
+        fields=("name", "path", "edge", "public", "preferred", "deps", "source", "timeout", "wait"),
     ),
 )
 

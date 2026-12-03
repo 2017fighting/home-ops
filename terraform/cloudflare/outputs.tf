@@ -19,6 +19,16 @@ output "waf_skip_hosts" {
   value       = local.waf_skip_host_list
 }
 
+output "preferred_hosts" {
+  description = "The 優選 names AS ENFORCED (ADR-0052): each resolves DNS-only through `cdn.<zone>` at `var.preferred_cname`, and is served from this zone by a Cloudflare for SaaS custom hostname plus the Worker in `worker.js`. Empty unless a row says `preferred: true`."
+  value       = local.preferred_hosts
+}
+
+output "preferred_origin_hosts" {
+  description = "The names the 優選 Worker fetches, per preferred name (ADR-0052). Each has a tunnel ingress rule that rewrites `Host` back to the public name, and a proxied record at the tunnel."
+  value       = local.preferred_origin_hosts
+}
+
 output "access_hosts" {
   description = "The names carrying a Cloudflare Access application — exactly `router-ssh`. Not derived from a Gate Class: ADR-0051 retired the per-row application, and this is the one person-shaped door left."
   value       = local.access_host_list

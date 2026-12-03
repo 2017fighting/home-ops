@@ -46,6 +46,20 @@ resource "cloudflare_zero_trust_tunnel_cloudflared_config" "edge" {
           origin_server_name = "edge.${var.zone_name}"
         }
       }],
+      # ── the 優選 origins (`local.preferred_origin_hosts`, ADR-0052) ───────────────────────
+      # The Worker fetches THESE names (Cloudflare's "Workers as your fallback origin" — a
+      # custom hostname cannot be fetched from the tunnel itself: 1016), and each rule rewrites
+      # `Host` back to the public name, so the HTTPRoute that already serves it answers. One rule
+      # per preferred name, derived — the Worker's mapping (`saas.tf`) uses the same key.
+      [for host, origin in local.preferred_origin_hosts : {
+        hostname = origin
+        service  = "https://envoy-edge.envoy-gateway-system.svc.cluster.local"
+        origin_request = {
+          http2_origin       = true
+          origin_server_name = "edge.${var.zone_name}"
+          http_host_header   = host
+        }
+      }],
       # ── the one non-HTTP origin (`local.extra_public_hosts`) ───────────────────────────
       # The router's dropbear — the break-glass path for when the tailnet is DOWN, which is
       # the one thing a tailnet-only design cannot otherwise offer itself. No HTTPRoute and
@@ -80,11 +94,45 @@ resource "cloudflare_dns_record" "public" {
   zone_id = var.zone_id
   name    = each.key
   type    = "CNAME"
+  # ONE record per name, TWO shapes (ADR-0052): proxied at the tunnel, or DNS-only at
+  # `cdn.<zone>` for a `preferred:` row — same id either way, so flipping the field is an
+  # in-place update and never a delete/create on the same name (which the API would refuse).
+  content = contains(local.preferred_hosts, each.key) ? local.preferred_cdn : "${cloudflare_zero_trust_tunnel_cloudflared.edge.id}.cfargotunnel.com"
+  proxied = !contains(local.preferred_hosts, each.key)
+  ttl     = 1
+  comment = contains(local.preferred_hosts, each.key) ? "優選 (ADR-0052) — DNS-only at cdn.<zone>; served by the SaaS custom hostname + Worker in saas.tf" : "public allowlist (ADR-0051) — terraform/cloudflare owns this"
+}
+
+# ── the 優選 hop's own names (ADR-0052) ─────────────────────────────────────────────────────
+# `cdn.<zone>`: the shared DNS-only hop every `preferred:` row CNAMEs at. Its target is the
+# community edge list (`var.preferred_cname`) — the one string to change to switch lists.
+resource "cloudflare_dns_record" "preferred_cdn" {
+  count = var.manage_dns && length(local.preferred_hosts) > 0 ? 1 : 0
+
+  zone_id = var.zone_id
+  name    = local.preferred_cdn
+  type    = "CNAME"
+  content = var.preferred_cname
+  proxied = false
+  ttl     = 1
+  comment = "優選 hop (ADR-0052) — DNS-only CNAME at the community edge list"
+}
+
+# `origin-<name>.<zone>`: what the Worker fetches (proxied, at the tunnel). No ingress rule would
+# match it without the `Host` rewrite in the ingress above, and nothing outside the Worker calls
+# it — its only consumer is `saas.tf`'s Worker.
+resource "cloudflare_dns_record" "preferred_origin" {
+  for_each = var.manage_dns ? local.preferred_origin_hosts : tomap({})
+
+  zone_id = var.zone_id
+  name    = each.value
+  type    = "CNAME"
   content = "${cloudflare_zero_trust_tunnel_cloudflared.edge.id}.cfargotunnel.com"
   proxied = true
   ttl     = 1
-  comment = "public allowlist (ADR-0051) — terraform/cloudflare owns this"
+  comment = "優選 origin for ${each.key} (ADR-0052) — fetched by the Worker in saas.tf"
 }
+
 
 # ── the retired wildcard, kept ONLY for the cutover window ─────────────────────────────────
 # The rollout is two applies, in this order (README, "Cutover"):
