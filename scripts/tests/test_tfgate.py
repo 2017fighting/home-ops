@@ -72,7 +72,7 @@ if log_path:
                 "TF_VAR_dockerhub_username",
                 "TF_VAR_dockerhub_token",
                 "CLOUDFLARE_API_TOKEN",
-                "TF_VAR_authelia_oidc_client_secret",
+                "TF_VAR_access_allowed_idp_ids",
                 "TF_CLI_CONFIG_FILE",
             )
             if k in os.environ
@@ -410,7 +410,7 @@ class _RepoFixtureMixin:
             encoding="utf-8",
         )
         (repo / "terraform" / "cloudflare" / "secrets.sops.yaml").write_text(
-            "CLOUDFLARE_API_TOKEN: cf-tok\nTF_VAR_authelia_oidc_client_secret: oidc-sec\n",
+            "CLOUDFLARE_API_TOKEN: cf-tok\nTF_VAR_access_allowed_idp_ids: '[\"idp-one\"]'\n",
             encoding="utf-8",
         )
         (repo / "terraform" / "backend.tf").write_text(
@@ -631,7 +631,7 @@ class ApplyGateContractTest(_RepoFixtureMixin, unittest.TestCase):
         apply_calls = [c for c in self._tf_calls() if c["argv"][0] == "apply"]
         self.assertEqual(len(apply_calls), 1)
         self.assertEqual(apply_calls[0]["env"]["CLOUDFLARE_API_TOKEN"], "cf-tok")
-        self.assertEqual(apply_calls[0]["env"]["TF_VAR_authelia_oidc_client_secret"], "oidc-sec")
+        self.assertEqual(apply_calls[0]["env"]["TF_VAR_access_allowed_idp_ids"], '["idp-one"]')
         archived = [k for k in self.s3.objects if k.startswith("/home-ops-tfstate/archive/terraform-cloudflare-")]
         self.assertEqual(len(archived), 1)
 

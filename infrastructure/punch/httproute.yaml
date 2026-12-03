@@ -13,8 +13,9 @@
 # anonymous.
 #
 # ONLY THE TWO ENDPOINTS ARE ROUTED, and that is a decision rather than minimum
-# effort: the Service also serves `/metrics`, and this route is reachable from the
-# public internet (the Cloudflare tunnel's wildcard carries `*.example.com` here). A
+# effort: the Service also serves `/metrics`, and since ADR-0051 this route is reached
+# from the TAILNET only (the router is a tailnet node, and the name has no public DNS
+# record) — the narrow route is now defence in depth rather than the only limit. A
 # `PathPrefix: /` would publish the controller's internals on a name the edge
 # deliberately does not gate. Gateway API's PathPrefix matches whole path SEGMENTS,
 # so `/punches/status` matches `/punches/status` and nothing else — there is no

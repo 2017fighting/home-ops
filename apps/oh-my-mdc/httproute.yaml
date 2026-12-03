@@ -21,12 +21,9 @@
 # HTTPRoute patch (CONTEXT.md "Edge ParentRef"), and a hand-written list would be
 # silently overwritten.
 #
-# One step is OUTSIDE Flux and therefore not done by this commit: the Edge Gate
-# derives one Cloudflare Access application per `gated`/`sso` route hostname, so
-# `mdc.example.com` gets its Access application on the next
-# `mise run tf-cloudflare-apply` (the root is deliberately not self-healed —
-# terraform/cloudflare/README.md). Until then the name answers behind
-# ext-auth only.
+# Nothing outside Flux is owed by this route: the per-hostname Cloudflare Access
+# application it used to wait for retired with the wildcard edge (ADR-0051), so the
+# name is reachable from the tailnet only and ext-auth is its whole gate.
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
 metadata:

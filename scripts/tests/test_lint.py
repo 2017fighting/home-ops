@@ -74,16 +74,16 @@ indentation is part of the match — so a case never greps for a fragment:
                        not two (one `ROW_FIELDS`, two rosters).
   `RegistrationGraphTest`  check 4d judges the MERGE of both registries, one case per
                        loop SHAPE, each asserting the exact PATH named.
-  `CloudflareEdgeTest` check 18 compares two sets Terraform derives with the rows and
-                       routes, so a case edits `locals.tf` or a row and asserts the
-                       exact list of labels.
+  `PublicSurfaceTest` check 18's replacement (ADR-0051) reads `locals.tf` and
+                       `tunnel.tf`, so a case edits one of them and asserts the exact
+                       list of labels.
 
 Both ResourceSets' templates are in the spine — including the `dig` defaults and the
-`extraNsLabels` range — and so is the Cloudflare root's `locals.tf`/`variables.tf`,
-in the same `SPINE` dict: ONE spine, extended by each ticket, never a second one. A
-template edit that changes the row interface fails in `RowSchemaTest` before the real
-tree notices, and a spine edit that breaks a set comparison fails in
-`CloudflareEdgeTest` the same way.
+`extraNsLabels` range — and so is the Cloudflare root's `locals.tf`/`tunnel.tf`, in the
+same `SPINE` dict: ONE spine, extended by each ticket, never a second one. A template
+edit that changes the row interface fails in `RowSchemaTest` before the real tree
+notices, and a spine edit that breaks the public-surface derivation fails in
+`PublicSurfaceTest` the same way.
 
 The one case that does NOT use a fixture tree is the golden: it runs
 `scripts/lint.py` over this checkout and compares stdout with
@@ -113,7 +113,6 @@ SCRIPTS = HERE.parent
 REPO = SCRIPTS.parent
 sys.path.insert(0, str(SCRIPTS))
 
-import cfmodel  # noqa: E402
 import checks  # noqa: E402
 import gateclass  # noqa: E402
 import lint  # noqa: E402
@@ -451,59 +450,32 @@ SPINE: dict[str, str] = {
     # derives with the rows and routes. The full derivation, because the comparison is
     # what makes the citation true — a stub would satisfy #331 alone and describe
     # nothing.
+    # ---- the public surface: `public_surface` READS this, never runs it ------
+    # (ADR-0051 replaced check 18, which modelled the whole Cloudflare derivation. What is
+    # left is ONE set — the names a row said `public: true` for — projected onto the three
+    # surfaces that still exist, so the fixture is the derivation the check pins and not a
+    # description of surfaces that no longer exist.)
     "terraform/cloudflare/locals.tf": """\
+        # `edge:` is NOT read here (ADR-0051): the Gate Class no longer names a Cloudflare
+        # surface. It is the citation for the field, and this line is why the citation holds.
         locals {
-          repo = "${path.module}/../.."
+          public_rows = { for name, row in local.all_rows : name => try(row.public, false) }
 
-          app_rows   = { for r in yamldecode(file("${local.repo}/clusters/home/app-registry.yaml")).spec.inputs : r.name => r }
-          infra_rows = { for r in yamldecode(file("${local.repo}/clusters/home/infra-pivot.yaml")).spec.inputs : r.name => r }
-
-          app_hosts = {
-            for f in fileset("${local.repo}/apps", "*/httproute.yaml") :
-            dirname(f) => try(yamldecode(file("${local.repo}/apps/${f}")).spec.hostnames, [])
-          }
-          infra_hosts = {
-            for f in fileset("${local.repo}/infrastructure", "*/httproute.yaml") :
-            dirname(f) => try(yamldecode(file("${local.repo}/infrastructure/${f}")).spec.hostnames, [])
-          }
-
-          gate_class = merge(
-            { for name, row in local.app_rows : name => try(row.edge, "") },
-            { for name, row in local.infra_rows : name => try(row.edge, "") },
-          )
-
-          all_route_hosts = merge(local.app_hosts, local.infra_hosts)
-
-          bypass_hosts = toset(flatten([
+          public_hosts = toset(flatten([
             for owner, hosts in local.all_route_hosts : hosts
-            if contains(["native", "machine"], lookup(local.gate_class, owner, ""))
+            if lookup(local.public_rows, owner, false)
           ]))
 
-          extra_gated_hosts  = toset(["router-ssh.${var.zone_name}"])
-          extra_bypass_hosts = toset(["router-ssh.${var.zone_name}"])
+          extra_public_hosts = toset(["router-ssh.${var.zone_name}"])
 
-          bypass_host_list = sort(tolist(setunion(local.bypass_hosts, local.extra_bypass_hosts)))
-
-          enroll_page = "enroll.${var.zone_name}"
-
-          enroll_rows = { for name, row in local.app_rows : name => try(row.enroll, false) }
-
-          enrolled_hosts = toset(flatten([
-            for owner, hosts in local.all_route_hosts : hosts
-            if lookup(local.enroll_rows, owner, false)
-          ]))
-
-          enrolled_host_list = sort(tolist(local.enrolled_hosts))
-
-          gated_hosts = setunion(
-            toset(flatten([
-              for owner, hosts in local.all_route_hosts : hosts
-              if !contains(["native", "machine"], lookup(local.gate_class, owner, ""))
-            ])),
-            local.extra_gated_hosts,
-          )
+          public_host_list      = sort(tolist(setunion(local.public_hosts, local.extra_public_hosts)))
+          public_http_host_list = sort(tolist(local.public_hosts))
+          waf_skip_host_list    = local.public_host_list
         }
         """,
+    # Present so the citation case has a TRACKED file that mentions no row field: `edge` and
+    # `public` both cite `locals.tf`, and this is the "reader moved to the wrong file" case's
+    # counterpart.
     "terraform/cloudflare/variables.tf": """\
         variable "zone_name" {
           description = "Public domain served through the tunnel."
@@ -511,58 +483,22 @@ SPINE: dict[str, str] = {
           default     = "example.com"
         }
         """,
-    "terraform/cloudflare/enroll.tf": r"""\
-        resource "cloudflare_ruleset" "zone_redirect" {
-          zone_id = var.zone_id
-          name    = "default"
-          kind    = "zone"
-          phase   = "http_request_dynamic_redirect"
-          rules = concat(
-            [
-              {
-                ref        = "list-canary"
-                action     = "redirect"
-                enabled    = true
-                expression = "(http.host eq \"list-probe.${var.zone_name}\" and not ip.src in $my_vps)"
-                action_parameters = {
-                  from_value = {
-                    status_code = 302
-                    target_url  = { expression = "concat(\"https://${local.enroll_page}/?canary=\", http.host)" }
-                  }
-                }
-              },
-              {
-                ref        = "b715e81d17864490ad906e9843c6d98d"
-                action     = "redirect"
-                enabled    = true
-                expression = "(http.request.full_uri wildcard r\"https://example.com/*\")"
-                action_parameters = {
-                  from_value = {
-                    status_code = 301
-                    target_url = {
-                      expression = "wildcard_replace(http.request.full_uri, r\"https://example.com/*\", r\"https://www.example.com/$${1}\" )"
-                    }
-                    preserve_query_string = true
-                  }
-                }
-              },
-            ],
-            length(local.enrolled_host_list) == 0 ? [] : [
-              {
-                ref        = "enroll-gate"
-                action     = "redirect"
-                enabled    = true
-                expression = "(http.host in {${join(" ", [for h in local.enrolled_host_list : format("%q", h)])}} and not ip.src in $my_vps)"
-                action_parameters = {
-                  from_value = {
-                    status_code = 302
-                    target_url  = { expression = "concat(\"https://${local.enroll_page}/?next=\", http.host)" }
-                    preserve_query_string = false
-                  }
-                }
-              },
-            ],
-          )
+    "terraform/cloudflare/tunnel.tf": """\
+        # The ingress derives every HTTP name from `local.public_http_host_list`, the one
+        # rowless origin from `local.extra_public_hosts`, and the records from
+        # `local.public_host_list`. A hostname typed here is what the check exists to catch.
+        resource "cloudflare_zero_trust_tunnel_cloudflared_config" "edge" {
+          config = {
+            ingress = concat(
+              [for host in local.public_http_host_list : { hostname = host }],
+              [for host in local.extra_public_hosts : { hostname = host }],
+              [{ service = "http_status:404" }],
+            )
+          }
+        }
+
+        resource "cloudflare_dns_record" "public" {
+          for_each = toset(local.public_host_list)
         }
         """,
     # ---- the database set: one inert target + the Cluster role ---------
@@ -770,7 +706,12 @@ CITATION_SKIP = {".git", ".kubeconform-cache", "node_modules", ".venv"}
 # #228 (ADR-0026) and is deliberately not reused — ADR-0028, `.mise/config.toml` and
 # `infrastructure/k8tz/helmrelease.yaml` still cite it as history, so the citation is
 # real and the check is gone, which is exactly the hole this set keeps open.
-RETIRED_NUMBERS = {"15"}
+# Numbers whose SUBJECT retired, so the number stays a hole: citing one in prose is history
+# rather than a broken reference. 15 retired with its subject (#228, ADR-0026) and 18 with
+# `scripts/cfmodel.py` (ADR-0051) — the Cloudflare comparison of Terraform's three
+# class-derived surfaces, gone because the derivation went. Neither number is reused, and
+# `public_surface` (the small check that replaced 18) declares None like the Gate Class's five.
+RETIRED_NUMBERS = {"15", "18"}
 
 
 # The two SHAPE IDIOMS #416 left in the readers, as CODE rather than as prose: `x or {}`
@@ -790,8 +731,9 @@ OR_EMPTY_GET = re.compile(r"\bor \{\}\)\.get\(")
 # the Authelia payload and a `spec: 7` on a policy both reached `.get` on an int).
 #
 # NOT in the list, each for a reason that is stated rather than implied:
-#   * `tfread.py` / `cfmodel.py` read HCL TEXT, where `attrs.ok` is the typed guard and there
-#     is no document to read a shape off;
+#   * `tfread.py` reads HCL TEXT, where `attrs.ok` is the typed guard and there is no
+#     document to read a shape off (`cfmodel.py` read the same way until ADR-0051 retired
+#     it; the check that replaced it does not parse HCL at all);
 #   * the cluster-side audits (`ns-audit.py`, `pv-audit.py`, `pvc-audit.py`, `va-audit.py`,
 #     `spegel-verify.py`, `image-audit.py`) read OBJECTS A CLUSTER RETURNED, not committed
 #     documents: their input is runtime state that their own contract suite
@@ -1512,7 +1454,7 @@ class ReportContractTest(unittest.TestCase):
         `retired_route_filters` read no row, so they owe nothing here.
         """
         order = [check.name for check in checks.ORDER]
-        for consumer in ("route_class", "gate_bypass", "registration_graph", "cloudflare_sets"):
+        for consumer in ("route_class", "gate_bypass", "registration_graph", "public_surface"):
             self.assertLess(order.index("row_schema"), order.index(consumer), order)
 
 
@@ -2031,69 +1973,6 @@ class LintCheckTest(FixtureTree):
         self.assertEqual(self.labels(), ["edge", "edge"], messages)
         notes = [m for m in messages if "cannot be enumerated" in m]
         self.assertEqual(len(notes), 1, messages)
-
-    def test_enroll_page_must_be_gated_and_above_fallback(self):
-        """ADR-0047 D3: `enroll` row is `gated` and its rule sits above `domain_regex`."""
-        self.patch(
-            "clusters/home/app-registry.yaml",
-            "    - name: authelia\n",
-            "    - name: enroll\n      path: apps/enroll\n      edge: gated\n      deps:\n        - name: edge\n    - name: authelia\n",
-        )
-        self.write(
-            "apps/enroll/helmrelease.yaml",
-            """\
-            apiVersion: helm.toolkit.fluxcd.io/v2
-            kind: HelmRelease
-            metadata:
-              name: enroll
-            spec:
-              chartRef:
-                kind: OCIRepository
-                name: app-template
-              releaseName: enroll
-              values:
-                service:
-                  main:
-                    ports:
-                      http:
-                        port: 8080
-            """,
-        )
-        self.write(
-            "apps/enroll/httproute.yaml",
-            """\
-            apiVersion: gateway.networking.k8s.io/v1
-            kind: HTTPRoute
-            metadata:
-              name: enroll
-            spec:
-              hostnames: ["enroll.example.com"]
-              rules:
-                - backendRefs:
-                    - name: enroll
-                      port: 8080
-            """,
-        )
-        # Missing literal rule -> fails check 4b.
-        self.assert_only("edge")
-        self.assertIn("no literal unpredicated rule", self.messages()[0])
-
-        # Rule below domain_regex -> fails check 4b.
-        self.patch(
-            "apps/authelia/configmap.yaml",
-            "          policy: 'one_factor'\n",
-            "          policy: 'one_factor'\n        - domain: ['enroll.example.com']\n          policy: 'one_factor'\n",
-        )
-        self.assert_only("edge")
-        self.assertIn("sits at or below the `domain_regex` fallback", self.messages()[0])
-
-        # Rule moved above domain_regex -> green.
-        self.patch(
-            "apps/authelia/configmap.yaml",
-            "        - domain_regex: '^.*\\.raenzo\\.com$'\n          policy: 'one_factor'\n        - domain: ['enroll.example.com']\n          policy: 'one_factor'\n",
-            "        - domain: ['enroll.example.com']\n          policy: 'one_factor'\n        - domain_regex: '^.*\\.raenzo\\.com$'\n          policy: 'one_factor'\n",
-        )
-        self.assertEqual(self.messages(), [])
 
     # -- 4c: the forward-auth source truth (the ClientTrafficPolicy) -------
     #
@@ -3667,22 +3546,23 @@ class RowSchemaTest(FixtureTree):
         self.patch(
             "clusters/home/app-registry.yaml",
             '            <<- range $k, $v := inputs | dig "extraNsLabels" (dict) >>',
-            '            gate-class: << inputs.edge >>\n'
+            '            published: << inputs | dig "public" false >>\n'
             '            <<- range $k, $v := inputs | dig "extraNsLabels" (dict) >>',
         )
         lines = self.schema_lines()
         self.assertEqual(len(lines), 1, lines)
-        self.assertIn("'edge' is declared read OUTSIDE the template", lines[0])
+        self.assertIn("'public' is declared read OUTSIDE the template", lines[0])
 
     def test_an_external_citation_naming_a_file_the_commit_lost(self):
         """A citation is a path, so it is checked — a moved reader must not stay cited."""
         self.delete("terraform/cloudflare/locals.tf")
         lines = self.schema_lines()
-        # Both rosters cite it for `edge`, because both read the class: `edge` is the field
-        # whose reader is neither template, and Terraform reads BOTH registries' rows. The
-        # registry cites it once more for `enroll` (ADR-0047 D9), which is a row field and
-        # an app row's: one citation per field per roster.
-        self.assertEqual(len(lines), 3, lines)
+        # FOUR citations: both rosters read both fields in this file. `public` because
+        # Terraform derives the allowlist from it (ADR-0051 — `flux-webhook` is a pivot row
+        # and a published name), and `edge` because the file states, in one line, that the
+        # Gate Class is NOT read there any more (the citation is what records "no external
+        # reader", instead of leaving a reader to re-derive it).
+        self.assertEqual(len(lines), 4, lines)
         self.assertIn("declared read outside the template by terraform/cloudflare/locals.tf", lines[0])
 
     def test_an_external_citation_whose_file_no_longer_reads_the_field_is_stale(self):
@@ -3946,22 +3826,22 @@ class RowSchemaTest(FixtureTree):
         (finding,) = self.schema_findings()
         self.assertIn("Did you mean 'extraNsLabels'?", finding.msg)
 
-    # -- the row-field rule (ADR-0047 D9): `enroll` is legal on `native` only ------
+    # -- the row-field rule (ADR-0051): `public` is legal on native/machine only ------
 
     NATIVE_ROW = "    - name: authelia\n      path: apps/authelia\n      edge: native\n"
 
-    def test_enroll_true_on_a_native_row_is_the_legal_combination(self):
-        """The control: the ONE class whose cell says `enroll?` may carry the field.
+    def test_public_true_on_a_native_row_is_the_legal_combination(self):
+        """The control: the two classes whose cell says `public?` may carry the field.
 
-        `enroll` renders nothing in Kubernetes — Terraform reads it (the citation check
+        `public` renders nothing in Kubernetes — Terraform reads it (the citation check
         above requires `terraform/cloudflare/locals.tf` to mention it) — so a legal row is
-        green here and the row's name lands in `local.enrolled_hosts`. (Non-IdP row: `authelia`
-        is `native` too but cannot enroll.)
+        green here and its name lands in `local.public_hosts`. (Non-IdP row: `authelia` is
+        `native` too but may never be published.)
         """
         self.patch(
             "clusters/home/app-registry.yaml",
             self.SPINE_ROW,
-            "    - name: tv\n      path: apps/tv\n      edge: native\n      enroll: true\n      deps:\n        - name: edge\n"
+            "    - name: tv\n      path: apps/tv\n      edge: native\n      public: true\n      deps:\n        - name: edge\n"
             + self.SPINE_ROW,
         )
         self.write(
@@ -4007,82 +3887,51 @@ class RowSchemaTest(FixtureTree):
         self.assertEqual(self.schema_lines(), [])
         self.assertEqual(self.labels(), [])
 
-    def test_enroll_true_on_a_row_that_is_not_native(self):
-        """ADR-0047 D9: `gated`/`sso` already have a browser gate and `machine` has no human.
+    def test_public_true_on_a_row_that_is_not_native_or_machine(self):
+        """`gated`/`sso` are browser apps, and no edge gate stands in front of them any more.
 
-        The finding is the Gate Class's (`edge`), because the rule is one the TABLE states:
-        the row asks the enrollment gate for a name whose class says it may not have one.
-        Terraform reads the row FIELD and not the class, so without this check the name
-        would sit on `enrolled_hosts` while the table said `none`.
+        The finding is the Gate Class's (`edge`), because the rule is one the TABLE states. A
+        published `sso` name would be an app serving its own login page to the whole internet
+        with nothing in front of it, which is the state ADR-0051 is leaving behind.
         """
         self.add_row_field(
-            "clusters/home/app-registry.yaml", self.SPINE_ROW, "      enroll: true\n"
+            "clusters/home/app-registry.yaml", self.SPINE_ROW, "      public: true\n"
         )
         self.assert_only("edge")
         (finding,) = self.schema_findings()
         self.assertIn("row 'spine'", finding.msg)
-        self.assertIn("enroll: true", finding.msg)
+        self.assertIn("public: true", finding.msg)
         self.assertIn("edge: 'sso'", finding.msg)
         self.assertIn("native", finding.msg)
 
-    def test_enroll_false_is_not_a_way_to_say_no(self):
+    def test_public_false_is_not_a_way_to_say_no(self):
         """Absent is the field's only "no": a `false` reads as a decision that is not taken."""
         self.add_row_field(
-            "clusters/home/app-registry.yaml", self.NATIVE_ROW, "      enroll: false\n"
+            "clusters/home/app-registry.yaml", self.NATIVE_ROW, "      public: false\n"
         )
         self.assert_only("registry")
         (finding,) = self.schema_findings()
-        self.assertIn("declares enroll: False", finding.msg)
+        self.assertIn("declares public: False", finding.msg)
 
-    def test_enroll_that_is_not_a_boolean(self):
+    def test_public_that_is_not_a_boolean(self):
         self.add_row_field(
-            "clusters/home/app-registry.yaml", self.NATIVE_ROW, "      enroll: \"true\"\n"
+            "clusters/home/app-registry.yaml", self.NATIVE_ROW, '      public: "true"\n'
         )
         self.assert_only("registry")
 
-    def test_enroll_on_a_pivot_row_names_the_registration_it_belongs_to(self):
-        """The enrollment surface is a route hostname's gate, so the field is an APP row's."""
-        self.add_row_field(
-            "clusters/home/infra-pivot.yaml", self.PIVOT_ROW, "      enroll: true\n"
-        )
-        self.assert_only("pivot")
-        (finding,) = self.schema_findings()
-        self.assertIn("is a field of the registry rows", finding.msg)
+    def test_a_public_row_must_serve_a_hostname(self):
+        """A published row with no route publishes NOTHING, which is fail-closed but silent.
 
-    def test_enroll_on_a_pivot_row_is_ONE_finding_whatever_its_class(self):
-        """One mistake, one finding: `enroll` is not a pivot field, so the unknown-key rule owns it.
-
-        The row-field rule the class table states would ALSO fire on a pivot row carrying
-        `edge: machine` + `enroll: true` — two findings for one key, one of them describing a
-        field the roster never accepted. The unknown-key finding is the honest one (it names
-        where the field belongs), so the class rule declines on a schema that does not declare
-        the field at all.
-        """
-        self.patch(
-            "clusters/home/infra-pivot.yaml",
-            "    - name: flux-webhook\n      path: infrastructure/flux-webhook\n      edge: machine\n",
-            "    - name: flux-webhook\n      path: infrastructure/flux-webhook\n"
-            "      edge: machine\n      enroll: true\n",
-        )
-        self.assert_only("pivot")
-        (finding,) = self.schema_findings()
-        self.assertIn("carries 'enroll'", finding.msg)
-        self.assertIn("is a field of the registry rows", finding.msg)
-
-    def test_a_row_that_opts_in_must_serve_a_hostname(self):
-        """An opted-in row with no route contributes NOTHING, which is fail-open.
-
-        `local.enrolled_hosts` (terraform/cloudflare/locals.tf) is built from the route files
-        whose directory is named after the row, so an app with no `apps/<name>/httproute.yaml`
-        puts no name on the enrollment gate: the row says the host is closed while it stays
-        EDGE-OPEN. Check 18 compares `locals.tf` with served routes, so the row interface is
-        where an unrouted opt-in has to be rejected.
+        `local.public_hosts` is built from the route files whose directory is named after the
+        row, so an app with no `apps/<name>/httproute.yaml` contributes no name: the row says
+        "publish this" and the derivation has nothing to publish, so the name it meant does
+        not resolve at all.
         """
         self.patch(
             "clusters/home/app-registry.yaml",
             self.SPINE_ROW,
-            "    - name: tv\n      path: apps/tv\n      edge: native\n      enroll: true\n      deps:\n        - name: edge\n"
-            + self.SPINE_ROW,
+            "    - name: tv\n      path: apps/tv\n      edge: native\n      public: true\n      deps:\n"
+            "        - name: edge\n" + self.SPINE_ROW,
         )
         self.write(
             "apps/tv/helmrelease.yaml",
@@ -4101,15 +3950,18 @@ class RowSchemaTest(FixtureTree):
         self.assertEqual(finding.check, "edge")
         self.assertIn("row 'tv'", finding.msg)
         self.assertIn("apps/tv/httproute.yaml", finding.msg)
-        self.assertIn("EDGE-OPEN", finding.msg)
 
-    def test_authelia_cannot_enroll(self):
-        """ADR-0047 D3/D6: the IdP row is `native` and may never carry `enroll: true`."""
-        self.add_row_field("clusters/home/app-registry.yaml", self.NATIVE_ROW, "      enroll: true\n")
+    def test_authelia_cannot_be_published(self):
+        """ADR-0051: the IdP row is `native` and may never carry `public: true`.
+
+        It answers before any session exists, so publishing it publishes every login page in
+        the cluster — and it is the issuer for the tailnet-only names, which would then be
+        reachable only through a public door.
+        """
+        self.add_row_field("clusters/home/app-registry.yaml", self.NATIVE_ROW, "      public: true\n")
         (finding,) = self.schema_findings()
         self.assertEqual(finding.check, "edge")
         self.assertIn("authelia", finding.msg)
-        self.assertIn("redirect loop", finding.msg)
 
     def test_a_row_that_is_not_a_mapping(self):
         """A malformed row is ONE finding, not a traceback out of the pre-push gate."""
@@ -4274,611 +4126,6 @@ class RegistrationGraphTest(FixtureTree):
             [m.split(" — ")[0] for m in self.cycle_lines()],
             ["cycle: alpha → beta → alpha", "cycle: zeta → zeta"],
         )
-
-
-class CloudflareEdgeTest(FixtureTree):
-    """Check 18: Terraform's Cloudflare sets against the rows and the routes (#333).
-
-    The spine's Cloudflare side is the REAL derivation reduced to two owners:
-    `authelia` is `native` (WAF skip, no Access application) and `spine` is `sso`
-    (Access application, no skip), plus one hand-written non-HTTP exception in
-    both sets — the `router-ssh` shape. Each case below changes exactly one thing
-    in `terraform/cloudflare/locals.tf` or in a row, and asserts the EXACT list of
-    finding labels, so a case cannot pass by firing somebody else's check.
-
-    No case runs terraform: reading the root is the whole point of the check (a
-    `terraform plan` needs credentials and a network, and this must fail in a
-    pre-push hook on a laptop), so every case is offline by construction.
-
-    Anchors: the `locals` attributes themselves (`gated_hosts`, `bypass_hosts`,
-    `bypass_host_list`, the two `extra_*` sets) and the one class filter each derivation
-    applies — patched by their own text, because the point of a case is usually that
-    the EXPRESSION changed, not that a name disappeared. `zone_name`'s default in
-    `variables.tf` is the other anchor: every hostname here is written with
-    `${var.zone_name}` spliced in, so a renamed zone moves all of them at once.
-    """
-
-    spine = SPINE
-
-    def test_the_spine_alone_is_green(self):
-        """The control, and the negative half of every case below."""
-        self.assertEqual(self.messages(), [])
-
-    def test_a_route_bearing_pivot_row_with_no_gate_class(self):
-        """Absence, which is nobody else's question — as distinct from a typo.
-
-        An out-of-vocabulary `edge:` is check 1b's finding, in one place, for both
-        ResourceSets (`RowSchemaTest.test_a_pivot_row_with_a_misspelled_gate_class`);
-        re-asserting it here would be the second finding for one typo this check was
-        written to avoid. A MISSING class is a different mistake and nothing else
-        reports it: `route_class` asks an App Registry row for the field, 1b requires only
-        what a template reads, and a class-less row drops out of BOTH Cloudflare
-        surfaces — Terraform reads the rows into `gate_class` with an empty default,
-        so the name lands on the ACCESS side of the complement filter.
-        """
-        self.patch(
-            "clusters/home/infra-pivot.yaml",
-            "      edge: machine\n",
-            "",
-        )
-        self.assert_only("edge")
-        self.assertIn("flux-webhook", self.messages()[0])
-        self.assertIn("declares no `edge:` Gate Class", self.messages()[0])
-        self.assertIn("flux-webhook.example.com", self.messages()[0])
-
-    def test_a_pivot_row_with_no_gate_class_and_no_route_is_green(self):
-        """The negative half: `infrastructure/edge` is such a row, in the spine.
-
-        The staged window that measures the edge serves one scratch route, so a class
-        there would gate a name nothing is meant to see — the row's own comment says
-        so, and this is the case that keeps the rule above from accusing it.
-        """
-        self.assertEqual(self.messages(), [])
-
-    def test_the_surface_a_class_requests_is_the_tables_two_cloudflare_columns(self):
-        """`hostclass.surfaces` is the row → surface mapping, ONE cell away from the table.
-
-        Every case below compares a set this function built, so an edit to it was caught 119
-        cases later, in a message about a hostname — or, worse, not caught at all if two
-        edits cancelled out. Written out for all four rows, so the failure lands here.
-
-        It reads BOTH columns, `access_app` and `waf_skip`, and that is the point of the
-        rewrite (#441): the mapping used to read `waf_skip` alone and call
-        `ACCESS_APPLICATION` its complement, which stored the current partition as a rule. The
-        cases below still assert the partition — two cells each, complements today — but from
-        the table's side, cell by cell, so a class that asked for both (or neither) would be
-        reported by the mapping rather than silently given a surface nobody declared.
-
-        `ENROLL` is not in the answer for any row: the enrollment surface is derived from a
-        ROW FIELD, not from a class (ADR-0047 D9), and a class that claimed it would put every
-        name of that class on the Enroll Gate.
-        """
-        want = {
-            "gated": {cfmodel.Surface.ACCESS_APPLICATION},
-            "sso": {cfmodel.Surface.ACCESS_APPLICATION},
-            "native": {cfmodel.Surface.WAF_SKIP},
-            "machine": {cfmodel.Surface.WAF_SKIP},
-        }
-        got = {row.name: set(checks.hostclass.surfaces(row)) for row in gateclass.ROWS}
-        self.assertEqual(got, want)
-        for row in gateclass.ROWS:
-            self.assertEqual(
-                cfmodel.Surface.WAF_SKIP in checks.hostclass.surfaces(row),
-                row.waf_skip,
-                row.name,
-            )
-            self.assertEqual(
-                cfmodel.Surface.ACCESS_APPLICATION in checks.hostclass.surfaces(row),
-                row.access_app,
-                row.name,
-            )
-            self.assertNotIn(cfmodel.Surface.ENROLL, checks.hostclass.surfaces(row), row.name)
-
-    def test_a_hostname_terraform_gates_that_the_rows_do_not(self):
-        """A hand-written name inside `gated_hosts` — the shape this check forbids.
-
-        Terraform's set has it, the derivation from the rows does not: an Access
-        application would appear in front of a name no row classifies gated, and
-        nothing else in the report would say so.
-        """
-        self.patch(
-            "terraform/cloudflare/locals.tf",
-            "  gated_hosts = setunion(\n",
-            '  gated_hosts = setunion(\n            toset(["ghost.${var.zone_name}"]),\n',
-        )
-        self.assert_only("edge")
-        self.assertIn("ghost.example.com", self.messages()[0])
-
-    def test_a_hostname_the_rows_gate_that_terraform_drops(self):
-        """The other direction: the rows say gated, Terraform gates nothing.
-
-        `sso` added to the exclusion list makes every `sso` name edge-OPEN while
-        its row still says the Edge Gate applies — the polarity ADR-0020
-        inverted, back, and invisible to any local probe (the edge is only in the
-        path from outside).
-        """
-        self.patch(
-            "terraform/cloudflare/locals.tf",
-            '      if !contains(["native", "machine"], lookup(local.gate_class, owner, "")',
-            '      if !contains(["native", "machine", "sso"], lookup(local.gate_class, owner, "")',
-        )
-        self.assert_only("edge")
-        self.assertIn("spine.example.com", self.messages()[0])
-        self.assertIn("EDGE-OPEN", self.messages()[0])
-
-    def test_a_waf_exempt_hostname_nothing_accounts_for(self):
-        """A literal in the enforced WAF expression: no row, no exception set.
-
-        The retired hand-kept allowlist's disease, one file over: a name exempt
-        from the zone's geo challenge because somebody typed it there, with
-        nothing in the rows to keep it honest.
-        """
-        self.patch(
-            "terraform/cloudflare/locals.tf",
-            "  bypass_host_list = sort(tolist(setunion(local.bypass_hosts, local.extra_bypass_hosts)))",
-            '  bypass_host_list = sort(tolist(setunion(local.bypass_hosts, local.extra_bypass_hosts, toset(["ghost.${var.zone_name}"]))))',
-        )
-        self.assert_only("edge")
-        self.assertIn("ghost.example.com", self.messages()[0])
-
-    def test_a_non_http_tunnel_origin_is_a_legitimate_exception(self):
-        """AC4: the hand-written sets are INPUTS to the derivation, not drift.
-
-        A name with no row and no route — the `router-ssh` shape — is added to
-        both sets and the gate stays green. This is the case that stops the check
-        from being an accusation against every exception a future reader adds.
-        """
-        self.patch(
-            "terraform/cloudflare/locals.tf",
-            '  extra_gated_hosts  = toset(["router-ssh.${var.zone_name}"])',
-            '  extra_gated_hosts  = toset(["router-ssh.${var.zone_name}", "truenas-ssh.${var.zone_name}"])',
-        )
-        self.patch(
-            "terraform/cloudflare/locals.tf",
-            '  extra_bypass_hosts = toset(["router-ssh.${var.zone_name}"])',
-            '  extra_bypass_hosts = toset(["router-ssh.${var.zone_name}", "truenas-ssh.${var.zone_name}"])',
-        )
-        self.assertEqual(self.messages(), [])
-
-    def test_an_exception_that_contradicts_a_row_is_a_finding(self):
-        """The other half of AC4: a name that DISAGREES with the rows.
-
-        `spine` is `sso`, so the Edge Gate applies to it and the WAF must still
-        challenge it. Exempting it by hand is the retired per-name list wearing a
-        different hat, and it is exactly what a reader cannot see by looking at
-        either file alone.
-        """
-        self.patch(
-            "terraform/cloudflare/locals.tf",
-            '  extra_bypass_hosts = toset(["router-ssh.${var.zone_name}"])',
-            '  extra_bypass_hosts = toset(["router-ssh.${var.zone_name}", "spine.${var.zone_name}"])',
-        )
-        self.assert_only("edge")
-        self.assertIn("spine.example.com", self.messages()[0])
-
-    def test_the_skip_class_filter_must_be_the_one_the_rows_agree_with(self):
-        """AC3 read literally: a class added to the WAF-exempt filter.
-
-        Exempting `sso` from the zone WAF is not a narrative choice — an `sso`
-        name still authenticates at the Edge Gate, and a browser can answer the
-        challenge, so skipping it removes a gate rather than an obstruction.
-        """
-        self.patch(
-            "terraform/cloudflare/locals.tf",
-            '    if contains(["native", "machine"], lookup(local.gate_class, owner, ""))',
-            '    if contains(["native", "machine", "sso"], lookup(local.gate_class, owner, ""))',
-        )
-        self.assert_only("edge")
-        self.assertIn("spine.example.com", self.messages()[0])
-        self.assertIn("exempt it from the zone WAF", self.messages()[0])
-
-    def test_the_access_filter_is_the_complement_of_the_waf_filter(self):
-        """The polarity itself: gating the class the WAF already skips.
-
-        `gated_hosts` is `!contains([...])` on purpose (ADR-0020 §9). Dropping
-        the `!` gates the very names the other surface exempts, and every
-        native/machine name then sits behind a browser login it deliberately
-        does not have.
-        """
-        self.patch(
-            "terraform/cloudflare/locals.tf",
-            '      if !contains(["native", "machine"], lookup(local.gate_class, owner, ""))',
-            '      if contains(["native", "machine"], lookup(local.gate_class, owner, ""))',
-        )
-        messages = self.messages()
-        # The polarity itself, and then every name the inverted filter moves: the
-        # two native/machine hosts gain an Access application they must not have,
-        # and the `sso` one loses the gate its row says it has.
-        self.assertEqual(len(messages), 4, messages)
-        self.assertEqual(self.labels(), ["edge"] * 4)
-        self.assertTrue(messages[0].startswith("terraform/cloudflare/locals.tf: `gated_hosts`'s class filter is not negated"), messages[0])
-        for host, phrase in (
-            ("authelia.example.com", "put an Access application in front of it"),
-            ("flux-webhook.example.com", "put an Access application in front of it"),
-            ("spine.example.com", "EDGE-OPEN"),
-        ):
-            self.assertTrue(
-                any(m.startswith(host) and phrase in m for m in messages), (host, messages)
-            )
-
-    def test_a_machine_name_losing_the_waf_skip_is_the_measured_outage(self):
-        """The reverse direction of AC3, and the exact 2026-10-30 failure.
-
-        The skip filter narrowed to `native` alone leaves the `machine` class
-        challenged: GitHub's webhook POST answered `403` with `Cf-Mitigated:
-        challenge` for every delivery, which is why the WAF rule exists at all.
-        """
-        self.patch(
-            "terraform/cloudflare/locals.tf",
-            '    if contains(["native", "machine"], lookup(local.gate_class, owner, ""))',
-            '    if contains(["native"], lookup(local.gate_class, owner, ""))',
-        )
-        self.assert_only("edge")
-        self.assertIn("flux-webhook.example.com", self.messages()[0])
-        self.assertIn("CHALLENGE", self.messages()[0])
-
-    def test_a_wildcard_in_an_exception_set_is_the_retired_wildcard_gate(self):
-        """A `*.` entry exempts (or gates) the whole zone, Cloudflare-edge names included.
-
-        That is the object ADR-0020 retired on 2026-10-30: it caught workers and
-        R2 custom domains this repo has no say over, and no derivation could
-        reach them. An exception set is a list of origins, never a suffix.
-        """
-        self.patch(
-            "terraform/cloudflare/locals.tf",
-            '  extra_bypass_hosts = toset(["router-ssh.${var.zone_name}"])',
-            '  extra_bypass_hosts = toset(["router-ssh.${var.zone_name}", "*.${var.zone_name}"])',
-        )
-        self.assert_only("edge")
-        self.assertIn("wildcard", self.messages()[0])
-        self.assertIn("*.example.com", self.messages()[0])
-
-    def test_a_heredoc_the_reader_cannot_attribute_is_a_finding(self):
-        """Shape drift, not a guess: an indented heredoc is outside the reader.
-
-        The reader accepts multi-line expressions (a `locals` block is made of
-        them) and refuses everything else by name, so a value it cannot attribute
-        disables the comparison with a finding rather than comparing against a
-        partly-read derivation.
-        """
-        self.patch(
-            "terraform/cloudflare/locals.tf",
-            "  repo = \"${path.module}/../..\"",
-            "  repo = <<-EOT\n    ${path.module}/../..\n  EOT",
-        )
-        self.assert_only("edge")
-        self.assertIn("not a shape this reader can attribute", self.messages()[0])
-
-    def test_an_extra_hostname_outside_the_zone_is_a_finding(self):
-        """A typo in an exception set, caught before an apply reads it as a no-op.
-
-        A hostname the tunnel does not serve is not an exception — it is a
-        misspelling that exempts nothing, in a file whose only reader is a plan
-        diff.
-        """
-        self.patch(
-            "terraform/cloudflare/locals.tf",
-            '  extra_bypass_hosts = toset(["router-ssh.${var.zone_name}"])',
-            '  extra_bypass_hosts = toset(["router-ssh.${var.zone_name}", "geodata.raenzo.co"])',
-        )
-        self.assert_only("edge")
-        self.assertIn("geodata.raenzo.co", self.messages()[0])
-
-    def test_the_waf_expression_must_include_the_exception_set(self):
-        """A surface that forgets its exceptions is the outage this set prevents.
-
-        `bypass_host_list` is what `waf.tf` renders; a version that unions only
-        `local.bypass_hosts` skips nothing for `router-ssh`, and `cloudflared
-        access ssh` cannot answer a Managed Challenge.
-        """
-        self.patch(
-            "terraform/cloudflare/locals.tf",
-            "  bypass_host_list = sort(tolist(setunion(local.bypass_hosts, local.extra_bypass_hosts)))",
-            "  bypass_host_list = sort(tolist(local.bypass_hosts))",
-        )
-        self.assert_only("edge")
-        self.assertIn("extra_bypass_hosts", self.messages()[0])
-
-    def test_the_derivation_must_read_the_rows_and_the_routes(self):
-        """Provenance: the reconstruction assumes the HCL reads the same inputs.
-
-        Two things are modelled rather than executed — applying the class filter
-        to the rows, and reading hostnames off the routes keyed by owner. If the
-        root stops reading them, the model is describing a derivation that no
-        longer exists, so the inputs are asserted rather than assumed.
-        """
-        self.patch(
-            "terraform/cloudflare/locals.tf",
-            '"${local.repo}/apps", "*/httproute.yaml"',
-            '"${local.repo}/apps", "*/routes.yaml"',
-        )
-        self.assert_only("edge")
-        self.assertIn("app_hosts", self.messages()[0])
-
-    def test_an_unreadable_exception_set_is_a_finding_not_an_empty_set(self):
-        """Shape drift fails LOUD: comparing against a phantom empty set is the trap.
-
-        An interpolation this reader cannot resolve is reported, because treating
-        it as "no exceptions" would accuse every correct route-derived name of
-        inverting the class — the empty-set trap check 17 warns about.
-        """
-        self.patch(
-            "terraform/cloudflare/locals.tf",
-            '  extra_bypass_hosts = toset(["router-ssh.${var.zone_name}"])',
-            '  extra_bypass_hosts = toset(["router-ssh.${var.other_name}"])',
-        )
-        self.assert_only("edge")
-        self.assertIn("${var.other_name}", self.messages()[0])
-
-    def test_an_exception_set_built_from_a_variable_is_a_finding_not_empty(self):
-        """A7: an expression with NO literals yielded an empty exception set — silently.
-
-        The reader collected string literals, so `toset(var.tunnel_exceptions)` read
-        as "no exceptions" and the check compared nothing. Reproduced on the real
-        tree: the variable's DEFAULT named an `sso` row's hostname, the WAF skip
-        for it was hand-written by that route, and the gate was GREEN — precisely
-        the second-opinion-about-a-row finding this check exists to file. The
-        docstring's promise is that an unreadable construct is reported as shape
-        drift, never read as an empty set; a set with no literal IS unreadable.
-        """
-        self.patch(
-            "terraform/cloudflare/locals.tf",
-            '  extra_bypass_hosts = toset(["router-ssh.${var.zone_name}"])',
-            "  extra_bypass_hosts = toset(var.tunnel_exceptions)",
-        )
-        self.patch(
-            "terraform/cloudflare/variables.tf",
-            'variable "zone_name" {',
-            'variable "tunnel_exceptions" {\n'
-            "  type        = set(string)\n"
-            '  default     = ["spine.example.com"]\n'
-            "}\n\n"
-            'variable "zone_name" {',
-        )
-        self.assert_only("edge")
-        self.assertIn("extra_bypass_hosts", self.messages()[0])
-        self.assertIn("var.tunnel_exceptions", self.messages()[0])
-        self.assertIn("not modelled", self.messages()[0])
-
-    def test_an_exception_set_partly_built_from_a_variable_names_what_it_could_not_read(self):
-        """A7, the partial case: the literals beside the unreadable piece are not enough.
-
-        `setunion(toset([…]), var.more)` still yields the two literals, so the old
-        reader took them and moved on — `var.more` unchecked, its members (which the
-        review's reproduction loaded with an `sso` name) never compared. The finding
-        has to say WHICH piece it could not read, because the literals are right
-        there in the file and a reader would otherwise assume they were the set.
-        """
-        self.patch(
-            "terraform/cloudflare/locals.tf",
-            '  extra_bypass_hosts = toset(["router-ssh.${var.zone_name}"])',
-            '  extra_bypass_hosts = setunion(toset(["router-ssh.${var.zone_name}"]), var.more)',
-        )
-        self.assert_only("edge")
-        self.assertIn("extra_bypass_hosts", self.messages()[0])
-        self.assertIn("var.more", self.messages()[0])
-
-    def test_authelia_on_enroll_gate_is_a_finding(self):
-        """ADR-0047 D6: `authelia` on the Enroll Gate creates a redirect loop.
-
-        Moved from `cfmodel` into `checks/gate.py` so `cfmodel` carries no hardcoded
-        App Registry row names across the `AskOf` port.
-        """
-        self.patch(
-            "clusters/home/app-registry.yaml",
-            "    - name: authelia\n      path: apps/authelia\n      edge: native\n",
-            "    - name: authelia\n      path: apps/authelia\n      edge: native\n      enroll: true\n",
-        )
-        # Check 1b also flags `enroll: true` on `authelia`; test check 18 directly as well as full lint.
-        messages = [f.msg for f in checks.cloudflare_sets(self.snapshot())]
-        self.assertTrue(
-            any("authelia must never sit on the Enroll Gate" in m for m in messages),
-            messages,
-        )
-
-    def test_a_cloudflare_file_the_index_lacks_is_cannot_run(self):
-        """Absence is "I could not look", not "the repo is wrong" (#330's rule).
-
-        The root is scoped through `EXTRA_GLOBS`, so a file that is not staged is
-        `CannotRun` — the same answer check 17 gets for its node table, and the
-        reason this check cannot silently compare against an empty set.
-        """
-        self.delete("terraform/cloudflare/locals.tf")
-        with self.assertRaises(lintrepo.CannotRun) as caught:
-            for check in checks.ORDER:
-                check.fn(self.snapshot())
-        self.assertEqual(caught.exception.where, "terraform/cloudflare/locals.tf")
-        self.assertIn("not tracked", str(caught.exception))
-
-    def test_the_zone_is_read_from_the_variables_file(self):
-        """`${var.zone_name}` is expanded from its own default, like check 17.
-
-        The exception sets are written with the zone spliced in, so a renamed
-        zone must move every hostname here — read from the same file Terraform
-        reads, never guessed.
-        """
-        self.patch(
-            "terraform/cloudflare/variables.tf",
-            'default     = "example.com"',
-            'default     = "example.net"',
-        )
-        # Adopted apex redirect rule in enroll.tf also carries the literal zone name.
-        self.patch(
-            "terraform/cloudflare/enroll.tf",
-            'www.example.com',
-            'www.example.net',
-        )
-        self.assertEqual(self.messages(), [])
-
-    # -- how the sets are COMPOSED (#333 review, A8) -----------------------
-    # The two enforced sets are each a composition: `bypass_host_list` is the
-    # route-derived skip set UNION the hand-written exceptions, and `gated_hosts`
-    # is the complement-filtered route set UNION its exceptions. `TF_DERIVATION`
-    # only asserted that the references still APPEAR in each expression, so a
-    # set operator could be swapped under it with the gate green: `setunion` →
-    # `setsubtract` on `gated_hosts` silently DROPS every exception from the Access
-    # surface (`router-ssh` loses its application), and `setunion` →
-    # `setintersection` on `bypass_host_list` leaves it as the intersection of a
-    # route-derived set with a non-route exception set — the EMPTY set — so every
-    # native/machine name loses the WAF skip, which is the 2026-10-30 outage
-    # arrived at by editing an operator instead of a filter. Both reproduced on the
-    # real `locals.tf` with the lint green. The composition is now MODELLED, and
-    # an operator outside the model is a finding in the same words every time.
-
-    def test_a_union_that_subtracts_the_exceptions_from_the_access_set_is_a_finding(self):
-        """A8, the Access surface: `setunion(..., local.extra_gated_hosts)` → `setsubtract`.
-
-        Every token `TF_DERIVATION` names is still there, so the provenance check
-        passes; only the OPERATOR changed, and with it the meaning: `router-ssh`
-        leaves the Access surface and `cloudflared access ssh` stops logging in.
-        """
-        self.patch(
-            "terraform/cloudflare/locals.tf",
-            "  gated_hosts = setunion(\n",
-            "  gated_hosts = setsubtract(\n",
-        )
-        self.assert_only("edge")
-        self.assertIn("`gated_hosts`", self.messages()[0])
-        self.assertIn("this shape is not modelled", self.messages()[0])
-        self.assertIn("setsubtract", self.messages()[0])
-
-    def test_an_intersection_instead_of_a_union_on_the_waf_skip_is_a_finding(self):
-        """A8, the WAF surface: `bypass_host_list`'s `setunion` → `setintersection`.
-
-        The intersection of a route-derived set with an exception set that holds
-        no route name is empty, so every native/machine hostname is challenged —
-        and `TF_DERIVATION` was content, because both references are still named.
-        """
-        self.patch(
-            "terraform/cloudflare/locals.tf",
-            "  bypass_host_list = sort(tolist(setunion(local.bypass_hosts, local.extra_bypass_hosts)))",
-            "  bypass_host_list = sort(tolist(setintersection(local.bypass_hosts, local.extra_bypass_hosts)))",
-        )
-        self.assert_only("edge")
-        self.assertIn("`bypass_host_list`", self.messages()[0])
-        self.assertIn("this shape is not modelled", self.messages()[0])
-        self.assertIn("setintersection", self.messages()[0])
-
-    def test_a_reversed_class_filter_in_the_route_comprehension_is_a_finding(self):
-        """A8, the filter inside `bypass_hosts`: `contains` → `!contains`.
-
-        The polarity is a PARAMETER of the modelled shape — both directions are
-        structure the check reads — so this is judged by the comparison rather than
-        refused: the polarity finding names the surface, and every native/machine
-        host then reports that Terraform would challenge it. What the model adds is
-        that the polarity is read from the comprehension AS WRITTEN, structurally,
-        instead of scraped off the whole attribute's text.
-        """
-        self.patch(
-            "terraform/cloudflare/locals.tf",
-            '    if contains(["native", "machine"], lookup(local.gate_class, owner, ""))',
-            '    if !contains(["native", "machine"], lookup(local.gate_class, owner, ""))',
-        )
-        messages = self.messages()
-        self.assertTrue(
-            messages[0].startswith("terraform/cloudflare/locals.tf: `bypass_hosts`'s class filter is negated"),
-            messages[0],
-        )
-        self.assertIn("bypass_hosts KEEPS its native/machine classes", messages[0])
-        for host in ("authelia.example.com", "flux-webhook.example.com"):
-            self.assertTrue(any(m.startswith(host) and "CHALLENGE" in m for m in messages), (host, messages))
-
-    def model(self) -> "cfmodel.CfModel":
-        """This fixture's derivation, read by the module the check now calls.
-
-        The zone is the fixture's own default, and the locals text is the file as
-        written — comments included, because stripping them is the model's first act.
-        """
-        snap = self.snapshot()
-        return cfmodel.read(
-            snap.read_text(snap.abs("terraform/cloudflare/locals.tf")),
-            snap.read_text(snap.abs("terraform/cloudflare/variables.tf")),
-            snap.read_text(snap.abs("terraform/cloudflare/enroll.tf")),
-        )
-
-    def test_a_route_comprehension_filtered_on_something_else_is_a_finding(self):
-        """A8: the comprehension's `if` must place a route under its ROW.
-
-        `lookup(local.gate_class, owner, "")` is what places a route under a row; a
-        filter that does not read it derives a set from the routes alone, and the
-        class of each row stops mattering on that surface. The model marks the set
-        unmodelled — so the comparison places no host on a surface nobody can read —
-        and that is the ONE finding for the edit: the token-provenance entry that
-        used to restate it is gone (#404), because the composition refuses the shape
-        structurally and strictly stronger. Asserted on the model as well as the
-        report, so the case cannot pass by the finding alone while the comparison
-        still guesses.
-        """
-        self.patch(
-            "terraform/cloudflare/locals.tf",
-            '    if contains(["native", "machine"], lookup(local.gate_class, owner, ""))',
-            '    if length(hosts) > 0',
-        )
-        self.assert_only("edge")
-        self.assertIn("`bypass_hosts` — this shape is not modelled", self.messages()[0])
-        model = self.model()
-        self.assertFalse(model.surface(cfmodel.Surface.WAF_SKIP).knowable)
-        self.assertIsNone(model.surface(cfmodel.Surface.WAF_SKIP).filter)
-
-    def test_the_real_composition_of_both_sets_is_modelled_and_green(self):
-        """The control for the four cases above: the shape the file actually has.
-
-        Pinned by evaluating the model rather than by a patch, so a case that
-        passes because nothing was read cannot pass this: both surfaces are knowable
-        and the reading reported nothing.
-        """
-        model = self.model()
-        self.assertEqual(model.diagnostics, ())
-        self.assertTrue(model.surface(cfmodel.Surface.ACCESS_APPLICATION).knowable)
-        self.assertTrue(model.surface(cfmodel.Surface.WAF_SKIP).knowable)
-
-    def test_a_missing_derivation_attribute_is_a_finding(self):
-        """One name this check reads, gone: the deletion is reported by name."""
-        self.patch(
-            "terraform/cloudflare/locals.tf",
-            "  extra_gated_hosts  = toset([\"router-ssh.${var.zone_name}\"])\n",
-            "",
-        )
-        self.assertEqual(self.labels(), ["edge", "edge"])
-        self.assertIn("extra_gated_hosts", "\n".join(self.messages()))
-
-    def test_an_opted_in_native_row_is_green_when_enrollment_matches(self):
-        """ADR-0047 D9: opting a non-IdP native row into `enroll: true` matches `cfmodel`."""
-        self.patch(
-            "clusters/home/app-registry.yaml",
-            "      edge: sso\n",
-            "      edge: native\n      enroll: true\n",
-        )
-        self.assertEqual(self.messages(), [])
-
-    def test_enroll_gate_dropping_my_vps_fails(self):
-        """ADR-0047 D8: dropping `not ip.src in $my_vps` from `enroll-gate` is caught by check 18."""
-        self.patch(
-            "terraform/cloudflare/enroll.tf",
-            'expression = "(http.host in {${join(" ", [for h in local.enrolled_host_list : format("%q", h)])}} and not ip.src in $my_vps)"',
-            'expression = "(http.host in {${join(" ", [for h in local.enrolled_host_list : format("%q", h)])}})"',
-        )
-        self.assert_only("edge")
-        self.assertIn("my_vps", self.messages()[0])
-
-    def test_enroll_canary_matching_a_real_route_fails(self):
-        """A canary hostname served by a real HTTPRoute has blast radius and is rejected."""
-        self.patch(
-            "apps/spine/httproute.yaml",
-            'hostnames: ["spine.example.com"]',
-            'hostnames: ["spine.example.com", "list-probe.example.com"]',
-        )
-        self.assertIn("list-canary", "\n".join(self.messages()))
-
-    def test_missing_adopted_apex_rule_fails(self):
-        """Dropping the adopted dashboard rule in `enroll.tf` is caught by check 18."""
-        self.patch(
-            "terraform/cloudflare/enroll.tf",
-            'ref        = "b715e81d17864490ad906e9843c6d98d"',
-            'ref        = "other"',
-        )
-        self.assert_only("edge")
-        self.assertIn("b715e81d17864490ad906e9843c6d98d", self.messages()[0])
 
 
 class KeyOrderTest(FixtureTree):
@@ -5309,13 +4556,13 @@ class CliContractTest(unittest.TestCase):
         modules = self.root / "scripts"
         modules.mkdir(parents=True, exist_ok=True)
         # the lint's own modules: the CLI, the reader, the judgements, the HCL text
-        # reader, the Cloudflare model behind check 18 (#404), and since #412 the Gate
-        # Class table and the Authelia model the two bypass checks read through
+        # reader, and since #412 the Gate Class table and the Authelia model the two
+        # bypass checks read through (the Cloudflare model behind check 18 retired with
+        # the derivation it read, ADR-0051)
         for name in (
             "lint.py",
             "lintrepo.py",
             "tfread.py",
-            "cfmodel.py",
             "egressmodel.py",
             "gateclass.py",
             "autheliamodel.py",

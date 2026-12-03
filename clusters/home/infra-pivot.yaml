@@ -52,12 +52,16 @@
 # is unrepresentable.
 #
 # A row that owns an HTTPRoute carries `edge:` — its Gate Class (CONTEXT.md
-# "Gate Class"; `monitoring` and `flux-webhook` below do). Terraform reads both
-# registries' rows into one `gate_class` map with an empty default, so a
-# route-bearing row with NO class lands behind an Access application it never
-# asked for and loses the zone WAF skip: lint check 18 files that by name, and
-# a class outside the four is check 1b's finding. `edge` is deliberately absent
-# on a row whose route is not a real name (`edge`, below — its comment says why).
+# "Gate Class"; `monitoring`, `flux-webhook` and `punch` below do). A class outside
+# the four is check 1b's finding, and a route-bearing row with NO class is filed by
+# name too (`route_class`) — the class is what check 4b weighs the Authelia bypass
+# table against. `edge` is deliberately absent on a row whose route is not a real
+# name (`edge`, below — its comment says why).
+#
+# A row may also say `public: true` (ADR-0051) — and ONE infra row does:
+# `flux-webhook`, because GitHub is the caller and GitHub will never be on the
+# tailnet. Terraform reads both registries' rows into `public_rows`, so this field
+# is what puts a name in the tunnel ingress, in DNS and in the zone WAF's skip.
 apiVersion: fluxcd.controlplane.io/v1
 kind: ResourceSet
 metadata:
@@ -226,9 +230,13 @@ spec:
         - name: monitoring
     # GitHub push webhook receiver (flux-webhook.example.com). SOPS.
     # edge: machine — GitHub is the caller and cannot answer a browser gate.
+    # public: true — and it must stay public: GitHub is a third party that will never
+    # join the tailnet, so this is one of the three names ADR-0051 keeps on the internet.
+    # The credential is the Receiver's HMAC token, not the network path.
     - name: flux-webhook
       path: infrastructure/flux-webhook
       edge: machine
+      public: true
       wait: false
       deps:
         - name: edge

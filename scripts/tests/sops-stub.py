@@ -82,12 +82,25 @@ def parse(argv):
     refuse(f"unsupported -e shape: {argv!r}")
 
 
+def _unquote(value: str) -> str:
+    """One level of matching quotes, as YAML would take off a scalar.
+
+    Not a parser — `name: value` on one line is the whole grammar (`VALUES` carries anything
+    else). It exists so a fixture can spell a value the way the REAL file must: a JSON array
+    has to be written as a quoted scalar (`'["a","b"]'`), because sops would hand back a list
+    for an unquoted one and `read_sops_json` refuses a non-string.
+    """
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
+        return value[1:-1]
+    return value
+
+
 def _read_document(path):
     document = {}
     for line in pathlib.Path(path).read_text(encoding="utf-8").splitlines():
         name, sep, value = line.partition(":")
         if sep:
-            document[name.strip()] = value.strip()
+            document[name.strip()] = _unquote(value.strip())
     document.update(VALUES)
     return document
 

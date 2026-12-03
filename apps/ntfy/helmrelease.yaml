@@ -1,8 +1,9 @@
 ---
 # yaml-language-server: $schema=https://raw.githubusercontent.com/bjw-s-labs/helm-charts/main/charts/other/app-template/schemas/helmrelease-helm-v2.schema.json
 # ntfy — self-hosted push notification server (ntfy.example.com), reached from
-# outside through the existing Cloudflare Tunnel (ADR-0019/0020: one wildcard
-# ingress rule already carries every name, so nothing per-name is added here).
+# outside through the Cloudflare Tunnel: since ADR-0051 this name is one of THREE the
+# internet may reach, and the tunnel's rule for it is derived from the registry row's
+# `public: true` (no wildcard ingress any more, no per-app edit here either).
 # Image is the OFFICIAL upstream image (docker.io/binwiederhier/ntfy, ADR-0026
 # verbatim name); the local clone at /root/clone/ntfy was the config reference
 # only — nothing is built from it.

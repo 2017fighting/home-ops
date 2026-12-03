@@ -16,33 +16,34 @@ sentences. The table is DATA (no import, no repository read, no sentence), which
 its own correctness be a test instead of a finding, and the derivation over it is plain data
 in / plain answers out for the same reason.
 
-WHY IT IS A SUITE AND NOT A CONSTANT. The four classes have four consequences each —
-Authelia's ext-auth placement, a Cloudflare Access application, the zone WAF's skip, and
-whether the row may opt into egress enrollment (ADR-0047 D9). Pre-#412 each was maintained
-separately: two literal sets in `scripts/checks/gate.py`, a
-derivation in `terraform/cloudflare/locals.tf`, and 18 hand-typed hostnames in
-`apps/authelia/configmap.yaml`. Nothing stated the RELATION, so `gated` and `sso` were
-indistinguishable from either file: both sit on the Access surface, and the difference
-between them lived only in a comment beside a set. The table states it once; the model is
-what makes the first column comparable at all.
+WHY IT IS A SUITE AND NOT A CONSTANT. Each class states more than one consequence — where
+Authelia's ext-auth places it, and since ADR-0051 whether a row of that class may be
+published (`public: true`). Pre-#412 the first was maintained in four places at once: two
+literal sets in `scripts/checks/gate.py`, a derivation in `terraform/cloudflare/locals.tf`
+and 18 hand-typed hostnames in `apps/authelia/configmap.yaml`. Nothing stated the RELATION,
+so `gated` and `sso` were indistinguishable from either file. The table states it once; the
+model is what makes the first column comparable at all.
+
+ADR-0051 took two columns away, and this suite is smaller for it: a Cloudflare Access
+application per route hostname and the per-row WAF skip are no longer class consequences (the
+public surface is one row field), and the egress-enrollment column retired with the gate it
+described. What the table still owes is the ext-auth placement and the `public?` permission,
+so those are what is pinned below.
 
 WHAT IS PINNED, in the order the classes appear below:
 
   * each module's reach by AST: `gateclass` imports nothing, `autheliamodel` the standard
     library and PyYAML, and neither holds a `Finding`, a `Snapshot` or a path in a value;
-  * the four rows and their four verdicts, as literals (the table IS the claim);
+  * the four rows and both their verdicts, as literals (the table IS the claim);
   * `NAMES`/`is_class()` — the one membership test every consumer uses;
   * the model: the placement question, the ORDERING lattice (`access_control` is
     first-match-wins), the named reasons (one case each — the ones a placement may meet,
     and the two shapes that may not: the OIDC client list and a rule that is not a
     mapping), the `networks:` rules as written and the scope this model REFUSES to read as
     absent (#414), the OIDC clients, and totality (no string, no value, ever raises);
-  * the REAL files as anti-vacuous controls: `terraform/cloudflare/locals.tf` (+ `variables.tf`
-    and `enroll.tf`) through `cfmodel.read` and `apps/authelia/configmap.yaml` through
-    `autheliamodel.read`, so a table row that disagrees with a derivation fails as a test —
-    not as a finding about a repository that is internally consistent. Enrollment rule
-    rendering and row-set comparisons live in `cfmodel` + lint check 18 (`test_cfmodel.py` /
-    `test_lint.py`).
+  * the REAL file as the anti-vacuous control: `apps/authelia/configmap.yaml` through
+    `autheliamodel.read`, so a table row that disagrees with the policy table fails as a test
+    — not as a finding about a repository that is internally consistent.
 
 Usage: uv run --script scripts/tests/test_gateclass.py   (a stage of validate:checks)
 """
@@ -61,7 +62,6 @@ REPO = SCRIPTS.parent
 sys.path.insert(0, str(SCRIPTS))
 
 import autheliamodel  # noqa: E402
-import cfmodel  # noqa: E402
 import gateclass  # noqa: E402
 from checks import hostclass  # noqa: E402
 
@@ -117,66 +117,62 @@ class RowTest(unittest.TestCase):
     def test_the_table(self):
         """Every cell, pinned: this is the relation nothing in the repo used to state."""
         want = {
-            #           ext-auth             access app  waf skip  egress
-            "gated": (gateclass.ExtAuth.NONE, True, False, gateclass.Egress.NONE),
-            "sso": (gateclass.ExtAuth.BYPASS, True, False, gateclass.Egress.NONE),
-            "native": (gateclass.ExtAuth.BYPASS, False, True, gateclass.Egress.ENROLL),
-            "machine": (gateclass.ExtAuth.BYPASS, False, True, gateclass.Egress.NONE),
+            #           ext-auth             public
+            "gated": (gateclass.ExtAuth.NONE, gateclass.Public.NONE),
+            "sso": (gateclass.ExtAuth.BYPASS, gateclass.Public.NONE),
+            "native": (gateclass.ExtAuth.BYPASS, gateclass.Public.OPT_IN),
+            "machine": (gateclass.ExtAuth.BYPASS, gateclass.Public.OPT_IN),
         }
-        got = {
-            row.name: (row.ext_auth, row.access_app, row.waf_skip, row.egress)
-            for row in gateclass.ROWS
-        }
+        got = {row.name: (row.ext_auth, row.public) for row in gateclass.ROWS}
         self.assertEqual(got, want)
 
-    def test_the_egress_column_is_the_enrollment_field(self):
-        """ADR-0047 D9: `enroll: true` is legal on `native` and on nothing else.
+    def test_the_public_column_is_the_public_field(self):
+        """ADR-0051: `public: true` is legal on `native`/`machine` and on nothing else.
 
         The values are the ADR's own spellings, because the column is read as a claim about
-        one ROW FIELD: `enroll?` is "this class may opt in", and `none` is "this class may
-        not", which is not the same statement as "no opinion" — a class outside the two
-        would leave the row-field rule with nothing to check the field against.
+        one ROW FIELD: `public?` is "this class may be published", `none` is "this class may
+        not" — which is not the same statement as "no opinion", because a class outside the
+        two would leave the row-field rule with nothing to check the field against.
+
+        This column REPLACED ADR-0047's `egress` one, and the replacement is the change: the
+        per-row opt-in used to admit an egress IP to a name anyone could reach; it now decides
+        whether the name is reachable from the internet at all.
         """
-        self.assertEqual({value.value for value in gateclass.Egress}, {"none", "enroll?"})
+        self.assertEqual({value.value for value in gateclass.Public}, {"none", "public?"})
         self.assertEqual(
-            {row.name for row in gateclass.ROWS if row.egress is gateclass.Egress.ENROLL},
-            {"native"},
+            {row.name for row in gateclass.ROWS if row.public is gateclass.Public.OPT_IN},
+            {"native", "machine"},
         )
         self.assertEqual(
-            {row.name for row in gateclass.ROWS if row.egress is gateclass.Egress.NONE},
-            {"gated", "sso", "machine"},
+            {row.name for row in gateclass.ROWS if row.public is gateclass.Public.NONE},
+            {"gated", "sso"},
         )
 
     def test_gated_and_sso_differ_only_in_ext_auth(self):
-        """The distinction neither file could express: same Cloudflare surface, one verdict apart."""
+        """The distinction neither file could express: one verdict apart, and nothing else."""
         gated = gateclass.row("gated")
         sso = gateclass.row("sso")
         assert gated is not None and sso is not None
         self.assertIsNot(gated.ext_auth, sso.ext_auth)
-        self.assertEqual(
-            (gated.access_app, gated.waf_skip, gated.egress),
-            (sso.access_app, sso.waf_skip, sso.egress),
-        )
+        self.assertIs(gated.public, sso.public)
 
     def test_native_and_machine_are_mechanically_identical(self):
         """They are separate rows because a human differs — CONTEXT.md says so, and the
         table must not quietly merge them into one value.
 
-        The three Cloudflare/Authelia cells agree; `egress` is the FIRST column where the
-        human shows up in the table itself (ADR-0047 D9: `machine` has nobody to send to the
-        enrollment page, so it may never opt in). That is the argument for keeping two rows,
-        stated in a cell instead of in a sentence beside the table.
+        Both cells agree, which is the point: nothing a gate can act on separates the two
+        rows. Since ADR-0051 the difference lands one level away — in WHO a public name is
+        for: a `native` client is a phone or a TV that cannot hold a tailnet tunnel, a
+        `machine` one is a third party (GitHub, the router's `punchd`) that never will.
         """
         native = gateclass.row("native")
         machine = gateclass.row("machine")
         assert native is not None and machine is not None
         self.assertNotEqual(native.name, machine.name)
         self.assertEqual(
-            (native.ext_auth, native.access_app, native.waf_skip),
-            (machine.ext_auth, machine.access_app, machine.waf_skip),
+            (native.ext_auth, native.public),
+            (machine.ext_auth, machine.public),
         )
-        self.assertIs(native.egress, gateclass.Egress.ENROLL)
-        self.assertIs(machine.egress, gateclass.Egress.NONE)
 
     def test_the_ext_auth_column_is_the_one_bypass_rule(self):
         """One bypass rule in `access_control` covers three classes and not the fourth."""
@@ -247,7 +243,7 @@ class HostClassTest(unittest.TestCase):
 
     APPS = {
         "app-gated": {"name": "app-gated", "edge": "gated"},
-        "app-native": {"name": "app-native", "edge": "native", "enroll": True},
+        "app-native": {"name": "app-native", "edge": "native", "public": True},
         "app-quiet": {"name": "app-quiet", "edge": "sso"},
         "edge": {"name": "edge"},
     }
@@ -342,64 +338,6 @@ class HostClassTest(unittest.TestCase):
         self.assertEqual(gate.hosts_of("nothing-registers-this"), frozenset())
         self.assertEqual(gate.owner_of("grafana.example.com"), "monitoring")
         self.assertIsNone(gate.owner_of("nowhere.example.com"))
-
-    ## ---------------------------------------------------------------- the port
-
-    def test_ask_of_answers_the_comparisons_three_facts(self):
-        ask = self.gate().ask_of("native.example.com")
-        self.assertEqual(ask.owner, "app-native")
-        self.assertEqual(ask.klass, "native")
-        self.assertEqual(ask.surfaces, frozenset({cfmodel.Surface.WAF_SKIP}))
-        self.assertTrue(ask.enroll, "the row says `enroll: true`")
-
-    def test_ask_of_is_none_only_when_no_route_serves_the_name(self):
-        self.assertIsNone(self.gate().ask_of("nowhere.example.com"))
-
-    def test_ask_of_keeps_the_row_when_it_declares_no_class(self):
-        """`klass` None, not None-the-answer: check 18 names the owning row in its messages."""
-        routes = {**self.ROUTES, "edge": ["edge.example.com"]}
-        ask = self.gate(routes=routes).ask_of("edge.example.com")
-        self.assertEqual(ask.owner, "edge")
-        self.assertIsNone(ask.klass)
-        self.assertEqual(ask.surfaces, frozenset())
-
-    def test_enrolment_is_the_row_field_and_only_on_an_app_registry_row(self):
-        """ADR-0047 D1: Terraform derives `enrolled_hosts` from `local.app_rows` alone.
-
-        So the same `enroll: true` on a PIVOT row is not an enrolment, and this is the one
-        place that decides it for check 18 — the model used to test `owner in app_names`
-        itself, inside `_compare`, one parameter away from the rows it was handed.
-        """
-        apps = {**self.APPS, "app-quiet": {"name": "app-quiet", "edge": "sso", "enroll": True}}
-        pivot = {**self.PIVOT, "monitoring": {"name": "monitoring", "edge": "native", "enroll": True}}
-        gate = self.gate(apps=apps, pivot=pivot)
-        self.assertTrue(gate.ask_of("quiet.example.com").enroll)
-        self.assertFalse(gate.ask_of("grafana.example.com").enroll, "a pivot row cannot enrol")
-        self.assertFalse(gate.ask_of("gated.example.com").enroll)
-
-    def test_surfaces_never_asks_for_the_enrolment_surface(self):
-        """The enrollment surface is a ROW FIELD, not a class's request (ADR-0047 D9).
-
-        The subject moved here from `test_cfmodel.py` when `diagnose` stopped taking a
-        caller-supplied `class_surfaces` mapping (#441): the mapping could name `ENROLL` and the
-        model refused it with a `ValueError`. Now the mapping is this module's answer, which
-        cannot — asserted for every row rather than for the one shape a caller might write.
-        """
-        for row in gateclass.ROWS:
-            self.assertNotIn(cfmodel.Surface.ENROLL, hostclass.surfaces(row), row.name)
-
-    def test_a_class_asking_for_both_surfaces_says_so(self):
-        """Both columns are read, so the partition is the four rows' shape and not a rule.
-
-        A fifth class that wants a WAF skip AND an Access application is one row with two
-        `True`s; `requested_by`'s `WAF_SKIP if waf_skip else ACCESS_APPLICATION` would have
-        silently given it one of the two.
-        """
-        both = gateclass.GateClass("both", gateclass.ExtAuth.BYPASS, access_app=True, waf_skip=True, egress=gateclass.Egress.NONE)
-        self.assertEqual(
-            hostclass.surfaces(both),
-            frozenset({cfmodel.Surface.ACCESS_APPLICATION, cfmodel.Surface.WAF_SKIP}),
-        )
 
 
 class AutheliaModelCase(unittest.TestCase):
@@ -866,72 +804,14 @@ class OidcClientTest(AutheliaModelCase):
 class RealFilesTest(unittest.TestCase):
     """Anti-vacuous controls pinning `gateclass.ROWS` against the real repository files.
 
-    Enrollment rule parsing and per-row Cloudflare set comparisons live in `cfmodel` and lint
-    check 18 (`test_cfmodel.py` / `test_lint.py`); this class keeps only the vocabulary
-    control asserting that `gateclass.ROWS` still matches `locals.tf`, `access_control`, and
-    the classes actually used by the registries.
+    ONE control now: the ext-auth column against the real `access_control` table. The other
+    two halves retired with their subjects (ADR-0051) — the Cloudflare columns went because
+    the surfaces they named stopped being derived from a class (`cfmodel` and its suite went
+    with them), and the enrollment column went because the Egress Gate did.
     """
 
-    def cf(self) -> cfmodel.CfModel:
-        locals_text = (REPO / "terraform/cloudflare/locals.tf").read_text(encoding="utf-8")
-        vars_text = (REPO / "terraform/cloudflare/variables.tf").read_text(encoding="utf-8")
-        enroll_text = (REPO / "terraform/cloudflare/enroll.tf").read_text(encoding="utf-8")
-        model = cfmodel.read(locals_text, vars_text, enroll_text)
-        self.assertEqual(model.diagnostics, (), "the real derivation must read clean")
-        return model
-
-    def test_the_cloudflare_columns_are_what_terraform_derives(self):
-        model = self.cf()
-        for row in gateclass.ROWS:
-            access = model.placement(cfmodel.Surface.ACCESS_APPLICATION, row.name, host="probe")
-            skip = model.placement(cfmodel.Surface.WAF_SKIP, row.name, host="probe")
-            self.assertIs(
-                access,
-                cfmodel.Placement.PRESENT if row.access_app else cfmodel.Placement.ABSENT,
-                (row.name, access),
-            )
-            self.assertIs(
-                skip,
-                cfmodel.Placement.PRESENT if row.waf_skip else cfmodel.Placement.ABSENT,
-                (row.name, skip),
-            )
-
-    def test_the_egress_column_is_what_terraform_derives(self):
-        """The fourth column against `cfmodel` plus an anti-vacuous check on real rows."""
-        model = self.cf()
-        enroll = cfmodel.Surface.ENROLL
-        for row in gateclass.ROWS:
-            self.assertIs(
-                model.placement(enroll, row.name, host="probe", enroll=False),
-                cfmodel.Placement.ABSENT,
-                (row.name, "a row that does not enroll is on no enrollment surface"),
-            )
-            self.assertIs(
-                model.placement(enroll, row.name, host="probe", enroll=True),
-                cfmodel.Placement.PRESENT,
-                (row.name, "the derivation answers the ROW FIELD, not the class"),
-            )
-        rows = self.registry_rows()
-        opted_in = [name for name, row in rows.items() if row.get("enroll") is True]
-        self.assertTrue(opted_in, "no real row opts into enrollment — the control is vacuous")
-        may_enroll = {row.name for row in gateclass.ROWS if row.egress is gateclass.Egress.ENROLL}
-        for name in opted_in:
-            self.assertIn(rows[name].get("edge"), may_enroll, name)
-
-    def test_no_class_is_on_both_inbound_surfaces(self):
-        """The Access application and WAF skip are complements over the four classes."""
-        model = self.cf()
-        for row in gateclass.ROWS:
-            access = model.placement(cfmodel.Surface.ACCESS_APPLICATION, row.name, host="probe")
-            skip = model.placement(cfmodel.Surface.WAF_SKIP, row.name, host="probe")
-            self.assertNotEqual(
-                (access is cfmodel.Placement.PRESENT, skip is cfmodel.Placement.PRESENT),
-                (True, True),
-                row.name,
-            )
-
     def read_registry(self, rel: str) -> dict[str, dict]:
-        """One ResourceSet's rows, keyed by name."""
+        """One ResourceSet's rows, keyed by name — what `hostclass` takes as plain data."""
         doc = yaml.safe_load((REPO / rel).read_text(encoding="utf-8"))
         return {
             row["name"]: row
@@ -976,6 +856,21 @@ class RealFilesTest(unittest.TestCase):
         model = autheliamodel.read(doc.get("data", {}).get("configuration.yml", ""))
         self.assertEqual(model.diagnostics, (), "the real policy table must read clean")
         return model
+
+    def test_a_public_row_is_legal_and_exercised(self):
+        """The `public` field against the real rows: at least one, and its class may publish.
+
+        The anti-vacuous control the deleted Cloudflare columns left behind: `public: true`
+        only has a meaning while a real row carries it, and the rows that do are the ones
+        ADR-0051 names (GitHub's webhook, the ntfy iOS server).
+        """
+        rows = self.registry_rows()
+        published = {name: row for name, row in rows.items() if row.get("public") is True}
+        self.assertTrue(published, "no real row is published — the control is vacuous")
+        may = {row.name for row in gateclass.ROWS if row.public is gateclass.Public.OPT_IN}
+        for name, row in published.items():
+            self.assertIn(row.get("edge"), may, name)
+        self.assertEqual(sorted(published), ["flux-webhook", "ntfy"])
 
     def test_the_ext_auth_column_is_what_the_real_policy_table_says(self):
         """Assert `gateclass.ROWS` matches real `access_control` per Gate Class."""

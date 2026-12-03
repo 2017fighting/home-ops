@@ -12,11 +12,11 @@ at the bottom of a 2 373-line file — are now `scripts/lintrepo.py` (the reader
 the only module that touches disk or git) and `scripts/checks/` (the
 invariants, each a function of one snapshot). Beside them sits
 `scripts/tfread.py`, the HCL reader the two Terraform-reading checks share: it
-takes text and answers a value or a reason, so no check parses HCL itself. And
-above it, since #404, `scripts/cfmodel.py` — the **Cloudflare Model**
-(CONTEXT.md): the `locals.tf` derivation read into what each Cloudflare surface
-enforces, per hostname, with the unreadable cases as reasons. Same contract, one
-level up: text in, data out, no `Finding`, no path.
+takes text and answers a value or a reason, so no check parses HCL itself.
+(`scripts/cfmodel.py` sat above it from #404 until ADR-0051: the **Cloudflare
+Model**, which read the `locals.tf` derivation into what each Cloudflare surface
+enforced. The derivation it modelled is one row field now, and the model went with
+the three surfaces it compared.)
 
 WHERE THE CHECKS ARE. The `checks/` package holds one function per invariant, and a
 `Check(name, number, fn)` record for each in `checks.ORDER` (#410): the number is
@@ -24,10 +24,10 @@ the one CONTEXT.md, the manifests and several ADRs already write by hand
 (`check 4b`, `check 13`), so a citation is readable from the code rather than
 living only in a comment header. Check 15 retired with its subject (#228,
 ADR-0026) and the number is deliberately not reused — the docs reference it, and
-`Check.number` is a citation key, not a position. 18 is the Gate Class's
-Cloudflare half (#333, `cloudflare_sets`), which reads `terraform/cloudflare/`
-and is placed last so every earlier report keeps its position (ORDER states the
-reasons). The identities are not ADDRESSABLE yet: this file reads no `sys.argv`,
+`Check.number` is a citation key, not a position. 18 retired the same way (it was
+the Gate Class's Cloudflare half, #333; ADR-0051 removed the derivation it
+compared), and its replacement `public_surface` declares no number, like the Gate
+Class's five. The identities are not ADDRESSABLE yet: this file reads no `sys.argv`,
 so a document's citation is for a human to grep, not a subcommand (a `check N`
 entry point is its own ticket).
 

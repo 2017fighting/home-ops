@@ -1,11 +1,13 @@
 # No terraform.tfvars and no secret in git in the clear (ADR-0011's pattern, applied
-# to the edge). The two credentials this root needs live in `secrets.sops.yaml`
+# to the edge). The ONE credential this root needs lives in `secrets.sops.yaml`
 # beside it, decrypted by `mise run tf-cloudflare-apply` into that process only:
-#   CLOUDFLARE_API_TOKEN               — account-scoped Access + Tunnel, plus a
-#                                        zone-scoped DNS policy (the zone must be in
-#                                        its resources or record calls answer 403)
-#   TF_VAR_authelia_oidc_client_secret — plaintext half of the `cloudflare-access`
-#                                        client; Authelia keeps only its pbkdf2 hash
+#   CLOUDFLARE_API_TOKEN — account-scoped Access + Tunnel, plus a zone-scoped DNS
+#                          policy (the zone must be in its resources or record
+#                          calls answer 403)
+# (ADR-0051 removed the second one: `TF_VAR_authelia_oidc_client_secret` was the
+# plaintext half of Authelia's `cloudflare-access` OIDC client, and Access no longer
+# federates to Authelia — its token exchange is made from Cloudflare's servers, so it
+# needed the public edge Authelia no longer has.)
 # Why not chezmoi env.d like the PVE token: `CLOUDFLARE_API_TOKEN` is ALREADY
 # exported there (a cfut_ user token for wrangler). An env var loses to whichever
 # file sourced last, so terraform would authenticate as the wrong identity and fail
@@ -43,44 +45,47 @@ variable "zone_name" {
   default     = "example.com"
 }
 
-variable "team_name" {
-  description = "Zero Trust team name — the `<team>.cloudflareaccess.com` host, i.e. the OIDC redirect target Authelia has to allow."
-  type        = string
-  default     = "raenzo"
-}
-
 variable "tunnel_name" {
   description = "Name of the remotely-managed tunnel this root owns. The old locally-managed tunnel must be renamed/deleted — see README."
   type        = string
   default     = "homelab-edge"
 }
 
-variable "authelia_oidc_client_id" {
-  description = "OIDC client id of Authelia's `cloudflare-access` client (the IdP Cloudflare federates to)."
-  type        = string
-  default     = "cloudflare-access"
+# The account's own IdPs, by UUID — GitHub, Google, One-time PIN, whatever is configured.
+# A LIST because the one remaining Access application deliberately offers several (the
+# picker is a feature for a break-glass path), and an EMPTY list is a plan-time refusal
+# rather than a silently unreachable name (access.tf's precondition).
+variable "access_allowed_idp_ids" {
+  description = "Zero Trust identity-provider UUIDs allowed to reach router-ssh (Settings → Authentication)."
+  type        = list(string)
+  default     = []
 }
 
-variable "authelia_oidc_client_secret" {
-  description = "PLAINTEXT client secret of that client — Authelia stores only its pbkdf2 hash."
-  type        = string
-  sensitive   = true
-}
-
-# --- two switches that were staged during the 2026-10-29 cutover --------------
-# Both default to TRUE now that the cutover is done: a future plan must not silently
-# DISABLE the gate or DELETE the wildcard record because someone forgot a -var flag.
-# The staging was needed because each changes live traffic — `enable_access` starts
-# enforcing (a broken IdP behind it locks out every gated name), `manage_dns` moves
-# traffic to whichever tunnel the connector is attached to. Flip one back to unwind.
+# --- three switches, and only one of them is a leftover from a cutover ----------
+# `enable_access` and `manage_dns` were staged during the 2026-10-29 cutover and default
+# to TRUE: a future plan must not silently DISABLE the one Access application or stop
+# owning the public records because someone forgot a -var flag. `enable_access=false` is
+# also the sanctioned rollback for router-ssh (take the name off the internet).
+#
+# `manage_wildcard` is ADR-0051's cutover instead, and its default is FALSE — that is the
+# whole point of the change. The rollout is two applies (README, "Cutover"): the first ADDS
+# the explicit records with `-var='manage_wildcard=true'` while the wildcard still answers,
+# the second runs with the default and deletes it. Putting the wildcard back therefore needs
+# a `-var`, which is the guard the old `prevent_destroy` used to be.
 variable "enable_access" {
-  description = "Create/enforce the Access applications (the Edge Gate). False = the root manages only the IdP and policies."
+  description = "Create/enforce the one remaining Access application (router-ssh). False = the name is exposed with SSH-key auth only."
   type        = bool
   default     = true
 }
 
 variable "manage_dns" {
-  description = "Own `*.<zone>`. False = the CNAME is left alone (prevent_destroy blocks an accidental delete either way)."
+  description = "Own the three explicit public records. False = the records are left alone."
   type        = bool
   default     = true
+}
+
+variable "manage_wildcard" {
+  description = "Keep the retired `*.<zone>` record for the cutover window. Default false: after ADR-0051 an undeclared name must not resolve."
+  type        = bool
+  default     = false
 }

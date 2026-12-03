@@ -120,7 +120,8 @@ spec:
             # beside this file, key `token`); the router home is a 0600 file on the
             # device, outside any repository. The controller must validate it
             # constant-time on EVERY call: the route is reachable from the whole LAN
-            # and (via the tunnel's wildcard) from the internet, ungated by design
+            # and — since ADR-0051 — NOT from the internet: the name has no public record any
+            # more, so the router reaches it over the tailnet, ungated by design
             # (`edge: machine`).
             - name: PUNCH_BEARER_TOKEN
               valueFrom:

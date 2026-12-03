@@ -1,383 +1,227 @@
-# Cloudflare edge (Access + tunnel)
+# Cloudflare edge (the public allowlist + the tunnel)
 
-The public edge's declarative half (ADR-0020): the **Edge Gate** — Cloudflare Access
-federated to Authelia over OIDC — plus the tunnel's ingress. `apps/` and Flux own
-everything inside the cluster; this root owns everything Cloudflare-facing, in its
-own state (`terraform/cloudflare/terraform.tfstate`, same R2 bucket as `terraform/`).
+The public edge's declarative half: **three names, one tunnel, one Access application**
+(ADR-0051). `apps/` and Flux own everything inside the cluster; this root owns everything
+Cloudflare-facing that the repo has a say over, in its own state
+(`terraform/cloudflare/terraform.tfstate`, same R2 bucket as `terraform/`).
 
-It is deliberately **outside Flux**: a Cloudflare dashboard edit is invisible until
-someone runs `terraform plan`. That is the price of having the edge declarative at
-all — and why nothing here is hand-copied: the applications are DERIVED from
-the App Registry rows (`edge:` / CONTEXT.md "Gate Class") and the HTTPRoutes those
-apps own — one application per `gated`/`sso` route hostname, nothing for anything
-else — so the rows stay the single input.
+It is deliberately **outside Flux**: a Cloudflare dashboard edit is invisible until someone
+runs `terraform plan`. That is the price of having the edge declarative at all — and why
+nothing here is hand-copied: the ingress, the DNS records and the zone WAF's skip rule are
+three projections of ONE set, derived from the rows that say `public: true`
+(`local.public_hosts`) plus the one rowless origin (`local.extra_public_hosts`, `router-ssh`),
+with the route hostnames read from the HTTPRoutes those rows own.
 
-Nothing else reads this root, on purpose, except two readers, and neither one executes
-Terraform — a `plan` needs the token above, a state lock and a network, and the failure
-they exist for has to be caught on a laptop:
-
-- `scripts/lint.py` check 18 (#333) reads `locals.tf`/`variables.tf`. It reconstructs both
-  derived sets from the rows and the routes and compares them to what this root would
-  enforce — so a Gate Class that classifies nothing (the probed `edge: machin` on the
-  pivot's `flux-webhook` row), or a name typed straight into
-  `gated_hosts`/`bypass_host_list`, fails the gate instead of reaching the next apply. The
-  two `extra_*` sets are read as INPUTS: a name added there with no route is legitimate, a
-  name there that contradicts a row is not.
-- `scripts/tests/test_gateclass.py` reads `enroll.tf` **as text**, for the half check 18
-  deliberately leaves alone (`enroll.tf`'s file header): the redirect rule's host set must
-  be the one `local.enrolled_host_list` renders.
+**What this root used to be, so a reader does not go looking**: 16 Cloudflare Access
+applications (one per `gated`/`sso` route hostname, federated to Authelia over OIDC), a
+`*.<zone>` wildcard record, and the Egress Gate's redirect rule. All of it retired with the
+publication of the whole zone (ADR-0051). `scripts/cfmodel.py` and lint check 18 — the model
+that distrusted that derivation — retired with them; what replaced it is `public_surface` in
+`scripts/checks/gate.py`, which asserts the four facts whose decay would be silent: no
+wildcard hostname, both projections present, no stray hostname literal, `enroll.tf` absent.
 
 ## What is created
 
 | object | derived from | why |
 |---|---|---|
-| `access_identity_provider.authelia` | — | the only IdP: lldap is the only account store |
-| `access_policy.allow_lldap` | — | "any identity Authelia accepted", not an email list |
-| `access_application.gated[*]` | `gated`/`sso` rows' HTTPRoute hostnames | one app per tunnel name; Cloudflare-edge names (workers/R2/apex) are open by construction |
-| `tunnel_cloudflared.edge` + `_config` | — | remotely managed ingress, one wildcard rule |
-| `dns_record.wildcard` | `manage_dns` | the `*.<zone>` CNAME → the tunnel |
-| `ruleset.zone_custom` | `waf.tf` (adopted; `local.bypass_host_list` for the skip) | the zone's own WAF custom ruleset — the five-rule ceiling `enroll.tf` exists to stay under |
-| `ruleset.zone_redirect` | rows saying `enroll: true` (`local.enrolled_host_list`) | the **Enroll Gate** (`enroll.tf`): `302` to `enroll.<zone>` for an egress the Exemption List has not admitted — no WAF slot |
+| `tunnel_cloudflared.edge` + `_config` | `local.public_http_host_list` + `local.extra_public_hosts` | remotely managed ingress: one rule per public HTTP name, one SSH origin, a `404` catch-all |
+| `dns_record.public[*]` | `local.public_host_list` | one proxied CNAME per public name. **No wildcard**: a name absent from the set does not resolve |
+| `dns_record.wildcard[0]` | `manage_wildcard` (default **false**) | the RETIRED `*.<zone>` record, present only during the cutover window |
+| `ruleset.zone_custom` | `waf.tf` (adopted; `local.waf_skip_host_list` for the skip) | the zone's own WAF custom ruleset |
+| `ruleset.zone_redirect` | `redirect.tf` (adopted, one rule) | `example.com/*` → `www.example.com/*`; not ours in concept, owned here so a dashboard edit shows up in a plan |
+| `access_application.ssh[*]` | `local.access_host_list` = `router-ssh` | the one person-shaped door left |
+| `access_policy.allow_operator_idps` | `var.access_allowed_idp_ids` | OR across the account's own IdPs (GitHub / Google / One-time PIN) |
 
-Two staged switches exist because both change live traffic: `enable_access` starts
-**enforcing** the gate, `manage_dns` **moves traffic** onto the new tunnel.
+Three switches change live traffic: `enable_access` (enforce the one application),
+`manage_dns` (own the explicit records), `manage_wildcard` (the cutover window only).
 
-### The one non-route ingress rule
+### The one non-route public name
 
-`router-ssh.<zone>` → `ssh://192.168.9.1:22` (the router's dropbear) is the only
-rule not derived from an HTTPRoute: the router is not an app — no registry row,
-no route — so the rule in `tunnel.tf` is its whole declaration, and its Access
-gate + WAF skip come from the explicit `extra_gated_hosts` / `extra_bypass_hosts`
-sets in `locals.tf`. It is the first name that is gated **and** WAF-exempt at
-once: the client is `cloudflared access ssh` (ProxyCommand stanza, chezmoi
-`~/.ssh/config`) — no browser, so it must skip the geo challenge, yet it still
-logs in through the Edge Gate before dropbear (key-only) sees anything. The LAN
-keeps its own paths untouched: `ssh root@192.168.9.1`, the `router` alias, and
-the frp :2022 path until the VPS teardown.
+`router-ssh.<zone>` → `ssh://192.168.9.1:22` (the router's dropbear) is the only public name
+not derived from an HTTPRoute: the router is not an app — no registry row, no route — so the
+literal in `tunnel.tf` is its declaration, and `locals.tf`'s `extra_public_hosts` is what puts
+it in DNS, in the WAF skip and in front of the Access application.
 
-On the client side this name is a **rescue path**: it resolves to a Cloudflare
-edge IP, not to `192.168.9.1`, so the roaming mihomo profile must not hand it to
-the `example.com → tailscale` suffix rule (that rule is the thing it exists to
-survive). It is exempt on both the routing and the DNS side — the「排障通道域名」
-ruleset plus its own「排障出口」select group, default `DIRECT` — see
-`mihomo-headless-worker` `docs/adr/0002` (2026-11-05 update). Nothing here has to
-change when that exemption does; this paragraph exists so a reader of the tunnel
-does not go looking for a route that is deliberately absent.
+It is the **break-glass path**: a tailnet-only design has no other way in when the tailnet
+itself is what broke. The client is `cloudflared access ssh` (ProxyCommand stanza, chezmoi
+`~/.ssh/config`) — no browser, so it must skip the geo challenge, yet it still signs in
+through Access (see below) before dropbear (key-only) sees anything. On the client side it is
+a rescue path in the routing sense too: it resolves to a Cloudflare edge IP, not to
+`192.168.9.1`, so the roaming mihomo profile must not hand it to the
+`example.com → tailscale` suffix rule (that rule is the thing it exists to survive) — see
+`mihomo-headless-worker` `docs/adr/0002` (2026-11-05 update). Nothing here changes when that
+exemption does; this paragraph exists so a reader of the tunnel does not go looking for a
+route that is deliberately absent.
 
-> The unwind trap: `enable_access=false` is a documented legal apply — it deletes
-> the Access applications but leaves the WAF skip derived. For every HTTP name
-> that merely removes the SSO gate; for `router-ssh` it would leave a WAF-exempt,
-> ungated, public name whose only gate is dropbear — which is why password auth
-> on the router is OFF (key-only, console as the fallback).
+> The unwind trap: `enable_access=false` is a legal apply — it deletes the one application
+> and leaves the WAF skip derived, i.e. a WAF-exempt, ungated, public SSH name whose only gate
+> is dropbear. That is why password auth on the router is OFF (key-only, console as the fallback).
+
+### The Access application (why it is not Authelia any more)
+
+Access authenticates the browser against the IdP configured here, and the OIDC token exchange
+is made **from Cloudflare's servers** to the IdP's `token_url`. An Authelia-backed IdP
+therefore requires `authelia.<zone>` to be reachable from the internet — and after ADR-0051 it
+is tailnet-only. So this root federates to the account's own IdPs and creates none of them:
+`var.access_allowed_idp_ids` is the list of UUIDs (`Settings → Authentication` in the Zero
+Trust dashboard, or `GET /accounts/<id>/access/identity_providers` with this root's token).
+An EMPTY list fails the plan (a precondition) rather than creating a door nobody can open.
+
+`auto_redirect_to_identity` is deliberately OFF: it only accepts exactly one IdP, and this
+application offers several so that one dead provider does not close the break-glass path.
 
 ## The zone's own WAF (`waf.tf`)
 
 There is a third gate, older than this root: the zone's custom-ruleset challenges
-**everything outside China/HK/Japan** (`managed_challenge`), plus skips the operator's
-own hosts from an IP list (`$my_vps`). Both rules were dashboard-written and are now
-adopted here — `ruleset.zone_custom` is the whole `default` ruleset, so **a plan diff
-is the only record of a WAF edit**, exactly like the rest of this root.
+**everything outside China/HK/Japan** (`managed_challenge`), plus skips the operator's own
+hosts from an IP list (`$my_vps`). Both rules were dashboard-written and are now adopted here
+— `ruleset.zone_custom` is the whole `default` ruleset, so **a plan diff is the only record of
+a WAF edit**, exactly like the rest of this root.
 
-Two `block` rules sit ABOVE those three (2026-11-27), and the position is the decision:
-a `skip` with `ruleset = "current"` ends the phase, so anything placed below the
-native/machine skip never runs for those ten hosts — the ones the scans hit. They
-answer three days of the access-log stream (ADR-0041): 7,486 requests from UCloud HK
-AS135377, 441 `/.env`-family probes from two cloud IPs, and 931 distributed CN
-requests, not one of which the geo challenge could stop, because every source was
-inside its CN/HK/JP exemption. `block-probe-paths` renders from a short `probe_paths`
-list (paths no app here serves, so a match is never a real client); `block-hostile-asn`
-names the abusing ASN. Both fail open — a stale blocklist keeps its noise — which is
-why a block list may be written down where the hostname skip may not.
+Two `block` rules sit ABOVE those three (2026-11-27), and the position is the decision: a
+`skip` with `ruleset = "current"` ends the phase, so anything placed below the public-name
+skip never runs for those names — the ones the scans hit. They answer three days of the
+access-log stream (ADR-0041): 7,486 requests from UCloud HK AS135377, 441 `/.env`-family
+probes from two cloud IPs, and 931 distributed CN requests, not one of which the geo challenge
+could stop, because every source was inside its CN/HK/JP exemption. `block-probe-paths` renders
+from a short `probe_paths` list (paths no app here serves, so a match is never a real client);
+`block-hostile-asn` names the abusing ASN. Both fail open — a stale blocklist keeps its noise —
+which is why a block list may be written down where a hostname skip may not.
 
-The zone is on the **Free** plan, so this now sits at both ceilings: 5 custom rules
-(all five used) and 1 rate-limiting rule (unused). The rate-limit route is not the
-obvious upgrade it looks like: Free's window and block are both 10 s, the skip rule
-currently exempts the native/machine hosts from the `http_ratelimit` phase (so it
-would not reach jellyfin/ntfy without narrowing that `phases` list), and a 10 s wall
-is a speed bump against a scanner that comes straight back. Reaching for it means
-reopening all three of those, not adding a rule.
+The zone is on the **Free** plan, so this sits at both ceilings: 5 custom rules (all five
+used) and 1 rate-limiting rule (unused). Do not plan a sixth.
 
-The `/hook/<token>` and `/<device-key>` credentials still reach the log store as
-`path`; masking them is the aggregator's job
-(`infrastructure/vector/configmap-aggregator.yaml`), not a WAF rule's.
+**The skip set is `public: true`, not the Gate Classes** (ADR-0051 amended this in
+`waf.tf`). While the whole zone was published, "this client cannot answer a browser gate" (the
+`native`/`machine` classes) was the right rule; with three names it is the narrower and more
+direct statement. `geodata.<zone>` stays on top of the list and is not a tunnel name: it is an
+**R2 custom domain** serving the `geosite.dat`/`geoip.dat` files that the router's `honk` and
+the phone's `mihomo` download. Both are headless — a terminal Managed Challenge is an outage,
+not a gate — and the phone may be behind a US/JP exit while roaming, so no IP- or
+country-shaped exemption reaches it either. Its token is the URL. Leaving the challenge on is
+what `rules-dat`'s CI verify step caught the first time: objects perfectly uploaded, every
+non-CN client answered `403 cf-mitigated: challenge`.
 
-Why it belongs here at all: that challenge is a browser-shaped answer, and three of
-the four Gate Classes are not a browser. A terminal Managed Challenge cannot be
-solved by GitHub's webhook POST, a Jellyfin TV app or the Bitwarden phone app, so for
-those clients the geo challenge is not a gate — it is an outage. It read as one: on
-2026-10-30 every GitHub delivery answered `403` with `Cf-Mitigated: challenge`, and
-only `CN`/`HK`/`JP` and the `$my_vps` list were reaching the origin at all.
-
-The fix is rule 1 of `ruleset.zone_custom`: `skip` for `http.host in {<native/machine
-hosts>}`, derived from the App Registry's native/machine rows
-(`local.bypass_host_list`, sorted so the expression is stable) — the set's only
-Cloudflare surface since the Access bypass applications were retired with the
-wildcard gate (2026-10-30). Adding a `machine` app is still ONE edit — the row —
-and the class never sees the challenge (Access does not gate it at all).
-Keying it on `http.host` and not on GitHub's published IP ranges is deliberate: those
-ranges move, and a stale CIDR list fails silently in the direction nobody tests.
-
-The list is not only route-derived: `extra_bypass_hosts` (locals.tf) carries names no
-derivation can reach. `router-ssh` was the first (a non-HTTP origin). `geodata.<zone>`
-is the second, and a different kind again (2026-11-18): it is an **R2 custom domain**,
-not a tunnel origin, serving the two `geosite.dat`/`geoip.dat` files that the router's
-`honk` and the phone's `mihomo` download. Both are headless — a terminal Managed
-Challenge is an outage, not a gate — and the phone may be behind a US/JP exit while
-roaming, so no IP- or country-shaped exemption reaches it either. Its token is the URL.
-Leaving the challenge on is what `rules-dat`'s CI verify step caught the first time:
-objects perfectly uploaded, every non-CN client answered `403 cf-mitigated: challenge`.
-
-`$my_vps` stays dashboard-managed (it is the operator's own VPS set, not an app
-property); the expression references the list by name, so a rename there makes the
-next apply fail loudly rather than quietly drop the exemption.
-
-## The enroll gate (`enroll.tf`)
-
-`jellyfin` is `edge: native` — the class ADR-0020 accepted as *knowingly* exposed, because
-its clients are TVs and phones that cannot answer a browser gate. The gate closes that name
-at the edge for every egress the **Exemption List** has not admitted, and it closes it with
-a LINK rather than a wall: an un-enrolled request is `302`'d to `enroll.<zone>`, a browser
-behind the same NAT logs in there once, and the address is written into the list's enrolled
-partition with a 7-day expiry (ADR-0047; CONTEXT.md "Egress Enrollment").
-
-One rule, two halves — and they are different kinds on purpose:
-
-```
-http.host in {<hostnames of the rows saying `enroll: true`>}   DERIVED (local.enrolled_host_list)
-and not ip.src in $my_vps                                      the operator's escape hatch
-  -> 302 https://enroll.<zone>/?next=<http.host>
-```
-
-`?next=` is the bare host and nothing else: the page's own contract is `<name>.<zone>` and it
-appends the `/` itself (ADR-0047 D7), so a path in the value is a shape it would have to
-refuse. Why this is a **Single Redirect** and not a sixth WAF rule — the plan ceilings, the
-phases that cannot redirect, and the ordering against the WAF — is ADR-0047, facts 1-2 and
-D1; the `not ip.src in $my_vps` half is D8's whole argument for shipping without a feature
-flag.
-
-An empty host set renders `rules = []` (the rule is absent, not always-false) — which is
-also the rollback state, below.
-
-### Go-live order (the rule is LAST)
-
-ADR-0047's migration order, as the steps a human runs. The order is the safety property: the
-redirect is stateless, so the moment it lands every un-enrolled egress (the operator's
-except on `$my_vps`) that reaches `jellyfin` is sent to a page — and a page that is not
-converged yet turns that `302` into a dead end.
-
-1. **Fill the page's configuration.** `sops edit apps/enroll/enroll-secret.sops.yaml`:
-   `CF_API_TOKEN`, `CF_ACCOUNT_ID`, `CF_LIST_ID` — all three, one edit. Commit, push.
-2. **Let Flux converge the page** (`flux get kustomizations -A | grep enroll`, then
-   `kubectl -n enroll rollout status deploy/enroll`). The pod refuses to start while one of
-   the three is missing and names it in the log — that is the check, not a curl.
-3. **Open `https://enroll.<zone>/` from a phone on the LAN that is NOT your usual browser**
-   (a device whose egress is not on `$my_vps`): you should get the Access/Authelia login and
-   then the page answering `200`. A `500` here means the ids are placeholders — stop and go
-   back to step 1.
-4. **Only now apply the rule:** `mise run tf-cloudflare-apply` (with the two pre-apply
-   confirmations below already answered).
-5. **Confirm a TV client works:** after enrolling from the phone's browser, open Jellyfin on
-   the TV (or `curl -sI https://jellyfin.<zone>` from the same egress) and expect the app, not
-   a `302`.
-
-**No `logging` on a rule in this phase.** The API rejects the toggle outside the firewall
-phases ("it can only be used with the skip action", measured 2026-11-29 — the provider's dry
-run during `plan` is where it surfaces, so it looks like a plan failure, not a rule error).
-`waf.tf`'s rules carry `logging`; this file's rules cannot.
-
-**ALARM: `mise run enroll-canary`.** The redirect phase carries one rule that measures the
-missing capability with no blast radius: `list-probe.<zone>` plus `not ip.src in $my_vps`.
-From an egress that IS on the list, `302` means this PoP does not resolve the list and
-`404` means it does. Run it before any attempt to turn the gate back on.
-
-**PAUSED (2026-11-29, the same day it first applied).** `ip.src in $my_vps` is accepted in a
-redirect filter but not evaluated on every PoP yet — SEA gates an address the list
-exempts, LHR does not, so an already-enrolled client loops. Every row's `enroll: true` is
-commented out and `rules = []`; ADR-0047's second amendment carries the PoP check that
-must pass before any of them is uncommented.
-
-The failure mode this avoids, in one sentence: applying the rule before the page answers
-redirects every un-enrolled egress — the operator's own included, if `$my_vps` were empty —
-into a `500`, with no way to reach the page that would fix it until the pod converges.
-
-### Two things to confirm BEFORE the first apply
-
-Neither is visible from this repository, and both change what the apply does:
-
-1. **Does the zone already hold Single Redirects written in the dashboard?** **Answered
-   2026-11-29: yes, the entry point exists** — `http_request_dynamic_redirect`,
-   ruleset `4ae168895cb8412180320924a31d1e47`, name `default` (visible from
-   `GET /zones/<zone_id>/rulesets`, which the token *can* read). So the first run
-   **adopts** it; it does not create one:
-
-   ```bash
-   # Two things a hand-run needs that the gate supplies for you (measured 2026-11-29):
-   #   * BOTH values from `secrets.sops.yaml` — without the OIDC one the import dies on
-   #     "No value for required variable: authelia_oidc_client_secret";
-   #   * provider v5 wants the discriminator segment `zones/<zone_id>/<ruleset_id>`; the bare
-   #     form v4 accepted fails with "invalid discriminator segment".
-   # The env-var prefix keeps both credentials inside this one process (ADR-0011).
-   # run from the REPO ROOT (the paths below are relative to it, like the rest of this file)
-   CLOUDFLARE_API_TOKEN=$(sops -d --extract '["CLOUDFLARE_API_TOKEN"]' terraform/cloudflare/secrets.sops.yaml) \
-   TF_VAR_authelia_oidc_client_secret=$(sops -d --extract '["TF_VAR_authelia_oidc_client_secret"]' terraform/cloudflare/secrets.sops.yaml) \
-   PATH="$PWD/scripts/bin:$PATH" terraform -chdir=terraform/cloudflare import \
-     cloudflare_ruleset.zone_redirect zones/5f26a0199769b30d91ada57d28a3e89e/4ae168895cb8412180320924a31d1e47
-   ```
-
-   Same shape as `waf.tf`'s two dashboard rules, and the same caveat: adopting a ruleset
-   makes this root the owner of **all** its rules, so look at dashboard → Rules →
-   Redirect Rules first and express anything hand-made there in `enroll.tf` before the
-   import — otherwise the first apply is a deletion nobody asked for. The phase's own
-   `entrypoint` endpoint cannot answer that question yet (see the fourth policy below);
-   the dashboard can.
-
-2. **Does a redirect filter accept a list reference** (`ip.src in $my_vps`) in this
-   account? Using IP/ASN lists in response-side and other CDN rule filters is a very
-   recent capability (Cloudflare changelog, 2026-11-27), and this is the first rule here to
-   rely on it. `terraform plan` cannot answer it — the expression is validated by the API,
-   on apply. If it is rejected, the rule still works and simply loses the operator
-   exemption, so the first apply redirects the operator too and the only way back is an SSH
-   session to a VPS on that same list (ADR-0047's pre-apply note). Verify it on a scratch
-   zone, or be at the keyboard with that SSH path open.
-
-### Rollback: one line
-
-Delete `enroll: true` from a row in `clusters/home/app-registry.yaml` (2026-11-29: `jellyfin`,
-`immich`, `magpie`, `ntfy`, `vaultwarden`; `authelia` is never one of them — gating the IdP
-closes the enrollment page's own login) and re-run
-`mise run tf-cloudflare-apply`: the host set goes empty, `length(local.enrolled_hosts) == 0`
-renders `rules = []`, and the name is edge-open again — no revert commit, no flag, and no
-dashboard edit.
+`$my_vps` stays dashboard-managed (it is the operator's own VPS set, not an app property); the
+expression references the list by name, so a rename there makes the next apply fail loudly
+rather than quietly drop the exemption.
 
 ## Credentials
 
-The token needs three policies: account-scoped `Access: *` / `Cloudflare Tunnel: Edit`,
-a zone-scoped `DNS Write` whose resource includes the zone
-(`com.cloudflare.api.account.zone.<zone_id> = "*"` — an account-only scope cannot
-read DNS records, and it fails as a bare `Authentication error` that looks like a
-bad token), **and** a zone-scoped `Zone WAF: Edit` on the same zone, which is what
-lets plan/apply read and rewrite `ruleset.zone_custom` (WAF read alone is not
-enough; `Edit` implies it). Missing the WAF policy fails the same opaque way as a
-missing DNS one.
+The token needs four policies, and each one's absence fails differently:
 
-A **fourth** policy is needed for the enroll gate, and it is the one that fails most
-opaquely (measured 2026-11-29): zone-scoped **`Zone → Single redirect: Edit`**. Without
-it, `zones/<zone>/rulesets` and the `http_request_firewall_custom` entry point answer
-`200` while `.../phases/http_request_dynamic_redirect/entrypoint` answers
-`"request is not authorized"` — a message that reads like a bad token and is really a
-missing *phase* permission (the docs tracked the same confusion: cloudflare-docs
-#22808). `terraform import` and the apply both fail on it, so add it before the import.
+- account-scoped **`Access: *`** and **`Cloudflare Tunnel: Edit`**;
+- zone-scoped **`DNS Write`** whose resource includes the zone
+  (`com.cloudflare.api.account.zone.<zone_id> = "*"` — an account-only scope cannot read DNS
+  records, and it fails as a bare `Authentication error` that looks like a bad token);
+- zone-scoped **`Zone WAF: Edit`**, which lets plan/apply read and rewrite
+  `ruleset.zone_custom` (WAF read alone is not enough; `Edit` implies it);
+- zone-scoped **`Zone → Single redirect: Edit`**, needed by `redirect.tf`'s phase and the one
+  that fails most opaquely (measured 2026-11-29): without it, `zones/<zone>/rulesets` and the
+  `http_request_firewall_custom` entry point answer `200` while
+  `.../phases/http_request_dynamic_redirect/entrypoint` answers `"request is not authorized"`
+  — a message that reads like a bad token and is really a missing *phase* permission (the docs
+  tracked the same confusion: cloudflare-docs #22808).
 
-Both secrets live in `secrets.sops.yaml` **beside this root**, not in the shell:
+The token lives in `secrets.sops.yaml` **beside this root**, not in the shell:
 
 ```bash
 sops edit terraform/cloudflare/secrets.sops.yaml
-#  CLOUDFLARE_API_TOKEN               account token described above
-#  TF_VAR_authelia_oidc_client_secret plaintext half of the `cloudflare-access` client
-#                                     (its pbkdf2 hash lives in apps/authelia/configmap.yaml)
+#  CLOUDFLARE_API_TOKEN   the account token described above
 ```
 
-`mise run tf-cloudflare-apply` decrypts them into the terraform process only. That is
-deliberate: `~/.config/zsh/env.d/cloudflare.zsh` already exports a `cfut_` user token
-for wrangler under the same name, so a shell-sourced value would make terraform
-authenticate as the wrong identity — and the resulting failure names no cause.
+`mise run tf-cloudflare-apply` decrypts it into the terraform process only. That is
+deliberate: `~/.config/zsh/env.d/cloudflare.zsh` already exports a `cfut_` user token for
+wrangler under the same name, so a shell-sourced value would make terraform authenticate as the
+wrong identity — and the resulting failure names no cause.
 
-Rotating the edge token: refresh it in the dashboard (same two policies, zone
-included), `sops edit` the new value in, and the next `tf-cloudflare-apply` picks it
-up. Rotating the OIDC secret needs both halves: update the hash in
-`apps/authelia/configmap.yaml`, push, then the `TF_VAR_` value here.
+Rotating it: refresh it in the dashboard (same policies, zone included), `sops edit` the new
+value in, and the next `tf-cloudflare-apply` picks it up. (ADR-0051 removed the second secret
+this root used to need: `TF_VAR_authelia_oidc_client_secret` was the plaintext half of
+Authelia's `cloudflare-access` client, and Access no longer federates to Authelia.)
 
-## Cutover (once), in this order
+## Cutover (ADR-0051), in this order
 
-The order is load-bearing: a connector serves exactly one tunnel, so the public edge
-is down between step 3 and step 5. Budget a minute, do it at the keyboard.
+Two applies, and the order is load-bearing: the explicit records must exist BEFORE the
+wildcard disappears, or the three names are unresolvable for as long as the apply takes.
 
 ```bash
-cd terraform/cloudflare && terraform init
-
-# 0. Free the name. The existing tunnel is locally managed; `config_src` is
-#    RequiresReplace, so this root creates a NEW tunnel rather than editing it.
-curl -X PATCH -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" -H 'Content-Type: application/json' \
-  "https://api.cloudflare.com/client/v4/accounts/$ACCOUNT/cfd_tunnel/$OLD_TUNNEL" \
-  -d '{"name":"homelab-edge-retired"}'
-
-# 1. Tunnel + ingress + IdP + policies. No Access app yet, no DNS change: traffic
-#    still flows through the OLD tunnel, which still has healthy connectors.
-terraform apply            # defaults: enable_access=false, manage_dns=false
-
-# 2. Give the connector the new token (Flux commit — see the runbook below).
-#    -> from here the old tunnel has no connectors; the edge is briefly down.
-
-# 3. Gate + flip. The IdP must be tested FIRST (log in to a bypassed name such as
-#    jellyfin in an incognito window; if the Authelia round-trip is wrong, every
-#    gated name becomes unreachable and only `terraform apply -destroy` helps).
-terraform apply -var='manage_dns=true' \
-  -var='enable_access=true'
-#    first run of manage_dns only: adopt the existing record instead of colliding
-#    terraform import -var='manage_dns=true' \
-#      'cloudflare_dns_record.wildcard[0]' '<zone_id>/7f9904984ea18316960c7161dc1bdd22'
-
-# 4. Delete the retired tunnel. Deliberately NOT `frps.<zone>` / `flux-webhook.<zone>`:
-#    the VPS teardown (frps + Caddy) is still pending, so those two records go with
-#    it, in one deliberate pass — deleting them before the box is gone would only
-#    turn a working-by-accident path into a broken one with no upside.
-#    `flux-webhook.<zone>`'s old A record to vps-hk is GONE (verified 2026-10-30: the
-#    zone holds only the wildcard CNAME, so the name resolves through the tunnel). The
-#    webhook's outage that day was the zone WAF, not DNS — see `waf.tf`.
+cd terraform/cloudflare && PATH="$PWD/../../scripts/bin:$PATH" terraform init
 ```
 
-## The connector commit (step 2)
-
-`apps/cloudflared` stops mounting a config file and a credentials JSON; it carries a
-token instead:
+**0. The IdP list comes from the root's own secrets file**, not the shell (`tfgate` requires
+and exports it; today `onetimepin`, `GitHub`, `Google` — never the `Authelia` oidc IdP, see
+`access.tf`). For a hand-run plan, read it out of the same file:
 
 ```bash
-terraform -chdir=terraform/cloudflare output -raw tunnel_token | \
-  sops --encrypt --input-type yaml /dev/stdin > apps/cloudflared/tunnel-token.sops.yaml
+export TF_VAR_access_allowed_idp_ids="$(sops -d --extract '["TF_VAR_access_allowed_idp_ids"]' secrets.sops.yaml)"
 ```
 
-…with `stringData.TUNNEL_TOKEN: <token>` as the payload, the HelmRelease reading it
-via `secretKeyRef`, `args: [tunnel, --no-autoupdate, run]`, and
-`cloudflared-credentials.sops.yaml` + `configmap.yaml` deleted. The remote config
-already carries the origin (`https://envoy-edge.envoy-gateway-system.svc.cluster.local`,
-`originServerName: edge.<zone>`, http2) — the service NAME is pinned in
-`infrastructure/edge/envoyproxy.yaml`, ADR-0030 D6.
+**1. First apply — records in, wildcard still alive.**
+
+> **`mise run tf-cloudflare-apply` REFUSES this plan, on purpose and correctly.** The gate
+> stops at `plan_has_non_exempt_delete(...)` when a plan destroys a type it is not configured
+> to expect, and this one destroys 19 objects (17 Access applications, the Authelia IdP, the
+> `allow-lldap` policy) — retiring them IS the change. The gate's own message says what to do
+> instead: *"plan destroys or replaces something; inspect it, then apply by hand if intended"*.
+> Do that, and do not add these types to `exempt_types`: a permanent exemption would let a
+> later plan delete an Access application or a DNS record with no gate at all, and this is a
+> one-time retirement rather than a standing class of change.
+
+```bash
+export TF_VAR_access_allowed_idp_ids="$(sops -d --extract '["TF_VAR_access_allowed_idp_ids"]' secrets.sops.yaml)"
+PATH="$PWD/../../scripts/bin:$PATH" terraform plan -input=false -out=tfplan -var='manage_wildcard=true'
+PATH="$PWD/../../scripts/bin:$PATH" terraform apply -input=false tfplan && rm -f tfplan
+```
+
+This creates the three explicit CNAMEs, narrows the tunnel ingress to the three names, creates
+the `router-ssh` Access application + policy, updates both rulesets, and **keeps** the wildcard
+record. A specific record wins over a wildcard, so nothing breaks while both exist. The 16 old
+Access applications and the Authelia IdP are destroyed by this same apply — nothing reaches
+them any more.
+
+**2. Verify, from a vantage that is NOT the tailnet** (the tailnet sees everything either way):
+
+```bash
+for n in flux-webhook ntfy router-ssh; do dig +short $n.example.com; done   # three answers
+dig +short immich.example.com                                              # the wildcard, still
+```
+
+Then the three consumers, because each fails differently: a GitHub **redelivery** from the
+hook's delivery log (expect `200`), one ntfy message that arrives WITH its body on the phone,
+and `ssh router` through the `cloudflared access` ProxyCommand.
+
+**3. Second apply — the wildcard goes.** Same shape (this plan only deletes the record, but
+`cloudflare_dns_record` is not exempt either, so the gate would stop here too):
+
+```bash
+PATH="$PWD/../../scripts/bin:$PATH" terraform plan -input=false -out=tfplan
+PATH="$PWD/../../scripts/bin:$PATH" terraform apply -input=false tfplan && rm -f tfplan
+```
+
+Now `immich.example.com` answers NXDOMAIN, which is the decision. If anything still depended on
+a public name, this is the step that says so — and the rollback is one row edit (below) plus the
+cutover again, not `manage_wildcard=true` (which would re-publish all 25 names).
+
+### Rollback
+
+- **One name back on the internet**: add `public: true` to its row and re-apply. The ingress,
+  its DNS record and its WAF skip all follow from the field.
+- **The old world back**: `-var='manage_wildcard=true'` re-creates the wildcard (and the tunnel's
+  ingress has to regain its `*.<zone>` rule — `tunnel.tf` would need the rule back, which is a
+  code change, deliberately, rather than a flag).
+- **`router-ssh` off the internet**: `-var='enable_access=false'` deletes the Access
+  application — do NOT stop there (the unwind trap above); also drop `router-ssh` from
+  `extra_public_hosts`.
 
 ## Verifying
 
 ```bash
-terraform output gated_hosts    # tunnel names Access gates — everything an lldap account may reach
-terraform output bypass_hosts   # native/machine names + router-ssh — the WAF skip set; no Access gate on the native/machine half
-
-# from OUTSIDE the LAN (inside, Cluster DNS answers and every check passes anyway):
-curl -sI https://jellyfin.<zone> | head -1        # 302 to enroll.<zone>/?next=… (the Enroll Gate)
-                                                 # for an egress the Exemption List has not
-                                                 # admitted; 200 once enrolled. `native`, so no
-                                                 # Access app either way.
-curl -sI https://lanraragi.<zone> | head -1       # 302 to Cloudflare, then Authelia
-curl -sI https://router-ssh.<zone> | head -1      # 302 to Cloudflare — the gated SSH origin answers HTTP with the Access login, never dropbear
-ssh router-ssh                                    # end-to-end: ProxyCommand → browser Authelia (24h session) → dropbear (key-only)
-curl -sI https://flux-webhook.<zone> | head -1    # reaches the receiver, not vps-hk
-curl -sI https://<worker>.<zone> | head -1        # 200 — edge-surface name, open by construction
+PATH="$PWD/scripts/bin:$PATH" terraform -chdir=terraform/cloudflare plan   # the only WAF record
+terraform -chdir=terraform/cloudflare output public_hosts                  # the allowlist as enforced
+terraform -chdir=terraform/cloudflare output waf_skip_hosts                # the skip as enforced
 ```
 
-And the one check the LAN cannot do, because Cloudflare is only in the path outside
-it: **a country that is not `CN`/`HK`/`JP`**. The geo challenge and its exemption are
-invisible from inside the zone's own geography, which is how the webhook stayed broken
-with every local probe passing:
-
-```bash
-# any non-CN/HK/JP vantage: expect the origin's answer (302/404) or the Enroll Gate's 302 to
-# enroll.<zone>, never 403
-curl -sI https://jellyfin.<zone> | head -1
-curl -sS -o /dev/null -D - -X POST -H 'User-Agent: GitHub-Hookshot/x' \
-  https://flux-webhook.<zone>/hook/<token> | grep -iE '^(HTTP|cf-mitigated)'
-
-# and the real thing: GitHub's own delivery log, plus a redelivery of an old one
-gh api repos/<owner>/<repo>/hooks --jq '.[].last_response'
-gh api -X POST repos/<owner>/<repo>/hooks/<hook_id>/deliveries/<delivery_id>/attempts
-```
-
-`Cf-Mitigated: challenge` in that output means the zone's WAF answered, not the
-cluster — the receiver itself answers `404` for a wrong token and `200` for a good
-one.
+From outside the LAN, `https://immich.<zone>/` must be NXDOMAIN and `https://ntfy.<zone>/`
+must reach the origin (or a WAF block/challenge for a scanner-shaped request) — never
+Cloudflare's `1033`. `docs/edge-debugging.md` is the per-PoP probe.

@@ -48,11 +48,7 @@ mise run verify-images --talos v1.14.5 --k8s v1.35.10
 
 ## The Cloudflare edge
 
-The edge answers differently per PoP, and "differs per PoP" is the easiest wrong conclusion here — it cost two reverts of a working gate on 2026-11-29. Pin the measurement before believing it (the general rule is in the global instructions: confounded probes invent bugs). `docs/edge-debugging.md` is the two probes; `enroll-canary` is the second.
-
-```bash
-mise run enroll-canary
-```
+The edge answers differently per PoP, and "differs per PoP" is the easiest wrong conclusion here — it cost two reverts of a working gate on 2026-11-29. Pin the measurement before believing it (the general rule is in the global instructions: confounded probes invent bugs). `docs/edge-debugging.md` is the probes. There is no task to run: `mise run enroll-canary` retired with the Egress Gate (ADR-0051) — with three public names, no redirect rule reads `$my_vps` any more, so the list only decides the WAF skip and a PoP disagreeing about it is a challenge nobody solves, not a 302.
 
 ## Terraform (PVE/Talos provisioning only)
 

@@ -1,17 +1,19 @@
 ---
 # yaml-language-server: $schema=https://raw.githubusercontent.com/bjw-s-labs/helm-charts/main/charts/other/app-template/schemas/helmrelease-helm-v2.schema.json
-# Cloudflare Tunnel connector — the public HTTP edge (ADR-0019, amended by ADR-0020).
+# Cloudflare Tunnel connector — the public HTTP edge (ADR-0019, amended by ADR-0020
+# and narrowed to an allowlist of three names by ADR-0051).
 # Replaces the cloud Caddy -> frps -> frpc chain that published example.com from outside.
 #
 # REMOTELY MANAGED: the tunnel's routing lives in Cloudflare and is owned by
-# terraform/cloudflare/tunnel.tf (one `*.example.com` rule + an `http_status:404`
-# fallback), so this app carries only the credential — a `TUNNEL_TOKEN` Secret (SOPS)
-# — and no config file. Two consequences are load-bearing:
+# terraform/cloudflare/tunnel.tf — since ADR-0051 one rule per PUBLIC name (three
+# today), one SSH origin and an `http_status:404` fallback — so this app carries only
+# the credential, a `TUNNEL_TOKEN` Secret (SOPS), and no config file. The consequences
+# are load-bearing:
 #   - A routing change is a `mise run tf-cloudflare-apply` and does NOT restart this
 #     Deployment: the config is pulled from the edge, not mounted at start.
 #   - A token names exactly ONE tunnel. `config_src` changes are RequiresReplace, so
 #     swapping tunnels means a new token here — and the old tunnel keeps serving
-#     until the wildcard CNAME moves. Order: terraform/cloudflare/README.md.
+#     until the public CNAMEs move. Order: terraform/cloudflare/README.md.
 #
 # Origin: the edge's data plane Service (`envoy-edge` in `envoy-gateway-system`,
 # a name pinned in infrastructure/edge/envoyproxy.yaml — NOT the controller's

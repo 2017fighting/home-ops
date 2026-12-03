@@ -67,6 +67,12 @@ ROOTS: dict[str, RootSpec] = {
         post=("snapshot", "spegel"),
         creds="main",
     ),
+    # No exempt types, deliberately: this root's normal plan is a no-op, so a delete here is
+    # always a decision. ADR-0051's cutover is the one plan that destroys on purpose (19
+    # objects, retiring the per-name Access applications) and the gate REFUSES it by design —
+    # `terraform/cloudflare/README.md` ("Cutover") carries the by-hand sequence. Adding those
+    # types here instead would buy one convenient apply at the price of a gate that never
+    # notices a DNS record or an Access application being deleted, ever again.
     "terraform/cloudflare": RootSpec(
         root="terraform/cloudflare",
         label="tf-cloudflare-apply",
@@ -259,15 +265,26 @@ def _provider_env(
         return env
 
     if spec.creds == "cloudflare":
+        # ONE secret, because the root declares ONE credential variable (ADR-0051 retired
+        # `TF_VAR_authelia_oidc_client_secret` with the Authelia-backed Access IdP). A pair
+        # listed here that the file no longer carries is not a nicety: `read_sops_json`
+        # refuses a missing key, so the gate would fail on every apply of a root that is
+        # perfectly healthy — the reverse of what a gate is for.
+        #
+        # `TF_VAR_access_allowed_idp_ids` rides in the same file because it is an
+        # ACCOUNT fact, not a secret and not a default `variables.tf` may carry: the one
+        # Access application left (ADR-0051) names the account's own IdPs by UUID, and a
+        # wrong or missing list is refused by that resource's precondition rather than
+        # shipped. It is written as a JSON array STRING, which is what `TF_VAR_` parses.
         cf_creds = root_dir / "secrets.sops.yaml"
         data = read_sops_json(
             cf_creds,
-            ("CLOUDFLARE_API_TOKEN", "TF_VAR_authelia_oidc_client_secret"),
+            ("CLOUDFLARE_API_TOKEN", "TF_VAR_access_allowed_idp_ids"),
             missing_msg="secrets.sops.yaml missing — it holds the edge token (ADR-0020)",
             env=env,
         )
         env["CLOUDFLARE_API_TOKEN"] = data["CLOUDFLARE_API_TOKEN"]
-        env["TF_VAR_authelia_oidc_client_secret"] = data["TF_VAR_authelia_oidc_client_secret"]
+        env["TF_VAR_access_allowed_idp_ids"] = data["TF_VAR_access_allowed_idp_ids"]
         return env
 
     raise GateError(f"unknown credentials profile {spec.creds!r}")

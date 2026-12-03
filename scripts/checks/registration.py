@@ -225,17 +225,17 @@ def _labels_field(schema: "RowSchema", field: str, value: object) -> RowProblems
     return problems
 
 
-def _enroll_field(schema: "RowSchema", field: str, value: object) -> RowProblems:
-    """`enroll`: bare `true`, and only `true` — absent is how a row declines (ADR-0047 D9)."""
+def _public_field(schema: "RowSchema", field: str, value: object) -> RowProblems:
+    """`public`: bare `true`, and only `true` — absent is how a row stays private (ADR-0051)."""
     if value is True:
         return []
     return [
         (
             schema.label,
             f"declares {field}: {value!r} — expected bare true, or no `{field}` key at all "
-            f"(an absent key IS the no). ADR-0047 D9 legalises exactly `true`, so `false` is "
+            f"(an absent key IS the no). ADR-0051 legalises exactly `true`, so `false` is "
             f"refused on purpose rather than by oversight: it reads as a decision nobody took, "
-            f"and its only reader (`try(row.enroll, false)` in terraform/cloudflare/locals.tf) "
+            f"and its only reader (`try(row.public, false)` in terraform/cloudflare/locals.tf) "
             f"cannot tell it from the key being absent, so the row would say something the "
             f"derivation never sees — drop the key instead",
         )
@@ -247,60 +247,60 @@ def conjunction_problems(schema: "RowSchema", row: dict, served: Collection[str]
 
     A `RowField.kind` validator is called with `(schema, field, value)` and sees no other key,
     so a rule that spans two fields cannot live in one (it would have to guess at a row it
-    cannot see). This is where such a rule goes. There are two, and both are ADR-0047 D9's:
+    cannot see). This is where such a rule goes. There are two, and both are ADR-0051's:
 
-    * `enroll: true` asks the enrollment gate for a name, and only the class whose Gate Class
-      Table cell says `enroll?` may ask — `gated`/`sso` already have a browser gate, so an IP
-      gate would be a second lock on the same door, and a `machine` client has nobody to send
-      to the enrollment page.
-    * an opted-in row must SERVE a hostname. Terraform derives `enrolled_hosts` from the route
-      files whose directory is named after the row, so a row with no readable
-      `apps/<name>/httproute.yaml` puts nothing on the gate — the name stays edge-open while
-      the row says it is closed, which is a fail-open nothing else looks at (check 18 models
-      `locals.tf` and deliberately not the rule in `enroll.tf`).
+    * `public: true` keeps a name on the internet, and only the class whose Gate Class Table
+      cell says `public?` may ask — a `gated`/`sso` name behind no Cloudflare Access
+      application any more would be an app publishing its own login page to the world, which
+      is exactly the state ADR-0051 is leaving.
+    * a published row must SERVE a hostname. Terraform derives the tunnel ingress and the DNS
+      records from the route files whose directory is named after the row
+      (`local.public_hosts`), so a row with no readable `apps/<name>/httproute.yaml` publishes
+      NOTHING — the row would say "public" and the derivation would name no host.
 
     `served` is that row's route hostnames (`hostclass.HostClasses.hosts_of`), passed in rather
-    than read here so this stays a judgement about a row. A roster that does not declare `enroll` at all
-    is left alone: the unknown-key finding already names the field, and one key is one finding.
+    than read here so this stays a judgement about a row. A roster that does not declare
+    `public` at all is left alone: the unknown-key finding already names the field, and one
+    key is one finding.
     """
-    if "enroll" not in schema.fields or row.get("enroll") is not True:
+    if "public" not in schema.fields or row.get("public") is not True:
         return []
     problems: RowProblems = []
     if row.get("name") == "authelia":
         problems.append(
             (
                 "edge",
-                "declares enroll: true on `authelia` — the IdP answers before any session, so "
-                "placing it on the Enroll Gate creates a redirect loop with the enrollment page "
-                "(ADR-0047 D3/D6)",
+                "declares public: true on `authelia` — the IdP answers before any session, so "
+                "publishing it means publishing every app's login page, and it would sit in "
+                "front of the tailnet-only names it is the issuer for (ADR-0051)",
             )
         )
     klass = gateclass.row(row.get("edge"))
-    if klass is not None and klass.egress is not gateclass.Egress.ENROLL:
-        may = " / ".join(f"`{row_.name}`" for row_ in gateclass.ROWS if row_.egress is gateclass.Egress.ENROLL)
+    if klass is not None and klass.public is not gateclass.Public.OPT_IN:
+        may = " / ".join(f"`{row_.name}`" for row_ in gateclass.ROWS if row_.public is gateclass.Public.OPT_IN)
         problems.append(
             (
                 "edge",
-                f"declares enroll: true on edge: {klass.name!r} — egress enrollment is legal on "
-                f"{may} only (ADR-0047 D9, the Gate Class Table's `egress` column): a `gated`/`sso` "
-                f"name already has a browser gate in front of it, so an IP gate is a second lock on "
-                f"the same door, and a `machine` client has no human to send to the enrollment page. "
-                f"Terraform derives the enrollment set from the row FIELD and not from the class, so "
-                f"this row would put its hostnames behind a gate its class says it must not have — "
-                f"drop `enroll`, or make the class `native` if the app really is one",
+                f"declares public: true on edge: {klass.name!r} — public exposure is legal on "
+                f"{may} only (ADR-0051, the Gate Class Table's `public` column): those are the "
+                f"classes whose clients cannot join a tailnet. A `gated`/`sso` name is a browser "
+                f"app, and with the per-row Cloudflare Access application retired there is no "
+                f"edge gate left in front of it — publishing one publishes its own login page "
+                f"to the internet. Terraform derives the ingress, DNS and WAF skip from the row "
+                f"FIELD and not from the class, so this row would publish a name its class says "
+                f"must not be — drop `public`, or make the class `native` if the app really is one",
             )
         )
     if not served:
         problems.append(
             (
                 "edge",
-                f"declares enroll: true but no route hostname derives from it — "
-                f"`local.enrolled_hosts` (terraform/cloudflare/locals.tf) is built from the "
+                f"declares public: true but no route hostname derives from it — "
+                f"`local.public_hosts` (terraform/cloudflare/locals.tf) is built from the "
                 f"`spec.hostnames` of `apps/{row.get('name')}/httproute.yaml`, so with that file "
-                f"missing, untracked or empty this row puts NOTHING on the enrollment gate and the "
-                f"name stays EDGE-OPEN while the row says it is closed (check 18 cannot see this: "
-                f"it models `locals.tf`, not the rule in `enroll.tf`). Give the app its HTTPRoute, "
-                f"or drop `enroll` until it has one",
+                f"missing, untracked or empty this row publishes NOTHING and the name it meant to "
+                f"publish does not resolve at all. Give the app its HTTPRoute, or drop `public` "
+                f"until it has one",
             )
         )
     return problems
@@ -350,7 +350,7 @@ ROW_VALIDATORS: tuple[Callable[["RowSchema", str, object], RowProblems], ...] = 
     _wait_field,
     _labels_field,
     _deps_field,
-    _enroll_field,
+    _public_field,
 )
 
 
@@ -423,20 +423,23 @@ ROW_FIELDS: dict[str, RowField] = {
     ),
     "edge": RowField(
         _gate_class_field,
-        "the row's Gate Class (CONTEXT.md, ADR-0020) — gated | sso | native | machine. It "
-        "renders nothing in Kubernetes: the K8s side follows from the absence of a bypass "
-        "rule in authelia's access_control, and Terraform derives the Cloudflare side "
-        "(Access applications for gated/sso, the zone WAF's skip rule for native/machine)",
+        "the row's Gate Class (CONTEXT.md, ADR-0020 as amended by ADR-0051) — "
+        "gated | sso | native | machine. It renders nothing in Kubernetes: the K8s side "
+        "follows from the absence of a bypass rule in authelia's access_control. Since "
+        "ADR-0051 it has no Cloudflare consequence either — the public surface is the "
+        "row's `public` field, not its class. That root still names it — one line saying "
+        "so — because the citation is what records that `edge` has no external reader, and "
+        "a silent absence is what a reader has to re-derive",
         readers=("terraform/cloudflare/locals.tf",),
     ),
-    "enroll": RowField(
-        _enroll_field,
-        "the row's opt-in to EGRESS ENROLLMENT (ADR-0047 D9, CONTEXT.md \"Egress Enrollment\") "
-        "— `true` or absent, and legal on an `edge: native` row alone (`conjunction_problems` "
-        "holds that half, because it needs the row). It renders NOTHING in Kubernetes: Terraform "
-        "derives the enrollment gate's hostname set from this field (`local.enrolled_hosts`), "
-        "which is why its reader is cited outside both templates — and why the same rule requires "
-        "the row to SERVE a hostname, or the opt-in would gate nothing",
+    "public": RowField(
+        _public_field,
+        "the row's PUBLIC EXPOSURE (ADR-0051) — `true` or absent, and legal on an `edge: "
+        "native`/`machine` row alone (`conjunction_problems` holds that half, because it needs "
+        "the row). It renders NOTHING in Kubernetes: Terraform derives the tunnel ingress, the "
+        "DNS records and the zone WAF's skip rule from this field (`local.public_hosts`), which "
+        "is why its reader is cited outside both templates — and why the same rule requires the "
+        "row to SERVE a hostname, or it would publish nothing",
         readers=("terraform/cloudflare/locals.tf",),
     ),
     "deps": RowField(
@@ -492,13 +495,13 @@ SCHEMAS = (
         where=REGISTRY,
         template="spec.steps",
         label="registry",
-        fields=("name", "path", "edge", "enroll", "deps", "extraNsLabels"),
+        fields=("name", "path", "edge", "public", "deps", "extraNsLabels"),
     ),
     RowSchema(
         where=PIVOT,
         template="spec.resources",
         label="pivot",
-        fields=("name", "path", "edge", "deps", "source", "timeout", "wait"),
+        fields=("name", "path", "edge", "public", "deps", "source", "timeout", "wait"),
     ),
 )
 
@@ -682,8 +685,8 @@ def row_schema(snap: Snapshot) -> list[Finding]:
     rather than guessed at: the finding above it is the repair.
     """
     out: list[Finding] = []
-    # The route hostnames per owner, read ONCE through the **Host Class** module (#441): an
-    # enrolled row must serve at least one, and that is a rule about the row (ADR-0047 D9,
+    # The route hostnames per owner, read ONCE through the **Host Class** module (#441): a
+    # published row must serve at least one, and that is a rule about the row (ADR-0051,
     # `conjunction_problems`). The projection is the module's; the judgement stays here.
     gate = hostclass.HostClasses.of(snap)
     # The vocabulary first: a `kind` this module cannot call disables the type check for

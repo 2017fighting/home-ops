@@ -45,6 +45,10 @@ mise run render apps/<app>                  # app dirs are PLAIN roots (no
 kustomize build infrastructure/<component> | kubectl apply --dry-run=client -f -
 ```
 
+> The edge prose that used to sit here — the per-PoP probe, the WAF skip — is ADR-0051's
+> subject now: the public surface is three names (`flux-webhook`, `ntfy`, `router-ssh`), so
+> `$my_vps` only decides the WAF skip, never a redirect. `docs/edge-debugging.md` is the probe.
+
 Everything else — the Flux cluster checks, the GPU runbook, the cluster audits, image verification, the edge probes, both Terraform roots — is in `docs/agents/commands.md`, and `mise tasks` lists every task with a one-line description.
 
 Mutating cluster operations (`kubectl apply`, `flux reconcile`, `flux suspend`, `terraform apply`) change live state — run them deliberately, not as a formatter. Apply Terraform through `mise run tf-apply`, not bare `terraform apply` (ADR-0011): the gate is what stops a stale checkout from silently converging the cluster, since Talos `apply-config` reconciles in place without a reboot or an error.

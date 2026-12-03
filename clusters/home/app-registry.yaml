@@ -20,15 +20,23 @@
 # where it is felt — resource limits — and GPU coupling stays visible per row via
 # deps: gpu-operator. A row naming `profile` now fails lint.
 #
-# `edge` is the app's Gate Class (CONTEXT.md, ADR-0020). Required on every app
-# that has an HTTPRoute, ignored on the rest: `gated` (Edge Gate + ext-auth),
-# `sso` (Edge Gate only — the app logs in itself, incl. lldap's own admin login),
-# `native` (neither — its clients cannot speak browser auth), `machine` (neither —
-# no human, the credential is a token in the URL). It renders nothing in
-# Kubernetes: the K8s side follows from the absence of a bypass rule in
-# authelia's `access_control`, and Terraform derives its Cloudflare Access bypass
-# applications from these rows. scripts/lint.py asserts the two agree — so a row
-# that loses its `native`/`machine` marking becomes an app nobody can reach.
+# `edge` is the app's Gate Class (CONTEXT.md, ADR-0020 as amended by ADR-0051).
+# Required on every app that has an HTTPRoute, ignored on the rest: `gated` (ext-auth
+# only), `sso` (no ext-auth — the app logs in itself, incl. lldap's own admin login),
+# `native` (neither — its clients cannot speak browser auth), `machine` (neither — no
+# human, the credential is a token in the URL). It renders nothing in Kubernetes: the
+# K8s side follows from the absence of a bypass rule in authelia's `access_control`,
+# and scripts/lint.py asserts the two agree — so a row that loses its `native`/`machine`
+# marking becomes an app nobody can reach.
+#
+# `public` is the app's PUBLIC EXPOSURE (ADR-0051, optional): `public: true` keeps the
+# name on the internet, and every name without it is reachable from the tailnet only — its
+# public DNS record does not exist (NXDOMAIN), so nothing outside can even resolve it.
+# Legal on `native`/`machine` only (the Gate Class Table's `public` column): those are the
+# clients that cannot join a tailnet. Terraform derives the tunnel ingress, the DNS records
+# and the zone WAF's skip rule from these rows, so this field IS the whole public surface —
+# and `scripts/checks/gate.py`'s `public_surface` fails on a wildcard record or on a
+# hostname literal no row asks for.
 # The template renders TWO objects per row,
 # in dependency order (`spec.steps`): the app's Namespace and the Flux
 # Kustomization.
@@ -108,19 +116,10 @@ spec:
       # natmap JSON over the LAN. What makes it interesting is the
       # `egress: direct` label it carries; see apps/egress-canary/helmrelease.yaml.
       deps: []
-    # enroll.example.com — the egress enrollment page (ADR-0047 D3, #424). `gated`:
-    # Edge Gate (Cloudflare Access) + Ext Auth (Authelia) is the WHOLE identity;
-    # the page has no login, no OIDC client and no session, it only reads the
-    # `Remote-User`/`Remote-Groups` headers the edge injects. It writes into the
-    # Cloudflare Exemption List, and its hourly prune job deletes what expired.
-    # Deliberately NOT in the enroll gate's host set (the redirect rule in
-    # terraform/cloudflare): a redirect on the page itself is a loop.
-    - name: enroll
-      path: apps/enroll
-      edge: gated
-      deps:
-        - name: edge # the gateway route + the identity headers Ext Auth injects
-        - name: authelia # the access_control rule that lets friends reach this page
+    # (enroll.example.com lived here — the Egress Gate's page, ADR-0047 D3/#424, `gated`.
+    # ADR-0051 retired the whole gate with the public edge: it existed to admit an egress
+    # IP to a `native` app that was reachable by anyone, and no such app is reachable by
+    # anyone now. `apps/enroll` is gone, `terraform/cloudflare/enroll.tf` with it.)
     - name: hath
       path: apps/hath
       extraNsLabels:
@@ -152,12 +151,6 @@ spec:
     - name: immich
       path: apps/immich
       edge: native
-      # The Egress Gate (ADR-0047 D1): the clients cannot answer a browser gate, so a browser
-      # behind the same NAT enrolls the egress on their behalf. Deleting this line is the
-      # rollback for this name alone — the rule renders a shorter host set on the next apply.
-      # Egress Gate (ADR-0047): a browser behind the same NAT enrolls this egress for
-      # the client. Delete this line to open this name again; `authelia` never carries it.
-      enroll: true
       deps:
         - name: gpu-operator
         - name: infra-database-cluster
@@ -166,14 +159,8 @@ spec:
     - name: jellyfin
       path: apps/jellyfin
       edge: native
-      # The Egress Gate (ADR-0047 D1, #425): a Jellyfin client is a TV or a phone that
-      # cannot answer a browser gate, so a browser behind the same NAT enrolls the egress
-      # on its behalf. `enroll: true` is legal on `native` only (the Gate Class Table's
-      # fourth column); deleting this ONE line is the rollback — the redirect rule then
-      # renders no hosts and the name is edge-open again.
-      # Egress Gate (ADR-0047): a browser behind the same NAT enrolls this egress for
-      # the client. Delete this line to open this name again; `authelia` never carries it.
-      enroll: true
+      # NO `public: true` (ADR-0051): a TV cannot join the tailnet, so this name is
+      # reachable from a computer or phone on it — the accepted cost, recorded in the ADR.
       deps:
         - name: gpu-operator
         - name: infra-database-cluster
@@ -212,12 +199,6 @@ spec:
     - name: magpie
       path: apps/magpie
       edge: native
-      # The Egress Gate (ADR-0047 D1): the clients cannot answer a browser gate, so a browser
-      # behind the same NAT enrolls the egress on their behalf. Deleting this line is the
-      # rollback for this name alone — the rule renders a shorter host set on the next apply.
-      # Egress Gate (ADR-0047): a browser behind the same NAT enrolls this egress for
-      # the client. Delete this line to open this name again; `authelia` never carries it.
-      enroll: true
       deps:
         - name: edge
     - name: moviepilot
@@ -244,12 +225,12 @@ spec:
     - name: ntfy
       path: apps/ntfy
       edge: native
-      # The Egress Gate (ADR-0047 D1): the clients cannot answer a browser gate, so a browser
-      # behind the same NAT enrolls the egress on their behalf. Deleting this line is the
-      # rollback for this name alone — the rule renders a shorter host set on the next apply.
-      # Egress Gate (ADR-0047): a browser behind the same NAT enrolls this egress for
-      # the client. Delete this line to open this name again; `authelia` never carries it.
-      enroll: true
+      # `public: true` (ADR-0051): this name STAYS on the internet after the tailnet took
+      # the rest, because the iOS app fetches the real message body here and ADR-0042's
+      # `base-url` is that app's Default Server — the name cannot move without
+      # re-subscribing every iOS topic. It is one of the two HTTPRoute names in the tunnel
+      # ingress (`flux-webhook` is the other; `router-ssh` is the rowless third).
+      public: true
       deps:
         - name: edge
         - name: infra-database-cluster
@@ -322,9 +303,8 @@ spec:
         - name: edge
     - name: speedtest
       path: apps/speedtest
-      # Edge Gate only (no in-cluster auth): public traffic logs in at Cloudflare
-      # Access, LAN traffic arrives direct — a no-auth utility surface, nothing
-      # left to gate inside the cluster.
+      # `sso` (no in-cluster auth): a no-auth utility surface, nothing left to gate
+      # inside the cluster. Not published (ADR-0051), so the tailnet is its boundary.
       edge: sso
       deps:
         - name: edge
@@ -340,12 +320,6 @@ spec:
     - name: vaultwarden
       path: apps/vaultwarden
       edge: native
-      # The Egress Gate (ADR-0047 D1): the clients cannot answer a browser gate, so a browser
-      # behind the same NAT enrolls the egress on their behalf. Deleting this line is the
-      # rollback for this name alone — the rule renders a shorter host set on the next apply.
-      # Egress Gate (ADR-0047): a browser behind the same NAT enrolls this egress for
-      # the client. Delete this line to open this name again; `authelia` never carries it.
-      enroll: true
       deps:
         - name: infra-database-cluster
         - name: reflector
@@ -353,9 +327,9 @@ spec:
         - name: edge
     - name: whoami
       path: apps/whoami
-      # Edge Gate only (no in-cluster auth): a public debug echo server — it echoes
-      # only the requester's own headers, so the Edge Gate on the public path is
-      # the whole gate (its httproute comment has always said as much).
+      # `sso` (no in-cluster auth): a debug echo server that echoes only the
+      # requester's own headers, so there is nothing to gate (its httproute comment
+      # has always said as much). Not published (ADR-0051).
       edge: sso
       deps:
         - name: edge

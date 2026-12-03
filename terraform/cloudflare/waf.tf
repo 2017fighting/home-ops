@@ -13,7 +13,7 @@
 #
 #   1. block             扫描器指纹路径                            ← new 2026-11-27
 #   2. block             ip.geoip.asnum in {135377}               ← new 2026-11-27
-#   3. skip              http.host in <native/machine hosts>       ← derived
+#   3. skip              http.host in <the public allowlist>       ← derived (ADR-0051)
 #   4. skip              (ip.src in $my_vps)                       ← dashboard, operator's own hosts
 #   5. managed_challenge (ip.src.country ne CN/HK/JP)              ← dashboard, the geo challenge
 #
@@ -40,17 +40,20 @@
 # whenever a scan shows a new fingerprint, and neither list can reach a real
 # client: both match things no app here serves.
 #
-# WHY the native/machine skip (2026-10-30). The geo challenge is a browser-shaped
-# answer applied to clients that
-# have no browser: a terminal Managed Challenge is unsolvable for GitHub's webhook
-# POST, for a Jellyfin TV app, for the Bitwarden mobile app. Every webhook delivery
-# answered `403` with `Cf-Mitigated: challenge` (proven from `gh api
-# repos/…/hooks/<id>/deliveries`), and so does every `native`/`machine` name the
-# moment its user is outside China/HK/Japan — the whole class, not one host. The
-# `edge:` field on an App Registry row already means "this client cannot answer a
-# browser gate" (CONTEXT.md "Gate Class"), so the native/machine set generates this
-# exemption — its only Cloudflare surface since the Access bypass applications were
-# retired with the wildcard gate (2026-10-30): Access gates gated/sso names only.
+# WHY the public names skip (2026-10-30, narrowed by ADR-0051). The geo challenge is
+# a browser-shaped answer applied to clients that have no browser: a terminal Managed
+# Challenge is unsolvable for GitHub's webhook POST, for the ntfy iOS client, for
+# `cloudflared access ssh`. Every webhook delivery answered `403` with
+# `Cf-Mitigated: challenge` (proven from `gh api repos/…/hooks/<id>/deliveries`), and
+# so does every `native`/`machine` name the moment its user is outside China/HK/Japan.
+#
+# THE SET IS NOW `public: true` AND NOT THE CLASS (ADR-0051). While the whole zone was
+# published, "this client cannot answer a browser gate" (the `native`/`machine` classes)
+# was the right rule: those were the names that could be reached at all. With three names
+# on the internet the set is what the rows SAY is published, which is a smaller and more
+# direct statement — a name nobody publishes needs no exemption. `geodata.<zone>` stays
+# on top of it: an R2 custom domain whose clients (honk, mihomo) are headless too, and the
+# phone can roam behind a US/JP exit, so no geo exemption reaches it.
 #
 # WHY by hostname and not by GitHub's IP ranges. GitHub publishes them
 # (api.github.com/meta → `hooks`), but they change, they are per-service, and a
@@ -122,9 +125,9 @@ resource "cloudflare_ruleset" "zone_custom" {
     {
       ref         = "bypass-class-skip"
       action      = "skip"
-      description = "machine/native 类不质询（App Registry 派生）"
+      description = "公网白名单不质询（public: true 派生，ADR-0051）"
       enabled     = true
-      expression  = "http.host in {${join(" ", [for h in local.bypass_host_list : format("%q", h)])}}"
+      expression  = "http.host in {${join(" ", [for h in local.waf_skip_host_list : format("%q", h)])}}"
 
       # Same depth as the `$my_vps` rule below, because the reason is the same: a
       # challenge is unsolvable for both. Keeping it to `current` would leave the

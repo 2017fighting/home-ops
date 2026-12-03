@@ -5,8 +5,9 @@ from __future__ import annotations
 from lintrepo import Finding
 from lintrepo import Snapshot
 
+import re
+
 import autheliamodel
-import cfmodel
 import gateclass
 import yamlshape
 from . import hostclass
@@ -17,7 +18,9 @@ from ._common import (
     _read_list,
     _read_mapping,
     _shape_finding,
+    pivot_rows,
     route_files,
+    rows,
 )
 
 # ---------------------------------------------- the Gate Class, five checks
@@ -27,17 +30,14 @@ from ._common import (
 # are stated once in `scripts/gateclass.py` (the Gate Class Table, #412; the fourth column,
 # `egress`, is ADR-0047 D9 and its row-field rule is check 1b's). BOTH
 # ResourceSets' rows can carry the field (check 1b's schema says so), and since #412 every
-# check here reads BOTH: an infra row's hostname is compared with the policy table and
-# with `locals.tf` exactly as an App Registry row's is. `route_class` is the one exception
-# — it asks the App Registry's rows, because "every app with a route declares a class" is a
-# fact about its own row set (check 18 files a route-bearing PIVOT row's absence).
+# check here reads BOTH: an infra row's hostname is compared with the policy table exactly as
+# an App Registry row's is, and `route_class` asks the question of both registries.
 #
-# The Authelia half of the field is checked HERE: Terraform derives the Access
-# applications from the same rows, so the rows stay the one input, and these checks
-# are what keep the hand-written bypass list honest against them. The Cloudflare half
-# is check 18 (`cloudflare_sets`), which reads `terraform/cloudflare/` and compares
-# the two sets it derives with the same rows and routes — two surfaces of one field,
-# not two opinions about it.
+# The field has ONE consequence left, and it is checked HERE: Authelia's bypass table, because
+# the rows are the one input and `apps/authelia/configmap.yaml` is hand-written against them.
+# (ADR-0020's second half — Terraform deriving an Access application per `gated`/`sso` name
+# and a WAF skip per `native`/`machine` one — retired with the publication of the whole zone;
+# the public surface is now the `public:` row field, and `public_surface` below asserts it.)
 #
 # ONE FIELD, FIVE CHECKS (#411). This was one 195-line function carrying 16 findings
 # under a single label, so a red report could not say which of five unrelated subjects
@@ -53,11 +53,19 @@ from ._common import (
 
 
 # --------------------------- route_class: a route says which gate it passes
-# The field's entry point, and the reason the group exists: a route-bearing app whose
-# row declares no `edge:` passes through NEITHER gate, which is the state ADR-0020
-# removed (it used to be 5 hand-mounted routes of 28 that opted IN).
+# The field's entry point, and the reason the group exists: a route-bearing row whose
+# `edge:` is absent leaves check 4b with no class to weigh the policy table against, which is
+# the state ADR-0020 removed (it used to be 5 hand-mounted routes of 28 that opted IN).
 def route_class(snap: Snapshot) -> list[Finding]:
-    """Every route-bearing app says which gates it passes through."""
+    """Every route-bearing row says which gates it passes through — in BOTH registries.
+
+    The Infra Pivot half used to be check 18's (`_unclassed_pivot_rows`), because Terraform
+    read both registries into one `gate_class` map and an unclassed pivot name therefore landed
+    on a Cloudflare surface it never asked for. ADR-0051 removed that derivation, so the
+    consequence is now the one the App Registry half always had: check 4b has no class to
+    weigh the Authelia bypass table against, and `public: true` — legal on `native`/`machine`
+    only — cannot be judged without one. One absence, one finding, whichever registry wrote it.
+    """
     out: list[Finding] = []
     gate = _host_classes(snap)
     for name in sorted(snap.apps):
@@ -72,6 +80,19 @@ def route_class(snap: Snapshot) -> list[Finding]:
                     f"Gate Class ({' | '.join(gateclass.NAMES)})",
                 )
             )
+    for row in sorted(pivot_rows(snap), key=lambda r: str(r.get("name"))):
+        name = str(row.get("name"))
+        if row.get("edge") is not None or not gate.hosts_of(name):
+            continue
+        out.append(
+            _find(
+                "route",
+                f"Infra Pivot row {name} owns {' | '.join(sorted(gate.hosts_of(name)))} but "
+                f"declares no `edge:` Gate Class ({' | '.join(gateclass.NAMES)}) — without one "
+                f"check 4b cannot weigh the Authelia bypass table against it, and `public: true` "
+                f"(legal on native/machine only) cannot be judged",
+            )
+        )
     return out
 
 
@@ -203,9 +224,8 @@ def gate_bypass(snap: Snapshot) -> list[Finding]:
     model = _authelia_model(snap)
     if not model.table_readable:
         # No readable policy table: nothing below can be placed, and one cause is one
-        # finding — the rule check 18 follows for an unreadable `locals` block. The model's
-        # other diagnostics are NOT this subject's: an OIDC block it cannot read is
-        # `authelia_oidc`'s finding.
+        # finding. The model's other diagnostics are NOT this subject's: an OIDC block it
+        # cannot read is `authelia_oidc`'s finding.
         return [_find("edge", d.message) for d in model.diagnostics_for("table")]
 
     # A `rules:` entry the model could not read is THIS check's finding, once per entry
@@ -251,50 +271,15 @@ def gate_bypass(snap: Snapshot) -> list[Finding]:
             continue
         if verdict.placement is autheliamodel.Bypass.BYPASS:
             if declared is None and answer is not None and answer.origin is hostclass.Registry.PIVOT:
-                # A PIVOT row with no class whose hostname the file bypasses: the absence is
-                # check 18's finding, not this check's ("Terraform reads both registries' rows
-                # into `gate_class` with an empty default"), and `route_class` asks the question
-                # of App Registry rows only — so the bypass rule here is the name's only
-                # gate, not a second opinion about its class. One cause, one finding.
+                # An Infra Pivot row with no class whose hostname the file bypasses: the
+                # absence is `route_class`'s finding, so the bypass rule here is the name's
+                # only gate, not a second opinion about its class. One cause, one finding.
+                # (The App Registry half keeps BOTH sentences — the absence and what the
+                # bypass rule therefore remains — which is the shape this check has had
+                # since #412.)
                 continue
             out.append(_find("edge", _authelia_stray(host, owner, row)))
 
-    # ADR-0047 D3: when the enrollment page (`enroll`) is registered, it must be `gated`
-    # and its hostname must be decided by an unpredicated literal rule ABOVE any
-    # `domain_regex` fallback so non-operator users (`group:friends`) can reach it.
-    enroll_row = gate.row_of("enroll", origin=hostclass.Registry.APP)
-    if enroll_row is not None:
-        if enroll_row.get("edge") != "gated":
-            out.append(
-                _find(
-                    "edge",
-                    "App Registry row `enroll` must declare `edge: gated` — the enrollment page "
-                    "relies on Edge Gate + Ext Auth for identity (ADR-0047 D3)",
-                )
-            )
-        fallback = next((r for r in model.rules if "domain_regex" in r.predicates), None)
-        for host in sorted(gate.hosts_of("enroll")):
-            verdict = model.bypass(host)
-            if verdict.placement is not autheliamodel.Bypass.ABSENT:
-                continue
-            if verdict.rule is None:
-                out.append(
-                    _find(
-                        "edge",
-                        f"{AUTHELIA}: {host} (the enrollment page, ADR-0047 D3) has no literal "
-                        f"unpredicated rule deciding it — friends would hit the fallback or "
-                        f"default policy instead of reaching the page",
-                    )
-                )
-            elif fallback is not None and verdict.rule >= fallback.number:
-                out.append(
-                    _find(
-                        "edge",
-                        f"{AUTHELIA}: {host}'s rule (#{verdict.rule}) sits at or below the "
-                        f"`domain_regex` fallback (#{fallback.number}) — `access_control` is "
-                        f"first-match-wins, so the fallback shadows it (ADR-0047 D3)",
-                    )
-                )
     return out
 
 
@@ -928,96 +913,142 @@ def _client_ip_trust(ctp_file: str, ctp: dict) -> list[Finding]:
 
 TF_CLOUDFLARE = "terraform/cloudflare"
 TF_CLOUDFLARE_LOCALS = f"{TF_CLOUDFLARE}/locals.tf"
+TF_CLOUDFLARE_TUNNEL = f"{TF_CLOUDFLARE}/tunnel.tf"
 TF_CLOUDFLARE_VARIABLES = f"{TF_CLOUDFLARE}/variables.tf"
 TF_CLOUDFLARE_ENROLL = f"{TF_CLOUDFLARE}/enroll.tf"
 
-
-# `requested_by(row) -> Surface` lived here until #441 and is now
-# `hostclass.HostClasses.surfaces(klass)` — one function away from the derivation that produces
-# the class, instead of in the file that happens to import `cfmodel`. What it used to be is
-# worth keeping in mind: `WAF_SKIP if row.waf_skip else ACCESS_APPLICATION` read one column and
-# called the other its complement, which stored the current four rows' partition as a rule.
+# A quoted string that IS a hostname: no scheme, no `:`/`/`, at least one dot. Enough to catch
+# `immich.example.com` and to leave `https://…`, `ssh://…`, `http_status:404` and
+# `edge.${var.zone_name}` alone.
+_HOSTNAME_LITERAL = re.compile(r'"([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)"')
 
 
-def cloudflare_sets(snap: Snapshot) -> list[Finding]:
-    """Compare Terraform's three Cloudflare surfaces against what the rows ask, via `cfmodel.compare`."""
-    labels = cfmodel.CfLabels(
-        locals_file=TF_CLOUDFLARE_LOCALS,
-        variables_file=TF_CLOUDFLARE_VARIABLES,
-        enroll_tf=TF_CLOUDFLARE_ENROLL,
-    )
-    gate = _host_classes(snap)
-    # A route-bearing Infra Pivot row with no `edge:` is THIS check's finding and not
-    # `cfmodel`'s subject any more (#441): the model now asks a port what a host's row asks,
-    # and "which registry the row came from" is a fact about the registries. Emitted first so
-    # the row-side findings still precede the comparison's.
-    messages = _unclassed_pivot_rows(gate)
-    model = cfmodel.read(
-        snap.read_text(snap.abs(TF_CLOUDFLARE_LOCALS)),
-        snap.read_text(snap.abs(TF_CLOUDFLARE_VARIABLES)),
-        snap.read_text(snap.abs(TF_CLOUDFLARE_ENROLL)),
-        labels=labels,
-    )
-    messages.extend(
-        cfmodel.compare(
-            model,
-            ask_of=gate.ask_of,
-            hostnames=gate.hosts(),
-            labels=labels,
-        )
-    )
-    if model.comparable and model.zone is not None:
-        messages.extend(_enroll_self_lockout(model, gate))
-    return [_find("edge", message) for message in messages]
+def _code_lines(text: str) -> list[str]:
+    """`text` with every `#` comment stripped — a hostname in prose is history, not a rule."""
+    return [line.split("#", 1)[0] for line in text.splitlines()]
 
 
-def _enroll_self_lockout(
-    model: cfmodel.CfModel,
-    gate: hostclass.HostClasses,
-) -> list[str]:
-    """Assert `authelia` and `enroll` never land on the Enroll Gate (ADR-0047 D6).
+# Cloudflare Access applications and the zone WAF's skip rule were compared against the rows
+# by `cfmodel.diagnose` (`cloudflare_sets`, check 18) until ADR-0051. That model existed to
+# distrust a DERIVATION: one `edge:` field with three statements about two Cloudflare products,
+# each a comprehension in `locals.tf` whose shape nothing can execute offline. The derivation
+# is gone — the public surface is one ROW FIELD with three projections of ONE set — so the
+# subject retired with it, and `cfmodel.py` plus its suite went in the same change. What
+# remains is small enough to assert directly, which is what this check does.
+def public_surface(snap: Snapshot) -> list[Finding]:
+    """The public allowlist (ADR-0051): one field, one set, three projections, no wildcard.
 
-    This policy belongs to the repo's checks rather than `cfmodel._compare`, keeping
-    `cfmodel` free of hardcoded App Registry row names across the `AskOf` port.
+    The decision is the ABSENCE of a polynomial: `*.example.com` used to be a proxied CNAME, so
+    every name in the zone resolved whether it was published or not. Now a name resolves only
+    if a row asked for it, and the files that decide are `terraform/cloudflare/tunnel.tf`
+    together with the `locals.tf` set it projects. Nobody can execute that HCL offline, so
+    this check pins the facts whose decay would be silent:
+
+      1. the ingress names no wildcard (the decision itself);
+      2. both surfaces are DERIVED from the set (`local.public_http_host_list` for the ingress,
+         `local.public_host_list` for the DNS records) rather than restated;
+      3. the field is what builds the set (`row.public`, `local.extra_public_hosts`);
+      4. no hostname LITERAL survives in `tunnel.tf` outside that set — the one shape that
+         would publish a name nobody registered.
+
+    And the tombstone: `enroll.tf` must not exist. It was the Egress Gate's redirect rule
+    (ADR-0047), the only thing in the root that answered a client with a link, and a file
+    coming back would mean the gate did.
     """
-    out: list[str] = []
-    for owner in ("authelia", "enroll"):
-        for host in sorted(gate.hosts_of(owner)):
-            ask = gate.ask_of(host)
-            if ask is None or ask.klass is None:
-                continue
-            enrolled = model.placement(
-                cfmodel.Surface.ENROLL, ask.klass, host=host, enroll=ask.enroll
-            )
-            if enrolled is cfmodel.Placement.PRESENT:
-                out.append(
-                    f"{host} (row {owner}: edge: {ask.klass}): {owner} must never sit on the "
-                    f"Enroll Gate — gating it creates a redirect loop with the enrollment flow "
-                    f"(ADR-0047 D6)"
-                )
-    return out
-
-
-def _unclassed_pivot_rows(gate: hostclass.HostClasses) -> list[str]:
-    """The Infra Pivot rows that own a hostname and declare no `edge:` Gate Class.
-
-    Terraform reads both registries' rows into one `gate_class` map with an empty default and
-    `gated_hosts` is the complement of the native/machine filter, so such a name sits behind
-    an Access application it never asked for and loses the zone WAF skip — an untouched
-    name that only `terraform plan` crosses. The App Registry half of the same absence is
-    `route_class`'s finding, which is why this reads `Registry.PIVOT` only.
-    """
-    out: list[str] = []
-    for owner, hosts in gate.unclassed_routes(hostclass.Registry.PIVOT):
-        named = ", ".join(sorted(hosts))
+    out: list[Finding] = []
+    # `snap.tracked`, not `snap.exists`: the latter answers for MANIFESTS the gate parses,
+    # and these are HCL — the same distinction the `edge` citation check draws (#331).
+    for rel in (TF_CLOUDFLARE_TUNNEL, TF_CLOUDFLARE_LOCALS):
+        if rel not in snap.tracked:
+            return [_find("edge", f"{rel} is missing — the public surface has no declaration at all")]
+    if TF_CLOUDFLARE_ENROLL in snap.tracked:
         out.append(
-            f"Infra Pivot row {owner} declares no `edge:` Gate Class, and it owns {named} — "
-            f"Terraform reads both registries' rows into `gate_class` with an empty default, "
-            f"and `gated_hosts` is the complement of the native/machine filter, so the name "
-            f"sits behind an Access application it never asked for and loses the zone WAF "
-            f"skip"
+            _find(
+                "edge",
+                f"{TF_CLOUDFLARE_ENROLL} is back — it was the Egress Gate's redirect rule "
+                f"(ADR-0047 D1) and ADR-0051 retired the gate with the public edge: no name is "
+                f"reachable by anyone any more, so there is no un-enrolled egress to redirect. "
+                f"A redirect here needs a public page to point at, and `apps/enroll` is gone",
+            )
+        )
+
+    tunnel_code = _code_lines(snap.read_text(snap.abs(TF_CLOUDFLARE_TUNNEL)))
+    tunnel = "\n".join(tunnel_code)
+    locals_text = snap.read_text(snap.abs(TF_CLOUDFLARE_LOCALS))
+
+    if re.search(r'hostname\s*=\s*"\*.', tunnel):
+        out.append(
+            _find(
+                "edge",
+                f"{TF_CLOUDFLARE_TUNNEL} publishes a WILDCARD hostname — that is the decision "
+                f"ADR-0051 reversed: a wildcard makes every name in the zone resolve, whether a "
+                f"row asked for it or not, so the allowlist stops being one",
+            )
+        )
+    for token, why in (
+        ("local.public_http_host_list", "the HTTP half of the ingress"),
+        ("local.public_host_list", "the DNS records"),
+    ):
+        if token not in tunnel:
+            out.append(
+                _find(
+                    "edge",
+                    f"{TF_CLOUDFLARE_TUNNEL} no longer derives {why} from `{token}` — a list "
+                    f"restated here is the retired per-name allowlist coming back (ADR-0020's "
+                    f"objection was that nothing could assert 30 hand-kept lines; the answer is "
+                    f"the derivation, not a shorter copy)",
+                )
+            )
+    for token, why in (
+        ("row.public", "the field the allowlist is projected from"),
+        ("local.extra_public_hosts", "the rowless non-HTTP origin (`router-ssh`)"),
+    ):
+        if token not in locals_text:
+            out.append(
+                _find(
+                    "edge",
+                    f"{TF_CLOUDFLARE_LOCALS} no longer mentions `{token}` — {why} — so the "
+                    f"derivation would have to be writing it somewhere else, and the two files "
+                    f"stop being one statement",
+                )
+            )
+
+    # The literal sweep: a name typed into tunnel.tf must be one the rows asked for.
+    gate = _host_classes(snap)
+    public_owners = {
+        str(row.get("name"))
+        for row in (*rows(snap).values(), *pivot_rows(snap))
+        if row.get("public") is True
+    }
+    asked = {host for owner in public_owners for host in gate.hosts_of(owner)}
+    zone = _zone_of(gate)
+    allowed = asked | ({f"router-ssh.{zone}"} if zone else set())
+    named = {
+        host
+        for line in tunnel_code
+        for host in _HOSTNAME_LITERAL.findall(line)
+        if not host.endswith((".cluster.local", ".cloudflareaccess.com"))
+    }
+    stray = sorted(named - allowed)
+    if stray:
+        out.append(
+            _find(
+                "edge",
+                f"{TF_CLOUDFLARE_TUNNEL} names {', '.join(stray)} literally — every published "
+                f"name comes from `local.public_http_host_list` / `local.public_host_list` "
+                f"(rows with `public: true`, plus `router-ssh`). A literal here publishes, or "
+                f"un-publishes, a name no row asked for, and nothing else in the repo can see it",
+            )
         )
     return out
+
+
+def _zone_of(gate: hostclass.HostClasses) -> str:
+    """The zone, read off the hostnames the routes serve — never a second constant."""
+    for host in sorted(gate.hosts()):
+        if "." in host:
+            return host.split(".", 1)[1]
+    return ""
 
 
 def _host_classes(snap: Snapshot) -> hostclass.HostClasses:

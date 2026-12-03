@@ -86,7 +86,6 @@ bash -c 'exec scripts/render-root.sh "${1:?usage: mise run render <build-root-di
 description = "Every check the validation pass runs, in the order it must run them"
 depends = [
   "validate:test-tfread",
-  "validate:test-cfmodel",
   "validate:test-egressmodel",
   "validate:test-gateclass",
   "validate:test-lint",
@@ -101,40 +100,6 @@ depends = [
   "validate:lancache-zones",
 ]
 
-[tasks."enroll-canary"]
-# Does this PoP resolve `ip.src in $my_vps`? The gate's exclusion depends on it, and the canary
-# rule (redirect phase, a hostname nothing serves) is how the question is asked. What the task
-# must NOT do is reproduce the mistake that cost two reverts of a working gate on 2026-11-29:
-# the source address was never pinned, so the connection took the WHOLE-HOME v6 path to SEA and
-# the (then unlisted) v6 address looked like a broken PoP. Hence: family pinned per pass, source
-# read back per sample, verdict next to the address that produced it.
-#
-# The trace comes from `authelia.<zone>`: a `native` row, so no redirect rule of ours and no geo
-# challenge (bypass-class-skip), which makes `/cdn-cgi/trace` answer for any source. `list-probe`
-# cannot serve as its own trace — the canary would answer the trace request too.
-description = "Ask each PoP whether it resolves the exemption list (per family, with the source)"
-run = '''
-for fam in -4 -6; do
-  for _ in $(seq 1 10); do
-    trace=$(curl "$fam" -s --doh-url https://1.1.1.1/dns-query -m 15 \
-            https://authelia.example.com/cdn-cgi/trace 2>/dev/null)
-    ip=$(printf '%s' "$trace" | awk -F= '/^ip=/{print $2}')
-    colo=$(printf '%s' "$trace" | awk -F= '/^colo=/{print $2}')
-    code=$(curl "$fam" -s --doh-url https://1.1.1.1/dns-query -o /dev/null -w '%{http_code}' \
-           -m 15 https://list-probe.example.com/ 2>/dev/null)
-    case "$code" in
-      404) verdict="resolved" ;;
-      302) verdict="NOT resolved" ;;
-      *)   verdict="? ($code)" ;;
-    esac
-    printf '%s\t%s\t%s\t%s\n' "${ip:-no-trace}" "${colo:-????}" "$verdict" "$fam"
-  done
-done | sort | uniq -c | sort -rn
-echo
-echo "A row whose ip is NOT in \$my_vps is expected to read 'NOT resolved' and proves nothing:"
-echo "check the address against the list before believing the verdict (ADR-0047 Resolution)."
-'''
-
 [tasks."validate:test-tfread"]
 # The HCL reader's contract (scripts/tfread.py, #398): one case per reason over strings —
 # absent, empty, unbalanced, unrecognised, parse — plus "nothing a file can contain
@@ -145,20 +110,6 @@ echo "check the address against the list before believing the verdict (ADR-0047 
 description = "Contract tests for the HCL reader (offline)"
 run = "uv run --quiet --script scripts/tests/test_tfread.py"
 
-[tasks."validate:test-cfmodel"]
-# The Cloudflare Model's contract (scripts/cfmodel.py, #404): one case per reason over a
-# `locals` block written inline — the placement lattice, the derivation's inputs, the
-# exception sets read closed, the two polarities as written, and the real
-# `terraform/cloudflare/locals.tf` read off disk as the anti-vacuous control.
-#
-# Its own suite rather than more lint cases, exactly as the reader's is: a case here
-# names a SHAPE OF TEXT, so a failure lands in the module that broke rather than in check
-# 18's wording. It runs after the reader's suite (whose vocabulary it consumes) and
-# before the lint's, because a model that cannot read must be a test failure rather than
-# a pile of findings on the real tree.
-description = "Contract tests for the Cloudflare model (offline)"
-run = "uv run --quiet --script scripts/tests/test_cfmodel.py"
-
 [tasks."validate:test-egressmodel"]
 # The Egress Model's contract (scripts/egressmodel.py): pure inputs in, model out —
 # HCL variable parsing, CIDR pool/LB disjointness, policy selector invariants, and
@@ -168,19 +119,20 @@ run = "uv run --quiet --script scripts/tests/test_egressmodel.py"
 
 [tasks."validate:test-gateclass"]
 # The Gate Class Table's contract (scripts/gateclass.py, #412) plus its Authelia half
-# (scripts/autheliamodel.py): the four rows and their three verdicts, the named reasons
-# (six bear on a placement, one on the client list, one on a rule that is not a mapping),
-# the ordering lattice (`access_control` is first-match-wins, so a bypass rule below a
-# matching rule never runs), and both REAL files as the anti-vacuous control —
-# `terraform/cloudflare/locals.tf` through `cfmodel.read`, the real
-# `apps/authelia/configmap.yaml` through `autheliamodel.read`.
+# (scripts/autheliamodel.py): the four rows and their verdicts, the named reasons (six bear
+# on a placement, one on the client list, one on a rule that is not a mapping), the ordering
+# lattice (`access_control` is first-match-wins, so a bypass rule below a matching rule never
+# runs), and the REAL configmap as the anti-vacuous control, through `autheliamodel.read`.
 #
 # Its own suite rather than more lint cases, exactly as the two model suites above are: a
 # case here names a SHAPE OF TEXT or a ROW of the table, so a failure lands in the table or
-# the model rather than in a check's wording. It runs after them (whose vocabularies it
-# consumes and asserts against) and before the lint's, because a table row that disagrees
-# with either real file must be a test failure rather than a finding about a repository
-# that is internally consistent.
+# the model rather than in a check's wording. It runs before the lint's, because a table row
+# that disagrees with the real file must be a test failure rather than a finding about a
+# repository that is internally consistent.
+#
+# (ADR-0051 removed the third seam this row used to assert — `terraform/cloudflare/locals.tf`
+# through `cfmodel.read`. The Cloudflare columns are gone from the table, `cfmodel` and its
+# suite went with them, and `validate:test-cfmodel` no longer exists.)
 description = "Contract tests for the Gate Class table and the Authelia model (offline)"
 run = "uv run --quiet --script scripts/tests/test_gateclass.py"
 

@@ -102,9 +102,9 @@ data:
         # (2) `sso` — the app authenticates on its own: an Authelia OIDC client,
         #     lldap's own admin login (a gate there would be circular: the
         #     directory UI gated by a service that binds the directory), or a
-        #     no-auth utility surface (speedtest/whoami): the public path
-        #     still logs in at the Edge Gate, the LAN path arrives direct, and
-        #     there is nothing left to gate inside the cluster.
+        #     no-auth utility surface (speedtest/whoami): no login of its own, so
+        #     whoever reaches it over the tailnet gets the page — there is nothing
+        #     left to gate inside the cluster either.
         # (3) `native` — a human signs in, but the client cannot speak browser auth
         #     (a TV Jellyfin app, the Bitwarden/Immich mobile apps). The
         #     app's own login is the only gate; jellyfin and immich read lldap, so
@@ -144,9 +144,10 @@ data:
             # only clients the app exists for. Its `auth-default-access: deny-all`
             # is the real gate.
             - 'ntfy.example.com'
-            # `sso` — no-auth utility surfaces: the Edge Gate on the public path is
-            # the whole gate, LAN arrives direct. speedtest for network checks,
-            # whoami the public debug echo (its own headers only).
+            # `sso` — no-auth utility surfaces: they have no login of their own, and
+            # since ADR-0051 nothing public stands in front of them either (the tailnet
+            # does). speedtest for network checks, whoami the debug echo (its own
+            # headers only).
             - 'speedtest.example.com'
             - 'whoami.example.com'
             # `sso` — homarr: the home.example.com dashboard is an Authelia OIDC
@@ -174,17 +175,10 @@ data:
         # hostname no route serves, and that is exactly right: a rule guarding nothing
         # bypasses silently the day a route appears.
 
-        # The enrollment page (ADR-0047 D3, #424) — rule #2, ABOVE the fallback
-        # because the `domain_regex` below matches every name in the zone and
-        # would decide this one instead. No `subject`: the group fact
-        # (`Remote-Groups` ∋ friends) lives in the handler, which is the same
-        # division every other app here makes — Authelia says who you are, the app
-        # decides what that buys you. A `subject` here would also make the rule
-        # unreadable to scripts/autheliamodel.py, so nothing could check where it
-        # sits. `one_factor` deliberately: two factors buy nothing on a page whose
-        # only output is "this network, for 7 days".
-        - domain: ['enroll.example.com']
-          policy: 'one_factor'
+        # (The enrollment page's own rule lived here — `enroll.example.com`, `one_factor`,
+        # above the fallback. ADR-0051 retired the page with the Egress Gate: with three
+        # names on the public internet there is no un-enrolled egress to redirect, and a
+        # rule naming a hostname no HTTPRoute serves is exactly what check 4c rejects.)
 
         # Operator fallback: everything else that gets past the gate needs zhao's
         # session at one factor (2FA stays on the admin surface above).
@@ -294,17 +288,10 @@ data:
             id_token: ['groups', 'email', 'email_verified', 'preferred_username', 'name']
           openlist:
             id_token: ['groups', 'email', 'email_verified', 'alt_emails', 'preferred_username', 'name']
-          cloudflare:
-            # Cloudflare Access is the only client whose claims are read OFF-cluster
-            # (ADR-0020): the IdP in terraform/cloudflare/ matches on `email` and
-            # advertises `groups`, so both must ride in the id_token — Cloudflare
-            # reads the token it is handed, and a missing email claim fails the
-            # login with only "invalid claims" to go on.
-            # THE LIST IS THE WHOLE POINT: without it this policy is empty, Authelia
-            # emits only the required id_token claims, and Cloudflare reports "user
-            # email was not returned" after a *successful* login. The set matches the
-            # official Cloudflare Zero Trust integration guide verbatim.
-            id_token: ['rat', 'groups', 'email', 'email_verified', 'alt_emails', 'preferred_username', 'name']
+          # (No `cloudflare` policy: ADR-0051 deleted the `cloudflare-access` client.
+          # Cloudflare Access read its claims OFF-cluster, which is why this policy
+          # existed at all — the remaining Access application authenticates against the
+          # account's own IdPs, not against this provider.)
 
         lifespans:
           refresh_token: '7 days'
@@ -509,53 +496,12 @@ data:
             userinfo_signed_response_alg: 'none'
             token_endpoint_auth_method: 'client_secret_post'
 
-          # Cloudflare Access federates to this client (ADR-0020): it is the ONLY
-          # IdP of the public edge, so `lldap` stays the single account store — a
-          # friend is created once, in lldap, and can then log in at the Cloudflare
-          # gate. The plaintext secret is NOT here; the pbkdf2 hash below is of the
-          # value in TF_VAR_authelia_oidc_client_secret (chezmoi env.d, ADR-0011).
-          # Rotating it means updating both halves, in that order (this hash lands
-          # first, then the var, then `terraform apply` re-writes the IdP).
-          - client_id: 'cloudflare-access'
-            client_name: 'Cloudflare Access'
-            client_secret: '$pbkdf2-sha512$310000$FpyYInZS/kQQYReVPjaf6g$8hQiiedUsHxMi./Xae.s/XyywJdFZUoeo0xrhijS9FcEQPC2CYiAeOyYK2ngJ3bCIohT8fIFp3HkI2kVkTVPpw'
-            public: false
-            # one_factor, not two_factor: the Access session lasts 24h, and a TOTP
-            # prompt per Access session would land on every friend, not just the
-            # operator. Operator-only 2FA stays on the admin surface via
-            # access_control.
-            authorization_policy: 'one_factor'
-            claims_policy: 'cloudflare'
-            # No consent screen. Authelia's consent page is an HTML form, and it sits
-            # in the MIDDLE of Cloudflare's authorization_code flow: the authorize
-            # request redirected to /consent/openid/decision instead of returning a
-            # code, the user's approval raced itself ("consent session has already
-            # been responded to"), and the token that eventually came back carried no
-            # email claim — which Access surfaced as "user email was not returned"
-            # AFTER a successful login. Pre-configured consent removes the step.
-            pre_configured_consent_duration: '1 month'
-            redirect_uris:
-              - 'https://raenzo.cloudflareaccess.com/cdn-cgi/access/callback'
-            scopes:
-              - 'openid'
-              - 'profile'
-              - 'email'
-              - 'groups'
-            response_types:
-              - 'code'
-            grant_types:
-              - 'authorization_code'
-            # The official integration guide requires all three for this client:
-            # PKCE is enabled on Cloudflare's IdP, and Cloudflare parses a plain-JSON
-            # token/userinfo response — a signed one is not what it reads.
-            require_pkce: true
-            pkce_challenge_method: 'S256'
-            access_token_signed_response_alg: 'none'
-            userinfo_signed_response_alg: 'none'
-            # BASIC, not post — learned from authelia's own log: Cloudflare puts
-            # the client credentials in the Authorization header at the token
-            # endpoint, and the mismatch only surfaced AFTER a successful login.
-            token_endpoint_auth_method: 'client_secret_basic'
+          # (The `cloudflare-access` client lived here: Cloudflare Access federated to
+          # this provider over generic OIDC, and ADR-0051 retired it with the wildcard
+          # edge. An Access application's token exchange is made from CLOUDFLARE's
+          # servers, so an Authelia-backed IdP cannot be private — and `authelia.<zone>`
+          # is tailnet-only now. The one remaining application uses the account's own
+          # IdPs instead; see terraform/cloudflare/access.tf.)
 
           # homarr — home.example.com dashboard. Profile comes from the userinfo
           # endpoint (AUTH_OIDC_FORCE_USERINFO, the shape authelia ≥4.39 wants

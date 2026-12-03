@@ -124,9 +124,9 @@ MANIFEST_ROOTS = ("apps", "infrastructure", "clusters")
 # input), check 13 scans prose for VIP
 # literals (the incident behind ADR-0010 was a stale address in a comment), check
 # 16 reads the frozen record's tombstone, check 17 reads the Terraform node table
-# and the egress policy directory, check 18 reads the Cloudflare edge root's own
-# HCL (it models the Gate Class derivation in `locals.tf`, and expands
-# `${var.zone_name}` from `variables.tf`). A check that starts needing a new kind
+# and the egress policy directory, and `public_surface` reads the Cloudflare edge
+# root's own HCL (ADR-0051: the public allowlist is a row field whose three
+# projections live in `locals.tf` and `tunnel.tf`, and no HCL parser can run it). A check that starts needing a new kind
 # of file edits this tuple — the friction is deliberate: it is the one visible
 # record of what this lint knows about the repository beyond its YAML.
 EXTRA_GLOBS = (

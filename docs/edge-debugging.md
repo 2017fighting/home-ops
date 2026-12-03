@@ -28,21 +28,30 @@ origin. Two traps decide *which* hostname you ask:
   `direct` (`domain(geosite: self-raenzo) -> direct`), and the port whitelist sends
   `www.cloudflare.com` through a VPS. A trace from `www.cloudflare.com` and a request to
   `jellyfin.example.com` are two different sources; never infer one from the other.
-- **A hostname with a rule of its own answers before `trace` can.** `enroll.<zone>` is behind
-  Access, and `list-probe.<zone>` is answered by the canary rule — so they trace nothing.
-  `authelia.<zone>` is the reliable tracer here: `native` (no Access, no ext-auth) and in
-  `bypass-class-skip` (no geo challenge).
+- **A hostname with a rule of its own answers before `trace` can.** `router-ssh.<zone>` is an
+  SSH origin — it has no HTTP surface at all — and the two HTTP names left (`ntfy`,
+  `flux-webhook`) are the ones whose rules exist to let a browserless client through. Use a
+  name from a tailnet-less vantage, or accept that the trace comes back from the edge itself:
+  after ADR-0051 there is no `authelia.<zone>` to borrow (it is DNS-only from outside).
 
 ### 2. Does the rule behave, and at which PoP
 
+There is no task for this any more: `mise run enroll-canary` retired with the Egress Gate
+(ADR-0051). It asked the redirect phase whether a PoP resolved `$my_vps`, which mattered while
+an un-enrolled egress was answered with a `302`; with three public names, the list only feeds
+the zone WAF's `skip` rule (`waf.tf`), so the observable is different — a challenge on a name
+that should be exempt:
+
 ```bash
-mise run enroll-canary     # redirect-phase list reference: resolved / NOT resolved per PoP
+# from a vantage outside CN/HK/JP: expect the origin's answer, never `403 cf-mitigated: challenge`
+curl -s -o /dev/null -D - -H 'User-Agent: GitHub-Hookshot/x' \
+  https://flux-webhook.example.com/ | head -1
 ```
 
-Read it with the address beside it: a sample whose `ip` is **not** on the exemption list is
-*expected* to say "NOT resolved" — that is the rule working, not the rule broken. This is the
-whole discipline in one sentence: **the verdict only means something next to the source that
-produced it.**
+Read it with the address beside it (`step 1`): a `403` from an address that IS on `$my_vps`
+is the rule broken; the same `403` from an address that is NOT on it is the rule working. That
+is the whole discipline in one sentence: **the verdict only means something next to the source
+that produced it.**
 
 ## When a check disagrees with the platform
 

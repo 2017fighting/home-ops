@@ -52,7 +52,7 @@ from .docs_order import docs as docs
 from .docs_order import key_order as key_order
 from .docs_order import superpowers as superpowers
 from .gate import authelia_oidc as authelia_oidc
-from .gate import cloudflare_sets as cloudflare_sets
+from .gate import public_surface as public_surface
 from .gate import ext_auth_source as ext_auth_source
 from .gate import gate_bypass as gate_bypass
 from .gate import gate_policy as gate_policy
@@ -147,7 +147,7 @@ ORDER = (
     _Check("storage_classes", "14", storage_classes),
     _Check("superpowers", "16", superpowers),
     _Check("egress", "17", egress),
-    _Check("cloudflare_sets", "18", cloudflare_sets),
+    _Check("public_surface", None, public_surface),
     _Check("docs", "19", docs),
     _Check("key_order", "20", key_order),
 )
