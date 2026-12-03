@@ -5,18 +5,19 @@
 # ///
 """Contract tests for the terraform shim — the one file that decides which credential terraform sees (#363).
 
-THE SEAM. `scripts/bin/terraform` is a `#!/usr/bin/env bash` wrapper: it decrypts the R2 state
-credential, maps the pair to `AWS_*`, and `exec`s the real binary. So the whole contract lives at
-ONE boundary — the process it launches — and the shim's five answers can be asserted offline by
-putting a `sops` stub and a `terraform` stub on PATH (sops-stub.py, terraform-stub.py beside this
-file). Nothing here needs a cluster, an age key, or a provider download, which is why the suite
-can ride scripts/validate.sh.
+THE SEAM. `scripts/bin/terraform` is a thin adapter over `scripts/tfgate.py shim`: it
+decrypts the R2 state credential once via `read_r2_credentials`, resolves the real
+binary via `_real_terraform`, maps the pair to `AWS_*`, and `exec`s it. So the whole
+contract lives at ONE boundary — the process it launches — and the shim's five answers
+can be asserted offline by putting a `sops` stub and a `terraform` stub on PATH
+(sops-stub.py, terraform-stub.py beside this file). Nothing here needs a cluster, an age
+key, or a provider download, which is why the suite can ride scripts/validate.sh.
 
 THE FIVE ANSWERS, each naming its own cause (a caller has to tell them apart):
 
   1. the credential file is missing          -> exit 1, the path named
   2. the file cannot be decrypted            -> exit 1, "cannot decrypt"
-  3. it decrypts, but to an empty value      -> exit 1, "decrypted empty"
+  3. a credential key is missing or empty    -> exit 1, "missing or empty"
   4. another checkout's copy of THIS SHIM sits earlier on PATH
                                              -> it is SKIPPED, not exec'd; the answer above wins
   5. there is no real terraform on PATH      -> exit 1, "no real terraform on PATH"
@@ -55,9 +56,9 @@ TERRAFORM_STUB = HERE / "terraform-stub.py"
 # The "system" half of the controlled PATH: a directory this fixture BUILDS, holding exactly
 # the programs a shim run reaches through PATH and nothing else.
 #
-#   bash           what runs the shim at all — `#!/usr/bin/env bash` is a PATH lookup too
-#   cmp, dirname   what `scripts/bin/terraform` itself shells out to
-#   python3        what the stubs name in their own `#!/usr/bin/env python3`
+#   bash       what runs the shim at all — `#!/usr/bin/env bash` is a PATH lookup too
+#   dirname    what `scripts/bin/terraform` itself shells out to
+#   python3    what the shim adapter and the stubs run with
 #
 # It used to be the string "/usr/bin:/bin", with a comment asserting no terraform lived there.
 # That is a claim about the HOST, and it is false on any machine with a distro terraform: the
@@ -68,7 +69,7 @@ TERRAFORM_STUB = HERE / "terraform-stub.py"
 # Resolved from THIS process's PATH, which is the ambient one the suite was started with: a
 # machine missing any of them cannot run the shim or its stubs at all, so that is the
 # environment's failure and says so instead of masquerading as one of the five answers.
-SYSTEM_TOOLS = ("bash", "cmp", "dirname", "python3")
+SYSTEM_TOOLS = ("bash", "dirname", "python3")
 
 
 class ShimContract(unittest.TestCase):
@@ -111,11 +112,13 @@ class ShimContract(unittest.TestCase):
         return directory
 
     def checkout(self, name):
-        """A directory shaped like this repo: scripts/bin/terraform and an empty terraform/."""
+        """A directory shaped like this repo: scripts/bin/terraform, tfgate.py, tfread.py, and terraform/."""
         repo = self.root / name
         (repo / "scripts" / "bin").mkdir(parents=True)
         shutil.copyfile(SHIM, repo / "scripts" / "bin" / "terraform")
         (repo / "scripts" / "bin" / "terraform").chmod(0o755)
+        for mod in ("tfgate.py", "tfread.py"):
+            shutil.copyfile(SCRIPTS / mod, repo / "scripts" / mod)
         (repo / "terraform").mkdir()
         return repo
 
@@ -194,7 +197,7 @@ class ShimContract(unittest.TestCase):
     def test_a_value_that_decrypts_empty_refuses(self):
         self.credential(self.repo_b)
         result = self.run_shim(self.repo_b, sops_values={"TF_BACKEND_ACCESS_KEY_ID": ""})
-        self.assert_refused(result, "decrypted empty")
+        self.assert_refused(result, "missing or empty")
 
     def test_another_checkout_s_shim_earlier_on_path_is_skipped_not_exec_d(self):
         """The bug this suite exists for: A's copy must never answer for B's run.
@@ -215,7 +218,7 @@ class ShimContract(unittest.TestCase):
         (call,) = self.terraform_calls()
         self.assertEqual(call["env"]["AWS_ACCESS_KEY_ID"], "AK-FROM-B", "A's shim answered for B's run")
         self.assertEqual(call["env"]["AWS_SECRET_ACCESS_KEY"], "SK-FROM-B", "A's shim answered for B's run")
-        self.assertEqual([c["file"] for c in self.sops_calls()], [str(creds_b), str(creds_b)], "A's file was read")
+        self.assertEqual([c["file"] for c in self.sops_calls()], [str(creds_b)], "A's file was read")
 
     def test_no_real_terraform_on_path_refuses(self):
         self.credential(self.repo_b)
@@ -237,7 +240,7 @@ class ShimContract(unittest.TestCase):
         self.assertEqual(call["argv"], ["version"])
         self.assertEqual(call["env"]["AWS_ACCESS_KEY_ID"], "AK-FROM-THE-FILE")
         self.assertEqual(call["env"]["AWS_SECRET_ACCESS_KEY"], "SK-FROM-THE-FILE")
-        self.assertEqual([c["file"] for c in self.sops_calls()], [str(creds), str(creds)])
+        self.assertEqual([c["file"] for c in self.sops_calls()], [str(creds)])
 
 
 if __name__ == "__main__":

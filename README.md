@@ -26,7 +26,7 @@ mise install
 Secrets are SOPS-encrypted to one age recipient (`.sops.yaml`). Everything else comes from the environment.
 
 - **SOPS key** — the age identity at `~/.config/sops/age/keys.txt`, without which `sops -d <file>.sops.yaml` and `sops edit` fail. Never commit a plaintext secret.
-- **Terraform** — `PROXMOX_VE_ENDPOINT`, `PROXMOX_VE_API_TOKEN` and `PROXMOX_VE_INSECURE` from the shell; the R2 state-backend pair `TF_BACKEND_ACCESS_KEY_ID` and `TF_BACKEND_SECRET_ACCESS_KEY` from the repo's `.envrc` (direnv — run `direnv allow` once). `scripts/bin/terraform` maps that pair to the `AWS_*` names the `s3` backend reads, inside the terraform process only ([ADR-0011](docs/adr/0011-terraform-state-backend.md)).
+- **Terraform** — `PROXMOX_VE_ENDPOINT`, `PROXMOX_VE_API_TOKEN` and `PROXMOX_VE_INSECURE` from the shell; the R2 state-backend pair lives in `terraform/r2-credentials.sops.yaml` (no `.envrc` and no direnv). `scripts/bin/terraform` (via `scripts/tfgate.py`) maps that pair to the `AWS_*` names the `s3` backend reads, inside the terraform process only ([ADR-0011](docs/adr/0011-terraform-state-backend.md)).
 - **Node registry credential** — `terraform/registry-credentials.sops.yaml`, decrypted by `mise run tf-apply` alone ([ADR-0029](docs/adr/0029-node-level-registry-credentials.md)). Terraform deliberately has no `terraform.tfvars`, so an absent credential fails at `plan` instead of converging the nodes back to anonymous pulls.
 
 Read a kubeconfig out of the remote state — no apply needed:

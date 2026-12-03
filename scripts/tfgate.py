@@ -3,19 +3,19 @@
 # requires-python = ">=3.11"
 # dependencies = []
 # ///
-"""Gated Terraform apply and encrypted R2 state snapshot, behind one deep module (ADR-0011).
+"""Gated Terraform apply, encrypted R2 state snapshot, and PATH shim behind one deep module (ADR-0011).
 
-This module collapses the shared operational gates that used to be duplicated across
-`scripts/tf-apply.sh` (276 lines) and `scripts/tf-snapshot.sh` (176 lines):
+This module collapses the shared operational gates and credential plumbing across
+`scripts/tf-apply.sh`, `scripts/tf-snapshot.sh`, and `scripts/bin/terraform`:
 
   * Single-pass `sops -d --output-type json` credential decryption with non-empty checks
-    (fixing `tf-apply.sh`'s `grep -qE "^${k}:"` preflight that passed empty keys).
+    (used by `apply`, `snapshot`, and `shim`, retiring duplicate `--extract` calls).
   * `tfread.py`-backed parsing of `terraform { backend "s3" { ... } }` in `backend.tf`
     (replacing comment-unaware `grep`/`sed`).
   * Pure-Python plan destroy guard over `terraform show -json tfplan` (no `jq` dependency).
-  * `scripts/bin/terraform` stays the standalone `PATH` shim for manual invocations
-    (`test_shim.py`, ADR-0011), while `tfgate` resolves the real `terraform` binary directly
-    and injects its single-pass decrypted `AWS_*` pair into `terraform` subprocesses only.
+  * `scripts/bin/terraform` is a thin adapter over `tfgate.py shim`, sharing
+    `read_r2_credentials` and `_real_terraform` across manual `PATH` invocations and
+    gated applies alike.
 """
 
 from __future__ import annotations
@@ -804,13 +804,39 @@ def run_snapshot(
     return 0
 
 
+def run_shim(
+    repo_root: pathlib.Path,
+    argv: Sequence[str],
+    *,
+    environ: Mapping[str, str] | None = None,
+    exec_fn: Callable[[str, list[str], Mapping[str, str]], object] = os.execve,
+) -> int:
+    """Decrypt R2 state credentials into `AWS_*` and replace this process with real `terraform`."""
+    base_env = dict(os.environ if environ is None else environ)
+    access_key, secret_key = read_r2_credentials(repo_root, env=base_env)
+    tf_bin = _real_terraform(repo_root, base_env)
+    tf_env = {
+        **base_env,
+        "AWS_ACCESS_KEY_ID": access_key,
+        "AWS_SECRET_ACCESS_KEY": secret_key,
+    }
+    exec_fn(tf_bin, [tf_bin, *argv], tf_env)
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     repo_root = pathlib.Path(__file__).resolve().parent.parent
     if not args:
-        print("tfgate: usage: tfgate.py <apply|snapshot> [root]", file=sys.stderr)
+        print("tfgate: usage: tfgate.py <apply|snapshot|shim> [args...]", file=sys.stderr)
         return 1
     cmd = args[0]
+    if cmd == "shim":
+        try:
+            return run_shim(repo_root, args[1:])
+        except GateError as err:
+            print(f"terraform: {err}", file=sys.stderr)
+            return 1
     if cmd == "apply":
         root_rel = args[1] if len(args) > 1 else ""
         label = ROOTS[root_rel].label if root_rel in ROOTS else "tf-apply"

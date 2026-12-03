@@ -192,7 +192,7 @@ exec shellcheck "$@"
 # which credential terraform sees. Offline by construction — `sops` and the real `terraform` are
 # both stubs on PATH (scripts/tests/*-stub.py), so nothing here needs an age key, a provider
 # download or a cluster. Five answers, each named: credential file missing, undecryptable,
-# decrypted empty, another checkout's copy of the shim on PATH, no real terraform.
+# missing or empty, another checkout's copy of the shim on PATH, no real terraform.
 description = "Contract tests for the terraform shim (offline)"
 run = "uv run --quiet --script scripts/tests/test_shim.py"
 

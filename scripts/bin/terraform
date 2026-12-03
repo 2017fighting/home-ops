@@ -1,63 +1,11 @@
 #!/usr/bin/env bash
-# Terraform with the R2 state-backend credentials, and nothing else (#361, ADR-0011).
+# Thin CLI adapter for `scripts/tfgate.py shim` (#361, ADR-0011).
 #
-# WHAT CHANGED, AND WHY IT IS NARROWER THAN BEFORE. The pair used to be exported
-# into every shell by the repo's .envrc (direnv), sourced from the chezmoi-managed
-# ~/.config/tfbackend/env. Both are gone: the credential lives in
-# terraform/r2-credentials.sops.yaml and is decrypted HERE, so it exists in the
-# terraform process tree alone — not in a shell, not in a working directory, not in
-# any other tool's environment. The reason the names stay non-standard is unchanged:
-# an ambient AWS_ACCESS_KEY_ID pair makes every AWS-aware tool on the machine believe
-# it has AWS credentials. Pi was the one that bit us — it listed the whole
-# amazon-bedrock catalogue (claude-sonnet included): measured 2026-11-04, 66
-# available models, 263 with the pair exported. That is also why this file, not
-# .envrc, is what reaches for the secret: there is nothing left to attach it to but
-# the process that needs it.
-#
-# WHO CALLS THIS. scripts/tf-apply.sh puts this directory first on PATH for its own
-# process, and scripts/tf-snapshot.sh calls it by path. Nothing puts it on a
-# user's PATH, so a hand-run `terraform` in the repo gets no state credentials and
-# fails loudly instead of quietly planning against a state it cannot read.
-#
-# Recursion guard: this file lives in the same PATH directory it shadows, so the
-# search for the real binary below skips its own directory.
+# Shadows `terraform` when `scripts/bin` is placed on PATH (`PATH="$PWD/scripts/bin:$PATH"`),
+# mapping `terraform/r2-credentials.sops.yaml` into `AWS_*` inside the `terraform` process
+# alone while sharing SOPS decryption and real-binary resolution with `scripts/tfgate.py`.
 set -euo pipefail
-
-die() { printf 'terraform: %s\n' "$1" >&2; exit 1; }
 
 self_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 repo="$(cd -- "$self_dir/../.." && pwd -P)"
-creds="$repo/terraform/r2-credentials.sops.yaml"
-
-[ -r "$creds" ] || die "$creds is missing — it holds the R2 state-backend credential (ADR-0011); see CLAUDE.md Secrets"
-command -v sops >/dev/null || die "sops not found in PATH (mise install)"
-
-access_key_id="$(sops -d --extract '["TF_BACKEND_ACCESS_KEY_ID"]' "$creds" 2>/dev/null)" ||
-    die "cannot decrypt TF_BACKEND_ACCESS_KEY_ID from $creds (age key missing? ~/.config/sops/age/keys.txt)"
-secret_access_key="$(sops -d --extract '["TF_BACKEND_SECRET_ACCESS_KEY"]' "$creds" 2>/dev/null)" ||
-    die "cannot decrypt TF_BACKEND_SECRET_ACCESS_KEY from $creds (age key missing? ~/.config/sops/age/keys.txt)"
-[ -n "$access_key_id" ] && [ -n "$secret_access_key" ] ||
-    die "$creds decrypted empty — refusing to run terraform without state credentials"
-
-export AWS_ACCESS_KEY_ID="$access_key_id"
-export AWS_SECRET_ACCESS_KEY="$secret_access_key"
-
-# Find the real terraform: the first PATH entry that is not this shim. NOT just
-# "not this directory" (the copy this file used to be): this shell's PATH carried
-# ANOTHER checkout's scripts/bin, so a directory-only skip exec'd that checkout's
-# shim, which then read THAT checkout's credential file — verified, and the message
-# it printed named the wrong repo. A worktree-per-session workflow makes that the
-# normal case, not a corner. So skip any candidate that is this very file (same
-# inode) or a copy of it (same bytes), and only then take the first real binary.
-self_path="$self_dir/terraform"
-IFS=: read -r -a path_dirs <<<"$PATH"
-for dir in "${path_dirs[@]}"; do
-    [ -n "$dir" ] || continue
-    resolved="$(cd -- "$dir" 2>/dev/null && pwd -P)" || continue
-    candidate="$resolved/terraform"
-    [ -f "$candidate" ] && [ -x "$candidate" ] || continue
-    [ "$candidate" -ef "$self_path" ] && continue
-    cmp -s "$candidate" "$self_path" && continue
-    exec "$candidate" "$@"
-done
-die "no real terraform on PATH — run 'mise install' (mise pins the version in .mise/config.toml)"
+exec python3 "$repo/scripts/tfgate.py" shim "$@"
