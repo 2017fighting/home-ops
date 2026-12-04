@@ -50,52 +50,67 @@ data:
     import configparser
     import os
     import shutil
-    import sys
+    from typing import Callable
 
-    CONF_PATH = os.environ.get(
-        "QB_CONFIG_FILE_PATH", "/config/qBittorrent/qBittorrent.conf"
-    )
+    DEFAULT_CONF_PATH = "/config/qBittorrent/qBittorrent.conf"
     FIXED_LISTEN_PORT = "6881"
+    DEFAULT_UID = 1000
+    DEFAULT_GID = 1500
+
+
+    class InitError(RuntimeError):
+        """Raised when qBittorrent configuration cannot be read or written."""
 
 
     def log(msg: str):
         print(f"[init-conf] {msg}", flush=True)
 
 
-    def main():
+    def prepare_config(
+        conf_path: str,
+        *,
+        fixed_port: str = FIXED_LISTEN_PORT,
+        uid: int = DEFAULT_UID,
+        gid: int = DEFAULT_GID,
+        chown_fn: Callable[[str, int, int], None] = os.chown,
+        log_fn: Callable[[str], None] = log,
+    ) -> None:
+        """Prepare `conf_path` with `fixed_port`, clear stale runtime files, and chown."""
         parser = configparser.ConfigParser(
             interpolation=None, strict=False, delimiters=("=",)
         )
         parser.optionxform = str
 
-        if os.path.exists(CONF_PATH):
-            log(f"Reading existing configuration from {CONF_PATH}")
+        if os.path.exists(conf_path):
+            log_fn(f"Reading existing configuration from {conf_path}")
             try:
-                parser.read(CONF_PATH, encoding="utf-8")
+                with open(conf_path, encoding="utf-8") as fh:
+                    parser.read_file(fh, source=conf_path)
             except Exception as e:
-                log(f"ERROR reading {CONF_PATH}: {e}")
-                sys.exit(1)
+                raise InitError(f"ERROR reading {conf_path}: {e}") from e
         else:
-            log(f"{CONF_PATH} does not exist; creating new configuration")
+            log_fn(f"{conf_path} does not exist; creating new configuration")
 
         found_session_port = False
         for section in parser.sections():
             if "Session\\Port" in parser[section]:
-                parser[section]["Session\\Port"] = FIXED_LISTEN_PORT
+                parser[section]["Session\\Port"] = fixed_port
                 found_session_port = True
             if "Session\\AnnouncePort" in parser[section]:
                 del parser[section]["Session\\AnnouncePort"]
-                log(f"Dropped stale Session\\AnnouncePort from section [{section}]")
+                log_fn(f"Dropped stale Session\\AnnouncePort from section [{section}]")
 
         if not found_session_port:
             if not parser.has_section("BitTorrent"):
                 parser.add_section("BitTorrent")
-            parser["BitTorrent"]["Session\\Port"] = FIXED_LISTEN_PORT
-            log(f"Set Session\\Port={FIXED_LISTEN_PORT} in section [BitTorrent]")
+            parser["BitTorrent"]["Session\\Port"] = fixed_port
+            log_fn(f"Set Session\\Port={fixed_port} in section [BitTorrent]")
         else:
-            log(f"Ensured Session\\Port={FIXED_LISTEN_PORT}")
+            log_fn(f"Ensured Session\\Port={fixed_port}")
 
-        os.makedirs(os.path.dirname(CONF_PATH), exist_ok=True)
+        conf_dir = os.path.dirname(conf_path)
+        if conf_dir:
+            os.makedirs(conf_dir, exist_ok=True)
         # One-file insurance. This container rewrites the WHOLE file through
         # configparser to change two keys, and that file holds every setting
         # qBittorrent has (the torrents' fastresume data lives elsewhere, in
@@ -103,15 +118,14 @@ data:
         # bytes are right here, next to it, and the next pod start has not
         # touched them.
         try:
-            shutil.copy2(CONF_PATH, CONF_PATH + ".pre-init.bak")
+            shutil.copy2(conf_path, conf_path + ".pre-init.bak")
         except Exception as e:  # noqa: BLE001 - a missing backup must not block boot
-            log(f"WARN could not write {CONF_PATH}.pre-init.bak: {e}")
+            log_fn(f"WARN could not write {conf_path}.pre-init.bak: {e}")
         try:
-            with open(CONF_PATH, "w", encoding="utf-8") as f:
+            with open(conf_path, "w", encoding="utf-8") as f:
                 parser.write(f, space_around_delimiters=False)
         except Exception as e:
-            log(f"ERROR writing {CONF_PATH}: {e}")
-            sys.exit(1)
+            raise InitError(f"ERROR writing {conf_path}: {e}") from e
 
         # Runtime leftovers from the PREVIOUS container, which share this hostPath.
         # A stale lockfile/ipc-socket makes qbittorrent-nox exit silently with code 0
@@ -120,34 +134,44 @@ data:
         # milliseconds, and the WebUI never listens (observed 2026-11-09, twice, after
         # pod restarts during the #211 rollout). The pod always begins with a fresh
         # process space, so nothing is entitled to hold these across a restart.
-        conf_dir = os.path.dirname(CONF_PATH)
         for leftover in ("lockfile", "ipc-socket"):
             path = os.path.join(conf_dir, leftover)
             try:
                 if os.path.isdir(path) and not os.path.islink(path):
                     shutil.rmtree(path)
-                elif os.path.exists(path) or os.path.islink(path):
+                    log_fn(f"Cleared stale {path}")
+                elif os.path.lexists(path):
                     os.remove(path)
-                log(f"Cleared stale {path}")
+                    log_fn(f"Cleared stale {path}")
             except FileNotFoundError:
                 pass
             except OSError as e:  # noqa: BLE001 - best effort, qbt decides
-                log(f"WARN could not clear {path}: {e}")
+                log_fn(f"WARN could not clear {path}: {e}")
         runtime_dir = os.path.join(conf_dir, "config")
         if os.path.isdir(runtime_dir):
             shutil.rmtree(runtime_dir, ignore_errors=True)
-            log(f"Cleared stale {runtime_dir}")
+            log_fn(f"Cleared stale {runtime_dir}")
 
         try:
-            os.chown(CONF_PATH, 1000, 1500)
+            chown_fn(conf_path, uid, gid)
         except Exception:
             pass
 
-        log(f"Config successfully prepared at {CONF_PATH}")
+        log_fn(f"Config successfully prepared at {conf_path}")
+
+
+    def main() -> int:
+        conf_path = os.environ.get("QB_CONFIG_FILE_PATH", DEFAULT_CONF_PATH)
+        try:
+            prepare_config(conf_path)
+        except InitError as e:
+            log(str(e))
+            return 1
+        return 0
 
 
     if __name__ == "__main__":
-        main()
+        raise SystemExit(main())
   announce.py: |
     #!/usr/bin/env python3
     """Announce-port sync sidecar for qBittorrent — the punch is a FILE now (ADR-0044, #355).

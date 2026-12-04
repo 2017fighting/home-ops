@@ -98,6 +98,8 @@ depends = [
   "validate:test-render-root",
   "validate:test-stage-list",
   "validate:test-announce",
+  "validate:test-egress-canary",
+  "validate:test-qbt-init",
   "validate:test-verify-images",
   "validate:lancache-zones",
 ]
@@ -252,6 +254,14 @@ run = "uv run --quiet --script scripts/tests/test_stage_list.py"
 # smoke test against HttpWebUI. Nothing in-cluster is reachable from here.
 description = "Contract tests for the qBittorrent announce sidecar (offline)"
 run = "uv run --quiet --script scripts/tests/test_announce.py"
+
+[tasks."validate:test-egress-canary"]
+description = "Contract tests for the egress canary probe (offline)"
+run = "uv run --quiet --script scripts/tests/test_egress_canary.py"
+
+[tasks."validate:test-qbt-init"]
+description = "Contract tests for the qBittorrent init_conf script (offline)"
+run = "uv run --quiet --script scripts/tests/test_qbt_init.py"
 
 [tasks."validate:test-verify-images"]
 # Pre-upgrade image verification contract (scripts/verify-images.py): offline tests over
