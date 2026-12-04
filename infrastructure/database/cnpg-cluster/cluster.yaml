@@ -58,14 +58,20 @@ spec:
   # this repo (apps/immich 100m, apps/qui 50m, database/redis 100m) — no CPU
   # limit, because CFS quota throttling a database is worse than a noisy
   # neighbour. Measured before the change: RSS 194Mi (primary) / 310Mi
-  # (standby), CPU 8–16m. 1Gi is ~3x that steady state; measured after it
-  # (`shared_buffers` 256MB + `work_mem` 8MB, 2026-11-26): RSS 473Mi (primary)
-  # / 243Mi (standby), 46 connections of which 3 active, no OOM and no
-  # eviction in seven days. This is NOT a guarantee that 100 backends can sort
-  # at once: 100 x 8MB of work_mem plus 256MB of shared_buffers exceeds the
-  # limit, and so did 100 x 4MB plus overhead before #377 — the ceiling holds
-  # because this cluster's concurrency is ~6 connections per app, not because
-  # `max_connections` is reachable (#310's measured window, #377).
+  # (standby), CPU 8–16m. 1Gi is ~3x that steady state; measured again after
+  # the second tuning round (2026-11-26 → 12-04, `shared_buffers` 256MB +
+  # `work_mem` 8MB, #377): steady state 525–568Mi (primary) / 243–251Mi
+  # (standby), 47 connections of which 1–3 active, no OOM and no eviction in
+  # 7.95 days. The number that bounds this budget is the PEAK, not the steady
+  # state: 804Mi on 2026-11-28, during two slow online backups of that weekend
+  # (`pg_backup_start` 190s and 271s). 78% of the limit with the cluster
+  # otherwise idle is why `work_mem` stops at 8MB — the next step up spends a
+  # second 8MB per sort node against ~200Mi of headroom. This is also NOT a
+  # guarantee that 100 backends can sort at once: 100 x 8MB of work_mem plus
+  # 256MB of shared_buffers exceeds the limit, and so did 100 x 4MB plus
+  # overhead before #377 — the ceiling holds because this cluster's
+  # concurrency is ~6 connections per app, not because `max_connections` is
+  # reachable (#310's measured window, #377).
   #
   # `resources` is the POSTGRES container (the instance-manager sidecar keeps
   # its own): verified against the CRD, there is no instanceManagerResources
@@ -109,18 +115,28 @@ spec:
       # the OS+ARC to keep, which on a NAS-backed volume is the whole thing.
       shared_buffers: "256MB"
       effective_cache_size: "768MB"
-      # 8MB is a MEASURED minimum, not a nudge (#377, #310's seven-day review).
-      # The first pass kept 4MB on purpose — no temp-file measurement existed
-      # yet, and `log_temp_files: 0` plus pg_stat_statements' own
-      # temp_blks_written were installed to name the queries that deserve more.
-      # They named one: qui's `torrent_files_cache_view` query writes 87.3% of
-      # all temp (18.0GB over the 4.63 usable days, ~4.5GB/day into iSCSI) and
-      # it does so in a single Sort — `ORDER BY torrent_hash, file_index` on a
-      # text column from two `string_pool` joins, which no index can remove.
-      # Measured on that exact statement with 800 hashes / 45,077 rows: 4MB
-      # spills `external merge 5192kB + 5328kB`, 6MB still spills (5760kB),
-      # 8MB sorts in memory (quicksort, 6048kB + 6169kB) with temp at zero.
-      # 8MB is per sort/hash node, not per connection, and it is reload-only.
+      # 8MB, KEPT after the seven-day review of the round that introduced it
+      # (#377, measured 2026-11-26 → 12-04) — but not for the reason this
+      # comment used to give. The original case was qui's
+      # `torrent_files_cache_view` sort; that reason is gone: qui moved the
+      # ordering out of SQL (#378, image v1.36.1-r1), the statement no longer
+      # exists, and qui wrote exactly ZERO temp files in 7.95 days. What holds
+      # 8MB up now is jellyfin, measured across both windows from the
+      # `log_temp_files: 0` lines (VictoriaLogs `database` namespace):
+      #
+      #   work_mem | temp files/day | written/day | largest single file
+      #   4MB      | 115            | 508MB       | 16.06MB
+      #   8MB      |  39            | 350MB       | 16.07MB
+      #
+      # i.e. 8MB pulls every sub-8MB sort into memory (-66% files, -31%
+      # volume) while the >8MB ones still spill — the largest file barely
+      # moved, which is also why 16MB has no case: it would buy the 16MB tier
+      # alone, against 804Mi/1Gi of peak RSS (see the memory budget above).
+      # Cluster-wide temp went 5.7GB/day → 353MB/day, and 99% of what remains
+      # is jellyfin's own EF item query (13,226 wide rows, `ORDER BY
+      # "SortName" LIMIT/OFFSET` plus a 9-column outer sort over four LEFT
+      # JOINs — issue #479). 8MB is per sort/hash node, not per connection, and
+      # it is reload-only.
       work_mem: "8MB"
       maintenance_work_mem: "64MB"
       max_connections: "100"
@@ -166,6 +182,16 @@ spec:
       # fails that day's backup, and in this repo a missing restore point is
       # the failure that matters (#44, #47). 600s keeps the runaway guard while
       # no longer putting the backup schedule on the wrong side of it.
+      #
+      # The seven-day review of that round (#377, 2026-11-26 → 12-04) settled
+      # whether 600s was enough rather than merely defensible: `pg_backup_start`
+      # hit 271.2s and 270.8s on 2026-11-29, 190.1s on 11-28, and 30-34s on
+      # every other day — two backups in one week would have had 29 seconds of
+      # margin against the retired 300s, and that day's backup ran 452s end to
+      # end. No app statement went past 27.3s (jellyfin's own VACUUM ANALYZE)
+      # and `57014` stayed at zero over the whole 7.95 days, so the runaway
+      # guard is intact. Do not drop this back to 300s without re-measuring the
+      # backup start tail first.
       idle_in_transaction_session_timeout: "300s"
       statement_timeout: "600s"
       # track=top, not all: `all` double-counts nested statements and inflates
