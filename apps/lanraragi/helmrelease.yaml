@@ -84,17 +84,16 @@ spec:
       # library), db (sqlite), sideload (plugins), thumb (thumbnails). temp stays
       # emptyDir (disposable).
       content:
+        # the archives; declared beside this file in lanraragi-library-pvc.yaml (snap90d,
+        # ADR-0055). All four chart-created claims convert together in this change: a subset
+        # renames the survivors under app-template's naming rule (docs/storage-snapshots.md).
         type: persistentVolumeClaim
-        accessMode: ReadWriteOnce
-        storageClass: truenas-nfs-retain
-        size: 100Gi
+        existingClaim: lanraragi-library
         globalMounts:
           - path: /home/koyomi/lanraragi/content
       thumb:
         type: persistentVolumeClaim
-        accessMode: ReadWriteOnce
-        storageClass: truenas-nfs-retain
-        size: 1Gi
+        existingClaim: lanraragi-thumbnails
         globalMounts:
           - path: /home/koyomi/lanraragi/thumb
       temp:
@@ -103,15 +102,11 @@ spec:
           - path: /home/koyomi/lanraragi/temp
       sideload:
         type: persistentVolumeClaim
-        accessMode: ReadWriteOnce
-        storageClass: truenas-nfs-retain
-        size: 1Gi
+        existingClaim: lanraragi-plugins
         globalMounts:
           - path: /home/koyomi/lanraragi/lib/LANraragi/Plugin/Sideloaded
       db:
         type: persistentVolumeClaim
-        accessMode: ReadWriteOnce
-        storageClass: truenas-nfs-retain
-        size: 1Gi
+        existingClaim: lanraragi-database
         globalMounts:
           - path: /home/koyomi/lanraragi/database
