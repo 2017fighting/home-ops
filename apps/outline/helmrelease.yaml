@@ -94,9 +94,9 @@ spec:
             protocol: TCP
     persistence:
       data:
+        # declared beside this file in outline-documents-pvc.yaml (snap30d, ADR-0055): a claim's
+        # storageClassName is immutable, so the tier move is a new claim.
         type: persistentVolumeClaim
-        accessMode: ReadWriteOnce
-        size: 5Gi
-        storageClass: truenas-nfs-retain
+        existingClaim: outline-documents
         globalMounts:
           - path: /var/lib/outline/data

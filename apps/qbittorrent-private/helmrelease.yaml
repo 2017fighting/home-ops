@@ -186,12 +186,16 @@ spec:
             port: 6881
             protocol: TCP
     persistence:
-      # Config + BT_backup on a cluster volume, NOT a hostPath on cp-2 (see
-      # config-pvc.yaml): state that lives on one node is state that a reschedule
-      # erases, and that was the last pin holding this app to a machine.
+      # Config + BT_backup on a cluster volume, NOT a hostPath on cp-2: state that lives
+      # on one node is state that a reschedule erases, and that was the last pin holding this
+      # app to a machine. (The hostPath era and its retirement are recorded in the header of
+      # qbittorrent-state-pvc.yaml.)
       config:
+        # config + BT_backup; declared beside this file in qbittorrent-state-pvc.yaml (snap30d,
+        # ADR-0055). Replaces config-pvc.yaml, whose "snapshotted there" comment described
+        # nothing that was ever scheduled for nova/k8s.
         type: persistentVolumeClaim
-        existingClaim: qbittorrent-config
+        existingClaim: qbittorrent-state
         advancedMounts:
           main:
             check:

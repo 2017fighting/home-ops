@@ -151,9 +151,9 @@ spec:
             protocol: TCP
     persistence:
       attachments:
+        # attachment-cache-dir; total size is capped at 1G below. Declared beside this file in
+        # ntfy-attachments-pvc.yaml (snap30d, ADR-0055) — a claim's storageClassName is immutable.
         type: persistentVolumeClaim
-        accessMode: ReadWriteOnce
-        storageClass: truenas-nfs-retain
-        size: 5Gi # attachment-cache-dir; total size is capped at 1G below
+        existingClaim: ntfy-attachments
         globalMounts:
           - path: /var/lib/ntfy/attachments

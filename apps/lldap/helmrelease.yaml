@@ -103,9 +103,9 @@ spec:
             protocol: TCP
     persistence:
       data:
+        # declared beside this file in lldap-directory-pvc.yaml (snap30d, ADR-0055): a claim's
+        # storageClassName is immutable, so the tier move is a new claim.
         type: persistentVolumeClaim
-        accessMode: ReadWriteOnce
-        size: 1Gi
-        storageClass: truenas-nfs-retain
+        existingClaim: lldap-directory
         globalMounts:
           - path: /data

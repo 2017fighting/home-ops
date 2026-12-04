@@ -1,7 +1,11 @@
 ---
 # yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/persistentvolumeclaim-v1.json
 # qBittorrent's config and `BT_backup` (~10.6k `.fastresume` files). RWX is wider than needed
-# since iyuu retired, and left alone because access modes are immutable (config-pvc.yaml says so).
+# since iyuu retired, and left alone because access modes are immutable — narrowing it would
+# mean recreating the one volume the 2026-11-12 migration moved qbt's state onto. (That history
+# — hostPath on cp-2 until then, iyuu's read-only second claim through a static PV pair — lived
+# in the file this replaces, config-pvc.yaml, whose closing claim that these datasets were
+# "snapshotted there" described nothing that was ever scheduled for nova/k8s. ADR-0055.)
 #
 # snap30d — irreplaceable and small. Thirty days is what makes a mistake found a fortnight later
 # recoverable, and none of these volumes is big enough for that window to cost anything.
