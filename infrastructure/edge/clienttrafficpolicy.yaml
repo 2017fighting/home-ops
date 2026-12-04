@@ -47,8 +47,10 @@ spec:
   # VIP negotiates `X25519MLKEM768`; the same group under `-tls1_2` fails with handshake
   # failure while the 1.2 handshake quietly falls back to X25519. So a TLS 1.2 client never
   # reaches the hybrid KEM, and "harvest now, decrypt later" keeps working on every one of
-  # them. With 1.2 gone the downgrade surface goes too: no RSA key exchange, no CBC, no
-  # static ECDHE suites, nothing `ciphers` could tune — which is why that field stays unset.
+  # them. NOTHING ELSE WAS GAINED, and that is worth stating because it is the easy overclaim:
+  # the two TLS 1.2 suites this listener offered were ECDHE + AEAD (table row above — Envoy's
+  # default list, no RSA key exchange, no CBC), so the cipher side was already modern and the
+  # version floor's ONLY benefit is the PQ-free key-exchange path it closes.
   #
   # WHAT THIS DOES NOT FIX, recorded so `pqc` does not get ticked off: key establishment is
   # hybrid now, the AUTHENTICATION is not. The certificate is RSA-2048/SHA-256 because

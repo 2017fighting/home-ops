@@ -45,8 +45,14 @@ Not "allow 1.2 and rely on Envoy's PQ support", because on this proxy there is n
 1.2 to rely on (table above). A permitted 1.2 path is a permitted PQ-free path, and a downgrade
 target is what an attacker chooses, not what the server prefers.
 
+**What this does not buy: cipher hardening.** The 1.2 handshake in the table completed with
+`ECDHE-RSA-CHACHA20-POLY1305` — Envoy's default 1.2 list is ECDHE + AEAD, with no RSA key
+exchange and no CBC. So the floor's benefit is exactly one thing, the classical-only key
+exchange it removes; anyone claiming "TLS 1.3 also killed the weak ciphers here" is describing
+a default that was never in force.
+
 **D2 — `ciphers` and `ecdhCurves` stay unset, deliberately.** `ciphers` is TLS 1.0–1.2 only and
-becomes dead configuration. `ecdhCurves` is the trap: the CRD documents its default as
+becomes dead configuration (and, per D1, had nothing left to remove). `ecdhCurves` is the trap: the CRD documents its default as
 `X25519, P-256`, but the proxy's actual default is Envoy's, which puts `X25519MLKEM768` first —
 pinning what the CRD calls "the default" would remove the hybrid group and undo D1. A config
 field whose documented default is not its real default is not one to be explicit about.
