@@ -121,10 +121,11 @@ spec:
             protocol: TCP
     persistence:
       config:
+        # library db, metadata, plugins; declared beside this file in jellyfin-metadata-pvc.yaml
+        # (snap14d, ADR-0055). Both remaining chart-created claims convert in this one change —
+        # a subset would rename the survivor (docs/storage-snapshots.md).
         type: persistentVolumeClaim
-        accessMode: ReadWriteOnce
-        storageClass: truenas-nfs-retain
-        size: 5Gi
+        existingClaim: jellyfin-metadata
         globalMounts:
           - path: /config
       cache:
@@ -137,9 +138,7 @@ spec:
           - path: /cache # JELLYFIN_CACHE_DIR; transcode/cache kept off /config
       fonts:
         type: persistentVolumeClaim
-        accessMode: ReadWriteOnce
-        storageClass: truenas-nfs-retain
-        size: 1Gi
+        existingClaim: jellyfin-fallback-fonts
         globalMounts:
           - path: /fonts # libass fallback-font dir (Dashboard → Playback → Fallback fonts folder); empty in git, populated via kubectl cp
       media:

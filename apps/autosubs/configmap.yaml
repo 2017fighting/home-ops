@@ -15,11 +15,11 @@ data:
   JOB_NAMESPACE: "autosubs"
   IMAGE: "ghcr.io/2017fighting/autosubs"
   IMAGE_TAG: "1.0.0" # pinned release tag — bump with each autosubs tag
-  MODEL_PATH: "/app/models" # translate-zh ct2 model dir on the models PVC
+  MODEL_PATH: "/app/models" # translate-zh ct2 model dir on the autosubs-models PVC
   MEDIA_MOUNT: "/media"
   MODELS_MOUNT: "/app/models"
   MEDIA_PVC: "media"
-  MODELS_PVC: "models"
+  MODELS_PVC: "autosubs-models"
   JOB_TTL_SECONDS: "86400"
   DEVICE: "cuda"
   COMPUTE_TYPE: "int8" # Pascal P4: int8 (no fast FP16) + lowest VRAM contention on the shared GPU

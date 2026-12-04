@@ -106,10 +106,10 @@ spec:
             protocol: TCP
     persistence:
       config:
+        # config.toml + tracker-icon cache + backups; declared beside this file in
+        # qui-config-pvc.yaml (snap30d, ADR-0055).
         type: persistentVolumeClaim
-        accessMode: ReadWriteOnce
-        storageClass: truenas-nfs-retain
-        size: 2Gi # config.toml + tracker-icon cache + backups (incl. cached .torrent files)
+        existingClaim: qui-config
         globalMounts:
           - path: /config
       media:

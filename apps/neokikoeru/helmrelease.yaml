@@ -129,10 +129,9 @@ spec:
       # moviepilot/mdcng/iyuu); subPath neokikoeru + /mnt/asmr preserved so the
       # app's library config is unchanged.
       data:
+        # declared beside this file in neokikoeru-library-pvc.yaml (snap30d, ADR-0055).
         type: persistentVolumeClaim
-        accessMode: ReadWriteOnce
-        storageClass: truenas-nfs-retain
-        size: 2Gi
+        existingClaim: neokikoeru-library
         globalMounts:
           - path: /var/lib/neokikoeru
       # 4.3 TB ASMR library — shared static media PVC (media-hardlink-substrate-neokikoeru).

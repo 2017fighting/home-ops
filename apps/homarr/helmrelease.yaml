@@ -99,9 +99,11 @@ spec:
             protocol: TCP
     persistence:
       appdata:
+        # declared beside this file in homarr-appdata-pvc.yaml (snap30d, ADR-0055): a claim's
+        # storageClassName is immutable, so the tier move is a new claim, and app-template names
+        # a PVC it creates after how many it creates — so every chart-created claim in a release
+        # converts together (docs/storage-snapshots.md).
         type: persistentVolumeClaim
-        accessMode: ReadWriteOnce
-        storageClass: truenas-nfs-retain
-        size: 1Gi
+        existingClaim: homarr-appdata
         globalMounts:
           - path: /appdata

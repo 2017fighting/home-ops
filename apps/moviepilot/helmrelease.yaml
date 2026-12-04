@@ -143,23 +143,19 @@ spec:
             protocol: TCP
     persistence:
       config:
+        # declared beside this file in moviepilot-settings-pvc.yaml (snap14d, ADR-0055). Both
+        # chart-created claims convert together: a subset renames the survivor.
         type: persistentVolumeClaim
-        accessMode: ReadWriteOnce
-        storageClass: truenas-nfs-retain
-        size: 1Gi
+        existingClaim: moviepilot-settings
         globalMounts:
           - path: /config
       cloakbrowser:
-        # Cloak Browser kernel cache (replaces Playwright). Kept on its own PVC —
-        # ~700MB does not belong on the 1Gi config volume — but remounted at V3's
-        # native cache path. V3's browser.sh prefers /config/.browser/cloakbrowser
-        # and only falls back to $HOME/.cloakbrowser (our old mount) as a
-        # "pre-release V3 compatible cache"; mounting at the native path avoids
-        # depending on that fallback. Costs one fresh kernel download.
+        # Cloak Browser kernel cache (replaces Playwright). Kept on its own claim —
+        # ~2.4GB does not belong on the 1Gi config volume — and mounted at V3's native
+        # cache path, so browser.sh never depends on the $HOME fallback. Declared beside
+        # this file in moviepilot-browser-pvc.yaml (snap14d, ADR-0055).
         type: persistentVolumeClaim
-        accessMode: ReadWriteOnce
-        storageClass: truenas-nfs-retain
-        size: 2Gi
+        existingClaim: moviepilot-browser
         globalMounts:
           - path: /config/.browser
       media:

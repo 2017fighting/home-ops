@@ -191,6 +191,6 @@ spec:
     persistence:
       config:
         type: persistentVolumeClaim
-        existingClaim: magpie-config # apps/magpie/config-pvc.yaml — RWX, ADR-0046
+        existingClaim: magpie-state # apps/magpie/magpie-state-pvc.yaml — RWX, ADR-0046
         globalMounts:
           - path: /config

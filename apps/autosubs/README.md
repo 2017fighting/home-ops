@@ -26,7 +26,7 @@ Public ghcr package, like the other `ghcr.io/2017fighting/*` images. Pin `IMAGE_
 
 ### 2. Populate the models PVC
 
-The `models` PVC must hold the ChickenRice translation model + the onnx ASMR VAD + the whisper-base feature extractor (same layout as the release `models/` dir). Run a one-off pod that mounts `models` RW and runs `download_models.py` into it, then the Job mounts it read-only:
+The `autosubs-models` claim (`autosubs-models-pvc.yaml`, `snap14d`, ADR-0055) must hold the ChickenRice translation model + the onnx ASMR VAD + the whisper-base feature extractor (same layout as the release `models/` dir). Run a one-off pod that mounts it RW and runs `download_models.py` into it, then the Job mounts it read-only:
 
 ```bash
 kubectl -n autosubs apply -f - <<'EOF'
@@ -47,7 +47,7 @@ spec:
             - { name: models, mountPath: /models }
       volumes:
         - name: models
-          persistentVolumeClaim: { claimName: models }
+          persistentVolumeClaim: { claimName: autosubs-models }
 EOF
 ```
 

@@ -91,10 +91,11 @@ spec:
             protocol: TCP
     persistence:
       data:
+        # declared beside this file in openlist-state-pvc.yaml (snap30d, ADR-0055): a claim's
+        # storageClassName is immutable, so the tier move is a new claim — and app-template names
+        # a PVC it creates after how many it creates, so a release's claims convert together.
         type: persistentVolumeClaim
-        accessMode: ReadWriteOnce
-        size: 1Gi
-        storageClass: truenas-nfs-retain
+        existingClaim: openlist-state
         globalMounts:
           - path: /opt/openlist/data
       config-template:
