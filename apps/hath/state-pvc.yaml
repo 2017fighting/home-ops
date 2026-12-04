@@ -1,0 +1,26 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/persistentvolumeclaim-v1.json
+# H@h's own state, mounted as four subPaths: `data/` (the client key — hathcert.p12, client_login,
+# rpc_servers), `download/` (the galleries it has fetched to serve), `log/`, `tmp/`. Sibling of
+# `hath-upload-cache` (cache-pvc.yaml) and NOT part of it: the cache is content the client re-
+# fetches by staying online, while `data/` is the identity that makes it the same client across
+# restarts. Losing it costs the H@H trust level, not just bandwidth.
+#
+# snap30d — irreplaceable and tiny (54 KiB on 2026-12-04; `download/` was empty). Thirty days
+# because a key that stops working is noticed late, and the window costs nothing at this size. (ADR-0055.)
+#
+# 200Gi is the old share's size carried forward and is far more than this will ever hold. Left
+# alone: shrinking a claim is not possible, and the dataset's refquota only counts what is
+# written, so the slack is free.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: hath-state
+  namespace: hath
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 200Gi
+  storageClassName: truenas-nfs-snap30d
