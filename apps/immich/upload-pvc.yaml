@@ -1,0 +1,29 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/persistentvolumeclaim-v1.json
+# /usr/src/app/upload — the photo library: `originals/`, `encoded-video/`, `thumbnails/`,
+# and the `.immich` marker files immich's boot-time integrity check reads. It is the only
+# irreplaceable volume in this namespace.
+#
+# truenas-nfs-snap90d (ADR-0055): the longest tier, because the failure this protects
+# against is the slow one — a bulk delete or a bad import noticed three weeks later.
+#
+# Declared here rather than by the HelmRelease's `persistence.upload`, and the reason is
+# not just the immutable `storageClassName`: **app-template's name for a PVC it creates
+# depends on how many it creates.** Converting one of this release's two chart-created
+# claims to `existingClaim` left exactly one, and the chart then rendered that one as a
+# PVC named after the release — `immich` — instead of `immich-upload`, i.e. a brand-new
+# empty volume mounted where the photos used to be. That is batch 1's incident, recorded
+# in docs/storage-snapshots.md: convert an app's whole persistence set in one PR, never a
+# subset.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: immich-upload
+  namespace: immich
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 200Gi # TODO size to your photo library
+  storageClassName: truenas-nfs-snap90d

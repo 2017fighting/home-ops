@@ -214,10 +214,13 @@ spec:
             protocol: TCP
     persistence:
       upload:
+        # the photo library, declared beside this file in upload-pvc.yaml on the `snap90d`
+        # tier (ADR-0055). It must be an existingClaim for a second reason: app-template
+        # names a PVC it creates after how many it creates, so converting only ONE of this
+        # release's two created claims renamed the other into `immich` — an empty volume in
+        # the photos' place. Both are converted, so the chart creates none.
         type: persistentVolumeClaim
-        accessMode: ReadWriteOnce
-        storageClass: truenas-nfs-retain
-        size: 200Gi # TODO size to your photo library
+        existingClaim: immich-upload
         advancedMounts:
           main:
             app:
