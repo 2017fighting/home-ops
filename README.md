@@ -23,7 +23,7 @@ mise install
 
 ## Configuration
 
-Secrets are SOPS-encrypted to one age recipient (`.sops.yaml`). Everything else comes from the environment.
+Secrets are SOPS-encrypted to one post-quantum age recipient (`.sops.yaml`, `age1pq1…` — ADR-0054). Everything else comes from the environment.
 
 - **SOPS key** — the age identity at `~/.config/sops/age/keys.txt`, without which `sops -d <file>.sops.yaml` and `sops edit` fail. Never commit a plaintext secret.
 - **Terraform** — `PROXMOX_VE_ENDPOINT`, `PROXMOX_VE_API_TOKEN` and `PROXMOX_VE_INSECURE` from the shell; the R2 state-backend pair lives in `terraform/r2-credentials.sops.yaml` (no `.envrc` and no direnv). `scripts/bin/terraform` (via `scripts/tfgate.py`) maps that pair to the `AWS_*` names the `s3` backend reads, inside the terraform process only ([ADR-0011](docs/adr/0011-terraform-state-backend.md)).

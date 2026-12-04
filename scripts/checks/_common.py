@@ -99,6 +99,7 @@ LABELS = frozenset(
         "route",
         "scheduling",
         "schema",
+        "sops",
         "storage",
         "substrate",
         "superpowers",

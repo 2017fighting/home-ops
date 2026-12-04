@@ -46,6 +46,44 @@ mise run verify-images --dry-run
 mise run verify-images --talos v1.14.5 --k8s v1.35.10
 ```
 
+## Rotating the SOPS age key (ADR-0054)
+
+The one hand-made object in the cluster: `flux-system/sops-age` is the decryption key for every
+Kustomization, and it stays hand-made because committing it puts the plaintext key in Git and
+managing it with Flux makes the controller's key depend on the controller having already
+decrypted it. The private key is chezmoi-managed (`~/.config/sops/age/keys.txt`); the recipient
+in `.sops.yaml` must be `age1pq1…` (post-quantum, ADR-0054 D1).
+
+Rotate in this order so no reconcile ever meets a file it cannot read — two identities in the
+cluster Secret **before** the first re-wrapped file lands, the legacy one removed **after**:
+
+```bash
+# 1. a new PQ identity beside the old one in the workstation key file (age >= 1.3 defaults to PQ)
+age-keygen -o ~/.config/sops/age/keys.new && cat ~/.config/sops/age/keys.new >> ~/.config/sops/age/keys.txt
+chezmoi add --encrypt ~/.config/sops/age/keys.txt        # the chezmoi source is the custody copy
+
+# 2. the cluster Secret carries BOTH identities (data key name must end in .agekey)
+kubectl -n flux-system create secret generic sops-age --from-file=age.agekey=$HOME/.config/sops/age/keys.txt \
+  --dry-run=client -o yaml | kubectl apply -f -
+
+# 3. .sops.yaml names the new recipient, then every file is re-wrapped in place (run from the repo root)
+sops updatekeys -y <each *.sops.yaml>                   # plaintext byte-identical; comments + MAC survive
+bash scripts/validate.sh
+
+# 4. after the commit is on main and Flux is Ready: drop the legacy identity everywhere
+kubectl -n flux-system create secret generic sops-age --from-file=age.agekey=<pq-only key file> \
+  --dry-run=client -o yaml | kubectl apply -f -
+```
+
+Destroying the retired identity — the step that makes the pre-rotation ciphertexts in Git history
+worthless — is #468, after the secrets inside the files have each been rotated (ADR-0054 D5).
+
+Two things that look like failures and are not. `SOPS_AGE_KEY_FILE` is the **first** identity
+source, not the only one: sops also reads `~/.config/sops/age/keys.txt`, so "the old key still
+decrypts" is that fallback whenever the default file holds both identities — move it aside to
+test honestly. And a PQ public key is ~1959 characters with digits in it, so
+`grep -o 'age1[a-z0-9]*'` truncates it; take the `# public key:` line instead.
+
 ## The Cloudflare edge
 
 The edge answers differently per PoP, and "differs per PoP" is the easiest wrong conclusion here — it cost two reverts of a working gate on 2026-11-29. Pin the measurement before believing it (the general rule is in the global instructions: confounded probes invent bugs). `docs/edge-debugging.md` is the probes. There is no task to run: `mise run enroll-canary` retired with the Egress Gate (ADR-0051) — with three public names, no redirect rule reads `$my_vps` any more, so the list only decides the WAF skip and a PoP disagreeing about it is a challenge nobody solves, not a 302.

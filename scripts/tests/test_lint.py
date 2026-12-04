@@ -97,6 +97,7 @@ import ast
 import inspect
 import io
 import os
+import base64
 import pathlib
 import re
 import shutil
@@ -4413,6 +4414,103 @@ class KeyOrderTest(FixtureTree):
         lines = self.lines()
         self.assertEqual(len(lines), 1, lines)
         self.assertIn("apps/three/multi.yaml (document 2)", lines[0])
+
+
+class SopsRecipientTest(FixtureTree):
+    """Check 21 (ADR-0054): one post-quantum age recipient, in the rules and in every file.
+
+    Its own spine rather than `SPINE`: the check reads two things the shared tree does not
+    have — the creation rules, and a `*.sops.yaml` that actually carries a `sops:` block — and
+    it is judged through `checks.sops_recipient`, so a case asserts this check's verdict alone.
+
+    The armour is built the way sops writes it: a BEGIN/END line around base64 lines, each an
+    UNPADDED base64 of a piece of the age header, and the first piece carries the version line
+    AND the `-> <TYPE>` recipient stanza together — the shape a per-line `startswith` cannot
+    see, which is how the first draft of this check reported every file as legacy.
+    """
+
+    PQ_RULES = """\
+        creation_rules:
+          - path_regex: ^.*\\.sops\\.ya?ml$
+            age: age1pq1fixture
+        """
+
+    spine = {".sops.yaml": PQ_RULES}
+
+    def setUp(self) -> None:
+        super().setUp()
+        # Built in setUp rather than on the class dict: a class-level spine is dedented ONCE
+        # into `self.files`, and a ciphertext body is assembled, not dedented.
+        self.write("apps/one/pq.sops.yaml", self._ciphertext("mlkem768x25519"))
+
+    @staticmethod
+    def _armour(stanza_type: str) -> str:
+        header = f"age-encryption.org/v1\n-> {stanza_type} FIXTUREBODY0123456789==\n--- MAC\n"
+        encoded = base64.b64encode(header.encode()).decode().rstrip("=")
+        return f"-----BEGIN AGE ENCRYPTED FILE-----\n{encoded}\n-----END AGE ENCRYPTED FILE-----\n"
+
+    @classmethod
+    def _ciphertext(cls, *stanza_types: str) -> str:
+        # Assembled at ZERO indentation and written with `commit=True` through `write`,
+        # which dedents — a no-op on an already-flush body — so the stanza lines keep the
+        # 12 spaces `sops.age[]` needs under `sops:`.
+        stanzas = "".join(
+            "        - enc: |-\n"
+            + "".join(f"            {line}\n" for line in cls._armour(t).splitlines())
+            for t in stanza_types
+        )
+        return (
+            "apiVersion: v1\n"
+            "kind: Secret\n"
+            "metadata:\n"
+            "  name: one\n"
+            "stringData:\n"
+            "  A: ENC[AES256_GCM,data:AA==,iv:AA==,tag:AA==,type:str]\n"
+            "sops:\n"
+            "    age:\n"
+            f"{stanzas}"
+            "    mac: ENC[AES256_GCM,data:AA==]\n"
+        )
+
+    def sops_lines(self) -> list[str]:
+        return [f"{f.check}: {f.msg}" for f in checks.sops_recipient(self.snapshot())]
+
+    def test_the_spine_alone_is_green(self):
+        self.assertEqual(self.sops_lines(), [])
+
+    def test_a_ciphertext_to_a_legacy_recipient(self):
+        self.write("apps/one/legacy.sops.yaml", self._ciphertext("X25519"))
+        lines = self.sops_lines()
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn("apps/one/legacy.sops.yaml: encrypted to a legacy", lines[0])
+
+    def test_the_rules_naming_a_legacy_recipient(self):
+        self.write(".sops.yaml", self.PQ_RULES.replace("age1pq1fixture", "age1legacyfixture0000"))
+        lines = self.sops_lines()
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn("is not post-quantum", lines[0])
+
+    def test_the_rules_naming_two_recipients(self):
+        self.write(".sops.yaml", self.PQ_RULES + "            age: age1pq1second\n")
+        lines = self.sops_lines()
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn("names 2 age recipient(s)", lines[0])
+
+    def test_a_ciphertext_to_two_recipients(self):
+        self.write("apps/one/two.sops.yaml", self._ciphertext("mlkem768x25519", "X25519"))
+        lines = self.sops_lines()
+        # Two findings, deliberately: the legacy stanza AND the count are two different
+        # repairs (re-wrap vs. sync with the rules), and a reader needs both.
+        self.assertEqual(len(lines), 2, lines)
+        self.assertTrue(any("encrypted to 2 age recipient" in line for line in lines), lines)
+        self.assertTrue(any("encrypted to a legacy" in line for line in lines), lines)
+
+    def test_an_unencrypted_sops_named_file_is_not_this_checks_subject(self):
+        # The add-app scaffold writes a plaintext `*.sops.yaml` for `sops -e` to encrypt;
+        # no `sops:` block means nothing is wrapped yet, and the producer's own encrypt
+        # and Flux's decrypt are what judge it.
+        self.write("apps/one/plain.sops.yaml", "apiVersion: v1\nkind: Secret\n")
+        self.assertEqual(self.sops_lines(), [])
 
 
 class DocsCommandTest(FixtureTree):

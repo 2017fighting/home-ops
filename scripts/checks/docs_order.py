@@ -1,8 +1,9 @@
-"""Checks 16, 19, 20: retired superpowers record, docs commands, and structural YAML key order."""
+"""Checks 16, 19, 20, 21: retired superpowers record, docs commands, structural YAML key order, SOPS recipient."""
 
 from __future__ import annotations
 
 import re
+import base64
 import tomllib
 
 from lintrepo import CannotRun
@@ -331,6 +332,123 @@ def key_order(snap: Snapshot) -> list[Finding]:
                             f"metadata.`{pair[0]}` (metadata: {' -> '.join(METADATA_ORDER)})",
                         )
                     )
+    return out
+
+
+# ---------------------------- 21. the SOPS recipient is post-quantum (ADR-0054)
+# Every `*.sops.yaml` is encrypted to the one recipient `.sops.yaml` names, and that
+# recipient must be an `age1pq1…` key (hybrid ML-KEM, ADR-0054 D1). age v1.4 only WARNS on
+# a legacy `age1…` X25519 recipient and the warning goes to the stderr of whoever ran sops,
+# which nobody reads in a commit — this check is what makes a regression a red validate.sh
+# instead. The two halves it judges:
+#
+#   the creation rules   `.sops.yaml` names exactly one `age:` recipient and it is `age1pq1`
+#   every ciphertext     the one `sops.age[].enc` stanza decodes to an age header whose
+#                        recipient line is the ML-KEM stanza type, not `X25519`
+#
+# A `*.sops.yaml` with no `sops:` block is a file on its way to being encrypted (the add-app
+# scaffold, a test fixture) and is not this check's subject — the producer's own `sops -e`
+# and the Flux decrypt are what judge it. The stanza is read rather than trusted because the
+# two can drift: `sops updatekeys` re-wraps a file to whatever `.sops.yaml` says, so a legacy
+# recipient re-added to the rules and run over the repo would leave every file readable by
+# the old key with the config looking innocent.
+
+SOPS_RULES = ".sops.yaml"
+SOPS_SUFFIX = ".sops.yaml"
+PQ_RECIPIENT = re.compile(r"^age1pq1[a-z0-9]+$")
+# `sops.age[].enc` is an ASCII-ARMORED age file (the data key, wrapped to its recipient):
+# a BEGIN/END line around base64 lines, each one an UNPADDED base64 of a piece of the age
+# header. The recipient stanza is the header's `-> <TYPE> …` line: a legacy file says
+# `-> X25519 …`, a post-quantum one `-> mlkem768x25519 …` (the c2sp age-plugin stanza name for the
+# hybrid ML-KEM-768 + X25519 recipient age v1.3 introduced).
+PQ_STANZA = "mlkem768x25519"
+LEGACY_STANZA = "X25519"
+
+
+def _sops_recipient_stanzas(enc: str) -> str:
+    """The decoded age header of one `sops.age[].enc` stanza, as one string (armour stripped).
+
+    The armour lines are concatenated BEFORE decoding is not possible (each is its own
+    base64 of its own bytes), so the decoded pieces are joined afterwards: the first armour
+    line decodes to `age-encryption.org/v1\n-> <TYPE> …`, the version line and the recipient
+    stanza in ONE piece, and no per-line `startswith` can see the `->`. A caller searches the
+    joined header for `\n-> ` lines.
+    """
+    pieces: list[str] = []
+    for line in enc.splitlines():
+        if not line or line.startswith("-----"):
+            continue
+        try:
+            pieces.append(base64.b64decode(line + "=" * (-len(line) % 4)).decode("utf-8", errors="replace"))
+        except (ValueError, TypeError):
+            continue
+    return "".join(pieces)
+
+
+def _stanza_types(header: str) -> list[str]:
+    """The recipient stanza types of a decoded age header (`X25519`, `mlkem768x25519`, …)."""
+    return [m.group(1) for m in re.finditer(r"(?:^|\n)-> ([A-Za-z0-9]+) ", header)]
+
+
+def sops_recipient(snap: Snapshot) -> list[Finding]:
+    out: list[Finding] = []
+    rules = snap.text.get(snap.abs(SOPS_RULES))
+    if rules is not None:
+        recipients = re.findall(r"^\s*age:\s*(\S+)\s*$", rules, flags=re.MULTILINE)
+        if len(recipients) != 1:
+            out.append(
+                _find(
+                    "sops",
+                    f"{SOPS_RULES}: names {len(recipients)} age recipient(s) — exactly one (ADR-0054 D1); "
+                    "a second recipient is a second way for every file to become decryptable",
+                )
+            )
+        for recipient in recipients:
+            if not PQ_RECIPIENT.match(recipient):
+                out.append(
+                    _find(
+                        "sops",
+                        f"{SOPS_RULES}: age recipient `{recipient[:14]}…` is not post-quantum — "
+                        "the recipient must start `age1pq1` (ADR-0054); `age-keygen` (age >= 1.3) "
+                        "makes one, `sops updatekeys -y <file>` re-wraps to it",
+                    )
+                )
+    for path in sorted(snap.docs):
+        rel = snap.rel(path)
+        if not rel.endswith(SOPS_SUFFIX):
+            continue
+        for number, document in enumerate(snap.docs[path], start=1):
+            if not isinstance(document, dict) or not isinstance(document.get("sops"), dict):
+                continue  # not an encrypted file: the producer's `sops -e` and Flux judge it
+            where = rel if len(snap.docs[path]) == 1 else f"{rel} (document {number})"
+            stanzas = document["sops"].get("age")
+            if not isinstance(stanzas, list) or not stanzas:
+                out.append(_find("sops", f"{where}: sops.age holds no recipient stanza"))
+                continue
+            if len(stanzas) != 1:
+                out.append(
+                    _find(
+                        "sops",
+                        f"{where}: encrypted to {len(stanzas)} age recipient(s) — exactly one (ADR-0054 D1); "
+                        f"`sops updatekeys -y {rel}` syncs it with {SOPS_RULES}",
+                    )
+                )
+            types = [
+                kind
+                for s in stanzas
+                if isinstance(s, dict)
+                for kind in _stanza_types(_sops_recipient_stanzas(s.get("enc", "")))
+            ]
+            legacy = any(kind == LEGACY_STANZA for kind in types)
+            pq = any(kind == PQ_STANZA for kind in types)
+            if legacy or not pq:
+                out.append(
+                    _find(
+                        "sops",
+                        f"{where}: encrypted to a legacy (non-post-quantum) age recipient (ADR-0054) — "
+                        f"`sops updatekeys -y {rel}` re-wraps it to the one {SOPS_RULES} names",
+                    )
+                )
     return out
 
 

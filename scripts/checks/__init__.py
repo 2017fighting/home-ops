@@ -50,6 +50,7 @@ from ._common import substrate_rows as substrate_rows
 from ._common import Check as _Check
 from .docs_order import docs as docs
 from .docs_order import key_order as key_order
+from .docs_order import sops_recipient as sops_recipient
 from .docs_order import superpowers as superpowers
 from .gate import authelia_oidc as authelia_oidc
 from .gate import public_surface as public_surface
@@ -150,6 +151,7 @@ ORDER = (
     _Check("public_surface", None, public_surface),
     _Check("docs", "19", docs),
     _Check("key_order", "20", key_order),
+    _Check("sops_recipient", "21", sops_recipient),
 )
 
 

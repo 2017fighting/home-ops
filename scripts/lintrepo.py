@@ -139,6 +139,7 @@ EXTRA_GLOBS = (
     "CLAUDE.md",
     "README.md",
     ".mise/config.toml",
+    ".sops.yaml",  # the SOPS creation rules — check 21 judges the one recipient it names (ADR-0054)
 )
 
 

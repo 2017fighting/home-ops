@@ -153,11 +153,13 @@ cd /tmp && tar czf pve9-bak-v2.tar.gz pve9-bak-v2   # may exit 1 on /etc/pve (li
 
    Then encrypt it off-host, from the workstation, and verify the roundtrip **before** trusting it —
    `/etc` contains three API-token UUIDs, the ACME `dns_cf` account, the SMTP password and the host's
-   SSH keys:
+   SSH keys. The recipient is read from the key file's `# public key:` line, not a `grep` for
+   `age1[a-z0-9]*`: a post-quantum key is ~1959 characters and contains digits, so that pattern
+   truncates it (ADR-0054):
 
 ```bash
 ssh root@pve.example.com 'cat /tmp/pve9-bak-v2.tar.gz' \
-  | age -r "$(grep -o 'age1[a-z0-9]*' ~/.config/sops/age/keys.txt | head -1)" \
+  | age -r "$(grep -oE '^# public key: \S+' ~/.config/sops/age/keys.txt | tail -1 | cut -d' ' -f4)" \
       -o pve9-bak-v2-$(date +%F).tar.gz.age
 age -d -i ~/.config/sops/age/keys.txt pve9-bak-v2-$(date +%F).tar.gz.age | tar xz -C /tmp/vfy \
   && shasum -a 256 -c /tmp/vfy/pve9-bak-v2/MANIFEST.sha256 && sqlite3 /tmp/vfy/pve9-bak-v2/config.db \
