@@ -1,0 +1,108 @@
+# PVC snapshots are a StorageClass tier, and a tier is permanent
+
+Status: Accepted (2026-12-04). It records a gap that had existed since the k3s migration, and it
+supersedes nothing.
+
+## The gap, measured rather than assumed
+
+Snapshots were "on" in the sense that the machinery was installed, and off in the sense that no
+PVC depended on it.
+
+- `infrastructure/snapshot-controller/` runs the CRDs and a two-replica controller; the `storage`
+  component runs a `csi-snapshotter` sidecar; `VolumeSnapshotClass/truenas-csi` is the cluster's
+  default. That stack worked: 316 `VolumeSnapshot` objects were `ReadyToUse` when this was written.
+- **315 of those 316 belonged to `pg-cluster`.** The path ADR-0013 built — `ScheduledBackup` →
+  `Backup` → `VolumeSnapshot` — is real, and it is the only thing that ever exercised it.
+- The other tree, `nova/k8s/`, held **52 datasets and exactly one ZFS snapshot**, a hand-taken
+  `@migrate`. That tree is every dynamic PVC in the cluster (29 live PV handles; 23 were orphans
+  left by `Retain`).
+- The two TrueNAS `pool.snapshottask` entries that look like coverage do not provide it:
+  `nova/data` daily/8-day covers the hardlink substrate only, and `nova/important/app`
+  daily/14-day — the **k3s-era** tree, 62 GiB with no PV referencing it — has been disabled since
+  2026-11-04.
+
+So the estate had one recoverable application, and 28 of them with nothing. The migration to
+`truenas-csi` moved app state from a tree that was snapshotted (`nova/important/app`) to a tree
+that was not (`nova/k8s`), and nothing noticed. That is the finding this ADR acts on.
+
+## Decision
+
+**1. Snapshots are declared by the StorageClass, one class per retention window.** Five classes in
+`infrastructure/storage/storageclass-truenas-nfs-snapshots.yaml`, each carrying `snapshot.schedule`,
+`snapshot.retention` and `snapshot.retentionUnit`: `snap90d`, `snap30d`, `snap14d`, `snap7d`, and
+`scratch` (no schedule, `reclaimPolicy: Delete`). Tier membership is the app manifest's
+`storageClass` field, and the table is in the PR that migrates each batch.
+
+**2. Not a host snapshot task.** Option (a) — one `pool.snapshottask` on `nova/k8s`, created by hand
+in the TrueNAS UI — was rejected. It is the same mechanism (the driver's `snapshot.schedule`
+becomes a `pool.snapshottask` entry too), so it buys no simplicity; what it loses is the thing this
+repo is for. It cannot be declared, reviewed, or diffed, and it cannot express "this volume keeps
+7 days and that one keeps 90" without one task per dataset, maintained by hand.
+
+**3. Five tiers, not one.** Retention is a class-level property, so every additional window is
+another class. The split follows what the data is: 90 days for the three volumes that are both
+large and the only copy (`immich-upload`, `syncthing-data`, `lanraragi-content`); 30 days for the
+irreplaceable-but-small (`vaultwarden`, `lldap`, `lanraragi-db`, and `qbittorrent-config`, whose
+`BT_backup` holds ~10.6k `.fastresume` files); 14 days for configuration that is a chore to
+rebuild; 7 days for regenerable-but-slow (transcode and model caches, a redis instance);
+`scratch` for the two multi-hundred-GiB caches the pool cannot afford to keep copies of.
+
+**4. `datasetPath: home-ops/nfs/<tier>`.** The tier is visible in `zfs list`, one subtree is one
+tier (`zfs destroy -r nova/home-ops/nfs/snap7d` retires it), and the intermediate datasets are
+created by the driver (`create_ancestors`, `pkg/client/storage.go`). `home-ops` rather than `k8s`
+because the old tree stays frozen and destroyable as a unit, and `nfs/` because `iscsi/` is
+reserved: `truenas-iscsi-retain` sets no `datasetPath` at all, so today's iSCSI volumes sit flat at
+the pool root as `nova/pvc-<uuid>` (which is where `pg-cluster`'s and the monitoring volumes'
+handles point).
+
+## The two costs this decision accepts, in full
+
+**A class's `snapshot.*` keys are read once, at volume creation.** The three call sites are
+`createNFSVolume`, `createNVMeOFVolume` and `createISCSIVolume`; there is no update path anywhere in
+the driver. Editing a retention changes nothing for a volume that already exists, and the only way
+to move a PVC between tiers is to create it again — which is what the migration does. **These five
+numbers are therefore permanent in a way ordinary StorageClass fields are not**, and a future
+"let's bump 30 to 60" is a migration, not an edit.
+
+**A volume created from a `VolumeSnapshot` gets no schedule at all.** `CreateVolume` returns through
+`createVolumeFromSource` whenever `req.VolumeContentSource != nil`, one branch before the three
+volume-creating functions, and that function does not call
+`createSnapshotTaskFromParameters`. Cloning from a snapshot is the obvious way to move a volume
+between classes and it is the one path that silently produces an unscheduled volume. This is why
+the migration copies data with `rsync` onto a volume the driver provisioned empty, and why every
+migrated volume is verified by reading its `pool.snapshottask` entry back out of the appliance
+rather than by trusting the class it claims.
+
+## Consequences
+
+- **`Retain` plus a schedule is a leak with a long fuse.** `DeleteVolume` is what calls
+  `deleteSnapshotTaskForDataset`, so a PVC deleted under a `Retain` tier leaves a dataset whose
+  periodic task keeps snapshotting it indefinitely — on a pool that had 20.18 TiB free of 87 when
+  this was written, and already carried 23 such orphans. The runbook
+  (`docs/storage-snapshots.md`) therefore makes deleting a `snap*` PVC a three-step operation with
+  a fixed order — delete the task, then the dataset — and the orphan audit is a separate issue.
+- **Nothing watches these tasks yet.** A `pool.snapshottask` that stops does not fail, does not
+  alert and does not age — the exact shape ADR-0013 recorded for a suspended `ScheduledBackup`,
+  which read as "healthy" for 68 days. The alert that would close this is a deferred issue, not a
+  forgotten one; until it exists, a silent stop is only visible to someone who looks.
+- **Restoring is a procedure, not a `kubectl` one-liner.** These snapshots are ZFS snapshots, so
+  recovery goes through a hand-built `VolumeSnapshotContent` with an explicit `snapshotHandle`
+  adopting the ZFS snapshot back into k8s, then a PVC from that `VolumeSnapshot`. That path is
+  documented in `CONTEXT.md` (**Host snapshot task**) as verified possible but has never been run
+  on an NFS volume in this cluster — every snapshot ever restored here was `pg-cluster`'s iSCSI
+  volume. The first migration batch is deliberately one 5 GiB volume (`vaultwarden`) *because* it
+  ends in that drill.
+- **A restored volume is not the same as a scheduled volume.** See above: the recovery path creates
+  a clone-shaped volume with no task. A scratch restore is fine; adopting one as the app's new PVC
+  is not, unless the task is created afterwards by hand.
+- **`snapshot.retention` bounds are 1–365 with a unit of HOUR/DAY/WEEK/MONTH/YEAR**, and the driver
+  validates the cron shape (five fields) at `CreateVolume` — a malformed schedule fails the volume,
+  not the class, so a typo would surface as one PVC stuck `Pending`.
+- **`pg-cluster` and the three monitoring iSCSI volumes are out of scope**, deliberately. The former
+  already has a recovery-point path with an ADR and an alert, and migrating it is a restore drill in
+  disguise; the latter keep the `truenas-iscsi-retain` class until the reserved
+  `home-ops/iscsi/<tier>` path has a consumer. Both are tracked, not deferred indefinitely.
+- **Retiring the legacy `nova/k8s` tree is now a single operation** once the last PVC has moved —
+  but it will also destroy the four hand-taken `VolumeSnapshotContent` objects whose handles point
+  into it, and those are already undeletable from the k8s side (ADR-0013 left them as evidence of
+  the July deletion). Whoever does it should expect the k8s objects to outlive the datasets.

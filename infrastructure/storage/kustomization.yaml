@@ -41,6 +41,7 @@ resources:
   - truenas-csi-driver.yaml
   - truenas-csi-secret.sops.yaml
   - storageclass-truenas-nfs.yaml
+  - storageclass-truenas-nfs-snapshots.yaml
   - volumesnapshotclass.yaml
 # Authoritative sidecar pins, replacing whatever the vendored file says. In the
 # file's order. These own the same paths as the driver itself (provision, attach,
