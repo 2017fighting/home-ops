@@ -46,8 +46,8 @@
 #
 # Storage: cache → hath-upload-cache PVC (truenas-nfs-scratch, 544 GiB — H@H limit is
 # 512 GB + ~1 day of intake the cleaner won't touch, see cache-pvc.yaml; mounted directly at
-# /hath/cache). download / data / log / tmp → PVC (`truenas-nfs-retain` until ADR-0055's
-# batch 3 moves it to `snap30d`, 200 GiB — it holds the client keys, not just galleries).
+# /hath/cache). download / data / log / tmp → hath-state PVC (`snap30d`, ADR-0055, 200 GiB —
+# it holds the client keys, not just galleries; see state-pvc.yaml).
 # Outbound control API (e-hentai settings POST / gallery fetch) used to go through
 # an explicit router proxy (`--proxy http://***REMOVED***192.168.9.1:7893`). That flag
 # is gone (2026-11-09): the node is no longer MAC-bypassed, so its 80/443 already
@@ -229,10 +229,10 @@ spec:
       # Data was copied from /mnt/nova/data/cache/hath/ on TrueNAS into the
       # dataset backing this PVC before the first deploy with PVC mounts.
       data:
+        # declared beside this file in state-pvc.yaml (snap30d, ADR-0055): `data/` is the
+        # client identity, not cache — the tier is why this is not on scratch with the cache.
         type: persistentVolumeClaim
-        accessMode: ReadWriteOnce
-        storageClass: truenas-nfs-retain
-        size: 200Gi
+        existingClaim: hath-state
         advancedMounts:
           main:
             write-login:
