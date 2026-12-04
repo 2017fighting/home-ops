@@ -3,7 +3,7 @@
 # ADR-0007.
 [tools]
 actionlint = "1.7.12"
-jq = "1.8.2"           # used by scripts/query.sh pve filters
+jq = "1.8.2"           # used by scripts/lookups.py's pve filter (via scripts/query.sh)
 kubeconform = "0.8.0"
 kubectl = "1.35.10"    # match cluster minor (terraform/variables.tf k8s_version); skew ±1
 kustomize = "5.8.3"
@@ -106,6 +106,7 @@ depends = [
   "validate:test-egress-canary",
   "validate:test-qbt-init",
   "validate:test-verify-images",
+  "validate:test-lookups",
   "validate:lancache-zones",
 ]
 
@@ -296,6 +297,25 @@ run = "uv run --quiet --script scripts/tests/test_qbt_init.py"
 description = "Contract tests for pre-upgrade image verification (offline)"
 run = "uv run --quiet --script scripts/tests/test_verify_images.py"
 
+[tasks."validate:test-lookups"]
+# The Read-Only Lookup's contract (scripts/lookups.py, #473). Before this row, `scripts/query.sh`
+# promised `0` answered / `2` could not look and delivered `1` from `${1:?usage}` and jq's own
+# 2–5 from an untrapped filter — the two statuses a caller cannot afford to confuse with
+# "nothing here" — and nothing in the repo asserted either, because the file had no suite at all.
+#
+# Its own row rather than more cases elsewhere: the seam is a PAIR of things no other family has
+# — three injected ports (which Service, which port, which encoding, which header, which jq
+# filter) and the real `bash scripts/query.sh` over a PATH this suite builds from three stubs
+# plus symlinks to exactly bash/dirname/python3. That PATH is what makes "kubectl is not on
+# PATH" true by construction rather than a claim about the host (#406). It also pins the OpenWrt
+# intake wizard's hand-off: stage 4 asks this module, so it holds no copy of the store's name, its
+# port, or a background tunnel.
+#
+# `uv run --script`, not `python3`: the suite is the repo's Python entry point like every other
+# suite here, and the interpreter its stubs run under is provisioned rather than assumed.
+description = "Contract tests for the read-only lookups and query.sh's exit contract (offline)"
+run = "uv run --quiet --script scripts/tests/test_lookups.py"
+
 [tasks."validate:lancache-zones"]
 # The lancache zone list is a regenerated artifact (ADR-0005) and is scoped to the services
 # this cache actually serves (Steam — see ENABLED_SERVICES in the script), so it can
@@ -440,11 +460,23 @@ bash -c 'exec scripts/tf-snapshot.sh "${1:-terraform}"' _ "$@"
 # Read-only lookup shortcuts (2026-11-17)
 # ---------------------------------------------------------------------------
 # The three surfaces a debugging session reaches for — metrics store, log store,
-# hypervisor — behind one helper (scripts/query.sh), which is where the Service
-# names, ports and credential handling live. Before this the same lookups were
-# hand-rolled 16, 16 and 12 times in a single session, never identically.
+# hypervisor — behind one CLI (scripts/query.sh over scripts/lookups.py), which is
+# where the Service names, ports, credential handling and the 0/2 exit contract
+# live. Before this the same lookups were hand-rolled 16, 16 and 12 times in a
+# single session, never identically.
 #
 # All three are GETs: safe to run during an incident, no apply, no import.
+#
+# The rows below deliberately carry NO usage guard of their own. A row used to read
+# `"${1:?usage: ...}"`, and in a non-interactive shell that expansion exits 1 — so
+# `mise run vmq` with no expression answered 1 one level above the command whose
+# header promises 2. Each row now forwards its arguments untouched and lets
+# scripts/query.sh refuse: one place states the usage and the status, and
+# scripts/tests/test_lookups.py is what holds both there.
+#
+# The `bash -c '...' _ "$@"` wrapper is the same one `render` documents: mise runs
+# the string through sh and APPENDS the arguments, so a bare `$1` in the body is
+# empty — and `"$@"` inside the wrapper is the only way to see them all.
 #
 # The `bash -c '...' _ "$@"` wrapper is the same one `render` documents: mise runs
 # the string through sh and APPENDS the arguments, so a bare `$1` in the body is
@@ -453,19 +485,19 @@ bash -c 'exec scripts/tf-snapshot.sh "${1:-terraform}"' _ "$@"
 [tasks.vmq]
 description = "PromQL against the cluster's VMSingle: mise run vmq '<expr>'"
 run = '''
-bash -c 'exec scripts/query.sh prom "${1:?usage: mise run vmq <promql>}"' _ "$@"
+bash -c 'exec scripts/query.sh prom "$@"' _ "$@"
 '''
 
 [tasks.vlogs]
 description = "LogsQL against the cluster's VLSingle: mise run vlogs '<logsql>'"
 run = '''
-bash -c 'exec scripts/query.sh logs "${1:?usage: mise run vlogs <logsql>}"' _ "$@"
+bash -c 'exec scripts/query.sh logs "$@"' _ "$@"
 '''
 
 [tasks.pve-api]
 description = "Read-only PVE API GET with the env.d token: mise run pve-api <api-path> [jq-filter]"
 run = '''
-bash -c 'exec scripts/query.sh pve "${1:?usage: mise run pve-api <api-path> [jq-filter]}" "${2:-.data}"' _ "$@"
+bash -c 'exec scripts/query.sh pve "$@"' _ "$@"
 '''
 
 # NOT here: `wt` (a worktree per concurrent session) lives in the GLOBAL mise

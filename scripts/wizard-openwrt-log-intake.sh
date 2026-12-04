@@ -6,14 +6,14 @@
 # Everything above the "STAGES" marker is the wizard library: do not hand-edit
 # it. Author the per-step stages below the marker.
 #
-# shellcheck disable=SC1087,SC2329
-# The library above the marker is vendored verbatim from the wizard skill's
-# template and is deliberately not edited here, so its own findings are
-# suppressed at file scope rather than fixed in place. SC1087 is the template's
-# `ask` prompt string (`$e[Enter keeps current]`, which bash reads as an array
-# subscript); SC2329 is the four library helpers this wizard does not call
-# (`open_url`, `ask_secret`, `set_secret`, `set_var`). Everything below the
-# marker is this repo's own and is exempt from nothing.
+# The library above the marker is vendored verbatim from the wizard skill's template, so its
+# findings are suppressed where they are raised — five narrow shellcheck directives — rather
+# than at file scope. Until #473 one file-scope `disable=SC1087,SC2329` covered EVERY line of
+# this file, including every line this repo wrote below the marker, which is exactly the code
+# that can be wrong. SC1087 is the template's `ask` prompt string (`$e[Enter keeps current]`,
+# which bash reads as an array subscript); SC2329 is the four library helpers this wizard does
+# not call (`open_url`, `ask_secret`, `set_secret`, `set_var`). Nothing below the marker is
+# exempt from anything.
 
 set -euo pipefail
 
@@ -73,6 +73,7 @@ note() { printf '  %s%s%s\n' "$DIM" "$1" "$RESET"; }
 warn() { printf '  %s⚠ %s%s\n' "$YELLOW" "$1" "$RESET"; }
 
 # open_url URL opens it in the human's browser, cross-platform incl. WSL.
+# shellcheck disable=SC2329  # a library helper this wizard has no browser step to call
 open_url() {
   local url="$1"
   printf '  %s↗ opening%s %s\n' "$GREEN" "$RESET" "$url"
@@ -120,6 +121,7 @@ ask() {
   current=$(_existing "$key" || true)
   # Readline needs the colour codes wrapped in \001..\002 to place the cursor.
   p="  $s$BOLD$e$prompt$s$RESET$e "
+  # shellcheck disable=SC1087  # the template's `$e[...]` prompt literal, read as a subscript
   [[ -n "$current" ]] && p+="$s$DIM$e[Enter keeps current]$s$RESET$e "
   read -e -r -p "$p" input || rc=1
   if (( rc )) && [[ -z "$input" ]]; then return 1; fi
@@ -128,6 +130,7 @@ ask() {
 }
 
 # ask_secret KEY "Prompt" is like ask, but input is hidden.
+# shellcheck disable=SC2329  # a library helper: this wizard asks for no secrets
 ask_secret() {
   local key="$1" prompt="$2" current input rc=0
   current=$(_existing "$key" || true)
@@ -161,6 +164,7 @@ write_env() {
 
 # set_secret NAME VALUE sets a GitHub Actions repo secret via gh. Falls back
 # to a warning (and records it) if gh is unavailable or unauthenticated.
+# shellcheck disable=SC2329  # a library helper: this wizard sets no GitHub secret
 set_secret() {
   local name="$1" value="$2"
   if command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then
@@ -175,6 +179,7 @@ set_secret() {
 }
 
 # set_var NAME VALUE sets a GitHub Actions repo variable (non-secret).
+# shellcheck disable=SC2329  # a library helper: this wizard sets no GitHub variable
 set_var() {
   local name="$1" value="$2"
   if command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then
@@ -225,6 +230,13 @@ fi
 SSH_OK=0        # 1 once ssh to the router works non-interactively
 LOG_PROTO_OK=0  # 1 when this OpenWrt supports logd's log_proto option
 PROTO=udp
+
+# The store's name, port and proxy path are scripts/lookups.py's to know, and this wizard asks
+# through the one adapter over it. Before #473 stage 4 repeated both constants here and opened
+# its own background tunnel — a second copy that could disagree, and a process the exit path
+# never cleaned up. The adapter needs no local port and starts nothing.
+SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+QUERY="$SCRIPT_DIR/query.sh"
 
 # router_run CMD runs CMD on the router. Only called when SSH_OK is 1.
 router_run() { ssh -o BatchMode=yes -o ConnectTimeout=5 "${ROUTER_USER}@${ROUTER_HOST}" "$1"; }
@@ -402,24 +414,29 @@ else
 fi
 printf '\n'
 
-step "Looking for it in VictoriaLogs (port-forward, up to 30s)…"
+step "Looking for it in VictoriaLogs (up to 30s)…"
 note "  by appname — that part is stable even if the message text is mangled"
-kubectl -n monitoring port-forward svc/vlsingle-victoria-metrics-k8s-stack 19428:9428 >/dev/null 2>&1 &
-pf_pid=$!
+note "  asked through scripts/query.sh, the one place that knows the store's name and port"
+# Ten tries: the line is in flight, and UDP may drop it. An EMPTY answer and a lookup that
+# could not run are different answers (the module's exit contract), so they are reported
+# differently rather than both reading as "nothing there yet".
 found=""
+look_reason=""
 for _try in $(seq 1 10); do
-  found=$(curl -s "http://127.0.0.1:19428/select/logsql/query" \
-            --data-urlencode 'query=source_stream:openwrt AND app:raenzo-intake' \
-            --data-urlencode "limit=1" 2>/dev/null || true)
-  if [[ -n "$found" ]]; then break; fi
+  look_reason=""
+  reply=""
+  if reply=$("$QUERY" logs 'source_stream:openwrt AND app:raenzo-intake' 2>&1); then
+    found=$reply
+  else
+    look_reason=$reply
+  fi
+  [[ -n "$found" ]] && break
   sleep 3
 done
-kill "$pf_pid" 2>/dev/null || true
-wait "$pf_pid" 2>/dev/null || true
 
 if [[ -n "$found" ]]; then
   printf '  %s✓ landed%s\n' "$GREEN" "$RESET"
-  note "  $found"
+  note "  ${found%%$'\n'*}"  # the first record: the store answers one per line, up to limit
   say "  That line carries source_stream=openwrt, so it is already distinguishable"
   say "  from the Kubernetes streams — and one query spans both."
   say "  It also corrects the router's local-time stamps to UTC, but only when"
@@ -428,6 +445,11 @@ if [[ -n "$found" ]]; then
   say "  direction, the aggregator's normalize_syslog block is what decides — and"
   say "  #323 is the nine days it got it backwards."
 else
+  if [[ -n "$look_reason" ]]; then
+    warn "the lookup could not run: ${look_reason#query: }"
+    note "  that is 'could not look', not 'not there' — nothing about the router is learned"
+    note "  from this run, and kubectl is the thing to check first."
+  fi
   warn "not in the store yet. In order of likelihood:"
   note "  1. did logd actually restart? on the router: logread | tail -5"
   note "  2. does the router resolve the name? (this stage's nslookup, above)"
