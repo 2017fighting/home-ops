@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import re
 
-import yaml
 from lintrepo import Finding
 from lintrepo import Snapshot
 
 import egressmodel
+import storagemodel
+import vipmodel
 from ._common import (
     CNPG_DIR,
     EGRESS_POLICY_DIR,
@@ -16,7 +17,6 @@ from ._common import (
     TF_VARIABLES,
     _find,
     _read_list,
-    _read_mapping,
     deps_of,
     rows,
 )
@@ -187,485 +187,31 @@ def db_sets(snap: Snapshot) -> list[Finding]:
 
 
 # ------------------------------------- 13. VIP ownership (ADR-0010)
-# ADR-0010 requires every VIP in the pool to have exactly one owner and to be
-# written down in ONE place, and the incident behind it was a STALE ADDRESS LEFT
-# IN A COMMENT after the address had moved — which made an operator misread their
-# own cluster. That failure mode is invisible to every other check here, because
-# prose was never parsed and nothing compared an address against a declared one.
-#
-# The table now exists twice in the pool file, deliberately:
-#   - the comment block, which humans read;
-#   - the `home-ops.example.com/vip-ownership` annotation, which this check reads.
-# Both live in ippool.yaml so "the pool file is the one place" stays literally
-# true (AC1), and this check keeps them agreeing so the human copy cannot go
-# stale in silence. A separate ConfigMap was tried first and rejected: it would
-# have been an APPLYABLE manifest outside the pool file carrying VIP literals,
-# which is what AC1 forbids, and a second place to edit.
-#
-# THREE things are asserted, and the third is the one that catches the original
-# incident:
-#   1. the comment table and the annotation list the same addresses and owners
-#   2. every VIP literal in any applyable manifest is a DECLARED address
-#   3. every VIP literal appearing in a COMMENT (outside the pool file) is either
-#      declared or explicitly marked as illustrative — a comment naming an
-#      address that is not in the table is how the last outage of confidence
-#      happened
-VIP_TABLE_ANNOTATION = "home-ops.example.com/vip-ownership"
-# Scope: ADR-0010 governs the LOADBALANCER POOL, not every address on the LAN.
-# The pool's own start/stop bound what counts as a VIP, so the router (.1), the
-# nodes (.10-.12), kubePrism (.20) and the TrueNAS box (.163) are correctly out
-# of scope — an earlier revision flagged all of those by scanning for any
-# 192.168.9.x, which is not what the ADR is about.
-#
-# Bounds are read FROM the blocks, with no hardcoded fallback. The first version
-# seeded pool_lo/pool_hi with 64/79 and min/max'd the real values against them,
-# which silently pinned the range: the pool could never shrink, and a malformed
-# or absent blocks list fell back to a guess instead of failing. Every other
-# check in this file reports malformed input rather than inventing a default.
-POOL_PREFIX = "192.168.9."
-# Comment rows are written as `#   .67  Service VIP  lancache  ...` — a LEADING
-# dot. Matching a bare `\.(\d+)` anywhere in a comment also matched the `.168`
-# inside `192.168.x` and the `.9` inside `192.168.9`, inventing addresses that
-# appear nowhere; anchor on the row shape instead. The optional range form
-# (`#   .69-.79  free`) is matched separately so the bounds row is recognised as
-# a marker rather than a claim about every address in it.
-COMMENT_ROW_RE = re.compile(r"^\s*#\s*\.(\d{1,3})\s+(?:-\s*\.?(\d{1,3})\s+)?(.*)$")
-# `#   .66  Service VIP  syncthing-p2p  L4 name syncthing-p2p.example.com` — the owner
-# is a POSITIONAL column: after the kind ("Edge VIP" / "Service VIP"), before the
-# free-text note. A containment test is too loose — renaming the owner to
-# `someone-else` still leaves `syncthing-p2p` in the note, so the row would look
-# consistent (verified: that exact mutation passed).
-COMMENT_OWNER_RE = re.compile(r"^(\S+ VIP)\s+(\S+)\b")
-
-
-def ippool_blocks(snap: Snapshot) -> tuple[list[dict], list[Finding]]:
-    """Read valid `spec.blocks` mappings from `POOL`, reporting `[vip]` shape/block findings."""
-    out: list[Finding] = []
-    pool_doc = snap.first_doc(snap.abs(POOL))
-    # The pool document's shape is check 13's (it is the only check owning `[vip]` findings for
-    # ippool.yaml): `spec: 7` reached `.get` on an int, and a `blocks` list in another shape
-    # keeps the old sentence below, which already says what an absent one costs.
-    spec = _read_mapping(
-        out,
-        "vip",
-        POOL,
-        pool_doc,
-        "spec",
-        why="the pool's own address blocks cannot be read, so nothing on this file is bounded or "
-        "weighed here",
-    )
-    if spec is None:
-        return [], out
-    block_list = spec.get("blocks")
-    if not isinstance(block_list, list) or not block_list:
-        out.append(_find("vip", f"{POOL}: spec.blocks is missing or empty — cannot bound the pool"))
-        return [], out
-    blocks: list[dict] = []
-    for block in block_list:
-        if not (isinstance(block, dict) and "start" in block and "stop" in block):
-            out.append(_find("vip", f"{POOL}: block {block!r} is not a mapping with start/stop"))
-            continue
-        blocks.append(block)
-    return blocks, out
-
-
-def pool_bounds(snap: Snapshot) -> tuple[list[tuple[int, int]], list[Finding]]:
-    blocks, out = ippool_blocks(snap)
-    bounds: list[tuple[int, int]] = []
-    for block in blocks:
-        try:
-            bounds.append(
-                (
-                    int(str(block["start"]).rsplit(".", 1)[1]),
-                    int(str(block["stop"]).rsplit(".", 1)[1]),
-                )
-            )
-        except (ValueError, IndexError):
-            out.append(_find("vip", f"{POOL}: block {block!r} has non-numeric start/stop"))
-    return bounds, out
-
-
+# The VIP Ownership Model is `scripts/vipmodel.py`: pool bounds, comment table sync, and
+# per-address ownership checks live behind `vipmodel.diagnose`, with `parse_ippool_blocks`
+# shared with check 17 (`egress`).
 def vip_ownership(snap: Snapshot) -> list[Finding]:
-    out: list[Finding] = []
-    bounds, bounds_findings = pool_bounds(snap)
-    out.extend(bounds_findings)
-
-    def in_pool(addr: str) -> bool:
-        """True when addr is one of the pool's own addresses (a VIP)."""
-        if not addr.startswith(POOL_PREFIX):
-            return False
-        try:
-            last = int(addr[len(POOL_PREFIX) :])
-        except ValueError:
-            return False
-        return any(lo <= last <= hi for lo, hi in bounds)
-
-    pool_doc = snap.first_doc(snap.abs(POOL))
-    pool_rows: list[dict] = []
-    # Addresses whose `consumers` list is unreadable: the row is not a complete statement of
-    # ownership, so no file is accused of using that address without belonging to it.
-    unreadable_consumers: set[str] = set()
-    # The ownership table is an ANNOTATION, so the two levels above it are shapes a YAML file
-    # can put something else in and this check's to name: `metadata: 7` reached `.get` on an
-    # int, and a `metadata` or `annotations` nobody can read leaves no table — which is not
-    # the same fact as a file that declares none, so each is named before this check declines.
-    annot = _read_mapping(
-        out,
-        "vip",
-        POOL,
-        pool_doc,
-        "metadata",
-        "annotations",
-        why="the annotations that carry the ownership table cannot be read, so no address is "
-        "weighed against it here",
-    )
-    if annot is None:
-        return out
-    raw_table = annot.get(VIP_TABLE_ANNOTATION)
-    if not isinstance(raw_table, str):
-        out.append(
-            _find(
-                "vip",
-                f"{POOL}: missing the {VIP_TABLE_ANNOTATION} annotation — the ownership table "
-                f"must exist as data for this check to read (ADR-0010)",
-            )
-        )
-        return out
-    try:
-        parsed = yaml.safe_load(raw_table)
-    except yaml.YAMLError as err:
-        out.append(_find("vip", f"{POOL}: {VIP_TABLE_ANNOTATION} is not valid YAML: {err}"))
-        parsed = None
-    if not isinstance(parsed, list):
-        out.append(_find("vip", f"{POOL}: {VIP_TABLE_ANNOTATION} must be a list of rows"))
-        parsed = []
-    for row in parsed:
-        if not isinstance(row, dict) or not isinstance(row.get("address"), str):
-            out.append(_find("vip", f"{POOL}: table row is not a mapping with an `address`: {row!r}"))
-            continue
-        # `consumers` is the row's second half of ownership, and it is read ONCE below as a
-        # list of paths. A row that writes it as anything else used to be filtered out in
-        # silence, which then accused a consumer file of using an address that is not its own
-        # — so the shape is named here and that address's ownership comparison is declined.
-        consumers = _read_list(
-            out,
-            "vip",
-            POOL,
-            row,
-            "consumers",
-            prefix=f"row {row['address']}: ",
-            why="the files that may use this address cannot be read, so which of them "
-            "owns it is not weighed here",
-        )
-        if consumers is None:
-            unreadable_consumers.add(row["address"])
-        pool_rows.append(row)
-    declared = {r["address"]: r for r in pool_rows}
-    if len(declared) != len(pool_rows):
-        dupes = sorted(a for a in declared if [r["address"] for r in pool_rows].count(a) > 1)
-        out.append(_find("vip", f"{POOL}: address declared more than once in the table: {dupes}"))
-    for addr in sorted(a for a in declared if not in_pool(a)):
-        out.append(
-            _find(
-                "vip",
-                f"{POOL}: table declares {addr}, outside the pool range(s) {bounds} — not a VIP "
-                f"the pool can hand out",
-            )
-        )
-
-    # (1) the human comment table must agree with the data table on BOTH the
-    # address and the owner, so the readable copy cannot drift from the enforced
-    # one. Comparing addresses alone (the first version) let an owner change
-    # slip through while the check still claimed to verify owners.
-    comment_rows: dict[str, str] = {}
-    for line in snap.read_text(snap.abs(POOL)).splitlines():
-        m = COMMENT_ROW_RE.match(line)
-        if m:
-            comment_rows[f"{POOL_PREFIX}{m.group(1)}"] = m.group(3).strip()
-    # Rows whose text marks a free range are markers, not claims about owners.
-    free_rows = {a for a, txt in comment_rows.items() if "free" in txt.lower()}
-    for addr in sorted(set(comment_rows) - set(declared) - free_rows):
-        out.append(
-            _find(
-                "vip",
-                f"{POOL}: the comment table names {addr}, which is not in the "
-                f"{VIP_TABLE_ANNOTATION} data table ({sorted(declared)})",
-            )
-        )
-    for addr in sorted(set(declared) - set(comment_rows)):
-        out.append(
-            _find(
-                "vip",
-                f"{POOL}: the {VIP_TABLE_ANNOTATION} table declares {addr}, which the comment "
-                f"table above it does not render — the two must agree",
-            )
-        )
-    for addr in sorted(set(declared) & set(comment_rows) - free_rows):
-        row = declared[addr]
-        owner = row.get("owner")
-        m = COMMENT_OWNER_RE.match(comment_rows[addr])
-        if not m:
-            out.append(
-                _find(
-                    "vip",
-                    f"{POOL}: comment row for {addr} does not carry a `<kind> VIP  <owner>` "
-                    f"column pair: {comment_rows[addr]!r}",
-                )
-            )
-            continue
-        c_owner = m.group(2)
-        if isinstance(owner, str) and c_owner != owner:
-            out.append(
-                _find(
-                    "vip",
-                    f"{POOL}: {addr} is owned by {owner!r} in the data table, but its comment "
-                    f"row says {c_owner!r} — the two must agree",
-                )
-            )
-
-    # (2) and (3): every VIP use elsewhere in the repo, data or comment, must not
-    # only be a DECLARED address but one this file is allowed to use. A consumer
-    # repointed at another component's (valid!) address is the failure AC4 names,
-    # and set-membership alone cannot see it.
-    #
-    # Markdown is scanned too: the incident this ADR responds to was a stale
-    # address in PROSE, and docs are where addresses go stale unnoticed.
-    scan_files = snap.manifest_files() + sorted(
+    """Check 13: adapt Snapshot to `vipmodel.diagnose`."""
+    pool_abs = snap.abs(POOL)
+    pool_doc = snap.first_doc(pool_abs)
+    pool_text = snap.read_text(pool_abs)
+    scan_paths = snap.manifest_files() + sorted(
         p
         for p in snap.text
         if p not in snap.docs and (p.suffix == ".md" or p == snap.abs("CONTEXT.md"))
     )
-    for path in scan_files:
-        rel = snap.rel(path)
-        if rel == POOL:
-            continue
-        # Per-ADDRESS ownership, not a union across the table. The first version
-        # built one `allowed` set from every row, so every file was permitted for
-        # every address and the branch below could never fire (verified: pointing
-        # lancache at syncthing's .66 passed).
-        allowed_by_addr = {}
-        for r in pool_rows:
-            # `consumers` is a list of paths in the table's own row schema; a row that writes it
-            # as anything else names no consumer, which is a table this check cannot read — so
-            # it is skipped rather than iterated (a STRING would arrive one letter per entry).
-            consumers = r.get("consumers")
-            files = {r.get("pinned_in")} | set(consumers if isinstance(consumers, list) else [])
-            allowed_by_addr[r["address"]] = {f for f in files if f}
-        for lineno, line in enumerate(snap.read_text(path).splitlines(), 1):
-            # Markdown is prose by construction: there is no "data" in a .md file
-            # for a VIP to be configured in, so an address there is documentation
-            # and only has to be a declared one. (Treating it as data flagged every
-            # ADR that explains the scheme, which is the opposite of useful.)
-            is_markdown = rel.endswith(".md")
-            code = line.split("#", 1)[0]
-            found = {a for a in re.findall(r"\b192\.168\.9\.\d{1,3}\b", line) if in_pool(a)}
-            for addr in sorted(found):
-                # Safe: `declared` is built from `pool_rows`, and every entry of it is a mapping
-                # with a string `address` (the loop above reports the rows that are not).
-                owner = (declared.get(addr) or {}).get("owner")
-                in_comment = is_markdown or not re.search(r"\b192\.168\.9\.\d{1,3}\b", code)
-                if addr not in declared:
-                    out.append(
-                        _find(
-                            "vip",
-                            f"{rel}:{lineno}: {'comment names' if in_comment else 'uses'} VIP "
-                            f"{addr}, which the ownership table ({POOL}) does not declare — "
-                            + (
-                                "this is how a stale address misleads a reader (ADR-0010)"
-                                if in_comment
-                                else "declare it or correct it (ADR-0010)"
-                            ),
-                        )
-                    )
-                elif not in_comment and rel not in allowed_by_addr.get(addr, set()):
-                    # Ownership applies to VALUES, not prose. AC4 is about the pin,
-                    # the DNS answer and consumer configuration disagreeing — a
-                    # comment or an ADR explaining the scheme is not a
-                    # configuration that can disagree, so requiring an ownership
-                    # entry for every prose mention would flag the documentation
-                    # instead of the drift. Prose is still held to "must be a
-                    # declared address", above.
-                    if addr in unreadable_consumers:
-                        continue  # named at the table: an unread list cannot own a file
-                    out.append(
-                        _find(
-                            "vip",
-                            f"{rel}:{lineno}: VIP {addr} is owned by {owner!r} and belongs to "
-                            f"{sorted(allowed_by_addr.get(addr, set()))} — this file is not one "
-                            f"of its pinned_in/consumers entries (ADR-0010: one owner per "
-                            f"address)",
-                        )
-                    )
-    return out
+    scan_files = [(snap.rel(path), snap.read_text(path)) for path in scan_paths]
+    return [_find("vip", msg) for msg in vipmodel.diagnose(pool_doc, pool_text, scan_files, pool_path=POOL)]
 
 
 # -------------------------------- 14. Storage class references resolve
-# A PVC may name a storage class that does not exist. Kubernetes accepts the
-# object — it is structurally perfect — and the claim simply never binds, so the
-# workload mounts nothing and no check goes red. Verified: misspelling
-# `truenas-nfs-retain` as `truenas-nfs-retian` left this lint reporting success
-# and the schema validation reporting the manifest valid.
-#
-# The classes are DISCOVERED from their definitions (every `kind: StorageClass`
-# in the tree), not hardcoded, so renaming a class updates what is accepted
-# without touching this check.
-#
-# The scan walks PARSED documents rather than text, so a storage class named in a
-# COMMENT is not mistaken for a reference — the hardlink-substrate template
-# mentions `storageClassName` in prose. Payloads consumed via `valuesFrom` ARE
-# checked, but by re-parsing the embedded YAML rather than by matching text; see
-# the note below.
-#
-# `""` is a legitimate value, not a typo: it selects the static/no-provisioner
-# path, which the hardlink-substrate PV/PVC pair relies on. Empty is skipped by
-# construction rather than by a special case.
-#
-# ConfigMap PAYLOADS consumed as Helm values are checked too. Three HelmReleases
-# here read their values from a ConfigMap (`valuesFrom`), so a storageClass
-# inside one of those payloads is a real reference that a walk over the
-# ConfigMap's own keys cannot see — the reference lives in the embedded YAML
-# string, not in a field.
-#
-# The same silence applies one resource-kind over: a `className` referencing a
-# VolumeSnapshotClass that does not exist is equally valid-looking and equally
-# unchecked. Verified by typo — renaming the snapshot class in the database
-# Cluster's backup spec left this lint green AND kubeconform Valid. That one
-# guards the backup path ADR-0013 depends on, so a broken reference means
-# recovery points quietly stop being created.
-STORAGE_CLASS_KEYS = ("storageClass", "storageClassName")
-# `className` is deliberately NOT merged into the tuple above: it is a generic
-# name that other CRDs use for unrelated purposes, so it is matched only where the
-# schema says it IS a snapshot class — under a `volumeSnapshot` block.
-SNAPSHOT_CLASS_KEYS = ("className",)
-SNAPSHOT_CLASS_PARENT = "volumeSnapshot"
-
-
-def storage_refs(node, path="", parent_key="", in_configmap_data=False):
-    """Yield (dotted-path, value, kind) for every class reference in a parsed doc.
-
-    `kind` is "storage" or "snapshot" so the caller can check the value against
-    the right set of declared classes — a storage class and a snapshot class are
-    different resources that happen to share the name `truenas-csi` here.
-
-    `in_configmap_data` suppresses the key match inside a ConfigMap's own `data`:
-    those keys are ARBITRARY user content, not Kubernetes fields, so a config that
-    happens to use the key `storageClass` is not a claim about storage — verified
-    that matching it produced a false "the claim would never bind". Genuine
-    references inside a ConfigMap are in the embedded YAML payload, which the
-    caller re-parses separately with this flag reset.
-    """
-    if isinstance(node, dict):
-        for k, v in node.items():
-            here = f"{path}.{k}" if path else str(k)
-            if in_configmap_data:
-                # Still descend: a payload may be nested, but keys here are user data.
-                yield from storage_refs(v, here, str(k), True)
-            elif k in STORAGE_CLASS_KEYS and isinstance(v, str) and v:
-                yield here, v, "storage"
-            elif k in SNAPSHOT_CLASS_KEYS and parent_key == SNAPSHOT_CLASS_PARENT and isinstance(v, str) and v:
-                yield here, v, "snapshot"
-            else:
-                yield from storage_refs(v, here, str(k), False)
-    elif isinstance(node, list):
-        for i, item in enumerate(node):
-            yield from storage_refs(item, f"{path}[{i}]", parent_key, in_configmap_data)
-
-
+# The Storage Model is `scripts/storagemodel.py`: StorageClass / VolumeSnapshotClass
+# discovery and reference validation (including `valuesFrom` ConfigMap payloads) live
+# behind `storagemodel.diagnose`.
 def storage_classes(snap: Snapshot) -> list[Finding]:
-    out: list[Finding] = []
-    declared: set[str] = set()
-    declared_snapshot: set[str] = set()
-    for path in snap.manifest_files():
-        for doc in snap.docs.get(path, []):
-            if not isinstance(doc, dict):
-                continue  # the reader's shape finding (lintrepo.shape_report), not this check's
-            if doc.get("kind") not in ("StorageClass", "VolumeSnapshotClass"):
-                continue
-            # `metadata` may be a scalar in a malformed file; guard rather than
-            # crash, per this file's exit-1-not-a-traceback contract.
-            md = doc.get("metadata")
-            name = md.get("name") if isinstance(md, dict) else None
-            if isinstance(name, str) and name:
-                (declared if doc.get("kind") == "StorageClass" else declared_snapshot).add(name)
-
-    declared_by_kind = {"storage": declared, "snapshot": declared_snapshot}
-    label_by_kind = {"storage": "storage class", "snapshot": "VolumeSnapshotClass"}
-
-    # A kind with NO declaration at all is itself a finding, not a reason to skip.
-    # The first version guarded every comparison with `if _declared and ...`, so
-    # destroying the VolumeSnapshotClass manifest silently DISABLED the check for
-    # every className reference (verified: rc=0 with no findings). An empty declared
-    # set means either the declaration was removed or is unreadable — both worth
-    # failing on, and never a licence to stop checking.
-    for kind, decl in declared_by_kind.items():
-        if not decl:
-            out.append(
-                _find(
-                    "storage",
-                    f"no {label_by_kind[kind]} is declared anywhere in the repo, yet references "
-                    f"to one exist — the declaration was removed or is unreadable, so this check "
-                    f"cannot validate {label_by_kind[kind]} references",
-                )
-            )
-
-    for path in snap.manifest_files():
-        rel = snap.rel(path)
-        # Skip the class definitions themselves; they do not reference one.
-        for doc in snap.docs.get(path, []):
-            if not isinstance(doc, dict) or doc.get("kind") in ("StorageClass", "VolumeSnapshotClass"):
-                continue  # the reader's shape finding, and the class definitions themselves
-            # A ConfigMap's `data` holds user content, so its keys are not fields.
-            refs = list(storage_refs(doc, in_configmap_data=(doc.get("kind") == "ConfigMap")))
-            for where, value, kind in refs:
-                decl = declared_by_kind[kind]
-                if value not in decl:
-                    out.append(
-                        _find(
-                            "storage",
-                            f"{rel}: {where} names {label_by_kind[kind]} {value!r}, which the "
-                            f"repo does not declare (declared: {sorted(decl)}) — "
-                            + (
-                                "the claim would never bind"
-                                if kind == "storage"
-                                else "recovery points would silently not be created"
-                            ),
-                        )
-                    )
-            # A ConfigMap consumed via `valuesFrom` carries Helm values as an embedded
-            # YAML STRING, so a reference inside it is invisible to the key walk above.
-            # Re-parse those payloads and check them the same way.
-            if doc.get("kind") == "ConfigMap":
-                data = _read_mapping(
-                    out,
-                    "storage",
-                    rel,
-                    doc,
-                    "data",
-                    why="a ConfigMap's values (where a `valuesFrom` payload carries a class "
-                    "reference) cannot be read, so nothing inside this one is weighed here",
-                )
-                for key, payload in (data if data is not None else {}).items():
-                    if not isinstance(payload, str) or not any(
-                        k in payload for k in STORAGE_CLASS_KEYS + SNAPSHOT_CLASS_KEYS
-                    ):
-                        # not a string, or naming no class: no embedded document to read here
-                        continue
-                    try:
-                        embedded = yaml.safe_load(payload)
-                    except yaml.YAMLError:
-                        continue  # not YAML — the render pass owns that failure
-                    for where, value, kind in storage_refs(embedded, f"data.{key}", in_configmap_data=False):
-                        decl = declared_by_kind[kind]
-                        if value not in decl:
-                            out.append(
-                                _find(
-                                    "storage",
-                                    f"{rel}: {where} (a ConfigMap value consumed via valuesFrom) "
-                                    f"names {label_by_kind[kind]} {value!r}, which the repo does "
-                                    f"not declare (declared: {sorted(decl)})",
-                                )
-                            )
-    return out
+    """Check 14: adapt Snapshot to `storagemodel.diagnose`."""
+    manifest_docs = [(snap.rel(path), snap.docs.get(path, [])) for path in snap.manifest_files()]
+    return [_find("storage", msg) for msg in storagemodel.diagnose(manifest_docs)]
 
 
 
@@ -721,7 +267,7 @@ def storage_classes(snap: Snapshot) -> list[Finding]:
 def egress(snap: Snapshot) -> list[Finding]:
     """Check 17: adapt Snapshot to `egressmodel.diagnose`."""
     policy_files = [(snap.rel(pf), snap.docs.get(pf, [])) for pf in snap.files_under(EGRESS_POLICY_DIR)]
-    blocks, _ = ippool_blocks(snap)
+    blocks, _ = vipmodel.parse_ippool_blocks(snap.first_doc(snap.abs(POOL)), pool_path=POOL)
     lb_ranges = [(str(block["start"]), str(block["stop"])) for block in blocks]
     paths = egressmodel.EgressPaths(variables=TF_VARIABLES, policy_dir=EGRESS_POLICY_DIR, lb_pool=POOL)
     messages = egressmodel.diagnose(

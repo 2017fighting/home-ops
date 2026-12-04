@@ -89,6 +89,10 @@ depends = [
   "validate:test-egressmodel",
   "validate:test-publicsurface",
   "validate:test-gateclass",
+  "validate:test-rowschemamodel",
+  "validate:test-vipmodel",
+  "validate:test-storagemodel",
+  "validate:test-routemodel",
   "validate:test-lint",
   "validate:lint",
   "validate:shellcheck",
@@ -145,6 +149,22 @@ run = "uv run --quiet --script scripts/tests/test_publicsurface.py"
 # suite went with them, and `validate:test-cfmodel` no longer exists.)
 description = "Contract tests for the Gate Class table and the Authelia model (offline)"
 run = "uv run --quiet --script scripts/tests/test_gateclass.py"
+
+[tasks."validate:test-rowschemamodel"]
+description = "Contract tests for the Row Schema model (offline)"
+run = "uv run --quiet --script scripts/tests/test_rowschemamodel.py"
+
+[tasks."validate:test-vipmodel"]
+description = "Contract tests for the VIP ownership model (offline)"
+run = "uv run --quiet --script scripts/tests/test_vipmodel.py"
+
+[tasks."validate:test-storagemodel"]
+description = "Contract tests for the Storage model (offline)"
+run = "uv run --quiet --script scripts/tests/test_storagemodel.py"
+
+[tasks."validate:test-routemodel"]
+description = "Contract tests for the Route model (offline)"
+run = "uv run --quiet --script scripts/tests/test_routemodel.py"
 
 [tasks."validate:test-lint"]
 # The lint's own contract suite. It asserts one numbered check at a time over a minimal

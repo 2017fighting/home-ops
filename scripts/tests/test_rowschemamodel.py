@@ -1,0 +1,374 @@
+#!/usr/bin/env python3
+# /// script
+# requires-python = ">=3.11"
+# dependencies = []
+# ///
+"""The Row Schema Model's contract (`scripts/rowschemamodel.py`): pure inputs in, diagnostics out.
+
+SEAM — `rowschemamodel.diagnose(rosters, *, hosts_of, external_readers, ...)`.
+Every schema declaration, template-read, comment-stripping, citation, value-type, and
+cross-field invariant (#331, ADR-0051/0052) is exercised directly over in-memory docs and
+strings without `FixtureTree`, `Snapshot`, or global monkey-patching.
+
+Usage: uv run --script scripts/tests/test_rowschemamodel.py   (a stage of validate:checks)
+"""
+
+from __future__ import annotations
+
+import ast
+import pathlib
+import sys
+import unittest
+
+HERE = pathlib.Path(__file__).resolve().parent
+SCRIPTS = HERE.parent
+if str(SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS))
+
+import gateclass  # noqa: E402
+import rowschemamodel  # noqa: E402
+
+
+def _registry_doc(inputs: list[dict], *, extra_template: str = "") -> dict:
+    return {
+        "spec": {
+            "inputs": inputs,
+            "steps": [
+                {
+                    "resourcesTemplate": (
+                        "metadata:\n"
+                        "  name: << inputs.name >>\n"
+                        "  labels:\n"
+                        + extra_template
+                        + '    <<- range $k, $v := inputs | dig "extraNsLabels" (dict) >>\n'
+                        "    << $k >>: << $v | quote >>\n"
+                        "    <<- end >>\n"
+                    )
+                },
+                {
+                    "resourcesTemplate": (
+                        "spec:\n"
+                        "  path: ./<< inputs.path >>\n"
+                        '  dependsOn: << inputs | dig "deps" list | toJson >>\n'
+                    )
+                },
+            ],
+        }
+    }
+
+
+def _pivot_doc(inputs: list[dict], *, extra_template: str = "") -> dict:
+    return {
+        "spec": {
+            "inputs": inputs,
+            "resources": [
+                {
+                    "metadata": {"name": "<< inputs.name >>"},
+                    "spec": {
+                        "path": "./<< inputs.path >>",
+                        "sourceRef": {"name": '<< inputs | dig "source" "flux-system" >>'},
+                        "timeout": '<< inputs | dig "timeout" "5m" >>',
+                        "wait": '<< inputs | dig "wait" true >>',
+                        "dependsOn": '<< inputs | dig "deps" list | toJson >>',
+                        "extra": extra_template,
+                    },
+                }
+            ],
+        }
+    }
+
+
+GREEN_EXTERNAL = {"terraform/cloudflare/locals.tf": "edge public preferred\n"}
+
+
+class RowSchemaInterfaceTest(unittest.TestCase):
+    def test_imports_nothing_beyond_stdlib_gateclass_and_yamlshape(self):
+        source = (SCRIPTS / "rowschemamodel.py").read_text(encoding="utf-8")
+        imported: set[str] = set()
+        for node in ast.walk(ast.parse(source)):
+            if isinstance(node, ast.Import):
+                imported.update(alias.name.split(".")[0] for alias in node.names)
+            elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
+                imported.add(node.module.split(".")[0])
+        allowed = {"__future__", "collections", "dataclasses", "difflib", "gateclass", "re", "yamlshape"}
+        self.assertEqual(imported - allowed, set())
+
+    def test_vocabulary_and_schemas_agree(self):
+        self.assertEqual(len(rowschemamodel.SCHEMAS), 2)
+        self.assertEqual(len({s.where for s in rowschemamodel.SCHEMAS}), 2)
+        for schema in rowschemamodel.SCHEMAS:
+            self.assertTrue(set(schema.fields) <= set(rowschemamodel.ROW_FIELDS))
+        self.assertEqual(
+            {field for schema in rowschemamodel.SCHEMAS for field in schema.fields},
+            set(rowschemamodel.ROW_FIELDS),
+        )
+        for field, entry in rowschemamodel.ROW_FIELDS.items():
+            self.assertIn(entry.kind, rowschemamodel.ROW_VALIDATORS, f"ROW_FIELDS[{field!r}].kind")
+
+
+class RowSchemaContractTest(unittest.TestCase):
+    def _rosters(
+        self,
+        reg_rows: list[dict] | None = None,
+        pivot_rows: list[dict] | None = None,
+        *,
+        reg_extra: str = "",
+        pivot_extra: str = "",
+        schemas: tuple[rowschemamodel.RowSchema, rowschemamodel.RowSchema] = rowschemamodel.SCHEMAS,
+    ) -> tuple[rowschemamodel.RosterInput, ...]:
+        reg_schema, pivot_schema = schemas
+        reg_inputs = (
+            reg_rows
+            if reg_rows is not None
+            else [{"name": "authelia", "path": "apps/authelia", "edge": "native"}]
+        )
+        piv_inputs = (
+            pivot_rows
+            if pivot_rows is not None
+            else [{"name": "edge", "path": "infrastructure/edge"}]
+        )
+        return (
+            rowschemamodel.RosterInput(reg_schema, _registry_doc(reg_inputs, extra_template=reg_extra)),
+            rowschemamodel.RosterInput(pivot_schema, _pivot_doc(piv_inputs, extra_template=pivot_extra)),
+        )
+
+    def test_green_control_has_no_diagnostics(self):
+        diags = rowschemamodel.diagnose(
+            self._rosters(),
+            hosts_of=lambda _: (),
+            external_readers=GREEN_EXTERNAL,
+        )
+        self.assertEqual(diags, ())
+
+    def test_declared_field_never_read_by_template_is_reported_without_global_mutation(self):
+        reg_schema, pivot_schema = rowschemamodel.SCHEMAS
+        custom_reg = rowschemamodel.RowSchema(
+            where=reg_schema.where,
+            template=reg_schema.template,
+            label=reg_schema.label,
+            fields=reg_schema.fields + ("timeout",),
+        )
+        diags = rowschemamodel.diagnose(
+            self._rosters(schemas=(custom_reg, pivot_schema)),
+            hosts_of=lambda _: (),
+            external_readers=GREEN_EXTERNAL,
+        )
+        self.assertEqual(len(diags), 1, diags)
+        label, msg = diags[0]
+        self.assertEqual(label, "registry")
+        self.assertIn("declares 'timeout', which this template never reads", msg)
+
+    def test_undescribed_kind_in_row_fields_reports_schema_diagnostic(self):
+        orig = rowschemamodel.ROW_FIELDS["edge"]
+        custom_fields = {
+            **rowschemamodel.ROW_FIELDS,
+            "edge": rowschemamodel.RowField("gate_class", orig.why, orig.readers),  # type: ignore[arg-type]
+        }
+        diags = rowschemamodel.diagnose(
+            self._rosters(),
+            hosts_of=lambda _: (),
+            external_readers=GREEN_EXTERNAL,
+            row_fields=custom_fields,
+        )
+        self.assertEqual(len(diags), 1, diags)
+        self.assertEqual(diags[0][0], "schema")
+        self.assertIn("'gate_class', which is not one of ROW_VALIDATORS", diags[0][1])
+        self.assertEqual(
+            rowschemamodel.value_problems(rowschemamodel.SCHEMAS[0], "edge", "machin", row_fields=custom_fields),
+            [],
+        )
+
+    def test_roster_naming_unknown_field_reports_diagnostic_and_survives(self):
+        reg_schema, pivot_schema = rowschemamodel.SCHEMAS
+        custom_reg = rowschemamodel.RowSchema(
+            where=reg_schema.where,
+            template=reg_schema.template,
+            label=reg_schema.label,
+            fields=reg_schema.fields + ("mystery",),
+        )
+        diags = rowschemamodel.diagnose(
+            self._rosters(schemas=(custom_reg, pivot_schema)),
+            hosts_of=lambda _: (),
+            external_readers=GREEN_EXTERNAL,
+        )
+        self.assertEqual(len(diags), 1, diags)
+        self.assertEqual(diags[0][0], "registry")
+        self.assertIn("SCHEMAS declares 'mystery', which ROW_FIELDS does not describe", diags[0][1])
+        self.assertEqual(rowschemamodel.value_problems(custom_reg, "mystery", "x"), [])
+
+    def test_yaml_comment_naming_field_does_not_satisfy_template_reads(self):
+        reg_schema, pivot_schema = rowschemamodel.SCHEMAS
+        custom_reg = rowschemamodel.RowSchema(
+            where=reg_schema.where,
+            template=reg_schema.template,
+            label=reg_schema.label,
+            fields=reg_schema.fields + ("timeout",),
+        )
+        diags = rowschemamodel.diagnose(
+            self._rosters(
+                reg_rows=[{"name": "app", "path": "apps/app", "timeout": "30m"}],
+                reg_extra='    # (was: << inputs | dig "timeout" "5m" >>)\n',
+                schemas=(custom_reg, pivot_schema),
+            ),
+            hosts_of=lambda _: (),
+            external_readers=GREEN_EXTERNAL,
+        )
+        self.assertEqual(len(diags), 1, diags)
+        self.assertIn("declares 'timeout', which this template never reads", diags[0][1])
+
+    def test_quoted_hash_does_not_hide_subsequent_template_read(self):
+        reg_schema, pivot_schema = rowschemamodel.SCHEMAS
+        custom_reg = rowschemamodel.RowSchema(
+            where=reg_schema.where,
+            template=reg_schema.template,
+            label=reg_schema.label,
+            fields=reg_schema.fields + ("timeout",),
+        )
+        diags = rowschemamodel.diagnose(
+            self._rosters(
+                reg_rows=[{"name": "app", "path": "apps/app", "timeout": "30m"}],
+                reg_extra='    note: "a # b" # trailing\n    timeout: << inputs | dig "timeout" "5m" >>\n',
+                schemas=(custom_reg, pivot_schema),
+            ),
+            hosts_of=lambda _: (),
+            external_readers=GREEN_EXTERNAL,
+        )
+        self.assertEqual(diags, ())
+
+        bad = rowschemamodel.diagnose(
+            self._rosters(
+                reg_rows=[{"name": "app", "path": "apps/app", "timeout": "30min"}],
+                reg_extra='    note: "a # b"\n    timeout: << inputs | dig "timeout" "5m" >>\n',
+                schemas=(custom_reg, pivot_schema),
+            ),
+            hosts_of=lambda _: (),
+            external_readers=GREEN_EXTERNAL,
+        )
+        self.assertEqual(len(bad), 1, bad)
+        self.assertIn("expected a Go duration", bad[0][1])
+
+    def test_template_read_missing_from_schema_is_reported(self):
+        diags = rowschemamodel.diagnose(
+            self._rosters(pivot_extra='<< inputs | dig "retry" "10s" >>'),
+            hosts_of=lambda _: (),
+            external_readers=GREEN_EXTERNAL,
+        )
+        self.assertEqual(len(diags), 1, diags)
+        self.assertIn("the template reads 'retry' but ROW_FIELDS does not describe it", diags[0][1])
+
+    def test_external_citation_also_read_in_template_is_reported(self):
+        diags = rowschemamodel.diagnose(
+            self._rosters(reg_extra='    published: << inputs | dig "public" false >>\n'),
+            hosts_of=lambda _: (),
+            external_readers=GREEN_EXTERNAL,
+        )
+        self.assertEqual(len(diags), 1, diags)
+        self.assertIn("'public' is declared read OUTSIDE the template", diags[0][1])
+
+    def test_missing_and_stale_external_reader_citations(self):
+        missing = rowschemamodel.diagnose(
+            self._rosters(),
+            hosts_of=lambda _: (),
+            external_readers={},
+        )
+        self.assertEqual(len(missing), 6, missing)
+        self.assertIn("which this commit does not have", missing[0][1])
+
+        stale = rowschemamodel.diagnose(
+            self._rosters(),
+            hosts_of=lambda _: (),
+            external_readers={"terraform/cloudflare/locals.tf": "public preferred\n"},
+        )
+        self.assertEqual(len(stale), 2, stale)
+        self.assertIn("no longer mentions 'edge'", stale[0][1])
+
+    def test_unknown_field_hints_typo_and_other_roster_and_retired_tombstone(self):
+        diags = rowschemamodel.diagnose(
+            self._rosters(
+                reg_rows=[
+                    {"name": "a", "path": "apps/a", "extraNsLabel": {}},
+                    {"name": "b", "path": "apps/b", "timeout": "30m"},
+                ],
+                pivot_rows=[
+                    {"name": "edge", "path": "infrastructure/edge", "profile": "gpu"},
+                ],
+            ),
+            hosts_of=lambda _: (),
+            external_readers=GREEN_EXTERNAL,
+        )
+        labels = [label for label, _ in diags]
+        self.assertEqual(labels, ["registry", "registry", "profile"])
+        self.assertIn("Did you mean 'extraNsLabels'?", diags[0][1])
+        self.assertIn("is a field of the pivot rows", diags[1][1])
+        self.assertIn("`profile` is retired (#217", diags[2][1])
+
+    def test_field_validators_and_missing_required_field(self):
+        diags = rowschemamodel.diagnose(
+            self._rosters(
+                reg_rows=[
+                    {"name": "a", "edge": "sso"},
+                    {"name": "b", "path": "./apps/b", "edge": "so", "deps": ["edge", {"name": "ok", "retry": 1}]},
+                    {"name": "c", "path": "apps/c", "extraNsLabels": {rowschemamodel.PRUNE_DISABLED_KEY: "enabled", "k": {"nested": 1}}},
+                ],
+                pivot_rows=[
+                    {"name": "edge", "path": "infrastructure/edge", "edge": "machin", "wait": "no", "timeout": 30},
+                ],
+            ),
+            hosts_of=lambda _: (),
+            external_readers=GREEN_EXTERNAL,
+        )
+        msgs = "\n".join(m for _, m in diags)
+        self.assertIn("declares no 'path'", msgs)
+        self.assertIn("missingkey=error", msgs)
+        self.assertIn("with no leading `./`", msgs)
+        self.assertIn("declares edge: 'so'", msgs)
+        self.assertIn("declares deps entry #1: 'edge' — not an object", msgs)
+        self.assertIn("carrying ['retry']", msgs)
+        self.assertIn("OVERRIDES the template's prune-disabled marker", msgs)
+        self.assertIn("both sides must be strings", msgs)
+        self.assertIn("declares edge: 'machin', which is not a Gate Class", msgs)
+        for name in gateclass.NAMES:
+            self.assertIn(name, msgs)
+        self.assertIn("expected bare true or false", msgs)
+        self.assertIn("expected a Go duration", msgs)
+
+    def test_public_and_preferred_conjunction_rules(self):
+        diags = rowschemamodel.diagnose(
+            self._rosters(
+                reg_rows=[
+                    {"name": "authelia", "path": "apps/authelia", "edge": "native", "public": True},
+                    {"name": "sso_app", "path": "apps/sso_app", "edge": "sso", "public": True},
+                    {"name": "priv_pref", "path": "apps/priv_pref", "edge": "sso", "preferred": True},
+                    {"name": "no_route", "path": "apps/no_route", "edge": "native", "public": True},
+                    {"name": "false_pub", "path": "apps/false_pub", "edge": "native", "public": False},
+                    {"name": "str_pref", "path": "apps/str_pref", "edge": "native", "public": True, "preferred": "saas.sin.fan"},
+                    {"name": "ok_pub", "path": "apps/ok_pub", "edge": "native", "public": True, "preferred": True},
+                ]
+            ),
+            hosts_of=lambda n: ("ok.example.com",) if n in ("authelia", "sso_app", "str_pref", "ok_pub") else (),
+            external_readers=GREEN_EXTERNAL,
+        )
+        msgs_by_row = [(label, msg) for label, msg in diags]
+        joined = "\n".join(msg for _, msg in msgs_by_row)
+        self.assertIn("row 'authelia' declares public: true on `authelia`", joined)
+        self.assertIn("row 'sso_app' declares public: true on edge: 'sso'", joined)
+        self.assertIn("row 'priv_pref' declares `preferred` without `public: true`", joined)
+        self.assertIn("row 'no_route' declares public: true but no route hostname derives from it", joined)
+        self.assertIn("row 'false_pub' declares public: False", joined)
+        self.assertIn("row 'str_pref' declares preferred: 'saas.sin.fan'", joined)
+        self.assertNotIn("row 'ok_pub'", joined)
+
+    def test_non_mapping_resourceset_shapes_and_non_mapping_row(self):
+        reg_schema, pivot_schema = rowschemamodel.SCHEMAS
+        rosters = (
+            rowschemamodel.RosterInput(reg_schema, {"spec": 7}),
+            rowschemamodel.RosterInput(pivot_schema, _pivot_doc(["not-a-dict"])),  # type: ignore[list-item]
+        )
+        diags = rowschemamodel.diagnose(rosters, hosts_of=lambda _: (), external_readers=GREEN_EXTERNAL)
+        self.assertEqual(len(diags), 2, diags)
+        self.assertIn("`spec` is int, not a mapping", diags[0][1])
+        self.assertIn("input row #1 is 'not-a-dict', not a mapping with a `name`", diags[1][1])
+
+
+if __name__ == "__main__":
+    unittest.main()

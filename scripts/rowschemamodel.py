@@ -1,0 +1,707 @@
+"""The Row Schema Model: ResourceSet registration schema and template contract (#331).
+
+PURE INPUTS IN, DIAGNOSTICS OUT — `diagnose(rosters, *, hosts_of, ...)` validates `ROW_FIELDS`
+and `SCHEMAS` against each ResourceSet template's actual `inputs.*` / `dig` / `index` reads,
+verifies external reader citations, and checks every registration row's fields, types, and
+cross-field invariants (ADR-0051/0052). It opens no files, holds no `Snapshot` or `Finding`,
+and imports nothing beyond the standard library, `gateclass`, and `yamlshape`.
+
+WHY A PURE MODEL: `scripts/checks/registration.py` previously mixed ~840 lines of schema tables,
+comment stripping, template scanning, and row validation into the `Snapshot` check module,
+forcing `RowSchemaTest` to boot a 50-file `FixtureTree` and monkey-patch module globals.
+"""
+
+from __future__ import annotations
+
+import difflib
+import re
+from collections.abc import Callable
+from collections.abc import Collection
+from collections.abc import Iterator
+from collections.abc import Mapping
+from collections.abc import Sequence
+from dataclasses import dataclass
+
+import gateclass
+import yamlshape
+
+REGISTRY_PATH = "clusters/home/app-registry.yaml"
+PIVOT_PATH = "clusters/home/infra-pivot.yaml"
+PRUNE_DISABLED_KEY = "kustomize.toolkit.fluxcd.io/prune"
+OPERATOR_PRUNE_KEY = "fluxcd.controlplane.io/prune"
+
+RowProblems = list[tuple[str, str]]
+
+
+@dataclass(frozen=True)
+class RowField:
+    """One entry of the registration vocabulary: what it holds, and who reads it."""
+
+    kind: Callable[["RowSchema", str, object], RowProblems]
+    why: str
+    readers: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class RowSchema:
+    """One ResourceSet's row interface: the file, the template, the permitted fields."""
+
+    where: str
+    template: str
+    label: str
+    fields: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class RosterInput:
+    """One ResourceSet's parsed document for a given `RowSchema`."""
+
+    schema: RowSchema
+    doc: object
+
+
+# Flux's `dependsOn` entry is a CrossNamespaceObjectReference: these four keys, nothing else.
+DEP_KEYS = ("apiVersion", "kind", "name", "namespace")
+
+# `inputs.name` / `inputs | dig "name" <default>` / `index inputs "name"` — the three
+# forms sprig/Go templates reach a row field by, and the only ones this repo uses.
+INPUT_DOT_RE = re.compile(r"\binputs\.([A-Za-z_]\w*)")
+INPUT_DIG_RE = re.compile(r'\binputs\s*\|\s*dig\s+"([A-Za-z_]\w*)"')
+INPUT_INDEX_RE = re.compile(r'\bindex\s+\$?inputs\s+"([A-Za-z_]\w*)"')
+
+# A Go duration — what a Flux Kustomization's `timeout` takes.
+DURATION_RE = re.compile(r"^(?:[0-9]+(?:\.[0-9]+)?(?:ns|us|\u00b5s|ms|s|m|h))+$")
+
+
+def _text_field(schema: RowSchema, field: str, value: object) -> RowProblems:
+    """A non-empty string (`name`, `source`) — the shape both templates interpolate."""
+    if not isinstance(value, str) or not value:
+        return [(schema.label, f"declares {field}: {value!r} — expected a non-empty string")]
+    return []
+
+
+def _path_field(schema: RowSchema, field: str, value: object) -> RowProblems:
+    """`path`: a non-empty string, repo-root-relative with no leading `./`."""
+    problems = _text_field(schema, field, value)
+    if not problems and isinstance(value, str) and value.startswith("./"):
+        problems.append(
+            (
+                schema.label,
+                f"declares path: {value!r} — the build root is repo-root-relative with no "
+                f"leading `./`, because both templates prefix it themselves",
+            )
+        )
+    return problems
+
+
+def _gate_class_field(schema: RowSchema, field: str, value: object) -> RowProblems:
+    """`edge`: one of the four Gate Classes (CONTEXT.md, ADR-0020, `scripts/gateclass.py`)."""
+    if gateclass.is_class(value):
+        return []
+    return [
+        (
+            "edge",
+            f"declares edge: {value!r}, which is not a Gate Class — the four are "
+            f"{' | '.join(gateclass.NAMES)} (CONTEXT.md 'Gate Class', ADR-0020, "
+            f"`scripts/gateclass.py`), and nothing outside that set classifies the row — "
+            f"check 4b cannot decide its Authelia bypass requirement (`native`/`machine` vs "
+            f"`sso`/`gated`), so forward-auth alignment on that hostname goes unverified",
+        )
+    ]
+
+
+def _timeout_field(schema: RowSchema, field: str, value: object) -> RowProblems:
+    """`timeout`: a Go duration, because Flux parses the rendered field as one."""
+    if not isinstance(value, str) or not DURATION_RE.match(value):
+        return [
+            (
+                schema.label,
+                f"declares timeout: {value!r} — expected a Go duration (`30s`, `5m`, `1h30m`), "
+                f"which is what the rendered Kustomization's `timeout` is typed as",
+            )
+        ]
+    return []
+
+
+def _wait_field(schema: RowSchema, field: str, value: object) -> RowProblems:
+    """`wait`: a bare boolean — the template renders it into `spec.wait`."""
+    if not isinstance(value, bool):
+        return [(schema.label, f"declares wait: {value!r} — expected bare true or false")]
+    return []
+
+
+def _labels_field(schema: RowSchema, field: str, value: object) -> RowProblems:
+    """`extraNsLabels`: a flat string map the namespace step quotes into labels."""
+    if not isinstance(value, dict):
+        return [
+            (
+                schema.label,
+                f"declares extraNsLabels: {value!r} — expected a mapping of label key to value",
+            )
+        ]
+    problems: RowProblems = []
+    for key, label in sorted(value.items()):
+        if not isinstance(key, str) or not isinstance(label, str):
+            problems.append(
+                (
+                    schema.label,
+                    f"declares extraNsLabels entry {key!r}: {label!r} — both sides must be "
+                    f"strings, because the template quotes the value into the Namespace "
+                    f"labels where a nested value renders as `map[...]`",
+                )
+            )
+        if key in (PRUNE_DISABLED_KEY, OPERATOR_PRUNE_KEY):
+            problems.append(
+                (
+                    schema.label,
+                    f"declares extraNsLabels entry {key!r}, which OVERRIDES the template's "
+                    f"prune-disabled marker — the row's labels are ranged in AFTER the two "
+                    f"markers, so this re-arms the mechanism that can delete the namespace "
+                    f"and everything in it (check 11 reads the template's literal lines and "
+                    f"cannot see a row override)",
+                )
+            )
+    return problems
+
+
+def _preferred_field(schema: RowSchema, field: str, value: object) -> RowProblems:
+    """`preferred`: bare `true`, like `public` — the target is infrastructure, not a row (ADR-0052)."""
+    if value is True:
+        return []
+    return [
+        (
+            schema.label,
+            f"declares {field}: {value!r} — expected bare true, or no `{field}` key at all "
+            f"(an absent key IS the no). The target is not a row property: every preferred name "
+            f"resolves through the same `cdn.<zone>` hop, whose own CNAME is "
+            f"`var.preferred_cname` (ADR-0052)",
+        )
+    ]
+
+
+def _public_field(schema: RowSchema, field: str, value: object) -> RowProblems:
+    """`public`: bare `true`, and only `true` — absent is how a row stays private (ADR-0051)."""
+    if value is True:
+        return []
+    return [
+        (
+            schema.label,
+            f"declares {field}: {value!r} — expected bare true, or no `{field}` key at all "
+            f"(an absent key IS the no). ADR-0051 legalises exactly `true`, so `false` is "
+            f"refused on purpose rather than by oversight: it reads as a decision nobody took, "
+            f"and its only reader (`try(row.public, false)` in terraform/cloudflare/locals.tf) "
+            f"cannot tell it from the key being absent, so the row would say something the "
+            f"derivation never sees — drop the key instead",
+        )
+    ]
+
+
+def _deps_field(schema: RowSchema, field: str, value: object) -> RowProblems:
+    """`deps`: a list of `- name: <dep>` objects — Flux's `dependsOn` shape, verbatim."""
+    if not isinstance(value, list):
+        return [("deps", f"declares deps: {value!r} — expected a list of `{{name: <dep>}}` objects")]
+    problems: RowProblems = []
+    for idx, dep in enumerate(value, 1):
+        if not isinstance(dep, dict):
+            problems.append(
+                (
+                    "deps",
+                    f"declares deps entry #{idx}: {dep!r} — not an object. The template "
+                    f"renders this list straight into Flux `dependsOn`, where only objects "
+                    f"resolve (sorting.instructions.md: `- name: <dep>`)",
+                )
+            )
+            continue
+        extra = sorted(set(dep) - set(DEP_KEYS))
+        if extra:
+            problems.append(
+                (
+                    "deps",
+                    f"declares deps entry #{idx} carrying {extra} — a Flux `dependsOn` "
+                    f"reference is {list(DEP_KEYS)} and nothing else",
+                )
+            )
+        if not isinstance(dep.get("name"), str) or not dep.get("name"):
+            problems.append(("deps", f"declares deps entry #{idx} with no `name` — a dep entry is `- name: <dep>`"))
+    return problems
+
+
+ROW_VALIDATORS: tuple[Callable[[RowSchema, str, object], RowProblems], ...] = (
+    _text_field,
+    _path_field,
+    _gate_class_field,
+    _timeout_field,
+    _wait_field,
+    _labels_field,
+    _deps_field,
+    _public_field,
+    _preferred_field,
+)
+
+ROW_FIELDS: dict[str, RowField] = {
+    "name": RowField(
+        _text_field,
+        "the row's identity — the rendered object's name (the app's Namespace, or the "
+        "infra Kustomization's) — and the ONE field no template can default",
+    ),
+    "path": RowField(
+        _path_field,
+        "the build root the rendered Kustomization points at; repo-root-relative and "
+        "WITHOUT a leading `./`, since both templates prefix it themselves",
+    ),
+    "edge": RowField(
+        _gate_class_field,
+        "the row's Gate Class (CONTEXT.md, ADR-0020 as amended by ADR-0051) — "
+        "gated | sso | native | machine. It renders nothing in Kubernetes: the K8s side "
+        "follows from the absence of a bypass rule in authelia's access_control. Since "
+        "ADR-0051 it has no Cloudflare consequence either — the public surface is the "
+        "row's `public` field, not its class. That root still names it — one line saying "
+        "so — because the citation is what records that `edge` has no external reader, and "
+        "a silent absence is what a reader has to re-derive",
+        readers=("terraform/cloudflare/locals.tf",),
+    ),
+    "public": RowField(
+        _public_field,
+        "the row's PUBLIC EXPOSURE (ADR-0051) — `true` or absent, and legal on an `edge: "
+        "native`/`machine` row alone (`conjunction_problems` holds that half, because it needs "
+        "the row). It renders NOTHING in Kubernetes: Terraform derives the tunnel ingress, the "
+        "DNS records and the zone WAF's skip rule from this field (`local.public_hosts`), which "
+        "is why its reader is cited outside both templates — and why the same rule requires the "
+        "row to SERVE a hostname, or it would publish nothing",
+        readers=("terraform/cloudflare/locals.tf",),
+    ),
+    "preferred": RowField(
+        _preferred_field,
+        "the row's PREFERRED-IP HOP (ADR-0052) — bare `true`, legal only with `public: true`. "
+        "The row's names then resolve through `cdn.<zone>` (a DNS-only CNAME at a community "
+        "edge list) instead of a proxied CNAME at the tunnel, and Terraform adds the Cloudflare "
+        "for SaaS custom hostname plus the Worker route that keep the name served: a tunnel "
+        "cannot be a SaaS origin (Cloudflare resolves it to its own IPs and answers 1016), so "
+        "the Worker fetches `<origin>-<name>.<zone>` instead. Renders NOTHING in Kubernetes, so "
+        "its reader is cited outside both templates",
+        readers=("terraform/cloudflare/locals.tf",),
+    ),
+    "deps": RowField(
+        _deps_field,
+        "the registration's topology: rendered verbatim as Flux `dependsOn`, so every entry "
+        "is an OBJECT (`- name: <dep>`) — a bare string renders a reference nothing resolves",
+    ),
+    "extraNsLabels": RowField(
+        _labels_field,
+        "extra labels on the Namespace the registry's `namespace` step renders — the only "
+        "way a privileged app gets its pod-security admission profile (set anywhere else, "
+        "or misspelled here, it renders a namespace without it)",
+    ),
+    "source": RowField(
+        _text_field,
+        "the GitRepository a pivot row's Kustomization reads when it is not the default "
+        "flux-system — an external path, so the build root is not in this repo",
+    ),
+    "timeout": RowField(
+        _timeout_field,
+        "the reconciliation timeout the PIVOT renders into its Kustomization (`dig` default "
+        "5m), raised for the components whose apply really takes longer",
+    ),
+    "wait": RowField(
+        _wait_field,
+        "whether the pivot's Kustomization waits for its objects to become healthy (`dig` "
+        "default true) — set false for a component with nothing to health-check",
+    ),
+}
+
+RETIRED_FIELDS: dict[str, tuple[str, str]] = {
+    "profile": (
+        "profile",
+        "`profile` is retired (#217, with the whole Workload Profile vocabulary) — "
+        "scheduling is expressed by resource limits alone (nvidia.com/gpu is the GPU pin); "
+        "remove the field",
+    ),
+}
+
+SCHEMAS = (
+    RowSchema(
+        where=REGISTRY_PATH,
+        template="spec.steps",
+        label="registry",
+        fields=("name", "path", "edge", "public", "preferred", "deps", "extraNsLabels"),
+    ),
+    RowSchema(
+        where=PIVOT_PATH,
+        template="spec.resources",
+        label="pivot",
+        fields=("name", "path", "edge", "public", "preferred", "deps", "source", "timeout", "wait"),
+    ),
+)
+
+# Public names that must never carry `public: true` because they serve the IdP before any session.
+PROTECTED_PUBLIC_NAMES = ("authelia",)
+
+
+def undescribed_kind(
+    field: str,
+    row_fields: Mapping[str, RowField] = ROW_FIELDS,
+) -> str | None:
+    """Why `row_fields[field].kind` is not a validator, or None when it is one."""
+    entry = row_fields.get(field)
+    if entry is None:
+        return f"ROW_FIELDS does not describe {field!r}"
+    if not callable(entry.kind) or entry.kind not in ROW_VALIDATORS:
+        return (
+            f"ROW_FIELDS[{field!r}].kind is {entry.kind!r}, which is not one of "
+            f"ROW_VALIDATORS — the field would be accepted without being checked"
+        )
+    return None
+
+
+def _template_strings(node: object) -> Iterator[str]:
+    """Every string in a parsed subtree — the text a template is written in."""
+    if isinstance(node, str):
+        yield node
+    elif isinstance(node, dict):
+        for value in node.values():
+            yield from _template_strings(value)
+    elif isinstance(node, list):
+        for value in node:
+            yield from _template_strings(value)
+
+
+def strip_yaml_comments(text: str) -> str:
+    """A block scalar's text with YAML `#` comment lines/tails removed, preserving quotes and `<< … >>`."""
+    out: list[str] = []
+    i, n = 0, len(text)
+    node_start = True
+    while i < n:
+        c = text[i]
+        if c == "\n":
+            out.append(c)
+            i += 1
+            node_start = True
+            continue
+        if c in " \t\r":
+            out.append(c)
+            i += 1
+            continue
+        if c == "#" and (node_start or text[i - 1] in " \t"):
+            j = text.find("\n", i)
+            i = n if j < 0 else j
+            continue
+        if text.startswith("<<", i):
+            j = text.find(">>", i + 2)
+            j = n if j < 0 else j + 2
+            out.append(text[i:j])
+            i = j
+            node_start = False
+            continue
+        if c in "\"'" and node_start:
+            j = i + 1
+            while j < n and text[j] != c:
+                j += 2 if (c == '"' and text[j] == "\\") else 1
+            j = min(j + 1, n)
+            out.append(text[i:j])
+            i = j
+            node_start = False
+            continue
+        out.append(c)
+        i += 1
+        node_start = c in ":-,[{?"
+    return "".join(out)
+
+
+def template_reads(doc: object) -> dict[str, bool]:
+    """Return `{field: has_default}` for every row key read by a ResourceSet's template."""
+    # Callers pass parsed ResourceSet docs; non-dict docs or non-dict `spec` are already reported by diagnose().
+    raw_spec = doc.get("spec") if isinstance(doc, dict) else None
+    if not isinstance(raw_spec, dict):
+        return {}
+    spec = {k: v for k, v in raw_spec.items() if k not in ("inputs", "inputsFrom")}
+    reads: dict[str, bool] = {}
+    for text in _template_strings(spec):
+        text = strip_yaml_comments(text)
+        for match in INPUT_DIG_RE.finditer(text):
+            reads[match.group(1)] = True
+        for regex in (INPUT_DOT_RE, INPUT_INDEX_RE):
+            for match in regex.finditer(text):
+                reads.setdefault(match.group(1), False)
+    return reads
+
+
+def value_problems(
+    schema: RowSchema,
+    field: str,
+    value: object,
+    row_fields: Mapping[str, RowField] = ROW_FIELDS,
+) -> RowProblems:
+    """`(label, problem)` for one field's value — empty when well typed or undescribed."""
+    entry = row_fields.get(field)
+    if entry is None or not callable(entry.kind) or entry.kind not in ROW_VALIDATORS:
+        return []
+    return entry.kind(schema, field, value)
+
+
+def unknown_field_hint(
+    field: str,
+    schema: RowSchema,
+    *,
+    schemas: Sequence[RowSchema] = SCHEMAS,
+    row_fields: Mapping[str, RowField] = ROW_FIELDS,
+) -> str:
+    """Guidance for an unpermitted row key: another roster's field, a close typo, or valid fields."""
+    elsewhere = [
+        other.label
+        for other in schemas
+        if other.where != schema.where and field in other.fields
+    ]
+    if elsewhere:
+        return (
+            f"{field!r} is a field of the {'/'.join(elsewhere)} rows, not of this "
+            f"registration — a field belongs to the template that renders it"
+        )
+    if field not in row_fields:
+        near = difflib.get_close_matches(field, sorted(schema.fields), n=1)
+        if near:
+            return f"Did you mean {near[0]!r}?"
+    return f"Row fields: {', '.join(schema.fields)}"
+
+
+def conjunction_problems(
+    schema: RowSchema,
+    row: dict,
+    served: Collection[str],
+    *,
+    protected_public_names: Collection[str] = PROTECTED_PUBLIC_NAMES,
+) -> RowProblems:
+    """Cross-field row invariants that single-field validators cannot judge (ADR-0051/0052)."""
+    problems: RowProblems = []
+    if "preferred" in schema.fields and "preferred" in row and row.get("public") is not True:
+        problems.append(
+            (
+                schema.label,
+                "declares `preferred` without `public: true` — the 優選 hop only changes HOW a "
+                "published name resolves (a DNS-only CNAME at `cdn.<zone>` instead of a proxied "
+                "one at the tunnel, ADR-0052), and a row without `public: true` has no record at "
+                "all (ADR-0051), so `local.preferred_hosts` skips it. Add `public: true`, or "
+                "drop `preferred`",
+            )
+        )
+    if "public" not in schema.fields or row.get("public") is not True:
+        return problems
+    if row.get("name") in protected_public_names:
+        problems.append(
+            (
+                "edge",
+                f"declares public: true on `{row.get('name')}` — the IdP answers before any session, so "
+                "publishing it means publishing every app's login page, and it would sit in "
+                "front of the tailnet-only names it is the issuer for (ADR-0051)",
+            )
+        )
+    klass = gateclass.row(row.get("edge"))
+    if klass is not None and klass.public is not gateclass.Public.OPT_IN:
+        may = " / ".join(f"`{row_.name}`" for row_ in gateclass.ROWS if row_.public is gateclass.Public.OPT_IN)
+        problems.append(
+            (
+                "edge",
+                f"declares public: true on edge: {klass.name!r} — public exposure is legal on "
+                f"{may} only (ADR-0051, the Gate Class Table's `public` column): those are the "
+                f"classes whose clients cannot join a tailnet. A `gated`/`sso` name is a browser "
+                f"app, and with the per-row Cloudflare Access application retired there is no "
+                f"edge gate left in front of it — publishing one publishes its own login page "
+                f"to the internet. Terraform derives the ingress, DNS and WAF skip from the row "
+                f"FIELD and not from the class, so this row would publish a name its class says "
+                f"must not be — drop `public`, or make the class `native` if the app really is one",
+            )
+        )
+    if not served:
+        problems.append(
+            (
+                "edge",
+                f"declares public: true but no route hostname derives from it — "
+                f"`local.public_hosts` (terraform/cloudflare/locals.tf) is built from the "
+                f"`spec.hostnames` of `apps/{row.get('name')}/httproute.yaml`, so with that file "
+                f"missing, untracked or empty this row publishes NOTHING and the name it meant to "
+                f"publish does not resolve at all. Give the app its HTTPRoute, or drop `public` "
+                f"until it has one",
+            )
+        )
+    return problems
+
+
+def diagnose(
+    rosters: Sequence[RosterInput],
+    *,
+    hosts_of: Callable[[str], Collection[str]],
+    external_readers: Mapping[str, str | None] = (),
+    row_fields: Mapping[str, RowField] = ROW_FIELDS,
+    retired_fields: Mapping[str, tuple[str, str]] = RETIRED_FIELDS,
+    protected_public_names: Collection[str] = PROTECTED_PUBLIC_NAMES,
+) -> tuple[tuple[str, str], ...]:
+    """Return `(label, message)` pairs for schema declarations, template reads, citations, and rows."""
+    out: RowProblems = []
+    schemas = tuple(roster.schema for roster in rosters)
+
+    for field in sorted(row_fields):
+        undescribed = undescribed_kind(field, row_fields)
+        if undescribed:
+            out.append(
+                (
+                    "schema",
+                    f"checks.ROW_FIELDS: {undescribed}. A field whose validator this module "
+                    f"cannot call is accepted on any row without being checked — silence, "
+                    f"which reads as a pass; point `kind` at a function in ROW_VALIDATORS",
+                )
+            )
+
+    for roster in rosters:
+        schema = roster.schema
+        doc = roster.doc
+        spec, spec_err = yamlshape.mapping(doc, "spec")
+        if spec_err is not None:
+            out.append(
+                (
+                    schema.label,
+                    spec_err.format(
+                        schema.where,
+                        "the row set and the template this schema describes cannot be read, so no row "
+                        "of this ResourceSet is weighed here",
+                    ),
+                )
+            )
+            continue
+
+        inputs, inputs_err = yamlshape.listing(spec, "inputs", prefix="spec")
+        if inputs_err is not None:
+            out.append(
+                (
+                    schema.label,
+                    inputs_err.format(
+                        schema.where,
+                        "every registration row is an entry of it, so this ResourceSet's row set is not "
+                        "weighed here",
+                    ),
+                )
+            )
+        row_list = inputs if inputs is not None else []
+        reads = template_reads(doc)
+        declared = set(schema.fields)
+        rendered_by = f"{schema.where} {schema.template}"
+
+        for field in sorted(declared - set(row_fields)):
+            out.append(
+                (
+                    schema.label,
+                    f"{rendered_by}: SCHEMAS declares {field!r}, which ROW_FIELDS does not "
+                    f"describe — nothing states that field's type, so a row carrying it is "
+                    f"accepted unchecked (and the description below would name a field it "
+                    f"cannot read). Add the ROW_FIELDS entry, or drop the field from this "
+                    f"roster",
+                )
+            )
+        declared &= set(row_fields)
+        external = {f for f in declared if row_fields[f].readers}
+
+        for field in sorted(declared - set(reads) - external):
+            out.append(
+                (
+                    schema.label,
+                    f"{rendered_by}: the row schema declares {field!r}, which this template "
+                    f"never reads — a row carrying it renders exactly as if the field were "
+                    f"absent, the inert-field failure this schema exists to make red. Read it "
+                    f"here, or drop it from SCHEMAS and ROW_FIELDS together",
+                )
+            )
+        for field in sorted(set(reads) - declared):
+            why = (
+                "ROW_FIELDS does not describe it, so no row value is ever type-checked"
+                if field not in row_fields
+                else "the schema does not list it, so no row may carry it"
+            )
+            out.append(
+                (
+                    schema.label,
+                    f"{rendered_by}: the template reads {field!r} but {why} — a field the "
+                    f"template reads IS the row interface; declare it or stop reading it",
+                )
+            )
+        for field in sorted(declared & set(reads) & external):
+            out.append(
+                (
+                    schema.label,
+                    f"{rendered_by}: {field!r} is declared read OUTSIDE the template "
+                    f"({', '.join(row_fields[field].readers)}) and the template reads it too — "
+                    f"drop the citation or the template read, so the interface says one thing",
+                )
+            )
+        for field in sorted(declared):
+            for path in row_fields[field].readers:
+                reader_text = external_readers.get(path)
+                if reader_text is None:
+                    out.append(
+                        (
+                            schema.label,
+                            f"{field!r} is declared read outside the template by {path}, which "
+                            f"this commit does not have — the reader moved, so the field's "
+                            f"citation (checks.ROW_FIELDS) is stale; update it rather than "
+                            f"widening this lint's scope",
+                        )
+                    )
+                    continue
+                if field not in reader_text:
+                    out.append(
+                        (
+                            schema.label,
+                            f"{field!r} is declared read outside the template by {path}, which "
+                            f"no longer mentions {field!r} — the reader stopped reading the "
+                            f"field (or never did), so the citation (checks.ROW_FIELDS) is stale; "
+                            f"point it at the file that reads it, or drop the citation",
+                        )
+                    )
+
+        for idx, row in enumerate(row_list, 1):
+            if not isinstance(row, dict) or not isinstance(row.get("name"), str):
+                out.append(
+                    (
+                        schema.label,
+                        f"{schema.where}: input row #{idx} is {row!r}, not a mapping with a "
+                        f"`name` — every row is a registration, and `name` is its key",
+                    )
+                )
+                continue
+            name = row["name"]
+            for field in sorted(set(row) - declared):
+                if field in retired_fields:
+                    label, text = retired_fields[field]
+                    out.append((label, f"{schema.where}: row {name!r}: {text}"))
+                    continue
+                out.append(
+                    (
+                        schema.label,
+                        f"{schema.where}: row {name!r} carries {field!r}, which the template "
+                        f"that renders this registration ({rendered_by}) never reads — the "
+                        f"row renders exactly as if the field were absent, so a typo here "
+                        f"changes nothing on the cluster. "
+                        + unknown_field_hint(field, schema, schemas=schemas, row_fields=row_fields),
+                    )
+                )
+            for field in schema.fields:
+                if field not in row:
+                    continue
+                for label, problem in value_problems(schema, field, row[field], row_fields=row_fields):
+                    out.append((label, f"{schema.where}: row {name!r} {problem}"))
+            for label, problem in conjunction_problems(
+                schema,
+                row,
+                hosts_of(name),
+                protected_public_names=protected_public_names,
+            ):
+                out.append((label, f"{schema.where}: row {name!r} {problem}"))
+            for field in sorted(f for f in declared if f in reads and not reads[f]):
+                if field not in row:
+                    out.append(
+                        (
+                            schema.label,
+                            f"{schema.where}: row {name!r} declares no {field!r} "
+                            f"({row_fields[field].why}) — this template reads it with no "
+                            f"`dig` default, so the operator's `missingkey=error` render fails "
+                            f"on the row",
+                        )
+                    )
+    return tuple(out)

@@ -191,8 +191,7 @@ the row, owns the constants), and validating rows per ResourceSet in separate co
 one place a field WAS validated for App Registry rows only is how the pivot's `edge`
 could be misspelled with the gate green, #331).
 
-Implementation: `ROW_FIELDS` + `SCHEMAS` in `scripts/checks/registration.py` (lint check 1b), compared
-against each ResourceSet's own `spec.steps` / `spec.resources`.
+Implementation: `ROW_FIELDS` + `SCHEMAS` in `scripts/rowschemamodel.py` (adapted by lint check 1b in `scripts/checks/registration.py`), compared against each ResourceSet's own `spec.steps` / `spec.resources`.
 
 **Version Signal**: The thing that tells a reader — or a bot — that a pinned version has fallen behind upstream. Every pin in this repo is one of two shapes, and neither carries its signal by nature: a **chart pin** (`ref.tag` on an `OCIRepository`, or `chart.spec.version` on a `HelmRelease`) or an **image pin** (a tag or digest in a HelmRelease's values, a vendored manifest, a Kustomization `images:` override). A pin is **watched** only if some updater reads the file it lives in; unwatched, it does not merely age — it ages *silently*, because nothing fails and the dashboard has no empty row to notice. _Avoid_: "auto-update" (an updater proposes a PR; a human merges), and "Renovate-covered" as a synonym for "pinned" — coverage is per manager and per file pattern, and is checked against the dashboard's *Detected Dependencies*, never inferred from the manifest being declared.
 

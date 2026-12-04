@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import os
-import pathlib
 import re
 
 from lintrepo import Finding
 from lintrepo import Snapshot
 
 import buildroots
+import routemodel
 import yamlshape
 from ._common import (
     OPERATOR_PRUNE_KEY,
@@ -620,242 +620,16 @@ def namespaces(snap: Snapshot) -> list[Finding]:
 #    with a second release would otherwise be checked against an incomplete set of
 #    names. No app has two today; aggregating costs one loop and the failure mode
 #    it prevents is a false accusation.
+# ------------------------------------------------ 12. HTTPRoute <-> HelmRelease
+# The Route Model is `scripts/routemodel.py`: route document shape checks and
+# HelmRelease backend service/port derivation live behind `routemodel.diagnose`.
 def routes(snap: Snapshot) -> list[Finding]:
-    out: list[Finding] = []
-    # THE ROUTE DOCUMENT'S SHAPE IS THIS CHECK'S (#416), and it is taken over EVERY route
-    # file, not only the app ones: `first_doc` guarantees the top document is a mapping and
-    # nothing below it, while `spec`, `hostnames`, `rules` and each rule are shapes a YAML
-    # file can put something else in. Three other readers walk the same documents — 6's
-    # parentRefs rule, the retired-filter check, and `route_hosts`, whose map 4b, 4c and 18
-    # all derive from — so the shape is named ONCE here and those readers decline on it.
-    # A rule entry that is not a mapping is named by INDEX (`spec.rules[2]`), the way
-    # `_header_names` names a bad header: "rule 2 is a number" and "no rule carries a
-    # backendRef" are different facts, and only the first one is unreadable.
-    readable_rules: dict[pathlib.Path, list[dict]] = {}
-    for route in read_routes(snap):
-        path, rel = route.path, route.rel
-        spec = _read_mapping(
-            out,
-            "route",
-            rel,
-            route.doc,
-            "spec",
-            why="the hostnames this route serves and the backendRefs it sends cannot be read "
-            "here, so neither is weighed",
-        )
-        if spec is None:
-            continue
-        hostnames = _read_list(
-            out,
-            "route",
-            rel,
-            spec,
-            "hostnames",
-            prefix="spec",
-            why="the names this route serves cannot be read, so which rows and gate classes "
-            "they are judged against is not weighed here",
-        )
-        if hostnames is not None:
-            _, errs = yamlshape.items(hostnames, "spec.hostnames", str, want="a hostname")
-            for err in errs:
-                out.append(
-                    _shape_finding(
-                        "route",
-                        rel,
-                        err,
-                        "a hostname is a string, and the name this entry claims to serve "
-                        "cannot be read — so which row's Gate Class it is judged against is "
-                        "not weighed here",
-                    )
-                )
-        rules = _read_list(
-            out,
-            "route",
-            rel,
-            spec,
-            "rules",
-            prefix="spec",
-            why="the backendRefs this route sends cannot be read, so which service it reaches is "
-            "not weighed here",
-        )
-        if rules is None:
-            continue
-        kept: list[dict] = []
-        for i, rule in enumerate(rules):
-            rule_map = _read_mapping(
-                out,
-                "route",
-                rel,
-                rule,
-                prefix=f"spec.rules[{i}]",
-                why="a rule that is not a mapping carries no backendRefs, so which "
-                "service this route reaches is not weighed here",
-            )
-            if rule_map is None:
-                continue
-            refs = _read_list(
-                out,
-                "route",
-                rel,
-                rule_map,
-                "backendRefs",
-                prefix=f"spec.rules[{i}]",
-                why="the services this rule reaches cannot be read, so whether they "
-                "exist is not weighed here",
-            )
-            if refs is None:
-                continue
-            kept.append(rule_map)
-        readable_rules[path] = kept
-
-    for name in sorted(snap.apps):
-        route_file = snap.abs(f"apps/{name}/httproute.yaml")
-        if not snap.exists(route_file):
-            continue
-        hr_files = helmreleases(snap, name)
-        if not hr_files:
-            out.append(
-                _find(
-                    "route",
-                    f"apps/{name}: has an HTTPRoute but no *helmrelease.yaml to derive its "
-                    f"service from",
-                )
-            )
-            continue
-        declared: dict[str, set[int]] = {}
-        for hr_file in hr_files:
-            hr = snap.first_doc(hr_file)
-            # A HelmRelease's `spec` is check 6's shape (the chart source is the field it
-            # asserts), and so is `values`: 6 reads it for EVERY HelmRelease, while this loop
-            # only reaches the ones with a route. So both are 6's findings and this check
-            # declines them here — the shape arrives once, where every file is weighed.
-            hr_spec = hr.get("spec") if isinstance(hr, dict) else {}
-            if not isinstance(hr_spec, dict):
-                continue  # check 6 owns a HelmRelease `spec` that is not a mapping
-            release = hr_spec.get("releaseName")
-            # The derivation depends on releaseName existing at all; without it the
-            # service name is whatever the chart defaults to, which is not `name`.
-            if not isinstance(release, str) or not release:
-                out.append(
-                    _find(
-                        "route",
-                        f"apps/{name}/{hr_file.name}: missing spec.releaseName — the route's "
-                        f"backend service name is derived from it",
-                    )
-                )
-                continue
-            values = hr_spec.get("values")
-            if not isinstance(values, dict):
-                continue  # check 6 owns a `values` that is not a mapping (absent reads as none)
-            # `values.service` is THIS check's: no other reader looks inside `values`, and a
-            # `service` in another shape is a value the file WROTE — so "no enabled
-            # values.service" is the one thing that cannot be said about it.
-            services = _read_mapping(
-                out,
-                "route",
-                f"apps/{name}/{hr_file.name}",
-                values,
-                "service",
-                prefix="spec.values",
-                why="the services the chart renders — and so the name this route must send to — "
-                "cannot be read here, so its backend is not weighed",
-            )
-            if services is None:
-                continue
-            global_vals = _read_mapping(
-                out,
-                "route",
-                f"apps/{name}/{hr_file.name}",
-                values,
-                "global",
-                prefix="spec.values",
-                why="the chart's name-affecting `global` flags cannot be read here, so whether this "
-                "check's `<releaseName>` rule still holds is not weighed",
-            )
-            if global_vals is None:
-                continue
-            if global_vals.get("alwaysAppendIdentifierToResourceName"):
-                out.append(
-                    _find(
-                        "route",
-                        f"apps/{name}/{hr_file.name}: "
-                        f"global.alwaysAppendIdentifierToResourceName is set, which appends the "
-                        f"identifier to EVERY service name — check 12 derives bare `<releaseName>` "
-                        f"for single-service releases and would be wrong",
-                    )
-                )
-                continue
-            active = {
-                k: v for k, v in services.items() if isinstance(v, dict) and v.get("enabled", True) is not False
-            }
-            if not active:
-                out.append(
-                    _find(
-                        "route",
-                        f"apps/{name}/{hr_file.name}: no enabled values.service, so the route's "
-                        f"backend cannot be derived",
-                    )
-                )
-                continue
-
-            for key, svc in active.items():
-                # The chart's naming function (determineResourceNameFromValues) has
-                # escape hatches that OVERRIDE the release-name derivation:
-                # forceRename, prefix, suffix, and the global
-                # alwaysAppendIdentifierToResourceName flag. None is used in this repo
-                # today (verified across all apps), but if one appears the expected
-                # name below would be wrong and the check would accuse a correct
-                # route. Refuse to guess instead.
-                for field in ("forceRename", "prefix", "suffix"):
-                    if svc.get(field):
-                        out.append(
-                            _find(
-                                "route",
-                                f"apps/{name}/{hr_file.name}: service.{key}.{field} is set, which "
-                                f"overrides the `<releaseName>` name rule this check derives "
-                                f"from — teach check 12 the override before relying on it",
-                            )
-                    )
-                svc_name = release if len(active) == 1 else f"{release}-{key}"
-                ports = {
-                    p.get("port")
-                    for p in ((svc.get("ports") or {}).values())
-                    if isinstance(p, dict) and isinstance(p.get("port"), int)
-                }
-                declared[svc_name] = ports
-        if not declared:
-            continue
-        for rule in readable_rules.get(route_file, []):
-            for ref in rule.get("backendRefs") or []:
-                if not isinstance(ref, dict):
-                    # not a mapping: it names no service, so there is no name to compare with
-                    # the release's (the LIST's own shape was read above).
-                    continue
-                ref_name, ref_port = ref.get("name"), ref.get("port")
-                if ref_name not in declared:
-                    out.append(
-                        _find(
-                            "route",
-                            f"apps/{name}/httproute.yaml: backendRef names service {ref_name!r}, "
-                            f"but the release declares {sorted(declared)}",
-                        )
-                    )
-                elif ref_port is None:
-                    out.append(
-                        _find(
-                            "route",
-                            f"apps/{name}/httproute.yaml: backendRef {ref_name!r} has no port, "
-                            f"but that service exposes {sorted(declared[ref_name])}",
-                        )
-                    )
-                elif isinstance(ref_port, int) and ref_port not in declared[ref_name]:
-                    out.append(
-                        _find(
-                            "route",
-                            f"apps/{name}/httproute.yaml: backendRef {ref_name!r} uses port "
-                            f"{ref_port}, but that service exposes {sorted(declared[ref_name])}",
-                        )
-                    )
-    return out
+    """Check 12: adapt Snapshot to `routemodel.diagnose`."""
+    route_docs = [(route.rel, route.doc) for route in read_routes(snap)]
+    app_releases = {
+        name: [(hr_file.name, snap.first_doc(hr_file)) for hr_file in helmreleases(snap, name)]
+        for name in sorted(snap.apps)
+    }
+    return [_find("route", msg) for msg in routemodel.diagnose(route_docs, app_releases)]
 
 

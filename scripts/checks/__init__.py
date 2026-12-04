@@ -15,7 +15,7 @@ architecture review candidate 4):
                   Snapshot's registered rows and their deps, the one reading a caller
                   outside the checks (a test, a future `check N` subcommand) may want.
 
-Everything else a submodule owns — `ROW_FIELDS`, `SCHEMAS`, `RowSchema`, `VENDORED`, the
+Everything else a submodule owns — `VENDORED`, the
 shape readers — is that submodule's business and is reached as `checks.registration.X`,
 `checks.docs_order.X`. The names `evaluate` itself needs (`Check`, `pg_apps`, the two
 lintrepo types) are imported under private aliases for the same reason: they are the
