@@ -223,10 +223,11 @@ spec:
             app:
               - path: /usr/src/app/upload
       model-cache:
+        # the ML models, declared beside this file in model-cache-pvc.yaml on the `snap7d`
+        # tier (ADR-0055: a claim's storageClassName is immutable, so a tier move is a new
+        # claim, never an edit).
         type: persistentVolumeClaim
-        accessMode: ReadWriteOnce
-        storageClass: truenas-nfs-retain
-        size: 20Gi
+        existingClaim: immich-ml-models
         advancedMounts:
           machine-learning:
             app:

@@ -3,7 +3,7 @@
 # /data — attachments, sends, icon_cache, rsa_key.*. Declared here rather than by the
 # HelmRelease's `persistence.data` because a PVC's storageClassName is IMMUTABLE: moving
 # the volume onto a snapshot tier means a new claim, and a claim the chart owns cannot be
-# renamed. Same shape as qbittorrent-config and hath-cache.
+# renamed. Same shape as qbittorrent-config and hath-upload-cache.
 #
 # truenas-nfs-snap30d (ADR-0055): irreplaceable and small — rsa_key.pem is what makes
 # every existing session's tokens valid, and it is 1679 bytes nobody can regenerate.

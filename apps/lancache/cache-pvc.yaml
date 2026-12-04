@@ -1,13 +1,19 @@
 ---
 # yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/persistentvolumeclaim-v1.json
-# PVC for the lancache monolithic cache (cached Steam/Origin/Battle.net/etc.
-# downloads). Disposable — regenerates on miss. 1024 GiB to fit the ~89%-full
-# nova pool (down from the old 2 TB NFS cap); CACHE_DISK_SIZE=1000g in the
-# configmap matches. truenas-nfs-retain so the dataset survives reinstalls.
+# The lancache monolithic cache (cached Steam/Origin/Battle.net/etc. downloads), keyed by
+# URL hash — a miss re-downloads from upstream, which is the app's normal behaviour.
+# 1024 GiB to fit the ~89%-full nova pool (down from the old 2 TB NFS cap);
+# CACHE_DISK_SIZE=1000g in the configmap matches.
+#
+# truenas-nfs-scratch, NOT `-retain` (ADR-0055): this is the largest single volume in the
+# cluster and the most perfectly regenerable, so `Delete` is what turns "drop the cache"
+# into a real 1 TiB reclaim instead of a Released PV someone has to remember to destroy.
+# It is also the one volume where having no snapshot is not a trade at all — a snapshot of
+# this dataset would only preserve Steam chunks that upstream still serves.
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
-  name: lancache-cache
+  name: lancache-store
   namespace: lancache
 spec:
   accessModes:
@@ -15,4 +21,4 @@ spec:
   resources:
     requests:
       storage: 1024Gi
-  storageClassName: truenas-nfs-retain
+  storageClassName: truenas-nfs-scratch

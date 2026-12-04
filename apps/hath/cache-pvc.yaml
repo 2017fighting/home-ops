@@ -1,8 +1,12 @@
 ---
 # yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/persistentvolumeclaim-v1.json
-# PVC for hath cache. CSI (truenas-nfs-retain) dynamically provisions the PV.
-# Data was pre-copied by the user from /mnt/nova/data/cache/hath/ to the old
-# dataset path; rename the TrueNAS dataset to match the new PV UUID.
+# The H@H upload cache — content the client serves to peers, refillable purely by
+# staying online. `lancache-store`'s sibling on the same tier.
+#
+# truenas-nfs-scratch (ADR-0055): no snapshot schedule, and `reclaimPolicy: Delete`, so
+# deleting the claim actually frees the 544 Gi on a pool that was at 67/87 TiB. A ZFS
+# snapshot of a cache buys nothing — the app rebuilds it — and a `Retain` volume of this
+# size is the debt the orphan audit exists to find.
 #
 # Sized 544 Gi, not 512: the H@H cache limit (nlimit_bytes, 512 GB decimal) is a
 # client setting, and hath-rust's cleaner never deletes files newer than the
@@ -16,7 +20,7 @@
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
-  name: hath-cache
+  name: hath-upload-cache
   namespace: hath
 spec:
   accessModes:
@@ -24,4 +28,4 @@ spec:
   resources:
     requests:
       storage: 544Gi
-  storageClassName: truenas-nfs-retain
+  storageClassName: truenas-nfs-scratch

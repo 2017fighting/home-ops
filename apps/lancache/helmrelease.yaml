@@ -137,9 +137,12 @@ spec:
             port: 443
             protocol: TCP
     persistence:
+      # the 1 TiB Steam/Origin/Battle.net chunk store; declared beside this file in
+      # cache-pvc.yaml. `scratch` tier — deliberately no snapshot and `Delete` on release
+      # (ADR-0055): a miss is this app's normal path, so the volume is pure cache.
       cache:
         type: persistentVolumeClaim
-        existingClaim: lancache-cache
+        existingClaim: lancache-store
         globalMounts:
           - path: /data/cache
       logs:

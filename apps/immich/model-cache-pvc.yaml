@@ -1,0 +1,26 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/persistentvolumeclaim-v1.json
+# /cache for the `machine-learning` controller — the downloaded ML models (face detection,
+# CLIP, recognition). Declared here rather than by the HelmRelease's `persistence.model-cache`
+# because a claim's storageClassName is immutable, so moving it onto a snapshot tier meant a
+# new claim (ADR-0055).
+#
+# truenas-nfs-snap7d: the models are re-downloadable, but a re-download on the next photo
+# job is minutes of GPU-less work and a cold ML queue. A week is enough to undo a bad
+# upgrade that purged the directory; no longer, because the contents never change once
+# fetched — every day past the first is the same 20 Gi.
+#
+# Mounted RWO by the `machine-learning` controller, which is why that controller is
+# `strategy: Recreate` in the HelmRelease: two pods would multi-attach this claim.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: immich-ml-models
+  namespace: immich
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 20Gi
+  storageClassName: truenas-nfs-snap7d

@@ -1,0 +1,27 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/persistentvolumeclaim-v1.json
+# /cache — JELLYFIN_CACHE_DIR: transcodes plus trickplay/chapter images. Declared here
+# rather than by the HelmRelease's `persistence.cache` because a claim's storageClassName
+# is immutable, so moving it onto a snapshot tier meant a new claim (ADR-0055).
+#
+# truenas-nfs-snap7d: regenerable, but not free — a re-transcode of a season costs hours,
+# and trickplay regeneration is slower still. A week covers "the playback broke yesterday".
+# Not `scratch`: `Delete` would throw the whole cache away on any claim churn, and it is
+# worth 50 Gi of the pool to keep a week of it.
+#
+# 10Gi → 50Gi: one 4K transcode session blew the old refquota twice mid-playback. The room
+# is cheap, and NFS volumes expand in place — csi-resizer grows the dataset's refquota, no
+# data loss. Nothing here is snapshotted for its content; the snapshot protects the
+# directory from a misconfiguration that wipes it, not from losing a transcode.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: jellyfin-transcode
+  namespace: jellyfin
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 50Gi
+  storageClassName: truenas-nfs-snap7d

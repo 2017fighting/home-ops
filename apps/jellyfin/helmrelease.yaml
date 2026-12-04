@@ -128,13 +128,11 @@ spec:
         globalMounts:
           - path: /config
       cache:
+        # transcode + trickplay scratch, declared beside this file in cache-pvc.yaml on the
+        # `snap7d` tier (ADR-0055: a claim's storageClassName is immutable, so a tier move is
+        # a new claim, never an edit). Size and retention rationale live in that file.
         type: persistentVolumeClaim
-        accessMode: ReadWriteOnce
-        storageClass: truenas-nfs-retain
-        # 10Gi → 50Gi: one 4K transcode session blew the old refquota twice mid-playback.
-        # /cache is scratch (transcodes + trickplay/chapter images), so the room is cheap;
-        # NFS volumes expand in place — csi-resizer grows the dataset's refquota, no data loss.
-        size: 50Gi
+        existingClaim: jellyfin-transcode
         globalMounts:
           - path: /cache # JELLYFIN_CACHE_DIR; transcode/cache kept off /config
       fonts:
