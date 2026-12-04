@@ -125,16 +125,14 @@ spec:
       # Phase 2b: per-app PVCs (copied from the old NFS datasets via TrueNAS-local
       # cp -a). Config preserves device keys/identity; data holds the synced folders.
       config:
+        # declared beside this file in syncthing-devices-pvc.yaml (snap30d, ADR-0055). Both
+        # chart-created claims convert together: a subset renames the survivor.
         type: persistentVolumeClaim
-        accessMode: ReadWriteOnce
-        storageClass: truenas-nfs-retain
-        size: 5Gi
+        existingClaim: syncthing-devices
         globalMounts:
           - path: /config
       data:
         type: persistentVolumeClaim
-        accessMode: ReadWriteOnce
-        storageClass: truenas-nfs-retain
-        size: 100Gi
+        existingClaim: syncthing-folders
         globalMounts:
           - path: /data1
