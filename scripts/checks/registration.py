@@ -4,26 +4,25 @@ from __future__ import annotations
 
 import re
 
-import yaml
 from lintrepo import Finding
 from lintrepo import Snapshot
 
+import registrationgraph
+import registrytemplate
 import rowschemamodel
-import yamlshape
 from ._common import (
-    REGISTRY,
     _find,
     _read_mapping,
-    _shape_finding,
     all_rows,
     dep_names,
     helmrelease_text,
     helmreleases,
-    hostclasses_of,
     pivot_rows,
-    read_app_registry_template,
     read_routes,
+    registries,
+    registry_template,
     rows,
+    route_hosts,
     substrate_rows,
 )
 
@@ -56,12 +55,23 @@ def registry(snap: Snapshot) -> list[Finding]:
 # `RETIRED_FIELDS`, template read scanning, and row/conjunction validation sit behind
 # `rowschemamodel.diagnose(...)`. This check adapts `Snapshot` + `HostClasses` to it.
 def row_schema(snap: Snapshot) -> list[Finding]:
-    """Check 1b: adapt Snapshot + HostClasses to `rowschemamodel.diagnose`."""
-    gate = hostclasses_of(snap)
-    rosters = tuple(
-        rowschemamodel.RosterInput(schema=schema, doc=snap.first_doc(snap.abs(schema.where)))
-        for schema in rowschemamodel.SCHEMAS
-    )
+    """Check 1b: adapt Snapshot + HostClasses to `rowschemamodel.diagnose`.
+
+    ONE read of the two ResourceSets feeds both halves (#476): the `HostClasses` index and
+    the rosters are built from the same `Registries`, so `spec.inputs` is extracted once
+    rather than again for a check that consumes the rows it already holds.
+    """
+    reg = registries(snap)
+    gate = reg.hostclasses(route_hosts(snap))
+    rosters = []
+    for schema in rowschemamodel.SCHEMAS:
+        doc = reg.docs.get(schema.where)
+        if doc is None:
+            # A schema naming a THIRD ResourceSet: read the document it names rather than
+            # hand 1b an empty roster it would describe as a file with no rows.
+            doc = snap.first_doc(snap.abs(schema.where))
+        rosters.append(rowschemamodel.RosterInput(schema=schema, doc=doc))
+    rosters = tuple(rosters)
     reader_paths = {
         path
         for schema in rowschemamodel.SCHEMAS
@@ -191,104 +201,37 @@ def pivot(snap: Snapshot) -> list[Finding]:
 # node here, deliberately: both templates render `metadata.name: << inputs.name >>`
 # into flux-system, so Flux already sees one Kustomization with two owners.
 def registration_graph(snap: Snapshot) -> list[Finding]:
+    """Check 4d: adapt both rosters' dep lists into `registrationgraph.diagnose`.
+
+    The graph itself is the model's (`scripts/registrationgraph.py`): Tarjan's components,
+    the shortest loop per component, and the sentence that names it. What stays HERE is
+    which rows are nodes and how their edges merge, because that is a fact about the two
+    ResourceSets rather than about the graph:
+
+    NOT `all_rows`, on purpose: a name registered by both ResourceSets is ONE node here
+    whose edges are the UNION of both rows' deps (`setdefault`…`update` below), and a dep
+    that resolves nowhere is still a node. `all_rows` would drop the pivot row's edges
+    under the registry's — and a loop closed by exactly that dep would go unseen. The
+    collision is a bug either way (see `all_rows`); this check is the one that must see
+    the whole graph regardless.
+
+    The dep names come from `dep_names`, the ONE accessor every check that walks rows uses
+    (#331): a `deps` entry that is not a `- name: <dep>` object is the row schema's
+    finding, and it contributes no edge here rather than a traceback out of the pre-push
+    gate. Written as one accessor and not a second parser, because a shape that reaches one
+    walker differently from the other is how a cycle would go unnoticed — the check would go
+    GREEN, not red.
+    """
     edges: dict[str, set[str]] = {}
 
     def register(row: dict) -> None:
-        # The dep names come from `dep_names`, the ONE accessor every check that walks
-        # rows uses (#331): a `deps` entry that is not a `- name: <dep>` object is the
-        # row schema's finding, and it contributes no edge here rather than a
-        # traceback out of the pre-push gate. Written as one accessor and not a second
-        # parser, because a shape that reaches one walker differently from the other is
-        # how a cycle would go unnoticed — the check would go GREEN, not red.
         edges.setdefault(row["name"], set()).update(dep_names(row))
 
-    # NOT `all_rows`, on purpose: a name registered by both ResourceSets is ONE node
-    # here whose edges are the UNION of both rows' deps (`setdefault`…`update` above),
-    # and a dep that resolves nowhere is still a node. `all_rows` would drop the
-    # pivot row's edges under the registry's — and a loop closed by exactly that dep
-    # would go unseen. The collision is a bug either way (see `all_rows`); this check
-    # is the one that must see the whole graph regardless.
     for row in rows(snap).values():
         register(row)
     for row in pivot_rows(snap):
         register(row)
-
-    out: list[Finding] = []
-    for component in strongly_connected(edges):
-        start = min(component)
-        # A one-row component is a loop only when it depends on itself.
-        if len(component) == 1 and start not in edges.get(start, ()):
-            continue
-        out.append(
-            _find(
-                "deps",
-                f"cycle: {' → '.join(shortest_loop(edges, component, start))} — each row on "
-                f"the path renders its deps into spec.dependsOn, so every Kustomization on it "
-                f"waits for the next to become Ready and none of them ever applies (#332)",
-            )
-        )
-    return out
-
-
-def strongly_connected(edges: dict[str, set[str]]) -> list[list[str]]:
-    """Tarjan's components, each a sorted list, components in a stable order.
-
-    Components are the unit the finding reports: every row in one is on a loop with
-    every other, so it is one repair, and the alternative (enumerate the simple
-    cycles) grows combinatorially with the size of the component.
-    """
-    index: dict[str, int] = {}
-    low: dict[str, int] = {}
-    on_stack: set[str] = set()
-    stack: list[str] = []
-    found: list[list[str]] = []
-    counter = 0
-
-    def visit(node: str) -> None:
-        nonlocal counter
-        index[node] = low[node] = counter
-        counter += 1
-        stack.append(node)
-        on_stack.add(node)
-        for nxt in sorted(edges.get(node, ())):
-            if nxt not in index:
-                visit(nxt)
-                low[node] = min(low[node], low[nxt])
-            elif nxt in on_stack:
-                low[node] = min(low[node], index[nxt])
-        if low[node] == index[node]:
-            component: list[str] = []
-            while True:
-                member = stack.pop()
-                on_stack.discard(member)
-                component.append(member)
-                if member == node:
-                    break
-            found.append(sorted(component))
-
-    for node in sorted(edges):
-        if node not in index:
-            visit(node)
-    return sorted(found)
-
-
-def shortest_loop(edges: dict[str, set[str]], component: list[str], start: str) -> list[str]:
-    """The shortest `start → … → start` path staying inside one component.
-
-    Breadth-first, so the path a reader is shown is the shortest statement of the
-    loop rather than a detour the depth-first walk happened to take.
-    """
-    queue: list[list[str]] = [[start]]
-    seen = {start}
-    while queue:
-        path = queue.pop(0)
-        for nxt in sorted(edges.get(path[-1], ())):
-            if nxt == start:
-                return path + [start]
-            if nxt in component and nxt not in seen:
-                seen.add(nxt)
-                queue.append(path + [nxt])
-    return [start, start]
+    return [_find("deps", msg) for msg in registrationgraph.diagnose(edges)]
 
 
 # ------------------------------------------- 5-9. per-app kustomization rules
@@ -305,9 +248,9 @@ def shortest_loop(edges: dict[str, set[str]], component: list[str], start: str) 
 # override). Both are asserted on the documents that DO exist in the dir.
 def app_rules(snap: Snapshot) -> list[Finding]:
     out: list[Finding] = []
-    routes_by_path = {route.path: route for route in read_routes(snap)}
+    routes_by_rel = {route.rel: route for route in read_routes(snap)}
     for name in snap.apps:
-        route_doc = routes_by_path.get(snap.abs(f"apps/{name}/httproute.yaml"))
+        route_doc = routes_by_rel.get(f"apps/{name}/httproute.yaml")
         # A route DOCUMENT's shape is check 12's (`RouteDoc.parent_refs` returns None when `spec`
         # is absent or unreadable, declining silently here).
         if route_doc is not None and route_doc.parent_refs:
@@ -384,90 +327,8 @@ def app_rules(snap: Snapshot) -> list[Finding]:
     # Assert its CONTENT here, or a typo in the template (wrong listener, wrong
     # namespace) would reach the cluster with nothing having checked it.
     #
-    # Shared projection: `read_app_registry_template` declines unreadable `spec` (1b's)
-    # and `steps` (11's), so the chain check only asserts patch shapes (`patches` / `target`).
-    tmpl = read_app_registry_template(snap)
-    out.extend(prob.finding("edge") for prob in tmpl.patch_chain_problems)
-    if not tmpl.http_route_patches and tmpl.patch_chain_readable:
-        out.append(
-            _find(
-                "edge",
-                "clusters/home/app-registry.yaml: the app step's Kustomization has no "
-                "HTTPRoute patch — the edge identity is applied from there now (no app "
-                "carries an edge-parentref component), so without it every route reaches "
-                "the cluster with NO parentRefs and never attaches",
-            )
-        )
-    for pt in tmpl.http_route_patches:
-        _check_edge_patch_body(pt, out)
+    # WHAT the patch chain must say is `registrytemplate`'s (#476); this check only files
+    # the sentences under the label the subject reports by.
+    tmpl = registry_template(snap)
+    out.extend(_find("edge", msg) for msg in registrytemplate.edge_problems(tmpl))
     return out
-
-
-def _check_edge_patch_body(pt: dict, out: list[Finding]) -> None:
-    """Validate one `app` step `HTTPRoute` patch YAML body and expected `spec.parentRefs`."""
-    body = pt.get("patch")
-    if not isinstance(body, str):
-        out.append(
-            _find("edge", "clusters/home/app-registry.yaml: the HTTPRoute patch body is not a string")
-        )
-        return
-    try:
-        doc = yaml.safe_load(body)
-    except Exception as err:
-        out.append(
-            _find(
-                "edge",
-                f"clusters/home/app-registry.yaml: the HTTPRoute patch body does not parse: {err}",
-            )
-        )
-        return
-    # A patch BODY is a document decoded from a string, so an empty/null body (`None`) or a
-    # scalar/list is a body shape error, and `spec: 7` inside it is caught below.
-    if doc is None:
-        out.append(
-            _shape_finding(
-                "edge",
-                REGISTRY,
-                yamlshape.ShapeError("the HTTPRoute patch body", "NoneType", "a mapping"),
-                "the parentRefs it states are the single source of the edge identity, so "
-                "they are not weighed here",
-            )
-        )
-        return
-    body_doc = _read_mapping(
-        out,
-        "edge",
-        REGISTRY,
-        doc,
-        prefix="the HTTPRoute patch body",
-        why="the parentRefs it states are the single source of the edge identity, so "
-        "they are not weighed here",
-    )
-    if body_doc is None:
-        return
-    pr_spec = _read_mapping(
-        out,
-        "edge",
-        REGISTRY,
-        body_doc,
-        "spec",
-        prefix="the HTTPRoute patch body's ",
-        why="the parentRefs it states are the single source of the edge identity, so they are "
-        "not weighed here",
-    )
-    if pr_spec is None:
-        return
-    pr = pr_spec.get("parentRefs")
-    want = [{"name": "edge", "namespace": "networking", "sectionName": "websecure"}]
-    if pr != want:
-        out.append(
-            _find(
-                "edge",
-                f"clusters/home/app-registry.yaml: the HTTPRoute patch parentRefs is {pr!r}, "
-                f"expected {want!r} — this is the single source of the edge identity for "
-                f"every app route (CONTEXT.md 'Edge ParentRef'); the values are asserted, "
-                f"not inferred",
-            )
-        )
-
-

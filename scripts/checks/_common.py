@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import pathlib
 from collections.abc import Callable
+from collections.abc import Collection
+from collections.abc import Mapping
 from dataclasses import dataclass
 
 from lintrepo import Finding
@@ -11,6 +13,9 @@ from lintrepo import Snapshot
 from lintrepo import resourceset_inputs
 
 import hostclass
+import namespacesmodel
+import registrytemplate
+import routemodel
 import yamlshape
 
 
@@ -134,7 +139,7 @@ class Check:
 # module globals each section re-reads. Each is a plain function of the
 # snapshot, so a fixture states one row and every consumer agrees.
 
-REGISTRY = "clusters/home/app-registry.yaml"
+REGISTRY = namespacesmodel.REGISTRY
 SUBSTRATE = "clusters/home/hardlink-substrate.yaml"
 PIVOT = "clusters/home/infra-pivot.yaml"
 POOL = "infrastructure/cilium/ippool.yaml"
@@ -144,9 +149,10 @@ CNPG_DIR = "infrastructure/database/cnpg-cluster"
 EGRESS_POLICY_DIR = "infrastructure/egress-gateway"
 TF_VARIABLES = "terraform/variables.tf"
 
-PRUNE_DISABLED_KEY = "kustomize.toolkit.fluxcd.io/prune"
-OPERATOR_PRUNE_KEY = "fluxcd.controlplane.io/prune"
-PRUNE_DISABLED_VALUE = "disabled"
+# The registry path and the prune marker vocabulary are `scripts/namespacesmodel.py`'s: it is
+# the subject that asks "who declares this namespace, and may the pruner delete it?" of both
+# media (a declared label and the template's literal lines), and one spelling of the path
+# serves `REGISTRY` here, `registrytemplate`'s default and its bridge message.
 
 # The four Gate Classes are `scripts/gateclass.py` — the TABLE (#412): one row per class
 # carrying its four verdicts (Authelia ext-auth, Cloudflare Access application, zone WAF
@@ -157,16 +163,81 @@ PRUNE_DISABLED_VALUE = "disabled"
 # absent — and a second copy of the four names is how the pivot's `edge: machin` stayed
 # green (#331).
 
-def rows(snap: Snapshot) -> dict[str, dict]:
-    """The App Registry's input rows, keyed by name.
+@dataclass(frozen=True)
+class Registries:
+    """BOTH ResourceSet documents and their rows, read ONCE.
+
+    WHY A VALUE (#476). `rows`, `pivot_rows` and `all_rows` each re-extracted `spec.inputs`
+    from the same two documents, and check 1b extracted them a fourth time to build its
+    rosters next to the `HostClasses` this file had just built from the same rows. One read
+    now yields the documents, the rows and the merge, and every consumer takes a slice of
+    that: `rows()` / `pivot_rows()` / `all_rows()` are delegates over `registries(snap)`, and
+    `row_schema` hands the same object's `docs` to the Row Schema Model.
+
+    `docs` is keyed by the repo path a `RowSchema` names (`REGISTRY`, `PIVOT`), so a roster is
+    the document its schema says it is rather than the one at a fixed position.
+    """
+
+    docs: Mapping[str, dict]
+    app: Mapping[str, dict]
+    pivot: tuple[dict, ...]
+
+    def all_rows(self) -> dict[str, dict]:
+        """Every registration row across BOTH ResourceSets, keyed by name.
+
+        "All rows" used to be derived three times with two precedence rules and one
+        of them documented: `pivot()` took the union of names, `registration_graph()`
+        let a pivot row overwrite a registry row of the same name, and `cloudflare_sets()`
+        let the registry row win (`reg.get(owner) or pivot.get(owner)`). No name is
+        registered in both today — `test_no_name_is_registered_by_both_resourcesets`
+        pins that on the real tree — so every rule gave the same answer; the day one
+        is, three answers would silently disagree.
+
+        THE PRECEDENCE, once: THE REGISTRY ROW WINS. Because that is the row the
+        classifications are read from — check 4b reads the Gate Class off the App
+        Registry's rows, and check 18's Cloudflare comparison follows it — and because
+        a collision is a bug in its own right rather than a case to resolve: both
+        templates render `metadata.name: << inputs.name >>` into flux-system, so Flux
+        sees one Kustomization with two owners whatever this dict says. A caller that
+        needs the per-ResourceSet view (check 1's "has no App Registry row", check 4's
+        "is not an infra-pivot row") still reads `app`/`pivot` directly.
+
+        `registration_graph` deliberately does NOT come through here: it needs every
+        node a dep NAMES, including names no row declares (a dangling dep is a node
+        with no outgoing edges, and it must still be walked so a loop through it is
+        seen) — its union-of-names behaviour is load-bearing.
+        """
+        merged = {r["name"]: r for r in self.pivot}
+        merged.update(self.app)
+        return merged
+
+    def hostclasses(self, routes: Mapping[str, Collection[str]]) -> hostclass.HostClasses:
+        """Adapt these rows and the routes' hosts into the Host Class index."""
+        return hostclass.HostClasses(self.app, {r["name"]: r for r in self.pivot}, routes)
+
+
+def registries(snap: Snapshot) -> Registries:
+    """Read both ResourceSet documents and extract their rows once.
 
     A row that is not a mapping, or that carries no string `name`, is left OUT rather
     than crashing every caller: `name` is the key of the whole interface and check 1b
-    reports the row. Before #331 this lookup raised, so a row written one indentation
-    level short was a traceback out of the pre-push gate — the one answer this file's
-    contract excludes (see db_sets).
+    reports the row (`lintrepo.resourceset_inputs` is silent by contract for exactly that
+    reason). Before #331 this lookup raised, so a row written one indentation level short
+    was a traceback out of the pre-push gate — the one answer this file's contract excludes
+    (see db_sets).
     """
-    return {r["name"]: r for r in resourceset_inputs(snap.first_doc(snap.abs(REGISTRY)))}
+    app_doc = snap.first_doc(snap.abs(REGISTRY))
+    pivot_doc = snap.first_doc(snap.abs(PIVOT))
+    return Registries(
+        docs={REGISTRY: app_doc, PIVOT: pivot_doc},
+        app={r["name"]: r for r in resourceset_inputs(app_doc)},
+        pivot=tuple(resourceset_inputs(pivot_doc)),
+    )
+
+
+def rows(snap: Snapshot) -> dict[str, dict]:
+    """The App Registry's input rows, keyed by name (`registries(snap).app`)."""
+    return dict(registries(snap).app)
 
 
 def substrate_rows(snap: Snapshot, out: list[Finding]) -> set[str] | None:
@@ -230,37 +301,12 @@ def substrate_rows(snap: Snapshot, out: list[Finding]) -> set[str] | None:
 
 def pivot_rows(snap: Snapshot) -> list[dict]:
     """The Infra Pivot's input rows — the same guard as `rows`, for the same reason."""
-    return resourceset_inputs(snap.first_doc(snap.abs(PIVOT)))
+    return list(registries(snap).pivot)
 
 
 def all_rows(snap: Snapshot) -> dict[str, dict]:
-    """Every registration row across BOTH ResourceSets, keyed by name.
-
-    "All rows" used to be derived three times with two precedence rules and one
-    of them documented: `pivot()` took the union of names, `registration_graph()`
-    let a pivot row overwrite a registry row of the same name, and `cloudflare_sets()`
-    let the registry row win (`reg.get(owner) or pivot.get(owner)`). No name is
-    registered in both today — `test_no_name_is_registered_by_both_resourcesets`
-    pins that on the real tree — so every rule gave the same answer; the day one
-    is, three answers would silently disagree.
-
-    THE PRECEDENCE, once: THE REGISTRY ROW WINS. Because that is the row the
-    classifications are read from — check 4b reads the Gate Class off the App
-    Registry's rows, and check 18's Cloudflare comparison follows it — and because
-    a collision is a bug in its own right rather than a case to resolve: both
-    templates render `metadata.name: << inputs.name >>` into flux-system, so Flux
-    sees one Kustomization with two owners whatever this dict says. A caller that
-    needs the per-ResourceSet view (check 1's "has no App Registry row", check 4's
-    "is not an infra-pivot row") still reads `rows()`/`pivot_rows()` directly.
-
-    `registration_graph` deliberately does NOT come through here: it needs every
-    node a dep NAMES, including names no row declares (a dangling dep is a node
-    with no outgoing edges, and it must still be walked so a loop through it is
-    seen) — its union-of-names behaviour is load-bearing.
-    """
-    merged = {r["name"]: r for r in pivot_rows(snap)}
-    merged.update(rows(snap))
-    return merged
+    """Every registration row across BOTH ResourceSets — `Registries.all_rows`, by name."""
+    return registries(snap).all_rows()
 
 
 def dep_names(row: dict) -> list[str]:
@@ -308,251 +354,40 @@ def route_files(snap: Snapshot) -> list[pathlib.Path]:
     )
 
 
-@dataclass(frozen=True)
-class RouteDoc:
-    """Shared structural projection of one `httproute.yaml` document.
+def read_routes(snap: Snapshot) -> list[routemodel.RouteDoc]:
+    """Read every `httproute.yaml` under `apps/` or `infrastructure/` once.
 
-    Check 12 (`routes`) owns `[route]` shape findings (`spec`, `hostnames`,
-    `rules`); downstream readers (`route_hosts`, `app_rules`,
-    `retired_route_filters`) read the pre-validated slots and decline
-    silently on unreadable outer fields rather than duplicating `.get` chains.
+    The shape walk does NOT happen here: it is `routemodel.read`, which returns the
+    projection together with the problems it met (#476), so check 12 reports those problems
+    and the host/parentRef readers read the same slots instead of re-walking the document.
     """
-
-    path: pathlib.Path
-    rel: str
-    owner: str
-    doc: dict
-    spec: dict | None
-    hostnames: list | None
-    rules: list | None
-
-    @property
-    def valid_hostnames(self) -> list[str]:
-        if not isinstance(self.hostnames, list):
-            return []
-        return [h for h in self.hostnames if isinstance(h, str)]
-
-    @property
-    def parent_refs(self) -> object:
-        return self.spec.get("parentRefs") if isinstance(self.spec, dict) else None
-
-    @property
-    def rule_mappings(self) -> list[tuple[int, dict]]:
-        if not isinstance(self.rules, list):
-            return []
-        return [
-            (idx, rule)
-            for idx, rule in enumerate(self.rules)
-            if isinstance(rule, dict)
-        ]
-
-
-def read_routes(snap: Snapshot) -> list[RouteDoc]:
-    """Read every `httproute.yaml` under `apps/` or `infrastructure/` once."""
-    out: list[RouteDoc] = []
-    for path in route_files(snap):
-        doc = snap.first_doc(path)
-        raw_spec = doc.get("spec")
-        spec = raw_spec if isinstance(raw_spec, dict) else None
-        raw_hosts = spec.get("hostnames") if spec is not None else None
-        hostnames = raw_hosts if isinstance(raw_hosts, list) else None
-        raw_rules = spec.get("rules") if spec is not None else None
-        rules = raw_rules if isinstance(raw_rules, list) else None
-        out.append(
-            RouteDoc(
-                path=path,
-                rel=snap.rel(path),
-                owner=path.parent.name,
-                doc=doc,
-                spec=spec,
-                hostnames=hostnames,
-                rules=rules,
-            )
-        )
-    return out
+    return [
+        routemodel.read(snap.rel(path), snap.first_doc(path), owner=path.parent.name)
+        for path in route_files(snap)
+    ]
 
 
 def route_hosts(snap: Snapshot) -> dict[str, set[str]]:
     """Hostnames each owner's route(s) serve — one derivation, four consumers."""
     hosts: dict[str, set[str]] = {}
     for route in read_routes(snap):
-        if route.hostnames is None:
-            continue  # check 12 names missing/non-list `spec` and `spec.hostnames`
-        hosts.setdefault(route.owner, set()).update(route.valid_hostnames)
+        names = route.valid_hostnames
+        if not names:
+            continue  # no readable hostname: check 12 names the shape, if there is one
+        hosts.setdefault(route.owner, set()).update(names)
     return hosts
 
 
 def hostclasses_of(snap: Snapshot) -> hostclass.HostClasses:
     """Adapt `Snapshot` into a pure `hostclass.HostClasses` index."""
-    return hostclass.HostClasses(
-        rows(snap),
-        {r["name"]: r for r in pivot_rows(snap)},
-        route_hosts(snap),
-    )
+    return registries(snap).hostclasses(route_hosts(snap))
 
 
-@dataclass(frozen=True)
-class TemplateShapeProblem:
-    """One YAML shape error inside `clusters/home/app-registry.yaml`'s template structure."""
+def registry_template(snap: Snapshot) -> registrytemplate.Template:
+    """Project the App Registry template once — the `Snapshot` adapter for `registrytemplate`.
 
-    where: str
-    err: yamlshape.ShapeError
-    why: str
-
-    def finding(self, label: str) -> Finding:
-        """Render this structural problem under the owning check's `[label]`."""
-        return _shape_finding(label, self.where, self.err, self.why)
-
-
-@dataclass(frozen=True)
-class AppRegistryTemplate:
-    """Shared structural projection of `clusters/home/app-registry.yaml`'s template steps.
-
-    Check 1b (`row_schema`) owns `spec` (`[registry]`), check 11 (`namespaces`) owns
-    `spec.steps` and the `app` step Kustomization prune annotations (`[namespace]`), and
-    check 6 (`app_rules`) owns the `patches` chain inside the `app` step (`[edge]`). One
-    reader projects all three with `TemplateShapeProblem` context so checks preserve their
-    own finding labels without repeating nested traversal.
+    Check 11 files `registrytemplate.namespace_problems` under `[namespace]` and check 6
+    files `registrytemplate.edge_problems` under `[edge]`; the projection, and every
+    assertion about its structure, are that module's (#476).
     """
-
-    spec: dict | None
-    spec_readable: bool
-    steps: list | None
-    steps_problem: TemplateShapeProblem | None
-    namespace_step: dict | None
-    app_step: dict | None
-    app_kustomizations: tuple[dict, ...]
-    app_kustomization_annotations: tuple[tuple[dict | None, TemplateShapeProblem | None], ...]
-    http_route_patches: tuple[dict, ...]
-    patch_chain_problems: tuple[TemplateShapeProblem, ...]
-    patch_chain_readable: bool
-
-    def step_names(self) -> list[object]:
-        return [s.get("name") for s in (self.steps or ()) if isinstance(s, dict)]
-
-
-def read_app_registry_template(snap: Snapshot) -> AppRegistryTemplate:
-    """Project `clusters/home/app-registry.yaml`'s steps, annotations, and HTTPRoute patches once."""
-    reg = snap.first_doc(snap.abs(REGISTRY))
-    raw_spec = reg.get("spec")
-    spec_readable = raw_spec is None or isinstance(raw_spec, dict)
-    spec = (raw_spec or {}) if spec_readable else None
-
-    steps: list | None = None
-    steps_problem: TemplateShapeProblem | None = None
-    if spec_readable:
-        steps, steps_err = yamlshape.listing(spec, "steps", prefix="spec")
-        if steps_err is not None:
-            steps_problem = TemplateShapeProblem(
-                REGISTRY,
-                steps_err,
-                why="the steps that render the app namespaces — and the prune markers they carry — cannot "
-                "be read, so neither they nor the markers are weighed here",
-            )
-
-    ns_step = next(
-        (s for s in (steps or ()) if isinstance(s, dict) and s.get("name") == "namespace"),
-        None,
-    )
-    app_step = next(
-        (s for s in (steps or ()) if isinstance(s, dict) and s.get("name") == "app"),
-        None,
-    )
-    raw_resources = app_step.get("resources") if isinstance(app_step, dict) else None
-    app_resources = raw_resources if isinstance(raw_resources, list) else None
-    kustomizations = tuple(
-        res
-        for res in (app_resources or ())
-        if isinstance(res, dict) and res.get("kind") == "Kustomization"
-    )
-
-    ann_entries: list[tuple[dict | None, TemplateShapeProblem | None]] = []
-    http_route_patches: list[dict] = []
-    patch_problems: list[TemplateShapeProblem] = []
-    patch_chain_readable = app_step is not None and isinstance(app_resources, list)
-
-    for res in kustomizations:
-        ann, ann_err = yamlshape.mapping(res, "metadata", "annotations", prefix="resources[]")
-        ann_prob = (
-            TemplateShapeProblem(
-                f"{REGISTRY} app step",
-                ann_err,
-                why="the annotations that decide whether removing a row prunes this app "
-                "cannot be read, so neither marker is weighed here",
-            )
-            if ann_err is not None
-            else None
-        )
-        ann_entries.append((ann, ann_prob))
-
-        kspec, err = yamlshape.mapping(res, "spec", prefix="the app step's resources[]")
-        if kspec is None:
-            patch_chain_readable = False
-            if err is not None:
-                patch_problems.append(
-                    TemplateShapeProblem(
-                        REGISTRY,
-                        err,
-                        why="the `patches` list lives under it, so whether one of them owns the edge identity "
-                        "is not weighed here",
-                    )
-                )
-            continue
-        patches, err = yamlshape.listing(kspec, "patches", prefix="the app step's ")
-        if patches is None:
-            patch_chain_readable = False
-            if err is not None:
-                patch_problems.append(
-                    TemplateShapeProblem(
-                        REGISTRY,
-                        err,
-                        why="the patches this template applies cannot be read, so whether one of them owns the "
-                        "edge identity is not weighed here",
-                    )
-                )
-            continue
-        for pi, pt in enumerate(patches):
-            pt_map, err = yamlshape.mapping(pt, prefix=f"the app step's patches[{pi}]")
-            if pt_map is None:
-                patch_chain_readable = False
-                if err is not None:
-                    patch_problems.append(
-                        TemplateShapeProblem(
-                            REGISTRY,
-                            err,
-                            why="a patch entry that is not one applies nothing, so the HTTPRoute "
-                            "patch this check asserts may be missing",
-                        )
-                    )
-                continue
-            target, err = yamlshape.mapping(pt_map, "target", prefix="the app step's patches[]")
-            if target is None:
-                patch_chain_readable = False
-                if err is not None:
-                    patch_problems.append(
-                        TemplateShapeProblem(
-                            REGISTRY,
-                            err,
-                            why="a patch target that is not one names no kind, so whether this is "
-                            "the HTTPRoute patch that owns the edge identity is not weighed here",
-                        )
-                    )
-                continue
-            if target.get("kind") == "HTTPRoute":
-                http_route_patches.append(pt_map)
-
-    return AppRegistryTemplate(
-        spec=spec,
-        spec_readable=spec_readable,
-        steps=steps,
-        steps_problem=steps_problem,
-        namespace_step=ns_step,
-        app_step=app_step,
-        app_kustomizations=kustomizations,
-        app_kustomization_annotations=tuple(ann_entries),
-        http_route_patches=tuple(http_route_patches),
-        patch_chain_problems=tuple(patch_problems),
-        patch_chain_readable=patch_chain_readable,
-    )
-
-
+    return registrytemplate.read(snap.first_doc(snap.abs(REGISTRY)), path=REGISTRY)

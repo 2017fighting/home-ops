@@ -112,16 +112,11 @@ def _green_ctp() -> dict:
     }
 
 
-def _green_route(rel: str = "apps/spine/httproute.yaml") -> tuple[str, dict]:
+def _green_route(rel: str = "apps/spine/httproute.yaml") -> tuple[str, list[tuple[int, dict]]]:
+    """One route's pre-parsed rule mappings — what `routemodel.read` hands the gate (#476)."""
     return (
         rel,
-        {
-            "kind": "HTTPRoute",
-            "spec": {
-                "hostnames": ["spine.example.com"],
-                "rules": [{"backendRefs": [{"name": "spine", "port": 8080}]}],
-            },
-        },
+        [(0, {"backendRefs": [{"name": "spine", "port": 8080}]})],
     )
 
 
@@ -328,12 +323,20 @@ class GateModelTest(unittest.TestCase):
         self.assertIn("headersToBackend is missing 'remote-groups'", joined)
 
     def test_retired_route_filters_flags_legacy_filter_and_bad_shapes(self):
-        docs = [
-            ("apps/a/httproute.yaml", {"spec": {"rules": [{"filters": [{"extensionRef": {"name": "authelia-forward-auth"}}]}]}}),
-            ("apps/b/httproute.yaml", {"spec": {"rules": [{"filters": [7]}]}}),
-            ("apps/c/httproute.yaml", {"spec": 7}),
+        """The input is `RouteDoc.rule_mappings` (#476) — already parsed, index included.
+
+        `apps/c` states a `spec` that is not a mapping: that document has no rule mappings,
+        so it arrives as an empty list and check 12 owns the sentence about it.
+        """
+        route_rules = [
+            (
+                "apps/a/httproute.yaml",
+                [(0, {"filters": [{"extensionRef": {"name": "authelia-forward-auth"}}]})],
+            ),
+            ("apps/b/httproute.yaml", [(0, {"filters": [7]})]),
+            ("apps/c/httproute.yaml", []),
         ]
-        msgs = gatemodel.diagnose_retired_route_filters(docs)
+        msgs = gatemodel.diagnose_retired_route_filters(route_rules)
         self.assertEqual(len(msgs), 2, msgs)
         self.assertIn("apps/b/httproute.yaml: `spec.rules[0].filters[0]` is int", msgs[0])
         self.assertIn("apps/a/httproute.yaml still mounts the retired per-route authelia-forward-auth filter", msgs[1])

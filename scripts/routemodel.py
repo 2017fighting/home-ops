@@ -1,99 +1,181 @@
 """The Route Model: HTTPRoute document shapes and HelmRelease backendRefs derivation.
 
-PURE INPUTS IN, DIAGNOSTICS OUT — `diagnose(route_docs, app_releases)` validates every
-HTTPRoute's `spec` / `hostnames` / `rules` / `backendRefs` shape and verifies that each app
-HTTPRoute's `backendRefs` name a service and port derived from that app's HelmRelease
-(`releaseName`, `values.service`, `values.global`). It opens no files, holds no `Snapshot`
-or `Finding`, and imports nothing beyond the standard library and `yamlshape`.
+PURE INPUTS IN, DIAGNOSTICS OUT — and the document is read ONCE, by `read`, into a
+`RouteDoc`:
+
+    read(rel, doc, owner=…)   walks one HTTPRoute document's `spec` / `hostnames` /
+                              `rules` / `backendRefs` once, keeping the slots a caller can
+                              project and the shape problems it met on the way
+    diagnose(docs, releases)  emits those problems (in route order, as the one function used
+                              to) and verifies that each app HTTPRoute's `backendRefs` name a
+                              service and port derived from that app's HelmRelease
+                              (`releaseName`, `values.service`, `values.global`)
+
+WHY `read` EXISTS (#476). `checks._common.read_routes` already projected `spec`/`hostnames`/
+`rules` for the host and parentRef readers, and check 12 then handed the RAW document to
+`diagnose`, which walked the same three levels again with `yamlshape` — two readers, one of
+them silent, so the shape an HTTPRoute can have was answered in two places that could drift.
+The projection now comes back from `read` with its problems attached, and every consumer
+(`route_hosts`, `app_rules`, `retired_route_filters`, check 12) reads the same slots.
+
+It opens no files, holds no `Snapshot` or `Finding`, and imports nothing beyond the
+standard library and `yamlshape`.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping
 from collections.abc import Sequence
+from dataclasses import dataclass
+from dataclasses import field
 
 import yamlshape
 
 
-def diagnose(
-    route_docs: Sequence[tuple[str, object]],
-    app_releases: Mapping[str, Sequence[tuple[str, object]]],
-) -> tuple[str, ...]:
-    """Validate HTTPRoute shapes across `route_docs` and backendRefs across `app_releases`."""
-    out: list[str] = []
-    readable_rules: dict[str, list[dict]] = {}
+@dataclass(frozen=True)
+class RouteDoc:
+    """One `httproute.yaml`, read once: the projectable slots and the shape problems met.
 
-    for rel, doc in route_docs:
-        spec, spec_err = yamlshape.mapping(doc, "spec")
-        if spec_err is not None:
-            out.append(
-                spec_err.format(
-                    rel,
-                    "the hostnames this route serves and the backendRefs it sends cannot be read "
-                    "here, so neither is weighed",
-                )
+    `spec` / `hostnames` are `None` only when the document (or `spec.hostnames`) is present in
+    a shape `yamlshape` refuses; `problems` then says why, and the readers decline silently
+    rather than repeat it — the finding belongs to the caller that reports under `[route]`
+    (check 12), which is the one sentence about the document.
+
+    `readable_rules` are the rule mappings whose `backendRefs` list could be read, because
+    that is what the HelmRelease derivation may compare against; `rule_mappings` is the wider
+    set a reader that walks another field (`filters`, `retired_route_filters`) needs.
+    """
+
+    rel: str
+    owner: str = ""
+    spec: dict | None = None
+    hostnames: list | None = None
+    rules: list | None = None
+    readable_rules: tuple[dict, ...] = ()
+    problems: tuple[str, ...] = field(default_factory=tuple)
+
+    @property
+    def valid_hostnames(self) -> list[str]:
+        """The hostnames this route serves, dropping entries that are not strings."""
+        if not isinstance(self.hostnames, list):
+            return []
+        return [h for h in self.hostnames if isinstance(h, str)]
+
+    @property
+    def parent_refs(self) -> object:
+        """The raw `spec.parentRefs`, or None when `spec` is absent or unreadable."""
+        return self.spec.get("parentRefs") if isinstance(self.spec, dict) else None
+
+    @property
+    def rule_mappings(self) -> list[tuple[int, dict]]:
+        """Every rule that is a mapping, with the index its finding names it by."""
+        if not isinstance(self.rules, list):
+            return []
+        return [(idx, rule) for idx, rule in enumerate(self.rules) if isinstance(rule, dict)]
+
+
+def read(rel: str, doc: object, *, owner: str = "") -> RouteDoc:
+    """Read one HTTPRoute document's shape once, into a `RouteDoc` with its problems.
+
+    The walk — and its order — is the one `diagnose` used to do inline: `spec` first (a shape
+    there declines the rest of the document), then `hostnames` (absent reads as empty; a
+    present non-list or non-string entry is named and the slot declined), then `rules` and, per
+    rule, its own shape and its `backendRefs` list. `problems` therefore reads in report order.
+    """
+    problems: list[str] = []
+    spec, spec_err = yamlshape.mapping(doc, "spec")
+    if spec_err is not None:
+        problems.append(
+            spec_err.format(
+                rel,
+                "the hostnames this route serves and the backendRefs it sends cannot be read "
+                "here, so neither is weighed",
             )
-            continue
-        hostnames, hostnames_err = yamlshape.listing(spec, "hostnames", prefix="spec")
-        if hostnames_err is not None:
-            out.append(
-                hostnames_err.format(
-                    rel,
-                    "the names this route serves cannot be read, so which rows and gate classes "
-                    "they are judged against is not weighed here",
-                )
+        )
+        return RouteDoc(rel=rel, owner=owner, problems=tuple(problems))
+
+    hostnames, hostnames_err = yamlshape.listing(spec, "hostnames", prefix="spec")
+    if hostnames_err is not None:
+        problems.append(
+            hostnames_err.format(
+                rel,
+                "the names this route serves cannot be read, so which rows and gate classes "
+                "they are judged against is not weighed here",
             )
-        if hostnames is not None:
-            _, errs = yamlshape.items(hostnames, "spec.hostnames", str, want="a hostname")
-            for err in errs:
-                out.append(
-                    err.format(
-                        rel,
-                        "a hostname is a string, and the name this entry claims to serve "
-                        "cannot be read — so which row's Gate Class it is judged against is "
-                        "not weighed here",
-                    )
-                )
-        rules, rules_err = yamlshape.listing(spec, "rules", prefix="spec")
-        if rules_err is not None:
-            out.append(
-                rules_err.format(
+        )
+    if hostnames is not None:
+        _, errs = yamlshape.items(hostnames, "spec.hostnames", str, want="a hostname")
+        for err in errs:
+            problems.append(
+                err.format(
                     rel,
-                    "the backendRefs this route sends cannot be read, so which service it reaches is "
+                    "a hostname is a string, and the name this entry claims to serve "
+                    "cannot be read — so which row's Gate Class it is judged against is "
                     "not weighed here",
                 )
             )
-            continue
-        kept: list[dict] = []
-        assert rules is not None
-        for i, rule in enumerate(rules):
-            rule_map, rule_err = yamlshape.mapping(rule, prefix=f"spec.rules[{i}]")
-            if rule_err is not None:
-                out.append(
-                    rule_err.format(
-                        rel,
-                        "a rule that is not a mapping carries no backendRefs, so which "
-                        "service this route reaches is not weighed here",
-                    )
-                )
-                continue
-            _, refs_err = yamlshape.listing(
-                rule_map, "backendRefs", prefix=f"spec.rules[{i}]"
-            )
-            if refs_err is not None:
-                out.append(
-                    refs_err.format(
-                        rel,
-                        "the services this rule reaches cannot be read, so whether they "
-                        "exist is not weighed here",
-                    )
-                )
-                continue
-            assert rule_map is not None
-            kept.append(rule_map)
-        readable_rules[rel] = kept
 
-    route_rels = {rel for rel, _ in route_docs}
+    rules, rules_err = yamlshape.listing(spec, "rules", prefix="spec")
+    if rules_err is not None:
+        problems.append(
+            rules_err.format(
+                rel,
+                "the backendRefs this route sends cannot be read, so which service it reaches is "
+                "not weighed here",
+            )
+        )
+        return RouteDoc(
+            rel=rel,
+            owner=owner,
+            spec=spec,
+            hostnames=hostnames,
+            problems=tuple(problems),
+        )
+    assert rules is not None
+    readable: list[dict] = []
+    for i, rule in enumerate(rules):
+        rule_map, rule_err = yamlshape.mapping(rule, prefix=f"spec.rules[{i}]")
+        if rule_err is not None:
+            problems.append(
+                rule_err.format(
+                    rel,
+                    "a rule that is not a mapping carries no backendRefs, so which "
+                    "service this route reaches is not weighed here",
+                )
+            )
+            continue
+        assert rule_map is not None
+        _, refs_err = yamlshape.listing(rule_map, "backendRefs", prefix=f"spec.rules[{i}]")
+        if refs_err is not None:
+            problems.append(
+                refs_err.format(
+                    rel,
+                    "the services this rule reaches cannot be read, so whether they "
+                    "exist is not weighed here",
+                )
+            )
+            continue
+        readable.append(rule_map)
+    return RouteDoc(
+        rel=rel,
+        owner=owner,
+        spec=spec,
+        hostnames=hostnames,
+        rules=rules,
+        readable_rules=tuple(readable),
+        problems=tuple(problems),
+    )
+
+
+def diagnose(
+    route_docs: Sequence[RouteDoc],
+    app_releases: Mapping[str, Sequence[tuple[str, object]]],
+) -> tuple[str, ...]:
+    """Emit each `RouteDoc`'s shape problems, then validate app backendRefs against releases."""
+    out: list[str] = [problem for doc in route_docs for problem in doc.problems]
+    readable_rules = {doc.rel: doc.readable_rules for doc in route_docs}
+    route_rels = set(readable_rules)
+
     for name in sorted(app_releases):
         route_rel = f"apps/{name}/httproute.yaml"
         if route_rel not in route_rels:
@@ -159,10 +241,10 @@ def diagnose(
                 )
                 continue
             for key, svc in active.items():
-                for field in ("forceRename", "prefix", "suffix"):
-                    if svc.get(field):
+                for field_name in ("forceRename", "prefix", "suffix"):
+                    if svc.get(field_name):
                         out.append(
-                            f"apps/{name}/{hr_name}: service.{key}.{field} is set, which "
+                            f"apps/{name}/{hr_name}: service.{key}.{field_name} is set, which "
                             f"overrides the `<releaseName>` name rule this check derives "
                             f"from — teach check 12 the override before relying on it"
                         )
@@ -177,7 +259,7 @@ def diagnose(
                 declared[svc_name] = ports
         if not declared:
             continue
-        for rule in readable_rules.get(route_rel, []):
+        for rule in readable_rules.get(route_rel, ()):
             for ref in rule.get("backendRefs") or []:
                 if not isinstance(ref, dict):
                     continue

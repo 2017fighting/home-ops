@@ -5,9 +5,11 @@
 # ///
 """The Route Model's contract (`scripts/routemodel.py`): pure inputs in, diagnostics out.
 
-SEAM — `routemodel.diagnose(route_docs, app_releases)`.
-Exercises HTTPRoute document shape validation and HelmRelease backend service/port
-derivation without `FixtureTree` or `Snapshot`.
+TWO SEAMS — `routemodel.read(rel, doc) -> RouteDoc`, the one walk of an HTTPRoute document,
+and `routemodel.diagnose(docs, app_releases)`, which emits the problems that read collected
+and derives the backend service/port from each HelmRelease. Both are exercised without
+`FixtureTree` or `Snapshot`: a case states a document and asserts the projection or the
+diagnostic, never a repository.
 
 Usage: uv run --script scripts/tests/test_routemodel.py   (a stage of validate:checks)
 """
@@ -50,11 +52,80 @@ def _hr(release: str = "spine", services: dict | None = None, global_vals: dict 
     return {"kind": "HelmRelease", "spec": {"releaseName": release, "values": values}}
 
 
+def _read(rel: str, doc: object, *, owner: str = "") -> routemodel.RouteDoc:
+    """One route document through the reader the adapter uses — the model's input type."""
+    return routemodel.read(rel, doc, owner=owner)
+
+
+class RouteReadTest(unittest.TestCase):
+    """`read` is the ONE walk: the projection and the problems come back together.
+
+    Before #476 the projection lived in `checks._common.read_routes` (silent) and the shape
+    problems in `diagnose` (reported), two readers of the same three levels. A case here
+    states what the single walk keeps, so a consumer that needs a new slot adds it to the
+    projection rather than re-deriving it from the raw document.
+    """
+
+    def test_a_readable_document_keeps_its_slots_and_reports_nothing(self):
+        doc = _read(
+            "apps/spine/httproute.yaml",
+            _route("spine", svc="spine", port=8080),
+            owner="spine",
+        )
+        self.assertEqual(doc.problems, ())
+        self.assertEqual(doc.owner, "spine")
+        self.assertEqual(doc.valid_hostnames, ["spine.example.com"])
+        self.assertEqual(doc.rule_mappings, [(0, doc.rules[0])])
+        self.assertEqual(doc.readable_rules, (doc.rules[0],))
+        self.assertIsNone(doc.parent_refs)
+
+    def test_a_readable_spec_that_is_not_a_mapping_declines_every_slot(self):
+        doc = _read("apps/broken/httproute.yaml", {"spec": 7})
+        self.assertEqual(doc.spec, None)
+        self.assertEqual(doc.hostnames, None)
+        self.assertEqual(doc.readable_rules, ())
+        self.assertEqual(len(doc.problems), 1)
+        self.assertIn("`spec` is int, not a mapping", doc.problems[0])
+
+    def test_an_absent_spec_reads_as_empty_rather_than_a_finding(self):
+        """Absent is a fact about the file (`yamlshape`'s rule), so no problem is raised."""
+        doc = _read("apps/bare/httproute.yaml", {})
+        self.assertEqual(doc.problems, ())
+        self.assertEqual(doc.hostnames, [])
+        self.assertEqual(doc.rules, [])
+        self.assertEqual(doc.valid_hostnames, [])
+
+    def test_a_rule_whose_backend_refs_are_unreadable_keeps_its_mapping_but_not_its_edges(self):
+        """`rule_mappings` is the wider set: `retired_route_filters` walks `filters`, not refs."""
+        doc = _read(
+            "apps/spine/httproute.yaml",
+            {"spec": {"rules": [{"filters": [], "backendRefs": 7}]}},
+        )
+        self.assertEqual(len(doc.problems), 1)
+        self.assertIn("`spec.rules[0].backendRefs` is int, not a list", doc.problems[0])
+        self.assertEqual(len(doc.rule_mappings), 1)
+        self.assertEqual(doc.readable_rules, ())
+
+    def test_the_problems_read_in_report_order(self):
+        doc = _read(
+            "apps/a/httproute.yaml",
+            {"spec": {"hostnames": [7], "rules": [7, {"backendRefs": 7}]}},
+        )
+        self.assertEqual(
+            [p.split(": ", 1)[1].split(" — ")[0] for p in doc.problems],
+            [
+                "`spec.hostnames[0]` is int, not a hostname",
+                "`spec.rules[0]` is int, not a mapping",
+                "`spec.rules[1].backendRefs` is int, not a list",
+            ],
+        )
+
+
 class RouteModelTest(unittest.TestCase):
     def test_green_single_and_multi_service_releases(self):
         routes = [
-            ("apps/spine/httproute.yaml", _route("spine", svc="spine", port=8080)),
-            ("apps/multi/httproute.yaml", _route("multi", svc="multi-web", port=3000)),
+            _read("apps/spine/httproute.yaml", _route("spine", svc="spine", port=8080)),
+            _read("apps/multi/httproute.yaml", _route("multi", svc="multi-web", port=3000)),
         ]
         apps = {
             "spine": [("helmrelease.yaml", _hr("spine"))],
@@ -76,9 +147,12 @@ class RouteModelTest(unittest.TestCase):
     def test_route_document_shape_errors(self):
         msgs = routemodel.diagnose(
             [
-                ("infrastructure/fw/httproute.yaml", {"spec": 7}),
-                ("apps/a/httproute.yaml", {"spec": {"hostnames": [7], "rules": 7}}),
-                ("apps/b/httproute.yaml", {"spec": {"hostnames": ["b.example.com"], "rules": [7, {"backendRefs": 7}]}}),
+                _read("infrastructure/fw/httproute.yaml", {"spec": 7}),
+                _read("apps/a/httproute.yaml", {"spec": {"hostnames": [7], "rules": 7}}),
+                _read(
+                    "apps/b/httproute.yaml",
+                    {"spec": {"hostnames": ["b.example.com"], "rules": [7, {"backendRefs": 7}]}},
+                ),
             ],
             {},
         )
@@ -92,9 +166,9 @@ class RouteModelTest(unittest.TestCase):
     def test_backend_service_and_port_mismatches(self):
         msgs = routemodel.diagnose(
             [
-                ("apps/a/httproute.yaml", _route("a", svc="a-web", port=8080)),
-                ("apps/b/httproute.yaml", _route("b", svc="b", port=9090)),
-                ("apps/c/httproute.yaml", _route("c", svc="c", port=None)),
+                _read("apps/a/httproute.yaml", _route("a", svc="a-web", port=8080)),
+                _read("apps/b/httproute.yaml", _route("b", svc="b", port=9090)),
+                _read("apps/c/httproute.yaml", _route("c", svc="c", port=None)),
             ],
             {
                 "a": [("helmrelease.yaml", _hr("a"))],
@@ -110,10 +184,10 @@ class RouteModelTest(unittest.TestCase):
     def test_helmrelease_naming_escapes_and_shape_errors(self):
         msgs = routemodel.diagnose(
             [
-                ("apps/a/httproute.yaml", _route("a")),
-                ("apps/b/httproute.yaml", _route("b")),
-                ("apps/c/httproute.yaml", _route("c")),
-                ("apps/d/httproute.yaml", _route("d")),
+                _read("apps/a/httproute.yaml", _route("a")),
+                _read("apps/b/httproute.yaml", _route("b")),
+                _read("apps/c/httproute.yaml", _route("c")),
+                _read("apps/d/httproute.yaml", _route("d")),
             ],
             {
                 "a": [],

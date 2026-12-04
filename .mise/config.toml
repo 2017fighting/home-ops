@@ -95,6 +95,10 @@ depends = [
   "validate:test-vipmodel",
   "validate:test-storagemodel",
   "validate:test-routemodel",
+  "validate:test-registrytemplate",
+  "validate:test-namespacesmodel",
+  "validate:test-dbsetsmodel",
+  "validate:test-registrationgraph",
   "validate:test-lint",
   "validate:lint",
   "validate:shellcheck",
@@ -182,6 +186,41 @@ run = "uv run --quiet --script scripts/tests/test_storagemodel.py"
 [tasks."validate:test-routemodel"]
 description = "Contract tests for the Route model (offline)"
 run = "uv run --quiet --script scripts/tests/test_routemodel.py"
+
+[tasks."validate:test-registrytemplate"]
+# The App Registry Template's contract (scripts/registrytemplate.py, #476): one read of
+# clusters/home/app-registry.yaml's steps, then the two subjects — the namespace step's
+# prune markers and the rendered Kustomization's annotations (check 11), and the `app`
+# step's HTTPRoute patch chain (check 6). It is its own suite because a case names a SHAPE
+# of template document, so a regression fails in the module that broke rather than in a
+# check's wording.
+description = "Contract tests for the App Registry template model (offline)"
+run = "uv run --quiet --script scripts/tests/test_registrytemplate.py"
+
+[tasks."validate:test-namespacesmodel"]
+# The Namespace Model's contract (scripts/namespacesmodel.py, #476): the prune marker
+# vocabulary (label, either key, case-insensitively), the bridge file back in an app dir,
+# and every declared namespace document judged on its own — the two halves check 11 used to
+# read inline.
+description = "Contract tests for the Namespace model (offline)"
+run = "uv run --quiet --script scripts/tests/test_namespacesmodel.py"
+
+[tasks."validate:test-dbsetsmodel"]
+# The DB Sets Model's contract (scripts/dbsetsmodel.py, #476): the pg-* set, the
+# role-Secret set, registered deps and the Cluster's managed roles — the four declarations
+# check 3 compares. The REAL cluster.yaml and the cnpg directory's file names are the
+# anti-vacuous control, so a suite of fixtures alone cannot hide a repo that disagrees
+# with itself.
+description = "Contract tests for the DB Sets model (offline)"
+run = "uv run --quiet --script scripts/tests/test_dbsetsmodel.py"
+
+[tasks."validate:test-registrationgraph"]
+# The Registration Graph's contract (scripts/registrationgraph.py, #476): the graph as data
+# in, one sentence per cyclic component out — rotation stability, the shortest path, one
+# finding per component. Check 4d's adapter (which rows feed the graph) stays in the lint's
+# suite, where a repository can state it.
+description = "Contract tests for the registration graph model (offline)"
+run = "uv run --quiet --script scripts/tests/test_registrationgraph.py"
 
 [tasks."validate:test-lint"]
 # The lint's own contract suite. It asserts one numbered check at a time over a minimal

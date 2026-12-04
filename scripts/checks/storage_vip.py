@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
-import re
-
 from lintrepo import Finding
 from lintrepo import Snapshot
 
+import dbsetsmodel
 import egressmodel
 import storagemodel
 import vipmodel
@@ -16,174 +15,34 @@ from ._common import (
     POOL,
     TF_VARIABLES,
     _find,
-    _read_list,
-    deps_of,
-    rows,
+    all_rows,
+    dep_names,
 )
 
 # ------------------------------------------------------------- 3. DB sets
-# An ops database, not an app's (#310): pg-ops.yaml declares the `ops` database
-# so pg_stat_statements has a home that belongs to no app's lifecycle. It has no
-# role-password Secret, no registry row and no managed role — all three
-# invariants below are about APPS, and this row would otherwise demand that an
-# app called "ops" exist. Excluded here, at the one place every check below
-# derives its app-database set from. (It is not pg-postgres because cnpg's
-# webhook reserves the database name `postgres`.)
-SYSTEM_DB_STEMS = {"ops"}
-INFRA_DB_APPS = {"grafana"}  # pg- consumers that are infra, not App Registry apps
-# Documented naming exceptions (CONTEXT.md Role-Password Mirror: role != ns is fine)
-DB_STEM_OVERRIDES: dict[str, str] = {"hapi-hub": "hapi"}
-
-
-def db_stem(app_name: str) -> str:
-    return DB_STEM_OVERRIDES.get(app_name, app_name)
+# The DB Sets Model is `scripts/dbsetsmodel.py` (#476): the pg-* set, the role-Secret set,
+# the registered rows' deps and the Cluster's managed roles are compared there, with the
+# naming exceptions (the ops database, infra db consumers, CONTEXT.md's role-stem
+# overrides) stated beside the invariants they qualify. This check hands it the four
+# declarations and files every sentence under `[db]`.
+DB_CLUSTER = f"{CNPG_DIR}/cluster.yaml"
 
 
 def pg_apps(snap: Snapshot) -> set[str]:
     """The app-database set: names of the pg-* files under the cnpg directory."""
-    return {
-        m.group(1)
-        for p in snap.files_under(CNPG_DIR, ".yaml")
-        for m in [re.match(r"pg-(.+)\.yaml$", p.name)]
-        if m
-    } - SYSTEM_DB_STEMS
-
-
-def role_password_apps(snap: Snapshot) -> set[str]:
-    return {
-        m.group(1)
-        for p in snap.files_under(CNPG_DIR, ".sops.yaml")
-        for m in [re.match(r"role-password-(.+)\.sops\.yaml$", p.name)]
-        if m
-    }
+    return dbsetsmodel.pg_apps([p.name for p in snap.files_under(CNPG_DIR, ".yaml")])
 
 
 def db_sets(snap: Snapshot) -> list[Finding]:
-    out: list[Finding] = []
-    pg = pg_apps(snap)
-    rp = role_password_apps(snap)
-    if pg != rp:
-        out.append(
-            _find(
-                "db",
-                f"pg-* set != role-password-* set: only-pg={sorted(pg - rp)} "
-                f"only-rp={sorted(rp - pg)}",
-            )
-        )
-
-    expected = {db_stem(n) for n in rows(snap) if "infra-database-cluster" in deps_of(snap, n)}
-    if pg != (expected | INFRA_DB_APPS):
-        out.append(
-            _find(
-                "db",
-                f"pg-* set != registry DB apps: only-pg={sorted(pg - expected - INFRA_DB_APPS)} "
-                f"only-dep={sorted(expected - pg)}",
-            )
-        )
-    for name in sorted(pg - INFRA_DB_APPS - set(DB_STEM_OVERRIDES.values())):
-        d = deps_of(snap, name)
-        if "infra-database-cluster" not in d:
-            out.append(
-                _find(
-                    "db",
-                    f"pg-{name}.yaml exists but registry row lacks dep infra-database-cluster",
-                )
-            )
-        if "reflector" not in d:
-            out.append(_find("db", f"pg-{name}.yaml exists but registry row lacks dep reflector"))
-
-    # The Cluster's managed roles are the third leg of the same fact, and the ONLY
-    # one no other check can see. A Database CR names an `owner` role that cnpg will
-    # NOT create — the role must pre-exist from `spec.managed.roles` in the Cluster,
-    # or the CR fails in-cluster with `role "<app>" does not exist`. That is not
-    # hypothetical: it broke multica's first deploy (commit 2f86a0d). Nothing
-    # asserted it, so a missing role passed render + kubeconform + this lint and
-    # surfaced only in the cluster.
-    #
-    # Compared on the DB side (role name <-> pg-<stem>.yaml) rather than against app
-    # namespaces, deliberately: role name and namespace are allowed to differ
-    # (CONTEXT.md Role-Password Mirror documents the override pattern — hapi-hub's
-    # namespace holds role `hapi`), so the invariant must not assume they match.
-    cluster_file = f"{CNPG_DIR}/cluster.yaml"
-    cluster_doc = snap.first_doc(snap.abs(cluster_file))
-    role_list = _read_list(
-        out,
-        "db",
-        cluster_file,
-        cluster_doc,
-        "spec",
-        "managed",
-        "roles",
-        why="the managed roles cnpg creates at cluster start cannot be read, so neither the pg-* "
-        "comparison nor the duplicate-name and password-Secret assertions below are weighed here",
+    """Check 3: adapt Snapshot to `dbsetsmodel.diagnose`."""
+    messages = dbsetsmodel.diagnose(
+        pg_files=[p.name for p in snap.files_under(CNPG_DIR, ".yaml")],
+        role_files=[p.name for p in snap.files_under(CNPG_DIR, ".sops.yaml")],
+        deps={name: dep_names(row) for name, row in all_rows(snap).items()},
+        cluster_doc=snap.first_doc(snap.abs(DB_CLUSTER)),
+        cluster_path=DB_CLUSTER,
     )
-    if role_list is None:
-        return out
-    # A malformed role entry must fail the lint, not traceback: this file's contract is
-    # exit 2 for unreadable input and exit 1 with a named violation for a broken
-    # invariant, never a KeyError. Both shapes below were reachable — a role with no
-    # `name` raised KeyError, and `passwordSecret: <string>` (the scalar form, which
-    # YAML accepts) raised AttributeError on `.get`.
-    malformed = [
-        r
-        for r in role_list
-        if not isinstance(r, dict)
-        or not isinstance(r.get("name"), str)
-        or not isinstance(r.get("passwordSecret"), dict)
-        or not isinstance(r["passwordSecret"].get("name"), str)
-    ]
-    if malformed:
-        out.append(
-            _find(
-                "db",
-                "Cluster spec.managed.roles entry malformed (each needs name + "
-                f"passwordSecret.name as strings): "
-                f"{[r.get('name') if isinstance(r, dict) else r for r in malformed]}",
-            )
-        )
-        return out
-
-    # Only reached when every entry has the shape the checks below walk, so a
-    # malformed file reports ONE violation instead of cascading into a misleading
-    # 'only-pg=<all of them>' on top of it.
-    if len(role_list) != len({r["name"] for r in role_list}):
-        dupes = sorted(
-            n for n in {r["name"] for r in role_list} if [r["name"] for r in role_list].count(n) > 1
-        )
-        out.append(_find("db", f"Cluster spec.managed.roles has duplicate role name(s): {dupes}"))
-    role_specs = {r["name"]: r["passwordSecret"]["name"] for r in role_list}
-    managed_roles = set(role_specs)
-    if managed_roles != pg:
-        out.append(
-            _find(
-                "db",
-                "Cluster spec.managed.roles != pg-* set: "
-                f"only-role={sorted(managed_roles - pg)} only-pg={sorted(pg - managed_roles)}",
-            )
-        )
-    # Each role must point at its OWN password Secret, and that Secret must be one
-    # the cluster actually ships. A typo here is invisible at render time and
-    # surfaces as a failed role sync.
-    for role in sorted(managed_roles):
-        declared = role_specs[role]
-        if declared != f"{role}-role-password":
-            out.append(
-                _find(
-                    "db",
-                    f"Cluster role {role!r} declares passwordSecret {declared!r}, "
-                    f"expected {role + '-role-password'!r}",
-                )
-            )
-        elif role not in rp:
-            out.append(
-                _find(
-                    "db",
-                    f"Cluster role {role!r} declares Secret {declared!r} but no "
-                    f"role-password-{role}.sops.yaml exists to create it",
-                )
-            )
-    return out
-
+    return [_find("db", msg) for msg in messages]
 
 
 # ------------------------------------- 13. VIP ownership (ADR-0010)

@@ -9,19 +9,18 @@ from lintrepo import Finding
 from lintrepo import Snapshot
 
 import buildroots
+import namespacesmodel
+import registrytemplate
 import routemodel
 import yamlshape
 from ._common import (
-    OPERATOR_PRUNE_KEY,
-    PRUNE_DISABLED_KEY,
-    PRUNE_DISABLED_VALUE,
     _find,
     _read_list,
     _read_mapping,
     _shape_finding,
     helmreleases,
-    read_app_registry_template,
     read_routes,
+    registry_template,
 )
 
 # ------------------------------------------- 10. build-root file boundaries
@@ -363,39 +362,10 @@ def plain_roots(snap: Snapshot) -> list[Finding]:
 # password. The reasoning then was that an infrastructure namespace "is governed by
 # its own kustomization's lifecycle"; that is true of the Kustomization, not of the
 # namespace, which the pruner treats like any other object it once applied.
-# Defined in `_common.py` so check 1b and check 11 share the same prune markers.
-
-
-def has_prune_marker(ns_doc) -> bool:
-    """True when a Namespace document carries a prune-disabling LABEL.
-
-    Either key counts, because they protect against different controllers and a
-    namespace may be owned by either: the kustomize key guards against
-    kustomize-controller (anything a Flux Kustomization once applied), the
-    operator key against flux-operator's GC (anything a ResourceSet renders).
-    Both are accepted here so the check tests the OUTCOME — is this namespace
-    protected from what can delete it? — rather than which controller happens to
-    own it. A namespace rendered by the registry carries BOTH.
-
-    Labels only, deliberately. kustomize-controller itself accepts a label OR an
-    annotation (fluxcd/pkg ssa/utils/meta.go AnyInMetadata reads both), so an
-    annotated namespace WOULD be protected — but it would be invisible to
-    `kubectl get ns -l <key>=disabled`, which is the single query that answers
-    "is anything unprotected?". A first version of this helper accepted either
-    and let an annotation-only namespace pass; verified, and it silently broke
-    that audit. Labels are the convention here because they are the only
-    SELECTABLE form.
-    """
-    md = ns_doc.get("metadata")
-    if not isinstance(md, dict):
-        return False
-    labels = md.get("labels")
-    if not isinstance(labels, dict):
-        return False
-    return any(
-        isinstance(labels.get(k), str) and labels[k].lower() == PRUNE_DISABLED_VALUE
-        for k in (PRUNE_DISABLED_KEY, OPERATOR_PRUNE_KEY)
-    )
+#
+# The marker vocabulary is `scripts/namespacesmodel.py`'s and the template assertions are
+# `scripts/registrytemplate.py`'s (#476); this check reads the DECLARATIONS below and files
+# each model's sentences under `[namespace]`.
 
 
 def declared_namespaces(snap: Snapshot) -> dict[str, list[tuple[str, dict]]]:
@@ -415,173 +385,44 @@ def declared_namespaces(snap: Snapshot) -> dict[str, list[tuple[str, dict]]]:
 
 def namespaces(snap: Snapshot) -> list[Finding]:
     out: list[Finding] = []
-    # App namespaces are no longer a file in the app dir: the App Registry renders
-    # them, in its own step, so that a first deploy has a namespace to build into.
-    # That is WHY the file is gone — assert the new ownership rather than the old
-    # shape, or this check would describe a mechanism the repo no longer uses.
+    # App namespaces are no longer a file in the app dir: the App Registry renders them,
+    # in its own step, so that a first deploy has a namespace to build into. That is WHY
+    # the file is gone — assert the new ownership rather than the old shape, or this check
+    # would describe a mechanism the repo no longer uses.
     #
-    # What is asserted HERE is the registry's structure: every app row must render
-    # a namespace for its own name, in the step that runs before the app. NOTE: the
-    # declared-namespaces loop below does NOT cover these — PyYAML parses the
-    # registry as one ResourceSet document and does not evaluate the Go template
-    # inside spec.steps, so no kind: Namespace docs are collected from it (verified:
-    # safe_load_all returns exactly one ResourceSet). Their protection is instead
-    # asserted HERE, via the template's unconditional marker lines — which is why
-    # those literals are load-bearing, not cosmetic.
-    tmpl = read_app_registry_template(snap)
-    if tmpl.steps_problem is not None:
-        out.append(tmpl.steps_problem.finding("namespace"))
-    elif tmpl.spec_readable and tmpl.steps is not None and not tmpl.steps:
-        out.append(
-            _find(
-                "namespace",
-                "clusters/home/app-registry.yaml: spec.steps is missing — app namespaces are "
-                "rendered from it, and a flat `resources` list cannot order the namespace "
-                "before the app's own Kustomization builds into it",
-            )
-        )
-    elif tmpl.spec_readable and tmpl.steps is not None:
-        step_names = tmpl.step_names()
-        for required in ("namespace", "app"):
-            if required not in step_names:
-                out.append(
-                    _find(
-                        "namespace",
-                        f"clusters/home/app-registry.yaml: no {required!r} step (found "
-                        f"{step_names}) — the steps exist so the namespace is created before "
-                        f"the app's own Kustomization builds into it",
-                    )
-                )
-        ns_step = tmpl.namespace_step
-        if ns_step is not None:
-            tpl = ns_step.get("resourcesTemplate")
-            if not isinstance(tpl, str):
-                out.append(
-                    _find(
-                        "namespace",
-                        "clusters/home/app-registry.yaml: the 'namespace' step must use "
-                        "resourcesTemplate — the template owns the mandatory prune labels so a "
-                        "row cannot omit them",
-                    )
-                )
-            else:
-                # The markers must be UNCONDITIONAL literal lines in the template, not
-                # merged from row data: `merge` is unavailable in metadata.labels
-                # (verified against the pinned operator), so a row-supplied label map
-                # would be the only source and a row that omitted it would render an
-                # unprotected namespace.
-                for key in (PRUNE_DISABLED_KEY, OPERATOR_PRUNE_KEY):
-                    if f"{key}: {PRUNE_DISABLED_VALUE}" not in tpl:
-                        out.append(
-                            _find(
-                                "namespace",
-                                f"clusters/home/app-registry.yaml: the namespace template lacks "
-                                f"the literal `{key}: {PRUNE_DISABLED_VALUE}` line — both markers "
-                                f"are required, and they must be unconditional so no row can "
-                                f"render an unprotected namespace",
-                            )
-                        )
-        # The rendered Kustomization must carry BOTH prune annotations, or row
-        # removal misbehaves in opposite directions: without the operator key the
-        # operator's GC DELETES it (empirically verified 2026-10-10 — the kustomize
-        # key does not stay the operator's GC) and the KS deletion finalizer prunes
-        # the app's objects, the exact destruction the manual-runbook documents exist
-        # to prevent; without the kustomize key, root-sync-era prune is rearmed.
-        if tmpl.app_step is not None:
-            # An empty or non-list `resources` yields no Kustomizations (`found_ks=False`),
-            # triggering the explicit finding below rather than falling silently green.
-            found_ks = False
-            for ann, prob in tmpl.app_kustomization_annotations:
-                found_ks = True
-                if prob is not None:
-                    out.append(prob.finding("namespace"))
-                    continue
-                if ann is None:
-                    continue
-                for key in (PRUNE_DISABLED_KEY, OPERATOR_PRUNE_KEY):
-                    if ann.get(key) != PRUNE_DISABLED_VALUE:
-                        out.append(
-                            _find(
-                                "namespace",
-                                f"clusters/home/app-registry.yaml: the 'app' step's Kustomization "
-                                f"lacks annotation {key}: {PRUNE_DISABLED_VALUE} — without BOTH, "
-                                f"removing a row either GCs the Kustomization and prunes the app "
-                                f"(operator key missing) or rearms kustomize-controller prune "
-                                f"(kustomize key missing)",
-                            )
-                        )
-            if not found_ks:
-                out.append(
-                    _find(
-                        "namespace",
-                        "clusters/home/app-registry.yaml: the 'app' step renders no Kustomization "
-                        "— every row's Kustomization is rendered here, and an empty or reshaped "
-                        "resources list would silently stop asserting the prune annotations",
-                    )
-                )
+    # The registry's structure is asserted from what its TEMPLATE says, not from a
+    # `kind: Namespace` document: PyYAML parses the registry as one ResourceSet and does
+    # not evaluate the Go template inside `spec.steps`, so no namespace document is
+    # collected from it anywhere. `registrytemplate` owns that half (#476); this check
+    # files its sentences under `[namespace]`.
+    tmpl = registry_template(snap)
+    out.extend(_find("namespace", msg) for msg in registrytemplate.namespace_problems(tmpl))
 
     # A bridge file back in an app dir is the exact regression this layout removed:
     # the registry renders the namespace, so a second declaration in the app build
     # means two owners of one namespace (and, before the registry did it, was the
-    # hand-written workaround for the first-deploy race). Verified silent: a bridge
-    # file passes kustomize, passes kubeconform, and only the DIFFERENCE between two
-    # declarations drifts — nothing else notices.
-    for name in sorted(snap.apps):
-        bridge = snap.abs(f"apps/{name}/namespace.yaml")
-        if snap.exists(bridge):
-            out.append(
-                _find(
-                    "namespace",
-                    f"apps/{name}/namespace.yaml: bridge file — app namespaces are rendered by "
-                    f"the App Registry (clusters/home/app-registry.yaml, 'namespace' step), not "
-                    f"declared in the app build. Delete this file; the registry already applies "
-                    f"the namespace before this app's Kustomization exists",
-                )
-            )
+    # hand-written workaround for the first-deploy race).
+    bridges = [name for name in snap.apps if snap.exists(f"apps/{name}/namespace.yaml")]
+    out.extend(_find("namespace", msg) for msg in namespacesmodel.bridge_problems(bridges))
 
-    declared = declared_namespaces(snap)
-    if "" in declared:
-        for src, _doc in declared[""]:
-            out.append(
-                _find(
-                    "namespace",
-                    f"{src}: Namespace document has no usable metadata.name — cannot tell which "
-                    f"namespace it declares",
-                )
-            )
-
-    # Every OTHER namespace this repo declares must carry the marker too. No
-    # directory mapping exists here, so the finding names the DECLARING FILE.
+    # Every OTHER namespace this repo declares must carry the marker too. No directory
+    # mapping exists here, so the finding names the DECLARING FILE — and a name declared
+    # twice is reported per file. The bridge files above are excused: they already failed
+    # as the duplicate they are, and one file gets one sentence.
     #
     # NOT scoped to a directory: an earlier version skipped anything outside
-    # infrastructure/, which was a fail-open guard — a Namespace declared under
-    # clusters/ (the ResourceSets) would have been silently unchecked, because the
-    # app loop cannot see it either. Verified: dropping an unlabelled Namespace into
-    # clusters/home/ passed green. The only exclusion is a namespace the app loop
-    # already covered, so nothing is missed by construction.
-    # EVERY declared Namespace document, individually. The first version skipped any
-    # name that was also an app, on the assumption that the app loop covered it — but
-    # the app check only read `apps/<name>/namespace.yaml`, so a SECOND declaration
-    # of the same name elsewhere went unchecked (verified: an unlabelled `qui`
-    # Namespace dropped into clusters/ passed green). Every declaring file is now
-    # judged on its own, and a name declared in two places is reported per file.
-    # App namespaces themselves live in the registry's template string (invisible
-    # here — see the registry-structure check above); the app-dir half of this loop
-    # only fires if a bridge file reappears.
-    for ns_name in sorted(n for n in declared if n):
-        for src, doc in declared[ns_name]:
-            if src == f"apps/{ns_name}/namespace.yaml":
-                continue  # already failed above as a bridge file; don't double-report
-            if not has_prune_marker(doc):
-                out.append(
-                    _find(
-                        "namespace",
-                        f"{src}: Namespace {ns_name!r} lacks the {PRUNE_DISABLED_KEY}: "
-                        f"{PRUNE_DISABLED_VALUE} label — this repo declares it, so the pruner "
-                        f"may delete it and cascade. Use a label, not an annotation, so "
-                        f"`kubectl get ns -l {PRUNE_DISABLED_KEY}=disabled` sees it",
-                    )
-                )
+    # infrastructure/, which was a fail-open guard — a Namespace declared under clusters/
+    # (the ResourceSets) would have been silently unchecked, because the app loop cannot
+    # see it either. Verified: dropping an unlabelled Namespace into clusters/home/ passed
+    # green. App namespaces themselves live in the registry's template string (invisible
+    # here — see `registrytemplate`); the app-dir half of this loop only fires when a
+    # bridge file reappears.
+    declared = declared_namespaces(snap)
+    excused = {f"apps/{name}/namespace.yaml" for name in bridges}
+    out.extend(
+        _find("namespace", msg)
+        for msg in namespacesmodel.declared_problems(declared, excused=excused)
+    )
     return out
 
 
@@ -625,7 +466,7 @@ def namespaces(snap: Snapshot) -> list[Finding]:
 # HelmRelease backend service/port derivation live behind `routemodel.diagnose`.
 def routes(snap: Snapshot) -> list[Finding]:
     """Check 12: adapt Snapshot to `routemodel.diagnose`."""
-    route_docs = [(route.rel, route.doc) for route in read_routes(snap)]
+    route_docs = read_routes(snap)
     app_releases = {
         name: [(hr_file.name, snap.first_doc(hr_file)) for hr_file in helmreleases(snap, name)]
         for name in sorted(snap.apps)

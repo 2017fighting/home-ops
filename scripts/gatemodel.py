@@ -503,19 +503,19 @@ def diagnose_gate_policy(
 
 
 def diagnose_retired_route_filters(
-    route_docs: Sequence[tuple[str, object]],
+    route_rules: Sequence[tuple[str, Sequence[tuple[int, Mapping]]]],
 ) -> tuple[str, ...]:
-    """Flag HTTPRoutes still mounting the retired `authelia-forward-auth` filter."""
+    """Flag HTTPRoutes still mounting the retired `authelia-forward-auth` filter.
+
+    The input is each route's `rel` with the rule mappings `routemodel.read` already
+    parsed and indexed (`RouteDoc.rule_mappings`), NOT the raw document (#476): the route
+    document's own shape is check 12's, which is why this walk starts at `filters` and
+    names only what it meets below it.
+    """
     out: list[str] = []
     legacy_filter: set[str] = set()
-    for rel, doc in route_docs:
-        raw_spec = doc.get("spec") if isinstance(doc, Mapping) else None
-        raw_rules = raw_spec.get("rules") if isinstance(raw_spec, Mapping) else None
-        if not isinstance(raw_rules, list):
-            continue  # check 12 (`routes`) owns unreadable route-level `spec` / `rules` shapes
-        for ri, rule in enumerate(raw_rules):
-            if not isinstance(rule, Mapping):
-                continue  # check 12 (`routes`) owns non-mapping rule entries
+    for rel, rules in route_rules:
+        for ri, rule in rules:
             filters = _read_list(
                 out,
                 rel,
@@ -708,7 +708,7 @@ def diagnose(
     gate: hostclass.HostClasses,
     app_names: Iterable[str],
     authelia_configmap_doc: object,
-    route_docs: Sequence[tuple[str, object]],
+    route_rules: Sequence[tuple[str, Sequence[tuple[int, Mapping]]]],
     security_policy_doc: object | None,
     client_traffic_policy_doc: object | None,
     *,
@@ -735,7 +735,7 @@ def diagnose(
     )
     out.extend(
         GateDiagnostic("retired_route_filters", "retired", msg)
-        for msg in diagnose_retired_route_filters(route_docs)
+        for msg in diagnose_retired_route_filters(route_rules)
     )
     out.extend(
         GateDiagnostic("ext_auth_source", "edge", msg)

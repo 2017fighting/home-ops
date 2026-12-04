@@ -54,8 +54,10 @@ def gate_bypass(snap: Snapshot) -> list[Finding]:
 
 def retired_route_filters(snap: Snapshot) -> list[Finding]:
     """A route still mounting `authelia-forward-auth` names a Middleware nobody serves."""
-    route_docs = [(route.rel, route.doc) for route in read_routes(snap)]
-    return [_find("retired", msg) for msg in gatemodel.diagnose_retired_route_filters(route_docs)]
+    # Pre-parsed rules, not the raw documents (#476): `read_routes` already walked each
+    # route once, so this check hands the model the one field it judges from `filters` down.
+    route_rules = [(route.rel, route.rule_mappings) for route in read_routes(snap)]
+    return [_find("retired", msg) for msg in gatemodel.diagnose_retired_route_filters(route_rules)]
 
 
 def gate_policy(snap: Snapshot) -> list[Finding]:

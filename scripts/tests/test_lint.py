@@ -774,6 +774,8 @@ OR_EMPTY_GET = re.compile(r"\bor \{\}\)\.get\(")
 #   * `tfread.py` reads HCL TEXT, where `attrs.ok` is the typed guard and there is no
 #     document to read a shape off (`cfmodel.py` read the same way until ADR-0051 retired
 #     it; the check that replaced it does not parse HCL at all);
+#   * `registrationgraph.py` holds no document: its input is the graph (row names to dep
+#     names) that check 4d has already extracted, so it never reaches `.get` on a shape;
 #   * the cluster-side audits (`ns-audit.py`, `pv-audit.py`, `pvc-audit.py`, `va-audit.py`,
 #     `spegel-verify.py`, `image-audit.py`) read OBJECTS A CLUSTER RETURNED, not committed
 #     documents: their input is runtime state that their own contract suite
@@ -784,8 +786,11 @@ CHECK_MODULES = tuple(
 DOCUMENT_READERS = (
     *CHECK_MODULES,
     "autheliamodel.py",
+    "dbsetsmodel.py",
     "egressmodel.py",
     "gatemodel.py",
+    "namespacesmodel.py",
+    "registrytemplate.py",
     "routemodel.py",
     "rowschemamodel.py",
     "storagemodel.py",
