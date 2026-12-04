@@ -1,0 +1,24 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/persistentvolumeclaim-v1.json
+# The synced tree — `/data1` (~8 GiB today: a games console's ROM/save/overlay set plus a work
+# folder). Whatever the peers hold, this is the copy that is here.
+#
+# snap90d — a sync target is the one place where "it is on another device" is not a backup,
+# because a delete propagates. Ninety days is what makes a propagated delete undoable. (ADR-0055.)
+#
+# Declared here rather than by the HelmRelease's `persistence` block: a claim's storageClassName
+# is immutable, so a tier move is a new claim; and app-template names a PVC it creates after how
+# many it creates — both of this release's chart-created claims convert together in the PR that
+# switches the mounts (docs/storage-snapshots.md).
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: syncthing-folders
+  namespace: syncthing
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 100Gi
+  storageClassName: truenas-nfs-snap90d

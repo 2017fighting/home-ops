@@ -1,0 +1,24 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/persistentvolumeclaim-v1.json
+# The device identity and folder definitions — `/config`: `cert.pem`, `key.pem`, `config.xml`.
+# Losing `key.pem` makes this a new device that every peer has to re-accept.
+#
+# snap30d — irreplaceable and tiny. The key is the identity; a fortnight is the shortest window
+# worth having on an identity, and thirty days is free at 5 Gi. (ADR-0055.)
+#
+# Declared here rather than by the HelmRelease's `persistence` block: a claim's storageClassName
+# is immutable, so a tier move is a new claim; and app-template names a PVC it creates after how
+# many it creates — both of this release's chart-created claims convert together in the PR that
+# switches the mounts (docs/storage-snapshots.md).
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: syncthing-devices
+  namespace: syncthing
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 5Gi
+  storageClassName: truenas-nfs-snap30d
