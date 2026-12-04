@@ -40,7 +40,7 @@ import re
 import subprocess
 from dataclasses import dataclass
 
-import lintrepo
+import reporead
 from audit_common import AuditError, Outcome, _require_yaml, emit, run_cli
 
 PROGRAM = "ntfy-credentials-check"
@@ -196,12 +196,12 @@ def _repo_paths(repo: pathlib.Path) -> tuple[pathlib.Path, pathlib.Path]:
 def access_from_configmap(repo: pathlib.Path = REPO) -> str:
     # NTFY_AUTH_ACCESS lives in the ConfigMap, not the Secret (it is a permission table,
     # not a credential — apps/ntfy/configmap.yaml). Read from HEAD for the same reason
-    # the Secret is (see decrypt()), with GIT_* stripped via lintrepo.git_show.
+    # the Secret is (see decrypt()), with GIT_* stripped via reporead.git_show.
     _, configmap = _repo_paths(repo)
     rel = configmap.relative_to(repo).as_posix()
     try:
-        blob = lintrepo.git_show(repo, f"HEAD:{rel}")
-    except lintrepo.CannotRun:
+        blob = reporead.git_show(repo, f"HEAD:{rel}")
+    except reporead.RepoReadError:
         raise AuditError(f"{rel} is not committed on HEAD") from None
     return read_access_from_yaml(blob.decode("utf-8", "replace"), source=rel)
 
@@ -220,8 +220,8 @@ def decrypt(repo: pathlib.Path = REPO) -> dict[str, str]:
     if not secret.exists():
         raise AuditError(f"{rel} not found")
     try:
-        blob = lintrepo.git_show(repo, f"HEAD:{rel}")
-    except lintrepo.CannotRun:
+        blob = reporead.git_show(repo, f"HEAD:{rel}")
+    except reporead.RepoReadError:
         raise AuditError(f"{rel} is not committed on HEAD (new file? commit it first)") from None
     try:
         proc = subprocess.run(

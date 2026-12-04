@@ -60,10 +60,11 @@ from audit_common import (
     tracked_yaml_docs,
 )
 
-# The lint's reader, imported rather than re-written: ONE `git ls-files` between the two tools
-# is what makes "which files exist" a question they cannot answer differently (#330/#334), so
-# untracked manifests never hide live orphaned PVs.
-import lintrepo
+# The git reader, imported rather than re-written: ONE `git ls-files` between every tool that
+# reads the tree is what makes "which files exist" a question they cannot answer differently
+# (#330/#334), so untracked manifests never hide live orphaned PVs. `scripts/reporead.py`, not the
+# lint's module: this audit is not the lint (2026-12-05).
+import reporead
 
 PROGRAM = "pv-audit"
 REPOSITORY = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -105,13 +106,13 @@ def declared_pv_names(root: str = REPOSITORY) -> set[str]:
     a git checkout.
     """
     names: set[str] = set()
-    for _rel, docs in tracked_yaml_docs(root, lintrepo.MANIFEST_ROOTS, program_hint=PROGRAM):
+    for _rel, docs in tracked_yaml_docs(root, reporead.MANIFEST_ROOTS, program_hint=PROGRAM):
         for doc in docs:
             if not isinstance(doc, dict):
                 continue
             kind = doc.get("kind")
             if kind == "ResourceSet":
-                rows = [r["name"] for r in lintrepo.resourceset_inputs(doc) if r["name"]]
+                rows = [r["name"] for r in reporead.resourceset_inputs(doc) if r["name"]]
                 for res in (doc.get("spec") or {}).get("resources") or []:
                     if not isinstance(res, dict) or res.get("kind") != "PersistentVolume":
                         continue

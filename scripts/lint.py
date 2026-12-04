@@ -8,11 +8,14 @@
 This file is the CLI and nothing else: read the repository into a snapshot, run
 the checks in order, print the report, exit. The two things it used to hold —
 seventeen module-scope loops that each read their own files, and a report block
-at the bottom of a 2 373-line file — are now `scripts/lintrepo.py` (the reader,
-the only module that touches disk or git) and `scripts/checks/` (the
-invariants, each a function of one snapshot). Beside them sits
-`scripts/tfread.py`, the HCL reader the two Terraform-reading checks share: it
-takes text and answers a value or a reason, so no check parses HCL itself.
+at the bottom of a 2 373-line file — are now `scripts/lintrepo.py` (the
+snapshot, the scope and the report contract) over `scripts/reporead.py` (the
+git index itself: `git ls-files`, `git show` and ResourceSet rows, shared with
+the build-root renderer and the audits that read the tree but are not the lint),
+and `scripts/checks/` (the invariants, each a function of one snapshot). Beside
+them sits `scripts/tfread.py`, the HCL reader the two Terraform-reading checks
+share: it takes text and answers a value or a reason, so no check parses HCL
+itself.
 (`scripts/cfmodel.py` sat above it from #404 until ADR-0051: the **Cloudflare
 Model**, which read the `locals.tf` derivation into what each Cloudflare surface
 enforced. The derivation it modelled is one row field now, and the model went with

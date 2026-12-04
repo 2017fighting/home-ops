@@ -13,12 +13,11 @@ node = "26.14.0"       # runtime for npm:oxfmt
 python = "3.15.2"      # scripts/lancache-zones.py (stdlib); lint.py's pyyaml arrives via uv below
 sops = "3.13.3"
 shellcheck = "0.12.0"  # bash linter (lefthook pre-commit)
-ruff = "0.17.6"        # python linter (lefthook pre-commit) — the repo has three
-# python scripts and, until #75, only bash had a lint gate.
-# Pinned because ruff's DEFAULT rule set is version-coupled
-# (0.17.0's default is broader than E4/E7/E9/F and flags
-# pre-existing style in lint.py), so the hook selects its rules
-# explicitly instead of inheriting whatever a bump brings.
+ruff = "0.17.6"        # python linter (lefthook pre-commit + the validate:ruff stage, #477)
+# Pinned because ruff's DEFAULT rule set is version-coupled: 0.17.6's default
+# reports 140 findings on this tree, so `ruff.toml` at the repo root selects
+# E4/E7/E9/F explicitly (the pycodestyle+pyflakes floor) and every caller — the
+# hook, the CI stage, an editor — inherits THAT instead of whatever a bump brings.
 talos = "1.14.5"     # talosctl — one minor ahead of live 1.13.5 during the upgrade window (2026-10-31)
 terraform = "1.17.3"
 uv = "0.13.12"       # runs scripts/lint.py in its PEP 723 ephemeral env (pyyaml declared in-script)
@@ -99,8 +98,11 @@ depends = [
   "validate:test-namespacesmodel",
   "validate:test-dbsetsmodel",
   "validate:test-registrationgraph",
+  "validate:test-reporead",
   "validate:test-lint",
   "validate:lint",
+  "validate:test-embeddedpy",
+  "validate:ruff",
   "validate:shellcheck",
   "validate:test-shim",
   "validate:test-tfgate",
@@ -187,6 +189,16 @@ run = "uv run --quiet --script scripts/tests/test_storagemodel.py"
 description = "Contract tests for the Route model (offline)"
 run = "uv run --quiet --script scripts/tests/test_routemodel.py"
 
+[tasks."validate:test-reporead"]
+# The shared git reader's contract (scripts/reporead.py, #477): the index as a value — an empty
+# index is an answer, a path with a space is one path, a tree that is not a checkout is
+# cannot-run, and `GIT_DIR` inherited from the pre-push hook cannot redirect the read. It sits
+# BEFORE the lint's suite because the lint and the audits both read through this module, so a
+# regression has to fail in the reader rather than in whichever tool noticed it first. The reach
+# is asserted too: no non-lint tool imports `lintrepo` any more.
+description = "Contract tests for the shared git reader (offline)"
+run = "uv run --quiet --script scripts/tests/test_reporead.py"
+
 [tasks."validate:test-registrytemplate"]
 # The App Registry Template's contract (scripts/registrytemplate.py, #476): one read of
 # clusters/home/app-registry.yaml's steps, then the two subjects — the namespace step's
@@ -242,6 +254,41 @@ run = "uv run --quiet --script scripts/tests/test_lint.py"
 description = "The consistency lint, after its own contract suite"
 depends = ["validate:test-lint"]
 run = "uv run --script scripts/lint.py"
+
+[tasks."validate:test-embeddedpy"]
+# The extractor's contract (scripts/embeddedpy.py, #477): which `data:` keys count as a script,
+# what is skipped and why, and that an empty discovery is exit 2 rather than a pass. It runs
+# BEFORE the ruff row for the same reason the lint's suite runs before the lint: an extractor
+# that stopped finding the ConfigMap scripts must read as a broken reader, never as "the
+# embedded python is clean".
+description = "Contract tests for the ConfigMap python extractor (offline)"
+run = "uv run --quiet --script scripts/tests/test_embeddedpy.py"
+
+[tasks."validate:ruff"]
+# The python half of the shellcheck gate (#477), and the answer to a hole this repo had since
+# ruff arrived: the pre-commit hook lints STAGED `*.py` and nothing else, so CI ran no python
+# lint at all, and the ~715 lines of Python that ship INSIDE two ConfigMaps
+# (`apps/qbittorrent-private/configmap.yaml`, `apps/egress-canary/configmap.yaml`) were
+# invisible to every gate — a typo there could only be caught by the cluster. Same reasoning as
+# `validate:shellcheck` below: the same floor over EVERY file, so the gate does not depend on how
+# a file got here or on whether a commit happened to touch one.
+#
+# The rule set is `ruff.toml` at the repo root, stated once for this row, the hook and the
+# editor. It is NOT ruff's default: 0.17.6's default is broader and version-coupled (it reports
+# 140 findings on this tree), so the repo pins E4/E7/E9/F — the pycodestyle+pyflakes floor.
+#
+# The second command is what makes the ConfigMap scripts lintable: `scripts/embeddedpy.py`
+# extracts every `*.py` data key to a scratch tree and runs the same ruff over it. It is a
+# `uv run --script` entry point because it reads YAML, and it refuses to report green on a
+# zero-match discovery — a selector that stopped matching must never look like a pass.
+description = "ruff over every python script, including the ones embedded in ConfigMaps"
+run = '''
+bash -c '
+set -euo pipefail
+ruff check .
+exec uv run --quiet --script scripts/embeddedpy.py --check
+' _ "$@"
+'''
 
 [tasks."validate:shellcheck"]
 # Shell lint over EVERY script in the tree (2026-11-02, #166). lefthook's pre-commit hook

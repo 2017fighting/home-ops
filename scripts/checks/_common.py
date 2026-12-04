@@ -10,7 +10,7 @@ from dataclasses import dataclass
 
 from lintrepo import Finding
 from lintrepo import Snapshot
-from lintrepo import resourceset_inputs
+from reporead import resourceset_inputs
 
 import hostclass
 import namespacesmodel
@@ -247,7 +247,7 @@ def substrate_rows(snap: Snapshot, out: list[Finding]) -> set[str] | None:
     no string `name`, is left OUT rather than crashing the checks around it — with ONE
     difference: this is the one ResourceSet document CHECK 1B DOES NOT COVER. Its `SCHEMAS`
     are the App Registry and the pivot, so nothing else in the gate reads this file's own
-    shape, and `lintrepo.resourceset_inputs` would answer an EMPTY row list for a `spec` it
+    shape, and `reporead.resourceset_inputs` would answer an EMPTY row list for a `spec` it
     cannot read (`rows()` and `pivot_rows()` want exactly that, because 1b names those two).
     Here that empty list is the defect: the app-side rule below reads "this app mounts PVC
     `media` with no substrate row", which is an ABSENCE claim — sayable about a file whose row

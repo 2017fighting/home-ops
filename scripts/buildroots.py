@@ -13,7 +13,7 @@ THE SINGLE AUTHORITY for both questions a Flux build root asks in this repo:
      - Plain roots: app directories (`apps/<name>`) and immediate subdirs of `infrastructure/`
        plus `clusters/home` that hold no `kustomization.yaml` and directly contain YAML files.
        For gated listing/rendering (`--list`, `--render-all`), only tracked directories with at
-       least one tracked `*.yaml` file are renderable, matching what CI sees (`lintrepo`).
+       least one tracked `*.yaml` file are renderable, matching what CI sees (`reporead`).
      - ResourceSets (`--render-all`): tracked immediate `clusters/home/*.yaml` files carrying a
        `ResourceSet` document (`flux-operator build resourceset -f <file>`). Kustomize renders
        only the ResourceSet CR itself, never its `<< ... >>` Go template, so offline rendering
@@ -32,10 +32,16 @@ THE SINGLE AUTHORITY for both questions a Flux build root asks in this repo:
        stderr and exits 1 (omitting partial output files) rather than spilling sidecar files.
 
 GATED VS LOCAL INTERACTION:
-  - `--list` and `--render-all` read git's index via `lintrepo.git_ls_files` so `validate.sh`
+  - `--list` and `--render-all` read git's index via `reporead.git_ls_files` so `validate.sh`
     renders the exact same tracked tree CI validates.
   - Single-directory `<build-root-dir>` (`mise run render <dir>`) reads the directory on disk so a
     contributor can iterate on a new or untracked directory before `git add`.
+
+NOT THE LINT'S (2026-12-05). This module read the index through `scripts/lintrepo.py` until the
+reader moved to `scripts/reporead.py`: the render pass wants "which paths does git track", and
+`lintrepo` answers a second question (the lint's scope) with a second vocabulary
+(`CannotRun`). `classify_snapshot` accepts anything shaped like `SnapshotLike` below, so
+`checks/roots.py` can still hand it the lint's snapshot without this module importing the lint.
 
 Usage:
   scripts/buildroots.py --list [repo-root]
@@ -47,6 +53,7 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Collection
+from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 import os
@@ -54,6 +61,7 @@ import pathlib
 import subprocess
 import sys
 import tempfile
+from typing import Protocol
 from typing import TextIO
 
 import yaml
@@ -62,7 +70,7 @@ SCRIPTS_DIR = pathlib.Path(__file__).resolve().parent
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
-import lintrepo  # noqa: E402
+import reporead  # noqa: E402
 
 
 class BuildRootsError(Exception):
@@ -139,7 +147,7 @@ def classify_roots(
         if rel in rset_set and _is_clusters_home_yaml(rel):
             matched_resourcesets.append(rel)
         parts = pathlib.PurePosixPath(rel).parts
-        if len(parts) < 2 or parts[0] not in lintrepo.MANIFEST_ROOTS:
+        if len(parts) < 2 or parts[0] not in reporead.MANIFEST_ROOTS:
             continue
         parent = "/".join(parts[:-1])
         direct_files.setdefault(parent, set()).add(parts[-1])
@@ -179,8 +187,28 @@ def classify_roots(
     )
 
 
-def classify_snapshot(snap: lintrepo.Snapshot) -> RootInventory:
-    """Classify build roots and ResourceSets from an already-loaded `lintrepo.Snapshot`."""
+class SnapshotLike(Protocol):
+    """What `classify_snapshot` needs: the tracked paths and the parsed documents beside them.
+
+    Three members, because that is the whole of what the classification reads — a file set and
+    two lookups over it. `lintrepo.Snapshot` satisfies it structurally, which is the point: the
+    lint's checks are the caller (`checks/roots.py`), and this module states its need instead of
+    importing the gate that imports it.
+    """
+
+    tracked: frozenset[str]
+    docs: Mapping[pathlib.Path, list]
+
+    def rel(self, path: pathlib.Path) -> str: ...
+
+
+def classify_snapshot(snap: "SnapshotLike") -> RootInventory:
+    """Classify build roots and ResourceSets from an already-loaded repository snapshot.
+
+    `SnapshotLike` is a structural type rather than `lintrepo.Snapshot` on purpose (see this
+    module's header): the lint's checks are the production caller, and importing the lint to
+    annotate a parameter would make the renderer depend on the gate that imports it.
+    """
     component_kustomizations = {
         snap.rel(path)
         for path in snap.docs
@@ -200,11 +228,11 @@ def discover_tracked(repo_root: pathlib.Path) -> RootInventory:
     if not root.is_dir():
         raise BuildRootsError(f"no such directory: {repo_root}", code=2)
     try:
-        tracked = lintrepo.git_ls_files(root)
-    except lintrepo.CannotRun as err:
+        tracked = reporead.git_ls_files(root)
+    except reporead.RepoReadError as err:
         raise BuildRootsError(str(err), code=2) from err
 
-    manifest_prefixes = tuple(f"{r}/" for r in lintrepo.MANIFEST_ROOTS)
+    manifest_prefixes = tuple(f"{r}/" for r in reporead.MANIFEST_ROOTS)
     component_kustomizations: set[str] = set()
     resourcesets: set[str] = set()
     for rel in sorted(tracked):

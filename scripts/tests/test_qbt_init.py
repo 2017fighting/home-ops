@@ -19,23 +19,22 @@ from __future__ import annotations
 import os
 import pathlib
 import shutil
+import sys
 import tempfile
-import types
 import unittest
 
-import yaml
-
 HERE = pathlib.Path(__file__).resolve().parent
-CONFIGMAP = HERE.parent.parent / "apps" / "qbittorrent-private" / "configmap.yaml"
-INIT_CONF_PY = yaml.safe_load(CONFIGMAP.read_text(encoding="utf-8"))["data"]["init_conf.py"]
+sys.path.insert(0, str(HERE.parent))
+import embeddedpy  # noqa: E402
+
+# The location, not the parse: one extraction for the suites and the ruff gate (#477).
+CONFIGMAP = "apps/qbittorrent-private/configmap.yaml"
+INIT_CONF_PY = embeddedpy.source(CONFIGMAP, "init_conf.py")
 
 
 def load_init_module():
-    """Compile and exec the ConfigMap's `init_conf.py` into a fresh module object."""
-    mod = types.ModuleType("init_conf")
-    mod.__file__ = f"{CONFIGMAP}:data.init_conf.py"
-    exec(compile(INIT_CONF_PY, mod.__file__, "exec"), mod.__dict__)
-    return mod
+    """`init_conf.py` as a fresh module object — a new one per case, so no state survives."""
+    return embeddedpy.module("init_conf", CONFIGMAP, "init_conf.py")
 
 
 class QbtInitConfTest(unittest.TestCase):

@@ -1,12 +1,23 @@
 #!/usr/bin/env python3
 """The lint's reader: a repository snapshot, plus the Finding/report contract.
 
-This is the ONE module that touches the environment — the filesystem, `git`, and
-nothing else. Everything a check needs arrives in a `Snapshot`, so a check is a
-pure function of data and never learns where that data came from. The seam exists
-because the alternative (the shape `scripts/lint.py` was in until 2026-11-21) is
-seventeen module-scope loops that each re-derive their own inputs: the only
-interface is then the process, and a single check cannot be exercised alone.
+This is the ONE module that touches the environment ON THE LINT'S BEHALF — the
+filesystem, `git`, and nothing else. Everything a check needs arrives in a
+`Snapshot`, so a check is a pure function of data and never learns where that data
+came from. The seam exists because the alternative (the shape `scripts/lint.py` was
+in until 2026-11-21) is seventeen module-scope loops that each re-derive their own
+inputs: the only interface is then the process, and a single check cannot be
+exercised alone.
+
+THE GIT INDEX ITSELF IS NOT THE LINT'S (`scripts/reporead.py`, 2026-12-05). Four
+tools that are not the lint — the audit family's tracked-YAML walk, the build-root
+renderer, `ns-audit` and `pv-audit` — read the same index, and they used to import
+the reader from HERE: a module whose other half is the lint's scope and error type,
+so `audit_common` had to translate one exception across a boundary that should not
+have existed. The reader (and `MANIFEST_ROOTS`, a repository fact rather than a lint
+one) lives in `reporead`; what is left here is the lint's own half — the scope below, the
+`Snapshot` built on the index, and the `CannotRun` vocabulary, which `git_ls_files` keeps by
+translating at one line.
 
 Imported by `scripts/lint.py` (the CLI) and by `scripts/checks/` (the judgements). Not a script: `uv run --script scripts/lint.py` is the entry point,
 and it puts this directory on `sys.path` the way it already runs every sibling.
@@ -104,7 +115,6 @@ from __future__ import annotations
 import os
 import pathlib
 import re
-import subprocess
 import sys
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -113,11 +123,16 @@ from typing import NamedTuple
 
 import yaml
 
-# Two roots, not one: the manifests the repo ships (what Flux renders) and the
-# few non-manifest paths the checks quote or scan (see EXTRA_GLOBS). Both are
-# matched against the index ONCE, here — check 13 used to re-declare the manifest
-# globs 1 300 lines after the constant that already held them.
-MANIFEST_ROOTS = ("apps", "infrastructure", "clusters")
+from reporead import MANIFEST_ROOTS
+from reporead import RepoReadError
+from reporead import git_ls_files as _git_ls_files
+
+# The scope is TWO tuples, and the split is the point. `MANIFEST_ROOTS` (imported above) is
+# what Flux renders, and it is a repository fact the build-root classifier and `pv-audit` read
+# as well — so it lives with the reader, in `scripts/reporead.py`. Everything below is the
+# lint's alone: the non-manifest paths a check quotes or scans. Both halves are matched
+# against the index ONCE, here — check 13 used to re-declare the manifest globs 1 300 lines
+# after the constant that already held them.
 
 # Paths a check needs that are NOT manifests: check 19 reads the two front-door docs and
 # the task table they advertise (a `mise run` name has to resolve, so the table is an
@@ -505,112 +520,23 @@ def _parse(root: pathlib.Path, path: pathlib.Path) -> list:
     return _loads(path.relative_to(root).as_posix(), _read(root, path))
 
 
-def _clean_git_env() -> dict[str, str]:
-    # HERMETIC BY STRIPPING (`GIT_DIR` et al. dropped from the child env): checks
-    # run under `git push` (lefthook's pre-push calls validate.sh and
-    # ntfy-credentials-check), and git EXPORTS its repo variables to hooks — so
-    # without the strip, `git -C <repo>` under a hook would answer for the
-    # directory the HOOK was invoked from, not the `-C` target.
-    return {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-
-
 def git_ls_files(root: pathlib.Path) -> frozenset[str]:
-    """The git-tracked file set, repo-root-relative.
+    """The git-tracked file set, repo-root-relative, as the lint's cannot-run.
 
-    An empty answer is NOT an error here: `git ls-files` in a tree with nothing
-    staged answers nothing, and the checks decide what that means (check 16 calls
-    a selector matching nothing a finding — "a tombstone that guards nothing
-    asserts nothing"). A git that FAILS, on the other hand, is cannot-run — the
-    reader was not able to look.
+    The READER is `reporead.git_ls_files` — one implementation, because four tools
+    outside the lint read the same index. This is the lint's lens on it: the reader's
+    `RepoReadError` becomes `CannotRun` HERE, at one line, because every check and every
+    message in this gate says cannot-run in the lint's words. A caller that is not the
+    lint imports `reporead` directly and pays no translation.
 
-    `-z`, not plain `ls-files`: this set is now the LINT'S FILE SET (#330), not
-    just check 16's input, so a path that gets mangled is a file no check ever sees
-    — silently, in the direction that reads as a pass. git quotes and escapes any
-    name with a space or a non-ASCII byte in its default output, and splitting that
-    on whitespace invents two paths that do not exist (`apps/x/scratch copy.yaml`
-    became `apps/x/scratch` and `copy.yaml`); `-z` is NUL-terminated and needs no
-    quoting, so it cannot.
-
-    The paths are decoded as UTF-8 with `surrogateescape`, so a byte sequence that
-    is not valid UTF-8 survives the round trip instead of raising mid-read.
+    An empty answer is NOT a failure: a tree with nothing staged answers nothing, and
+    the checks decide what that means (check 16 calls a selector matching nothing a
+    finding — "a tombstone that guards nothing asserts nothing").
     """
-    completed = subprocess.run(
-        ["git", "-C", str(root), "ls-files", "-z"],
-        capture_output=True,
-        check=False,
-        env=_clean_git_env(),
-    )
-    if completed.returncode != 0:
-        detail = completed.stderr.decode("utf-8", "replace").strip()
-        raise CannotRun(str(root), detail or f"git exited {completed.returncode}")
-    return frozenset(
-        rel
-        for rel in completed.stdout.decode("utf-8", "surrogateescape").split("\0")
-        if rel
-    )
-
-
-def git_show(root: pathlib.Path | str, rev_path: str) -> bytes:
-    """Return the raw bytes of ``rev_path`` (e.g. ``HEAD:path``) under ``root``.
-
-    Strips ``GIT_*`` hook overrides via :func:`_clean_git_env` and raises
-    :class:`CannotRun` on non-zero exit.
-    """
-    completed = subprocess.run(
-        ["git", "-C", str(root), "show", rev_path],
-        capture_output=True,
-        check=False,
-        env=_clean_git_env(),
-    )
-    if completed.returncode != 0:
-        detail = completed.stderr.decode("utf-8", "replace").strip()
-        raise CannotRun(str(root), detail or f"git show {rev_path} exited {completed.returncode}")
-    return completed.stdout
-
-
-def tracked_yaml(root: pathlib.Path | str, roots: tuple[str, ...] = ()) -> list[str]:
-    """Sorted tracked ``.yaml``/``.yml`` paths, optionally filtered to ``roots``.
-
-    Backed by :func:`git_ls_files` so every git-index consumer filters YAML paths
-    through the same seam and raises :class:`CannotRun` on non-checkouts.
-    """
-    tracked = git_ls_files(pathlib.Path(root))
-    return [
-        rel
-        for rel in sorted(tracked)
-        if rel.endswith((".yaml", ".yml")) and (not roots or rel.split("/", 1)[0] in roots)
-    ]
-
-
-def resourceset_inputs(doc: object) -> list[dict]:
-    """The named mapping rows from a ResourceSet document's ``spec.inputs``.
-
-    Returns an empty list unless ``doc`` is a mapping with a ``spec.inputs``
-    list; entries without a string ``name`` are omitted so malformed rows never
-    crash callers with a KeyError or TypeError.
-
-    SILENT BY CONTRACT, because both callers' shape finding belongs to another
-    check: a ResourceSet document is check 1b's (its ``SCHEMAS`` are the App
-    Registry and the pivot), and ``checks.rows``/``checks.pivot_rows`` want "no
-    rows" so that 1b is the one sentence about a ``spec`` nobody can read. The
-    one document 1b does NOT cover — ``clusters/home/hardlink-substrate.yaml`` —
-    is read by ``checks.substrate_rows`` instead, which names its own shape
-    (a silent helper there would turn an unreadable row set into "this app has
-    no substrate row"). The ``spec`` level is tested rather than defaulted with
-    ``or {}``, which only falls back on a FALSY value: ``spec: 7`` used to reach
-    ``.get`` on an int and raise out of the gate (#416).
-    """
-    if not isinstance(doc, dict):
-        return []
-    spec = doc.get("spec")
-    raw = spec.get("inputs") if isinstance(spec, dict) else None
-    if not isinstance(raw, list):
-        return []
-    return [
-        row
-        for row in raw
-        if isinstance(row, dict) and isinstance(row.get("name"), str)
-    ]
+    try:
+        return _git_ls_files(root)
+    except RepoReadError as err:
+        raise CannotRun(err.where, err.err) from None
 
 
 def snapshot(root: pathlib.Path | str) -> Snapshot:

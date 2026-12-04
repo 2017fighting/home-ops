@@ -31,25 +31,23 @@ import sys
 import tempfile
 import threading
 import time
-import types
 import unittest
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-import yaml
-
 HERE = pathlib.Path(__file__).resolve().parent
-CONFIGMAP = HERE.parent.parent / "apps" / "egress-canary" / "configmap.yaml"
-CANARY_PY = yaml.safe_load(CONFIGMAP.read_text(encoding="utf-8"))["data"]["canary.py"]
+sys.path.insert(0, str(HERE.parent))
+import embeddedpy  # noqa: E402
+
+# The location, not the parse: one extraction for the suites and the ruff gate (#477).
+CONFIGMAP = "apps/egress-canary/configmap.yaml"
+CANARY_PY = embeddedpy.source(CONFIGMAP, "canary.py")
 
 
 def load_canary_module():
-    """Compile and exec the ConfigMap's `canary.py` into a fresh module object."""
-    mod = types.ModuleType("canary")
-    mod.__file__ = f"{CONFIGMAP}:data.canary.py"
-    exec(compile(CANARY_PY, mod.__file__, "exec"), mod.__dict__)
-    return mod
+    """`canary.py` as a fresh module object — a new one per case, so no state survives."""
+    return embeddedpy.module("canary", CONFIGMAP, "canary.py")
 
 
 class FakeFetcher:
@@ -210,6 +208,22 @@ def _free_port() -> int:
         return int(s.getsockname()[1])
 
 
+def sample(metrics: str, name: str) -> str | None:
+    """The SAMPLE line's value for one metric, or None while the exporter has not emitted it.
+
+    The name is not enough to search for: the exposition writes `# HELP egress_canary_exit_is_direct
+    1 when the exit IP …`, so a bare substring test matches the HELP line on the very first scrape —
+    before any probe cycle has run — and the wait below then exits with `checks_total 0` and no
+    samples at all. That was a real gate flake (1 run in ~4, reproduced on the commit before #477:
+    `'egress_canary_exit_absent 0' not found`). A sample line starts with the name and is followed by
+    its value, which is what this reads.
+    """
+    for line in metrics.splitlines():
+        if line.startswith(f"{name} "):
+            return line.split(None, 1)[1].strip()
+    return None
+
+
 class EgressCanarySubprocessSmokeTest(unittest.TestCase):
     def test_subprocess_serves_healthz_metrics_and_404(self):
         stub = ThreadingHTTPServer(("127.0.0.1", 0), _StubOriginHandler)
@@ -249,12 +263,12 @@ class EgressCanarySubprocessSmokeTest(unittest.TestCase):
                         f"http://127.0.0.1:{metrics_port}/metrics", timeout=0.5
                     ) as resp:
                         metrics_body = resp.read().decode("utf-8")
-                    if "egress_canary_exit_is_direct 1" in metrics_body:
+                    if sample(metrics_body, "egress_canary_exit_is_direct") == "1":
                         break
                 except Exception:
                     time.sleep(0.05)
-            self.assertIn("egress_canary_exit_is_direct 1", metrics_body)
-            self.assertIn("egress_canary_exit_absent 0", metrics_body)
+            self.assertEqual(sample(metrics_body, "egress_canary_exit_is_direct"), "1", metrics_body)
+            self.assertEqual(sample(metrics_body, "egress_canary_exit_absent"), "0", metrics_body)
 
             with urllib.request.urlopen(f"http://127.0.0.1:{metrics_port}/healthz", timeout=1.0) as resp:
                 self.assertEqual(resp.status, 200)

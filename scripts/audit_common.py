@@ -80,7 +80,13 @@ conventions the suite has to police.
 
 Note on dependencies: `pvc-audit`, `va-audit`, `image-audit`, and `spegel-verify` run with an
 empty PEP 723 dependency list (`dependencies = []`), so PyYAML is imported lazily inside the YAML
-helpers (`load_yaml_docs`, `tracked_yaml_docs`) rather than at module import time.
+helpers (`load_yaml_docs`, `tracked_yaml_docs`) rather than at module import time. `reporead` —
+the git reader `tracked_yaml_docs` walks the index with — is stdlib-only, so IT is imported at
+the top: until 2026-12-05 the reader lived in `scripts/lintrepo.py`, whose own `import yaml`
+would have broken those members, which is why this module reached into it from INSIDE a function
+and translated the lint's `CannotRun` into `AuditError` there. The reader now has no yaml to
+leak and `RepoReadError` is nobody's dialect, so the translation below is a sentence rather than
+a workaround.
 """
 
 from __future__ import annotations
@@ -94,6 +100,8 @@ import os
 import subprocess
 import sys
 from typing import Any
+
+import reporead
 
 
 class AuditError(Exception):
@@ -379,15 +387,14 @@ def tracked_yaml_docs(
 ) -> list[tuple[str, list[Any]]]:
     """Read `(repo_rel_path, docs)` for every tracked `*.y*ml` file under `roots`.
 
-    Shares `lintrepo.tracked_yaml` so audits and `scripts/lint.py` agree on what git tracks.
-    Raises `AuditError` if `root` is not a git checkout (or PyYAML is missing); skips individual
-    unparseable manifests because broken YAML is lint's gate failure, not an audit verdict.
+    Walks `reporead.tracked_yaml`, the same git index `scripts/lint.py` reads, so the audits and
+    the lint cannot disagree about which files exist. Raises `AuditError` if `root` is not a git
+    checkout (or PyYAML is missing); skips individual unparseable manifests because broken YAML
+    is the lint's gate failure, not an audit verdict.
     """
-    import lintrepo
-
     try:
-        rels = lintrepo.tracked_yaml(root, tuple(roots))
-    except lintrepo.CannotRun as err:
+        rels = reporead.tracked_yaml(root, tuple(roots))
+    except reporead.RepoReadError as err:
         raise AuditError(f"not a git checkout, or git could not list it: {err.err}") from err
     return [
         (rel, load_yaml_docs(os.path.join(root, rel), skip_unreadable=True, program_hint=program_hint))

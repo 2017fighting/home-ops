@@ -37,18 +37,16 @@ pre-commit:
       glob: ["*.sh"]
       run: shellcheck {staged_files}
 
-    # The python half of the shellcheck gate: a defect floor, not a style mandate.
-    # The rule set is EXPLICIT because ruff's defaults are version-coupled — 0.17.0
-    # ships a broader default than earlier releases and flags pre-existing style in
-    # lint.py and lancache-zones.py (BLE001 broad-except, FURB167 re.S, PLC0206), so
-    # relying on the default would make this gate fail on a version bump for reasons
-    # unrelated to any change. E4/E7/E9/F is the classic pycodestyle+pyflakes base:
-    # undefined names, unused imports, syntax — it passes on all three scripts as they
-    # stand, and adopting the broader rules (and fixing lint.py for them) is its own
-    # change rather than something to smuggle in beside a volume audit.
+    # The python half of the shellcheck gate: a defect floor, not a style mandate. The rule
+    # set is `ruff.toml` at the repo root, NOT ruff's default — 0.17.6's default is broader and
+    # version-coupled (it reports 140 findings on this tree), so the repo selects E4/E7/E9/F
+    # there, once, for this hook, `validate:ruff` and an editor alike. The hook sees only STAGED
+    # `*.py`, which is why `validate:ruff` is the row that runs over the whole tree AND over the
+    # Python embedded in ConfigMaps (#477) — a file edited on GitHub, or a script that is a YAML
+    # `data:` key, never reached a linter here at all.
     ruff:
       glob: ["*.py"]
-      run: ruff check --select E4,E7,E9,F {staged_files}
+      run: ruff check {staged_files}
 
     zizmor:
       glob: ["*.yaml", "*.yml"]

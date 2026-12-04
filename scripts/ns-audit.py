@@ -131,10 +131,12 @@ from audit_common import (
     try_kubectl_json,
 )
 
-# The lint's reader helper (`lintrepo.resourceset_inputs` & `lintrepo.tracked_yaml` via
-# `audit_common.tracked_yaml_docs`): ONE `git ls-files` between lint and audit so untracked files
-# never mask orphaned cluster namespaces (#330).
-import lintrepo
+# The git reader (`reporead.git_ls_files` & `reporead.resourceset_inputs`, via
+# `audit_common.tracked_yaml_docs` for the file walk): ONE `git ls-files` between every tool that
+# reads the tree, so untracked files never mask orphaned cluster namespaces (#330). The reader is
+# `scripts/reporead.py` rather than the lint's module — this audit is not the lint, and until
+# 2026-12-05 it imported `lintrepo` and translated that module's `CannotRun` here.
+import reporead
 
 PROGRAM = "ns-audit"
 REPOSITORY = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -212,8 +214,8 @@ def registry_rows(root: str) -> set[str]:
     namespaces vanish and report as orphans, which is a broken run, not a finding.
     """
     try:
-        tracked = lintrepo.git_ls_files(root)
-    except lintrepo.CannotRun as err:
+        tracked = reporead.git_ls_files(root)
+    except reporead.RepoReadError as err:
         raise AuditError(f"not a git checkout, or git could not list it: {err.err}") from err
     if "clusters/home/app-registry.yaml" not in tracked:
         raise AuditError("clusters/home/app-registry.yaml is not tracked in git's index")
@@ -222,7 +224,7 @@ def registry_rows(root: str) -> set[str]:
     for doc in documents:
         if not isinstance(doc, dict) or doc.get("kind") != "ResourceSet":
             continue
-        for row in lintrepo.resourceset_inputs(doc):
+        for row in reporead.resourceset_inputs(doc):
             if row["name"]:
                 names.add(row["name"])
     return names

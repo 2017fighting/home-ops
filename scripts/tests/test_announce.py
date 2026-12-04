@@ -29,18 +29,21 @@ import sys
 import tempfile
 import threading
 import time
-import types
 import unittest
 import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-import yaml
-
 HERE = pathlib.Path(__file__).resolve().parent
-CONFIGMAP = HERE.parent.parent / "apps" / "qbittorrent-private" / "configmap.yaml"
+sys.path.insert(0, str(HERE.parent))
+import embeddedpy  # noqa: E402
+
 FIRST_PORT, SECOND_PORT = 31001, 31002
-ANNOUNCE_PY = yaml.safe_load(CONFIGMAP.read_text(encoding="utf-8"))["data"]["announce.py"]
+# WHERE the script lives, not how to get it out of the YAML: `scripts/embeddedpy.py` is the one
+# extraction (the same one `validate:ruff` lints through), so this suite cannot drift from the
+# gate over what "the script" is — it was one of three copies of the same four lines (#477).
+CONFIGMAP = "apps/qbittorrent-private/configmap.yaml"
+ANNOUNCE_PY = embeddedpy.source(CONFIGMAP, "announce.py")
 EXPECTED_METRICS = {
     "qbt_punch_file_present",
     "qbt_punch_up",
@@ -51,11 +54,8 @@ EXPECTED_METRICS = {
 
 
 def load_announce_module():
-    """Compile and exec the ConfigMap's `announce.py` into a fresh module object."""
-    mod = types.ModuleType("announce")
-    mod.__file__ = f"{CONFIGMAP}:data.announce.py"
-    exec(compile(ANNOUNCE_PY, mod.__file__, "exec"), mod.__dict__)
-    return mod
+    """`announce.py` as a fresh module object — a new one per case, so no state survives."""
+    return embeddedpy.module("announce", CONFIGMAP, "announce.py")
 
 
 class FakeClock:
