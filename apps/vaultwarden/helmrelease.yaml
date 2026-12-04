@@ -63,10 +63,14 @@ spec:
             port: 80
             protocol: TCP
     persistence:
+      # attachments, icon_cache, rsa_key.* — on a claim declared beside this file
+      # (data-pvc.yaml) rather than created by the chart, because a claim's
+      # storageClassName is immutable and the chart names its claim after the release:
+      # ADR-0055's move onto a snapshot tier was therefore a new claim, not an edit.
+      # The migration is docs/storage-snapshots.md; the class is truenas-nfs-snap30d
+      # (irreplaceable + small — rsa_key.pem is what keeps every session's tokens valid).
       data:
         type: persistentVolumeClaim
-        accessMode: ReadWriteOnce
-        size: 5Gi
-        storageClass: truenas-nfs-retain
+        existingClaim: vaultwarden-data
         globalMounts:
           - path: /data

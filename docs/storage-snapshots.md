@@ -81,13 +81,13 @@ spec:
 EOF
 kubectl -n "$ns" wait --for=condition=Ready pod/pvc-mover --timeout=120s
 kubectl -n "$ns" exec pvc-mover -- sh -c \
-  'apk add --no-cache rsync >/dev/null && rsync -aHAX --numeric-ids /old/ /new/ && du -sh /old /new'
+  'apk add --no-cache rsync >/dev/null && rsync -aHA --numeric-ids /old/ /new/ && du -sb /old /new'
 
 # ---- quiesce, then take the delta. The first pass ran against a live volume, so this is what
 #      makes the copy exact; seconds, because only what changed since that pass moves.
 kubectl -n "$ns" scale deploy/<app> --replicas=0     # or the StatefulSet / HelmRelease's replicas
-kubectl -n "$ns" exec pvc-mover -- rsync -aHAX --numeric-ids /old/ /new/
-kubectl -n "$ns" exec pvc-mover -- du -sh /old /new
+kubectl -n "$ns" exec pvc-mover -- rsync -aHA --numeric-ids /old/ /new/
+kubectl -n "$ns" exec pvc-mover -- du -sb /old /new
 kubectl -n "$ns" delete pod pvc-mover
 
 # ---- PR 2: point the app at the new claim — app-template:
@@ -100,6 +100,13 @@ Budget the copy at the **NFS round trip**, not the pool's write speed — the by
 network twice, so halve the link: ~50–125 MB/s, i.e. seconds for a small volume and 30–70 minutes
 for a 200 GiB one. That is the price of not being root on the appliance, and it is why the large
 volumes migrate in their own window.
+
+**`-aHA`, not `-aHAX`.** The first real migration failed `code 23` on
+`rsync_xal_set("…", "security.selinux"): Not supported` — the source carries a `security.selinux`
+xattr the target export refuses with `ENOTSUP`, so `-X` turns every affected file into an error
+while transferring it correctly anyway (`/data` needed a second pass to stop reporting one).
+Nothing this estate stores depends on extended attributes; ACLs (`-A`) do matter and are supported.
+Verify with `diff -r --brief`, never with rsync's exit code alone.
 
 ```bash
 # ---- after PR 2 is verified live: retire the old claim. ORDER MATTERS — see "Deleting" below.
