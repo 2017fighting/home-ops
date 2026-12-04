@@ -4,7 +4,7 @@
 # kubectl-stub.py carries none.)
 """A `sops` that answers from a value table instead of decrypting anything.
 
-The seam `scripts/tests/test_shim.py` and `scripts/tests/test_audits.py` sit on, in the two
+The seam `scripts/tests/test_shim.py` and `scripts/tests/test_ntfy_credentials.py` sit on, in the two
 shapes those suites actually reach:
 
   1. `sops -d --output-type json <file>` — single-pass JSON decryption, used by

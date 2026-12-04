@@ -1,0 +1,105 @@
+#!/usr/bin/env python3
+"""The cross-suite test harness: a hermetic git environment, a PATH built from named tools.
+
+WHY THIS MODULE EXISTS (#477). `test_audits.py` held 2 909 lines, and three of its helpers were the
+SAME helper as in other suites — copied, with the reasoning restated each time:
+
+  1. `HERMETIC_GIT_ENV`. The pre-push hook runs `scripts/validate.sh`, and git EXPORTS its repo
+     variables (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`) to hooks — so inside the hook, `git -C
+     <fixture>` honours the inherited `GIT_DIR` over its own `-C`. That is not hypothetical: it
+     staged fixture files into the REAL index (hundreds of stray entries, `apps/broken/namespace.yaml`
+     among them) and reddened the suite from inside the pre-push hook, the developer's checkout
+     corrupted by running the tests. Every child git call in this directory drops those variables, and
+     one link in the chain forgetting to is enough to lose the property — so it is stated here once,
+     with `hermetic_git_env()`, instead of in three suites' headers.
+  2. `SYSTEM_TOOLS` + the PATH that holds exactly them. A test that asserts "this program is not on
+     PATH" is a claim about the HOST unless the PATH is built: it used to be the literal string
+     `/usr/bin:/bin` with a comment asserting no terraform lived there — false on any machine with a
+     distro terraform, and the case then failed with "expected refusal, got 0", a red gate that said
+     nothing about the code under test (#406). Naming the tools makes the claim true by construction,
+     on a laptop and in CI alike.
+  3. the ConfigMap python loaders — those went to `scripts/embeddedpy.py` instead of here, because
+     the ruff gate needed the same extraction (`validate:ruff` lints what these suites exercise).
+
+WHY A FAILURE AND NOT A SKIP when a system tool is missing: a machine without `bash`, `dirname` or a
+python cannot run the thing under test at all, so there is nothing to skip TO — the suite says which
+tool is absent and goes red, rather than reporting a green run that proved nothing.
+
+NOT HERE: the audit family's contract and fixtures (`auditharness.py` — the member suites' shared
+half). This module knows nothing about any particular program.
+
+Usage: imported by the suites; not a script, and its name carries no `test_` prefix so neither
+`validate:checks` nor `test_stage_list.py` treats it as a suite.
+"""
+
+from __future__ import annotations
+
+import os
+import pathlib
+import shutil
+import subprocess
+import sys
+
+# The programs a shell-based suite reaches through PATH, and nothing else: the shell that runs the
+# subject, `dirname` (the one shell-out in the shim and in query.sh), and an interpreter.
+SYSTEM_TOOLS = ("bash", "dirname", "python3")
+
+
+def hermetic_git_env() -> dict[str, str]:
+    """This process's environment minus git's repo-override variables.
+
+    `PATH` and friends must survive (git resolves through them); only the variables that make `-C`
+    a lie are dropped. `GIT_DIR` is the one that bites, and `GIT_WORK_TREE`/`GIT_INDEX_FILE` ride
+    along with it whenever git exports the set to a hook. See this module's header for the incident.
+    """
+    return {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+
+
+def git(root: pathlib.Path | str, *args: str) -> str:
+    """Run one git command in `root` — hermetic by stripping — and return its stdout."""
+    return subprocess.run(
+        ["git", "-C", str(root), *args],
+        capture_output=True,
+        text=True,
+        check=True,
+        env=hermetic_git_env(),
+    ).stdout
+
+
+def system_path(directory: pathlib.Path | str, tools: tuple[str, ...] = SYSTEM_TOOLS) -> pathlib.Path:
+    """A directory holding EXACTLY `tools`, each symlinked from the ambient PATH.
+
+    `python3` is this process's own interpreter rather than a PATH lookup: the stubs and subjects
+    these suites run must be interpreted by the python running the suite, or the "it works here"
+    claim is about a different interpreter. Symlinks rather than copies, because a copy drifts while
+    a link cannot — and a case asserts the directory holds nothing else, which is what makes
+    "`kubectl` is not on PATH" true rather than assumed.
+    """
+    out = pathlib.Path(directory)
+    out.mkdir(parents=True, exist_ok=True)
+    for tool in tools:
+        source = sys.executable if tool == "python3" else shutil.which(tool)
+        if source is None:
+            raise RuntimeError(
+                f"this machine's PATH has no {tool}: the suite runs its subject through "
+                f"{', '.join(tools)}, so it cannot be tested here"
+            )
+        (out / tool).symlink_to(source)
+    return out
+
+
+def install_stub(source: pathlib.Path | str, dest: pathlib.Path) -> pathlib.Path:
+    """Copy a stub onto a directory that will be a PATH entry, and return the copy.
+
+    Copied rather than symlinked because the stub is executed by NAME from PATH and its own file
+    mode is what makes it executable; `dest` may carry a different name than the source.
+    """
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(source, dest)
+    dest.chmod(dest.stat().st_mode | 0o111)
+    return dest
+
+
+if __name__ == "__main__":  # pragma: no cover - a harness, not a suite
+    print("scripts/tests/harness.py is imported by the suites, not run", file=sys.stderr)
+    raise SystemExit(2)

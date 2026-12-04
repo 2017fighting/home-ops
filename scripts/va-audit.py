@@ -54,7 +54,7 @@ Streams: `emit` splits them (scripts/audit_common.py): everything diagnostic on 
         single OK line, which is the only thing on stdout — so `mise run va-audit > /dev/null`
         still shows the report.
 
-Tests: scripts/tests/test_audits.py holds the CLI contract (exit codes, the OK line,
+Tests: scripts/tests/test_va_audit.py holds the CLI contract (exit codes, the OK line,
 what a finding says) against a stubbed kubectl, so those hold offline in validate.sh.
 """
 

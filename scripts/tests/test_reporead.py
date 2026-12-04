@@ -32,7 +32,7 @@ THE REACH IS ASSERTED, not assumed. `TheSplit` reads the AST of every tool that 
 fails if one of them imports `lintrepo` again — a re-import would pass every case above while
 putting the two questions back in one module.
 
-pyyaml is declared above for the same reason `test_audits.py` declares it: one case reaches
+pyyaml is declared above for the same reason the audit suites declare it: one case reaches
 `lintrepo` to assert the lint's side of the translation, and `lintrepo` imports yaml at module
 load. The READER does not — `test_the_reader_imports_no_repository_module` is what holds that,
 and it is the property the zero-dependency audits depend on.

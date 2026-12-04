@@ -9,12 +9,12 @@
 # ResourceSet templates (clusters/home/*.yaml) are rendered too — see the
 # "ResourceSet render" section below for why kustomize cannot cover them.
 #
-# The contract suites — the cluster-side audits' CLI contracts, the PVE watchdog's, the
-# namespace guardrail's, the lint's, the renderer's and the stage list's own — run here too,
-# and belong in this offline pass *because* their dependencies are stubbed: a family's exit
-# codes, its single OK line on stdout and what a finding says are all observable without a
-# cluster or a hypervisor, and every regression these families have had was in exactly that
-# surface (see each suite's header). What they cannot check is the live cluster — that is what
+# The contract suites — the cluster-side audits' CLI contracts, the lint's, the renderer's (which
+# now carries the namespace guardrail's, #477) and the stage list's own — run here too, and belong
+# in this offline pass *because* their dependencies are stubbed: a family's exit codes, its single
+# OK line on stdout and what a finding says are all observable without a cluster or a hypervisor,
+# and every regression these families have had was in exactly that surface (see each suite's
+# header). What they cannot check is the live cluster — that is what
 # `mise run ns-audit|pv-audit|va-audit|pvc-audit|spegel-verify` are for.
 #
 # All of those are STAGES: named once in .mise/config.toml under `validate:checks`
@@ -133,9 +133,13 @@ mkdir -p "$RDIR"
 fails=0
 
 # Build-root discovery, plain-root synthesis, parallel kustomize rendering, ResourceSet template
-# rendering, and per-root failure attribution all live in scripts/buildroots.py behind this CLI
-# adapter (#335): one git-index authority shared with scripts/checks/roots.py, and one uv
-# invocation instead of per-root workers or sidecar failure files.
+# rendering, per-root failure attribution, AND the namespace guardrail all live in
+# scripts/buildroots.py behind this CLI adapter (#335, #477): one git-index authority shared with
+# scripts/checks/roots.py, one uv invocation instead of per-root workers or sidecar failure
+# files, and one parse per render — the guardrail ("every namespaced object names its namespace",
+# sorting.instructions.md) reads the bytes the renderer just produced rather than re-reading the
+# scratch directory from a second process. Its findings fail this block too, because a render
+# Flux's apply would reject is not a pass.
 if ! bash scripts/render-root.sh --render-all "$RDIR" --jobs "$JOBS" --require-resourcesets --flux-operator "$FLUX_OPERATOR"; then
     fails=$((fails + 1))
 fi
@@ -156,16 +160,6 @@ if [ "${#renders[@]}" -gt 0 ]; then
     fi
 fi
 
-# Every rendered object that lives in a namespace must name one (sorting.instructions.md).
-# kustomize renders without it and kubeconform accepts it (namespace is optional in every
-# schema), so the first object to notice used to be Flux's server-side apply — 2026-11-17,
-# a configMapGenerator without `namespace:`. Reads these renders rather than the sources
-# because a plain app directory is a Flux-synthesised root whose render is the only place
-# the field's presence is visible.
-if ! uv run --quiet --script scripts/render-namespace-check.py "$RDIR"; then
-    fails=$((fails + 1))
-fi
-
 # ---------------------------------------------------------------------------
 # The contract suites, the lint and the shell lint — from ONE stage list
 # ---------------------------------------------------------------------------
@@ -178,7 +172,7 @@ fi
 # `--jobs 1` because this is roughly a minute of CPU-bound tests and linting over the
 # same tree: running them concurrently buys noise (interleaved reports, cache contention in
 # uv) and no wall clock worth having. `--continue-on-error` because one failing suite must
-# not hide the verdict of the other eight — before this, the shell-lint block sat BELOW the
+# not hide the verdict of the rest — before this, the shell-lint block sat BELOW the
 # lint, so a lint failure (bare under `set -e`) took the shellcheck pass and every contract
 # suite with it, unreported.
 #

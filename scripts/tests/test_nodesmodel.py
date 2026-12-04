@@ -30,7 +30,7 @@ THE FOUR THINGS PINNED HERE, each because a caller's next line depends on it:
 
 WHAT IS DELIBERATELY NOT HERE: what an EMPTY read means. The two members disagree on
 purpose — `refuse_empty("nodes")` in the audit, `AuditError("no nodes found — pass --nodes")`
-in the upgrade check — so each is asserted in its own suite (`test_audits.py`,
+in the upgrade check — so each is asserted in its own suite (`test_spegel_verify.py`,
 `test_verify_images.py`) and neither is asserted here.
 
 Usage: uv run --script scripts/tests/test_nodesmodel.py   (a stage of validate:checks)

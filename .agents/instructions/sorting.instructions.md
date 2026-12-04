@@ -3,7 +3,7 @@
 Field order for every YAML manifest in the repo — and most of it now lives where it is **enforced**, not here:
 
 - **Structural order** — top level (`apiVersion` → `kind` → `metadata` → `spec` → `status`) and the order inside `metadata` — is `scripts/lint.py` **check 20**. The two sequences are `TOP_LEVEL_ORDER` and `METADATA_ORDER` in `scripts/checks/docs_order.py`; read them there, and read the check's `VENDORED` table before reordering an upstream copy.
-- **Namespace presence** — every namespaced object names its namespace — is `scripts/render-namespace-check.py`, judged on the render, where the schemas know which kinds are namespaced.
+- **Namespace presence** — every namespaced object names its namespace — is `scripts/buildroots.py`'s namespace guardrail (the `validate:checks` pass renders and judges in one process), judged on the render, where the schemas know which kinds are namespaced.
 - **Per-kind field order** (an app-template HelmRelease's value tree, an HTTPRoute, a PVC, …) **no check models.** Mirror a recent real file in the same directory rather than inventing an order: `oxfmt` does not sort keys, and a diff that reorders one is noise somebody will ask about.
 
 ## File header comment

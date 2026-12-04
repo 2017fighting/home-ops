@@ -55,9 +55,10 @@ design notes had anticipated and failed to prevent: it kept surfacing in the fir
 the alertmanager route that silenced it, the `validate:test-watchdog` stage, the `watchdog-test`
 alias and the local `mise run pve-freeze-watchdog` task all go in one change; a half-removal
 would leave either an orphan rule evaluating a series nobody pushes or an orphan CronJob with
-nothing reading it. `scripts/render-namespace-check.py` and its test keep the
-`pve-freeze-watchdog-622g6c624d` name as their example: that ConfigMap *was* the 2026-11-17
-incident that motivated the guardrail, and the example is history, not a reference.
+nothing reading it. The namespace guardrail's cases keep the `pve-freeze-watchdog-622g6c624d`
+name as their example (in `scripts/tests/test_render_root.py` since #477, when the guardrail
+moved into the build-root renderer): that ConfigMap *was* the 2026-11-17 incident that motivated
+the guardrail, and the example is history, not a reference.
 
 **D2 — A Guest Freeze is noticed by its symptoms.** A Node goes `NotReady` with its pods
 `Terminating`/`Unknown` and nothing in the cluster explains why; the confirming signals

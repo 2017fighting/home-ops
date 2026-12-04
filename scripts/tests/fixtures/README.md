@@ -2,8 +2,9 @@
 
 Captured from the **live** cluster, not invented — the audits' logic is a judgement about
 real object shapes, and a hand-written fixture would test the author's model of the API
-instead of the API. `scripts/tests/test_audits.py` reads these through a stubbed `kubectl`
-(`scripts/tests/kubectl-stub.py`) so the tests stay offline and can ride `validate.sh`.
+instead of the API. The audit member suites (`scripts/tests/test_<member>.py`, sharing
+`auditharness.py`) read these through a stubbed `kubectl` (`scripts/tests/kubectl-stub.py`) so the
+tests stay offline and can ride `validate.sh`.
 
 ## What the stub serves, and what it refuses
 
@@ -149,8 +150,8 @@ not as an error.
 
 ## Refreshing
 
-Re-run the commands above and re-apply the selection (the object names are listed in
-`scripts/tests/test_audits.py` and in the bullets here). Check the consistency property
+Re-run the commands above and re-apply the selection (the object names are listed in the member
+suite that uses each fixture, and in the bullets here). Check the consistency property
 above before committing: a fixture where a claim's volume is missing from `pv.json` turns
 the "clean" case into a finding and the test failure will look like a real bug.
 
@@ -160,9 +161,9 @@ the "clean" case into a finding and the test failure will look like a real bug.
 `stderr` — for the two cases the shared contract runs. They were captured from the CLIs as they
 stood BEFORE #450 (the refactor that moved the report into `audit_common`), so the family's
 `test_the_recorded_clean_and_finding_output_is_unchanged` is a real before/after: same verdicts,
-same bytes, one protocol instead of seven. All seven programmes are recorded, including
-`render-namespace-check`, whose cases are writes into a scratch renders directory rather than
-captured cluster objects.
+same bytes, one protocol instead of seven. Seven programmes are recorded, one directory each;
+`render-namespace-check`'s went with the member in #477 — its subject was a directory of renders,
+which the build-root renderer now judges as it produces them.
 
 The **empty-read** case is deliberately not recorded. #450 unified its six phrasings to the two
 family templates in `audit_common` (`refuse_empty`, `refuse_blank_derivation`), so those lines
@@ -172,8 +173,9 @@ and the member-specific subject there.
 Re-record with:
 
 ```bash
-UPDATE_GOLDEN=1 uv run --script scripts/tests/test_audits.py
+# one member, one directory: which golden moves is what the run says
+UPDATE_GOLDEN=1 uv run --script scripts/tests/test_pv_audit.py
 ```
 
-That rewrites every golden from the current binaries — which is why it belongs to a change that
-says why the output moved, and never to a change that just needed the suite green.
+That rewrites that member's goldens from the current binary — which is why it belongs to a change
+that says why the output moved, and never to a change that just needed the suite green.

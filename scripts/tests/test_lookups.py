@@ -50,7 +50,6 @@ import json
 import os
 import pathlib
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -69,6 +68,7 @@ if str(SCRIPTS) not in sys.path:
 
 import audit_common  # noqa: E402
 import lookups  # noqa: E402
+from harness import SYSTEM_TOOLS, install_stub, system_path  # noqa: E402
 
 MONITORING_NS = "monitoring"
 METRICS_PREFIX = (
@@ -93,11 +93,9 @@ STUBS = {
     "jq": HERE / "jq-stub.py",
 }
 
-# The programs `scripts/query.sh` reaches through PATH, and nothing else: the shell that runs it,
-# `dirname` (the adapter's one shell-out) and the interpreter that runs the module. `python3` is
-# this process's own interpreter, symlinked rather than named — the same argument SYSTEM_TOOLS
-# makes in test_shim.py.
-SYSTEM_TOOLS = ("bash", "dirname", "python3")
+# The programs `scripts/query.sh` reaches through PATH — `SYSTEM_TOOLS`, shared with test_shim.py
+# through `scripts/tests/harness.py` (#477), which is where the argument for naming them (a PATH
+# asserted rather than assumed, #406) and for symlinking python3 to THIS interpreter lives.
 
 
 # ---------------------------------------------------------------- recording ports
@@ -275,13 +273,6 @@ class SurfacePortsTest(unittest.TestCase):
 
 
 # ---------------------------------------------------------------- the entry point's answers
-def install_stub(source: pathlib.Path, destination: pathlib.Path) -> pathlib.Path:
-    """Copy a stub where a PATH entry will find it, executable."""
-    shutil.copyfile(source, destination)
-    destination.chmod(0o755)
-    return destination
-
-
 class ExitContractTest(unittest.TestCase):
     """`bash scripts/query.sh …` over a PATH this suite builds: the contract a caller scripts on."""
 
@@ -295,19 +286,8 @@ class ExitContractTest(unittest.TestCase):
         self.stubs.mkdir()
         for name, source in STUBS.items():
             install_stub(source, self.stubs / name)
-        self.system = self.system_path(*SYSTEM_TOOLS)
+        self.system = system_path(self.root / "system-bin")
         self.logs = {name: self.root / f"{name}.log" for name in STUBS}
-
-    def system_path(self, *tools: str) -> pathlib.Path:
-        """A directory holding EXACTLY `tools`, symlinked — never a directory the host owns."""
-        directory = self.root / "-".join(tools)
-        directory.mkdir()
-        for tool in tools:
-            source = sys.executable if tool == "python3" else shutil.which(tool)
-            if source is None:
-                self.fail(f"this machine's PATH has no {tool}, so query.sh cannot be run at all")
-            (directory / tool).symlink_to(source)
-        return directory
 
     def run_query(self, *args: str, path: str | None = None, env: dict[str, str] | None = None):
         """Run the adapter with a controlled PATH; every stub logs into this case's own file."""
@@ -383,7 +363,7 @@ class ExitContractTest(unittest.TestCase):
 
     def test_a_missing_python3_is_exit_2(self):
         """The interpreter is a tool like kubectl: its absence is "could not look", not a 127."""
-        bash_only = self.system_path("bash")
+        bash_only = system_path(self.root / "bash-only", ("bash",))
         result = self.run_query("prom", "up", path=f"{bash_only}:{self.stubs}")
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertIn("python3 not found in PATH", result.stderr)

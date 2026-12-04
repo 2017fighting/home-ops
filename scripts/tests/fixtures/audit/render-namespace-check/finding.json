@@ -1,5 +1,0 @@
-{
-  "exit": 1,
-  "stderr": "render-namespace-check: 001__apps__whoami.yaml: ConfigMap/whoami has no metadata.namespace\nrender-namespace-check: 1 object(s) live in a namespace but do not name one; kustomize and kubeconform both accept this and Flux's apply is where it breaks\n",
-  "stdout": ""
-}

@@ -31,9 +31,19 @@ THE SINGLE AUTHORITY for both questions a Flux build root asks in this repo:
      - `--render-all` attributes every failed kustomize/plain root and ResourceSet directly on
        stderr and exits 1 (omitting partial output files) rather than spilling sidecar files.
 
+  3. AND IS WHAT IT RENDERED DEPLOYABLE AT ALL? Every namespaced object must name its namespace
+     (`sorting.instructions.md`). See NAMESPACE GUARDRAIL below: `kustomize build` renders happily
+     without one and kubeconform cannot complain — `metadata.namespace` is optional in every
+     schema — so until 2026-12-05 the first object to notice was Flux's server-side apply, in the
+     cluster, at deploy time. It reads the RENDERS, not the sources: a plain app directory is a
+     Flux-synthesised root with no kustomization to inspect, and the field's presence in the render
+     is the exact thing Flux will send.
+
 GATED VS LOCAL INTERACTION:
   - `--list` and `--render-all` read git's index via `reporead.git_ls_files` so `validate.sh`
-    renders the exact same tracked tree CI validates.
+    renders the exact same tracked tree CI validates — and since #477 that includes each plain
+    root's FILE list, which used to be a disk listing: a stray untracked manifest beside an app
+    is not what Flux applies, so it is neither rendered nor judged by the pass.
   - Single-directory `<build-root-dir>` (`mise run render <dir>`) reads the directory on disk so a
     contributor can iterate on a new or untracked directory before `git add`.
 
@@ -56,8 +66,10 @@ from collections.abc import Collection
 from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 import os
 import pathlib
+import re
 import subprocess
 import sys
 import tempfile
@@ -89,6 +101,11 @@ class RootInventory:
     plain_roots: tuple[tuple[str, bool], ...]
     renderable_plain_roots: tuple[str, ...]
     resourcesets: tuple[str, ...] = ()
+    # One plain root's direct TRACKED `*.yaml` file names. `--render-all` synthesizes from this
+    # rather than from a directory listing, so the root list and each root's FILE list come from
+    # the same index: a stray untracked manifest beside an app is neither rendered nor judged,
+    # which is the promise this module's header makes and, until 2026-12-05, did not keep.
+    plain_files: Mapping[str, tuple[str, ...]] = dataclass_field(default_factory=dict)
 
     @property
     def renderable_roots(self) -> tuple[str, ...]:
@@ -184,6 +201,7 @@ def classify_roots(
         plain_roots=tuple(plain_entries),
         renderable_plain_roots=renderable_plain,
         resourcesets=tuple(matched_resourcesets),
+        plain_files={rel_dir: tuple(sorted(names)) for rel_dir, names in direct_yaml_files.items()},
     )
 
 
@@ -273,8 +291,18 @@ def _run_renderer(cmd: list[str], *, missing_msg: str) -> tuple[int, str, str]:
     return proc.returncode, proc.stdout, proc.stderr
 
 
-def render_dir(directory: pathlib.Path | str) -> tuple[int, str, str]:
-    """Render one kustomization root or plain root, returning `(returncode, stdout, stderr)`."""
+def render_dir(
+    directory: pathlib.Path | str,
+    *,
+    plain_files: Collection[pathlib.Path] | None = None,
+) -> tuple[int, str, str]:
+    """Render one kustomization root or plain root, returning `(returncode, stdout, stderr)`.
+
+    `plain_files` is the file list for a PLAIN root, and it is what separates the two callers: the
+    gated pass hands in the tracked `*.yaml` files it discovered (`--render-all`), while the
+    single-directory mode leaves it `None` and the disk is listed, so a contributor can iterate on
+    a directory before `git add`. A kustomization root ignores it — there the kustomization decides.
+    """
     raw = str(directory)
     path = pathlib.Path(raw)
     if not path.is_dir():
@@ -287,8 +315,10 @@ def render_dir(directory: pathlib.Path | str) -> tuple[int, str, str]:
         )
 
     abs_dir = path.resolve()
-    files = sorted(
-        entry for entry in abs_dir.iterdir() if entry.is_file() and entry.suffix == ".yaml"
+    files = (
+        sorted(plain_files)
+        if plain_files is not None
+        else sorted(entry for entry in abs_dir.iterdir() if entry.is_file() and entry.suffix == ".yaml")
     )
     if not files:
         label = raw.rstrip("/") or "/"
@@ -322,6 +352,167 @@ def render_resourceset(
     )
 
 
+# ---------------------------------------------------------------------------
+# NAMESPACE GUARDRAIL
+# ---------------------------------------------------------------------------
+# It lives in the render pass because that is where the evidence is (#477). It used to be its own
+# audit-family member (`scripts/render-namespace-check.py`, stage-separate, reading the scratch
+# directory this pass had just written): two `uv` processes and a second parse of every rendered
+# YAML file to answer a question the renderer could answer as it rendered. The judgement is
+# unchanged — same table, same sentences, same "a kind nobody listed is a finding" posture — and
+# so is the incident behind it: `configMapGenerator` without a `namespace:` key, 2026-11-17,
+# "ConfigMap/pve-freeze-watchdog-622g6c624d namespace not specified: the server could not find the
+# requested resource", with every offline check in the repo green.
+#
+# Kinds that are cluster-scoped and therefore legitimately carry no namespace. Grouped by why they
+# are here, so the next addition has an obvious shelf to sit on. Anything absent from this set is
+# REQUIRED to set metadata.namespace, and the failure mode of that rule is the safe one: a kind
+# missing from the table fails the pass, and the fix is to add it — with the argument that it is
+# cluster-scoped — in review.
+CLUSTER_SCOPED = {
+    # core / rbac / admission
+    "Namespace",
+    "Node",
+    "PersistentVolume",
+    "ComponentStatus",
+    "CustomResourceDefinition",
+    "APIService",
+    "PriorityClass",
+    "RuntimeClass",
+    "StorageClass",
+    "VolumeAttachment",
+    "CSIDriver",
+    "CSINode",
+    "ClusterRole",
+    "ClusterRoleBinding",
+    "ValidatingWebhookConfiguration",
+    "MutatingWebhookConfiguration",
+    "ValidatingAdmissionPolicy",
+    "ValidatingAdmissionPolicyBinding",
+    "IngressClass",
+    "FlowSchema",
+    "PriorityLevelConfiguration",
+    "TokenReview",
+    "SelfSubjectAccessReview",
+    "SelfSubjectRulesReview",
+    "SubjectAccessReview",
+    # snapshot.storage
+    "VolumeSnapshotClass",
+    "VolumeSnapshotContent",
+    # gateway API
+    "GatewayClass",
+    # Cilium
+    "CiliumClusterwideNetworkPolicy",
+    "CiliumEgressGatewayPolicy",
+    "CiliumLoadBalancerIPPool",
+    "CiliumL2AnnouncementPolicy",
+    "CiliumBGPClusterConfig",
+    "CiliumBGPAdvertisement",
+    "CiliumBGPPeerConfig",
+    "CiliumNode",
+    "CiliumEndpointSlice",
+    "CiliumIdentity",
+    "CiliumCIDRGroup",
+    # cert-manager / external-secrets / sops
+    "ClusterIssuer",
+    "ClusterExternalSecret",
+    "ClusterSecretStore",
+    "ClusterPushSecret",
+    # Flux operator
+    "ResourceSetInputProvider",
+    # Kyverno (retired, but a leftover manifest should still be checked, not crash)
+    "ClusterPolicy",
+    "ClusterCleanupPolicy",
+}
+
+# A List wrapping other objects (kustomize does not emit these, but a hand-written one would
+# otherwise pass as "a resource with no namespace" and mask its items).
+LIST_KINDS = {"List", "SecretList", "ConfigMapList"}
+
+# kustomize's generated-name suffix (`-622g6c624d`). Only used to sharpen the message.
+GENERATED_NAME = re.compile(r"-[a-z0-9]{9,10}$")
+
+
+@dataclass(frozen=True)
+class Namespaces:
+    """What the guardrail found in one render: the objects it read, and the ones missing a field.
+
+    `warnings` and `findings` are already `"<render file>: "`-prefixed lines, because the render
+    file is not derivable from the object and it is the only thing that leads a reader back to the
+    source. A warning is also a finding (an object with no `kind` cannot be classified at all).
+    """
+
+    checked: int
+    warnings: tuple[str, ...] = ()
+    findings: tuple[str, ...] = ()
+
+
+def namespaceless(doc: dict, render: str) -> list[str]:
+    """The finding lines for one object that lives in a namespace but does not name it."""
+    kind = doc.get("kind", "<no kind>")
+    if kind in CLUSTER_SCOPED:
+        return []
+    meta = doc.get("metadata") or {}
+    if not isinstance(meta, dict):
+        meta = {}
+    name = meta.get("name", "<no name>")
+    if meta.get("namespace"):
+        return []
+    # kustomize appends a 9-10 char hash to generated names (`pve-freeze-watchdog-622g6c624d`),
+    # which is the one hint a reader needs: the field had to come from the generator entry.
+    hint = ""
+    if GENERATED_NAME.search(str(name)):
+        hint = " (generated name — look for a configMapGenerator/secretGenerator without `namespace:`)"
+    return [f"{render}: {kind}/{name} has no metadata.namespace{hint}"]
+
+
+def check_namespaces(text: str, render: str) -> Namespaces:
+    """Judge one render's text. A render nobody can parse is the RENDER's failure, not a verdict.
+
+    Called on the renderer's own stdout rather than on the file it was written to: the bytes are
+    the same, and this way a broken render is attributed to the root that produced it instead of
+    to whatever read the directory later.
+    """
+    try:
+        docs = [doc for doc in yaml.safe_load_all(text) if doc is not None]
+    except yaml.YAMLError as err:
+        raise BuildRootsError(f"cannot read/parse {render}: {err}", code=1) from err
+    checked = 0
+    warnings: list[str] = []
+    findings: list[str] = []
+    for doc in docs:
+        if not isinstance(doc, dict):
+            continue
+        kind = doc.get("kind")
+        if kind in LIST_KINDS:
+            for item in doc.get("items") or []:
+                checked += 1
+                if isinstance(item, dict):
+                    findings += namespaceless(item, render)
+            continue
+        if not kind:
+            warnings.append(f"{render}: object with no kind — cannot classify it")
+            findings.append(f"{render}: object with no kind")
+            continue
+        checked += 1
+        findings += namespaceless(doc, render)
+    return Namespaces(checked=checked, warnings=tuple(warnings), findings=tuple(findings))
+
+
+@dataclass(frozen=True)
+class Rendered:
+    """One root's render: the file it landed in, and what the pass learned from it.
+
+    `failure` and `namespaces` are mutually exclusive by construction — a root that failed never
+    reached the guardrail — which is why the failure carries the header its block is printed under.
+    """
+
+    name: str
+    failure: str | None = None
+    header: str = ""
+    namespaces: Namespaces = Namespaces(0)
+
+
 def _write_failure(err: TextIO, header: str, stderr: str) -> None:
     print(header, file=err)
     for line in stderr.splitlines():
@@ -337,11 +528,14 @@ def render_all(
     flux_operator: str | None = None,
     err_stream: TextIO | None = None,
 ) -> int:
-    """Discover tracked build roots and ResourceSets and render them to `out_dir`.
+    """Discover tracked build roots and ResourceSets, render them to `out_dir`, and check namespaces.
 
     Successful renders land as `NNN__<root-path>.yaml` (kustomization/plain roots) and
-    `NNN__rset__<name>.yaml` (ResourceSets). Any failing root omits partial output, prints
-    its attributed error to `err_stream` (default stderr), and makes this function return `1`.
+    `NNN__rset__<name>.yaml` (ResourceSets). Any failing root omits partial output, prints its
+    attributed error to `err_stream` (default stderr), and makes this function return `1` — and so
+    does any namespace finding, because a render that Flux's apply will reject is not a pass. One
+    scratch directory, one parse per file, one process: the guardrail's findings name the render
+    file they came from, which is what a reader needs to find the source.
     """
     err = sys.stderr if err_stream is None else err_stream
     root = repo_root.resolve()
@@ -352,41 +546,76 @@ def render_all(
     workers = max(1, jobs)
     print(f":: rendering {len(roots)} build roots on {workers} workers", flush=True)
 
-    def _run_root(item: tuple[int, str]) -> tuple[str, str] | None:
+    def _run_root(item: tuple[int, str]) -> Rendered:
         idx, rel = item
-        out_path = out_dir / f"{idx:03d}__{rel.replace('/', '__')}.yaml"
-        rc, stdout, stderr = render_dir(root / rel)
-        if rc == 0:
-            out_path.write_text(stdout, encoding="utf-8")
-            return None
-        out_path.unlink(missing_ok=True)
-        return (f":: {rel} — kustomize build FAILED", stderr)
+        name = f"{idx:03d}__{rel.replace('/', '__')}.yaml"
+        out_path = out_dir / name
+        # The FILES come from the index for a plain root, not from the disk: a stray untracked
+        # manifest beside an app is not what Flux applies, so it is not what this pass renders or
+        # judges (`.gitignore`d scratch included).
+        tracked_here = inv.plain_files.get(rel)
+        rc, stdout, stderr = render_dir(
+            root / rel,
+            plain_files=None if tracked_here is None else [root / rel / name for name in tracked_here],
+        )
+        if rc != 0:
+            out_path.unlink(missing_ok=True)
+            return Rendered(name=name, failure=stderr, header=f":: {rel} — kustomize build FAILED")
+        out_path.write_text(stdout, encoding="utf-8")
+        return Rendered(name=name, namespaces=check_namespaces(stdout, name))
 
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        failures = [res for res in pool.map(_run_root, enumerate(roots)) if res is not None]
+        rendered = list(pool.map(_run_root, enumerate(roots)))
 
     # Sequential ResourceSet pass: a small handful of files (~40ms total) continuing monotonic
     # numbering right after the kustomize renders so kubeconform sorts everything deterministically.
     if rsets or require_resourcesets:
         print(f":: ResourceSet render: {len(rsets)} file(s)", flush=True)
+    failures: list[tuple[str, str]] = []
     if require_resourcesets and not rsets:
+        # A pass that promises to render ResourceSets and matched none is a pass that checked
+        # nothing — the same rule as a stage whose selector stopped matching.
         failures.append((":: no ResourceSets matched in clusters/home", ""))
 
     idx = len(roots)
     for rset in rsets:
-        name = pathlib.PurePosixPath(rset).stem
-        out_path = out_dir / f"{idx:03d}__rset__{name}.yaml"
+        name = f"{idx:03d}__rset__{pathlib.PurePosixPath(rset).stem}.yaml"
         idx += 1
+        out_path = out_dir / name
         rc, stdout, stderr = render_resourceset(root / rset, flux_operator=flux_operator)
-        if rc == 0:
-            out_path.write_text(stdout, encoding="utf-8")
-        else:
+        if rc != 0:
             out_path.unlink(missing_ok=True)
-            failures.append((f":: {rset} — ResourceSet render FAILED", stderr))
+            rendered.append(
+                Rendered(name=name, failure=stderr, header=f":: {rset} — ResourceSet render FAILED")
+            )
+            continue
+        out_path.write_text(stdout, encoding="utf-8")
+        rendered.append(Rendered(name=name, namespaces=check_namespaces(stdout, name)))
+
+    failures = [(r.header, r.failure or "") for r in rendered if r.failure is not None] + failures
+    warnings = [line for r in rendered for line in r.namespaces.warnings]
+    findings = [line for r in rendered for line in r.namespaces.findings]
+    checked = sum(r.namespaces.checked for r in rendered)
 
     for header, stderr in failures:
         _write_failure(err, header, stderr)
-    return 1 if failures else 0
+    for line in warnings:
+        print(f":: {line}", file=err)
+    for line in findings:
+        print(f":: {line}", file=err)
+    if findings:
+        print(
+            f":: {len(findings)} object(s) live in a namespace but do not name one; kustomize and "
+            "kubeconform both accept this and Flux's apply is where it breaks",
+            file=err,
+        )
+    elif checked:
+        print(
+            f":: namespaces: {checked} rendered object(s) in {len(rendered) - len(failures)} render(s), "
+            "every namespaced one names its namespace",
+            flush=True,
+        )
+    return 1 if failures or findings else 0
 
 
 def _default_jobs() -> int:

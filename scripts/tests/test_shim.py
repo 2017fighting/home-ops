@@ -57,19 +57,11 @@ TERRAFORM_STUB = HERE / "terraform-stub.py"
 # the programs a shim run reaches through PATH and nothing else.
 #
 #   bash       what runs the shim at all — `#!/usr/bin/env bash` is a PATH lookup too
-#   dirname    what `scripts/bin/terraform` itself shells out to
-#   python3    what the shim adapter and the stubs run with
-#
-# It used to be the string "/usr/bin:/bin", with a comment asserting no terraform lived there.
-# That is a claim about the HOST, and it is false on any machine with a distro terraform: the
-# fifth answer's search found /usr/bin/terraform, exec'd it, and the case failed with "expected
-# refusal, got 0" — a red gate that said nothing about the shim (#406). Naming the tools makes
-# "no terraform on the system PATH" true by construction, on a laptop and in CI alike.
-#
-# Resolved from THIS process's PATH, which is the ambient one the suite was started with: a
-# machine missing any of them cannot run the shim or its stubs at all, so that is the
-# environment's failure and says so instead of masquerading as one of the five answers.
-SYSTEM_TOOLS = ("bash", "dirname", "python3")
+# `SYSTEM_TOOLS` and the PATH built from exactly them are `scripts/tests/harness.py`'s (#477): the
+# reasoning — a PATH named rather than assumed is what makes "no terraform on the system PATH" true
+# on a laptop and in CI alike (#406) — is stated there, once, because test_lookups.py needs the
+# same directory for the same reason.
+from harness import SYSTEM_TOOLS, system_path  # noqa: E402
 
 
 class ShimContract(unittest.TestCase):
@@ -81,27 +73,13 @@ class ShimContract(unittest.TestCase):
         self.root = pathlib.Path(self.tmp.name)
         self.stubs = self.install_stub(SOPS_STUB, "sops", self.root / "stubs")
         self.install_stub(TERRAFORM_STUB, "terraform", self.stubs)
-        self.system = self.system_path()
+        self.system = system_path(self.root / 'system-bin')
         self.sops_log = self.root / "sops.log"
         self.tf_log = self.root / "terraform.log"
         self.repo_a = self.checkout("repo-a")
         self.repo_b = self.checkout("repo-b")
 
     # -- the tree ---------------------------------------------------------
-
-    def system_path(self):
-        """SYSTEM_TOOLS in a directory nothing else fills — never a directory the host owns."""
-        missing = [tool for tool in SYSTEM_TOOLS if shutil.which(tool) is None]
-        if missing:
-            self.fail(
-                f"this machine's PATH has no {', '.join(missing)}: a shim run needs "
-                f"{', '.join(SYSTEM_TOOLS)}, so the shim cannot be tested here"
-            )
-        directory = self.root / "system-bin"
-        directory.mkdir()
-        for tool in SYSTEM_TOOLS:
-            (directory / tool).symlink_to(shutil.which(tool))
-        return directory
 
     def install_stub(self, source, name, directory):
         """Copy a stub onto a directory that will be a PATH entry, and return that directory."""

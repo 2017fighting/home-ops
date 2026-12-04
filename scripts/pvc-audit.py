@@ -62,7 +62,7 @@ Streams: `emit` splits them (scripts/audit_common.py): everything diagnostic on 
         single OK line, which is the only thing on stdout — so `mise run pvc-audit > /dev/null`
         still shows the report.
 
-Tests: scripts/tests/test_audits.py holds the CLI contract against a stubbed kubectl,
+Tests: scripts/tests/test_pvc_audit.py holds the CLI contract against a stubbed kubectl,
 including the three StatefulSet-shaped claims that must NOT be reported.
 """
 

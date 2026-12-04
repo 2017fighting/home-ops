@@ -106,7 +106,7 @@ Exit:   the family's 0/1/2 (scripts/audit_common.py), with this member's caveat:
         and lint fails the push over it), which is why the derived set is also asserted non-empty.
 Streams: `emit` splits them (scripts/audit_common.py): the single OK line on stdout, everything
         diagnostic on stderr — so `mise run ns-audit > /dev/null` still shows the report.
-Tests:  scripts/tests/test_audits.py, offline, in scripts/validate.sh: the shared CLI contract
+Tests:  scripts/tests/test_ns_audit.py, offline, in scripts/validate.sh: the shared CLI contract
         against a stubbed kubectl (NsAuditContract), and — by importing this module — the
         derivation's own rules over temporary trees (NsAuditDerivation) and the allow-list's
         (NsAuditAllowList). That last pair is the seam #334 buys: neither needs a cluster.

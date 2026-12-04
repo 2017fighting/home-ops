@@ -269,8 +269,8 @@ def docs(snap: Snapshot) -> list[Finding]:
 #
 # THE NAMESPACE RULE IS NOT HERE, on purpose: "every namespaced object names its namespace"
 # needs to know which kinds are namespaced, and the only place that question is answerable
-# is the render, where the schemas are — `scripts/render-namespace-check.py` already
-# asserts it there. Restating it here would mean a second hand-kept kind table.
+# is the render, where the schemas are — `scripts/buildroots.py`'s namespace guardrail
+# asserts it there (#477). Restating it here would mean a second hand-kept kind table.
 #
 # VENDORED FILES ARE EXEMPT, each entry saying where its protocol lives: those are copies
 # of upstream documents whose re-vendor procedure is "diff the tag, re-apply these N

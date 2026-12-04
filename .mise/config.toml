@@ -75,8 +75,9 @@ bash -c 'exec scripts/render-root.sh "${1:?usage: mise run render <build-root-di
 # A stage that must wait for another says so on ITS OWN row (`validate:lint` carries
 # `depends = ["validate:test-lint"]`); nothing else in the repo restates the order. Every
 # row here runs offline, which is what lets it be the gate's: the renders, the ResourceSet
-# render and the namespace guardrail over those renders stay in scripts/validate.sh,
-# because they consume a scratch directory the pass owns and have no standalone form.
+# render and the namespace guardrail over those renders stay in scripts/validate.sh, because
+# they consume a scratch directory the pass owns and have no standalone form (the guardrail is
+# part of that pass — it judges the bytes the renderer just produced, #477).
 #
 # `mise run validate:checks` is the whole list by hand; each stage also runs alone, and
 # the two historic names (`mise run audit-test`, `mise run watchdog-test`) survive as
@@ -106,7 +107,15 @@ depends = [
   "validate:shellcheck",
   "validate:test-shim",
   "validate:test-tfgate",
-  "validate:test-audits",
+  "validate:test-audit-common",
+  "validate:test-ns-audit",
+  "validate:test-pv-audit",
+  "validate:test-pvc-audit",
+  "validate:test-va-audit",
+  "validate:test-image-audit",
+  "validate:test-spegel-verify",
+  "validate:test-ntfy-credentials",
+  "validate:test-lancache-zones",
   "validate:test-render-root",
   "validate:test-stage-list",
   "validate:test-announce",
@@ -339,17 +348,68 @@ run = "uv run --quiet --script scripts/tests/test_shim.py"
 description = "Contract tests for the Terraform apply gate and R2 snapshot (offline)"
 run = "uv run --quiet --script scripts/tests/test_tfgate.py"
 
+[tasks."validate:test-audit-common"]
+# The audit family's own contract (scripts/tests/test_audit_common.py, #450/#477): the report
+# grammar as a TYPE (a clean outcome cannot carry a finding, a finding cannot reach stdout) and
+# the kubectl double's honesty — a resource with no fixture is an error, never an empty cluster,
+# or every other case below would pass for the wrong reason. It runs FIRST of the nine because a
+# broken report contract is a family failure, not a member's.
+description = "Contract tests for the audit family's report and doubles (offline)"
+run = "uv run --quiet --script scripts/tests/test_audit_common.py"
+
+[tasks."validate:test-ns-audit"]
+# One row per member since #477: nine CLIs in one 2 909-line file meant a failure named the file
+# and not the member. Each row is that member's own suite — the shared contract it inherits is
+# `scripts/tests/auditharness.py`, which no row runs (it is not a `test_*` suite).
+description = "Contract tests for ns-audit (offline)"
+run = "uv run --quiet --script scripts/tests/test_ns_audit.py"
+
+[tasks."validate:test-pv-audit"]
+description = "Contract tests for pv-audit (offline)"
+run = "uv run --quiet --script scripts/tests/test_pv_audit.py"
+
+[tasks."validate:test-pvc-audit"]
+description = "Contract tests for pvc-audit (offline)"
+run = "uv run --quiet --script scripts/tests/test_pvc_audit.py"
+
+[tasks."validate:test-va-audit"]
+description = "Contract tests for va-audit (offline)"
+run = "uv run --quiet --script scripts/tests/test_va_audit.py"
+
+[tasks."validate:test-image-audit"]
+description = "Contract tests for image-audit (offline)"
+run = "uv run --quiet --script scripts/tests/test_image_audit.py"
+
+[tasks."validate:test-spegel-verify"]
+description = "Contract tests for spegel-verify (offline)"
+run = "uv run --quiet --script scripts/tests/test_spegel_verify.py"
+
+[tasks."validate:test-ntfy-credentials"]
+description = "Contract tests for ntfy-credentials-check (offline)"
+run = "uv run --quiet --script scripts/tests/test_ntfy_credentials.py"
+
+[tasks."validate:test-lancache-zones"]
+description = "Contract tests for lancache-zones (offline)"
+run = "uv run --quiet --script scripts/tests/test_lancache_zones.py"
+
 [tasks."validate:test-audits"]
-# The cluster-side audits' CLI contracts (exit codes, the single OK line, what a finding
-# says), against a stubbed kubectl — offline by construction, which is why it can ride the
-# pass. The family's own regressions all live here: a failed read that read as a finding, a
-# derivation that silently came out empty, stdout that leaked.
-#
-# Renamed from `audit-test` when the pass became one stage list (#335), so every suite the
-# gate runs sorts together under `validate:`; the old name stays as an alias.
-description = "Contract tests for the cluster-side audits (offline)"
+# The nine member suites as ONE command, and the historic stage name. It is deliberately NOT a
+# stage of `validate:checks` — that list names the nine rows themselves, so each member's verdict
+# is attributed to its own suite; this row is the by-hand entry point (`mise run audit-test`) and
+# the name that predates the list (#335).
+description = "Every audit member's contract suite, in one command"
 alias = "audit-test"
-run = "uv run --quiet --script scripts/tests/test_audits.py"
+depends = [
+  "validate:test-audit-common",
+  "validate:test-ns-audit",
+  "validate:test-pv-audit",
+  "validate:test-pvc-audit",
+  "validate:test-va-audit",
+  "validate:test-image-audit",
+  "validate:test-spegel-verify",
+  "validate:test-ntfy-credentials",
+  "validate:test-lancache-zones",
+]
 
 [tasks."validate:test-render-root"]
 # The plain-root renderer's contract (scripts/render-root.sh, #335): that the synthesis is
@@ -488,7 +548,7 @@ run = "uv run --script scripts/pvc-audit.py"
 # NOT in validate.sh, same posture as ns-audit/pv-audit/va-audit/pvc-audit: that
 # pass is offline by design and a live cluster is exactly what this needs. Its
 # CLI contract (exit codes, which stream carries what) is pinned offline in
-# scripts/tests/test_audits.py, which validate.sh does run.
+# scripts/tests/test_image_audit.py, which validate.sh does run.
 description = "Report Running pods still referencing the retired registry (#267)"
 run = "uv run --script scripts/image-audit.py"
 
@@ -511,7 +571,7 @@ run = "uv run --script scripts/image-audit.py"
 # apply involved at all.
 #
 # Not in validate.sh — it needs the live cluster. Its CLI contract (0/1/2, which stream carries
-# what) is in scripts/tests/test_audits.py, which is.
+# what) is in scripts/tests/test_spegel_verify.py, which is.
 description = "Assert the containerd mirror config + Spegel readiness on every node (#239)"
 run = "uv run --script scripts/spegel-verify.py"
 

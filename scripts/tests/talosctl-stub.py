@@ -7,7 +7,7 @@ The second seam the audit tests sit on, added when the family gained a member th
 the cluster API: spegel-verify asserts things about files ON the nodes (`/etc/cri/conf.d/...`),
 which only the Talos machine API can read. Without a stub that member would be the one audit
 whose contract is only ever verified live — and its contract is exactly the part that has to
-survive an edit (see test_audits.py's header).
+survive an edit (see test_spegel_verify.py's header).
 
 Deliberately NOT forgiving, for the same reason kubectl-stub.py is not: a `read` whose fixture
 is missing is an error, not empty content, and so is a subcommand this stub does not implement.

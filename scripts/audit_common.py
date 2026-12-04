@@ -1,7 +1,9 @@
 """The audit family's exit-code, cluster-read, tracked-YAML and report contract, in one place.
 
 Not a script — imported by the audits beside it (`ns-audit`, `pv-audit`, `pvc-audit`, `va-audit`,
-`image-audit`, `spegel-verify`, and `render-namespace-check`).
+`image-audit`, `spegel-verify`) and, for the exit-2 half only, by `lookups` and `verify-images`.
+`render-namespace-check` was the eighth member until #477 folded it into the render pass, where
+the evidence it judges is produced.
 
 THE CONTRACT, which every member answers in:
 

@@ -44,7 +44,7 @@ Exit:    the family's 0/1/2 (scripts/audit_common.py), with this member's caveat
 Streams: `emit` splits them (scripts/audit_common.py): everything diagnostic on stderr except the
          single OK line, which is the only thing on stdout — so `mise run spegel-verify >
          /dev/null` still shows the report.
-Tests:   scripts/tests/test_audits.py holds its CLI contract against stubbed kubectl and
+Tests:   scripts/tests/test_spegel_verify.py holds its CLI contract against stubbed kubectl and
          talosctl (`scripts/tests/talosctl-stub.py`), including the three answers that must
          stay distinct: clean, a node missing its config, and a node that could not be read.
 """

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # /// script
 # requires-python = ">=3.11"
-# dependencies = []
+# dependencies = ["pyyaml"]
 # ///
 """The plain-root renderer's contract: one implementation, two entry points (#335).
 
@@ -37,13 +37,29 @@ last cases assert that directly — the synthesis (and its `--load-restrictor`) 
 `scripts/validate.sh`'s renderer is a call into it. Without that, two identical implementations would pass every parity case above
 and drift apart on the first edit to one of them.
 
+THE GUARDRAIL, NOW FOLDED IN (#477). Every namespaced object in a render must name its namespace
+(`sorting.instructions.md`), and `metadata.namespace` is optional in every schema, so kustomize
+renders without it and kubeconform accepts it: the first object to notice used to be Flux's
+server-side apply, in the cluster (2026-11-17, `configMapGenerator` without `namespace:`). That
+judgement was its own audit-family member (`scripts/render-namespace-check.py`, a second `uv`
+process reading the scratch directory this pass had just written); it is now part of
+`--render-all`, and its cases are here because the renderer is what owns the evidence. Its
+failure mode is the safe one — a kind missing from `CLUSTER_SCOPED` fails the pass, and the fix
+is to add the kind in review — so the last case below is deliberately about an UNKNOWN kind.
+
+pyyaml is declared above for the guardrail cases, which reach `buildroots.check_namespaces` in
+process (the deleted member's cases ran the CLI as a subprocess and needed no dependency).
+
 Usage: uv run --script scripts/tests/test_render_root.py   (also in validate.sh)
 """
 
+import contextlib
+import io
 import os
 import pathlib
 import shutil
 import subprocess
+import sys
 import tempfile
 import tomllib
 import textwrap
@@ -53,6 +69,10 @@ HERE = pathlib.Path(__file__).resolve().parent
 SCRIPTS = HERE.parent
 REPO = SCRIPTS.parent
 RENDER = SCRIPTS / "render-root.sh"
+sys.path.insert(0, str(SCRIPTS))
+
+import buildroots  # noqa: E402
+from harness import hermetic_git_env  # noqa: E402
 
 CONFIGMAP = """\
 apiVersion: v1
@@ -79,9 +99,8 @@ resources:
 """
 
 
-def _hermetic_git_env() -> dict[str, str]:
-    """Environment stripped of `GIT_*` overrides so pre-push hook runs isolate temp repos."""
-    return {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+# The hermetic environment is `scripts/tests/harness.py`'s, shared with every other suite that
+# drives fixture repositories (#477) — the reasoning for stripping `GIT_*` is stated there once.
 
 
 def run_renderer(directory: str) -> subprocess.CompletedProcess:
@@ -250,7 +269,7 @@ class RootDiscoveryTest(unittest.TestCase):
             path = root / rel
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(body, encoding="utf-8")
-        env = _hermetic_git_env()
+        env = hermetic_git_env()
         subprocess.run(["git", "init", "-q", str(root)], check=True, capture_output=True, env=env)
         subprocess.run(["git", "-C", str(root), "add", "-A"], check=True, capture_output=True, env=env)
 
@@ -276,7 +295,7 @@ class RootDiscoveryTest(unittest.TestCase):
                 capture_output=True,
                 text=True,
                 check=False,
-                env=_hermetic_git_env(),
+                env=hermetic_git_env(),
             )
 
         self.assertEqual(proc.returncode, 0, proc.stderr)
@@ -305,7 +324,7 @@ class RootDiscoveryTest(unittest.TestCase):
                 capture_output=True,
                 text=True,
                 check=True,
-                env=_hermetic_git_env(),
+                env=hermetic_git_env(),
             )
             self.assertEqual(listed.stdout.splitlines(), ["apps/whoami"])
 
@@ -320,7 +339,7 @@ class RootDiscoveryTest(unittest.TestCase):
                 capture_output=True,
                 text=True,
                 check=False,
-                env=_hermetic_git_env(),
+                env=hermetic_git_env(),
             )
         self.assertNotEqual(proc.returncode, 0)
         self.assertEqual(proc.stdout, "")
@@ -373,7 +392,7 @@ class RootDiscoveryTest(unittest.TestCase):
                 capture_output=True,
                 text=True,
                 check=False,
-                env=_hermetic_git_env(),
+                env=hermetic_git_env(),
             )
 
             self.assertEqual(proc.returncode, 1, proc.stderr)
@@ -426,7 +445,7 @@ class RootDiscoveryTest(unittest.TestCase):
                 capture_output=True,
                 text=True,
                 check=False,
-                env=_hermetic_git_env(),
+                env=hermetic_git_env(),
             )
 
             self.assertEqual(proc.returncode, 0, proc.stderr)
@@ -468,7 +487,7 @@ class RootDiscoveryTest(unittest.TestCase):
                 capture_output=True,
                 text=True,
                 check=False,
-                env=_hermetic_git_env(),
+                env=hermetic_git_env(),
             )
 
             self.assertEqual(proc.returncode, 1, proc.stderr)
@@ -503,7 +522,7 @@ class RootDiscoveryTest(unittest.TestCase):
                 capture_output=True,
                 text=True,
                 check=False,
-                env=_hermetic_git_env(),
+                env=hermetic_git_env(),
             )
 
             self.assertEqual(proc.returncode, 1)
@@ -519,6 +538,191 @@ class RootDiscoveryTest(unittest.TestCase):
         self.assertNotIn(".buildfail", gate)
         self.assertNotIn("save_render", gate)
         self.assertNotIn("rset_files", gate)
+
+
+class NamespaceGuardrail(unittest.TestCase):
+    """The judgement itself: rendered text in, the objects missing their namespace out.
+
+    The table and the sentences moved into `buildroots.py` from a deleted member of the audit
+    family, so these cases moved with them — and they assert the same things, because the
+    judgement is what a reader reviews, not the module that hosts it.
+    """
+
+    def findings(self, text: str, render: str = "001__apps__probe.yaml") -> list[str]:
+        return list(buildroots.check_namespaces(textwrap.dedent(text), render).findings)
+
+    def test_a_generated_configmap_without_a_namespace_is_a_finding(self) -> None:
+        """The 2026-11-17 shape, hash suffix included: the generator had no `namespace:`."""
+        found = self.findings(
+            """\
+            apiVersion: v1
+            kind: ConfigMap
+            metadata:
+              name: pve-freeze-watchdog-622g6c624d
+            """
+        )
+        self.assertEqual(
+            found,
+            [
+                "001__apps__probe.yaml: ConfigMap/pve-freeze-watchdog-622g6c624d has no "
+                "metadata.namespace (generated name — look for a configMapGenerator/secretGenerator "
+                "without `namespace:`)"
+            ],
+        )
+
+    def test_a_namespaced_object_is_clean(self) -> None:
+        self.assertEqual(
+            self.findings(
+                """\
+                apiVersion: v1
+                kind: ConfigMap
+                metadata:
+                  name: whoami
+                  namespace: whoami
+                """
+            ),
+            [],
+        )
+
+    def test_cluster_scoped_kinds_are_exempt(self) -> None:
+        self.assertEqual(
+            self.findings(
+                """\
+                apiVersion: cilium.io/v2alpha1
+                kind: CiliumLoadBalancerIPPool
+                metadata:
+                  name: default-pool
+                ---
+                apiVersion: rbac.authorization.k8s.io/v1
+                kind: ClusterRole
+                metadata:
+                  name: something
+                ---
+                apiVersion: v1
+                kind: Namespace
+                metadata:
+                  name: monitoring
+                """
+            ),
+            [],
+        )
+
+    def test_an_unknown_kind_is_demanded_a_namespace(self) -> None:
+        """The allowlist's failure mode is the safe one: unknown means "demand a namespace"."""
+        self.assertEqual(
+            self.findings(
+                """\
+                apiVersion: example.com/v1
+                kind: Widget
+                metadata:
+                  name: w
+                """
+            ),
+            ["001__apps__probe.yaml: Widget/w has no metadata.namespace"],
+        )
+
+    def test_list_items_are_unwrapped(self) -> None:
+        self.assertEqual(
+            self.findings(
+                """\
+                apiVersion: v1
+                kind: List
+                items:
+                  - apiVersion: v1
+                    kind: ConfigMap
+                    metadata:
+                      name: loose
+                  - apiVersion: v1
+                    kind: ConfigMap
+                    metadata:
+                      name: fine
+                      namespace: somewhere
+                """
+            ),
+            ["001__apps__probe.yaml: ConfigMap/loose has no metadata.namespace"],
+        )
+
+    def test_an_object_with_no_kind_is_a_warning_and_a_finding(self) -> None:
+        """It cannot be classified, so it cannot be called clean either."""
+        judged = buildroots.check_namespaces("apiVersion: v1\nmetadata:\n  name: nameless\n", "r.yaml")
+        self.assertEqual(judged.warnings, ("r.yaml: object with no kind — cannot classify it",))
+        self.assertEqual(judged.findings, ("r.yaml: object with no kind",))
+
+    def test_a_render_nobody_can_parse_is_the_render_failure(self) -> None:
+        with self.assertRaises(buildroots.BuildRootsError) as err:
+            buildroots.check_namespaces("kind: [unclosed\n", "001__apps__broken.yaml")
+        self.assertIn("cannot read/parse 001__apps__broken.yaml", str(err.exception))
+        self.assertEqual(err.exception.code, 1)
+
+    def test_the_count_is_what_the_clean_line_reports(self) -> None:
+        judged = buildroots.check_namespaces(
+            "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: a\n  namespace: a\n"
+            "---\napiVersion: v1\nkind: Namespace\nmetadata:\n  name: b\n",
+            "r.yaml",
+        )
+        self.assertEqual((judged.checked, judged.findings), (2, ()))
+
+
+class RenderAllChecksNamespaces(unittest.TestCase):
+    """The pass half: `--render-all` fails on a render Flux's apply would reject.
+
+    The point of folding the guardrail into the renderer is that this is ONE process and ONE
+    parse — so what is asserted here is the reason: a root that renders perfectly and deploys
+    into nowhere is not a green pass, and the line that says so names the render file, which is
+    the only thing that leads a reader back to the source.
+    """
+
+    APP = """\
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {name}
+{namespace}
+"""
+
+    def setUp(self) -> None:
+        if shutil.which("kustomize") is None:
+            self.fail("kustomize not on PATH — `mise install` provides it")
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = pathlib.Path(self.tmp.name)
+        subprocess.run(["git", "init", "-q", str(self.root)], check=True, capture_output=True, env=hermetic_git_env())
+
+    def build(self, app: str, namespace: str) -> tuple[int, pathlib.Path, str, str]:
+        """One plain app root, rendered and judged; `(rc, render dir, stdout, stderr)`.
+
+        `render_all` writes its progress and its clean line to stdout and everything else to the
+        stream it is handed, so both are captured: which stream carries a verdict is half of this
+        family's contract, and the guardrail inherited it from the member it came from.
+        """
+        path = self.root / "apps" / app / "configmap.yaml"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(self.APP.format(name=app, namespace=namespace), encoding="utf-8")
+        subprocess.run(
+            ["git", "-C", str(self.root), "add", "-A"], check=True, capture_output=True, env=hermetic_git_env()
+        )
+        out = pathlib.Path(self.tmp.name) / "renders"
+        err, log = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(log):
+            rc = buildroots.render_all(self.root, out, jobs=1, err_stream=err)
+        return rc, out, log.getvalue(), err.getvalue()
+
+    def test_a_namespaced_root_passes_and_says_what_it_checked(self) -> None:
+        rc, out, log, err = self.build("probe", "  namespace: probe")
+        self.assertEqual(rc, 0, err)
+        self.assertIn(
+            ":: namespaces: 1 rendered object(s) in 1 render(s), every namespaced one names its namespace",
+            log.splitlines(),
+        )
+        self.assertEqual(err, "")
+        self.assertEqual(sorted(p.name for p in out.iterdir()), ["000__apps__probe.yaml"])
+
+    def test_an_unnamespaced_root_fails_the_pass_and_names_the_render(self) -> None:
+        rc, _, log, err = self.build("probe", "")
+        self.assertEqual(rc, 1, err)
+        self.assertIn(":: 000__apps__probe.yaml: ConfigMap/probe has no metadata.namespace", err)
+        self.assertIn("Flux's apply is where it breaks", err)
+        self.assertNotIn("namespaces:", log, "a failing guardrail must not print its clean line")
 
 
 if __name__ == "__main__":

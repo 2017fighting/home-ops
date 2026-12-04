@@ -275,7 +275,7 @@ stopped waiting).
 - **Client** — `scripts/tn-api.py`, its vendored zot schema, its contract test, its frozen declaration
   fixture and the `tn-apply`/`tn-audit` mise tasks are deleted, together with validate.sh's call to that
   contract test. The offline pass is green without them; the audit family's own contracts
-  (`scripts/tests/test_audits.py`) are untouched.
+  (`scripts/tests/test_image_audit.py` since #477's split) are untouched.
 - **ns-audit** — `OK — 57 live namespaces, all accounted for (50 declared, 2 allow-listed, kube-* ignored)`;
   the retired stack left no namespace behind.
 

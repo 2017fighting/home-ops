@@ -55,7 +55,7 @@ Usage:  mise run image-audit
 NOT in validate.sh: scripts/validate.sh is offline by design, and this needs the
 live cluster — the same posture as ns-audit/pv-audit/va-audit/pvc-audit. Its CLI
 contract (exit codes, which stream carries what) is pinned offline by the tests
-in scripts/tests/test_audits.py against a captured fixture, so the offline pass
+in scripts/tests/test_image_audit.py against a captured fixture, so the offline pass
 still proves the interface even though it cannot prove the cluster.
 """
 

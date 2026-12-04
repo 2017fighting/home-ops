@@ -121,6 +121,7 @@ sys.path.insert(0, str(SCRIPTS))
 
 import buildroots  # noqa: E402
 import checks  # noqa: E402
+from harness import git, hermetic_git_env  # noqa: E402
 import lint  # noqa: E402
 import lintrepo  # noqa: E402
 import yamlshape  # noqa: E402
@@ -641,47 +642,15 @@ def checkout(dest: pathlib.Path) -> None:
         ["git", "-C", str(dest), "init", "-q"],
         check=True,
         capture_output=True,
-        env=_hermetic_git_env(),
+        env=hermetic_git_env(),
     )
     git(dest, "add", "-A")
 
 
-def _hermetic_git_env() -> dict[str, str]:
-    """This process's environment minus git's repo-override variables.
-
-    `PATH` and friends must survive (git resolves through them); only the
-    variables that make `-C` a lie are dropped. A heritable `GIT_DIR` is the one
-    that bites — `GIT_WORK_TREE`/`GIT_INDEX_FILE` ride along with it whenever git
-    exports the set to a hook.
-    """
-    return {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-
-
-def git(root: pathlib.Path, *args: str) -> str:
-    """Run one git command in `root` and return its stdout.
-
-    HERMETIC BY STRIPPING: `GIT_DIR` and friends are dropped from the child's
-    environment before `-C` is allowed to mean anything. This is not paranoia —
-    it is the exact bug this suite had: git EXPORTS its repo variables to hooks,
-    so a `git push` runs `scripts/validate.sh` with `GIT_DIR` pointing at the
-    real checkout, and every `git -C <fixture> add` below then honoured the
-    inherited `GIT_DIR` over its own `-C`, staging fixture files into the REAL
-    index (hundreds of stray entries, observed: `apps/broken/namespace.yaml` and
-    every other fixture path) and reddening the suite from inside the pre-push
-    hook — the developer's checkout corrupted by running the tests. A suite that
-    runs under the pre-push hook cannot trust its caller's git environment, so
-    it inherits none of it: `checkout()`, `FixtureTree`'s init and `commit()`,
-    and `git()` all go through this one env, and
-    `test_a_fixture_git_never_writes_to_a_callers_git_dir` pins it with decoy
-    variables set exactly as a hook sets them.
-    """
-    return subprocess.run(
-        ["git", "-C", str(root), *args],
-        capture_output=True,
-        text=True,
-        check=True,
-        env=_hermetic_git_env(),
-    ).stdout
+# `hermetic_git_env` and `git` are `scripts/tests/harness.py`'s, shared with the other suites
+# that drive fixture repositories (#477). The reasoning — a hook exports `GIT_DIR`, so `-C` is a
+# lie unless the child's environment is stripped, and this suite once staged its fixtures into
+# the developer's REAL index that way — is stated there, once.
 
 
 def verdict(root: pathlib.Path) -> list[str]:
@@ -1015,7 +984,7 @@ class SnapshotContractTest(FixtureTree):
             ["git", "-C", str(self.root), "init", "-q"],
             check=True,
             capture_output=True,
-            env=_hermetic_git_env(),
+            env=hermetic_git_env(),
         )
         git(self.root, "add", "-A")
 
@@ -3194,7 +3163,7 @@ class GitScopeTest(unittest.TestCase):
         index (hundreds of stray entries), the suite reddened from
         `GitScopeTest.setUpClass` onward, and the push was refused — a
         developer's checkout corrupted by running the tests. The cure (every git
-        call goes through `_hermetic_git_env`) is pinned HERE, at the failure it
+        call goes through `hermetic_git_env`) is pinned HERE, at the failure it
         exists for: decoy variables are set exactly as a hook would set them,
         `checkout()` — the path every case's fixture actually takes — runs inside
         them, and the write lands in the FIXTURE's own index, not the decoy's,
@@ -3211,7 +3180,7 @@ class GitScopeTest(unittest.TestCase):
                 ["git", "init", "-q", str(decoy)],
                 check=True,
                 capture_output=True,
-                env=_hermetic_git_env(),
+                env=hermetic_git_env(),
             )
             probe = tree / "apps" / "probe" / "namespace.yaml"
             probe.parent.mkdir(parents=True)
@@ -3342,7 +3311,7 @@ class GitScopeTest(unittest.TestCase):
             capture_output=True,
             text=True,
             check=True,
-            env=_hermetic_git_env(),
+            env=hermetic_git_env(),
         )
         shell_roots = set(proc.stdout.splitlines())
         snap = lintrepo.snapshot(self.template)
@@ -3379,7 +3348,7 @@ class CliContractTest(unittest.TestCase):
             ["git", "init", "-q", str(self.root)],
             check=True,
             capture_output=True,
-            env=_hermetic_git_env(),
+            env=hermetic_git_env(),
         )
         self.commit()
 
@@ -3392,7 +3361,7 @@ class CliContractTest(unittest.TestCase):
             ["git", "-C", str(self.root), "add", "-A"],
             check=True,
             capture_output=True,
-            env=_hermetic_git_env(),
+            env=hermetic_git_env(),
         )
 
     def lint(self) -> subprocess.CompletedProcess:
