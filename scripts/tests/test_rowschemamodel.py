@@ -16,6 +16,7 @@ Usage: uv run --script scripts/tests/test_rowschemamodel.py   (a stage of valida
 from __future__ import annotations
 
 import ast
+import dataclasses
 import pathlib
 import sys
 import unittest
@@ -78,11 +79,11 @@ def _pivot_doc(inputs: list[dict], *, extra_template: str = "") -> dict:
     }
 
 
-GREEN_EXTERNAL = {"terraform/cloudflare/locals.tf": "edge public preferred\n"}
+GREEN_EXTERNAL = {"terraform/cloudflare/locals.tf": "local.public_hosts\nlocal.preferred_hosts\n"}
 
 
 class RowSchemaInterfaceTest(unittest.TestCase):
-    def test_imports_nothing_beyond_stdlib_gateclass_and_yamlshape(self):
+    def test_imports_stdlib_and_the_pure_models_only(self):
         source = (SCRIPTS / "rowschemamodel.py").read_text(encoding="utf-8")
         imported: set[str] = set()
         for node in ast.walk(ast.parse(source)):
@@ -90,7 +91,16 @@ class RowSchemaInterfaceTest(unittest.TestCase):
                 imported.update(alias.name.split(".")[0] for alias in node.names)
             elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
                 imported.add(node.module.split(".")[0])
-        allowed = {"__future__", "collections", "dataclasses", "difflib", "gateclass", "re", "yamlshape"}
+        allowed = {
+            "__future__",
+            "collections",
+            "dataclasses",
+            "difflib",
+            "gateclass",
+            "re",
+            "tfread",
+            "yamlshape",
+        }
         self.assertEqual(imported - allowed, set())
 
     def test_vocabulary_and_schemas_agree(self):
@@ -162,7 +172,7 @@ class RowSchemaContractTest(unittest.TestCase):
         orig = rowschemamodel.ROW_FIELDS["edge"]
         custom_fields = {
             **rowschemamodel.ROW_FIELDS,
-            "edge": rowschemamodel.RowField("gate_class", orig.why, orig.readers),  # type: ignore[arg-type]
+            "edge": dataclasses.replace(orig, kind="gate_class"),  # type: ignore[arg-type]
         }
         diags = rowschemamodel.diagnose(
             self._rosters(),
@@ -271,16 +281,104 @@ class RowSchemaContractTest(unittest.TestCase):
             hosts_of=lambda _: (),
             external_readers={},
         )
-        self.assertEqual(len(missing), 6, missing)
+        # `public` and `preferred` cite the file in both rosters; `edge` cites nothing.
+        self.assertEqual(len(missing), 4, missing)
         self.assertIn("which this commit does not have", missing[0][1])
 
         stale = rowschemamodel.diagnose(
             self._rosters(),
             hosts_of=lambda _: (),
-            external_readers={"terraform/cloudflare/locals.tf": "public preferred\n"},
+            external_readers={"terraform/cloudflare/locals.tf": "row.public\n"},
         )
         self.assertEqual(len(stale), 2, stale)
-        self.assertIn("no longer mentions 'edge'", stale[0][1])
+        self.assertIn("no longer mentions 'preferred'", stale[0][1])
+
+    def test_a_citation_satisfied_only_by_an_hcl_comment_is_stale(self):
+        """The hole `edge` used to fall through: a `# …` note is not a reader.
+
+        `terraform/cloudflare/locals.tf` carries a paragraph saying ADR-0051 removed `edge`
+        from that file. While that field cited the file, an unstripped substring search
+        matched the note and the stale citation stayed green — a citation checked against
+        the comment announcing it was wrong. Stripped, both cited fields are stale and the
+        report says which field, not merely that the file changed.
+        """
+        diags = rowschemamodel.diagnose(
+            self._rosters(),
+            hosts_of=lambda _: (),
+            external_readers={
+                "terraform/cloudflare/locals.tf": (
+                    "# `public` and `preferred` were read here before ADR-0051;\n"
+                    "/* preferred too */\n"
+                    "locals {\n  unrelated = 1\n}\n"
+                )
+            },
+        )
+        self.assertEqual(len(diags), 4, diags)
+        self.assertTrue(all("outside its comments" in msg for _, msg in diags), diags)
+
+    def test_a_live_mention_in_the_same_file_still_satisfies_the_citation(self):
+        """The other half of stripping: code that mentions the field is a reader."""
+        diags = rowschemamodel.diagnose(
+            self._rosters(),
+            hosts_of=lambda _: (),
+            external_readers={
+                "terraform/cloudflare/locals.tf": (
+                    "# public and preferred are both names below\n"
+                    "locals {\n"
+                    "  public_rows    = local.all_rows\n"
+                    "  preferred_rows = local.all_rows\n"
+                    "}\n"
+                )
+            },
+        )
+        self.assertEqual(diags, ())
+
+    def test_a_field_cannot_both_cite_a_reader_and_say_none_reads_it(self):
+        """One field, one answer: the two declarations are the same claim about one question."""
+        custom = {
+            **rowschemamodel.ROW_FIELDS,
+            "public": dataclasses.replace(
+                rowschemamodel.ROW_FIELDS["public"], no_external_reader="nothing reads it"
+            ),
+        }
+        diags = rowschemamodel.diagnose(
+            self._rosters(),
+            hosts_of=lambda _: (),
+            external_readers=GREEN_EXTERNAL,
+            row_fields=custom,
+        )
+        self.assertEqual(len(diags), 1, diags)
+        self.assertEqual(diags[0][0], "schema")
+        self.assertIn("'public' cites terraform/cloudflare/locals.tf", diags[0][1])
+        self.assertIn("AND says no file does", diags[0][1])
+
+    def test_a_declared_unread_field_is_not_the_inert_field_finding(self):
+        """`edge` renders nothing and is read nowhere: the declaration is what keeps it legal.
+
+        Without `no_external_reader` the same schema field is the inert-field finding, so
+        this pins the exemption to the sentence rather than to the field's name.
+        """
+        custom = {
+            **rowschemamodel.ROW_FIELDS,
+            "edge": dataclasses.replace(rowschemamodel.ROW_FIELDS["edge"], no_external_reader=""),
+        }
+        diags = rowschemamodel.diagnose(
+            (
+                rowschemamodel.RosterInput(
+                    rowschemamodel.SCHEMAS[0],
+                    _registry_doc([{"name": "authelia", "path": "apps/authelia", "edge": "native"}]),
+                ),
+                rowschemamodel.RosterInput(
+                    rowschemamodel.SCHEMAS[1],
+                    _pivot_doc([{"name": "edge", "path": "infrastructure/edge"}]),
+                ),
+            ),
+            hosts_of=lambda _: (),
+            external_readers=GREEN_EXTERNAL,
+            row_fields=custom,
+        )
+        self.assertEqual([label for label, _ in diags], ["registry", "pivot"])
+        self.assertTrue(all("declares 'edge', which this template never reads" in msg for _, msg in diags), diags)
 
     def test_unknown_field_hints_typo_and_other_roster_and_retired_tombstone(self):
         diags = rowschemamodel.diagnose(

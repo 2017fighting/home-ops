@@ -200,6 +200,29 @@ class PolicyAndComparisonTest(unittest.TestCase):
         ):
             self.assertIn(needle, joined)
 
+    def test_a_node_with_no_address_and_a_node_no_policy_names(self):
+        """The two "nothing is gated" directions, both of them the table's to state.
+
+        An empty row is ADR-0032 D2's half — a node with no pool address has nothing to SNAT
+        from — and a node whose address no policy names is D6's: its gated pods masquerade to
+        the node IP and nothing in the cluster goes red. Both were only asserted through the
+        lint's fixture tree until #475; they are the model's sentences, so they are asserted
+        here, beside the comparison they belong to.
+        """
+        empty = GREEN_TF.replace('"cp-0" = { egress_ip = "192.168.9.80" }', '"cp-0" = { egress_ip = "" }')
+        msgs = egressmodel.diagnose(empty, GREEN_POLICIES, GREEN_LB)
+        self.assertEqual(len(msgs), 1, msgs)
+        self.assertIn("declares an EMPTY egress_ip", msgs[0])
+
+        two = GREEN_TF.replace(
+            '"cp-0" = { egress_ip = "192.168.9.80" }',
+            '"cp-0" = { egress_ip = "192.168.9.80" }\n    "cp-1" = { egress_ip = "192.168.9.81" }',
+        )
+        msgs = egressmodel.diagnose(two, GREEN_POLICIES, GREEN_LB)
+        self.assertEqual(len(msgs), 1, msgs)
+        self.assertIn("but no CiliumEgressGatewayPolicy", msgs[0])
+        self.assertIn("PROXIED", msgs[0])
+
     def test_selector_host_missing_and_mismatch(self):
         missing = policy_doc(src_hosts=[None])
         m1 = egressmodel.diagnose(GREEN_TF, [("p.yaml", [missing])], GREEN_LB)

@@ -181,9 +181,13 @@ Implementation: `clusters/home/infra-pivot.yaml` — a flux-operator ResourceSet
 **Row Schema**: The typed registration interface of ONE ResourceSet — the keys a row may
 carry, their types, and their defaults — stated as data and compared against the template
 that renders the row, so the two cannot drift. The two registration ResourceSets share one
-field vocabulary (`name`, `path`, `edge`, `deps`, `extraNsLabels`, `source`, `timeout`,
-`wait`) and differ only in which fields their own template reads: a field the template
-ignores is a finding, not a silent no-op, and a bad value fails wherever the row lives.
+field vocabulary (`name`, `path`, `edge`, `public`, `preferred`, `deps`, `extraNsLabels`,
+`source`, `timeout`, `wait`) and differ only in which fields their own template reads: a field
+the template ignores is a finding, not a silent no-op — unless its reader is cited outside
+both templates, or its `ROW_FIELDS` entry says no file outside them reads it, which is a
+claim the lint holds rather than an absence it infers. A cited reader is checked against the
+file's LIVE text (HCL comments stripped), because a note explaining that the reader is gone
+must not pass as the reader. A bad value fails wherever the row lives.
 Requiredness is derived rather than declared — a field the template reads with no `dig`
 default is one the operator's `missingkey=error` render cannot do without. _Avoid_: "row
 type" / "config schema" (a row is a registration, not a config entry — the template, not

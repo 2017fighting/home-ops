@@ -4,7 +4,15 @@ PURE INPUTS IN, DIAGNOSTICS OUT — `diagnose(rosters, *, hosts_of, ...)` valida
 and `SCHEMAS` against each ResourceSet template's actual `inputs.*` / `dig` / `index` reads,
 verifies external reader citations, and checks every registration row's fields, types, and
 cross-field invariants (ADR-0051/0052). It opens no files, holds no `Snapshot` or `Finding`,
-and imports nothing beyond the standard library, `gateclass`, and `yamlshape`.
+and imports nothing beyond the standard library, `tfread`, `gateclass`, and `yamlshape`.
+
+A CITATION IS A LIVE MENTION, not a note. A field that renders nothing in either template
+cites the file outside them that reads it, and the cited text is checked with HCL comments
+stripped (`live_reader_text`): `terraform/cloudflare/locals.tf` carries a `# edge: …`
+paragraph recording that ADR-0051 TOOK that reader away, and a citation satisfied by that
+paragraph would be exactly the stale claim it denies. `edge` therefore cites no file at
+all — its `no_external_reader` sentence is the declaration, checked as a claim rather than
+inferred from an empty tuple.
 
 WHY A PURE MODEL: `scripts/checks/registration.py` previously mixed ~840 lines of schema tables,
 comment stripping, template scanning, and row validation into the `Snapshot` check module,
@@ -23,6 +31,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 import gateclass
+import tfread
 import yamlshape
 
 REGISTRY_PATH = "clusters/home/app-registry.yaml"
@@ -35,11 +44,17 @@ RowProblems = list[tuple[str, str]]
 
 @dataclass(frozen=True)
 class RowField:
-    """One entry of the registration vocabulary: what it holds, and who reads it."""
+    """One entry of the registration vocabulary: what it holds, and who reads it.
+
+    A field's reader is either a cited file outside both templates (`readers`) or the
+    sentence saying no file outside them reads it (`no_external_reader`) — one or the other,
+    never both, because they are one claim about the same question.
+    """
 
     kind: Callable[["RowSchema", str, object], RowProblems]
     why: str
     readers: tuple[str, ...] = ()
+    no_external_reader: str = ""
 
 
 @dataclass(frozen=True)
@@ -255,10 +270,14 @@ ROW_FIELDS: dict[str, RowField] = {
         "gated | sso | native | machine. It renders nothing in Kubernetes: the K8s side "
         "follows from the absence of a bypass rule in authelia's access_control. Since "
         "ADR-0051 it has no Cloudflare consequence either — the public surface is the "
-        "row's `public` field, not its class. That root still names it — one line saying "
-        "so — because the citation is what records that `edge` has no external reader, and "
-        "a silent absence is what a reader has to re-derive",
-        readers=("terraform/cloudflare/locals.tf",),
+        "row's `public` field, not its class",
+        no_external_reader=(
+            "no file outside the two templates reads `edge`, and none should: ADR-0051 retired "
+            "its Cloudflare consequence (`terraform/cloudflare/locals.tf` derives nothing from "
+            "it), so the field's meaning survives in CONTEXT.md and `gateclass.py` and its one "
+            "remaining consequence — authelia's bypass table, check 4b — is not rendered from a "
+            "row by either template"
+        ),
     ),
     "public": RowField(
         _public_field,
@@ -363,6 +382,18 @@ def _template_strings(node: object) -> Iterator[str]:
     elif isinstance(node, list):
         for value in node:
             yield from _template_strings(value)
+
+
+def live_reader_text(path: str, text: str) -> str:
+    """A cited reader's text with HCL comments removed — a citation needs a LIVE mention.
+
+    The defect this closes: `edge` used to cite `terraform/cloudflare/locals.tf`, whose
+    paragraph announcing that ADR-0051 removed `edge` from that file is a `#` comment. An
+    unstripped substring search matched that paragraph, so the citation stayed green against
+    the very note saying it was stale. `.tf` readers are stripped; any other file is passed
+    through whole, because HCL's `//` rule would eat a URL inside a YAML scalar.
+    """
+    return tfread.hcl_without_comments(text) if path.endswith(".tf") else text
 
 
 def strip_yaml_comments(text: str) -> str:
@@ -539,6 +570,7 @@ def diagnose(
     schemas = tuple(roster.schema for roster in rosters)
 
     for field in sorted(row_fields):
+        entry = row_fields[field]
         undescribed = undescribed_kind(field, row_fields)
         if undescribed:
             out.append(
@@ -547,6 +579,16 @@ def diagnose(
                     f"checks.ROW_FIELDS: {undescribed}. A field whose validator this module "
                     f"cannot call is accepted on any row without being checked — silence, "
                     f"which reads as a pass; point `kind` at a function in ROW_VALIDATORS",
+                )
+            )
+        if entry.readers and entry.no_external_reader:
+            out.append(
+                (
+                    "schema",
+                    f"checks.ROW_FIELDS: {field!r} cites {', '.join(entry.readers)} as reading "
+                    f"it outside the templates AND says no file does — one field, one answer: "
+                    f"cite the file that reads it, or use `no_external_reader` alone, so the "
+                    f"citation check has something to verify",
                 )
             )
 
@@ -597,15 +639,24 @@ def diagnose(
             )
         declared &= set(row_fields)
         external = {f for f in declared if row_fields[f].readers}
+        # A field this repo DECLARES unread outside both templates (`edge` since ADR-0051):
+        # not read by the template, and that is the whole intent — so it is exempt from the
+        # inert-field finding below, on the record rather than by an empty `readers` nobody
+        # can tell apart from an oversight.
+        unread_outside = {
+            f for f in declared if row_fields[f].no_external_reader and f not in external
+        }
 
-        for field in sorted(declared - set(reads) - external):
+        for field in sorted(declared - set(reads) - external - unread_outside):
             out.append(
                 (
                     schema.label,
                     f"{rendered_by}: the row schema declares {field!r}, which this template "
                     f"never reads — a row carrying it renders exactly as if the field were "
                     f"absent, the inert-field failure this schema exists to make red. Read it "
-                    f"here, or drop it from SCHEMAS and ROW_FIELDS together",
+                    f"here, cite the file outside that reads it, or — when genuinely nothing "
+                    f"does — say so on its ROW_FIELDS entry (`no_external_reader`), or drop it "
+                    f"from SCHEMAS and ROW_FIELDS together",
                 )
             )
         for field in sorted(set(reads) - declared):
@@ -644,14 +695,15 @@ def diagnose(
                         )
                     )
                     continue
-                if field not in reader_text:
+                if field not in live_reader_text(path, reader_text):
                     out.append(
                         (
                             schema.label,
                             f"{field!r} is declared read outside the template by {path}, which "
-                            f"no longer mentions {field!r} — the reader stopped reading the "
-                            f"field (or never did), so the citation (checks.ROW_FIELDS) is stale; "
-                            f"point it at the file that reads it, or drop the citation",
+                            f"no longer mentions {field!r} outside its comments — the reader "
+                            f"stopped reading the field (or never did), so the citation "
+                            f"(checks.ROW_FIELDS) is stale; point it at the file that reads it, "
+                            f"or drop the citation",
                         )
                     )
 

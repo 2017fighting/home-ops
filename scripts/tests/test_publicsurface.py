@@ -274,6 +274,43 @@ class PublicSurfaceModelTest(unittest.TestCase):
         self.assertEqual(len(msgs), 1, msgs)
         self.assertIn("no longer sets `custom_origin_server`", msgs[0])
 
+    def test_an_unattributable_custom_hostname_body_is_named_and_does_not_silence_the_file(self) -> None:
+        """One shape this reader cannot attribute costs that claim, not the file's others."""
+        broken = GREEN_SAAS.replace(
+            "  hostname             = each.key\n",
+            "  hostname             = each.key\n  custom_origin_server\n",
+            1,
+        )
+        msgs = publicsurface.diagnose(GREEN_TUNNEL, GREEN_LOCALS, broken)
+        self.assertEqual(len(msgs), 1, msgs)
+        self.assertIn("attributes could not be parsed", msgs[0])
+        self.assertIn("local.preferred_origin_hosts", msgs[0])
+
+        both = broken.replace("local.preferred_fallback", "var.fallback_origin")
+        msgs = publicsurface.diagnose(GREEN_TUNNEL, GREEN_LOCALS, both)
+        self.assertEqual(len(msgs), 2, msgs)
+        self.assertTrue(any("no longer reads `local.preferred_fallback`" in m for m in msgs), msgs)
+
+    def test_the_nested_ssl_object_does_not_hide_the_attributes_around_it(self) -> None:
+        """`ssl = { … }` is a value, not residue: the expression reader walks over it."""
+        declared = textwrap.dedent("""\
+        resource "cloudflare_custom_hostname" "preferred" {
+          for_each = local.preferred_hosts
+          hostname = each.key
+          ssl = {
+            method                = "txt"
+            settings = {
+              min_tls_version = "1.0"
+            }
+          }
+          custom_origin_server = local.preferred_origin_hosts[each.key]
+        }
+        """)
+        msgs = publicsurface.diagnose(GREEN_TUNNEL, GREEN_LOCALS, declared)
+        self.assertFalse(any("attributes could not be parsed" in m for m in msgs), msgs)
+        self.assertEqual(len(msgs), 1, msgs)
+        self.assertIn("no longer reads `local.preferred_fallback`", msgs[0])
+
     def test_hostname_literal_in_saas_tf_is_a_diagnostic_but_testnet_is_not(self) -> None:
         saas_literal = GREEN_SAAS.replace(
             "  origin = local.preferred_fallback",

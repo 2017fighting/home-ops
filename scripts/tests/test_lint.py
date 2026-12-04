@@ -78,6 +78,11 @@ indentation is part of the match — so a case never greps for a fragment:
                        `tunnel.tf`, so a case edits one of them and asserts the exact
                        list of labels.
 
+Check 17 has no class of its own: `egressmodel.diagnose` owns its reading and its wording
+(#417), so the handful of cases under "17. direct egress" pin only the adapter — which files
+it hands the model, and that the LB pool arrives from `ippool.yaml` — while the rules live in
+`scripts/tests/test_egressmodel.py`, where a regression fails in the model that broke.
+
 Both ResourceSets' templates are in the spine — including the `dig` defaults and the
 `extraNsLabels` range — and so is the Cloudflare root's `locals.tf`/`tunnel.tf`, in the
 same `SPINE` dict: ONE spine, extended by each ticket, never a second one. A template
@@ -2332,15 +2337,25 @@ class LintCheckTest(FixtureTree):
         self.assert_only("superpowers")
 
     # -- 17. direct egress --------------------------------------------------
+    # Check 17 is a Snapshot ADAPTER (`egressmodel.diagnose` reads, compares and phrases — #417),
+    # so what is pinned here is only what the adapter alone decides: WHICH files it hands the
+    # model (every `*.yaml` under the policy directory, not one known name), that a policy file
+    # which is GONE is a finding rather than a green read, and that the Cilium LB pool reaches
+    # the model from `ippool.yaml` (an empty list there would quietly let a node's address also
+    # be a service VIP — a silent direction, so it gets a case). Every rule about the HCL, the
+    # CIDR bounds, the policy document's shape, and both comparison directions is
+    # `scripts/tests/test_egressmodel.py`'s: a regression in that reading must fail there, in
+    # the model that broke, rather than as a fixture case about a damaged repository.
 
     def test_a_node_without_its_policy(self):
         self.delete("infrastructure/egress-gateway/policy.yaml")
         # The empty policy directory is its own finding, then the orphaned node.
         self.assertEqual(self.labels(), ["egress", "egress"])
 
-    def test_a_policy_for_a_retired_node(self):
-        # One policy per node and one node: a second document for a hostname the
-        # node table does not have is an orphan, and it claims nothing else.
+    def test_a_second_document_in_the_policy_dir_is_read(self):
+        # One policy per node and one node: a second document for a hostname the node table
+        # does not have is an orphan, and the DIRECTORY is what the adapter reads — a name it
+        # had to recognise would have skipped this file instead.
         self.write(
             "infrastructure/egress-gateway/orphan.yaml",
             """\
@@ -2362,223 +2377,11 @@ class LintCheckTest(FixtureTree):
         )
         self.assert_only("egress")
 
-    # The policy DOCUMENT's own shape is this check's (#416) — it is the only reader of
-    # these files, and since #417 the reading is `scripts/egressmodel.py`'s
-    # (`POLICY_SHAPE_UNMODELLED`, phrased here) — and it declines the node-table comparison
-    # when a document could not be read (`EgressModel.policies_readable`), so a shape cannot
-    # arrive as an accusation against a table that read fine.
-
-    def test_a_policy_spec_that_is_not_a_mapping_does_not_accuse_the_node_table(self):
-        """`spec: 7` on the egress policy: one finding, and no orphan.
-
-        The document states nothing this model can read, so its row is missing — and a
-        MISSING row is what makes the comparison report the node table's correct entry as a
-        node no policy gates (`EgressModel.policies_readable`). That accusation is the silent
-        direction this check exists to close, arriving from the policy side, so the shape
-        finding is the whole report.
-        """
-        self.write(
-            "infrastructure/egress-gateway/policy.yaml",
-            """\
-            apiVersion: cilium.io/v2
-            kind: CiliumEgressGatewayPolicy
-            metadata:
-              name: egress-cp-0
-            spec: 7
-            """,
-        )
-        self.assert_only("egress")
-        (message,) = self.messages()
-        self.assertIn("`policy egress-cp-0: spec` is int, not a mapping", message)
-
-    def test_a_selector_entry_that_is_not_a_mapping_is_named_by_index(self):
-        """`selectors: [7]`: the entry is named by index, and its row is declined."""
-        self.patch(
-            "infrastructure/egress-gateway/policy.yaml",
-            "  selectors:\n    - nodeSelector:\n",
-            "  selectors:\n    - 7\n    - nodeSelector:\n",
-        )
-        self.assert_only("egress")
-        (message,) = self.messages()
-        self.assertIn("`policy egress-cp-0: spec.selectors[0]` is int, not a mapping", message)
-        self.assertNotIn("gates nothing", message)
-
-    def test_an_unreadable_policy_name_costs_the_name_not_the_comparison(self):
-        """`metadata: 7` on one policy: its NAME is unread, its row is not.
-
-        `policies_readable` used to be set by the `metadata` shape, so one unreadable name
-        suppressed the node-table comparison for EVERY policy in the build root — including a
-        sibling whose address disagrees. The flag now follows what the comparison actually
-        uses (`gateway_host`, `egress_ip`), so the mismatch below is still weighed.
-        """
-        self.patch(
-            "infrastructure/egress-gateway/policy.yaml",
-            "metadata:\n  name: egress-cp-0",
-            "metadata: 7",
-        )
-        self.patch(
-            "infrastructure/egress-gateway/policy.yaml",
-            "egressIP: 192.168.9.80",
-            "egressIP: 192.168.9.81",
-        )
-        messages = self.messages()
-        self.assertTrue(any("`metadata` is int, not a mapping" in m for m in messages), messages)
-        mismatch = [m for m in messages if "egress mismatch for home-cp-0" in m]
-        self.assertEqual(len(mismatch), 1, f"the address is still weighed: {messages}")
-        # The policy is quoted by document number, which is what an unreadable name costs.
-        self.assertIn("policy document #1", mismatch[0])
-
-    def test_an_unreadable_policy_metadata_does_not_silence_a_sibling_conflict(self):
-        """One policy with `metadata: 7` beside two readable policies on ONE address.
-
-        The ARP fight between those two is a fact about documents this reader read in full,
-        and it must survive a shape in a third: the comparison is derived from the rows
-        (`gateway_host`, `egress_ip`), which is what keeps a name from deciding what can be
-        said about a neighbour.
-        """
-        for host in ("home-cp-1", "home-cp-2"):
-            self.write(
-                f"infrastructure/egress-gateway/{host}.yaml",
-                f"""\
-                apiVersion: cilium.io/v2
-                kind: CiliumEgressGatewayPolicy
-                metadata:
-                  name: egress-{host}
-                spec:
-                  selectors:
-                    - nodeSelector:
-                        matchLabels:
-                          kubernetes.io/hostname: {host}
-                  egressGateway:
-                    nodeSelector:
-                      matchLabels:
-                        kubernetes.io/hostname: {host}
-                    egressIP: 192.168.9.81
-                """,
-            )
-        self.patch(
-            "infrastructure/egress-gateway/policy.yaml",
-            "metadata:\n  name: egress-cp-0",
-            "metadata: 7",
-        )
-        messages = self.messages()
-        self.assertTrue(any("`metadata` is int, not a mapping" in m for m in messages), messages)
-        fights = [m for m in messages if "ARP fight" in m]
-        self.assertEqual(len(fights), 1, f"one address claimed by two nodes, said once: {messages}")
-        self.assertIn("192.168.9.81", fights[0])
-        self.assertIn("home-cp-1", fights[0])
-        self.assertIn("home-cp-2", fights[0])
-
-    def test_the_egress_address_must_match_the_node_table(self):
-        self.patch(
-            "terraform/variables.tf",
-            '"cp-0" = { egress_ip = "192.168.9.80" }',
-            '"cp-0" = { egress_ip = "192.168.9.81" }',
-        )
-        self.assert_only("egress")
-
-    def test_an_empty_egress_address_is_a_finding(self):
-        self.patch(
-            "terraform/variables.tf",
-            '"cp-0" = { egress_ip = "192.168.9.80" }',
-            '"cp-0" = { egress_ip = "" }',
-        )
-        self.assert_only("egress")
-
-    def test_an_address_outside_the_pool_is_a_finding(self):
-        """#399: `.84` is outside `egress_pool`, so the router's direct rule never matches.
-
-        Both sides move, so the only thing wrong is the address itself: that agreement
-        is what used to read as a pass, while the router's direct rule covers only the
-        pool — so the node's traffic leaves PROXIED, which is the silent leak ADR-0032
-        D5 exists to prevent, not a drop anyone would notice.
-        """
-        self.patch(
-            "terraform/variables.tf",
-            '"cp-0" = { egress_ip = "192.168.9.80" }',
-            '"cp-0" = { egress_ip = "192.168.9.84" }',
-        )
-        self.patch(
-            "infrastructure/egress-gateway/policy.yaml",
-            "egressIP: 192.168.9.80",
-            "egressIP: 192.168.9.84",
-        )
-        self.assert_only("egress")
-        message = self.messages()[0]
-        self.assertIn("192.168.9.84", message)
-        self.assertIn("192.168.9.80/30", message)
-
-    def test_a_node_table_larger_than_the_pool_is_a_finding(self):
-        """#399: capacity counts ROWS, not addresses.
-
-        A node with no `egress_ip` still needs one (ADR-0032 D2), so a table that has
-        outgrown its pool is a finding while every address that exists is valid — the
-        fifth node in the ticket's /30 is this case one node earlier. The empty address
-        is the comparison's own finding, asserted here so this case cannot pass on it.
-        """
-        self.patch(
-            "terraform/variables.tf",
-            'default = "192.168.9.80/30"',
-            'default = "192.168.9.80/32"',
-        )
-        self.patch(
-            "terraform/variables.tf",
-            '"cp-0" = { egress_ip = "192.168.9.80" }',
-            '"cp-0" = { egress_ip = "192.168.9.80" }\n    "cp-1" = { egress_ip = "" }',
-        )
-        self.assertEqual(self.labels(), ["egress", "egress"])
-        joined = "\n".join(self.messages())
-        self.assertIn("2 nodes but `egress_pool` holds 1 address", joined)
-
-    def test_two_nodes_declaring_one_address_is_a_finding(self):
-        """#399: the table-side twin of the policy-side "one address, one node".
-
-        The ARP fight used to be reported only through the POLICIES, so two rows sharing
-        an address with one policy missing said nothing at all. The address is in-pool,
-        so membership passes and the table's own duplicate is the only new finding; the
-        missing policy is the comparison's.
-        """
-        self.patch(
-            "terraform/variables.tf",
-            '"cp-0" = { egress_ip = "192.168.9.80" }',
-            '"cp-0" = { egress_ip = "192.168.9.80" }\n    "cp-1" = { egress_ip = "192.168.9.80" }',
-        )
-        self.assertEqual(self.labels(), ["egress", "egress"])
-        joined = "\n".join(self.messages())
-        self.assertIn("home-cp-0 and home-cp-1 both declare egress_ip 192.168.9.80", joined)
-
-    def test_a_missing_pool_is_a_finding_not_a_silent_pass(self):
-        """Without the declaration nothing is bounded — and that is not "all in bounds".
-
-        The finding is what keeps the bounds from degrading to a no-op: a pool that
-        disappeared would otherwise make every address trivially inside nothing.
-        """
-        self.patch(
-            "terraform/variables.tf",
-            'variable "egress_pool" {',
-            'variable "egress_pool_retired" {',
-        )
-        self.assert_only("egress")
-        self.assertIn('no `variable "egress_pool"` block', self.messages()[0])
-
-    def test_a_pool_that_is_not_a_cidr_is_a_finding(self):
-        """The value is named, because the fix is to correct it — not to delete it."""
-        self.patch("terraform/variables.tf", 'default = "192.168.9.80/30"', 'default = "not-a-cidr"')
-        self.assert_only("egress")
-        self.assertIn("egress_pool is 'not-a-cidr', not a CIDR block", self.messages()[0])
-
-    def test_an_empty_pool_is_a_finding(self):
-        """An empty declaration bounds nothing — and must not read as "all in bounds"."""
-        self.patch("terraform/variables.tf", 'default = "192.168.9.80/30"', 'default = ""')
-        self.assert_only("egress")
-        self.assertIn("egress_pool's default is empty", self.messages()[0])
-
-    def test_a_pool_overlapping_the_load_balancer_pool_is_a_finding(self):
+    def test_the_lb_pool_bounds_reach_the_model_from_ippool_yaml(self):
         """#399: one address cannot be both a node's SNAT source and a service VIP.
 
-        A /27 widens the pool past .79, so .80 is still inside it and nothing else
-        about the table changes — the overlap is the only thing wrong. Read from
-        `ippool.yaml`, the one declaration of that pool (check 13 owns its own shape).
+        A /27 widens the pool past .79, so .80 is still inside it and nothing else about the
+        table changes — the overlap is the only thing wrong, and only `ippool.yaml` can say so.
         """
         self.patch(
             "terraform/variables.tf",
@@ -2587,58 +2390,6 @@ class LintCheckTest(FixtureTree):
         )
         self.assert_only("egress")
         self.assertIn("overlaps the Cilium load-balancer pool", self.messages()[0])
-
-    def test_an_ipv6_pool_is_a_finding_not_a_traceback(self):
-        """The node table is IPv4, and `ipaddress` is happy to return a v6 network.
-
-        Comparing that network with a v4 address raises, and the gate's contract
-        excludes tracebacks (exit 2 is "cannot look", not "this repo is wrong"), so a
-        pool of the wrong family is named and the bounds are abandoned.
-        """
-        self.patch("terraform/variables.tf", 'default = "192.168.9.80/30"', 'default = "fd00::/120"')
-        self.assert_only("egress")
-        self.assertIn("not an IPv4 CIDR block", self.messages()[0])
-
-    def test_a_pool_that_is_not_a_network_address_names_the_network_it_uses(self):
-        """`.82/30` is a host address, not a network: the bounds use the NETWORK.
-
-        Normalising silently would judge every address against a pool nobody declared
-        and name it back as if it were theirs, so the written value and the network it
-        resolves to are both in the finding.
-        """
-        self.patch(
-            "terraform/variables.tf",
-            'default = "192.168.9.80/30"',
-            'default = "192.168.9.82/30"',
-        )
-        self.assert_only("egress")
-        self.assertIn("'192.168.9.82/30'", self.messages()[0])
-        self.assertIn("its network is 192.168.9.80/30", self.messages()[0])
-
-    def test_an_egress_address_that_is_not_an_ip_address_is_a_finding(self):
-        """A typo must not become "outside the pool" — nor a traceback from `ipaddress`."""
-        self.patch(
-            "terraform/variables.tf",
-            '"cp-0" = { egress_ip = "192.168.9.80" }',
-            '"cp-0" = { egress_ip = "192.168.9.8o" }',
-        )
-        self.patch(
-            "infrastructure/egress-gateway/policy.yaml",
-            "egressIP: 192.168.9.80",
-            "egressIP: 192.168.9.8o",
-        )
-        self.assert_only("egress")
-        self.assertIn("is not an IP address", self.messages()[0])
-
-    def test_a_source_and_gateway_hostname_must_be_the_same_node(self):
-        # The source selector names one node, the gateway another: the two fields
-        # with one meaning disagree, which is the D1 split Cilium silently drops.
-        self.patch(
-            "infrastructure/egress-gateway/policy.yaml",
-            "          kubernetes.io/hostname: home-cp-0\n  egressGateway:",
-            "          kubernetes.io/hostname: home-cp-1\n  egressGateway:",
-        )
-        self.assert_only("egress")
 
 
 class RowSchemaTest(FixtureTree):
@@ -2677,10 +2428,14 @@ class RowSchemaTest(FixtureTree):
         self.assertEqual(order[order.index("row_schema") + 1], "substrate")
 
     def test_an_external_citation_naming_a_file_the_commit_lost(self):
-        """Snapshot tracking gate: missing cited reader file surfaces through `external_readers`."""
+        """Snapshot tracking gate: missing cited reader file surfaces through `external_readers`.
+
+        One line per citing field per roster — `public` and `preferred` — because `edge`
+        declares no reader at all (ADR-0051 retired its last one).
+        """
         self.delete("terraform/cloudflare/locals.tf")
         lines = self.schema_lines()
-        self.assertEqual(len(lines), 6, lines)
+        self.assertEqual(len(lines), 4, lines)
         self.assertIn("declared read outside the template by terraform/cloudflare/locals.tf", lines[0])
 
     def test_the_real_tree_gains_no_finding_from_the_row_schemas(self):
@@ -3604,28 +3359,14 @@ class CliContractTest(unittest.TestCase):
             write(self.root, rel, body)
         modules = self.root / "scripts"
         modules.mkdir(parents=True, exist_ok=True)
-        # the lint's own modules: the CLI, the reader, the judgements, the HCL text
-        # reader, and since #412 the Gate Class table and the Authelia model the two
-        # bypass checks read through (the Cloudflare model behind check 18 retired with
-        # the derivation it read, ADR-0051)
-        for name in (
-            "buildroots.py",
-            "lint.py",
-            "lintrepo.py",
-            "tfread.py",
-            "egressmodel.py",
-            "gatemodel.py",
-            "hostclass.py",
-            "publicsurface.py",
-            "routemodel.py",
-            "rowschemamodel.py",
-            "storagemodel.py",
-            "vipmodel.py",
-            "gateclass.py",
-            "autheliamodel.py",
-            "yamlshape.py",
-        ):
-            (modules / name).write_text((SCRIPTS / name).read_text(), encoding="utf-8")
+        # The lint's own modules, DISCOVERED rather than listed: the CLI, the reader, the
+        # judgements, the HCL text reader, the Gate Class table and the models the checks read
+        # through. A hand-kept list drifted — a module added to `scripts/` and not to the list
+        # made the CLI fail to import it, which reads as a lint bug rather than as a stale
+        # fixture — so the fixture copies what `scripts/` holds. `scripts/checks/` is the one
+        # directory, and copied below.
+        for module in sorted(SCRIPTS.glob("*.py")):
+            (modules / module.name).write_text(module.read_text(encoding="utf-8"), encoding="utf-8")
         shutil.copytree(SCRIPTS / "checks", modules / "checks")
         # A fixture that wants a VERDICT must be a git repository: the reader judges
         # the COMMIT (#330), and a repo-less tree is exit 2 by design.

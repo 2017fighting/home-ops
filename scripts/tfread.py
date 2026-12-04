@@ -4,7 +4,7 @@
 WHY THIS MODULE EXISTS. Three callers must read Terraform's own text without executing HCL:
 check 17 (`egressmodel.py`) compares `terraform/variables.tf`'s node table with the
 `CiliumEgressGatewayPolicy` files, `tfgate.py` reads `backend.tf`'s `s3` block, and
-`public_surface` (`checks/gate.py`) reads `terraform/cloudflare/locals.tf` and `tunnel.tf`.
+`publicsurface.py` reads the Cloudflare root's `locals.tf`, `tunnel.tf` and `saas.tf`.
 Before this module the reader had no name — ten functions in `scripts/checks/`'s namespace,
 three ways of saying "could not read" (`-1`, `None`, `""`), and no test that did not first
 build a fixture repository.
@@ -40,7 +40,9 @@ The functions, in the order a caller meets them:
     hcl_terraform_backend_body the body of `terraform { backend "<type>" { ... } }`
     hcl_locals_body            the body of the single top-level `locals { ... }` block
     hcl_attrs                  `attr = value` pairs of a flat object body, values kept RAW
-    hcl_locals_attrs           the same, for values that may be multi-line expressions
+    hcl_locals_attrs           the same, for values that may be multi-line expressions — a
+                               `locals` body or any other attribute set (`saas.tf`'s
+                               custom-hostname resource, whose `ssl = { … }` is one value)
     hcl_object                 one `{ attr = expr, ... }` literal parsed via `hcl_locals_attrs`
     hcl_get                    nested attribute lookup across `hcl_object` values
     unquote                    strip enclosing quotes from a flat scalar, or None
@@ -340,13 +342,16 @@ def hcl_locals_body(text: str) -> Read[str]:
 
 
 def hcl_locals_attrs(body: str) -> Read[dict[str, str]]:
-    """`attr = expression` pairs of a `locals` body, values kept RAW.
+    """`attr = expression` pairs of a `locals` body — or of any body whose values are expressions.
 
     Same contract as `hcl_attrs` — UNRECOGNISED on residue this reader cannot
     attribute, so the caller reports shape drift rather than comparing against a
-    phantom empty set — with the value scan above in place of the flat one. Check 17
-    keeps the flat reader because its rows ARE flat, and a nested object there
-    must stay a finding.
+    phantom empty set — with the value scan above in place of the flat one. What makes it
+    the right reader for a body that is not `locals` is exactly that scan: a resource whose
+    attribute is a nested `{ … }` object or a multi-line list is still an attribute set,
+    while `hcl_attrs` refuses that shape on purpose. Check 17 keeps the flat reader because
+    its rows ARE flat, and a nested object there must stay a finding; `publicsurface.py`
+    reads `saas.tf`'s custom-hostname body with this one.
     """
     attrs: dict[str, str] = {}
     pos = 0

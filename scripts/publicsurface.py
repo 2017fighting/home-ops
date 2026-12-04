@@ -155,23 +155,34 @@ def _check_public_saas(saas_text: str, paths: PublicSurfacePaths, out: list[str]
             f"published name to the zone (ADR-0053); without it every preferred name answers `1000`"
         )
         return
-    # `hcl_attrs` UNRECOGNISES a body holding a nested object (`ssl = { ... }`), which this
-    # resource has on purpose, so the one attribute that matters is read by its own line: a
-    # shape drift in anything else is not this check's subject.
-    origin_match = re.search(r"(?m)^\s*custom_origin_server\s*=\s*(.+?)\s*$", host.value)
-    if origin_match is None:
+    # The body is an ATTRIBUTE SET, nested `ssl = { … }` object and all, so the reader that
+    # understands multi-line expression values is the one that reads it (`hcl_attrs` refuses a
+    # nested object on purpose; that refusal is check 17's shape guard, not this file's).
+    attrs = tfread.hcl_locals_attrs(host.value)
+    if not attrs.ok or attrs.value is None:
+        # The parse failure is ONE claim; the two file-level rules below are about the rest of
+        # the file and stay weighed, the same way an unreadable policy name in check 17 costs
+        # the name and not its neighbour's comparison.
         out.append(
-            f"{paths.saas} no longer sets `custom_origin_server` — the fetch then goes to "
-            f"the fallback origin, which is a required field pointing at TEST-NET-1 here, and "
-            f"ADR-0052 measured the real alternative at `530 / 1016`"
+            f"{paths.saas}: `cloudflare_custom_hostname.preferred` attributes could not be "
+            f"parsed ({attrs.detail}) — nothing here states that the origin stays a reference "
+            f"to `local.preferred_origin_hosts` (ADR-0053)"
         )
-    elif "local.preferred_origin_hosts" not in origin_match.group(1):
-        out.append(
-            f"{paths.saas} pins `custom_origin_server = {origin_match.group(1)}`, which is "
-            f"not a reference to `local.preferred_origin_hosts` — that map is the same key the "
-            f"tunnel's ingress rule and the WAF skip read, so a literal is a second copy of the "
-            f"derivation and a mismatch is an outage nothing offline would see"
-        )
+    else:
+        origin = attrs.value.get("custom_origin_server")
+        if origin is None:
+            out.append(
+                f"{paths.saas} no longer sets `custom_origin_server` — the fetch then goes to "
+                f"the fallback origin, which is a required field pointing at TEST-NET-1 here, and "
+                f"ADR-0052 measured the real alternative at `530 / 1016`"
+            )
+        elif "local.preferred_origin_hosts" not in origin:
+            out.append(
+                f"{paths.saas} pins `custom_origin_server = {origin}`, which is "
+                f"not a reference to `local.preferred_origin_hosts` — that map is the same key the "
+                f"tunnel's ingress rule and the WAF skip read, so a literal is a second copy of the "
+                f"derivation and a mismatch is an outage nothing offline would see"
+            )
     if not any("local.preferred_fallback" in line for line in code.splitlines()):
         out.append(
             f"{paths.saas} no longer reads `local.preferred_fallback` — the fallback origin's "
