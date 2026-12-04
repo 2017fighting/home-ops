@@ -1,0 +1,24 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/persistentvolumeclaim-v1.json
+# The cloakbrowser profile — regenerable, but re-authenticating is the chore — `/browser`.
+#
+# snap14d — configuration whose loss is a chore rather than a catastrophe: an evening to rebuild,
+# so a fortnight of rollback is enough and a longer window would only keep the same bytes.
+# (ADR-0055.)
+#
+# Declared here rather than by the HelmRelease's `persistence` block for two reasons: a claim's
+# `storageClassName` is immutable, so a tier move is always a new claim; and app-template names a
+# PVC it creates after **how many** it creates, so converting one of a release's chart-created
+# claims renames the survivors. Both are in docs/storage-snapshots.md.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: moviepilot-browser
+  namespace: moviepilot
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 2Gi
+  storageClassName: truenas-nfs-snap14d

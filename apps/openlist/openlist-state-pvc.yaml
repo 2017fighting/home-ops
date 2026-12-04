@@ -1,0 +1,24 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/persistentvolumeclaim-v1.json
+# Storage backends, tokens and settings — `/opt/openlist/data`.
+#
+# snap30d — irreplaceable and small. Thirty days is what makes a mistake found a fortnight later
+# recoverable, and none of these volumes is big enough for that window to cost anything.
+# (ADR-0055.)
+#
+# Declared here rather than by the HelmRelease's `persistence` block for two reasons: a claim's
+# `storageClassName` is immutable, so a tier move is always a new claim; and app-template names a
+# PVC it creates after **how many** it creates, so converting one of a release's chart-created
+# claims renames the survivors. Both are in docs/storage-snapshots.md.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: openlist-state
+  namespace: openlist
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi
+  storageClassName: truenas-nfs-snap30d
