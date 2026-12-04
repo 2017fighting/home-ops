@@ -63,7 +63,7 @@ sys.path.insert(0, str(SCRIPTS))
 
 import autheliamodel  # noqa: E402
 import gateclass  # noqa: E402
-from checks import hostclass  # noqa: E402
+import hostclass  # noqa: E402
 
 
 class InterfaceTest(unittest.TestCase):
@@ -227,7 +227,7 @@ identity_providers:
 
 
 class HostClassTest(unittest.TestCase):
-    """`checks/hostclass.py`: hostname → owner → row → Gate Class, as data (#441).
+    """`scripts/hostclass.py`: hostname → owner → row → Gate Class, as data (#441).
 
     THE THIRD SEAM, and the reason it is in this file: it is the SAME CLAIM one level up. The
     table says what each class asks of a gate; this module says which class a hostname got, from
@@ -237,8 +237,8 @@ class HostClassTest(unittest.TestCase):
 
     Every case builds the module from three literals — the App Registry rows, the pivot rows and
     the routes — which is what the plain-data constructor is for. The Snapshot adapter
-    (`HostClasses.of`) is exercised through check 4b and check 18 in `test_lint.py`, where a
-    repository exists to adapt.
+    (`checks._common.hostclasses_of`) is exercised through `test_lint.py`, where a repository
+    exists to adapt.
     """
 
     APPS = {

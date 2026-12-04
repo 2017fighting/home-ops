@@ -89,6 +89,7 @@ depends = [
   "validate:test-egressmodel",
   "validate:test-publicsurface",
   "validate:test-gateclass",
+  "validate:test-gatemodel",
   "validate:test-rowschemamodel",
   "validate:test-vipmodel",
   "validate:test-storagemodel",
@@ -149,6 +150,10 @@ run = "uv run --quiet --script scripts/tests/test_publicsurface.py"
 # suite went with them, and `validate:test-cfmodel` no longer exists.)
 description = "Contract tests for the Gate Class table and the Authelia model (offline)"
 run = "uv run --quiet --script scripts/tests/test_gateclass.py"
+
+[tasks."validate:test-gatemodel"]
+description = "Contract tests for the Gate Model (offline)"
+run = "uv run --quiet --script scripts/tests/test_gatemodel.py"
 
 [tasks."validate:test-rowschemamodel"]
 description = "Contract tests for the Row Schema model (offline)"

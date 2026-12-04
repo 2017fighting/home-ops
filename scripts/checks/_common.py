@@ -10,6 +10,7 @@ from lintrepo import Finding
 from lintrepo import Snapshot
 from lintrepo import resourceset_inputs
 
+import hostclass
 import yamlshape
 
 
@@ -379,6 +380,15 @@ def route_hosts(snap: Snapshot) -> dict[str, set[str]]:
             continue  # check 12 names missing/non-list `spec` and `spec.hostnames`
         hosts.setdefault(route.owner, set()).update(route.valid_hostnames)
     return hosts
+
+
+def hostclasses_of(snap: Snapshot) -> hostclass.HostClasses:
+    """Adapt `Snapshot` into a pure `hostclass.HostClasses` index."""
+    return hostclass.HostClasses(
+        rows(snap),
+        {r["name"]: r for r in pivot_rows(snap)},
+        route_hosts(snap),
+    )
 
 
 @dataclass(frozen=True)

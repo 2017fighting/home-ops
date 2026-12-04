@@ -1,902 +1,80 @@
-"""Gate Class checks: route_class, authelia_oidc, 4b (gate_bypass), retired filters, gate_policy, 4c, and 18."""
+"""Gate Class, OIDC, Envoy policy, and public surface checks: thin `Snapshot` adapters.
+
+Pure domain logic lives in `scripts/gatemodel.py`, `scripts/autheliamodel.py`,
+`scripts/hostclass.py`, `scripts/gateclass.py`, and `scripts/publicsurface.py`.
+This module adapts `Snapshot` to those pure interfaces and keeps `checks.__init__.ORDER`
+unchanged.
+"""
 
 from __future__ import annotations
 
 from lintrepo import Finding
 from lintrepo import Snapshot
 
-import autheliamodel
-import gateclass
+import gatemodel
+import hostclass
 import publicsurface
-import yamlshape
-from . import hostclass
 from ._common import (
     AUTHELIA,
     EDGE,
     _find,
-    _read_list,
-    _read_mapping,
-    _shape_finding,
+    hostclasses_of,
     read_routes,
 )
 
-# ---------------------------------------------- the Gate Class, five checks
-# ADR-0020. Two gates: Cloudflare Access (Edge Gate, owned by Terraform) and
-# Authelia's entrypoint forward-auth. Which of them applies is per app, and that is
-# the `edge:` field on the row — CONTEXT.md "Gate Class", whose four verdicts per class
-# are stated once in `scripts/gateclass.py` (the Gate Class Table, #412; the fourth column,
-# `egress`, is ADR-0047 D9 and its row-field rule is check 1b's). BOTH
-# ResourceSets' rows can carry the field (check 1b's schema says so), and since #412 every
-# check here reads BOTH: an infra row's hostname is compared with the policy table exactly as
-# an App Registry row's is, and `route_class` asks the question of both registries.
-#
-# The field has ONE consequence left, and it is checked HERE: Authelia's bypass table, because
-# the rows are the one input and `apps/authelia/configmap.yaml` is hand-written against them.
-# (ADR-0020's second half — Terraform deriving an Access application per `gated`/`sso` name
-# and a WAF skip per `native`/`machine` one — retired with the publication of the whole zone;
-# the public surface is now the `public:` row field, and `public_surface` below asserts it.)
-#
-# ONE FIELD, FIVE CHECKS (#411). This was one 195-line function carrying 16 findings
-# under a single label, so a red report could not say which of five unrelated subjects
-# had broken, and a reader asking "where is the edge's fail-closed assertion?" landed
-# in a function named for classes. Each subject is now its own check, labelled with
-# the subject: the route's class `[route]`, the OIDC digests `[oidc]`, the bypass diff
-# `[edge]`, the SecurityPolicy `[gate]`, the retired per-route filter `[retired]`.
-# ORDER lists them in the order the one function printed them, which is the order a
-# reader met the findings and has nothing to do with the numbering, so a red report
-# changes in its labels alone. `gate_bypass` keeps 4b's number — the bypass diff is
-# what the ~30 prose sites mean by "check 4b" — and the other four declare `None`:
-# they exist to make the number less load-bearing, not to add four more citations.
+
+def _authelia_model(snap: Snapshot):
+    return gatemodel.read_authelia_configmap(
+        snap.first_doc(snap.abs(AUTHELIA)),
+        config_file=AUTHELIA,
+    )
 
 
-# --------------------------- route_class: a route says which gate it passes
-# The field's entry point, and the reason the group exists: a route-bearing row whose
-# `edge:` is absent leaves check 4b with no class to weigh the policy table against, which is
-# the state ADR-0020 removed (it used to be 5 hand-mounted routes of 28 that opted IN).
 def route_class(snap: Snapshot) -> list[Finding]:
-    """Every route-bearing row says which gates it passes through — in BOTH registries.
-
-    The Infra Pivot half used to be check 18's (`_unclassed_pivot_rows`), because Terraform
-    read both registries into one `gate_class` map and an unclassed pivot name therefore landed
-    on a Cloudflare surface it never asked for. ADR-0051 removed that derivation, so the
-    consequence is now the one the App Registry half always had: check 4b has no class to
-    weigh the Authelia bypass table against, and `public: true` — legal on `native`/`machine`
-    only — cannot be judged without one. One absence, one finding, whichever registry wrote it.
-    """
-    out: list[Finding] = []
-    gate = hostclass.HostClasses.of(snap)
-    unclassed_apps = {name for name, _ in gate.unclassed_routes(hostclass.Registry.APP)}
-    for name in sorted(snap.apps):
-        if not gate.hosts_of(name):
-            continue
-        if name in unclassed_apps or gate.row_of(name, origin=hostclass.Registry.APP) is None:
-            out.append(
-                _find(
-                    "route",
-                    f"apps/{name} has an HTTPRoute but its registry row declares no `edge:` "
-                    f"Gate Class ({' | '.join(gateclass.NAMES)})",
-                )
-            )
-    for name, hosts in gate.unclassed_routes(hostclass.Registry.PIVOT):
-        out.append(
-            _find(
-                "route",
-                f"Infra Pivot row {name} owns {' | '.join(sorted(hosts))} but "
-                f"declares no `edge:` Gate Class ({' | '.join(gateclass.NAMES)}) — without one "
-                f"check 4b cannot weigh the Authelia bypass table against it, and `public: true` "
-                f"(legal on native/machine only) cannot be judged",
-            )
-        )
-    return out
+    """Every route-bearing row must declare an `edge:` Gate Class — in BOTH registries."""
+    gate = hostclasses_of(snap)
+    return [_find("route", msg) for msg in gatemodel.diagnose_route_class(gate, snap.apps)]
 
 
-# ------------------------------- authelia_oidc: a client_secret is a DIGEST
-def _authelia_model(snap: Snapshot) -> autheliamodel.AutheliaModel:
-    """`apps/authelia/configmap.yaml`'s `configuration.yml`, read into the model.
-
-    ALL THREE AUTHELIA CHECKS READ THIS ONE MODEL (#411 + follow-up): the digest walk
-    (`authelia_oidc`), the bypass diff (`gate_bypass`), and the Ext Auth source check
-    (`ext_auth_source`). One helper, so the path to the text — ConfigMap → `data` →
-    `configuration.yml` → `autheliamodel.read` — is written once and no check parses
-    `configuration.yml` inline or disagrees on YAML errors.
-
-    NOT A CACHE. A cache would be state passed between checks, and a check that runs
-    alone (every case in the suite does) would then read a file it did not read; one
-    `yaml.safe_load` of one small file per caller is the cheaper honesty.
-
-    A `data:` that is not a mapping is read as no text at all, which the model answers as
-    `CONFIG_MISSING`: a shape a file can contain must never be a traceback (the same rule
-    the model itself keeps, one level down).
-    """
-    data = snap.first_doc(snap.abs(AUTHELIA)).get("data")
-    config_text = data.get("configuration.yml", "") if isinstance(data, dict) else ""
-    return autheliamodel.read(
-        config_text, labels=autheliamodel.AutheliaLabels(config_file=AUTHELIA)
-    )
-
-
-# The digest walk was interleaved with the bypass diff (it read the same parsed
-# ConfigMap between reading `access_control` and comparing it), so the one subject
-# whose failure is a crashloop at config load had no name of its own. A digest is a
-# property of ONE client, judged before anything is compared against the rows, and since
-# #412 the clients arrive from `scripts/autheliamodel.py` (`oidc_clients`) rather than a
-# `yaml.safe_load` here.
 def authelia_oidc(snap: Snapshot) -> list[Finding]:
-    """Every OIDC client_secret must decode under go-crypt's crypt(3) alphabet."""
-    out: list[Finding] = []
+    """Every OIDC `client_secret` must decode under go-crypt's crypt(3) alphabet."""
     model = _authelia_model(snap)
-    # An OIDC block the model cannot read is THIS subject's finding — a provider block a
-    # scalar (or a sequence) replaced where a mapping belongs, at whichever of the three
-    # levels the walk reaches. One cause, one finding, and it is the digest walk's: the
-    # policy table's unreadability is `gate_bypass`'s subject, and neither one may answer
-    # for the other.
-    out.extend(_find("oidc", d.message) for d in model.diagnostics_for("oidc"))
-    # A config the model could not read at all (empty, unparseable, no `access_control`) is
-    # `gate_bypass`'s finding: it owns the policy table's read, and one cause is one
-    # finding. Here the walk simply has no client to weigh — a `clients:` list that is
-    # absent is a legitimate config, not an unreadable one.
-    #
-    # Every OIDC client_secret digest must decode under go-crypt's ALPHABET — crypt(3)
-    # style (A-Za-z0-9 plus . and /), NOT standard base64 (+ and /). A hand-minted
-    # digest with '+' crashed the new authelia replica at config load ("salt value
-    # that can't be decoded: illegal base64 data at input byte 6") while the old
-    # replica kept serving a config without the client — surfacing as invalid_client
-    # at the app, 15 minutes late (2026-11-13, homarr first login). Generate with the
-    # recipe in the header comment, never by hand.
-    alphabet = set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789./")
-    for client in model.oidc_clients:
-        secret = client.client_secret
-        parts = secret.split("$")
-        cid = client.client_id
-        if not secret.startswith("$pbkdf2-"):
-            out.append(_find("oidc", f"authelia oidc client {cid}: client_secret is not a $pbkdf2-$ digest"))
-            continue
-        if (
-            len(parts) != 5
-            or parts[1] != "pbkdf2-sha512"
-            or not parts[2].isdigit()
-            or not parts[3]
-            or not parts[4]
-        ):
-            out.append(
-                _find(
-                    "oidc",
-                    f"authelia oidc client {cid}: digest {secret[:40]}… is not "
-                    f"$pbkdf2-sha512$<iter>$<salt>$<key>",
-                )
-            )
-            continue
-        for label, part, nbytes in (("salt", parts[3], 16), ("key", parts[4], 64)):
-            chars = len(part) * 6 // 8  # raw (unpadded) base64: 4 chars per 3 bytes
-            if set(part) - alphabet:
-                out.append(
-                    _find(
-                        "oidc",
-                        f"authelia oidc client {cid}: digest {label} has characters outside the "
-                        f"crypt(3) base64 alphabet (A-Za-z0-9./ — go-crypt, NOT standard +/); "
-                        f"authelia will crashloop on this config. Regenerate with the header recipe",
-                    )
-                )
-            elif chars != nbytes:
-                out.append(
-                    _find(
-                        "oidc",
-                        f"authelia oidc client {cid}: digest {label} is {len(part)} chars "
-                        f"({chars}B decoded), expected the {nbytes}B encoding — regenerate",
-                    )
-                )
-    return out
+    return [_find("oidc", msg) for msg in gatemodel.diagnose_authelia_oidc(model)]
 
 
-# ---------------------------- 4b, gate_bypass: the policy table against the table
-# THE NUMBER AND THE LABEL STAY HERE (#411). ~30 prose sites cite "check 4b" and the
-# bypass diff is what they mean: the bypass rule in `apps/authelia/configmap.yaml` against
-# the rows, in BOTH directions. A `gated` app listed as a bypass is ungated (the rule that
-# broke when the hand-written list drifted), and an sso/native/machine host with no rule is
-# a client that cannot answer a browser gate being asked to.
-#
-# WHAT #412 CHANGED: NEITHER SIDE IS A SET HERE ANY MORE. The file is read by
-# `scripts/autheliamodel.py`, so the answer for a hostname is ORDER-AWARE (Authelia's
-# `access_control` is first-match-wins, so a bypass rule below a matching rule never runs —
-# the old check counted it anyway) and three-valued (a rule carrying a `domain_regex`, a
-# `subject` or a wildcard domain cannot be placed, and "cannot judge" is not "no bypass").
-# The rows are read from BOTH ResourceSets, and the expectation comes from
-# `scripts/gateclass.py`'s ext-auth column — which is what retires the `NON_APP_BYPASS`
-# set: `authelia`, `grafana`, `punch` and `flux-webhook` each own a route and a row, so
-# their hostnames arrive from their own rows like every other name's does.
-#
-# WHAT #414 ADDED: the three shapes the model used to step over or garble. A `networks:`
-# value it cannot read is UNREADABLE SCOPE with its own reason, so the hosts that rule names
-# arrive as "cannot judge" rather than as a global exemption (the model's decision, stated
-# there); a `rules:` entry that is not a mapping is ONE finding of its own here, not a
-# per-host abstention — a junk rule names no hostname and carries no `policy`, so it can
-# exempt nothing; and a rule that is wrong twice is TWO findings, one per cause, because a
-# single sentence quoting both fields described neither.
 def gate_bypass(snap: Snapshot) -> list[Finding]:
-    """The policy table against the table's ext-auth column, for every route hostname."""
-    out: list[Finding] = []
+    """Check 4b: the policy table against the Gate Class table's ext-auth column."""
+    gate = hostclasses_of(snap)
     model = _authelia_model(snap)
-    if not model.table_readable:
-        # No readable policy table: nothing below can be placed, and one cause is one
-        # finding. The model's other diagnostics are NOT this subject's: an OIDC block it
-        # cannot read is `authelia_oidc`'s finding.
-        return [_find("edge", d.message) for d in model.diagnostics_for("table")]
-
-    # A `rules:` entry the model could not read is THIS check's finding, once per entry
-    # (#414) — not a `cannot judge` per hostname.
-    out.extend(_find("edge", d.message) for d in model.diagnostics_for("rule"))
-
-    # THE HOST CLASSES, once: `HostClasses` owns host -> owner -> origin -> row -> Gate Class,
-    # so this check no longer reads `rows(snap)` or `pivot_rows(snap)` itself (#441).
-    gate = hostclass.HostClasses.of(snap)
-    # THE FILE'S OWN NAMES ARE THE SECOND HALF OF THE CANDIDATE SET, and they exist only
-    # when the model could enumerate them: `bypass_domains` is None when a bypass rule
-    # names a domain that is not a literal hostname (a wildcard exempts names nobody
-    # listed). Collapsing that `None` to `()` is how "unknowable" became "no bypass
-    # rules" — so the direction that needs the set is declined below, once, in
-    # `_authelia_unenumerable`, instead of being guessed.
-    enumerable = model.bypass_domains is not None
-    if not enumerable:
-        out.append(_find("edge", _authelia_unenumerable()))
-    # EVERY hostname either side names: the ones a route serves (whose owner's row states
-    # the class) and the ones the FILE writes by hand. The second half is what catches a
-    # `gated` app listed as a bypass, and it includes names no route serves at all — which
-    # check 4c reports, in its own words, as a rule guarding nothing.
-    candidates = set(gate.hosts())
-    if enumerable and model.bypass_domains is not None:
-        candidates |= model.bypass_domains
-    for host in sorted(candidates):
-        answer = gate.class_of(host)
-        # Safe without a guard: `gate.class_of` answers the row as written and this check reads
-        # its `edge:`; check 1b names a row that is not a mapping, so no `Classified` carries a
-        # row this cannot read. `row` is None when no ResourceSet registers the owner — the
-        # "app with no registration" shape `_authelia_stray` words differently.
-        owner = answer.owner if answer is not None else None
-        row = answer.row if answer is not None else None
-        declared = row.get("edge") if row else None
-        klass = answer.klass if answer is not None else None
-        verdict = model.bypass(host)
-        if verdict.placement is autheliamodel.Bypass.UNKNOWABLE:
-            out.extend(_find("edge", message) for message in _authelia_cannot_judge(host, verdict))
-            continue
-        if klass is not None and klass.ext_auth is gateclass.ExtAuth.BYPASS:
-            if verdict.placement is autheliamodel.Bypass.ABSENT and enumerable:
-                out.append(_find("edge", _authelia_missing(host, klass.name, verdict, model)))
-            continue
-        if verdict.placement is autheliamodel.Bypass.BYPASS:
-            if declared is None and answer is not None and answer.origin is hostclass.Registry.PIVOT:
-                # An Infra Pivot row with no class whose hostname the file bypasses: the
-                # absence is `route_class`'s finding, so the bypass rule here is the name's
-                # only gate, not a second opinion about its class. One cause, one finding.
-                # (The App Registry half keeps BOTH sentences — the absence and what the
-                # bypass rule therefore remains — which is the shape this check has had
-                # since #412.)
-                continue
-            out.append(_find("edge", _authelia_stray(host, owner, row)))
-
-    return out
-
-
-def _authelia_unenumerable() -> str:
-    """The ONE finding for a bypass rule list nobody can enumerate offline.
-
-    `autheliamodel` answers `bypass_domains=None` when a bypass rule names a domain that is
-    not a literal hostname: a wildcard exempts names nobody listed, so the SET of bypassed
-    names is unknowable while each hostname's own answer still is not. The direction that
-    needs the set — "is this sso/native/machine name missing its rule?" — is what compared
-    it as empty and accused the file of omitting a rule it wrote, so it is declined here
-    once, out loud. The per-host answers are unaffected: a name the model cannot place is
-    still its own `cannot judge` finding.
-    """
-    return (
-        f"{AUTHELIA}: `configuration.yml`'s bypass rules name at least one domain that is not a "
-        f"literal hostname, so the set of bypassed names cannot be enumerated offline — the "
-        f"sso/native/machine direction (an app whose row asks for `bypass` and has no rule) is "
-        f"declined for this run rather than decided from a list nobody read: a wildcard here "
-        f"may be the very exemption such a name is looking for"
-    )
-
-
-def _authelia_cannot_judge(host: str, verdict: autheliamodel.Verdict) -> list[str]:
-    """The finding(s) for a hostname the model refused — never a silence, never a pass.
-
-    ONE PER CAUSE: a rule can carry a `domain_regex` AND a `networks:` nobody can read, and
-    those are two facts about two fields — the check used to produce a single sentence that
-    quoted them as one ("scopes its policy with `networks:` 'domain_regex', 7"). The rule's
-    own shadowing fact is stated on each of them, because it qualifies the rule, not a field.
-    """
-    shadow = (
-        f"; it sits below rule #{verdict.shadowed}, which may match the name first "
-        f"(access_control is first-match-wins)"
-        if verdict.shadowed is not None
-        else ""
-    )
     return [
-        f"cannot judge {host}: {cause.message}{shadow} — the Gate Class table's "
-        f"ext-auth column says this name's placement is decided by {AUTHELIA}, and a "
-        f"placement nobody can read is not a placement the rows may assume"
-        for cause in verdict.causes
+        _find("edge", msg)
+        for msg in gatemodel.diagnose_gate_bypass(gate, model, authelia_file=AUTHELIA)
     ]
 
 
-def _authelia_missing(
-    host: str, klass: str, verdict: autheliamodel.Verdict, model: autheliamodel.AutheliaModel
-) -> str:
-    """The table says `bypass` and the file says otherwise: the client meets the gate."""
-    shadow = (
-        f" A bypass rule at #{verdict.shadowed} does name it, but rule #{verdict.rule} matches "
-        f"first — access_control is first-match-wins, so that rule never runs."
-        if verdict.shadowed is not None
-        else ""
-    )
-    # A `networks:` rule's domains are as-written, so an entry that is not a hostname is
-    # stepped over here rather than stringified (`d.lower()` on a number is a traceback).
-    scoped = [
-        r for r in model.scoped_rules if host in {d.lower() for d in r.domains if isinstance(d, str)}
-    ]
-    carve = (
-        f" The only rule naming it is scoped to {list(scoped[0].networks)} — a `networks:` "
-        f"carve-out answers for a slice of clients, not for the app."
-        if scoped
-        else ""
-    )
-    return (
-        f"{host} is {klass} but authelia has no bypass rule for it — forward-auth will block "
-        f"a client that cannot answer it (the Gate Class table's ext-auth column says "
-        f"`bypass` for {klass}).{shadow}{carve}"
-    )
-
-
-def _authelia_stray(host: str, owner: str | None, row: dict | None) -> str:
-    """The file bypasses a name the table does not — and this finding says ONLY that.
-
-    THREE SHAPES, and the ROW is what tells them apart: a name no route serves, an app
-    whose row is gone, and a row whose `edge:` is absent or off-vocabulary. The last two
-    are about a row, and neither row's problem is this check's to diagnose — the missing
-    registration is check 1's finding and the missing class is `route_class`'s (check 1b's
-    when the value is a typo). An earlier wording asserted the row's cause here for the
-    no-row case, blaming a row the commit does not contain; the stray bypass is the whole
-    of what this finding read, so it is the whole of what it says.
-    """
-    if owner is None:
-        return (
-            f"authelia bypasses {host} but no row in either ResourceSet classifies it "
-            f"sso/native/machine — a `gated` app listed here is ungated, and so is a name "
-            f"nothing registers"
-        )
-    if row is None:
-        return (
-            f"authelia bypasses {host} but {owner} has no row in either ResourceSet — check 1 "
-            f"names the app with no registration, and this rule is what exempts its name from "
-            f"the gate in the meantime"
-        )
-    declared = row.get("edge")
-    if declared is None:
-        return (
-            f"authelia bypasses {host} but its row ({owner}) declares no `edge:` Gate Class — "
-            f"that absence is `route_class`'s finding, and the table cannot place a name it "
-            f"does not classify, so this rule is what leaves it ungated"
-        )
-    return (
-        f"authelia bypasses {host} but its row ({owner}) declares edge: {declared!r}, which is "
-        f"not a Gate Class — check 1b names the typo, and the table says the name is gated, so "
-        f"this rule would leave it ungated"
-    )
-
-
-# ----------------- retired_route_filters: the per-route filter's silent 500
-# Its own check because its failure mode is its own: a route that reintroduces one
-# reads like policy and is served 500 by Traefik, with nothing else in the report to
-# say why. Nothing carries the filter today (no match in `apps/`, `infrastructure/`,
-# `clusters/`), so the sweep has nothing to keep green except the decision.
 def retired_route_filters(snap: Snapshot) -> list[Finding]:
-    """A route still mounting `authelia-forward-auth` names a Middleware nobody serves.
-
-    The route DOCUMENT's shape is check 12's; what this check reads and nothing else walks is
-    the filters list inside a rule — so a `filters` that is not a list, or a filter entry or
-    its `extensionRef` in another shape, is named here and the route-level shapes are
-    declined (12 names them once).
-    """
-    out: list[Finding] = []
-    legacy_filter: set[str] = set()
-    for route in read_routes(snap):
-        rel = route.rel
-        for ri, rule in route.rule_mappings:
-            filters = _read_list(
-                out,
-                "retired",
-                rel,
-                rule,
-                "filters",
-                prefix=f"spec.rules[{ri}]",
-                why="the filters this route mounts cannot be read, so whether one of "
-                "them is the retired authelia-forward-auth is not weighed here",
-            )
-            if filters is None:
-                continue
-            for fi, flt in enumerate(filters):
-                flt_map = _read_mapping(
-                    out,
-                    "retired",
-                    rel,
-                    flt,
-                    prefix=f"spec.rules[{ri}].filters[{fi}]",
-                    why="a filter that is not a mapping names no Middleware, so whether "
-                    "it is the retired one is not weighed here",
-                )
-                if flt_map is None:
-                    continue
-                ext = _read_mapping(
-                    out,
-                    "retired",
-                    rel,
-                    flt_map,
-                    "extensionRef",
-                    prefix=f"spec.rules[{ri}].filters[{fi}]",
-                    why="the Middleware this filter names cannot be read, so whether it "
-                    "is the retired one is not weighed here",
-                )
-                if ext is not None and ext.get("name") == "authelia-forward-auth":
-                    legacy_filter.add(rel)
-
-    # The per-route distribution is retired (2026-10-29): a leftover filter names a
-    # Middleware that no longer exists in any namespace, which Traefik answers with 500.
-    for rf in sorted(legacy_filter):
-        out.append(_find("retired", f"{rf} still mounts the retired per-route authelia-forward-auth filter"))
-    return out
+    """A route still mounting `authelia-forward-auth` names a Middleware nobody serves."""
+    route_docs = [(route.rel, route.doc) for route in read_routes(snap)]
+    return [_find("retired", msg) for msg in gatemodel.diagnose_retired_route_filters(route_docs)]
 
 
-# ---------------------------------- gate_policy: the gate IS one object now
-# The ADR-0020 decision moved from a Traefik argument into a SecurityPolicy, so the
-# assertions follow the object. It is its own check because it judges a FILE, not a
-# row — the one subject of the five that reads no row.
-#
-# WHAT EACH LEVEL OWES (#414's rule, stated once in `_read_level`): the chain this file is
-# read through — `metadata.namespace`, `spec` → `extAuth` → `http` → `backendRefs` and the
-# two header lists — is the gate, so each level is named where it is read and the assertions
-# below an unreadable one are declined.
 def gate_policy(snap: Snapshot) -> list[Finding]:
-    """The gate itself: Gateway-scoped, fail-closed, and the headers it needs."""
-    # This replaced a string match: the Traefik gate WAS one `--entryPoints.websecure
-    # .http.middlewares=…@kubernetescrd` argument, so the check had to scrape a Helm
-    # values blob to prove the edge was gated. The object is now the assertion, and the
-    # checks below are the ones whose failure is SILENT rather than red: an omitted
-    # `cookie` logs everybody out with no error, an omitted `x-forwarded-for` hides
-    # every client behind the connector's pod address, and a `failOpen` that is merely
-    # absent is a default nobody reads.
+    """The gate itself: Gateway-scoped, fail-closed `SecurityPolicy` and headers."""
     sp_file = f"{EDGE}/securitypolicy.yaml"
-    if not snap.exists(sp_file):
-        return [_find("gate", f"{sp_file} is missing — nothing gates the edge")]
-    out: list[Finding] = []
-    sp = snap.first_doc(snap.abs(sp_file))
-    out.extend(_gate_policy_identity(sp_file, sp))
-    spec = _read_mapping(
-        out,
-        "gate",
-        sp_file,
-        sp,
-        "spec",
-        why="the targetRefs, the extAuth block and the header lists that decide the gate "
-        "cannot be read here, so not one of them is weighed",
-    )
-    if spec is None:
-        return out
-    out.extend(_gate_policy_targets(sp_file, spec))
-    out.extend(_gate_policy_ext_auth(sp_file, spec))
-    return out
-
-
-def _gate_policy_identity(sp_file: str, sp: dict) -> list[Finding]:
-    """`kind` and `metadata.namespace` — what makes this file the gate 4b asserts.
-
-    `metadata: 7` was an `AttributeError` out of the pre-push gate, so the mapping is read
-    once and the identity sentence — which carries the namespace that shape made unreadable —
-    is declined rather than guessed.
-    """
-    out: list[Finding] = []
-    metadata = _read_mapping(
-        out,
-        "gate",
-        sp_file,
-        sp,
-        "metadata",
-        why="the namespace this policy lives in cannot be read, so whether it is the "
-        "SecurityPolicy in `networking` that gates the edge is not weighed here",
-    )
-    if metadata is None:
-        return out
-    if sp.get("kind") != "SecurityPolicy" or metadata.get("namespace") != "networking":
-        return [_find("gate", f"{sp_file} must declare a SecurityPolicy in `networking`")]
-    return []
-
-
-def _gate_policy_targets(sp_file: str, spec: dict) -> list[Finding]:
-    """`targetRefs` — the Gateway the gate attaches to; a route-scoped gate is a regression."""
-    out: list[Finding] = []
-    targets = _read_list(
-        out,
-        "gate",
-        sp_file,
-        spec,
-        "targetRefs",
-        why="which Gateway this policy attaches to cannot be read, so whether the edge "
-        "is the object it gates is not weighed here",
-    )
-    if targets is None:
-        return out
-    rows_idx, errs = yamlshape.items(targets, "targetRefs", dict)
-    if errs:
-        return [
-            _shape_finding(
-                "gate",
-                sp_file,
-                err,
-                "a targetRef that is not a mapping names no Gateway, so whether this policy "
-                "attaches to the edge is not weighed here",
-            )
-            for err in errs
-        ]
-    if not any(t.get("kind") == "Gateway" and t.get("name") == "edge" for _, t in rows_idx):
-        return [
-            _find(
-                "gate",
-                f"{sp_file}: targetRefs must name Gateway `edge` — a route-scoped gate "
-                f"makes every app opt IN again, which is the regression ADR-0020 removed "
-                f"(5 hand-mounted routes of 28)",
-            )
-        ]
-    return []
-
-
-def _gate_policy_ext_auth(sp_file: str, spec: dict) -> list[Finding]:
-    """The `extAuth` block: fail-closed, the ext-authz endpoint, its backend and its headers."""
-    out: list[Finding] = []
-    ext = _read_mapping(
-        out,
-        "gate",
-        sp_file,
-        spec,
-        "extAuth",
-        why="whether the gate fails closed, the endpoint it calls and the headers it "
-        "forwards cannot be read here, so none of them is weighed",
-    )
-    if ext is None:
-        return out
-    if ext.get("failOpen") is not False:
-        out.append(
-            _find(
-                "gate",
-                f"{sp_file}: extAuth.failOpen must be present and false — `false` is Envoy "
-                f"Gateway's default AND the switch that keeps a broken Authelia from "
-                f"becoming an OPEN edge; an absent key is a decision nobody can read",
-            )
-        )
-    http = _read_mapping(
-        out,
-        "gate",
-        sp_file,
-        ext,
-        "http",
-        prefix="extAuth",
-        why="the ext-authz path, the Service it reaches and the headers it forwards "
-        "cannot be read here, so none of them is weighed",
-    )
-    if http is None:
-        return out
-    if http.get("path") != "/api/authz/ext-authz/":
-        out.append(
-            _find(
-                "gate",
-                f"{sp_file}: extAuth.http.path is {http.get('path')!r} — the ext_authz "
-                f"endpoint is /api/authz/ext-authz/ (the forward-auth endpoint answers a "
-                f"different request shape)",
-            )
-        )
-    backends = _read_list(
-        out,
-        "gate",
-        sp_file,
-        http,
-        "backendRefs",
-        prefix="extAuth.http",
-        why="the Service the gate calls for every decision cannot be read, so whether "
-        "it reaches authelia:9091 is not weighed here",
-    )
-    if backends is not None:
-        backend_rows, errs = yamlshape.items(backends, "extAuth.http.backendRefs", dict)
-        if errs:
-            out.extend(
-                _shape_finding(
-                    "gate",
-                    sp_file,
-                    err,
-                    "a backendRef that is not a mapping names no Service, so whether the gate "
-                    "reaches authelia:9091 is not weighed here",
-                )
-                for err in errs
-            )
-        elif not any(
-            b.get("name") == "authelia" and str(b.get("port")) == "9091" for _, b in backend_rows
-        ):
-            out.append(_find("gate", f"{sp_file}: extAuth.http.backendRefs must reach authelia:9091"))
-    to_auth = _header_names(sp_file, "extAuth.headersToExtAuth", ext.get("headersToExtAuth"), out)
-    if to_auth is not None:
-        for need in ("cookie", "authorization", "x-forwarded-for", "x-forwarded-proto"):
-            if need not in to_auth:
-                out.append(
-                    _find(
-                        "gate",
-                        f"{sp_file}: extAuth.headersToExtAuth is missing {need!r}. Envoy Gateway's "
-                        f"HTTP ext-authz forwards ONLY Host/Method/Path/Content-Length/Authorization "
-                        f"unless this list says otherwise: no `cookie` = no session ever, no "
-                        f"`x-forwarded-for` = Authelia sees the connector pod instead of the client. "
-                        f"Neither errors.",
-                    )
-                )
-    to_backend = _header_names(sp_file, "extAuth.http.headersToBackend", http.get("headersToBackend"), out)
-    if to_backend is not None:
-        for need in ("remote-user", "remote-groups", "remote-email", "remote-name"):
-            if need not in to_backend:
-                out.append(_find("gate", f"{sp_file}: extAuth.http.headersToBackend is missing {need!r}"))
-    return out
-
-
-def _header_names(sp_file: str, field: str, value: object, out: list[Finding]) -> set[str] | None:
-    """The lowered header names in one Ext Auth list, or `None` when nobody can read them."""
-    entries, errs = yamlshape.list_of(
-        value,
-        kind=str,
-        prefix=field,
-        want_list="a list of header names",
-        want_item="a header name",
-    )
-    if errs:
-        for err in errs:
-            why = (
-                "the headers Envoy Gateway forwards cannot be read here, so which of them "
-                "this list omits is not weighed"
-                if err.field == field
-                else "a header is named by a string, so the requirements this list carries "
-                "cannot be judged while one of its entries is not one"
-            )
-            out.append(_shape_finding("gate", sp_file, err, why))
-        return None
-    assert entries is not None
-    return {entry.lower() for _, entry in entries}
-
-
-# ------------------------------------ 4c. forward-auth source truth (#153)
-# Every rule above is decided from a CLIENT IP, and Authelia never validates it:
-# v4.39 has no trusted-proxy option (the image's binary has no `trusted_proxies`
-# key — grepped, not assumed), it takes the FIRST X-Forwarded-For entry and trusts
-# it. The edge's ClientTrafficPolicy is therefore the whole boundary:
-# `clientIPDetection.xForwardedFor.trustedCIDRs` decides whose XFF survives, and
-# every other peer has XFF rewritten with the address the edge saw (ADR-0019 §4a
-# is the measurement record). Three assertions keep that from rotting offline:
-#   a) no rule names a hostname the cluster cannot serve — the deleted sidecar
-#      carve-out listed four names with no HTTPRoute, so it gated nothing while
-#      reading like policy, and would have bypassed SILENTLY had a route appeared;
-#   b) the LAN-carve-out shape (domain + networks) may only use a network this
-#      cluster actually has — `10.42.0.0/16` matched nothing and said nothing;
-#   c) the boundary itself stays stated and non-wildcard — an empty trustedCIDRs
-#      collapses every client to the connector pod, and `insecure` lets any peer
-#      forge its own source address. (c) is `_client_ip_trust` below: its reads are
-#      a CHAIN, and every level of it is a shape a YAML file can put anything in.
-# ONE `networks:` normalization, and it is the model's (`autheliamodel.networks_scope`):
-# this check reads the same rule list 4b does, so the two may not disagree about what one
-# rule scopes to — reading the key inline made every other shape the EMPTY list, and an
-# empty scope is the one reading #414 forbids.
-# KNOWN_NETWORKS is the ONE place a network may be named, for BOTH questions a CIDR
-# answers (which peer the edge trusts, which network an Authelia rule may scope to).
-# It is measured, never derived: the terraform root once declared `pod_cidr`
-# (10.42.0.0/16), which is NOT what the Nodes report, and reading a declared CIDR is
-# exactly how the dead rule got its value — #165 deleted those variables rather than
-# teach anyone to trust them again. A LAN-only app (ADR-0020 §6) needs its client
-# network added here first — that friction is the point.
-KNOWN_NETWORKS = {
-    "10.244.0.0/16": "the pod network — `kubectl get nodes -o jsonpath='{.spec.podCIDR}'` "
-    "reports 10.244.{0,1,2}.0/24",
-}
-
-
-def known_networks_help() -> str:
-    """The allowlist WITH its justifications — the why is what a reader needs."""
-    return "; ".join(f"{cidr} ({why})" for cidr, why in KNOWN_NETWORKS.items())
-
-
-def require_known_network(out: list[Finding], cidr: str, where: str) -> None:
-    """Reject a wildcard, then reject any network this cluster does not have."""
-    if cidr in {"0.0.0.0/0", "::/0"}:
-        out.append(
-            _find(
-                "edge",
-                f"{where} uses {cidr} — every peer may then forge X-Forwarded-For (the frp-era "
-                f"PROXY-protocol rule this repo deleted for exactly that reason)",
-            )
-        )
-        return  # one finding per bad network: the wildcard message already says it all
-    if cidr not in KNOWN_NETWORKS:
-        out.append(
-            _find(
-                "edge",
-                f"{where} uses {cidr}, which is not a network this cluster has — a CIDR that "
-                f"matches nothing fails silently (authelia logs no unmatched rule). Known: "
-                f"{known_networks_help()}",
-            )
-        )
+    sp_doc = snap.first_doc(snap.abs(sp_file)) if snap.exists(sp_file) else None
+    return [_find("gate", msg) for msg in gatemodel.diagnose_gate_policy(sp_doc, path=sp_file)]
 
 
 def ext_auth_source(snap: Snapshot) -> list[Finding]:
-    out: list[Finding] = []
+    """Check 4c: `access_control` host/network rules and `ClientTrafficPolicy` XFF trust."""
+    gate = hostclasses_of(snap)
     model = _authelia_model(snap)
-    # THE SHAPES ARE STEPPED OVER, NEVER CRASHED ON. This check reads the SAME model as
-    # check 4b — and 4b owns the finding for a table it cannot read (`autheliamodel`
-    # answers `WHOLE_MODEL` reasons once, and one cause is one finding). Consuming the
-    # model here instead of re-parsing `configuration.yml` keeps unparseable YAML as 4b's
-    # `[edge]` finding (exit 1) rather than raising `CannotRun` (exit 2), and shares one
-    # `domain` / `networks` reader.
-    servable_names = hostclass.HostClasses.of(snap).hosts()
-
-    for rule in model.rules:
-        if autheliamodel.NOT_A_MAPPING in rule.predicates:
-            continue  # a shape 4b reports; there is no `policy` or `domain` to weigh here
-        where = f"authelia access_control rule #{rule.number} ({rule.policy})"
-        for host in rule.domains:
-            if str(host) not in servable_names:
-                out.append(
-                    _find(
-                        "edge",
-                        f"{where} names {host}, which no "
-                        f"HTTPRoute serves — it guards no real object today, and the day a "
-                        f"route with that name appears it exempts it without a word",
-                    )
-                )
-        if rule.scope.kind is autheliamodel.NetworkScope.Kind.UNREADABLE:
-            # One finding, and the two assertions below it are DECLINED rather than
-            # answered from a guess: there is no CIDR list to weigh against the networks
-            # this cluster has, and "scopes a policy but names no object" is a claim about
-            # a scope nobody read.
-            out.append(
-                _shape_finding(
-                    "edge",
-                    where,
-                    yamlshape.ShapeError("networks:", type(rule.scope.raw).__name__, "a string or a list of CIDRs"),
-                    "the network this rule scopes its policy to cannot be weighed against the "
-                    "networks this cluster has, and an unreadable scope is not the empty one "
-                    "(which is every client)",
-                )
-            )
-            continue
-        if rule.scope.cidrs and not rule.domains:
-            out.append(
-                _find(
-                    "edge",
-                    f"{where} scopes a policy to {list(rule.scope.cidrs)} but "
-                    f"names no literal `domain` — a `domain_regex` is not accepted for network "
-                    f"scoping: the rule must name the object it guards, and 'whatever matches the "
-                    f"regex' is the operator fallback's job (which takes no networks)",
-                )
-            )
-        for net in rule.scope.cidrs:
-            require_known_network(out, net, where)
-
-    # The boundary those rules are only as good as: the edge's client-IP trust
-    # (ADR-0030 D4). Authelia never validates the address it reads, so this policy is
-    # the whole boundary — and its two failure modes are silent. An empty CIDR list
-    # collapses every client into the connector pod's address (per-IP bans, rate
-    # limits and every `networks:` rule become one global bucket); a hop count instead
-    # of the CIDR encodes a fixed proxy depth, which THIS edge does not have (the
-    # Cloudflare connector is one hop, a LAN client is none).
     ctp_file = f"{EDGE}/clienttrafficpolicy.yaml"
-    if not snap.exists(ctp_file):
-        out.append(_find("edge", f"{ctp_file} is missing — the edge states no client-IP trust at all"))
-    else:
-        ctp = snap.first_doc(snap.abs(ctp_file))
-        out.extend(_client_traffic_policy_identity(ctp_file, ctp))
-        out.extend(_client_ip_trust(ctp_file, ctp))
-    return out
-
-
-def _client_traffic_policy_identity(ctp_file: str, ctp: dict) -> list[Finding]:
-    """`kind` and `metadata.namespace` — what makes this file the policy 4c weighs."""
-    out: list[Finding] = []
-    metadata = _read_mapping(
-        out,
-        "edge",
-        ctp_file,
-        ctp,
-        "metadata",
-        why="the namespace this policy lives in cannot be read, so whether it is the "
-        "ClientTrafficPolicy in `networking` that answers for the edge is not "
-        "weighed here",
-    )
-    if metadata is None:
-        return out
-    if ctp.get("kind") != "ClientTrafficPolicy" or metadata.get("namespace") != "networking":
-        return [_find("edge", f"{ctp_file} must declare a ClientTrafficPolicy in `networking`")]
-    return []
-
-
-def _client_ip_trust(ctp_file: str, ctp: dict) -> list[Finding]:
-    """The edge's client-IP trust: the boundary every `networks:` rule rests on."""
-    out: list[Finding] = []
-    spec = _read_mapping(
-        out,
-        "edge",
-        ctp_file,
-        ctp,
-        "spec",
-        why="the targetRefs and the client-IP detection this check asserts — the whole "
-        "X-Forwarded-For boundary — cannot be read here",
-    )
-    if spec is None:
-        return out
-    targets = _read_list(
-        out,
-        "edge",
-        ctp_file,
-        spec,
-        "targetRefs",
-        prefix="spec",
-        why="which Gateway this policy attaches to cannot be read, so whether the edge "
-        "is the object it gates is not weighed here",
-    )
-    if targets is not None and not any(
-        isinstance(t, dict) and t.get("kind") == "Gateway" and t.get("name") == "edge"
-        for t in targets
-    ):
-        out.append(_find("edge", f"{ctp_file}: targetRefs must name Gateway `edge`"))
-    xff = _read_mapping(
-        out,
-        "edge",
-        ctp_file,
-        spec,
-        "clientIPDetection",
-        "xForwardedFor",
-        prefix="spec",
-        why="the edge's client-IP trust is not something this check can judge",
-    )
-    if xff is None:
-        return out
-    if "numTrustedHops" in xff:
-        out.append(
-            _find(
-                "edge",
-                f"{ctp_file}: numTrustedHops is set AND trustedCIDRs is the right shape here — "
-                f"a hop count assumes one fixed proxy depth, while the tunnel path has one "
-                f"proxy in front of the edge and the LAN path has none. They are mutually "
-                f"exclusive fields",
-            )
-        )
-    trusted = _read_list(
-        out,
-        "edge",
-        ctp_file,
-        xff,
-        "trustedCIDRs",
-        prefix="spec.clientIPDetection.xForwardedFor",
-        want="a list of CIDRs",
-        why="the peers whose X-Forwarded-For the edge believes cannot be read — which is "
-        "not an empty list, where every request collapses to the connector's pod "
-        "address",
-    )
-    if trusted is None:
-        return out
-    trusted_ips = [str(n) for n in trusted]
-    if not trusted_ips:
-        out.append(
-            _find(
-                "edge",
-                f"{ctp_file}: clientIPDetection.xForwardedFor.trustedCIDRs is empty or absent "
-                f"— the edge then treats every peer as the client and/or rewrites the chain, "
-                f"so every request reaches Authelia as the connector's pod address with "
-                f"nothing red anywhere",
-            )
-        )
-    for net in trusted_ips:
-        require_known_network(out, net, f"{ctp_file} clientIPDetection.xForwardedFor.trustedCIDRs")
-    return out
-
+    ctp_doc = snap.first_doc(snap.abs(ctp_file)) if snap.exists(ctp_file) else None
+    return [
+        _find("edge", msg)
+        for msg in gatemodel.diagnose_ext_auth_source(gate, model, ctp_doc, ctp_path=ctp_file)
+    ]
 
 
 TF_CLOUDFLARE = "terraform/cloudflare"
@@ -906,26 +84,9 @@ TF_CLOUDFLARE_SAAS = f"{TF_CLOUDFLARE}/saas.tf"
 TF_CLOUDFLARE_ENROLL = f"{TF_CLOUDFLARE}/enroll.tf"
 
 
-# Cloudflare Access applications and the zone WAF's skip rule were compared against the rows
-# by `cfmodel.diagnose` (`cloudflare_sets`, check 18) until ADR-0051. What remains is small
-# enough to evaluate in `scripts/publicsurface.py` via `tfread`, with this check acting as
-# the `Snapshot` + `HostClasses` adapter.
 def public_surface(snap: Snapshot) -> list[Finding]:
-    """The public allowlist (ADR-0051): one field, one set, three projections, no wildcard.
-
-    The decision is the ABSENCE of a polynomial: `*.example.com` used to be a proxied CNAME, so
-    every name in the zone resolved whether it was published or not. Now a name resolves only
-    if a row asked for it, and the files that decide are `terraform/cloudflare/tunnel.tf`
-    together with the `locals.tf` set it projects. Nobody can execute that HCL offline, so
-    this check pins the facts whose decay would be silent via `publicsurface.diagnose`.
-
-    And the tombstone: `enroll.tf` must not exist. It was the Egress Gate's redirect rule
-    (ADR-0047), the only thing in the root that answered a client with a link, and a file
-    coming back would mean the gate did.
-    """
+    """The public allowlist (ADR-0051): one field, one set, three projections, no wildcard."""
     out: list[Finding] = []
-    # `snap.tracked`, not `snap.exists`: the latter answers for MANIFESTS the gate parses,
-    # and these are HCL — the same distinction the `edge` citation check draws (#331).
     for rel in (TF_CLOUDFLARE_TUNNEL, TF_CLOUDFLARE_LOCALS):
         if rel not in snap.tracked:
             return [_find("edge", f"{rel} is missing — the public surface has no declaration at all")]
@@ -950,7 +111,7 @@ def public_surface(snap: Snapshot) -> list[Finding]:
             )
         )
 
-    gate = hostclass.HostClasses.of(snap)
+    gate = hostclasses_of(snap)
     zone = _zone_of(gate)
     allowed = set(gate.public_hosts()) | ({f"router-ssh.{zone}"} if zone else set())
     messages = publicsurface.diagnose(
@@ -974,5 +135,3 @@ def _zone_of(gate: hostclass.HostClasses) -> str:
         if "." in host:
             return host.split(".", 1)[1]
     return ""
-
-

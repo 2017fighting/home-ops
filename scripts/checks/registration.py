@@ -10,7 +10,6 @@ from lintrepo import Snapshot
 
 import rowschemamodel
 import yamlshape
-from . import hostclass
 from ._common import (
     REGISTRY,
     _find,
@@ -20,6 +19,7 @@ from ._common import (
     dep_names,
     helmrelease_text,
     helmreleases,
+    hostclasses_of,
     pivot_rows,
     read_app_registry_template,
     read_routes,
@@ -57,7 +57,7 @@ def registry(snap: Snapshot) -> list[Finding]:
 # `rowschemamodel.diagnose(...)`. This check adapts `Snapshot` + `HostClasses` to it.
 def row_schema(snap: Snapshot) -> list[Finding]:
     """Check 1b: adapt Snapshot + HostClasses to `rowschemamodel.diagnose`."""
-    gate = hostclass.HostClasses.of(snap)
+    gate = hostclasses_of(snap)
     rosters = tuple(
         rowschemamodel.RosterInput(schema=schema, doc=snap.first_doc(snap.abs(schema.where)))
         for schema in rowschemamodel.SCHEMAS
