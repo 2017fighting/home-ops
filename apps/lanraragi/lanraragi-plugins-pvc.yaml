@@ -1,0 +1,24 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/persistentvolumeclaim-v1.json
+# The sideloaded plugins — `/home/koyomi/lanraragi/lib/LANraragi/Plugin/Sideloaded` (`ETagCN.pm`,
+# `ETagConverter.pm`, `TranslateTitleByAI.pm`). Hand-installed, not in git.
+#
+# snap14d — hand-installed but few, and restoring from a snapshot is faster than re-fetching three
+# files by hand. (ADR-0055.)
+#
+# Declared here rather than by the HelmRelease's `persistence` block: a claim's storageClassName
+# is immutable, so a tier move is a new claim; and app-template names a PVC it creates after how
+# many it creates — all four of this release's chart-created claims convert together in the PR
+# that switches the mounts (docs/storage-snapshots.md).
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: lanraragi-plugins
+  namespace: lanraragi
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi
+  storageClassName: truenas-nfs-snap14d

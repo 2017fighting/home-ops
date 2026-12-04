@@ -1,0 +1,24 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/persistentvolumeclaim-v1.json
+# The tag/category database and the plugin-run state — `/home/koyomi/lanraragi/database`. The tags
+# are hand-applied; the archives are not the thing that takes months to rebuild, the tagging is.
+#
+# snap30d — irreplaceable and tiny. Thirty days covers a mistaken plugin run or a wiped category
+# tree, and at 1 Gi the window is free. (ADR-0055.)
+#
+# Declared here rather than by the HelmRelease's `persistence` block: a claim's storageClassName
+# is immutable, so a tier move is a new claim; and app-template names a PVC it creates after how
+# many it creates — all four of this release's chart-created claims convert together in the PR
+# that switches the mounts (docs/storage-snapshots.md).
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: lanraragi-database
+  namespace: lanraragi
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi
+  storageClassName: truenas-nfs-snap30d
