@@ -12,7 +12,7 @@ node = "26.14.0"       # runtime for npm:oxfmt
 "npm:oxfmt" = "0.81.0"
 python = "3.15.2"      # scripts/lancache-zones.py (stdlib); lint.py's pyyaml arrives via uv below
 sops = "3.13.3"
-shellcheck = "0.11.0"  # bash linter (lefthook pre-commit)
+shellcheck = "0.12.0"  # bash linter (lefthook pre-commit)
 ruff = "0.17.6"        # python linter (lefthook pre-commit) — the repo has three
 # python scripts and, until #75, only bash had a lint gate.
 # Pinned because ruff's DEFAULT rule set is version-coupled
