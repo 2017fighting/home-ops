@@ -192,6 +192,16 @@ NFS pipe open for more than a few minutes is cut by the API server's streaming t
 takes the pipe with it. `apk add rsync` needs a beat to land before the next `exec` — a `127` on
 `rsync` means it has not, not that the copy failed.
 
+**Budget by file count, not bytes.** Batch 3 made this concrete: `lanraragi-library` at 46 GiB in
+25,653 files took 75 minutes; `syncthing-folders` at 11 GiB in **95,383** files (a code workspace
+under `.git`) took 3 h 20. Over NFS every file is a round trip, so a tree of small objects crawls at
+~10 files/s whatever the link does, and the `du -sb` figure climbs by megabytes per quarter-hour
+while it looks stuck. Check `find -type f | wc -l` against the source before concluding a copy has
+hung — bytes alone will tell you it is not moving when it is.
+
+**Delete the copy pods before stopping the app**, and let the delta pods go the same way — the
+`dataset is busy` ordering under "Deleting" is the reason.
+
 Verify a copy on three axes, because each one alone has lied at least once: `rsync --dry-run
 --itemize-changes --delete` reporting zero pending entries, `du -sb` agreeing on both sides, and
 `find -type f | wc -l` agreeing on both sides. Then the delta pass is the same command, once more,
@@ -322,18 +332,28 @@ afterwards), which is the half `DeleteVolume` normally does. Confirm it if you e
 dataset whose share does not sit under it, because a share pointing at a missing path is a broken
 export, not a no-op.
 
-**`dataset is busy` (HTTP 422, errno 16) is a stuck ZFS unmount, and it needs the appliance's root.**
-One dataset in batch 2 (`nova/k8s/pvc-5843c5fe…`, the old `magpie-config`) refused `DELETE` for
-twenty minutes with `cannot unmount … pool or dataset is busy` — no NFS share left, no client,
-no stage mount on any node (`talosctl -n <node> mounts` on all three), no child dataset, just a
-ZFS mount that would not let go. This is the same `busy` ADR-0013 recorded for an iSCSI volume,
-and the fix is the same: `zfs unmount -f <dataset>` on the appliance, then retry the `DELETE`. The
-SSH account this runbook assumes cannot do it (`sudo` wants a password), so it is a hand step for
-whoever holds root on the NAS. Nothing is at risk while it waits: the dataset is `Released`, holds a
-superseded copy, and nothing references it.
+**`dataset is busy` (HTTP 422, errno 16) is a stuck ZFS unmount, and only a NAS reboot clears it.**
+Three datasets stuck this way across batches 2–3, and the pattern is not what it looked like at
+first. Each refused `DELETE` with `cannot unmount … pool or dataset is busy` — no NFS share left,
+no client, no stage mount on any node (`talosctl -n <ip> mounts`), no child dataset. `zfs unmount
+-f` **as root on the appliance also refused**. Nothing in userspace holds these; the kernel does,
+and only a reboot of the appliance releases it. They are `Released`, superseded, referenced by
+nothing — safe to leave until that reboot (#502 lists the three).
+
+What is **not** the cause: size, tier, app, or how long you waited (15 s, 15 s and 95 s between
+last unmount and first `DELETE`). What **might** be, unverified: all three were the small volume of
+an app whose *second* volume still had a mover pod mounted at the time. The four `lanraragi`
+retires and every batch-1/2 one had their movers deleted **before** the app pod stopped, and none
+stuck. So the working rule is an ordering, not a timer:
+
+> finish every copy pod in the namespace, **then** stop the app, **then** wait a beat, **then** `DELETE`.
+
+And a rule that *is* settled: **do not retry a busy `DELETE` in a loop.** Once the first attempt has
+failed against a held lease, twenty minutes of retries change nothing — stop, record it in #502,
+and move on.
 
 **Do not conclude "busy" means "in use" without checking all three places**: the share list, the
-NFS clients, and the kubelet's mounts. In this case the first two were empty and the third was only
+NFS clients, and the kubelet's mounts. In every case the first two were empty and the third was only
 visible from the node — `kubectl debug` cannot reach it (kube-system enforces PodSecurity
 `baseline`, which rejects the sysadmin profile), `talosctl … mounts` can.
 
@@ -347,4 +367,10 @@ visible from the node — `kubectl debug` cannot reach it (kube-system enforces 
   exists.
 - **`pg-cluster` and the three monitoring iSCSI volumes are not on this path.** `pg-cluster` has its
   own recovery-point chain (ADR-0013); the monitoring volumes wait for the reserved
-  `home-ops/iscsi/<tier>` path.
+  `home-ops/iscsi/<tier>` path (#488).
+- **`database/valkey-data` is the last claim on `truenas-nfs-retain`.** It is a StatefulSet
+  `volumeClaimTemplate`, so the class lives in a chart value and the claim's name is the pod's —
+  it cannot be renamed, only recreated with the StatefulSet. One PR, when it is wanted; until then
+  the two `-retain` classes stay declared.
+- **Three legacy datasets are stuck on a ZFS unmount** and wait for a NAS reboot (#502). Nothing
+  references them.

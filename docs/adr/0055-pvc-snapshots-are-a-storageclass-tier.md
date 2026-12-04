@@ -202,3 +202,29 @@ apply time and cannot share the name. And **a claim's name can live outside its 
 `autosubs` reads `MODELS_PVC` from a ConfigMap to build the GPU Job it creates at runtime, and
 renaming the claim without that line would have left every subtitle job `Pending` on a claim that
 does not exist — hours later, in a Job, where nobody would connect it to a migration.
+
+## Amendment (2026-12-05) — batch 3, and the estate on the tiers
+
+The last three multi-claim apps moved (`hath`, `lanraragi` ×4, `syncthing` ×2), and with them the
+NFS side of the migration is done. The appliance now carries **25 `pool.snapshottask` entries for
+25 non-`scratch` volumes** — one per volume, nothing leaked, nothing unscheduled — across
+`snap90d` (3), `snap30d` (13), `snap14d` (7) and `snap7d` (2), with `scratch` holding the two
+regenerable caches and contributing none. `nova/k8s` is down from 52 datasets to 28, of which one
+is live (`valkey`, the last `-retain` claim) and three are stuck.
+
+Two things batch 3 added to the record, both about time rather than correctness:
+
+- **A copy's cost is its file count, not its size.** `lanraragi-library` (46 GiB, 25,653 files) took
+  75 minutes over NFS; `syncthing-folders` (11 GiB, **95,383** files — a code workspace under
+  `.git`, migrated whole by decision) took 3 h 20. Every file is a round trip, so the small-object
+  tree crawls at ~10 files/s whatever the link does. Anyone budgeting a future migration from the
+  volume's size will be wrong by an order of magnitude; budget from `find -type f | wc -l`.
+- **`dataset is busy` is not a timer.** Three retires stuck on a ZFS unmount that not even
+  `zfs unmount -f` as root clears; they wait for a NAS reboot (#502). They stuck at 15 s, 15 s and
+  95 s after the last unmount, so the "wait for the lease" reading is wrong. The one ordering every
+  clean retire shared and the stuck ones did not: **all copy pods in the namespace finished and gone
+  before the app pod stops.** That is the runbook's rule now, and it is labelled a hypothesis.
+
+The decision itself — five classes, one `datasetPath` per tier, the schedule read once at
+`CreateVolume` — has needed no amendment through 27 volumes. What the batches changed is only the
+procedure around it.
