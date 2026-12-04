@@ -166,3 +166,39 @@ Two smaller findings from the same pass:
 - **Destroying a dataset through the API removes its NFS shares.** Seven datasets destroyed, zero
   dangling shares. That is the half `DeleteVolume` normally does, and it means the runbook's
   task → dataset → PV order is complete rather than missing a step.
+
+## Amendment (2026-12-04) — batch 2, where the scheme meets its own scale
+
+Fourteen config volumes moved, and for the first time the driver was asked to create more than a
+handful of claims at once. It did not hold. Fourteen concurrent `CreateVolume` calls dropped the
+controller's TrueNAS websocket session (`truenas: not connected`, `context canceled`), and the
+sidecar's `--timeout=60s` finished the job — **every PVC came back `Bound`**, four without an NFS
+share (unmountable) and four with a share but **no snapshot task**: mountable, healthy by every
+Kubernetes-side check, and exactly the unscheduled volume this ADR is about.
+
+That is a new failure mode and it belongs here rather than in the runbook alone, because it changes
+what "the class declares the schedule" is worth. The class is a *request*; the task exists only if
+`CreateVolume` ran to completion. The driver's idempotent early return then makes the breakage
+self-perpetuating: a retry against the half-created dataset returns the class parameters as
+`volumeAttributes` and creates nothing, so the PVC never repairs itself. The volume has to be torn
+down and created again.
+
+Three rules come out of it, all now in `docs/storage-snapshots.md`: create a few claims per
+reconcile, not fourteen; verify dataset, share **and** task on the appliance after any bulk create;
+and rebuild rather than patch a broken volume. And an upstream report is owed — a half-created
+volume should fail `CreateVolume` instead of succeeding.
+
+The rest of the batch went as designed. Eight apps switched onto thirteen tiered claims (twenty
+counting batch 0–1), every copy verified on three axes and re-synced to a zero delta with the app
+stopped, eight apps back at 1/1 with no errors, and the appliance left with exactly one task per
+non-`scratch` volume — **18 tasks for 18 volumes**, nothing leaked. One old dataset is stuck on a
+ZFS unmount (`dataset is busy`, the ADR-0013 shape) and needs `zfs unmount -f` from the appliance's
+root; nothing references it while it waits.
+
+Two conventions settled here for the volumes still to come. **Claim names describe contents, never
+tier** (`jellyfin-metadata`, `moviepilot-settings`, `qbittorrent-state`), and where a chart's own
+name was already the good one, a sharper word replaces it because the old object still exists at
+apply time and cannot share the name. And **a claim's name can live outside its PVC file**:
+`autosubs` reads `MODELS_PVC` from a ConfigMap to build the GPU Job it creates at runtime, and
+renaming the claim without that line would have left every subtitle job `Pending` on a claim that
+does not exist — hours later, in a Job, where nobody would connect it to a migration.

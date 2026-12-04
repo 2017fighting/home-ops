@@ -58,6 +58,35 @@ kubectl -n "$ns" get pvc "$new_claim"        # Bound
 #      wrong does not fail the apply, it silently mounts an empty volume where the data was.
 ```
 
+### Creating many claims at once breaks the driver, and the breakage is silent
+
+Batch 2 declared fourteen claims in one PR and reconciled them together. Fourteen concurrent
+`CreateVolume` calls against one websocket was more than the driver's TrueNAS session survived:
+the controller log shows `truenas: not connected` and `context canceled` part-way through, and the
+sidecar's `--timeout=60s` gave up on the rest. The PVCs all came back **`Bound`**. Eight of them were
+broken:
+
+- four had a dataset and **no NFS share** — unmountable, `mount failed: exit status 32`;
+- four had dataset and share and **no snapshot task** — mountable, and silently unscheduled, which
+  is the one outcome this whole scheme exists to prevent.
+
+The second kind is the dangerous one, because every check that looks at Kubernetes says the volume
+is fine. So:
+
+- **Create a few claims per reconcile, not a batch.** Three or four at a time was fine; fourteen was not.
+- **After creating claims, verify three things per volume on the appliance** — dataset, NFS share,
+  snapshot task — against the list of PVs. "Verify" above is the per-volume check; it is not
+  optional after a bulk create.
+- **A broken volume is rebuilt, not patched.** Delete the PVC and PV, destroy the dataset and any
+  task, reconcile again. Patching the missing share by hand leaves the driver's bookkeeping
+  disagreeing with the appliance, and the driver's idempotent early-return in `CreateVolume` means
+  a retry against an existing dataset never creates the share at all — it returns the class
+  parameters as `volumeAttributes` and nothing else. That is what the four unmountable volumes
+  looked like: a PV whose `volumeAttributes` has no `nfsPath`.
+
+This is worth an upstream report against `truenas/truenas-csi`: a half-created volume should fail
+`CreateVolume` rather than return success.
+
 ### The app-template trap: converting a subset renames what you did not touch
 
 `app-template` names a PVC **it** creates after how many it creates: with two or more they are
@@ -110,8 +139,10 @@ spec:
       persistentVolumeClaim: {claimName: "$new_claim"}
 EOF
 kubectl -n "$ns" wait --for=condition=Ready pod/pvc-mover --timeout=120s
+kubectl -n "$ns" exec pvc-mover -- sh -c 'apk add --no-cache rsync >/dev/null'
+kubectl -n "$ns" exec pvc-mover -- sh -c 'command -v rsync'      # wait for this before the next line
 kubectl -n "$ns" exec pvc-mover -- sh -c \
-  'apk add --no-cache rsync >/dev/null && rsync -aHA --numeric-ids /old/ /new/ && du -sb /old /new'
+  'rsync -aHA --numeric-ids /old/ /new/ && du -sb /old /new'
 
 # ---- quiesce, then take the delta. The first pass ran against a live volume, so this is what
 #      makes the copy exact; seconds, because only what changed since that pass moves.
@@ -151,6 +182,20 @@ kubectl -n "$ns" delete pvc "<old-claim>"
 
 For a `scratch` volume — and for a cache whose contents are cheaper to regenerate than to copy —
 skip the copy entirely and do only PR 1 + PR 2: the app fills the new claim itself.
+
+**Two practicalities the batch-2 copies settled.** First, the copy's source is the old dataset's
+NFS path, not its claim: mount it with a direct `nfs:` volume (`server: truenas.example.com,
+path: /mnt/<volumeHandle>`) and the app never has to stop for the first pass. The delta pass is
+then seconds. Second, run the copy **in the pod** (a `command:` that ends by printing
+`du -sb` of both sides and a file count), not through a long `kubectl exec`: an `exec` holding an
+NFS pipe open for more than a few minutes is cut by the API server's streaming timeout, and it
+takes the pipe with it. `apk add rsync` needs a beat to land before the next `exec` — a `127` on
+`rsync` means it has not, not that the copy failed.
+
+Verify a copy on three axes, because each one alone has lied at least once: `rsync --dry-run
+--itemize-changes --delete` reporting zero pending entries, `du -sb` agreeing on both sides, and
+`find -type f | wc -l` agreeing on both sides. Then the delta pass is the same command, once more,
+after `scale --replicas=0`.
 
 ## Restore from a scheduled snapshot
 
@@ -276,6 +321,21 @@ shares that point into it (verified on seven datasets in batch 1 — zero dangli
 afterwards), which is the half `DeleteVolume` normally does. Confirm it if you ever destroy a
 dataset whose share does not sit under it, because a share pointing at a missing path is a broken
 export, not a no-op.
+
+**`dataset is busy` (HTTP 422, errno 16) is a stuck ZFS unmount, and it needs the appliance's root.**
+One dataset in batch 2 (`nova/k8s/pvc-5843c5fe…`, the old `magpie-config`) refused `DELETE` for
+twenty minutes with `cannot unmount … pool or dataset is busy` — no NFS share left, no client,
+no stage mount on any node (`talosctl -n <node> mounts` on all three), no child dataset, just a
+ZFS mount that would not let go. This is the same `busy` ADR-0013 recorded for an iSCSI volume,
+and the fix is the same: `zfs unmount -f <dataset>` on the appliance, then retry the `DELETE`. The
+SSH account this runbook assumes cannot do it (`sudo` wants a password), so it is a hand step for
+whoever holds root on the NAS. Nothing is at risk while it waits: the dataset is `Released`, holds a
+superseded copy, and nothing references it.
+
+**Do not conclude "busy" means "in use" without checking all three places**: the share list, the
+NFS clients, and the kubelet's mounts. In this case the first two were empty and the third was only
+visible from the node — `kubectl debug` cannot reach it (kube-system enforces PodSecurity
+`baseline`, which rejects the sysadmin profile), `talosctl … mounts` can.
 
 ## Known gaps
 
