@@ -40,46 +40,74 @@ from until 03:20 the next morning.
 ## Migrate one PVC onto a tier
 
 `spec.storageClassName` is immutable, so this is always "a new PVC, then move the data". The copy
-is `rsync` **on the NAS**, not over NFS: same pool, disk-bound, and it leaves the driver's bookkeeping
-(NFS share, `nfsPath`, `refquota`) untouched.
+runs in a pod that mounts both claims (step 4 says why not on the appliance itself), and it leaves
+the driver's bookkeeping (NFS share, `nfsPath`, `refquota`) untouched.
 
 ```bash
-ns=<namespace>; pvc=<pvc>; tier=<snap90d|snap30d|snap14d|snap7d|scratch>
+ns=<namespace>; new_claim=<new-claim>
 
-# 1. the desired class, in git — this is the change the PR carries
-#    (app-template: persistence.<name>.storageClass; standalone: a pvc.yaml)
-
-# 2. quiesce the app
-kubectl -n "$ns" scale deploy/<app> --replicas=0     # or the StatefulSet / HelmRelease's replicas
-
-# 3. let Flux create the new PVC. The driver now creates the dataset, the NFS share and —
-#    because this is a CreateVolume and not a restore — the snapshot task.
+# ---- PR 1: declare the new PVC, and nothing else (apps/vaultwarden/data-pvc.yaml is the
+#      worked example). Zero downtime — the app keeps its old claim while the driver creates the
+#      dataset, the NFS share and, because this is a CreateVolume and not a restore, the task.
 flux reconcile kustomization apps -n flux-system
-kubectl -n "$ns" get pvc                          # both the old and the new claim, both Bound
+kubectl -n "$ns" get pvc "$new_claim"        # Bound
+#   ...then prove the task exists; "Verify" above is that check. Do not skip it: a volume with no
+#   task is precisely the failure this whole scheme exists to prevent, and nothing reports it.
 
-old=$(kubectl -n "$ns" get pv $(kubectl -n "$ns" get pvc "$pvc" -o jsonpath='{.spec.volumeName}') \
-        -o jsonpath='{.spec.csi.volumeHandle}')     # nova/k8s/pvc-<old-uuid>
-new=$(kubectl -n "$ns" get pv <new-pv> -o jsonpath='{.spec.csi.volumeHandle}')  # nova/home-ops/...
+# ---- copy, from a pod that mounts BOTH claims — not from the appliance. Its SSH account has
+#      neither sudo nor write access to a dataset (the files are root:root), so a NAS-local rsync
+#      is not available to us. The pod is the equivalent: every export is created with
+#      mapall root:wheel (the driver's default), so the pod's root IS the share's root and what
+#      lands is what the source held.
+kubectl -n "$ns" apply -f - <<EOF
+apiVersion: v1
+kind: Pod
+metadata:
+  name: pvc-mover
+spec:
+  restartPolicy: Never
+  containers:
+    - name: mover
+      image: alpine:3.22
+      command: ["sh", "-c", "sleep 3600"]
+      volumeMounts:
+        - {name: old, mountPath: /old}
+        - {name: new, mountPath: /new}
+  volumes:
+    - name: old
+      persistentVolumeClaim: {claimName: "<old-claim>"}
+    - name: new
+      persistentVolumeClaim: {claimName: "$new_claim"}
+EOF
+kubectl -n "$ns" wait --for=condition=Ready pod/pvc-mover --timeout=120s
+kubectl -n "$ns" exec pvc-mover -- sh -c \
+  'apk add --no-cache rsync >/dev/null && rsync -aHAX --numeric-ids /old/ /new/ && du -sh /old /new'
 
-# 4. copy on the NAS. -aHAX --numeric-ids keeps ownership, ACLs and xattrs; running as root on
-#    the appliance bypasses the driver's mapall, so what lands is what the source held.
-ssh truenas.example.com \
-  "rsync -aHAX --numeric-ids /mnt/$old/ /mnt/$new/ && du -sh /mnt/$old /mnt/$new"
+# ---- quiesce, then take the delta. The first pass ran against a live volume, so this is what
+#      makes the copy exact; seconds, because only what changed since that pass moves.
+kubectl -n "$ns" scale deploy/<app> --replicas=0     # or the StatefulSet / HelmRelease's replicas
+kubectl -n "$ns" exec pvc-mover -- rsync -aHAX --numeric-ids /old/ /new/
+kubectl -n "$ns" exec pvc-mover -- du -sh /old /new
+kubectl -n "$ns" delete pod pvc-mover
 
-# 5. start the app and check its data before step 6 makes the old copy unreachable-by-accident
-kubectl -n "$ns" scale deploy/<app> --replicas=1
+# ---- PR 2: point the app at the new claim — app-template:
+#      persistence.<name>.existingClaim: <new-claim>, dropping storageClass/size/accessMode,
+#      all three of which are ignored once a claim exists. Merging it restarts the pod on the new
+#      volume, and that restart is the entire downtime.
 ```
 
-Budget the copy at the pool's write speed (~300 MB/s), not the network's: 200 GiB is 11–22 minutes
-of downtime, which is why the large volumes migrate in their own window.
+Budget the copy at the **NFS round trip**, not the pool's write speed — the bytes cross the
+network twice, so halve the link: ~50–125 MB/s, i.e. seconds for a small volume and 30–70 minutes
+for a 200 GiB one. That is the price of not being root on the appliance, and it is why the large
+volumes migrate in their own window.
 
 ```bash
-# 6. retire the old claim. ORDER MATTERS — see "Deleting" below.
-kubectl -n "$ns" delete pvc "$pvc"
+# ---- after PR 2 is verified live: retire the old claim. ORDER MATTERS — see "Deleting" below.
+kubectl -n "$ns" delete pvc "<old-claim>"
 ```
 
 For a `scratch` volume — and for a cache whose contents are cheaper to regenerate than to copy —
-skip step 4 entirely: create the new claim and let the app fill it.
+skip the copy entirely and do only PR 1 + PR 2: the app fills the new claim itself.
 
 ## Restore from a scheduled snapshot
 
@@ -169,8 +197,12 @@ curl -s -X POST -H "Authorization: Bearer <key>" -H 'Content-Type: application/j
 
 # 2. confirm nothing new arrived (compare against step 1's list after a few minutes)
 
-# 3. the dataset, and with it every snapshot it held
-ssh truenas.example.com "zfs destroy -r $handle"
+# 3. the dataset, and with it every snapshot it held. Through the API, not SSH: `zfs destroy`
+#    needs root and the appliance's SSH account is not root.
+curl -s -X POST -H "Authorization: Bearer <key>" -H 'Content-Type: application/json' \
+  -d '{"recursive": true}' \
+  "https://truenas.example.com/api/v2.0/pool/dataset/id/$(python3 -c \
+    'import urllib.parse,sys;print(urllib.parse.quote(sys.argv[1],safe=""))' "$handle")/delete"
 
 # 4. the Released PV, and any KEEP entry in scripts/pv-audit.py that named it
 kubectl delete pv <pv>
