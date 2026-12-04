@@ -4,17 +4,23 @@
 # kubectl-stub.py carries none.)
 """A `sops` that answers from a value table instead of decrypting anything.
 
-The seam `scripts/tests/test_shim.py`, `scripts/tests/test_tfgate.py`, and
-`scripts/tests/test_audits.py` sit on:
+The seam `scripts/tests/test_shim.py` and `scripts/tests/test_audits.py` sit on, in the two
+shapes those suites actually reach:
 
-  1. `sops -d --output-type json <file>` — single-pass JSON decryption used by
-     `scripts/tfgate.py` (including `shim`, `apply`, and `snapshot`) plus
-     `--input-type yaml /dev/stdin` used by `scripts/ntfy-credentials-check.py`;
-  2. `sops -e --age <recipient> --input-type binary --output-type binary <file>` — binary snapshot
-     encryption used by `scripts/tfgate.py`'s R2 archive upload.
+  1. `sops -d --output-type json <file>` — single-pass JSON decryption, used by
+     `scripts/tfgate.py`'s `apply`, `snapshot` and `shim` (reached through the shim's own
+     suite; `test_tfgate.py` injects a `Runner` instead since #474);
+  2. `sops -d --input-type yaml --output-type json /dev/stdin` — what
+     `scripts/ntfy-credentials-check.py` decrypts the committed secret with.
 
 Deliberately NOT forgiving: an invocation this stub does not implement is an error (exit 3),
 not an empty answer. Every supported shape respects $STUB_SOPS_FAIL and logs to $STUB_SOPS_LOG.
+
+WHAT LEFT, and why: the `-e --age ... --input-type binary --output-type binary` shape, which
+the R2 snapshot used to drive through a `PATH` stub. The snapshot's encryption now goes the
+same way as every other process `scripts/tfgate.py` spawns — through the `Runner` port — so
+the branch had no caller left. A stub that implements a shape nobody exercises is a second
+statement of the answer, free to disagree with the one under test.
 """
 
 import json
@@ -41,9 +47,9 @@ def _take_flag_value(argv, i, flag):
 
 
 def parse(argv):
-    """Parse one of the two supported sops shapes, or refuse with exit 3."""
+    """Parse the supported sops shape (`-d` to JSON), or refuse with exit 3."""
     action = None
-    path = output_type = input_type = age = None
+    path = output_type = input_type = None
     i = 0
     while i < len(argv):
         arg = argv[i]
@@ -56,8 +62,6 @@ def parse(argv):
             output_type, i = _take_flag_value(argv, i, "--output-type")
         elif arg == "--input-type" or arg.startswith("--input-type="):
             input_type, i = _take_flag_value(argv, i, "--input-type")
-        elif arg == "--age" or arg.startswith("--age="):
-            age, i = _take_flag_value(argv, i, "--age")
         elif arg.startswith("-"):
             refuse(f"unsupported flag {arg!r} in {argv!r}")
         else:
@@ -67,13 +71,11 @@ def parse(argv):
             i += 1
     if path is None or action is None:
         refuse(f"not a supported sops invocation: {argv!r}")
-    if action == "-d":
-        if output_type == "json" and age is None and input_type in (None, "yaml"):
-            return "json", {"path": path}
-        refuse(f"unsupported -d shape: {argv!r}")
-    if age and input_type == "binary" and output_type == "binary":
-        return "encrypt", {"path": path, "age": age}
-    refuse(f"unsupported -e shape: {argv!r}")
+    if action != "-d":
+        refuse(f"only `-d` is implemented: {argv!r}")
+    if output_type == "json" and input_type in (None, "yaml"):
+        return {"path": path}
+    refuse(f"unsupported -d shape: {argv!r}")
 
 
 def _unquote(value: str) -> str:
@@ -101,25 +103,17 @@ def _read_document(path):
 
 
 def main():
-    mode, opts = parse(sys.argv[1:])
+    opts = parse(sys.argv[1:])
     path = opts["path"]
     if LOG:
-        entry = {"argv": sys.argv[1:], "file": path, "mode": mode}
+        entry = {"argv": sys.argv[1:], "file": path, "mode": "json"}
         with open(LOG, "a", encoding="utf-8") as log:
             log.write(json.dumps(entry) + "\n")
 
-    if mode == "json":
-        if "all" in FAIL or "json" in FAIL:
-            print(f"sops-stub: cannot decrypt {path}", file=sys.stderr)
-            return 1
-        print(json.dumps(_read_document(path)))
-        return 0
-
-    if "all" in FAIL or "encrypt" in FAIL:
-        print(f"sops-stub: cannot encrypt {path}", file=sys.stderr)
+    if "all" in FAIL or "json" in FAIL:
+        print(f"sops-stub: cannot decrypt {path}", file=sys.stderr)
         return 1
-    payload = b"SOPS-AGE:" + opts["age"].encode("utf-8") + b"\n" + pathlib.Path(path).read_bytes()
-    sys.stdout.buffer.write(payload)
+    print(json.dumps(_read_document(path)))
     return 0
 
 

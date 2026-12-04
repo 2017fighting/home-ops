@@ -216,14 +216,19 @@ class VerifyImagesPlanTest(unittest.TestCase):
             )
         self.assertIn("cannot say which etcd", str(ctx.exception))
 
-    def test_nodes_from_items_uses_fixture_and_refuses_missing_ip(self) -> None:
+    def test_node_addresses_uses_fixture_and_refuses_missing_ip(self) -> None:
         data = json.loads(NODES_FIXTURE.read_text(encoding="utf-8"))
         self.assertEqual(
-            vi.nodes_from_items(data["items"]),
+            vi.node_addresses(data["items"]),
             ("192.168.9.10", "192.168.9.11", "192.168.9.12"),
         )
-        with self.assertRaises(audit_common.AuditError):
-            vi.nodes_from_items([{"metadata": {"name": "bad"}, "status": {"addresses": []}}])
+        with self.assertRaises(audit_common.AuditError) as ctx:
+            vi.node_addresses([{"metadata": {"name": "bad"}, "status": {"addresses": []}}])
+        self.assertIn("bad", str(ctx.exception))
+        # An empty read is this member's own answer: --nodes is the way out, so it says so.
+        with self.assertRaises(audit_common.AuditError) as empty:
+            vi.node_addresses([])
+        self.assertIn("--nodes", str(empty.exception))
 
     def test_verify_plan_serial_order_retry_and_outcome_render(self) -> None:
         plan = vi.UpgradePlan(

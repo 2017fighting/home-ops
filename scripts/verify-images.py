@@ -22,7 +22,7 @@ WHAT IT DOES, in the order the upgrade needs it:
 
 SEAMS:
   - Pure planning & parsing (`normalize_version`, `read_schematics`, `k8s_minor_chain`,
-    `parse_k8s_bundle`, `nodes_from_items`, `build_plan`, `render`) need no cluster or network.
+    `parse_k8s_bundle`, `node_addresses`, `build_plan`, `render`) need no cluster or network.
   - External reads (`kubectl`, `talosctl`, `dl.k8s.io` stable-patch lookup) sit behind explicit
     callables so offline contract tests exercise every failure mode without a cluster.
 
@@ -59,6 +59,7 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 from audit_common import AuditError, Outcome, emit, kubectl_json, run_cli  # noqa: E402
+import nodesmodel  # noqa: E402
 import tfread  # noqa: E402
 
 PROGRAM = "verify-images"
@@ -80,7 +81,6 @@ DEFAULT_K8S_RELEASE_BASE_URL = "https://dl.k8s.io/release"
 _VERSION_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)$")
 _INSTALLER_SCHEMATIC_RE = re.compile(r"factory\.talos\.dev/installer/([0-9a-f]{64}):")
 _TALOS_CLIENT_VERSION_RE = re.compile(r"\bTalos\s+(v?\d+\.\d+\.\d+)\b")
-_OUTPUT_BLOCK_RE = re.compile(r'output\s+"talos_schematic_id"\s*\{')
 
 
 @dataclass(frozen=True)
@@ -170,14 +170,13 @@ def _extract_single_schematic(text: str, source: str) -> str:
 
 
 def _read_output_schematic(outputs_text: str) -> str:
-    stripped = tfread.hcl_without_comments(outputs_text)
-    m = _OUTPUT_BLOCK_RE.search(stripped)
-    if not m:
-        raise AuditError('terraform/outputs.tf: missing `output "talos_schematic_id"`')
-    end = tfread.hcl_block_end(stripped, m.end() - 1)
-    if not end.ok or end.value is None:
+    """The one output this check cross-cuts, read by the shared HCL reader (`tfread`)."""
+    body = tfread.hcl_output_body(tfread.hcl_without_comments(outputs_text), "talos_schematic_id")
+    if body.reason is tfread.Reason.UNBALANCED:
         raise AuditError('terraform/outputs.tf: `output "talos_schematic_id"` braces do not balance')
-    attrs = tfread.hcl_attrs(stripped[m.end() : end.value])
+    if body.value is None:
+        raise AuditError('terraform/outputs.tf: missing `output "talos_schematic_id"`')
+    attrs = tfread.hcl_attrs(body.value)
     if not attrs.ok or attrs.value is None:
         raise AuditError(
             f'terraform/outputs.tf: cannot parse `output "talos_schematic_id"`: {attrs.detail}'
@@ -235,35 +234,20 @@ def parse_k8s_server_version(doc: Mapping[str, object]) -> str:
     return normalize_version(git_ver)
 
 
-def nodes_from_items(items: Sequence[Mapping[str, object]]) -> tuple[str, ...]:
-    """Extract ordered node InternalIPs from `kubectl get nodes -o json` items."""
-    addresses: list[str] = []
-    missing: list[str] = []
-    for item in items:
-        meta = item.get("metadata")
-        name = meta.get("name") if isinstance(meta, Mapping) else "?"
-        status = item.get("status")
-        raw_addrs = status.get("addresses") if isinstance(status, Mapping) else None
-        ip = next(
-            (
-                entry.get("address")
-                for entry in (raw_addrs or ())
-                if isinstance(entry, Mapping)
-                and entry.get("type") == "InternalIP"
-                and isinstance(entry.get("address"), str)
-                and entry.get("address")
-            ),
-            None,
-        )
-        if ip:
-            addresses.append(ip)
-        else:
-            missing.append(str(name or "?"))
-    if missing:
-        raise AuditError(f"node(s) with no InternalIP: {', '.join(missing)} — cannot verify them")
-    if not addresses:
+def node_addresses(items: Sequence[Mapping[str, object]]) -> tuple[str, ...]:
+    """The InternalIPs to pull on, or this member's own answer to an unusable read.
+
+    The extraction is `nodesmodel`'s (#474) — one copy of the walk for both verifiers. What
+    is spelled HERE is what only this member can say: `--nodes` exists, so an empty read is
+    an instruction rather than a refusal to report at all, which is why this member raises
+    where `spegel-verify` returns `refuse_empty("nodes")`.
+    """
+    read = nodesmodel.nodes_from_items(items)
+    if (why := read.reason()) is not None:
+        raise AuditError(why)
+    if not read.nodes:
         raise AuditError("no nodes found — pass --nodes")
-    return tuple(addresses)
+    return read.addresses
 
 
 def parse_nodes_arg(raw: str) -> tuple[str, ...]:
@@ -738,7 +722,7 @@ def main(
 
     client_talos = _talosctl_client_version()
     live_k8s = parse_k8s_server_version(kubectl_json("version"))
-    nodes = parse_nodes_arg(args.nodes) if args.nodes else nodes_from_items(kubectl_json("get", "nodes").get("items") or [])
+    nodes = parse_nodes_arg(args.nodes) if args.nodes else node_addresses(kubectl_json("get", "nodes").get("items") or [])
     schematics = read_schematics(args.repo)
 
     plan = build_plan(

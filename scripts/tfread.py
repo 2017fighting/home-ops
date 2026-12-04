@@ -37,6 +37,7 @@ The functions, in the order a caller meets them:
     hcl_block_end              index of the matching `}` for an opening `{`
     hcl_variable_body          the body of `variable "<name>" { ... }`
     hcl_resource_body          the body of `resource "<type>" "<name>" { ... }`
+    hcl_output_body            the body of `output "<name>" { ... }`
     hcl_terraform_backend_body the body of `terraform { backend "<type>" { ... } }`
     hcl_locals_body            the body of the single top-level `locals { ... }` block
     hcl_attrs                  `attr = value` pairs of a flat object body, values kept RAW
@@ -214,6 +215,21 @@ def hcl_resource_body(text: str, resource_type: str, name: str) -> Read[str]:
         text,
         re.compile(rf'resource\s+"{re.escape(resource_type)}"\s+"{re.escape(name)}"\s*\{{'),
         f'resource "{resource_type}" "{name}"',
+    )
+
+
+def hcl_output_body(text: str, name: str) -> Read[str]:
+    """Body of `output "<name>" { ... }` in comment-stripped HCL text.
+
+    Its caller (`verify-images`) reads one output out of `terraform/outputs.tf`, which holds
+    several: the name is the whole addressing rule, and the answer carries the reason a
+    MISSING output is absent rather than an empty body (#474 — the caller used to hand-roll
+    this pattern and this brace walk next to the reader that already had both).
+    """
+    return _named_block_body(
+        text,
+        re.compile(rf'output\s+"{re.escape(name)}"\s*\{{'),
+        f'output "{name}"',
     )
 
 

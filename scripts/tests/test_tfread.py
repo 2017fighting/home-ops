@@ -402,6 +402,34 @@ class TotalTest(unittest.TestCase):
                     self.assertIsNone(read.value, (text, read))
 
 
+class OutputBodyTest(unittest.TestCase):
+    """`hcl_output_body`: one named output out of a file that holds several."""
+
+    TEXT = (
+        'output "talos_version" {\n  value = "v1.14.5"\n}\n'
+        'output "talos_schematic_id" {\n  value = "abc123"\n}\n'
+    )
+
+    def test_a_present_output_answers_its_body_and_not_a_neighbours(self):
+        read = tfread.hcl_output_body(self.TEXT, "talos_schematic_id")
+        self.assertTrue(read.ok, read)
+        self.assertEqual(read.value, '\n  value = "abc123"\n')
+
+    def test_a_missing_output_is_absent_and_names_itself(self):
+        read = tfread.hcl_output_body(self.TEXT, "talos_nvidia_schematic_id")
+        self.assertEqual(read.reason, tfread.Reason.ABSENT)
+        self.assertEqual(read.detail, 'output "talos_nvidia_schematic_id"')
+
+    def test_a_half_closed_output_is_unbalanced(self):
+        read = tfread.hcl_output_body('output "talos_schematic_id" {\n  value = "a"\n', "talos_schematic_id")
+        self.assertEqual(read.reason, tfread.Reason.UNBALANCED)
+
+    def test_the_name_is_matched_literally(self):
+        """A regex-metacharacter in an output name must not turn into a wildcard."""
+        text = 'output "talos_schematic_id" {\n  value = "a"\n}\n'
+        self.assertEqual(tfread.hcl_output_body(text, "talos.schematic").reason, tfread.Reason.ABSENT)
+
+
 class TerraformBackendBodyTest(unittest.TestCase):
     """`hcl_terraform_backend_body`: `terraform { backend "<type>" { ... } }`."""
 

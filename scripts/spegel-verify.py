@@ -62,6 +62,7 @@ from audit_common import (
     refuse_empty,
     run_cli,
 )
+from nodesmodel import Node, nodes_from_items
 
 PROGRAM = "spegel-verify"
 
@@ -93,47 +94,13 @@ MISSING_FILE_MARKERS = ("no such file", "does not exist", "not found")
 READ_TIMEOUT_SECONDS = 60
 
 
-class Node:
-    def __init__(self, name: str, address: str):
-        self.name = name
-        self.address = address
-
-
 @dataclass(frozen=True)
 class Assessment:
     """What the mirror audit found: node findings, the nodes it could not read, and the targets."""
 
     findings: tuple[str, ...]
     unreadable: tuple[str, ...]
-    targets: tuple["Node", ...]
-
-
-def nodes_from_items(items: list[dict]) -> list[Node] | Refusal:
-    """Verified `Node` targets from `get nodes` items — total, so a broken read is a value."""
-    found = []
-    unaddressable = []
-    for item in items:
-        name = (item.get("metadata") or {}).get("name") or "?"
-        address = next(
-            (
-                a.get("address")
-                for a in (item.get("status") or {}).get("addresses") or []
-                if a.get("type") == "InternalIP"
-            ),
-            None,
-        )
-        if address:
-            found.append(Node(name, address))
-        else:
-            unaddressable.append(name)
-    if unaddressable:
-        return Refusal(
-            reason=f"node(s) with no InternalIP: {', '.join(unaddressable)} — cannot verify them"
-        )
-    if not found:
-        # Same rule as the rest of the family: an empty read is not a fact about the cluster.
-        return refuse_empty("nodes")
-    return found
+    targets: tuple[Node, ...]
 
 
 def read(node: Node, path: str):
@@ -245,12 +212,15 @@ def judge(
     read_fn=read,
 ) -> Assessment | Refusal:
     """Pure node + DaemonSet verification — total, so an empty or broken read is a value."""
-    targets = nodes_from_items(items)
-    if isinstance(targets, Refusal):
-        return targets
+    read_nodes = nodes_from_items(items)
+    if (why := read_nodes.reason()) is not None:
+        return Refusal(reason=why)
+    if not read_nodes.nodes:
+        # Same rule as the rest of the family: an empty read is not a fact about the cluster.
+        return refuse_empty("nodes")
     findings: list[str] = []
     unreadable: list[str] = []
-    for node in targets:
+    for node in read_nodes.nodes:
         node_findings, node_unreadable = mirror_findings(node, read_fn=read_fn)
         findings.extend(node_findings)
         unreadable.extend(node_unreadable)
@@ -261,7 +231,7 @@ def judge(
     return Assessment(
         findings=tuple(findings),
         unreadable=tuple(unreadable),
-        targets=tuple(targets),
+        targets=read_nodes.nodes,
     )
 
 

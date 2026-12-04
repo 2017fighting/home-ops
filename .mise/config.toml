@@ -86,6 +86,7 @@ bash -c 'exec scripts/render-root.sh "${1:?usage: mise run render <build-root-di
 description = "Every check the validation pass runs, in the order it must run them"
 depends = [
   "validate:test-tfread",
+  "validate:test-nodesmodel",
   "validate:test-egressmodel",
   "validate:test-publicsurface",
   "validate:test-gateclass",
@@ -118,6 +119,16 @@ depends = [
 # rather than in a check's message.
 description = "Contract tests for the HCL reader (offline)"
 run = "uv run --quiet --script scripts/tests/test_tfread.py"
+
+[tasks."validate:test-nodesmodel"]
+# The node read's contract (scripts/nodesmodel.py, #474): `kubectl get nodes` items in,
+# addressable nodes plus the holes out. One copy of the InternalIP walk serves BOTH
+# verifiers now — `spegel-verify` (which needs the names) and `verify-images` (which needs
+# the addresses) — so its suite names shapes of the API's answer, not a member's CLI. The
+# empty read is deliberately NOT here: the two members answer it differently on purpose,
+# and each asserts its own sentence in its own suite.
+description = "Contract tests for the shared node read (offline)"
+run = "uv run --quiet --script scripts/tests/test_nodesmodel.py"
 
 [tasks."validate:test-egressmodel"]
 # The Egress Model's contract (scripts/egressmodel.py): pure inputs in, model out —
@@ -233,11 +244,12 @@ description = "Contract tests for the terraform shim (offline)"
 run = "uv run --quiet --script scripts/tests/test_shim.py"
 
 [tasks."validate:test-tfgate"]
-# The Terraform apply gate and encrypted R2 snapshot contract (scripts/tfgate.py):
-# `tfread`-backed `backend.tf` parsing, single-pass JSON SOPS decryption with non-empty
-# checks, fail-closed plan JSON destroy guarding, R2 S3 snapshot retries/HEAD recovery,
-# and gated apply injecting single-pass R2 credentials directly into `terraform` — offline
-# against shared stubs and a local HTTP S3 double.
+# The Terraform apply gate and encrypted R2 snapshot contract (scripts/tfgate.py, #474):
+# `tfread`-backed `backend.tf` parsing, the `.mise/config.toml` version pin read as a file,
+# single-pass JSON SOPS decryption with non-empty checks, fail-closed plan JSON destroy
+# guarding, R2 snapshot retries and lost-response recovery, and gated apply injecting the
+# R2 pair straight into `terraform` — offline through the module's two ports, a scripted
+# `Runner` and an in-memory `ObjectStore`: no HTTP S3 double, no stub PATH, no git remote.
 description = "Contract tests for the Terraform apply gate and R2 snapshot (offline)"
 run = "uv run --quiet --script scripts/tests/test_tfgate.py"
 
