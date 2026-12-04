@@ -106,3 +106,31 @@ rather than by trusting the class it claims.
   but it will also destroy the four hand-taken `VolumeSnapshotContent` objects whose handles point
   into it, and those are already undeletable from the k8s side (ADR-0013 left them as evidence of
   the July deletion). Whoever does it should expect the k8s objects to outlive the datasets.
+
+## Amendment (2026-12-04) — the drill ran, and the first volume is live
+
+The claims above were stated before anything had been migrated. `vaultwarden` (3.2 MiB, `snap30d`)
+then went through the whole path, and every load-bearing assertion held:
+
+| Assertion | Observed |
+|---|---|
+| `snapshot.*` becomes a per-volume `pool.snapshottask` | task `id=11`, `enabled`, `20 3 * * *`, `30DAY`, `auto-%Y-%m-%d_%H-%M` |
+| `create_ancestors` builds `nova/home-ops/nfs/<tier>` | all three intermediate datasets created in the 13s `CreateVolume` |
+| a snapshot restores through a hand-built `VolumeSnapshotContent` | `ReadyToUse=true` on the adopted handle, `Bound` PVC in 6s, `diff -r` identical, `rsa_key.pem` with its original mtime |
+| a restored volume carries no task | confirmed: 0 tasks on the clone, whose `origin` is the source snapshot |
+| `scratch`'s `Delete` really frees the dataset | PVC → PV → dataset all gone; the tier directory was left empty |
+
+So the "never been run on an NFS volume in this cluster" sentence in **Consequences** is now
+historical: it has, and it works.
+
+It also exposed two things worth carrying forward, both in `docs/storage-snapshots.md`:
+
+- **A clone cannot land in a tier directory that does not exist yet.** `createVolumeFromSource` calls
+  `CloneSnapshot`, never `createNFSVolume`, so it does not set `create_ancestors` — and the failure
+  surfaces as `NotFound: source snapshot … not found` against a snapshot that exists and lists fine.
+  This is a driver bug, not a class misconfiguration: the error blames the wrong object, and it hits
+  every first restore into a fresh tier, including any future `home-ops/iscsi/<tier>`.
+- **Helm deletes the claim the chart used to own**, the instant a PR switches `persistence` to
+  `existingClaim`. The old PVC went `Terminating` seconds after the merge without anyone asking.
+  `Retain` kept the dataset, so the copy survived — but the window in which both claims are bound is
+  zero, which is worth knowing *before* the first migration rather than after.

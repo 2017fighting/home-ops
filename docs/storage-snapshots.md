@@ -94,6 +94,12 @@ kubectl -n "$ns" delete pod pvc-mover
 #      persistence.<name>.existingClaim: <new-claim>, dropping storageClass/size/accessMode,
 #      all three of which are ignored once a claim exists. Merging it restarts the pod on the new
 #      volume, and that restart is the entire downtime.
+#
+#      EXPECT THE OLD CLAIM TO GO BY ITSELF. Helm owns the claim it created, so the moment the
+#      chart stops declaring it, Helm deletes it — it went Terminating within seconds of the merge
+#      on the first migration, without anyone asking. `Retain` keeps the dataset, so the old
+#      volume is still on the appliance as a hand-recoverable copy, but the "both claims coexist"
+#      rollback window closes at merge time, not at a cleanup step you choose.
 ```
 
 Budget the copy at the **NFS round trip**, not the pool's write speed — the bytes cross the
@@ -120,6 +126,23 @@ skip the copy entirely and do only PR 1 + PR 2: the app fills the new claim itse
 
 These are ZFS snapshots, so k8s cannot see them. Recovery adopts one into a
 `VolumeSnapshotContent` using the "pre-provisioned" convention. Three objects, in this order.
+
+Ran end to end on 2026-12-04 (`vaultwarden`, 3.2 MiB, `snap30d`): adopted, cloned, mounted,
+`diff -r` identical, and the clone confirmed to carry **no** snapshot task — the cost ADR-0055
+predicts for anything created from a `VolumeSnapshot`.
+
+**Before you start: the tier's directory must exist.** A clone is created by the driver's
+`createVolumeFromSource`, which calls `CloneSnapshot` and *not* `createNFSVolume` — so it never sets
+`create_ancestors` the way a plain volume does. Restoring into a tier that has never held a volume
+fails, and it fails with the wrong message: `NotFound: source snapshot … not found`, blaming a
+snapshot that is present and listed. Create the parent first (the first plain volume migrated into a
+tier does it too):
+
+```bash
+curl -s -X POST -H "Authorization: Bearer <key>" -H 'Content-Type: application/json' \
+  -d '{"name":"nova/home-ops/nfs/<tier>","type":"FILESYSTEM","create_ancestors":true}' \
+  https://truenas.example.com/api/v2.0/pool/dataset
+```
 
 ```bash
 # the exact handle, from the appliance (see "Verify" above)
@@ -205,11 +228,11 @@ curl -s -X POST -H "Authorization: Bearer <key>" -H 'Content-Type: application/j
 # 2. confirm nothing new arrived (compare against step 1's list after a few minutes)
 
 # 3. the dataset, and with it every snapshot it held. Through the API, not SSH: `zfs destroy`
-#    needs root and the appliance's SSH account is not root.
-curl -s -X POST -H "Authorization: Bearer <key>" -H 'Content-Type: application/json' \
-  -d '{"recursive": true}' \
+#    needs root and the appliance's SSH account is not root. Note the verb — dataset deletion is
+#    DELETE on the id, and `POST .../id/<ds>/delete` is a 404 that reads like a missing dataset.
+curl -s -X DELETE -H "Authorization: Bearer <key>" \
   "https://truenas.example.com/api/v2.0/pool/dataset/id/$(python3 -c \
-    'import urllib.parse,sys;print(urllib.parse.quote(sys.argv[1],safe=""))' "$handle")/delete"
+    'import urllib.parse,sys;print(urllib.parse.quote(sys.argv[1],safe=""))' "$handle")?recursive=true"
 
 # 4. the Released PV, and any KEEP entry in scripts/pv-audit.py that named it
 kubectl delete pv <pv>
