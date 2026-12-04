@@ -54,6 +54,36 @@ kubectl -n "$ns" get pvc "$new_claim"        # Bound
 #   ...then prove the task exists; "Verify" above is that check. Do not skip it: a volume with no
 #   task is precisely the failure this whole scheme exists to prevent, and nothing reports it.
 
+# ---- CONVERT THE APP'S WHOLE PERSISTENCE SET, NEVER A SUBSET. See the box below; getting this
+#      wrong does not fail the apply, it silently mounts an empty volume where the data was.
+```
+
+### The app-template trap: converting a subset renames what you did not touch
+
+`app-template` names a PVC **it** creates after how many it creates: with two or more they are
+`<release>-<key>`; with exactly one it is the release name. Converting one of two chart-created
+claims to `existingClaim` therefore leaves one, and the survivor **is renamed** — a brand-new empty
+volume under a new name, mounted where the old data used to be. Nothing errors; the app starts and
+fails its own data check.
+
+That is not hypothetical: batch 1 converted `immich`'s `model-cache` only, and `upload` silently
+became a fresh empty 200 Gi claim named `immich`. `jellyfin` (3 created → 2) was unaffected — only
+the 2 → 1 case renames. So:
+
+- **Convert every chart-created claim in the release in the same PR.** A release with zero
+  chart-created claims has nothing left to rename, which is the only stable state.
+- Standalone `*-pvc.yaml` files are immune — that is one more reason the convention is every
+  migrated claim becomes one.
+- If it already happened: the data is on the appliance (`Retain` keeps the dataset of a pruned
+  claim), the old `PVC` object is not. Mount the old dataset with a direct `nfs:` volume in a
+  mover pod and copy it into the new claim — `docs/storage-snapshots.md`'s own copy step, with the
+  source being an NFS path instead of a claim.
+- A PVC created by a **failed** Helm upgrade is outside Helm's prunable diff forever: the upgrade
+  never became the release baseline, so no later reconcile can see the object it left behind. Check
+  for one after any upgrade that timed out, and delete it by hand (task → dataset → PV, as below).
+
+```bash
+
 # ---- copy, from a pod that mounts BOTH claims — not from the appliance. Its SSH account has
 #      neither sudo nor write access to a dataset (the files are root:root), so a NAS-local rsync
 #      is not available to us. The pod is the equivalent: every export is created with
@@ -240,6 +270,12 @@ kubectl delete pv <pv>
 
 Deleting the PVC before step 1 is recoverable (do 1–3 anyway); deleting the dataset before step 1
 is not, because the task then has nothing to snapshot and TrueNAS will start failing it silently.
+
+Step 3 needs no fourth step for the NFS share: destroying a dataset through the API removes the
+shares that point into it (verified on seven datasets in batch 1 — zero dangling shares
+afterwards), which is the half `DeleteVolume` normally does. Confirm it if you ever destroy a
+dataset whose share does not sit under it, because a share pointing at a missing path is a broken
+export, not a no-op.
 
 ## Known gaps
 

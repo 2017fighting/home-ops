@@ -134,3 +134,35 @@ It also exposed two things worth carrying forward, both in `docs/storage-snapsho
   `existingClaim`. The old PVC went `Terminating` seconds after the merge without anyone asking.
   `Retain` kept the dataset, so the copy survived — but the window in which both claims are bound is
   zero, which is worth knowing *before* the first migration rather than after.
+
+## Amendment (2026-12-04) — batch 1, and the trap that renaming costs
+
+Six volumes moved, ~1.6 TiB of pool reclaimed, and one near-miss worth more than the rest of this
+ADR.
+
+Four caches went to their tiers — `hath-upload-cache` and `lancache-store` to `scratch`,
+`jellyfin-transcode` and `immich-ml-models` to `snap7d` — with zero bytes copied, because a cache's
+migration is "declare the replacement and let the app refill it". The appliance then showed exactly
+four new tasks, and `scratch` contributed none: the tier that asks for no snapshots gets none.
+
+The near-miss: `immich` had **two** chart-created claims, and batch 1 converted one. `app-template`
+names a PVC it creates after how many it creates — two or more gives `<release>-<key>`, exactly one
+gives the release name — so the merge renamed `upload` into a brand-new empty 200 Gi volume called
+`immich` and `immich-main` crashlooped on its own integrity check. `jellyfin`, converted 3 → 2, was
+untouched: only the 2 → 1 case renames the survivor. No data was lost (`Retain` kept the dataset of
+the claim Helm pruned; the library was copied into a fresh `snap90d` claim, 5,545,910,392 bytes,
+`diff -r` identical), and out of it comes a rule this ADR would otherwise not have stated:
+
+**A migration converts an app's whole persistence set or none of it.** A volume nobody touched can
+be renamed by one they did, and the failure is silent — the apply succeeds, the pod starts, and the
+data is simply not there.
+
+Two smaller findings from the same pass:
+
+- **A PVC created by a FAILED Helm upgrade is unreachable by later reconciles.** The `immich` claim
+  was created by an upgrade that timed out, so it never became the release baseline; the next
+  successful upgrade could not see it, and 200 Gi of nothing stayed `Bound`. Failed upgrades leave
+  manual cleanup, and no alert covers it.
+- **Destroying a dataset through the API removes its NFS shares.** Seven datasets destroyed, zero
+  dangling shares. That is the half `DeleteVolume` normally does, and it means the runbook's
+  task → dataset → PV order is complete rather than missing a step.
