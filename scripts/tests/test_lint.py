@@ -3014,6 +3014,63 @@ class SopsRecipientTest(FixtureTree):
         self.assertEqual(self.sops_lines(), [])
 
 
+class YamlDoorTest(FixtureTree):
+    """Check 22: YAML reads go through `yamlio`, and the two files allowed to say otherwise.
+
+    Its own (empty) spine rather than `SPINE`: the check reads `scripts/**.py` and no manifest
+    is a script, so a case here is the whole fixture. Judged through `checks.yaml_door` rather
+    than `self.findings()`, which would need every other check green around the probe — the
+    point of the case is this check's verdict, not the spine's.
+
+    The two false-negative shapes it must NOT report are asserted explicitly, because they are
+    the reason the check parses instead of grepping: prose quoting the old spelling (this repo
+    documents its own past), and `yaml.safe_dump`/`yaml.YAMLError`, which are writing and error
+    handling rather than the door's subject.
+    """
+
+    def door_lines(self) -> list[str]:
+        return [f"{f.check}: {f.msg}" for f in checks.yaml_door(self.snapshot())]
+
+    def test_the_spine_alone_is_green(self):
+        self.assertEqual(self.door_lines(), [])
+
+    def test_a_reader_named_directly_is_a_finding_with_file_and_line(self):
+        self.write("scripts/probe.py", "import yaml\n\ndoc = yaml.safe_load('a: 1')\n")
+        lines = self.door_lines()
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn("scripts/probe.py:3", lines[0])
+        self.assertIn("yaml.safe_load", lines[0])
+
+    def test_a_reader_written_as_a_from_import_is_caught_too(self):
+        self.write("scripts/probe.py", "from yaml import safe_load_all\n")
+        lines = self.door_lines()
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn("from yaml import safe_load_all", lines[0])
+
+    def test_the_door_itself_is_what_a_script_should_name(self):
+        self.write("scripts/probe.py", "import yamlio\n\ndoc = yamlio.load('a: 1')\n")
+        self.assertEqual(self.door_lines(), [], "yamlio is the door, not a finding")
+
+    def test_the_two_exemptions_are_the_door_and_its_suite(self):
+        self.write("scripts/yamlio.py", "import yaml\n\nLOADER = yaml.SafeLoader\n")
+        self.write("scripts/tests/test_yamlio.py", "import yaml\n\nDOC = yaml.safe_load('a: 1')\n")
+        self.assertEqual(self.door_lines(), [], "the fallback and the parity case must be allowed to say it")
+
+    def test_writing_and_the_error_type_are_not_the_subject(self):
+        self.write(
+            "scripts/probe.py",
+            "import yaml\n\ntext = yaml.safe_dump({'a': 1})\n\ntry:\n    pass\nexcept yaml.YAMLError:\n    pass\n",
+        )
+        self.assertEqual(self.door_lines(), [])
+
+    def test_prose_quoting_the_old_spelling_is_not_code(self):
+        self.write(
+            "scripts/probe.py",
+            '"""Replaces the old `yaml.safe_load(text)["data"]` read."""\n# was yaml.safe_load_all(text)\nX = 1\n',
+        )
+        self.assertEqual(self.door_lines(), [], "a docstring and a comment are not calls")
+
+
 class DocsCommandTest(FixtureTree):
     """Check 19 (#365): a command the front-door docs advertise must resolve.
 

@@ -20,14 +20,13 @@ import sys
 import textwrap
 import unittest
 
-import yaml
-
 HERE = pathlib.Path(__file__).resolve().parent
 SCRIPTS = HERE.parent
 if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
 import vipmodel  # noqa: E402
+import yamlio  # noqa: E402
 
 GREEN_POOL_TEXT = textwrap.dedent("""\
     #   .64  Edge VIP     envoy-edge   pinned in envoyproxy.yaml
@@ -49,7 +48,7 @@ GREEN_POOL_TEXT = textwrap.dedent("""\
           stop: 192.168.9.79
 """)
 
-GREEN_POOL_DOC = yaml.safe_load(GREEN_POOL_TEXT)
+GREEN_POOL_DOC = yamlio.load(GREEN_POOL_TEXT)
 
 
 class VipModelTest(unittest.TestCase):
@@ -88,7 +87,7 @@ class VipModelTest(unittest.TestCase):
             "consumers: 7",
         )
         msgs = vipmodel.diagnose(
-            yaml.safe_load(bad_consumers_text),
+            yamlio.load(bad_consumers_text),
             bad_consumers_text,
             [("apps/spine/httproute.yaml", "vip: 192.168.9.64\n")],
         )

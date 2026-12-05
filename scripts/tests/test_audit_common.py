@@ -84,6 +84,10 @@ class AuditCommonTest(unittest.TestCase):
         }
         self.assertNotIn("yaml", top_imports, "zero-dependency audits cannot import PyYAML at load")
         self.assertNotIn("lintrepo", top_imports)
+        # `yamlio` imports PyYAML the moment it is imported, so it is the SAME hazard as `yaml`
+        # itself: the four members whose PEP 723 header is the only place their dependency is
+        # declared must not reach it at module load.
+        self.assertNotIn("yamlio", top_imports, "zero-dependency audits cannot import the YAML loader at load")
         attrs = {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)}
         self.assertNotIn("argv", attrs, "audit_common must use explicit program names, never sys.argv")
 

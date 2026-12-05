@@ -20,13 +20,12 @@ import pathlib
 import sys
 import unittest
 
-import yaml
-
 SCRIPTS = pathlib.Path(__file__).resolve().parents[1]
 REPO = SCRIPTS.parent
 sys.path.insert(0, str(SCRIPTS))
 
 import egressmodel  # noqa: E402
+import yamlio  # noqa: E402
 
 GREEN_TF = """\
 variable "cluster_name" {
@@ -312,11 +311,11 @@ class RealFilesAndTotalTest(unittest.TestCase):
     def test_real_repository_files_read_clean(self):
         tf_text = (REPO / "terraform/variables.tf").read_text(encoding="utf-8")
         policy_docs = list(
-            yaml.safe_load_all(
+            yamlio.load_all(
                 (REPO / "infrastructure/egress-gateway/egress-gateway-policy.yaml").read_text(encoding="utf-8")
             )
         )
-        ippool = yaml.safe_load((REPO / "infrastructure/cilium/ippool.yaml").read_text(encoding="utf-8"))
+        ippool = yamlio.load((REPO / "infrastructure/cilium/ippool.yaml").read_text(encoding="utf-8"))
         lb_ranges = [
             (str(b["start"]), str(b["stop"])) for b in (ippool.get("spec") or {}).get("blocks") or []
         ]

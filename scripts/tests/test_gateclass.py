@@ -55,8 +55,6 @@ import pathlib
 import sys
 import unittest
 
-import yaml
-
 SCRIPTS = pathlib.Path(__file__).resolve().parents[1]
 REPO = SCRIPTS.parent
 sys.path.insert(0, str(SCRIPTS))
@@ -64,6 +62,7 @@ sys.path.insert(0, str(SCRIPTS))
 import autheliamodel  # noqa: E402
 import gateclass  # noqa: E402
 import hostclass  # noqa: E402
+import yamlio  # noqa: E402
 
 
 class InterfaceTest(unittest.TestCase):
@@ -382,9 +381,10 @@ class AutheliaInterfaceTest(unittest.TestCase):
             elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
                 imported.add(node.module.split(".")[0])
         self.assertEqual(
-            imported - {"__future__", "dataclasses", "enum", "typing", "yaml", "yamlshape"},
+            imported - {"__future__", "dataclasses", "enum", "typing", "yaml", "yamlio", "yamlshape"},
             set(),
-            "autheliamodel may import the standard library, PyYAML, and yamlshape only",
+            "autheliamodel may import the standard library, PyYAML and its one door (`yamlio`), "
+            "and yamlshape only",
         )
 
     def test_holds_no_finding_and_no_snapshot(self):
@@ -825,7 +825,7 @@ class RealFilesTest(unittest.TestCase):
 
     def read_registry(self, rel: str) -> dict[str, dict]:
         """One ResourceSet's rows, keyed by name — what `hostclass` takes as plain data."""
-        doc = yaml.safe_load((REPO / rel).read_text(encoding="utf-8"))
+        doc = yamlio.load((REPO / rel).read_text(encoding="utf-8"))
         return {
             row["name"]: row
             for row in (doc.get("spec") or {}).get("inputs") or ()
@@ -844,7 +844,7 @@ class RealFilesTest(unittest.TestCase):
         hosts: dict[str, set[str]] = {}
         for root in ("apps", "infrastructure"):
             for path in sorted((REPO / root).glob("*/httproute.yaml")):
-                doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+                doc = yamlio.load(path.read_text(encoding="utf-8"))
                 hosts.setdefault(path.parent.name, set()).update(
                     (doc.get("spec") or {}).get("hostnames") or []
                 )
@@ -865,7 +865,7 @@ class RealFilesTest(unittest.TestCase):
         return out
 
     def authelia(self) -> autheliamodel.AutheliaModel:
-        doc = yaml.safe_load((REPO / "apps/authelia/configmap.yaml").read_text(encoding="utf-8"))
+        doc = yamlio.load((REPO / "apps/authelia/configmap.yaml").read_text(encoding="utf-8"))
         model = autheliamodel.read(doc.get("data", {}).get("configuration.yml", ""))
         self.assertEqual(model.diagnostics, (), "the real policy table must read clean")
         return model

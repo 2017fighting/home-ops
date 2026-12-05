@@ -127,16 +127,25 @@ class StageListTest(unittest.TestCase):
             self.assertIn(alias, out.stdout, "the alias must resolve to a stage of the list")
 
     def test_the_plan_mise_derives_puts_the_lint_after_its_suite(self) -> None:
-        """`--dry-run` resolves the list without running it — the plan IS the answer here."""
-        plan = mise("run", "--dry-run", "--jobs", "1", STAGE_LIST_TASK)
-        self.assertEqual(plan.returncode, 0, plan.stdout + plan.stderr)
-        # mise prefixes each planned task with `[<name>] $ <command>`; everything else on
-        # those streams is its own chatter.
-        order = re.findall(r"^\[([^\]]+)\] \$ ", plan.stdout + plan.stderr, re.M)
-        self.assertEqual(sorted(order), sorted(self.stages), "the resolved plan and the list disagree")
-        self.assertLess(
-            order.index("validate:test-lint"), order.index("validate:lint"), "the lint's suite must run first"
-        )
+        """`--dry-run` resolves the list without running it — the plan IS the answer here.
+
+        Run at BOTH parallelism levels the pass can use. The order this asserts is a `depends`
+        edge, not a position, and a `--jobs N` that resolved the plan some other way (or that
+        silently dropped an edge once mise is free to interleave) would still pass a serial
+        probe. The serial case is kept because `JOBS=1` is the debugging answer and must stay
+        identical to what a contributor reads in the list.
+        """
+        for jobs in ("1", "4"):
+            with self.subTest(jobs=jobs):
+                plan = mise("run", "--dry-run", "--jobs", jobs, STAGE_LIST_TASK)
+                self.assertEqual(plan.returncode, 0, plan.stdout + plan.stderr)
+                # mise prefixes each planned task with `[<name>] $ <command>`; everything else on
+                # those streams is its own chatter.
+                order = re.findall(r"^\[([^\]]+)\] \$ ", plan.stdout + plan.stderr, re.M)
+                self.assertEqual(sorted(order), sorted(self.stages), "the resolved plan and the list disagree")
+                self.assertLess(
+                    order.index("validate:test-lint"), order.index("validate:lint"), "the lint's suite must run first"
+                )
 
     def test_validate_sh_runs_the_list_and_invokes_no_suite_itself(self) -> None:
         """The script runs the list; a copy of the list in the script is precisely the drift.
@@ -146,10 +155,21 @@ class StageListTest(unittest.TestCase):
         command, which is the shape the old per-suite blocks had.
         """
         script = VALIDATE.read_text(encoding="utf-8")
+        # The invocation, not a literal job count: the pass has ONE parallelism knob (`JOBS`,
+        # `detect_jobs()` when unset, capped at 8 inside the script) and the stage list is run
+        # at that value like the renders and the dry-run are. Pinning `--jobs 1` here — which
+        # is what this test did until 2026-12-05 — was the assertion that kept the pass serial
+        # for as long as the stage block took 91.9s.
         self.assertIn(
-            f"mise run --continue-on-error --jobs 1 {STAGE_LIST_TASK}",
+            f'mise run --continue-on-error --jobs "$JOBS" {STAGE_LIST_TASK}',
             script,
             "validate.sh must run the stage list, not its own copy of it",
+        )
+        self.assertIn('JOBS="${JOBS:-$(detect_jobs)}"', script, "the pass must have its one parallelism knob")
+        self.assertIn(
+            'if [ "$JOBS" -gt 8 ]; then JOBS=8; fi',
+            script,
+            "an uncapped JOBS starts one interpreter per stage on a wide machine",
         )
         for path in [*suite_scripts(), "scripts/lint.py", "scripts/lancache-zones.py"]:
             for invocation in (f"--script {path}", f"python3 {path}"):

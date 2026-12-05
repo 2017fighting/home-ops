@@ -122,6 +122,7 @@ from dataclasses import field
 from typing import NamedTuple
 
 import yaml
+import yamlio
 
 from reporead import MANIFEST_ROOTS
 from reporead import RepoReadError
@@ -155,6 +156,11 @@ EXTRA_GLOBS = (
     "README.md",
     ".mise/config.toml",
     ".sops.yaml",  # the SOPS creation rules — check 21 judges the one recipient it names (ADR-0054)
+    # Every script's TEXT, not its YAML: check 22 judges how each one reads YAML, which needs the
+    # source and not a parsed document. Scoped here rather than read off the disk because the
+    # claim is about what git is tracking — a script that is not in the index is not the gate's
+    # to judge, and `Snapshot.text` is already the one place a check reads source from.
+    "scripts/**/*.py",
 )
 
 
@@ -508,9 +514,16 @@ def _read(root: pathlib.Path, path: pathlib.Path) -> str:
 
 
 def _loads(rel: str, body: str) -> list:
-    """Parse one file's text into documents; a YAML error is cannot-run naming the path."""
+    """Parse one file's text into documents; a YAML error is cannot-run naming the path.
+
+    `yamlio` and NOT `yaml.safe_load_all`: this is the reader behind every manifest the gate
+    parses, and 190 of its calls is what made this suite the slowest stage of the pass (the
+    libyaml path is 5-8x faster — see `scripts/yamlio.py`). Empty documents still come back
+    as `None`, which is load-bearing: `from_index` turns a `None` FIRST document into a
+    `[shape]` finding, so a loader that filtered them would delete that finding.
+    """
     try:
-        return list(yaml.safe_load_all(body))
+        return list(yamlio.load_all(body))
     except yaml.YAMLError as err:
         raise CannotRun(rel, err) from None
 

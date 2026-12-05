@@ -14,6 +14,7 @@ from collections.abc import Sequence
 import re
 
 import yaml
+import yamlio
 
 import yamlshape
 
@@ -119,7 +120,7 @@ def diagnose(
         )
         return tuple(out)
     try:
-        parsed = yaml.safe_load(raw_table)
+        parsed = yamlio.load(raw_table)
     except yaml.YAMLError as err:
         out.append(f"{pool_path}: {VIP_TABLE_ANNOTATION} is not valid YAML: {err}")
         parsed = None

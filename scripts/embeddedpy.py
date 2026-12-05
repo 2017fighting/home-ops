@@ -53,6 +53,7 @@ import tempfile
 import types
 
 import yaml
+import yamlio
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -97,7 +98,7 @@ def scripts_in(text: str, rel: str) -> list[EmbeddedScript]:
     if MARKER not in text:
         return out
     try:
-        docs = list(yaml.safe_load_all(text))
+        docs = list(yamlio.load_all(text))
     except yaml.YAMLError:
         # Unparseable YAML is the LINT's finding (and kubeconform's), not this gate's: claiming
         # "no embedded python here" about a file nobody could parse would be the silent skip this

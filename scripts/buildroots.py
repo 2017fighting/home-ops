@@ -77,6 +77,7 @@ from typing import Protocol
 from typing import TextIO
 
 import yaml
+import yamlio
 
 SCRIPTS_DIR = pathlib.Path(__file__).resolve().parent
 if str(SCRIPTS_DIR) not in sys.path:
@@ -139,7 +140,7 @@ def _is_clusters_home_yaml(rel: str) -> bool:
 def _read_yaml_docs(root: pathlib.Path, rel: str) -> list[object]:
     path = root / rel
     try:
-        return list(yaml.safe_load_all(path.read_text(encoding="utf-8")))
+        return list(yamlio.load_all(path.read_text(encoding="utf-8")))
     except (OSError, yaml.YAMLError) as err:
         raise BuildRootsError(f"cannot read/parse {rel}: {err}", code=2) from err
 
@@ -474,7 +475,7 @@ def check_namespaces(text: str, render: str) -> Namespaces:
     to whatever read the directory later.
     """
     try:
-        docs = [doc for doc in yaml.safe_load_all(text) if doc is not None]
+        docs = [doc for doc in yamlio.load_all(text) if doc is not None]
     except yaml.YAMLError as err:
         raise BuildRootsError(f"cannot read/parse {render}: {err}", code=1) from err
     checked = 0

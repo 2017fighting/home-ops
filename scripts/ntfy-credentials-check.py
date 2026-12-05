@@ -170,8 +170,12 @@ def check_access(raw: str, users: dict[str, str]) -> None:
 def read_access_from_yaml(text: str, *, source: str = "apps/ntfy/configmap.yaml") -> str:
     """Extract `data.NTFY_AUTH_ACCESS` from ConfigMap YAML using PyYAML."""
     yaml = _require_yaml(PROGRAM)
+    # Lazy, like `_require_yaml` above: `yamlio` imports PyYAML at module load, and this member
+    # runs with `dependencies = ["pyyaml"]` only through the PEP 723 header.
+    import yamlio
+
     try:
-        docs = [doc for doc in yaml.safe_load_all(text) if doc is not None]
+        docs = [doc for doc in yamlio.load_all(text) if doc is not None]
     except yaml.YAMLError as err:
         raise AuditError(f"{source}: invalid YAML: {err}") from None
     if len(docs) != 1 or not isinstance(docs[0], dict):

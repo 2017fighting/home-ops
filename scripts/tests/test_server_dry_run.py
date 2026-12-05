@@ -54,6 +54,17 @@ def yaml_doc(**obj: object) -> str:
 
 
 CLEAN_DOC = yaml_doc(apiVersion="v1", kind="ConfigMap", metadata={"name": "zz-probe", "namespace": "database"})
+# A PARTIALLY encrypted document — the `encrypted_regex` shape `apps/headlamp`'s Secret uses:
+# `kind`/`metadata` are plaintext, `data`/`stringData` are ciphertext, and the `sops:` metadata
+# block is plaintext. Off-cluster the API refuses it (`unknown field "sops"`), in-cluster Flux
+# decrypts it first — so it is unjudgeable here and must be SKIPPED, not tried.
+SOPS_DOC = yaml_doc(
+    apiVersion="v1",
+    kind="Secret",
+    metadata={"name": "zz-sops", "namespace": "database"},
+    sops={"encrypted_regex": "^(data|stringData)$", "version": "3.13.2"},
+    stringData={"TOKEN": "ENC[AES256_GCM,data:abc=,iv:AA==,tag:BB==,type:str]"},
+)
 CIPHER_DOC = (
     "---\n"
     "apiVersion: ENC[AES256_GCM,data:Fx8=,iv:AAAA,tag:AAAA,type:str]\n"
@@ -63,15 +74,43 @@ CIPHER_DOC = (
 )
 
 
-def fake_kubectl(dir: pathlib.Path, *, refuse: bool = False, dead: bool = False) -> str:
-    """A `kubectl` that answers `version` and `apply --dry-run=server` the way the API would."""
+def fake_kubectl(
+    dir: pathlib.Path,
+    *,
+    refuse: bool = False,
+    dead: bool = False,
+    filtered: bool = False,
+    refuse_if: str | None = None,
+) -> str:
+    """A `kubectl` that answers `version` and `apply --dry-run=server` the way the API would.
+
+    `filtered` is the shape that hid a refusal until 2026-12-05: the API rejects the object, and
+    kubectl's stderr puts that error on a line that ALSO carries its `last-applied-configuration`
+    annotation warning — so a reader that drops warning lines has nothing left to quote while the
+    exit code still says the object was refused. `refuse_if` narrows that to a payload that
+    mentions a given string, which is how a case asserts a document never reached kubectl at all.
+    """
     path = dir / "kubectl"
+    filtered_line = (
+        'echo \'Warning: resource secrets/zz-sops is missing the '
+        'kubectl.kubernetes.io/last-applied-configuration annotation; error: strict decoding '
+        'error: unknown field "sops"\' >&2\nexit 1\n'
+    )
     if dead:
         body = "#!/bin/sh\n" "echo 'The connection to the server localhost:1 was refused' >&2\n" "exit 1\n"
     else:
-        apply_branch = (
-            f"echo '{IMMUTABLE}' >&2\nexit 1\n" if refuse else "cat >/dev/null\necho 'configmap/zz-probe configured (server dry run)'\n"
-        )
+        if refuse_if is not None:
+            apply_branch = (
+                "seen=$(cat)\n"
+                f'case "$seen" in\n  *{refuse_if}*)\n{filtered_line}  ;;\nesac\n'
+                "echo 'configmap/zz-probe configured (server dry run)'\n"
+            )
+        elif filtered:
+            apply_branch = filtered_line
+        elif refuse:
+            apply_branch = f"echo '{IMMUTABLE}' >&2\nexit 1\n"
+        else:
+            apply_branch = "cat >/dev/null\necho 'configmap/zz-probe configured (server dry run)'\n"
         body = "#!/bin/sh\n" + textwrap.dedent(
             f"""\
             case "$1" in
@@ -110,6 +149,23 @@ class ServerDryRunTest(unittest.TestCase):
         self.assertEqual(proc.stdout, "", "a refusal must not leak onto stdout")
         self.assertIn("immutable after creation", proc.stderr)
         self.assertIn("001__cnpg-cluster.yaml", proc.stderr, "the refusal must name its render (= its root)")
+
+    # ---- finding: an exit code with nothing attributable is not a pass ----------------
+
+    def test_a_non_zero_exit_with_only_warning_lines_is_still_a_finding(self):
+        """The hole that stood until 2026-12-05: the refusal's line was filtered as a warning.
+
+        `kubectl apply` exits 1, every stderr line mentions `last-applied-configuration` (a real
+        warning about kubectl's bookkeeping), and the reader dropped them all — so the stage
+        printed an OK line naming objects the API had REFUSED. Exit 1 plus the raw stderr is the
+        only honest answer to "kubectl failed and I have nothing attributable to quote".
+        """
+        proc = self.run_stage({"001__x.yaml": CLEAN_DOC}, filtered=True)
+        self.assertEqual(proc.returncode, 1, proc.stdout)
+        self.assertEqual(proc.stdout, "", "a refusal must not leak onto stdout")
+        self.assertIn("001__x.yaml", proc.stderr, "the finding must name its render (= its root)")
+        self.assertIn("every stderr line was a missing-annotation warning", proc.stderr)
+        self.assertIn("unknown field", proc.stderr, "the refusal's own words must reach the reader")
 
     # ---- skip: never an OK, always on stderr, exit 0 -----------------------------
 
@@ -156,6 +212,20 @@ class ServerDryRunTest(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("1 ciphertext skipped", proc.stdout, "an OK that hides a skip overstates itself")
         self.assertIn("002__sops.yaml", proc.stderr, "and names which render, on stderr")
+
+    def test_a_partially_encrypted_document_is_skipped_not_judged(self):
+        """`kind` readable, `sops:`/`data` not — the headlamp shape (#488's blind spot).
+
+        Driven through `refuse_if` on purpose: the fake refuses any payload naming `zz-sops`, so if
+        the SOPS document were SENT this case would come back exit 1 with an unattributable
+        refusal. The assertion below is therefore not merely "the counts add up" — it is that the
+        document never left.
+        """
+        proc = self.run_stage({"001__x.yaml": CLEAN_DOC, "002__sops.yaml": SOPS_DOC}, refuse_if="zz-sops")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("1 object(s)", proc.stdout, "only the ConfigMap was judgeable")
+        self.assertIn("1 ciphertext skipped", proc.stdout, "and the OK line must admit the other")
+        self.assertIn("002__sops.yaml", proc.stderr, "naming which render, on stderr")
 
     # ---- an empty render dir is never clean --------------------------------------
 

@@ -37,6 +37,7 @@ from lintrepo import Snapshot as _Snapshot
 
 from . import docs_order as docs_order
 from . import gate as gate
+from . import loader as loader
 from . import registration as registration
 from . import roots as roots
 from . import storage_vip as storage_vip
@@ -58,6 +59,7 @@ from .gate import gate_bypass as gate_bypass
 from .gate import gate_policy as gate_policy
 from .gate import retired_route_filters as retired_route_filters
 from .gate import route_class as route_class
+from .loader import yaml_door as yaml_door
 from .registration import app_rules as app_rules
 from .registration import pivot as pivot
 from .registration import registration_graph as registration_graph
@@ -151,6 +153,7 @@ ORDER = (
     _Check("docs", "19", docs),
     _Check("key_order", "20", key_order),
     _Check("sops_recipient", "21", sops_recipient),
+    _Check("yaml_door", "22", yaml_door),
 )
 
 

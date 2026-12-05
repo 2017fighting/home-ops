@@ -102,6 +102,7 @@ depends = [
   "validate:test-namespacesmodel",
   "validate:test-dbsetsmodel",
   "validate:test-registrationgraph",
+  "validate:test-yamlio",
   "validate:test-reporead",
   "validate:test-lint",
   "validate:lint",
@@ -202,6 +203,17 @@ run = "uv run --quiet --script scripts/tests/test_storagemodel.py"
 [tasks."validate:test-routemodel"]
 description = "Contract tests for the Route model (offline)"
 run = "uv run --quiet --script scripts/tests/test_routemodel.py"
+
+[tasks."validate:test-yamlio"]
+# The YAML door's contract (scripts/yamlio.py, check 22's subject): PARITY over every tracked
+# manifest — 307 real files through both parsers and `==` on the documents — plus the two halves
+# a parity case cannot see, that an empty document stays `None` (a `None` first document is the
+# lint's `[shape]` finding, so filtering it would be a silent regression) and that an interpreter
+# without libyaml falls back to `SafeLoader` instead of breaking. It sits BEFORE the shared
+# readers for the reason `validate:test-reporead` does: the lint and the audits all read through
+# this module, so a regression has to fail at the door rather than in whichever tool noticed it.
+description = "Contract tests for the YAML loader every reader goes through (offline)"
+run = "uv run --quiet --script scripts/tests/test_yamlio.py"
 
 [tasks."validate:test-reporead"]
 # The shared git reader's contract (scripts/reporead.py, #477): the index as a value — an empty

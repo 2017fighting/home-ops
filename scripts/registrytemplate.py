@@ -38,7 +38,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from dataclasses import field
 
-import yaml
+import yamlio
 import yamlshape
 
 from namespacesmodel import OPERATOR_PRUNE_KEY
@@ -309,7 +309,7 @@ def _edge_patch_body_problems(path: str, pt: Mapping) -> list[str]:
     if not isinstance(body, str):
         return [f"{path}: the HTTPRoute patch body is not a string"]
     try:
-        doc = yaml.safe_load(body)
+        doc = yamlio.load(body)
     except Exception as err:
         return [f"{path}: the HTTPRoute patch body does not parse: {err}"]
     # A patch BODY is a document decoded from a string, so an empty/null body (`None`) or a

@@ -14,6 +14,7 @@ from collections.abc import Iterator
 from collections.abc import Sequence
 
 import yaml
+import yamlio
 
 import yamlshape
 
@@ -107,7 +108,7 @@ def diagnose(manifest_docs: Sequence[tuple[str, Sequence[object]]]) -> tuple[str
                     ):
                         continue
                     try:
-                        embedded = yaml.safe_load(payload)
+                        embedded = yamlio.load(payload)
                     except yaml.YAMLError:
                         continue
                     for where, value, kind in storage_refs(embedded, f"data.{key}", in_configmap_data=False):

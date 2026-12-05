@@ -39,11 +39,18 @@
 #      with internal concurrency (-n) — a single process so concurrent cache
 #      writes can't race. Rendered files are named NNN__<root-path>.yaml, so the
 #      sorted output stays deterministic and maps summaries back to roots.
+#   3. The 2026-12-05 pass (151s -> ~50s here): (a) every YAML read goes through
+#      scripts/yamlio.py, whose libyaml loader is 5-8x faster than PyYAML's
+#      pure-Python parser — that alone took the pass to 100.6s; (b) the stage list
+#      runs at $JOBS instead of one at a time (91.9s -> 20.3s measured at four),
+#      which REVERSES the "concurrency buys no wall clock" note this comment used
+#      to carry; (c) the server-side dry-run judges its renders $JOBS at a time
+#      (44s -> 22s) with a per-worker KUBECACHEDIR. JOBS is capped at 8 for all three.
 #
 # Local:   bash scripts/validate.sh            (needs kustomize + kubeconform + uv
 #                                              + flux-operator + mise, which sequences the
 #                                              stage list — shellcheck is a stage, run by mise)
-#          JOBS=1 ... to force serial rendering while debugging
+#          JOBS=1 ... to force serial rendering, dry-running and staging while debugging
 # Override kubeconform path: KUBECONFORM=/tmp/kubeconform bash scripts/validate.sh
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -71,6 +78,17 @@ detect_jobs() {
 }
 
 JOBS="${JOBS:-$(detect_jobs)}"
+# A cap, and the reason is arithmetic rather than taste: `detect_jobs` answers the core count,
+# and this pass drives one subprocess per step (a kustomize render, a kubectl dry-run, a mise
+# stage). On a 32-core box an uncapped value would start 32 interpreters for 42 rows and make
+# the API server absorb 32 dry-runs for a wall-clock gain of zero: 8 measured exactly what 4 did
+# and 16 was slower (2026-12-05). `JOBS` may also arrive from the environment, so it is
+# re-validated here rather than trusted.
+case "$JOBS" in
+    '' | *[!0-9]*) JOBS=4 ;;
+esac
+if [ "$JOBS" -lt 1 ]; then JOBS=4; fi
+if [ "$JOBS" -gt 8 ]; then JOBS=8; fi
 CACHE="$PWD/.kubeconform-cache"
 mkdir -p "$CACHE"
 command -v kustomize >/dev/null || {
@@ -169,7 +187,7 @@ if [ "${#renders[@]}" -gt 0 ]; then
     # validate:checks row, for the two reasons .mise/config.toml gives the guardrail above:
     # it consumes the scratch directory this pass owns (no standalone form), and every row
     # of that list is offline by contract while this one is not.
-    if ! uv run --quiet --script scripts/server-dry-run.py "$RDIR"; then
+    if ! uv run --quiet --script scripts/server-dry-run.py "$RDIR" --jobs "$JOBS"; then
         fails=$((fails + 1))
     fi
 fi
@@ -183,9 +201,11 @@ fi
 # a contributor can run the same thing by hand (and one stage at a time while iterating).
 #
 # What IS this script's to say is how mise is invoked:
-# `--jobs 1` because this is roughly a minute of CPU-bound tests and linting over the
-# same tree: running them concurrently buys noise (interleaved reports, cache contention in
-# uv) and no wall clock worth having. `--continue-on-error` because one failing suite must
+# `--jobs "$JOBS"`, the same value the renders and the dry-run use, because the "roughly a
+# minute of CPU-bound work" this comment used to keep serial measures 91.9s serial and 20.3s
+# at four (2026-12-05) — and mise prefixes every parallel line with `[<stage>]`, so
+# attribution survives the interleaving. `JOBS=1` restores the old order for a debugging
+# session. `--continue-on-error` because one failing suite must
 # not hide the verdict of the rest — before this, the shell-lint block sat BELOW the
 # lint, so a lint failure (bare under `set -e`) took the shellcheck pass and every contract
 # suite with it, unreported.
@@ -194,7 +214,7 @@ fi
 # this block's predecessor got from its per-check `if !`. The counter below still counts the
 # block once: what the summary answers is "how many KINDS of check failed", and which stage
 # it was is in the report directly above it.
-if ! mise run --continue-on-error --jobs 1 validate:checks; then
+if ! mise run --continue-on-error --jobs "$JOBS" validate:checks; then
     fails=$((fails + 1))
 fi
 

@@ -369,12 +369,20 @@ def load_yaml_docs(path: str, *, skip_unreadable: bool = False, program_hint: st
 
     When `skip_unreadable` is True, OSError or YAML syntax errors return `[]` (used when scanning
     general repo manifests whose syntax belongs to lint rather than the audit). Otherwise raises
-    `AuditError`. Uses `safe_load_all` so multi-document manifests never drop silently.
+    `AuditError`. A multi-document load, so manifests never drop silently, and empty documents
+    are filtered here (unlike `lintrepo._loads`, where a `None` first document IS a finding).
     """
     yaml = _require_yaml(program_hint)
+    # Imported HERE, after `_require_yaml` has answered "is PyYAML there?" in this module's own
+    # words: `yamlio` imports PyYAML at load time, and four members (`va-audit`, `pvc-audit`,
+    # `image-audit`, `spegel-verify`) declare `dependencies = ["pyyaml"]` only through the PEP 723
+    # header, so a top-level import would make this module unimportable for them.
+    # `scripts/tests/test_audit_common.py` asserts the top-level import set for this reason.
+    import yamlio
+
     try:
         with open(path, encoding="utf-8") as fh:
-            return [doc for doc in yaml.safe_load_all(fh) if doc is not None]
+            return [doc for doc in yamlio.load_all(fh) if doc is not None]
     except (OSError, yaml.YAMLError) as err:
         if skip_unreadable:
             return []

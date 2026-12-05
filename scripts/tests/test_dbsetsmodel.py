@@ -23,8 +23,6 @@ import pathlib
 import sys
 import unittest
 
-import yaml
-
 HERE = pathlib.Path(__file__).resolve().parent
 SCRIPTS = HERE.parent
 REPO = SCRIPTS.parent
@@ -32,6 +30,7 @@ if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
 import dbsetsmodel  # noqa: E402
+import yamlio  # noqa: E402
 
 CNPG_DIR = REPO / "infrastructure" / "database" / "cnpg-cluster"
 
@@ -264,7 +263,7 @@ class DbSetsModelTest(unittest.TestCase):
         cluster_paths = sorted(
             path
             for path in CNPG_DIR.glob("cluster*.yaml")
-            if yaml.safe_load(path.read_text(encoding="utf-8")).get("kind") == "Cluster"
+            if yamlio.load(path.read_text(encoding="utf-8")).get("kind") == "Cluster"
         )
         self.assertGreaterEqual(len(cluster_paths), 1, "no Cluster declared under cnpg-cluster/")
         for path in cluster_paths:
@@ -274,7 +273,7 @@ class DbSetsModelTest(unittest.TestCase):
                         pg_files=pg_files,
                         role_files=role_files,
                         deps=deps,
-                        cluster_doc=yaml.safe_load(path.read_text(encoding="utf-8")),
+                        cluster_doc=yamlio.load(path.read_text(encoding="utf-8")),
                         cluster_path=f"infrastructure/database/cnpg-cluster/{path.name}",
                     ),
                     (),

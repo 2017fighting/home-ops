@@ -28,6 +28,7 @@ from dataclasses import field
 from enum import Enum
 
 import yaml
+import yamlio
 
 import yamlshape
 
@@ -385,7 +386,7 @@ def read(config_text: str, *, labels: AutheliaLabels = AutheliaLabels()) -> Auth
             )
         ])
     try:
-        doc = yaml.safe_load(config_text)
+        doc = yamlio.load(config_text)
     except yaml.YAMLError as err:
         return _empty([
             Diagnostic(
