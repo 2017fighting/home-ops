@@ -561,7 +561,7 @@ SPINE: dict[str, str] = {
           namespace: database
         type: Opaque
         """,
-    "infrastructure/database/cnpg-cluster/cluster.yaml": """\
+    "infrastructure/database/cnpg-cluster/cluster-pg.yaml": """\
         apiVersion: postgresql.cnpg.io/v1
         kind: Cluster
         metadata:
@@ -1722,7 +1722,7 @@ class LintCheckTest(FixtureTree):
         of an `only-role=[...]` cascade that would read as "the Cluster manages nothing".
         """
         self.write(
-            "infrastructure/database/cnpg-cluster/cluster.yaml",
+            "infrastructure/database/cnpg-cluster/cluster-pg.yaml",
             """\
             apiVersion: postgresql.cnpg.io/v1
             kind: Cluster
@@ -1735,13 +1735,13 @@ class LintCheckTest(FixtureTree):
         self.assert_only("db")
         (message,) = self.messages()
         self.assertIn("`spec` is int", message)
-        self.assertIn("cluster.yaml", message)
+        self.assertIn("cluster-pg.yaml", message)
         self.assertNotIn("only-role", message)
 
     def test_cluster_managed_roles_that_are_not_a_list_are_named(self):
         """`roles: 7` is a list of roles nobody can read, not a Cluster with no roles."""
         self.write(
-            "infrastructure/database/cnpg-cluster/cluster.yaml",
+            "infrastructure/database/cnpg-cluster/cluster-pg.yaml",
             """\
             apiVersion: postgresql.cnpg.io/v1
             kind: Cluster

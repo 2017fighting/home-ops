@@ -143,13 +143,26 @@ def diagnose(
         )
         return tuple(out)
     assert role_list is not None
+    # `ensure: absent` is the operator's drop path (ADR-0057 retires the pg_basebackup
+    # login this way). Such a role has NO password Secret — its Secret was deleted with
+    # the reason for the role — so demanding one would force a fake. Everything else
+    # about the entry (it must be a named dict, and must not collide with another role)
+    # is still asserted below.
+    def _absent(r) -> bool:
+        return isinstance(r, dict) and r.get("ensure") == "absent"
+
     malformed = [
         r
         for r in role_list
         if not isinstance(r, dict)
         or not isinstance(r.get("name"), str)
-        or not isinstance(r.get("passwordSecret"), dict)
-        or not isinstance(r["passwordSecret"].get("name"), str)
+        or (
+            not _absent(r)
+            and (
+                not isinstance(r.get("passwordSecret"), dict)
+                or not isinstance(r["passwordSecret"].get("name"), str)
+            )
+        )
     ]
     if malformed:
         out.append(
@@ -165,15 +178,20 @@ def diagnose(
     if len(names) != len(set(names)):
         dupes = sorted(n for n in set(names) if names.count(n) > 1)
         out.append(f"Cluster spec.managed.roles has duplicate role name(s): {dupes}")
-    role_specs = {r["name"]: r["passwordSecret"]["name"] for r in role_list}
-    managed_roles = set(role_specs)
+    absent_roles = {r["name"] for r in role_list if _absent(r)}
+    role_specs = {
+        r["name"]: r["passwordSecret"]["name"]
+        for r in role_list
+        if not _absent(r)
+    }
+    managed_roles = set(r["name"] for r in role_list)
     # NON_APP_ROLES are PERMITTED in managed.roles without a pg-<x>.yaml — permitted, not
     # required: the model is global, and a Cluster (or a test fixture) that has never heard of
     # one must stay green. So the comparison is "every app role present, and nothing else":
     #   - a pg-* app missing from managed.roles          -> only-pg
     #   - a role that is neither an app nor an exception  -> only-role
     # and an exception present on the Cluster with no Secret file is caught by the loop below.
-    extra = managed_roles - pg
+    extra = managed_roles - pg - absent_roles
     if (pg - managed_roles) or (extra - NON_APP_ROLES):
         out.append(
             f"Cluster spec.managed.roles != pg-* set (+ optional {sorted(NON_APP_ROLES)}): "
@@ -187,6 +205,8 @@ def diagnose(
     # same sentence, once, for every managed role.
     secret_files = set(role_files)
     for role in sorted(managed_roles):
+        if role in absent_roles:
+            continue
         declared = role_specs[role]
         if declared != f"{role}-role-password":
             out.append(

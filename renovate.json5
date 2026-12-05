@@ -131,7 +131,7 @@
       customType: "regex",
       description: "CNPG operand 官方镜像（imageName + DEFAULT_IMAGE_NAME，digest pin）",
       managerFilePatterns: [
-        "/infrastructure/database/cnpg-cluster/cluster\\.ya?ml$/",
+        "/infrastructure/database/cnpg-cluster/cluster-pg\\.ya?ml$/",
         "/infrastructure/database/cnpg/helmrelease\\.ya?ml$/"
       ],
       matchStrings: [
@@ -149,7 +149,7 @@
       // operand 升级窗口走）；v1.x 的 minor/patch 正常自动提。
       customType: "regex",
       description: "CNPG imageVolume 扩展镜像 vchord-scratch（digest pin）",
-      managerFilePatterns: ["/infrastructure/database/cnpg-cluster/cluster\\.ya?ml$/"],
+      managerFilePatterns: ["/infrastructure/database/cnpg-cluster/cluster-pg\\.ya?ml$/"],
       matchStrings: [
         "reference:\\s*[\"']?(?<depName>[^\"'\\s]+?):(?<currentValue>pg\\d+-[^@\"'\\s]+?)@(?<currentDigest>sha256:[a-f0-9]{64})[\"']?"
       ],

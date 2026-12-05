@@ -141,6 +141,44 @@ stops encoding a generation; `pg-cluster-next` would have been permanent.
   snapshots in them — are destroyed only after that window. Until then the cluster's most valuable
   data exists in two places, which is the point.
 
+## Amendment (2026-12-05) — the cutover ran, and two of its premises were wrong
+
+The migration is done: `pg` serves every app, `pg-cluster` is deleted, its 318-snapshot
+datasets live out the window as Released PVs, and its 357 Backups + 314 VolumeSnapshots
+survive as ownerless objects. Two things the plan stated turned out to be false, and both
+would have destroyed recovery points if taken at face value.
+
+**1. ADR-0013's "deleting the ScheduledBackup is safe" is only half true.** It is right that
+`Backup` objects own their snapshots under `snapshotOwnerReference: backup` — but the Backups
+themselves are owned by the **ScheduledBackup** (`backupOwnerReference: self`, `controller:
+true` on all 357). Deleting `ScheduledBackup/pg-cluster-daily` would therefore have
+garbage-collected every Backup, and with them the 150 snapshots they own. Separately, 164 of
+the 314 snapshots were still owned by the **Cluster** itself — the pre-2026-09-24
+`snapshotOwnerReference: cluster` ones ADR-0013 said it had stopped producing — so deleting
+the Cluster would have taken those too. The cutover stripped `ownerReferences` from all 671
+objects *before* deleting either owner (357 + 314, zero failures), verified the mechanism on
+a throwaway owner/dependent pair in both directions, and counted afterwards: **357 / 314,
+identical**. The rule for the next retirement: *the owner chain is read from the objects,
+never from the ADR, and it is cut before any owner is deleted.*
+
+**2. A DSN merge IS the cutover.** The runbook's "quiesce, verify, flip" assumed the flip was
+a separate, human-gated step. It is not: the DSNs were on `main` from the Cluster-rename PR
+onward, so the next unrelated merge made Flux roll all 13 writers at once. The copy landed at
+~08:43Z and each app cut over when its pod restarted (08:46–08:54Z); seven rows were written
+to the old cluster in that gap (moviepilot `outboxmessage` ×6, qui ×1). They are not lost
+user data — both tables are append-only work-queue / transfer-history, and `pg` holds the same
+`min(id)` plus everything newer — but the "quiesce first" step never ran as designed. The
+correct procedure is to treat the merge that ships the DSN change as the window itself, or to
+ship DSNs in a PR that is merged *inside* the window.
+
+**3. The Database CRs move by delete-and-recreate under `retain`, not by edit.**
+`Database.spec.cluster` is CEL-immutable (`self == oldSelf`); the first attempt to rename 14
+CRs in place was refused by Flux's dry-run and blocked the whole Kustomization. `retain` was
+verified live to make the delete a no-op on the server, and the recreated CRs **adopted** the
+copied databases (validation only in the operator log, 15/15 intact, row counts
+identical-or-higher). Adoption needed no credential work because `pg_basebackup` carried
+`pg_authid`.
+
 ## Consequences
 
 - `CONTEXT.md` gains **Recovery-point reaper** and loses the "five NFS classes" reading of **Snapshot

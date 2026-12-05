@@ -221,6 +221,29 @@ class DbSetsModelTest(unittest.TestCase):
         )
         self.assertIn("only-role=['mystery']", " ".join(msgs))
 
+    # -- ensure: absent — the operator's drop path needs no Secret (ADR-0057) ------
+
+    def test_an_absent_role_needs_no_secret_and_is_not_a_violation(self):
+        """`pgbootstrap` is retired via ensure: absent; its Secret file is gone by design."""
+        roles = {**GREEN_ROLES}
+        doc = cluster(roles)
+        doc["spec"]["managed"]["roles"].append({"name": "pgbootstrap", "ensure": "absent"})
+        self.assertEqual(diagnose(cluster_doc=doc), ())
+
+    def test_an_absent_role_is_exempt_from_the_pg_set_but_not_from_naming(self):
+        """It may have no pg-<x>.yaml — but a role with NO ensure and no Secret is still malformed."""
+        doc = cluster(GREEN_ROLES)
+        doc["spec"]["managed"]["roles"].append({"name": "ghost"})  # no ensure, no Secret
+        msgs = diagnose(cluster_doc=doc)
+        self.assertTrue(any("malformed" in m and "ghost" in m for m in msgs), msgs)
+
+    def test_an_absent_role_does_not_excuse_a_missing_app_role(self):
+        """The exemption is for the absent role alone; a real app still has to be present."""
+        doc = cluster({"alpha": GREEN_ROLES["alpha"]})
+        doc["spec"]["managed"]["roles"].append({"name": "pgbootstrap", "ensure": "absent"})
+        msgs = diagnose(cluster_doc=doc)
+        self.assertIn("only-pg=['grafana']", " ".join(msgs))
+
     # -- the anti-vacuous control: the REAL files ------------------------------
 
     def test_every_real_cluster_agrees_with_the_real_pg_files(self):

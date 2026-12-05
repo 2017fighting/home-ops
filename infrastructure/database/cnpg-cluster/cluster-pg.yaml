@@ -1,12 +1,13 @@
 ---
 # yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/postgresql.cnpg.io/cluster_v1.json
-# The shared postgres cluster, after #488's migration — `pg`, one name for good.
+# The shared postgres cluster — `pg`, one name for good (#488, ADR-0057).
 #
-# WHY THIS FILE EXISTS BESIDE cluster.yaml. `pg-cluster` is still live and still
-# serving; the migration copies it into this Cluster (pg_basebackup) and cuts the 14
-# DSNs over, so for one merge both Clusters are declared. The old file is deleted with
-# the old Cluster at the cutover, and its datasets are destroyed after the 30-day
-# rollback window (docs/adr/0057, docs/storage-snapshots.md).
+# IT ARRIVED BY COPY, NOT BY RESTORE. `pg-cluster` was its source: a `pg_basebackup`
+# taken on 2026-12-05 while both Clusters were alive, then the DSNs were cut over and
+# the source deleted. The old datasets (318 ZFS snapshots between them) live out a
+# 30-day rollback window as Released PVs under Retain, and its 357 Backups + 314
+# VolumeSnapshots survive as ownerless objects. What follows records why a copy, and
+# why the bootstrap block below is kept as provenance rather than deleted.
 #
 # WHY A NEW NAME AT ALL. The copy needs both Clusters alive at once, so one of them had
 # to move; a placeholder like `pg-cluster-next` would have been permanent, because the
@@ -126,28 +127,28 @@ spec:
           - /usr/lib/postgresql/18/lib
         extension_control_path:
           - /usr/share/postgresql/18/
-  # The source of the one-time copy. `pg-cluster-rw` is the old Cluster's write service;
-  # it must exist at first start and is inert afterwards.
-  #
-  # THREE things here are load-bearing, and each one failing looks identical from the
-  # outside — the bootstrap Job logs "DB not available, will retry" every 5s forever, which
-  # reads like a slow copy and is not one (measured: 6 minutes, zero bytes moved):
-  #
-  #   user  — the login is `connectionParameters.user`, NOT `bootstrap.pg_basebackup.secret`.
-  #           That field is the credential for the NEW cluster's `app`-style owner (its own
-  #           doc: "initial credentials for the owner of the user database"), and without
-  #           `user` libpq falls back to the OS user, `postgres` — which has no hba entry
-  #           for replication. `pgbootstrap` is the REPLICATION login, so it is named HERE.
-  #   password — `externalClusters[].password` is a secretKeyRef, and the only place the
-  #           SOURCE's password comes from. This is what `ConfigureConnectionToServer` reads
-  #           into a passfile; `pg_basebackup.secret` never reaches the connection.
-  #   pg_hba — the operator's generated pg_hba.conf grants `replication` to its OWN
-  #           `streaming_replica` cert user and to nobody else; `host all all all
-  #           scram-sha-256` does NOT match the `replication` database. A managed role with
-  #           `replication: true` gets the attribute and still no hba line, so the line is
-  #           declared on the SOURCE Cluster (`cluster.yaml`, spec.postgresql.pg_hba) — the
-  #           one edit this migration makes to it.
+  # PROVENANCE ONLY — consumed once, at first start (2026-12-05), and inert since.
+  # `pg-cluster-rw` no longer resolves and the `pgbootstrap` role is gone; the operator
+  # never re-reads this on an Initialised Cluster, and removing the block would be a
+  # no-op that loses the record. Three facts are kept here because each one cost a
+  # failed bootstrap and the symptom of all three was identical ("DB not available,
+  # will retry", forever, zero bytes):
+  #   the SOURCE login is `connectionParameters.user`, not `pg_basebackup.secret`
+  #   (that field is the DESTINATION owner's credential);
+  #   `replication: true` gives a managed role the attribute and never an hba line —
+  #   the source Cluster had to append `hostssl replication pgbootstrap all
+  #   scram-sha-256` itself;
+  #   the bootstrap Job reads this CR once and retries on the frozen DSN, and the
+  #   operator marks the Cluster Initialised the moment the Job exists — so a failed
+  #   copy is fixed by deleting the Cluster, never by editing it.
+  bootstrap:
+    pg_basebackup:
+      source: pg-cluster-live
+      # No `secret`, `database` or `owner`: the databases and owners arrived with the
+      # copy, and the managed roles below are what reconcile them.
   externalClusters:
+    # Dead after the cutover and kept only because `bootstrap.pg_basebackup.source`
+    # must name an entry. Do not "repair" the host — nothing connects to it.
     - name: pg-cluster-live
       connectionParameters:
         host: pg-cluster-rw.database.svc.cluster.local
@@ -155,17 +156,6 @@ spec:
         dbname: postgres
         user: pgbootstrap
         sslmode: prefer
-      password:
-        name: pgbootstrap-role-password
-        key: password
-  bootstrap:
-    pg_basebackup:
-      source: pg-cluster-live
-      # NO `secret`, `database` or `owner` here, deliberately. All three describe the NEW
-      # cluster's application owner; the databases and owners arrive with the copy, and the
-      # managed roles below are what reconcile them afterwards. Pointing `secret` at a
-      # source credential was the first attempt's mistake — it wired `pgbootstrap`'s password
-      # to the DESTINATION owner while the Job still logged in to the source as `postgres`.
   storage:
     # ADR-0057 / #488 PR1: the class states the retention window AND the datasetPath
     # (`home-ops/iscsi/snap30d`), and the driver reads both exactly once, at
@@ -246,16 +236,13 @@ spec:
         login: true
         passwordSecret:
           name: ntfy-role-password
-      # The one-time copy's REPLICATION login, kept managed so it survives in the copied
-      # catalog. Two facts about it are not obvious and cost one failed bootstrap:
-      # `replication: true` gives the ATTRIBUTE only — the operator's pg_hba.conf never
-      # adds a line for a managed role, which is why the SOURCE Cluster carries
-      # `spec.postgresql.pg_hba` for it; and `pg_basebackup.secret` is not where its
-      # password goes (see externalClusters above). No app uses this role, and it is not
-      # mirrored into any namespace (no reflector annotations on the Secret, unlike every
-      # `<app>-role-password`). Remove it, the hba line and the Secret after the cutover.
+      # NOT an app role: the REPLICATION login the pg_basebackup copy connected as,
+      # now being REMOVED. `pg_basebackup` carried pg_authid, so `pgbootstrap` exists in
+      # `pg`'s catalog with REPLICATION and no password Secret (the Secret is gone).
+      # `ensure: absent` is the operator's own drop path and keeps git and cluster
+      # agreeing; a hand-run DROP ROLE would leave this list lying. It is not in
+      # NON_APP_ROLES (scripts/dbsetsmodel.py): that exemption is for a role the
+      # Cluster HAS, and this entry needs no Secret — delete it once the operator has
+      # dropped the role and it stops reconciling.
       - name: pgbootstrap
-        login: true
-        replication: true
-        passwordSecret:
-          name: pgbootstrap-role-password
+        ensure: absent

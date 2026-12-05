@@ -8,18 +8,12 @@
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
-  - storageclass-iscsi.yaml
-  # Both Clusters are declared for one merge on purpose (#488, ADR-0057): `pg` is
-  # bootstrapped from `pg-cluster` with pg_basebackup, so both must exist for the copy.
-  # `cluster.yaml` + `scheduled-backup.yaml` are deleted at the cutover; its datasets
-  # outlive it by the 30-day rollback window.
-  - cluster.yaml
+  # `pg` alone (#488, ADR-0057). Its predecessor `pg-cluster` was deleted at the
+  # cutover on 2026-12-05; its two datasets and 318 ZFS snapshots live out a 30-day
+  # rollback window as Released PVs under Retain, and its 357 Backups + 314
+  # VolumeSnapshots survive as ownerless objects. The flat `truenas-iscsi-retain`
+  # class went with it — every iSCSI volume is on a tier now.
   - cluster-pg.yaml
-  # The one-time copy's REPLICATION login. It is read by `pg`'s
-  # externalClusters[].password (NOT pg_basebackup.secret — that is the DESTINATION owner's
-  # credential) and must exist before `pg` first starts, or the Job has no password.
-  - role-password-pgbootstrap.sops.yaml
-  - scheduled-backup.yaml
   - scheduled-backup-pg.yaml
   # Per-app cnpg Databases + their SOPS-encrypted role passwords. Each
   # <app>-role-password Secret is type: kubernetes.io/basic-auth (keys

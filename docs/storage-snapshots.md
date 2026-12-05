@@ -296,13 +296,53 @@ The cutover itself, in the order that keeps the data honest:
 
 ```bash
 # 0. both Clusters are declared and the copy has converged (pg is Healthy, same row counts)
-# 1. quiesce every writer: stop the app Deployments (and grafana), nothing writes to pg-cluster
-# 2. re-run step 0's verification — the numbers must be equal with no writer running
+# 1. STOP. A DSN merge IS the cutover — see "The cutover is a merge" below. If the DSNs are
+#    already on main, step 4 has effectively happened; measure, don't quiesce.
+# 2. verify: pg-cluster has zero client backends; pg's row counts are identical-or-higher
 # 3. move the 14 Database CRs to pg — see "The Database CRs" below, it is NOT an edit
-# 4. flip the 14 DSNs to pg-rw.database.svc.cluster.local, reconcile, start the writers
-# 5. delete Cluster/pg-cluster and its ScheduledBackup — the Backups and VolumeSnapshots survive
-#    (snapshotOwnerReference: backup), which is what the 30-day window spends
+# 4. flip the 14 DSNs to pg-rw.database.svc.cluster.local (or confirm Flux already did)
+# 5. retire the old Cluster — see "Retiring the old Cluster" below. It is NOT a plain
+#    `kubectl delete`: the owner chain must be cut first or every recovery point goes.
 ```
+
+#### The cutover is a merge, not a window
+
+Measured 2026-12-05: the DSNs reached `main` with the Cluster-rename PR, so the *next*
+unrelated merge made Flux roll all 13 writers to `pg` at once, before the "quiesce" step
+had run. Seven rows were written to the old cluster in the copy→cutover gap (append-only
+queue/history tables, already superseded on `pg`) — nothing lost, but the designed order
+never happened. **Treat the merge that ships the DSN change as the window itself**, or ship
+the DSNs in a PR that is merged *inside* the window. Do not assume the flip waits for you.
+
+#### Retiring the old Cluster: cut the owner chain first
+
+`kubectl delete cluster pg-cluster && kubectl delete scheduledbackup pg-cluster-daily` as
+written destroys the entire recovery-point history, and neither ADR-0013's ownership rule nor
+`Retain` saves it:
+
+- the 357 `Backup` objects are owned by the **ScheduledBackup** (`backupOwnerReference: self`,
+  `controller: true`) — deleting it GCs them, and with them the 150 snapshots they own;
+- 164 of the 314 `VolumeSnapshot` objects are owned by the **Cluster** itself (the pre-fix
+  `snapshotOwnerReference: cluster` ones) — deleting it GCs those.
+
+So, in this order — and **read the owners off the live objects, never off an ADR**:
+
+```bash
+# 1. cut every link: ownerRefs off the Backups, then off the VolumeSnapshots
+kubectl -n database get backup -l cnpg.io/cluster=<old> -o name \
+  | xargs -n1 -I{} kubectl -n database patch {} --type json -p '[{"op":"remove","path":"/metadata/ownerReferences"}]'
+kubectl -n database get volumesnapshot -l cnpg.io/cluster=<old> -o name \
+  | xargs -n1 -I{} kubectl -n database patch {} --type json -p '[{"op":"remove","path":"/metadata/ownerReferences"}]'
+# 2. COUNT them. Write the numbers down.
+# 3. delete the ScheduledBackup, then the Cluster
+# 4. COUNT again — the numbers must be identical. If they fell, the chain was not fully cut.
+```
+
+The mechanism is ordinary Kubernetes GC: a dependent with no `ownerReferences` outlives its
+former owner; with one, it does not. Verify it on a throwaway pair before trusting it with
+671 objects. What remains is a set of ownerless objects plus two `Released` PVs whose `Retain`
+datasets hold the ZFS snapshots — the 30-day window, spent on the appliance and in the API
+ alike.
 
 #### The Database CRs are not renamed, they are deleted and recreated — under `retain`
 
