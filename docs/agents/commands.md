@@ -138,8 +138,13 @@ GitHub second, with the 5-minute GitRepository poll covering the window in betwe
 sops edit infrastructure/flux-webhook/webhook-secret.sops.yaml   # paste it into `token:`
 oxfmt --write infrastructure/flux-webhook/webhook-secret.sops.yaml
 
-# 2. merge; Flux applies the Secret, the receiver re-derives its path
-flux -n flux-system reconcile receiver github-receiver --force
+# 2. merge, then pull it in and let the Receiver recompute its path. The path is derived
+#    from the token, and it does NOT change when the Secret alone changes — only a
+#    Receiver reconcile recomputes status.webhookPath. Measured 2026-12-05: the Secret
+#    held the new 64-char token while the path still answered with the old hash.
+flux -n flux-system reconcile source git flux-system
+flux -n flux-system reconcile kustomization flux-webhook --with-source
+flux -n flux-system reconcile receiver github-receiver        # no --force; it does not exist
 kubectl -n flux-system get receiver github-receiver -o jsonpath='{.status.webhookPath}'
 
 # 3. GitHub's side — needs admin:repo_hook. The URL and the secret change together.
@@ -147,26 +152,33 @@ gh api -X PATCH repos/2017fighting/home-ops/hooks/652318260 \
   -f "config[url]=https://flux-webhook.example.com<path from step 2>" \
   -f "config[secret]=$(sops -d infrastructure/flux-webhook/webhook-secret.sops.yaml \
         | uv run --quiet --with pyyaml python3 -c 'import sys,yaml;print(yaml.safe_load(sys.stdin)["stringData"]["token"])')"
-gh api -X POST repos/2017fighting/home-ops/hooks/652318260/pings    # 204 = the pair matches
+gh api -X POST repos/2017fighting/home-ops/hooks/652318260/pings    # 204 = GitHub accepted it
+gh api repos/2017fighting/home-ops/hooks/652318260 --jq .last_response  # 200 OK = the cluster did
 ```
 
-A `401` on the ping means the two sides disagree — check the URL *and* the secret, they are one
-token and go stale together. Pushes during the window are not lost: the GitRepository polls every
-5 minutes, the webhook only makes it immediate.
+Both checks are needed: the ping's `204` only says GitHub queued the delivery, and it is
+`last_response` that carries what the cluster answered. A `401` there means the two sides disagree
+— check the URL *and* the secret, they are one token and go stale together. Pushes during the
+window are not lost: the GitRepository polls every 5 minutes, the webhook only makes it immediate.
 
 ### The authelia OIDC signing key
 
 `apps/authelia/authelia-oidc-jwks.sops.yaml` holds `oidc.pem`, mounted as `fileContent` by
 `apps/authelia/helmrelease.yaml`. A new key invalidates every already-issued token; clients re-fetch
-`/.well-known/jwks.json` themselves, so the visible cost is one re-login per user. Verify the `kid`
-changed instead of assuming the rollout did it:
+the JWKS themselves, so the visible cost is one re-login per user. Verify the served modulus
+equals the new key's rather than assuming the rollout did it:
 
 ```bash
 (umask 077; openssl genrsa -out /tmp/oidc.pem 4096)
 sops edit apps/authelia/authelia-oidc-jwks.sops.yaml      # replace the whole PEM body
 oxfmt --write apps/authelia/authelia-oidc-jwks.sops.yaml
 kubectl -n authelia rollout status deploy/authelia
-curl -s https://auth.example.com/.well-known/jwks.json | jq -r '.keys[].kid'
+
+# The JWKS lives at /jwks.json on the authelia host — NOT at the usual
+# /.well-known/jwks.json. The kid is derived from the key, so a new key is a new
+# kid, and n is the modulus: 683 base64url chars = 4096 bits.
+curl -s https://authelia.example.com/jwks.json | jq -r '.keys[] | "kid=\(.kid) n_chars=\(.n|length) e=\(.e)"'
+# kid=ed74e6-rs256 n_chars=683 e=AQAB        (the 2026-12-05 rotation)
 ```
 
 ### Two facts that cost time to learn
