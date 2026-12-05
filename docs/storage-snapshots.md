@@ -207,6 +207,34 @@ Verify a copy on three axes, because each one alone has lied at least once: `rsy
 `find -type f | wc -l` agreeing on both sides. Then the delta pass is the same command, once more,
 after `scale --replicas=0`.
 
+### A claim the chart names itself cannot be copied into, so it is recreated instead
+
+Everything above assumes the new claim can exist **beside** the old one — that is what makes the
+copy a run-with-no-downtime. Two shapes break that assumption, and the second one is worth
+recognising because it looks like the first:
+
+- a `volumeClaimTemplate` on a StatefulSet (`database/valkey-data`, `vmalertmanager`): the class
+  lives in the template, the claim's name is the pod's, and the template is immutable;
+- a **named** claim the operator creates from a spec (`vmsingle`, `vlsingle` — `VMSingle.spec.
+  storage` is a pass-through PVC spec and the claim is `vmsingle-<cr>`): the name is fixed by the
+  operator, so a second claim on the new class cannot have it.
+
+In both cases the only claim that can carry the target name is the one created **after** the old one
+is gone, so the class change is not a migration but a recreate: edit the class in git, let it
+reconcile, then delete the claim (and, for a StatefulSet, the StatefulSet itself — the operator
+rebuilds both) and let the operator provision the empty replacement. **The data in the old volume is
+then only on the appliance**, under a `Released` PV, until it is destroyed.
+
+That is a legitimate answer when the volume holds a bounded, replayable asset rather than state:
+the three monitoring claims went this way on 2026-12-05 (#488), dropping 1.8 GiB of series, 14 days
+of logs and 544 KiB of silences, because the alternative was a maintenance window plus binding each
+old PV to a temporary claim to copy out of. It is **not** an answer for app state — those keep the
+copy walk above.
+
+Either way, say it out loud before merging: what is being thrown away, and what the operator is
+expected to rebuild. A tier change that silently lands as "the volume came back empty" is exactly
+the failure this document exists to prevent.
+
 ## Restore from a scheduled snapshot
 
 These are ZFS snapshots, so k8s cannot see them. Recovery adopts one into a
@@ -365,9 +393,11 @@ visible from the node — `kubectl debug` cannot reach it (kube-system enforces 
   the only detector is the "Verify" section run by hand.
 - **A tier change is a migration**, not an edit: the `snapshot.*` keys reach no volume that already
   exists.
-- **`pg-cluster` and the three monitoring iSCSI volumes are not on this path.** `pg-cluster` has its
-  own recovery-point chain (ADR-0013); the monitoring volumes wait for the reserved
-  `home-ops/iscsi/<tier>` path (#488).
+- **`pg-cluster` is still not on this path**, deliberately and with a next step: its class change is
+  a cluster recreate, not a claim recreate — the new Cluster is bootstrapped into a volume the
+  driver creates empty (a restored one gets no task at all) and the old datasets live out a 30-day
+  rollback window (#488, ADR-0057). The three monitoring claims moved on 2026-12-05 by being
+  recreated empty — see "A claim the chart names itself" above.
 - **`database/valkey-data` is the last claim on `truenas-nfs-retain`.** It is a StatefulSet
   `volumeClaimTemplate`, so the class lives in a chart value and the claim's name is the pod's —
   it cannot be renamed, only recreated with the StatefulSet. One PR, when it is wanted; until then
