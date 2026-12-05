@@ -221,15 +221,53 @@ recognising because it looks like the first:
 
 In both cases the only claim that can carry the target name is the one created **after** the old one
 is gone, so the class change is not a migration but a recreate: edit the class in git, let it
-reconcile, then delete the claim (and, for a StatefulSet, the StatefulSet itself — the operator
-rebuilds both) and let the operator provision the empty replacement. **The data in the old volume is
-then only on the appliance**, under a `Released` PV, until it is destroyed.
+reconcile, then delete the claim and let the operator provision the empty replacement. **The data in
+the old volume is then only on the appliance**, under a `Released` PV, until it is destroyed.
+
+The naive order — delete the claim, delete the StatefulSet, wait — **deadlocks**, and both halves of
+that were measured on 2026-12-05 (#488, `vmsingle` and `vmalertmanager`):
+
+- **`kubernetes.io/pvc-protection` keeps the claim alive while any pod references it** — including
+  the `Pending` pod the operator creates *because* you deleted the claim, so "delete the claim, then
+  set `replicaCount` back to 1" hangs on its own new pod. `vmsingle` also still had a **Succeeded**
+  pod from ten days earlier among the pods that referenced the claim. Scale the workload to zero
+  first (`VMSingle`/`VLSingle` accept `spec.replicaCount: 0`; the operator honours it), delete every
+  pod the check below returns — whatever its phase — then delete the claim, then scale back.
+
+  ```bash
+  claim=<claim>; ns=monitoring
+  kubectl -n "$ns" get pods -o json | jq -r --arg c "$claim" '
+    .items[] | select(any(.spec.volumes[]?; .persistentVolumeClaim.claimName==$c)) | .metadata.name'
+  ```
+
+- **A recreated StatefulSet adopts the existing claim by name**, so deleting the STS first is not a
+  reset — the operator rebuilds it within seconds, its pod mounts the old claim, and the claim can
+  then never be deleted. What does work: drop the claim's `pvc-protection` finalizer (the `Retain`
+  reclaim policy means the *data* is on the PV, not in the PVC object, so removing the guard costs
+  nothing here), confirm the claim is gone, then delete the STS so the rebuild finds no claim and
+  creates a fresh one on the new class.
+
+  ```bash
+  kubectl -n monitoring patch pvc "$claim" --type merge -p '{"metadata":{"finalizers":null}}'
+  kubectl -n monitoring wait --for=delete pvc/"$claim" --timeout=60s
+  kubectl -n monitoring delete sts vmalertmanager-victoria-metrics-k8s-stack
+  ```
+
+Then **expect the first dataset destroy to be refused once.** An iSCSI zvol returns `422 dataset is
+busy` for a few minutes after its pod is gone — a LUN/session drain, not the stuck-forever shape the
+"Deleting" section records for NFS datasets (which needed a NAS reboot). Both monitoring zvols went
+`200` on a retry four minutes later. So: retry once after a few minutes, and only after that read a
+`busy` as the reboot-class problem.
 
 That is a legitimate answer when the volume holds a bounded, replayable asset rather than state:
 the three monitoring claims went this way on 2026-12-05 (#488), dropping 1.8 GiB of series, 14 days
 of logs and 544 KiB of silences, because the alternative was a maintenance window plus binding each
 old PV to a temporary claim to copy out of. It is **not** an answer for app state — those keep the
 copy walk above.
+
+Verified after the change, per the "Verify" section, all three: `volumeHandle`
+`nova/home-ops/iscsi/snap7d|snap30d/pvc-…`, and a `pool.snapshottask` on the appliance at `40 3`/7
+DAY, `40 3`/7 DAY and `20 3`/30 DAY (tasks 37, 38, 39).
 
 Either way, say it out loud before merging: what is being thrown away, and what the operator is
 expected to rebuild. A tier change that silently lands as "the volume came back empty" is exactly
