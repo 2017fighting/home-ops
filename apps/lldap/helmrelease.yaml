@@ -40,7 +40,7 @@ spec:
           app:
             image:
               repository: lldap/lldap
-              tag: v0.6.3-alpine-rootless
+              tag: v0.6.4-alpine-rootless
               pullPolicy: IfNotPresent
             securityContext:
               runAsUser: 10001
