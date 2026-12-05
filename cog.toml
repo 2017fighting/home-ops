@@ -1,0 +1,15 @@
+# Conventional Commits for `cog verify` — lefthook's commit-msg row.
+#
+# Defaults are kept on purpose: the 11 conventional types, any scope, and no
+# header length cap. The repo's own subjects reach 85 characters
+# ("fix(monitoring): KubeMemoryOvercommit off — the answer is no and it stays
+# no"), and `cog verify` was run over the last six commits on 2026-12-05 to
+# confirm the cap-free default accepts them. A length rule is cheap to add
+# later; a length rule that forces rewording every monitoring commit is not.
+#
+# The only deviation from default is merge commits: a local `git merge` writes
+# "Merge branch 'x' into y", which has no `type:` and cannot have one.
+#
+# `cog`'s other verbs (bump, changelog, tag) are unused here — releases in this
+# repo are Flux reconciles, not changelog entries.
+ignore_merge_commits = true

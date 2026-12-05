@@ -3,6 +3,8 @@
 # ADR-0007.
 [tools]
 actionlint = "1.7.12"
+betterleaks = "1.10.1" # secret scanner (lefthook pre-commit `secrets`); gitleaks is feature-complete, its authors moved here
+cocogitto = "7.0.0"    # `cog verify` (lefthook commit-msg); one Rust binary, no node startup per commit
 jq = "1.8.2"           # used by scripts/lookups.py's pve filter (via scripts/query.sh)
 kubeconform = "0.8.0"
 kubectl = "1.35.10"    # match cluster minor (terraform/variables.tf k8s_version); skew ±1
@@ -21,6 +23,7 @@ ruff = "0.17.6"        # python linter (lefthook pre-commit + the validate:ruff 
 talos = "1.14.5"     # talosctl — one minor ahead of live 1.13.5 during the upgrade window (2026-10-31)
 terraform = "1.17.3"
 uv = "0.13.13"       # runs scripts/lint.py in its PEP 723 ephemeral env (pyyaml declared in-script)
+yamllint = "1.38.0"  # semantic YAML lint (lefthook pre-commit `yaml-lint`, config: .yamllint)
 flux2 = "2.10.1"     # provides `flux`
 # NOT the same binary as flux2: this is the one that renders ResourceSet
 # templates offline (`flux-operator build resourceset`), which scripts/validate.sh

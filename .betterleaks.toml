@@ -1,0 +1,47 @@
+# Secrets scanning rules for the `secrets` row in lefthook's pre-commit hook.
+#
+# The built-in rules are used unchanged ([extend] useDefault), and everything below
+# only *narrows* them. A finding that survives this file is meant to be taken at
+# face value: the pre-commit hook passes it, so what it reports is a secret sitting
+# in the index, not a rule that needs arguing with.
+#
+# Auto-discovery is deliberately not relied on: betterleaks loads .betterleaks.toml
+# only with --unsafe-auto-load-config, so the hook passes `-c .betterleaks.toml`
+# explicitly. An explicit path needs no "unsafe" opt-in because nothing discovered
+# from an untrusted checkout can change what runs.
+#
+# Filters are Expr (see betterleaks docs/config.md), not gitleaks-style `allowlist`
+# blocks — v1 replaced those. `prefilter` skips a whole fragment before any regex
+# runs; `filter` drops one finding after a regex matched it.
+# Frozen or machine-managed trees. Both are un-editable in a durable way:
+#   - chezmoi re-downloads .agents/skills/ from upstream (.chezmoiexternals),
+#   - docs/superpowers/ is a frozen historical record (ADR-0028),
+# so a "fix" here would be reverted or rejected. Scanning them would produce
+# findings with no legal remedy.
+prefilter = '''
+filter.matchesAny(attributes["path"], [
+    `^\.agents/skills/`,
+    `^\.claude/`,
+    `^docs/superpowers/`,
+])
+'''
+
+# Placeholder shapes. All three are deliberately non-secret values that a generic
+# rule cannot distinguish from a real credential:
+#   __DB_PASSWD__          gitea/openlist templating placeholders
+#   env.BIFROST_DB_PASSWORD  a reference, not a value
+#   {{ .Values.foo }}      Helm template expressions
+filter = '''
+filter.matchesAny(finding["line"], [
+    `__[A-Z0-9_]+__`,
+    `env\.[A-Z0-9_]+`,
+    `\{\{.*\}\}`,
+])
+'''
+
+# MUST stay last. TOML puts every bare key after a `[table]` header inside that
+# table, so `[extend]` written above the filters turned `prefilter`/`filter` into
+# `extend.prefilter`/`extend.filter` — silently ignored, and `config show` still
+# printed the stock prefilter as if nothing had been written.
+[extend]
+useDefault = true

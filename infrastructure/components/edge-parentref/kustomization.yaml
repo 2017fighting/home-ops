@@ -1,3 +1,4 @@
+---
 # Kustomize component: writes the shared EDGE identity into every HTTPRoute
 # of the consuming kustomization — the single place the edge topology facts
 # (Gateway name / namespace / listener) live. CONTEXT.md "Edge ParentRef".

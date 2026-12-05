@@ -189,7 +189,7 @@ reqwest: create_http_client(Duration::from_secs(600), None, local_addr),   // �
 `create_http_client`（`src/util.rs:23-52`）：`connect_timeout 5s` / `timeout 600s` / `read_timeout 200s` /
 `pool_idle_timeout 3600s` / `pool_max_idle_per_host 8` / **`http1_only()`**；proxy 为 `None` 时显式
 `.no_proxy()`（`src/util.rs:49-51`）。→ **两个后果**：
-1. RPC 完全无视 `--proxy http://***REMOVED***192.168.9.1:7893`（`apps/hath/helmrelease.yaml:110-113`），是 pod 真实直连；
+1. RPC 完全无视 `--proxy http://hath:<redacted>@192.168.9.1:7893`（`apps/hath/helmrelease.yaml:110-113`），是 pod 真实直连；
    日志里 `reqwest::connect … proxy(…) intercepts` 只出现在 cache fill（peer 下载）路径，RPC 的
    `starting new connection 'Some("212.7.200.99")'` 没有 proxy 前缀。
 2. 环境变量 `HTTP_PROXY/HTTPS_PROXY` 也无效（显式 no_proxy）。

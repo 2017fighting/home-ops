@@ -283,7 +283,7 @@ qBt-tags, qBt-contentLayout, …, save_path, trackers, url-list`。
 **`trackers` 是「tier 的列表的列表」，元素是 URL 字符串**：
 
 ```
-b'trackers' -> [[b'https://tracker01.ilovelemonhd.me/announce.php?passkey=***REMOVED***']]
+b'trackers' -> [[b'https://tracker01.ilovelemonhd.me/announce.php?passkey=<redacted>']]
 ```
 
 `torrents.db` 里同一字段（取最大的两条 blob）：

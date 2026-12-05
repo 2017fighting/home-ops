@@ -1,3 +1,4 @@
+---
 # yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/source.toolkit.fluxcd.io/helmrepository_v1.json
 # Upstream metrics-server Helm chart — kubernetes-sigs/metrics-server.
 # Published as a classic HTTP Helm repository (not OCI).

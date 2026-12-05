@@ -1,3 +1,4 @@
+---
 # yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/source.toolkit.fluxcd.io/gitrepository_v1.json
 # The Envoy Gateway source repository, consumed for its PLAIN-YAML CRDs —
 # `charts/gateway-helm/charts/crds/crds/generated/` (ADR-0030 D7). Same delivery

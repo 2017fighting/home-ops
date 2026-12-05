@@ -1,3 +1,4 @@
+---
 # yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/configmap-v1.json
 # Authelia configuration. All credential material lives in SOPS Secrets, NOT
 # this ConfigMap:

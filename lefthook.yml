@@ -1,3 +1,4 @@
+---
 # Self-contained hook config (shape borrowed from home-operations/.github
 # lefthook.common.toml, trimmed to this repo's tool surface). All binaries are
 # guaranteed by mise (.mise/config.toml) — bootstrap for a fresh clone is just
@@ -10,6 +11,16 @@ pre-commit:
   skip: [merge, rebase]
 
   commands:
+    # Concurrent with the formatters, and safely so: betterleaks reads the staged
+    # git objects while the formatters rewrite the worktree — neither observes the
+    # other. `--pre-commit --staged` is the pair that scans the index; measured
+    # 2026-12-05, `--pre-commit` ALONE scans nothing and reports "no leaks found"
+    # with a secret staged, which is the one failure mode a secrets gate must not
+    # have. `--redact` keeps the finding out of terminal scrollback.
+    # Rules live in .betterleaks.toml (placeholders, frozen/vendored trees).
+    secrets:
+      run: betterleaks git . --pre-commit --staged -c .betterleaks.toml --redact
+
     format-yaml:
       glob: ["*.yaml", "*.yml"]
       run: oxfmt --write {staged_files}
@@ -24,6 +35,15 @@ pre-commit:
       glob: [".mise/config.toml"]
       run: mise fmt
       stage_fixed: true
+
+    # oxfmt formats YAML; it cannot see a duplicate key, a tab, or `off` where a
+    # string was meant. `.yamllint` holds the strict profile and states its two
+    # carve-outs (line length is a warning, `*.sops.yaml` is ignored) and why the
+    # vendored trees are excluded — chezmoi overwrites them, so a fix would not
+    # survive the next `apply`.
+    yaml-lint:
+      glob: ["*.yaml", "*.yml"]
+      run: yamllint {staged_files}
 
     # Note: lefthook v2 globs match basenames only — path patterns like
     # ".github/workflows/*.yaml" silently never match. Gate on any staged
@@ -71,3 +91,13 @@ pre-push:
     # parity against its real parsers; see the script's header.
     ntfy-credentials:
       run: uv run --script scripts/ntfy-credentials-check.py
+
+# Conventional Commits, locally. Until this row existed the shape was enforced
+# only by the PR title GitHub squash-merges, so a local `git commit` could say
+# anything between the developer and the rebase. `cog verify` is one Rust binary
+# (~10ms); commitlint would pay node startup on every commit for the same check.
+# `cog.toml` keeps the defaults and only skips merge commits.
+commit-msg:
+  commands:
+    conventional:
+      run: cog verify --file {1}

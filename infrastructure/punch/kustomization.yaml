@@ -1,3 +1,4 @@
+---
 # yaml-language-server: $schema=https://json.schemastore.org/kustomization
 # The punch: the router agent's contract side (ADR-0044, #351).
 #

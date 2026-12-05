@@ -1,3 +1,4 @@
+---
 # This YAML file shows how to deploy the snapshot controller
 
 # The snapshot controller implements the control loop for CSI snapshot functionality.

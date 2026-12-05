@@ -1,0 +1,73 @@
+---
+# Strict YAML semantics for this repo — the pre-commit `yaml-lint` row runs it on
+# staged files, `scripts/validate.sh` deliberately does not (see the amendment in
+# ADR-0007 for why the gate is workstation-only).
+#
+# oxfmt formats YAML; it cannot see duplicate keys, tabs, a `off`/`yes` value that
+# YAML reads as a boolean, or a document with no `---`. This file is that second
+# pair of eyes, and it is *strict*: every rule below reports at its default level
+# (error) unless a comment says why it cannot.
+#
+# Two carve-outs, both forced rather than chosen:
+#
+#   1. `line-length` is a warning, not an error. 221 of the repo's long lines are
+#      `# yaml-language-server: $schema=<url>` directives — a URL cannot be wrapped
+#      without destroying the directive, and an inline `# yamllint disable-line` on
+#      each would cost 221 review-noise comments. The rule still reports, so a new
+#      3,000-character prose line is visible, but it does not block a commit.
+#
+#   2. `*.sops.yaml` is ignored outright. Its ciphertext scalars are single lines of
+#      several thousand characters written by `sops` itself; re-wrapping them is a
+#      re-encryption, not a formatting choice, and the decrypt byte-identity this
+#      repo verifies (ADR-0007) would be at the mercy of a linter.
+#
+# The vendored trees are ignored for the same reason oxfmt ignores them: chezmoi
+# overwrites `.agents/skills/` and `.claude/` on every `apply`, so a `---` added
+# here would be reverted on the next machine bootstrap. `docs/superpowers/` is
+# frozen by ADR-0028. Linting a file whose fix cannot survive is a hook that is
+# red forever.
+extends: default
+
+ignore: |
+  *.sops.yaml
+  .agents/skills/
+  .claude/
+  docs/superpowers/
+
+rules:
+  # yamllint ships this rule at warning; strict means error, or the convention
+  # CLAUDE.md states ("leading `---` is a convention here") is advisory.
+  document-start:
+    present: true
+    level: error
+
+  # `on:` in a GitHub Actions workflow is a key, not a value. yamllint's default
+  # check-keys would rewrite every workflow's trigger to `"on":`, which GitHub
+  # also accepts but which no reader expects; the value check (`off`, `yes`) is the
+  # one that catches real bugs and it stays on.
+  truthy:
+    level: error
+    check-keys: false
+
+  comments-indentation:
+    level: error
+
+  line-length:
+    max: 120
+    level: warning
+
+  # This repo writes flow mappings with the spaces inside: `{ cpu: 100m }`.
+  # yamllint's default is the JavaScript style, `{cpu: 100m}`.
+  braces:
+    min-spaces-inside: 1
+    max-spaces-inside: 1
+    # An empty flow mapping stays `{}`. yamllint's default would ask for `{ }`,
+    # which is the same-size edit with worse readability, and 15 CRD schemas in
+    # this tree wrote `{}` before this file existed.
+    min-spaces-inside-empty: 0
+    max-spaces-inside-empty: 0
+
+  # One space before a trailing comment, matching every manifest in the tree.
+  # yamllint's default is two.
+  comments:
+    min-spaces-from-content: 1

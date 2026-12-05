@@ -118,6 +118,70 @@ decrypts" is that fallback whenever the default file holds both identities — m
 test honestly. And a PQ public key is ~1959 characters with digits in it, so
 `grep -o 'age1[a-z0-9]*'` truncates it; take the `# public key:` line instead.
 
+## Rotating a secret that a party outside the cluster also holds
+
+Two secrets here are read by something that is not Flux, so editing the file alone breaks a live
+integration. Both were rotated on 2026-12-05 after betterleaks found their **pre-rotation plaintext
+in git history** — the plaintext `token:` in `96ae7ec` and the private key in `8c2011a`'s authelia
+ConfigMap — which is why they had to be replaced rather than merely re-encrypted.
+
+### The GitHub → Flux webhook token
+
+`infrastructure/flux-webhook/webhook-secret.sops.yaml` holds a value that is *two* credentials: the
+HMAC secret, and the input notification-controller hashes to produce `status.webhookPath`
+(`/hook/<hash>`). A new token therefore means a new URL, and GitHub holds both. Cluster first,
+GitHub second, with the 5-minute GitRepository poll covering the window in between:
+
+```bash
+# 1. new value, never echoed (600 perms, removed after)
+(umask 077; openssl rand -hex 32 > /tmp/fw-token)
+sops edit infrastructure/flux-webhook/webhook-secret.sops.yaml   # paste it into `token:`
+oxfmt --write infrastructure/flux-webhook/webhook-secret.sops.yaml
+
+# 2. merge; Flux applies the Secret, the receiver re-derives its path
+flux -n flux-system reconcile receiver github-receiver --force
+kubectl -n flux-system get receiver github-receiver -o jsonpath='{.status.webhookPath}'
+
+# 3. GitHub's side — needs admin:repo_hook. The URL and the secret change together.
+gh api -X PATCH repos/2017fighting/home-ops/hooks/652318260 \
+  -f "config[url]=https://flux-webhook.example.com<path from step 2>" \
+  -f "config[secret]=$(sops -d infrastructure/flux-webhook/webhook-secret.sops.yaml \
+        | uv run --quiet --with pyyaml python3 -c 'import sys,yaml;print(yaml.safe_load(sys.stdin)["stringData"]["token"])')"
+gh api -X POST repos/2017fighting/home-ops/hooks/652318260/pings    # 204 = the pair matches
+```
+
+A `401` on the ping means the two sides disagree — check the URL *and* the secret, they are one
+token and go stale together. Pushes during the window are not lost: the GitRepository polls every
+5 minutes, the webhook only makes it immediate.
+
+### The authelia OIDC signing key
+
+`apps/authelia/authelia-oidc-jwks.sops.yaml` holds `oidc.pem`, mounted as `fileContent` by
+`apps/authelia/helmrelease.yaml`. A new key invalidates every already-issued token; clients re-fetch
+`/.well-known/jwks.json` themselves, so the visible cost is one re-login per user. Verify the `kid`
+changed instead of assuming the rollout did it:
+
+```bash
+(umask 077; openssl genrsa -out /tmp/oidc.pem 4096)
+sops edit apps/authelia/authelia-oidc-jwks.sops.yaml      # replace the whole PEM body
+oxfmt --write apps/authelia/authelia-oidc-jwks.sops.yaml
+kubectl -n authelia rollout status deploy/authelia
+curl -s https://auth.example.com/.well-known/jwks.json | jq -r '.keys[].kid'
+```
+
+### Two facts that cost time to learn
+
+- **`sops edit` rewrites the whole file, and that is not a mistake.** The pinned sops 3.13.3
+  re-emits at 4-space indent and re-wraps the data key, so a one-scalar rotation shows as every
+  line changed. `oxfmt --write` restores the repo's 2-space shape and the file still decrypts
+  (ADR-0007 verified quoted payloads survive formatting). Review with `sops -d <file> | diff`, not
+  by reading ciphertext.
+- **`sops set` takes its flags before its positionals**, and the value must be JSON-encoded —
+  `sops set <file> [INDEX] --value-file <f>` fails with "Invalid set index format", and
+  `--value-stdin` with "Value for --set is not valid JSON", both of which look like a bad index.
+  The working form is `sops set --value-file <f> <file> '["stringData"]["key"]'`. For a rotation,
+  `sops edit` is still the one to reach for.
+
 ## The Cloudflare edge
 
 The edge answers differently per PoP, and "differs per PoP" is the easiest wrong conclusion here — it cost two reverts of a working gate on 2026-11-29. Pin the measurement before believing it (the general rule is in the global instructions: confounded probes invent bugs). `docs/edge-debugging.md` is the probes. There is no task to run: `mise run enroll-canary` retired with the Egress Gate (ADR-0051) — with three public names, no redirect rule reads `$my_vps` any more, so the list only decides the WAF skip and a PoP disagreeing about it is a challenge nobody solves, not a 302.

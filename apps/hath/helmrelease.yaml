@@ -49,7 +49,7 @@
 # /hath/cache). download / data / log / tmp → hath-state PVC (`snap30d`, ADR-0055, 200 GiB —
 # it holds the client keys, not just galleries; see state-pvc.yaml).
 # Outbound control API (e-hentai settings POST / gallery fetch) used to go through
-# an explicit router proxy (`--proxy http://***REMOVED***192.168.9.1:7893`). That flag
+# an explicit router proxy (`--proxy http://hath:<redacted>@192.168.9.1:7893`). That flag
 # is gone (2026-11-09): the node is no longer MAC-bypassed, so its 80/443 already
 # traverse mihomo's rules, and e-hentai is reachable that way without any proxy
 # configured (measured 2026-11-09 from a hostNetwork pod on the node, i.e. before
@@ -228,6 +228,13 @@ spec:
       # PVC-backed copy of download/data/log/tmp from the original NFS share.
       # Data was copied from /mnt/nova/data/cache/hath/ on TrueNAS into the
       # dataset backing this PVC before the first deploy with PVC mounts.
+      # `data` holds the RPC address list this fork writes to `data/rpc_servers`
+      # (home-ops#195). Nothing reads it any more — spec #206 deleted the consumer
+      # together with the whole derived-rule-set chain (ADR-0025) — but it is the
+      # only durable record of which H@H nodes this client was talking to, so it
+      # stays where the fork puts it. Keep it world-readable (umask 022): reading
+      # it needs no elevated uid, and ADR-0001's 2026-11-06 amendment (the
+      # cross-namespace mirror) is retired with the consumer.
       data:
         # declared beside this file in state-pvc.yaml (snap30d, ADR-0055): `data/` is the
         # client identity, not cache — the tier is why this is not on scratch with the cache.
@@ -264,10 +271,3 @@ spec:
             app:
               - path: /punch
                 readOnly: true
-      # `data` holds the RPC address list this fork writes to `data/rpc_servers`
-      # (home-ops#195). Nothing reads it any more — spec #206 deleted the consumer
-      # together with the whole derived-rule-set chain (ADR-0025) — but it is the
-      # only durable record of which H@H nodes this client was talking to, so it
-      # stays where the fork puts it. Keep it world-readable (umask 022): reading
-      # it needs no elevated uid, and ADR-0001's 2026-11-06 amendment (the
-      # cross-namespace mirror) is retired with the consumer.
