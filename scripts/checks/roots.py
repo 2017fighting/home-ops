@@ -189,7 +189,7 @@ def build_roots(snap: Snapshot) -> list[Finding]:
             # The reference list is unreadable and was named above: over it this rule would
             # accuse every manifest in the root of never applying.
             continue
-        for path in sorted(p for p in snap.text if p.is_relative_to(root)):
+        for path in snap.files_below(rel_dir):
             if path == kf or path.suffix not in (".yaml", ".yml"):
                 continue
             # A nested kustomization is a build root of its own: stop here so its tree

@@ -284,6 +284,17 @@ class Snapshot:
     are set lookups and answer the question about a checkout rather than about
     this disk. A check that asks "is there a route file here?" is asking whether
     Flux will apply one.
+
+    `files_by_dir` is `text` GROUPED BY ITS OWN DIRECTORY, built once here, and it
+    is what `files_under()` and `files_below()` answer from. It is the same values
+    as `text` and shares its one file source; what it removes is the scan. Every
+    one of those lookups used to walk all of `text` comparing `p.parent` against
+    the directory asked for, and a lint makes hundreds of them over the same tree
+    (#531: 159 lookups × 464 scoped paths, ~30% of `checks.evaluate`). A listing
+    derived from an immutable `text` cannot disagree with it, so grouping it is
+    free of semantic risk in a way that caching a VERDICT would not be. Not part
+    of `==`: it is a pure function of `text`, and leaving it out keeps the two
+    adapters' Snapshots comparable (see above).
     """
     root: pathlib.Path
     docs: dict[pathlib.Path, list]
@@ -293,6 +304,11 @@ class Snapshot:
     files: frozenset[pathlib.Path] = frozenset()
     dirs: frozenset[pathlib.Path] = frozenset()
     shape_findings: tuple[tuple[pathlib.Path, Finding], ...] = field(default_factory=tuple)
+    # `text` grouped by parent directory, each group sorted. Derived, so it takes no
+    # part in `==` — and `from_index` is the only thing that fills it.
+    files_by_dir: dict[pathlib.Path, tuple[pathlib.Path, ...]] = field(
+        default_factory=dict, compare=False, repr=False
+    )
     # Paths a check asked `first_doc()` about. Mutable by design: it records what
     # the checks did, which the report needs and no earlier reader could know.
     touched: set[pathlib.Path] = field(default_factory=set, compare=False)
@@ -354,6 +370,9 @@ class Snapshot:
             dirs.update(parent for parent in path.parents if parent != root)
         parts = {path.relative_to(root).parts for path in files}
         apps = tuple(sorted({q[1] for q in parts if len(q) >= 3 and q[0] == "apps"}))
+        by_dir: dict[pathlib.Path, list[pathlib.Path]] = {}
+        for path in text:
+            by_dir.setdefault(path.parent, []).append(path)
         return cls(
             root=root,
             docs=docs,
@@ -363,6 +382,7 @@ class Snapshot:
             files=files,
             dirs=frozenset(dirs),
             shape_findings=tuple(shape_findings),
+            files_by_dir={parent: tuple(sorted(group)) for parent, group in by_dir.items()},
         )
 
     # -- lookups the checks use instead of reaching for the disk ---------------
@@ -388,17 +408,33 @@ class Snapshot:
         return self.abs(rel) in self.dirs
 
     def files_under(self, rel_dir: str, suffix: str | None = None) -> list[pathlib.Path]:
-        """Files inside one directory, as the index has them.
+        """Files inside one directory, as the index has them — and only the
+        directory's own, which is what makes this the cheap lookup.
 
-        Sourced from `text`, which the reader fills for every scoped path of the
-        index: a caller asking for a directory nobody read gets an empty list,
-        not a disk walk.
+        Sourced from `files_by_dir`, the grouping of `text` the reader fills for
+        every scoped path of the index: a caller asking for a directory nobody
+        read gets an empty list, not a disk walk.
+        """
+        return [
+            p
+            for p in self.files_by_dir.get(self.abs(rel_dir), ())
+            if suffix is None or p.name.endswith(suffix)
+        ]
+
+    def files_below(self, rel_dir: str) -> list[pathlib.Path]:
+        """Every file inside one directory's whole SUBTREE, in deterministic order.
+
+        The recursive counterpart of `files_under`, and the same answer a check
+        that walked `text` with `p.is_relative_to(dir)` used to compute for
+        itself (#531): check 10 asks it once per kustomization root, which was
+        the largest single cost in `checks.evaluate`.
         """
         base = self.abs(rel_dir)
         return sorted(
-            p
-            for p in self.text
-            if p.parent == base and (suffix is None or p.name.endswith(suffix))
+            path
+            for parent, group in self.files_by_dir.items()
+            if parent == base or parent.is_relative_to(base)
+            for path in group
         )
 
     def subdirs(self, rel_dir: str) -> list[pathlib.Path]:

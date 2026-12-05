@@ -3180,10 +3180,11 @@ class GitScopeTest(unittest.TestCase):
 
     The cases above hand `snapshot()` a `tracked` set; these let git produce it, in a
     throwaway copy of this checkout's commit (`checkout()`), so what is asserted is
-    the behaviour the gate has rather than a simulation of it. Each case gets its own
-    copy — a test that mutates a shared tree is order-dependent, and one that mutates
-    THIS checkout leaves debris behind when it is interrupted. `.gitignore` is copied
-    along, so the ignore rules under test are the repository's own.
+    the behaviour the gate has rather than a simulation of it. Each case that MUTATES
+    a tree gets its own copy, made on first use (`root`) — a test that mutates a
+    shared tree is order-dependent, and one that mutates THIS checkout leaves debris
+    behind when it is interrupted. `.gitignore` is copied along, so the ignore rules
+    under test are the repository's own.
     """
 
     @classmethod
@@ -3193,8 +3194,8 @@ class GitScopeTest(unittest.TestCase):
         cls.template.mkdir()
         checkout(cls.template)
         # Two baselines, computed once: this checkout as the developer has it, and a
-        # clean checkout of the same commit (what CI has). Every case below mutates a
-        # fresh copy and diffs against the second.
+        # clean checkout of the same commit (what CI has). Every case below that
+        # mutates a tree mutates one copied from the second and diffs against it.
         cls.clean = lint.run(cls.template)
         cls.real = lint.run(REPO)
 
@@ -3203,8 +3204,28 @@ class GitScopeTest(unittest.TestCase):
         cls.tmp.cleanup()
 
     def setUp(self) -> None:
-        self.root = pathlib.Path(self.tmp.name) / self._testMethodName
-        shutil.copytree(self.template, self.root, symlinks=True)
+        self._root: pathlib.Path | None = None
+
+    @property
+    def root(self) -> pathlib.Path:
+        """This case's own copy of the template, made the FIRST time it is asked for.
+
+        A copy, not the template itself: a case stages into it (`git add`) and drops
+        manifests into it, and the template has to stay the pristine tree every other
+        case — and `cls.clean` — is a verdict about (see the class docstring).
+
+        LAZY because three of these cases judge something else and never touch a copy
+        (#531): the git-environment case builds its own decoy repository, the parity
+        case compares two verdicts `setUpClass` already took, and the render-root case
+        reads `self.template`. Copying the tracked tree for them cost 93ms each — the
+        price of 780 worktree files and 665 loose objects — to produce a tree nothing
+        opened. Making it four copies instead of eight changes no assertion and keeps
+        every mutating case on a tree of its own.
+        """
+        if self._root is None:
+            self._root = pathlib.Path(self.tmp.name) / self._testMethodName
+            shutil.copytree(self.template, self._root, symlinks=True)
+        return self._root
 
     def copy_verdict(self) -> tuple[str, int]:
         """The report and exit code this case's copy now produces, debris and all."""
