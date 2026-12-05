@@ -1,0 +1,89 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/cronjob-batch-v1.json
+# The recovery-point reaper (ADR-0057). The repo's first CronJob, and its first
+# workload allowed to delete a CNPG recovery point.
+#
+# Every six hours rather than daily: it deletes at most one slot's worth of
+# snapshots per run, which keeps each TrueNAS DELETE small and keeps the audit
+# ConfigMap's "last run" within a working day.
+#
+# Membership is NOT here — it is the `home-ops/reaper` annotation on a Cluster (the
+# value is that Cluster's keep count). See the program's header in configmap.yaml for
+# why a namespace-wide rule would have been wrong on the day this shipped.
+#
+# Three independent ways this can be loudly wrong, all of them in
+# VMRule/cnpg-reaper (infrastructure/monitoring): it never ran successfully, it
+# stopped running, it was suspended. The program's own failures add a fourth: it
+# exits non-zero when a delete fails, so the Job shows Failed.
+#
+# No `timeZone`: the schedule is not tied to anything a human reads, and the field's
+# schema coverage in the offline validator is not worth the risk.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: cnpg-reaper
+  namespace: database
+spec:
+  schedule: "17 */6 * * *"
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 600
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      activeDeadlineSeconds: 900
+      template:
+        spec:
+          serviceAccountName: cnpg-reaper
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65534
+            runAsGroup: 65534
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: reaper
+              image: library/python:3.15-alpine
+              command:
+                - python3
+                - /app/reaper.py
+              env:
+                - name: NAMESPACE
+                  valueFrom:
+                    fieldRef:
+                      fieldPath: metadata.namespace
+                - name: KEEP_COMPLETED
+                  value: "30"
+                - name: STALE_HOURS
+                  value: "24"
+                - name: ANNOTATION_KEY
+                  value: home-ops/reaper
+                # readOnlyRootFilesystem below: without this, Python tries to write
+                # __pycache__ next to the (read-only) script and the Job dies at start
+                # with an errno that names nothing (egress-canary precedent).
+                - name: PYTHONDONTWRITEBYTECODE
+                  value: "1"
+                - name: PYTHONUNBUFFERED
+                  value: "1"
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop:
+                    - ALL
+              resources:
+                requests:
+                  cpu: 10m
+                  memory: 32Mi
+                limits:
+                  memory: 128Mi
+              volumeMounts:
+                - name: program
+                  mountPath: /app
+                  readOnly: true
+          volumes:
+            - name: program
+              configMap:
+                name: cnpg-reaper

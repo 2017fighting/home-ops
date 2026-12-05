@@ -42,7 +42,12 @@ resources:
   - truenas-csi-secret.sops.yaml
   - storageclass-truenas-nfs.yaml
   - storageclass-truenas-nfs-snapshots.yaml
+  # The iSCSI half of the tier scheme (ADR-0057, which continues ADR-0055). Declared
+  # here rather than beside the cnpg Cluster because StorageClasses are cluster-wide
+  # objects and this Kustomization is what owns the driver they provision through.
+  - storageclass-iscsi-tiers.yaml
   - volumesnapshotclass.yaml
+  - volumesnapshotclass-pruned.yaml
 # Authoritative sidecar pins, replacing whatever the vendored file says. In the
 # file's order. These own the same paths as the driver itself (provision, attach,
 # expand, snapshot, node registration), so a bump here still owes the verification

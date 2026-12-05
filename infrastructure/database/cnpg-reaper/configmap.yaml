@@ -1,0 +1,245 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/configmap-v1.json
+# The reaper's whole program. Inline on purpose, same reasoning as the egress
+# canary: ~200 lines of stdlib-only Python, and a repo-owned image plus a registry
+# push for something this small costs more to keep alive than the thing it does.
+#
+# WHAT IT DOES, per Cluster that carries the `home-ops/reaper` annotation (the value is that
+# Cluster's keep count; an empty value means the Job's KEEP_COMPLETED, 30):
+#   · keeps the newest N *completed* Backups, and refuses to prune at all when the
+#     newest completed one is older than STALE_HOURS — a broken backup chain must not
+#     have its remaining evidence deleted by the very job that runs on a schedule;
+#   · deletes each older Backup's VolumeSnapshots explicitly, THEN the Backup, rather
+#     than trusting ownerRef GC. The GC does work here (`snapshotOwnerReference:
+#     backup`, verified on live objects), but with the Retain policy still on some
+#     contents a GC-only delete removes the object and leaves the ZFS snapshot — so
+#     the order is the one that can be observed in the log;
+#   · writes what it did to ConfigMap/cnpg-reaper-last-run, then exits non-zero if any
+#     delete failed (that is what makes the Job Failed and the alert fire).
+#
+# WHY IT EXISTS AT ALL: CNPG does not prune volumeSnapshot backups. `spec.backup.
+# retentionPolicy` is consumed only on the Barman path (CNPG 1.30.2
+# `backupMaintenance`), `ScheduledBackup` has no retention field, and upstream has the
+# gap open as cloudnative-pg#6009 since 2024-11. #488 measured the result here: 363
+# Backups, 316 VolumeSnapshots, 317 ZFS snapshots, 29.3 GiB. ADR-0057 owns the
+# decision, including why this is hand-rolled rather than cnpg-prune.
+#
+# MEMBERSHIP IS THE ANNOTATION, not "everything in the namespace": on the day this
+# shipped, `pg-cluster` still had 363 recovery points and no `pg` cluster existed yet.
+# A namespace-wide rule would have pruned the pre-migration cluster on its first run.
+# To enrol a Cluster, add `home-ops/reaper: "30"` to it in git — nothing else.
+#
+# It talks to the API with the ServiceAccount token and stdlib urllib; there is no
+# kubectl in the image and no jq. RBAC is in rbac.yaml and scoped to one namespace.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: cnpg-reaper
+  namespace: database
+data:
+  reaper.py: |
+    #!/usr/bin/env python3
+    """CNPG recovery-point reaper (ADR-0057). See this ConfigMap's header."""
+
+    import json
+    import os
+    import ssl
+    import sys
+    import urllib.error
+    import urllib.parse
+    import urllib.request
+    from datetime import datetime, timezone
+
+    SA_DIR = "/var/run/secrets/kubernetes.io/serviceaccount"
+    API = "https://kubernetes.default.svc"
+    NAMESPACE = os.environ.get("NAMESPACE", "database")
+    KEEP_COMPLETED = int(os.environ.get("KEEP_COMPLETED", "30"))
+    STALE_HOURS = float(os.environ.get("STALE_HOURS", "24"))
+    ANNOTATION_KEY = os.environ.get("ANNOTATION_KEY", "home-ops/reaper")
+    AUDIT_CONFIGMAP = os.environ.get("AUDIT_CONFIGMAP", "cnpg-reaper-last-run")
+
+    CNPG = f"/apis/postgresql.cnpg.io/v1/namespaces/{NAMESPACE}"
+    CLUSTERS = f"{CNPG}/clusters"
+    BACKUPS = f"{CNPG}/backups"
+    SNAPSHOTS = f"/apis/snapshot.storage.k8s.io/v1/namespaces/{NAMESPACE}/volumesnapshots"
+    CONFIGMAPS = f"/api/v1/namespaces/{NAMESPACE}/configmaps"
+
+
+    def log(message):
+        print(message, flush=True)
+
+
+    def call(method, path, body=None, content_type="application/json"):
+        with open(os.path.join(SA_DIR, "token"), encoding="utf-8") as handle:
+            token = handle.read().strip()
+        data = None if body is None else json.dumps(body).encode("utf-8")
+        request = urllib.request.Request(API + path, data=data, method=method)
+        request.add_header("Authorization", "Bearer " + token)
+        request.add_header("Accept", "application/json")
+        if data is not None:
+            request.add_header("Content-Type", content_type)
+        context = ssl.create_default_context(cafile=os.path.join(SA_DIR, "ca.crt"))
+        with urllib.request.urlopen(request, context=context, timeout=60) as response:
+            payload = response.read()
+        return json.loads(payload) if payload else {}
+
+
+    def get(path):
+        return call("GET", path)
+
+
+    def delete(path):
+        """True when the object is gone afterwards — 404 counts, an error does not."""
+        try:
+            call("DELETE", path)
+            return True
+        except urllib.error.HTTPError as error:
+            if error.code == 404:
+                return True
+            log(f"DELETE {path} failed: {error.code} {error.reason}")
+            return False
+
+
+    def write_audit(document):
+        """Upsert ConfigMap/cnpg-reaper-last-run: a merge patch, or a create on 404."""
+        payload = {"data": {"last-run.json": json.dumps(document, indent=2, sort_keys=True)}}
+        path = f"{CONFIGMAPS}/{AUDIT_CONFIGMAP}"
+        try:
+            call("PATCH", path, payload, content_type="application/merge-patch+json")
+            return
+        except urllib.error.HTTPError as error:
+            if error.code != 404:
+                log(f"PATCH {path} failed: {error.code} {error.reason}")
+                return
+        call(
+            "POST",
+            CONFIGMAPS,
+            {
+                "apiVersion": "v1",
+                "kind": "ConfigMap",
+                "metadata": {"name": AUDIT_CONFIGMAP, "namespace": NAMESPACE},
+                "data": payload["data"],
+            },
+        )
+
+
+    def age_hours(timestamp):
+        then = datetime.strptime(timestamp, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+        return (datetime.now(timezone.utc) - then).total_seconds() / 3600.0
+
+
+    def keep_count(annotation):
+        """The Cluster's own keep count; an empty value means the Job's default.
+
+        A value that is not a positive integer refuses the Cluster instead of silently
+        falling back: a keep count is the one number a typo could turn into "delete
+        everything", so the only two accepted inputs are "use the default" (empty) and
+        a real number.
+        """
+        if not annotation:
+            return KEEP_COMPLETED
+        try:
+            value = int(annotation)
+        except (TypeError, ValueError):
+            return None
+        return max(1, value)
+
+
+    def prune(cluster):
+        name = cluster["metadata"]["name"]
+        annotation = cluster["metadata"].get("annotations", {}).get(ANNOTATION_KEY)
+        keep = keep_count(annotation)
+        report = {"cluster": name, "annotation": annotation, "kept": None, "skipped": None, "deleted": []}
+        if keep is None:
+            report["skipped"] = f"annotation {ANNOTATION_KEY}={annotation!r} is not a positive integer"
+            return report
+
+        backups = get(f"{BACKUPS}?labelSelector=" + urllib.parse.quote(f"cnpg.io/cluster={name}"))["items"]
+        completed = sorted(
+            (backup for backup in backups if backup.get("status", {}).get("phase") == "completed"),
+            key=lambda backup: backup["metadata"]["creationTimestamp"],
+            reverse=True,
+        )
+        report["backups"] = len(backups)
+        report["completed"] = len(completed)
+        if not completed:
+            report["skipped"] = "no completed Backup — nothing is fresh enough to prune against"
+            return report
+
+        newest_age = age_hours(completed[0]["metadata"]["creationTimestamp"])
+        report["newest_completed_age_hours"] = round(newest_age, 1)
+        if newest_age > STALE_HOURS:
+            report["skipped"] = (
+                f"newest completed Backup is {newest_age:.1f}h old (> {STALE_HOURS:g}h); "
+                "the backup chain is already unhealthy, so no older recovery point is deleted"
+            )
+            return report
+
+        keep = min(keep, len(completed))
+        report["kept"] = keep
+        window = {backup["metadata"]["name"] for backup in completed[:keep]}
+        floor = completed[keep - 1]["metadata"]["creationTimestamp"]
+        # Everything at or below the floor that is not in the window: completed Backups
+        # beyond the keep count, plus failed/incomplete ones older than the floor (they
+        # carry no recovery point, which is #11605's unbounded-growth half).
+        doomed = [
+            backup
+            for backup in backups
+            if backup["metadata"]["name"] not in window
+            and backup["metadata"]["creationTimestamp"] <= floor
+        ]
+
+        for backup in doomed:
+            backup_name = backup["metadata"]["name"]
+            snapshots = get(
+                f"{SNAPSHOTS}?labelSelector=" + urllib.parse.quote(f"cnpg.io/backupName={backup_name}")
+            )["items"]
+            removed = []
+            for snapshot in snapshots:
+                snapshot_name = snapshot["metadata"]["name"]
+                removed.append({"name": snapshot_name, "deleted": delete(f"{SNAPSHOTS}/{snapshot_name}")})
+            report["deleted"].append(
+                {
+                    "backup": backup_name,
+                    "created": backup["metadata"]["creationTimestamp"],
+                    "phase": backup.get("status", {}).get("phase"),
+                    "snapshots": removed,
+                    "deleted": delete(f"{BACKUPS}/{backup_name}"),
+                }
+            )
+        return report
+
+
+    def main():
+        clusters = get(CLUSTERS)["items"]
+        document = {
+            "run": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "namespace": NAMESPACE,
+            "annotation": ANNOTATION_KEY,
+            "keep_completed_default": KEEP_COMPLETED,
+            "stale_hours": STALE_HOURS,
+            "clusters": [
+                {"name": cluster["metadata"]["name"], "managed": ANNOTATION_KEY in cluster["metadata"].get("annotations", {})}
+                for cluster in clusters
+            ],
+            "reports": [
+                prune(cluster)
+                for cluster in clusters
+                if ANNOTATION_KEY in cluster["metadata"].get("annotations", {})
+            ],
+        }
+        write_audit(document)
+
+        failed = 0
+        for report in document["reports"]:
+            deleted = len(report["deleted"])
+            failed += sum(1 for entry in report["deleted"] if not entry["deleted"])
+            failed += sum(1 for entry in report["deleted"] for snapshot in entry["snapshots"] if not snapshot["deleted"])
+            log(f"{report['cluster']}: deleted={deleted} kept={report['kept']} {report['skipped'] or ''}".rstrip())
+        if not document["reports"]:
+            log(f"no Cluster in {NAMESPACE} carries {ANNOTATION_KEY}; nothing to do")
+        return 1 if failed else 0
+
+
+    if __name__ == "__main__":
+        sys.exit(main())

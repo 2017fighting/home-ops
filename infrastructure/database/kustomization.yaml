@@ -7,6 +7,13 @@ resources:
   - redis/redis-secret.sops.yaml
   - redis/service.yaml
   - cnpg/helmrelease.yaml
+  # The recovery-point reaper (ADR-0057): CronJob + ConfigMap + a namespace-scoped
+  # Role. It belongs here rather than in cnpg-cluster/ because it declares no CRs — it
+  # reads Clusters and deletes Backups/VolumeSnapshots at runtime, so nothing about it
+  # needs the postgresql.cnpg.io CRDs to exist at apply time.
+  - cnpg-reaper/configmap.yaml
+  - cnpg-reaper/rbac.yaml
+  - cnpg-reaper/cronjob.yaml
   # cnpg Cluster + ScheduledBackup live in cnpg-cluster/ (applied by the
   # separate `infra-database-cluster` Flux Kustomization, a row in
   # clusters/home/infra-pivot.yaml) because they use the postgresql.cnpg.io/v1 CRDs

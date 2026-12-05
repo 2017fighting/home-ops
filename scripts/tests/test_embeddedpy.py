@@ -137,14 +137,22 @@ class ModuleLoading(unittest.TestCase):
 
     REAL = "apps/egress-canary/configmap.yaml"
 
-    def test_the_real_tree_ships_the_three_scripts_this_extractor_was_written_for(self):
-        """The anti-vacuous control: discovery over THIS repo, not over a fixture."""
+    def test_the_real_tree_ships_the_four_scripts_this_extractor_is_expected_to_see(self):
+        """The anti-vacuous control: discovery over THIS repo, not over a fixture.
+
+        The expected list is deliberately exhaustive rather than counted: a new ConfigMap
+        script has to be added here, which is the moment someone notices it is now inside
+        a gate (and the moment a mistyped `data` key that stops matching gets caught).
+        Four, not three, since cnpg-reaper joined — the extractor's header still says
+        "two ConfigMaps", and that sentence no longer counts what it walks.
+        """
         self.assertEqual(
             [s.where for s in embeddedpy.discover(SCRIPTS.parent)],
             [
                 "apps/egress-canary/configmap.yaml:data.canary.py",
                 "apps/qbittorrent-private/configmap.yaml:data.init_conf.py",
                 "apps/qbittorrent-private/configmap.yaml:data.announce.py",
+                "infrastructure/database/cnpg-reaper/configmap.yaml:data.reaper.py",
             ],
         )
 

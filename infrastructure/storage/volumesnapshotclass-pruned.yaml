@@ -1,0 +1,43 @@
+---
+# The VolumeSnapshotClass CNPG's recovery points are taken under, and the only
+# difference from VolumeSnapshotClass/truenas-csi is `deletionPolicy`.
+#
+# Why a second class instead of flipping the default: `deletionPolicy` is copied into
+# each VolumeSnapshotContent at CREATION (verified live 2026-12-05 — all 316 existing
+# contents are `Retain`), so an edit reaches no existing snapshot anyway. Keeping the
+# cluster default on `Retain` leaves hand-taken and temporary snapshots on the policy
+# that cannot destroy data by an object delete, and confines "delete the CR, destroy
+# the ZFS snapshot" to the one family that a CronJob prunes on purpose.
+#
+# Why `Delete` is the right policy for that family: under `Retain`, deleting a Backup
+# removes a k8s object and leaves the ZFS snapshot and its space forever. That is the
+# leak ADR-0055 named and #488 measured — 308 + 9 snapshots on the two PGDATA zvols,
+# 29.3 GiB, 89 MiB each, growing by two a day, with nothing in the operator able to
+# bound them: `spec.backup.retentionPolicy` is Barman-only (CNPG 1.30.2 consumes it
+# only in `backupMaintenance`, gated on `BarmanObjectStore`), and there is no
+# `ScheduledBackup` retention field at all. Upstream tracks the gap as
+# cloudnative-pg#6009 (open since 2024-11), so this is the documented workaround
+# shape, not a local invention — see ADR-0057.
+#
+# The owner chain this relies on, verified on live objects rather than assumed:
+# `Cluster.spec.backup.volumeSnapshot.snapshotOwnerReference: backup` gives every
+# VolumeSnapshot an ownerReference to its Backup (`reconciler.SetAsOwnedBy`,
+# controller: true), so deleting a Backup garbage-collects the snapshot. CNPG's own
+# docs sentence "VolumeSnapshot objects are retained after deleting the Backup object"
+# describes the CRD DEFAULT, `snapshotOwnerReference: none` — not this cluster, and not
+# a correction to ADR-0013's ownership argument.
+#
+# One more thing the shape depends on: `DeleteSnapshot` always passes `Defer: true`, so
+# a snapshot something was cloned from survives until the clone goes. Nothing here is
+# cloned from (a migrated volume is copied, not restored), so a prune really frees the
+# space — but a future restore-from-snapshot would pin its source until that volume
+# was deleted.
+#
+# Nothing deletes these snapshots except CronJob/cnpg-reaper in `database`, and only
+# for Clusters that carry the `home-ops/reaper` annotation.
+apiVersion: snapshot.storage.k8s.io/v1
+kind: VolumeSnapshotClass
+metadata:
+  name: truenas-csi-pruned
+driver: csi.truenas.io
+deletionPolicy: Delete

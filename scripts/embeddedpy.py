@@ -5,12 +5,13 @@
 # ///
 """The Python this repo ships INSIDE YAML — for `ruff`, and for the suites that exercise it.
 
-WHY THIS EXISTS (#477). Three programs live in `data:` keys of two ConfigMaps —
-`apps/qbittorrent-private/configmap.yaml` (`init_conf.py`, `announce.py`) and
-`apps/egress-canary/configmap.yaml` (`canary.py`) — ~715 lines of Python that no linter ever
-read: the pre-commit hook lints STAGED `*.py`, and these are YAML keys, so a typo that ruff
-would refuse in `scripts/` could only be caught by the cluster. At the same time each of the
-three test suites that exercise them carried its own copy of the same four lines
+WHY THIS EXISTS (#477). Programs live in `data:` keys of ConfigMaps —
+`apps/qbittorrent-private/configmap.yaml` (`init_conf.py`, `announce.py`),
+`apps/egress-canary/configmap.yaml` (`canary.py`) and
+`infrastructure/database/cnpg-reaper/configmap.yaml` (`reaper.py`) — hundreds of lines of Python
+no linter ever read: the pre-commit hook lints STAGED `*.py`, and these are YAML keys, so a typo
+that ruff would refuse in `scripts/` could only be caught by the cluster. At the same time each of
+the test suites that exercise them carried its own copy of the same four lines
 (`yaml.safe_load(...)["data"]["key"]` then `exec(compile(...))`), so the extraction was written
 three times and the linting zero times.
 

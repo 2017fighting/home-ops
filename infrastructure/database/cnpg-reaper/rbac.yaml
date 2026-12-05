@@ -1,0 +1,54 @@
+---
+# RBAC for CronJob/cnpg-reaper — one namespace, no cluster scope, and no verb it
+# does not use (docs/adr/0057).
+#
+# The delete verbs are the point of the whole thing: this is the only principal in
+# the repo that is allowed to destroy a CNPG recovery point, and the only one that
+# can delete a VolumeSnapshot object. Everything else is read.
+#
+# Configmaps are split in two on purpose: `create` cannot be narrowed by
+# resourceName (a create names the object in its body), so it is granted for the
+# namespace and the audit object's get/patch are pinned to its name. The alternative
+# — no audit ConfigMap — would leave the Job's only record in log rotation.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: cnpg-reaper
+  namespace: database
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: cnpg-reaper
+  namespace: database
+rules:
+  - apiGroups: ["postgresql.cnpg.io"]
+    resources: ["clusters"]
+    verbs: ["get", "list"]
+  - apiGroups: ["postgresql.cnpg.io"]
+    resources: ["backups"]
+    verbs: ["get", "list", "delete"]
+  - apiGroups: ["snapshot.storage.k8s.io"]
+    resources: ["volumesnapshots"]
+    verbs: ["get", "list", "delete"]
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["create"]
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: ["cnpg-reaper-last-run"]
+    verbs: ["get", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: cnpg-reaper
+  namespace: database
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: cnpg-reaper
+subjects:
+  - kind: ServiceAccount
+    name: cnpg-reaper
+    namespace: database

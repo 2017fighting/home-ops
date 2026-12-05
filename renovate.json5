@@ -245,6 +245,18 @@
         "\\n\\s*image:\\s*(?<depName>ghcr\\.io/2017fighting/punch-controller):(?<currentValue>v[0-9][^\"'\\s]*)"
       ],
       datasourceTemplate: "docker"
+    },
+    {
+      // cnpg-reaper（ADR-0057）：infrastructure/database/cnpg-reaper/cronjob.yaml 里的
+      // `library/python`（与 egress-canary 同一镜像、同一 tag 形状）。同一个坑第四次重演：
+      // 内置 kubernetes manager 只扫 `k8s/`，而这是 infrastructure/ 下第一个带镜像的
+      // CronJob —— 没有这一行时，它的 image 停在哪个 tag 没有任何人读。
+      // 只扫这一个文件、只捕获 tag：镜像名进 depName，tag 进 currentValue。
+      customType: "regex",
+      description: "cnpg-reaper 的 python 镜像（library/python，alpine）",
+      managerFilePatterns: ["/infrastructure/database/cnpg-reaper/cronjob\\.ya?ml$/"],
+      matchStrings: ["\\n\\s*image:\\s*(?<depName>library/python):(?<currentValue>[^\"'\\s]*)"],
+      datasourceTemplate: "docker"
     }
   ],
 

@@ -1,0 +1,79 @@
+---
+# Watching the reaper (ADR-0057). A CronJob that stops is the same shape ADR-0013
+# recorded for a suspended ScheduledBackup: it does not fail, does not age, and looks
+# exactly like one that is working — except here the symptom is recovery points
+# growing again at two a day instead of none being taken.
+#
+# Four rules, because the failure modes are genuinely different:
+#   1. never ran successfully (typo in the image, RBAC, a bad script): if KSM emits
+#      the timestamp at all it is 0, and if it omits the nil field it is `absent()` —
+#      which is why the expression carries both arms instead of guessing which.
+#      `for: 24h` gives the first scheduled run (at most six hours after deploy) room
+#      to land, so this cannot page on the day it ships.
+#   2. stopped running: 48h against a six-hour cadence is eight missed slots. Not 12h:
+#      one missed slot must not page, the same reasoning VMRule/cnpg-backup uses for
+#      its 20h window against a twice-daily schedule.
+#   3. suspended: a decision, not a symptom, so it fires at 15m — the #44 lesson.
+#   4. a Job that failed and did not then succeed. `kube_job_status_failed` alone is
+#      NOT that (it counts failed PODS, so a Job that succeeded on its second attempt
+#      still reports 1) — the `and ... succeeded == 0` arm is what makes it mean
+#      "the run lost".
+#
+# KSM is scraped cluster-wide already and its `cronjobs` resource is enabled (verified
+# 2026-12-05 against the live --resources flag), so no VMPodScrape is needed here.
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMRule
+metadata:
+  name: cnpg-reaper
+  namespace: monitoring
+spec:
+  groups:
+    - name: cnpg-reaper
+      rules:
+        - alert: CNPGReaperNeverRan
+          expr: >-
+            absent(kube_cronjob_status_last_successful_time{namespace="database",cronjob="cnpg-reaper"}) or kube_cronjob_status_last_successful_time{namespace="database",cronjob="cnpg-reaper"} == 0
+
+          for: 24h
+          labels:
+            severity: warning
+          annotations:
+            summary: "CNPG reaper has never completed a run"
+            description: >-
+              CronJob/database/cnpg-reaper has not reported a successful run in 24h, and it runs every six hours. Until it does, recovery points accumulate at two a day (down from 363 Backups + 316 VolumeSnapshots on 2026-12-05). Check `kubectl -n database get jobs | grep cnpg-reaper` and the Job's Pod logs; the usual causes are the image tag, the ServiceAccount's Role, and the program failing to reach the API.
+
+        - alert: CNPGReaperStale
+          expr: >-
+            (time() - kube_cronjob_status_last_successful_time{namespace="database",cronjob="cnpg-reaper"}) > 172800
+
+          for: 1h
+          labels:
+            severity: warning
+          annotations:
+            summary: "CNPG reaper has not run for over 48h"
+            description: >-
+              The last successful run of CronJob/database/cnpg-reaper is more than 48h old against a six-hour schedule, so eight slots were missed. Nothing is deleting old recovery points, and both the Backup objects and their ZFS snapshots are growing again. Check the CronJob's status (`kubectl -n database describe cronjob cnpg-reaper`) — a missing schedule usually means the controller was paused or the object was edited out of band.
+
+        - alert: CNPGReaperSuspended
+          expr: >-
+            kube_cronjob_spec_suspend{namespace="database",cronjob="cnpg-reaper"} > 0
+
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "CronJob/database/cnpg-reaper is suspended"
+            description: >-
+              `spec.suspend: true` on the reaper. A suspended CronJob does not fail and does not age, so the only symptom is recovery points accumulating silently — the same shape as the 68-day ScheduledBackup suspension of issue #44. If the pause is intentional, record it in a ticket and silence this alert deliberately.
+
+        - alert: CNPGReaperRunFailed
+          expr: >-
+            kube_job_status_failed{namespace="database",job_name=~"cnpg-reaper-.+"} > 0 and on(job_name) kube_job_status_succeeded{namespace="database",job_name=~"cnpg-reaper-.+"} == 0
+
+          for: 30m
+          labels:
+            severity: warning
+          annotations:
+            summary: "A CNPG reaper run failed"
+            description: >-
+              This Job has failed Pods and no successful one, so the run lost — the program exits non-zero when any delete fails, so the reason is in its logs. The audit ConfigMap `database/cnpg-reaper-last-run` says what it did manage before giving up. Live Jobs stay listed until `failedJobsHistoryLimit: 3` rotates them out, so this alert clears with the next successful run's history.

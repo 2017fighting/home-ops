@@ -1,0 +1,78 @@
+---
+# iSCSI tiers: the block-protocol twin of storageclass-truenas-nfs-snapshots.yaml.
+# ADR-0055 owns the tier idea and reserved this path; ADR-0057 owns why iSCSI was
+# finally put on it, why PGDATA gets a schedule even though CNPG already snapshots
+# it, and the tier table. This header is only what a reader needs before editing.
+#
+# Same two consequences as the NFS classes, both the driver's:
+#   - every `snapshot.*` key becomes a TrueNAS `pool.snapshottask` entry created in
+#     CreateVolume, read ONCE, with no update path anywhere in the driver. Editing a
+#     retention below changes nothing for a volume that exists, so a tier change is a
+#     migration. These numbers are permanent in a way ordinary StorageClass fields are
+#     not.
+#   - a volume created from a VolumeSnapshot gets NO task and no error: the driver's
+#     `createVolumeFromSource` returns one branch before the three create functions
+#     that call createSnapshotTaskFromParameters. It also builds the iSCSI extent with
+#     `defaultISCSIBlocksize` (512) rather than `iscsi.blocksize` (4096) — a second,
+#     silent deviation on the same path, which is why a restored volume is never a
+#     migrated one.
+#
+# Why only two classes and not five: unlike the NFS set, no iSCSI volume wants
+# snap14d/snap90d/scratch today, and ADR-0057 keeps the rule that a class earns its
+# existence from a member. Adding one later is a file plus a migration, never an edit.
+#
+# `Retain` on both, matching truenas-iscsi-retain: PGDATA is the one volume in this
+# repo whose dataset must outlive any CR mistake. The cost is stated in
+# docs/storage-snapshots.md — DeleteVolume is what deletes the task, so a PVC deleted
+# under Retain leaves a dataset whose task keeps snapshotting it forever.
+#
+# Timings reuse the NFS minutes (30d = :20, 7d = :40) so one cohort fires per minute
+# on the appliance's clock — these tasks run outside any pod, so that clock is the
+# NAS's, not the cluster's.
+
+# 30 days — irreplaceable and small: the shared postgres cluster's PGDATA. CNPG's own
+# volumeSnapshot chain (twice a day, docs/adr/0013) is the recovery path; this family
+# is the floor under it, and its only unique property is that it survives losing the
+# 316 VolumeSnapshot/Backup objects that chain lives in.
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: truenas-iscsi-snap30d
+provisioner: csi.truenas.io
+reclaimPolicy: Retain
+allowVolumeExpansion: true
+volumeBindingMode: Immediate
+parameters:
+  protocol: iscsi
+  pool: nova
+  datasetPath: home-ops/iscsi/snap30d
+  compression: LZ4
+  volblocksize: "16K"
+  iscsi.blocksize: "4096"
+  snapshot.schedule: "20 3 * * *"
+  snapshot.retention: "30"
+  snapshot.retentionUnit: "DAY"
+
+---
+# 7 days — regenerable-but-slow: the metrics and log stores. Both are append-mostly,
+# so a daily ZFS snapshot costs the delta rather than the volume, and both have a
+# bounded live window of their own (vmsingle 7d, vlsingle 14d), which is what makes
+# 7 days the right floor rather than 30.
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: truenas-iscsi-snap7d
+provisioner: csi.truenas.io
+reclaimPolicy: Retain
+allowVolumeExpansion: true
+volumeBindingMode: Immediate
+parameters:
+  protocol: iscsi
+  pool: nova
+  datasetPath: home-ops/iscsi/snap7d
+  compression: LZ4
+  volblocksize: "16K"
+  iscsi.blocksize: "4096"
+  snapshot.schedule: "40 3 * * *"
+  snapshot.retention: "7"
+  snapshot.retentionUnit: "DAY"
