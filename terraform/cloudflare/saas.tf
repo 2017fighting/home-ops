@@ -56,12 +56,22 @@ resource "cloudflare_custom_hostname" "preferred" {
   # field reads as "remove it" and would re-order a certificate that is already issued and serving
   # (`ssl_com` with the same CA is what the live hostname has). A re-created hostname inherits the
   # same shape instead of silently asking for one the CA cannot complete here.
+  #
+  # `min_tls_version` is the LIVE value, not the API default. It read `"1.0"` from 2026-11-21 to
+  # 2026-12-05 while the hostname served `1.3`: the API had been set to 1.3 by hand, the plan was
+  # a no-op because the provider (≤ 5.29.0) kept the stored value across refresh, and so nothing
+  # said the two disagreed. Provider 5.30.0 ("custom_hostname: stop custom certificate drift")
+  # reads the field back honestly, and the first plan under it proposed `1.3 -> 1.0` — a TLS
+  # downgrade of the one public name that terminates at Cloudflare for SaaS, asked for by a
+  # line whose own comment called it "the floor the zone already holds". The floor is ADR-0056's
+  # (1.3 on the origin); the edge-facing hostname holds it too. Re-pin it here if the zone's
+  # minimum ever moves — never to the API default.
   ssl = {
     method                = "txt"
     type                  = "dv"
     certificate_authority = "ssl_com"
     settings = {
-      min_tls_version = "1.0"
+      min_tls_version = "1.3"
     }
   }
 
