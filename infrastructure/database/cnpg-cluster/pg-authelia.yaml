@@ -8,5 +8,5 @@ spec:
   name: "authelia"
   owner: "authelia"
   cluster:
-    name: pg
-  databaseReclaimPolicy: delete
+    name: pg-cluster
+  databaseReclaimPolicy: retain

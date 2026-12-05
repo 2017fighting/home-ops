@@ -8,5 +8,5 @@ spec:
   name: "vaultwarden"
   owner: "vaultwarden"
   cluster:
-    name: pg
-  databaseReclaimPolicy: delete
+    name: pg-cluster
+  databaseReclaimPolicy: retain

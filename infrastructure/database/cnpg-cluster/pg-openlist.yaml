@@ -8,5 +8,5 @@ spec:
   name: "openlist"
   owner: "openlist"
   cluster:
-    name: pg
-  databaseReclaimPolicy: delete
+    name: pg-cluster
+  databaseReclaimPolicy: retain

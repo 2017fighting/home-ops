@@ -298,10 +298,39 @@ The cutover itself, in the order that keeps the data honest:
 # 0. both Clusters are declared and the copy has converged (pg is Healthy, same row counts)
 # 1. quiesce every writer: stop the app Deployments (and grafana), nothing writes to pg-cluster
 # 2. re-run step 0's verification — the numbers must be equal with no writer running
-# 3. flip the 14 DSNs to pg-rw.database.svc.cluster.local, reconcile, start the writers
-# 4. delete Cluster/pg-cluster and its ScheduledBackup — the Backups and VolumeSnapshots survive
+# 3. move the 14 Database CRs to pg — see "The Database CRs" below, it is NOT an edit
+# 4. flip the 14 DSNs to pg-rw.database.svc.cluster.local, reconcile, start the writers
+# 5. delete Cluster/pg-cluster and its ScheduledBackup — the Backups and VolumeSnapshots survive
 #    (snapshotOwnerReference: backup), which is what the 30-day window spends
 ```
+
+#### The Database CRs are not renamed, they are deleted and recreated — under `retain`
+
+`Database.spec.cluster` is **immutable**: the CRD carries `self == oldSelf` on it ("cluster
+reference is immutable after creation"). Renaming 14 CRs to `pg` in place made Flux's dry-run refuse
+the whole `infra-database-cluster` Kustomization and nothing else in it applied either (#519, caught
+only by the webhook). There is no field-manager or annotation route around a CEL rule.
+
+So the CRs move in three steps, and the **order is what makes it safe**:
+
+1. `databaseReclaimPolicy: retain` on every CR that is still on `pg-cluster` (done in git — the
+   default is `delete`). This is the load-bearing line: under `delete`, step 2 is `DROP DATABASE`
+   for thirteen apps at once, and step 3 then recreates each CR pointing at an **empty** database —
+   a silent, total loss that reads as success. Under `retain` the database outlives its CR. Verified
+   live on 2026-12-05 rather than read from a doc: a throwaway `Database` under `retain` was deleted
+   and `pg_database` still listed its database afterwards.
+2. `kubectl -n database delete database <name>` for each — by hand, because Flux cannot delete an
+   object its manifest still declares, and because the manifests are what step 3 changes.
+3. Point the 14 files at `pg` and reconcile: each CR is recreated **against the database the copy
+   already brought over** — the operator adopts an existing database of that name, it does not
+   create a fresh one. Verified live on 2026-12-05 the same way as `retain`: a database with a row
+   in it, its CR deleted under `retain`, the CR recreated → the row was still there. Confirm with a
+   **row count against the pre-cutover numbers**, not with the CR existing — `status.phase` is left
+   empty by this operator version and reads as "nothing happened" either way.
+
+If a step fails, nothing is lost at any point: before step 2 the CRs are simply still there; between
+2 and 3 the databases exist on both Clusters with no CR on either; after 3 the old Cluster's copies
+are untouched until step 5.
 
 Verify per new volume, as always: `volumeHandle` at `nova/home-ops/iscsi/snap30d/pvc-…`, and a
 `pool.snapshottask` on the appliance at `20 3` / 30 DAY — on **both** instances, since one

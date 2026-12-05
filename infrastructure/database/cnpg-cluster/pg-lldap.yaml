@@ -9,5 +9,5 @@ spec:
   name: "lldap"
   owner: "lldap"
   cluster:
-    name: pg
-  databaseReclaimPolicy: delete
+    name: pg-cluster
+  databaseReclaimPolicy: retain

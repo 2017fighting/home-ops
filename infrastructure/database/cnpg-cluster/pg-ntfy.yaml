@@ -16,5 +16,5 @@ spec:
   name: "ntfy"
   owner: "ntfy"
   cluster:
-    name: pg
-  databaseReclaimPolicy: delete
+    name: pg-cluster
+  databaseReclaimPolicy: retain

@@ -8,5 +8,5 @@ spec:
   name: "moviepilot"
   owner: "moviepilot"
   cluster:
-    name: pg
-  databaseReclaimPolicy: delete
+    name: pg-cluster
+  databaseReclaimPolicy: retain
