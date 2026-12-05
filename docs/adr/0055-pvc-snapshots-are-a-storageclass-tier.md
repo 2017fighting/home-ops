@@ -101,7 +101,10 @@ rather than by trusting the class it claims.
 - **`pg-cluster` and the three monitoring iSCSI volumes are out of scope**, deliberately. The former
   already has a recovery-point path with an ADR and an alert, and migrating it is a restore drill in
   disguise; the latter keep the `truenas-iscsi-retain` class until the reserved
-  `home-ops/iscsi/<tier>` path has a consumer. Both are tracked, not deferred indefinitely.
+  `home-ops/iscsi/<tier>` path has a consumer. Both are tracked, not deferred indefinitely — **and
+  [ADR-0057](./0057-iscsi-tiers-and-the-reaper-that-bounds-recovery-points.md) is that consumer**:
+  it takes the reserved path, re-tiers all five volumes, and corrects the premise this ADR and #488
+  shared about `retentionPolicy`.
 - **Retiring the legacy `nova/k8s` tree is now a single operation** once the last PVC has moved —
   but it will also destroy the four hand-taken `VolumeSnapshotContent` objects whose handles point
   into it, and those are already undeletable from the k8s side (ADR-0013 left them as evidence of

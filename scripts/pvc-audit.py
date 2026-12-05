@@ -30,7 +30,7 @@ repo writes down:
     2. ResourceSet rows         clusters/home/hardlink-substrate.yaml renders one per row
     3. HelmRelease values       apps/homarr/helmrelease.yaml: persistence.appdata.* — the
                                chart decides the name; nothing in the repo states it
-    4. operator/StatefulSet     database/pg-cluster-1 (CNPG spec.storage),
+    4. operator/StatefulSet     database/pg-1 (CNPG spec.storage),
                                database/valkey-data-…-0, monitoring/vmalertmanager-…-0
 
 So a name-matching audit would have to model three charts' and several operators' naming

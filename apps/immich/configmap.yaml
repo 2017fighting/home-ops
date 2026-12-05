@@ -2,7 +2,7 @@
 # yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/configmap-v1.json
 # Non-secret immich env. DB_PASSWORD comes from the reflector mirror of
 # immich-role-password (database ns source — spec 2026-08-29).
-# Endpoints point at the shared cnpg pg-cluster (pg-immich Database, already
+# Endpoints point at the shared cnpg `pg` (pg-immich Database, already
 # provisioned with vector+vchord+cube+earthdistance) + shared Valkey.
 apiVersion: v1
 kind: ConfigMap
@@ -10,7 +10,7 @@ metadata:
   name: immich-env
   namespace: immich
 data:
-  DB_HOSTNAME: pg-cluster-rw.database.svc
+  DB_HOSTNAME: pg-rw.database.svc
   DB_PORT: "5432"
   DB_DATABASE_NAME: immich
   DB_USERNAME: immich

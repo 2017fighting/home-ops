@@ -273,6 +273,53 @@ Either way, say it out loud before merging: what is being thrown away, and what 
 expected to rebuild. A tier change that silently lands as "the volume came back empty" is exactly
 the failure this document exists to prevent.
 
+### A Cluster's storage is a recreate too, and its copy is a physical one
+
+A CNPG `Cluster` cannot even take the walk above: one `spec.storage.storageClass` covers every
+instance, `spec.storage` changes are not reconciled onto existing claims, and the class only reaches
+a volume the driver created from nothing. So re-tiering PGDATA is: declare a second Cluster on the
+new class, copy the data into the volume the driver creates for it, cut the consumers over, then
+delete the old Cluster — all of it in `#488 PR3`, with the reasoning in ADR-0057.
+
+**The copy is `bootstrap.pg_basebackup`, not a restore, and that is not a preference.** Verified in
+`truenas-csi` v1.4.0: `createVolumeFromSource` returns one branch *before* the three create functions
+that call `createSnapshotTaskFromParameters`, so a volume restored from a `VolumeSnapshot` gets **no
+snapshot task and no error**; it builds the iSCSI extent with `defaultISCSIBlocksize` (512) instead
+of the class's `iscsi.blocksize` (4096); and the new zvol is a ZFS clone whose origin is the old
+dataset, which then cannot be destroyed until the clone goes. pg_basebackup into a driver-created
+volume has none of those, and it needs a credential the apps' roles do not have: a login with
+`REPLICATION` (`app` is `rolsuper=f, rolreplication=f`; `postgres` has no usable password because
+`enableSuperuserAccess` is off), which is why `pgbootstrap` exists and why the `Cluster` lists it in
+`managed.roles`.
+
+The cutover itself, in the order that keeps the data honest:
+
+```bash
+# 0. both Clusters are declared and the copy has converged (pg is Healthy, same row counts)
+# 1. quiesce every writer: stop the app Deployments (and grafana), nothing writes to pg-cluster
+# 2. re-run step 0's verification — the numbers must be equal with no writer running
+# 3. flip the 14 DSNs to pg-rw.database.svc.cluster.local, reconcile, start the writers
+# 4. delete Cluster/pg-cluster and its ScheduledBackup — the Backups and VolumeSnapshots survive
+#    (snapshotOwnerReference: backup), which is what the 30-day window spends
+```
+
+Verify per new volume, as always: `volumeHandle` at `nova/home-ops/iscsi/snap30d/pvc-…`, and a
+`pool.snapshottask` on the appliance at `20 3` / 30 DAY — on **both** instances, since one
+`storageClass` covers the pair.
+
+### The 30-day window, and how it closes
+
+The old Cluster's datasets are its last copy of PGDATA and they outlive its CR by a month. Closing
+the window is a deliberate sequence, not a cleanup — the `Backup`/`VolumeSnapshot` objects are
+`k8s-state` assets that name ZFS snapshots inside those datasets, so destroying the datasets first
+leaves k8s pointing at handles that will never resolve:
+
+1. delete the old Cluster's `Backup` objects (their `VolumeSnapshot`s go with them), or the reaper's
+   allowlist will keep listing recovery points that no longer exist;
+2. destroy the datasets (task → dataset, per "Deleting" below; expect one `422 dataset is busy` and
+   retry after a few minutes, as the note above the iSCSI section explains);
+3. delete the `Released` PVs, and the `truenas-iscsi-retain` class once no PV names it.
+
 ## Restore from a scheduled snapshot
 
 These are ZFS snapshots, so k8s cannot see them. Recovery adopts one into a
@@ -431,10 +478,9 @@ visible from the node — `kubectl debug` cannot reach it (kube-system enforces 
   the only detector is the "Verify" section run by hand.
 - **A tier change is a migration**, not an edit: the `snapshot.*` keys reach no volume that already
   exists.
-- **`pg-cluster` is still not on this path**, deliberately and with a next step: its class change is
-  a cluster recreate, not a claim recreate — the new Cluster is bootstrapped into a volume the
-  driver creates empty (a restored one gets no task at all) and the old datasets live out a 30-day
-  rollback window (#488, ADR-0057). The three monitoring claims moved on 2026-12-05 by being
+- **`pg` (né `pg-cluster`) is on this path only as a recreate**, covered above: the class change is
+  a Cluster bootstrap, not a claim migration, and its old datasets live out a 30-day rollback window
+  with ADR-0057 as the decision record. The three monitoring claims moved on 2026-12-05 by being
   recreated empty — see "A claim the chart names itself" above.
 - **`database/valkey-data` is the last claim on `truenas-nfs-retain`.** It is a StatefulSet
   `volumeClaimTemplate`, so the class lives in a chart value and the claim's name is the pod's —

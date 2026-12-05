@@ -189,9 +189,41 @@ class DbSetsModelTest(unittest.TestCase):
             msgs,
         )
 
+    # -- NON_APP_ROLES: a managed role that owns no database (ADR-0057) ----------
+
+    def test_a_non_app_role_is_expected_in_the_cluster_and_absent_from_pg(self):
+        """pgbootstrap is the pg_basebackup login: declared on the Cluster, no pg-<x>.yaml."""
+        roles = {**GREEN_ROLES, "pgbootstrap": "pgbootstrap-role-password"}
+        msgs = diagnose(
+            cluster_doc=cluster(roles),
+            role_files=[role_file("alpha"), role_file("grafana"), role_file("pgbootstrap")],
+        )
+        self.assertEqual(msgs, (), "a declared non-app role with its Secret file is fully green")
+
+    def test_a_non_app_role_without_its_secret_file_is_named_once(self):
+        """Same sentence as any other role, and exactly once — not a second, dedicated finding."""
+        roles = {**GREEN_ROLES, "pgbootstrap": "pgbootstrap-role-password"}
+        msgs = diagnose(cluster_doc=cluster(roles))
+        hits = [m for m in msgs if "Cluster role 'pgbootstrap' declares Secret" in m and "exists to create it" in m]
+        self.assertEqual(len(hits), 1, msgs)
+        # and it is NOT additionally reported as "an app missing its pg file":
+        self.assertFalse(any("only-pg=['pgbootstrap']" in m for m in msgs), msgs)
+
+    def test_the_non_app_exception_is_permissive_not_required(self):
+        """A Cluster that has never heard of pgbootstrap stays green (fixtures, other trees)."""
+        self.assertEqual(diagnose(), ())
+
+    def test_an_unknown_extra_role_is_still_a_violation(self):
+        """The exception is a named list, not a wildcard: an undeclared role still fails."""
+        msgs = diagnose(
+            cluster_doc=cluster({**GREEN_ROLES, "mystery": "mystery-role-password"}),
+            role_files=[role_file("alpha"), role_file("grafana"), role_file("mystery")],
+        )
+        self.assertIn("only-role=['mystery']", " ".join(msgs))
+
     # -- the anti-vacuous control: the REAL files ------------------------------
 
-    def test_the_real_cluster_agrees_with_the_real_pg_files(self):
+    def test_every_real_cluster_agrees_with_the_real_pg_files(self):
         """Read the checkout, not a fixture: the model's one job on this tree.
 
         The deps are stated (every app row declares both) rather than read through a
@@ -201,20 +233,29 @@ class DbSetsModelTest(unittest.TestCase):
         """
         pg_files = sorted(p.name for p in CNPG_DIR.glob("pg-*.yaml"))
         role_files = sorted(p.name for p in CNPG_DIR.glob("role-*.sops.yaml"))
-        cluster_doc = yaml.safe_load((CNPG_DIR / "cluster.yaml").read_text(encoding="utf-8"))
         stems = dbsetsmodel.pg_apps(pg_files) - dbsetsmodel.INFRA_DB_APPS
         deps = {stem: {"infra-database-cluster", "reflector"} for stem in stems}
         deps.update({stem: {"infra-database-cluster", "reflector"} for stem in dbsetsmodel.INFRA_DB_APPS})
-        self.assertEqual(
-            dbsetsmodel.diagnose(
-                pg_files=pg_files,
-                role_files=role_files,
-                deps=deps,
-                cluster_doc=cluster_doc,
-                cluster_path="infrastructure/database/cnpg-cluster/cluster.yaml",
-            ),
-            (),
+        # Every Cluster file, by kind: during ADR-0057's cutover merge two are declared and
+        # BOTH must satisfy the model. A fixed filename would judge only the one being retired.
+        cluster_paths = sorted(
+            path
+            for path in CNPG_DIR.glob("cluster*.yaml")
+            if yaml.safe_load(path.read_text(encoding="utf-8")).get("kind") == "Cluster"
         )
+        self.assertGreaterEqual(len(cluster_paths), 1, "no Cluster declared under cnpg-cluster/")
+        for path in cluster_paths:
+            with self.subTest(cluster=path.name):
+                self.assertEqual(
+                    dbsetsmodel.diagnose(
+                        pg_files=pg_files,
+                        role_files=role_files,
+                        deps=deps,
+                        cluster_doc=yaml.safe_load(path.read_text(encoding="utf-8")),
+                        cluster_path=f"infrastructure/database/cnpg-cluster/{path.name}",
+                    ),
+                    (),
+                )
 
 
 if __name__ == "__main__":

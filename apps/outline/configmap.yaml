@@ -3,7 +3,7 @@
 # Non-secret outline env. Secrets (SECRET_KEY, UTILS_SECRET, DATABASE_URL,
 # REDIS_URL, OIDC_CLIENT_SECRET) live in outline-secret.sops.yaml.
 # Migrated from homelab-ops/apps/outline; DB re-pointed from pg-cluster-rw.kube-
-# system.svc (old k3s) to pg-cluster-rw.database.svc (new Talos); redis from
+# system.svc (old k3s) to pg-rw.database.svc (new Talos); redis from
 # redis.kube-system.svc to redis.database.svc (db index 2 unchanged). OIDC
 # endpoints confirmed against authelia v4.39's discovery doc (/api/oidc/*).
 # Auth is app-native OIDC (client_id `outline`, registered in

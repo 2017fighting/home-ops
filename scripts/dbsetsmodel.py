@@ -28,6 +28,12 @@ NAMING EXCEPTIONS, stated here because the invariants must not assume role == na
   * `DB_STEM_OVERRIDES` — a role name that differs from its namespace (`hapi-hub` holds
     `hapi`). Compared on the DB side (role name ↔ pg-<stem>.yaml) rather than against app
     namespaces, so the rule does not assume they match.
+  * `NON_APP_ROLES` — a Cluster `managed.roles` entry that owns NO database and has no pg-<x>.yaml,
+    because its job is not an app's. ADR-0057: `pgbootstrap` is the REPLICATION login that one
+    Cluster's `pg_basebackup` connects as; it must be in `managed.roles` (so the copied catalog keeps
+    it and the password stays rotated) and it must NOT be in the pg-* set (nothing to own). The
+    rule for these is the mirror of the others: role-password-<x>.sops.yaml must exist, and the
+    Secret it names is `<x>-role-password` like every other — only the pg-<x>.yaml half is absent.
 """
 
 from __future__ import annotations
@@ -42,6 +48,9 @@ import yamlshape
 SYSTEM_DB_STEMS = {"ops"}
 INFRA_DB_APPS = {"grafana"}
 DB_STEM_OVERRIDES: dict[str, str] = {"hapi-hub": "hapi"}
+# Cluster roles that own no database (ADR-0057: the pg_basebackup source login). They are
+# held to the role-Secret half of the model and exempt from the pg-<x>.yaml half.
+NON_APP_ROLES = {"pgbootstrap"}
 
 DB_CLUSTER_DEP = "infra-database-cluster"
 REFLECTOR_DEP = "reflector"
@@ -66,13 +75,18 @@ def pg_apps(file_names: Sequence[str]) -> set[str]:
 
 
 def role_secret_apps(file_names: Sequence[str]) -> set[str]:
-    """The apps named by the CNPG directory's role-Secret files."""
+    """The apps named by the CNPG directory's role-Secret files.
+
+    A NON_APP_ROLES Secret is deliberately NOT in this set: it names a Cluster role that owns no
+    database, so counting it here would make it look like an app missing its pg-<x>.yaml. Whether
+    that file exists is asserted separately, from the model, in `diagnose`.
+    """
     return {
         m.group(1)
         for name in file_names
         for m in [ROLE_FILE_RE.match(name)]
         if m
-    }
+    } - NON_APP_ROLES
 
 
 def diagnose(
@@ -153,13 +167,25 @@ def diagnose(
         out.append(f"Cluster spec.managed.roles has duplicate role name(s): {dupes}")
     role_specs = {r["name"]: r["passwordSecret"]["name"] for r in role_list}
     managed_roles = set(role_specs)
-    if managed_roles != pg:
+    # NON_APP_ROLES are PERMITTED in managed.roles without a pg-<x>.yaml — permitted, not
+    # required: the model is global, and a Cluster (or a test fixture) that has never heard of
+    # one must stay green. So the comparison is "every app role present, and nothing else":
+    #   - a pg-* app missing from managed.roles          -> only-pg
+    #   - a role that is neither an app nor an exception  -> only-role
+    # and an exception present on the Cluster with no Secret file is caught by the loop below.
+    extra = managed_roles - pg
+    if (pg - managed_roles) or (extra - NON_APP_ROLES):
         out.append(
-            f"Cluster spec.managed.roles != pg-* set: "
-            f"only-role={sorted(managed_roles - pg)} only-pg={sorted(pg - managed_roles)}"
+            f"Cluster spec.managed.roles != pg-* set (+ optional {sorted(NON_APP_ROLES)}): "
+            f"only-role={sorted(extra - NON_APP_ROLES)} "
+            f"only-pg={sorted(pg - managed_roles)}"
         )
     # Each role must point at its OWN role Secret, and that Secret must be one the cluster
     # actually ships. A typo here is invisible at render time and surfaces as a failed sync.
+    # `role_secret_apps` leaves NON_APP_ROLES out of `rp` on purpose (they are not apps), so the
+    # Secret-file existence of a declared non-app role is asked of the raw file list here — the
+    # same sentence, once, for every managed role.
+    secret_files = set(role_files)
     for role in sorted(managed_roles):
         declared = role_specs[role]
         if declared != f"{role}-role-password":
@@ -167,7 +193,7 @@ def diagnose(
                 f"Cluster role {role!r} declares passwordSecret {declared!r}, "
                 f"expected {role + '-role-password'!r}"
             )
-        elif role not in rp:
+        elif f"role-password-{role}.sops.yaml" not in secret_files:
             out.append(
                 f"Cluster role {role!r} declares Secret {declared!r} but no "
                 f"role-password-{role}.sops.yaml exists to create it"

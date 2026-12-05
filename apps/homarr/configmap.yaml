@@ -15,7 +15,7 @@ data:
   # cnpg postgres (Role-Password Mirror: DB_PASSWORD via secretKeyRef)
   DB_DIALECT: postgresql
   DB_DRIVER: node-postgres
-  DB_HOST: pg-cluster-rw.database.svc
+  DB_HOST: pg-rw.database.svc
   DB_PORT: "5432"
   DB_USER: homarr
   DB_NAME: homarr

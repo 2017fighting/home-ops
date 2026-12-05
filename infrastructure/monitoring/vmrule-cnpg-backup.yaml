@@ -6,11 +6,11 @@
 # does not age — "no backup has run" and "backups are healthy" looked identical.
 #
 # Two series families are used, and the split matters:
-#  1. Instance metrics from the CNPG instance manager (VMPodScrape/cnpg-pg-cluster)
+#  1. Instance metrics from the CNPG instance manager (VMPodScrape/cnpg-pg)
 #     — these carry the OUTCOME (when did a backup last succeed/fail).
 #       cnpg_collector_last_available_backup_timestamp → 2026-07-18T15:03:31Z
 #       cnpg_collector_last_failed_backup_timestamp    → 2026-07-18T16:04:37Z
-#       (values read live from pg-cluster-1:9187 during the #44 investigation)
+#       (values read live from pg-1:9187 during the #44 investigation)
 #  2. kube_customresource_* series from kube-state-metrics custom-resource-state
 #     (config in helmrelease.yaml) — these carry the POLICY (suspend/target/online),
 #     which the instance metrics cannot see, because a suspended ScheduledBackup
@@ -50,12 +50,12 @@ spec:
         # the PRIMARY: a replica emits a hard 0, and `time() - 0` is ~1.8e9, i.e.
         # an instant, permanent false positive on every instance that is not the
         # primary. Observed 2026-11-18: the 03:15Z failover promoted
-        # pg-cluster-2 and demoted pg-cluster-1, whose instance manager then
+        # pg-2 and demoted pg-1, whose instance manager then
         # reported 0 and never recovered the value — the alert fired from 04:00Z
         # and stayed up ~22h (it only blinked out when the 1.30.2 rollout
         # recreated the pod on 2026-11-19 09:22 +08, and re-fired 30m later),
         # while every scheduled backup completed on time. Today's rollout was NOT
-        # the cause: CNPG restarted the primary pg-cluster-2 in place ("without a
+        # the cause: CNPG restarted the primary pg-2 in place ("without a
         # switchover first", old bootstrap image 1.30.1 → 1.30.2) and left it
         # primary. upstream: cloudnative-pg#7877 (replicas report 0).
         #
@@ -73,9 +73,9 @@ spec:
           labels:
             severity: warning
           annotations:
-            summary: "No new CNPG recovery point for pg-cluster in over 20h"
+            summary: "No new CNPG recovery point for pg in over 20h"
             description: >-
-              The newest volumeSnapshot recovery point for pg-cluster (no instance reports one — a replica's 0 means "not the primary", which is why the expression aggregates) is more than 20h old, and the ScheduledBackup runs twice daily (03:17 / 15:17), so a full slot was missed. Check `kubectl -n database get scheduledbackup` for an unexpected `suspend: true` — the 2026-07-18 → 2026-09-24 suspension is the incident this alert exists to catch — then `kubectl -n database get backup --sort-by=.metadata.creationTimestamp | tail -3`.
+              The newest volumeSnapshot recovery point for pg (no instance reports one — a replica's 0 means "not the primary", which is why the expression aggregates) is more than 20h old, and the ScheduledBackup runs twice daily (03:17 / 15:17), so a full slot was missed. Check `kubectl -n database get scheduledbackup` for an unexpected `suspend: true` — the 2026-07-18 → 2026-09-24 suspension is the incident this alert exists to catch — then `kubectl -n database get backup --sort-by=.metadata.creationTimestamp | tail -3`.
 
         # A failure is NOT the same as a stale recovery point: CNPG retries within
         # the volumeSnapshotDeadline window, so one failed attempt can still end in
@@ -98,9 +98,9 @@ spec:
           labels:
             severity: warning
           annotations:
-            summary: "CNPG backup failed on pg-cluster with no newer success"
+            summary: "CNPG backup failed on pg with no newer success"
             description: >-
-              The most recent backup attempt on pg-cluster failed with no successful backup landing since, OR no Backup for pg-cluster has reached phase=completed while the schedule is running and the newest recovery point is already over 11h old (the second clause covers a backup that disappears or never starts, which leaves both timestamps untouched and would otherwise be invisible). See `kubectl -n database get backup --sort-by=.metadata.creationTimestamp | tail -3`. Historically two modes dominate: the instance manager being unreachable ("while getting pod: could not get instance status") and the CSI snapshot RPC deadline (a slow TrueNAS snapshot against the sidecar's 60s --timeout). The first is not fixed by any timeout change.
+              The most recent backup attempt on pg failed with no successful backup landing since, OR no Backup for pg has reached phase=completed while the schedule is running and the newest recovery point is already over 11h old (the second clause covers a backup that disappears or never starts, which leaves both timestamps untouched and would otherwise be invisible). See `kubectl -n database get backup --sort-by=.metadata.creationTimestamp | tail -3`. Historically two modes dominate: the instance manager being unreachable ("while getting pod: could not get instance status") and the CSI snapshot RPC deadline (a slow TrueNAS snapshot against the sidecar's 60s --timeout). The first is not fixed by any timeout change.
 
         # ── Policy: is the mechanism itself still armed? ────────────────────
         # The suspend state, exactly, from KSM. This fires within 15m — long
@@ -155,7 +155,7 @@ spec:
         # both, so $labels would render empty for half the occurrences.
         - alert: CNPGOverrideMutation
           expr: >-
-            kube_customresource_scheduledbackup_spec_suspend > 0 or absent(kube_customresource_scheduledbackup_spec_target{name="pg-cluster-daily",target="primary"}) or absent(kube_customresource_cluster_spec_online{name="pg-cluster"}) or kube_customresource_cluster_spec_online{name="pg-cluster"} < 1 or absent(kube_customresource_cluster_spec_snapshot_owner{name="pg-cluster",owner="backup"}) or kube_customresource_cluster_spec_snapshot_owner{name="pg-cluster",owner="cluster"} > 0
+            kube_customresource_scheduledbackup_spec_suspend > 0 or absent(kube_customresource_scheduledbackup_spec_target{name="pg-daily",target="primary"}) or absent(kube_customresource_cluster_spec_online{name="pg"}) or kube_customresource_cluster_spec_online{name="pg"} < 1 or absent(kube_customresource_cluster_spec_snapshot_owner{name="pg",owner="backup"}) or kube_customresource_cluster_spec_snapshot_owner{name="pg",owner="cluster"} > 0
 
           for: 1h
           labels:
@@ -163,4 +163,4 @@ spec:
           annotations:
             summary: "CNPG backup policy drifted from git"
             description: >-
-              The effective backup policy for pg-cluster no longer matches what infrastructure/database/cnpg-cluster/ declares (ScheduledBackup target=primary with suspend unset; Cluster online=true, snapshotOwnerReference=backup). Either an object is gone, or it was changed in-cluster. Every recovery point taken under drifted settings is one nobody agreed to — in particular, snapshotOwnerReference back to `cluster` re-couples every future recovery point to the Cluster's existence, which is what destroyed 22 of them in July 2026. Compare `kubectl -n database get scheduledbackup pg-cluster-daily -o yaml` and `kubectl -n database get cluster pg-cluster -o yaml` against docs/adr/0013.
+              The effective backup policy for pg no longer matches what infrastructure/database/cnpg/ declares (ScheduledBackup target=primary with suspend unset; Cluster online=true, snapshotOwnerReference=backup). Either an object is gone, or it was changed in-cluster. Every recovery point taken under drifted settings is one nobody agreed to — in particular, snapshotOwnerReference back to `cluster` re-couples every future recovery point to the Cluster's existence, which is what destroyed 22 of them in July 2026. Compare `kubectl -n database get scheduledbackup pg-daily -o yaml` and `kubectl -n database get cluster pg -o yaml` against docs/adr/0013.

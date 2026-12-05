@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import pathlib
 from lintrepo import Finding
 from lintrepo import Snapshot
 
@@ -22,10 +23,15 @@ from ._common import (
 # ------------------------------------------------------------- 3. DB sets
 # The DB Sets Model is `scripts/dbsetsmodel.py` (#476): the pg-* set, the role-Secret set,
 # the registered rows' deps and the Cluster's managed roles are compared there, with the
-# naming exceptions (the ops database, infra db consumers, CONTEXT.md's role-stem
-# overrides) stated beside the invariants they qualify. This check hands it the four
+# naming exceptions (the ops database, infra db consumers, CONTEXT.md's role-stem overrides, and
+# the non-app roles) stated beside the invariants they qualify. This check hands it the four
 # declarations and files every sentence under `[db]`.
-DB_CLUSTER = f"{CNPG_DIR}/cluster.yaml"
+#
+# EVERY Cluster document under the cnpg directory is judged, not a fixed filename. For one
+# merge (ADR-0057's pg_cluster → pg copy) two Clusters are declared and both must satisfy the
+# model on their own — a hardcoded `cluster.yaml` would have judged the old Cluster and said
+# nothing about the one that replaces it. Which files hold a Cluster is read from the index.
+DB_CLUSTER_PREFIX = "cluster"
 
 
 def pg_apps(snap: Snapshot) -> set[str]:
@@ -33,15 +39,39 @@ def pg_apps(snap: Snapshot) -> set[str]:
     return dbsetsmodel.pg_apps([p.name for p in snap.files_under(CNPG_DIR, ".yaml")])
 
 
+def cluster_files(snap: Snapshot) -> list[pathlib.Path]:
+    """Every file under the cnpg directory whose first document is a `Cluster`.
+
+    `cluster*.yaml`, judged by kind rather than trusted by name: a file that matches the
+    prefix but holds something else is skipped, and the index-not-having-one case is the
+    reader's finding, never a silent pass here.
+    """
+    found = []
+    for path in snap.files_under(CNPG_DIR, ".yaml"):
+        if not path.name.startswith(DB_CLUSTER_PREFIX):
+            continue
+        doc = snap.first_doc(path)
+        if doc.get("kind") == "Cluster":
+            found.append(path)
+    return found
+
+
 def db_sets(snap: Snapshot) -> list[Finding]:
-    """Check 3: adapt Snapshot to `dbsetsmodel.diagnose`."""
-    messages = dbsetsmodel.diagnose(
-        pg_files=[p.name for p in snap.files_under(CNPG_DIR, ".yaml")],
-        role_files=[p.name for p in snap.files_under(CNPG_DIR, ".sops.yaml")],
-        deps={name: dep_names(row) for name, row in all_rows(snap).items()},
-        cluster_doc=snap.first_doc(snap.abs(DB_CLUSTER)),
-        cluster_path=DB_CLUSTER,
-    )
+    """Check 3: adapt Snapshot to `dbsetsmodel.diagnose`, once per declared Cluster."""
+    pg_files = [p.name for p in snap.files_under(CNPG_DIR, ".yaml")]
+    role_files = [p.name for p in snap.files_under(CNPG_DIR, ".sops.yaml")]
+    deps = {name: dep_names(row) for name, row in all_rows(snap).items()}
+    messages: list[str] = []
+    for path in cluster_files(snap):
+        messages.extend(
+            dbsetsmodel.diagnose(
+                pg_files=pg_files,
+                role_files=role_files,
+                deps=deps,
+                cluster_doc=snap.first_doc(path),
+                cluster_path=snap.rel(path),
+            )
+        )
     return [_find("db", msg) for msg in messages]
 
 

@@ -48,7 +48,7 @@ spec:
   name: "ops"
   owner: "postgres"
   cluster:
-    name: pg-cluster
+    name: pg
   databaseReclaimPolicy: retain
   extensions:
     - name: pg_stat_statements

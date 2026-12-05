@@ -1,0 +1,38 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/postgresql.cnpg.io/scheduledbackup_v1.json
+# The `pg` Cluster's recovery points — same schedule, same target, same deadline as the
+# one it replaces (`scheduled-backup.yaml`), because nothing about WHICH slots are taken
+# was being changed by #488. What changes is the class the snapshots land under
+# (Cluster.spec.backup.volumeSnapshot.className) and the fact that something now bounds
+# them (CronJob/cnpg-reaper, enrolled by the Cluster's `home-ops/reaper` annotation).
+apiVersion: postgresql.cnpg.io/v1
+kind: ScheduledBackup
+metadata:
+  name: pg-daily
+  namespace: database
+  annotations:
+    # The snapshot deadline is the ONLY retry budget a volumeSnapshot backup has: CNPG
+    # treats a CSI deadline as retryable and re-drives every 10s until this window
+    # elapses (default 10m). 20m is wider than the worst observed success (1024s), and
+    # the backstop is that a failed attempt keeps its operator-created VolumeSnapshot,
+    # which keeps completing on the appliance. docs/adr/0013.
+    cnpg.io/volumeSnapshotDeadline: "20"
+spec:
+  # Six-field cron (sec min hour dom mon dow): twice daily, 03:17 and 15:17.
+  schedule: "0 17 3,15 * * *"
+  # The Backup owns its own lifecycle, so nothing garbage-collects a recovery point when
+  # the ScheduledBackup or the Cluster is replaced — the July 2026 incident in one line.
+  backupOwnerReference: self
+  # Stated rather than inherited: `prefer-standby` is the CRD default and would decide
+  # which timeline every recovery point is taken on without anyone having said so.
+  target: primary
+  method: volumeSnapshot
+  online: true
+  onlineConfiguration:
+    immediateCheckpoint: false # measure first; tighten only if the cap bites
+    waitForArchive: true
+  # suspend deliberately ABSENT — a suspended ScheduledBackup does not fail, does not
+  # alert and does not age, which is how issue #44 went unnoticed for 68 days. If the
+  # path ever has to be stopped, that is a ticket, not a one-line edit.
+  cluster:
+    name: pg

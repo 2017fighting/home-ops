@@ -52,7 +52,7 @@ spec:
                     name: lldap-role-password # reflector mirror of the database-ns source
                     key: password
               - name: LLDAP_DATABASE_URL # kubelet expands $(LLDAP_DB_PASSWORD) from the earlier env entry
-                value: "postgresql://lldap:$(LLDAP_DB_PASSWORD)@pg-cluster-rw.database.svc:5432/lldap"
+                value: "postgresql://lldap:$(LLDAP_DB_PASSWORD)@pg-rw.database.svc:5432/lldap"
             envFrom:
               - configMapRef:
                   name: lldap-env

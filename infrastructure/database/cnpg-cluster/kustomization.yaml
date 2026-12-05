@@ -9,12 +9,21 @@ apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
   - storageclass-iscsi.yaml
+  # Both Clusters are declared for one merge on purpose (#488, ADR-0057): `pg` is
+  # bootstrapped from `pg-cluster` with pg_basebackup, so both must exist for the copy.
+  # `cluster.yaml` + `scheduled-backup.yaml` are deleted at the cutover; its datasets
+  # outlive it by the 30-day rollback window.
   - cluster.yaml
+  - cluster-pg.yaml
+  # The one-time copy's REPLICATION role. It must be applied BEFORE `pg` first starts,
+  # or the bootstrap has no credential to connect with.
+  - role-password-pgbootstrap.sops.yaml
   - scheduled-backup.yaml
+  - scheduled-backup-pg.yaml
   # Per-app cnpg Databases + their SOPS-encrypted role passwords. Each
   # <app>-role-password Secret is type: kubernetes.io/basic-auth (keys
   # username/password) with cnpg.io/reload=true so cnpg reloads it on change.
-  # The Database CR creates the DB + owner role on pg-cluster; apps consume the
+  # The Database CR creates the DB + owner role on `pg`; apps consume the
   # password from the matching Secret at runtime.
   - role-password-authelia.sops.yaml
   - pg-authelia.yaml

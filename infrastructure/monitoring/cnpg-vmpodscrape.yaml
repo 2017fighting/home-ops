@@ -8,7 +8,7 @@
 #   cnpg_collector_last_available_backup_timestamp
 #   cnpg_collector_last_failed_backup_timestamp
 #   cnpg_collector_first_recoverability_point
-# (Verified live against pg-cluster-1:9187 — the CNPG docs carry a warning that
+# (Verified live against pg-1:9187 — the CNPG docs carry a warning that
 # these are deprecated for plugin-based backups, but they are populated normally
 # for volumeSnapshot, which is what this cluster uses.)
 #
@@ -26,15 +26,15 @@
 apiVersion: operator.victoriametrics.com/v1beta1
 kind: VMPodScrape
 metadata:
-  name: cnpg-pg-cluster
+  name: cnpg-pg
   namespace: database
 spec:
   selector:
     matchLabels:
-      # Set by CNPG on every instance pod (verified live on pg-cluster-1).
-      # The pair matches only pg-cluster's instances, not arbitrary postgres pods.
+      # Set by CNPG on every instance pod (verified live on pg-1).
+      # The pair matches only pg's instances, not arbitrary postgres pods.
       app.kubernetes.io/name: postgresql
-      app.kubernetes.io/instance: pg-cluster
+      app.kubernetes.io/instance: pg
   podMetricsEndpoints:
     # Port name, not number: the instance container names 9187 `metrics`, so this
     # survives a port renumber in a future CNPG release.

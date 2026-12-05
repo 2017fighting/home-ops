@@ -427,7 +427,7 @@ spec:
           auto_login: false
       env:
         GF_DATABASE_TYPE: postgres
-        GF_DATABASE_HOST: pg-cluster-rw.database.svc:5432
+        GF_DATABASE_HOST: pg-rw.database.svc:5432
         GF_DATABASE_NAME: grafana
         GF_DATABASE_USER: grafana
         GF_DATABASE_SSL_MODE: disable

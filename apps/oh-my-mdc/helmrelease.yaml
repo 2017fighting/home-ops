@@ -49,7 +49,7 @@
 # ClusterIP name above — anything with a hostname (mdc.example.com included) would
 # meet the ext-auth and 302 the webhook.
 #
-# DATABASE — shared pg-cluster via the Role-Password Mirror (CONTEXT.md). The DSN
+# DATABASE — shared `pg` via the Role-Password Mirror (CONTEXT.md). The DSN
 # is composed IN PROCESS: config.Load() splices MDC_DB_PASSWORD into
 # MDC_DATABASE_URL, so the password arrives as an env var from the
 # reflector-mirrored Secret and no URL literal ever carries it (spec §4.3 — env
@@ -134,7 +134,7 @@ spec:
                     name: oh-my-mdc-role-password # reflector mirror of the database-ns source
                     key: password
               - name: MDC_DATABASE_URL
-                value: "postgres://oh-my-mdc@pg-cluster-rw.database.svc:5432/oh-my-mdc"
+                value: "postgres://oh-my-mdc@pg-rw.database.svc:5432/oh-my-mdc"
               - name: MDC_LISTEN
                 value: ":8080"
             ports:

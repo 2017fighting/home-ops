@@ -1,4 +1,10 @@
 # yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/postgresql.cnpg.io/cluster_v1.json
+# BEING REPLACED (#488, ADR-0057). This Cluster is the migration's SOURCE: cluster-pg.yaml
+# declares `pg`, bootstrapped from this one with pg_basebackup, and the 14 DSNs move to it.
+# Both files coexist for one merge because both Clusters must be alive for the copy; this
+# one is deleted at the cutover, and its two datasets are destroyed after the 30-day
+# rollback window (docs/storage-snapshots.md). Nothing in here should be edited again
+# except the `pgbootstrap` role below, which the copy connects as.
 apiVersion: postgresql.cnpg.io/v1
 kind: Cluster
 metadata:
@@ -319,3 +325,14 @@ spec:
         login: true
         passwordSecret:
           name: ntfy-role-password
+      # The one-time copy's role (#488). It exists on THIS Cluster only so that
+      # `pg`'s pg_basebackup has someone with REPLICATION to connect as — `app` is an
+      # ordinary login (verified live: rolsuper=f, rolreplication=f) and `postgres` has
+      # no usable password because enableSuperuserAccess is deliberately off. It is
+      # declared on both Clusters so the copy's role survives in the copied catalog and
+      # stays managed; `pg`'s copy of this list carries the reasoning.
+      - name: pgbootstrap
+        login: true
+        replication: true
+        passwordSecret:
+          name: pgbootstrap-role-password

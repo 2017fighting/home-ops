@@ -2,7 +2,7 @@
 # yaml-language-server: $schema=https://raw.githubusercontent.com/bjw-s-labs/helm-charts/main/charts/other/app-template/schemas/helmrelease-helm-v2.schema.json
 # Jellyfin rebuilt on the Pgsql fork (ghcr.io/jpvenson/jellyfin.pgsql:10.11.11-1,
 # built FROM the OFFICIAL jellyfin/jellyfin — not linuxserver). The Pgsql plugin
-# moves jellyfin's data layer off SQLite into CNPG pg-cluster (Database CR
+# moves jellyfin's data layer off SQLite into CNPG `pg` (Database CR
 # pg-jellyfin; connection via POSTGRES_* env, password from the reflector
 # mirror of jellyfin-role-password). The
 # official image has NO PUID/PGID init, so the pod runs 1000:1500 via

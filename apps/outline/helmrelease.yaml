@@ -49,7 +49,7 @@ spec:
                     name: outline-role-password # reflector mirror of the database-ns source
                     key: password
               - name: DATABASE_URL # kubelet expands $(OUTLINE_DB_PASSWORD) from the earlier env entry
-                value: "postgres://outline:$(OUTLINE_DB_PASSWORD)@pg-cluster-rw.database.svc:5432/outline"
+                value: "postgres://outline:$(OUTLINE_DB_PASSWORD)@pg-rw.database.svc:5432/outline"
             envFrom:
               - configMapRef:
                   name: outline-env

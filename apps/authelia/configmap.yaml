@@ -220,7 +220,7 @@ data:
     storage:
       # encryption_key supplied via AUTHELIA_STORAGE_ENCRYPTION_KEY
       postgres:
-        address: 'tcp://pg-cluster-rw.database.svc:5432'
+        address: 'tcp://pg-rw.database.svc:5432'
         database: 'authelia'
         username: 'authelia'
         timeout: '5 seconds'

@@ -46,7 +46,7 @@ spec:
                     name: vaultwarden-role-password # reflector mirror of the database-ns source
                     key: password
               - name: DATABASE_URL # kubelet expands $(VW_DB_PASSWORD) from the earlier env entry
-                value: "postgresql://vaultwarden:$(VW_DB_PASSWORD)@pg-cluster-rw.database.svc:5432/vaultwarden"
+                value: "postgresql://vaultwarden:$(VW_DB_PASSWORD)@pg-rw.database.svc:5432/vaultwarden"
             envFrom:
               - configMapRef:
                   name: vaultwarden-env

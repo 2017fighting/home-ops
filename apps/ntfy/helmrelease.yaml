@@ -96,7 +96,7 @@ spec:
                     name: ntfy-role-password # reflector mirror of the database-ns source
                     key: password
               - name: NTFY_DATABASE_URL # kubelet expands $(NTFY_DB_PASSWORD) from the earlier env entry
-                value: "postgres://ntfy:$(NTFY_DB_PASSWORD)@pg-cluster-rw.database.svc:5432/ntfy"
+                value: "postgres://ntfy:$(NTFY_DB_PASSWORD)@pg-rw.database.svc:5432/ntfy"
             envFrom:
               - configMapRef:
                   name: ntfy-env

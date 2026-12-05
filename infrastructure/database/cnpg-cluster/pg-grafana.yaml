@@ -8,5 +8,5 @@ spec:
   name: "grafana"
   owner: "grafana"
   cluster:
-    name: pg-cluster
+    name: pg
   databaseReclaimPolicy: delete

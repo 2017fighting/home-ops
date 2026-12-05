@@ -6,7 +6,7 @@
 # securityContext in the HelmRelease to preserve the cross-app hardlink
 # substrate with qbt/moviepilot/mdcng/iyuu). The Pgsql plugin's entrypoint reads
 # these POSTGRES_* vars to build the EF connection string it writes into
-# /config/config/database.xml; the database itself lives in CNPG pg-cluster
+# /config/config/database.xml; the database itself lives in CNPG `pg`
 # (Database CR pg-jellyfin). POSTGRES_PASSWORD comes from the reflector
 # mirror of jellyfin-role-password. GPU (NVENC) is injected by gpu-operator
 # CDI on the nvidia.com/gpu limit — same as emby/immich, no NVIDIA_* env needed.
@@ -18,7 +18,7 @@ metadata:
 data:
   TZ: Asia/Shanghai
   JELLYFIN_CACHE_DIR: /cache
-  POSTGRES_HOST: pg-cluster-rw.database.svc
+  POSTGRES_HOST: pg-rw.database.svc
   POSTGRES_PORT: "5432"
   POSTGRES_DB: jellyfin
   POSTGRES_USER: jellyfin

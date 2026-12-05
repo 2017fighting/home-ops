@@ -60,7 +60,7 @@ spec:
                     name: qui-role-password # reflector mirror of the database-ns source
                     key: password
               - name: QUI__DATABASE_DSN # kubelet expands $(QUI_DB_PASSWORD) from the earlier env entry
-                value: "postgres://qui:$(QUI_DB_PASSWORD)@pg-cluster-rw.database.svc:5432/qui"
+                value: "postgres://qui:$(QUI_DB_PASSWORD)@pg-rw.database.svc:5432/qui"
               - name: PUID # entrypoint chowns /config to 1000:1000 (per-app PVC norm)
                 value: "1000"
               - name: PGID

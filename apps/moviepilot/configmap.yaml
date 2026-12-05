@@ -50,7 +50,7 @@ data:
   AUTO_UPDATE_RESOURCE: "false"
   # PostgreSQL database (via CNPG)
   DB_TYPE: postgresql
-  DB_POSTGRESQL_HOST: pg-cluster-rw.database.svc
+  DB_POSTGRESQL_HOST: pg-rw.database.svc
   DB_POSTGRESQL_PORT: "5432"
   DB_POSTGRESQL_DATABASE: moviepilot
   DB_POSTGRESQL_USERNAME: moviepilot

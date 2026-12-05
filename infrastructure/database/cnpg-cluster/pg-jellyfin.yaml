@@ -8,5 +8,5 @@ spec:
   name: "jellyfin"
   owner: "jellyfin"
   cluster:
-    name: pg-cluster
+    name: pg
   databaseReclaimPolicy: delete

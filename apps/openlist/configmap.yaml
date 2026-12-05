@@ -26,7 +26,7 @@ data:
         "db_file": "",
         "table_prefix": "x_",
         "ssl_mode": "disable",
-        "dsn": "host=pg-cluster-rw.database.svc port=5432 user=openlist password=__DB_PASSWORD__ dbname=openlist sslmode=disable"
+        "dsn": "host=pg-rw.database.svc port=5432 user=openlist password=__DB_PASSWORD__ dbname=openlist sslmode=disable"
       },
       "meilisearch": {
         "host": "http://localhost:7700",

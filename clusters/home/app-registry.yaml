@@ -261,7 +261,7 @@ spec:
         - name: edge
         - name: authelia # ext-auth policy table = the gate this hostname relies on
         - name: storage # apply ordering for the media PV/PVC the substrate row renders
-        - name: infra-database-cluster # pg-cluster + the pg-oh-my-mdc Database CR
+        - name: infra-database-cluster # the two Clusters + the pg-oh-my-mdc Database CR
         - name: reflector # mirror of oh-my-mdc-role-password into this namespace
         - name: qbittorrent-private # poll adds releases to it; its autorun hook calls back here
         - name: jellyfin # side effects refresh its library after filing
