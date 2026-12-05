@@ -89,6 +89,24 @@ spec:
     limits:
       memory: 1Gi
   postgresql:
+    # THE ONE EDIT THIS MIGRATION MAKES TO THE SOURCE (#488, ADR-0057). `pg`'s
+    # bootstrap Job connects here as `pgbootstrap` to run pg_basebackup, and the
+    # operator's generated pg_hba.conf grants `replication` to nobody but its own
+    # `streaming_replica` cert user — `host all all all scram-sha-256` does not match
+    # the `replication` database, and a managed role's `replication: true` gives the
+    # ATTRIBUTE, never an hba line (read off the live pg_hba.conf, 2026-12-05). Without
+    # this line the Job retries "no pg_hba.conf entry for replication connection" every
+    # 5 seconds forever — a copy that moves zero bytes while looking busy.
+    #
+    # Appended, not prepended: the operator concatenates these after its own lines, and
+    # the first match wins — so this is only reachable because no earlier line matches
+    # `replication` + `pgbootstrap`. Address is `all` on purpose: the Job's pod IP is not
+    # knowable in advance, the login is password-only (`streaming_replica`'s cert line is
+    # untouched), and the role has REPLICATION and nothing else. Scoped to the one role.
+    #
+    # Remove this line together with `pgbootstrap` itself, after the cutover.
+    pg_hba:
+      - hostssl replication pgbootstrap all scram-sha-256
     # cnpg 1.30.0 blocks `shared_preload_libraries` inside `.parameters`
     # ("Can't set fixed configuration parameter"). Use the dedicated
     # `.postgresql.shared_preload_libraries` list field instead — the operator

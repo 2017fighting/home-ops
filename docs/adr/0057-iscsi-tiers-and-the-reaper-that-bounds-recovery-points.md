@@ -96,7 +96,22 @@ none of them.
 
 The copy needs both Clusters alive, so the name had to change — and it is chosen once, because the
 name is baked into 14 DSNs, `VMPodScrape`'s instance selector, two `VMRule` literals, the
-`ScheduledBackup`'s name, and the Cluster's own certificates. `pg` (`pg-rw.database.svc.cluster.local`)
+`ScheduledBackup`'s name, and the Cluster's own certificates.
+
+What that copy connects **as** is not what it looks like, and the first attempt got it wrong twice
+in opposite directions. The login is `externalClusters[].connectionParameters.user`; without it
+libpq uses the OS user, `postgres`, which has no hba entry. `bootstrap.pg_basebackup.secret` is the
+credential for the NEW cluster's application owner, not the source's — so it was wiring
+`pgbootstrap`'s password to the destination while the Job still logged in as `postgres`. And a
+managed role with `replication: true` gets the attribute but **never an hba line**: the operator's
+generated `pg_hba.conf` grants `replication` only to its own `streaming_replica` cert user, and
+`host all all all scram-sha-256` does not match the `replication` database. So the source Cluster
+carries one `spec.postgresql.pg_hba` line — `hostssl replication pgbootstrap all scram-sha-256`,
+appended and reload-only — which is the only edit this migration makes to it. All three failures
+have the same symptom: the Job logs "DB not available, will retry" every five seconds, forever,
+having moved zero bytes. Worse, the operator sets `Initialized=True` as soon as the Job exists
+(`Status.Instances > 0`), so a bootstrap that fails leaves a Cluster that believes it finished and
+will never retry — it has to be deleted and recreated, not edited. `pg` (`pg-rw.database.svc.cluster.local`)
 stops encoding a generation; `pg-cluster-next` would have been permanent.
 
 ## What this costs, stated

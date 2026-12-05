@@ -15,8 +15,9 @@ resources:
   # outlive it by the 30-day rollback window.
   - cluster.yaml
   - cluster-pg.yaml
-  # The one-time copy's REPLICATION role. It must be applied BEFORE `pg` first starts,
-  # or the bootstrap has no credential to connect with.
+  # The one-time copy's REPLICATION login. It is read by `pg`'s
+  # externalClusters[].password (NOT pg_basebackup.secret — that is the DESTINATION owner's
+  # credential) and must exist before `pg` first starts, or the Job has no password.
   - role-password-pgbootstrap.sops.yaml
   - scheduled-backup.yaml
   - scheduled-backup-pg.yaml
