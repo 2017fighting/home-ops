@@ -37,6 +37,40 @@ mise run ns-audit
 mise run pv-audit
 ```
 
+## Talking to the databases (`pg`)
+
+The instance pods are the CNPG operand, not a shell: no `sh`, no `tar`, no `psql` outside
+the `postgres` container. Two shapes work and three don't (each of the three cost a round
+trip on 2026-12-05):
+
+```bash
+# SQL goes in over stdin, as the postgres user, on the local socket — no Service hop, no
+# quoting through a shell, so `$$` and `'` survive:
+kubectl -n database exec -i pg-1 -c postgres -- psql -U postgres -d <db> -tA <<'SQL'
+select count(*) from <table>;
+SQL
+# as an app role, through a Service (the apps' own path):
+kubectl -n database exec pg-1 -c postgres -- env PGPASSWORD="$(kubectl -n <ns> get secret <app>-role-password -o jsonpath='{.data.password}' | base64 -d)" \
+  psql -h pg-rw.database.svc.cluster.local -U <app> -d <db> -tAc 'select 1'
+```
+
+- **`kubectl cp` fails** (`exec: "tar": not found`) — feed the script over stdin instead.
+- **`exec <pod> -- sh -c '…'`** on these pods fails (`sh: not found`), and nesting it inside
+  another `sh -c` turns `$$` into a PID. The `-i … <<'SQL'` form above is the only one that
+  has not bitten.
+- **A bootstrap Job's pod is not the instance**: its container is `pgbasebackup` (or `join`),
+  not `postgres`. `-c postgres` → `container not valid for pod`.
+- **`Database` CRs carry no `cnpg.io/cluster` label** — `-l cnpg.io/cluster=<name>` matches
+  nothing on them; address them by name. `Cluster`/`Backup`/`VolumeSnapshot` objects DO
+  carry it.
+- **`kubectl apply --dry-run=server` is the only local judge of admission** (CEL rules,
+  webhooks, immutable fields) — `validate.sh`'s schema pass cannot see them. Run it on the
+  *rendered* root, not a single file: `mise run validate:server-dry-run`.
+
+`pg`'s own recovery points: `kubectl -n database get backup -l cnpg.io/cluster=pg`. The
+retired `pg-cluster`'s 671 objects are ownerless and labelled `cnpg.io/cluster=pg-cluster`
+until #526.
+
 ## Pre-upgrade image verification (#166)
 
 Read-only since the registry retired (#223). The `kube-*`/`kubelet` set for EVERY k8s minor step between the cluster's current version and the target, both Image Factory installer schematics — pulled for real on every node, serially. A manifest that answers 200 proves nothing. Not in `scripts/validate.sh` (it needs the live cluster and really pulls). Running it against the current versions is the idempotency check; `--dry-run` prints the plan.

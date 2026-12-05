@@ -115,6 +115,7 @@ depends = [
   "validate:test-image-audit",
   "validate:test-spegel-verify",
   "validate:test-ntfy-credentials",
+  "validate:test-server-dry-run",
   "validate:test-lancache-zones",
   "validate:test-render-root",
   "validate:test-stage-list",
@@ -273,6 +274,31 @@ run = "uv run --script scripts/lint.py"
 # embedded python is clean".
 description = "Contract tests for the ConfigMap python extractor (offline)"
 run = "uv run --quiet --script scripts/tests/test_embeddedpy.py"
+
+[tasks."validate:test-server-dry-run"]
+# The live-API stage's contract (#488 retro): refusal → 1 with clean stdout, skip → 0 with
+# no OK, clean → ONE OK line that states what was judged AND what was skipped (a partial
+# judgement must never read as a full pass), empty dir → 2. Drives the real script through a
+# fake kubectl, so it is offline and a legitimate validate:checks row — unlike the stage it
+# tests, which needs a cluster and therefore lives in validate.sh's body.
+description = "Contract tests for the server-side dry-run stage (offline)"
+run = "uv run --quiet --script scripts/tests/test_server_dry_run.py"
+
+[tasks."validate:server-dry-run"]
+# The live-API half of the gate (#488 retro): admission is the only judge of CEL rules,
+# webhooks and immutable fields, and the offline pass cannot see any of them. validate.sh
+# runs this over the renders it already made (it is in the body, not in validate:checks —
+# it needs a cluster, and every row of that list is offline by contract). This task is the
+# by-hand form: render every root the same way, then dry-run them. SKIPs with the reason
+# where there is no kubeconfig; CI has none and never calls this.
+description = "kubectl apply --dry-run=server over every rendered root, against the live cluster"
+run = """
+set -euo pipefail
+dir=$(mktemp -d)
+trap 'rm -rf "$dir"' EXIT
+bash scripts/render-root.sh --render-all "$dir" --require-resourcesets --flux-operator "$(command -v flux-operator)"
+uv run --script scripts/server-dry-run.py "$dir"
+"""
 
 [tasks."validate:ruff"]
 # The python half of the shellcheck gate (#477), and the answer to a hole this repo had since

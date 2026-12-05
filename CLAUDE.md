@@ -49,9 +49,9 @@ kustomize build infrastructure/<component> | kubectl apply --dry-run=client -f -
 > subject now: the public surface is three names (`flux-webhook`, `ntfy`, `router-ssh`), so
 > `$my_vps` only decides the WAF skip, never a redirect. `docs/edge-debugging.md` is the probe.
 
-Everything else — the Flux cluster checks, the GPU runbook, the cluster audits, image verification, the edge probes, both Terraform roots — is in `docs/agents/commands.md`, and `mise tasks` lists every task with a one-line description.
+Everything else — the Flux cluster checks, the GPU runbook, the cluster audits, talking to `pg` (the `exec -i … <<'SQL'` shape that works and the four that don't), image verification, the edge probes, both Terraform roots — is in `docs/agents/commands.md`, and `mise tasks` lists every task with a one-line description.
 
-Mutating cluster operations (`kubectl apply`, `flux reconcile`, `flux suspend`, `terraform apply`) change live state — run them deliberately, not as a formatter. Apply Terraform through `mise run tf-apply`, not bare `terraform apply` (ADR-0011): the gate is what stops a stale checkout from silently converging the cluster, since Talos `apply-config` reconciles in place without a reboot or an error.
+Mutating cluster operations (`kubectl apply`, `flux reconcile`, `flux suspend`, `terraform apply`) change live state — run them deliberately, not as a formatter. **A merge to `main` is one of them**: Flux applies it, so a PR that changes what a workload connects to (a DSN, a Service name, an image) is the cutover itself, and the quiesce belongs inside that PR or the change ships inside the window — the 2026-12-05 storage migration learned this when an unrelated merge rolled 13 apps at once (`docs/storage-snapshots.md` › "The cutover is a merge"). Apply Terraform through `mise run tf-apply`, not bare `terraform apply` (ADR-0011): the gate is what stops a stale checkout from silently converging the cluster, since Talos `apply-config` reconciles in place without a reboot or an error.
 
 ## Conventions
 

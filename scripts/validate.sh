@@ -158,6 +158,20 @@ if [ "${#renders[@]}" -gt 0 ]; then
         -cache "$CACHE" -n "$JOBS" ./*.yaml | sort); then
         fails=$((fails + 1))
     fi
+
+    # The half the offline gate cannot hold: admission. A schema is a SHAPE — it does not see a
+    # CEL rule evaluated against the object that already exists, a webhook, or an immutable
+    # field. On 2026-12-05 PR #519 renamed 14 `Database.spec.cluster` (a `self == oldSelf`
+    # path); every stage above was green; Flux's dry-run refused the whole Kustomization.
+    # Same renders, one `kubectl apply --dry-run=server` each, nothing applied. Needs a
+    # kubeconfig, which CI does not have: there it SKIPs — exit 0, on stderr, with the
+    # reason, the contract ntfy-credentials-check set. It lives in this body, not as a
+    # validate:checks row, for the two reasons .mise/config.toml gives the guardrail above:
+    # it consumes the scratch directory this pass owns (no standalone form), and every row
+    # of that list is offline by contract while this one is not.
+    if ! uv run --quiet --script scripts/server-dry-run.py "$RDIR"; then
+        fails=$((fails + 1))
+    fi
 fi
 
 # ---------------------------------------------------------------------------
