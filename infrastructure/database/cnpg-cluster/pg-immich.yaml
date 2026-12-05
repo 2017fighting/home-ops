@@ -8,8 +8,8 @@ spec:
   name: "immich"
   owner: "immich"
   cluster:
-    name: pg-cluster
-  databaseReclaimPolicy: retain
+    name: pg
+  databaseReclaimPolicy: delete
   # cnpg 1.30.0 schema: extensions is []Object (ExtensionSpec), each with a
   # required `name:` — NOT a string list as the task brief showed. Confirmed via
   # `kubectl explain database.spec.extensions`. vector comes from the official

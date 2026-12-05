@@ -14,5 +14,5 @@ spec:
   name: "qui"
   owner: "qui"
   cluster:
-    name: pg-cluster
-  databaseReclaimPolicy: retain
+    name: pg
+  databaseReclaimPolicy: delete
