@@ -152,7 +152,9 @@ variable "vm_memory" {
   # after an edit here: the descheduler's thresholds (its helmrelease comment has
   # the probe recipe) and the cluster's request headroom, which every node
   # shrinking raises — infrastructure/monitoring/helmrelease.yaml carries the
-  # current arithmetic next to KubeMemoryOvercommit, the alert that reports it.
+  # current arithmetic next to KubeMemoryOvercommit, the alert that reports it
+  # (disabled 2026-12-05: requests came back to within 200MiB of the survivable
+  # budget and stayed there — measure by hand with the rule's own expression).
   default = {
     "cp-0" = 12288
     "cp-1" = 12288
