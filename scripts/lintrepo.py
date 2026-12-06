@@ -117,10 +117,12 @@ import os
 import pathlib
 import re
 import sys
+from collections.abc import Callable
 from collections.abc import Mapping
 from dataclasses import dataclass
 from dataclasses import field
 from typing import NamedTuple
+from typing import TypeVar
 
 import yaml
 import yamlio
@@ -128,6 +130,8 @@ import yamlio
 from reporead import MANIFEST_ROOTS
 from reporead import RepoReadError
 from reporead import git_ls_files as _git_ls_files
+
+_T = TypeVar("_T")
 
 # The scope is TWO tuples, and the split is the point. `MANIFEST_ROOTS` (imported above) is
 # what Flux renders, and it is a repository fact the build-root classifier and `pv-audit` read
@@ -310,9 +314,15 @@ class Snapshot:
     files_by_dir: dict[pathlib.Path, tuple[pathlib.Path, ...]] = field(
         default_factory=dict, compare=False, repr=False
     )
-    # Paths a check asked `first_doc()` about. Mutable by design: it records what
-    # the checks did, which the report needs and no earlier reader could know.
-    touched: set[pathlib.Path] = field(default_factory=set, compare=False)
+    # Paths a check asked `first_doc()` about, plus memoized Snapshot projections.
+    # Both stay private (`init=False, compare=False, repr=False`) so callers cannot
+    # mutate raw tracking sets directly and `Snapshot` equality compares only inputs.
+    _touched: set[pathlib.Path] = field(
+        default_factory=set, init=False, compare=False, repr=False
+    )
+    _cache: dict[str, object] = field(
+        default_factory=dict, init=False, compare=False, repr=False
+    )
 
     @classmethod
     def from_index(cls, index: Index, *, root: pathlib.Path | str = "/repo") -> Snapshot:
@@ -396,9 +406,15 @@ class Snapshot:
         """A root-relative string for a path — the form a finding quotes."""
         return path.relative_to(self.root).as_posix()
 
+    def cached(self, key: str, compute: Callable[[], _T]) -> _T:
+        """Return a derived projection memoized for the lifetime of this Snapshot."""
+        if key not in self._cache:
+            self._cache[key] = compute()
+        return self._cache[key]  # type: ignore[return-value]
+
     def manifest_files(self) -> list[pathlib.Path]:
         """Every parsed manifest, in deterministic order."""
-        return sorted(self.docs)
+        return list(self.cached("manifest_files", lambda: tuple(sorted(self.docs))))
 
     def exists(self, rel: str | os.PathLike[str]) -> bool:
         """True when the index has this path as a file under a manifest root."""
@@ -455,7 +471,7 @@ class Snapshot:
         A path IN scope that the index does not have is not fetched off the disk:
         there is nothing to judge (see `_uncommitted`).
         """
-        self.touched.add(path)
+        self._touched.add(path)
         docs = self.docs.get(path)
         if docs is not None:
             return docs[0] if docs and isinstance(docs[0], dict) else {}
@@ -474,7 +490,7 @@ class Snapshot:
         scope is the difference between "the same verdicts" and a gate
         tightening; widening it belongs in its own change.
         """
-        return [finding for path, finding in self.shape_findings if path in self.touched]
+        return [finding for path, finding in self.shape_findings if path in self._touched]
 
     def read_text(self, path: pathlib.Path) -> str:
         """Raw text for a path, from what the reader read of the index.

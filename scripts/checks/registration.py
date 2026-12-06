@@ -17,12 +17,12 @@ from ._common import (
     dep_names,
     helmrelease_text,
     helmreleases,
+    hostclasses_of,
     pivot_rows,
     read_routes,
     registries,
     registry_template,
     rows,
-    route_hosts,
     substrate_rows,
 )
 
@@ -62,7 +62,7 @@ def row_schema(snap: Snapshot) -> list[Finding]:
     rather than again for a check that consumes the rows it already holds.
     """
     reg = registries(snap)
-    gate = reg.hostclasses(route_hosts(snap))
+    gate = hostclasses_of(snap)
     rosters = []
     for schema in rowschemamodel.SCHEMAS:
         doc = reg.docs.get(schema.where)

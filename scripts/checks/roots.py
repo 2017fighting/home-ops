@@ -165,9 +165,13 @@ def referenced_files(kdoc, out: list[Finding], where: str) -> set[str] | None:
     return {os.path.normpath(str(e).strip().removeprefix("./")) for e in raw}
 
 
+def _root_inventory(snap: Snapshot) -> buildroots.RootInventory:
+    return snap.cached("root_inventory", lambda: buildroots.classify_snapshot(snap))
+
+
 def build_roots(snap: Snapshot) -> list[Finding]:
     out: list[Finding] = []
-    for rel_dir in buildroots.classify_snapshot(snap).kustomization_roots:
+    for rel_dir in _root_inventory(snap).kustomization_roots:
         kf = snap.abs(f"{rel_dir}/kustomization.yaml")
         root = kf.parent
         kdoc = snap.first_doc(kf)
@@ -238,7 +242,7 @@ def build_roots(snap: Snapshot) -> list[Finding]:
 # non-manifest .yaml fails the validation pass as well as this check, not instead.
 def plain_roots(snap: Snapshot) -> list[Finding]:
     out: list[Finding] = []
-    for rel_dir, is_app in buildroots.classify_snapshot(snap).plain_roots:
+    for rel_dir, is_app in _root_inventory(snap).plain_roots:
         kind_noun = "an app dir" if is_app else "a plain root"
         for f in snap.files_under(rel_dir):
             base = f.name

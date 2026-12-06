@@ -217,6 +217,16 @@ class Registries:
         return hostclass.HostClasses(self.app, {r["name"]: r for r in self.pivot}, routes)
 
 
+def _build_registries(snap: Snapshot) -> Registries:
+    app_doc = snap.first_doc(snap.abs(REGISTRY))
+    pivot_doc = snap.first_doc(snap.abs(PIVOT))
+    return Registries(
+        docs={REGISTRY: app_doc, PIVOT: pivot_doc},
+        app={r["name"]: r for r in resourceset_inputs(app_doc)},
+        pivot=tuple(resourceset_inputs(pivot_doc)),
+    )
+
+
 def registries(snap: Snapshot) -> Registries:
     """Read both ResourceSet documents and extract their rows once.
 
@@ -227,13 +237,7 @@ def registries(snap: Snapshot) -> Registries:
     was a traceback out of the pre-push gate — the one answer this file's contract excludes
     (see db_sets).
     """
-    app_doc = snap.first_doc(snap.abs(REGISTRY))
-    pivot_doc = snap.first_doc(snap.abs(PIVOT))
-    return Registries(
-        docs={REGISTRY: app_doc, PIVOT: pivot_doc},
-        app={r["name"]: r for r in resourceset_inputs(app_doc)},
-        pivot=tuple(resourceset_inputs(pivot_doc)),
-    )
+    return snap.cached("registries", lambda: _build_registries(snap))
 
 
 def rows(snap: Snapshot) -> dict[str, dict]:
@@ -307,7 +311,7 @@ def pivot_rows(snap: Snapshot) -> list[dict]:
 
 def all_rows(snap: Snapshot) -> dict[str, dict]:
     """Every registration row across BOTH ResourceSets — `Registries.all_rows`, by name."""
-    return registries(snap).all_rows()
+    return snap.cached("all_rows", lambda: registries(snap).all_rows())
 
 
 def dep_names(row: dict) -> list[str]:
@@ -362,10 +366,15 @@ def read_routes(snap: Snapshot) -> list[routemodel.RouteDoc]:
     projection together with the problems it met (#476), so check 12 reports those problems
     and the host/parentRef readers read the same slots instead of re-walking the document.
     """
-    return [
-        routemodel.read(snap.rel(path), snap.first_doc(path), owner=path.parent.name)
-        for path in route_files(snap)
-    ]
+    return list(
+        snap.cached(
+            "routes",
+            lambda: tuple(
+                routemodel.read(snap.rel(path), snap.first_doc(path), owner=path.parent.name)
+                for path in route_files(snap)
+            ),
+        )
+    )
 
 
 def route_hosts(
@@ -385,6 +394,8 @@ def hostclasses_of(
     snap: Snapshot, routes: list[routemodel.RouteDoc] | None = None
 ) -> hostclass.HostClasses:
     """Adapt `Snapshot` into a pure `hostclass.HostClasses` index."""
+    if routes is None:
+        return snap.cached("hostclasses", lambda: registries(snap).hostclasses(route_hosts(snap)))
     return registries(snap).hostclasses(route_hosts(snap, routes))
 
 
@@ -395,4 +406,7 @@ def registry_template(snap: Snapshot) -> registrytemplate.Template:
     files `registrytemplate.edge_problems` under `[edge]`; the projection, and every
     assertion about its structure, are that module's (#476).
     """
-    return registrytemplate.read(snap.first_doc(snap.abs(REGISTRY)), path=REGISTRY)
+    return snap.cached(
+        "registry_template",
+        lambda: registrytemplate.read(snap.first_doc(snap.abs(REGISTRY)), path=REGISTRY),
+    )

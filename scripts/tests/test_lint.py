@@ -118,9 +118,12 @@ sys.path.insert(0, str(SCRIPTS))
 
 import buildroots  # noqa: E402
 import checks  # noqa: E402
+from checks import _common as checks_common  # noqa: E402
 from harness import git, hermetic_git_env  # noqa: E402
 import lint  # noqa: E402
 import lintrepo  # noqa: E402
+import registrytemplate  # noqa: E402
+import routemodel  # noqa: E402
 import yamlshape  # noqa: E402
 
 GOLDEN = HERE / "fixtures" / "lint" / "main.stdout"
@@ -868,6 +871,9 @@ class FixtureTree(unittest.TestCase):
         # A subclass that needs the REAL git adapter gives itself a temp dir and
         # writes the spine to it; the in-memory cases leave this None.
         self.root: pathlib.Path | None = None
+        # Memoize `findings()` for the current `(tracked, files)` state so pairing
+        # `assert_only(label)` with `messages()` does not re-evaluate all 26 checks.
+        self._eval_cache: tuple[frozenset[str], tuple[tuple[str, str], ...], list[lintrepo.Finding]] | None = None
 
     # -- the commit -------------------------------------------------------
 
@@ -922,8 +928,12 @@ class FixtureTree(unittest.TestCase):
 
     def findings(self) -> list[lintrepo.Finding]:
         """Every finding `checks.evaluate` yields for this fixture, in report order."""
-        findings, _counts = checks.evaluate(self.snapshot())
-        return findings
+        key_tracked = frozenset(self.tracked)
+        key_files = tuple(sorted(self.files.items()))
+        if self._eval_cache is None or self._eval_cache[:2] != (key_tracked, key_files):
+            evaluated, _counts = checks.evaluate(self.snapshot())
+            self._eval_cache = (key_tracked, key_files, evaluated)
+        return list(self._eval_cache[2])
 
     def labels(self) -> list[str]:
         """The sorted finding labels — the shape `assert_only` compares."""
@@ -1169,6 +1179,57 @@ class SnapshotContractTest(FixtureTree):
         self.assertEqual(mem.dirs, disk.dirs)
         self.assertEqual(mem.shape_findings, disk.shape_findings)
         self.assertEqual(mem, disk, "the two adapters are one reader")
+
+    def test_snapshot_hides_mutable_touched_and_keeps_equality_after_caching(self):
+        """Runtime read tracking and cached projections stay private and transparent to `==`."""
+        self.write("apps/one/httproute.yaml", "- not a mapping\n")
+        self.git_fixture()
+        disk = lintrepo.Snapshot.from_index(lintrepo.git_index(self.root), root=self.root)
+        mem = self.snapshot()
+        self.assertFalse(hasattr(mem, "touched"))
+
+        path = self.root / "apps/one/httproute.yaml"
+        self.assertEqual(mem.shape_report(), [])
+        self.assertEqual(mem.first_doc(path), {})
+        self.assertEqual(len(mem.shape_report()), 1)
+        checks_common.read_routes(mem)
+        mem.manifest_files()
+        self.assertEqual(mem, disk, "cached projections and read tracking do not affect `==`")
+
+    def test_evaluate_memoizes_derived_snapshot_projections_once_per_snapshot(self):
+        """Derived projections compute once per `Snapshot` across the full `checks.evaluate` pass."""
+        snap = lintrepo.Snapshot.from_index(
+            lintrepo.Index(
+                frozenset(SPINE),
+                {rel: textwrap.dedent(body) for rel, body in SPINE.items()},
+            )
+        )
+        counts: dict[str, int] = {}
+
+        def wrap(obj, attr, label):
+            orig = getattr(obj, attr)
+
+            def wrapped(*args, **kwargs):
+                counts[label] = counts.get(label, 0) + 1
+                return orig(*args, **kwargs)
+
+            return unittest.mock.patch.object(obj, attr, wrapped)
+
+        with (
+            wrap(checks_common, "_build_registries", "registries"),
+            wrap(registrytemplate, "read", "registry_template"),
+            wrap(buildroots, "classify_snapshot", "classify_snapshot"),
+            wrap(routemodel, "read", "routemodel.read"),
+            wrap(checks_common.Registries, "hostclasses", "hostclasses"),
+        ):
+            findings, _ = checks.evaluate(snap)
+
+        self.assertEqual(findings, [])
+        self.assertEqual(counts["registries"], 1)
+        self.assertEqual(counts["registry_template"], 1)
+        self.assertEqual(counts["classify_snapshot"], 1)
+        self.assertEqual(counts["hostclasses"], 1)
+        self.assertEqual(counts["routemodel.read"], len(checks_common.route_files(snap)))
 
 
 class ScopeMatcherTest(unittest.TestCase):
@@ -2377,6 +2438,11 @@ class RowSchemaTest(FixtureTree):
     SPINE_ROW = "    - name: spine\n      path: apps/spine\n      edge: sso\n"
     PIVOT_ROW = "    - name: edge\n      path: infrastructure/edge\n"
 
+    @classmethod
+    def setUpClass(cls) -> None:
+        super().setUpClass()
+        cls._real_snap = lintrepo.snapshot(REPO)
+
     def schema_findings(self) -> list[lintrepo.Finding]:
         """Only check 1b's findings — the check is the subject, not the tree."""
         return checks.row_schema(self.snapshot())
@@ -2411,15 +2477,15 @@ class RowSchemaTest(FixtureTree):
 
     def test_the_real_tree_gains_no_finding_from_the_row_schemas(self):
         """Real-tree parity control for check 1b."""
-        snap = lintrepo.snapshot(REPO)
-        self.assertEqual([f.msg for f in checks.row_schema(snap)], [])
+        self.assertEqual([f.msg for f in checks.row_schema(self._real_snap)], [])
 
     # -- "every row", derived ONCE (`all_rows`) ------------------------------
 
     def test_no_name_is_registered_by_both_resourcesets(self):
         """Both templates render into flux-system, so no name may live in both registries."""
-        snap = lintrepo.snapshot(REPO)
-        both = sorted(set(checks.rows(snap)) & {r["name"] for r in checks.pivot_rows(snap)})
+        both = sorted(
+            set(checks.rows(self._real_snap)) & {r["name"] for r in checks.pivot_rows(self._real_snap)}
+        )
         self.assertEqual(both, [], f"registered by BOTH ResourceSets: {both}")
 
     def test_a_row_is_every_registration_and_the_registry_row_wins(self):
@@ -3375,9 +3441,7 @@ class GitScopeTest(unittest.TestCase):
         rel = "apps/jellyfin/leftover.yaml"
         write(self.root, rel, SCRATCH_MANIFEST)
         self.assertEqual(lint.run(self.root), self.clean, "an untracked manifest changed the verdict")
-        fresh = pathlib.Path(self.tmp.name) / "parity-copy"
-        shutil.copytree(self.template, fresh, symlinks=True)
-        self.assertEqual(verdict(fresh), [])
+        self.assertEqual(verdict(self.template), [])
 
     def test_render_root_list_matches_checks_root_discovery(self):
         """`render-root.sh --list` and `checks.roots` share one git-index discovery model."""

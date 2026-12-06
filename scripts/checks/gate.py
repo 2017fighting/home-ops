@@ -47,7 +47,7 @@ def evaluate_all(
 ) -> tuple[dict[str, list[Finding]], hostclass.HostClasses]:
     """Run all six Gate Class / Ext Auth checks in one `gatemodel.diagnose(...)` pass."""
     routes = read_routes(snap)
-    resolved_gate = hostclasses_of(snap, routes) if gate is None else gate
+    resolved_gate = hostclasses_of(snap) if gate is None else gate
     sp_file = f"{EDGE}/securitypolicy.yaml"
     ctp_file = f"{EDGE}/clienttrafficpolicy.yaml"
     sp_doc = snap.first_doc(snap.abs(sp_file)) if snap.exists(sp_file) else None
