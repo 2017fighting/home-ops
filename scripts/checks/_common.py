@@ -368,10 +368,12 @@ def read_routes(snap: Snapshot) -> list[routemodel.RouteDoc]:
     ]
 
 
-def route_hosts(snap: Snapshot) -> dict[str, set[str]]:
+def route_hosts(
+    snap: Snapshot, routes: list[routemodel.RouteDoc] | None = None
+) -> dict[str, set[str]]:
     """Hostnames each owner's route(s) serve — one derivation, four consumers."""
     hosts: dict[str, set[str]] = {}
-    for route in read_routes(snap):
+    for route in read_routes(snap) if routes is None else routes:
         names = route.valid_hostnames
         if not names:
             continue  # no readable hostname: check 12 names the shape, if there is one
@@ -379,9 +381,11 @@ def route_hosts(snap: Snapshot) -> dict[str, set[str]]:
     return hosts
 
 
-def hostclasses_of(snap: Snapshot) -> hostclass.HostClasses:
+def hostclasses_of(
+    snap: Snapshot, routes: list[routemodel.RouteDoc] | None = None
+) -> hostclass.HostClasses:
     """Adapt `Snapshot` into a pure `hostclass.HostClasses` index."""
-    return registries(snap).hostclasses(route_hosts(snap))
+    return registries(snap).hostclasses(route_hosts(snap, routes))
 
 
 def registry_template(snap: Snapshot) -> registrytemplate.Template:

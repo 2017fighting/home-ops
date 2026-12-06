@@ -160,8 +160,17 @@ ORDER = (
 def evaluate(snap: _Snapshot) -> tuple[list[_Finding], dict[str, int]]:
     """Run every check in `ORDER`, prepend touched shape findings, and compute report counts."""
     findings: list[_Finding] = []
+    gate_results: dict[str, list[_Finding]] | None = None
+    gate_index = None
     for check in ORDER:
-        findings.extend(check.fn(snap))
+        if check.name in gate.GATE_CHECKS:
+            if gate_results is None:
+                gate_results, gate_index = gate.evaluate_all(snap)
+            findings.extend(gate_results[check.name])
+        elif check.name == "public_surface":
+            findings.extend(gate.public_surface(snap, gate=gate_index))
+        else:
+            findings.extend(check.fn(snap))
     findings[:0] = snap.shape_report()
     counts = {
         "apps": len(snap.apps),

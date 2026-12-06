@@ -198,26 +198,24 @@ description = "Contract tests for the Public Surface model (offline)"
 run = "uv run --quiet --locked scripts/tests/test_publicsurface.py"
 
 [tasks."validate:test-gateclass"]
-# The Gate Class Table's contract (scripts/gateclass.py, #412) plus its Authelia half
-# (scripts/autheliamodel.py): the four rows and their verdicts, the named reasons (six bear
-# on a placement, one on the client list, one on a rule that is not a mapping), the ordering
-# lattice (`access_control` is first-match-wins, so a bypass rule below a matching rule never
-# runs), and the REAL configmap as the anti-vacuous control, through `autheliamodel.read`.
+# The Gate Class Table's contract (scripts/gateclass.py, #412) and Host Class index
+# (scripts/hostclass.py, #441): the four rows and their verdicts, and the REAL
+# configmap as the anti-vacuous control through `gatemodel.read_authelia`.
 #
 # Its own suite rather than more lint cases, exactly as the two model suites above are: a
-# case here names a SHAPE OF TEXT or a ROW of the table, so a failure lands in the table or
-# the model rather than in a check's wording. It runs before the lint's, because a table row
-# that disagrees with the real file must be a test failure rather than a finding about a
+# case here names a ROW of the table or a HOSTNAME, so a failure lands in the table or
+# the host index rather than in a check's wording. It runs before the lint's, because a table
+# row that disagrees with the real file must be a test failure rather than a finding about a
 # repository that is internally consistent.
 #
-# (ADR-0051 removed the third seam this row used to assert — `terraform/cloudflare/locals.tf`
-# through `cfmodel.read`. The Cloudflare columns are gone from the table, `cfmodel` and its
-# suite went with them, and `validate:test-cfmodel` no longer exists.)
-description = "Contract tests for the Gate Class table and the Authelia model (offline)"
+# (ADR-0051 removed the Cloudflare seam this row used to assert — `cfmodel` and
+# `validate:test-cfmodel` no longer exist. #541 collapsed `autheliamodel.py` into
+# `gatemodel.py`, moving the Authelia policy reader tests into `validate:test-gatemodel`.)
+description = "Contract tests for the Gate Class table and Host Class index (offline)"
 run = "uv run --quiet --locked scripts/tests/test_gateclass.py"
 
 [tasks."validate:test-gatemodel"]
-description = "Contract tests for the Gate Model (offline)"
+description = "Contract tests for the Gate and Authelia policy model (offline)"
 run = "uv run --quiet --locked scripts/tests/test_gatemodel.py"
 
 [tasks."validate:test-rowschemamodel"]

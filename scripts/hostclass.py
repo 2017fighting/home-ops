@@ -6,7 +6,7 @@ same three steps — find the row that owns the route, read its `edge:` field, a
 
 WHAT IT ANSWERS, and nothing else — the seam is the derivation, not the comparison. This
 module says what the ROWS ask for. It holds no Authelia bypass verdict and no Terraform
-placement: that is `autheliamodel`'s answer, and `gatemodel` compares them against each other.
+placement: that is `gatemodel`'s answer (`AutheliaModel`), compared against the rows here.
 
 THE INTERFACE, seven methods over indexes built once at construction:
 

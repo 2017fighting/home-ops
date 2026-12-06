@@ -730,10 +730,11 @@ RETIRED_NUMBERS = {"15", "18"}
 OR_EMPTY_GET = re.compile(r"\bor \{\}\)\.get\(")
 
 # The modules the LINT GATE runs that read PARSED YAML DOCUMENTS: `scripts/checks/` reads the
-# repository's manifests, `autheliamodel.py` reads the Authelia ConfigMap's payload, and
-# `egressmodel.py` reads the Cilium egress policies (`#417` moved check 17's policy walk
-# there, so the rule follows the code) — each is a document the same way (a `policy: 7` in
-# the Authelia payload and a `spec: 7` on a policy both reached `.get` on an int).
+# repository's manifests, `gatemodel.py` reads the Authelia ConfigMap's payload and Envoy
+# policies, and `egressmodel.py` reads the Cilium egress policies (`#417` moved check 17's
+# policy walk there, so the rule follows the code) — each is a document the same way (a
+# `policy: 7` in the Authelia payload and a `spec: 7` on a policy both reached `.get` on an
+# int).
 #
 # NOT in the list, each for a reason that is stated rather than implied:
 #   * `tfread.py` reads HCL TEXT, where `attrs.ok` is the typed guard and there is no
@@ -750,7 +751,6 @@ CHECK_MODULES = tuple(
 )
 DOCUMENT_READERS = (
     *CHECK_MODULES,
-    "autheliamodel.py",
     "dbsetsmodel.py",
     "egressmodel.py",
     "gatemodel.py",
@@ -1330,7 +1330,7 @@ class ReportContractTest(unittest.TestCase):
         `checks._read_level`, which asks for the shape and declines the wrong one.
 
         EVERY module the gate runs that reads a parsed document is scanned — `scripts/checks/` and
-        `autheliamodel.py` (`DOCUMENT_READERS`, which names what is outside the sweep and why)
+        `gatemodel.py` (`DOCUMENT_READERS`, which names what is outside the sweep and why)
         — because the claim is about the gate's readers, not about one file: the model's
         `(providers or {}).get("oidc")` was the same read, one module over.
 
