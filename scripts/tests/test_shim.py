@@ -1,8 +1,3 @@
-#!/usr/bin/env python3
-# /// script
-# requires-python = ">=3.11"
-# dependencies = []
-# ///
 """Contract tests for the terraform shim — the one file that decides which credential terraform sees (#363).
 
 THE SEAM. `scripts/bin/terraform` is a thin adapter over `scripts/tfgate.py shim`: it
@@ -35,7 +30,7 @@ the decrypted pair is accepted by R2. This file judges the shim's decisions, not
 correctness — a stubbed seam is the only way to assert an error path without inventing an age key
 that cannot decrypt.
 
-Usage: uv run --script scripts/tests/test_shim.py   (also a stage of scripts/validate.sh)
+Usage: uv run scripts/tests/test_shim.py   (also a stage of scripts/validate.sh)
 """
 
 import json
@@ -52,6 +47,11 @@ SCRIPTS = HERE.parent
 SHIM = SCRIPTS / "bin" / "terraform"
 SOPS_STUB = HERE / "sops-stub.py"
 TERRAFORM_STUB = HERE / "terraform-stub.py"
+# The shim names `uv` now (#537), and this suite builds the PATH it runs over. A stub keeps the
+# case offline (a real uv would sync the project environment) and records nothing that a case
+# needs: what the shim DOES — refuse, decrypt once, map the pair — is still asserted through the
+# sops/terraform stubs, which is what this file was always about.
+UV_STUB = HERE / "uv-stub.py"
 
 # The "system" half of the controlled PATH: a directory this fixture BUILDS, holding exactly
 # the programs a shim run reaches through PATH and nothing else.
@@ -73,6 +73,7 @@ class ShimContract(unittest.TestCase):
         self.root = pathlib.Path(self.tmp.name)
         self.stubs = self.install_stub(SOPS_STUB, "sops", self.root / "stubs")
         self.install_stub(TERRAFORM_STUB, "terraform", self.stubs)
+        self.install_stub(UV_STUB, "uv", self.stubs)
         self.system = system_path(self.root / 'system-bin')
         self.sops_log = self.root / "sops.log"
         self.tf_log = self.root / "terraform.log"
@@ -200,8 +201,11 @@ class ShimContract(unittest.TestCase):
 
     def test_no_real_terraform_on_path_refuses(self):
         self.credential(self.repo_b)
-        sops_only = self.install_stub(SOPS_STUB, "sops", self.root / "sops-only")
-        result = self.run_shim(self.repo_b, path=f"{sops_only}:{self.system}")
+        # sops and the runner, but deliberately no terraform: the refusal this case is about is
+        # one level BELOW the runner, so the runner has to be present for the question to be asked.
+        partial = self.install_stub(SOPS_STUB, "sops", self.root / "sops-only")
+        self.install_stub(UV_STUB, "uv", partial)
+        result = self.run_shim(self.repo_b, path=f"{partial}:{self.system}")
         self.assert_refused(result, "no real terraform on PATH")
 
     # -- and the thing all five protect -----------------------------------

@@ -1,6 +1,7 @@
-# Project toolchain — `mise install` bootstraps everything (incl. git hooks via
-# lefthook). Versions are Renovate-managed (mise manager). Formatter rationale:
-# ADR-0007.
+# Project toolchain — `mise install` bootstraps everything: the pinned tools below,
+# the ONE python environment (`uv sync` in the postinstall hook, #537), and the git
+# hooks (lefthook). Versions are Renovate-managed (mise manager). Formatter
+# rationale: ADR-0007.
 [tools]
 actionlint = "1.7.12"
 betterleaks = "1.10.1" # secret scanner (lefthook pre-commit `secrets`); gitleaks is feature-complete, its authors moved here
@@ -12,7 +13,7 @@ kustomize = "5.8.3"
 lefthook = "2.3.1"
 node = "26.14.0"       # runtime for npm:oxfmt
 "npm:oxfmt" = "0.81.0"
-python = "3.15.2"      # scripts/lancache-zones.py (stdlib); lint.py's pyyaml arrives via uv below
+python = "3.15.2"      # `python3` for the stub shebangs; the gate itself runs through uv (#537)
 sops = "3.13.3"
 shellcheck = "0.12.0"  # bash linter (lefthook pre-commit)
 ruff = "0.17.6"        # python linter (lefthook pre-commit + the validate:ruff stage, #477)
@@ -22,7 +23,7 @@ ruff = "0.17.6"        # python linter (lefthook pre-commit + the validate:ruff 
 # hook, the CI stage, an editor — inherits THAT instead of whatever a bump brings.
 talos = "1.14.5"     # talosctl — one minor ahead of live 1.13.5 during the upgrade window (2026-10-31)
 terraform = "1.17.3"
-uv = "0.13.13"       # runs scripts/lint.py in its PEP 723 ephemeral env (pyyaml declared in-script)
+uv = "0.13.13"       # the one python env: pyproject.toml + uv.lock at the root, `uv sync` in postinstall (#537)
 yamllint = "1.38.0"  # semantic YAML lint (lefthook pre-commit `yaml-lint`, config: .yamllint)
 flux2 = "2.10.1"     # provides `flux`
 # NOT the same binary as flux2: this is the one that renders ResourceSet
@@ -36,10 +37,17 @@ zizmor = "1.33.1"
 # machines that follow the terraform outputs' ~/.kube/config convention).
 
 [hooks]
+# Two commands, in this order, because they answer two halves of "this checkout can
+# run its own gate": `uv sync --locked` builds the project environment (pyproject.toml
+# + uv.lock, #537) — `--locked` so a lock that no longer matches fails HERE instead of
+# being silently rewritten — and then lefthook installs the hooks. mise runs a hook with
+# cwd = the directory this file lives in, so the `.venv` lands at the repo root even when
+# `mise install` is run from a subdirectory (verified).
+#
 # --reset-hooks-path: self-heal clones that still carry the legacy
 # core.hooksPath=.githooks local config from the pre-lefthook era (see ADR-0007);
 # no-op when no custom hooksPath is set
-postinstall = "lefthook install --reset-hooks-path"
+postinstall = ["uv sync --locked", "lefthook install --reset-hooks-path"]
 
 [tasks.render]
 # Render ONE build root the way Flux will. The answer lives in scripts/render-root.sh —
@@ -82,12 +90,17 @@ bash -c 'exec scripts/render-root.sh "${1:?usage: mise run render <build-root-di
 # they consume a scratch directory the pass owns and have no standalone form (the guardrail is
 # part of that pass — it judges the bytes the renderer just produced, #477).
 #
+# `validate:lock` is the one row whose offline-ness is a matter of degree: `uv lock --check`
+# reaches the package index only when the lock no longer matches pyproject.toml, which is the
+# same first-run cost every `uv run` row already pays (a warm cache answers in 1ms).
+#
 # `mise run validate:checks` is the whole list by hand; each stage also runs alone, and
 # the two historic names (`mise run audit-test`, `mise run watchdog-test`) survive as
 # aliases so nothing anyone types changes.
 [tasks."validate:checks"]
 description = "Every check the validation pass runs, in the order it must run them"
 depends = [
+  "validate:lock",
   "validate:test-tfread",
   "validate:test-nodesmodel",
   "validate:test-egressmodel",
@@ -132,6 +145,18 @@ depends = [
   "validate:lancache-zones",
 ]
 
+[tasks."validate:lock"]
+# The lock is the pin (#537): `pyproject.toml` names `pyyaml`, `uv.lock` names the version,
+# and every row runs `uv run --locked` — so a pyproject edit that never reached `uv lock` has
+# nowhere to hide. This row is the sentence that says so out loud: exit 1 carrying uv's own
+# cause ("Requirements ... differ; added: six", verified), 1ms on a warm cache.
+#
+# Its position in `validate:checks` is cosmetic — mise runs that list in parallel at `JOBS`
+# and order comes from `depends` rows — which is exactly why the guarantee lives in the
+# `--locked` flag on the rows rather than in this row's line number.
+description = "The committed uv.lock still matches pyproject.toml (#537)"
+run = "uv lock --check"
+
 [tasks."validate:test-tfread"]
 # The HCL reader's contract (scripts/tfread.py, #398): one case per reason over strings —
 # absent, empty, unbalanced, unrecognised — plus "nothing a file can contain raises", which is the lint's contract stated at the module that has to honour it. It is
@@ -139,7 +164,7 @@ depends = [
 # names a shape of TEXT, not a damaged repository, so it fails in the module that broke
 # rather than in a check's message.
 description = "Contract tests for the HCL reader (offline)"
-run = "uv run --quiet --script scripts/tests/test_tfread.py"
+run = "uv run --quiet --locked scripts/tests/test_tfread.py"
 
 [tasks."validate:test-nodesmodel"]
 # The node read's contract (scripts/nodesmodel.py, #474): `kubectl get nodes` items in,
@@ -149,21 +174,21 @@ run = "uv run --quiet --script scripts/tests/test_tfread.py"
 # empty read is deliberately NOT here: the two members answer it differently on purpose,
 # and each asserts its own sentence in its own suite.
 description = "Contract tests for the shared node read (offline)"
-run = "uv run --quiet --script scripts/tests/test_nodesmodel.py"
+run = "uv run --quiet --locked scripts/tests/test_nodesmodel.py"
 
 [tasks."validate:test-egressmodel"]
 # The Egress Model's contract (scripts/egressmodel.py): pure inputs in, model out —
 # HCL variable parsing, CIDR pool/LB disjointness, policy selector invariants, and
 # table<->policy comparison without FixtureTree or hardcoded /24 prefixes.
 description = "Contract tests for the Egress model (offline)"
-run = "uv run --quiet --script scripts/tests/test_egressmodel.py"
+run = "uv run --quiet --locked scripts/tests/test_egressmodel.py"
 
 [tasks."validate:test-publicsurface"]
 # The Public Surface Model's contract (scripts/publicsurface.py): pure HCL in,
 # diagnostics out — ADR-0051/0053 tunnel, locals, and custom-hostname invariants without
 # FixtureTree or hardcoded repo paths.
 description = "Contract tests for the Public Surface model (offline)"
-run = "uv run --quiet --script scripts/tests/test_publicsurface.py"
+run = "uv run --quiet --locked scripts/tests/test_publicsurface.py"
 
 [tasks."validate:test-gateclass"]
 # The Gate Class Table's contract (scripts/gateclass.py, #412) plus its Authelia half
@@ -182,27 +207,27 @@ run = "uv run --quiet --script scripts/tests/test_publicsurface.py"
 # through `cfmodel.read`. The Cloudflare columns are gone from the table, `cfmodel` and its
 # suite went with them, and `validate:test-cfmodel` no longer exists.)
 description = "Contract tests for the Gate Class table and the Authelia model (offline)"
-run = "uv run --quiet --script scripts/tests/test_gateclass.py"
+run = "uv run --quiet --locked scripts/tests/test_gateclass.py"
 
 [tasks."validate:test-gatemodel"]
 description = "Contract tests for the Gate Model (offline)"
-run = "uv run --quiet --script scripts/tests/test_gatemodel.py"
+run = "uv run --quiet --locked scripts/tests/test_gatemodel.py"
 
 [tasks."validate:test-rowschemamodel"]
 description = "Contract tests for the Row Schema model (offline)"
-run = "uv run --quiet --script scripts/tests/test_rowschemamodel.py"
+run = "uv run --quiet --locked scripts/tests/test_rowschemamodel.py"
 
 [tasks."validate:test-vipmodel"]
 description = "Contract tests for the VIP ownership model (offline)"
-run = "uv run --quiet --script scripts/tests/test_vipmodel.py"
+run = "uv run --quiet --locked scripts/tests/test_vipmodel.py"
 
 [tasks."validate:test-storagemodel"]
 description = "Contract tests for the Storage model (offline)"
-run = "uv run --quiet --script scripts/tests/test_storagemodel.py"
+run = "uv run --quiet --locked scripts/tests/test_storagemodel.py"
 
 [tasks."validate:test-routemodel"]
 description = "Contract tests for the Route model (offline)"
-run = "uv run --quiet --script scripts/tests/test_routemodel.py"
+run = "uv run --quiet --locked scripts/tests/test_routemodel.py"
 
 [tasks."validate:test-yamlio"]
 # The YAML door's contract (scripts/yamlio.py, check 22's subject): PARITY over every tracked
@@ -213,7 +238,7 @@ run = "uv run --quiet --script scripts/tests/test_routemodel.py"
 # readers for the reason `validate:test-reporead` does: the lint and the audits all read through
 # this module, so a regression has to fail at the door rather than in whichever tool noticed it.
 description = "Contract tests for the YAML loader every reader goes through (offline)"
-run = "uv run --quiet --script scripts/tests/test_yamlio.py"
+run = "uv run --quiet --locked scripts/tests/test_yamlio.py"
 
 [tasks."validate:test-reporead"]
 # The shared git reader's contract (scripts/reporead.py, #477): the index as a value — an empty
@@ -223,7 +248,7 @@ run = "uv run --quiet --script scripts/tests/test_yamlio.py"
 # regression has to fail in the reader rather than in whichever tool noticed it first. The reach
 # is asserted too: no non-lint tool imports `lintrepo` any more.
 description = "Contract tests for the shared git reader (offline)"
-run = "uv run --quiet --script scripts/tests/test_reporead.py"
+run = "uv run --quiet --locked scripts/tests/test_reporead.py"
 
 [tasks."validate:test-registrytemplate"]
 # The App Registry Template's contract (scripts/registrytemplate.py, #476): one read of
@@ -233,7 +258,7 @@ run = "uv run --quiet --script scripts/tests/test_reporead.py"
 # of template document, so a regression fails in the module that broke rather than in a
 # check's wording.
 description = "Contract tests for the App Registry template model (offline)"
-run = "uv run --quiet --script scripts/tests/test_registrytemplate.py"
+run = "uv run --quiet --locked scripts/tests/test_registrytemplate.py"
 
 [tasks."validate:test-namespacesmodel"]
 # The Namespace Model's contract (scripts/namespacesmodel.py, #476): the prune marker
@@ -241,7 +266,7 @@ run = "uv run --quiet --script scripts/tests/test_registrytemplate.py"
 # and every declared namespace document judged on its own — the two halves check 11 used to
 # read inline.
 description = "Contract tests for the Namespace model (offline)"
-run = "uv run --quiet --script scripts/tests/test_namespacesmodel.py"
+run = "uv run --quiet --locked scripts/tests/test_namespacesmodel.py"
 
 [tasks."validate:test-dbsetsmodel"]
 # The DB Sets Model's contract (scripts/dbsetsmodel.py, #476): the pg-* set, the
@@ -250,7 +275,7 @@ run = "uv run --quiet --script scripts/tests/test_namespacesmodel.py"
 # anti-vacuous control, so a suite of fixtures alone cannot hide a repo that disagrees
 # with itself.
 description = "Contract tests for the DB Sets model (offline)"
-run = "uv run --quiet --script scripts/tests/test_dbsetsmodel.py"
+run = "uv run --quiet --locked scripts/tests/test_dbsetsmodel.py"
 
 [tasks."validate:test-registrationgraph"]
 # The Registration Graph's contract (scripts/registrationgraph.py, #476): the graph as data
@@ -258,7 +283,7 @@ run = "uv run --quiet --script scripts/tests/test_dbsetsmodel.py"
 # finding per component. Check 4d's adapter (which rows feed the graph) stays in the lint's
 # suite, where a repository can state it.
 description = "Contract tests for the registration graph model (offline)"
-run = "uv run --quiet --script scripts/tests/test_registrationgraph.py"
+run = "uv run --quiet --locked scripts/tests/test_registrationgraph.py"
 
 [tasks."validate:test-lint"]
 # The lint's own contract suite. It asserts one numbered check at a time over a minimal
@@ -268,7 +293,7 @@ run = "uv run --quiet --script scripts/tests/test_registrationgraph.py"
 # It runs BEFORE the lint because `validate:lint` depends on this row: that edge is the
 # whole of the ordering, and it is stated here rather than as a position in a script.
 description = "Contract tests for the consistency lint (offline)"
-run = "uv run --quiet --script scripts/tests/test_lint.py"
+run = "uv run --quiet --locked scripts/tests/test_lint.py"
 
 [tasks."validate:lint"]
 # The consistency lint — the authority for every rule the repo states (registry rows,
@@ -279,7 +304,7 @@ run = "uv run --quiet --script scripts/tests/test_lint.py"
 # without re-running its suite while iterating on a check's wording.
 description = "The consistency lint, after its own contract suite"
 depends = ["validate:test-lint"]
-run = "uv run --script scripts/lint.py"
+run = "uv run --locked scripts/lint.py"
 
 [tasks."validate:test-embeddedpy"]
 # The extractor's contract (scripts/embeddedpy.py, #477): which `data:` keys count as a script,
@@ -288,7 +313,7 @@ run = "uv run --script scripts/lint.py"
 # that stopped finding the ConfigMap scripts must read as a broken reader, never as "the
 # embedded python is clean".
 description = "Contract tests for the ConfigMap python extractor (offline)"
-run = "uv run --quiet --script scripts/tests/test_embeddedpy.py"
+run = "uv run --quiet --locked scripts/tests/test_embeddedpy.py"
 
 [tasks."validate:test-server-dry-run"]
 # The live-API stage's contract (#488 retro): refusal → 1 with clean stdout, skip → 0 with
@@ -297,7 +322,7 @@ run = "uv run --quiet --script scripts/tests/test_embeddedpy.py"
 # fake kubectl, so it is offline and a legitimate validate:checks row — unlike the stage it
 # tests, which needs a cluster and therefore lives in validate.sh's body.
 description = "Contract tests for the server-side dry-run stage (offline)"
-run = "uv run --quiet --script scripts/tests/test_server_dry_run.py"
+run = "uv run --quiet --locked scripts/tests/test_server_dry_run.py"
 
 [tasks."validate:server-dry-run"]
 # The live-API half of the gate (#488 retro): admission is the only judge of CEL rules,
@@ -312,7 +337,7 @@ set -euo pipefail
 dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
 bash scripts/render-root.sh --render-all "$dir" --require-resourcesets --flux-operator "$(command -v flux-operator)"
-uv run --script scripts/server-dry-run.py "$dir"
+uv run --quiet --locked scripts/server-dry-run.py "$dir"
 """
 
 [tasks."validate:ruff"]
@@ -331,14 +356,14 @@ uv run --script scripts/server-dry-run.py "$dir"
 #
 # The second command is what makes the ConfigMap scripts lintable: `scripts/embeddedpy.py`
 # extracts every `*.py` data key to a scratch tree and runs the same ruff over it. It is a
-# `uv run --script` entry point because it reads YAML, and it refuses to report green on a
+# `uv run` entry point because it reads YAML, and it refuses to report green on a
 # zero-match discovery — a selector that stopped matching must never look like a pass.
 description = "ruff over every python script, including the ones embedded in ConfigMaps"
 run = '''
 bash -c '
 set -euo pipefail
 ruff check .
-exec uv run --quiet --script scripts/embeddedpy.py --check
+exec uv run --quiet --locked scripts/embeddedpy.py --check
 ' _ "$@"
 '''
 
@@ -379,7 +404,7 @@ exec shellcheck "$@"
 # download or a cluster. Five answers, each named: credential file missing, undecryptable,
 # missing or empty, another checkout's copy of the shim on PATH, no real terraform.
 description = "Contract tests for the terraform shim (offline)"
-run = "uv run --quiet --script scripts/tests/test_shim.py"
+run = "uv run --quiet --locked scripts/tests/test_shim.py"
 
 [tasks."validate:test-tfgate"]
 # The Terraform apply gate and encrypted R2 snapshot contract (scripts/tfgate.py, #474):
@@ -389,7 +414,7 @@ run = "uv run --quiet --script scripts/tests/test_shim.py"
 # R2 pair straight into `terraform` — offline through the module's two ports, a scripted
 # `Runner` and an in-memory `ObjectStore`: no HTTP S3 double, no stub PATH, no git remote.
 description = "Contract tests for the Terraform apply gate and R2 snapshot (offline)"
-run = "uv run --quiet --script scripts/tests/test_tfgate.py"
+run = "uv run --quiet --locked scripts/tests/test_tfgate.py"
 
 [tasks."validate:test-audit-common"]
 # The audit family's own contract (scripts/tests/test_audit_common.py, #450/#477): the report
@@ -398,42 +423,42 @@ run = "uv run --quiet --script scripts/tests/test_tfgate.py"
 # or every other case below would pass for the wrong reason. It runs FIRST of the nine because a
 # broken report contract is a family failure, not a member's.
 description = "Contract tests for the audit family's report and doubles (offline)"
-run = "uv run --quiet --script scripts/tests/test_audit_common.py"
+run = "uv run --quiet --locked scripts/tests/test_audit_common.py"
 
 [tasks."validate:test-ns-audit"]
 # One row per member since #477: nine CLIs in one 2 909-line file meant a failure named the file
 # and not the member. Each row is that member's own suite — the shared contract it inherits is
 # `scripts/tests/auditharness.py`, which no row runs (it is not a `test_*` suite).
 description = "Contract tests for ns-audit (offline)"
-run = "uv run --quiet --script scripts/tests/test_ns_audit.py"
+run = "uv run --quiet --locked scripts/tests/test_ns_audit.py"
 
 [tasks."validate:test-pv-audit"]
 description = "Contract tests for pv-audit (offline)"
-run = "uv run --quiet --script scripts/tests/test_pv_audit.py"
+run = "uv run --quiet --locked scripts/tests/test_pv_audit.py"
 
 [tasks."validate:test-pvc-audit"]
 description = "Contract tests for pvc-audit (offline)"
-run = "uv run --quiet --script scripts/tests/test_pvc_audit.py"
+run = "uv run --quiet --locked scripts/tests/test_pvc_audit.py"
 
 [tasks."validate:test-va-audit"]
 description = "Contract tests for va-audit (offline)"
-run = "uv run --quiet --script scripts/tests/test_va_audit.py"
+run = "uv run --quiet --locked scripts/tests/test_va_audit.py"
 
 [tasks."validate:test-image-audit"]
 description = "Contract tests for image-audit (offline)"
-run = "uv run --quiet --script scripts/tests/test_image_audit.py"
+run = "uv run --quiet --locked scripts/tests/test_image_audit.py"
 
 [tasks."validate:test-spegel-verify"]
 description = "Contract tests for spegel-verify (offline)"
-run = "uv run --quiet --script scripts/tests/test_spegel_verify.py"
+run = "uv run --quiet --locked scripts/tests/test_spegel_verify.py"
 
 [tasks."validate:test-ntfy-credentials"]
 description = "Contract tests for ntfy-credentials-check (offline)"
-run = "uv run --quiet --script scripts/tests/test_ntfy_credentials.py"
+run = "uv run --quiet --locked scripts/tests/test_ntfy_credentials.py"
 
 [tasks."validate:test-lancache-zones"]
 description = "Contract tests for lancache-zones (offline)"
-run = "uv run --quiet --script scripts/tests/test_lancache_zones.py"
+run = "uv run --quiet --locked scripts/tests/test_lancache_zones.py"
 
 [tasks."validate:test-audits"]
 # The nine member suites as ONE command, and the historic stage name. It is deliberately NOT a
@@ -460,7 +485,7 @@ depends = [
 # the pass's own renderer stay byte-identical for both kinds of root. That parity is what
 # one implementation buys, so it is asserted rather than assumed.
 description = "Contract tests for the build-root renderer (offline)"
-run = "uv run --quiet --script scripts/tests/test_render_root.py"
+run = "uv run --quiet --locked scripts/tests/test_render_root.py"
 
 [tasks."validate:test-stage-list"]
 # The stage list's own contract (scripts/tests/test_stage_list.py, #335): that every contract
@@ -470,7 +495,7 @@ run = "uv run --quiet --script scripts/tests/test_render_root.py"
 # ticket exists to remove, so exempting this one would be the exception that hides it. It
 # reads .mise/config.toml and asks mise for the resolved plan; it runs nothing.
 description = "Contract tests for the validation pass's stage list (offline)"
-run = "uv run --quiet --script scripts/tests/test_stage_list.py"
+run = "uv run --quiet --locked scripts/tests/test_stage_list.py"
 
 [tasks."validate:test-announce"]
 # The announce sidecar's own contract (scripts/tests/test_announce.py, #355): extracts
@@ -480,11 +505,11 @@ run = "uv run --quiet --script scripts/tests/test_stage_list.py"
 # recovery, landing timeout, corrupt file, absent dir WARN) plus a real subprocess `/metrics`
 # smoke test against HttpWebUI. Nothing in-cluster is reachable from here.
 description = "Contract tests for the qBittorrent announce sidecar (offline)"
-run = "uv run --quiet --script scripts/tests/test_announce.py"
+run = "uv run --quiet --locked scripts/tests/test_announce.py"
 
 [tasks."validate:test-egress-canary"]
 description = "Contract tests for the egress canary probe (offline)"
-run = "uv run --quiet --script scripts/tests/test_egress_canary.py"
+run = "uv run --quiet --locked scripts/tests/test_egress_canary.py"
 
 [tasks."validate:test-cnpg-reaper"]
 # The reaper's contract (ADR-0057): the keep window, the two interlocks that refuse to
@@ -493,11 +518,11 @@ run = "uv run --quiet --script scripts/tests/test_egress_canary.py"
 # It is a stage rather than a hook-only test because the thing it guards is the repo's only
 # principal allowed to destroy a recovery point; a regression must fail the push, not a run.
 description = "Contract tests for the CNPG recovery-point reaper (offline)"
-run = "uv run --quiet --script scripts/tests/test_cnpg_reaper.py"
+run = "uv run --quiet --locked scripts/tests/test_cnpg_reaper.py"
 
 [tasks."validate:test-qbt-init"]
 description = "Contract tests for the qBittorrent init_conf script (offline)"
-run = "uv run --quiet --script scripts/tests/test_qbt_init.py"
+run = "uv run --quiet --locked scripts/tests/test_qbt_init.py"
 
 [tasks."validate:test-verify-images"]
 # Pre-upgrade image verification contract (scripts/verify-images.py): offline tests over
@@ -505,7 +530,7 @@ run = "uv run --quiet --script scripts/tests/test_qbt_init.py"
 # retries/timeouts/heartbeats, and CLI exit codes (0/1/2) + stdout/stderr split against
 # stubbed kubectl/talosctl and a local HTTP double.
 description = "Contract tests for pre-upgrade image verification (offline)"
-run = "uv run --quiet --script scripts/tests/test_verify_images.py"
+run = "uv run --quiet --locked scripts/tests/test_verify_images.py"
 
 [tasks."validate:test-lookups"]
 # The Read-Only Lookup's contract (scripts/lookups.py, #473). Before this row, `scripts/query.sh`
@@ -521,10 +546,11 @@ run = "uv run --quiet --script scripts/tests/test_verify_images.py"
 # intake wizard's hand-off: stage 4 asks this module, so it holds no copy of the store's name, its
 # port, or a background tunnel.
 #
-# `uv run --script`, not `python3`: the suite is the repo's Python entry point like every other
-# suite here, and the interpreter its stubs run under is provisioned rather than assumed.
+# The suite — not a bare `python3` — is the repo's Python entry point like every other suite
+# here, and since #537 the interpreter it and its stubs run under comes from the project
+# environment rather than from a PEP 723 header.
 description = "Contract tests for the read-only lookups and query.sh's exit contract (offline)"
-run = "uv run --quiet --script scripts/tests/test_lookups.py"
+run = "uv run --quiet --locked scripts/tests/test_lookups.py"
 
 [tasks."validate:lancache-zones"]
 # The lancache zone list is a regenerated artifact (ADR-0005) and is scoped to the services
@@ -533,9 +559,14 @@ run = "uv run --quiet --script scripts/tests/test_lookups.py"
 # when the upstream clone is present (it is external to this repo); with no clone it answers
 # `Outcome.skip` on STDERR and exits 0, so CI stays green without it — and a skip never looks
 # like the OK line (since 2026-12-02: it used to print `SKIP:` on stdout, and a Corefile it
-# could not read exited 1, the code real drift uses). `python3`, not `uv`: stdlib only.
+# could not read exited 1, the code real drift uses).
+#
+# `uv run`, not `python3`, since #537: mise no longer promises an interpreter on PATH (PR2 of
+# #537 removes it), and every entry point in this repo reads the one project environment. The
+# script stays stdlib-only — that is a property of the file, and the suite still runs it with
+# its own interpreter to say so; it is no longer proved by which command the row uses.
 description = "Report drift in the regenerated lancache zone list (ADR-0005)"
-run = "python3 scripts/lancache-zones.py"
+run = "uv run --quiet --locked scripts/lancache-zones.py"
 
 [tasks.ns-audit]
 # Report namespaces that exist in the cluster but are declared nowhere in the repo
@@ -545,7 +576,7 @@ run = "python3 scripts/lancache-zones.py"
 #
 # Exits 1 when it finds anything, so it can gate a manual step or a future CI job.
 description = "Audit the cluster for namespaces no manifest declares (#74)"
-run = "uv run --script scripts/ns-audit.py"
+run = "uv run --locked scripts/ns-audit.py"
 
 [tasks.pv-audit]
 # Report PersistentVolumes that are unclaimed and declared nowhere (#75) — the
@@ -557,7 +588,7 @@ run = "uv run --script scripts/ns-audit.py"
 # Reports only — never deletes. A Released volume may be a deliberate recovery
 # point, so the judgement stays with a human (ADR-0016).
 description = "Report PersistentVolumes no manifest declares any more (#75)"
-run = "uv run --script scripts/pv-audit.py"
+run = "uv run --locked scripts/pv-audit.py"
 
 [tasks.va-audit]
 # Report VolumeAttachments that have outlived their volume (#84): one stuck mid-detach
@@ -569,7 +600,7 @@ run = "uv run --script scripts/pv-audit.py"
 # Every finding carries the remedy, because the obvious one hangs: `kubectl delete
 # volumeattachment` waits for the finalizer that can never complete.
 description = "Report VolumeAttachments that outlived their volume (#84)"
-run = "uv run --script scripts/va-audit.py"
+run = "uv run --locked scripts/va-audit.py"
 
 [tasks.pvc-audit]
 # Report PersistentVolumeClaims nothing accounts for (#85) — the claim half of the
@@ -582,7 +613,7 @@ run = "uv run --script scripts/va-audit.py"
 #
 # Reports only — never deletes: a claim may hold something a human chose to keep.
 description = "Report PersistentVolumeClaims nothing accounts for (#85)"
-run = "uv run --script scripts/pvc-audit.py"
+run = "uv run --locked scripts/pvc-audit.py"
 
 [tasks.image-audit]
 # Report Running pods whose image references — containers, initContainers and
@@ -602,7 +633,7 @@ run = "uv run --script scripts/pvc-audit.py"
 # CLI contract (exit codes, which stream carries what) is pinned offline in
 # scripts/tests/test_image_audit.py, which validate.sh does run.
 description = "Report Running pods still referencing the retired registry (#267)"
-run = "uv run --script scripts/image-audit.py"
+run = "uv run --locked scripts/image-audit.py"
 
 [tasks.spegel-verify]
 # Assert that peer image distribution is wired up on every node (#239) — the audit family's
@@ -625,7 +656,7 @@ run = "uv run --script scripts/image-audit.py"
 # Not in validate.sh — it needs the live cluster. Its CLI contract (0/1/2, which stream carries
 # what) is in scripts/tests/test_spegel_verify.py, which is.
 description = "Assert the containerd mirror config + Spegel readiness on every node (#239)"
-run = "uv run --script scripts/spegel-verify.py"
+run = "uv run --locked scripts/spegel-verify.py"
 
 [tasks.verify-images]
 # Pre-upgrade image verification (#166; read-only since the registry retired —
@@ -642,7 +673,7 @@ run = "uv run --script scripts/spegel-verify.py"
 # the idempotency check. Its offline contract suite (`validate:test-verify-images`)
 # runs in validate.sh.
 description = "Verify every node can pull the target image set for a Talos/k8s upgrade (read-only, #166/#223)"
-run = "uv run --script scripts/verify-images.py"
+run = "uv run --locked scripts/verify-images.py"
 
 [tasks.tf-apply]
 # The gate itself — and every reason for its steps — is scripts/tfgate.py (ADR-0011),

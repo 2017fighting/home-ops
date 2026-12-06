@@ -151,7 +151,7 @@ kubectl -n flux-system get receiver github-receiver -o jsonpath='{.status.webhoo
 gh api -X PATCH repos/2017fighting/home-ops/hooks/652318260 \
   -f "config[url]=https://flux-webhook.example.com<path from step 2>" \
   -f "config[secret]=$(sops -d infrastructure/flux-webhook/webhook-secret.sops.yaml \
-        | uv run --quiet --with pyyaml python3 -c 'import sys,yaml;print(yaml.safe_load(sys.stdin)["stringData"]["token"])')"
+        | uv run --quiet python -c 'import sys,yaml;print(yaml.safe_load(sys.stdin)["stringData"]["token"])')"
 gh api -X POST repos/2017fighting/home-ops/hooks/652318260/pings    # 204 = GitHub accepted it
 gh api repos/2017fighting/home-ops/hooks/652318260 --jq .last_response  # 200 OK = the cluster did
 ```

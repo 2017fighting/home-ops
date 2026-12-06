@@ -1,8 +1,3 @@
-#!/usr/bin/env python3
-# /// script
-# requires-python = ">=3.11"
-# dependencies = ["pyyaml"]
-# ///
 """The App Registry Template's contract (`scripts/registrytemplate.py`).
 
 TWO SEAMS — `read(doc)` projects the ResourceSet document once, and the two subjects read it:
@@ -11,7 +6,7 @@ states a document, so a template bug fails here rather than as a finding about a
 that is internally consistent. The real `clusters/home/app-registry.yaml` is check 11's
 adapter and is pinned in `test_lint.py`.
 
-Usage: uv run --script scripts/tests/test_registrytemplate.py   (a stage of validate:checks)
+Usage: uv run scripts/tests/test_registrytemplate.py   (a stage of validate:checks)
 """
 
 from __future__ import annotations

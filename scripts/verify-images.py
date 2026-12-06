@@ -1,8 +1,3 @@
-#!/usr/bin/env python3
-# /// script
-# requires-python = ">=3.11"
-# dependencies = []
-# ///
 """Verify that every node can pull the target image set for a Talos + k8s upgrade (#166, ADR-0026 D3).
 
 WHY THIS EXISTS. A manifest probe that answers 200 proves nothing: the 2026-10-31 upgrade

@@ -90,7 +90,7 @@ pre-push:
     # (never a silent pass — the reason is printed). Rules are ntfy's own, verified by
     # parity against its real parsers; see the script's header.
     ntfy-credentials:
-      run: uv run --script scripts/ntfy-credentials-check.py
+      run: uv run --locked scripts/ntfy-credentials-check.py
 
 # Conventional Commits, locally. Until this row existed the shape was enforced
 # only by the PR title GitHub squash-merges, so a local `git commit` could say

@@ -1,8 +1,3 @@
-#!/usr/bin/env python3
-# /// script
-# requires-python = ">=3.11"
-# dependencies = []
-# ///
 """Contract tests for `scripts/tfgate.py` and the three adapters over it (offline, #474).
 
 THE SEAM IS `Deps`. Every decision this module makes ends at something it does not own, so a
@@ -27,11 +22,13 @@ the module's SUBJECT, not a dependency being faked: `read_backend`, `read_age_re
 `_pinned_terraform_version` are parsers of exactly that text, and a case that faked the
 filesystem would stop asserting them.
 
-THE SHELL FILES are three `exec python3 ... ` lines; their cases below prove the argument
+THE SHELL FILES are three `exec uv run … tfgate.py …` lines (#537 moved their runner from
+`python3` to the project environment; the argv they forward did not change); their cases below
+prove the argument
 reaches the gate and an unknown root is refused, which is all they are. The shim's own five
 answers live in `test_shim.py`, at the PATH boundary where they actually happen.
 
-Usage: uv run --quiet --script scripts/tests/test_tfgate.py   (stage `validate:test-tfgate`)
+Usage: uv run --quiet --locked scripts/tests/test_tfgate.py   (stage `validate:test-tfgate`)
 """
 
 from __future__ import annotations
@@ -833,7 +830,7 @@ class ShimTest(GateCase):
 
 
 class WrapperTest(unittest.TestCase):
-    """Each wrapper is one `exec python3 tfgate.py <cmd> "$@"`; this is what that must do."""
+    """Each wrapper is one `exec uv run … tfgate.py <cmd> "$@"`; this is what that must do."""
 
     def run_cli(self, argv: list[str], **kwargs: object) -> subprocess.CompletedProcess:
         return subprocess.run(

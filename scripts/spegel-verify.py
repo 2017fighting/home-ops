@@ -1,8 +1,3 @@
-#!/usr/bin/env python3
-# /// script
-# requires-python = ">=3.11"
-# dependencies = []
-# ///
 """Assert that peer image distribution is wired up on every node, and say so loudly (#239).
 
 WHY THIS EXISTS. Peer distribution fails silently by design: a mirror miss falls back to the

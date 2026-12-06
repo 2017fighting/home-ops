@@ -1,15 +1,10 @@
-#!/usr/bin/env python3
-# /// script
-# requires-python = ">=3.11"
-# dependencies = ["pyyaml"]
-# ///
 """The Gate Model's contract (`scripts/gatemodel.py`): pure inputs in, diagnostics out.
 
 SEAM — `gatemodel.diagnose(...)` and its per-check pure entry points over `HostClasses`,
 `AutheliaModel`, `HTTPRoute` docs, `SecurityPolicy`, and `ClientTrafficPolicy` without
 `FixtureTree` or `Snapshot`.
 
-Usage: uv run --script scripts/tests/test_gatemodel.py   (a stage of validate:checks)
+Usage: uv run scripts/tests/test_gatemodel.py   (a stage of validate:checks)
 """
 
 from __future__ import annotations

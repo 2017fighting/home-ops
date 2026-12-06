@@ -1,8 +1,3 @@
-#!/usr/bin/env python3
-# /// script
-# requires-python = ">=3.11"
-# dependencies = ["pyyaml"]
-# ///
 """Consistency lint: the repo's seams, cross-checked (CONTEXT.md vocabulary).
 
 This file is the CLI and nothing else: read the repository into a snapshot, run
@@ -51,10 +46,11 @@ Exit codes, the contract every caller of this script answers in:
   2   this lint could not look — `LINT ERROR: cannot read/parse …` on stderr, so
       a caller can tell "the repo is wrong" from "I could not see"
 
-Stdlib + PyYAML only — same dependency posture as the add-app skill's verify
+Stdlib + PyYAML only — the same dependency posture as the add-app skill's verify
 step (kislyuk yq chokes on multi-doc; python yaml is the repo-blessed parser).
-pyyaml itself is declared in the PEP 723 header above: `uv run --script
-scripts/lint.py` (validate.sh does) provisions and caches it — no pip install.
+pyyaml comes from the repository's ONE project environment: `pyproject.toml` declares
+it, `uv.lock` pins it, and `uv run scripts/lint.py` — what the `validate:lint` row and
+validate.sh run — reads that environment. There is no install step to forget (#537).
 
 The depth is at the module interface, not in this file: `snapshot()`, `ORDER`
 and `report()` are each plain, so a test reaches the same seam a caller does —

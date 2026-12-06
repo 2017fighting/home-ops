@@ -1,8 +1,3 @@
-#!/usr/bin/env python3
-# /// script
-# requires-python = ">=3.11"
-# dependencies = []
-# ///
 """The validation pass's stage list: named once, ordered by the rows, every suite reachable (#335).
 
 SEAM — `.mise/config.toml` AS DATA, PLUS THE PLAN MISE DERIVES FROM IT. `scripts/validate.sh`
@@ -25,7 +20,7 @@ exists to catch, and exempting itself would be the exception that hides it.
 WHAT IS DELIBERATELY NOT HERE: whether the individual checks pass (their own suites), and
 what the stages print (mise attributes that per stage). This file is about the LIST.
 
-Usage: uv run --script scripts/tests/test_stage_list.py   (also a stage of the list itself)
+Usage: uv run scripts/tests/test_stage_list.py   (also a stage of the list itself)
 """
 
 import os
@@ -151,8 +146,9 @@ class StageListTest(unittest.TestCase):
         """The script runs the list; a copy of the list in the script is precisely the drift.
 
         Prose may still NAME these files (the script's header explains what the stages are),
-        so what is asserted is the INVOCATION — a `--script <path>` or a bare `python3 <path>`
-        command, which is the shape the old per-suite blocks had.
+        so what is asserted is the INVOCATION — a `--script <path>`, a bare `python3 <path>`,
+        which is the shape the old per-suite blocks had, and `uv run [flags] <path>`, which is
+        the shape every row uses since #537.
         """
         script = VALIDATE.read_text(encoding="utf-8")
         # The invocation, not a literal job count: the pass has ONE parallelism knob (`JOBS`,
@@ -174,6 +170,14 @@ class StageListTest(unittest.TestCase):
         for path in [*suite_scripts(), "scripts/lint.py", "scripts/lancache-zones.py"]:
             for invocation in (f"--script {path}", f"python3 {path}"):
                 self.assertNotIn(invocation, script, f"validate.sh still runs {path} itself, not as a stage")
+            # The third shape (#537) needs a line, not a substring: a suite run as
+            # `uv run [flags] <path>` contains neither of the two above, and prose may name the
+            # file. Stripping first is what separates "the header explains this stage" from
+            # "this script runs it".
+            for line in script.splitlines():
+                stripped = line.strip()
+                if stripped.startswith("uv run ") and path in stripped:
+                    self.fail(f"validate.sh still runs {path} itself, not as a stage: {stripped}")
 
     def test_the_renders_still_belong_to_the_script(self) -> None:
         """The batch render (which populates the scratch dir) stays owned by `validate.sh`, while

@@ -1,8 +1,3 @@
-#!/usr/bin/env python3
-# /// script
-# requires-python = ">=3.11"
-# dependencies = []
-# ///
 """Contract tests for `scripts/verify-images.py` (offline, stage `validate:test-verify-images`).
 
 Exercises both the pure planning/verification seams in-process and the full CLI contract

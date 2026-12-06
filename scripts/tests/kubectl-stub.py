@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
-# (No PEP 723 header on purpose: unlike the audits and this directory's test runner, this file
-# is not started by `uv run --script` — it is copied onto PATH as `kubectl` and executed
-# directly, so there is no environment for anything to provision.)
+# (The shebang STAYS here and nothing under scripts/ starts this file with `uv`: it is copied
+# onto PATH as `kubectl` and executed by the kernel through `#!/usr/bin/env python3`, so it cannot
+# read the project environment and must stay stdlib-only. Entry points under scripts/ dropped both
+# their shebang and their PEP 723 header in #537 for the opposite reason — uv starts them and
+# provisions their environment. `scripts/tests/harness.py` therefore still puts a `python3` on the
+# controlled PATH.)
 """A `kubectl` that answers from JSON fixtures instead of a cluster.
 
 This is the seam the audit tests sit on: every member of the family reaches the cluster only

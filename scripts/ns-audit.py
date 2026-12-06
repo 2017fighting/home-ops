@@ -1,8 +1,3 @@
-#!/usr/bin/env python3
-# /// script
-# requires-python = ">=3.11"
-# dependencies = ["pyyaml"]
-# ///
 """Audit the cluster for namespaces no manifest declares (#74; a Python member since #334).
 
 WHY THIS IS NOT IN scripts/lint.py: lint is the offline pre-push gate — it never touches the

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-# (No PEP 723 header, on purpose: this file is copied onto PATH as `sops` and executed
-# directly, so there is no `uv run --script` environment to provision — the same reason
-# kubectl-stub.py carries none.)
+# (Executed by the kernel as `sops`, never started by `uv run` — so there is no project
+# environment to read, which is why it stays stdlib-only and keeps its shebang. Same case as
+# kubectl-stub.py.)
 """A `sops` that answers from a value table instead of decrypting anything.
 
 The seam `scripts/tests/test_shim.py` and `scripts/tests/test_ntfy_credentials.py` sit on, in the two

@@ -293,6 +293,17 @@
       enabled: false
     },
     {
+      // pyyaml 是仓库唯一的第三方 import（根 pyproject.toml），版本钉在 uv.lock（#537）。
+      // Renovate 能改 pyproject.toml 的依赖行，但托管版跑不了 `uv lock`，于是一个
+      // 自动 PR 会带着过期的 uv.lock 撞上 `validate:lock` —— 永远红、只能手工补一个
+      // commit 的 PR。手工升级一行：`uv lock --upgrade-package pyyaml`，且与改动同
+      // 一个 commit。
+      description: "pyyaml 手工升级（Renovate 无法重新生成 uv.lock）",
+      matchDatasources: ["pypi"],
+      matchPackageNames: ["pyyaml"],
+      enabled: false
+    },
+    {
       // lanraragi 上游 tag 形如 v.0.9.81（v 后带点，非 semver），docker versioning
       // 解析失败 → 比当前新的 release 全被当无效版本丢弃，Renovate 永远不开 PR
       // （dashboard 里 detected 有它、pending 没有它即此故）。regex versioning 同时

@@ -4,8 +4,17 @@
 # Shadows `terraform` when `scripts/bin` is placed on PATH (`PATH="$PWD/scripts/bin:$PATH"`),
 # mapping `terraform/r2-credentials.sops.yaml` into `AWS_*` inside the `terraform` process
 # alone while sharing SOPS decryption and real-binary resolution with `scripts/tfgate.py`.
+#
+# The runner is the repository's project environment (#537), not a bare `python3`: mise no
+# longer promises an interpreter on PATH, and this file is itself reached THROUGH PATH, so it
+# names its runner the way the gate does. Deliberately no `--locked`-less shortcut: a shim that
+# re-resolved the lock on every provider call would be a surprising place for a write.
 set -euo pipefail
 
 self_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 repo="$(cd -- "$self_dir/../.." && pwd -P)"
-exec python3 "$repo/scripts/tfgate.py" shim "$@"
+command -v uv >/dev/null || {
+    printf 'terraform: uv not found in PATH (mise install)\n' >&2
+    exit 1
+}
+exec uv run --quiet --locked --project "$repo" "$repo/scripts/tfgate.py" shim "$@"

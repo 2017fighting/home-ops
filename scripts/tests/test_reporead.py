@@ -1,8 +1,3 @@
-#!/usr/bin/env python3
-# /// script
-# requires-python = ">=3.11"
-# dependencies = ["pyyaml"]
-# ///
 """Contract tests for the shared git reader (`scripts/reporead.py`).
 
 WHAT THIS SEAM IS FOR, and why it has a suite of its own. Five tools that are not the lint read
@@ -42,7 +37,7 @@ DELIBERATELY NOT HERE: what the lint or an audit DOES with the answer (their own
 `GitScopeTest` in `scripts/tests/test_lint.py`, which are about the lint's scope — this module
 has no opinion about it).
 
-Usage: uv run --script scripts/tests/test_reporead.py   (a stage of validate:checks)
+Usage: uv run scripts/tests/test_reporead.py   (a stage of validate:checks)
 """
 
 import ast

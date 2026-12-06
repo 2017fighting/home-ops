@@ -1,8 +1,3 @@
-#!/usr/bin/env python3
-# /// script
-# requires-python = ">=3.11"
-# dependencies = ["pyyaml"]
-# ///
 """The Storage Model's contract (`scripts/storagemodel.py`): pure inputs in, diagnostics out.
 
 SEAM — `storagemodel.diagnose(manifest_docs)`.
@@ -10,7 +5,7 @@ Exercises StorageClass / VolumeSnapshotClass discovery, PVC / HelmRelease / Back
 reference resolution, ConfigMap `valuesFrom` embedded YAML scanning, and ConfigMap `data`
 shape errors without `FixtureTree` or `Snapshot`.
 
-Usage: uv run --script scripts/tests/test_storagemodel.py   (a stage of validate:checks)
+Usage: uv run scripts/tests/test_storagemodel.py   (a stage of validate:checks)
 """
 
 from __future__ import annotations

@@ -1,8 +1,3 @@
-#!/usr/bin/env python3
-# /// script
-# requires-python = ">=3.11"
-# dependencies = ["pyyaml"]
-# ///
 """Contract tests for `scripts/yamlio.py` — the one door every YAML read goes through.
 
 The module's whole claim is PARITY: "exactly what `yaml.safe_load*` answers, 5-8x faster". A
@@ -35,7 +30,7 @@ without libyaml; the exit code, the file it names and the class do not move.
 `scripts/checks/loader.py` (check 22) exempts this file BY PATH: it is the one place that must
 write `yaml.safe_load*` down, and comparing `yamlio` with `yamlio` would assert nothing.
 
-Usage: uv run --script scripts/tests/test_yamlio.py   (also a stage of validate:checks)
+Usage: uv run scripts/tests/test_yamlio.py   (also a stage of validate:checks)
 """
 
 from __future__ import annotations

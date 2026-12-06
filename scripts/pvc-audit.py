@@ -1,8 +1,3 @@
-#!/usr/bin/env python3
-# /// script
-# requires-python = ">=3.11"
-# dependencies = []
-# ///
 """Report PersistentVolumeClaims nothing in the repo accounts for (#85).
 
 Third sibling of scripts/ns-audit.py (#74, namespaces) and scripts/pv-audit.py (#75,

@@ -1,8 +1,3 @@
-#!/usr/bin/env python3
-# /// script
-# requires-python = ">=3.11"
-# dependencies = ["pyyaml"]
-# ///
 """Server-side dry-run of every rendered root against the LIVE API (#488 retro, 2026-12-05).
 
 WHY THIS EXISTS. validate.sh is green on a manifest the cluster will refuse. It renders and
@@ -50,7 +45,7 @@ bottleneck (4 and 8 workers measured the same, 16 slower). Each worker gets its 
 and concurrent writers to one directory are a race this stage has no business relying on. The
 cost is one local discovery round-trip per worker, in parallel.
 
-Usage: uv run --script scripts/server-dry-run.py <rendered-dir> [--kubectl PATH] [--jobs N]
+Usage: uv run scripts/server-dry-run.py <rendered-dir> [--kubectl PATH] [--jobs N]
 Exit:   0 ok or skipped — 1 the API rejected at least one object — 2 cannot run
 """
 

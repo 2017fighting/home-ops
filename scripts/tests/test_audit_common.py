@@ -1,8 +1,3 @@
-#!/usr/bin/env python3
-# /// script
-# requires-python = ">=3.11"
-# dependencies = ["pyyaml"]
-# ///
 """The audit family's own contract: `audit_common`'s report grammar, and the doubles' honesty (#450).
 
 The family's members have a suite each (`test_ns_audit.py`, `test_pv_audit.py`, `test_pvc_audit.py`,

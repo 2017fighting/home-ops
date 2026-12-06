@@ -1,8 +1,3 @@
-#!/usr/bin/env python3
-# /// script
-# requires-python = ">=3.11"
-# dependencies = []
-# ///
 """The node read's contract: `kubectl get nodes` items in, nodes and holes out (#474).
 
 SEAM — `scripts/nodesmodel.py`'s module interface, over parsed JSON and nothing else. That
@@ -33,7 +28,7 @@ purpose — `refuse_empty("nodes")` in the audit, `AuditError("no nodes found �
 in the upgrade check — so each is asserted in its own suite (`test_spegel_verify.py`,
 `test_verify_images.py`) and neither is asserted here.
 
-Usage: uv run --script scripts/tests/test_nodesmodel.py   (a stage of validate:checks)
+Usage: uv run scripts/tests/test_nodesmodel.py   (a stage of validate:checks)
 """
 
 import pathlib

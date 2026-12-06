@@ -1,8 +1,3 @@
-#!/usr/bin/env python3
-# /// script
-# requires-python = ">=3.11"
-# dependencies = ["pyyaml"]
-# ///
 """Contract tests for the ConfigMap python extractor (`scripts/embeddedpy.py`, #477).
 
 WHAT THIS PINS, and why it is not a case in the three suites that USE the extractor. Those
@@ -28,7 +23,7 @@ DELIBERATELY NOT HERE: what the extracted programs DO (their own suites), and wh
 scripts are lint-clean (the `validate:ruff` stage, which runs the real ruff over the real tree —
 a suite asserting that would be a second gate that could pass while the first failed).
 
-Usage: uv run --script scripts/tests/test_embeddedpy.py   (a stage of validate:checks)
+Usage: uv run scripts/tests/test_embeddedpy.py   (a stage of validate:checks)
 """
 
 import pathlib

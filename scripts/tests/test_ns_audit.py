@@ -1,8 +1,3 @@
-#!/usr/bin/env python3
-# /// script
-# requires-python = ">=3.11"
-# dependencies = ["pyyaml"]
-# ///
 """ns-audit: namespaces that exist in the cluster and are declared nowhere (#74, #334).
 
 Two halves, and the first is why this member was the last to become Python:

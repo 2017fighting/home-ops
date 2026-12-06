@@ -1,8 +1,3 @@
-#!/usr/bin/env python3
-# /// script
-# requires-python = ">=3.11"
-# dependencies = ["pyyaml"]
-# ///
 """Check ntfy's declarative credentials against ntfy's OWN startup rules (ADR-0043).
 
 WHY THIS IS NOT IN scripts/lint.py: lint is the offline gate — a check there opens no file,
@@ -28,7 +23,7 @@ bcrypt COST, which the first draft of this check did not have.
   tokens  cmd/serve.go parseTokens;  user/util.go ValidToken
   access  cmd/serve.go parseAccess;  user/types.go ParsePermission
 
-Usage: uv run --script scripts/ntfy-credentials-check.py [--repo PATH]
+Usage: uv run scripts/ntfy-credentials-check.py [--repo PATH]
 Exit:   0 ok or skipped — 1 a credential ntfy would reject — 2 cannot run
 """
 

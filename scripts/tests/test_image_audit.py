@@ -1,8 +1,3 @@
-#!/usr/bin/env python3
-# /// script
-# requires-python = ">=3.11"
-# dependencies = ["pyyaml"]
-# ///
 """image-audit: Running pods still referencing the retired LAN registry (#267).
 
 The git face of the registry retirement was guarded by the lint's tombstone check; the 2026-11-17

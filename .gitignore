@@ -29,6 +29,12 @@ talosconfig
 !scripts/bin/
 !scripts/bin/*
 
+# the uv project environment (pyproject.toml, `uv sync` in .mise/config.toml's
+# postinstall). Load-bearing beyond tidiness: `ruff check .` reads .gitignore, and
+# `scripts/lint.py` only sees tracked files (`git ls-files`), so without this line
+# site-packages would join both.
+.venv/
+
 # kubeconform schema cache (validate.sh)
 .kubeconform-cache/
 

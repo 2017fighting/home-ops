@@ -174,7 +174,7 @@ Re-record with:
 
 ```bash
 # one member, one directory: which golden moves is what the run says
-UPDATE_GOLDEN=1 uv run --script scripts/tests/test_pv_audit.py
+UPDATE_GOLDEN=1 uv run scripts/tests/test_pv_audit.py
 ```
 
 That rewrites that member's goldens from the current binary — which is why it belongs to a change

@@ -362,7 +362,7 @@ Add ONE input row to `spec.inputs` in `clusters/home/app-registry.yaml` (alphabe
 git add apps/<app> clusters/home/app-registry.yaml  # STAGE FIRST — the lint judges what git TRACKS (the index)
                                                     # (#330): an untracked app dir reads as
                                                     # "row <app> points at missing apps/<app>"
-uv run --script scripts/lint.py                      # the authority for every rule below:
+uv run scripts/lint.py                                 # the authority for every rule below:
                                                     # namespace:/components/deps/service-name
 bash scripts/validate.sh                             # the whole offline surface; ALSO the one
                                                     # thing a new app changes: the golden line in

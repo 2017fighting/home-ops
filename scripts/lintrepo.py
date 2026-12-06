@@ -19,8 +19,9 @@ one) lives in `reporead`; what is left here is the lint's own half — the scope
 `Snapshot` built on the index, and the `CannotRun` vocabulary, which `git_ls_files` keeps by
 translating at one line.
 
-Imported by `scripts/lint.py` (the CLI) and by `scripts/checks/` (the judgements). Not a script: `uv run --script scripts/lint.py` is the entry point,
-and it puts this directory on `sys.path` the way it already runs every sibling.
+Imported by `scripts/lint.py` (the CLI) and by `scripts/checks/` (the judgements). Not a
+script: `uv run scripts/lint.py` is the entry point, and it puts this directory on
+`sys.path` the way it already treats every sibling.
 
 Exit semantics, in one place because ten call sites used to restate them:
 

@@ -101,12 +101,12 @@ command -v "$KUBECONFORM" >/dev/null || {
 }
 # Only the tools THIS script runs by name are preflighted. `python3` and
 # `shellcheck` used to be two of them and neither is any more: every Python entry
-# point goes through `uv run --script` (which provisions its own interpreter), and
+# point goes through `uv run` (the repository's ONE project environment, #537), and
 # the shell lint is a mise stage (`validate:shellcheck`) that the stage list at the
 # bottom runs — so a preflight for either here tested a tool this file never calls,
 # and would have stopped the pass on a machine that had everything it did need.
-# lint.py carries its own pyyaml (PEP 723 header); uv resolves + caches it on
-# first run, so there is no manual install step to forget.
+# `uv sync --locked` runs from `mise install`'s postinstall hook, so the venv exists
+# before this pass starts; `uv run` would sync it anyway on first use.
 command -v uv >/dev/null || {
     echo "uv not found in PATH (mise install)" >&2
     exit 2
@@ -187,7 +187,7 @@ if [ "${#renders[@]}" -gt 0 ]; then
     # validate:checks row, for the two reasons .mise/config.toml gives the guardrail above:
     # it consumes the scratch directory this pass owns (no standalone form), and every row
     # of that list is offline by contract while this one is not.
-    if ! uv run --quiet --script scripts/server-dry-run.py "$RDIR" --jobs "$JOBS"; then
+    if ! uv run --quiet --locked scripts/server-dry-run.py "$RDIR" --jobs "$JOBS"; then
         fails=$((fails + 1))
     fi
 fi

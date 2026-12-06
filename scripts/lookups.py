@@ -1,8 +1,3 @@
-#!/usr/bin/env python3
-# /// script
-# requires-python = ">=3.11"
-# dependencies = []
-# ///
 """The Read-Only Lookup module: the metrics store, the log store and the hypervisor, behind one seam.
 
 WHY IT EXISTS. A debugging session reaches for the same three surfaces over and over — the

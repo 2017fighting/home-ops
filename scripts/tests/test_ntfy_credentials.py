@@ -1,8 +1,3 @@
-#!/usr/bin/env python3
-# /// script
-# requires-python = ">=3.11"
-# dependencies = ["pyyaml"]
-# ///
 """ntfy-credentials-check: ntfy's own parsers, applied to what is committed (#355, ADR-0043).
 
 The member that joined the family on 2026-12-02 because it needed no cluster, no credential and no

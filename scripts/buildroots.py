@@ -1,8 +1,3 @@
-#!/usr/bin/env python3
-# /// script
-# requires-python = ">=3.11"
-# dependencies = ["pyyaml"]
-# ///
 """Build-root discovery, plain-root kustomization synthesis, and rendering (#335).
 
 THE SINGLE AUTHORITY for both questions a Flux build root asks in this repo:

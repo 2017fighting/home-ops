@@ -1,8 +1,3 @@
-#!/usr/bin/env python3
-# /// script
-# requires-python = ">=3.11"
-# dependencies = ["pyyaml"]
-# ///
 """The plain-root renderer's contract: one implementation, two entry points (#335).
 
 SEAM — THE RENDERER'S STREAMS, CROSSED THROUGH BOTH CALLERS. `scripts/render-root.sh`
@@ -50,7 +45,7 @@ is to add the kind in review — so the last case below is deliberately about an
 pyyaml is declared above for the guardrail cases, which reach `buildroots.check_namespaces` in
 process (the deleted member's cases ran the CLI as a subprocess and needed no dependency).
 
-Usage: uv run --script scripts/tests/test_render_root.py   (also in validate.sh)
+Usage: uv run scripts/tests/test_render_root.py   (also in validate.sh)
 """
 
 import contextlib

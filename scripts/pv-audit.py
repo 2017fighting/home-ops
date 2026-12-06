@@ -1,8 +1,3 @@
-#!/usr/bin/env python3
-# /// script
-# requires-python = ">=3.11"
-# dependencies = ["pyyaml"]
-# ///
 """Audit the cluster for volumes that outlive the manifest that created them (#75).
 
 The sibling of scripts/ns-audit.py, and the same class of gap: an object that still

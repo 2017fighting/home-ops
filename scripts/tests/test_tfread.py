@@ -1,8 +1,3 @@
-#!/usr/bin/env python3
-# /// script
-# requires-python = ">=3.11"
-# dependencies = []
-# ///
 """The HCL reader's contract: one case per reason, over strings, with no repository.
 
 SEAM — `scripts/tfread.py`'s module interface. Every read answers `Read`: a `value`, or
@@ -37,7 +32,7 @@ What is NOT here: whether a check uses a reason correctly (its own suite), and w
 reader models every HCL construct in the repository (it deliberately does not — the
 refusal is the contract; `docs/adr/`-level rationale is in the module's header).
 
-Usage: uv run --script scripts/tests/test_tfread.py   (a stage of validate:checks)
+Usage: uv run scripts/tests/test_tfread.py   (a stage of validate:checks)
 """
 
 import ast

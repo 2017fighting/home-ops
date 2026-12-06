@@ -1,0 +1,29 @@
+# The ONE Python environment for this repository's scripts (#537).
+#
+# Before this file, each entry point carried a PEP 723 header and uv built it an
+# ephemeral environment: the dependency was declared 34 times (the same
+# `dependencies = ["pyyaml"]`), 19 more times as `[]`, and the ~20 imported library
+# modules (`yamlio`, `lintrepo`, …) declared nothing at all — they free-rode on
+# whichever entry point started them. Nothing was locked, so `pyyaml` was whatever
+# the index answered at the first cache miss, and the interpreter was whatever uv
+# happened to discover (`requires-python = ">=3.11"` is satisfied by both the
+# uv-managed 3.14 and mise's 3.15).
+#
+# Now: one declaration, one lock, and every caller — the `.mise/config.toml` rows,
+# `scripts/tests/*`, the shell adapters — reads this environment.
+#
+# `python` lives in `.python-version` (uv and Renovate read it); `requires-python`
+# below is the floor the CODE needs (`tomllib` in tfread, `X | Y` annotations),
+# not a pin. Keep them apart: the floor is a property of the source, the pin is a
+# property of the checkout.
+#
+# `package = false` — nothing here is built or installed. The project exists to
+# declare dependencies and to pin the interpreter, not to be a distribution.
+[project]
+name = "home-ops-scripts"
+version = "0"
+requires-python = ">=3.11"
+dependencies = ["pyyaml"]
+
+[tool.uv]
+package = false

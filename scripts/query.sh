@@ -8,10 +8,11 @@
 # port, a mangled URL encoding, a token header typed from memory. One place each is also one
 # place to fix when the Service, the port or the credential moves.
 #
-# WHAT LIVES WHERE. This file is an ADAPTER and nothing else: it finds python3 and execs
-# scripts/lookups.py, where the three surfaces, their Service names and ports, the
-# percent-encoding, the jq filter and the exit contract live — and where they are testable
-# offline through three recorded ports (scripts/tests/test_lookups.py). Before #473 those facts
+# WHAT LIVES WHERE. This file is an ADAPTER and nothing else: it finds `uv` and execs
+# scripts/lookups.py through the repository's project environment, where the three surfaces,
+# their Service names and ports, the percent-encoding, the jq filter and the exit contract
+# live — and where they are testable offline through three recorded ports
+# (scripts/tests/test_lookups.py). Before #473 those facts
 # were spread over this bash script, whose `${1:?usage}` exited 1 where the header promised 2
 # and whose untrapped `jq` handed jq's own 2–5 out of the assignment; a contract with three
 # exits from it does not stay true, so it moved to the one seam audit_common.run_cli is.
@@ -28,9 +29,13 @@
 #       (the same distinction scripts/audit_common.py argues for, and the seam it enforces).
 set -euo pipefail
 
-# The interpreter is a tool like kubectl: its absence is "could not look", not a 127.
-command -v python3 >/dev/null || {
-    printf 'query: python3 not found in PATH\n' >&2
+# The runner is a tool like kubectl: its absence is "could not look", not a 127. Since #537
+# the interpreter itself comes from the repository's one project environment (pyproject.toml
+# + uv.lock), so `uv` is what has to be on PATH — not `python3` — and `--project` keeps the
+# answer independent of the caller's cwd.
+REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
+command -v uv >/dev/null || {
+    printf 'query: uv not found in PATH (mise install)\n' >&2
     exit 2
 }
-exec python3 "$(dirname "${BASH_SOURCE[0]}")/lookups.py" "$@"
+exec uv run --quiet --locked --project "$REPO_ROOT" "$REPO_ROOT/scripts/lookups.py" "$@"

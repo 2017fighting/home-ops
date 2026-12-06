@@ -80,9 +80,12 @@ the dataclass by hand. A clean outcome is the only one with a stdout line, so "a
 leak onto stdout" and "an empty read is never OK" are properties of the type rather than
 conventions the suite has to police.
 
-Note on dependencies: `pvc-audit`, `va-audit`, `image-audit`, and `spegel-verify` run with an
-empty PEP 723 dependency list (`dependencies = []`), so PyYAML is imported lazily inside the YAML
-helpers (`load_yaml_docs`, `tracked_yaml_docs`) rather than at module import time. `reporead` —
+Note on dependencies: PyYAML is imported lazily inside the YAML helpers (`load_yaml_docs`,
+`tracked_yaml_docs`) rather than at module import time. Until #537 that was a necessity — four
+members (`pvc-audit`, `va-audit`, `image-audit`, `spegel-verify`) declared an EMPTY PEP 723
+dependency list and could not pay for the parser — and now it is the family's import floor by
+convention: `scripts/tests/test_audit_common.py` pins that this module's own imports are stdlib
+only, so importing it never drags a parser in. `reporead` —
 the git reader `tracked_yaml_docs` walks the index with — is stdlib-only, so IT is imported at
 the top: until 2026-12-05 the reader lived in `scripts/lintrepo.py`, whose own `import yaml`
 would have broken those members, which is why this module reached into it from INSIDE a function
@@ -353,13 +356,13 @@ def try_kubectl_json(*args: str) -> tuple[dict[str, Any] | None, str | None]:
 
 
 def _require_yaml(program_hint: str = "audit"):
-    """Import PyYAML lazily so zero-dependency audit scripts never pay or fail on import."""
+    """Import PyYAML lazily — the family's import floor, see this module's header."""
     try:
         import yaml
     except ImportError as err:  # pragma: no cover - depends on interpreter environment
         raise AuditError(
-            f"pyyaml is not available — run this via 'mise run {program_hint}' "
-            f"(uv run --script provisions it from the PEP 723 header)"
+            f"pyyaml is not available — run this the way its row does, 'mise run {program_hint}', "
+            f"so the project environment (pyproject.toml + uv.lock) is what answers"
         ) from err
     return yaml
 
@@ -374,10 +377,9 @@ def load_yaml_docs(path: str, *, skip_unreadable: bool = False, program_hint: st
     """
     yaml = _require_yaml(program_hint)
     # Imported HERE, after `_require_yaml` has answered "is PyYAML there?" in this module's own
-    # words: `yamlio` imports PyYAML at load time, and four members (`va-audit`, `pvc-audit`,
-    # `image-audit`, `spegel-verify`) declare `dependencies = ["pyyaml"]` only through the PEP 723
-    # header, so a top-level import would make this module unimportable for them.
-    # `scripts/tests/test_audit_common.py` asserts the top-level import set for this reason.
+    # words: `yamlio` imports PyYAML the moment it is imported, so a top-level import would put
+    # the parser in every member's import path. `scripts/tests/test_audit_common.py` asserts the
+    # top-level import set (this module's own imports are stdlib only).
     import yamlio
 
     try:

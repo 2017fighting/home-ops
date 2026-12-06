@@ -1,8 +1,3 @@
-#!/usr/bin/env python3
-# /// script
-# requires-python = ">=3.11"
-# dependencies = ["pyyaml"]
-# ///
 """The lint's whole contract: the reader, every numbered check, the CLI, the real tree.
 
 THREE SEAMS, all of them the ones a caller crosses:
@@ -95,7 +90,7 @@ The one case that does NOT use a fixture tree is the golden: it runs
 `fixtures/lint/main.stdout`. Registering an app changes that line, on purpose —
 update it in the same commit (the add-app skill says so).
 
-Usage: uv run --script scripts/tests/test_lint.py   (also in validate.sh)
+Usage: uv run scripts/tests/test_lint.py   (also in validate.sh)
 """
 
 import ast
@@ -3092,7 +3087,7 @@ class DocsCommandTest(FixtureTree):
             [tasks."validate:lint"]
             description = "the consistency lint"
             alias = "lint-test"
-            run = "uv run --script scripts/lint.py"
+            run = "uv run scripts/lint.py"
             """,
         "scripts/render-root.sh": "#!/usr/bin/env bash\n",
         "scripts/lint.py": "#!/usr/bin/env python3\n",
@@ -3444,7 +3439,7 @@ class CliContractTest(unittest.TestCase):
 
     def lint(self) -> subprocess.CompletedProcess:
         return subprocess.run(
-            ["uv", "run", "--quiet", "--script", str(self.root / "scripts" / "lint.py")],
+            ["uv", "run", "--quiet", "--locked", str(self.root / "scripts" / "lint.py")],
             capture_output=True,
             text=True,
             check=False,
@@ -3515,7 +3510,7 @@ class GoldenTest(unittest.TestCase):
 
     def test_the_real_repository_still_reports_exactly_the_golden_line(self):
         result = subprocess.run(
-            ["uv", "run", "--quiet", "--script", str(SCRIPTS / "lint.py")],
+            ["uv", "run", "--quiet", "--locked", str(SCRIPTS / "lint.py")],
             capture_output=True,
             text=True,
             check=False,

@@ -1,8 +1,3 @@
-#!/usr/bin/env python3
-# /// script
-# requires-python = ">=3.11"
-# dependencies = ["pyyaml"]
-# ///
 """The DB Sets Model's contract (`scripts/dbsetsmodel.py`): pure inputs in, diagnostics out.
 
 SEAM — `dbsetsmodel.diagnose(pg_files=…, role_files=…, deps=…, cluster_doc=…, cluster_path=…)`.
@@ -14,7 +9,7 @@ The REAL `cluster.yaml` is the anti-vacuous control: a suite that only ever fed 
 its own fixtures would stay green if the repository's role list stopped agreeing with its
 pg-* files, which is the one thing this model exists to notice.
 
-Usage: uv run --script scripts/tests/test_dbsetsmodel.py   (a stage of validate:checks)
+Usage: uv run scripts/tests/test_dbsetsmodel.py   (a stage of validate:checks)
 """
 
 from __future__ import annotations

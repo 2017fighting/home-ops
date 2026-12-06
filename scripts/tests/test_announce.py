@@ -1,8 +1,3 @@
-#!/usr/bin/env python3
-# /// script
-# requires-python = ">=3.11"
-# dependencies = ["pyyaml"]
-# ///
 """Contract tests for the qBittorrent announce sidecar extracted from its ConfigMap (#355).
 
 `announce.py` ships inside `apps/qbittorrent-private/configmap.yaml`, which is what the
@@ -17,7 +12,7 @@ against `data["announce.py"]` itself:
     against `HttpWebUI` + a localhost WebUI stub to verify CLI wiring, `/metrics`
     exposition, and SIGTERM handling.
 
-Usage: uv run --script scripts/tests/test_announce.py   (also a stage of validate:checks)
+Usage: uv run scripts/tests/test_announce.py   (also a stage of validate:checks)
 """
 import json
 import os

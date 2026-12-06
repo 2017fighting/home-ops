@@ -1,8 +1,3 @@
-#!/usr/bin/env python3
-# /// script
-# requires-python = ">=3.11"
-# dependencies = ["pyyaml"]
-# ///
 """spegel-verify: peer image distribution is wired up on every node (#239).
 
 THE ONE MEMBER WITH A SECOND SEAM, which is why the family has a second stub. It asserts things

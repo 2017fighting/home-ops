@@ -1,8 +1,3 @@
-#!/usr/bin/env python3
-# /// script
-# requires-python = ">=3.11"
-# dependencies = []
-# ///
 """The Row Schema Model's contract (`scripts/rowschemamodel.py`): pure inputs in, diagnostics out.
 
 SEAM — `rowschemamodel.diagnose(rosters, *, hosts_of, external_readers, ...)`.
@@ -10,7 +5,7 @@ Every schema declaration, template-read, comment-stripping, citation, value-type
 cross-field invariant (#331, ADR-0051/0052) is exercised directly over in-memory docs and
 strings without `FixtureTree`, `Snapshot`, or global monkey-patching.
 
-Usage: uv run --script scripts/tests/test_rowschemamodel.py   (a stage of validate:checks)
+Usage: uv run scripts/tests/test_rowschemamodel.py   (a stage of validate:checks)
 """
 
 from __future__ import annotations

@@ -1,17 +1,15 @@
-#!/usr/bin/env python3
-# /// script
-# requires-python = ">=3.11"
-# dependencies = ["pyyaml"]
-# ///
 """lancache-zones: the regenerated zone list, and the answers that must not be confused (#355).
 
 ADR-0005's artifact is regenerated from `uklans/cache-domains`, so this member's job is drift:
 compare the committed Corefile against the upstream clone, and say so. It joined the family because
 its two answers were the two that read as their opposite — a SKIP printed on STDOUT (mistakable for
 the OK line by anything reading stdout alone) and an unreadable Corefile exiting 1, which is the code
-real drift uses. The suite below pins all four answers over temp files, and pins the INTERPRETER too:
-`lancache-zones.py` is stdlib by contract (its `mise` row runs `python3`, not `uv`), so a case that
-needed uv could not prove that.
+real drift uses. The suite below pins all four answers over temp files, and pins the interpreter
+it runs under: `lancache-zones.py` is stdlib-only BY CONSTRUCTION (it imports nothing outside the
+standard library), so a case that needed a third-party import could not prove that. Until #537 the
+`mise` row also proved it by running `python3`; the row runs through the project environment now,
+which is why the property is asserted by the interpreter this suite chooses rather than by which
+command the row names.
 
 The shared harness — the contract, the stubs, the fixtures — is `scripts/tests/auditharness.py`.
 """
@@ -34,9 +32,10 @@ import audit_common  # noqa: E402
 class LancacheAnswersTest(unittest.TestCase):
     """The member whose two conflations joined it to the family: all four answers, over temp files.
 
-    Run as a subprocess with the SYSTEM interpreter, because `lancache-zones.py` is stdlib by
-    contract (`.mise/config.toml` runs it with `python3`, not `uv`) — a case needing uv could not
-    prove that, and a case proving it is what keeps the row honest.
+    Run as a subprocess with the SYSTEM interpreter, deliberately: `lancache-zones.py` is
+    stdlib-only by construction, so this suite needs no project environment to judge it. (Its
+    `mise` row runs through the project environment like every other entry point since #537; that
+    is the row's business, not this contract's.)
     """
 
     ZONE = "lancache.steamcontent.com"

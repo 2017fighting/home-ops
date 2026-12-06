@@ -1,8 +1,3 @@
-#!/usr/bin/env python3
-# /// script
-# requires-python = ">=3.11"
-# dependencies = []
-# ///
 """The Registration Graph's contract (`scripts/registrationgraph.py`): a graph in, loops out.
 
 SEAM — `registrationgraph.diagnose(edges)`. The input is the graph as data (`{row: [deps]}`),
@@ -11,7 +6,7 @@ so a case states a SHAPE of graph and asserts the exact path the finding names, 
 dangling dep still walked — is check 4d's adapter and is pinned in `test_lint.py`
 (`RegistrationGraphTest`).
 
-Usage: uv run --script scripts/tests/test_registrationgraph.py   (a stage of validate:checks)
+Usage: uv run scripts/tests/test_registrationgraph.py   (a stage of validate:checks)
 """
 
 from __future__ import annotations

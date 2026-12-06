@@ -1,8 +1,3 @@
-#!/usr/bin/env python3
-# /// script
-# requires-python = ">=3.11"
-# dependencies = ["pyyaml"]
-# ///
 """The Python this repo ships INSIDE YAML — for `ruff`, and for the suites that exercise it.
 
 WHY THIS EXISTS (#477). Programs live in `data:` keys of ConfigMaps —
@@ -36,8 +31,8 @@ version-coupled defaults (0.17.6's default set reports 140 findings on this tree
 the repo's floor, reports none).
 
 Usage:
-  uv run --script scripts/embeddedpy.py --list
-  uv run --script scripts/embeddedpy.py --check
+  uv run scripts/embeddedpy.py --list
+  uv run scripts/embeddedpy.py --check
 """
 
 from __future__ import annotations

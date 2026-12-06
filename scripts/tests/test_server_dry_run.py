@@ -1,8 +1,3 @@
-#!/usr/bin/env python3
-# /// script
-# requires-python = ">=3.11"
-# dependencies = ["pyyaml"]
-# ///
 """Contract tests for `scripts/server-dry-run.py` — the live-API half of the gate (#488 retro).
 
 The stage's whole value is that its verdicts are DIFFERENT from each other in a way a
@@ -19,7 +14,7 @@ as an OK at all — it goes to stderr and carries no `OK`.
 `kubectl` is a fake on PATH: the real check is driven end to end, offline, with the API's
 answers supplied as scripts. Nothing here talks to a cluster.
 
-Usage: uv run --script scripts/tests/test_server_dry_run.py   (also a stage of validate:checks)
+Usage: uv run scripts/tests/test_server_dry_run.py   (also a stage of validate:checks)
 """
 
 from __future__ import annotations
@@ -135,7 +130,7 @@ class ServerDryRunTest(unittest.TestCase):
                 (renders / name).write_text(body)
             kubectl_path = fake_kubectl(tmp, **kubectl)  # type: ignore[arg-type]
             return subprocess.run(
-                ["uv", "run", "--quiet", "--script", str(SCRIPT), str(renders), "--kubectl", kubectl_path],
+                ["uv", "run", "--quiet", "--locked", str(SCRIPT), str(renders), "--kubectl", kubectl_path],
                 capture_output=True,
                 text=True,
                 timeout=120,
@@ -181,7 +176,7 @@ class ServerDryRunTest(unittest.TestCase):
             renders = pathlib.Path(tmp)
             (renders / "001__x.yaml").write_text(CLEAN_DOC)
             proc = subprocess.run(
-                ["uv", "run", "--quiet", "--script", str(SCRIPT), str(renders), "--kubectl", f"{tmp}/absent"],
+                ["uv", "run", "--quiet", "--locked", str(SCRIPT), str(renders), "--kubectl", f"{tmp}/absent"],
                 capture_output=True,
                 text=True,
                 timeout=120,

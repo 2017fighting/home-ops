@@ -1,8 +1,3 @@
-#!/usr/bin/env python3
-# /// script
-# requires-python = ">=3.11"
-# dependencies = []
-# ///
 """The Public Surface Model's contract (`scripts/publicsurface.py`): pure HCL in, diagnostics out.
 
 SEAM — `publicsurface.diagnose(tunnel_text, locals_text, saas_text, *, allowed_hosts=..., paths=...)`.
@@ -10,7 +5,7 @@ Every HCL invariant in ADR-0051 and ADR-0053 is exercised here directly over str
 building the 50-file `SPINE` `FixtureTree`. `scripts/tests/test_lint.py` (`PublicSurfaceTest`)
 keeps only the `Snapshot`-level file-presence and `HostClasses` integration cases.
 
-Usage: uv run --script scripts/tests/test_publicsurface.py   (a stage of validate:checks)
+Usage: uv run scripts/tests/test_publicsurface.py   (a stage of validate:checks)
 """
 
 from __future__ import annotations

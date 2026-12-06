@@ -1,8 +1,3 @@
-#!/usr/bin/env python3
-# /// script
-# requires-python = ">=3.11"
-# dependencies = ["pyyaml"]
-# ///
 """va-audit: VolumeAttachments that have outlived their volume (#84).
 
 Two shapes, one stuck mid-detach (a finalizer that is not progressing, which the attacher only logs

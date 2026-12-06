@@ -1,8 +1,3 @@
-#!/usr/bin/env python3
-# /// script
-# requires-python = ">=3.11"
-# dependencies = []
-# ///
 """Audit the cluster for VolumeAttachments that have outlived their volume (#84).
 
 Third in the family with scripts/ns-audit.py (#74, namespaces) and scripts/pv-audit.py

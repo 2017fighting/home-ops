@@ -1,8 +1,3 @@
-#!/usr/bin/env python3
-# /// script
-# requires-python = ">=3.11"
-# dependencies = ["pyyaml"]
-# ///
 """The audit family's shared contract and doubles — the harness, not a suite (#477).
 
 Until this split, one 2 909-line `test_audits.py` held nine CLIs' worth of cases: a failure named
@@ -27,7 +22,7 @@ WHAT IS SHARED, and why each thing is here rather than copied:
   * the recorded-output comparison (#450) — see `SharedContract.test_the_recorded_...`. Each
     member's `fixtures/audit/<program>/<case>.json` was captured from the CLI as it stood BEFORE
     the report moved into `audit_common`, so the parity claim is a real before/after. Re-record with
-    `UPDATE_GOLDEN=1 uv run --script scripts/tests/test_<member>.py`, in a change that says why the
+    `UPDATE_GOLDEN=1 uv run scripts/tests/test_<member>.py`, in a change that says why the
     output moved.
   * `CheckoutCase` (a temporary git checkout) and the module loaders (`load_ns_audit`,
     `load_pv_audit`, `load_ntfy`, `load_lancache`): a member's derivation is pure, so it can be
@@ -39,7 +34,7 @@ DELIBERATELY NOT A SUITE: the name carries no `test_` prefix, so `validate:check
 `test_stage_list.py` do not treat it as one. Its neighbour `harness.py` is the cross-family half
 (a hermetic git environment, a PATH built from named tools) — this module is the audit family's.
 
-Run one member's suite: uv run --script scripts/tests/test_<member>.py
+Run one member's suite: uv run scripts/tests/test_<member>.py
 """
 
 from __future__ import annotations
@@ -163,9 +158,9 @@ class Member:
     Fields, all of which a member must supply except `runner`, `talos` and `empty_expects`:
       program       the prefix its messages carry, e.g. "pv-audit"
       script        the file to run
-      runner        how to run it — defaulted to `uv run --script`, which is how `mise` runs
-                    every member. Kept as a field rather than inlined because it is the one thing
-                    a member could need to differ on, and until #334 one did (`bash`, for
+      runner        how to run it — defaulted to `uv run --quiet --locked`, which is how `mise`
+                    runs every member. Kept as a field rather than inlined because it is the one
+                    thing a member could need to differ on, and until #334 one did (`bash`, for
                     ns-audit); the override went with the bash script, so no row sets it today
       primary       the call whose failure stands for "the cluster is unreachable"
       clean         fixtures for a cluster it must call clean
@@ -184,7 +179,7 @@ class Member:
 
     program: str
     script: str
-    runner: tuple[str, ...] = ("uv", "run", "--quiet", "--script")
+    runner: tuple[str, ...] = ("uv", "run", "--quiet", "--locked")
     primary: str
     clean: dict
     finding: dict
@@ -263,10 +258,11 @@ class AuditCase(unittest.TestCase):
         env["STUB_FILES"] = talos_dir
         # One switch for both stubs: a resource name (kubectl) or a node address (talosctl).
         env["STUB_FAIL"] = ",".join(fail)
-        # How the member is meant to be run: `uv run --script`, from its row, because that is how
-        # `mise run <audit>` runs it and the member's PEP 723 header is what provisions anything it
-        # imports. A field rather than an inline constant because that is the one thing a member
-        # could legitimately differ on — and until #334 one did (`bash`).
+        # How the member is meant to be run: `uv run --quiet --locked`, from its row, because that
+        # is how `mise run <audit>` runs it and the project environment (pyproject.toml + uv.lock,
+        # #537) is what provides anything it imports. A field rather than an inline constant
+        # because that is the one thing a member could legitimately differ on — and until #334 one
+        # did (`bash`).
         return subprocess.run(
             [*member.runner, member.script],
             capture_output=True,
@@ -398,8 +394,8 @@ def load_audit(name: str, path: str):
 def load_ns_audit():
     """ns-audit as a module, for the rules its CLI cannot state (its own seam).
 
-    importlib rather than a package import: `scripts/ns-audit.py` is a PEP 723 script run by
-    `uv run --script`, not a module in a package, and `SCRIPTS` is already on sys.path above so
+    importlib rather than a package import: `scripts/ns-audit.py` is a uv-run entry point, not
+    a module in a package, and `SCRIPTS` is already on sys.path above so
     its `audit_common` import resolves. The reason is the same one the audit contracts
     share: one seam reads the tree (pure, offline, no cluster) and one reads
     the cluster, so the first can be asserted directly instead of through a subprocess.

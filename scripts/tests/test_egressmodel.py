@@ -1,8 +1,3 @@
-#!/usr/bin/env python3
-# /// script
-# requires-python = ">=3.11"
-# dependencies = ["pyyaml"]
-# ///
 """The Egress Model's contract (`scripts/egressmodel.py`): pure inputs in, diagnostics out.
 
 SEAM — `egressmodel.diagnose(tf_text, policy_files, lb_ranges, *, paths=...)`. Every case
@@ -10,7 +5,7 @@ here exercises Terraform HCL parsing, CIDR bounds, policy document shape guards,
 bidirectional table↔policy comparison without needing a repository fixture tree (`FixtureTree`
 + `SPINE`), asserting directly on the diagnostic messages returned by `diagnose()`.
 
-Usage: uv run --script scripts/tests/test_egressmodel.py   (a stage of validate:checks)
+Usage: uv run scripts/tests/test_egressmodel.py   (a stage of validate:checks)
 """
 
 from __future__ import annotations

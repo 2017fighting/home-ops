@@ -1,8 +1,3 @@
-#!/usr/bin/env python3
-# /// script
-# requires-python = ">=3.11"
-# dependencies = []
-# ///
 """The Read-Only Lookup's contract: TWO answers, ONE seam, and the ports it asks through (#473).
 
 THE BUG THIS FILE EXISTS FOR. `scripts/query.sh` promised `0` answered / `2` could not look, and
@@ -40,7 +35,7 @@ can judge: the wizard is interactive (it reads a human's answers), so what is as
 of the hand-off — Stage 4 asks this module, and neither the store's identity nor a background
 `kubectl port-forward` leaks back into the wizard.
 
-Usage: uv run --script scripts/tests/test_lookups.py   (a stage: `validate:test-lookups`)
+Usage: uv run scripts/tests/test_lookups.py   (a stage: `validate:test-lookups`)
 """
 
 from __future__ import annotations
@@ -91,6 +86,10 @@ STUBS = {
     "kubectl": HERE / "kubectl-proxy-stub.py",
     "curl": HERE / "curl-stub.py",
     "jq": HERE / "jq-stub.py",
+    # The adapter names a RUNNER now (`uv`, #537), not an interpreter. A stub rather than the
+    # real uv: a real one would sync a project environment inside a temp directory, and the
+    # contract this suite is about is the argv the adapter passes, which the stub records.
+    "uv": HERE / "uv-stub.py",
 }
 
 # The programs `scripts/query.sh` reaches through PATH — `SYSTEM_TOOLS`, shared with test_shim.py
@@ -289,6 +288,20 @@ class ExitContractTest(unittest.TestCase):
         self.system = system_path(self.root / "system-bin")
         self.logs = {name: self.root / f"{name}.log" for name in STUBS}
 
+    def stubs_without(self, *missing: str) -> pathlib.Path:
+        """A stub directory holding every stub BUT those named — how "this tool is missing" is said.
+
+        The case that needs it is the one for a tool BELOW the runner: with `uv` on PATH the
+        adapter gets as far as the module, which is where a missing kubectl is answered. Dropping
+        uv as well would re-answer it one level too early.
+        """
+        out = self.root / f"stubs-no-{'-'.join(missing)}"
+        out.mkdir(exist_ok=True)
+        for name, source in STUBS.items():
+            if name not in missing:
+                install_stub(source, out / name)
+        return out
+
     def run_query(self, *args: str, path: str | None = None, env: dict[str, str] | None = None):
         """Run the adapter with a controlled PATH; every stub logs into this case's own file."""
         environment = {k: v for k, v in os.environ.items() if not k.startswith(("STUB_", "PROXMOX_"))}
@@ -356,17 +369,41 @@ class ExitContractTest(unittest.TestCase):
         self.assertIn("take", result.stderr)
 
     def test_a_missing_kubectl_is_exit_2(self):
-        result = self.run_query("prom", "up", path=str(self.system))
+        result = self.run_query("prom", "up", path=f"{self.stubs_without('kubectl')}:{self.system}")
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertEqual(result.stdout, "")
         self.assertIn("kubectl not found in PATH", result.stderr)
 
-    def test_a_missing_python3_is_exit_2(self):
-        """The interpreter is a tool like kubectl: its absence is "could not look", not a 127."""
+    def test_a_missing_runner_is_exit_2(self):
+        """The runner is a tool like kubectl: its absence is "could not look", not a 127.
+
+        Since #537 that tool is `uv` — the adapter no longer looks for `python3` at all, so a
+        machine with an interpreter but no uv is exactly the machine this answer is for.
+        """
         bash_only = system_path(self.root / "bash-only", ("bash",))
-        result = self.run_query("prom", "up", path=f"{bash_only}:{self.stubs}")
+        result = self.run_query("prom", "up", path=str(bash_only))
         self.assertEqual(result.returncode, 2, result.stderr)
-        self.assertIn("python3 not found in PATH", result.stderr)
+        self.assertIn("uv not found in PATH", result.stderr)
+
+    def test_the_adapter_names_the_repository_and_a_locked_environment(self):
+        """Which environment the adapter asks for is the half of the contract the swap changed.
+
+        The stub resolves nothing (it records the argv, then execs the script under this
+        interpreter), so no real uv, no `.venv` and no network enter the case. What is pinned is
+        what a caller can be broken by: `--project` names THIS repository (which is what makes the
+        adapter work from any cwd), and `--locked` is present because looking something up in the
+        cluster must never rewrite `uv.lock` as a side effect.
+        """
+        body = '{"status": "success", "data": {"resultType": "vector", "result": []}}\n'
+        result = self.run_query("prom", "up", env={"STUB_KUBECTL_BODY": body})
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+        (call,) = self.recorded("uv")
+        argv = call["argv"]
+        self.assertEqual(argv[:3], ["--quiet", "--locked", "--project"], argv)
+        self.assertEqual(argv[3], str(QUERY.parent.parent), "--project must name the repository root")
+        self.assertEqual(argv[4], str(QUERY.parent / "lookups.py"))
+        self.assertEqual(argv[5:], ["prom", "up"], "the query reaches the module unaltered")
 
     def test_a_failing_kubectl_is_exit_2_and_its_reason_is_kept(self):
         result = self.run_query(

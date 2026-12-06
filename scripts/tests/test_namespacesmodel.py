@@ -1,8 +1,3 @@
-#!/usr/bin/env python3
-# /// script
-# requires-python = ">=3.11"
-# dependencies = []
-# ///
 """The Namespace Model's contract (`scripts/namespacesmodel.py`): declarations in, sentences out.
 
 SEAM — `namespacesmodel.bridge_problems(apps)` and `namespacesmodel.declared_problems(declared)`,
@@ -11,7 +6,7 @@ plus `has_prune_marker(doc)` as the one predicate both depend on. The input is t
 declaration rather than a repository. The real tree's declarations are check 11's adapter and
 are pinned in `test_lint.py`.
 
-Usage: uv run --script scripts/tests/test_namespacesmodel.py   (a stage of validate:checks)
+Usage: uv run scripts/tests/test_namespacesmodel.py   (a stage of validate:checks)
 """
 
 from __future__ import annotations

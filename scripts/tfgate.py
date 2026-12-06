@@ -1,8 +1,3 @@
-#!/usr/bin/env python3
-# /// script
-# requires-python = ">=3.11"
-# dependencies = []
-# ///
 """Gated Terraform apply, encrypted R2 state snapshot, and PATH shim behind one deep module (ADR-0011).
 
 This module collapses the shared operational gates and credential plumbing across

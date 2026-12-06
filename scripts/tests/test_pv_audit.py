@@ -1,8 +1,3 @@
-#!/usr/bin/env python3
-# /// script
-# requires-python = ">=3.11"
-# dependencies = ["pyyaml"]
-# ///
 """pv-audit: PersistentVolumes that are unclaimed and declared nowhere (#75).
 
 The member whose own header records the bug this family's fixtures exist for: `safe_load` instead of

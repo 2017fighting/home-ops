@@ -1,8 +1,3 @@
-#!/usr/bin/env python3
-# /// script
-# requires-python = ">=3.11"
-# dependencies = ["pyyaml"]
-# ///
 """Contract tests for the egress canary extracted from its ConfigMap.
 
 `canary.py` ships inside `apps/egress-canary/configmap.yaml`, which the DaemonSet mounts
@@ -16,7 +11,7 @@ at `/app/canary.py`. This suite parses `configmap.yaml` and runs tests against
   - `EgressCanarySubprocessSmokeTest` runs the extracted script once as a real subprocess
     against a local HTTP double to verify CLI wiring, `/healthz`, `/metrics`, and `404`.
 
-Usage: uv run --script scripts/tests/test_egress_canary.py   (also a stage of validate:checks)
+Usage: uv run scripts/tests/test_egress_canary.py   (also a stage of validate:checks)
 """
 
 from __future__ import annotations

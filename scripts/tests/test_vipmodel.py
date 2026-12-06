@@ -1,8 +1,3 @@
-#!/usr/bin/env python3
-# /// script
-# requires-python = ">=3.11"
-# dependencies = ["pyyaml"]
-# ///
 """The VIP Ownership Model's contract (`scripts/vipmodel.py`): pure inputs in, diagnostics out.
 
 SEAM — `vipmodel.diagnose(pool_doc, pool_text, scan_files, *, pool_path=...)` and
@@ -10,7 +5,7 @@ SEAM — `vipmodel.diagnose(pool_doc, pool_text, scan_files, *, pool_path=...)` 
 Exercises Cilium LB pool bounds, comment table sync, and ADR-0010 ownership rules without
 `FixtureTree` or `Snapshot`.
 
-Usage: uv run --script scripts/tests/test_vipmodel.py   (a stage of validate:checks)
+Usage: uv run scripts/tests/test_vipmodel.py   (a stage of validate:checks)
 """
 
 from __future__ import annotations

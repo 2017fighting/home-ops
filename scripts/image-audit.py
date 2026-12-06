@@ -1,8 +1,3 @@
-#!/usr/bin/env python3
-# /// script
-# requires-python = ">=3.11"
-# dependencies = []
-# ///
 """Audit Running pods for image references into the retired LAN registry (#267).
 
 The cluster-side twin of a gate the git face has already had: ADR-0026 D4's

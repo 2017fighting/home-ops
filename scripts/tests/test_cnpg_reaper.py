@@ -1,8 +1,3 @@
-#!/usr/bin/env python3
-# /// script
-# requires-python = ">=3.11"
-# dependencies = ["pyyaml"]
-# ///
 """Contract tests for the CNPG reaper extracted from its ConfigMap (ADR-0057).
 
 `reaper.py` ships inside `infrastructure/database/cnpg-reaper/configmap.yaml` and runs
@@ -24,7 +19,7 @@ discovered on the cluster:
 The API is a fake: `get`/`delete` are module globals, so the suite replaces them and never
 talks to a cluster (offline by design, like every other stage of validate:checks).
 
-Usage: uv run --script scripts/tests/test_cnpg_reaper.py   (also a stage of validate:checks)
+Usage: uv run scripts/tests/test_cnpg_reaper.py   (also a stage of validate:checks)
 """
 
 from __future__ import annotations

@@ -1,8 +1,3 @@
-#!/usr/bin/env python3
-# /// script
-# requires-python = ">=3.11"
-# dependencies = ["pyyaml"]
-# ///
 """Contract tests for `init_conf.py` extracted from `apps/qbittorrent-private/configmap.yaml`.
 
 `init_conf.py` runs in the `check` initContainer before `qbittorrent-nox` boots: fixing
@@ -11,7 +6,7 @@ clearing stale runtime leftovers (`lockfile`, `ipc-socket`, `config/`), and chow
 config file. This suite exercises `prepare_config(...)` and `main()` offline over temp dirs
 and an injected `chown_fn` adapter.
 
-Usage: uv run --script scripts/tests/test_qbt_init.py   (also a stage of validate:checks)
+Usage: uv run scripts/tests/test_qbt_init.py   (also a stage of validate:checks)
 """
 
 from __future__ import annotations

@@ -110,3 +110,89 @@ bootstrap reverts is red forever.
   only a local run can repair, and because a red PR from a stale remote profile
   costs more than the web-edit path is worth. If that changes, the row to add is
   one `mise run validate:yaml` stage plus one workflow step — not a new tool.
+
+## Amendment (2026-12-06) — the Python environment: one project, one lock, one pin
+
+Nothing above is retracted. mise still pins every CLI, and this ADR's "one pin
+file, one source" rule is what the change below obeys. What it settles is the
+half of the toolchain the first amendment never named: where Python comes from.
+(#537)
+
+### The two defects it removes
+
+- **Two interpreters, neither of them the checkout's.** `uv run --script` built an
+  ephemeral environment per entry point and picked its own interpreter (measured
+  on one machine: a uv-managed 3.14.5), while the shell adapters called `python3`
+  (mise's 3.15.2). `requires-python = ">=3.11"` was satisfied by both, so which
+  CPython ran the gate was a property of the machine rather than of the tree; the
+  two `scripts/__pycache__/*cpython-31*.pyc` sets were the evidence.
+- **34 copies of one dependency, and no lock.** `dependencies = ["pyyaml"]`
+  appeared in 34 headers (19 more were `[]`), the ~20 imported library modules
+  declared nothing and free-rode on whichever entry point started them, and
+  `pyyaml` was whatever the index answered at the first cache miss.
+
+Speed was explicitly NOT the argument: 20 invocations measured 1.29s in script
+mode against 1.10s in project mode — ~10ms per call, ~0.5s across the whole stage
+list.
+
+### The decision
+
+- Root `pyproject.toml` (`[project]` name/version, `requires-python = ">=3.11"`,
+  `dependencies = ["pyyaml"]`, `[tool.uv] package = false`) plus a committed
+  `uv.lock`. Every entry point, suite and shell adapter reads that one
+  environment. The 53 PEP 723 headers are gone — a header is *honoured* even
+  without `--script` (verified), so adopting a project meant deleting them, not
+  just dropping a flag.
+- `requires-python` is the floor the CODE needs; the PIN lives in
+  `.python-version`. They answer different questions, so they are allowed to
+  disagree.
+- `python` leaves `[tools]`: uv owns the interpreter and Renovate's `pyenv`
+  manager owns `.python-version`. mise cannot read that file (verified), so
+  there is exactly one pin and no pair that can drift apart.
+- Every `uv run` in the gate carries `--locked`. Without it, `uv run` silently
+  rewrites `uv.lock` when `pyproject.toml` and the lock disagree (verified: a
+  hand-added dependency appeared in the lock, exit 0) — and `validate:lock` runs
+  concurrently with the rows under `--jobs`, so the drift the gate exists to
+  catch could be repaired by a stage before the gate looked.
+- The shell adapters name a RUNNER, not an interpreter: `uv run --quiet --locked
+  --project <repo root>`. `scripts/query.sh` keeps its 0/2 contract and answers
+  `2` for a missing `uv`; the terraform wrappers answer `1` in `GateError`'s
+  voice. The extensionless `scripts/bin/terraform` is the fifth one a
+  `--include="*.sh"` search misses.
+- `ruff` stays a mise tool. The line is: CLIs come from mise, imported libraries
+  come from the lock.
+
+### What was not taken, and why
+
+- **A lockfile per script** (`uv lock --script`): one `pyyaml` entry costs a
+  21 KB lock file; 34 of them would enter the tree and no Renovate manager reads
+  them.
+- **Pinning `pyyaml` in each header** instead: still 34 declarations, still no
+  lock, and nothing keeps them in step.
+- **Keeping the `python` pin in `[tools]` and pointing uv at it**
+  (`UV_PYTHON_PREFERENCE=system`): `.python-version` is read by both uv and
+  Renovate's pyenv manager, while mise's copy would be a second source nothing
+  else reads.
+
+### Consequences
+
+- `mise install` still bootstraps everything: its postinstall hook runs
+  `uv sync --locked` before installing the git hooks, and mise runs a hook with
+  cwd = the config's directory, so `.venv` lands at the repo root even from a
+  subdirectory (verified).
+- `.venv/` is gitignored, and that line carries weight beyond tidiness:
+  `ruff check .` respects it and `reporead` only sees tracked files.
+- A `pyproject.toml` edit that never reached `uv lock` now fails
+  `validate:lock`. CI provisions uv's interpreter from `actions/cache`
+  (`~/.local/share/uv/python`) because mise no longer installs one.
+- `scripts/tests/*-stub.py` keep their shebang and stay stdlib-only: the kernel
+  executes them, so they cannot read the project environment. Entry points
+  dropped theirs for the opposite reason. Suites that run a shell adapter put a
+  `uv` STUB on the PATH they build (`scripts/tests/uv-stub.py`) — it records the
+  argv, which is the half of the adapter's contract the swap actually changed.
+- Renovate cannot regenerate `uv.lock` (the hosted app runs no `uv`), so
+  automated `pyyaml` bumps are disabled; a bump is
+  `uv lock --upgrade-package pyyaml`, by hand.
+- Landed in two PRs so `main` stays green between them: the environment first
+  (#537), then the pin handover — `[tools] python` removed, `.python-version`
+  added, CI cache and the `.python-version` Renovate rule.

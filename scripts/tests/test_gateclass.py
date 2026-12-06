@@ -1,8 +1,3 @@
-#!/usr/bin/env python3
-# /// script
-# requires-python = ">=3.11"
-# dependencies = ["pyyaml"]
-# ///
 """The Gate Class Table's contract (scripts/gateclass.py) and the Authelia Model's
 (scripts/autheliamodel.py), #412 — the vocabulary as data, and the table as a model.
 
@@ -45,7 +40,7 @@ WHAT IS PINNED, in the order the classes appear below:
     `autheliamodel.read`, so a table row that disagrees with the policy table fails as a test
     — not as a finding about a repository that is internally consistent.
 
-Usage: uv run --script scripts/tests/test_gateclass.py   (a stage of validate:checks)
+Usage: uv run scripts/tests/test_gateclass.py   (a stage of validate:checks)
 """
 
 from __future__ import annotations

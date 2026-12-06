@@ -1,8 +1,3 @@
-#!/usr/bin/env python3
-# /// script
-# requires-python = ">=3.11"
-# dependencies = ["pyyaml"]
-# ///
 """pvc-audit: PersistentVolumeClaims nothing accounts for (#85).
 
 The claim half of the gap pv-audit covers for volumes, which cannot see it by construction ("a

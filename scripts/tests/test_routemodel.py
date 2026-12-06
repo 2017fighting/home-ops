@@ -1,8 +1,3 @@
-#!/usr/bin/env python3
-# /// script
-# requires-python = ">=3.11"
-# dependencies = []
-# ///
 """The Route Model's contract (`scripts/routemodel.py`): pure inputs in, diagnostics out.
 
 TWO SEAMS — `routemodel.read(rel, doc) -> RouteDoc`, the one walk of an HTTPRoute document,
@@ -11,7 +6,7 @@ and derives the backend service/port from each HelmRelease. Both are exercised w
 `FixtureTree` or `Snapshot`: a case states a document and asserts the projection or the
 diagnostic, never a repository.
 
-Usage: uv run --script scripts/tests/test_routemodel.py   (a stage of validate:checks)
+Usage: uv run scripts/tests/test_routemodel.py   (a stage of validate:checks)
 """
 
 from __future__ import annotations
