@@ -115,7 +115,7 @@ spec:
             # unwritten anywhere.
             image:
               repository: ghcr.io/yetone/magpie
-              tag: "daily@sha256:8caee47a092f6863d33867c9dcbc5e61e7bd8a5b40f1ae39f694464a3cf83e9c"
+              tag: "daily@sha256:67f9bec94285f99cde17ea240b49b6002c90bba05d7e69abb88fa767940c4f95"
               pullPolicy: IfNotPresent
             securityContext:
               allowPrivilegeEscalation: false
