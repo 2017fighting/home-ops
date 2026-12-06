@@ -1,13 +1,14 @@
-"""The plain-root renderer's contract: one implementation, two entry points (#335).
+"""The plain-root renderer's contract: one implementation, two entry points (#335, #546).
 
-SEAM — THE RENDERER'S STREAMS, CROSSED THROUGH BOTH CALLERS. `scripts/render-root.sh`
-is the one place that decides "kustomization root, or plain root, and how to build
-each": `scripts/validate.sh` calls it once per build root, and `mise run render` calls
-it for the single root a contributor is iterating on. So the property worth pinning is
-not the script's internals but that the two entry points answer identically — the day
-they disagree, a local render stops predicting the gate, which is the drift the
-duplicated bash invited. Every case below therefore runs the renderer, and the parity
-cases run BOTH callers over the same root and compare stdout byte for byte.
+SEAM — THE RENDERER'S STREAMS, CROSSED THROUGH BOTH CALLERS. `scripts/buildroots.py` is the one
+place that decides "kustomization root, or plain root, and how to build each":
+`scripts/validate.sh` renders the whole tree with it, and `mise run render` runs it for the single
+root a contributor is iterating on. Since #546 neither caller goes through a shell pass-through —
+both name the module directly in the project environment — so the property worth pinning is not
+the module's internals but that the two INVOCATIONS answer identically: the day the task row
+drifts from the gate (a dropped flag, a different module), a local render stops predicting the
+gate. Every case below therefore runs the renderer, and the parity cases run BOTH callers over
+the same root and compare stdout byte for byte.
 
 WHY THE NON-MANIFEST CASE IS FIRST. The plain-root synthesis lists every `*.yaml` by
 absolute path instead of letting kustomize autodetect, and that is a DECISION, not an
@@ -28,9 +29,9 @@ stdout byte for byte — the property is then checked on every run rather than o
 someone remembers. The half that cannot be seen in a render's bytes is the structural
 one: that there is only ONE implementation of the synthesis for the two to share. The
 last cases assert that directly — the synthesis (and its `--load-restrictor`) appears in
-`scripts/render-root.sh` and in no other script or task that could run a render, and
-`scripts/validate.sh`'s renderer is a call into it. Without that, two identical implementations would pass every parity case above
-and drift apart on the first edit to one of them.
+`scripts/buildroots.py` and in no other script or task that could run a render, and both
+entry points name that module themselves. Without that, two identical implementations
+would pass every parity case above and drift apart on the first edit to one of them.
 
 THE GUARDRAIL, NOW FOLDED IN (#477). Every namespaced object in a render must name its namespace
 (`sorting.instructions.md`), and `metadata.namespace` is optional in every schema, so kustomize
@@ -63,7 +64,10 @@ import unittest
 HERE = pathlib.Path(__file__).resolve().parent
 SCRIPTS = HERE.parent
 REPO = SCRIPTS.parent
-RENDER = SCRIPTS / "render-root.sh"
+BUILDROOTS = SCRIPTS / "buildroots.py"
+# The retired pass-through (#546): a shell adapter between a caller and this module is what this
+# file used to spend its parity cases crossing. It must not come back.
+PASS_THROUGH = SCRIPTS / "render-root.sh"
 sys.path.insert(0, str(SCRIPTS))
 
 import buildroots  # noqa: E402
@@ -98,10 +102,20 @@ resources:
 # drives fixture repositories (#477) — the reasoning for stripping `GIT_*` is stated there once.
 
 
-def run_renderer(directory: str) -> subprocess.CompletedProcess:
-    """The script, as scripts/validate.sh calls it once per build root."""
+def run_renderer(*argv: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
+    """The renderer as `scripts/validate.sh` reaches it: the module, in the project environment.
+
+    `sys.executable` rather than `uv run`, deliberately: the suite is itself run by `uv run`, so
+    this is the same interpreter uv would pick, without a second uv start (and without uv's
+    project sync) per case. What the real invocation spells is asserted structurally instead
+    (`test_both_entry_points_name_the_module_directly`).
+    """
     return subprocess.run(
-        ["bash", str(RENDER), directory], capture_output=True, text=True, check=False
+        [sys.executable, str(BUILDROOTS), *argv],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=env,
     )
 
 
@@ -223,7 +237,7 @@ class RenderRootTest(unittest.TestCase):
         `scripts/buildroots.py`, and in no OTHER tooling file (`scripts/*.py`, `scripts/*.sh`,
         or `.mise/config.toml`).
         """
-        owner = (SCRIPTS / "buildroots.py").read_text(encoding="utf-8")
+        owner = BUILDROOTS.read_text(encoding="utf-8")
         self.assertIn("apiVersion: kustomize.config.k8s.io/v1beta1", owner)
         self.assertIn("LoadRestrictionsNone", owner)
         candidates = [
@@ -240,20 +254,33 @@ class RenderRootTest(unittest.TestCase):
         ]
         self.assertEqual(others, [], "a second copy of the plain-root synthesis")
 
-    def test_the_gates_renderer_calls_this_script(self):
-        """`mise run render` and the pass must cross the SAME code path, not equal ones."""
+    def test_both_entry_points_name_the_module_directly(self):
+        """`mise run render` and the pass must cross the SAME code path — and no adapter (#546).
+
+        The pass-through that used to be that path (`scripts/render-root.sh`) cost the parity
+        property nothing and the readership more: the module is the artifact, and both callers
+        can name it. So the invocation itself is asserted: `uv run --quiet --locked` (the one
+        project environment, #537) around `scripts/buildroots.py`, in the gate's body and in the
+        task row alike.
+        """
         gate = (SCRIPTS / "validate.sh").read_text(encoding="utf-8")
-        self.assertIn("bash scripts/render-root.sh --render-all", gate)
+        self.assertIn("uv run --quiet --locked scripts/buildroots.py --render-all", gate)
         self.assertNotIn("--load-restrictor", gate, "the pass synthesises nothing itself any more")
-        shim = (SCRIPTS / "render-root.sh").read_text(encoding="utf-8")
-        self.assertIn("scripts/buildroots.py", shim)
-        self.assertNotIn("kustomize build", shim)
         with open(REPO / ".mise" / "config.toml", "rb") as fh:
-            render = tomllib.load(fh)["tasks"]["render"]
-        body = render["run"]
+            tasks = tomllib.load(fh)["tasks"]
+        body = tasks["render"]["run"]
         body = " ".join(body) if isinstance(body, list) else body
-        self.assertIn("scripts/render-root.sh", body)
+        self.assertIn("uv run --quiet --locked scripts/buildroots.py", body)
         self.assertNotIn("kustomize build", body, "the task must not build roots itself any more")
+        self.assertNotIn("scripts/render-root.sh", body)
+        # Nothing may route a render back through a shell script: that is the adapter #546 retired.
+        self.assertFalse(PASS_THROUGH.exists(), f"{PASS_THROUGH.name} is back — both callers name the module")
+        for path in [*sorted(SCRIPTS.glob("*.sh")), *sorted(SCRIPTS.glob("*.py")), REPO / ".mise" / "config.toml"]:
+            self.assertNotIn(
+                PASS_THROUGH.name,
+                path.read_text(encoding="utf-8", errors="replace"),
+                f"{path.name} still routes a render through {PASS_THROUGH.name}",
+            )
 
 
 class RootDiscoveryTest(unittest.TestCase):
@@ -285,13 +312,7 @@ class RootDiscoveryTest(unittest.TestCase):
                     "clusters/home/flux-system/kustomization.yaml": KUSTOMIZATION.format(listed="inst.yaml"),
                 },
             )
-            proc = subprocess.run(
-                ["bash", str(RENDER), "--list", str(root)],
-                capture_output=True,
-                text=True,
-                check=False,
-                env=hermetic_git_env(),
-            )
+            proc = run_renderer("--list", str(root), env=hermetic_git_env())
 
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(
@@ -314,31 +335,57 @@ class RootDiscoveryTest(unittest.TestCase):
             untracked.parent.mkdir(parents=True, exist_ok=True)
             untracked.write_text(CONFIGMAP.format(name="scratch"), encoding="utf-8")
 
-            listed = subprocess.run(
-                ["bash", str(RENDER), "--list", str(root)],
-                capture_output=True,
-                text=True,
-                check=True,
-                env=hermetic_git_env(),
-            )
+            listed = run_renderer("--list", str(root), env=hermetic_git_env())
+            self.assertEqual(listed.returncode, 0, listed.stderr)
             self.assertEqual(listed.stdout.splitlines(), ["apps/whoami"])
 
             single = run_renderer(str(untracked.parent))
             self.assertEqual(single.returncode, 0, single.stderr)
             self.assertIn("name: scratch", single.stdout)
 
+    def test_nested_kustomizations_are_discovered_with_the_roots(self) -> None:
+        """A root's own tree ends where a nested kustomization begins — stated once, in the model.
+
+        Check 10 used to re-derive that by walking every path's parents looking for a
+        `kustomization.yaml` (#546). The inventory answers it now, so both callers read the same
+        nesting, and the two shapes that elicit it are pinned here: a nested BUILD ROOT (which the
+        listing renders on its own) and a local COMPONENT (which is in no list of roots, but whose
+        tree is still not the enclosing root's to judge).
+        """
+        component = "apiVersion: kustomize.config.k8s.io/v1alpha1\nkind: Component\npatches: []\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            self._init_git(
+                root,
+                {
+                    "infrastructure/dns/kustomization.yaml": KUSTOMIZATION.format(listed="hr.yaml"),
+                    "infrastructure/dns/hr.yaml": CONFIGMAP.format(name="dns"),
+                    "infrastructure/dns/sub/kustomization.yaml": KUSTOMIZATION.format(listed="cm.yaml"),
+                    "infrastructure/dns/sub/cm.yaml": CONFIGMAP.format(name="sub"),
+                    "infrastructure/dns/tls/kustomization.yaml": component,
+                    "infrastructure/dns/tls/patch.yaml": CONFIGMAP.format(name="tls"),
+                },
+            )
+            inv = buildroots.discover_tracked(root)
+
+        self.assertEqual(
+            inv.nested_roots["infrastructure/dns"],
+            ("infrastructure/dns/sub", "infrastructure/dns/tls"),
+            "a nested root and a component are both where this root's tree ends",
+        )
+        self.assertIn("infrastructure/dns/sub", inv.kustomization_roots)
+        self.assertNotIn("infrastructure/dns/tls", inv.kustomization_roots, "a Component is not a root")
+        self.assertEqual(inv.nested_roots["infrastructure/dns/sub"], (), "it is a root of its own")
+        self.assertTrue(inv.owns_file("infrastructure/dns", "infrastructure/dns/hr.yaml"))
+        self.assertFalse(inv.owns_file("infrastructure/dns", "infrastructure/dns/sub/cm.yaml"))
+        self.assertFalse(inv.owns_file("infrastructure/dns", "infrastructure/dns/tls/patch.yaml"))
+
     def test_list_refuses_non_git_directory(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            proc = subprocess.run(
-                ["bash", str(RENDER), "--list", tmp],
-                capture_output=True,
-                text=True,
-                check=False,
-                env=hermetic_git_env(),
-            )
+            proc = run_renderer("--list", tmp, env=hermetic_git_env())
         self.assertNotEqual(proc.returncode, 0)
         self.assertEqual(proc.stdout, "")
-        self.assertIn("render-root:", proc.stderr)
+        self.assertIn("buildroots:", proc.stderr)
 
     def _write_flux_operator_stub(self, path: pathlib.Path) -> pathlib.Path:
         path.write_text(
@@ -382,12 +429,8 @@ class RootDiscoveryTest(unittest.TestCase):
                 CONFIGMAP.format(name="untracked"), encoding="utf-8"
             )
 
-            proc = subprocess.run(
-                ["bash", str(RENDER), "--render-all", str(out_dir), "--jobs", "2", "--repo", str(root)],
-                capture_output=True,
-                text=True,
-                check=False,
-                env=hermetic_git_env(),
+            proc = run_renderer(
+                "--render-all", str(out_dir), "--jobs", "2", "--repo", str(root), env=hermetic_git_env()
             )
 
             self.assertEqual(proc.returncode, 1, proc.stderr)
@@ -423,23 +466,16 @@ class RootDiscoveryTest(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            proc = subprocess.run(
-                [
-                    "bash",
-                    str(RENDER),
-                    "--render-all",
-                    str(out_dir),
-                    "--jobs",
-                    "2",
-                    "--repo",
-                    str(root),
-                    "--require-resourcesets",
-                    "--flux-operator",
-                    str(stub),
-                ],
-                capture_output=True,
-                text=True,
-                check=False,
+            proc = run_renderer(
+                "--render-all",
+                str(out_dir),
+                "--jobs",
+                "2",
+                "--repo",
+                str(root),
+                "--require-resourcesets",
+                "--flux-operator",
+                str(stub),
                 env=hermetic_git_env(),
             )
 
@@ -466,22 +502,15 @@ class RootDiscoveryTest(unittest.TestCase):
                 },
             )
 
-            proc = subprocess.run(
-                [
-                    "bash",
-                    str(RENDER),
-                    "--render-all",
-                    str(out_dir),
-                    "--jobs",
-                    "2",
-                    "--repo",
-                    str(root),
-                    "--flux-operator",
-                    str(stub),
-                ],
-                capture_output=True,
-                text=True,
-                check=False,
+            proc = run_renderer(
+                "--render-all",
+                str(out_dir),
+                "--jobs",
+                "2",
+                "--repo",
+                str(root),
+                "--flux-operator",
+                str(stub),
                 env=hermetic_git_env(),
             )
 
@@ -500,32 +529,25 @@ class RootDiscoveryTest(unittest.TestCase):
             stub = self._write_flux_operator_stub(pathlib.Path(tmp) / "flux-operator")
             self._init_git(root, {"apps/whoami/cm.yaml": CONFIGMAP.format(name="whoami")})
 
-            proc = subprocess.run(
-                [
-                    "bash",
-                    str(RENDER),
-                    "--render-all",
-                    str(out_dir),
-                    "--jobs",
-                    "1",
-                    "--repo",
-                    str(root),
-                    "--require-resourcesets",
-                    "--flux-operator",
-                    str(stub),
-                ],
-                capture_output=True,
-                text=True,
-                check=False,
+            proc = run_renderer(
+                "--render-all",
+                str(out_dir),
+                "--jobs",
+                "1",
+                "--repo",
+                str(root),
+                "--require-resourcesets",
+                "--flux-operator",
+                str(stub),
                 env=hermetic_git_env(),
             )
 
             self.assertEqual(proc.returncode, 1)
             self.assertIn(":: no ResourceSets matched in clusters/home", proc.stderr)
 
-    def test_validate_sh_delegates_root_discovery_to_render_root_list(self) -> None:
+    def test_validate_sh_delegates_root_discovery_to_the_module(self) -> None:
         gate = (SCRIPTS / "validate.sh").read_text(encoding="utf-8")
-        self.assertIn("bash scripts/render-root.sh --render-all", gate)
+        self.assertIn("uv run --quiet --locked scripts/buildroots.py --render-all", gate)
         self.assertIn("--require-resourcesets", gate)
         self.assertNotIn("find apps infrastructure clusters -name kustomization.yaml", gate)
         self.assertNotIn("compgen -G", gate)

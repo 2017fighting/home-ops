@@ -1,7 +1,9 @@
 """Gated Terraform apply, encrypted R2 state snapshot, and PATH shim behind one deep module (ADR-0011).
 
-This module collapses the shared operational gates and credential plumbing across
-`scripts/tf-apply.sh`, `scripts/tf-snapshot.sh`, and `scripts/bin/terraform`:
+This module is the whole of the Terraform gate, and the only entry point for it: `mise run
+tf-apply` / `tf-cloudflare-apply` / `tf-snapshot` invoke `apply` and `snapshot` here directly
+through the repository's one project environment (`uv run --quiet --locked scripts/tfgate.py`),
+and `scripts/bin/terraform` is the one remaining shell adapter, over `shim`:
 
   * Single-pass `sops -d --output-type json` credential decryption with non-empty checks
     (used by `apply`, `snapshot`, and `shim`, retiring duplicate `--extract` calls).
@@ -800,7 +802,11 @@ def run_apply(
     """Run the gated Terraform plan + apply workflow for one root."""
     spec = ROOTS.get(root_rel)
     if spec is None:
-        raise GateError("usage: bash scripts/tf-apply.sh <terraform|terraform/cloudflare>")
+        raise GateError(
+            f"unknown root {root_rel!r} — usage: mise run tf-apply (terraform) | "
+            f"mise run tf-cloudflare-apply (terraform/cloudflare), or "
+            f"`scripts/tfgate.py apply <root>`"
+        )
 
     deps = Deps.production() if deps is None else deps
     base_env = dict(os.environ if environ is None else environ)
@@ -926,7 +932,7 @@ def run_snapshot(
     root_dir = repo_root / root_rel
     if not root_dir.is_dir():
         raise GateError(
-            f"no such root: {root_rel} (usage: bash scripts/tf-snapshot.sh "
+            f"no such root: {root_rel} (usage: mise run tf-snapshot "
             f"[terraform|terraform/cloudflare])"
         )
 

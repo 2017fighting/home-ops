@@ -195,7 +195,7 @@ class StageListTest(unittest.TestCase):
         """The batch render and namespace guardrail stay coupled in `validate.sh` + `buildroots.py`."""
         script = VALIDATE.read_text(encoding="utf-8")
         buildroots = (REPO / "scripts" / "buildroots.py").read_text(encoding="utf-8")
-        self.assertIn("scripts/render-root.sh --render-all", script)
+        self.assertIn("uv run --quiet --locked scripts/buildroots.py --render-all", script)
         self.assertIn("--require-resourcesets", script)
         self.assertIn('"build", "resourceset"', buildroots)
         self.assertIn("def check_namespaces", buildroots, "the guardrail judges the renders buildroots makes")

@@ -1,4 +1,4 @@
-"""Contract tests for `scripts/tfgate.py` and the three adapters over it (offline, #474).
+"""Contract tests for `scripts/tfgate.py` and its one shell adapter (offline, #474).
 
 THE SEAM IS `Deps`. Every decision this module makes ends at something it does not own, so a
 case injects those things and reads what happened: a `ScriptedRunner` (a rule table answered
@@ -22,11 +22,10 @@ the module's SUBJECT, not a dependency being faked: `read_backend`, `read_age_re
 `_pinned_terraform_version` are parsers of exactly that text, and a case that faked the
 filesystem would stop asserting them.
 
-THE SHELL FILES are three `exec uv run … tfgate.py …` lines (#537 moved their runner from
-`python3` to the project environment; the argv they forward did not change); their cases below
-prove the argument
-reaches the gate and an unknown root is refused, which is all they are. The shim's own five
-answers live in `test_shim.py`, at the PATH boundary where they actually happen.
+THE SHELL FILES. `scripts/bin/terraform` is the one adapter left — a `tfgate.py shim` call, and
+its five answers live in `test_shim.py`, at the PATH boundary where they actually happen (#546
+retired the two `exec uv run … tfgate.py <cmd>` pass-throughs; `mise run tf-apply` and
+`tf-snapshot` now name this module directly, which the CLI cases at the bottom pin).
 
 Usage: uv run --quiet --locked scripts/tests/test_tfgate.py   (stage `validate:test-tfgate`)
 """
@@ -41,6 +40,7 @@ import pathlib
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 from collections.abc import Callable
 from collections.abc import Mapping
@@ -52,9 +52,10 @@ from typing import NamedTuple
 
 HERE = pathlib.Path(__file__).resolve().parent
 SCRIPTS = HERE.parent
-APPLY_SH = SCRIPTS / "tf-apply.sh"
-SNAPSHOT_SH = SCRIPTS / "tf-snapshot.sh"
 TFGATE = SCRIPTS / "tfgate.py"
+# The retired pass-throughs (#546): the gate is an entry point, not something a wrapper forwards to.
+RETIRED_ADAPTERS = (SCRIPTS / "tf-apply.sh", SCRIPTS / "tf-snapshot.sh")
+MISE_CONFIG = SCRIPTS.parent / ".mise" / "config.toml"
 
 sys.path.insert(0, str(SCRIPTS))
 import tfgate  # noqa: E402
@@ -825,12 +826,15 @@ class ShimTest(GateCase):
 
 
 # ---------------------------------------------------------------------------
-# The three shell adapters: they forward argv, and refuse an unknown root
+# The gate's CLI: it refuses an unknown root itself, and no adapter stands in front of it
 # ---------------------------------------------------------------------------
 
 
-class WrapperTest(unittest.TestCase):
-    """Each wrapper is one `exec uv run … tfgate.py <cmd> "$@"`; this is what that must do."""
+class CliTest(unittest.TestCase):
+    """The gate is reached directly (`mise run tf-apply` → `tfgate.py apply`), so its own argv
+    contract is the contract: an unknown subcommand or root is refused with a usage line naming
+    the command a person would type (#546).
+    """
 
     def run_cli(self, argv: list[str], **kwargs: object) -> subprocess.CompletedProcess:
         return subprocess.run(
@@ -853,15 +857,29 @@ class WrapperTest(unittest.TestCase):
         self.assertEqual(proc.returncode, 1)
         self.assertIn("unknown subcommand 'reconcile'", proc.stderr)
 
-    def test_tf_apply_forwards_its_root_and_refuses_an_unknown_one(self) -> None:
-        proc = self.run_cli(["bash", str(APPLY_SH), "terraform/nowhere"])
+    def test_apply_refuses_an_unknown_root(self) -> None:
+        proc = self.run_cli([sys.executable, str(TFGATE), "apply", "terraform/nowhere"])
         self.assertEqual(proc.returncode, 1)
-        self.assertIn("tf-apply: usage: bash scripts/tf-apply.sh", proc.stderr)
+        self.assertIn("tf-apply: unknown root 'terraform/nowhere'", proc.stderr)
+        self.assertIn("mise run tf-apply", proc.stderr)
 
-    def test_tf_snapshot_forwards_its_root_and_refuses_an_unknown_one(self) -> None:
-        proc = self.run_cli(["bash", str(SNAPSHOT_SH), "nowhere"])
+    def test_snapshot_refuses_an_unknown_root(self) -> None:
+        proc = self.run_cli([sys.executable, str(TFGATE), "snapshot", "nowhere"])
         self.assertEqual(proc.returncode, 1)
         self.assertIn("tf-snapshot: no such root: nowhere", proc.stderr)
+        self.assertIn("mise run tf-snapshot", proc.stderr)
+
+    def test_no_adapter_stands_between_a_task_and_the_gate(self) -> None:
+        """The property #546 bought: one name per entry point, and nothing forwarding to it."""
+        for retired in RETIRED_ADAPTERS:
+            self.assertFalse(retired.exists(), f"{retired.name} is back")
+        tasks = tomllib.loads(MISE_CONFIG.read_text(encoding="utf-8"))["tasks"]
+        for task, root in (("tf-apply", "terraform"), ("tf-cloudflare-apply", "terraform/cloudflare")):
+            body = tasks[task]["run"]
+            body = " ".join(body) if isinstance(body, list) else body
+            self.assertIn(f"scripts/tfgate.py apply {root}", body)
+            for retired in RETIRED_ADAPTERS:
+                self.assertNotIn(retired.name, body)
 
 
 if __name__ == "__main__":

@@ -2140,6 +2140,41 @@ class LintCheckTest(FixtureTree):
         )
         self.assert_only("root")
 
+    def test_a_component_inside_a_root_is_not_an_orphan_of_that_root(self):
+        """A Component's tree is named by `components:`, a key check 10 never reads.
+
+        So the boundary rule has to step over it, or a root that legitimately includes a local
+        component would accuse the component's own files of never applying. The inventory states
+        which directories those are (`buildroots.RootInventory.nested_roots`), so this check
+        asks rather than walking parents itself (#546).
+        """
+        self.write(
+            "infrastructure/edge/kustomization.yaml",
+            """\
+            apiVersion: kustomize.config.k8s.io/v1beta1
+            kind: Kustomization
+            resources:
+              - securitypolicy.yaml
+              - clienttrafficpolicy.yaml
+            components:
+              - components/tls-floor
+            """,
+        )
+        self.write(
+            "infrastructure/edge/components/tls-floor/kustomization.yaml",
+            """\
+            apiVersion: kustomize.config.k8s.io/v1alpha1
+            kind: Component
+            patches: []
+            """,
+        )
+        self.write(
+            "infrastructure/edge/components/tls-floor/patch.yaml",
+            "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: tls-floor\n  namespace: networking\n",
+        )
+        self.assert_only("root")
+        self.assertIn("envoyproxy.yaml", self.messages()[0], "only the root's own unlisted file")
+
     # -- 11. namespaces -----------------------------------------------------
 
     def test_a_declared_namespace_must_carry_the_prune_label(self):
@@ -3149,14 +3184,14 @@ class DocsCommandTest(FixtureTree):
 
             [tasks.render]
             description = "render one build root"
-            run = "bash scripts/render-root.sh"
+            run = "uv run scripts/buildroots.py"
 
             [tasks."validate:lint"]
             description = "the consistency lint"
             alias = "lint-test"
             run = "uv run scripts/lint.py"
             """,
-        "scripts/render-root.sh": "#!/usr/bin/env bash\n",
+        "scripts/buildroots.py": "#!/usr/bin/env python3\n",
         "scripts/lint.py": "#!/usr/bin/env python3\n",
         "scripts/bin/terraform": "#!/usr/bin/env bash\n",
         "terraform/backend.tf": "# the directory a documented -chdir may name\n",
@@ -3165,7 +3200,7 @@ class DocsCommandTest(FixtureTree):
 
             ```bash
             mise run render apps/qui
-            bash scripts/render-root.sh apps/qui
+            uv run scripts/buildroots.py apps/qui
             PATH="$PWD/scripts/bin:$PATH" terraform -chdir=terraform plan
             ```
 
@@ -3196,7 +3231,7 @@ class DocsCommandTest(FixtureTree):
         self.assertEqual(self.lines(), [], "an alias must resolve like a task name")
 
     def test_a_renamed_task_is_reported_with_the_document_that_cites_it(self):
-        self.patch(".mise/config.toml", "[tasks.render]", "[tasks.render-root]")
+        self.patch(".mise/config.toml", "[tasks.render]", "[tasks.render-one]")
         lines = self.lines()
         self.assertEqual(len(lines), 1, lines)
         self.assertIn("CLAUDE.md", lines[0])
@@ -3205,8 +3240,8 @@ class DocsCommandTest(FixtureTree):
     def test_a_script_that_is_not_tracked_is_reported(self):
         self.patch(
             "CLAUDE.md",
-            "bash scripts/render-root.sh apps/qui",
-            "bash scripts/render-root.sh apps/qui\nbash scripts/gone.sh",
+            "uv run scripts/buildroots.py apps/qui",
+            "uv run scripts/buildroots.py apps/qui\nbash scripts/gone.sh",
         )
         lines = self.lines()
         self.assertEqual(len(lines), 1, lines)
@@ -3278,7 +3313,7 @@ class GitScopeTest(unittest.TestCase):
 
         LAZY because three of these cases judge something else and never touch a copy
         (#531): the git-environment case builds its own decoy repository, the parity
-        case compares two verdicts `setUpClass` already took, and the render-root case
+        case compares two verdicts `setUpClass` already took, and the render-list case
         reads `self.template`. Copying the tracked tree for them cost 93ms each — the
         price of 780 worktree files and 665 loose objects — to produce a tree nothing
         opened. Making it four copies instead of eight changes no assertion and keeps
@@ -3442,19 +3477,19 @@ class GitScopeTest(unittest.TestCase):
         self.assertEqual(lint.run(self.root), self.clean, "an untracked manifest changed the verdict")
         self.assertEqual(verdict(self.template), [])
 
-    def test_render_root_list_matches_checks_root_discovery(self):
-        """`render-root.sh --list` and `checks.roots` share one git-index discovery model."""
+    def test_render_list_matches_checks_root_discovery(self):
+        """`buildroots.py --list` and `checks.roots` share one git-index discovery model."""
         proc = subprocess.run(
-            ["bash", str(SCRIPTS / "render-root.sh"), "--list", str(self.template)],
+            [sys.executable, str(SCRIPTS / "buildroots.py"), "--list", str(self.template)],
             capture_output=True,
             text=True,
             check=True,
             env=hermetic_git_env(),
         )
-        shell_roots = set(proc.stdout.splitlines())
+        listed_roots = set(proc.stdout.splitlines())
         snap = lintrepo.snapshot(self.template)
         inv = buildroots.classify_snapshot(snap)
-        self.assertEqual(shell_roots, set(inv.renderable_roots))
+        self.assertEqual(listed_roots, set(inv.renderable_roots))
         self.assertEqual(
             set(inv.renderable_plain_roots),
             {rel for rel, _ in inv.plain_roots if snap.files_under(rel, ".yaml")},

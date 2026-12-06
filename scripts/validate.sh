@@ -180,19 +180,20 @@ fails=0
 
 # Build-root discovery, plain-root synthesis, parallel kustomize rendering, ResourceSet template
 # rendering, per-root failure attribution, AND the namespace guardrail all live in
-# scripts/buildroots.py behind this CLI adapter (#335, #477): one git-index authority shared with
+# scripts/buildroots.py (#335, #477): one git-index authority shared with
 # scripts/checks/roots.py, one uv invocation instead of per-root workers or sidecar failure
 # files, and one parse per render — the guardrail ("every namespaced object names its namespace",
 # sorting.instructions.md) reads the bytes the renderer just produced rather than re-reading the
 # scratch directory from a second process. Its findings fail this block too, because a render
-# Flux's apply would reject is not a pass.
+# Flux's apply would reject is not a pass. The module is named directly (#546): this pass and
+# `mise run render` both reach it through `uv run`, with no shell adapter to drift.
 #
 # `--conform-out` is the same render minus the documents no offline judge can see (`kind: ENC[...]`
 # and the `sops:`-bearing shapes — scripts/rendereddocs.py owns the rule). The schema pass reads
 # THAT directory: asking two catalogs for a schema for a ciphertext "kind" costs a 404 that is
 # never cached, 5.3s of the 9.0s pass measured 2026-12-06, and could never have produced a verdict.
 # RDIR keeps every document because `server-dry-run` below counts and names the ones it skipped.
-if ! bash scripts/render-root.sh --render-all "$RDIR" --conform-out "$CDIR" --jobs "$JOBS" --require-resourcesets --flux-operator "$FLUX_OPERATOR"; then
+if ! uv run --quiet --locked scripts/buildroots.py --render-all "$RDIR" --conform-out "$CDIR" --jobs "$JOBS" --require-resourcesets --flux-operator "$FLUX_OPERATOR"; then
     fails=$((fails + 1))
 fi
 

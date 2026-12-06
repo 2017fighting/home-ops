@@ -55,8 +55,8 @@ credential environment is missing, or the plan wants to replace/destroy anything
 - **State is the authority, not a backup.** Losing it loses the record of the VMs
   and the cluster CA; it is not regenerable from git (ADR-0011).
 - **R2 has no object versioning**, so the recoverable copy is
-  `scripts/tf-snapshot.sh`: it `terraform state pull`s, SOPS-encrypts the whole
-  file, and pushes a timestamped key under the `archive/` prefix. That prefix
+  `mise run tf-snapshot` (`scripts/tfgate.py snapshot`): it `terraform state pull`s,
+  SOPS-encrypts the whole file, and pushes a timestamped key under the `archive/` prefix. That prefix
   carries an R2 bucket-lock rule (indefinite) which **refuses overwrite and
   delete** — verified: R2 answers `Delete complete` and keeps the object. So
   snapshots must always get fresh keys; never re-upload to one.

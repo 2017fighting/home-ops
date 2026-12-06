@@ -18,7 +18,7 @@ It was not, and a rewrite would not. Measured, not argued:
 
 | block | wall | serial-equivalent | what it actually is |
 |---|---|---|---|
-| `render-root.sh` (kustomize + flux-operator) | 0.8s | ~2s | Go binaries; Python only orchestrates |
+| `buildroots.py` (kustomize + flux-operator) | 0.8s | ~2s | Go binaries; Python only orchestrates |
 | `kubeconform` | 9.0s | — | already Go — 5.3s of it wasted |
 | `server-dry-run.py` | 24.0s | 48.7s | 374 `kubectl apply --dry-run=server`, ~70ms each |
 | `mise run validate:checks` (44 stages) | 19.5s | 66.5 CPU-s | `test-lint` alone 14.4s |

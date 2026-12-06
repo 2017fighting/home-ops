@@ -48,10 +48,13 @@ reader moved to `scripts/reporead.py`: the render pass wants "which paths does g
 (`CannotRun`). `classify_snapshot` accepts anything shaped like `SnapshotLike` below, so
 `checks/roots.py` can still hand it the lint's snapshot without this module importing the lint.
 
-Usage:
-  scripts/buildroots.py --list [repo-root]
-  scripts/buildroots.py --render-all <out-dir> [--jobs N] [--repo ROOT] [--require-resourcesets] [--flux-operator BIN]
-  scripts/buildroots.py <build-root-dir>
+Usage — run through the repository's one project environment; there is no shell adapter
+between this module and its two callers (`scripts/validate.sh` and `mise run render`):
+
+  uv run --quiet --locked scripts/buildroots.py --list [repo-root]
+  uv run --quiet --locked scripts/buildroots.py --render-all <out-dir> [--jobs N] [--repo ROOT]
+      [--require-resourcesets] [--flux-operator BIN] [--conform-out DIR]
+  uv run --quiet --locked scripts/buildroots.py <build-root-dir>
 """
 
 from __future__ import annotations
@@ -103,11 +106,30 @@ class RootInventory:
     # the same index: a stray untracked manifest beside an app is neither rendered nor judged,
     # which is the promise this module's header makes and, until 2026-12-05, did not keep.
     plain_files: Mapping[str, tuple[str, ...]] = dataclass_field(default_factory=dict)
+    # Directories strictly beneath a kustomization root that carry their own `kustomization.yaml`.
+    # The root list alone does not answer "whose tree is this file in": a nested build root is
+    # judged by its OWN pass, and a Component's tree is not the enclosing root's either (the root
+    # names it in `components:`, a key check 10 does not read). Keyed by kustomization root, one
+    # entry per root, empty where nothing sits beneath it.
+    nested_roots: Mapping[str, tuple[str, ...]] = dataclass_field(default_factory=dict)
 
     @property
     def renderable_roots(self) -> tuple[str, ...]:
         """All renderable kustomization/plain build roots in deterministic order."""
         return (*self.kustomization_roots, *self.renderable_plain_roots)
+
+    def owns_file(self, rel_dir: str, rel: str) -> bool:
+        """True when `rel` (repo-relative) belongs to `rel_dir`'s own tree.
+
+        False when a nested kustomization sits between them: that directory is a build root of
+        its own (or a Component), so its tree is judged there rather than here. The file-boundary
+        check (`scripts/checks/roots.py`, check 10) states the rule; this answers it, so the check
+        does not walk a path's parents looking for kustomizations of its own.
+        """
+        return not any(
+            rel == nested or rel.startswith(f"{nested}/")
+            for nested in self.nested_roots.get(rel_dir, ())
+        )
 
 
 def _is_component_docs(docs: list[object]) -> bool:
@@ -193,12 +215,29 @@ def classify_roots(
         for rel_dir, _ in plain_entries
         if "kustomization.yaml" not in direct_files.get(rel_dir, ()) and direct_yaml_files.get(rel_dir)
     )
+    # EVERY directory carrying a kustomization.yaml, whatever its kind: a Component is not a build
+    # root of its own, but its tree is still not the enclosing root's to judge, exactly as a nested
+    # root's is not — so both are what a root's own boundary excludes.
+    all_kustomization_dirs = set(kustomization_dirs) | {
+        "/".join(pathlib.PurePosixPath(rel).parts[:-1]) for rel in component_set
+    }
+    nested_roots = {
+        root_dir: tuple(
+            sorted(
+                other
+                for other in all_kustomization_dirs
+                if other != root_dir and other.startswith(f"{root_dir}/")
+            )
+        )
+        for root_dir in sorted(set(kustomization_dirs))
+    }
     return RootInventory(
-        kustomization_roots=tuple(sorted(kustomization_dirs)),
+        kustomization_roots=tuple(sorted(set(kustomization_dirs))),
         plain_roots=tuple(plain_entries),
         renderable_plain_roots=renderable_plain,
         resourcesets=tuple(matched_resourcesets),
         plain_files={rel_dir: tuple(sorted(names)) for rel_dir, names in direct_yaml_files.items()},
+        nested_roots=nested_roots,
     )
 
 
@@ -565,9 +604,6 @@ def render_all(
     out_dir.mkdir(parents=True, exist_ok=True)
     if conform_dir is not None:
         conform_dir.mkdir(parents=True, exist_ok=True)
-    err = sys.stderr if err_stream is None else err_stream
-    root = repo_root.resolve()
-    out_dir.mkdir(parents=True, exist_ok=True)
     inv = discover_tracked(root)
     roots = inv.renderable_roots
     rsets = inv.resourcesets
@@ -681,7 +717,7 @@ def _default_jobs() -> int:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        prog="render-root",
+        prog="buildroots.py",
         description="Discover and render Flux build roots (kustomization, plain, or ResourceSet).",
     )
     mode = parser.add_mutually_exclusive_group()
@@ -746,7 +782,8 @@ def main(argv: list[str] | None = None) -> int:
             )
         if not args.target:
             print(
-                "render-root: usage: bash scripts/render-root.sh [--list [root] | --render-all <out> | <build-root-dir>]",
+                "buildroots: usage: uv run scripts/buildroots.py "
+                "[--list [root] | --render-all <out> | <build-root-dir>]",
                 file=sys.stderr,
             )
             return 2
@@ -758,7 +795,7 @@ def main(argv: list[str] | None = None) -> int:
         sys.stdout.write(stdout)
         return 0
     except BuildRootsError as err:
-        print(f"render-root: {err}", file=sys.stderr)
+        print(f"buildroots: {err}", file=sys.stderr)
         return err.code
 
 

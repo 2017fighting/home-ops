@@ -56,15 +56,21 @@ zizmor = "1.33.1"
 postinstall = ["uv sync --locked", "lefthook install --reset-hooks-path"]
 
 [tasks.render]
-# Render ONE build root the way Flux will. The answer lives in scripts/render-root.sh —
-# one implementation of "decide the root's kind, then build it", called by this task and
-# by scripts/validate.sh alike (#335). It used to be a copy here and a copy there, and a
-# copy is the wrong shape for a DECISION: the plain-directory synthesis lists every
+# Render ONE build root the way Flux will. The answer lives in scripts/buildroots.py —
+# one implementation of "decide the root's kind, then build it", reached by this task and
+# by scripts/validate.sh alike (#335, #546). It used to be a copy here and a copy there, and
+# a copy is the wrong shape for a DECISION: the plain-directory synthesis lists every
 # *.yaml explicitly so kustomize refuses a non-manifest rather than dropping it the way
-# Flux's autodetection does. Read that script's header for the whole rule; the short
+# Flux's autodetection does. Read that module's header for the whole rule; the short
 # version is that app dirs are PLAIN roots since #72 (no kustomization.yaml — Flux
 # autodetects every *.yaml in them), so the plain `kustomize build apps/<app>` that used
 # to work now fails with "unable to find one of 'kustomization.yaml'...".
+#
+# There is no shell adapter in between (#546): both callers name the module directly in the
+# repository's ONE project environment (`uv run --quiet --locked`), so "which module renders
+# a root" has one answer that no pass-through can drift away from. mise runs a task with
+# cwd = the directory this file lives in (verified), which is what makes the relative path
+# and uv's project discovery both correct when the task starts from a subdirectory.
 #
 # The `bash -c '...' _ "$@"` wrapper is load-bearing: mise runs the string through
 # sh and APPENDS the arguments, so a bare `$1` in the task body is empty (verified:
@@ -74,7 +80,7 @@ postinstall = ["uv sync --locked", "lefthook install --reset-hooks-path"]
 # Usage: mise run render apps/qui      (any build root path works)
 description = "Render a build root as Flux would (handles plain dirs)"
 run = '''
-bash -c 'exec scripts/render-root.sh "${1:?usage: mise run render <build-root-dir>}"' _ "$@"
+bash -c 'exec uv run --quiet --locked scripts/buildroots.py "${1:?usage: mise run render <build-root-dir>}"' _ "$@"
 '''
 
 # ---------------------------------------------------------------------------
@@ -333,7 +339,7 @@ run = """
 set -euo pipefail
 dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
-bash scripts/render-root.sh --render-all "$dir" --require-resourcesets --flux-operator "$(command -v flux-operator)"
+uv run --quiet --locked scripts/buildroots.py --render-all "$dir" --require-resourcesets --flux-operator "$(command -v flux-operator)"
 uv run --quiet --locked scripts/server-dry-run.py "$dir"
 """
 
@@ -477,9 +483,10 @@ depends = [
 ]
 
 [tasks."validate:test-render-root"]
-# The plain-root renderer's contract (scripts/render-root.sh, #335): that the synthesis is
-# still STRICTER than Flux on a non-manifest *.yaml, and that `mise run render <root>` and
-# the pass's own renderer stay byte-identical for both kinds of root. That parity is what
+# The plain-root renderer's contract (scripts/buildroots.py, #335): that the synthesis is
+# still STRICTER than Flux on a non-manifest *.yaml, that `mise run render <root>` and the
+# pass's own renderer stay byte-identical for both kinds of root, and that both name this
+# module directly — no shell pass-through between them and it (#546). That parity is what
 # one implementation buys, so it is asserted rather than assumed.
 description = "Contract tests for the build-root renderer (offline)"
 run = "uv run --quiet --locked scripts/tests/test_render_root.py"
@@ -683,17 +690,19 @@ description = "Verify every node can pull the target image set for a Talos/k8s u
 run = "uv run --locked scripts/verify-images.py"
 
 [tasks.tf-apply]
-# The gate itself — and every reason for its steps — is scripts/tfgate.py (ADR-0011),
-# invoked through the thin wrapper scripts/tf-apply.sh. Adding a root = a RootSpec entry there.
+# The gate itself — and every reason for its steps — is scripts/tfgate.py (ADR-0011), named
+# here directly: since #546 there is no shell adapter between the task and the module, so the
+# usage line, the refusal vocabulary and the `uv` runner are one place. Adding a root = a
+# RootSpec entry in that module.
 description = "Terraform plan gate + apply, main root (state in R2 — ADR-0011)"
-run = "bash scripts/tf-apply.sh terraform"
+run = "uv run --quiet --locked scripts/tfgate.py apply terraform"
 
 [tasks.tf-cloudflare-apply]
 # Same gate, different root: the Cloudflare edge (Access + tunnel) has its OWN state key and
 # its own credentials, and `enable_access` / `manage_dns` stay manual because they change
 # live traffic — the order is in terraform/cloudflare/README.md; do not improvise it.
 description = "Cloudflare edge plan gate + apply (own state, ADR-0020)"
-run = "bash scripts/tf-apply.sh terraform/cloudflare"
+run = "uv run --quiet --locked scripts/tfgate.py apply terraform/cloudflare"
 
 [tasks.tf-snapshot]
 description = "Encrypt one root's Terraform state into the R2 archive prefix (ADR-0011)"
@@ -702,7 +711,7 @@ description = "Encrypt one root's Terraform state into the R2 archive prefix (AD
 # load-bearing for the same reason as the render row: mise runs the string through sh and
 # APPENDS the arguments, so a bare `$1` in the task body is empty.
 run = '''
-bash -c 'exec scripts/tf-snapshot.sh "${1:-terraform}"' _ "$@"
+bash -c 'exec uv run --quiet --locked scripts/tfgate.py snapshot "${1:-terraform}"' _ "$@"
 '''
 # ---------------------------------------------------------------------------
 # Read-only lookup shortcuts (2026-11-17)

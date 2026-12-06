@@ -38,10 +38,10 @@ from ._common import (
 # kustomization are build roots in their own right, so the walk stops there and
 # leaves them to their own pass.
 #
-# Root discovery mirrors validate.sh (kustomization.yaml dirs, minus Components).
-# PLAIN dirs (no kustomization.yaml) need no check by construction: Flux
-# synthesizes a kustomization from the directory's YAML files, so every manifest
-# there applies and there is nothing to omit.
+# Root discovery mirrors validate.sh (kustomization.yaml dirs, minus Components) and comes from
+# the SAME model: `buildroots.RootInventory`, which also answers whose tree a file is in. PLAIN
+# dirs (no kustomization.yaml) need no check by construction: Flux synthesizes a kustomization from
+# the directory's YAML files, so every manifest there applies and there is nothing to omit.
 #
 # References are read from the keys that can name a FILE. Explicit rather than a
 # blanket string scan: `patches` holds inline patch bodies (no filename), and a
@@ -170,7 +170,8 @@ def _root_inventory(snap: Snapshot) -> buildroots.RootInventory:
 
 def build_roots(snap: Snapshot) -> list[Finding]:
     out: list[Finding] = []
-    for rel_dir in _root_inventory(snap).kustomization_roots:
+    inventory = _root_inventory(snap)
+    for rel_dir in inventory.kustomization_roots:
         kf = snap.abs(f"{rel_dir}/kustomization.yaml")
         root = kf.parent
         kdoc = snap.first_doc(kf)
@@ -195,14 +196,10 @@ def build_roots(snap: Snapshot) -> list[Finding]:
         for path in snap.files_below(rel_dir):
             if path == kf or path.suffix not in (".yaml", ".yml"):
                 continue
-            # A nested kustomization is a build root of its own: stop here so its tree
-            # is judged by its own pass, not treated as an orphan of this one.
-            nested = [
-                parent
-                for parent in path.parents
-                if parent != root and parent.is_relative_to(root) and (parent / "kustomization.yaml") in snap.docs
-            ]
-            if nested:
+            # A nested kustomization is a build root of its own (and a Component's tree belongs to
+            # the root that names it): the inventory says which directories those are, so this
+            # check no longer walks each path's parents hunting for one.
+            if not inventory.owns_file(rel_dir, snap.rel(path)):
                 continue
             rel_in_root = os.path.normpath(str(path.relative_to(root)))
             if rel_in_root in refs:

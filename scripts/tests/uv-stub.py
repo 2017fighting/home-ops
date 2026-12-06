@@ -6,14 +6,14 @@
 # opposite relationship.)
 """A `uv` that resolves nothing: it records the call and hands the script to this interpreter.
 
-WHY IT EXISTS (#537). The shell adapters (`scripts/query.sh`, `scripts/tf-apply.sh`,
-`scripts/tf-snapshot.sh`, `scripts/bin/terraform`) now name a runner on PATH instead of `python3`,
-because mise no longer promises an interpreter. Two suites run those adapters over a PATH they
-build — `test_lookups.py` (`bash scripts/query.sh`) and `test_shim.py` (`scripts/bin/terraform`) —
-and a REAL uv would drag three things into a case that is supposed to be hermetic: a project
-environment it may decide to sync (a network fetch on a cold cache), a `.venv` next to a checkout
-the test just built in a temp directory, and ~60ms per call. The stub keeps the case offline and
-instant.
+WHY IT EXISTS (#537). The two remaining shell adapters (`scripts/query.sh` and
+`scripts/bin/terraform` — the tf-apply/tf-snapshot pass-throughs were retired in #546) name a
+runner on PATH instead of `python3`, because mise no longer promises an interpreter. Two suites
+run those adapters over a PATH they build — `test_lookups.py` (`bash scripts/query.sh`) and
+`test_shim.py` (`scripts/bin/terraform`) — and a REAL uv would drag three things into a case that
+is supposed to be hermetic: a project environment it may decide to sync (a network fetch on a cold
+cache), a `.venv` next to a checkout the test just built in a temp directory, and ~60ms per call.
+The stub keeps the case offline and instant.
 
 It does not weaken the assertion, because it RECORDS the call: a case can still say "the adapter
 passes `--project <repo root>` and names `lookups.py`", which is the part of the adapter's contract
