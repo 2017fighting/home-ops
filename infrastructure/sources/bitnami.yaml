@@ -15,7 +15,7 @@ spec:
   interval: 5m
   url: oci://registry-1.docker.io/bitnamicharts/valkey
   ref:
-    tag: 7.0.0
+    tag: 7.0.1
   layerSelector:
     mediaType: application/vnd.cncf.helm.chart.content.v1.tar+gzip
     operation: copy
