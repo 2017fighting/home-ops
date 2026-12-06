@@ -22,14 +22,18 @@ import re
 import subprocess
 import sys
 import tempfile
-import tomllib
 import unittest
 from unittest import mock
 
 HERE = pathlib.Path(__file__).resolve().parent
 SCRIPTS = HERE.parent
 REPO = SCRIPTS.parent
-CONFIG = REPO / ".mise" / "config.toml"
+if str(SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS))
+
+import reporead  # noqa: E402
+
+CONFIG = REPO / reporead.MISE_CONFIG
 VALIDATE = SCRIPTS / "validate.sh"
 
 if str(SCRIPTS) not in sys.path:
@@ -50,8 +54,7 @@ LEGACY_ALIASES = ("audit-test",)
 
 
 def config() -> dict:
-    with open(CONFIG, "rb") as fh:
-        return tomllib.load(fh)
+    return reporead.read_mise_config(REPO)
 
 
 def stage_list(tasks: dict) -> list[str]:

@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-import re
 import base64
-import tomllib
+import re
 
 from lintrepo import CannotRun
 from lintrepo import Finding
 from lintrepo import Snapshot
+import reporead
 
 from ._common import _find
 
@@ -147,7 +147,7 @@ def superpowers(snap: Snapshot) -> list[Finding]:
 # — and whether the sentence beside it is still true. This check catches a name that
 # resolves nowhere; it cannot catch a sentence that lies.
 DOC_COMMANDS = ("CLAUDE.md", "README.md")
-MISE_CONFIG = ".mise/config.toml"
+MISE_CONFIG = reporead.MISE_CONFIG
 # `mise run` is spelled task-first in these documents. A flag in that position would be
 # read as the task name, so the finding would name the flag — which reads as "teach the
 # check", the right first reaction, rather than as a mystery.
@@ -187,18 +187,10 @@ def mise_task_names(snap: Snapshot) -> set[str] | None:
     if path not in snap.text:
         return None
     try:
-        config = tomllib.loads(snap.text[path])
-    except tomllib.TOMLDecodeError as err:
-        raise CannotRun(path, err) from None
-    names: set[str] = set()
-    for name, row in (config.get("tasks") or {}).items():
-        names.add(name)
-        alias = row.get("alias") if isinstance(row, dict) else None
-        if isinstance(alias, str):
-            names.add(alias)
-        elif isinstance(alias, list):
-            names.update(entry for entry in alias if isinstance(entry, str))
-    return names
+        config = reporead.load_mise_config(snap.text[path], source=str(path))
+    except reporead.RepoReadError as err:
+        raise CannotRun(path, err.err) from None
+    return reporead.mise_task_names(config)
 
 
 def tracked(snap: Snapshot, rel: str) -> bool:
@@ -353,7 +345,7 @@ def key_order(snap: Snapshot) -> list[Finding]:
 # recipient re-added to the rules and run over the repo would leave every file readable by
 # the old key with the config looking innocent.
 
-SOPS_RULES = ".sops.yaml"
+SOPS_RULES = reporead.SOPS_CONFIG
 SOPS_SUFFIX = ".sops.yaml"
 PQ_RECIPIENT = re.compile(r"^age1pq1[a-z0-9]+$")
 # `sops.age[].enc` is an ASCII-ARMORED age file (the data key, wrapped to its recipient):
@@ -394,7 +386,7 @@ def sops_recipient(snap: Snapshot) -> list[Finding]:
     out: list[Finding] = []
     rules = snap.text.get(snap.abs(SOPS_RULES))
     if rules is not None:
-        recipients = re.findall(r"^\s*age:\s*(\S+)\s*$", rules, flags=re.MULTILINE)
+        recipients = reporead.sops_age_recipients(rules)
         if len(recipients) != 1:
             out.append(
                 _find(

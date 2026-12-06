@@ -146,7 +146,7 @@ DECLARING_ROOTS = ("apps", "infrastructure", "clusters", "terraform")
 # namespace per row through spec.steps (the template that owns the prune markers). It is read on
 # its own rather than through the walk above because a row is not a document — nothing on disk
 # says `kind: Namespace` for an app.
-REGISTRY = os.path.join("clusters", "home", "app-registry.yaml")
+REGISTRY = reporead.APP_REGISTRY
 
 # Namespaces that are legitimately undeclared, WITH THE REASON. ANY exception must be recorded
 # here or it becomes indistinguishable from drift — this mapping IS the documentation for why

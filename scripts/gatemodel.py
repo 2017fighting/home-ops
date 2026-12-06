@@ -550,37 +550,6 @@ def _require_known_network(out: list[str], cidr: str, where: str) -> None:
         )
 
 
-def _read_mapping(
-    out: list[str],
-    where: str,
-    root: object,
-    *path: str,
-    why: str,
-    prefix: str = "",
-) -> dict | None:
-    val, err = yamlshape.mapping(root, *path, prefix=prefix)
-    if err is not None:
-        out.append(err.format(where, why))
-        return None
-    return val
-
-
-def _read_list(
-    out: list[str],
-    where: str,
-    root: object,
-    *path: str,
-    why: str,
-    prefix: str = "",
-    want: str = "a list",
-) -> list | None:
-    val, err = yamlshape.listing(root, *path, prefix=prefix, want=want)
-    if err is not None:
-        out.append(err.format(where, why))
-        return None
-    return val
-
-
 # ----------------------------------------------------------------- route_class
 
 
@@ -771,7 +740,7 @@ def diagnose_gate_bypass(
 
 def _gate_policy_identity(sp_file: str, sp: object) -> list[str]:
     out: list[str] = []
-    metadata = _read_mapping(
+    metadata = yamlshape.read_mapping(
         out,
         sp_file,
         sp,
@@ -789,7 +758,7 @@ def _gate_policy_identity(sp_file: str, sp: object) -> list[str]:
 
 def _gate_policy_targets(sp_file: str, spec: dict) -> list[str]:
     out: list[str] = []
-    targets = _read_list(
+    targets = yamlshape.read_list(
         out,
         sp_file,
         spec,
@@ -843,7 +812,7 @@ def _header_names(sp_file: str, field: str, value: object, out: list[str]) -> se
 
 def _gate_policy_ext_auth(sp_file: str, spec: dict) -> list[str]:
     out: list[str] = []
-    ext = _read_mapping(
+    ext = yamlshape.read_mapping(
         out,
         sp_file,
         spec,
@@ -859,7 +828,7 @@ def _gate_policy_ext_auth(sp_file: str, spec: dict) -> list[str]:
             f"Gateway's default AND the switch that keeps a broken Authelia from "
             f"becoming an OPEN edge; an absent key is a decision nobody can read"
         )
-    http = _read_mapping(
+    http = yamlshape.read_mapping(
         out,
         sp_file,
         ext,
@@ -876,7 +845,7 @@ def _gate_policy_ext_auth(sp_file: str, spec: dict) -> list[str]:
             f"endpoint is /api/authz/ext-authz/ (the forward-auth endpoint answers a "
             f"different request shape)"
         )
-    backends = _read_list(
+    backends = yamlshape.read_list(
         out,
         sp_file,
         http,
@@ -930,7 +899,7 @@ def diagnose_gate_policy(
     if sp_doc is None:
         return (f"{path} is missing — nothing gates the edge",)
     out = _gate_policy_identity(path, sp_doc)
-    spec = _read_mapping(
+    spec = yamlshape.read_mapping(
         out,
         path,
         sp_doc,
@@ -962,7 +931,7 @@ def diagnose_retired_route_filters(
     legacy_filter: set[str] = set()
     for rel, rules in route_rules:
         for ri, rule in rules:
-            filters = _read_list(
+            filters = yamlshape.read_list(
                 out,
                 rel,
                 rule,
@@ -974,7 +943,7 @@ def diagnose_retired_route_filters(
             if filters is None:
                 continue
             for fi, flt in enumerate(filters):
-                flt_map = _read_mapping(
+                flt_map = yamlshape.read_mapping(
                     out,
                     rel,
                     flt,
@@ -984,7 +953,7 @@ def diagnose_retired_route_filters(
                 )
                 if flt_map is None:
                     continue
-                ext = _read_mapping(
+                ext = yamlshape.read_mapping(
                     out,
                     rel,
                     flt_map,
@@ -1006,7 +975,7 @@ def diagnose_retired_route_filters(
 
 def _client_traffic_policy_identity(ctp_file: str, ctp: object) -> list[str]:
     out: list[str] = []
-    metadata = _read_mapping(
+    metadata = yamlshape.read_mapping(
         out,
         ctp_file,
         ctp,
@@ -1025,7 +994,7 @@ def _client_traffic_policy_identity(ctp_file: str, ctp: object) -> list[str]:
 
 def _client_ip_trust(ctp_file: str, ctp: object) -> list[str]:
     out: list[str] = []
-    spec = _read_mapping(
+    spec = yamlshape.read_mapping(
         out,
         ctp_file,
         ctp,
@@ -1035,7 +1004,7 @@ def _client_ip_trust(ctp_file: str, ctp: object) -> list[str]:
     )
     if spec is None:
         return out
-    targets = _read_list(
+    targets = yamlshape.read_list(
         out,
         ctp_file,
         spec,
@@ -1049,7 +1018,7 @@ def _client_ip_trust(ctp_file: str, ctp: object) -> list[str]:
         for t in targets
     ):
         out.append(f"{ctp_file}: targetRefs must name Gateway `edge`")
-    xff = _read_mapping(
+    xff = yamlshape.read_mapping(
         out,
         ctp_file,
         spec,
@@ -1067,7 +1036,7 @@ def _client_ip_trust(ctp_file: str, ctp: object) -> list[str]:
             f"proxy in front of the edge and the LAN path has none. They are mutually "
             f"exclusive fields"
         )
-    trusted = _read_list(
+    trusted = yamlshape.read_list(
         out,
         ctp_file,
         xff,

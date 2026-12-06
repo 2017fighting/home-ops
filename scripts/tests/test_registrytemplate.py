@@ -293,5 +293,116 @@ class EdgeProblemsTest(unittest.TestCase):
         self.assertIn("CONTEXT.md 'Edge ParentRef'", msg)
 
 
+def _ns_doc(name: str, labels: dict | None = None) -> dict:
+    md: dict = {"name": name}
+    if labels is not None:
+        md["labels"] = labels
+    return {"apiVersion": "v1", "kind": "Namespace", "metadata": md}
+
+
+def _labelled_ns(name: str, key: str = KUSTOMIZE) -> dict:
+    return _ns_doc(name, {key: "disabled"})
+
+
+class PruneMarkerTest(unittest.TestCase):
+    def test_either_key_protects_a_namespace(self):
+        """The keys guard different controllers, and a namespace may be owned by either."""
+        self.assertTrue(registrytemplate.has_prune_marker(_labelled_ns("a", KUSTOMIZE)))
+        self.assertTrue(registrytemplate.has_prune_marker(_labelled_ns("a", OPERATOR)))
+
+    def test_the_value_is_read_case_insensitively(self):
+        self.assertTrue(registrytemplate.has_prune_marker(_ns_doc("a", {KUSTOMIZE: "DISABLED"})))
+
+    def test_a_label_that_is_not_disabled_is_not_the_marker(self):
+        self.assertFalse(registrytemplate.has_prune_marker(_ns_doc("a", {KUSTOMIZE: "enabled"})))
+
+    def test_an_ANNOTATION_does_not_count(self):
+        """kustomize-controller would honour it, but `kubectl get ns -l` cannot see it."""
+        self.assertFalse(
+            registrytemplate.has_prune_marker(
+                {"metadata": {"name": "a", "annotations": {KUSTOMIZE: "disabled"}}}
+            )
+        )
+
+    def test_metadata_or_labels_in_another_shape_is_not_the_marker(self):
+        self.assertFalse(registrytemplate.has_prune_marker({"metadata": 7}))
+        self.assertFalse(registrytemplate.has_prune_marker({"metadata": {"labels": 7}}))
+        self.assertFalse(registrytemplate.has_prune_marker("Namespace"))
+
+
+class BridgeProblemsTest(unittest.TestCase):
+    def test_one_sentence_per_bridge_file_in_app_order(self):
+        msgs = registrytemplate.bridge_problems(["spine", "authelia"])
+        self.assertEqual(len(msgs), 2)
+        self.assertTrue(msgs[0].startswith("apps/authelia/namespace.yaml: bridge file"), msgs[0])
+        self.assertIn("(clusters/home/app-registry.yaml, 'namespace' step)", msgs[0])
+
+    def test_the_registry_path_is_an_argument(self):
+        (msg,) = registrytemplate.bridge_problems(["spine"], registry_path="clusters/x/registry.yaml")
+        self.assertIn("clusters/x/registry.yaml", msg)
+
+    def test_no_bridge_files_is_no_sentence(self):
+        self.assertEqual(registrytemplate.bridge_problems([]), ())
+
+
+class DeclaredProblemsTest(unittest.TestCase):
+    def test_a_labelled_declaration_is_green(self):
+        self.assertEqual(
+            registrytemplate.declared_problems(
+                {"database": [("infrastructure/database/namespace.yaml", _labelled_ns("database"))]}
+            ),
+            (),
+        )
+
+    def test_an_unlabelled_declaration_names_the_file_and_the_remedy(self):
+        (msg,) = registrytemplate.declared_problems(
+            {"networking": [("infrastructure/edge/namespace.yaml", _ns_doc("networking"))]}
+        )
+        self.assertIn("infrastructure/edge/namespace.yaml: Namespace 'networking' lacks", msg)
+        self.assertIn(f"kubectl get ns -l {KUSTOMIZE}=disabled", msg)
+
+    def test_a_document_with_no_usable_name_is_named_by_its_file(self):
+        (msg,) = registrytemplate.declared_problems(
+            {"": [("infrastructure/edge/stray.yaml", {"kind": "Namespace", "metadata": {}})]}
+        )
+        self.assertIn("infrastructure/edge/stray.yaml: Namespace document has no usable", msg)
+
+    def test_an_excused_source_is_not_reported_twice(self):
+        """A bridge file already failed as the duplicate it is; one file gets one sentence."""
+        self.assertEqual(
+            registrytemplate.declared_problems(
+                {"spine": [("apps/spine/namespace.yaml", _ns_doc("spine"))]},
+                excused={"apps/spine/namespace.yaml"},
+            ),
+            (),
+        )
+
+    def test_a_name_declared_twice_is_judged_per_file(self):
+        """Both files declare one namespace: an unlabelled second one is its own finding."""
+        msgs = registrytemplate.declared_problems(
+            {
+                "qui": [
+                    ("infrastructure/edge/namespace.yaml", _labelled_ns("qui")),
+                    ("clusters/home/stray.yaml", _ns_doc("qui")),
+                ]
+            }
+        )
+        self.assertEqual(len(msgs), 1, msgs)
+        self.assertIn("clusters/home/stray.yaml", msgs[0])
+
+    def test_unnamed_documents_lead_then_names_in_order(self):
+        msgs = registrytemplate.declared_problems(
+            {
+                "zeta": [("z.yaml", _ns_doc("zeta"))],
+                "": [("a.yaml", {"kind": "Namespace"})],
+                "alpha": [("a2.yaml", _ns_doc("alpha"))],
+            }
+        )
+        self.assertEqual(
+            [m.split(":")[0] for m in msgs],
+            ["a.yaml", "a2.yaml", "z.yaml"],
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

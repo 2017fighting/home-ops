@@ -35,14 +35,31 @@ from __future__ import annotations
 
 import os
 import pathlib
+import re
 import subprocess
 import sys
+import tomllib
 from collections.abc import Collection
+from collections.abc import Mapping
+from typing import Any
 
 # The manifests this repo ships — what Flux renders. A REPOSITORY fact rather than a lint
 # one: the build-root classifier, `pv-audit`'s PV templates and the lint's scope all read the
 # same three trees, and they had three chances to drift while the tuple lived in the lint.
 MANIFEST_ROOTS = ("apps", "infrastructure", "clusters")
+
+# Shared repository declaration / configuration paths (stdlib-only, imported by lint and audits).
+APP_REGISTRY = "clusters/home/app-registry.yaml"
+INFRA_PIVOT = "clusters/home/infra-pivot.yaml"
+MISE_CONFIG = ".mise/config.toml"
+SOPS_CONFIG = ".sops.yaml"
+
+# Flux prune-protection label keys/value enforced across rendered & declared namespaces.
+PRUNE_DISABLED_KEY = "kustomize.toolkit.fluxcd.io/prune"
+OPERATOR_PRUNE_KEY = "fluxcd.controlplane.io/prune"
+PRUNE_DISABLED_VALUE = "disabled"
+
+_SOPS_AGE_LINE_RE = re.compile(r"^\s*age:\s*(\S+)\s*$", re.MULTILINE)
 
 
 class RepoReadError(Exception):
@@ -164,6 +181,96 @@ def resourceset_inputs(doc: object) -> list[dict]:
     if not isinstance(raw, list):
         return []
     return [row for row in raw if isinstance(row, dict) and isinstance(row.get("name"), str)]
+
+
+def load_mise_config(raw: str | bytes, *, source: str = MISE_CONFIG) -> dict[str, Any]:
+    """Parse `.mise/config.toml` bytes or text via `tomllib`, raising `RepoReadError` on bad TOML."""
+    text = raw.decode("utf-8") if isinstance(raw, bytes) else raw
+    try:
+        return tomllib.loads(text)
+    except tomllib.TOMLDecodeError as err:
+        raise RepoReadError(source, err) from None
+
+
+def read_mise_config(repo_root: pathlib.Path | str) -> dict[str, Any]:
+    """Read and parse `<repo_root>/.mise/config.toml`, raising `RepoReadError` on I/O or TOML errors."""
+    config = pathlib.Path(repo_root) / MISE_CONFIG
+    try:
+        return load_mise_config(config.read_bytes(), source=str(config))
+    except OSError as err:
+        raise RepoReadError(str(config), err) from err
+
+
+def mise_task_names(config: Mapping[str, Any]) -> set[str]:
+    """Return every declared task name and alias from a parsed `.mise/config.toml` mapping."""
+    names: set[str] = set()
+    tasks = config.get("tasks")
+    if not isinstance(tasks, Mapping):
+        return names
+    for name, row in tasks.items():
+        names.add(name)
+        alias = row.get("alias") if isinstance(row, Mapping) else None
+        if isinstance(alias, str):
+            names.add(alias)
+        elif isinstance(alias, list):
+            names.update(entry for entry in alias if isinstance(entry, str))
+    return names
+
+
+def mise_tool_version(config: Mapping[str, Any], tool: str) -> str | None:
+    """Return the pinned string version for `tool` under `[tools]`, or None when missing/invalid."""
+    tools = config.get("tools")
+    pin = tools.get(tool) if isinstance(tools, Mapping) else None
+    if not isinstance(pin, str) or not pin:
+        return None
+    return pin.lstrip("v")
+
+
+def sops_age_recipients(rules_text: str) -> list[str]:
+    """Return every `age:` creation-rule recipient value declared in `.sops.yaml` text."""
+    return _SOPS_AGE_LINE_RE.findall(rules_text)
+
+
+def strip_yaml_comments(text: str) -> str:
+    """Strip YAML `#` comment lines/tails while preserving quotes and `<< ... >>` expressions."""
+    out: list[str] = []
+    i, n = 0, len(text)
+    node_start = True
+    while i < n:
+        c = text[i]
+        if c == "\n":
+            out.append(c)
+            i += 1
+            node_start = True
+            continue
+        if c in " \t\r":
+            out.append(c)
+            i += 1
+            continue
+        if c == "#" and (node_start or text[i - 1] in " \t"):
+            j = text.find("\n", i)
+            i = n if j < 0 else j
+            continue
+        if text.startswith("<<", i):
+            j = text.find(">>", i + 2)
+            j = n if j < 0 else j + 2
+            out.append(text[i:j])
+            i = j
+            node_start = False
+            continue
+        if c in "\"'" and node_start:
+            j = i + 1
+            while j < n and text[j] != c:
+                j += 2 if (c == '"' and text[j] == "\\") else 1
+            j = min(j + 1, n)
+            out.append(text[i:j])
+            i = j
+            node_start = False
+            continue
+        out.append(c)
+        i += 1
+        node_start = c in ":-,[{?"
+    return "".join(out)
 
 
 if __name__ == "__main__":  # pragma: no cover - imported, never run

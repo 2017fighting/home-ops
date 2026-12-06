@@ -34,7 +34,6 @@ import subprocess
 import sys
 import tempfile
 import time
-import tomllib
 from collections.abc import Callable
 from collections.abc import Mapping
 from collections.abc import Sequence
@@ -44,6 +43,7 @@ from typing import Protocol
 from typing import TypeVar
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import reporead  # noqa: E402
 import tfread  # noqa: E402
 
 ATTEMPTS = 5
@@ -526,7 +526,12 @@ def read_age_recipient(sops_yaml: pathlib.Path) -> str:
     """Return the first age1... recipient from `.sops.yaml`."""
     if not sops_yaml.is_file():
         raise GateError(f"{sops_yaml} is missing")
-    match = AGE_RECIPIENT_RE.search(sops_yaml.read_text(encoding="utf-8"))
+    text = sops_yaml.read_text(encoding="utf-8")
+    for entry in reporead.sops_age_recipients(text):
+        match = AGE_RECIPIENT_RE.search(entry)
+        if match:
+            return match.group(0)
+    match = AGE_RECIPIENT_RE.search(text)
     if not match:
         raise GateError(f"no age recipient found in {sops_yaml}")
     return match.group(0)
@@ -694,17 +699,15 @@ def _pinned_terraform_version(repo_root: pathlib.Path) -> str:
     is about to converge (a `MISE_ENV`, a parent directory, no mise run at all). The pin is
     a fact about the repository and the file carries it.
     """
-    config = repo_root / ".mise" / "config.toml"
+    config = repo_root / reporead.MISE_CONFIG
     try:
-        with open(config, "rb") as fh:
-            doc = tomllib.load(fh)
-    except (OSError, tomllib.TOMLDecodeError) as err:
-        raise GateError(f"cannot read the terraform pin from {config}: {err}") from err
-    tools = doc.get("tools")
-    pin = tools.get("terraform") if isinstance(tools, Mapping) else None
-    if not isinstance(pin, str) or not pin:
+        doc = reporead.read_mise_config(repo_root)
+    except reporead.RepoReadError as err:
+        raise GateError(f"cannot read the terraform pin from {config}: {err.err}") from err
+    pin = reporead.mise_tool_version(doc, "terraform")
+    if pin is None:
         raise GateError(f"{config} declares no terraform version under [tools]")
-    return pin.lstrip("v")
+    return pin
 
 
 def _check_terraform_version(

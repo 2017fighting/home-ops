@@ -56,6 +56,7 @@ if str(SCRIPTS_DIR) not in sys.path:
 from audit_common import AuditError, Outcome, emit, run_cli  # noqa: E402
 from clusterread import kubectl_json  # noqa: E402
 import nodesmodel  # noqa: E402
+import reporead  # noqa: E402
 import tfread  # noqa: E402
 
 PROGRAM = "verify-images"
@@ -140,15 +141,6 @@ def minor_key(version: str) -> tuple[int, int]:
     return int(major_s), int(minor_s)
 
 
-def _strip_yaml_line_comments(text: str) -> str:
-    lines = []
-    for line in text.splitlines():
-        if line.lstrip().startswith("#"):
-            continue
-        lines.append(line.split(" #", 1)[0])
-    return "\n".join(lines)
-
-
 def _read_text(path: pathlib.Path, label: str) -> str:
     try:
         return path.read_text(encoding="utf-8")
@@ -191,7 +183,7 @@ def read_schematics(repo_root: pathlib.Path = REPO) -> Schematics:
     main_path = repo_root / "terraform" / "main.tf"
     outputs_path = repo_root / "terraform" / "outputs.tf"
 
-    tpl_text = _strip_yaml_line_comments(_read_text(tpl_path, "terraform/control-plane.yaml.tpl"))
+    tpl_text = reporead.strip_yaml_comments(_read_text(tpl_path, "terraform/control-plane.yaml.tpl"))
     base = _extract_single_schematic(tpl_text, "terraform/control-plane.yaml.tpl")
 
     main_hcl = tfread.hcl_without_comments(_read_text(main_path, "terraform/main.tf"))

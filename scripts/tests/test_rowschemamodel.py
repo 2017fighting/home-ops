@@ -93,6 +93,7 @@ class RowSchemaInterfaceTest(unittest.TestCase):
             "difflib",
             "gateclass",
             "re",
+            "reporead",
             "tfread",
             "yamlshape",
         }

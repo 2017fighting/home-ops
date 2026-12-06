@@ -10,7 +10,7 @@ PURE INPUTS IN, DIAGNOSTICS OUT — `read(doc)` projects `clusters/home/app-regi
                             that patch's `spec.parentRefs` is the edge identity (check 6)
 
 It opens no files, holds no `Snapshot` or `Finding`, and imports nothing beyond the standard
-library, PyYAML, `yamlshape`, and the prune marker vocabulary in `namespacesmodel`.
+library, PyYAML, `yamlshape`, and `reporead` (where the registry path and prune markers live).
 
 WHY ONE MODULE (#476). Ownership of this template used to be split three ways — the projection
 in `checks._common`, the namespace step and prune markers in `checks/roots.py`, the HTTPRoute
@@ -34,17 +34,18 @@ is why `merge` is not used and why the lines are literals rather than row data.
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from collections.abc import Mapping
+from collections.abc import Sequence
 from dataclasses import dataclass
 from dataclasses import field
 
+from reporead import APP_REGISTRY as REGISTRY
+from reporead import OPERATOR_PRUNE_KEY as OPERATOR_PRUNE_KEY
+from reporead import PRUNE_DISABLED_KEY as PRUNE_DISABLED_KEY
+from reporead import PRUNE_DISABLED_VALUE as PRUNE_DISABLED_VALUE
 import yamlio
 import yamlshape
-
-from namespacesmodel import OPERATOR_PRUNE_KEY
-from namespacesmodel import PRUNE_DISABLED_KEY
-from namespacesmodel import PRUNE_DISABLED_VALUE
-from namespacesmodel import REGISTRY
 
 # The steps that must exist: `namespace` creates the namespace before the app's own
 # Kustomization builds into it, and `app` is where every row's Kustomization is rendered.
@@ -351,3 +352,60 @@ def _edge_patch_body_problems(path: str, pt: Mapping) -> list[str]:
             f"not inferred"
         )
     return out
+
+
+# ------------------------------------------------------------------ namespaces
+
+
+def has_prune_marker(ns_doc: object) -> bool:
+    """True when a Namespace document carries a prune-disabling LABEL.
+
+    Labels only: annotation-only namespaces are invisible to `kubectl get ns -l <key>=disabled`.
+    """
+    md = ns_doc.get("metadata") if isinstance(ns_doc, Mapping) else None
+    if not isinstance(md, Mapping):
+        return False
+    labels = md.get("labels")
+    if not isinstance(labels, Mapping):
+        return False
+    return any(
+        isinstance(labels.get(k), str) and labels[k].lower() == PRUNE_DISABLED_VALUE
+        for k in (PRUNE_DISABLED_KEY, OPERATOR_PRUNE_KEY)
+    )
+
+
+def bridge_problems(apps: Collection[str], *, registry_path: str = REGISTRY) -> tuple[str, ...]:
+    """One sentence per app dir that carries a `namespace.yaml` of its own."""
+    return tuple(
+        f"apps/{name}/namespace.yaml: bridge file — app namespaces are rendered by "
+        f"the App Registry ({registry_path}, 'namespace' step), not "
+        f"declared in the app build. Delete this file; the registry already applies "
+        f"the namespace before this app's Kustomization exists"
+        for name in sorted(apps)
+    )
+
+
+def declared_problems(
+    declared: Mapping[str, Sequence[tuple[str, Mapping]]],
+    *,
+    excused: Collection[str] = (),
+) -> tuple[str, ...]:
+    """One sentence per declaring file: no usable name, or a namespace with no prune label."""
+    out: list[str] = []
+    for src, _doc in declared.get("", ()):
+        out.append(
+            f"{src}: Namespace document has no usable metadata.name — cannot tell which "
+            f"namespace it declares"
+        )
+    for ns_name in sorted(n for n in declared if n):
+        for src, doc in declared[ns_name]:
+            if src in excused:
+                continue
+            if not has_prune_marker(doc):
+                out.append(
+                    f"{src}: Namespace {ns_name!r} lacks the {PRUNE_DISABLED_KEY}: "
+                    f"{PRUNE_DISABLED_VALUE} label — this repo declares it, so the pruner "
+                    f"may delete it and cascade. Use a label, not an annotation, so "
+                    f"`kubectl get ns -l {PRUNE_DISABLED_KEY}=disabled` sees it"
+                )
+    return tuple(out)

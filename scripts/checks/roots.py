@@ -9,7 +9,6 @@ from lintrepo import Finding
 from lintrepo import Snapshot
 
 import buildroots
-import namespacesmodel
 import registrytemplate
 import routemodel
 import yamlshape
@@ -367,9 +366,9 @@ def plain_roots(snap: Snapshot) -> list[Finding]:
 # its own kustomization's lifecycle"; that is true of the Kustomization, not of the
 # namespace, which the pruner treats like any other object it once applied.
 #
-# The marker vocabulary is `scripts/namespacesmodel.py`'s and the template assertions are
-# `scripts/registrytemplate.py`'s (#476); this check reads the DECLARATIONS below and files
-# each model's sentences under `[namespace]`.
+# The marker vocabulary (`scripts/reporead.py`) and template/namespace checks
+# (`scripts/registrytemplate.py`) feed check 11; this check reads declarations and files
+# their diagnostics under `[namespace]`.
 
 
 def declared_namespaces(snap: Snapshot) -> dict[str, list[tuple[str, dict]]]:
@@ -407,7 +406,7 @@ def namespaces(snap: Snapshot) -> list[Finding]:
     # means two owners of one namespace (and, before the registry did it, was the
     # hand-written workaround for the first-deploy race).
     bridges = [name for name in snap.apps if snap.exists(f"apps/{name}/namespace.yaml")]
-    out.extend(_find("namespace", msg) for msg in namespacesmodel.bridge_problems(bridges))
+    out.extend(_find("namespace", msg) for msg in registrytemplate.bridge_problems(bridges))
 
     # Every OTHER namespace this repo declares must carry the marker too. No directory
     # mapping exists here, so the finding names the DECLARING FILE — and a name declared
@@ -425,7 +424,7 @@ def namespaces(snap: Snapshot) -> list[Finding]:
     excused = {f"apps/{name}/namespace.yaml" for name in bridges}
     out.extend(
         _find("namespace", msg)
-        for msg in namespacesmodel.declared_problems(declared, excused=excused)
+        for msg in registrytemplate.declared_problems(declared, excused=excused)
     )
     return out
 

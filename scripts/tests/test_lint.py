@@ -758,7 +758,6 @@ DOCUMENT_READERS = (
     "dbsetsmodel.py",
     "egressmodel.py",
     "gatemodel.py",
-    "namespacesmodel.py",
     "registrytemplate.py",
     "routemodel.py",
     "rowschemamodel.py",

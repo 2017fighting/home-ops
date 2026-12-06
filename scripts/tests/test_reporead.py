@@ -299,5 +299,39 @@ class TheSplit(unittest.TestCase):
         self.assertIn("cannot read/parse", str(err.exception))
 
 
+class ConfigReadersTest(unittest.TestCase):
+    def test_mise_task_names_and_tool_version(self):
+        doc = reporead.load_mise_config(
+            '[tools]\nterraform = "v1.17.3"\n'
+            '[tasks.render]\nrun = "echo ok"\n'
+            '[tasks.audit]\nalias = ["a", "audit-test"]\n'
+        )
+        self.assertEqual(reporead.mise_tool_version(doc, "terraform"), "1.17.3")
+        self.assertIsNone(reporead.mise_tool_version(doc, "missing"))
+        self.assertEqual(reporead.mise_task_names(doc), {"render", "audit", "a", "audit-test"})
+
+    def test_read_mise_config_raises_reporead_error_on_missing_or_invalid(self):
+        missing = outside(self, "no-mise")
+        with self.assertRaises(reporead.RepoReadError):
+            reporead.read_mise_config(missing)
+        with self.assertRaises(reporead.RepoReadError):
+            reporead.load_mise_config("[tools\n")
+
+    def test_sops_age_recipients_and_strip_yaml_comments(self):
+        self.assertEqual(
+            reporead.sops_age_recipients(
+                "creation_rules:\n  - path_regex: a\n    age: age1pq1first\n  - path_regex: b\n    age: age1second\n"
+            ),
+            ["age1pq1first", "age1second"],
+        )
+        stripped = reporead.strip_yaml_comments(
+            'url: "https://example.test/#anchor" # trailing\n# whole line\nexpr: << "a # b" >> # c\n'
+        )
+        self.assertIn('"https://example.test/#anchor"', stripped)
+        self.assertIn('<< "a # b" >>', stripped)
+        self.assertNotIn("trailing", stripped)
+        self.assertNotIn("whole line", stripped)
+
+
 if __name__ == "__main__":
     unittest.main()

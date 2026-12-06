@@ -91,12 +91,12 @@ class ShimContract(unittest.TestCase):
         return directory
 
     def checkout(self, name):
-        """A directory shaped like this repo: scripts/bin/terraform, tfgate.py, tfread.py, and terraform/."""
+        """A directory shaped like this repo: scripts/bin/terraform, tfgate.py, tfread.py, reporead.py, and terraform/."""
         repo = self.root / name
         (repo / "scripts" / "bin").mkdir(parents=True)
         shutil.copyfile(SHIM, repo / "scripts" / "bin" / "terraform")
         (repo / "scripts" / "bin" / "terraform").chmod(0o755)
-        for mod in ("tfgate.py", "tfread.py"):
+        for mod in ("tfgate.py", "tfread.py", "reporead.py"):
             shutil.copyfile(SCRIPTS / mod, repo / "scripts" / mod)
         (repo / "terraform").mkdir()
         return repo

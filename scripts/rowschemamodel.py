@@ -31,13 +31,13 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 import gateclass
+from reporead import APP_REGISTRY as REGISTRY_PATH
+from reporead import INFRA_PIVOT as PIVOT_PATH
+from reporead import OPERATOR_PRUNE_KEY as OPERATOR_PRUNE_KEY
+from reporead import PRUNE_DISABLED_KEY as PRUNE_DISABLED_KEY
+from reporead import strip_yaml_comments as strip_yaml_comments
 import tfread
 import yamlshape
-
-REGISTRY_PATH = "clusters/home/app-registry.yaml"
-PIVOT_PATH = "clusters/home/infra-pivot.yaml"
-PRUNE_DISABLED_KEY = "kustomize.toolkit.fluxcd.io/prune"
-OPERATOR_PRUNE_KEY = "fluxcd.controlplane.io/prune"
 
 RowProblems = list[tuple[str, str]]
 
@@ -394,48 +394,6 @@ def live_reader_text(path: str, text: str) -> str:
     through whole, because HCL's `//` rule would eat a URL inside a YAML scalar.
     """
     return tfread.hcl_without_comments(text) if path.endswith(".tf") else text
-
-
-def strip_yaml_comments(text: str) -> str:
-    """A block scalar's text with YAML `#` comment lines/tails removed, preserving quotes and `<< … >>`."""
-    out: list[str] = []
-    i, n = 0, len(text)
-    node_start = True
-    while i < n:
-        c = text[i]
-        if c == "\n":
-            out.append(c)
-            i += 1
-            node_start = True
-            continue
-        if c in " \t\r":
-            out.append(c)
-            i += 1
-            continue
-        if c == "#" and (node_start or text[i - 1] in " \t"):
-            j = text.find("\n", i)
-            i = n if j < 0 else j
-            continue
-        if text.startswith("<<", i):
-            j = text.find(">>", i + 2)
-            j = n if j < 0 else j + 2
-            out.append(text[i:j])
-            i = j
-            node_start = False
-            continue
-        if c in "\"'" and node_start:
-            j = i + 1
-            while j < n and text[j] != c:
-                j += 2 if (c == '"' and text[j] == "\\") else 1
-            j = min(j + 1, n)
-            out.append(text[i:j])
-            i = j
-            node_start = False
-            continue
-        out.append(c)
-        i += 1
-        node_start = c in ":-,[{?"
-    return "".join(out)
 
 
 def template_reads(doc: object) -> dict[str, bool]:

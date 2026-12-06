@@ -10,10 +10,11 @@ from dataclasses import dataclass
 
 from lintrepo import Finding
 from lintrepo import Snapshot
+from reporead import APP_REGISTRY as REGISTRY
+from reporead import INFRA_PIVOT as PIVOT
 from reporead import resourceset_inputs
 
 import hostclass
-import namespacesmodel
 import registrytemplate
 import routemodel
 import yamlshape
@@ -43,12 +44,16 @@ def _read_mapping(
     why: str,
     prefix: str = "",
 ) -> dict | None:
-    """Read a nested mapping via `yamlshape.mapping`, appending a `Finding` on shape error."""
-    val, err = yamlshape.mapping(root, *path, prefix=prefix)
-    if err is not None:
-        out.append(_shape_finding(label, where, err, why))
-        return None
-    return val
+    """Read a nested mapping via `yamlshape.read_mapping`, appending a `Finding` on shape error."""
+    return yamlshape.read_mapping(
+        out,
+        where,
+        root,
+        *path,
+        why=why,
+        prefix=prefix,
+        render=lambda msg: _find(label, msg),
+    )
 
 
 def _read_list(
@@ -61,12 +66,17 @@ def _read_list(
     prefix: str = "",
     want: str = "a list",
 ) -> list | None:
-    """Read a nested list via `yamlshape.listing`, appending a `Finding` on shape error."""
-    val, err = yamlshape.listing(root, *path, prefix=prefix, want=want)
-    if err is not None:
-        out.append(_shape_finding(label, where, err, why))
-        return None
-    return val
+    """Read a nested list via `yamlshape.read_list`, appending a `Finding` on shape error."""
+    return yamlshape.read_list(
+        out,
+        where,
+        root,
+        *path,
+        why=why,
+        prefix=prefix,
+        want=want,
+        render=lambda msg: _find(label, msg),
+    )
 
 
 # The labels a finding may report under, declared ONCE. A label names what is WRONG,
@@ -140,9 +150,7 @@ class Check:
 # module globals each section re-reads. Each is a plain function of the
 # snapshot, so a fixture states one row and every consumer agrees.
 
-REGISTRY = namespacesmodel.REGISTRY
 SUBSTRATE = "clusters/home/hardlink-substrate.yaml"
-PIVOT = "clusters/home/infra-pivot.yaml"
 POOL = "infrastructure/cilium/ippool.yaml"
 AUTHELIA = "apps/authelia/configmap.yaml"
 EDGE = "infrastructure/edge"
@@ -150,10 +158,8 @@ CNPG_DIR = "infrastructure/database/cnpg-cluster"
 EGRESS_POLICY_DIR = "infrastructure/egress-gateway"
 TF_VARIABLES = "terraform/variables.tf"
 
-# The registry path and the prune marker vocabulary are `scripts/namespacesmodel.py`'s: it is
-# the subject that asks "who declares this namespace, and may the pruner delete it?" of both
-# media (a declared label and the template's literal lines), and one spelling of the path
-# serves `REGISTRY` here, `registrytemplate`'s default and its bridge message.
+# The registry path and prune marker vocabulary live in `scripts/reporead.py` so both the
+# ResourceSet models and `ns-audit.py` agree without duplicating repository constants.
 
 # The four Gate Classes are `scripts/gateclass.py` — the TABLE (#412): one row per class
 # carrying its four verdicts (Authelia ext-auth, Cloudflare Access application, zone WAF

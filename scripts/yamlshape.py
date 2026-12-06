@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Any
+from typing import Callable
 
 SHAPE_WORDS: dict[type, str] = {
     dict: "a mapping",
@@ -144,3 +145,40 @@ def list_of(
     for seg in path:
         full_field = _join(full_field, seg)
     return items(seq, full_field, kind, want=want_item)
+
+
+def read_mapping(
+    out: list[Any],
+    where: str,
+    root: object,
+    *path: str,
+    why: str,
+    prefix: str = "",
+    render: Callable[[str], Any] | None = None,
+) -> dict[str, Any] | None:
+    """Read a nested mapping at `path`, appending a formatted error (via `render` if given) to `out`."""
+    val, err = mapping(root, *path, prefix=prefix)
+    if err is not None:
+        msg = err.format(where, why)
+        out.append(render(msg) if render is not None else msg)
+        return None
+    return val
+
+
+def read_list(
+    out: list[Any],
+    where: str,
+    root: object,
+    *path: str,
+    why: str,
+    prefix: str = "",
+    want: str = "a list",
+    render: Callable[[str], Any] | None = None,
+) -> list[Any] | None:
+    """Read a nested list at `path`, appending a formatted error (via `render` if given) to `out`."""
+    val, err = listing(root, *path, prefix=prefix, want=want)
+    if err is not None:
+        msg = err.format(where, why)
+        out.append(render(msg) if render is not None else msg)
+        return None
+    return val
