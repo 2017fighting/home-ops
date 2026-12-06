@@ -49,14 +49,35 @@ jobs:
         with:
           persist-credentials: false # no step here needs git credentials
 
-      # Installs every pinned tool (kustomize, kubeconform, python, uv,
-      # flux-operator, plus the formatters/linters) from .mise/config.toml.
+      # Installs every pinned tool (kustomize, kubeconform, uv, flux-operator, plus the
+      # formatters/linters) from .mise/config.toml. The PYTHON interpreter is not one of
+      # them (#537): it belongs to uv, pinned in `.python-version` and downloaded on
+      # demand — which is why the two uv caches below exist.
       # cache: true keys the mise download cache on the tool versions, so a bump
       # is a cache miss rather than a stale hit.
       - name: Provision toolchain
         uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5
         with:
           cache: true
+
+      # uv's two caches, because mise no longer installs an interpreter: without these
+      # every run downloads CPython 3.15.2 (~30 MB) plus the `pyyaml` wheel before the
+      # first stage starts. Paths, not versions — the pin is `.python-version` and the
+      # lock is `uv.lock`, so a bump is a cache miss rather than a stale hit, and this
+      # file pins no tool of its own (the rule the header states).
+      - name: Cache uv wheels
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.cache/uv
+          key: uv-cache-${{ runner.os }}-${{ hashFiles('uv.lock', 'pyproject.toml') }}
+          restore-keys: uv-cache-${{ runner.os }}-
+
+      - name: Cache uv interpreters
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.local/share/uv/python
+          key: uv-python-${{ runner.os }}-${{ hashFiles('.python-version') }}
+          restore-keys: uv-python-${{ runner.os }}-
 
       # Render + schema-validate + consistency lint, plus the ResourceSet render.
       # Fails the job on any finding; validate.sh prints which root or check

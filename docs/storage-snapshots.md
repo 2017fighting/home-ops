@@ -498,7 +498,7 @@ curl -s -X POST -H "Authorization: Bearer <key>" -H 'Content-Type: application/j
 #    needs root and the appliance's SSH account is not root. Note the verb — dataset deletion is
 #    DELETE on the id, and `POST .../id/<ds>/delete` is a 404 that reads like a missing dataset.
 curl -s -X DELETE -H "Authorization: Bearer <key>" \
-  "https://truenas.example.com/api/v2.0/pool/dataset/id/$(python3 -c \
+  "https://truenas.example.com/api/v2.0/pool/dataset/id/$(uv run --quiet python -c \
     'import urllib.parse,sys;print(urllib.parse.quote(sys.argv[1],safe=""))' "$handle")?recursive=true"
 
 # 4. the Released PV, and any KEEP entry in scripts/pv-audit.py that named it

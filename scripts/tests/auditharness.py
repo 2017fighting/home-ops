@@ -237,6 +237,11 @@ class AuditCase(unittest.TestCase):
         talosctl = os.path.join(bindir, "talosctl")
         shutil.copyfile(TALOS_STUB, talosctl)
         os.chmod(talosctl, 0o755)
+        # The stubs are `#!/usr/bin/env python3` and the KERNEL executes them, so the PATH this
+        # suite builds has to name an interpreter. Symlink the one running the suite rather than
+        # inherit one: mise installs no `python3` since #537, and "it works here" must not be a
+        # claim about whatever the host happens to have. Same rule as harness.system_path.
+        os.symlink(sys.executable, os.path.join(bindir, "python3"))
 
         for resource, objects in fixtures.items():
             payload = (

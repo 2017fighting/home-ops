@@ -535,6 +535,23 @@
       commitMessageTopic: "action {{depName}}"
     },
     {
+      // `.python-version` 是解释器的唯一 pin（#537）：mise 不读这个文件（实测），uv 读，
+      // Renovate 靠 pyenv manager 读，所以这是唯一一个不用 matchDepNames 的工具规则。
+      //
+      // 显式给 groupName 的理由与上面 mise 那条相同：不给就会被吸进 `all minor/patch`
+      // 那个每周不合的组，automerge 静默失效。3.15.x 的 patch 自动合、minor（新的 3.x）
+      // 也自动合 —— 与 mise 工具链原来对 python 的策略一致 —— 而 major（python 4）不在
+      // matchUpdateTypes 里，照旧单开 PR 等人看。
+      description: "python 解释器 pin（.python-version）",
+      matchManagers: ["pyenv"],
+      matchUpdateTypes: ["minor", "patch", "pin"],
+      groupName: "python toolchain",
+      automerge: true,
+      automergeType: "pr",
+      semanticCommitScope: "python",
+      commitMessageTopic: "interpreter {{depName}}"
+    },
+    {
       // magpie 的每日 digest 自动合并（#455 之后每天一条，此前每条都靠人手合）。
       //
       // 为什么它值得一个例外：`daily@sha256:…` 钉的是上游 Daily 频道的**当前**镜像

@@ -120,6 +120,11 @@ class NtfyCredentialsTest(unittest.TestCase):
             sops_bin = bindir / "sops"
             shutil.copy(SOPS_STUB, sops_bin)
             sops_bin.chmod(0o755)
+            # The stub is `#!/usr/bin/env python3` and the kernel runs it, so this PATH needs an
+            # interpreter of its own — the suite's, not whatever the host has (#537: mise
+            # installs none). Only in this branch: the no-sops case deliberately exposes `git`
+            # alone, and that case never reaches the stub.
+            (bindir / "python3").symlink_to(sys.executable)
             env["PATH"] = f"{bindir}:{env.get('PATH', '')}"
         else:
             # Expose only `git` on PATH so a system-installed `/usr/bin/sops` never masks

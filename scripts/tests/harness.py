@@ -45,10 +45,11 @@ import sys
 #
 # `python3` is here for the STUBS, not for the repository: `kubectl-stub.py`, `sops-stub.py` and
 # their siblings are executed by the kernel through `#!/usr/bin/env python3` and cannot read the
-# project environment (#537), so they need an interpreter on the PATH a case builds. The entry
-# points themselves are started by `uv`, which a case supplies as a stub of its own when it needs
-# one — `SYSTEM_TOOLS` stays the ambient floor, which is what makes "nothing else is on PATH" a
-# claim this constant can carry.
+# project environment (#537), so they need an interpreter on the PATH a case builds. mise installs
+# no interpreter at all since #537's second PR, which makes the `sys.executable` symlink below the
+# ONLY `python3` a case can rely on. The entry points themselves are started by `uv`, which a case
+# supplies as a stub of its own when it needs one — `SYSTEM_TOOLS` stays the ambient floor, which is
+# what makes "nothing else is on PATH" a claim this constant can carry.
 SYSTEM_TOOLS = ("bash", "dirname", "python3")
 
 

@@ -13,10 +13,16 @@ kustomize = "5.8.3"
 lefthook = "2.3.1"
 node = "26.14.0"       # runtime for npm:oxfmt
 "npm:oxfmt" = "0.81.0"
-python = "3.15.2"      # `python3` for the stub shebangs; the gate itself runs through uv (#537)
+# No `python` entry, deliberately (#537): the interpreter belongs to uv, is pinned in
+# `.python-version`, and is installed by `uv sync` (the postinstall hook below). mise
+# cannot read `.python-version` (verified), so keeping a pin here as well would be a
+# second source nothing else honours — the exact drift this repo's toolchain work exists
+# to remove. `python3` is therefore NOT on PATH by mise's doing; a script that wants an
+# interpreter names its runner (`uv run`), and only the test stubs use a bare `python3`
+# from a PATH the suite itself builds.
 sops = "3.13.3"
-shellcheck = "0.12.0"  # bash linter (lefthook pre-commit)
-ruff = "0.17.6"        # python linter (lefthook pre-commit + the validate:ruff stage, #477)
+shellcheck = "0.12.0" # bash linter (lefthook pre-commit)
+ruff = "0.17.6"       # python linter (lefthook pre-commit + the validate:ruff stage, #477)
 # Pinned because ruff's DEFAULT rule set is version-coupled: 0.17.6's default
 # reports 140 findings on this tree, so `ruff.toml` at the repo root selects
 # E4/E7/E9/F explicitly (the pycodestyle+pyflakes floor) and every caller — the
@@ -561,10 +567,10 @@ run = "uv run --quiet --locked scripts/tests/test_lookups.py"
 # like the OK line (since 2026-12-02: it used to print `SKIP:` on stdout, and a Corefile it
 # could not read exited 1, the code real drift uses).
 #
-# `uv run`, not `python3`, since #537: mise no longer promises an interpreter on PATH (PR2 of
-# #537 removes it), and every entry point in this repo reads the one project environment. The
-# script stays stdlib-only — that is a property of the file, and the suite still runs it with
-# its own interpreter to say so; it is no longer proved by which command the row uses.
+# `uv run`, not `python3`: mise promises no interpreter on PATH (#537), and every entry
+# point in this repo reads the one project environment. The script stays stdlib-only —
+# that is a property of the file, and the suite still runs it with its own interpreter to
+# say so; it is no longer proved by which command the row uses.
 description = "Report drift in the regenerated lancache zone list (ADR-0005)"
 run = "uv run --quiet --locked scripts/lancache-zones.py"
 
