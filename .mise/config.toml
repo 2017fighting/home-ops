@@ -298,29 +298,11 @@ run = "uv run --quiet --locked scripts/tests/test_registrationgraph.py"
 # It runs BEFORE the lint because `validate:lint` depends on this row: that edge is the
 # whole of the ordering, and it is stated here rather than as a position in a script.
 #
-# SHARDED, because this suite is one process and 157 cases: it measured 14.4s (2026-12-06), the
-# largest single stage of the pass and the one stage that `--jobs` could not help — a suite either
-# runs in one interpreter or it does not. `--shard I/N` takes whole TestCase classes, so a class's
-# `setUpClass` is still paid once, and the shards run here at `$JOBS` (validate.sh exports it; the
-# fallback keeps `mise run validate:test-lint` working on its own). Any shard that fails fails the
-# row: `wait` is checked per pid rather than once, because a bare `wait` answers only the last.
+# SHARDED inside `test_lint.py` (#542), reading `$JOBS` (exported by `validate.sh`, falling
+# back to 4 when invoked via `mise run validate:test-lint` by hand). `--shard I/N` takes whole
+# TestCase classes so `setUpClass` is still paid once per shard.
 description = "Contract tests for the consistency lint, sharded across $JOBS (offline)"
-run = """
-jobs=${JOBS:-4}
-case "$jobs" in ''|*[!0-9]*) jobs=4 ;; esac
-i=0
-pids=""
-while [ "$i" -lt "$jobs" ]; do
-  uv run --quiet --locked scripts/tests/test_lint.py --shard "$i/$jobs" &
-  pids="$pids $!"
-  i=$((i + 1))
-done
-rc=0
-for pid in $pids; do
-  wait "$pid" || rc=1
-done
-exit "$rc"
-"""
+run = "uv run --quiet --locked scripts/tests/test_lint.py"
 
 [tasks."validate:lint"]
 # The consistency lint — the authority for every rule the repo states (registry rows,

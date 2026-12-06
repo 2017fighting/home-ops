@@ -110,72 +110,12 @@ if [ "$JOBS" -gt 8 ]; then JOBS=8; fi
 CONFORM_WORKERS=$((JOBS * 2))
 if [ "$CONFORM_WORKERS" -gt 8 ]; then CONFORM_WORKERS=8; fi
 # Exported because the stage list reads it too: `validate:test-lint` runs the lint's 157 cases as
-# `$JOBS` shards (its row states why), so the pass's one knob reaches the one stage that can use
-# more than one interpreter. A `mise run validate:test-lint` by hand falls back to 4.
+# `$JOBS` shards, so the pass's one knob reaches the one stage that can use more than one
+# interpreter. A `mise run validate:test-lint` by hand falls back to 4.
 export JOBS
 
-# The stages that judge the TREE rather than the scripts, run by themselves when no script changed.
-# `:::` because mise runs one task per word after it (mise run a ::: b ::: c); the names come from
-# `validate:checks`, and `test_stage_list.py` still asserts that list is the whole vocab.
-REDUCED_STAGES="validate:lint ::: validate:lancache-zones ::: validate:ruff"
-REDUCED_STAGES_NAMES="validate:lint, validate:lancache-zones, validate:ruff"
-
-# ---------------------------------------------------------------------------
-# HOW MUCH of the list a run needs
-# ---------------------------------------------------------------------------
-# A pre-push hook and CI run this same script, and they do not ask the same question. CI judges a
-# commit nobody ran locally, has no merge base to scope against, and must stay the full pass. A
-# pre-push run does have one, and 38 of those stages are CONTRACT SUITES: they judge the scripts, so
-# a manifest-only change (a new app, a bumped image, a moved namespace) cannot regress a suite that
-# tests a Python module or a shell adapter. Running them anyway was 20.4s of a 53.5s push — measured
-# 2026-12-06 — for a stage set where the only tree-judging rows are the lint (does the tree still
-# describe itself consistently?), the lancache zone list (a regenerated artifact) and ruff (which
-# also reads the Python embedded in `apps/*/configmap.yaml`, so a YAML change CAN affect it).
-#
-# WHO DECIDES: the path list below, and only it. A path nobody listed — a new top-level directory,
-# a lockfile with a new name — lands on the FULL list, because `grep -Eq` finding nothing is the
-# only thing that reduces the run, and the surface is written as "what the suites read", never as
-# "what is not YAML".
-#
-# THREE WAYS BACK TO THE FULL LIST, all of them fail-safe: VALIDATE_FULL=1, no merge base (CI's
-# shallow clone, a repo without a remote), and an EMPTY diff (a manual run with nothing staged is
-# somebody asking for the whole gate, not for the shortest one).
-SCRIPT_SURFACE='^(scripts/|pyproject\.toml$|uv\.lock$|\.python-version$|ruff\.toml$|\.mise/)'
-
-scope() {
-    if [ "${VALIDATE_FULL:-0}" = "1" ]; then
-        printf 'full'
-        return
-    fi
-    local base
-    base=$(git merge-base origin/main HEAD 2>/dev/null || true)
-    if [ -z "$base" ]; then
-        printf 'full'
-        return
-    fi
-    # One call, three answers: `git diff <base>` compares the base against the WORKING TREE, so
-    # committed, staged and unstaged changes are all in it; untracked files are the fourth case
-    # and a new manifest is exactly the thing this pass is here to judge.
-    local changed
-    changed=$(
-        {
-            git diff --name-only "$base"
-            git ls-files --others --exclude-standard
-        } 2>/dev/null | sort -u
-    )
-    if [ -z "$changed" ]; then
-        printf 'full'
-        return
-    fi
-    # A here-string, not `printf | grep -q`: under `pipefail` grep's early exit can SIGPIPE the
-    # writer and report failure on a MATCH (shellcheck SC2337), which here would mean a script
-    # change silently taking the reduced path.
-    if grep -Eq "$SCRIPT_SURFACE" <<<"$changed"; then
-        printf 'full'
-        return
-    fi
-    printf 'reduced %s' "$(printf '%s\n' "$changed" | wc -l | tr -d ' ')"
-}
+# Scope selection and the tree-judging stage list (`TREE_STAGES`, `SCRIPT_SURFACE`) live in
+# `scripts/validatescope.py` and are pinned by `scripts/tests/test_stage_list.py` (ADR-0058 D5).
 CACHE="$PWD/.kubeconform-cache"
 mkdir -p "$CACHE"
 command -v kustomize >/dev/null || {
@@ -308,16 +248,23 @@ fi
 # this block's predecessor got from its per-check `if !`. The counter below still counts the
 # block once: what the summary answers is "how many KINDS of check failed", and which stage
 # it was is in the report directly above it.
-SCOPE=$(scope)
-SCOPE_KIND=${SCOPE%% *}
+SCOPE_LINE=$(uv run --quiet --locked scripts/validatescope.py)
+read -r SCOPE_KIND SCOPE_COUNT SCOPE_STAGES <<<"$SCOPE_LINE"
 if [ "$SCOPE_KIND" = "reduced" ]; then
     # Stated on stderr because a skip must never read as a pass, and named in full rather than
     # as a count: a reader has to be able to see WHICH stages ran.
-    echo ":: scope: ${SCOPE#reduced } path(s) changed, none of them on the script surface — running" >&2
-    echo "   the stages that judge the TREE ($REDUCED_STAGES_NAMES) and skipping the contract suites." >&2
+    echo ":: scope: $SCOPE_COUNT path(s) changed, none of them on the script surface — running" >&2
+    echo "   the stages that judge the TREE (${SCOPE_STAGES// /, }) and skipping the contract suites." >&2
     echo "   VALIDATE_FULL=1 runs the whole list." >&2
-    # shellcheck disable=SC2086  # deliberate: word splitting is how `:::` reaches mise
-    if ! mise run --continue-on-error --skip-deps --jobs "$JOBS" $REDUCED_STAGES; then
+    read -r -a _stages <<<"$SCOPE_STAGES"
+    _mise_args=()
+    for _stage in "${_stages[@]}"; do
+        if [ "${#_mise_args[@]}" -gt 0 ]; then
+            _mise_args+=(":::")
+        fi
+        _mise_args+=("$_stage")
+    done
+    if ! mise run --continue-on-error --skip-deps --jobs "$JOBS" "${_mise_args[@]}"; then
         fails=$((fails + 1))
     fi
 else

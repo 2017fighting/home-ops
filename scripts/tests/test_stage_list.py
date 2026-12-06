@@ -1,34 +1,30 @@
-"""The validation pass's stage list: named once, ordered by the rows, every suite reachable (#335).
+"""The validation pass's stage list and scope seam (#335, #542).
 
-SEAM — `.mise/config.toml` AS DATA, PLUS THE PLAN MISE DERIVES FROM IT. `scripts/validate.sh`
-runs `mise run --continue-on-error --jobs 1 validate:checks` and names no suite; the order
-comes from the `depends` edge the lint's row carries. Why the list is data and why that one
-order is load-bearing is stated once, beside the rows in the config (`validate:checks`).
-So two things can go wrong with nothing else in the repo noticing —
+SEAM — `.mise/config.toml` AS DATA, `scripts/validatescope.py` AS SCOPE POLICY, AND THE PLAN
+MISE DERIVES FROM BOTH. `scripts/validate.sh` asks `validatescope.py` whether the change
+touches `SCRIPT_SURFACE` and runs either `validate:checks` or `validatescope.TREE_STAGES`.
 
-  * the list and reality drift apart: a contract suite that exists in `scripts/tests/` but
-    no stage runs, or a stage naming a script that was renamed/deleted;
-  * the load-bearing order is lost: `test_lint.py` must run BEFORE `lint.py`. As a
-    `depends` edge that is assertable, and it is asserted here — against the REAL config
-    and against mise's own resolved plan, not against a copy of either.
+So three drifts are pinned offline here:
 
-This is the same double life the audit and watchdog suites have: the list the gate runs,
-judged offline, in the same pass. One property deserves its own note — the suite you are
-reading is also a stage of the list, because a suite nothing runs is the defect this file
-exists to catch, and exempting itself would be the exception that hides it.
-
-WHAT IS DELIBERATELY NOT HERE: whether the individual checks pass (their own suites), and
-what the stages print (mise attributes that per stage). This file is about the LIST.
+  * the stage list and `scripts/tests/` drift apart: a contract suite that exists in
+    `scripts/tests/` but no stage runs, or a stage naming a deleted script;
+  * the load-bearing order is lost: `test_lint.py` must run BEFORE `lint.py`;
+  * `validatescope.TREE_STAGES` and `validate:checks` drift apart, or `scope` logic breaks
+    on manifest-only vs script-surface vs shallow-CI checkouts.
 
 Usage: uv run scripts/tests/test_stage_list.py   (also a stage of the list itself)
 """
 
+import json
 import os
 import pathlib
 import re
 import subprocess
+import sys
+import tempfile
 import tomllib
 import unittest
+from unittest import mock
 
 HERE = pathlib.Path(__file__).resolve().parent
 SCRIPTS = HERE.parent
@@ -36,13 +32,20 @@ REPO = SCRIPTS.parent
 CONFIG = REPO / ".mise" / "config.toml"
 VALIDATE = SCRIPTS / "validate.sh"
 
+if str(SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS))
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+
+from harness import git, hermetic_git_env  # noqa: E402
+import validatescope  # noqa: E402
+
 # The row whose `depends` IS the stage list. The one name in code — the config carries it
 # too, and the first two cases below assert the two agree rather than trusting either.
 STAGE_LIST_TASK = "validate:checks"
 
 # The historic task name that must keep working: `mise run audit-test` predates the list
-# (#335), and a rename that broke it would be a rename nobody asked for. (`watchdog-test`
-# was the other until the freeze watchdog left — ADR-0049 — and its alias went with it.)
+# (#335), and a rename that broke it would be a rename nobody asked for.
 LEGACY_ALIASES = ("audit-test",)
 
 
@@ -68,10 +71,7 @@ def suite_scripts() -> list[str]:
 
 def mise(*args: str) -> subprocess.CompletedProcess:
     # NO_COLOR: under GITHUB_ACTIONS mise colourises even a captured, non-TTY
-    # stream (its Actions-annotation behaviour), and the plan-parsing case below
-    # matches `^[<task>] $` at line start — the CI run of this very suite found
-    # the coloured form and matched ZERO stages ([] != 9, run 45314041633).
-    # NO_COLOR is the portable off switch for the whole output, TTY or not.
+    # stream, and the plan-parsing case below matches `^[<task>] $` at line start.
     env = {**os.environ, "NO_COLOR": "1"}
     return subprocess.run(
         ["mise", *args], cwd=str(REPO), capture_output=True, text=True, check=False, env=env
@@ -110,57 +110,70 @@ class StageListTest(unittest.TestCase):
             "the lint must depend on its own suite: a check-module regression has to surface "
             "as a test failure, not as findings on the real tree",
         )
+        self.assertEqual(
+            run_body(self.tasks["validate:test-lint"]),
+            "uv run --quiet --locked scripts/tests/test_lint.py",
+            "sharding lives inside test_lint.py rather than an inline shell wait loop",
+        )
+
+    def test_tree_stages_partition_non_suite_stages_of_validate_checks(self) -> None:
+        """Every non-`test_*` stage is explicitly either a tree stage or a script-only stage (#542)."""
+        self.assertTrue(validatescope.TREE_STAGES)
+        for stage in validatescope.TREE_STAGES:
+            self.assertIn(stage, self.stages, f"TREE_STAGES entry {stage!r} is not in {STAGE_LIST_TASK}")
+            self.assertIn(stage, self.tasks, f"TREE_STAGES entry {stage!r} is not a mise task")
+
+        non_suite_stages = {
+            stage
+            for stage in self.stages
+            if not any(script in run_body(self.tasks[stage]) for script in suite_scripts())
+        }
+        accounted = set(validatescope.TREE_STAGES) | set(validatescope.SCRIPT_ONLY_STAGES)
+        self.assertEqual(
+            sorted(non_suite_stages - accounted),
+            [],
+            "a new non-suite stage must be classified in validatescope.TREE_STAGES or SCRIPT_ONLY_STAGES",
+        )
+        self.assertEqual(
+            sorted(accounted - non_suite_stages),
+            [],
+            "TREE_STAGES and SCRIPT_ONLY_STAGES must stay in sync with validate:checks",
+        )
 
     def test_every_stage_is_reachable_by_hand(self) -> None:
-        """`mise run <stage>` is what lets a contributor run one check — so it must resolve."""
+        """`mise run <stage>` is what lets a contributor run one check — resolved in one JSON query."""
+        out = mise("tasks", "--json")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        listing = json.loads(out.stdout)
+        names = {entry["name"] for entry in listing}
+        aliases = {alias for entry in listing for alias in (entry.get("aliases") or ())}
         for stage in self.stages:
-            out = mise("tasks", "info", stage)
-            self.assertEqual(out.returncode, 0, f"mise tasks info {stage}: {out.stderr}")
+            self.assertIn(stage, names, f"{stage} missing from `mise tasks --json`")
         for alias in LEGACY_ALIASES:
-            out = mise("tasks", "info", alias)
-            self.assertEqual(out.returncode, 0, f"mise tasks info {alias} no longer resolves: {out.stderr}")
-            self.assertIn(alias, out.stdout, "the alias must resolve to a stage of the list")
+            self.assertIn(alias, aliases, f"alias {alias} missing from `mise tasks --json`")
 
     def test_the_plan_mise_derives_puts_the_lint_after_its_suite(self) -> None:
-        """`--dry-run` resolves the list without running it — the plan IS the answer here.
-
-        Run at BOTH parallelism levels the pass can use. The order this asserts is a `depends`
-        edge, not a position, and a `--jobs N` that resolved the plan some other way (or that
-        silently dropped an edge once mise is free to interleave) would still pass a serial
-        probe. The serial case is kept because `JOBS=1` is the debugging answer and must stay
-        identical to what a contributor reads in the list.
-        """
+        """`--dry-run` resolves the list without running it — at both serial and parallel `--jobs`."""
         for jobs in ("1", "4"):
             with self.subTest(jobs=jobs):
                 plan = mise("run", "--dry-run", "--jobs", jobs, STAGE_LIST_TASK)
                 self.assertEqual(plan.returncode, 0, plan.stdout + plan.stderr)
-                # mise prefixes each planned task with `[<name>] $ <command>`; everything else on
-                # those streams is its own chatter.
                 order = re.findall(r"^\[([^\]]+)\] \$ ", plan.stdout + plan.stderr, re.M)
                 self.assertEqual(sorted(order), sorted(self.stages), "the resolved plan and the list disagree")
                 self.assertLess(
                     order.index("validate:test-lint"), order.index("validate:lint"), "the lint's suite must run first"
                 )
 
-    def test_validate_sh_runs_the_list_and_invokes_no_suite_itself(self) -> None:
-        """The script runs the list; a copy of the list in the script is precisely the drift.
-
-        Prose may still NAME these files (the script's header explains what the stages are),
-        so what is asserted is the INVOCATION — a `--script <path>`, a bare `python3 <path>`,
-        which is the shape the old per-suite blocks had, and `uv run [flags] <path>`, which is
-        the shape every row uses since #537.
-        """
+    def test_validate_sh_runs_the_list_and_delegates_scope(self) -> None:
+        """`validate.sh` runs `validate:checks` and delegates scope selection to `validatescope.py`."""
         script = VALIDATE.read_text(encoding="utf-8")
-        # The invocation, not a literal job count: the pass has ONE parallelism knob (`JOBS`,
-        # `detect_jobs()` when unset, capped at 8 inside the script) and the stage list is run
-        # at that value like the renders and the dry-run are. Pinning `--jobs 1` here — which
-        # is what this test did until 2026-12-05 — was the assertion that kept the pass serial
-        # for as long as the stage block took 91.9s.
         self.assertIn(
             f'mise run --continue-on-error --jobs "$JOBS" {STAGE_LIST_TASK}',
             script,
             "validate.sh must run the stage list, not its own copy of it",
         )
+        self.assertIn("scripts/validatescope.py", script)
+        self.assertNotIn("REDUCED_STAGES=", script, "tree stages belong in validatescope.py, not copied in validate.sh")
         self.assertIn('JOBS="${JOBS:-$(detect_jobs)}"', script, "the pass must have its one parallelism knob")
         self.assertIn(
             'if [ "$JOBS" -gt 8 ]; then JOBS=8; fi',
@@ -170,20 +183,13 @@ class StageListTest(unittest.TestCase):
         for path in [*suite_scripts(), "scripts/lint.py", "scripts/lancache-zones.py"]:
             for invocation in (f"--script {path}", f"python3 {path}"):
                 self.assertNotIn(invocation, script, f"validate.sh still runs {path} itself, not as a stage")
-            # The third shape (#537) needs a line, not a substring: a suite run as
-            # `uv run [flags] <path>` contains neither of the two above, and prose may name the
-            # file. Stripping first is what separates "the header explains this stage" from
-            # "this script runs it".
             for line in script.splitlines():
                 stripped = line.strip()
                 if stripped.startswith("uv run ") and path in stripped:
                     self.fail(f"validate.sh still runs {path} itself, not as a stage: {stripped}")
 
     def test_the_renders_still_belong_to_the_script(self) -> None:
-        """The batch render (which populates the scratch dir) stays owned by `validate.sh`, while
-        the implementation — including the namespace guardrail, which reads the renders it just
-        produced (#477) — lives in `buildroots.py`: no `validate:checks` stage has access to the
-        render scratch directory."""
+        """The batch render and namespace guardrail stay coupled in `validate.sh` + `buildroots.py`."""
         script = VALIDATE.read_text(encoding="utf-8")
         buildroots = (REPO / "scripts" / "buildroots.py").read_text(encoding="utf-8")
         self.assertIn("scripts/render-root.sh --render-all", script)
@@ -195,6 +201,95 @@ class StageListTest(unittest.TestCase):
             body = run_body(self.tasks[stage])
             self.assertNotIn("build resourceset", body, "the ResourceSet render needs the pass's own renders")
             self.assertNotIn("--render-all", body, "the batch render owns the scratch directory")
+
+
+class ValidateScopeTest(unittest.TestCase):
+    """Pure and git-backed contract tests for `scripts/validatescope.py` (ADR-0058 D5)."""
+
+    def test_pure_decide_fails_safe_and_reduces_only_on_tree_changes(self) -> None:
+        self.assertEqual(validatescope.decide(["apps/qui/hr.yaml"], validate_full=True).mode, "full")
+        self.assertEqual(validatescope.decide(["apps/qui/hr.yaml"], has_merge_base=False).mode, "full")
+        self.assertEqual(validatescope.decide([]).mode, "full")
+
+        for script_path in (
+            "scripts/lint.py",
+            "scripts/tests/test_lint.py",
+            "pyproject.toml",
+            "uv.lock",
+            ".python-version",
+            "ruff.toml",
+            ".mise/config.toml",
+        ):
+            decision = validatescope.decide([script_path, "apps/qui/hr.yaml"])
+            self.assertEqual(decision.mode, "full", script_path)
+            self.assertEqual(decision.stages, ("validate:checks",))
+
+        reduced = validatescope.decide(["apps/qui/helmrelease.yaml", "docs/adr/0058.md"])
+        self.assertEqual(reduced.mode, "reduced")
+        self.assertEqual(reduced.changed_count, 2)
+        self.assertEqual(reduced.stages, validatescope.TREE_STAGES)
+
+    def _init_repo_with_origin_main(self, tmp: pathlib.Path) -> tuple[pathlib.Path, pathlib.Path]:
+        remote = tmp / "remote.git"
+        work = tmp / "work"
+        subprocess.run(["git", "init", "--bare", "-q", str(remote)], check=True, env=hermetic_git_env())
+        subprocess.run(["git", "init", "-q", "-b", "main", str(work)], check=True, env=hermetic_git_env())
+        git(work, "config", "user.name", "Test")
+        git(work, "config", "user.email", "test@example.com")
+        git(work, "config", "core.excludesFile", os.devnull)
+        (work / "apps").mkdir()
+        (work / "apps" / "app.yaml").write_text("kind: ConfigMap\n", encoding="utf-8")
+        git(work, "add", "-A")
+        git(work, "commit", "-q", "-m", "init")
+        git(work, "remote", "add", "origin", str(remote))
+        git(work, "push", "-q", "-u", "origin", "main")
+        return work, remote
+
+    def test_inspect_repo_handles_ci_shallow_empty_manifest_and_script_diffs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = pathlib.Path(tmpdir)
+            no_remote = tmp / "no_remote"
+            subprocess.run(["git", "init", "-q", "-b", "main", str(no_remote)], check=True, env=hermetic_git_env())
+            git(no_remote, "config", "user.name", "Test")
+            git(no_remote, "config", "user.email", "test@example.com")
+            git(no_remote, "config", "core.excludesFile", os.devnull)
+            (no_remote / "a.yaml").write_text("x: 1\n", encoding="utf-8")
+            git(no_remote, "add", "-A")
+            git(no_remote, "commit", "-q", "-m", "init")
+            self.assertEqual(validatescope.inspect_repo(no_remote).mode, "full")
+
+            work, _ = self._init_repo_with_origin_main(tmp)
+            # Clean repo against origin/main -> empty diff -> full
+            self.assertEqual(validatescope.inspect_repo(work).mode, "full")
+
+            # Unstaged manifest change -> reduced
+            (work / "apps" / "app.yaml").write_text("kind: Secret\n", encoding="utf-8")
+            decision = validatescope.inspect_repo(work)
+            self.assertEqual(decision.mode, "reduced")
+            self.assertEqual(decision.changed_count, 1)
+
+            # Untracked file on script surface -> full
+            (work / "scripts").mkdir()
+            (work / "scripts" / "new.py").write_text("print(1)\n", encoding="utf-8")
+            self.assertEqual(validatescope.inspect_repo(work).mode, "full")
+
+            # VALIDATE_FULL=1 overrides reduced
+            (work / "scripts" / "new.py").unlink()
+            with mock.patch.dict(os.environ, {"VALIDATE_FULL": "1"}):
+                self.assertEqual(validatescope.inspect_repo(work).mode, "full")
+
+            # CLI output format consumed by `read -r SCOPE_KIND SCOPE_COUNT SCOPE_STAGES`
+            cli = subprocess.run(
+                [sys.executable, str(SCRIPTS / "validatescope.py"), str(work)],
+                capture_output=True,
+                text=True,
+                check=True,
+                env=hermetic_git_env(),
+            )
+            self.assertEqual(
+                cli.stdout.strip(),
+                f"reduced 1 {' '.join(validatescope.TREE_STAGES)}",
+            )
 
 
 if __name__ == "__main__":

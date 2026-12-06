@@ -95,6 +95,7 @@ Usage: uv run scripts/tests/test_lint.py   (also in validate.sh)
 
 import argparse
 import ast
+from concurrent.futures import ThreadPoolExecutor
 import inspect
 import io
 import os
@@ -3525,6 +3526,17 @@ class GoldenTest(unittest.TestCase):
         )
         self.assertEqual(result.stderr, "")
 
+    def test_jobs_selection_honours_env_and_mise_fallback(self):
+        with unittest.mock.patch.dict(os.environ, {"JOBS": "3", "MISE_TASK_NAME": "validate:test-lint"}, clear=False):
+            self.assertEqual(_default_jobs(), 3)
+        with unittest.mock.patch.dict(os.environ, {"MISE_TASK_NAME": "validate:test-lint"}, clear=False):
+            env = dict(os.environ)
+            env.pop("JOBS", None)
+            with unittest.mock.patch.dict(os.environ, env, clear=True):
+                self.assertEqual(_default_jobs(), 4)
+        with unittest.mock.patch.dict(os.environ, {"JOBS": "bogus"}, clear=True):
+            self.assertEqual(_default_jobs(), 1)
+
 
 # ---------------------------------------------------------------------------
 # SHARDS (`--shard I/N`)
@@ -3563,23 +3575,83 @@ def shard(suite: unittest.TestSuite, index: int, count: int) -> unittest.TestSui
     return unittest.TestSuite(buckets[index])
 
 
+def _parse_jobs(raw: str | None) -> int | None:
+    if raw is None or not raw.isdigit():
+        return None
+    val = int(raw)
+    return val if val >= 1 else None
+
+
+def _default_jobs() -> int:
+    env_jobs = _parse_jobs(os.environ.get("JOBS"))
+    if env_jobs is not None:
+        return env_jobs
+    if os.environ.get("MISE_TASK_NAME") == "validate:test-lint":
+        return 4
+    return 1
+
+
+def _run_shards(jobs: int) -> int:
+    rc = 0
+
+    def run_one(idx: int) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, __file__, "--shard", f"{idx}/{jobs}"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    with ThreadPoolExecutor(max_workers=jobs) as pool:
+        for done in pool.map(run_one, range(jobs)):
+            if done.stdout:
+                sys.stdout.write(done.stdout)
+            if done.stderr:
+                sys.stderr.write(done.stderr)
+            if done.returncode != 0:
+                rc = 1
+    return rc
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="test_lint", description="The lint's contract suite, optionally one shard of it."
     )
     parser.add_argument(
         "--shard",
-        default="0/1",
+        default=None,
         metavar="I/N",
         help="run only shard I of N (0-based); whole TestCase classes, greedily balanced",
     )
-    args, _rest = parser.parse_known_args(argv)
+    parser.add_argument(
+        "--jobs",
+        type=int,
+        default=None,
+        metavar="N",
+        help="run N shards in parallel (defaults to $JOBS, or 4 under validate:test-lint)",
+    )
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    args, rest = parser.parse_known_args(raw_argv)
+
+    if args.shard is None and not rest:
+        jobs = args.jobs if (args.jobs is not None and args.jobs >= 1) else _default_jobs()
+        if jobs > 1:
+            whole = unittest.TestLoader().loadTestsFromModule(sys.modules[__name__])
+            count = min(jobs, max(1, len(_grouped(whole))))
+            if count > 1:
+                return _run_shards(count)
+
+    if rest and args.shard is None:
+        unittest.main(argv=[sys.argv[0], *rest])
+        return 0
+
+    shard_spec = "0/1" if args.shard is None else args.shard
     try:
-        index, count = (int(part) for part in args.shard.split("/"))
+        index, count = (int(part) for part in shard_spec.split("/"))
     except ValueError:
         index, count = -1, 0
     if count < 1 or not 0 <= index < count:
-        print(f"test_lint: --shard {args.shard!r} is not I/N with 0 <= I < N", file=sys.stderr)
+        print(f"test_lint: --shard {shard_spec!r} is not I/N with 0 <= I < N", file=sys.stderr)
         return 2
 
     whole = unittest.TestLoader().loadTestsFromModule(sys.modules[__name__])
