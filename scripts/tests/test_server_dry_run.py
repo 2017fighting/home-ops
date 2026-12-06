@@ -76,6 +76,7 @@ def fake_kubectl(
     dead: bool = False,
     filtered: bool = False,
     refuse_if: str | None = None,
+    count_applies: pathlib.Path | None = None,
 ) -> str:
     """A `kubectl` that answers `version` and `apply --dry-run=server` the way the API would.
 
@@ -102,6 +103,14 @@ def fake_kubectl(
             )
         elif filtered:
             apply_branch = filtered_line
+        elif count_applies is not None:
+            # A successful apply that records itself OUTSIDE the stage's captured streams: the
+            # caller reads the file, so the count cannot be confused with a verdict line.
+            apply_branch = (
+                "cat >/dev/null\n"
+                f"printf 'x\\n' >> {count_applies}\n"
+                "echo 'configmap/zz-probe configured (server dry run)'\n"
+            )
         elif refuse:
             apply_branch = f"echo '{IMMUTABLE}' >&2\nexit 1\n"
         else:
@@ -121,7 +130,7 @@ def fake_kubectl(
 
 
 class ServerDryRunTest(unittest.TestCase):
-    def run_stage(self, files: dict[str, str], **kubectl: object) -> subprocess.CompletedProcess:
+    def run_stage(self, files: dict[str, str], *, jobs: int | None = None, **kubectl: object) -> subprocess.CompletedProcess:
         with tempfile.TemporaryDirectory() as tmp:
             tmp = pathlib.Path(tmp)
             renders = tmp / "rendered"
@@ -129,12 +138,10 @@ class ServerDryRunTest(unittest.TestCase):
             for name, body in files.items():
                 (renders / name).write_text(body)
             kubectl_path = fake_kubectl(tmp, **kubectl)  # type: ignore[arg-type]
-            return subprocess.run(
-                ["uv", "run", "--quiet", "--locked", str(SCRIPT), str(renders), "--kubectl", kubectl_path],
-                capture_output=True,
-                text=True,
-                timeout=120,
-            )
+            command = ["uv", "run", "--quiet", "--locked", str(SCRIPT), str(renders), "--kubectl", kubectl_path]
+            if jobs is not None:
+                command += ["--jobs", str(jobs)]
+            return subprocess.run(command, capture_output=True, text=True, timeout=120)
 
     # ---- finding: the #519 class, exit 1, stdout clean ---------------------------
 
@@ -229,6 +236,36 @@ class ServerDryRunTest(unittest.TestCase):
         self.assertNotEqual(proc.stdout.strip(), f"{PROGRAM}: OK", "an empty read is never OK")
         self.assertEqual(proc.returncode, 2, "an empty read is could-not-look, never a finding about the cluster")
         self.assertEqual(proc.stdout, "")
+
+    # ---- transport: one invocation per worker, attribution only on a red --------
+
+    def test_renders_share_one_invocation_per_worker(self):
+        """The measurement behind the shape: a process costs ~0.75s before its first object.
+
+        Six renders at `--jobs 1` are ONE `apply` (plus the liveness probe), not six. What this
+        pins is the bundle count — the thing that was 57 invocations and is now one per worker.
+        """
+        files = {f"{i:03d}__app{i}.yaml": yaml_doc(apiVersion="v1", kind="ConfigMap", metadata={"name": f"a{i}", "namespace": "apps"}) for i in range(6)}
+        with tempfile.TemporaryDirectory() as keep:
+            counter = pathlib.Path(keep) / "applies"
+            proc = self.run_stage(files, jobs=1, count_applies=counter)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn("6 object(s)", proc.stdout)
+            self.assertEqual(counter.read_text().count("x"), 1, "one invocation per worker, not per render")
+
+    def test_a_refusal_inside_a_bundle_still_names_its_render(self):
+        """Attribution after bundling: the renders are re-judged one at a time, and only the
+        one that is actually refused is named. The other five must stay out of the report."""
+        files = {f"{i:03d}__app{i}.yaml": yaml_doc(apiVersion="v1", kind="ConfigMap", metadata={"name": f"a{i}", "namespace": "apps"}) for i in range(6)}
+        files["003__app3.yaml"] = yaml_doc(
+            apiVersion="v1", kind="ConfigMap", metadata={"name": "zz-refused", "namespace": "apps"}
+        )
+        proc = self.run_stage(files, jobs=1, refuse_if="zz-refused")
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertEqual(proc.stdout, "")
+        self.assertIn("003__app3.yaml", proc.stderr, "the refusal must name the render it came from")
+        for other in ("000__app0.yaml", "005__app5.yaml"):
+            self.assertNotIn(other, proc.stderr, "a render that was accepted must not be blamed")
 
 
 if __name__ == "__main__":

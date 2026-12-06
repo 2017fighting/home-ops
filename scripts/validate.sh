@@ -46,6 +46,20 @@
 #      which REVERSES the "concurrency buys no wall clock" note this comment used
 #      to carry; (c) the server-side dry-run judges its renders $JOBS at a time
 #      (44s -> 22s) with a per-worker KUBECACHEDIR. JOBS is capped at 8 for all three.
+#   4. The 2026-12-06 pass (53.5s -> ~30s here), after measuring where the 53.5s actually went
+#      -- and it was NOT the interpreters: a stage's floor is ~130ms (uv run's own share is 28ms
+#      of that), while 33.5s of the pass was the Go binaries and the live API. Three fixes:
+#      (a) the schema pass is handed renders with the SOPS ciphertext documents withheld
+#      (`--conform-out`, scripts/rendereddocs.py): asking two catalogs for a schema for
+#      `kind: ENC[...]` returns a 404 that is never cached, 5.3s of the 9.0s pass;
+#      (b) the dry-run spends one kubectl per WORKER instead of one per render (24.0s -> 14.0s)
+#      -- each process costs ~0.75s before its first object and the API saturates near 2x the
+#      serial time, so the invocation count was the thing to attack (see that script's
+#      PARALLELISM note);
+#      (c) kubeconform's `-n` gets 2*JOBS, because it is a goroutine count (4.4s -> 2.2s).
+#      The same pass also SHARDED the lint's suite and scoped the pre-push run to what changed
+#      (38.4s full, 18.4s for a manifest-only push, measured 2026-12-06). Both are decisions with
+#      numbers behind them, and both live in ADR-0058 with the reasoning.
 #
 # Local:   bash scripts/validate.sh            (needs kustomize + kubeconform + uv
 #                                              + flux-operator + mise, which sequences the
@@ -89,6 +103,79 @@ case "$JOBS" in
 esac
 if [ "$JOBS" -lt 1 ]; then JOBS=4; fi
 if [ "$JOBS" -gt 8 ]; then JOBS=8; fi
+# kubeconform's `-n` is a GOROUTINE count inside one process, not a process count — the "8
+# workers measured exactly what 4 did" finding behind JOBS' cap is about process startup (the
+# renders and the dry-runs), which this pass is not. Twice the core count measured 2.2s against
+# 4.4s (2026-12-06), so it gets 2*JOBS, capped where that probe stopped.
+CONFORM_WORKERS=$((JOBS * 2))
+if [ "$CONFORM_WORKERS" -gt 8 ]; then CONFORM_WORKERS=8; fi
+# Exported because the stage list reads it too: `validate:test-lint` runs the lint's 157 cases as
+# `$JOBS` shards (its row states why), so the pass's one knob reaches the one stage that can use
+# more than one interpreter. A `mise run validate:test-lint` by hand falls back to 4.
+export JOBS
+
+# The stages that judge the TREE rather than the scripts, run by themselves when no script changed.
+# `:::` because mise runs one task per word after it (mise run a ::: b ::: c); the names come from
+# `validate:checks`, and `test_stage_list.py` still asserts that list is the whole vocab.
+REDUCED_STAGES="validate:lint ::: validate:lancache-zones ::: validate:ruff"
+REDUCED_STAGES_NAMES="validate:lint, validate:lancache-zones, validate:ruff"
+
+# ---------------------------------------------------------------------------
+# HOW MUCH of the list a run needs
+# ---------------------------------------------------------------------------
+# A pre-push hook and CI run this same script, and they do not ask the same question. CI judges a
+# commit nobody ran locally, has no merge base to scope against, and must stay the full pass. A
+# pre-push run does have one, and 38 of those stages are CONTRACT SUITES: they judge the scripts, so
+# a manifest-only change (a new app, a bumped image, a moved namespace) cannot regress a suite that
+# tests a Python module or a shell adapter. Running them anyway was 20.4s of a 53.5s push — measured
+# 2026-12-06 — for a stage set where the only tree-judging rows are the lint (does the tree still
+# describe itself consistently?), the lancache zone list (a regenerated artifact) and ruff (which
+# also reads the Python embedded in `apps/*/configmap.yaml`, so a YAML change CAN affect it).
+#
+# WHO DECIDES: the path list below, and only it. A path nobody listed — a new top-level directory,
+# a lockfile with a new name — lands on the FULL list, because `grep -Eq` finding nothing is the
+# only thing that reduces the run, and the surface is written as "what the suites read", never as
+# "what is not YAML".
+#
+# THREE WAYS BACK TO THE FULL LIST, all of them fail-safe: VALIDATE_FULL=1, no merge base (CI's
+# shallow clone, a repo without a remote), and an EMPTY diff (a manual run with nothing staged is
+# somebody asking for the whole gate, not for the shortest one).
+SCRIPT_SURFACE='^(scripts/|pyproject\.toml$|uv\.lock$|\.python-version$|ruff\.toml$|\.mise/)'
+
+scope() {
+    if [ "${VALIDATE_FULL:-0}" = "1" ]; then
+        printf 'full'
+        return
+    fi
+    local base
+    base=$(git merge-base origin/main HEAD 2>/dev/null || true)
+    if [ -z "$base" ]; then
+        printf 'full'
+        return
+    fi
+    # One call, three answers: `git diff <base>` compares the base against the WORKING TREE, so
+    # committed, staged and unstaged changes are all in it; untracked files are the fourth case
+    # and a new manifest is exactly the thing this pass is here to judge.
+    local changed
+    changed=$(
+        {
+            git diff --name-only "$base"
+            git ls-files --others --exclude-standard
+        } 2>/dev/null | sort -u
+    )
+    if [ -z "$changed" ]; then
+        printf 'full'
+        return
+    fi
+    # A here-string, not `printf | grep -q`: under `pipefail` grep's early exit can SIGPIPE the
+    # writer and report failure on a MATCH (shellcheck SC2337), which here would mean a script
+    # change silently taking the reduced path.
+    if grep -Eq "$SCRIPT_SURFACE" <<<"$changed"; then
+        printf 'full'
+        return
+    fi
+    printf 'reduced %s' "$(printf '%s\n' "$changed" | wc -l | tr -d ' ')"
+}
 CACHE="$PWD/.kubeconform-cache"
 mkdir -p "$CACHE"
 command -v kustomize >/dev/null || {
@@ -146,7 +233,8 @@ LOCAL_CRD_SCHEMAS="$PWD/scripts/schemas/{{.Group}}/{{.ResourceKind}}_{{.Resource
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 RDIR="$WORK/rendered"
-mkdir -p "$RDIR"
+CDIR="$WORK/conform"
+mkdir -p "$RDIR" "$CDIR"
 
 fails=0
 
@@ -158,22 +246,28 @@ fails=0
 # sorting.instructions.md) reads the bytes the renderer just produced rather than re-reading the
 # scratch directory from a second process. Its findings fail this block too, because a render
 # Flux's apply would reject is not a pass.
-if ! bash scripts/render-root.sh --render-all "$RDIR" --jobs "$JOBS" --require-resourcesets --flux-operator "$FLUX_OPERATOR"; then
+#
+# `--conform-out` is the same render minus the documents no offline judge can see (`kind: ENC[...]`
+# and the `sops:`-bearing shapes — scripts/rendereddocs.py owns the rule). The schema pass reads
+# THAT directory: asking two catalogs for a schema for a ciphertext "kind" costs a 404 that is
+# never cached, 5.3s of the 9.0s pass measured 2026-12-06, and could never have produced a verdict.
+# RDIR keeps every document because `server-dry-run` below counts and names the ones it skipped.
+if ! bash scripts/render-root.sh --render-all "$RDIR" --conform-out "$CDIR" --jobs "$JOBS" --require-resourcesets --flux-operator "$FLUX_OPERATOR"; then
     fails=$((fails + 1))
 fi
 
-# One kubeconform pass over every render (internal -workers = $JOBS). Output
-# lines carry the NNN__<root>.yaml filename, so | sort regroups each root's
+# One kubeconform pass over every conformable render (internal -workers = $CONFORM_WORKERS).
+# Output lines carry the NNN__<root>.yaml filename, so | sort regroups each root's
 # details before its Summary deterministically.
 shopt -s nullglob
-renders=("$RDIR"/*.yaml)
+renders=("$CDIR"/*.yaml)
 shopt -u nullglob
 if [ "${#renders[@]}" -gt 0 ]; then
-    if ! (cd "$RDIR" && "$KUBECONFORM" -summary -ignore-missing-schemas \
+    if ! (cd "$CDIR" && "$KUBECONFORM" -summary -ignore-missing-schemas \
         -schema-location "$CORE_SCHEMAS" \
         -schema-location "$LOCAL_CRD_SCHEMAS" \
         -schema-location "$CRD_SCHEMAS" \
-        -cache "$CACHE" -n "$JOBS" ./*.yaml | sort); then
+        -cache "$CACHE" -n "$CONFORM_WORKERS" ./*.yaml | sort); then
         fails=$((fails + 1))
     fi
 
@@ -214,8 +308,22 @@ fi
 # this block's predecessor got from its per-check `if !`. The counter below still counts the
 # block once: what the summary answers is "how many KINDS of check failed", and which stage
 # it was is in the report directly above it.
-if ! mise run --continue-on-error --jobs "$JOBS" validate:checks; then
-    fails=$((fails + 1))
+SCOPE=$(scope)
+SCOPE_KIND=${SCOPE%% *}
+if [ "$SCOPE_KIND" = "reduced" ]; then
+    # Stated on stderr because a skip must never read as a pass, and named in full rather than
+    # as a count: a reader has to be able to see WHICH stages ran.
+    echo ":: scope: ${SCOPE#reduced } path(s) changed, none of them on the script surface — running" >&2
+    echo "   the stages that judge the TREE ($REDUCED_STAGES_NAMES) and skipping the contract suites." >&2
+    echo "   VALIDATE_FULL=1 runs the whole list." >&2
+    # shellcheck disable=SC2086  # deliberate: word splitting is how `:::` reaches mise
+    if ! mise run --continue-on-error --skip-deps --jobs "$JOBS" $REDUCED_STAGES; then
+        fails=$((fails + 1))
+    fi
+else
+    if ! mise run --continue-on-error --jobs "$JOBS" validate:checks; then
+        fails=$((fails + 1))
+    fi
 fi
 
 if [ "$fails" -ne 0 ]; then
@@ -227,4 +335,9 @@ if [ "$fails" -ne 0 ]; then
     echo "VALIDATE: $fails check(s) failed" >&2
     exit 1
 fi
-echo "VALIDATE: all kustomizations render + conform, every stage of validate:checks green"
+if [ "$SCOPE_KIND" = "reduced" ]; then
+    echo "VALIDATE: all kustomizations render + conform, and the stages that judge the tree are" \
+        "green; the contract suites were NOT run (no script changed — VALIDATE_FULL=1 runs them)"
+else
+    echo "VALIDATE: all kustomizations render + conform, every stage of validate:checks green"
+fi

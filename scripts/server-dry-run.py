@@ -38,12 +38,19 @@ CRDs the cluster does not have installed are reported by the API as `no matches 
 those are a FINDING, not a skip — a root that declares a kind nothing installs would fail
 Flux's dry-run too, and that is exactly the class this stage exists to surface before push.
 
-PARALLELISM. One kubectl per render, `--jobs` of them at a time (default `$JOBS`, 4 when unset),
-because 375 objects at ~117ms each is 44 seconds serially and the API — not the client — is the
-bottleneck (4 and 8 workers measured the same, 16 slower). Each worker gets its OWN
-`KUBECACHEDIR` under a temporary root: kubectl's discovery cache is written by every process,
-and concurrent writers to one directory are a race this stage has no business relying on. The
-cost is one local discovery round-trip per worker, in parallel.
+PARALLELISM. The API — not the client — is the ceiling, and the pool's job is to reach it. Measured
+2026-12-06 against the live cluster over these 374 objects: one invocation 26.9s, two 17.1s, four
+13.3s, eight 13.4s — the API saturates near 2x the serial time, and past four workers there is
+nothing left to win. What the pass could win was the invocation count and the balance, both of which
+the old shape (one kubectl per render) had backwards: 57 invocations took 24.0s and 64 (a split into
+16-document chunks) took 23.4s, because each process costs ~0.75s before its first object — TLS,
+auth, reading the discovery cache — and the pool still ran at the speed of the render that carried 56
+of the 374 documents. So the pass spends ONE invocation per worker, each carrying whole renders, and
+pays for attribution only when something is refused: a refused bundle has its renders re-judged one
+at a time, which is the only shape that can still name the file a refusal came from.
+Each worker gets its OWN `KUBECACHEDIR` under a temporary root: kubectl's discovery cache is written
+by every process, and concurrent writers to one directory are a race this stage has no business
+relying on. The cost is one discovery round-trip per worker, in parallel.
 
 Usage: uv run scripts/server-dry-run.py <rendered-dir> [--kubectl PATH] [--jobs N]
 Exit:   0 ok or skipped — 1 the API rejected at least one object — 2 cannot run
@@ -55,30 +62,25 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 import os
 import pathlib
-import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import threading
+from dataclasses import dataclass
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from audit_common import Outcome, emit, run_cli  # noqa: E402
+import rendereddocs  # noqa: E402
 
 PROGRAM = "server-dry-run"
-# A SOPS document off-cluster: every key is an `ENC[AES256_GCM,...]` string, so even `kind`
-# is ciphertext. Matched on the value, not the presence of a `sops:` block, because the
-# `kind` line is what kubectl chokes on and the only thing this script needs to know.
-CIPHERTEXT = re.compile(r"^ENC\[")
-# The metadata key `sops -e --encrypted-regex` leaves in plaintext around the encrypted values
-# (the partial shape above). A mapping, so a `sops:` in some other shape is not silently skipped.
-SOPS = "sops"
 # kubectl warns, on every apply, that a resource created by something other than `kubectl
 # apply` lacks this annotation. It is noise about kubectl's bookkeeping, never a verdict.
 WARNING = "last-applied-configuration"
-# Measured, not guessed: 4 and 8 workers were identical, 16 slower (2026-12-05). The ceiling is
-# also a courtesy to the API server every pre-push talks to.
+# Measured, not guessed: 4 and 8 workers were identical, 16 slower (2026-12-05), and the API
+# saturates near 2x (2026-12-06) — more than this buys nothing. The ceiling is also a courtesy
+# to the API server every pre-push talks to.
 MAX_WORKERS = 8
 
 _cache = threading.local()
@@ -104,33 +106,66 @@ def _docs(path: pathlib.Path, yamlio) -> tuple[list[tuple[int, object]], list[st
         return [], [f"{path.name}: unparseable render ({err.__class__.__name__})"]
 
 
-def _ciphertext(doc: dict) -> bool:
-    """True when the API cannot judge this document off-cluster — see WHAT IT DOES NOT DO."""
-    kind = doc.get("kind")
-    if isinstance(kind, str) and CIPHERTEXT.match(kind):
-        return True
-    return isinstance(doc.get(SOPS), dict)
+@dataclass(frozen=True)
+class Bundle:
+    """One kubectl invocation: the renders it carries, and their judged documents.
+
+    A bundle is a TRANSPORT unit, not a finding unit. Nothing about it reaches the report: a
+    refusal anywhere inside one is attributed by re-running that bundle's renders one at a time
+    (`_attribute`), which costs a second pass only on a red.
+    """
+
+    index: int
+    renders: tuple[tuple[pathlib.Path, tuple[dict, ...]], ...]
+
+    @property
+    def docs(self) -> tuple[dict, ...]:
+        return tuple(doc for _, docs in self.renders for doc in docs)
+
+    @property
+    def label(self) -> str:
+        return f"bundle {self.index} ({len(self.renders)} render(s), {len(self.docs)} object(s))"
 
 
-def _judge(
-    path: pathlib.Path,
-    docs: list[dict],
+def _bundles(judged: dict[pathlib.Path, list[dict]], workers: int) -> list[Bundle]:
+    """Spread every render over `workers` bundles, balanced by document count.
+
+    Longest render first, emptiest bundle next: the greedy balance. Splitting by document count
+    is not splitting by COST — a Kustomization dry-run costs ~330ms against a ConfigMap's ~1ms —
+    but the counts are what a bundle's wall clock follows in practice, because the slow kinds are
+    the ones every render carries (each app rendering a Kustomization, a HelmRelease, a
+    namespace) and splitting a bundle only moves a document from one worker's stream to another's.
+    """
+    buckets: list[list[tuple[pathlib.Path, tuple[dict, ...]]]] = [[] for _ in range(workers)]
+    load = [0] * workers
+    for path, docs in sorted(judged.items(), key=lambda item: -len(item[1])):
+        lightest = load.index(min(load))
+        buckets[lightest].append((path, tuple(docs)))
+        load[lightest] += len(docs)
+    return [Bundle(index=i, renders=tuple(bucket)) for i, bucket in enumerate(buckets) if bucket]
+
+
+def _apply(
+    docs: tuple[dict, ...] | list[dict],
     *,
     kubectl: str,
     cwd: pathlib.Path,
     cache_root: pathlib.Path,
-) -> tuple[list[str], int]:
-    """Dry-run one render. Returns `(refusal lines, objects judged)`.
+) -> tuple[int, list[str], list[str], str]:
+    """One `kubectl apply --dry-run=server` over `docs`.
 
-    One kubectl invocation per file, so a refusal is attributed to its root (the file name IS
-    the root: NNN__<root-path>.yaml). Each is fed a single-document-at-a-time stream with
-    explicit `---` separators — `kubectl apply -f -` reads a stream, and two adjacent mappings
-    with no separator are one malformed document that kubectl reports as a single confusing
-    error (learned the hard way in this very session).
+    Returns `(exit code, refusal lines, every stderr line, reason)`: `refusal lines` drops
+    kubectl's own missing-annotation warning, `every stderr line` keeps it (so a refusal whose
+    only stderr WAS a warning cannot vanish), and `reason` is a sentence when the invocation
+    answered nothing at all.
+
+    The stream is fed with explicit `---` separators — `kubectl apply -f -` reads a stream, and
+    two adjacent mappings with no separator are one malformed document that kubectl reports as a
+    single confusing error (learned the hard way in this very session).
     """
     import yaml
 
-    stream = "\n".join(yaml.safe_dump(doc, sort_keys=False, explicit_start=True) for doc in docs)
+    stream = "".join(yaml.safe_dump(doc, sort_keys=False, explicit_start=True) for doc in docs)
     env = dict(os.environ)
     env["KUBECACHEDIR"] = _cache_dir(cache_root)
     try:
@@ -144,26 +179,62 @@ def _judge(
             env=env,
         )
     except subprocess.TimeoutExpired:
-        return [f"{path.name}: kubectl apply --dry-run=server did not answer within 120s"], len(docs)
-    if proc.returncode == 0:
-        return [], len(docs)
-    # kubectl prints refusals to stderr, one per object, prefixed `Error from server`; `-o name`
-    # successes go to stdout. Keep the stderr verbatim, attributed to the file.
+        return 1, [], [], "kubectl apply --dry-run=server did not answer within 120s"
     lines = [line.strip() for line in proc.stderr.strip().splitlines() if line.strip()]
-    refusals = [f"{path.name}: {line}" for line in lines if WARNING not in line]
+    return proc.returncode, [line for line in lines if WARNING not in line], lines, ""
+
+
+def _attributed(name: str, rc: int, refusals: list[str], lines: list[str], reason: str) -> list[str]:
+    """Turn one invocation's answer into the finding lines for the render it was fed.
+
+    An exit of 0 is a pass whatever stderr carried — kubectl prints deprecation notices on a
+    stream it accepted (`cilium.io/v2alpha1 CiliumLoadBalancerIPPool is deprecated`, met
+    2026-12-06), and a warning is not a verdict. Past that, three shapes in the order they can
+    happen: the API said why (verbatim, prefixed with the render), it timed out (the reason), or it
+    failed with nothing but kubectl's own warnings — which is a refusal the reader must still see.
+    `apps/headlamp`'s partially-encrypted Secret did exactly that on 2026-12-05 (`strict decoding
+    error: unknown field "sops"`), and this stage reported the object as ACCEPTED; a finding with
+    the raw stderr is the only honest answer to "kubectl failed and I have nothing to quote" — it
+    cannot be a skip, and it cannot be silence.
+    """
+    if rc == 0:
+        return []
+    if reason:
+        return [f"{name}: {reason}"]
     if refusals:
-        return refusals, len(docs)
-    # A non-zero exit with NOTHING attributable is still a refusal. The filter above drops
-    # kubectl's missing-annotation warnings, and a stderr can consist of nothing else while the
-    # API rejected the object: `apps/headlamp`'s partially-encrypted Secret did exactly that on
-    # 2026-12-05 (`strict decoding error: unknown field "sops"`), and this stage reported the
-    # object as ACCEPTED. A finding with the raw stderr is the only honest answer to "kubectl
-    # failed and I have nothing to quote": it cannot be a skip, and it cannot be silence.
+        return [f"{name}: {line}" for line in refusals]
     raw = " ".join(lines)[:400] or "(no stderr)"
-    return [
-        f"{path.name}: kubectl exited {proc.returncode} and every stderr line was a "
-        f"missing-annotation warning — raw stderr: {raw}"
-    ], len(docs)
+    return [f"{name}: kubectl exited {rc} and every stderr line was a missing-annotation warning — raw stderr: {raw}"]
+
+
+def _attribute(
+    bundle: Bundle,
+    *,
+    kubectl: str,
+    cwd: pathlib.Path,
+    cache_root: pathlib.Path,
+) -> list[str]:
+    """Re-run a refused bundle one render at a time, so each refusal names its file.
+
+    The happy path never gets here, which is the whole reason the pass can afford to send several
+    renders per invocation: attribution costs a second pass, and only on a red — where a developer
+    is reading the output anyway. If the re-run refuses nothing, the bundle's own answer is
+    reported instead (a flake is still a finding, never a pass).
+    """
+    findings: list[str] = []
+
+    def _one(item: tuple[pathlib.Path, tuple[dict, ...]]) -> list[str]:
+        path, docs = item
+        rc, refusals, lines, reason = _apply(docs, kubectl=kubectl, cwd=cwd, cache_root=cache_root)
+        return _attributed(path.name, rc, refusals, lines, reason)
+
+    # In parallel, because this is a second pass over work the bundle already did once: serial, a
+    # red at `--jobs 1` cost 73s against the 27s a green takes (measured 2026-12-06), and the
+    # developer reading the failure is the one paying it.
+    with ThreadPoolExecutor(max_workers=max(1, min(len(bundle.renders), MAX_WORKERS))) as pool:
+        for lines in pool.map(_one, bundle.renders):
+            findings.extend(lines)
+    return findings
 
 
 def dry_run(renders: list[pathlib.Path], *, kubectl: str, cwd: pathlib.Path, jobs: int = 4) -> Outcome:
@@ -182,27 +253,19 @@ def dry_run(renders: list[pathlib.Path], *, kubectl: str, cwd: pathlib.Path, job
         )
 
     # Partition first, so one ciphertext document never turns into a kubectl error, and so
-    # the OK line can say how much was actually judged.
+    # the OK line can say how much was actually judged. The rule itself lives in `rendereddocs`,
+    # shared with the kubeconform pass this same directory feeds.
     judged: dict[pathlib.Path, list[dict]] = {}
     skipped: dict[pathlib.Path, int] = {}
     unparsed: list[str] = []
     for path in renders:
         docs, errors = _docs(path, yamlio)
         unparsed.extend(errors)
-        keep, drop = [], 0
-        for _, doc in docs:
-            if not isinstance(doc, dict):
-                # a rendered file may hold a stray scalar or list between documents: it is not
-                # an object the API can judge, and the renderer's own finding covers it.
-                continue
-            if _ciphertext(doc):
-                drop += 1
-            else:
-                keep.append(doc)
-        if keep:
-            judged[path] = keep
-        if drop:
-            skipped[path] = drop
+        split = rendereddocs.judgeable(doc for _, doc in docs)
+        if split.kept:
+            judged[path] = list(split.kept)
+        if split.ciphertext:
+            skipped[path] = split.ciphertext
 
     if unparsed:
         return Outcome.found(
@@ -215,23 +278,31 @@ def dry_run(renders: list[pathlib.Path], *, kubectl: str, cwd: pathlib.Path, job
             notes=sorted(f"{p.name}: {n} ciphertext doc(s)" for p, n in skipped.items()),
         )
 
+    # Bundles, not renders: one invocation per worker, each carrying whole renders. See
+    # PARALLELISM in the module docstring for the measurement that made this the shape.
     workers = max(1, min(jobs, MAX_WORKERS, len(judged)))
+    bundles = _bundles(judged, workers)
     refused: list[str] = []
     total = 0
     with tempfile.TemporaryDirectory(prefix="dry-run-kubecache-") as cache_root:
-        with ThreadPoolExecutor(max_workers=workers) as pool:
-            futures = {
-                pool.submit(
-                    _judge, path, docs, kubectl=kubectl, cwd=cwd, cache_root=pathlib.Path(cache_root)
-                ): path
-                for path, docs in sorted(judged.items())
-            }
-            # `as_completed` would interleave unpredictably, so `refused` is sorted below: the
-            # report a developer reads must not depend on which API call answered first.
-            for future in futures:
-                lines, count = future.result()
-                refused.extend(lines)
-                total += count
+        cache = pathlib.Path(cache_root)
+        with ThreadPoolExecutor(max_workers=len(bundles)) as pool:
+            futures = [
+                pool.submit(_apply, bundle.docs, kubectl=kubectl, cwd=cwd, cache_root=cache)
+                for bundle in bundles
+            ]
+            # The pools' answers are collected in bundle order and the findings are sorted again
+            # below, so the report a developer reads never depends on which call answered first.
+            answers = [future.result() for future in futures]
+        for bundle, (rc, refusals, _lines, reason) in zip(bundles, answers):
+            total += len(bundle.docs)
+            if rc == 0 and not reason:
+                continue
+            # One invocation carried several renders, so the refusal it produced names no file.
+            # The renders are re-judged one at a time — and if that finds nothing, the bundle's
+            # own answer is reported rather than a green: a flake is still a finding.
+            attributed = _attribute(bundle, kubectl=kubectl, cwd=cwd, cache_root=cache)
+            refused.extend(attributed or [f"{bundle.label}: {' '.join(refusals or ['refused, with no stderr'])[:400]}"])
     refused.sort()
 
     if refused:

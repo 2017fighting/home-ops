@@ -73,6 +73,7 @@ from typing import TextIO
 
 import yaml
 import yamlio
+import rendereddocs
 
 SCRIPTS_DIR = pathlib.Path(__file__).resolve().parent
 if str(SCRIPTS_DIR) not in sys.path:
@@ -507,6 +508,24 @@ class Rendered:
     failure: str | None = None
     header: str = ""
     namespaces: Namespaces = Namespaces(0)
+    # The render text a schema pass may read (`--conform-out`): every document an offline judge
+    # can see, and how many were withheld from it. Empty text means the whole render was
+    # ciphertext, and no file is written for it — a schema pass over nothing judges nothing.
+    conform: str = ""
+    withheld: int = 0
+
+
+def _conform_text(render: str, *, want: bool) -> tuple[str, int]:
+    """The render restricted to what an offline judge may see, and how much was withheld.
+
+    `want` is false when the caller asked for no conform directory: the split is a parse, and
+    this pass already parses every render once for the namespace guardrail — paying for a
+    second one to throw the answer away would be the kind of cost this pass is measured on.
+    """
+    if not want:
+        return "", 0
+    text, judged = rendereddocs.judgeable_text(render)
+    return text, judged.ciphertext
 
 
 def _write_failure(err: TextIO, header: str, stderr: str) -> None:
@@ -522,6 +541,7 @@ def render_all(
     jobs: int,
     require_resourcesets: bool = False,
     flux_operator: str | None = None,
+    conform_dir: pathlib.Path | None = None,
     err_stream: TextIO | None = None,
 ) -> int:
     """Discover tracked build roots and ResourceSets, render them to `out_dir`, and check namespaces.
@@ -532,7 +552,19 @@ def render_all(
     does any namespace finding, because a render that Flux's apply will reject is not a pass. One
     scratch directory, one parse per file, one process: the guardrail's findings name the render
     file they came from, which is what a reader needs to find the source.
+
+    `conform_dir` writes the same renders a SECOND time with the documents no offline judge can
+    see withheld (`rendereddocs`): the kubeconform pass reads that directory. Without it the
+    schema pass spends real time asking two catalogs for a schema for `kind: ENC[...]` and getting
+    404s it can never cache (measured 2026-12-06: 5.3s of a 9.0s pass). `out_dir` keeps every
+    document because `server-dry-run` counts and names the ciphertext it skipped — a skip a
+    reader cannot see is a skip that reads as a verdict.
     """
+    err = sys.stderr if err_stream is None else err_stream
+    root = repo_root.resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    if conform_dir is not None:
+        conform_dir.mkdir(parents=True, exist_ok=True)
     err = sys.stderr if err_stream is None else err_stream
     root = repo_root.resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -558,7 +590,10 @@ def render_all(
             out_path.unlink(missing_ok=True)
             return Rendered(name=name, failure=stderr, header=f":: {rel} — kustomize build FAILED")
         out_path.write_text(stdout, encoding="utf-8")
-        return Rendered(name=name, namespaces=check_namespaces(stdout, name))
+        conform, withheld = _conform_text(stdout, want=conform_dir is not None)
+        return Rendered(
+            name=name, namespaces=check_namespaces(stdout, name), conform=conform, withheld=withheld
+        )
 
     with ThreadPoolExecutor(max_workers=workers) as pool:
         rendered = list(pool.map(_run_root, enumerate(roots)))
@@ -586,12 +621,38 @@ def render_all(
             )
             continue
         out_path.write_text(stdout, encoding="utf-8")
-        rendered.append(Rendered(name=name, namespaces=check_namespaces(stdout, name)))
+        conform, withheld = _conform_text(stdout, want=conform_dir is not None)
+        rendered.append(
+            Rendered(
+                name=name,
+                namespaces=check_namespaces(stdout, name),
+                conform=conform,
+                withheld=withheld,
+            )
+        )
 
     failures = [(r.header, r.failure or "") for r in rendered if r.failure is not None] + failures
     warnings = [line for r in rendered for line in r.namespaces.warnings]
     findings = [line for r in rendered for line in r.namespaces.findings]
     checked = sum(r.namespaces.checked for r in rendered)
+
+    # The schema pass's input (`--conform-out`): the same renders with the documents no offline
+    # judge can see withheld. Written only when there is something left to judge — a file of
+    # nothing but withheld documents would make kubeconform count a file it did not read.
+    if conform_dir is not None:
+        wrote = 0
+        withheld = 0
+        for r in rendered:
+            withheld += r.withheld
+            if r.failure is not None or not r.conform:
+                continue
+            (conform_dir / r.name).write_text(r.conform, encoding="utf-8")
+            wrote += 1
+        print(
+            f":: conform: {wrote} render(s) for the schema pass, {withheld} ciphertext document(s) "
+            "withheld (no schema exists for a kind that is ciphertext)",
+            flush=True,
+        )
 
     for header, stderr in failures:
         _write_failure(err, header, stderr)
@@ -651,6 +712,12 @@ def main(argv: list[str] | None = None) -> int:
         help="Fail --render-all if zero ResourceSet files exist under clusters/home",
     )
     parser.add_argument(
+        "--conform-out",
+        metavar="DIR",
+        default=None,
+        help="Also write --render-all renders with the documents no offline judge can see withheld",
+    )
+    parser.add_argument(
         "--flux-operator",
         default=None,
         help="flux-operator binary for ResourceSet rendering (default: FLUX_OPERATOR env or flux-operator)",
@@ -675,6 +742,7 @@ def main(argv: list[str] | None = None) -> int:
                 jobs=args.jobs,
                 require_resourcesets=args.require_resourcesets,
                 flux_operator=args.flux_operator,
+                conform_dir=None if args.conform_out is None else pathlib.Path(args.conform_out),
             )
         if not args.target:
             print(

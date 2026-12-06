@@ -93,6 +93,7 @@ update it in the same commit (the add-app skill says so).
 Usage: uv run scripts/tests/test_lint.py   (also in validate.sh)
 """
 
+import argparse
 import ast
 import inspect
 import io
@@ -3525,5 +3526,80 @@ class GoldenTest(unittest.TestCase):
         self.assertEqual(result.stderr, "")
 
 
+# ---------------------------------------------------------------------------
+# SHARDS (`--shard I/N`)
+# ---------------------------------------------------------------------------
+# 157 cases in one process measured 14.4s (2026-12-06) — the largest single stage of the validation
+# pass, and the one stage that could not join the `$JOBS`-wide run because a suite is one process.
+# Splitting it is a harness change, not a test change: the cases are untouched, and a case that
+# passes alone still passes in a shard.
+def _grouped(suite: unittest.TestSuite) -> list[list[unittest.TestCase]]:
+    """The suite's cases, grouped by CLASS — one bucket per `TestCase` class.
+
+    The grouping is the point: `setUpClass` is paid once per process, so a shard that took half of
+    a class would pay it a second time. Whole classes per shard keeps that cost at one.
+    """
+    groups: list[list[unittest.TestCase]] = []
+    for child in suite:
+        groups.append(list(child) if isinstance(child, unittest.TestSuite) else [child])
+    return groups
+
+
+def shard(suite: unittest.TestSuite, index: int, count: int) -> unittest.TestSuite:
+    """One shard's worth of the suite: whole classes, greedy-balanced by case count.
+
+    Longest class first, emptiest shard next. Round-robin by CASE would have been shorter and
+    worse — the expensive `setUpClass` below lints the template AND the real tree once (2.4s), and
+    interleaving spreads every class across every shard, so each shard would pay it.
+    """
+    if count <= 1:
+        return unittest.TestSuite(list(suite))
+    load = [0] * count
+    buckets: list[list[unittest.TestCase]] = [[] for _ in range(count)]
+    for group in sorted(_grouped(suite), key=len, reverse=True):
+        lightest = load.index(min(load))
+        buckets[lightest].extend(group)
+        load[lightest] += len(group)
+    return unittest.TestSuite(buckets[index])
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="test_lint", description="The lint's contract suite, optionally one shard of it."
+    )
+    parser.add_argument(
+        "--shard",
+        default="0/1",
+        metavar="I/N",
+        help="run only shard I of N (0-based); whole TestCase classes, greedily balanced",
+    )
+    args, _rest = parser.parse_known_args(argv)
+    try:
+        index, count = (int(part) for part in args.shard.split("/"))
+    except ValueError:
+        index, count = -1, 0
+    if count < 1 or not 0 <= index < count:
+        print(f"test_lint: --shard {args.shard!r} is not I/N with 0 <= I < N", file=sys.stderr)
+        return 2
+
+    whole = unittest.TestLoader().loadTestsFromModule(sys.modules[__name__])
+    suite = shard(whole, index, count)
+    ran = suite.countTestCases()
+    if count > 1:
+        print(f"test_lint: shard {index}/{count} — {ran} of {whole.countTestCases()} case(s)", file=sys.stderr)
+        if ran == 0:
+            # The same rule the stage list states for a selector that stopped matching: a shard
+            # that judged nothing is a broken pass, never a green one.
+            print(f"test_lint: shard {index}/{count} selected no case — the split is broken", file=sys.stderr)
+            return 1
+    result = unittest.TextTestRunner(verbosity=1).run(suite)
+    if count > 1:
+        print(
+            f"test_lint: shard {index}/{count} {'OK' if result.wasSuccessful() else 'FAILED'} ({ran} case(s))",
+            file=sys.stderr,
+        )
+    return 0 if result.wasSuccessful() else 1
+
+
 if __name__ == "__main__":
-    unittest.main()
+    sys.exit(main(sys.argv[1:]))

@@ -141,6 +141,7 @@ depends = [
   "validate:test-server-dry-run",
   "validate:test-lancache-zones",
   "validate:test-render-root",
+  "validate:test-rendereddocs",
   "validate:test-stage-list",
   "validate:test-announce",
   "validate:test-egress-canary",
@@ -298,8 +299,30 @@ run = "uv run --quiet --locked scripts/tests/test_registrationgraph.py"
 #
 # It runs BEFORE the lint because `validate:lint` depends on this row: that edge is the
 # whole of the ordering, and it is stated here rather than as a position in a script.
-description = "Contract tests for the consistency lint (offline)"
-run = "uv run --quiet --locked scripts/tests/test_lint.py"
+#
+# SHARDED, because this suite is one process and 157 cases: it measured 14.4s (2026-12-06), the
+# largest single stage of the pass and the one stage that `--jobs` could not help — a suite either
+# runs in one interpreter or it does not. `--shard I/N` takes whole TestCase classes, so a class's
+# `setUpClass` is still paid once, and the shards run here at `$JOBS` (validate.sh exports it; the
+# fallback keeps `mise run validate:test-lint` working on its own). Any shard that fails fails the
+# row: `wait` is checked per pid rather than once, because a bare `wait` answers only the last.
+description = "Contract tests for the consistency lint, sharded across $JOBS (offline)"
+run = """
+jobs=${JOBS:-4}
+case "$jobs" in ''|*[!0-9]*) jobs=4 ;; esac
+i=0
+pids=""
+while [ "$i" -lt "$jobs" ]; do
+  uv run --quiet --locked scripts/tests/test_lint.py --shard "$i/$jobs" &
+  pids="$pids $!"
+  i=$((i + 1))
+done
+rc=0
+for pid in $pids; do
+  wait "$pid" || rc=1
+done
+exit "$rc"
+"""
 
 [tasks."validate:lint"]
 # The consistency lint — the authority for every rule the repo states (registry rows,
@@ -492,6 +515,16 @@ depends = [
 # one implementation buys, so it is asserted rather than assumed.
 description = "Contract tests for the build-root renderer (offline)"
 run = "uv run --quiet --locked scripts/tests/test_render_root.py"
+
+[tasks."validate:test-rendereddocs"]
+# The offline judges' shared rule (scripts/rendereddocs.py, 2026-12-06): WHICH documents in a
+# render are outside every offline judge's reach. Two members import it and one of them -- the
+# kubeconform pass -- is not a Python program at all, so the rule lives where both can read it
+# rather than in whichever member needed it first. Its suite names shapes of a document (fully
+# encrypted, partially encrypted, a `sops:` key in some other shape) and the one property both
+# callers rely on: kept + dropped is exactly what was read.
+description = "Contract tests for the rendered-document split (offline)"
+run = "uv run --quiet --locked scripts/tests/test_rendereddocs.py"
 
 [tasks."validate:test-stage-list"]
 # The stage list's own contract (scripts/tests/test_stage_list.py, #335): that every contract
