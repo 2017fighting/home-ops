@@ -53,7 +53,7 @@ class PvcAuditContract(SharedContract, AuditCase):
     member = MEMBER
 
     def test_ok_line_reports_the_breakdown(self):
-        proc = self.run_audit(self.member, self.member.clean)
+        proc = self.run_in_process(self.member, self.member.clean)
 
         self.assertEqual(
             proc.stdout.splitlines(),
@@ -80,7 +80,7 @@ class PvcAuditContract(SharedContract, AuditCase):
             "labels": {"app.kubernetes.io/managed-by": "some-other-operator"},
         }
 
-        proc = self.run_audit(
+        proc = self.run_in_process(
             self.member,
             {
                 "pvc": [stranger],
@@ -106,7 +106,7 @@ class PvcAuditContract(SharedContract, AuditCase):
         ]
         self.assertEqual(len(only_sts), 2, "fixture precondition: two StatefulSet claims")
 
-        proc = self.run_audit(
+        proc = self.run_in_process(
             self.member,
             {
                 "pvc": only_sts,
@@ -126,7 +126,7 @@ class PvcAuditContract(SharedContract, AuditCase):
         storage class, and the backing path, which is what names the dataset now that the
         claim is the only thing pointing at it (pv-audit prints the same for static volumes).
         """
-        proc = self.run_audit(self.member, self.member.finding)
+        proc = self.run_in_process(self.member, self.member.finding)
 
         self.assertIn("truenas-nfs-retain", proc.stderr)
         self.assertIn("/mnt/nova/k8s/", proc.stderr)

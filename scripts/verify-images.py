@@ -53,7 +53,8 @@ SCRIPTS_DIR = pathlib.Path(__file__).resolve().parent
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
-from audit_common import AuditError, Outcome, emit, kubectl_json, run_cli  # noqa: E402
+from audit_common import AuditError, Outcome, emit, run_cli  # noqa: E402
+from clusterread import kubectl_json  # noqa: E402
 import nodesmodel  # noqa: E402
 import tfread  # noqa: E402
 
@@ -481,11 +482,12 @@ def _run_talosctl_pull(
     heartbeat: float,
     err_stream: TextIO,
     monotonic_fn: Callable[[], float] = time.monotonic,
+    popen_fn: Callable[..., subprocess.Popen[bytes]] = subprocess.Popen,
 ) -> tuple[int, str]:
     """Run `talosctl -n <node> image pull <ref>` with watchdog timeout and heartbeats."""
     with tempfile.TemporaryFile(mode="w+b") as capture:
         try:
-            proc = subprocess.Popen(
+            proc = popen_fn(
                 ["talosctl", "-n", node, "image", "pull", ref],
                 stdout=capture,
                 stderr=subprocess.STDOUT,
@@ -694,16 +696,22 @@ def main(
     environ: Mapping[str, str] | None = None,
     out_stream: TextIO = sys.stdout,
     err_stream: TextIO = sys.stderr,
+    kubectl: Callable[..., dict] | None = None,
+    talos_client_version: Callable[[], str] | None = None,
+    fetch_bundle: Callable[[str], str] | None = None,
+    fetch_stable: Callable[[int, int], str] | None = None,
+    pull_fn: Callable[[str, str], tuple[int, str]] | None = None,
+    which: Callable[[str], str | None] = shutil.which,
 ) -> int:
     env = os.environ if environ is None else environ
     args = _parse_args(argv, env)
 
-    if shutil.which("talosctl") is None:
+    if which("talosctl") is None:
         raise AuditError(
             "talosctl not found in PATH — run 'mise install' in the checkout "
             "(mise tools are project-scoped)"
         )
-    if shutil.which("kubectl") is None:
+    if which("kubectl") is None:
         raise AuditError(
             "kubectl not found in PATH — run 'mise install' in the checkout "
             "(mise tools are project-scoped)"
@@ -715,9 +723,18 @@ def main(
     heartbeat = _env_positive_float(env, "VERIFY_HEARTBEAT", DEFAULT_HEARTBEAT)
     release_base = env.get("VERIFY_K8S_RELEASE_BASE_URL", DEFAULT_K8S_RELEASE_BASE_URL)
 
-    client_talos = _talosctl_client_version()
-    live_k8s = parse_k8s_server_version(kubectl_json("version"))
-    nodes = parse_nodes_arg(args.nodes) if args.nodes else node_addresses(kubectl_json("get", "nodes").get("items") or [])
+    read_k8s = kubectl_json if kubectl is None else kubectl
+    read_talos_ver = _talosctl_client_version if talos_client_version is None else talos_client_version
+    read_bundle = _talosctl_k8s_bundle if fetch_bundle is None else fetch_bundle
+    read_stable = (
+        (lambda maj, m: default_fetch_stable_k8s(maj, m, base_url=release_base))
+        if fetch_stable is None
+        else fetch_stable
+    )
+
+    client_talos = read_talos_ver()
+    live_k8s = parse_k8s_server_version(read_k8s("version"))
+    nodes = parse_nodes_arg(args.nodes) if args.nodes else node_addresses(read_k8s("get", "nodes").get("items") or [])
     schematics = read_schematics(args.repo)
 
     plan = build_plan(
@@ -727,8 +744,8 @@ def main(
         client_talos=client_talos,
         nodes=nodes,
         schematics=schematics,
-        fetch_stable=lambda maj, m: default_fetch_stable_k8s(maj, m, base_url=release_base),
-        fetch_bundle=_talosctl_k8s_bundle,
+        fetch_stable=read_stable,
+        fetch_bundle=read_bundle,
         retries=retries,
         retry_delay=retry_delay,
         err_stream=err_stream,
@@ -741,6 +758,7 @@ def main(
 
     assessed = verify_plan(
         plan,
+        pull_fn=pull_fn,
         retries=retries,
         retry_delay=retry_delay,
         pull_timeout=pull_timeout,

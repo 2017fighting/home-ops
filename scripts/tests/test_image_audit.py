@@ -115,7 +115,7 @@ class ImageAuditContract(SharedContract, AuditCase):
         """
         running = [p for p in library("pods")["items"] if p["status"]["phase"] == "Running"]
 
-        proc = self.run_audit(self.member, self.member.clean)
+        proc = self.run_in_process(self.member, self.member.clean)
 
         self.assertEqual(
             proc.stdout.splitlines(),
@@ -133,7 +133,7 @@ class ImageAuditContract(SharedContract, AuditCase):
         to roll. The line carries all four, which is the brief's own wording of the
         contract.
         """
-        proc = self.run_audit(self.member, self.member.finding)
+        proc = self.run_in_process(self.member, self.member.finding)
 
         self.assertIn(
             "truenas-csi/truenas-csi-node-dxg6m/csi-node: "
@@ -152,7 +152,7 @@ class ImageAuditContract(SharedContract, AuditCase):
         its image, because "roll the deployment" does not fix this one — the source
         is the webhook.
         """
-        proc = self.run_audit(self.member, self.member.finding)
+        proc = self.run_in_process(self.member, self.member.finding)
 
         self.assertIn(
             "metrics-server/metrics-server-98d57c6c-r2qb9/k8tz: "
@@ -182,7 +182,7 @@ class ImageAuditContract(SharedContract, AuditCase):
             "fixture precondition: the terminated pod must carry retired refs, or this test proves nothing",
         )
 
-        proc = self.run_audit(self.member, self.member.clean)
+        proc = self.run_in_process(self.member, self.member.clean)
 
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("no image references into the retired registry", proc.stdout)
@@ -198,7 +198,7 @@ class ImageAuditContract(SharedContract, AuditCase):
         terminated_only = [p for p in library("pods")["items"] if p["status"]["phase"] != "Running"]
         self.assertTrue(terminated_only, "fixture precondition: a terminated pod must exist to build the case")
 
-        proc = self.run_audit(self.member, {"pods": terminated_only})
+        proc = self.run_in_process(self.member, {"pods": terminated_only})
 
         self.assertEqual(proc.returncode, 2, proc.stdout)
         self.assertIn("none Running — refusing to report a clean audit", proc.stderr)
@@ -220,7 +220,7 @@ class ImageAuditContract(SharedContract, AuditCase):
         )
         self.assertEqual(len(clean), 1, "fixture precondition: one clean Running pod")
 
-        proc = self.run_audit(
+        proc = self.run_in_process(
             self.member, {"pods": [with_ephemeral(clean[0], "harbor.example.com:8443/dockerio/busybox:1.36")]}
         )
 
@@ -248,7 +248,7 @@ class ImageAuditContract(SharedContract, AuditCase):
         )
         clean[0]["spec"]["containers"][0]["image"] = "ghcr.io/truenas/zot:v2.1.3"
 
-        proc = self.run_audit(self.member, {"pods": clean})
+        proc = self.run_in_process(self.member, {"pods": clean})
 
         self.assertEqual(proc.returncode, 1, proc.stderr)
         self.assertIn("ghcr.io/truenas/zot:v2.1.3", proc.stderr)

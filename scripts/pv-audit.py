@@ -47,11 +47,13 @@ from audit_common import (
     Outcome,
     Refusal,
     emit,
-    kubectl_json,
-    pv_backing,
     refuse_blank_derivation,
     refuse_empty,
     run_cli,
+)
+from clusterread import (
+    kubectl_json,
+    pv_backing,
     tracked_yaml_docs,
 )
 
@@ -230,9 +232,11 @@ def render(assessment: Assessment) -> Outcome:
     )
 
 
-def main() -> int:
+def main(*, kubectl=None, declared_pvs=None) -> int:
+    read_k8s = kubectl_json if kubectl is None else kubectl
+    derive_pvs = declared_pv_names if declared_pvs is None else declared_pvs
     try:
-        declared = declared_pv_names()
+        declared = derive_pvs()
     except AuditError as err:
         raise AuditError(f"cannot derive the declared set — git's index ({err})") from err
 
@@ -241,8 +245,8 @@ def main() -> int:
         # would read the cluster first, and there is nothing to judge.
         return emit(PROGRAM, Outcome.from_refusal(refuse_blank_derivation("PersistentVolumes")))
 
-    items = kubectl_json("get", "pv").get("items") or []
-    live_ns = {ns["metadata"]["name"] for ns in (kubectl_json("get", "ns").get("items") or [])}
+    items = read_k8s("get", "pv").get("items") or []
+    live_ns = {ns["metadata"]["name"] for ns in (read_k8s("get", "ns").get("items") or [])}
     judged = judge(items, live_ns, declared)
     if isinstance(judged, Refusal):
         return emit(PROGRAM, Outcome.from_refusal(judged))

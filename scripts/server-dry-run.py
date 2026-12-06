@@ -71,7 +71,7 @@ from dataclasses import dataclass
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from audit_common import Outcome, emit, run_cli  # noqa: E402
+from audit_common import Outcome, emit, require_yaml, run_cli  # noqa: E402
 import rendereddocs  # noqa: E402
 
 PROGRAM = "server-dry-run"
@@ -145,12 +145,27 @@ def _bundles(judged: dict[pathlib.Path, list[dict]], workers: int) -> list[Bundl
     return [Bundle(index=i, renders=tuple(bucket)) for i, bucket in enumerate(buckets) if bucket]
 
 
+def _run_kubectl_apply(
+    argv: list[str],
+    stream: str,
+    env: dict[str, str],
+    cwd: pathlib.Path,
+) -> tuple[int, str, bool]:
+    """Run one `kubectl apply` process; returns `(returncode, stderr, timed_out)`."""
+    try:
+        proc = subprocess.run(argv, input=stream, capture_output=True, text=True, cwd=cwd, timeout=120, env=env)
+    except subprocess.TimeoutExpired:
+        return 1, "", True
+    return proc.returncode, proc.stderr, False
+
+
 def _apply(
     docs: tuple[dict, ...] | list[dict],
     *,
     kubectl: str,
     cwd: pathlib.Path,
     cache_root: pathlib.Path,
+    runner=_run_kubectl_apply,
 ) -> tuple[int, list[str], list[str], str]:
     """One `kubectl apply --dry-run=server` over `docs`.
 
@@ -168,20 +183,11 @@ def _apply(
     stream = "".join(yaml.safe_dump(doc, sort_keys=False, explicit_start=True) for doc in docs)
     env = dict(os.environ)
     env["KUBECACHEDIR"] = _cache_dir(cache_root)
-    try:
-        proc = subprocess.run(
-            [kubectl, "apply", "--dry-run=server", "-f", "-", "-o", "name"],
-            input=stream,
-            capture_output=True,
-            text=True,
-            cwd=cwd,
-            timeout=120,
-            env=env,
-        )
-    except subprocess.TimeoutExpired:
+    rc, stderr, timed_out = runner([kubectl, "apply", "--dry-run=server", "-f", "-", "-o", "name"], stream, env, cwd)
+    if timed_out:
         return 1, [], [], "kubectl apply --dry-run=server did not answer within 120s"
-    lines = [line.strip() for line in proc.stderr.strip().splitlines() if line.strip()]
-    return proc.returncode, [line for line in lines if WARNING not in line], lines, ""
+    lines = [line.strip() for line in stderr.strip().splitlines() if line.strip()]
+    return rc, [line for line in lines if WARNING not in line], lines, ""
 
 
 def _attributed(name: str, rc: int, refusals: list[str], lines: list[str], reason: str) -> list[str]:
@@ -213,6 +219,7 @@ def _attribute(
     kubectl: str,
     cwd: pathlib.Path,
     cache_root: pathlib.Path,
+    runner=_run_kubectl_apply,
 ) -> list[str]:
     """Re-run a refused bundle one render at a time, so each refusal names its file.
 
@@ -225,7 +232,7 @@ def _attribute(
 
     def _one(item: tuple[pathlib.Path, tuple[dict, ...]]) -> list[str]:
         path, docs = item
-        rc, refusals, lines, reason = _apply(docs, kubectl=kubectl, cwd=cwd, cache_root=cache_root)
+        rc, refusals, lines, reason = _apply(docs, kubectl=kubectl, cwd=cwd, cache_root=cache_root, runner=runner)
         return _attributed(path.name, rc, refusals, lines, reason)
 
     # In parallel, because this is a second pass over work the bundle already did once: serial, a
@@ -237,10 +244,15 @@ def _attribute(
     return findings
 
 
-def dry_run(renders: list[pathlib.Path], *, kubectl: str, cwd: pathlib.Path, jobs: int = 4) -> Outcome:
-    from audit_common import _require_yaml
-
-    _require_yaml(PROGRAM)  # the stage's declared dependency, in its own words
+def dry_run(
+    renders: list[pathlib.Path],
+    *,
+    kubectl: str,
+    cwd: pathlib.Path,
+    jobs: int = 4,
+    runner=_run_kubectl_apply,
+) -> Outcome:
+    require_yaml(PROGRAM)  # the stage's declared dependency, in its own words
     import yamlio
 
     if not renders:
@@ -288,7 +300,7 @@ def dry_run(renders: list[pathlib.Path], *, kubectl: str, cwd: pathlib.Path, job
         cache = pathlib.Path(cache_root)
         with ThreadPoolExecutor(max_workers=len(bundles)) as pool:
             futures = [
-                pool.submit(_apply, bundle.docs, kubectl=kubectl, cwd=cwd, cache_root=cache)
+                pool.submit(_apply, bundle.docs, kubectl=kubectl, cwd=cwd, cache_root=cache, runner=runner)
                 for bundle in bundles
             ]
             # The pools' answers are collected in bundle order and the findings are sorted again
@@ -301,7 +313,7 @@ def dry_run(renders: list[pathlib.Path], *, kubectl: str, cwd: pathlib.Path, job
             # One invocation carried several renders, so the refusal it produced names no file.
             # The renders are re-judged one at a time — and if that finds nothing, the bundle's
             # own answer is reported rather than a green: a flake is still a finding.
-            attributed = _attribute(bundle, kubectl=kubectl, cwd=cwd, cache_root=cache)
+            attributed = _attribute(bundle, kubectl=kubectl, cwd=cwd, cache_root=cache, runner=runner)
             refused.extend(attributed or [f"{bundle.label}: {' '.join(refusals or ['refused, with no stderr'])[:400]}"])
     refused.sort()
 
@@ -324,7 +336,13 @@ def dry_run(renders: list[pathlib.Path], *, kubectl: str, cwd: pathlib.Path, job
     )
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(
+    argv: list[str] | None = None,
+    *,
+    which=shutil.which,
+    run_probe=None,
+    runner=_run_kubectl_apply,
+) -> int:
     parser = argparse.ArgumentParser(prog=PROGRAM, description=__doc__.split("\n\n")[0])
     parser.add_argument("rendered_dir", type=pathlib.Path, help="the NNN__<root>.yaml directory validate.sh wrote")
     parser.add_argument("--kubectl", default=os.environ.get("KUBECTL", "kubectl"))
@@ -339,12 +357,16 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     def run() -> int:
-        if shutil.which(args.kubectl) is None:
+        if which(args.kubectl) is None:
             return emit(PROGRAM, Outcome.skip(f"no {args.kubectl} on PATH — CI has none; pre-push has"))
         # A present-but-unreachable cluster is a SKIP too, not a failure: this stage is a
         # privilege of a machine with kubeconfig, never a precondition for pushing. The
         # `version` call is the cheapest liveness probe that also exercises credentials.
-        probe = subprocess.run([args.kubectl, "version", "-o", "json"], capture_output=True, text=True, timeout=20)
+        probe = (
+            subprocess.run([args.kubectl, "version", "-o", "json"], capture_output=True, text=True, timeout=20)
+            if run_probe is None
+            else run_probe(args.kubectl)
+        )
         if probe.returncode != 0:
             reason = probe.stderr.strip().splitlines()
             return emit(
@@ -355,7 +377,7 @@ def main(argv: list[str] | None = None) -> int:
                 ),
             )
         renders = sorted(args.rendered_dir.glob("*.yaml"))
-        return emit(PROGRAM, dry_run(renders, kubectl=args.kubectl, cwd=args.rendered_dir, jobs=args.jobs))
+        return emit(PROGRAM, dry_run(renders, kubectl=args.kubectl, cwd=args.rendered_dir, jobs=args.jobs, runner=runner))
 
     return run_cli(PROGRAM, run)
 

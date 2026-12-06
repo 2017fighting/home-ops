@@ -91,9 +91,9 @@ class NsAuditContract(SharedContract, AuditCase):
         name list, a `--no-headers` table and a `cluster-info` preflight.
         """
         ns = load_ns_audit()
-        import audit_common
+        import clusterread
 
-        self.assertIs(ns.kubectl_json, audit_common.kubectl_json)
+        self.assertIs(ns.kubectl_json, clusterread.kubectl_json)
         self.assertFalse(hasattr(ns, "subprocess"), "ns-audit must not reach anything but kubectl_json")
 
     def test_a_failed_namespace_read_is_exit_2_not_a_finding(self):
@@ -106,7 +106,7 @@ class NsAuditContract(SharedContract, AuditCase):
         member cannot get it wrong, because `kubectl_json` produces 2 and nothing else on failure.
         The case stays because the CONTRACT stays: it is asserted per member, not per language.
         """
-        proc = self.run_audit(self.member, self.member.clean, fail=("ns",))
+        proc = self.run_in_process(self.member, self.member.clean, fail=("ns",))
 
         self.assertEqual(proc.returncode, 2, proc.stdout)
         self.assertEqual(proc.stdout, "")
@@ -149,7 +149,7 @@ class NsAuditContract(SharedContract, AuditCase):
         ns.json, ADR-0023) needs no second edit here: a hardcoded literal was exactly that hidden
         second edit until 2026-11-13 (glance retirement).
         """
-        proc = self.run_audit(self.member, self.member.clean)
+        proc = self.run_in_process(self.member, self.member.clean)
 
         self.assertIn(f"{len(library('ns')['items'])} live namespaces, all accounted for", proc.stdout)
 
@@ -163,7 +163,7 @@ class NsAuditContract(SharedContract, AuditCase):
         live = library("ns")["items"]
         self.assertTrue({n["metadata"]["name"] for n in live} >= set(self.ns_allowlist()), "fixture precondition")
 
-        proc = self.run_audit(self.member, {"ns": live})
+        proc = self.run_in_process(self.member, {"ns": live})
 
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn(f"{len(self.ns_allowlist())} allow-listed", proc.stdout)
@@ -177,7 +177,7 @@ class NsAuditContract(SharedContract, AuditCase):
         The count is what a reader uses to decide between deleting a namespace and investigating
         it, so both halves of the wording are pinned rather than one.
         """
-        proc = self.run_audit(self.member, self.member.finding)
+        proc = self.run_in_process(self.member, self.member.finding)
 
         self.assertIn(UNDECLARED, proc.stderr)
         self.assertIn("resource(s), needs a human", proc.stderr)
@@ -223,7 +223,7 @@ class NsAuditContract(SharedContract, AuditCase):
             CUSTOM_RESOURCE: [in_namespace(library("pvc")["items"][0], UNDECLARED)],
         }
 
-        proc = self.run_audit(self.member, fixtures)
+        proc = self.run_in_process(self.member, fixtures)
 
         self.assertEqual(proc.returncode, 1, proc.stdout)
         self.assertIn("resource(s), needs a human", proc.stderr)
@@ -245,7 +245,7 @@ class NsAuditContract(SharedContract, AuditCase):
             CUSTOM_RESOURCE: [],
         }
 
-        proc = self.run_audit(self.member, fixtures)
+        proc = self.run_in_process(self.member, fixtures)
 
         self.assertEqual(proc.returncode, 1, proc.stdout)
         self.assertIn("no resources (only the auto-created defaults)", proc.stderr)
@@ -266,7 +266,7 @@ class NsAuditContract(SharedContract, AuditCase):
             CUSTOM_RESOURCE: [],
         }
 
-        proc = self.run_audit(self.member, fixtures)
+        proc = self.run_in_process(self.member, fixtures)
 
         self.assertEqual(proc.returncode, 1, proc.stdout)
         self.assertIn("no resources (only the auto-created defaults)", proc.stderr)
@@ -280,7 +280,7 @@ class NsAuditContract(SharedContract, AuditCase):
         1, and the finding says its contents could not be read: "could not look" and "nothing
         there" are the two answers this family's three codes exist to keep apart.
         """
-        proc = self.run_audit(self.member, self.member.finding, fail=("pvc",))
+        proc = self.run_in_process(self.member, self.member.finding, fail=("pvc",))
 
         self.assertEqual(proc.returncode, 1, proc.stdout)
         self.assertIn(UNDECLARED, proc.stderr)

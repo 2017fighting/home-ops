@@ -31,6 +31,7 @@ from auditharness import (  # noqa: E402
     unclaim,
 )
 import audit_common  # noqa: E402
+import clusterread  # noqa: E402
 
 
 # pv-audit reads the repo's manifests as well as the cluster, so its clean case is the
@@ -57,7 +58,7 @@ class PvAuditContract(SharedContract, AuditCase):
     member = MEMBER
 
     def test_ok_line_reports_the_breakdown(self):
-        proc = self.run_audit(self.member, self.member.clean)
+        proc = self.run_in_process(self.member, self.member.clean)
 
         self.assertEqual(
             proc.stdout.splitlines(),
@@ -78,7 +79,7 @@ class PvAuditContract(SharedContract, AuditCase):
             p for p in library("pv")["items"] if p["metadata"]["name"].startswith("media-hardlink-substrate-")
         )
 
-        proc = self.run_audit(
+        proc = self.run_in_process(
             self.member,
             {"pv": [unclaim(substrate)], "ns": library("ns")["items"]},
         )
@@ -91,9 +92,9 @@ class PvAuditContract(SharedContract, AuditCase):
 
     def test_the_member_reaches_the_cluster_only_through_the_shared_read_verb(self):
         pv = load_pv_audit()
-        import audit_common
+        import clusterread
 
-        self.assertIs(pv.kubectl_json, audit_common.kubectl_json)
+        self.assertIs(pv.kubectl_json, clusterread.kubectl_json)
         self.assertFalse(hasattr(pv, "subprocess"), "pv-audit must not reach anything but kubectl_json")
 
     def test_an_empty_derivation_is_a_broken_script_not_a_clean_cluster(self):
@@ -141,9 +142,9 @@ class PvAuditDerivation(CheckoutCase):
         self.pv = load_pv_audit()
 
     def test_pv_backing_resolves_csi_nfs_static_nfs_and_handle_fallbacks(self):
-        self.assertEqual(audit_common.pv_backing(None), "-")
+        self.assertEqual(clusterread.pv_backing(None), "-")
         self.assertEqual(
-            audit_common.pv_backing(
+            clusterread.pv_backing(
                 {
                     "spec": {
                         "csi": {
@@ -156,14 +157,14 @@ class PvAuditDerivation(CheckoutCase):
             "nas.local:/mnt/nova/pvc-1",
         )
         self.assertEqual(
-            audit_common.pv_backing({"spec": {"nfs": {"server": "nas.local", "path": "/exports/app"}}}),
+            clusterread.pv_backing({"spec": {"nfs": {"server": "nas.local", "path": "/exports/app"}}}),
             "nas.local:/exports/app",
         )
         self.assertEqual(
-            audit_common.pv_backing({"spec": {"csi": {"volumeHandle": "nova/k8s/pvc-2"}}}),
+            clusterread.pv_backing({"spec": {"csi": {"volumeHandle": "nova/k8s/pvc-2"}}}),
             "nova/k8s/pvc-2",
         )
-        self.assertEqual(audit_common.pv_backing({"spec": {}}), "-")
+        self.assertEqual(clusterread.pv_backing({"spec": {}}), "-")
 
     def test_resourceset_templates_expand_per_row_and_ignore_non_pv_resources(self):
         self.write(

@@ -57,7 +57,8 @@ import sys
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
-from audit_common import AuditError, Outcome, emit, kubectl_json, run_cli
+from audit_common import AuditError, Outcome, emit, run_cli
+from clusterread import kubectl_json
 
 PROGRAM = "va-audit"
 
@@ -170,9 +171,10 @@ def render(assessment: Assessment) -> Outcome:
     )
 
 
-def main() -> int:
-    pv_items = kubectl_json("get", "pv").get("items") or []
-    attachments = kubectl_json("get", "volumeattachment").get("items") or []
+def main(*, kubectl=None) -> int:
+    read_k8s = kubectl_json if kubectl is None else kubectl
+    pv_items = read_k8s("get", "pv").get("items") or []
+    attachments = read_k8s("get", "volumeattachment").get("items") or []
     return emit(PROGRAM, render(judge(pv_items, attachments)))
 
 

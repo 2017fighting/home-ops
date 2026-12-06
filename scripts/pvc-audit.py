@@ -65,7 +65,8 @@ import re
 import sys
 from dataclasses import dataclass
 
-from audit_common import Outcome, Refusal, emit, kubectl_json, pv_backing, refuse_empty, run_cli
+from audit_common import Outcome, Refusal, emit, refuse_empty, run_cli
+from clusterread import kubectl_json, pv_backing
 
 PROGRAM = "pvc-audit"
 
@@ -220,10 +221,11 @@ def render(assessment: Assessment) -> Outcome:
     )
 
 
-def main() -> int:
-    claims = kubectl_json("get", "pvc", "-A").get("items") or []
-    pv_items = kubectl_json("get", "pv").get("items") or []
-    statefulsets = kubectl_json("get", "statefulset", "-A").get("items") or []
+def main(*, kubectl=None) -> int:
+    read_k8s = kubectl_json if kubectl is None else kubectl
+    claims = read_k8s("get", "pvc", "-A").get("items") or []
+    pv_items = read_k8s("get", "pv").get("items") or []
+    statefulsets = read_k8s("get", "statefulset", "-A").get("items") or []
     judged = judge(claims, pv_items, statefulsets)
     if isinstance(judged, Refusal):
         return emit(PROGRAM, Outcome.from_refusal(judged))

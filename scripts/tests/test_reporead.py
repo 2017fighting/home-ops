@@ -259,6 +259,7 @@ class TheSplit(unittest.TestCase):
     NON_LINT_TOOLS = (
         "reporead.py",
         "audit_common.py",
+        "clusterread.py",
         "buildroots.py",
         "ns-audit.py",
         "pv-audit.py",

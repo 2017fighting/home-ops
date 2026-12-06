@@ -31,6 +31,7 @@ from auditharness import (  # noqa: E402
     NTFY,
     TESTS_DIR,
     hermetic_git_env,
+    in_process,
     load_ntfy,
 )
 import audit_common  # noqa: E402
@@ -245,11 +246,55 @@ class NtfyCredentialsTest(unittest.TestCase):
         )
         self.assertEqual(proc.stderr, "")
 
-    def test_cli_reports_bad_committed_credential_via_sops_stub_with_exit_1(self):
-        repo = self.make_ntfy_repo()
-        proc = self.run_cli_repo(
-            repo,
-            sops_values={"stringData": self.secret(NTFY_AUTH_TOKENS="publisher:tk_" + "b" * 30)},
+    def run_in_process(
+        self,
+        *,
+        secret: dict | None = None,
+        access_yaml: str = '  NTFY_AUTH_ACCESS: "publisher:alerts:write-only"\n',
+        sops_rc: int = 0,
+        sops_stderr: bytes = b"",
+        sops_stdout: bytes | None = None,
+        with_age_key: bool = True,
+        with_sops: bool = True,
+        secret_exists: bool = True,
+    ) -> subprocess.CompletedProcess[str]:
+        payload = {"stringData": self.secret()} if secret is None else {"stringData": secret}
+        cm_bytes = (
+            "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: ntfy-env\ndata:\n" + access_yaml
+        ).encode("utf-8")
+
+        def fake_read_blob(_repo: pathlib.Path, rev_path: str) -> bytes:
+            if rev_path == "HEAD:apps/ntfy/configmap.yaml":
+                return cm_bytes
+            return b"apiVersion: v1\nkind: Secret\n"
+
+        def fake_run_sops(_blob: bytes) -> tuple[int, bytes, bytes]:
+            if not with_sops:
+                raise audit_common.AuditError("sops is not installed (mise install provides it)")
+            raw_out = json.dumps(payload).encode("utf-8") if sops_stdout is None else sops_stdout
+            return sops_rc, raw_out, sops_stderr
+
+        with in_process() as (out, err):
+            rc = audit_common.run_cli(
+                self.ntfy.PROGRAM,
+                lambda: self.ntfy.main(
+                    pathlib.Path("/repo"),
+                    read_blob=fake_read_blob,
+                    run_sops=fake_run_sops,
+                    has_age_key=lambda: with_age_key,
+                    secret_exists=secret_exists,
+                ),
+            )
+        return subprocess.CompletedProcess(
+            args=[NTFY],
+            returncode=rc,
+            stdout=out.getvalue(),
+            stderr=err.getvalue(),
+        )
+
+    def test_cli_reports_bad_committed_credential_via_port_with_exit_1(self):
+        proc = self.run_in_process(
+            secret=self.secret(NTFY_AUTH_TOKENS="publisher:tk_" + "b" * 30),
         )
         self.assertEqual(proc.returncode, 1, proc.stderr)
         self.assertEqual(proc.stdout, "")
@@ -258,29 +303,28 @@ class NtfyCredentialsTest(unittest.TestCase):
         self.assertIn("parseTokens rejects the WHOLE list", proc.stderr)
 
     def test_cli_exits_2_on_sops_failure_or_missing_binary(self):
-        repo = self.make_ntfy_repo()
-
-        failed = self.run_cli_repo(repo, sops_fail="json")
+        failed = self.run_in_process(sops_rc=1, sops_stderr=b"Failed to get the data key")
         self.assertEqual(failed.returncode, 2, failed.stderr)
         self.assertEqual(failed.stdout, "")
         self.assertIn("sops could not decrypt", failed.stderr)
         self.assertNotIn("would refuse to start", failed.stderr)
 
-        missing = self.run_cli_repo(repo, with_sops=False)
+        bad_json = self.run_in_process(sops_stdout=b"not-json")
+        self.assertEqual(bad_json.returncode, 2, bad_json.stderr)
+        self.assertIn("not a Secret with stringData", bad_json.stderr)
+
+        missing = self.run_in_process(with_sops=False)
         self.assertEqual(missing.returncode, 2, missing.stderr)
         self.assertEqual(missing.stdout, "")
         self.assertIn("sops is not installed", missing.stderr)
 
     def test_cli_skips_cleanly_without_age_key_or_checkout_file(self):
-        repo = self.make_ntfy_repo()
-        no_key = self.run_cli_repo(repo, with_age_key=False)
+        no_key = self.run_in_process(with_age_key=False)
         self.assertEqual(no_key.returncode, 0, no_key.stderr)
         self.assertEqual(no_key.stdout, "")
         self.assertIn("SKIP (no age key on this machine", no_key.stderr)
 
-        empty_dir = pathlib.Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, empty_dir, True)
-        no_file = self.run_cli_repo(empty_dir, with_age_key=True)
+        no_file = self.run_in_process(with_age_key=True, secret_exists=False)
         self.assertEqual(no_file.returncode, 0, no_file.stderr)
         self.assertEqual(no_file.stdout, "")
         self.assertIn("SKIP (apps/ntfy is not in this checkout)", no_file.stderr)

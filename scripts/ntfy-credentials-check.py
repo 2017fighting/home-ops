@@ -36,7 +36,7 @@ import subprocess
 from dataclasses import dataclass
 
 import reporead
-from audit_common import AuditError, Outcome, _require_yaml, emit, run_cli
+from audit_common import AuditError, Outcome, emit, require_yaml, run_cli
 
 PROGRAM = "ntfy-credentials-check"
 REPO = pathlib.Path(__file__).resolve().parent.parent
@@ -164,7 +164,7 @@ def check_access(raw: str, users: dict[str, str]) -> None:
 
 def read_access_from_yaml(text: str, *, source: str = "apps/ntfy/configmap.yaml") -> str:
     """Extract `data.NTFY_AUTH_ACCESS` from ConfigMap YAML using PyYAML."""
-    yaml = _require_yaml(PROGRAM)
+    yaml = require_yaml(PROGRAM)
     # Lazy, like `_require_yaml` above: `yamlio` imports PyYAML at module load, and this member
     # runs with `dependencies = ["pyyaml"]` only through the PEP 723 header.
     import yamlio
@@ -192,20 +192,39 @@ def _repo_paths(repo: pathlib.Path) -> tuple[pathlib.Path, pathlib.Path]:
     return repo / "apps/ntfy/ntfy-secret.sops.yaml", repo / "apps/ntfy/configmap.yaml"
 
 
-def access_from_configmap(repo: pathlib.Path = REPO) -> str:
+def access_from_configmap(repo: pathlib.Path = REPO, *, read_blob=reporead.git_show) -> str:
     # NTFY_AUTH_ACCESS lives in the ConfigMap, not the Secret (it is a permission table,
     # not a credential — apps/ntfy/configmap.yaml). Read from HEAD for the same reason
     # the Secret is (see decrypt()), with GIT_* stripped via reporead.git_show.
     _, configmap = _repo_paths(repo)
     rel = configmap.relative_to(repo).as_posix()
     try:
-        blob = reporead.git_show(repo, f"HEAD:{rel}")
+        blob = read_blob(repo, f"HEAD:{rel}")
     except reporead.RepoReadError:
         raise AuditError(f"{rel} is not committed on HEAD") from None
     return read_access_from_yaml(blob.decode("utf-8", "replace"), source=rel)
 
 
-def decrypt(repo: pathlib.Path = REPO) -> dict[str, str]:
+def _run_sops_stdin(blob: bytes) -> tuple[int, bytes, bytes]:
+    """Decrypt a SOPS YAML payload on stdin via `sops -d`, raising `AuditError` if absent."""
+    try:
+        proc = subprocess.run(
+            ["sops", "-d", "--input-type", "yaml", "--output-type", "json", "/dev/stdin"],
+            input=blob,
+            capture_output=True,
+        )
+    except FileNotFoundError as err:
+        raise AuditError("sops is not installed (mise install provides it)") from err
+    return proc.returncode, proc.stdout, proc.stderr
+
+
+def decrypt(
+    repo: pathlib.Path = REPO,
+    *,
+    read_blob=reporead.git_show,
+    run_sops=_run_sops_stdin,
+    secret_exists: bool | None = None,
+) -> dict[str, str]:
     """stringData of the Secret as COMMITTED, decrypted. Raises AuditError if it cannot.
 
     Read from `HEAD:` rather than the working tree, on purpose: this runs in pre-push, and
@@ -216,29 +235,22 @@ def decrypt(repo: pathlib.Path = REPO) -> dict[str, str]:
     """
     secret, _ = _repo_paths(repo)
     rel = secret.relative_to(repo).as_posix()
-    if not secret.exists():
+    if not (secret.exists() if secret_exists is None else secret_exists):
         raise AuditError(f"{rel} not found")
     try:
-        blob = reporead.git_show(repo, f"HEAD:{rel}")
+        blob = read_blob(repo, f"HEAD:{rel}")
     except reporead.RepoReadError:
         raise AuditError(f"{rel} is not committed on HEAD (new file? commit it first)") from None
-    try:
-        proc = subprocess.run(
-            ["sops", "-d", "--input-type", "yaml", "--output-type", "json", "/dev/stdin"],
-            input=blob,
-            capture_output=True,
-        )
-    except FileNotFoundError:
-        raise AuditError("sops is not installed (mise install provides it)") from None
-    if proc.returncode != 0:
+    returncode, stdout, stderr = run_sops(blob)
+    if returncode != 0:
         # The one expected cause on a machine without the age key. Report the reason
         # verbatim but never any decrypted content (there is none on this path).
         raise AuditError(
             f"sops could not decrypt {rel} (HEAD): "
-            f"{proc.stderr.decode(errors='replace').strip()[:200]}"
+            f"{stderr.decode(errors='replace').strip()[:200]}"
         )
     try:
-        string_data = json.loads(proc.stdout)["stringData"]
+        string_data = json.loads(stdout)["stringData"]
     except (json.JSONDecodeError, KeyError, TypeError) as err:
         raise AuditError(f"decrypted {rel} is not a Secret with stringData: {err}") from None
     if not isinstance(string_data, dict):
@@ -297,19 +309,29 @@ def age_key_present() -> bool:
     return bool(os.environ.get("SOPS_AGE_KEY_FILE")) or (pathlib.Path.home() / ".config/sops/age/keys.txt").exists()
 
 
-def main(repo: pathlib.Path = REPO) -> int:
+def main(
+    repo: pathlib.Path = REPO,
+    *,
+    read_blob=reporead.git_show,
+    run_sops=_run_sops_stdin,
+    has_age_key=age_key_present,
+    secret_exists: bool | None = None,
+) -> int:
     secret, _ = _repo_paths(repo)
-    if not secret.exists():
+    if not (secret.exists() if secret_exists is None else secret_exists):
         return emit(PROGRAM, Outcome.skip("apps/ntfy is not in this checkout"))
     # The age key is chezmoi-managed. Its absence is the normal state of CI and of a fresh
     # clone, and the lint still fully covers everything that is NOT the ciphertext — so this is
     # a skip with a reason, not a pass and not a failure.
-    if not age_key_present():
+    if not has_age_key():
         return emit(
             PROGRAM, Outcome.skip("no age key on this machine — CI has none; see CLAUDE.md Secrets")
         )
 
-    assessed = judge(decrypt(repo), access_from_configmap(repo))
+    assessed = judge(
+        decrypt(repo, read_blob=read_blob, run_sops=run_sops, secret_exists=True),
+        access_from_configmap(repo, read_blob=read_blob),
+    )
     return emit(PROGRAM, render(assessed))
 
 

@@ -117,11 +117,13 @@ from audit_common import (
     Outcome,
     Refusal,
     emit,
-    kubectl_json,
-    load_yaml_docs,
     refuse_blank_derivation,
     refuse_empty,
     run_cli,
+)
+from clusterread import (
+    kubectl_json,
+    load_yaml_docs,
     tracked_yaml_docs,
     try_kubectl_json,
 )
@@ -385,9 +387,12 @@ def render(assessment: Assessment, contents: dict[str, tuple[int | None, str | N
     )
 
 
-def main() -> int:
+def main(*, kubectl=None, try_kubectl=None, declared_fn=None) -> int:
+    read_k8s = kubectl_json if kubectl is None else kubectl
+    fetch_k8s = try_kubectl_json if try_kubectl is None else try_kubectl
+    derive_ns = declared_namespaces if declared_fn is None else declared_fn
     try:
-        declared = declared_namespaces()
+        declared = derive_ns()
     except AuditError as err:
         raise AuditError(
             f"cannot derive the declared set — the App Registry, or git's index ({err})"
@@ -399,10 +404,10 @@ def main() -> int:
         # when there is nothing to judge.
         return emit(PROGRAM, Outcome.from_refusal(refuse_blank_derivation("namespaces")))
 
-    judged = judge(kubectl_json("get", "ns").get("items") or [], declared)
+    judged = judge(read_k8s("get", "ns").get("items") or [], declared)
     if isinstance(judged, Refusal):
         return emit(PROGRAM, Outcome.from_refusal(judged))
-    contents = {name: contents_of(name) for name in judged.undeclared}
+    contents = {name: contents_of(name, fetch=fetch_k8s) for name in judged.undeclared}
     return emit(PROGRAM, render(judged, contents))
 
 

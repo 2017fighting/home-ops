@@ -78,7 +78,7 @@ class VaAuditContract(SharedContract, AuditCase):
     member = MEMBER
 
     def test_clean_cluster_reports_the_counts(self):
-        proc = self.run_audit(self.member, self.member.clean)
+        proc = self.run_in_process(self.member, self.member.clean)
 
         self.assertEqual(
             proc.stdout.splitlines(),
@@ -102,7 +102,7 @@ class VaAuditContract(SharedContract, AuditCase):
             "fixture precondition: the subject must not be terminating, or it exercises the other leg",
         )
 
-        proc = self.run_audit(self.member, {"pv": drop(pv, gone), "volumeattachment": va})
+        proc = self.run_in_process(self.member, {"pv": drop(pv, gone), "volumeattachment": va})
 
         self.assertIn(gone, proc.stderr)
         self.assertIn("kubectl patch volumeattachment", proc.stderr)
@@ -113,7 +113,7 @@ class VaAuditContract(SharedContract, AuditCase):
         subject = terminating(library("volumeattachment")["items"][0], "2026-07-14T13:49:54Z")
         gone = subject["spec"]["source"]["persistentVolumeName"]
 
-        proc = self.run_audit(
+        proc = self.run_in_process(
             self.member, {"pv": drop(library("pv")["items"], gone), "volumeattachment": [subject]}
         )
 
@@ -133,7 +133,7 @@ class VaAuditContract(SharedContract, AuditCase):
         """
         subject = terminating(library("volumeattachment")["items"][0], "yesterday-ish")
 
-        proc = self.run_audit(
+        proc = self.run_in_process(
             self.member, {"pv": library("pv")["items"], "volumeattachment": [subject]}
         )
 
@@ -152,7 +152,7 @@ class VaAuditContract(SharedContract, AuditCase):
         subject = terminating(library("volumeattachment")["items"][0], now_rfc3339())
         gone = subject["spec"]["source"]["persistentVolumeName"]
 
-        proc = self.run_audit(
+        proc = self.run_in_process(
             self.member, {"pv": drop(library("pv")["items"], gone), "volumeattachment": [subject]}
         )
 

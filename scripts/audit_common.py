@@ -100,13 +100,7 @@ from collections.abc import Callable
 from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import Enum
-import json
-import os
-import subprocess
 import sys
-from typing import Any
-
-import reporead
 
 
 class AuditError(Exception):
@@ -327,36 +321,8 @@ def emit(program: str, outcome: Outcome) -> int:
     return _CODES[outcome.status]
 
 
-def kubectl_json(*args: str) -> dict[str, Any]:
-    """`kubectl ... -o json`, or raise `AuditError`. Never returns a partial parse."""
-    try:
-        out = subprocess.run(
-            ["kubectl", *args, "-o", "json"],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-    except FileNotFoundError as err:
-        raise AuditError("kubectl not found in PATH") from err
-    if out.returncode != 0:
-        first = out.stderr.strip().splitlines()[0] if out.stderr.strip() else "no stderr"
-        raise AuditError(f"kubectl {' '.join(args)} failed: {first}")
-    try:
-        return json.loads(out.stdout)
-    except json.JSONDecodeError as err:
-        raise AuditError(f"kubectl {' '.join(args)} returned unparseable JSON: {err}") from err
-
-
-def try_kubectl_json(*args: str) -> tuple[dict[str, Any] | None, str | None]:
-    """`(document, None)` on success, or `(None, reason)` on a non-fatal read failure."""
-    try:
-        return kubectl_json(*args), None
-    except AuditError as err:
-        return None, str(err)
-
-
-def _require_yaml(program_hint: str = "audit"):
-    """Import PyYAML lazily — the family's import floor, see this module's header."""
+def require_yaml(program_hint: str = "audit"):
+    """Import PyYAML lazily so stdlib-only callers pay no parser cost until needed."""
     try:
         import yaml
     except ImportError as err:  # pragma: no cover - depends on interpreter environment
@@ -365,64 +331,3 @@ def _require_yaml(program_hint: str = "audit"):
             f"so the project environment (pyproject.toml + uv.lock) is what answers"
         ) from err
     return yaml
-
-
-def load_yaml_docs(path: str, *, skip_unreadable: bool = False, program_hint: str = "audit") -> list[Any]:
-    """Load non-empty YAML documents from `path`.
-
-    When `skip_unreadable` is True, OSError or YAML syntax errors return `[]` (used when scanning
-    general repo manifests whose syntax belongs to lint rather than the audit). Otherwise raises
-    `AuditError`. A multi-document load, so manifests never drop silently, and empty documents
-    are filtered here (unlike `lintrepo._loads`, where a `None` first document IS a finding).
-    """
-    yaml = _require_yaml(program_hint)
-    # Imported HERE, after `_require_yaml` has answered "is PyYAML there?" in this module's own
-    # words: `yamlio` imports PyYAML the moment it is imported, so a top-level import would put
-    # the parser in every member's import path. `scripts/tests/test_audit_common.py` asserts the
-    # top-level import set (this module's own imports are stdlib only).
-    import yamlio
-
-    try:
-        with open(path, encoding="utf-8") as fh:
-            return [doc for doc in yamlio.load_all(fh) if doc is not None]
-    except (OSError, yaml.YAMLError) as err:
-        if skip_unreadable:
-            return []
-        raise AuditError(err) from err
-
-
-def tracked_yaml_docs(
-    root: str,
-    roots: Sequence[str],
-    *,
-    program_hint: str = "audit",
-) -> list[tuple[str, list[Any]]]:
-    """Read `(repo_rel_path, docs)` for every tracked `*.y*ml` file under `roots`.
-
-    Walks `reporead.tracked_yaml`, the same git index `scripts/lint.py` reads, so the audits and
-    the lint cannot disagree about which files exist. Raises `AuditError` if `root` is not a git
-    checkout (or PyYAML is missing); skips individual unparseable manifests because broken YAML
-    is the lint's gate failure, not an audit verdict.
-    """
-    try:
-        rels = reporead.tracked_yaml(root, tuple(roots))
-    except reporead.RepoReadError as err:
-        raise AuditError(f"not a git checkout, or git could not list it: {err.err}") from err
-    return [
-        (rel, load_yaml_docs(os.path.join(root, rel), skip_unreadable=True, program_hint=program_hint))
-        for rel in rels
-    ]
-
-
-def pv_backing(pv: dict[str, Any] | None) -> str:
-    """Where a PersistentVolume's data lives, for a reader who has to inspect or delete it."""
-    if not pv:
-        return "-"
-    spec = pv.get("spec") or {}
-    attrs = (spec.get("csi") or {}).get("volumeAttributes") or {}
-    if attrs.get("nfsPath"):
-        return f"{attrs.get('nfsServer')}:{attrs.get('nfsPath')}"
-    nfs = spec.get("nfs") or {}
-    if nfs:
-        return f"{nfs.get('server')}:{nfs.get('path')}"
-    return (spec.get("csi") or {}).get("volumeHandle") or "-"

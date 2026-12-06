@@ -274,141 +274,145 @@ class VerifyImagesPlanTest(unittest.TestCase):
         self.assertIn("FAILED 1/2", err.getvalue())
 
 
-KUBECTL_STUB = """#!/usr/bin/env python3
-import json, os, sys
-args = sys.argv[1:]
-if os.environ.get("TEST_KUBECTL_FAIL") == "1":
-    print("connection refused", file=sys.stderr)
-    raise SystemExit(1)
-if args[:1] == ["version"]:
-    print(json.dumps({"serverVersion": {"gitVersion": os.environ.get("TEST_LIVE_K8S", "v1.35.10")}}))
-    raise SystemExit(0)
-if args[:2] == ["get", "nodes"]:
-    print(json.dumps({"items": [
-        {"metadata": {"name": "cp-0"}, "status": {"addresses": [{"type": "InternalIP", "address": "192.168.9.10"}]}},
-        {"metadata": {"name": "cp-1"}, "status": {"addresses": [{"type": "InternalIP", "address": "192.168.9.11"}]}},
-    ]}))
-    raise SystemExit(0)
-print(f"unexpected kubectl args: {args}", file=sys.stderr)
-raise SystemExit(1)
-"""
-
-TALOSCTL_STUB = """#!/usr/bin/env python3
-import json, os, sys, time
-args = sys.argv[1:]
-log = os.environ.get("TEST_TALOS_LOG")
-if log:
-    with open(log, "a", encoding="utf-8") as fh:
-        fh.write(json.dumps(args) + "\\n")
-if args[:1] == ["version"]:
-    print(f"Client:\\nTalos {os.environ.get('TEST_CLIENT_TALOS', 'v1.14.5')}")
-    raise SystemExit(0)
-if args[:2] == ["image", "k8s-bundle"]:
-    ver = args[args.index("--k8s-version") + 1]
-    for line in [
-        "registry.k8s.io/etcd:v3.7.0",
-        "registry.k8s.io/pause:3.10.1",
-        f"registry.k8s.io/kube-apiserver:{ver}",
-        f"registry.k8s.io/kube-controller-manager:{ver}",
-        f"registry.k8s.io/kube-scheduler:{ver}",
-        f"registry.k8s.io/kube-proxy:{ver}",
-        f"ghcr.io/siderolabs/kubelet:{ver}",
-    ]:
-        print(line)
-    raise SystemExit(0)
-if len(args) >= 5 and args[0] == "-n" and args[2:4] == ["image", "pull"]:
-    node, ref = args[1], args[4]
-    if ref == os.environ.get("TEST_HANG_REF"):
-        time.sleep(float(os.environ.get("TEST_HANG_SLEEP", "2.0")))
-    if f"{node}|{ref}" in (os.environ.get("TEST_FAIL_PULLS") or "").split(","):
-        print("rpc error: blob missing", file=sys.stderr)
-        raise SystemExit(1)
-    raise SystemExit(0)
-print(f"unexpected talosctl args: {args}", file=sys.stderr)
-raise SystemExit(1)
-"""
-
-
 class VerifyImagesCliContractTest(unittest.TestCase):
-    """CLI contract tests across subprocess, HTTP double, and tool stubs."""
+    """Contract tests for `verify-images.main` over injected ports, plus 1 CLI smoke test."""
 
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = pathlib.Path(self.tmp.name)
         self.repo = _write_tf_repo(self.root / "repo")
-        self.bindir = self.root / "bin"
-        self.bindir.mkdir()
-        self._install_stub("kubectl", KUBECTL_STUB)
-        self._install_stub("talosctl", TALOSCTL_STUB)
-        self.talos_log = self.root / "talos.log"
         self.server, self.release_url = _start_release_server({"/stable-1.34.txt": (200, "v1.34.13\n")})
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
 
-    def _install_stub(self, name: str, body: str) -> None:
-        path = self.bindir / name
-        path.write_text(body, encoding="utf-8")
-        path.chmod(0o755)
+    def _run_port(
+        self,
+        *args: str,
+        live_k8s: str = "v1.35.10",
+        client_talos: str = "v1.14.5",
+        fail_pulls: set[tuple[str, str]] = frozenset(),
+        kubectl_fail: bool = False,
+        missing_tool: str | None = None,
+        pulls_log: list[tuple[str, str]] | None = None,
+        pull_fn=None,
+        extra_env: dict[str, str] | None = None,
+    ) -> subprocess.CompletedProcess[str]:
+        nodes_doc = {
+            "items": [
+                {"metadata": {"name": "cp-0"}, "status": {"addresses": [{"type": "InternalIP", "address": "192.168.9.10"}]}},
+                {"metadata": {"name": "cp-1"}, "status": {"addresses": [{"type": "InternalIP", "address": "192.168.9.11"}]}},
+            ]
+        }
 
-    def _run(self, *args: str, extra_env: dict[str, str] | None = None, bare_path: bool = False) -> subprocess.CompletedProcess[str]:
-        env = {k: v for k, v in os.environ.items() if not k.startswith(("TEST_", "VERIFY_", "TALOS_", "K8S_", "NODES"))}
-        env["PATH"] = str(self.bindir) if bare_path else f"{self.bindir}:{env.get('PATH', '')}"
-        env["TEST_TALOS_LOG"] = str(self.talos_log)
-        env["VERIFY_K8S_RELEASE_BASE_URL"] = self.release_url
-        env["VERIFY_RETRY_DELAY"] = "0.01"
-        env["VERIFY_RETRIES"] = "2"
+        def fake_kubectl(*kargs: str) -> dict:
+            if kubectl_fail:
+                raise audit_common.AuditError("kubectl version failed: connection refused")
+            if kargs[:1] == ("version",):
+                return {"serverVersion": {"gitVersion": live_k8s}}
+            if kargs[:2] == ("get", "nodes"):
+                return nodes_doc
+            raise audit_common.AuditError(f"unexpected kubectl args: {kargs}")
+
+        def default_pull(node: str, ref: str) -> tuple[int, str]:
+            if pulls_log is not None:
+                pulls_log.append((node, ref))
+            if (node, ref) in fail_pulls:
+                return 1, "rpc error: blob missing"
+            return 0, ""
+
+        env = {
+            "VERIFY_K8S_RELEASE_BASE_URL": self.release_url,
+            "VERIFY_RETRY_DELAY": "0.01",
+            "VERIFY_RETRIES": "2",
+        }
         if extra_env:
             env.update(extra_env)
-        return subprocess.run(
-            [sys.executable, str(SCRIPT_PATH), "--repo", str(self.repo), *args],
+
+        out, err = io.StringIO(), io.StringIO()
+        import contextlib
+
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = audit_common.run_cli(
+                vi.PROGRAM,
+                lambda: vi.main(
+                    ["--repo", str(self.repo), *args],
+                    environ=env,
+                    out_stream=out,
+                    err_stream=err,
+                    kubectl=fake_kubectl,
+                    talos_client_version=lambda: client_talos,
+                    fetch_bundle=lambda ver: _bundle_text(ver),
+                    pull_fn=default_pull if pull_fn is None else pull_fn,
+                    which=lambda name: None if name == missing_tool else f"/usr/bin/{name}",
+                ),
+            )
+        return subprocess.CompletedProcess(args=[str(SCRIPT_PATH)], returncode=rc, stdout=out.getvalue(), stderr=err.getvalue())
+
+    def test_cli_smoke_dry_run_over_subprocess(self) -> None:
+        """One minimal CLI subprocess smoke test exercising argparse + stubs on PATH."""
+        bindir = self.root / "bin"
+        bindir.mkdir()
+        for name, body in (
+            (
+                "kubectl",
+                f"#!{sys.executable}\nimport json, sys\n"
+                'print(json.dumps({"serverVersion": {"gitVersion": "v1.33.5"}} if sys.argv[1] == "version" '
+                'else {"items": [{"metadata": {"name": "cp-0"}, "status": {"addresses": [{"type": "InternalIP", "address": "192.168.9.10"}]}}]}))\n',
+            ),
+            (
+                "talosctl",
+                f"#!{sys.executable}\nimport sys\n"
+                'v = sys.argv[-1]\n'
+                'print("Talos v1.14.5" if sys.argv[1] == "version" else "\\n".join(['
+                'f"registry.k8s.io/{i}:{v}" for i in ("kube-apiserver","kube-controller-manager","kube-scheduler","kube-proxy")'
+                '] + ["registry.k8s.io/etcd:v3.7.0", "registry.k8s.io/pause:3.10.1", f"ghcr.io/siderolabs/kubelet:{v}"]))\n',
+            ),
+        ):
+            stub = bindir / name
+            stub.write_text(body, encoding="utf-8")
+            stub.chmod(0o755)
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("TEST_", "VERIFY_", "TALOS_", "K8S_", "NODES"))}
+        env["PATH"] = f"{bindir}:{env.get('PATH', '')}"
+        env["VERIFY_K8S_RELEASE_BASE_URL"] = self.release_url
+        proc = subprocess.run(
+            [sys.executable, str(SCRIPT_PATH), "--repo", str(self.repo), "--talos", "v1.14.5", "--k8s", "v1.35.10", "--dry-run"],
             capture_output=True,
             text=True,
             env=env,
             check=False,
         )
-
-    def _logged_pulls(self) -> list[list[str]]:
-        if not self.talos_log.exists():
-            return []
-        return [
-            json.loads(line)
-            for line in self.talos_log.read_text(encoding="utf-8").splitlines()
-            if line and json.loads(line)[2:4] == ["image", "pull"]
-        ]
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("k8s steps: v1.34.13 v1.35.10", proc.stdout)
+        self.assertIn("dry run: nothing pulled, nothing verified", proc.stdout)
 
     def test_dry_run_steps_minor_chain_on_stdout_and_pulls_nothing(self) -> None:
-        proc = self._run(
-            "--talos",
-            "v1.14.5",
-            "--k8s",
-            "v1.35.10",
-            "--dry-run",
-            extra_env={"TEST_LIVE_K8S": "v1.33.5"},
-        )
+        pulls: list[tuple[str, str]] = []
+        proc = self._run_port("--talos", "v1.14.5", "--k8s", "v1.35.10", "--dry-run", live_k8s="v1.33.5", pulls_log=pulls)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(proc.stderr, "")
         self.assertIn("k8s steps: v1.34.13 v1.35.10", proc.stdout)
         self.assertIn("dry run: nothing pulled, nothing verified", proc.stdout)
-        self.assertEqual(self._logged_pulls(), [])
+        self.assertEqual(pulls, [])
 
     def test_clean_run_puts_only_ok_line_on_stdout_and_progress_on_stderr(self) -> None:
-        proc = self._run("--talos", "v1.14.5", "--k8s", "v1.35.10")
+        pulls: list[tuple[str, str]] = []
+        proc = self._run_port("--talos", "v1.14.5", "--k8s", "v1.35.10", pulls_log=pulls)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(
             proc.stdout,
             "verify-images: OK — 9 reference(s) verified, each pulled completely on 2/2 node(s)\n",
         )
         self.assertIn("[ 1/ 9]", proc.stderr)
-        self.assertEqual(len(self._logged_pulls()), 18)
+        self.assertEqual(len(pulls), 18)
 
     def test_failed_pull_exits_one_with_empty_stdout(self) -> None:
-        proc = self._run(
+        proc = self._run_port(
             "--talos",
             "v1.14.5",
             "--k8s",
             "v1.35.10",
-            extra_env={"TEST_FAIL_PULLS": "192.168.9.11|registry.k8s.io/pause:3.10.1"},
+            fail_pulls={("192.168.9.11", "registry.k8s.io/pause:3.10.1")},
         )
         self.assertEqual(proc.returncode, 1, proc.stderr)
         self.assertEqual(proc.stdout, "")
@@ -416,41 +420,58 @@ class VerifyImagesCliContractTest(unittest.TestCase):
         self.assertIn("registry.k8s.io/pause:3.10.1", proc.stderr)
 
     def test_hanging_pull_emits_heartbeat_times_out_and_exits_one(self) -> None:
-        proc = self._run(
-            "--talos",
-            "v1.14.5",
-            "--k8s",
-            "v1.35.10",
-            "--nodes",
-            "192.168.9.10",
-            extra_env={
-                "TEST_HANG_REF": "registry.k8s.io/pause:3.10.1",
-                "TEST_HANG_SLEEP": "2.0",
-                "VERIFY_HEARTBEAT": "0.05",
-                "VERIFY_PULL_TIMEOUT": "0.18",
-                "VERIFY_RETRIES": "1",
-            },
-        )
-        self.assertEqual(proc.returncode, 1, proc.stderr)
-        self.assertEqual(proc.stdout, "")
-        self.assertIn("still running", proc.stderr)
-        self.assertIn("timed out after 0.18s", proc.stderr)
+        err = io.StringIO()
+
+        def hang_or_succeed(node: str, ref: str) -> tuple[int, str]:
+            def fake_popen(_cmd, *, stdout, stderr):
+                code = "import time; time.sleep(2.0)" if ref == "registry.k8s.io/pause:3.10.1" else "pass"
+                return subprocess.Popen([sys.executable, "-c", code], stdout=stdout, stderr=stderr)
+
+            return vi._run_talosctl_pull(
+                node,
+                ref,
+                pull_timeout=0.18,
+                heartbeat=0.05,
+                err_stream=err,
+                popen_fn=fake_popen,
+            )
+
+        out = io.StringIO()
+        import contextlib
+
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = audit_common.run_cli(
+                vi.PROGRAM,
+                lambda: vi.main(
+                    ["--repo", str(self.repo), "--talos", "v1.14.5", "--k8s", "v1.35.10", "--nodes", "192.168.9.10"],
+                    environ={"VERIFY_HEARTBEAT": "0.05", "VERIFY_PULL_TIMEOUT": "0.18", "VERIFY_RETRIES": "1"},
+                    out_stream=out,
+                    err_stream=err,
+                    kubectl=lambda *a: {"serverVersion": {"gitVersion": "v1.35.10"}},
+                    talos_client_version=lambda: "v1.14.5",
+                    fetch_bundle=lambda ver: _bundle_text(ver),
+                    pull_fn=hang_or_succeed,
+                    which=lambda _n: "/usr/bin/tool",
+                ),
+            )
+        self.assertEqual(rc, 1, err.getvalue())
+        self.assertEqual(out.getvalue(), "")
+        self.assertIn("still running", err.getvalue())
+        self.assertIn("timed out after 0.18s", err.getvalue())
 
     def test_missing_tool_unreachable_cluster_and_schematic_mismatch_exit_two(self) -> None:
-        (self.bindir / "talosctl").unlink()
-        missing = self._run(bare_path=True)
+        missing = self._run_port(missing_tool="talosctl")
         self.assertEqual(missing.returncode, 2)
         self.assertEqual(missing.stdout, "")
         self.assertIn("talosctl not found", missing.stderr)
 
-        self._install_stub("talosctl", TALOSCTL_STUB)
-        unreachable = self._run(extra_env={"TEST_KUBECTL_FAIL": "1"})
+        unreachable = self._run_port(kubectl_fail=True)
         self.assertEqual(unreachable.returncode, 2)
         self.assertEqual(unreachable.stdout, "")
         self.assertIn("kubectl version failed", unreachable.stderr)
 
         _write_tf_repo(self.repo, output_id="f" * 64)
-        mismatch = self._run()
+        mismatch = self._run_port()
         self.assertEqual(mismatch.returncode, 2)
         self.assertEqual(mismatch.stdout, "")
         self.assertIn("schematic mismatch", mismatch.stderr)

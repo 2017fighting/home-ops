@@ -89,7 +89,7 @@ class SpegelVerifyContract(SharedContract, AuditCase):
             a["address"] for n in library("nodes")["items"] for a in n["status"]["addresses"] if a["type"] == "InternalIP"
         ]
 
-        proc = self.run_audit(self.member, self.member.clean)
+        proc = self.run_in_process(self.member, self.member.clean)
 
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(len(proc.stdout.splitlines()), 1, proc.stdout)
@@ -106,7 +106,7 @@ class SpegelVerifyContract(SharedContract, AuditCase):
         the recovery is printed — recreating the pods re-runs the init container, which is the
         one action that restores the file until the native mirror config owns it.
         """
-        proc = self.run_audit(self.member, self.member.clean, talos=self.member.talos_finding)
+        proc = self.run_in_process(self.member, self.member.clean, talos=self.member.talos_finding)
 
         self.assertEqual(proc.returncode, 1, proc.stderr)
         self.assertEqual(proc.stdout, "", "a finding must not leak onto stdout")
@@ -124,7 +124,7 @@ class SpegelVerifyContract(SharedContract, AuditCase):
         """
         peer = {SPEGEL_HOSTS: "[host.'http://192.168.9.99:30020']\ncapabilities = ['pull', 'resolve']\n"}
 
-        proc = self.run_audit(self.member, self.member.clean, talos={**self.member.talos, **peer})
+        proc = self.run_in_process(self.member, self.member.clean, talos={**self.member.talos, **peer})
 
         self.assertEqual(proc.returncode, 1, proc.stderr)
         self.assertIn("does not name http://", proc.stderr)
@@ -143,7 +143,7 @@ class SpegelVerifyContract(SharedContract, AuditCase):
             ),
         }
 
-        proc = self.run_audit(self.member, self.member.clean, talos=flipped)
+        proc = self.run_in_process(self.member, self.member.clean, talos=flipped)
 
         self.assertEqual(proc.returncode, 1, proc.stderr)
         self.assertIn("discard_unpacked_layers", proc.stderr)
@@ -163,7 +163,7 @@ class SpegelVerifyContract(SharedContract, AuditCase):
             ),
         }
 
-        proc = self.run_audit(self.member, self.member.clean, talos=moved)
+        proc = self.run_in_process(self.member, self.member.clean, talos=moved)
 
         self.assertEqual(proc.returncode, 1, proc.stderr)
         self.assertIn("config_path", proc.stderr)
@@ -177,7 +177,7 @@ class SpegelVerifyContract(SharedContract, AuditCase):
         daemonsets = json.loads(json.dumps(library("daemonset")["items"]))
         daemonsets[0]["status"]["numberReady"] = 2
 
-        proc = self.run_audit(self.member, {"nodes": library("nodes")["items"], "daemonset": daemonsets})
+        proc = self.run_in_process(self.member, {"nodes": library("nodes")["items"], "daemonset": daemonsets})
 
         self.assertEqual(proc.returncode, 1, proc.stderr)
         self.assertIn("2/3 ready", proc.stderr)
@@ -189,7 +189,7 @@ class SpegelVerifyContract(SharedContract, AuditCase):
         and this is where the two meet: an API that answers, in a namespace that exists, with
         no Spegel DaemonSet is reporting a removal — not a read that failed.
         """
-        proc = self.run_audit(self.member, {"nodes": library("nodes")["items"], "daemonset": []})
+        proc = self.run_in_process(self.member, {"nodes": library("nodes")["items"], "daemonset": []})
 
         self.assertEqual(proc.returncode, 1, proc.stderr)
         self.assertIn("no such DaemonSet", proc.stderr)
@@ -202,7 +202,7 @@ class SpegelVerifyContract(SharedContract, AuditCase):
         family's three codes were split to prevent (see audit_common.py). The run is not
         wasted: whatever the readable nodes said is printed before the exit code.
         """
-        proc = self.run_audit(self.member, self.member.clean, fail=("192.168.9.11",))
+        proc = self.run_in_process(self.member, self.member.clean, fail=("192.168.9.11",))
 
         self.assertEqual(proc.returncode, 2, proc.stdout)
         self.assertEqual(proc.stdout, "", "could-not-look must never print OK")
@@ -214,7 +214,7 @@ class SpegelVerifyContract(SharedContract, AuditCase):
         nodes = json.loads(json.dumps(library("nodes")["items"]))
         nodes[0]["status"]["addresses"] = [a for a in nodes[0]["status"]["addresses"] if a["type"] != "InternalIP"]
 
-        proc = self.run_audit(self.member, {"nodes": nodes, "daemonset": library("daemonset")["items"]})
+        proc = self.run_in_process(self.member, {"nodes": nodes, "daemonset": library("daemonset")["items"]})
 
         self.assertEqual(proc.returncode, 2, proc.stdout)
         self.assertEqual(proc.stdout, "")

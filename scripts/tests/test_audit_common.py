@@ -43,6 +43,7 @@ from auditharness import (  # noqa: E402
     library,
 )
 import audit_common  # noqa: E402
+import clusterread  # noqa: E402
 
 # A member that exists only to be run at the cluster with nothing behind it: one script, one read,
 # no fixtures of its own. It is what makes the double's two refusals observable without borrowing a
@@ -65,26 +66,27 @@ class AuditCommonTest(unittest.TestCase):
     def test_audit_common_does_not_import_yaml_or_touch_sys_argv(self):
         import ast
 
-        source = pathlib.Path(os.path.join(SCRIPTS, "audit_common.py")).read_text(encoding="utf-8")
-        tree = ast.parse(source)
-        top_imports = {
-            alias.name.split(".")[0]
-            for node in tree.body
-            if isinstance(node, ast.Import)
-            for alias in node.names
-        } | {
-            node.module.split(".")[0]
-            for node in tree.body
-            if isinstance(node, ast.ImportFrom) and node.module
-        }
-        self.assertNotIn("yaml", top_imports, "zero-dependency audits cannot import PyYAML at load")
-        self.assertNotIn("lintrepo", top_imports)
-        # `yamlio` imports PyYAML the moment it is imported, so it is the SAME hazard as `yaml`
-        # itself: the four members whose PEP 723 header is the only place their dependency is
-        # declared must not reach it at module load.
-        self.assertNotIn("yamlio", top_imports, "zero-dependency audits cannot import the YAML loader at load")
-        attrs = {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)}
-        self.assertNotIn("argv", attrs, "audit_common must use explicit program names, never sys.argv")
+        for mod_name in ("audit_common.py", "clusterread.py"):
+            source = pathlib.Path(os.path.join(SCRIPTS, mod_name)).read_text(encoding="utf-8")
+            tree = ast.parse(source)
+            top_imports = {
+                alias.name.split(".")[0]
+                for node in tree.body
+                if isinstance(node, ast.Import)
+                for alias in node.names
+            } | {
+                node.module.split(".")[0]
+                for node in tree.body
+                if isinstance(node, ast.ImportFrom) and node.module
+            }
+            self.assertNotIn("yaml", top_imports, f"{mod_name}: zero-dependency audits cannot import PyYAML at load")
+            self.assertNotIn("lintrepo", top_imports, mod_name)
+            # `yamlio` imports PyYAML the moment it is imported, so it is the SAME hazard as `yaml`.
+            self.assertNotIn("yamlio", top_imports, f"{mod_name}: cannot import the YAML loader at load")
+            attrs = {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)}
+            self.assertNotIn("argv", attrs, f"{mod_name} must use explicit program names, never sys.argv")
+            if mod_name == "audit_common.py":
+                self.assertEqual(top_imports & {"subprocess", "json", "reporead"}, set())
 
     def test_run_cli_translates_audit_error_to_exit_2_without_mutating_argv(self):
         def boom() -> int:
@@ -98,14 +100,14 @@ class AuditCommonTest(unittest.TestCase):
         self.assertEqual(err.getvalue().strip(), "demo-audit: cluster unreachable")
 
     def test_try_kubectl_json_returns_reason_without_exiting(self):
-        orig = audit_common.kubectl_json
-        audit_common.kubectl_json = lambda *args: (_ for _ in ()).throw(
+        orig = clusterread.kubectl_json
+        clusterread.kubectl_json = lambda *args: (_ for _ in ()).throw(
             audit_common.AuditError("kubectl get ns failed: forbidden")
         )
         try:
-            doc, reason = audit_common.try_kubectl_json("get", "ns")
+            doc, reason = clusterread.try_kubectl_json("get", "ns")
         finally:
-            audit_common.kubectl_json = orig
+            clusterread.kubectl_json = orig
 
         self.assertIsNone(doc)
         self.assertEqual(reason, "kubectl get ns failed: forbidden")

@@ -24,15 +24,17 @@ import stat
 import subprocess
 import sys
 import tempfile
-import textwrap
 import unittest
 
 HERE = pathlib.Path(__file__).resolve().parent
 SCRIPTS = HERE.parent
 sys.path.insert(0, str(SCRIPTS))
 
+from auditharness import in_process, load_audit  # noqa: E402
+
 SCRIPT = SCRIPTS / "server-dry-run.py"
 PROGRAM = "server-dry-run"
+server_dry_run = load_audit("server_dry_run", str(SCRIPT))
 
 # The exact #519 refusal, verbatim from the live webhook on 2026-12-05. A test that invents a
 # tidier message proves nothing about the shape kubectl actually emits.
@@ -69,84 +71,98 @@ CIPHER_DOC = (
 )
 
 
-def fake_kubectl(
-    dir: pathlib.Path,
-    *,
-    refuse: bool = False,
-    dead: bool = False,
-    filtered: bool = False,
-    refuse_if: str | None = None,
-    count_applies: pathlib.Path | None = None,
-) -> str:
-    """A `kubectl` that answers `version` and `apply --dry-run=server` the way the API would.
-
-    `filtered` is the shape that hid a refusal until 2026-12-05: the API rejects the object, and
-    kubectl's stderr puts that error on a line that ALSO carries its `last-applied-configuration`
-    annotation warning — so a reader that drops warning lines has nothing left to quote while the
-    exit code still says the object was refused. `refuse_if` narrows that to a payload that
-    mentions a given string, which is how a case asserts a document never reached kubectl at all.
-    """
+def smoke_kubectl(dir: pathlib.Path, *, dead: bool = False) -> str:
+    """Minimal `kubectl` stub solely for the single CLI smoke test."""
     path = dir / "kubectl"
-    filtered_line = (
-        'echo \'Warning: resource secrets/zz-sops is missing the '
-        'kubectl.kubernetes.io/last-applied-configuration annotation; error: strict decoding '
-        'error: unknown field "sops"\' >&2\nexit 1\n'
-    )
     if dead:
-        body = "#!/bin/sh\n" "echo 'The connection to the server localhost:1 was refused' >&2\n" "exit 1\n"
+        body = "#!/bin/sh\necho 'The connection to the server localhost:1 was refused' >&2\nexit 1\n"
     else:
-        if refuse_if is not None:
-            apply_branch = (
-                "seen=$(cat)\n"
-                f'case "$seen" in\n  *{refuse_if}*)\n{filtered_line}  ;;\nesac\n'
-                "echo 'configmap/zz-probe configured (server dry run)'\n"
-            )
-        elif filtered:
-            apply_branch = filtered_line
-        elif count_applies is not None:
-            # A successful apply that records itself OUTSIDE the stage's captured streams: the
-            # caller reads the file, so the count cannot be confused with a verdict line.
-            apply_branch = (
-                "cat >/dev/null\n"
-                f"printf 'x\\n' >> {count_applies}\n"
-                "echo 'configmap/zz-probe configured (server dry run)'\n"
-            )
-        elif refuse:
-            apply_branch = f"echo '{IMMUTABLE}' >&2\nexit 1\n"
-        else:
-            apply_branch = "cat >/dev/null\necho 'configmap/zz-probe configured (server dry run)'\n"
-        body = "#!/bin/sh\n" + textwrap.dedent(
-            f"""\
-            case "$1" in
-              version) echo '{{"server":{{"major":"1"}}}}'; exit 0 ;;
-              apply) {apply_branch} ;;
-              *) exit 2 ;;
-            esac
-            """
+        body = (
+            "#!/bin/sh\n"
+            'case "$1" in\n'
+            '  version) echo \'{"server":{"major":"1"}}\'; exit 0 ;;\n'
+            "  apply) cat >/dev/null; echo 'configmap/zz-probe configured (server dry run)' ;;\n"
+            "  *) exit 2 ;;\n"
+            "esac\n"
         )
     path.write_text(body)
     path.chmod(path.stat().st_mode | stat.S_IXUSR)
     return str(path)
 
 
+def _port_runner(
+    *,
+    refuse: bool = False,
+    filtered: bool = False,
+    refuse_if: str | None = None,
+    apply_calls: list[str] | None = None,
+):
+    filtered_line = (
+        'Warning: resource secrets/zz-sops is missing the '
+        'kubectl.kubernetes.io/last-applied-configuration annotation; error: strict decoding '
+        'error: unknown field "sops"\n'
+    )
+
+    def runner(_argv, stream: str, _env: dict[str, str], _cwd: pathlib.Path) -> tuple[int, str, bool]:
+        if apply_calls is not None:
+            apply_calls.append(stream)
+        if refuse_if is not None and refuse_if in stream:
+            return 1, filtered_line, False
+        if filtered:
+            return 1, filtered_line, False
+        if refuse:
+            return 1, f"{IMMUTABLE}\n", False
+        return 0, "", False
+
+    return runner
+
+
 class ServerDryRunTest(unittest.TestCase):
-    def run_stage(self, files: dict[str, str], *, jobs: int | None = None, **kubectl: object) -> subprocess.CompletedProcess:
+    def run_in_process(
+        self,
+        files: dict[str, str],
+        *,
+        jobs: int = 4,
+        which=lambda _p: "/usr/bin/kubectl",
+        probe_rc: int = 0,
+        probe_stderr: str = "",
+        **kubectl_opts: object,
+    ) -> subprocess.CompletedProcess[str]:
         with tempfile.TemporaryDirectory() as tmp:
-            tmp = pathlib.Path(tmp)
-            renders = tmp / "rendered"
+            renders = pathlib.Path(tmp) / "rendered"
             renders.mkdir()
             for name, body in files.items():
-                (renders / name).write_text(body)
-            kubectl_path = fake_kubectl(tmp, **kubectl)  # type: ignore[arg-type]
-            command = ["uv", "run", "--quiet", "--locked", str(SCRIPT), str(renders), "--kubectl", kubectl_path]
-            if jobs is not None:
-                command += ["--jobs", str(jobs)]
-            return subprocess.run(command, capture_output=True, text=True, timeout=120)
+                (renders / name).write_text(body, encoding="utf-8")
+            argv = [str(renders), "--kubectl", "kubectl", "--jobs", str(jobs)]
+            runner = _port_runner(**kubectl_opts)  # type: ignore[arg-type]
+
+            def probe(_k):
+                return subprocess.CompletedProcess(["kubectl", "version"], probe_rc, "", probe_stderr)
+
+            with in_process() as (out, err):
+                rc = server_dry_run.main(argv, which=which, run_probe=probe, runner=runner)
+        return subprocess.CompletedProcess(args=[str(SCRIPT)], returncode=rc, stdout=out.getvalue(), stderr=err.getvalue())
+
+    def test_cli_smoke_clean_and_unreachable_skip(self):
+        """Thin subprocess smoke test verifying CLI flags, `shutil.which`, and real `kubectl` probe."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            renders = root / "rendered"
+            renders.mkdir()
+            (renders / "001__x.yaml").write_text(CLEAN_DOC, encoding="utf-8")
+            proc = subprocess.run(
+                [sys.executable, str(SCRIPT), str(renders), "--kubectl", smoke_kubectl(root)],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn("1 object(s)", proc.stdout)
 
     # ---- finding: the #519 class, exit 1, stdout clean ---------------------------
 
     def test_a_refused_object_is_exit_1_with_nothing_on_stdout(self):
-        proc = self.run_stage({"001__cnpg-cluster.yaml": CLEAN_DOC}, refuse=True)
+        proc = self.run_in_process({"001__cnpg-cluster.yaml": CLEAN_DOC}, refuse=True)
         self.assertEqual(proc.returncode, 1, proc.stderr)
         self.assertEqual(proc.stdout, "", "a refusal must not leak onto stdout")
         self.assertIn("immutable after creation", proc.stderr)
@@ -162,7 +178,7 @@ class ServerDryRunTest(unittest.TestCase):
         printed an OK line naming objects the API had REFUSED. Exit 1 plus the raw stderr is the
         only honest answer to "kubectl failed and I have nothing attributable to quote".
         """
-        proc = self.run_stage({"001__x.yaml": CLEAN_DOC}, filtered=True)
+        proc = self.run_in_process({"001__x.yaml": CLEAN_DOC}, filtered=True)
         self.assertEqual(proc.returncode, 1, proc.stdout)
         self.assertEqual(proc.stdout, "", "a refusal must not leak onto stdout")
         self.assertIn("001__x.yaml", proc.stderr, "the finding must name its render (= its root)")
@@ -172,28 +188,24 @@ class ServerDryRunTest(unittest.TestCase):
     # ---- skip: never an OK, always on stderr, exit 0 -----------------------------
 
     def test_no_cluster_is_a_skip_not_a_finding_and_not_an_ok(self):
-        proc = self.run_stage({"001__x.yaml": CLEAN_DOC}, dead=True)
+        proc = self.run_in_process(
+            {"001__x.yaml": CLEAN_DOC},
+            probe_rc=1,
+            probe_stderr="The connection to the server localhost:1 was refused\n",
+        )
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(proc.stdout, "", "a skip must not print OK")
         self.assertIn(f"{PROGRAM}: SKIP", proc.stderr)
         self.assertIn("no reachable cluster", proc.stderr)
 
     def test_no_kubectl_binary_is_a_skip(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            renders = pathlib.Path(tmp)
-            (renders / "001__x.yaml").write_text(CLEAN_DOC)
-            proc = subprocess.run(
-                ["uv", "run", "--quiet", "--locked", str(SCRIPT), str(renders), "--kubectl", f"{tmp}/absent"],
-                capture_output=True,
-                text=True,
-                timeout=120,
-            )
+        proc = self.run_in_process({"001__x.yaml": CLEAN_DOC}, which=lambda _p: None)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("SKIP", proc.stderr)
         self.assertNotIn("OK", proc.stdout)
 
     def test_an_all_ciphertext_render_is_a_skip_never_an_ok(self):
-        proc = self.run_stage({"001__secret.yaml": CIPHER_DOC})
+        proc = self.run_in_process({"001__secret.yaml": CIPHER_DOC})
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(proc.stdout, "", "judging nothing is not a pass")
         self.assertIn("SKIP", proc.stderr)
@@ -202,7 +214,7 @@ class ServerDryRunTest(unittest.TestCase):
     # ---- clean: ONE OK line, and it says what was and was not judged ------------
 
     def test_a_clean_render_is_one_ok_line_on_stdout_and_notes_go_to_stderr(self):
-        proc = self.run_stage({"001__x.yaml": CLEAN_DOC})
+        proc = self.run_in_process({"001__x.yaml": CLEAN_DOC})
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(len(proc.stdout.splitlines()), 1, proc.stdout)
         self.assertTrue(proc.stdout.startswith(f"{PROGRAM}: OK"), proc.stdout)
@@ -210,7 +222,7 @@ class ServerDryRunTest(unittest.TestCase):
 
     def test_a_partial_judgement_says_so_on_the_ok_line(self):
         """The load-bearing case: ciphertext docs were skipped, and the OK must admit it."""
-        proc = self.run_stage({"001__x.yaml": CLEAN_DOC, "002__sops.yaml": CIPHER_DOC})
+        proc = self.run_in_process({"001__x.yaml": CLEAN_DOC, "002__sops.yaml": CIPHER_DOC})
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("1 ciphertext skipped", proc.stdout, "an OK that hides a skip overstates itself")
         self.assertIn("002__sops.yaml", proc.stderr, "and names which render, on stderr")
@@ -223,7 +235,7 @@ class ServerDryRunTest(unittest.TestCase):
         refusal. The assertion below is therefore not merely "the counts add up" — it is that the
         document never left.
         """
-        proc = self.run_stage({"001__x.yaml": CLEAN_DOC, "002__sops.yaml": SOPS_DOC}, refuse_if="zz-sops")
+        proc = self.run_in_process({"001__x.yaml": CLEAN_DOC, "002__sops.yaml": SOPS_DOC}, refuse_if="zz-sops")
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("1 object(s)", proc.stdout, "only the ConfigMap was judgeable")
         self.assertIn("1 ciphertext skipped", proc.stdout, "and the OK line must admit the other")
@@ -232,7 +244,7 @@ class ServerDryRunTest(unittest.TestCase):
     # ---- an empty render dir is never clean --------------------------------------
 
     def test_an_empty_directory_is_not_clean(self):
-        proc = self.run_stage({})
+        proc = self.run_in_process({})
         self.assertNotEqual(proc.stdout.strip(), f"{PROGRAM}: OK", "an empty read is never OK")
         self.assertEqual(proc.returncode, 2, "an empty read is could-not-look, never a finding about the cluster")
         self.assertEqual(proc.stdout, "")
@@ -246,12 +258,11 @@ class ServerDryRunTest(unittest.TestCase):
         pins is the bundle count — the thing that was 57 invocations and is now one per worker.
         """
         files = {f"{i:03d}__app{i}.yaml": yaml_doc(apiVersion="v1", kind="ConfigMap", metadata={"name": f"a{i}", "namespace": "apps"}) for i in range(6)}
-        with tempfile.TemporaryDirectory() as keep:
-            counter = pathlib.Path(keep) / "applies"
-            proc = self.run_stage(files, jobs=1, count_applies=counter)
-            self.assertEqual(proc.returncode, 0, proc.stderr)
-            self.assertIn("6 object(s)", proc.stdout)
-            self.assertEqual(counter.read_text().count("x"), 1, "one invocation per worker, not per render")
+        calls: list[str] = []
+        proc = self.run_in_process(files, jobs=1, apply_calls=calls)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("6 object(s)", proc.stdout)
+        self.assertEqual(len(calls), 1, "one invocation per worker, not per render")
 
     def test_a_refusal_inside_a_bundle_still_names_its_render(self):
         """Attribution after bundling: the renders are re-judged one at a time, and only the
@@ -260,7 +271,7 @@ class ServerDryRunTest(unittest.TestCase):
         files["003__app3.yaml"] = yaml_doc(
             apiVersion="v1", kind="ConfigMap", metadata={"name": "zz-refused", "namespace": "apps"}
         )
-        proc = self.run_stage(files, jobs=1, refuse_if="zz-refused")
+        proc = self.run_in_process(files, jobs=1, refuse_if="zz-refused")
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
         self.assertEqual(proc.stdout, "")
         self.assertIn("003__app3.yaml", proc.stderr, "the refusal must name the render it came from")

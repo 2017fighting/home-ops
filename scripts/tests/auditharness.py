@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import contextlib
 import importlib.util
+import inspect
 import io
 import json
 import os
@@ -62,6 +63,7 @@ SCRIPTS = os.path.join(REPO, "scripts")
 sys.path.insert(0, SCRIPTS)
 
 from harness import hermetic_git_env  # noqa: E402
+import audit_common  # noqa: E402
 
 STUB = os.path.join(TESTS_DIR, "kubectl-stub.py")
 # The machine-API double, for the one member that reads files ON the nodes rather than objects in
@@ -281,7 +283,94 @@ class AuditCase(unittest.TestCase):
         """A run that can only answer "could not look": a stub failure of the member's `primary`
         read, which is how every one of these readers breaks.
         """
-        return self.run_audit(member, member.clean, fail=(member.primary,))
+        return self.run_in_process(member, member.clean, fail=(member.primary,))
+
+    def run_in_process(
+        self,
+        member: Member,
+        fixtures: dict,
+        fail: tuple[str, ...] = (),
+        talos: dict | None = None,
+    ) -> subprocess.CompletedProcess[str]:
+        """Run one audit member in-process against injected `kubectl` / `talosctl` ports."""
+        failed = set(fail)
+
+        def _parse_kubectl(args: tuple[str, ...]) -> tuple[str | None, str | None, str | None]:
+            cmd = res = ns = None
+            i = 0
+            while i < len(args):
+                arg = args[i]
+                if arg in ("-n", "--namespace"):
+                    ns = args[i + 1] if i + 1 < len(args) else None
+                    i += 2
+                elif arg.startswith("--namespace="):
+                    ns = arg.split("=", 1)[1]
+                    i += 1
+                elif arg.startswith("-"):
+                    i += 1
+                elif cmd is None:
+                    cmd = arg
+                    i += 1
+                elif res is None:
+                    res = arg
+                    i += 1
+                else:
+                    i += 1
+            return cmd, res, ns
+
+        def _read_fixture(name: str, args: tuple[str, ...]) -> dict:
+            if name in failed:
+                raise audit_common.AuditError(f"kubectl {' '.join(args)} failed: simulated failure for {name}")
+            if name not in fixtures:
+                raise audit_common.AuditError(f"kubectl {' '.join(args)} failed: no fixture for {name}")
+            obj = fixtures[name]
+            return obj if isinstance(obj, dict) else {"apiVersion": "v1", "kind": "List", "items": obj}
+
+        def fake_kubectl(*args: str) -> dict:
+            cmd, resource, namespace = _parse_kubectl(args)
+            if cmd == "api-resources":
+                return _read_fixture("api-resources", args)
+            if cmd != "get" or not resource:
+                raise audit_common.AuditError(f"kubectl {' '.join(args)} failed: unsupported invocation")
+            items = [item for part in resource.split(",") for item in _read_fixture(part, args).get("items", [])]
+            if namespace is not None:
+                items = [o for o in items if (o.get("metadata") or {}).get("namespace") == namespace]
+            return {"apiVersion": "v1", "kind": "List", "items": items}
+
+        def fake_try_kubectl(*args: str) -> tuple[dict | None, str | None]:
+            try:
+                return fake_kubectl(*args), None
+            except audit_common.AuditError as err:
+                return None, str(err)
+
+        node_files = member.talos if talos is None else talos
+
+        def fake_talos(node, path: str):
+            if node.address in failed:
+                return None, False, f"simulated unreachable node {node.address}"
+            if path not in node_files:
+                return None, True, None
+            return node_files[path].replace("{{NODE}}", node.address), False, None
+
+        mod_name = pathlib.Path(member.script).stem.replace("-", "_")
+        mod = load_audit(mod_name, member.script)
+        params = inspect.signature(mod.main).parameters
+        kwargs: dict[str, object] = {}
+        if "kubectl" in params:
+            kwargs["kubectl"] = fake_kubectl
+        if "try_kubectl" in params:
+            kwargs["try_kubectl"] = fake_try_kubectl
+        if "talos_read" in params:
+            kwargs["talos_read"] = fake_talos
+
+        with in_process() as (out, err):
+            rc = audit_common.run_cli(member.program, lambda: mod.main(**kwargs))
+        return subprocess.CompletedProcess(
+            args=[member.script],
+            returncode=rc,
+            stdout=out.getvalue(),
+            stderr=err.getvalue(),
+        )
 
 
 class SharedContract:
@@ -301,7 +390,7 @@ class SharedContract:
     member: Member
 
     def test_a_clean_cluster_exits_zero_with_a_single_ok_line(self):
-        proc = self.run_audit(self.member, self.member.clean)
+        proc = self.run_in_process(self.member, self.member.clean)
 
         self.assertEqual(proc.returncode, 0, proc.stderr)
         # Exactly one line, and it is the machine-readable one: callers do
@@ -309,8 +398,16 @@ class SharedContract:
         self.assertEqual(len(proc.stdout.splitlines()), 1, proc.stdout)
         self.assertTrue(proc.stdout.startswith(f"{self.member.program}: OK"), proc.stdout)
 
+    def test_cli_smoke_runs_clean_over_stub(self):
+        """One real `uv run` subprocess smoke test per member over `kubectl`/`talosctl` stubs."""
+        proc = self.run_audit(self.member, self.member.clean)
+
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(len(proc.stdout.splitlines()), 1, proc.stdout)
+        self.assertTrue(proc.stdout.startswith(f"{self.member.program}: OK"), proc.stdout)
+
     def test_a_finding_exits_one_names_its_object_and_keeps_stdout_clean(self):
-        proc = self.run_audit(self.member, self.member.finding, talos=self.member.talos_finding)
+        proc = self.run_in_process(self.member, self.member.finding, talos=self.member.talos_finding)
 
         # 1, not 2: the whole point of the split is that "found something" and "could not
         # look" are different answers, and this is the half that says it found something.
@@ -344,7 +441,7 @@ class SharedContract:
         an empty list there is not evidence of a broken read. The one thing no member may do
         is print OK, which is what this asserts for all of them.
         """
-        proc = self.run_audit(self.member, self.member.empty_read)
+        proc = self.run_in_process(self.member, self.member.empty_read)
 
         self.assertNotEqual(proc.returncode, 0, proc.stdout)
         self.assertEqual(proc.returncode, self.member.empty_exit, proc.stderr)
@@ -364,7 +461,7 @@ class SharedContract:
         for case in ("clean", "finding"):
             fixtures = getattr(self.member, case)
             talos = self.member.talos_finding if case == "finding" else None
-            proc = self.run_audit(self.member, fixtures, talos=talos)
+            proc = self.run_in_process(self.member, fixtures, talos=talos)
             recorded = {"exit": proc.returncode, "stdout": proc.stdout, "stderr": proc.stderr}
             path = golden_path(self.member, case)
             if UPDATE_GOLDEN:

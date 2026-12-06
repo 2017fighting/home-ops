@@ -57,7 +57,8 @@ still proves the interface even though it cannot prove the cluster.
 import sys
 from dataclasses import dataclass
 
-from audit_common import Outcome, Refusal, emit, kubectl_json, refuse_empty, run_cli
+from audit_common import Outcome, Refusal, emit, refuse_empty, run_cli
+from clusterread import kubectl_json
 
 PROGRAM = "image-audit"
 
@@ -148,8 +149,9 @@ def render(assessment: Assessment) -> Outcome:
     )
 
 
-def main() -> int:
-    listing = kubectl_json("get", "pods", "-A")
+def main(*, kubectl=None) -> int:
+    read_k8s = kubectl_json if kubectl is None else kubectl
+    listing = read_k8s("get", "pods", "-A")
     judged = judge(listing.get("items") or [])
     if isinstance(judged, Refusal):
         return emit(PROGRAM, Outcome.from_refusal(judged))

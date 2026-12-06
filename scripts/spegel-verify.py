@@ -53,10 +53,10 @@ from audit_common import (
     Outcome,
     Refusal,
     emit,
-    kubectl_json,
     refuse_empty,
     run_cli,
 )
+from clusterread import kubectl_json
 from nodesmodel import Node, nodes_from_items
 
 PROGRAM = "spegel-verify"
@@ -278,10 +278,12 @@ def render(assessment: Assessment) -> Outcome:
     )
 
 
-def main() -> int:
-    items = kubectl_json("get", "nodes").get("items") or []
-    ds_data = kubectl_json("-n", SPEGEL_NAMESPACE, "get", "daemonset")
-    judged = judge(items, ds_data)
+def main(*, kubectl=None, talos_read=None) -> int:
+    read_k8s = kubectl_json if kubectl is None else kubectl
+    read_talos = read if talos_read is None else talos_read
+    items = read_k8s("get", "nodes").get("items") or []
+    ds_data = read_k8s("-n", SPEGEL_NAMESPACE, "get", "daemonset")
+    judged = judge(items, ds_data, read_fn=read_talos)
     if isinstance(judged, Refusal):
         return emit(PROGRAM, Outcome.from_refusal(judged))
     return emit(PROGRAM, render(judged))
