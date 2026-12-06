@@ -1,0 +1,183 @@
+---
+# Watching the snapshot tiers (ADR-0059, issue #486). ADR-0055 made a StorageClass
+# parameter into a TrueNAS `pool.snapshottask` per volume; this is the rule that notices
+# one of them stopping, which is the shape ADR-0013 recorded for a suspended
+# `ScheduledBackup` that read as healthy for 68 days.
+#
+# THE SERIES (pushed hourly by CronJob/monitoring/truenas-snapshot-watch, ~30 volumes,
+# labels `dataset,tier,protocol`):
+#   truenas_snapshot_task_present              1|0   a task exists for this dataset
+#   truenas_snapshot_task_enabled              1|0   …and it is not disabled (only pushed when present)
+#   truenas_snapshot_newest_timestamp          epoch the newest `auto-…` snapshot was taken
+#   truenas_snapshot_dataset_created_timestamp epoch the volume's dataset was created
+#   truenas_snapshot_interval_seconds          the class's schedule as a period
+#   truenas_snapshot_retention_seconds         the class's retention (information only)
+#
+# EVERY EXPRESSION READS THROUGH `last_over_time(x[3h])`, AND THAT IS NOT DECORATION.
+# Measured on this cluster 2026-12-06 against VMSingle, with samples pushed at explicit
+# timestamps exactly as the job does: a bare instant selector returns NOTHING for a
+# sample 10 minutes old, and `last_over_time(x[3h])` still returns one 2 hours old while
+# correctly dropping it at 5. With an hourly push and bare selectors, every matrix here
+# would be empty ~55 minutes in every 60 — so every `for:` would reset forever and a
+# genuinely disabled task would email on the hour, every hour, for as long as it stayed
+# disabled. The 3h window is three pushes: enough that one lost run does not blank the
+# rules, short enough that a stopped watcher resolves them all rather than leaving 30
+# frozen series firing for the 7-day retention. `SnapshotWatchStopped` below is what
+# fires in that case — the data alerts going quiet IS the designed behaviour, not a gap.
+#
+# WHICH NUMBER THE STALENESS ALERT COMPARES AGAINST, and why not the retention: the
+# issue proposed `max_age` = the tier's retention, so a stopped `snap90d` task would stay
+# silent for 90 days, i.e. until the coverage it was supposed to provide had already
+# expired. The threshold here is 1.5 x the class's own schedule (daily tiers -> 36h
+# against a 24h cadence), the same reasoning `VMRule/cnpg-backup` uses for its 20h window
+# against a twice-daily backup. Retention is still published, because a dashboard wants
+# it and a rule should not have to hold a per-class table.
+#
+# The never-snapshotted alert is separate and needs its own threshold, because a dataset
+# with no `auto-…` snapshot pushes no `newest_timestamp` at all — no series, no
+# comparison, no alert. That is what `task_present` is for, and the grace comes from the
+# dataset's own creation epoch rather than a hardcoded 26h, so it is one interval + slack
+# for a daily tier and still right for a weekly one.
+#
+# Series shape conventions were read back off the cluster, not assumed (the repo's rule
+# after vmrule-volumeattachment.yaml): `kube_cronjob_*`/`kube_job_status_*` labels are
+# `namespace`/`cronjob`/`job_name`, and KSM already scrapes the `cronjobs` and `jobs`
+# resources cluster-wide, so no VMPodScrape is needed for the eight KSM-backed rules below.
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMRule
+metadata:
+  name: truenas-snapshot-watch
+  namespace: monitoring
+spec:
+  groups:
+    - name: truenas-snapshot-watch
+      rules:
+        # ── The four shapes a tier can be wrong in ──────────────────────────
+        # 1. No task at all. This is the batch-2 shape from ADR-0055: fourteen
+        #    concurrent CreateVolume calls dropped the driver's session, four volumes
+        #    came back Bound with a dataset and no task, and every Kubernetes-side check
+        #    called them healthy. 15m rather than 30m because a task exists from the
+        #    moment CreateVolume returns — there is no "still being created" window to
+        #    wait out, and a volume that is a quarter of an hour old and unscheduled is
+        #    the volume nobody will look at again.
+        - alert: SnapshotTaskAbsent
+          expr: >-
+            last_over_time(truenas_snapshot_task_present[3h]) == 0
+
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "No snapshot task on {{ $labels.dataset }} ({{ $labels.tier }})"
+            description: >-
+              The volume `{{ $labels.dataset }}` sits under the `{{ $labels.tier }}` tier's datasetPath, but the appliance has no `pool.snapshottask` for it — so nothing is being snapshotted and nothing will be. The class declares the schedule and is only a request: the task exists only if the driver's CreateVolume ran to completion, and its idempotent early return means a retry against the half-created dataset never repairs it (ADR-0055, batch 2). Rebuild the volume rather than patching it. Check `kubectl get pv -o json | jq -r '.items[] | select(.spec.csi.volumeHandle=="{{ $labels.dataset }}") | .spec.claimRef.name'` for the claim, then docs/storage-snapshots.md.
+
+        # 2. The task exists and someone turned it off. A decision, not a symptom, so it
+        #    fires at 15m — the #44 lesson: a suspended or disabled timer does not fail
+        #    and does not age, so nothing else will ever mention it.
+        - alert: SnapshotTaskDisabled
+          expr: >-
+            last_over_time(truenas_snapshot_task_enabled[3h]) == 0
+
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Snapshot task disabled for {{ $labels.dataset }} ({{ $labels.tier }})"
+            description: >-
+              The `pool.snapshottask` for `{{ $labels.dataset }}` has `enabled: false` on the appliance. The class still declares a schedule, so the manifest and the appliance now disagree, and every snapshot this volume should have taken is missing from its retention window. Usually a hand edit in the TrueNAS UI. Re-enable it there (or delete the task and rebuild the volume if it is the half-created shape), and record why if the pause was intended — a quiet one-line edit is how the 68-day suspension of #44 happened.
+
+        # 3. The task is armed but has not produced anything for longer than its own
+        #    cadence allows. Gated on `task_present`, so a deleted task is reported as
+        #    Absent above and not also as stale — two alerts for one cause trains the
+        #    reader to skim both.
+        - alert: SnapshotStale
+          expr: >-
+            (last_over_time(truenas_snapshot_task_present[3h]) == 1)
+              and on (dataset)
+            (time() - last_over_time(truenas_snapshot_newest_timestamp[3h]) > 1.5 * last_over_time(truenas_snapshot_interval_seconds[3h]))
+
+          for: 30m
+          labels:
+            severity: warning
+          annotations:
+            summary: "No new snapshot on {{ $labels.dataset }} ({{ $labels.tier }})"
+            description: >-
+              The newest `auto-…` snapshot on `{{ $labels.dataset }}` is older than 1.5x the tier's schedule, so a full slot was missed while the task reads as present and enabled. The task can be armed and still produce nothing — a full pool, a `zfs` error during the run, a dataset with `readonly` or a lock, or the task's own `state` reporting something other than FINISHED. Look at the task on the appliance (`GET /api/v2.0/pool/snapshottask`, this dataset's entry) and at the dataset's snapshot list; docs/storage-snapshots.md › "When this alert fires".
+
+        # 4. Never produced anything at all — the shape no age comparison can see,
+        #    because an empty snapshot list pushes no `newest_timestamp` to compare. The
+        #    grace is one interval + slack measured from the dataset's creation epoch, so
+        #    a claim created at 14:00 is not news until 03:xx the next morning has come
+        #    and gone; that is why there is no `for:` of a day here.
+        - alert: SnapshotNeverProduced
+          expr: >-
+            (
+              (last_over_time(truenas_snapshot_task_present[3h]) == 1)
+                unless on (dataset)
+              last_over_time(truenas_snapshot_newest_timestamp[3h])
+            )
+              and on (dataset)
+            (time() - last_over_time(truenas_snapshot_dataset_created_timestamp[3h]) > 1.5 * last_over_time(truenas_snapshot_interval_seconds[3h]))
+
+          for: 30m
+          labels:
+            severity: warning
+          annotations:
+            summary: "{{ $labels.dataset }} has never been snapshotted ({{ $labels.tier }})"
+            description: >-
+              The volume `{{ $labels.dataset }}` has carried a snapshot task for longer than one full schedule period, and the dataset holds no `auto-…` snapshot at all — zero, not zero-recent. The task is present and enabled, so this is not the Absent or Disabled shape: either every run has failed, or the snapshots are being created somewhere this dataset cannot see (a renamed dataset, or a task whose `naming_schema` no longer matches `auto-…`). A restored volume is the other possibility worth ruling out, since CreateVolume-from-snapshot creates no task at all (ADR-0055): if the task was added by hand afterwards, the first run is what proves it. Check the task's entry and its snapshot list against the dataset name.
+
+        # ── The watcher's own health ────────────────────────────────────────
+        # The four ways CronJob/monitoring/truenas-snapshot-watch can be silently dead,
+        # scaled to an HOURLY cadence — copying the reaper's 24h/48h windows, which are
+        # sized for a six-hourly job, would let this run stop for two days unnoticed.
+        # These fire while the data alerts above are resolving (their series leave the
+        # 3h window), so a watcher outage reads as one cause rather than thirty symptoms.
+        - alert: SnapshotWatchNotRunning
+          expr: >-
+            absent(kube_cronjob_status_last_successful_time{namespace="monitoring",cronjob="truenas-snapshot-watch"}) or kube_cronjob_status_last_successful_time{namespace="monitoring",cronjob="truenas-snapshot-watch"} == 0
+
+          for: 3h
+          labels:
+            severity: warning
+          annotations:
+            summary: "truenas-snapshot-watch has never completed a run"
+            description: >-
+              CronJob/monitoring/truenas-snapshot-watch has not reported a successful run in 3h, and it runs hourly — so three slots were missed. Until it runs, nothing measures the snapshot tiers at all, and the four data alerts above are silent for want of data rather than because the tiers are healthy. Check `kubectl -n monitoring get jobs | grep truenas-snapshot-watch` and the Job's pod log; the usual causes are the ClusterRole (the StorageClass list), the reflector mirror of the API key, and the appliance being unreachable.
+
+        - alert: SnapshotWatchStopped
+          expr: >-
+            (time() - kube_cronjob_status_last_successful_time{namespace="monitoring",cronjob="truenas-snapshot-watch"}) > 10800 and kube_cronjob_status_last_successful_time{namespace="monitoring",cronjob="truenas-snapshot-watch"} > 0
+
+          for: 30m
+          labels:
+            severity: warning
+          annotations:
+            summary: "truenas-snapshot-watch has not run for over 3h"
+            description: >-
+              The last successful run of CronJob/monitoring/truenas-snapshot-watch is more than 3h old against an hourly schedule, so three slots were missed and the pushed series have left the 3h window every rule reads through. Nothing is watching the snapshot tiers until this clears. Check `kubectl -n monitoring describe cronjob truenas-snapshot-watch` — a schedule that disappeared usually means the object was edited out of band or the controller was paused.
+
+        - alert: SnapshotWatchSuspended
+          expr: >-
+            kube_cronjob_spec_suspend{namespace="monitoring",cronjob="truenas-snapshot-watch"} > 0
+
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "CronJob/monitoring/truenas-snapshot-watch is suspended"
+            description: >-
+              `spec.suspend: true` on the watcher. A suspended CronJob does not fail and does not age, so the only symptom is that every tier reads quiet — the same shape as the 68-day suspension of #44. If the pause is intentional, record it in a ticket and silence this alert deliberately.
+
+        - alert: SnapshotWatchRunFailed
+          expr: >-
+            kube_job_status_failed{namespace="monitoring",job_name=~"truenas-snapshot-watch-.+"} > 0 and on (job_name) kube_job_status_succeeded{namespace="monitoring",job_name=~"truenas-snapshot-watch-.+"} == 0
+
+          for: 30m
+          labels:
+            severity: warning
+          annotations:
+            summary: "A truenas-snapshot-watch run failed"
+            description: >-
+              This Job has a failed pod and no successful one, so the run lost. The program exits non-zero without pushing anything when it cannot collect every fact (an unreachable appliance, a StorageClass whose `snapshot.schedule` it cannot convert to a period, a rejected push), so the reason is in the first `FAILED:` line of its log: `kubectl -n monitoring logs job/<job_name>`. A run that fails this way leaves the tiers unmeasured, which is why the data alerts go quiet rather than wrong.

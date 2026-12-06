@@ -1,0 +1,99 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/cronjob-batch-v1.json
+# The hourly push behind VMRule/truenas-snapshot-watch (ADR-0059, issue #486).
+#
+# Hourly, and the cadence is load-bearing rather than cosmetic: every consuming
+# expression reads these series through `last_over_time(x[3h])` because an instant
+# selector stops seeing a pushed sample within minutes (measured 2026-12-06 — see the
+# ConfigMap header). Three consecutive pushes inside the window is the margin that makes
+# `for:` windows accumulate instead of resetting, and the same window is why a stopped
+# watcher resolves the data alerts instead of leaving 30 stale series firing for the
+# 7-day retention.
+#
+# Lifecycle and resources mirror CronJob/database/cnpg-reaper, the repo's only precedent
+# for an in-cluster job: the same `library/python` alpine image, `readOnlyRootFilesystem`
+# with `PYTHONDONTWRITEBYTECODE` (otherwise Python dies starting up trying to write
+# `__pycache__` next to a read-only script), `Forbid` so an overrunning run is never
+# doubled, and `backoffLimit: 2` so a transient appliance hiccup retries inside the hour.
+#
+# NO `timeZone` here even though k8tz's webhook sets one on every CronJob in this
+# cluster (`cronJobTimeZone: true`, infrastructure/k8tz/helmrelease.yaml): an hourly
+# schedule is timezone-invariant, so unlike the reaper's `17 */6 * * *` there is no
+# offset to read back and nothing to "fix" by declaring the field. It fires at :11 past
+# every hour, on whichever clock the webhook supplies.
+#
+# The failure it CAN report about itself: any run that cannot collect every fact exits
+# non-zero without pushing (the program's header says why all-or-nothing), which turns
+# the Job red and is what `SnapshotWatchRunFailed` fires on.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: truenas-snapshot-watch
+  namespace: monitoring
+spec:
+  schedule: "11 * * * *"
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 600
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      activeDeadlineSeconds: 600
+      template:
+        spec:
+          serviceAccountName: truenas-snapshot-watch
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65534
+            runAsGroup: 65534
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: watch
+              image: library/python:3.15-alpine
+              command:
+                - python3
+                - /app/snapshot_watch.py
+              env:
+                # The appliance's own name, not the CSI driver's configuration: the
+                # driver reaches it over `wss://…/api/current` and pins
+                # `truenasInsecure: "true"` for its portal paths, while this program
+                # uses the REST API on a certificate that verifies (ConfigMap header).
+                - name: TRUENAS_URL
+                  value: "https://truenas.example.com"
+                # A reflector mirror of truenas-csi/truenas-api-credentials — the source
+                # Secret carries the reflection annotations, so this copy is created by
+                # reflector and never appears in git (ADR-0059).
+                - name: TRUENAS_API_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: truenas-api-credentials
+                      key: api-key
+                - name: PYTHONDONTWRITEBYTECODE
+                  value: "1"
+                - name: PYTHONUNBUFFERED
+                  value: "1"
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop:
+                    - ALL
+              resources:
+                # ~37 HTTP calls and a few hundred lines of text an hour. The 128Mi
+                # limit is the reaper's floor too; this program holds no snapshot list.
+                requests:
+                  cpu: 10m
+                  memory: 32Mi
+                limits:
+                  memory: 128Mi
+              volumeMounts:
+                - name: program
+                  mountPath: /app
+                  readOnly: true
+          volumes:
+            - name: program
+              configMap:
+                name: truenas-snapshot-watch

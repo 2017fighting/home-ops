@@ -247,14 +247,18 @@
       datasourceTemplate: "docker"
     },
     {
-      // cnpg-reaper（ADR-0057）：infrastructure/database/cnpg-reaper/cronjob.yaml 里的
-      // `library/python`（与 egress-canary 同一镜像、同一 tag 形状）。同一个坑第四次重演：
-      // 内置 kubernetes manager 只扫 `k8s/`，而这是 infrastructure/ 下第一个带镜像的
-      // CronJob —— 没有这一行时，它的 image 停在哪个 tag 没有任何人读。
-      // 只扫这一个文件、只捕获 tag：镜像名进 depName，tag 进 currentValue。
+      // infrastructure/ 下每个带镜像的 CronJob（ADR-0057 的 cnpg-reaper、ADR-0059 的
+      // truenas-snapshot-watch）里的 `library/python`（与 egress-canary 同一镜像、同一
+      // tag 形状）。同一个坑第四次重演：内置 kubernetes manager 只扫 `k8s/`，而这批
+      // CronJob 一个都不在 `k8s/` 下 —— 没有这几行时，它们的 image 停在哪个 tag 没有任何
+      // 人读。
+      //
+      // 模式从“一个文件”放宽成“每个 cronjob.yaml”（#486 加的第二个）：每新增一个
+      // CronJob 都要回来改一次字面路径，正是这套 manager 想避免的那种要人记住的约定。
+      // 只捕获 tag：镜像名进 depName，tag 进 currentValue。
       customType: "regex",
-      description: "cnpg-reaper 的 python 镜像（library/python，alpine）",
-      managerFilePatterns: ["/infrastructure/database/cnpg-reaper/cronjob\\.ya?ml$/"],
+      description: "infrastructure/ 下 CronJob 的 python 镜像（library/python，alpine）",
+      managerFilePatterns: ["/infrastructure/.+/cronjob\\.ya?ml$/"],
       matchStrings: ["\\n\\s*image:\\s*(?<depName>library/python):(?<currentValue>[^\"'\\s]*)"],
       datasourceTemplate: "docker"
     }

@@ -1,0 +1,328 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/configmap-v1.json
+# The watch's whole program. Inline on purpose, same reasoning as the CNPG reaper:
+# ~230 lines of stdlib Python, and a repo-owned image plus a registry push for
+# something this small costs more to keep alive than the thing it does.
+#
+# WHAT IT DOES, once an hour: reads the `truenas-*` StorageClasses out of the cluster to
+# learn which tiers exist and how often each snapshots; asks the appliance which
+# datasets live under each tier's `datasetPath`; asks it which `pool.snapshottask`
+# entries exist and whether they are enabled; and reads each dataset's snapshots for the
+# newest `auto-…` one. Then it pushes one line per fact into VictoriaMetrics, and
+# VMRule/truenas-snapshot-watch decides what is wrong. The program judges nothing.
+#
+# WHY IT EXISTS: ADR-0055's tiers turn a StorageClass parameter into a TrueNAS
+# `pool.snapshottask` per volume, and nothing in the cluster can see those objects — so
+# a task that is disabled by hand, deleted, or left behind by a half-created volume
+# produces no failure, no event and no age. That is the shape ADR-0013 recorded for
+# `ScheduledBackup/pg-cluster-daily`, which read as healthy for 68 days. #486 is the
+# issue; ADR-0059 owns the decisions below.
+#
+# FOUR DECISIONS THE READER WILL OTHERWISE SECOND-GUESS:
+#
+#  1. TIMESTAMPS, NOT AGES. The issue sketched `truenas_snapshot_age_seconds` (now minus
+#     the newest snapshot). A value computed at push time goes STALE when the pusher
+#     stops: the last sample keeps reading "2 hours old" forever, which is the exact
+#     silence this exists to break. So the fact pushed is the snapshot's own epoch
+#     (`truenas_snapshot_newest_timestamp`, seconds) and the rule subtracts it from
+#     `time()`. A dead watcher therefore freezes a timestamp that keeps getting older.
+#
+#  2. THE RULE THRESHOLD IS THE TASK'S CADENCE, NOT ITS RETENTION. Emitting the tier's
+#     retention (7/14/30/90 days) and firing at `age > retention` means a stopped
+#     snap90d task stays quiet for 90 days — the alert would report lost coverage long
+#     after the loss. The interval is derived from the class's `snapshot.schedule` and
+#     published as `truenas_snapshot_interval_seconds`; retention is still published,
+#     as information. Retention and cadence are different facts and the alert needs the
+#     second one.
+#
+#  3. EVERY CONSUMING EXPRESSION WRAPS THESE SERIES IN `last_over_time(...[3h])`.
+#     Measured on this cluster 2026-12-06 (samples pushed with explicit timestamps, a
+#     bare instant selector vs `last_over_time`): a sample 10 minutes old is ALREADY
+#     invisible to a bare selector, and `last_over_time(x[3h])` still sees one 2 hours
+#     old and correctly drops it at 5. An hourly push with unwrapped selectors would be
+#     empty ~55 minutes out of every 60, so every `for:` would reset forever and the
+#     alerts would flap hourly. The range window is also what makes a stopped watcher
+#     resolve the data alerts instead of storming them: after 3h with no push, no
+#     expression matches and the watcher's own alert is the only one left.
+#
+#  4. ALL OR NOTHING. Every fact is collected before a single line is pushed, and any
+#     failure (appliance unreachable, an unparseable schedule, a non-2xx push) exits
+#     non-zero without pushing. A partial push is worse than none: the datasets that
+#     did not get pushed age out of the 3h window and read as "watch broken" while the
+#     others read healthy, i.e. the run that failed would look like a storage incident.
+#
+# WHAT IT DELIBERATELY DOES NOT TRUST OR DO:
+#  - `pool.snapshottask`'s own `state` field (`FINISHED`/`PENDING`, `last_snapshot`,
+#    `datetime`). It would save ~30 calls, but whether that state is persisted or
+#    in-memory across an appliance reboot was never established, and a healthy task
+#    reading `PENDING` for a day after a reboot would be reported as producing nothing.
+#    The snapshots themselves are on disk and are what ADR-0055's restore path uses.
+#  - `zfs/snapshot` (404 on TrueNAS-25.10.4, verified) and the `*/query` REST verbs
+#    (same). `pool/snapshot?dataset=<ds>` is the working filter, and one call per dataset
+#    beats the unfiltered listing: 1171 snapshots / 7.7 MB today, growing with a 90-day
+#    tier, against ~2 KB per volume.
+#  - `GET /api/v2.0/pool/dataset?extra={"flat":true}` — it answers `[]` on this
+#    appliance. `?id=<tier path>` returns that dataset with its `children[]`, which is
+#    all this needs.
+#  - any judgement about the 4 hand-made tasks (`nova/data`, `nova/data/media`,
+#    `nova/important/app`, `nova/important/vmbackup`). They are not created by a class,
+#    so no class's `datasetPath` reaches them and they never enter the denominator.
+#
+# TLS: `https://truenas.example.com` serves a valid Let's Encrypt certificate and
+# `library/python:*-alpine` ships `/etc/ssl/certs/ca-certificates.crt`, both verified
+# 2026-12-06 from a pod in this cluster (a plain `urlopen` gets 401, i.e. the handshake
+# and verification succeeded). So there is no unverified context here and no CA to
+# mount — unlike the CSI driver, which sets `truenasInsecure: "true"` because it also
+# has to reach the appliance by name for the iSCSI/NVMe-oF portals.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: truenas-snapshot-watch
+  namespace: monitoring
+data:
+  snapshot_watch.py: |
+    #!/usr/bin/env python3
+    """TrueNAS snapshot-tier watch (ADR-0059). See this ConfigMap's header."""
+
+    import json
+    import os
+    import ssl
+    import sys
+    import time
+    import urllib.error
+    import urllib.parse
+    import urllib.request
+
+    SA_DIR = "/var/run/secrets/kubernetes.io/serviceaccount"
+    KUBE = "https://kubernetes.default.svc"
+    CLASSES = "/apis/storage.k8s.io/v1/storageclasses"
+    TRUENAS_URL = os.environ.get("TRUENAS_URL", "https://truenas.example.com").rstrip("/")
+    VM_WRITE_URL = os.environ.get(
+        "VM_WRITE_URL",
+        "http://vmsingle-victoria-metrics-k8s-stack.monitoring.svc.cluster.local:8428/api/v1/import/prometheus",
+    )
+    API_KEY = os.environ.get("TRUENAS_API_KEY", "")
+
+    UNIT_SECONDS = {"HOUR": 3600, "DAY": 86400, "WEEK": 604800, "MONTH": 2592000, "YEAR": 31536000}
+
+
+    class WatchError(Exception):
+        """Anything that must stop the run before a single line is pushed."""
+
+
+    def log(message):
+        print(message, flush=True)
+
+
+    def kube_get(path):
+        with open(os.path.join(SA_DIR, "token"), encoding="utf-8") as handle:
+            token = handle.read().strip()
+        request = urllib.request.Request(KUBE + path)
+        request.add_header("Authorization", "Bearer " + token)
+        request.add_header("Accept", "application/json")
+        context = ssl.create_default_context(cafile=os.path.join(SA_DIR, "ca.crt"))
+        with urllib.request.urlopen(request, timeout=30, context=context) as response:
+            return json.loads(response.read().decode("utf-8"))
+
+
+    def appliance_get(path):
+        if not API_KEY:
+            raise WatchError("TRUENAS_API_KEY is empty")
+        request = urllib.request.Request(TRUENAS_URL + path)
+        request.add_header("Authorization", "Bearer " + API_KEY)
+        request.add_header("Accept", "application/json")
+        try:
+            with urllib.request.urlopen(request, timeout=60) as response:
+                return json.loads(response.read().decode("utf-8"))
+        except urllib.error.HTTPError as error:
+            raise WatchError(f"GET {path} -> HTTP {error.code}") from error
+        except urllib.error.URLError as error:
+            raise WatchError(f"GET {path} -> {error.reason}") from error
+
+
+    def cron_interval(schedule):
+        """The schedule's period in seconds, or WatchError if this reader cannot say.
+
+        Only the shapes the driver can be asked to write are understood: a fixed
+        minute with a fixed hour is daily; any hour with a fixed minute is hourly; every
+        minute is minutely. Anything else (`*/15`, `1-5`, six fields) is refused rather
+        than guessed — a wrong interval is a wrong alert threshold, which is silent.
+
+        The appliance's own `schedule` object cannot stand in here: it exists only for a
+        task that exists, and the whole point of this run is to notice a dataset whose
+        task is missing.
+        """
+        fields = schedule.split()
+        if len(fields) != 5:
+            raise WatchError(f"schedule {schedule!r} is not a 5-field cron")
+        minute, hour, dom, month, dow = fields
+        if (dom, month, dow) != ("*", "*", "*"):
+            raise WatchError(f"schedule {schedule!r} restricts dom/month/dow, which this reader does not model")
+        if minute == "*" and hour == "*":
+            return 60
+        if minute.isdigit() and hour == "*":
+            return 3600
+        if minute.isdigit() and hour.isdigit():
+            return 86400
+        raise WatchError(f"schedule {schedule!r} has a minute/hour shape this reader does not model")
+
+
+    def retention_seconds(parameters):
+        value = parameters.get("snapshot.retention")
+        unit = parameters.get("snapshot.retentionUnit", "")
+        if not value or unit not in UNIT_SECONDS:
+            raise WatchError(f"snapshot.retention={value!r} unit={unit!r} is not a retention this reader models")
+        try:
+            return int(value) * UNIT_SECONDS[unit]
+        except ValueError as error:
+            raise WatchError(f"snapshot.retention={value!r} is not an integer") from error
+
+
+    def tiers():
+        """Every StorageClass that declares a schedule, in name order.
+
+        The class is the declaration (CONTEXT.md, Snapshot class): a tier exists because
+        a class carries `snapshot.schedule`, and `truenas-nfs-scratch` therefore drops
+        out by construction rather than by an exemption list in this program.
+        """
+        found = []
+        for item in kube_get(CLASSES).get("items", []):
+            parameters = item.get("parameters") or {}
+            schedule = parameters.get("snapshot.schedule")
+            if not schedule:
+                continue
+            path = parameters.get("datasetPath")
+            pool = parameters.get("pool")
+            if not path or not pool:
+                raise WatchError(f"StorageClass {item['metadata']['name']} carries a schedule but no pool/datasetPath")
+            found.append(
+                {
+                    "name": item["metadata"]["name"],
+                    "tier": path.rsplit("/", 1)[-1],
+                    "protocol": parameters.get("protocol", "unknown"),
+                    "pool_path": f"{pool}/{path}",
+                    "interval": cron_interval(schedule),
+                    "retention": retention_seconds(parameters),
+                }
+            )
+        if not found:
+            raise WatchError("no StorageClass carries snapshot.schedule — the tier declaration is gone")
+        return sorted(found, key=lambda tier: tier["name"])
+
+
+    def volumes(tier):
+        """The dataset children of one tier directory. An absent directory is not an error."""
+        query = urllib.parse.urlencode({"id": tier["pool_path"]})
+        found = appliance_get(f"/api/v2.0/pool/dataset?{query}")
+        if not found:
+            log(f"{tier['name']}: no dataset at {tier['pool_path']}")
+            return []
+        return found[0].get("children") or []
+
+
+    def epoch_seconds(properties):
+        """`properties.creation.parsed.$date` (epoch ms) or `rawvalue` (epoch s) as seconds."""
+        if not isinstance(properties, dict):
+            return None
+        creation = properties.get("creation")
+        if not isinstance(creation, dict):
+            return None
+        parsed = (creation.get("parsed") or {}).get("$date")
+        if isinstance(parsed, int):
+            return parsed // 1000
+        raw = creation.get("rawvalue")
+        return int(raw) if isinstance(raw, str) and raw.isdigit() else None
+
+
+    def newest_snapshot(dataset):
+        """The newest `auto-…` snapshot's epoch, or None when the dataset has none.
+
+        Only the driver's naming schema counts: a hand-taken `@migrate` or a `csi-clone-`
+        leftover is not evidence that the scheduled task is producing anything.
+        """
+        query = urllib.parse.urlencode({"dataset": dataset})
+        newest = None
+        for snapshot in appliance_get(f"/api/v2.0/pool/snapshot?{query}"):
+            if not str(snapshot.get("snapshot_name", "")).startswith("auto-"):
+                continue
+            moment = epoch_seconds(snapshot.get("properties"))
+            if moment is not None and (newest is None or moment > newest):
+                newest = moment
+        return newest
+
+
+    def escape(value):
+        return str(value).replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
+
+
+    def line(name, tier, dataset, value, stamp_ms):
+        labels = f'dataset="{escape(dataset)}",tier="{escape(tier["tier"])}",protocol="{escape(tier["protocol"])}"'
+        return f"{name}{{{labels}}} {value} {stamp_ms}"
+
+
+    def collect():
+        stamp_ms = int(time.time() * 1000)
+        tasks = {task.get("dataset"): task for task in appliance_get("/api/v2.0/pool/snapshottask")}
+        lines = []
+        counts = {"volumes": 0, "tasks": 0, "never": 0}
+        for tier in tiers():
+            for volume in volumes(tier):
+                dataset = volume.get("name")
+                if not dataset:
+                    continue
+                counts["volumes"] += 1
+                task = tasks.get(dataset)
+                present = 1 if task else 0
+                counts["tasks"] += present
+                lines.append(line("truenas_snapshot_task_present", tier, dataset, present, stamp_ms))
+                if task is not None:
+                    lines.append(
+                        line("truenas_snapshot_task_enabled", tier, dataset, 1 if task.get("enabled") else 0, stamp_ms)
+                    )
+                newest = newest_snapshot(dataset)
+                if newest is None:
+                    counts["never"] += 1
+                else:
+                    lines.append(line("truenas_snapshot_newest_timestamp", tier, dataset, newest, stamp_ms))
+                created = epoch_seconds(volume)
+                if created is not None:
+                    lines.append(line("truenas_snapshot_dataset_created_timestamp", tier, dataset, created, stamp_ms))
+                lines.append(line("truenas_snapshot_interval_seconds", tier, dataset, tier["interval"], stamp_ms))
+                lines.append(line("truenas_snapshot_retention_seconds", tier, dataset, tier["retention"], stamp_ms))
+        if not counts["volumes"]:
+            raise WatchError("no dataset lives under any tier's datasetPath")
+        log(
+            f"{counts['volumes']} volumes on {len(tiers())} tiers, {counts['tasks']} with a task, "
+            f"{counts['never']} with no snapshot yet"
+        )
+        return lines
+
+
+    def push(lines):
+        body = ("\n".join(lines) + "\n").encode("utf-8")
+        request = urllib.request.Request(VM_WRITE_URL, data=body, method="POST")
+        request.add_header("Content-Type", "text/plain")
+        try:
+            with urllib.request.urlopen(request, timeout=60) as response:
+                if not 200 <= response.status < 300:
+                    raise WatchError(f"push -> HTTP {response.status}")
+                return response.status
+        except urllib.error.HTTPError as error:
+            raise WatchError(f"push -> HTTP {error.code}") from error
+        except urllib.error.URLError as error:
+            raise WatchError(f"push -> {error.reason}") from error
+
+
+    def main():
+        try:
+            lines = collect()
+            status = push(lines)
+        except WatchError as error:
+            log(f"FAILED: {error}")
+            return 1
+        log(f"pushed {len(lines)} samples (HTTP {status})")
+        return 0
+
+
+    if __name__ == "__main__":
+        sys.exit(main())

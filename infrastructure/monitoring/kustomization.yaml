@@ -8,6 +8,11 @@ resources:
   - grafana-oauth-secret.sops.yaml
   - vmalertmanager-config.sops.yaml
   - helmrelease.yaml
+  # The hourly push behind vmrule-truenas-snapshot-watch.yaml (ADR-0059): ConfigMap and
+  # RBAC before the CronJob that mounts and uses them, the order cnpg-reaper uses.
+  - truenas-snapshot-watch/configmap.yaml
+  - truenas-snapshot-watch/rbac.yaml
+  - truenas-snapshot-watch/cronjob.yaml
   - vmrule-flux.yaml
   - vmrule-volumeattachment.yaml
   - vmrule-pod-stuck.yaml
@@ -15,6 +20,7 @@ resources:
   - vmrule-cnpg-reaper.yaml
   - vmrule-router-log-freshness.yaml
   - vmrule-cloudflared-tunnel.yaml
+  - vmrule-truenas-snapshot-watch.yaml
   - vmrule-spegel.yaml
   - vmrule-node-notready.yaml
   - httproute.yaml
