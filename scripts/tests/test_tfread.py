@@ -35,7 +35,6 @@ refusal is the contract; `docs/adr/`-level rationale is in the module's header).
 Usage: uv run scripts/tests/test_tfread.py   (a stage of validate:checks)
 """
 
-import ast
 import pathlib
 import sys
 import unittest
@@ -44,6 +43,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 SCRIPTS = HERE.parent
 sys.path.insert(0, str(SCRIPTS))
 
+from harness import module_imports  # noqa: E402
 import tfread  # noqa: E402
 
 
@@ -51,13 +51,7 @@ class InterfaceTest(unittest.TestCase):
     """What the module declares about itself: stdlib only, and no `Finding`."""
 
     def test_the_module_imports_nothing_but_the_standard_library(self):
-        tree = ast.parse(pathlib.Path(tfread.__file__).read_text(encoding="utf-8"))
-        names: set[str] = set()
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Import):
-                names.update(alias.name.split(".")[0] for alias in node.names)
-            elif isinstance(node, ast.ImportFrom) and node.module:
-                names.add(node.module.split(".")[0])
+        names = module_imports(tfread.__file__)
         self.assertEqual(names, {"re", "dataclasses", "enum", "typing"}, names)
 
     def test_the_report_types_are_not_in_scope(self):

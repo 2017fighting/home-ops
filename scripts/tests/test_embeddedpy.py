@@ -27,7 +27,6 @@ Usage: uv run scripts/tests/test_embeddedpy.py   (a stage of validate:checks)
 """
 
 import pathlib
-import subprocess
 import sys
 import tempfile
 import textwrap
@@ -39,9 +38,7 @@ SCRIPTS = TESTS_DIR.parent
 sys.path.insert(0, str(SCRIPTS))
 
 import embeddedpy  # noqa: E402
-import reporead  # noqa: E402
-
-GIT_ENV = reporead.clean_git_env()
+from harness import git, init_git_repo  # noqa: E402
 
 SCRIPT = '''\
 #!/usr/bin/env python3
@@ -68,17 +65,14 @@ class Discovery(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.root = pathlib.Path(self.tmp.name)
-        subprocess.run(["git", "init", "-q", str(self.root)], check=True, capture_output=True, env=GIT_ENV)
+        self.root = init_git_repo(self.tmp.name)
 
     def write(self, rel: str, body: str, *, stage: bool = True) -> None:
         path = self.root / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(body, encoding="utf-8")
         if stage:
-            subprocess.run(
-                ["git", "-C", str(self.root), "add", rel], check=True, capture_output=True, env=GIT_ENV
-            )
+            git(self.root, "add", rel)
 
     def test_a_py_data_key_on_a_configmap_is_a_script(self):
         self.write("apps/probe/configmap.yaml", CONFIGMAP)

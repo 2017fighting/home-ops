@@ -19,7 +19,6 @@ Usage: uv run scripts/tests/test_gateclass.py   (a stage of validate:checks)
 
 from __future__ import annotations
 
-import ast
 import pathlib
 import sys
 import unittest
@@ -30,6 +29,7 @@ sys.path.insert(0, str(SCRIPTS))
 
 import gateclass  # noqa: E402
 import gatemodel  # noqa: E402
+from harness import module_imports, module_symbols, non_docstring_strings  # noqa: E402
 import hostclass  # noqa: E402
 import yamlio  # noqa: E402
 
@@ -37,22 +37,14 @@ import yamlio  # noqa: E402
 class InterfaceTest(unittest.TestCase):
     """The table's own reach: what it may import, and what it must never do."""
 
-    SOURCE = (SCRIPTS / "gateclass.py").read_text(encoding="utf-8")
-    TREE = ast.parse(SOURCE)
+    PATH = SCRIPTS / "gateclass.py"
 
     def test_imports_nothing_but_the_standard_library(self):
         """The vocabulary cannot read a file, a row or a model — that is the whole point."""
-        imported: set[str] = set()
-        for node in ast.walk(self.TREE):
-            if isinstance(node, ast.Import):
-                imported.update(alias.name.split(".")[0] for alias in node.names)
-            elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
-                imported.add(node.module.split(".")[0])
-        self.assertEqual(imported - {"__future__", "dataclasses", "enum"}, set())
+        self.assertEqual(module_imports(self.PATH) - {"__future__", "dataclasses", "enum"}, set())
 
     def test_holds_no_finding_and_no_repository_reader(self):
-        names = {node.id for node in ast.walk(self.TREE) if isinstance(node, ast.Name)}
-        names |= {node.attr for node in ast.walk(self.TREE) if isinstance(node, ast.Attribute)}
+        names = module_symbols(self.PATH)
         for forbidden in (
             "Finding",
             "Snapshot",
@@ -67,18 +59,9 @@ class InterfaceTest(unittest.TestCase):
 
     def test_no_code_string_names_a_repository_path(self):
         """A path in a docstring is history; a path in a VALUE would be a dependency."""
-        docstrings = set()
-        for node in ast.walk(self.TREE):
-            if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef)) and node.body:
-                first = node.body[0]
-                if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant):
-                    docstrings.add(id(first.value))
-        for node in ast.walk(self.TREE):
-            if isinstance(node, ast.Constant) and isinstance(node.value, str):
-                if id(node) in docstrings:
-                    continue
-                self.assertNotIn("apps/", node.value)
-                self.assertNotIn("terraform/", node.value)
+        for value in non_docstring_strings(self.PATH):
+            self.assertNotIn("apps/", value)
+            self.assertNotIn("terraform/", value)
 
 
 class RowTest(unittest.TestCase):

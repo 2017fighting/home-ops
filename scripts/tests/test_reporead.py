@@ -40,10 +40,8 @@ has no opinion about it).
 Usage: uv run scripts/tests/test_reporead.py   (a stage of validate:checks)
 """
 
-import ast
 import os
 import pathlib
-import subprocess
 import sys
 import tempfile
 import unittest
@@ -53,24 +51,19 @@ TESTS_DIR = pathlib.Path(__file__).resolve().parent
 SCRIPTS = TESTS_DIR.parent
 sys.path.insert(0, str(SCRIPTS))
 
+from harness import git, hermetic_git_env, init_git_repo, module_imports  # noqa: E402
 import reporead  # noqa: E402
 
-# The reader's own env strip, not a fourth copy: `clean_git_env` is the rule these cases are
-# testing, and a suite that restated it could pass while the production one drifted. `test_lint`
-# and `test_render_root` still carry their own long-form copies; folding those into one harness
-# is its own change (they predate this module).
-GIT = ["git"]
-GIT_ENV = reporead.clean_git_env()
+GIT_ENV = hermetic_git_env()
 
 
 def run(root: pathlib.Path, *args: str) -> None:
-    subprocess.run([*GIT, "-C", str(root), *args], check=True, capture_output=True, env=GIT_ENV)
+    git(root, *args)
 
 
 def checkout(root: pathlib.Path) -> pathlib.Path:
     """A real repository at `root` with nothing staged — `git init` and nothing else."""
-    subprocess.run([*GIT, "init", "-q", str(root)], check=True, capture_output=True, env=GIT_ENV)
-    return root
+    return init_git_repo(root)
 
 
 def outside(test: unittest.TestCase, name: str = "outside") -> pathlib.Path:
@@ -185,27 +178,15 @@ class GitShow(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.root = checkout(pathlib.Path(self.tmp.name))
-        path = write(self.root, "apps/ntfy/configmap.yaml", "committed: true\n")
-        run(self.root, "add", "-A")
-        subprocess.run(
-            [
-                *GIT,
-                "-C",
-                str(self.root),
-                "-c",
-                "user.name=reporead",
-                "-c",
-                "user.email=reporead@example.invalid",
-                "commit",
-                "-qm",
-                "one",
-            ],
-            check=True,
-            capture_output=True,
-            env=GIT_ENV,
+        self.root = init_git_repo(
+            self.tmp.name,
+            {"apps/ntfy/configmap.yaml": "committed: true\n"},
+            commit=True,
+            message="one",
+            user_name="reporead",
+            user_email="reporead@example.invalid",
         )
-        path.write_text("committed: false\n", encoding="utf-8")
+        (self.root / "apps/ntfy/configmap.yaml").write_text("committed: false\n", encoding="utf-8")
 
     def test_it_returns_the_committed_bytes_not_the_working_tree(self):
         """The one property that makes the pre-push check mean "what Flux will apply"."""
@@ -267,17 +248,7 @@ class TheSplit(unittest.TestCase):
     )
 
     def imports_of(self, name: str) -> set[str]:
-        tree = ast.parse((SCRIPTS / name).read_text(encoding="utf-8"))
-        return {
-            alias.name.split(".")[0]
-            for node in ast.walk(tree)
-            if isinstance(node, ast.Import)
-            for alias in node.names
-        } | {
-            (node.module or "").split(".")[0]
-            for node in ast.walk(tree)
-            if isinstance(node, ast.ImportFrom) and node.level == 0
-        }
+        return module_imports(SCRIPTS / name)
 
     def test_no_non_lint_tool_imports_the_lint(self):
         for name in self.NON_LINT_TOOLS:

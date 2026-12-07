@@ -41,7 +41,7 @@ if str(SCRIPTS) not in sys.path:
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
-from harness import git, hermetic_git_env  # noqa: E402
+from harness import git, hermetic_git_env, init_git_repo  # noqa: E402
 import validatescope  # noqa: E402
 
 # The row whose `depends` IS the stage list. The one name in code — the config carries it
@@ -233,17 +233,13 @@ class ValidateScopeTest(unittest.TestCase):
         self.assertEqual(reduced.stages, validatescope.TREE_STAGES)
 
     def _init_repo_with_origin_main(self, tmp: pathlib.Path) -> tuple[pathlib.Path, pathlib.Path]:
-        remote = tmp / "remote.git"
-        work = tmp / "work"
-        subprocess.run(["git", "init", "--bare", "-q", str(remote)], check=True, env=hermetic_git_env())
-        subprocess.run(["git", "init", "-q", "-b", "main", str(work)], check=True, env=hermetic_git_env())
-        git(work, "config", "user.name", "Test")
-        git(work, "config", "user.email", "test@example.com")
-        git(work, "config", "core.excludesFile", os.devnull)
-        (work / "apps").mkdir()
-        (work / "apps" / "app.yaml").write_text("kind: ConfigMap\n", encoding="utf-8")
-        git(work, "add", "-A")
-        git(work, "commit", "-q", "-m", "init")
+        remote = init_git_repo(tmp / "remote.git", bare=True)
+        work = init_git_repo(
+            tmp / "work",
+            {"apps/app.yaml": "kind: ConfigMap\n"},
+            branch="main",
+            commit=True,
+        )
         git(work, "remote", "add", "origin", str(remote))
         git(work, "push", "-q", "-u", "origin", "main")
         return work, remote
@@ -251,14 +247,12 @@ class ValidateScopeTest(unittest.TestCase):
     def test_inspect_repo_handles_ci_shallow_empty_manifest_and_script_diffs(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp = pathlib.Path(tmpdir)
-            no_remote = tmp / "no_remote"
-            subprocess.run(["git", "init", "-q", "-b", "main", str(no_remote)], check=True, env=hermetic_git_env())
-            git(no_remote, "config", "user.name", "Test")
-            git(no_remote, "config", "user.email", "test@example.com")
-            git(no_remote, "config", "core.excludesFile", os.devnull)
-            (no_remote / "a.yaml").write_text("x: 1\n", encoding="utf-8")
-            git(no_remote, "add", "-A")
-            git(no_remote, "commit", "-q", "-m", "init")
+            no_remote = init_git_repo(
+                tmp / "no_remote",
+                {"a.yaml": "x: 1\n"},
+                branch="main",
+                commit=True,
+            )
             self.assertEqual(validatescope.inspect_repo(no_remote).mode, "full")
 
             work, _ = self._init_repo_with_origin_main(tmp)

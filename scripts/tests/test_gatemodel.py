@@ -9,7 +9,6 @@ Usage: uv run scripts/tests/test_gatemodel.py   (a stage of validate:checks)
 
 from __future__ import annotations
 
-import ast
 import pathlib
 import sys
 import unittest
@@ -23,6 +22,7 @@ if str(SCRIPTS) not in sys.path:
 
 import checks  # noqa: E402
 import gatemodel  # noqa: E402
+from harness import module_imports, module_symbols  # noqa: E402
 import hostclass  # noqa: E402
 import lintrepo  # noqa: E402
 
@@ -144,16 +144,10 @@ def _green_route(rel: str = "apps/spine/httproute.yaml") -> tuple[str, list[tupl
 class GateModelInterfaceTest(unittest.TestCase):
     """The deep module's own reach: pure inputs only, no `Snapshot` or `Finding`."""
 
-    SOURCE = (SCRIPTS / "gatemodel.py").read_text(encoding="utf-8")
-    TREE = ast.parse(SOURCE)
+    PATH = SCRIPTS / "gatemodel.py"
 
     def test_imports_only_pure_dependencies(self):
-        imported: set[str] = set()
-        for node in ast.walk(self.TREE):
-            if isinstance(node, ast.Import):
-                imported.update(alias.name.split(".")[0] for alias in node.names)
-            elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
-                imported.add(node.module.split(".")[0])
+        imported = module_imports(self.PATH)
         self.assertEqual(
             imported
             - {
@@ -171,8 +165,7 @@ class GateModelInterfaceTest(unittest.TestCase):
         )
 
     def test_holds_no_finding_and_no_snapshot(self):
-        names = {node.id for node in ast.walk(self.TREE) if isinstance(node, ast.Name)}
-        names |= {node.attr for node in ast.walk(self.TREE) if isinstance(node, ast.Attribute)}
+        names = module_symbols(self.PATH)
         for forbidden in ("Finding", "Snapshot", "CannotRun", "lintrepo", "checks", "cfmodel", "autheliamodel"):
             self.assertNotIn(forbidden, names)
 

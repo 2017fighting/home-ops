@@ -10,7 +10,6 @@ Usage: uv run scripts/tests/test_rowschemamodel.py   (a stage of validate:checks
 
 from __future__ import annotations
 
-import ast
 import dataclasses
 import pathlib
 import sys
@@ -22,6 +21,7 @@ if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
 import gateclass  # noqa: E402
+from harness import module_imports  # noqa: E402
 import rowschemamodel  # noqa: E402
 
 
@@ -79,13 +79,7 @@ GREEN_EXTERNAL = {"terraform/cloudflare/locals.tf": "local.public_hosts\nlocal.p
 
 class RowSchemaInterfaceTest(unittest.TestCase):
     def test_imports_stdlib_and_the_pure_models_only(self):
-        source = (SCRIPTS / "rowschemamodel.py").read_text(encoding="utf-8")
-        imported: set[str] = set()
-        for node in ast.walk(ast.parse(source)):
-            if isinstance(node, ast.Import):
-                imported.update(alias.name.split(".")[0] for alias in node.names)
-            elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
-                imported.add(node.module.split(".")[0])
+        imported = module_imports(SCRIPTS / "rowschemamodel.py")
         allowed = {
             "__future__",
             "collections",

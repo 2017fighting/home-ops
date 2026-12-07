@@ -44,6 +44,7 @@ from auditharness import (  # noqa: E402
 )
 import audit_common  # noqa: E402
 import clusterread  # noqa: E402
+from harness import module_imports, module_symbols  # noqa: E402
 
 # A member that exists only to be run at the cluster with nothing behind it: one script, one read,
 # no fixtures of its own. It is what makes the double's two refusals observable without borrowing a
@@ -64,27 +65,14 @@ class AuditCommonTest(unittest.TestCase):
     """Deep-module contract for `audit_common`: the report grammar, the read verb, lazy PyYAML."""
 
     def test_audit_common_does_not_import_yaml_or_touch_sys_argv(self):
-        import ast
-
         for mod_name in ("audit_common.py", "clusterread.py"):
-            source = pathlib.Path(os.path.join(SCRIPTS, mod_name)).read_text(encoding="utf-8")
-            tree = ast.parse(source)
-            top_imports = {
-                alias.name.split(".")[0]
-                for node in tree.body
-                if isinstance(node, ast.Import)
-                for alias in node.names
-            } | {
-                node.module.split(".")[0]
-                for node in tree.body
-                if isinstance(node, ast.ImportFrom) and node.module
-            }
+            path = pathlib.Path(os.path.join(SCRIPTS, mod_name))
+            top_imports = module_imports(path, top_level_only=True)
             self.assertNotIn("yaml", top_imports, f"{mod_name}: zero-dependency audits cannot import PyYAML at load")
             self.assertNotIn("lintrepo", top_imports, mod_name)
             # `yamlio` imports PyYAML the moment it is imported, so it is the SAME hazard as `yaml`.
             self.assertNotIn("yamlio", top_imports, f"{mod_name}: cannot import the YAML loader at load")
-            attrs = {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)}
-            self.assertNotIn("argv", attrs, f"{mod_name} must use explicit program names, never sys.argv")
+            self.assertNotIn("argv", module_symbols(path), f"{mod_name} must use explicit program names, never sys.argv")
             if mod_name == "audit_common.py":
                 self.assertEqual(top_imports & {"subprocess", "json", "reporead"}, set())
 

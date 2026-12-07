@@ -10,7 +10,6 @@ Usage: uv run scripts/tests/test_egressmodel.py   (a stage of validate:checks)
 
 from __future__ import annotations
 
-import ast
 import pathlib
 import sys
 import unittest
@@ -20,6 +19,7 @@ REPO = SCRIPTS.parent
 sys.path.insert(0, str(SCRIPTS))
 
 import egressmodel  # noqa: E402
+from harness import module_imports, module_symbols, non_docstring_strings  # noqa: E402
 import yamlio  # noqa: E402
 
 GREEN_TF = """\
@@ -83,16 +83,10 @@ GREEN_LB = [("192.168.9.64", "192.168.9.79")]
 class InterfaceTest(unittest.TestCase):
     """The seam's shape: stdlib, tfread, and yamlshape only, no Snapshot/Finding/paths."""
 
-    SOURCE = (SCRIPTS / "egressmodel.py").read_text(encoding="utf-8")
-    TREE = ast.parse(SOURCE)
+    PATH = SCRIPTS / "egressmodel.py"
 
     def test_imports_stdlib_and_tfread_only(self):
-        imported: set[str] = set()
-        for node in ast.walk(self.TREE):
-            if isinstance(node, ast.Import):
-                imported.update(alias.name.split(".")[0] for alias in node.names)
-            elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
-                imported.add(node.module.split(".")[0])
+        imported = module_imports(self.PATH)
         self.assertEqual(
             imported - {"__future__", "ipaddress", "collections", "dataclasses", "tfread", "yamlshape"},
             set(),
@@ -100,23 +94,15 @@ class InterfaceTest(unittest.TestCase):
         )
 
     def test_holds_no_finding_or_snapshot(self):
-        names = {node.id for node in ast.walk(self.TREE) if isinstance(node, ast.Name)}
-        names |= {node.attr for node in ast.walk(self.TREE) if isinstance(node, ast.Attribute)}
+        names = module_symbols(self.PATH)
         for forbidden in ("Finding", "Snapshot", "CannotRun", "lintrepo", "checks"):
             self.assertNotIn(forbidden, names)
 
     def test_no_code_string_names_a_repository_path(self):
-        docstrings: set[str] = set()
-        for node in ast.walk(self.TREE):
-            if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
-                doc = ast.get_docstring(node, clean=False)
-                if doc is not None:
-                    docstrings.add(doc)
-        for node in ast.walk(self.TREE):
-            if isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value not in docstrings:
-                self.assertNotIn("terraform/", node.value)
-                self.assertNotIn("infrastructure/", node.value)
-                self.assertNotIn("192.168.9.", node.value)
+        for value in non_docstring_strings(self.PATH):
+            self.assertNotIn("terraform/", value)
+            self.assertNotIn("infrastructure/", value)
+            self.assertNotIn("192.168.9.", value)
 
 
 class PoolAndTableTest(unittest.TestCase):

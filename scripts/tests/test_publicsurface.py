@@ -10,7 +10,6 @@ Usage: uv run scripts/tests/test_publicsurface.py   (a stage of validate:checks)
 
 from __future__ import annotations
 
-import ast
 import pathlib
 import sys
 import textwrap
@@ -21,6 +20,7 @@ SCRIPTS = HERE.parent
 if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
+from harness import module_imports, module_symbols, non_docstring_strings  # noqa: E402
 import publicsurface  # noqa: E402
 
 
@@ -92,16 +92,10 @@ GREEN_SAAS = textwrap.dedent("""\
 class InterfaceTest(unittest.TestCase):
     """The seam's shape: stdlib and tfread only, no Snapshot/Finding/repo paths."""
 
-    SOURCE = (SCRIPTS / "publicsurface.py").read_text(encoding="utf-8")
-    TREE = ast.parse(SOURCE)
+    PATH = SCRIPTS / "publicsurface.py"
 
     def test_imports_stdlib_and_tfread_only(self) -> None:
-        imported: set[str] = set()
-        for node in ast.walk(self.TREE):
-            if isinstance(node, ast.Import):
-                imported.update(alias.name.split(".")[0] for alias in node.names)
-            elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
-                imported.add(node.module.split(".")[0])
+        imported = module_imports(self.PATH)
         self.assertEqual(
             imported - {"__future__", "collections", "dataclasses", "re", "tfread"},
             set(),
@@ -109,32 +103,19 @@ class InterfaceTest(unittest.TestCase):
         )
 
     def test_holds_no_finding_or_snapshot(self) -> None:
-        names = {node.id for node in ast.walk(self.TREE) if isinstance(node, ast.Name)}
-        names |= {node.attr for node in ast.walk(self.TREE) if isinstance(node, ast.Attribute)}
+        names = module_symbols(self.PATH)
         for forbidden in ("Finding", "Snapshot", "CannotRun", "lintrepo", "checks"):
             self.assertNotIn(forbidden, names)
 
     def test_no_code_string_names_a_repository_path(self) -> None:
-        docstrings: set[str] = set()
-        for node in ast.walk(self.TREE):
-            if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
-                doc = ast.get_docstring(node, clean=False)
-                if doc is not None:
-                    docstrings.add(doc)
-        for node in ast.walk(self.TREE):
-            if isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value not in docstrings:
-                for prefix in ("terraform/", "clusters/", "apps/", "infrastructure/"):
-                    self.assertNotIn(prefix, node.value)
+        for value in non_docstring_strings(self.PATH):
+            for prefix in ("terraform/", "clusters/", "apps/", "infrastructure/"):
+                self.assertNotIn(prefix, value)
 
     def test_gate_delegates_hcl_to_publicsurface_and_uses_hostclasses_directly(self) -> None:
-        gate_source = (SCRIPTS / "checks" / "gate.py").read_text(encoding="utf-8")
-        gate_tree = ast.parse(gate_source)
-        imported = {
-            alias.name.split(".")[0]
-            for node in ast.walk(gate_tree)
-            if isinstance(node, ast.Import)
-            for alias in node.names
-        }
+        gate_path = SCRIPTS / "checks" / "gate.py"
+        gate_source = gate_path.read_text(encoding="utf-8")
+        imported = module_imports(gate_path)
         self.assertNotIn("tfread", imported)
         self.assertIn("publicsurface", imported)
         self.assertNotIn("def _host_classes", gate_source)

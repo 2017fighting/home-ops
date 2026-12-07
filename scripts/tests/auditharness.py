@@ -62,7 +62,7 @@ SCRIPTS = os.path.join(REPO, "scripts")
 # exactly as test_lint.py puts scripts/ on the path to reach the lint's modules.
 sys.path.insert(0, SCRIPTS)
 
-from harness import hermetic_git_env  # noqa: E402
+from harness import git, init_git_repo  # noqa: E402
 import audit_common  # noqa: E402
 
 STUB = os.path.join(TESTS_DIR, "kubectl-stub.py")
@@ -548,23 +548,15 @@ class CheckoutCase(unittest.TestCase):
         # the same file source as the lint's, #330), so a temporary tree that is not a git
         # repository has no index and is cannot-run. `git init` is enough; no commit is made
         # (it would need a configured identity), and `write()` stages what it wrote.
-        subprocess.run(
-            ["git", "init", "-q", str(self.root)], check=True, capture_output=True, env=hermetic_git_env()
-        )
+        init_git_repo(self.root)
 
     def stage(self, *rels: str) -> None:
         """`git add` paths (or `-A`): the index is the file set the derivation reads."""
-        args = ["git", "-C", str(self.root), "add"] + (list(rels) if rels else ["-A"])
-        subprocess.run(args, check=True, capture_output=True, env=hermetic_git_env())
+        git(self.root, "add", *(rels if rels else ("-A",)))
 
     def unstage(self, rel: str) -> None:
         """`git rm --cached`: the file stays on disk and leaves the index."""
-        subprocess.run(
-            ["git", "-C", str(self.root), "rm", "-q", "--cached", rel],
-            check=True,
-            capture_output=True,
-            env=hermetic_git_env(),
-        )
+        git(self.root, "rm", "-q", "--cached", rel)
 
     def write(self, rel: str, body: str, stage: bool = True) -> None:
         path = self.root / rel

@@ -119,7 +119,7 @@ sys.path.insert(0, str(SCRIPTS))
 import buildroots  # noqa: E402
 import checks  # noqa: E402
 from checks import _common as checks_common  # noqa: E402
-from harness import git, hermetic_git_env  # noqa: E402
+from harness import git, hermetic_git_env, module_imports  # noqa: E402
 import lint  # noqa: E402
 import lintrepo  # noqa: E402
 import registrytemplate  # noqa: E402
@@ -1463,13 +1463,7 @@ class ReportContractTest(unittest.TestCase):
 
     def test_the_shape_helper_cannot_report_the_wrong_shape(self):
         """`yamlshape` is stdlib-only and enforces consistent deep path + absent-as-empty semantics."""
-        source = (SCRIPTS / "yamlshape.py").read_text(encoding="utf-8")
-        imported: set[str] = set()
-        for node in ast.walk(ast.parse(source)):
-            if isinstance(node, ast.Import):
-                imported.update(alias.name.split(".")[0] for alias in node.names)
-            elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
-                imported.add(node.module.split(".")[0])
+        imported = module_imports(SCRIPTS / "yamlshape.py")
         self.assertEqual(imported - {"__future__", "dataclasses", "typing"}, set())
 
         # Wrong leaf or intermediate shape stops at the offending path segment and declines.

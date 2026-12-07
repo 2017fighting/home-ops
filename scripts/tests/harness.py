@@ -34,11 +34,20 @@ Usage: imported by the suites; not a script, and its name carries no `test_` pre
 
 from __future__ import annotations
 
+import ast
+from collections.abc import Mapping
 import os
 import pathlib
 import shutil
 import subprocess
 import sys
+
+TESTS_DIR = pathlib.Path(__file__).resolve().parent
+SCRIPTS_DIR = TESTS_DIR.parent
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+import reporead  # noqa: E402
 
 # The programs a shell-based suite reaches through PATH, and nothing else: the shell that runs the
 # subject, `dirname` (the one shell-out in the shim and in query.sh), and an interpreter.
@@ -54,13 +63,8 @@ SYSTEM_TOOLS = ("bash", "dirname", "python3")
 
 
 def hermetic_git_env() -> dict[str, str]:
-    """This process's environment minus git's repo-override variables.
-
-    `PATH` and friends must survive (git resolves through them); only the variables that make `-C`
-    a lie are dropped. `GIT_DIR` is the one that bites, and `GIT_WORK_TREE`/`GIT_INDEX_FILE` ride
-    along with it whenever git exports the set to a hook. See this module's header for the incident.
-    """
-    return {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    """Delegate to `reporead.clean_git_env()` so test suites share the production strip rule."""
+    return reporead.clean_git_env()
 
 
 def git(root: pathlib.Path | str, *args: str) -> str:
@@ -72,6 +76,84 @@ def git(root: pathlib.Path | str, *args: str) -> str:
         check=True,
         env=hermetic_git_env(),
     ).stdout
+
+
+def init_git_repo(
+    root: pathlib.Path | str,
+    files: Mapping[str, str] | None = None,
+    *,
+    stage: bool = True,
+    commit: bool = False,
+    branch: str | None = None,
+    bare: bool = False,
+    message: str = "init",
+    user_name: str = "Test",
+    user_email: str = "test@example.com",
+) -> pathlib.Path:
+    """Initialize a hermetic temporary git repository, optionally writing, staging, and committing files."""
+    repo = pathlib.Path(root)
+    repo.mkdir(parents=True, exist_ok=True)
+    env = hermetic_git_env()
+    init_cmd = ["git", "init", "-q"]
+    if bare:
+        init_cmd.append("--bare")
+    if branch is not None:
+        init_cmd.extend(["-b", branch])
+    init_cmd.append(str(repo))
+    subprocess.run(init_cmd, check=True, capture_output=True, env=env)
+    if bare:
+        return repo
+    if files:
+        for rel, body in files.items():
+            path = repo / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(body, encoding="utf-8")
+    if stage and (files or commit):
+        git(repo, "add", "-A")
+    if commit:
+        git(repo, "config", "user.name", user_name)
+        git(repo, "config", "user.email", user_email)
+        git(repo, "config", "core.excludesFile", os.devnull)
+        git(repo, "config", "commit.gpgsign", "false")
+        git(repo, "commit", "-q", "-m", message)
+    return repo
+
+
+def module_imports(path: pathlib.Path | str, *, top_level_only: bool = False) -> set[str]:
+    """Top-level module names imported in Python file `path` via `import` or non-relative `from`."""
+    tree = ast.parse(pathlib.Path(path).read_text(encoding="utf-8"))
+    nodes = tree.body if top_level_only else ast.walk(tree)
+    imported: set[str] = set()
+    for node in nodes:
+        if isinstance(node, ast.Import):
+            imported.update(alias.name.split(".")[0] for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
+            imported.add(node.module.split(".")[0])
+    return imported
+
+
+def module_symbols(path: pathlib.Path | str) -> set[str]:
+    """Every `Name.id` and `Attribute.attr` identifier referenced in Python file `path`."""
+    tree = ast.parse(pathlib.Path(path).read_text(encoding="utf-8"))
+    names = {node.id for node in ast.walk(tree) if isinstance(node, ast.Name)}
+    names |= {node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute)}
+    return names
+
+
+def non_docstring_strings(path: pathlib.Path | str) -> list[str]:
+    """Every string literal in Python file `path` excluding module, class, and function docstrings."""
+    tree = ast.parse(pathlib.Path(path).read_text(encoding="utf-8"))
+    docstring_ids: set[int] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and node.body:
+            first = node.body[0]
+            if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant) and isinstance(first.value.value, str):
+                docstring_ids.add(id(first.value))
+    return [
+        node.value
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docstring_ids
+    ]
 
 
 def system_path(directory: pathlib.Path | str, tools: tuple[str, ...] = SYSTEM_TOOLS) -> pathlib.Path:

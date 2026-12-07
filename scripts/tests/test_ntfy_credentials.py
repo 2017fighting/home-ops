@@ -30,11 +30,11 @@ import unittest
 from auditharness import (  # noqa: E402
     NTFY,
     TESTS_DIR,
-    hermetic_git_env,
     in_process,
     load_ntfy,
 )
 import audit_common  # noqa: E402
+from harness import init_git_repo  # noqa: E402
 
 SOPS_STUB = os.path.join(TESTS_DIR, "sops-stub.py")
 
@@ -67,39 +67,18 @@ class NtfyCredentialsTest(unittest.TestCase):
     ) -> pathlib.Path:
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        repo = pathlib.Path(tmp.name)
-        subprocess.run(["git", "init", "-q", str(repo)], check=True, capture_output=True, env=hermetic_git_env())
-        subprocess.run(
-            ["git", "-C", str(repo), "config", "user.email", "test@example.com"],
-            check=True,
-            capture_output=True,
-            env=hermetic_git_env(),
+        return init_git_repo(
+            tmp.name,
+            {
+                "apps/ntfy/configmap.yaml": (
+                    "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: ntfy-env\ndata:\n" + access_yaml
+                ),
+                "apps/ntfy/ntfy-secret.sops.yaml": (
+                    "apiVersion: v1\nkind: Secret\nstringData:\n  NTFY_AUTH_USERS: enc\n"
+                ),
+            },
+            commit=commit,
         )
-        subprocess.run(
-            ["git", "-C", str(repo), "config", "user.name", "Test"],
-            check=True,
-            capture_output=True,
-            env=hermetic_git_env(),
-        )
-        ntfy_dir = repo / "apps/ntfy"
-        ntfy_dir.mkdir(parents=True)
-        (ntfy_dir / "configmap.yaml").write_text(
-            "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: ntfy-env\ndata:\n" + access_yaml,
-            encoding="utf-8",
-        )
-        (ntfy_dir / "ntfy-secret.sops.yaml").write_text(
-            "apiVersion: v1\nkind: Secret\nstringData:\n  NTFY_AUTH_USERS: enc\n",
-            encoding="utf-8",
-        )
-        if commit:
-            subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True, capture_output=True, env=hermetic_git_env())
-            subprocess.run(
-                ["git", "-C", str(repo), "commit", "-q", "-m", "init"],
-                check=True,
-                capture_output=True,
-                env=hermetic_git_env(),
-            )
-        return repo
 
     def run_cli_repo(
         self,

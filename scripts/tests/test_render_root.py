@@ -71,7 +71,7 @@ PASS_THROUGH = SCRIPTS / "render-root.sh"
 sys.path.insert(0, str(SCRIPTS))
 
 import buildroots  # noqa: E402
-from harness import hermetic_git_env  # noqa: E402
+from harness import git, hermetic_git_env, init_git_repo  # noqa: E402
 
 CONFIGMAP = """\
 apiVersion: v1
@@ -287,13 +287,7 @@ class RootDiscoveryTest(unittest.TestCase):
     """Single-authority git-index build-root listing and batch render (`scripts/buildroots.py`)."""
 
     def _init_git(self, root: pathlib.Path, files: dict[str, str]) -> None:
-        for rel, body in files.items():
-            path = root / rel
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(body, encoding="utf-8")
-        env = hermetic_git_env()
-        subprocess.run(["git", "init", "-q", str(root)], check=True, capture_output=True, env=env)
-        subprocess.run(["git", "-C", str(root), "add", "-A"], check=True, capture_output=True, env=env)
+        init_git_repo(root, files)
 
     def test_list_discovers_kustomize_minus_components_and_all_plain_roots(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -702,8 +696,7 @@ metadata:
             self.fail("kustomize not on PATH — `mise install` provides it")
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.root = pathlib.Path(self.tmp.name)
-        subprocess.run(["git", "init", "-q", str(self.root)], check=True, capture_output=True, env=hermetic_git_env())
+        self.root = init_git_repo(self.tmp.name)
 
     def build(self, app: str, namespace: str) -> tuple[int, pathlib.Path, str, str]:
         """One plain app root, rendered and judged; `(rc, render dir, stdout, stderr)`.
@@ -715,9 +708,7 @@ metadata:
         path = self.root / "apps" / app / "configmap.yaml"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(self.APP.format(name=app, namespace=namespace), encoding="utf-8")
-        subprocess.run(
-            ["git", "-C", str(self.root), "add", "-A"], check=True, capture_output=True, env=hermetic_git_env()
-        )
+        git(self.root, "add", "-A")
         out = pathlib.Path(self.tmp.name) / "renders"
         err, log = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(log):
