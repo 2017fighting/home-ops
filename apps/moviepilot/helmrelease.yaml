@@ -10,8 +10,8 @@
 # Single controller/service → service name is just `moviepilot`.
 #
 # IMAGE — our own build (ghcr.io/2017fighting/moviepilot, fork of jxxghp/moviepilot-v3
-# with the cfsolve backend wired in). `latest` ON PURPOSE (the paseo-relay /
-# lancache precedent): the fork publishes no version tags, so there is nothing
+# with the cfsolve backend wired in). `latest` ON PURPOSE (the lancache
+# precedent): the fork publishes no version tags, so there is nothing
 # to pin and Renovate has no version to track (the `ghcr.io/2017fighting/**`
 # regex versioning rejects `latest` by design). `pullPolicy: Always` is the
 # only policy under which "latest" is true — with IfNotPresent the node's

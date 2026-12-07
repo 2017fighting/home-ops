@@ -1,6 +1,9 @@
 # A relay, not a daemon: the cluster's Paseo surface carries sessions and serves no UI
 
-Status: Accepted (2026-11-30). Relates to **ADR-0020** (the Gate Classes — this is the second
+Status: Accepted (2026-11-30). **Superseded by [ADR-0060](0060-retire-paseo-relay.md) (2026-12-07):
+the relay was retired end to end — the row, the app, the route and the `machine` bypass entry are
+gone, and the runbook cited below (`docs/paseo-relay.md`) went with them.** The facts and the
+reasoning below are kept as the record. It relates to **ADR-0020** (the Gate Classes — this is the second
 `machine`-class row after `flux-webhook`, and the first one whose clients are long-lived WebSockets),
 **ADR-0019** (the tunnel publishes every name; the gate is a separate object), **ADR-0026** (no app
 names a registry — the image is written as upstream publishes it), **ADR-0047** (the enroll gate this
