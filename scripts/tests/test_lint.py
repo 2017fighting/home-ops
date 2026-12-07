@@ -2657,24 +2657,12 @@ class RowSchemaTest(FixtureTree):
 
 
 class RegistrationGraphTest(FixtureTree):
-    """4d. The deps graph must be a DAG, and a cycle names its path (#332).
+    """4d. Snapshot adapter tests for `registrationgraph.diagnose` across both ResourceSets (#332).
 
-    A row's `deps` is the only thing that orders a deploy: the ResourceSet templates
-    render it into `spec.dependsOn`, so Flux applies the graph in that order and
-    health-checks between steps. Check 4 cannot judge the graph's SHAPE — it asserts
-    every dep RESOLVES, and a cycle resolves perfectly (probed: `moviepilot` added to
-    `jellyfin`'s deps leaves both sides resolving, and the failure only appears
-    in-cluster as two Kustomizations each waiting for the other to become Ready).
-
-    These cases live in their own class rather than extending `LintCheckTest`: one case
-    per loop SHAPE, all four of them spanning the two ResourceSets differently, and
-    each asserts the exact PATH the finding names — a bare "cycle in the graph" would
-    send a reader hunting through every row.
-
-    Anchors: the spine's two dep lists (`authelia`/`spine` → `edge` in the registry, one
-    bare `edge` row in the pivot) and `infra_row()`, which appends a whole row plus the
-    ConfigMap build root it points at — a loop needs rows that RESOLVE, or check 4
-    reports the dangling dep instead and the case stops being about shape.
+    Pure graph invariants (self-loops, rotation stability, shortest loop, SCC deduplication,
+    and multiple components) live directly at `registrationgraph.diagnose`'s interface in
+    `scripts/tests/test_registrationgraph.py`; these cases pin that check 4d feeds both
+    ResourceSets merged into one graph and files findings under `[deps]`.
     """
 
     spine = SPINE
@@ -2753,54 +2741,6 @@ class RegistrationGraphTest(FixtureTree):
         self.assertEqual(self.labels(), ["deps", "pivot"])
         self.assertEqual(len(self.cycle_lines()), 1, self.cycle_lines())
         self.assertIn("cycle: edge → spine → edge", self.cycle_lines()[0])
-
-    def test_a_self_dependency_names_its_path(self):
-        self.patch(
-            "clusters/home/app-registry.yaml",
-            "      edge: sso\n      deps:\n        - name: edge\n",
-            "      edge: sso\n      deps:\n        - name: edge\n        - name: spine\n",
-        )
-        self.assertEqual(self.labels(), ["deps"])
-        self.assertEqual(len(self.cycle_lines()), 1, self.cycle_lines())
-        self.assertIn("cycle: spine → spine", self.cycle_lines()[0])
-
-    def test_the_same_loop_prints_the_same_path_from_either_end(self):
-        """Rotation: `b → a → b` and `a → b → a` are one cycle, not two findings.
-
-        The walk enters a loop wherever the depth-first order reaches it first, which
-        depends on unrelated rows; rotating the path to its alphabetically first row
-        is what makes two runs of the same damage print the same line.
-        """
-        self.infra_row("zeta", ["alpha"])
-        self.infra_row("alpha", ["zeta"])
-        self.assertEqual(len(self.cycle_lines()), 1, self.cycle_lines())
-        self.assertIn("cycle: alpha → zeta → alpha", self.cycle_lines()[0])
-
-    def test_a_component_with_several_loops_reports_once(self):
-        """Three rows, two simple cycles, ONE finding — they are one repair.
-
-        alpha → beta → alpha and alpha → gamma → alpha are distinct cycles through the
-        same three rows, so this is one strongly connected component; enumerating the
-        simple cycles would print the same advice twice and grow combinatorially with
-        the size of a real tangle.
-        """
-        self.infra_row("alpha", ["beta", "gamma"])
-        self.infra_row("beta", ["alpha"])
-        self.infra_row("gamma", ["alpha"])
-        self.assertEqual(self.labels(), ["deps"])
-        self.assertEqual(len(self.cycle_lines()), 1, self.cycle_lines())
-        self.assertIn("cycle: alpha → beta → alpha", self.cycle_lines()[0])
-
-    def test_two_unrelated_loops_are_two_findings(self):
-        """Two separate tangles, both named — fixing one must not hide the other."""
-        self.infra_row("alpha", ["beta"])
-        self.infra_row("beta", ["alpha"])
-        self.infra_row("zeta", ["zeta"])
-        self.assertEqual(self.labels(), ["deps", "deps"])
-        self.assertEqual(
-            [m.split(" — ")[0] for m in self.cycle_lines()],
-            ["cycle: alpha → beta → alpha", "cycle: zeta → zeta"],
-        )
 
 
 class PublicSurfaceTest(FixtureTree):
