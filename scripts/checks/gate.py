@@ -2,9 +2,9 @@
 
 Pure domain logic lives in `scripts/gatemodel.py`, `scripts/hostclass.py`,
 `scripts/gateclass.py`, and `scripts/publicsurface.py`.
-This module adapts `Snapshot` to those pure interfaces and keeps `checks.__init__.ORDER`
-unchanged while letting `checks.evaluate` run the six Gate/Ext Auth checks in a single
-`gatemodel.diagnose(...)` pass.
+This module adapts `Snapshot` to those pure interfaces: `evaluate_all(snap)` runs the six
+Gate/Ext Auth checks in a single `gatemodel.diagnose(...)` pass, and `public_surface(snap)`
+runs `publicsurface.diagnose(...)`. Both share `hostclasses_of(snap)` via `Snapshot` caching.
 """
 
 from __future__ import annotations
@@ -13,7 +13,6 @@ from lintrepo import Finding
 from lintrepo import Snapshot
 
 import gatemodel
-import hostclass
 import publicsurface
 from ._common import (
     AUTHELIA,
@@ -33,21 +32,10 @@ GATE_CHECKS = (
 )
 
 
-def _authelia_model(snap: Snapshot) -> gatemodel.AutheliaModel:
-    return gatemodel.read_authelia_configmap(
-        snap.first_doc(snap.abs(AUTHELIA)),
-        config_file=AUTHELIA,
-    )
-
-
-def evaluate_all(
-    snap: Snapshot,
-    *,
-    gate: hostclass.HostClasses | None = None,
-) -> tuple[dict[str, list[Finding]], hostclass.HostClasses]:
+def evaluate_all(snap: Snapshot) -> dict[str, list[Finding]]:
     """Run all six Gate Class / Ext Auth checks in one `gatemodel.diagnose(...)` pass."""
     routes = read_routes(snap)
-    resolved_gate = hostclasses_of(snap) if gate is None else gate
+    resolved_gate = hostclasses_of(snap)
     sp_file = f"{EDGE}/securitypolicy.yaml"
     ctp_file = f"{EDGE}/clienttrafficpolicy.yaml"
     sp_doc = snap.first_doc(snap.abs(sp_file)) if snap.exists(sp_file) else None
@@ -69,56 +57,7 @@ def evaluate_all(
     grouped: dict[str, list[Finding]] = {name: [] for name in GATE_CHECKS}
     for diag in diagnostics:
         grouped[diag.check].append(_find(diag.label, diag.message))
-    return grouped, resolved_gate
-
-
-def route_class(snap: Snapshot) -> list[Finding]:
-    """Every route-bearing row must declare an `edge:` Gate Class — in BOTH registries."""
-    gate = hostclasses_of(snap)
-    return [_find("route", msg) for msg in gatemodel.diagnose_route_class(gate, snap.apps)]
-
-
-def authelia_oidc(snap: Snapshot) -> list[Finding]:
-    """Every OIDC `client_secret` must decode under go-crypt's crypt(3) alphabet."""
-    model = _authelia_model(snap)
-    return [_find("oidc", msg) for msg in gatemodel.diagnose_authelia_oidc(model)]
-
-
-def gate_bypass(snap: Snapshot) -> list[Finding]:
-    """Check 4b: the policy table against the Gate Class table's ext-auth column."""
-    gate = hostclasses_of(snap)
-    model = _authelia_model(snap)
-    return [
-        _find("edge", msg)
-        for msg in gatemodel.diagnose_gate_bypass(gate, model, authelia_file=AUTHELIA)
-    ]
-
-
-def retired_route_filters(snap: Snapshot) -> list[Finding]:
-    """A route still mounting `authelia-forward-auth` names a Middleware nobody serves."""
-    # Pre-parsed rules, not the raw documents (#476): `read_routes` already walked each
-    # route once, so this check hands the model the one field it judges from `filters` down.
-    route_rules = [(route.rel, route.rule_mappings) for route in read_routes(snap)]
-    return [_find("retired", msg) for msg in gatemodel.diagnose_retired_route_filters(route_rules)]
-
-
-def gate_policy(snap: Snapshot) -> list[Finding]:
-    """The gate itself: Gateway-scoped, fail-closed `SecurityPolicy` and headers."""
-    sp_file = f"{EDGE}/securitypolicy.yaml"
-    sp_doc = snap.first_doc(snap.abs(sp_file)) if snap.exists(sp_file) else None
-    return [_find("gate", msg) for msg in gatemodel.diagnose_gate_policy(sp_doc, path=sp_file)]
-
-
-def ext_auth_source(snap: Snapshot) -> list[Finding]:
-    """Check 4c: `access_control` host/network rules and `ClientTrafficPolicy` XFF trust."""
-    gate = hostclasses_of(snap)
-    model = _authelia_model(snap)
-    ctp_file = f"{EDGE}/clienttrafficpolicy.yaml"
-    ctp_doc = snap.first_doc(snap.abs(ctp_file)) if snap.exists(ctp_file) else None
-    return [
-        _find("edge", msg)
-        for msg in gatemodel.diagnose_ext_auth_source(gate, model, ctp_doc, ctp_path=ctp_file)
-    ]
+    return grouped
 
 
 TF_CLOUDFLARE = "terraform/cloudflare"
@@ -128,11 +67,7 @@ TF_CLOUDFLARE_SAAS = f"{TF_CLOUDFLARE}/saas.tf"
 TF_CLOUDFLARE_ENROLL = f"{TF_CLOUDFLARE}/enroll.tf"
 
 
-def public_surface(
-    snap: Snapshot,
-    *,
-    gate: hostclass.HostClasses | None = None,
-) -> list[Finding]:
+def public_surface(snap: Snapshot) -> list[Finding]:
     """The public allowlist (ADR-0051): one field, one set, three projections, no wildcard."""
     out: list[Finding] = []
     for rel in (TF_CLOUDFLARE_TUNNEL, TF_CLOUDFLARE_LOCALS):
@@ -159,7 +94,7 @@ def public_surface(
             )
         )
 
-    resolved_gate = hostclasses_of(snap) if gate is None else gate
+    resolved_gate = hostclasses_of(snap)
     zone = _zone_of(resolved_gate)
     allowed = set(resolved_gate.public_hosts()) | ({f"router-ssh.{zone}"} if zone else set())
     messages = publicsurface.diagnose(
@@ -177,7 +112,7 @@ def public_surface(
     return out
 
 
-def _zone_of(gate: hostclass.HostClasses) -> str:
+def _zone_of(gate: object) -> str:
     """The zone, read off the hostnames the routes serve — never a second constant."""
     for host in sorted(gate.hosts()):
         if "." in host:

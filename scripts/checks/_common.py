@@ -135,14 +135,13 @@ class Check:
     ones the prose already holds, so nothing here renumbers, and check 15's hole (it
     retired with its subject, #228/ADR-0026) stays a hole.
 
-    `fn` is the module attribute of `name`, not a copy: the record adds identity to the
-    function without becoming a second place to declare it (`scripts/tests/test_lint.py`
-    asserts the identity).
+    `fn` is the module attribute of `name` for standalone checks, or `None` for batch-evaluated
+    checks (such as `checks.gate.GATE_CHECKS`, run once by `checks.gate.evaluate_all`).
     """
 
     name: str
     number: str | None
-    fn: Callable[[Snapshot], list[Finding]]
+    fn: Callable[[Snapshot], list[Finding]] | None = None
 
 
 # ---------------------------------------------------------------- shared facts

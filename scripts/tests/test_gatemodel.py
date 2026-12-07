@@ -212,7 +212,7 @@ class GateModelTest(unittest.TestCase):
         snap = lintrepo.snapshot(REPO)
         with (
             mock.patch("gatemodel.read_authelia", wraps=gatemodel.read_authelia) as read_spy,
-            mock.patch("checks.gate.hostclasses_of", wraps=checks.gate.hostclasses_of) as gate_spy,
+            mock.patch("hostclass.HostClasses", wraps=hostclass.HostClasses) as gate_spy,
         ):
             findings, _ = checks.evaluate(snap)
         self.assertEqual(findings, [])

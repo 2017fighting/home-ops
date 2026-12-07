@@ -5,10 +5,11 @@ behind one package interface. THE PACKAGE SURFACE IS FOUR THINGS AND NO MORE (20
 architecture review candidate 4):
 
   the contract    `ORDER` and `evaluate(snap)` — what `scripts/lint.py` calls;
-  the checks      the 24 functions `ORDER` records, each addressable as `checks.<name>` —
-                  `unrecorded_checks()` walks THIS module's public surface and
-                  `ReportContractTest` asserts `check.fn is getattr(checks, check.name)`,
-                  so the re-export is the contract, not a convenience;
+  the checks      the standalone functions `ORDER` records (each addressable as `checks.<name>`)
+                  plus the six batch-evaluated `gate.GATE_CHECKS` (`fn=None`, run once via
+                  `checks.gate.evaluate_all(snap)`) — `unrecorded_checks()` walks THIS module's
+                  public surface and `ReportContractTest` asserts every record matches either
+                  `checks.<name>` or `gate.GATE_CHECKS`;
   the vocabulary  `LABELS` — the one declaration of what a `Finding.check` may be, which
                   the static scan of every `_find` literal in the tree is checked against;
   the projections  `rows`, `pivot_rows`, `all_rows`, `deps_of`, `substrate_rows` — a
@@ -52,13 +53,7 @@ from .docs_order import docs as docs
 from .docs_order import key_order as key_order
 from .docs_order import sops_recipient as sops_recipient
 from .docs_order import superpowers as superpowers
-from .gate import authelia_oidc as authelia_oidc
 from .gate import public_surface as public_surface
-from .gate import ext_auth_source as ext_auth_source
-from .gate import gate_bypass as gate_bypass
-from .gate import gate_policy as gate_policy
-from .gate import retired_route_filters as retired_route_filters
-from .gate import route_class as route_class
 from .loader import yaml_door as yaml_door
 from .registration import app_rules as app_rules
 from .registration import pivot as pivot
@@ -134,12 +129,12 @@ ORDER = (
     _Check("db_sets", "3", db_sets),
     _Check("pivot", "4", pivot),
     _Check("registration_graph", "4d", registration_graph),
-    _Check("route_class", None, route_class),
-    _Check("authelia_oidc", None, authelia_oidc),
-    _Check("gate_bypass", "4b", gate_bypass),
-    _Check("gate_policy", None, gate_policy),
-    _Check("retired_route_filters", None, retired_route_filters),
-    _Check("ext_auth_source", "4c", ext_auth_source),
+    _Check("route_class", None),
+    _Check("authelia_oidc", None),
+    _Check("gate_bypass", "4b"),
+    _Check("gate_policy", None),
+    _Check("retired_route_filters", None),
+    _Check("ext_auth_source", "4c"),
     _Check("app_rules", "6", app_rules),
     _Check("build_roots", "10", build_roots),
     _Check("plain_roots", "10b", plain_roots),
@@ -161,16 +156,13 @@ def evaluate(snap: _Snapshot) -> tuple[list[_Finding], dict[str, int]]:
     """Run every check in `ORDER`, prepend touched shape findings, and compute report counts."""
     findings: list[_Finding] = []
     gate_results: dict[str, list[_Finding]] | None = None
-    gate_index = None
     for check in ORDER:
-        if check.name in gate.GATE_CHECKS:
-            if gate_results is None:
-                gate_results, gate_index = gate.evaluate_all(snap)
-            findings.extend(gate_results[check.name])
-        elif check.name == "public_surface":
-            findings.extend(gate.public_surface(snap, gate=gate_index))
-        else:
+        if check.fn is not None:
             findings.extend(check.fn(snap))
+        else:
+            if gate_results is None:
+                gate_results = gate.evaluate_all(snap)
+            findings.extend(gate_results[check.name])
     findings[:0] = snap.shape_report()
     counts = {
         "apps": len(snap.apps),

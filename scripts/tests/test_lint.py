@@ -1327,10 +1327,15 @@ class ReportContractTest(unittest.TestCase):
         names = [check.name for check in checks.ORDER]
         self.assertEqual(len(names), len(set(names)), f"a check is listed twice: {names}")
         self.assertEqual(unrecorded_checks(), [], "a public check has no record in ORDER")
-        # And each record's `fn` is the module attribute of its name — a shadowed local
-        # or a copied function would otherwise pass the name comparison above.
+        # And each standalone record's `fn` is the module attribute of its name, while batch-evaluated
+        # gate checks carry `fn=None` and match `checks.gate.GATE_CHECKS` exactly.
+        batch_names: set[str] = set()
         for check in checks.ORDER:
-            self.assertIs(check.fn, getattr(checks, check.name))
+            if check.fn is None:
+                batch_names.add(check.name)
+            else:
+                self.assertIs(check.fn, getattr(checks, check.name))
+        self.assertEqual(batch_names, set(checks.gate.GATE_CHECKS))
 
     def test_an_underscore_helper_of_the_same_shape_needs_no_record(self):
         """#411's property, asserted rather than assumed: a helper is not a check.
