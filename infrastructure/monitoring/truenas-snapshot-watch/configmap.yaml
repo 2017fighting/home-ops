@@ -178,15 +178,16 @@ data:
             raise WatchError(f"snapshot.retention={value!r} is not an integer") from error
 
 
-    def tiers():
+    def tiers(*, kube_get_fn=None):
         """Every StorageClass that declares a schedule, in name order.
 
         The class is the declaration (CONTEXT.md, Snapshot class): a tier exists because
         a class carries `snapshot.schedule`, and `truenas-nfs-scratch` therefore drops
         out by construction rather than by an exemption list in this program.
         """
+        fetch_kube = kube_get if kube_get_fn is None else kube_get_fn
         found = []
-        for item in kube_get(CLASSES).get("items", []):
+        for item in fetch_kube(CLASSES).get("items", []):
             parameters = item.get("parameters") or {}
             schedule = parameters.get("snapshot.schedule")
             if not schedule:
@@ -210,12 +211,14 @@ data:
         return sorted(found, key=lambda tier: tier["name"])
 
 
-    def volumes(tier):
+    def volumes(tier, *, appliance_get_fn=None, log_fn=None):
         """The dataset children of one tier directory. An absent directory is not an error."""
+        fetch = appliance_get if appliance_get_fn is None else appliance_get_fn
+        emit_log = log if log_fn is None else log_fn
         query = urllib.parse.urlencode({"id": tier["pool_path"]})
-        found = appliance_get(f"/api/v2.0/pool/dataset?{query}")
+        found = fetch(f"/api/v2.0/pool/dataset?{query}")
         if not found:
-            log(f"{tier['name']}: no dataset at {tier['pool_path']}")
+            emit_log(f"{tier['name']}: no dataset at {tier['pool_path']}")
             return []
         return found[0].get("children") or []
 
@@ -234,15 +237,16 @@ data:
         return int(raw) if isinstance(raw, str) and raw.isdigit() else None
 
 
-    def newest_snapshot(dataset):
+    def newest_snapshot(dataset, *, appliance_get_fn=None):
         """The newest `auto-…` snapshot's epoch, or None when the dataset has none.
 
         Only the driver's naming schema counts: a hand-taken `@migrate` or a `csi-clone-`
         leftover is not evidence that the scheduled task is producing anything.
         """
+        fetch = appliance_get if appliance_get_fn is None else appliance_get_fn
         query = urllib.parse.urlencode({"dataset": dataset})
         newest = None
-        for snapshot in appliance_get(f"/api/v2.0/pool/snapshot?{query}"):
+        for snapshot in fetch(f"/api/v2.0/pool/snapshot?{query}"):
             if not str(snapshot.get("snapshot_name", "")).startswith("auto-"):
                 continue
             moment = epoch_seconds(snapshot.get("properties"))
@@ -260,13 +264,16 @@ data:
         return f"{name}{{{labels}}} {value} {stamp_ms}"
 
 
-    def collect():
-        stamp_ms = int(time.time() * 1000)
-        tasks = {task.get("dataset"): task for task in appliance_get("/api/v2.0/pool/snapshottask")}
+    def collect(*, kube_get_fn=None, appliance_get_fn=None, clock=None, log_fn=None):
+        fetch_appliance = appliance_get if appliance_get_fn is None else appliance_get_fn
+        emit_log = log if log_fn is None else log_fn
+        stamp_ms = int((time.time if clock is None else clock)() * 1000)
+        tasks = {task.get("dataset"): task for task in fetch_appliance("/api/v2.0/pool/snapshottask")}
+        found_tiers = tiers(kube_get_fn=kube_get_fn)
         lines = []
         counts = {"volumes": 0, "tasks": 0, "never": 0}
-        for tier in tiers():
-            for volume in volumes(tier):
+        for tier in found_tiers:
+            for volume in volumes(tier, appliance_get_fn=fetch_appliance, log_fn=emit_log):
                 dataset = volume.get("name")
                 if not dataset:
                     continue
@@ -279,7 +286,7 @@ data:
                     lines.append(
                         line("truenas_snapshot_task_enabled", tier, dataset, 1 if task.get("enabled") else 0, stamp_ms)
                     )
-                newest = newest_snapshot(dataset)
+                newest = newest_snapshot(dataset, appliance_get_fn=fetch_appliance)
                 if newest is None:
                     counts["never"] += 1
                 else:
@@ -291,8 +298,8 @@ data:
                 lines.append(line("truenas_snapshot_retention_seconds", tier, dataset, tier["retention"], stamp_ms))
         if not counts["volumes"]:
             raise WatchError("no dataset lives under any tier's datasetPath")
-        log(
-            f"{counts['volumes']} volumes on {len(tiers())} tiers, {counts['tasks']} with a task, "
+        emit_log(
+            f"{counts['volumes']} volumes on {len(found_tiers)} tiers, {counts['tasks']} with a task, "
             f"{counts['never']} with no snapshot yet"
         )
         return lines
@@ -313,14 +320,21 @@ data:
             raise WatchError(f"push -> {error.reason}") from error
 
 
-    def main():
+    def main(*, kube_get_fn=None, appliance_get_fn=None, push_fn=None, clock=None, log_fn=None):
+        emit_log = log if log_fn is None else log_fn
+        send_lines = push if push_fn is None else push_fn
         try:
-            lines = collect()
-            status = push(lines)
+            lines = collect(
+                kube_get_fn=kube_get_fn,
+                appliance_get_fn=appliance_get_fn,
+                clock=clock,
+                log_fn=emit_log,
+            )
+            status = send_lines(lines)
         except WatchError as error:
-            log(f"FAILED: {error}")
+            emit_log(f"FAILED: {error}")
             return 1
-        log(f"pushed {len(lines)} samples (HTTP {status})")
+        emit_log(f"pushed {len(lines)} samples (HTTP {status})")
         return 0
 
 

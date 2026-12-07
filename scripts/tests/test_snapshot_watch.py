@@ -86,9 +86,11 @@ class FakeApi:
         self.tasks = tasks if tasks is not None else []
         self.snapshots = snapshots or {}
         self.push_status = push_status
+        self.kube_calls: list[str] = []
         self.pushed: list[str] = []
 
     def kube_get(self, path: str) -> dict:
+        self.kube_calls.append(path)
         if path != self.module_classes_path:
             raise AssertionError(f"unexpected GET {path}")
         return {"items": self.classes}
@@ -115,18 +117,16 @@ class FakeApi:
 
 
 class WatchTest(unittest.TestCase):
-    def load(self, api: FakeApi):
-        """The extracted program with its three I/O seams bound to `api`."""
-        module = embeddedpy.module("snapshot_watch", CONFIGMAP, KEY)
-        module.kube_get = api.kube_get
-        module.appliance_get = api.appliance_get
-        module.push = api.push
-        return module
+    MODULE = embeddedpy.module("snapshot_watch", CONFIGMAP, KEY)
 
-    def run_main(self, module) -> tuple[int, str]:
+    def run_main(self, api: FakeApi, *, push_fn=None) -> tuple[int, str]:
         out = io.StringIO()
         with redirect_stdout(out):
-            code = module.main()
+            code = self.MODULE.main(
+                kube_get_fn=api.kube_get,
+                appliance_get_fn=api.appliance_get,
+                push_fn=api.push if push_fn is None else push_fn,
+            )
         return code, out.getvalue()
 
     @staticmethod
@@ -141,25 +141,24 @@ class WatchTest(unittest.TestCase):
     # ---- the schedule reader ---------------------------------------------------------
 
     def test_the_three_shapes_the_classes_actually_use_are_understood(self):
-        module = self.load(FakeApi([]))
-        self.assertEqual(module.cron_interval("20 3 * * *"), 86400)
-        self.assertEqual(module.cron_interval("0 * * * *"), 3600)
-        self.assertEqual(module.cron_interval("* * * * *"), 60)
+        self.assertEqual(self.MODULE.cron_interval("20 3 * * *"), 86400)
+        self.assertEqual(self.MODULE.cron_interval("0 * * * *"), 3600)
+        self.assertEqual(self.MODULE.cron_interval("* * * * *"), 60)
 
     def test_a_schedule_the_reader_cannot_model_refuses_the_run(self):
-        module = self.load(FakeApi([]))
         for unmodelled in ("*/15 * * * *", "0 3 * * 1", "0 3 1 * *", "0 3 * * * *", "0 0 3 * *"):
-            with self.subTest(schedule=unmodelled), self.assertRaises(module.WatchError):
-                module.cron_interval(unmodelled)
+            with self.subTest(schedule=unmodelled), self.assertRaises(self.MODULE.WatchError):
+                self.MODULE.cron_interval(unmodelled)
 
     def test_retention_is_published_in_seconds(self):
-        module = self.load(FakeApi([]))
-        self.assertEqual(module.retention_seconds({"snapshot.retention": "90", "snapshot.retentionUnit": "DAY"}),
-                         90 * 86400)
-        with self.assertRaises(module.WatchError):
-            module.retention_seconds({"snapshot.retention": "90", "snapshot.retentionUnit": "FORTNIGHT"})
-        with self.assertRaises(module.WatchError):
-            module.retention_seconds({"snapshot.retention": "ninety", "snapshot.retentionUnit": "DAY"})
+        self.assertEqual(
+            self.MODULE.retention_seconds({"snapshot.retention": "90", "snapshot.retentionUnit": "DAY"}),
+            90 * 86400,
+        )
+        with self.assertRaises(self.MODULE.WatchError):
+            self.MODULE.retention_seconds({"snapshot.retention": "90", "snapshot.retentionUnit": "FORTNIGHT"})
+        with self.assertRaises(self.MODULE.WatchError):
+            self.MODULE.retention_seconds({"snapshot.retention": "ninety", "snapshot.retentionUnit": "DAY"})
 
     # ---- the denominator -------------------------------------------------------------
 
@@ -172,7 +171,7 @@ class WatchTest(unittest.TestCase):
                 storage_class("truenas-iscsi-snap7d", "home-ops/iscsi/snap7d", "iscsi", "40 3 * * *", "7"),
             ]
         )
-        tiers = self.load(api).tiers()
+        tiers = self.MODULE.tiers(kube_get_fn=api.kube_get)
         self.assertEqual([tier["name"] for tier in tiers], ["truenas-iscsi-snap7d", "truenas-nfs-snap30d"])
         self.assertEqual(tiers[0]["tier"], "snap7d", "the tier is the last segment of datasetPath")
         self.assertEqual(tiers[0]["protocol"], "iscsi")
@@ -180,14 +179,14 @@ class WatchTest(unittest.TestCase):
 
     def test_no_scheduled_class_at_all_is_a_failed_run(self):
         api = FakeApi(classes=[storage_class("truenas-nfs-scratch", schedule=None)])
-        code, out = self.run_main(self.load(api))
+        code, out = self.run_main(api)
         self.assertEqual(code, 1)
         self.assertIn("FAILED", out)
         self.assertEqual(api.pushed, [])
 
     def test_no_dataset_under_any_tier_is_a_failed_run(self):
         api = FakeApi(classes=[storage_class("truenas-nfs-snap30d")], children={NFS_30D: []})
-        code, _ = self.run_main(self.load(api))
+        code, _ = self.run_main(api)
         self.assertEqual(code, 1, "an empty denominator would report a healthy estate forever")
 
     # ---- the four shapes -------------------------------------------------------------
@@ -200,7 +199,7 @@ class WatchTest(unittest.TestCase):
             tasks=[],
             snapshots={volume: [snapshot(volume, "auto-2026-12-06_03-20", 1796498400000)]},
         )
-        self.assertEqual(self.run_main(self.load(api))[0], 0)
+        self.assertEqual(self.run_main(api)[0], 0)
         pushed = self.samples(api.pushed)
         self.assertEqual(pushed[("truenas_snapshot_task_present", volume)], 0)
         self.assertNotIn(("truenas_snapshot_task_enabled", volume), pushed,
@@ -216,7 +215,7 @@ class WatchTest(unittest.TestCase):
             tasks=[{"dataset": volume, "enabled": False}],
             snapshots={volume: []},
         )
-        self.run_main(self.load(api))
+        self.run_main(api)
         pushed = self.samples(api.pushed)
         self.assertEqual(pushed[("truenas_snapshot_task_present", volume)], 1)
         self.assertEqual(pushed[("truenas_snapshot_task_enabled", volume)], 0)
@@ -229,7 +228,7 @@ class WatchTest(unittest.TestCase):
             tasks=[{"dataset": volume, "enabled": True}],
             snapshots={volume: []},
         )
-        self.run_main(self.load(api))
+        self.run_main(api)
         pushed = self.samples(api.pushed)
         self.assertNotIn(("truenas_snapshot_newest_timestamp", volume), pushed)
         self.assertEqual(pushed[("truenas_snapshot_dataset_created_timestamp", volume)], 1796378660,
@@ -252,7 +251,7 @@ class WatchTest(unittest.TestCase):
                 ]
             },
         )
-        self.run_main(self.load(api))
+        self.run_main(api)
         pushed = self.samples(api.pushed)
         self.assertEqual(
             pushed[("truenas_snapshot_newest_timestamp", volume)],
@@ -268,17 +267,16 @@ class WatchTest(unittest.TestCase):
             tasks=[{"dataset": volume, "enabled": True}],
             snapshots={volume: [snapshot(volume, "auto-2026-12-06_03-40", 1796499600000)]},
         )
-        self.run_main(self.load(api))
+        self.run_main(api)
         for line in api.pushed:
             self.assertIn('tier="snap7d"', line)
             self.assertIn('protocol="iscsi"', line)
 
     def test_epoch_seconds_reads_both_creation_shapes(self):
-        module = self.load(FakeApi([]))
-        self.assertEqual(module.epoch_seconds({"creation": {"parsed": {"$date": 1796498400000}}}), 1796498400)
-        self.assertEqual(module.epoch_seconds({"creation": {"rawvalue": "1796498400"}}), 1796498400)
-        self.assertIsNone(module.epoch_seconds({}))
-        self.assertIsNone(module.epoch_seconds({"creation": {"rawvalue": "-"}}))
+        self.assertEqual(self.MODULE.epoch_seconds({"creation": {"parsed": {"$date": 1796498400000}}}), 1796498400)
+        self.assertEqual(self.MODULE.epoch_seconds({"creation": {"rawvalue": "1796498400"}}), 1796498400)
+        self.assertIsNone(self.MODULE.epoch_seconds({}))
+        self.assertIsNone(self.MODULE.epoch_seconds({"creation": {"rawvalue": "-"}}))
 
     # ---- the push --------------------------------------------------------------------
 
@@ -290,8 +288,9 @@ class WatchTest(unittest.TestCase):
             tasks=[{"dataset": volume, "enabled": True}],
             snapshots={volume: [snapshot(volume, "auto-2026-12-06_03-20", 1796498400000)]},
         )
-        code, out = self.run_main(self.load(api))
+        code, out = self.run_main(api)
         self.assertEqual(code, 0)
+        self.assertEqual(api.kube_calls, [FakeApi.module_classes_path])
         self.assertEqual(len(api.pushed), 6, "present, enabled, newest, created, interval, retention")
         self.assertIn("1 volumes on 1 tiers", out)
 
@@ -303,7 +302,7 @@ class WatchTest(unittest.TestCase):
             tasks=[{"dataset": volume, "enabled": True}],
             snapshots={volume: []},
         )
-        code, out = self.run_main(self.load(api))
+        code, out = self.run_main(api)
         self.assertEqual(code, 1)
         self.assertEqual(api.pushed, [], "a half-measured estate must not reach the rules")
         self.assertIn("FAILED", out)
@@ -317,13 +316,11 @@ class WatchTest(unittest.TestCase):
             snapshots={volume: []},
             push_status=204,
         )
-        module = self.load(api)
 
         def reject(lines):
-            raise module.WatchError("push -> HTTP 500")
+            raise self.MODULE.WatchError("push -> HTTP 500")
 
-        module.push = reject
-        code, _ = self.run_main(module)
+        code, _ = self.run_main(api, push_fn=reject)
         self.assertEqual(code, 1)
 
 

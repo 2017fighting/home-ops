@@ -123,12 +123,13 @@ data:
         )
 
 
-    def age_hours(timestamp):
+    def age_hours(timestamp, *, now_fn=None):
         then = datetime.strptime(timestamp, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
-        return (datetime.now(timezone.utc) - then).total_seconds() / 3600.0
+        current = datetime.now(timezone.utc) if now_fn is None else now_fn()
+        return (current - then).total_seconds() / 3600.0
 
 
-    def keep_count(annotation):
+    def keep_count(annotation, *, default_keep=None):
         """The Cluster's own keep count; an empty value means the Job's default.
 
         A value that is not a positive integer refuses the Cluster instead of silently
@@ -137,7 +138,7 @@ data:
         a real number.
         """
         if not annotation:
-            return KEEP_COMPLETED
+            return KEEP_COMPLETED if default_keep is None else default_keep
         try:
             value = int(annotation)
         except (TypeError, ValueError):
@@ -145,16 +146,19 @@ data:
         return max(1, value)
 
 
-    def prune(cluster):
+    def prune(cluster, *, get_fn=None, delete_fn=None, keep_default=None, stale_hours=None, now_fn=None):
+        read = get if get_fn is None else get_fn
+        remove = delete if delete_fn is None else delete_fn
+        stale = STALE_HOURS if stale_hours is None else stale_hours
         name = cluster["metadata"]["name"]
         annotation = cluster["metadata"].get("annotations", {}).get(ANNOTATION_KEY)
-        keep = keep_count(annotation)
+        keep = keep_count(annotation, default_keep=keep_default)
         report = {"cluster": name, "annotation": annotation, "kept": None, "skipped": None, "deleted": []}
         if keep is None:
             report["skipped"] = f"annotation {ANNOTATION_KEY}={annotation!r} is not a positive integer"
             return report
 
-        backups = get(f"{BACKUPS}?labelSelector=" + urllib.parse.quote(f"cnpg.io/cluster={name}"))["items"]
+        backups = read(f"{BACKUPS}?labelSelector=" + urllib.parse.quote(f"cnpg.io/cluster={name}"))["items"]
         completed = sorted(
             (backup for backup in backups if backup.get("status", {}).get("phase") == "completed"),
             key=lambda backup: backup["metadata"]["creationTimestamp"],
@@ -166,11 +170,11 @@ data:
             report["skipped"] = "no completed Backup — nothing is fresh enough to prune against"
             return report
 
-        newest_age = age_hours(completed[0]["metadata"]["creationTimestamp"])
+        newest_age = age_hours(completed[0]["metadata"]["creationTimestamp"], now_fn=now_fn)
         report["newest_completed_age_hours"] = round(newest_age, 1)
-        if newest_age > STALE_HOURS:
+        if newest_age > stale:
             report["skipped"] = (
-                f"newest completed Backup is {newest_age:.1f}h old (> {STALE_HOURS:g}h); "
+                f"newest completed Backup is {newest_age:.1f}h old (> {stale:g}h); "
                 "the backup chain is already unhealthy, so no older recovery point is deleted"
             )
             return report
@@ -191,53 +195,66 @@ data:
 
         for backup in doomed:
             backup_name = backup["metadata"]["name"]
-            snapshots = get(
+            snapshots = read(
                 f"{SNAPSHOTS}?labelSelector=" + urllib.parse.quote(f"cnpg.io/backupName={backup_name}")
             )["items"]
             removed = []
             for snapshot in snapshots:
                 snapshot_name = snapshot["metadata"]["name"]
-                removed.append({"name": snapshot_name, "deleted": delete(f"{SNAPSHOTS}/{snapshot_name}")})
+                removed.append({"name": snapshot_name, "deleted": remove(f"{SNAPSHOTS}/{snapshot_name}")})
             report["deleted"].append(
                 {
                     "backup": backup_name,
                     "created": backup["metadata"]["creationTimestamp"],
                     "phase": backup.get("status", {}).get("phase"),
                     "snapshots": removed,
-                    "deleted": delete(f"{BACKUPS}/{backup_name}"),
+                    "deleted": remove(f"{BACKUPS}/{backup_name}"),
                 }
             )
         return report
 
 
-    def main():
-        clusters = get(CLUSTERS)["items"]
+    def main(*, get_fn=None, delete_fn=None, audit_fn=None, keep_default=None, stale_hours=None, now_fn=None, log_fn=None):
+        read = get if get_fn is None else get_fn
+        record_audit = write_audit if audit_fn is None else audit_fn
+        emit_log = log if log_fn is None else log_fn
+        keep = KEEP_COMPLETED if keep_default is None else keep_default
+        stale = STALE_HOURS if stale_hours is None else stale_hours
+        current = datetime.now(timezone.utc) if now_fn is None else now_fn()
+        clusters = read(CLUSTERS)["items"]
         document = {
-            "run": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "run": current.strftime("%Y-%m-%dT%H:%M:%SZ"),
             "namespace": NAMESPACE,
             "annotation": ANNOTATION_KEY,
-            "keep_completed_default": KEEP_COMPLETED,
-            "stale_hours": STALE_HOURS,
+            "keep_completed_default": keep,
+            "stale_hours": stale,
             "clusters": [
                 {"name": cluster["metadata"]["name"], "managed": ANNOTATION_KEY in cluster["metadata"].get("annotations", {})}
                 for cluster in clusters
             ],
             "reports": [
-                prune(cluster)
+                prune(
+                    cluster,
+                    get_fn=read,
+                    delete_fn=delete_fn,
+                    keep_default=keep,
+                    stale_hours=stale,
+                    now_fn=now_fn,
+                )
                 for cluster in clusters
                 if ANNOTATION_KEY in cluster["metadata"].get("annotations", {})
             ],
         }
-        write_audit(document)
+        record_audit(document)
 
         failed = 0
         for report in document["reports"]:
             deleted = len(report["deleted"])
             failed += sum(1 for entry in report["deleted"] if not entry["deleted"])
             failed += sum(1 for entry in report["deleted"] for snapshot in entry["snapshots"] if not snapshot["deleted"])
-            log(f"{report['cluster']}: deleted={deleted} kept={report['kept']} {report['skipped'] or ''}".rstrip())
+            emit_log(f"{report['cluster']}: deleted={deleted} kept={report['kept']} {report['skipped'] or ''}".rstrip())
         if not document["reports"]:
-            log(f"no Cluster in {NAMESPACE} carries {ANNOTATION_KEY}; nothing to do")
+            emit_log(f"no Cluster in {NAMESPACE} carries {ANNOTATION_KEY}; nothing to do")
         return 1 if failed else 0
 
 

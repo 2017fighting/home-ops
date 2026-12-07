@@ -101,20 +101,18 @@ class FakeApi:
 
 
 class ReaperTest(unittest.TestCase):
-    def load(self, api: FakeApi, *, keep: int = 30, stale: float = 24.0):
-        """The extracted program with its three I/O seams bound to `api`."""
-        module = embeddedpy.module("reaper", CONFIGMAP, KEY)
-        module.get = api.get
-        module.delete = api.delete
-        module.write_audit = api.audit
-        module.KEEP_COMPLETED = keep
-        module.STALE_HOURS = stale
-        return module
+    MODULE = embeddedpy.module("reaper", CONFIGMAP, KEY)
 
-    def run_main(self, module) -> tuple[int, str]:
+    def run_main(self, api: FakeApi, *, keep: int = 30, stale: float = 24.0) -> tuple[int, str]:
         out = io.StringIO()
         with redirect_stdout(out):
-            code = module.main()
+            code = self.MODULE.main(
+                get_fn=api.get,
+                delete_fn=api.delete,
+                audit_fn=api.audit,
+                keep_default=keep,
+                stale_hours=stale,
+            )
         return code, out.getvalue()
 
     # ---- the keep window -------------------------------------------------------------
@@ -131,8 +129,7 @@ class ReaperTest(unittest.TestCase):
             ],
             snapshots=[],
         )
-        module = self.load(api, keep=2)
-        code, _ = self.run_main(module)
+        code, _ = self.run_main(api, keep=2)
         self.assertEqual(code, 0)
         # keep=2 keeps the two NEWEST, so everything from the third on goes — the
         # assertion is written out rather than as a slice so a wrong off-by-one is visible.
@@ -147,8 +144,7 @@ class ReaperTest(unittest.TestCase):
             backups=[backup(f"b{index}", hours_ago(index)) for index in range(1, 6)],
             snapshots=[],
         )
-        module = self.load(api, keep=3)
-        code, _ = self.run_main(module)
+        code, _ = self.run_main(api, keep=3)
         self.assertEqual(code, 0)
         self.assertEqual(sorted(api.deleted), sorted([f"/apis/postgresql.cnpg.io/v1/namespaces/database/backups/b{index}" for index in (4, 5)]))
 
@@ -158,8 +154,7 @@ class ReaperTest(unittest.TestCase):
             backups=[backup(f"b{index}", hours_ago(index)) for index in range(1, 6)],
             snapshots=[],
         )
-        module = self.load(api, keep=2)
-        code, output = self.run_main(module)
+        code, output = self.run_main(api, keep=2)
         self.assertEqual(code, 0)
         self.assertEqual(api.deleted, [])
         self.assertIn("is not a positive integer", output)
@@ -173,8 +168,7 @@ class ReaperTest(unittest.TestCase):
             backups=[backup(f"b{index}", hours_ago(index * 30)) for index in range(1, 6)],
             snapshots=[],
         )
-        module = self.load(api, keep=1, stale=24)
-        code, output = self.run_main(module)
+        code, output = self.run_main(api, keep=1, stale=24)
         self.assertEqual(code, 0, "a refusal is not a failure — it is the interlock working")
         self.assertEqual(api.deleted, [])
         self.assertIn("already unhealthy", output)
@@ -185,8 +179,7 @@ class ReaperTest(unittest.TestCase):
             backups=[backup(f"b{index}", hours_ago(index), phase="failed") for index in range(1, 4)],
             snapshots=[],
         )
-        module = self.load(api, keep=1)
-        code, output = self.run_main(module)
+        code, output = self.run_main(api, keep=1)
         self.assertEqual(code, 0)
         self.assertEqual(api.deleted, [])
         self.assertIn("no completed Backup", output)
@@ -199,8 +192,7 @@ class ReaperTest(unittest.TestCase):
             backups=[backup("newest", hours_ago(1)), backup("old", hours_ago(10))],
             snapshots=[snapshot("snap-old", "old")],
         )
-        module = self.load(api, keep=1)
-        self.run_main(module)
+        self.run_main(api, keep=1)
         self.assertEqual(
             [path.rsplit("/", 1)[1] for path in api.deleted],
             ["snap-old", "old"],
@@ -213,8 +205,7 @@ class ReaperTest(unittest.TestCase):
             backups=[backup(f"b{index}", hours_ago(index)) for index in range(1, 6)],
             snapshots=[],
         )
-        module = self.load(api, keep=1)
-        code, output = self.run_main(module)
+        code, output = self.run_main(api, keep=1)
         self.assertEqual(code, 0)
         self.assertEqual(api.deleted, [])
         self.assertIn("nothing to do", output)
@@ -233,7 +224,7 @@ class ReaperTest(unittest.TestCase):
         snapshots = [snapshot("snap-old-failed", "old-failed")]
 
         kept_two = FakeApi(clusters=[cluster("pg", value="2")], backups=backups, snapshots=snapshots)
-        self.run_main(self.load(kept_two))
+        self.run_main(kept_two)
         self.assertEqual(
             [path.rsplit("/", 1)[1] for path in kept_two.deleted],
             ["snap-old-failed", "old-failed"],
@@ -241,7 +232,7 @@ class ReaperTest(unittest.TestCase):
         )
 
         kept_one = FakeApi(clusters=[cluster("pg", value="1")], backups=backups, snapshots=snapshots)
-        self.run_main(self.load(kept_one))
+        self.run_main(kept_one)
         self.assertIn("recent-failed", [path.rsplit("/", 1)[1] for path in kept_one.deleted],
                       "floor = 'newest' (1h), so even a 2h failure is superseded")
 
@@ -255,14 +246,12 @@ class ReaperTest(unittest.TestCase):
             snapshots=[],
             failing=[failing],
         )
-        module = self.load(api, keep=1)
-        code, _ = self.run_main(module)
+        code, _ = self.run_main(api, keep=1)
         self.assertEqual(code, 1, "a delete that did not happen must turn the Job red")
 
     def test_the_audit_configmap_is_written_even_when_nothing_was_deleted(self):
         api = FakeApi(clusters=[cluster("pg", value="3")], backups=[backup("newest", hours_ago(1))], snapshots=[])
-        module = self.load(api, keep=3)
-        self.run_main(module)
+        self.run_main(api, keep=3)
         document = api.audits[0]
         self.assertEqual(document["namespace"], "database")
         self.assertEqual(document["annotation"], ANNOTATION)
