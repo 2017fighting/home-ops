@@ -303,6 +303,16 @@ class ConfigReadersTest(unittest.TestCase):
         self.assertNotIn("trailing", stripped)
         self.assertNotIn("whole line", stripped)
 
+    def test_parse_jobs_bounds_and_invalid_fallbacks(self):
+        self.assertEqual(reporead.parse_jobs(None, default=4), 4)
+        self.assertEqual(reporead.parse_jobs("bogus", default=4), 4)
+        self.assertEqual(reporead.parse_jobs("0", default=4), 4)
+        self.assertEqual(reporead.parse_jobs("-3", default=1), 1)
+        self.assertEqual(reporead.parse_jobs(True, default=4), 4)
+        self.assertEqual(reporead.parse_jobs(" 3 ", default=1), 3)
+        self.assertEqual(reporead.parse_jobs("99", default=4), reporead.MAX_JOBS)
+        self.assertEqual(reporead.parse_jobs(0, default=2), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

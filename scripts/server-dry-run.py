@@ -73,6 +73,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from audit_common import Outcome, emit, require_yaml, run_cli  # noqa: E402
 import rendereddocs  # noqa: E402
+import reporead  # noqa: E402
 
 PROGRAM = "server-dry-run"
 # kubectl warns, on every apply, that a resource created by something other than `kubectl
@@ -81,7 +82,7 @@ WARNING = "last-applied-configuration"
 # Measured, not guessed: 4 and 8 workers were identical, 16 slower (2026-12-05), and the API
 # saturates near 2x (2026-12-06) — more than this buys nothing. The ceiling is also a courtesy
 # to the API server every pre-push talks to.
-MAX_WORKERS = 8
+MAX_WORKERS = reporead.MAX_JOBS
 
 _cache = threading.local()
 
@@ -349,10 +350,11 @@ def main(
     parser.add_argument(
         "--jobs",
         type=int,
-        default=int(os.environ.get("JOBS") or 4),
+        default=reporead.parse_jobs(os.environ.get("JOBS"), default=4, max_jobs=MAX_WORKERS),
         help=f"concurrent kubectl invocations (max {MAX_WORKERS})",
     )
     args = parser.parse_args(argv)
+    jobs = reporead.parse_jobs(args.jobs, default=4, max_jobs=MAX_WORKERS)
 
     def run() -> int:
         if which(args.kubectl) is None:
@@ -375,7 +377,7 @@ def main(
                 ),
             )
         renders = sorted(args.rendered_dir.glob("*.yaml"))
-        return emit(PROGRAM, dry_run(renders, kubectl=args.kubectl, cwd=args.rendered_dir, jobs=args.jobs, runner=runner))
+        return emit(PROGRAM, dry_run(renders, kubectl=args.kubectl, cwd=args.rendered_dir, jobs=jobs, runner=runner))
 
     return run_cli(PROGRAM, run)
 

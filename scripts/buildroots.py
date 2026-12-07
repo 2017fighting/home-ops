@@ -712,7 +712,8 @@ def render_all(
 
 
 def _default_jobs() -> int:
-    return max(1, os.cpu_count() or 4)
+    cpu_default = min(reporead.MAX_JOBS, max(1, os.cpu_count() or 4))
+    return reporead.parse_jobs(os.environ.get("JOBS"), default=cpu_default, max_jobs=reporead.MAX_JOBS)
 
 
 def main(argv: list[str] | None = None) -> int:

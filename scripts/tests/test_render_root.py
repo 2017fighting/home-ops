@@ -60,6 +60,7 @@ import tempfile
 import tomllib
 import textwrap
 import unittest
+import unittest.mock
 
 HERE = pathlib.Path(__file__).resolve().parent
 SCRIPTS = HERE.parent
@@ -734,8 +735,6 @@ metadata:
 
     def test_conform_out_withholds_sops_ciphertext_and_parses_each_render_once(self) -> None:
         """`--conform-out` drops SOPS docs, skips empty conform files, and parses once per render."""
-        from unittest import mock
-
         for rel, body in {
             "apps/clean/configmap.yaml": self.APP.format(name="clean", namespace="  namespace: clean"),
             "apps/mixed/configmap.yaml": self.APP.format(name="mixed", namespace="  namespace: mixed"),
@@ -751,14 +750,12 @@ metadata:
             path = self.root / rel
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(body, encoding="utf-8")
-        subprocess.run(
-            ["git", "-C", str(self.root), "add", "-A"], check=True, capture_output=True, env=hermetic_git_env()
-        )
+        git(self.root, "add", "-A")
         out = self.root / "renders"
         conform = self.root / "conform"
         err, log = io.StringIO(), io.StringIO()
         with (
-            mock.patch.object(buildroots.yamlio, "load_all", wraps=buildroots.yamlio.load_all) as load_spy,
+            unittest.mock.patch.object(buildroots.yamlio, "load_all", wraps=buildroots.yamlio.load_all) as load_spy,
             contextlib.redirect_stdout(log),
         ):
             rc = buildroots.render_all(self.root, out, jobs=1, conform_dir=conform, err_stream=err)
@@ -783,6 +780,15 @@ metadata:
             ":: conform: 2 render(s) for the schema pass, 2 ciphertext document(s) withheld",
             log.getvalue(),
         )
+
+    def test_default_jobs_honours_and_clamps_jobs_env(self) -> None:
+        with unittest.mock.patch.dict(os.environ, {"JOBS": "2"}):
+            self.assertEqual(buildroots._default_jobs(), 2)
+        with unittest.mock.patch.dict(os.environ, {"JOBS": "99"}):
+            self.assertEqual(buildroots._default_jobs(), 8)
+        with unittest.mock.patch.dict(os.environ, {"JOBS": "bogus"}):
+            self.assertGreaterEqual(buildroots._default_jobs(), 1)
+            self.assertLessEqual(buildroots._default_jobs(), 8)
 
 
 if __name__ == "__main__":

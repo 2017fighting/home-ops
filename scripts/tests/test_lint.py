@@ -123,6 +123,7 @@ from harness import git, hermetic_git_env, module_imports  # noqa: E402
 import lint  # noqa: E402
 import lintrepo  # noqa: E402
 import registrytemplate  # noqa: E402
+import reporead  # noqa: E402
 import routemodel  # noqa: E402
 import yamlshape  # noqa: E402
 
@@ -3672,20 +3673,9 @@ def shard(suite: unittest.TestSuite, index: int, count: int) -> unittest.TestSui
     return unittest.TestSuite(buckets[index])
 
 
-def _parse_jobs(raw: str | None) -> int | None:
-    if raw is None or not raw.isdigit():
-        return None
-    val = int(raw)
-    return val if val >= 1 else None
-
-
 def _default_jobs() -> int:
-    env_jobs = _parse_jobs(os.environ.get("JOBS"))
-    if env_jobs is not None:
-        return env_jobs
-    if os.environ.get("MISE_TASK_NAME") == "validate:test-lint":
-        return 4
-    return 1
+    fallback = 4 if os.environ.get("MISE_TASK_NAME") == "validate:test-lint" else 1
+    return reporead.parse_jobs(os.environ.get("JOBS"), default=fallback)
 
 
 def _run_shards(jobs: int) -> int:

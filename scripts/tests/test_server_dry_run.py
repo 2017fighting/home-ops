@@ -19,12 +19,14 @@ Usage: uv run scripts/tests/test_server_dry_run.py   (also a stage of validate:c
 
 from __future__ import annotations
 
+import os
 import pathlib
 import stat
 import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 
 HERE = pathlib.Path(__file__).resolve().parent
 SCRIPTS = HERE.parent
@@ -277,6 +279,31 @@ class ServerDryRunTest(unittest.TestCase):
         self.assertIn("003__app3.yaml", proc.stderr, "the refusal must name the render it came from")
         for other in ("000__app0.yaml", "005__app5.yaml"):
             self.assertNotIn(other, proc.stderr, "a render that was accepted must not be blamed")
+
+    def test_bogus_or_out_of_range_jobs_env_falls_back_safely(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            renders = pathlib.Path(tmp) / "rendered"
+            renders.mkdir()
+            (renders / "001__x.yaml").write_text(CLEAN_DOC, encoding="utf-8")
+            calls: list[str] = []
+
+            def probe(_k):
+                return subprocess.CompletedProcess(["kubectl", "version"], 0, "", "")
+
+            for bogus in ("bogus", "0", "-5", "99"):
+                with (
+                    self.subTest(jobs=bogus),
+                    unittest.mock.patch.dict(os.environ, {"JOBS": bogus}),
+                    in_process() as (out, err),
+                ):
+                    rc = server_dry_run.main(
+                        [str(renders), "--kubectl", "kubectl"],
+                        which=lambda _p: "/usr/bin/kubectl",
+                        run_probe=probe,
+                        runner=_port_runner(apply_calls=calls),
+                    )
+                self.assertEqual(rc, 0, err.getvalue())
+                self.assertIn("1 object(s)", out.getvalue())
 
 
 if __name__ == "__main__":

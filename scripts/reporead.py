@@ -54,6 +54,9 @@ INFRA_PIVOT = "clusters/home/infra-pivot.yaml"
 MISE_CONFIG = ".mise/config.toml"
 SOPS_CONFIG = ".sops.yaml"
 
+# Upper bound for validation worker parallelism (`validate.sh`, `server-dry-run`, `buildroots`, `test_lint`).
+MAX_JOBS = 8
+
 # Flux prune-protection label keys/value enforced across rendered & declared namespaces.
 PRUNE_DISABLED_KEY = "kustomize.toolkit.fluxcd.io/prune"
 OPERATOR_PRUNE_KEY = "fluxcd.controlplane.io/prune"
@@ -271,6 +274,23 @@ def strip_yaml_comments(text: str) -> str:
         i += 1
         node_start = c in ":-,[{?"
     return "".join(out)
+
+
+def parse_jobs(raw: object, *, default: int = 4, max_jobs: int | None = MAX_JOBS) -> int:
+    """Parse a positive worker count from `JOBS`-like input, falling back to `default` and clamping."""
+    if isinstance(raw, bool):
+        val = default
+    elif isinstance(raw, int):
+        val = raw
+    elif isinstance(raw, str) and raw.strip().isdigit():
+        val = int(raw.strip())
+    else:
+        val = default
+    if val < 1:
+        val = default
+    if max_jobs is not None and val > max_jobs:
+        return max_jobs
+    return val
 
 
 if __name__ == "__main__":  # pragma: no cover - imported, never run
