@@ -178,9 +178,7 @@ def _apply(
     two adjacent mappings with no separator are one malformed document that kubectl reports as a
     single confusing error (learned the hard way in this very session).
     """
-    import yaml
-
-    stream = "".join(yaml.safe_dump(doc, sort_keys=False, explicit_start=True) for doc in docs)
+    stream = rendereddocs.dump_stream(docs)
     env = dict(os.environ)
     env["KUBECACHEDIR"] = _cache_dir(cache_root)
     rc, stderr, timed_out = runner([kubectl, "apply", "--dry-run=server", "-f", "-", "-o", "name"], stream, env, cwd)

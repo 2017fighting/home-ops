@@ -741,6 +741,58 @@ metadata:
         self.assertIn("Flux's apply is where it breaks", err)
         self.assertNotIn("namespaces:", log, "a failing guardrail must not print its clean line")
 
+    def test_conform_out_withholds_sops_ciphertext_and_parses_each_render_once(self) -> None:
+        """`--conform-out` drops SOPS docs, skips empty conform files, and parses once per render."""
+        from unittest import mock
+
+        for rel, body in {
+            "apps/clean/configmap.yaml": self.APP.format(name="clean", namespace="  namespace: clean"),
+            "apps/mixed/configmap.yaml": self.APP.format(name="mixed", namespace="  namespace: mixed"),
+            "apps/mixed/secret.sops.yaml": (
+                "apiVersion: v1\nkind: Secret\nmetadata:\n  name: mixed\n  namespace: mixed\n"
+                "sops:\n  version: 3.13.2\nstringData:\n  TOKEN: ENC[AES256_GCM,data:abc=]\n"
+            ),
+            "apps/cipher/secret.sops.yaml": (
+                "apiVersion: ENC[AES256_GCM,data:Fx8=]\nkind: ENC[AES256_GCM,data:eGn8=]\n"
+                "metadata:\n  name: ENC[AES256_GCM,data:gyq=]\n  namespace: ENC[AES256_GCM,data:ns=]\n"
+            ),
+        }.items():
+            path = self.root / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(body, encoding="utf-8")
+        subprocess.run(
+            ["git", "-C", str(self.root), "add", "-A"], check=True, capture_output=True, env=hermetic_git_env()
+        )
+        out = self.root / "renders"
+        conform = self.root / "conform"
+        err, log = io.StringIO(), io.StringIO()
+        with (
+            mock.patch.object(buildroots.yamlio, "load_all", wraps=buildroots.yamlio.load_all) as load_spy,
+            contextlib.redirect_stdout(log),
+        ):
+            rc = buildroots.render_all(self.root, out, jobs=1, conform_dir=conform, err_stream=err)
+        self.assertEqual(rc, 0, err.getvalue())
+        self.assertEqual(load_spy.call_count, 3)
+        self.assertEqual(
+            sorted(p.name for p in out.iterdir()),
+            ["000__apps__cipher.yaml", "001__apps__clean.yaml", "002__apps__mixed.yaml"],
+        )
+        self.assertEqual(
+            sorted(p.name for p in conform.iterdir()),
+            ["001__apps__clean.yaml", "002__apps__mixed.yaml"],
+        )
+        self.assertEqual(
+            (conform / "001__apps__clean.yaml").read_text(encoding="utf-8"),
+            (out / "001__apps__clean.yaml").read_text(encoding="utf-8"),
+        )
+        mixed_conform = (conform / "002__apps__mixed.yaml").read_text(encoding="utf-8")
+        self.assertIn("kind: ConfigMap", mixed_conform)
+        self.assertNotIn("sops:", mixed_conform)
+        self.assertIn(
+            ":: conform: 2 render(s) for the schema pass, 2 ciphertext document(s) withheld",
+            log.getvalue(),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

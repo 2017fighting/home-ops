@@ -155,6 +155,12 @@ class JudgeableTextTest(unittest.TestCase):
         body, judged = rendereddocs.judgeable_text(text)
         self.assertEqual(len(list(yamlio.load_all(body))) + judged.dropped, len(list(yamlio.load_all(text))))
 
+    def test_dump_stream_separates_every_document_with_explicit_markers(self) -> None:
+        body = rendereddocs.dump_stream([yamlio.load(PLAIN), yamlio.load(PLAIN.replace("authelia", "ntfy"))])
+        self.assertEqual(body.count("---"), 2)
+        self.assertEqual([d["metadata"]["name"] for d in yamlio.load_all(body)], ["authelia", "ntfy"])
+        self.assertEqual(rendereddocs.dump_stream([]), "")
+
 
 if __name__ == "__main__":
     unittest.main()

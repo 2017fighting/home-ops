@@ -95,6 +95,16 @@ def judgeable(documents: Iterable[Any]) -> Judgeable:
     return Judgeable(kept=tuple(kept), ciphertext=ciphertext, not_objects=not_objects)
 
 
+def dump_stream(documents: Iterable[Any]) -> str:
+    """Serialize documents as an explicit-`---` multi-document YAML stream.
+
+    Both offline render consumers (`judgeable_text` for kubeconform, `server-dry-run` for
+    `kubectl apply -f -`) feed document streams that require explicit `---` separators
+    between mappings.
+    """
+    return "".join(yaml.safe_dump(doc, sort_keys=False, explicit_start=True) for doc in documents)
+
+
 def judgeable_text(text: str) -> tuple[str, Judgeable]:
     """The same split for a render's TEXT, answering the judgeable half as YAML again.
 
@@ -103,5 +113,4 @@ def judgeable_text(text: str) -> tuple[str, Judgeable]:
     the caller decides whether to write a file at all.
     """
     judged = judgeable(yamlio.load_all(text))
-    body = "".join(yaml.safe_dump(doc, sort_keys=False, explicit_start=True) for doc in judged.kept)
-    return body, judged
+    return dump_stream(judged.kept), judged

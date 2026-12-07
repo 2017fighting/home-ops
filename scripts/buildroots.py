@@ -502,17 +502,16 @@ def namespaceless(doc: dict, render: str) -> list[str]:
     return [f"{render}: {kind}/{name} has no metadata.namespace{hint}"]
 
 
-def check_namespaces(text: str, render: str) -> Namespaces:
-    """Judge one render's text. A render nobody can parse is the RENDER's failure, not a verdict.
-
-    Called on the renderer's own stdout rather than on the file it was written to: the bytes are
-    the same, and this way a broken render is attributed to the root that produced it instead of
-    to whatever read the directory later.
-    """
+def _parse_render(text: str, render: str) -> list[object]:
+    """Parse a rendered YAML stream once, raising `BuildRootsError` attributed to `render`."""
     try:
-        docs = [doc for doc in yamlio.load_all(text) if doc is not None]
+        return list(yamlio.load_all(text))
     except yaml.YAMLError as err:
         raise BuildRootsError(f"cannot read/parse {render}: {err}", code=1) from err
+
+
+def check_namespaces_docs(docs: list[object], render: str) -> Namespaces:
+    """Judge already-parsed documents from one render."""
     checked = 0
     warnings: list[str] = []
     findings: list[str] = []
@@ -535,6 +534,16 @@ def check_namespaces(text: str, render: str) -> Namespaces:
     return Namespaces(checked=checked, warnings=tuple(warnings), findings=tuple(findings))
 
 
+def check_namespaces(text: str, render: str) -> Namespaces:
+    """Judge one render's text. A render nobody can parse is the RENDER's failure, not a verdict.
+
+    Called on the renderer's own stdout rather than on the file it was written to: the bytes are
+    the same, and this way a broken render is attributed to the root that produced it instead of
+    to whatever read the directory later.
+    """
+    return check_namespaces_docs(_parse_render(text, render), render)
+
+
 @dataclass(frozen=True)
 class Rendered:
     """One root's render: the file it landed in, and what the pass learned from it.
@@ -554,17 +563,19 @@ class Rendered:
     withheld: int = 0
 
 
-def _conform_text(render: str, *, want: bool) -> tuple[str, int]:
-    """The render restricted to what an offline judge may see, and how much was withheld.
+def _rendered_ok(name: str, stdout: str, *, want_conform: bool) -> Rendered:
+    """Parse one successful render once for both the namespace guardrail and `--conform-out`.
 
-    `want` is false when the caller asked for no conform directory: the split is a parse, and
-    this pass already parses every render once for the namespace guardrail — paying for a
-    second one to throw the answer away would be the kind of cost this pass is measured on.
+    When nothing in the stream was withheld (`judged.dropped == 0`), reuse `stdout` verbatim
+    instead of re-serializing every clean manifest through pure-Python `yaml.safe_dump`.
     """
-    if not want:
-        return "", 0
-    text, judged = rendereddocs.judgeable_text(render)
-    return text, judged.ciphertext
+    docs = _parse_render(stdout, name)
+    namespaces = check_namespaces_docs(docs, name)
+    if not want_conform:
+        return Rendered(name=name, namespaces=namespaces)
+    judged = rendereddocs.judgeable(docs)
+    conform = stdout if judged.dropped == 0 else rendereddocs.dump_stream(judged.kept)
+    return Rendered(name=name, namespaces=namespaces, conform=conform, withheld=judged.ciphertext)
 
 
 def _write_failure(err: TextIO, header: str, stderr: str) -> None:
@@ -626,10 +637,7 @@ def render_all(
             out_path.unlink(missing_ok=True)
             return Rendered(name=name, failure=stderr, header=f":: {rel} — kustomize build FAILED")
         out_path.write_text(stdout, encoding="utf-8")
-        conform, withheld = _conform_text(stdout, want=conform_dir is not None)
-        return Rendered(
-            name=name, namespaces=check_namespaces(stdout, name), conform=conform, withheld=withheld
-        )
+        return _rendered_ok(name, stdout, want_conform=conform_dir is not None)
 
     with ThreadPoolExecutor(max_workers=workers) as pool:
         rendered = list(pool.map(_run_root, enumerate(roots)))
@@ -657,15 +665,7 @@ def render_all(
             )
             continue
         out_path.write_text(stdout, encoding="utf-8")
-        conform, withheld = _conform_text(stdout, want=conform_dir is not None)
-        rendered.append(
-            Rendered(
-                name=name,
-                namespaces=check_namespaces(stdout, name),
-                conform=conform,
-                withheld=withheld,
-            )
-        )
+        rendered.append(_rendered_ok(name, stdout, want_conform=conform_dir is not None))
 
     failures = [(r.header, r.failure or "") for r in rendered if r.failure is not None] + failures
     warnings = [line for r in rendered for line in r.namespaces.warnings]
