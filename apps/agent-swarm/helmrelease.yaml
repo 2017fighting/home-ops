@@ -152,6 +152,15 @@ spec:
   # The chart's database plumbing ends at a full URL; the mirror's password is a
   # separate env var the API already understands. This is the one seam the chart does
   # not describe, so it is stated here instead of violating the mirror rule.
+  #
+  # The second patch is what makes the POOLS run at all: the worker image chowns
+  # `/workspace` to `worker` but its final `USER` is root (Dockerfile.worker:984), and
+  # root with `capabilities.drop: [ALL]` has no DAC_OVERRIDE — so the entrypoint could not
+  # write `/workspace/.mcp.json` and every pool died with `EACCES`. Running the pool
+  # container as the image's own uid/gid 1000 makes the directory it owns writable and
+  # keeps root out of the agent containers. The chart has no per-pool `securityContext`
+  # (`poolDefaults` carries none), which is why this is a post-renderer and not a value;
+  # the replacement restates the chart's container hardening so nothing is lost.
   postRenderers:
     - kustomize:
         patches:
@@ -174,3 +183,19 @@ spec:
                               secretKeyRef:
                                 name: agent-swarm-role-password
                                 key: password
+          # `agent-swarm.dev/pool` is on every pool StatefulSet and on no other, so
+          # this selects the eleven pools and never the API (which runs as root and
+          # writes only its own block volume).
+          - target:
+              kind: StatefulSet
+              labelSelector: agent-swarm.dev/pool
+            patch: |
+              - op: replace
+                path: /spec/template/spec/containers/0/securityContext
+                value:
+                  allowPrivilegeEscalation: false
+                  capabilities:
+                    drop:
+                      - ALL
+                  runAsUser: 1000
+                  runAsGroup: 1000
