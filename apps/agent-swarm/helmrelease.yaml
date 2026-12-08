@@ -24,6 +24,14 @@
 # key is a caller key named `agent-swarm` (one SOPS value, rotated there), and
 # MODEL_OVERRIDE is a magpie model id — routing stays magpie's business.
 #
+# BUT THE PAIR IS ONLY THE TRANSPORT: pi resolves `<provider>/<model-id>` against the
+# provider's bundled catalog first, and that catalog is OpenRouter's, which does not
+# contain magpie's `group/default` — the adapter then refuses the spawn outright
+# instead of using the pi CLI's custom-id fallback. So magpie's inventory is declared
+# in pi-models.configmap.yaml and mounted at pi's agent dir by the post-renderer below;
+# without that mount `MODEL_OVERRIDE` can only name an id that exists in BOTH
+# catalogs, and magpie's own namespace and OpenRouter's do not intersect.
+#
 # POSTGRES on cnpg's `pg` via the Role-Password Mirror. The chart only wires a Secret
 # holding a full `DATABASE_URL`, which would mean copying the cnpg password into an
 # app-local SOPS file — the one thing the mirror forbids. So `DATABASE_URL` arrives
@@ -231,6 +239,31 @@ spec:
           # (mkdir EACCES). Upstream's chart leaves securityContext empty for this reason.
           # What remains is the one hardening the image tolerates; a real sandbox belongs
           # in a RuntimeClass, not in a pod-level capability drop.
+          #
+          # The pi model catalog must land in the agent dir BEFORE pi starts, and the
+          # worker home is the image's (not a PVC), so it is a ConfigMap file mounted
+          # over `$HOME/.pi/agent/models.json` — the one path pi and agent-swarm's pi
+          # adapter both read and neither writes (the adapter's per-task models.json is
+          # a temp file that merges this one, and pi's catalog cache is
+          # `models-store.json` beside it). The image already ships that directory, so
+          # a subPath mount has a parent to land in; a directory mount would shadow the
+          # 300+ skills the entrypoint syncs into `$HOME/.pi/agent/skills`.
+          - target:
+              kind: StatefulSet
+              labelSelector: agent-swarm.dev/pool
+            patch: |
+              - op: add
+                path: /spec/template/spec/volumes/-
+                value:
+                  name: pi-models
+                  configMap:
+                    name: agent-swarm-pi-models
+              - op: add
+                path: /spec/template/spec/containers/0/volumeMounts/-
+                value:
+                  name: pi-models
+                  mountPath: /home/worker/.pi/agent/models.json
+                  subPath: models.json
           - target:
               kind: StatefulSet
               labelSelector: agent-swarm.dev/pool

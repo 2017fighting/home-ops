@@ -1,0 +1,77 @@
+---
+# The pi model catalog for the agent-swarm workers (mounted by helmrelease.yaml's
+# `pi-models` post-renderer). Needed because pi resolves a model string as
+# `<provider>/<model-id>` against the PROVIDER'S OWN catalog before a request is ever
+# sent: `openrouter`'s catalog is the ~390 OpenRouter ids bundled in pi, magpie's
+# `group/default` is not one of them, and agent-swarm's adapter treats an unresolvable
+# id as an error ("Pi model ... could not be resolved") instead of the custom-id
+# fallback the pi CLI prints a warning for. `OPENROUTER_BASE_URL` only rewrites the
+# provider's baseUrl — it cannot make magpie's inventory known to pi.
+#
+# Declaring magpie's ids under `providers.openrouter.models` closes that gap without
+# touching the credential path: the baseUrl still comes from OPENROUTER_BASE_URL and
+# the key from OPENROUTER_API_KEY, both already wired below. Entries ADD to the
+# provider's list (the OpenRouter ids stay selectable — and still 404 at magpie, which
+# is why a per-agent MODEL_OVERRIDE should name one of THESE).
+#
+# The ids are magpie's, not OpenRouter's. `group/default` is the routing group magpie
+# fans out to and the one this app should default to; the four provider ids are what
+# the gateway key `agent-swarm` is scoped to (`curl $MAGPIE/v1/models`, or the list a
+# wrong model's 404 returns). Refresh this file when magpie's inventory changes: a
+# stale id resolves in pi and 404s at magpie, which is exactly the failure this file
+# removes.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: agent-swarm-pi-models
+  namespace: agent-swarm
+data:
+  models.json: |
+    {
+      "providers": {
+        "openrouter": {
+          "models": [
+            {
+              "id": "group/default",
+              "name": "magpie group/default",
+              "reasoning": true,
+              "input": ["text", "image"],
+              "contextWindow": 1000000,
+              "maxTokens": 384000
+            },
+            {
+              "id": "deepseek/deepseek-flash",
+              "name": "magpie deepseek/deepseek-flash",
+              "reasoning": true,
+              "input": ["text", "image"],
+              "contextWindow": 1048576,
+              "maxTokens": 32768
+            },
+            {
+              "id": "opendesign/deepseek-v4.1-flash-eco",
+              "name": "magpie opendesign/deepseek-v4.1-flash-eco",
+              "reasoning": false,
+              "input": ["text"],
+              "contextWindow": 1048576,
+              "maxTokens": 32768
+            },
+            {
+              "id": "zhipu/glm-5.3",
+              "name": "magpie zhipu/glm-5.3",
+              "reasoning": true,
+              "input": ["text"],
+              "contextWindow": 1000000,
+              "maxTokens": 131072
+            },
+            {
+              "id": "zhipu/glm-5.3-flash",
+              "name": "magpie zhipu/glm-5.3-flash",
+              "reasoning": true,
+              "input": ["text", "image"],
+              "contextWindow": 1000000,
+              "maxTokens": 131072
+            }
+          ]
+        }
+      }
+    }
