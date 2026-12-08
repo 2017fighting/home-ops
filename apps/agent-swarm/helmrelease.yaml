@@ -125,6 +125,16 @@ spec:
         MODEL_TIER_PI_REGULAR: openrouter/group/default
         MODEL_TIER_PI_SMART: openrouter/group/default
         MODEL_TIER_PI_ULTRA: openrouter/group/default
+        # MEMORY's embeddings, the one request path that is NOT chat: agent-swarm's
+        # onboarding probe refuses a private or plain-http endpoint through its SSRF guard,
+        # and `magpie.example.com` resolves to a LAN address (192.168.9.64) — so the memory
+        # settings must be the DEPLOYMENT's, which the `existing` preset probes without
+        # that guard. The in-cluster Service is the same magpie the models go to, and its
+        # prefixed id is the one the provider editor prints under "Embedding models".
+        # The key is EMBEDDING_API_KEY, injected below from the one magpie key this app
+        # already holds (secretKeyRef — no second copy of it in a SOPS file).
+        EMBEDDING_API_BASE_URL: http://magpie.magpie.svc:3430/v1
+        EMBEDDING_MODEL: siliconflow/Qwen/Qwen3-Embedding-8B
         # The App is installed account-wide (a deliberate blast radius); per-repo
         # installation tokens are minted for repos under this owner, and only repos
         # registered in `swarm_repos` are actually worked on.
@@ -241,6 +251,15 @@ spec:
                               secretKeyRef:
                                 name: agent-swarm-role-password
                                 key: password
+                          # Memory's embedding key, under the name the memory code reads
+                          # (EMBEDDING_API_KEY); the value is the magpie caller key this app
+                          # already keeps as OPENROUTER_API_KEY, referenced rather than
+                          # copied. Only the API embeds — workers reach memory over MCP.
+                          - name: EMBEDDING_API_KEY
+                            valueFrom:
+                              secretKeyRef:
+                                name: agent-swarm-secret
+                                key: OPENROUTER_API_KEY
           # `agent-swarm.dev/pool` is on every pool StatefulSet and on no other, so
           # this selects the eleven pools and never the API.
           #
