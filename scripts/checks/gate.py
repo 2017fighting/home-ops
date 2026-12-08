@@ -18,6 +18,7 @@ from ._common import (
     AUTHELIA,
     EDGE,
     _find,
+    all_rows,
     hostclasses_of,
     read_routes,
 )
@@ -64,11 +65,13 @@ TF_CLOUDFLARE = "terraform/cloudflare"
 TF_CLOUDFLARE_LOCALS = f"{TF_CLOUDFLARE}/locals.tf"
 TF_CLOUDFLARE_TUNNEL = f"{TF_CLOUDFLARE}/tunnel.tf"
 TF_CLOUDFLARE_SAAS = f"{TF_CLOUDFLARE}/saas.tf"
+TF_CLOUDFLARE_WAF = f"{TF_CLOUDFLARE}/waf.tf"
+TF_CLOUDFLARE_MTLS = f"{TF_CLOUDFLARE}/mtls.tf"
 TF_CLOUDFLARE_ENROLL = f"{TF_CLOUDFLARE}/enroll.tf"
 
 
 def public_surface(snap: Snapshot) -> list[Finding]:
-    """The public allowlist (ADR-0051): one field, one set, three projections, no wildcard."""
+    """The public allowlist (ADR-0051) and the certificate gate on part of it (ADR-0063)."""
     out: list[Finding] = []
     for rel in (TF_CLOUDFLARE_TUNNEL, TF_CLOUDFLARE_LOCALS):
         if rel not in snap.tracked:
@@ -97,15 +100,28 @@ def public_surface(snap: Snapshot) -> list[Finding]:
     resolved_gate = hostclasses_of(snap)
     zone = _zone_of(resolved_gate)
     allowed = set(resolved_gate.public_hosts()) | ({f"router-ssh.{zone}"} if zone else set())
+    # The mTLS declarations are handed over only when they are TRACKED, so a fixture that predates
+    # them is not accused of missing files — but a row that says `mtls: true` makes the model
+    # REQUIRE them (`expect_mtls`), so the leniency cannot hide a half-landed gate.
+    optional = {
+        path: (snap.read_text(snap.abs(path)) if path in snap.tracked else None)
+        for path in (TF_CLOUDFLARE_WAF, TF_CLOUDFLARE_MTLS)
+    }
+    expect_mtls = any(row.get("mtls") is True for row in all_rows(snap).values())
     messages = publicsurface.diagnose(
         snap.read_text(snap.abs(TF_CLOUDFLARE_TUNNEL)),
         snap.read_text(snap.abs(TF_CLOUDFLARE_LOCALS)),
         snap.read_text(snap.abs(TF_CLOUDFLARE_SAAS)),
         allowed_hosts=allowed,
+        waf_text=optional[TF_CLOUDFLARE_WAF],
+        mtls_text=optional[TF_CLOUDFLARE_MTLS],
+        expect_mtls=expect_mtls,
         paths=publicsurface.PublicSurfacePaths(
             locals=TF_CLOUDFLARE_LOCALS,
             tunnel=TF_CLOUDFLARE_TUNNEL,
             saas=TF_CLOUDFLARE_SAAS,
+            waf=TF_CLOUDFLARE_WAF,
+            mtls=TF_CLOUDFLARE_MTLS,
         ),
     )
     out.extend(_find("edge", msg) for msg in messages)

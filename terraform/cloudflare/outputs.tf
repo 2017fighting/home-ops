@@ -10,8 +10,18 @@ output "tunnel_token" {
 }
 
 output "public_hosts" {
-  description = "THE ALLOWLIST (ADR-0051) AS ENFORCED: every name the internet may resolve, derived from the rows that say `public: true` plus the one rowless extra (`router-ssh`). Three members today. This is how 'what is public' is read without a plan diff."
+  description = "THE ALLOWLIST (ADR-0051) AS ENFORCED: every name the internet may resolve, derived from the rows that say `public: true` plus the one rowless extra (`router-ssh`). Five members today, two of them also behind the Client Certificate Gate (ADR-0063). This is how 'what is public' is read without a plan diff."
   value       = local.public_host_list
+}
+
+output "mtls_hosts" {
+  description = "The CLIENT CERTIFICATE GATE AS ENFORCED (ADR-0063): the `public: true` names whose row also says `mtls: true`. Every one of them is associated with the managed CA (`mtls.tf`) and refused by the zone WAF without a certificate from that CA (`waf.tf`). Two members today: `vaultwarden`, `immich`."
+  value       = local.mtls_host_list
+}
+
+output "mtls_client_certificates" {
+  description = "The issued client-certificate CHAIN per device, keyed by the CSR filename in `client-certs/`. PUBLIC material — install it, keep the key out of the repo (ADR-0063 D4); `client-certs/README.md` has the three commands, and `waf.tf` derives the admitted fingerprint set from these same resources — a new device needs its CSR committed, nothing typed."
+  value       = { for device, cert in cloudflare_client_certificate.device : device => cert.certificate }
 }
 
 output "waf_skip_hosts" {

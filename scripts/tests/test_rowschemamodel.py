@@ -74,7 +74,7 @@ def _pivot_doc(inputs: list[dict], *, extra_template: str = "") -> dict:
     }
 
 
-GREEN_EXTERNAL = {"terraform/cloudflare/locals.tf": "local.public_hosts\nlocal.preferred_hosts\n"}
+GREEN_EXTERNAL = {"terraform/cloudflare/locals.tf": "local.public_hosts\nlocal.preferred_hosts\nlocal.mtls_host_list\n"}
 
 
 class RowSchemaInterfaceTest(unittest.TestCase):
@@ -272,7 +272,9 @@ class RowSchemaContractTest(unittest.TestCase):
             external_readers={},
         )
         # `public` and `preferred` cite the file in both rosters; `edge` cites nothing.
-        self.assertEqual(len(missing), 4, missing)
+        # THREE fields cite `locals.tf` since ADR-0063 (`public`, `preferred`, `mtls`), and both
+        # rosters declare each of them: six citations, not the four ADR-0052 left behind.
+        self.assertEqual(len(missing), 6, missing)
         self.assertIn("which this commit does not have", missing[0][1])
 
         stale = rowschemamodel.diagnose(
@@ -280,8 +282,10 @@ class RowSchemaContractTest(unittest.TestCase):
             hosts_of=lambda _: (),
             external_readers={"terraform/cloudflare/locals.tf": "row.public\n"},
         )
-        self.assertEqual(len(stale), 2, stale)
-        self.assertIn("no longer mentions 'preferred'", stale[0][1])
+        self.assertEqual(len(stale), 4, stale)
+        # Sorted by field name: `mtls`, `preferred`, `public` — one finding each, per roster.
+        self.assertIn("no longer mentions 'mtls'", stale[0][1])
+        self.assertIn("no longer mentions 'preferred'", stale[1][1])
 
     def test_a_citation_satisfied_only_by_an_hcl_comment_is_stale(self):
         """The hole `edge` used to fall through: a `# …` note is not a reader.
@@ -303,7 +307,7 @@ class RowSchemaContractTest(unittest.TestCase):
                 )
             },
         )
-        self.assertEqual(len(diags), 4, diags)
+        self.assertEqual(len(diags), 6, diags)
         self.assertTrue(all("outside its comments" in msg for _, msg in diags), diags)
 
     def test_a_live_mention_in_the_same_file_still_satisfies_the_citation(self):
@@ -317,6 +321,7 @@ class RowSchemaContractTest(unittest.TestCase):
                     "locals {\n"
                     "  public_rows    = local.all_rows\n"
                     "  preferred_rows = local.all_rows\n"
+                    "  mtls_rows      = local.all_rows\n"
                     "}\n"
                 )
             },

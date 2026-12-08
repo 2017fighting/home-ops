@@ -96,6 +96,18 @@ data "cloudflare_zero_trust_tunnel_cloudflared_token" "edge" {
 resource "cloudflare_dns_record" "public" {
   for_each = var.manage_dns ? toset(local.public_host_list) : toset([])
 
+  # THE GATE BEFORE THE PUBLICATION (ADR-0063 D7), and it is a graph edge rather than a runbook
+  # step because a runbook step is what gets skipped. A record created before the ruleset and the
+  # CA association exist leaves the name resolvable and UNGATED for the length of the apply — the
+  # one window this design exists to close, and it would open silently, mid-apply, with no
+  # failure to notice. The ruleset already depends on the client certificates (its fingerprint
+  # set is read from them), so this orders the whole chain: certificates → association →
+  # rule → records.
+  depends_on = [
+    cloudflare_certificate_authorities_hostname_associations.mtls,
+    cloudflare_ruleset.zone_custom,
+  ]
+
   zone_id = var.zone_id
   name    = each.key
   type    = "CNAME"

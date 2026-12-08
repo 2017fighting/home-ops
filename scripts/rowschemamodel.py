@@ -211,6 +211,22 @@ def _public_field(schema: RowSchema, field: str, value: object) -> RowProblems:
     ]
 
 
+def _mtls_field(schema: RowSchema, field: str, value: object) -> RowProblems:
+    """`mtls`: bare `true`, like `public` — a permission on the row, not a knob (ADR-0063)."""
+    if value is True:
+        return []
+    return [
+        (
+            schema.label,
+            f"declares {field}: {value!r} — expected bare true, or no `{field}` key at all (an "
+            f"absent key IS the no). The Client Certificate Gate is a permission the row either "
+            f"carries or does not: its only reader is `try(row.mtls, false)` in "
+            f"terraform/cloudflare/locals.tf, which cannot tell `false` from the key being "
+            f"absent — drop the key instead of writing a decision nothing derives from",
+        )
+    ]
+
+
 # A literal request path a Machine Hop may name: charset with no regex metacharacter, so
 # gatemodel can compare it with the anchored pattern the policy table writes.
 MACHINE_PATH_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~/")
@@ -301,6 +317,7 @@ ROW_VALIDATORS: tuple[Callable[[RowSchema, str, object], RowProblems], ...] = (
     _deps_field,
     _public_field,
     _preferred_field,
+    _mtls_field,
     _machine_paths_field,
 )
 
@@ -349,6 +366,19 @@ ROW_FIELDS: dict[str, RowField] = {
         "cannot be a SaaS origin (Cloudflare resolves it to its own IPs and answers 1016), so "
         "the Worker fetches `<origin>-<name>.<zone>` instead. Renders NOTHING in Kubernetes, so "
         "its reader is cited outside both templates",
+        readers=("terraform/cloudflare/locals.tf",),
+    ),
+    "mtls": RowField(
+        _mtls_field,
+        "the row's CLIENT CERTIFICATE GATE (ADR-0063) — `true` or absent, legal only on an "
+        "`edge: native` row that also says `public: true` (`conjunction_problems` holds that "
+        "half, because it needs the row). It renders NOTHING in Kubernetes: Terraform derives "
+        "TWO more surfaces from this field (`local.mtls_host_list`) — the Cloudflare-managed "
+        "CA's hostname association, and the zone WAF's `block` on "
+        "`not cf.tls_client_auth.cert_verified`, which must be ordered ABOVE the public-name "
+        "skip or it never runs. A name is published either way; the certificate decides who "
+        "may ENTER, which is the first credential this edge checks that a scanner can neither "
+        "guess nor brute-force",
         readers=("terraform/cloudflare/locals.tf",),
     ),
     "machinePaths": RowField(
@@ -412,13 +442,13 @@ SCHEMAS = (
         where=REGISTRY_PATH,
         template="spec.steps",
         label="registry",
-        fields=("name", "path", "edge", "public", "preferred", "machinePaths", "deps", "extraNsLabels"),
+        fields=("name", "path", "edge", "public", "preferred", "mtls", "machinePaths", "deps", "extraNsLabels"),
     ),
     RowSchema(
         where=PIVOT_PATH,
         template="spec.resources",
         label="pivot",
-        fields=("name", "path", "edge", "public", "preferred", "machinePaths", "deps", "source", "timeout", "wait"),
+        fields=("name", "path", "edge", "public", "preferred", "mtls", "machinePaths", "deps", "source", "timeout", "wait"),
     ),
 )
 
@@ -551,6 +581,47 @@ def _machine_paths_row_problems(schema: RowSchema, row: dict, served: Collection
     return problems
 
 
+def _mtls_row_problems(schema: RowSchema, row: dict, served: Collection[str]) -> RowProblems:
+    """The Client Certificate Gate is a permission on a PUBLISHED `native` name, and only that."""
+    problems: RowProblems = []
+    if row.get("public") is not True:
+        problems.append(
+            (
+                schema.label,
+                "declares mtls without `public: true` — the certificate gate is a second "
+                "permission, not a way to publish: `local.mtls_host_list` selects from the rows "
+                "that are already public (terraform/cloudflare/locals.tf), so without "
+                "`public: true` the name has no record to gate and `mtls.tf` has nothing to "
+                "associate. Add `public: true` (ADR-0063 D1), or drop `mtls`",
+            )
+        )
+    klass = gateclass.row(row.get("edge"))
+    if klass is None or klass.name != "native":
+        problems.append(
+            (
+                schema.label,
+                f"declares mtls on edge: {row.get('edge')!r} — legal on `native` alone "
+                f"(ADR-0063 D1). `machine` is refused for a fact rather than a rule: this "
+                f"repo's one machine client is GitHub's webhook, which cannot present a "
+                f"certificate (its credential stays the Receiver's HMAC token), and `gated`/"
+                f"`sso` names are browsers — a certificate in front of a browser app is a "
+                f"support burden (the Firefox extension and Safari plugin rows of ADR-0063's "
+                f"fact 2), not a gate. Give the row `edge: native`, or drop `mtls`",
+            )
+        )
+    if not served:
+        problems.append(
+            (
+                schema.label,
+                "declares mtls but no route hostname derives from it — the association and the "
+                "WAF rule are both keyed on the hostnames of "
+                f"`apps/{row.get('name')}/httproute.yaml`, so with that file missing, untracked "
+                "or empty the gate exists for no name while the row claims it",
+            )
+        )
+    return problems
+
+
 def conjunction_problems(
     schema: RowSchema,
     row: dict,
@@ -573,6 +644,8 @@ def conjunction_problems(
         )
     if "machinePaths" in row:
         problems.extend(_machine_paths_row_problems(schema, row, served))
+    if "mtls" in row:
+        problems.extend(_mtls_row_problems(schema, row, served))
     if "public" not in schema.fields or row.get("public") is not True:
         return problems
     if row.get("name") in protected_public_names:

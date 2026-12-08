@@ -11,6 +11,7 @@ Usage: uv run scripts/tests/test_publicsurface.py   (a stage of validate:checks)
 from __future__ import annotations
 
 import pathlib
+import re
 import sys
 import textwrap
 import unittest
@@ -64,6 +65,11 @@ GREEN_TUNNEL = textwrap.dedent("""\
 
     resource "cloudflare_dns_record" "public" {
       for_each = toset(local.public_host_list)
+
+      depends_on = [
+        cloudflare_certificate_authorities_hostname_associations.mtls,
+        cloudflare_ruleset.zone_custom,
+      ]
     }
 """)
 
@@ -319,6 +325,140 @@ class PublicSurfaceModelTest(unittest.TestCase):
         self.assertIn("tf/tunnel.tf:", joined)
         self.assertIn("tf/locals.tf", joined)
         self.assertIn("tf/saas.tf:", joined)
+
+
+GREEN_WAF = textwrap.dedent("""\
+    locals {
+      mtls_fingerprints = [for cert in cloudflare_client_certificate.device : cert.fingerprint_sha256]
+      mtls_rules = length(local.mtls_host_list) == 0 ? [] : [{
+        ref        = "block-mtls"
+        action     = "block"
+        expression = "not cf.tls_client_auth.cert_verified or not (cf.tls_client_auth.cert_fingerprint_sha256 in {}) and http.host in {}"
+      }]
+    }
+
+    resource "cloudflare_ruleset" "zone_custom" {
+      zone_id = var.zone_id
+      rules = concat(
+        local.mtls_rules,
+        [
+          { ref = "bypass-class-skip", action = "skip" },
+        ],
+      )
+    }
+""")
+
+GREEN_MTLS = textwrap.dedent("""\
+    resource "cloudflare_certificate_authorities_hostname_associations" "mtls" {
+      count     = length(local.mtls_host_list) > 0 ? 1 : 0
+      zone_id   = var.zone_id
+      hostnames = local.mtls_host_list
+    }
+
+    resource "cloudflare_client_certificate" "device" {
+      for_each      = { for path in fileset("${path.module}/client-certs", "*.csr") : trimsuffix(basename(path), ".csr") => path }
+      zone_id       = var.zone_id
+      csr           = file("${path.module}/client-certs/${each.value}")
+      validity_days = 3650
+    }
+""")
+
+
+class ClientCertificateGateTest(unittest.TestCase):
+    """ADR-0063: the association, the enforcing rule, its ORDER, and the pinned identity."""
+
+    def diagnose(self, *, waf=None, mtls=None, expect_mtls=False):
+        return publicsurface.diagnose(
+            GREEN_TUNNEL,
+            GREEN_LOCALS,
+            GREEN_SAAS,
+            waf_text=GREEN_WAF if waf is None else waf,
+            mtls_text=GREEN_MTLS if mtls is None else mtls,
+            expect_mtls=expect_mtls,
+        )
+
+    def test_green_baseline_with_the_gate_declared_reads_clean(self) -> None:
+        self.assertEqual(self.diagnose(expect_mtls=True), ())
+
+    def test_the_texts_are_optional_but_required_when_a_row_claims_the_gate(self) -> None:
+        msgs = publicsurface.diagnose(GREEN_TUNNEL, GREEN_LOCALS, GREEN_SAAS, expect_mtls=True)
+        self.assertEqual(len(msgs), 1, msgs)
+        self.assertIn("was not handed to this check", msgs[0])
+        self.assertIn("waf.tf", msgs[0])
+        self.assertIn("mtls.tf", msgs[0])
+
+    def test_a_certificate_rule_below_the_public_name_skip_is_a_diagnostic(self) -> None:
+        """The ordering trap: a `skip` with `ruleset = "current"` ends the phase."""
+        # The skip FIRST, the certificate rule after it — byte-identical rules, wrong order.
+        waf = textwrap.dedent("""\
+            locals {
+              mtls_fingerprints = [for cert in cloudflare_client_certificate.device : cert.fingerprint_sha256]
+              mtls_rules = [{ ref = "block-mtls", action = "block", expression = "not cf.tls_client_auth.cert_verified or not (cf.tls_client_auth.cert_fingerprint_sha256 in {})" }]
+            }
+
+            resource "cloudflare_ruleset" "zone_custom" {
+              rules = concat(
+                [{ ref = "bypass-class-skip", action = "skip" }],
+                local.mtls_rules,
+              )
+            }
+            """)
+        msgs = self.diagnose(waf=waf)
+        self.assertEqual(len(msgs), 1, msgs)
+        self.assertIn("BELOW", msgs[0])
+
+    def test_a_rule_without_the_fingerprint_pin_is_a_diagnostic(self) -> None:
+        waf = GREEN_WAF.replace(
+            "not cf.tls_client_auth.cert_verified or not (cf.tls_client_auth.cert_fingerprint_sha256 in {})",
+            "not cf.tls_client_auth.cert_verified",
+            1,
+        )
+        msgs = self.diagnose(waf=waf)
+        self.assertEqual(len(msgs), 1, msgs)
+        self.assertIn("cert_fingerprint_sha256", msgs[0])
+
+    def test_a_fingerprint_set_that_is_not_derived_is_a_diagnostic(self) -> None:
+        waf = GREEN_WAF.replace(
+            "[for cert in cloudflare_client_certificate.device : cert.fingerprint_sha256]",
+            '["af363dc85bc942a892d3cee9796190fdb36d89cd588a4f1cb17c74a943439714"]',
+            1,
+        )
+        msgs = self.diagnose(waf=waf)
+        self.assertEqual(len(msgs), 1, msgs)
+        self.assertIn("cloudflare_client_certificate", msgs[0])
+
+    def test_an_association_that_restates_the_list_is_a_diagnostic(self) -> None:
+        mtls = GREEN_MTLS.replace(
+            "  hostnames = local.mtls_host_list",
+            '  hostnames = ["vaultwarden.example.com"]',
+            1,
+        )
+        msgs = self.diagnose(mtls=mtls)
+        self.assertEqual(len(msgs), 1, msgs)
+        self.assertIn("local.mtls_host_list", msgs[0])
+
+    def test_a_record_published_before_the_gate_is_a_diagnostic(self) -> None:
+        """The window a runbook step would leave open: DNS first, certificate rule later."""
+        tunnel = re.sub(
+            r"\n\s*depends_on = \[.*?\]\n", "\n", GREEN_TUNNEL, count=1, flags=re.DOTALL
+        )
+        msgs = publicsurface.diagnose(
+            tunnel,
+            GREEN_LOCALS,
+            GREEN_SAAS,
+            waf_text=GREEN_WAF,
+            mtls_text=GREEN_MTLS,
+            expect_mtls=True,
+        )
+        self.assertEqual(len(msgs), 1, msgs)
+        self.assertIn("depends_on", msgs[0])
+
+    def test_an_association_that_blocks_nobody_must_say_so(self) -> None:
+        msgs = self.diagnose(mtls='resource "other" "x" {}\n')
+        # Both absences are real and separate: nothing associates the CA, and nothing issues.
+        self.assertEqual(len(msgs), 2, msgs)
+        self.assertIn("cloudflare_certificate_authorities_hostname_associations.mtls", msgs[0])
+        self.assertIn("cloudflare_client_certificate", msgs[1])
 
 
 if __name__ == "__main__":

@@ -33,6 +33,8 @@ class PublicSurfacePaths:
     locals: str = "locals.tf"
     tunnel: str = "tunnel.tf"
     saas: str = "saas.tf"
+    waf: str = "waf.tf"
+    mtls: str = "mtls.tf"
 
 
 def _check_public_locals(locals_text: str, paths: PublicSurfacePaths, out: list[str]) -> None:
@@ -205,6 +207,148 @@ def _check_public_saas(saas_text: str, paths: PublicSurfacePaths, out: list[str]
         )
 
 
+def _check_public_mtls(
+    waf_text: str | None,
+    mtls_text: str | None,
+    tunnel_text: str,
+    allowed_hosts: frozenset[str],
+    *,
+    expect_mtls: bool,
+    paths: PublicSurfacePaths,
+    out: list[str],
+) -> None:
+    """The Client Certificate Gate (ADR-0063): two declarations, one order, one pin.
+
+    WHAT IS UNVERIFIABLE OFFLINE AND THEREFORE NOT CLAIMED: whether Cloudflare actually received
+    a certificate. What IS checkable is the shape whose absence is silent — the association with
+    no enforcing rule, the rule ordered below a skip that would end the phase before it runs, a
+    hostname typed where a derivation belongs, and an issuer pin left blank so that a second CA
+    in the account would open the door nobody meant to open.
+    """
+    supplied = (waf_text, mtls_text)
+    # The one ORDERING fact that lives in `tunnel.tf`: a record that exists before the gate does
+    # leaves the name resolvable and ungated for the length of the apply.
+    if expect_mtls:
+        dns = tfread.hcl_resource_body(tfread.hcl_without_comments(tunnel_text), "cloudflare_dns_record", "public")
+        published = dns.value or ""
+        if "cloudflare_ruleset.zone_custom" not in published or (
+            "cloudflare_certificate_authorities_hostname_associations" not in published
+        ):
+            out.append(
+                f"{paths.tunnel}: `cloudflare_dns_record.public` carries no `depends_on` on the "
+                f"certificate rule and the CA association — Terraform creates resources in "
+                f"parallel, so the record can exist BEFORE the gate that refuses a "
+                f"certificate-less request, and that window is exactly what the Client Certificate "
+                f"Gate exists to close (ADR-0063 D7); the ordering belongs in the graph, not in a "
+                f"runbook step somebody skips"
+            )
+    if expect_mtls and any(text is None for text in supplied):
+        missing = ", ".join(
+            name for name, text in ((paths.waf, waf_text), (paths.mtls, mtls_text)) if text is None
+        )
+        out.append(
+            f"a registration row says `mtls: true`, and {missing} was not handed to this check "
+            f"— a row claiming the Client Certificate Gate (ADR-0063) whose association, "
+            f"enforcing rule or issuer pin cannot be read is a claim nobody weighs, which is the "
+            f"fail-open shape this gate lives with"
+        )
+
+    if mtls_text is not None:
+        code = tfread.hcl_without_comments(mtls_text)
+        assoc = tfread.hcl_resource_body(
+            code, "cloudflare_certificate_authorities_hostname_associations", "mtls"
+        )
+        if not assoc.ok or assoc.value is None:
+            out.append(
+                f"{paths.mtls}: resource "
+                f"`cloudflare_certificate_authorities_hostname_associations.mtls` is "
+                f"{assoc.reason.value if assoc.reason else 'unreadable'} — Cloudflare only ASKS for "
+                f"a client certificate on a hostname associated with the CA, so without this the "
+                f"enforcing rule refuses everything (or, with the rule gone too, nothing)"
+            )
+        elif "local.mtls_host_list" not in assoc.value:
+            out.append(
+                f"{paths.mtls} no longer derives the association from `local.mtls_host_list` — "
+                f"a list restated here is a second copy of the derivation, and the rule in "
+                f"{paths.waf} reads the first one, so the association and the gate would "
+                f"disagree about which names are gated (ADR-0063 D3)"
+            )
+        if "cloudflare_client_certificate" not in code:
+            out.append(
+                f"{paths.mtls} declares no `cloudflare_client_certificate` — the certificates "
+                f"are issued from the CSRs in `client-certs/`, and without that resource the "
+                f"association is to a CA nobody in this repo was issued anything by"
+            )
+        named = {
+            host for host in _HOSTNAME_LITERAL.findall(code) if not host.endswith(".cluster.local")
+        }
+        stray = sorted(named - allowed_hosts)
+        if stray:
+            out.append(
+                f"{paths.mtls} names {', '.join(stray)} literally — the gated set comes from "
+                f"`local.mtls_host_list` (rows with `public: true` + `mtls: true`); a literal "
+                f"gates, or un-gates, a name no row asked for"
+            )
+
+    if waf_text is not None:
+        code = tfread.hcl_without_comments(waf_text)
+        if "cf.tls_client_auth.cert_verified" not in code:
+            out.append(
+                f"{paths.waf} no longer reads `cf.tls_client_auth.cert_verified` — associating a "
+                f"hostname with the CA only makes Cloudflare ASK for a certificate; this predicate "
+                f"is the whole gate, and its absence means the two `mtls: true` names answer the "
+                f"internet with nothing but their own logins in front of them (ADR-0063 D3)"
+            )
+        if "cert_fingerprint_sha256" not in code:
+            out.append(
+                f"{paths.waf} no longer pins `cf.tls_client_auth.cert_fingerprint_sha256` — a rule "
+                f"that stops at `not cert_verified` admits ANY certificate the account's CA set "
+                f"verifies, and that CA set is an account-level object the dashboard can widen with "
+                f"no diff here; the fingerprint set (ADR-0063 D3) is what makes the rule say "
+                f"\"these devices\" instead of \"this CA\""
+            )
+        elif "cloudflare_client_certificate" not in code:
+            out.append(
+                f"{paths.waf} pins a fingerprint set that is not read from "
+                f"`cloudflare_client_certificate` — the set must be DERIVED from the certificates "
+                f"this root issued (`device[*].fingerprint_sha256`), or it is a hand-kept list of "
+                f"the very values it is supposed to vouch for (ADR-0063 D3)"
+            )
+        body = tfread.hcl_resource_body(code, "cloudflare_ruleset", "zone_custom")
+        if not body.ok or body.value is None:
+            out.append(
+                f"{paths.waf}: resource `cloudflare_ruleset.zone_custom` is "
+                f"{body.reason.value if body.reason else 'unreadable'} — cannot verify the order "
+                f"of the certificate rule against the public-name skip"
+            )
+        else:
+            gate_at = body.value.find("local.mtls_rules")
+            skip_at = body.value.find('"bypass-class-skip"')
+            if gate_at < 0:
+                out.append(
+                    f"{paths.waf} no longer places `local.mtls_rules` in the ruleset — the "
+                    f"certificate rule is derived (absent while no row asks for it), so a literal "
+                    f"copy here is a rule that keeps blocking after the last `mtls` row is "
+                    f"removed"
+                )
+            elif skip_at >= 0 and skip_at < gate_at:
+                out.append(
+                    f"{paths.waf} orders the certificate rule BELOW the public-name skip — a "
+                    f"`skip` with `ruleset = \"current\"` ends evaluation of this phase, so the "
+                    f"gate would never run for a published name, which is the entire set it exists "
+                    f"to gate (ADR-0063 D3)"
+                )
+        named = {
+            host for host in _HOSTNAME_LITERAL.findall(code) if not host.endswith(".cluster.local")
+        }
+        stray = sorted(named - allowed_hosts)
+        if stray:
+            out.append(
+                f"{paths.waf} names {', '.join(stray)} literally — both hostname sets in this "
+                f"ruleset are derived (`local.waf_skip_host_list`, `local.mtls_host_list`); a "
+                f"literal is a name with no row behind it"
+            )
+
 def diagnose(
     tunnel_text: str,
     locals_text: str,
@@ -212,11 +356,23 @@ def diagnose(
     *,
     allowed_hosts: Collection[str] = (),
     paths: PublicSurfacePaths = PublicSurfacePaths(),
+    waf_text: str | None = None,
+    mtls_text: str | None = None,
+    expect_mtls: bool = False,
 ) -> tuple[str, ...]:
-    """Return ADR-0051/0053 public-surface diagnostics across `tunnel.tf`, `locals.tf`, and `saas.tf`."""
+    """Return ADR-0051/0053/0063 public-surface diagnostics across the Cloudflare HCL files."""
     out: list[str] = []
     allowed = frozenset(allowed_hosts)
     _check_public_tunnel(tunnel_text, allowed, paths, out)
     _check_public_locals(locals_text, paths, out)
     _check_public_saas(saas_text, paths, out)
+    _check_public_mtls(
+        waf_text,
+        mtls_text,
+        tunnel_text,
+        allowed,
+        expect_mtls=expect_mtls,
+        paths=paths,
+        out=out,
+    )
     return tuple(out)

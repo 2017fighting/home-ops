@@ -186,6 +186,18 @@ spec:
     - name: immich
       path: apps/immich
       edge: native
+      # `public: true` + `mtls: true` (ADR-0063): the Immich app is one of the two clients that
+      # CAN hold a certificate — `SSL client certificate [EXPERIMENTAL]`, a p12 imported in-app
+      # before the first login — so this name comes back out of the tailnet behind the Client
+      # Certificate Gate instead of behind nothing.
+      #
+      # THE KNOWN COST, written here rather than discovered later: a published name inherits the
+      # Free plan's 100 MiB request-body cap, and Immich uploads whole files, so a phone video
+      # over that limit fails with a 413 the client shows as a stalled upload. Share links to
+      # people without a certificate still do not work either. Both were accepted knowingly
+      # (ADR-0063 D5) — this row is the rollback if they turn out to matter more than reach.
+      public: true
+      mtls: true
       deps:
         - name: gpu-operator
         - name: infra-database-cluster
@@ -194,8 +206,11 @@ spec:
     - name: jellyfin
       path: apps/jellyfin
       edge: native
-      # NO `public: true` (ADR-0051): a TV cannot join the tailnet, so this name is
-      # reachable from a computer or phone on it — the accepted cost, recorded in the ADR.
+      # NO `public: true` (ADR-0051, corrected by ADR-0063): not because a TV cannot join a
+      # tailnet — Tailscale ships clients for Android TV and Apple TV — but because NO official
+      # Jellyfin client can present a client certificate (jellyfin-androidtv#4690 went to
+      # jellyfin-meta#96, unimplemented), so publishing this name would put the app's own login
+      # alone in front of an internet-resolvable name: the shape ADR-0051 retired.
       deps:
         - name: gpu-operator
         - name: infra-database-cluster
@@ -365,6 +380,18 @@ spec:
     - name: vaultwarden
       path: apps/vaultwarden
       edge: native
+      # `public: true` + `mtls: true` (ADR-0063): a Bitwarden client holds a client certificate
+      # (iOS 2026.4.1+, Android 2025.2+ — a p12 imported when you set the self-hosted server
+      # URL), which is what makes this row the first consumer of the Client Certificate Gate.
+      # ADR-0051 named this exact cost as its price — "vaultwarden needs the tailnet on any
+      # device that opens the password manager" — and this is the row that takes it back.
+      #
+      # The jagged edges are ADR-0063 fact 2 and they stay: the web vault in a Chromium browser
+      # with the identity in the OS store is the documented path, the WINDOWS DESKTOP APP has no
+      # in-app certificate option, and the macOS Safari plugin has a broken report. Uploads stay
+      # under the edge's 100 MiB body cap for mobile clients, which cap their own Sends at 100 MB.
+      public: true
+      mtls: true
       deps:
         - name: infra-database-cluster
         - name: reflector

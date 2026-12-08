@@ -4,6 +4,10 @@
 # field onto the three surfaces that still exist (the tunnel ingress, the DNS records and the
 # zone WAF's skip rule), plus the two names that have no row and are written down once.
 #
+# ADR-0063 adds a SECOND permission beside `public:` — `mtls: true`, the Client Certificate
+# Gate — and this file derives its one list too (`mtls_host_list`), which `mtls.tf` (the CA's
+# hostname association) and `waf.tf` (the enforcing `block`) both read.
+#
 # `edge:` — the Gate Class — is deliberately NOT read here (ADR-0051). It keeps its meaning
 # (CONTEXT.md; `scripts/gateclass.py`) and its one consequence (the Authelia bypass table,
 # check 4b), but it no longer names a Cloudflare surface: the derivation below reads ONE row
@@ -66,6 +70,23 @@ locals {
   # The HTTP half: what the tunnel sends to the edge's data plane. `router-ssh` is not in
   # here — it is an SSH origin, and sending it to Envoy would answer 400.
   public_http_host_list = sort(tolist(local.public_hosts))
+
+  # ── the CLIENT CERTIFICATE GATE (ADR-0063) ─────────────────────────────────────────────
+  # `mtls: true` is a SECOND permission, not a stronger `public`: the row must say both, so
+  # every name here already has the three surfaces above, and gains two more — the managed
+  # CA's hostname association (`mtls.tf`) and one WAF `block` above the skip (`waf.tf`). Both
+  # read this ONE list, which is what makes the association and the rule unable to disagree
+  # about which names are gated. Legal on `native` rows only (check 1b): the classes whose
+  # clients cannot join a tailnet are not one kind, and only some of those clients can hold a
+  # certificate — an ntfy iOS client and a GitHub webhook cannot (ADR-0063 fact 2).
+  mtls_rows = { for name, row in local.all_rows : name => true if try(row.mtls, false) }
+
+  mtls_hosts = toset(flatten([
+    for owner, hosts in local.all_route_hosts : hosts
+    if lookup(local.mtls_rows, owner, false)
+  ]))
+
+  mtls_host_list = sort(tolist(local.mtls_hosts))
 
   # ── the 優選 hop: the one name whose RESOLUTION is not Cloudflare's (ADR-0052, ADR-0053) ────────
   # `preferred: true` on a public row says "this name's record is a DNS-only CNAME at

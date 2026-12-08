@@ -286,12 +286,72 @@ cutover again, not `manage_wildcard=true` (which would re-publish all 25 names).
   application — do NOT stop there (the unwind trap above); also drop `router-ssh` from
   `extra_public_hosts`.
 
+## Cutover (ADR-0063): the two certificate-gated names
+
+ONE apply, and the ORDERING is a graph edge rather than a runbook step. `cloudflare_dns_record.public`
+depends on the certificate ruleset and on the CA's hostname association (`tunnel.tf`), and the
+ruleset depends on the client certificates its fingerprint set is read from — so Terraform creates
+certificates → association → rule → records, and there is no window in which a new name resolves
+with nothing gating it. `public_surface` asserts the edge, so deleting it is a red check rather than
+a silent regression.
+
+```bash
+mise run tf-cloudflare-apply     # creates: 1 client certificate, 1 association, 1 WAF rule, 2 records
+```
+
+**Do NOT reach for `-var='manage_dns=false'` to "publish later"**: `false` empties the `for_each`,
+which DESTROYS every public record this root owns — `flux-webhook`, `ntfy` and `router-ssh` with
+them. It is a bootstrap switch for a zone whose records live elsewhere, and that is all it is.
+
+Then install the certificate on the device (`client-certs/README.md`) and PROVE the gate refuses a
+certificate-less request, from a machine that is neither in the tailnet nor exempted in `$my_vps` (a
+probe from an exempted address proves nothing — ADR-0047's lesson):
+
+```bash
+curl -sS -o /dev/null -w '%{http_code}\n' https://vaultwarden.example.com/                                     # 403
+curl -sS -o /dev/null -w '%{http_code}\n' --cert ~/.config/mtls/iphone-13-mini.crt \
+  --key ~/.config/mtls/iphone-13-mini.key https://vaultwarden.example.com/                                     # 200
+```
+
+A `200` on the first line is the fail-open failure this design lives with: check
+`terraform output mtls_hosts`, and that `block-mtls` is in the ruleset.
+
+**Measured on the first apply (2026-12-08)**, from a host whose resolver answers the CLUSTER's Edge
+VIP — which is the trap that makes an unpinned probe lie: `curl https://vaultwarden.<zone>/` returned
+`200` from the LAN edge with no certificate at all, because it never reached Cloudflare. Pinned to an
+edge address (`--resolve`, or `openssl s_client -connect <edge-ip>:443 -servername <name>`):
+
+| request | result |
+| --- | --- |
+| `vaultwarden` / `immich`, no certificate | `403` from Cloudflare, `cfOrigin;dur=0` (never reached the origin) |
+| `vaultwarden` / `immich`, with `client-certs/iphone-13-mini` | `200` from the app |
+| `flux-webhook` (not gated) | handshake with NO "Acceptable client certificate CA names" |
+
+The 403 is Cloudflare's WAF block, not a refused handshake: the client-certificate REQUEST is
+visible on the gated names (`Acceptable client certificate CA names`) and both hosts complete the
+handshake either way.
+
+### Rollback
+
+- **One name back behind the tailnet**: drop `mtls: true` from its row and apply — the rule stops
+  gating it while the record stays, which is "public with only the app's own login". Almost never
+  what you want; drop `public: true` as well to unpublish it entirely.
+- **The gate off, the names still published**: delete the CSR(s) and apply. The fingerprint set
+  empties and the guard collapses to `not cert_verified`, which refuses everyone (fail-closed by
+  construction). Removing the hostname ASSOCIATION is what would make the names answer again — and
+  that is an API/dashboard edit, because the provider reports the object as undestroyable from
+  Terraform (`mtls.tf`). Nobody should reach that state by accident.
+- **A lost device**: two halves, and neither alone is a revocation — revoke the certificate in the
+  dashboard (the API is the only place that revokes, and every active certificate holds one of the
+  zone's 100 quota slots) AND delete its CSR so the pin drops it at the next apply.
+
 ## Verifying
 
 ```bash
 PATH="$PWD/scripts/bin:$PATH" terraform -chdir=terraform/cloudflare plan   # the only WAF record
 terraform -chdir=terraform/cloudflare output public_hosts                  # the allowlist as enforced
 terraform -chdir=terraform/cloudflare output waf_skip_hosts                # the skip as enforced
+terraform -chdir=terraform/cloudflare output mtls_hosts                    # the certificate gate as enforced
 ```
 
 From outside the LAN, `https://immich.<zone>/` must be NXDOMAIN and `https://ntfy.<zone>/`

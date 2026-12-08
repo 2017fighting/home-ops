@@ -490,6 +490,15 @@ SPINE: dict[str, str] = {
             local.public_host_list,
             values(local.preferred_origin_hosts),
           )))
+
+          # ADR-0063: the certificate gate's ONE list — the CA association (`mtls.tf`) and the
+          # WAF block (`waf.tf`) both read it.
+          mtls_rows = { for name, row in local.all_rows : name => true if try(row.mtls, false) }
+          mtls_hosts = toset(flatten([
+            for owner, hosts in local.all_route_hosts : hosts
+            if lookup(local.mtls_rows, owner, false)
+          ]))
+          mtls_host_list = sort(tolist(local.mtls_hosts))
         }
         """,
     # Present so the citation case has a TRACKED file that mentions no row field: `edge` and
@@ -541,6 +550,52 @@ SPINE: dict[str, str] = {
           name    = local.preferred_fallback
           type    = "A"
           content = "192.0.2.1"
+        }
+        """,
+    # The certificate gate's two declarations (ADR-0063): the enforcing rule and the CA's
+    # hostname association. `public_surface` pins that the rule is DERIVED, sits ABOVE the
+    # public-name skip, and pins an issuer/fingerprint identity; that the association reads the
+    # same `local.mtls_host_list`; and that the certificate set comes from a resource.
+    "terraform/cloudflare/waf.tf": """\
+        locals {
+          mtls_fingerprints = [for cert in cloudflare_client_certificate.device : cert.fingerprint_sha256]
+          mtls_rules = length(local.mtls_host_list) == 0 ? [] : [{
+            ref        = "block-mtls"
+            action     = "block"
+            expression = "not cf.tls_client_auth.cert_verified or not (cf.tls_client_auth.cert_fingerprint_sha256 in {}) and http.host in {}"
+          }]
+        }
+
+        resource "cloudflare_ruleset" "zone_custom" {
+          zone_id = var.zone_id
+          name    = "default"
+          kind    = "zone"
+          phase   = "http_request_firewall_custom"
+
+          rules = concat(
+            local.mtls_rules,
+            [
+              {
+                ref        = "bypass-class-skip"
+                action     = "skip"
+                expression = "http.host in {}"
+              },
+            ],
+          )
+        }
+        """,
+    "terraform/cloudflare/mtls.tf": """\
+        resource "cloudflare_certificate_authorities_hostname_associations" "mtls" {
+          count     = length(local.mtls_host_list) > 0 ? 1 : 0
+          zone_id   = var.zone_id
+          hostnames = local.mtls_host_list
+        }
+
+        resource "cloudflare_client_certificate" "device" {
+          for_each      = { for path in fileset("${path.module}/client-certs", "*.csr") : trimsuffix(basename(path), ".csr") => path }
+          zone_id       = var.zone_id
+          csr           = file("${path.module}/client-certs/${each.value}")
+          validity_days = 3650
         }
         """,
     # ---- the database set: one inert target + the Cluster role ---------
@@ -2501,12 +2556,12 @@ class RowSchemaTest(FixtureTree):
     def test_an_external_citation_naming_a_file_the_commit_lost(self):
         """Snapshot tracking gate: missing cited reader file surfaces through `external_readers`.
 
-        One line per citing field per roster — `public` and `preferred` — because `edge`
+        One line per citing field per roster — `public`, `preferred` and `mtls` — because `edge`
         declares no reader at all (ADR-0051 retired its last one).
         """
         self.delete("terraform/cloudflare/locals.tf")
         lines = self.schema_lines()
-        self.assertEqual(len(lines), 4, lines)
+        self.assertEqual(len(lines), 6, lines)
         self.assertIn("declared read outside the template by terraform/cloudflare/locals.tf", lines[0])
 
     def test_the_real_tree_gains_no_finding_from_the_row_schemas(self):

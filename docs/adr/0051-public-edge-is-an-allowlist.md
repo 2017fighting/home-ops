@@ -1,6 +1,6 @@
 # The public edge is an allowlist of three names; everything else is tailnet-only
 
-Status: Accepted (2026-12-02). **Amends** ADR-0019 (the tunnel is still the transport, but
+Status: Accepted (2026-12-02). **Amended by [ADR-0063](0063-a-client-certificate-is-the-third-door.md)** (2026-12-08: five names, two of them certificate-gated; see the Amendment at the end). **Amends** ADR-0019 (the tunnel is still the transport, but
 it no longer routes every name), ADR-0020 (the Gate Classes keep their vocabulary and lose
 their Cloudflare consequences), ADR-0047 (the Egress Gate retires with the public names it
 existed to admit an egress to), and ADR-0010 (the published-endpoints table's HTTP row is
@@ -167,3 +167,24 @@ a citation key, and reusing it would turn the ADRs that cite it into false claim
 - **Delete the enrollment page but keep `enroll: true` rows** (the field without the gate).
   Rejected: an opt-in whose reader is gone is a lie in the row, and check 1b would have to
   keep a rule for a field nothing derives from.
+
+## Amendment (2026-12-08, [ADR-0063](0063-a-client-certificate-is-the-third-door.md)) — five names, and the TV sentence was wrong
+
+Nothing here is reversed; one sentence is corrected and the surface grows by a permission this ADR
+did not have.
+
+- **The surface is five names, not three.** `vaultwarden` and `immich` are published again behind a
+  **Client Certificate Gate** (`public: true` + `mtls: true`, ADR-0063 D1/D5). D1's "three names
+  today" stays true as the record of 2026-12-02, and the derivation it defined is what carries them:
+  the same row field, with two more projections (the managed CA's hostname association and one WAF
+  `block` ordered above the skip). What this ADR retired stays retired — no per-row Access
+  application, no egress enrollment, no wildcard. What it did not anticipate is that "a name the
+  internet may resolve" and "a name the internet may reach" can differ by a credential the client
+  holds, which is the whole of ADR-0063.
+- **The Consequences' fourth bullet is a fact error.** "a TV cannot join a tailnet" is false:
+  Tailscale ships clients for Android TV (Android 8+) and Apple TV (tvOS 17+). The conclusion —
+  `jellyfin` stays off the public edge — survives for a different reason, and it is the honest one:
+  no official Jellyfin client can present a client certificate (`jellyfin-androidtv#4690` was closed
+  in favour of `jellyfin-meta#96`, unimplemented), so publishing it would put the app's own login
+  alone in front of a resolvable name — exactly the shape this ADR retired. The TV's own tailnet path
+  is separate work, not a reason to publish.

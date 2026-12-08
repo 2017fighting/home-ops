@@ -241,6 +241,39 @@ openssl s_client -connect 192.168.9.64:443 -servername edge.example.com -tls1_2 
   -cipher 'ECDHE-RSA-AES128-GCM-SHA256@SECLEVEL=0' </dev/null 2>&1 | grep -i alert
 ```
 
+### Enrolling or revoking a device's client certificate (ADR-0063)
+
+A client certificate is the one credential this edge checks that a scanner can neither guess nor
+brute-force, and it is what publishes `vaultwarden` and `immich`. **Every change has two halves, and
+neither alone is a revocation:**
+
+- **git controls the PIN.** `waf.tf` derives the admitted SHA-256 fingerprints from
+  `cloudflare_client_certificate.device[*]`, one per `client-certs/<device>.csr`. Adding a device =
+  generate its keypair where you will install from, commit the CSR (`client-certs/README.md`),
+  `mise run tf-cloudflare-apply`. Deleting the CSR removes that fingerprint at the next apply.
+- **the API controls the CERTIFICATE.** A CSR deleted from git stops being ADMITTED; it does not
+  stop being ACTIVE, and every active certificate holds one of the zone's 100 quota slots. Revoke it
+  in the dashboard (`SSL/TLS › Client Certificates`) as well — the Terraform resource has no revoke
+  attribute.
+
+```bash
+openssl req -new -newkey rsa:2048 -nodes \
+  -keyout ~/.config/mtls/<device>.key -out terraform/cloudflare/client-certs/<device>.csr \
+  -subj "/CN=<device>/O=raenzo"
+mise run tf-cloudflare-apply
+terraform -chdir=terraform/cloudflare output -raw mtls_client_certificates \
+  | jq -r '."<device>"' > ~/.config/mtls/<device>.crt
+openssl pkcs12 -export -legacy -inkey ~/.config/mtls/<device>.key \
+  -in ~/.config/mtls/<device>.crt -out ~/.config/mtls/<device>.p12
+```
+
+The `.p12` is what the app takes — Bitwarden when you set the self-hosted server URL, Immich under
+"SSL client certificate [EXPERIMENTAL]" **before** the first login. An expired certificate (10 years)
+and a fingerprint that is in git but no longer admitted both look identical from the client: "cannot
+reach the server". The pair that tells them apart is the two-`curl` probe in
+`terraform/cloudflare/README.md`'s ADR-0063 cutover — one without the certificate (expect `403`), one
+with it (expect `200`).
+
 ## Terraform (PVE/Talos provisioning only)
 
 State is in R2 — two roots, two keys in the same bucket: `terraform/terraform.tfstate` and `terraform/cloudflare/terraform.tfstate` (ADR-0020). PVE credentials come from the global chezmoi `env.d` (interactive shell). Anything that READS STATE needs the R2 credential, which only `scripts/bin/terraform` has (ADR-0011, #361); `## Secrets` in `CLAUDE.md` records why it is not in the environment.
