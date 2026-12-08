@@ -84,10 +84,19 @@ spec:
       # effective_cache_size is a planner hint only — it allocates nothing.
       shared_buffers: "256MB"
       effective_cache_size: "768MB"
-      # 8MB, kept after #377's seven-day review: it pulls every sub-8MB sort into memory
-      # (-66% temp files, -31% volume, measured 2026-11-26 → 12-04) while the >8MB ones
-      # still spill, and 16MB has no case against the peak RSS. Reload-only.
-      work_mem: "8MB"
+      # 16MB, raised from 8MB after #479's measurement (2026-12-08, docs/research/
+      # 2026-12-08-jellyfin-temp-files-479.md). The 8MB note that used to sit here said
+      # 16MB "has no case against the peak RSS"; that case now exists, and it is not a
+      # volume argument. jellyfin's `ParentId` listing sorts 4 collection joins into one
+      # Sort node, and that node's input is 14.2MB for a 577-item directory - 14,200kB
+      # spilled, exactly the 14,540,800-byte temp file in its logs. 16MB puts it in
+      # memory (quicksort Memory 14,424kB) and takes that query's temp files to zero;
+      # 24MB buys nothing further. The multipliers are real but bounded: the worst case
+      # is work_mem x concurrent sort nodes, and this Cluster runs 1 active backend
+      # against 100 max_connections with 489Mi/1Gi resident, so the headroom is there.
+      # NOTE: an index does NOT fix this - measured, three candidates, plan and bytes
+      # unchanged - because the spill is the join width, not the missing sort index.
+      work_mem: "16MB"
       maintenance_work_mem: "64MB"
       max_connections: "100"
       # Storage that caches: this is a ZVOL over ZFS+LZ4 far larger than the working
