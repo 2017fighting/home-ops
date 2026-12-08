@@ -184,9 +184,12 @@ identical-or-higher). Adoption needed no credential work because `pg_basebackup`
 - `CONTEXT.md` gains **Recovery-point reaper** and loses the "five NFS classes" reading of **Snapshot
   class**; **Recovery point** now names `pg`.
 - The follow-up is a second, dated step: delete the old `Backup`/`VolumeSnapshot` objects, destroy the
-  two old datasets, delete their `Released` PVs, and only then delete `truenas-iscsi-retain` — which
-  stays declared until PR3's cutover, because four live PVCs name it and a Released PV naming a
-  missing class is a puzzle nobody needs.
+  two old datasets, then delete their `Released` PVs (#526, due 2027-01-04). **The class did not wait
+  for it.** `truenas-iscsi-retain` was deleted with the `pg-cluster` CRs in #524, so the window's two
+  `Released` PVs now name a class that does not exist — the exact puzzle the next clause was written
+  to avoid. Nothing is lost (both datasets and all 318 snapshots are on the appliance), but using the
+  rollback now costs one hand-made `StorageClass` first; #526 carries that as a precondition.
+  (Amended 2026-12-07, after the order was checked against the live cluster.)
 - If CNPG ever implements volume-snapshot retention, #6009 is the signal: the reaper becomes
   redundant, and the correct move is to delete it rather than to keep two bounds. Nothing in this
   design depends on its staying.
