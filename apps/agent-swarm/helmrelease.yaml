@@ -135,6 +135,12 @@ spec:
         # already holds (secretKeyRef — no second copy of it in a SOPS file).
         EMBEDDING_API_BASE_URL: http://magpie.magpie.svc:3430/v1
         EMBEDDING_MODEL: siliconflow/Qwen/Qwen3-Embedding-8B
+        # The only origin allowed to receive COOKIE-authenticated cross-origin responses
+        # (the dashboard's own origin; CORS_ALLOW_ANY_ORIGIN covers the non-credentialed
+        # case). Stated in deployment env, not in swarm_config: those entries are runtime
+        # state and have already been reset once, and this one is part of the app's
+        # address, not a per-agent knob.
+        CORS_ALLOWED_ORIGINS: https://agent-swarm.example.com
         # The App is installed account-wide (a deliberate blast radius); per-repo
         # installation tokens are minted for repos under this owner, and only repos
         # registered in `swarm_repos` are actually worked on.
