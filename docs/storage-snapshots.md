@@ -573,11 +573,14 @@ visible from the node — `kubectl debug` cannot reach it (kube-system enforces 
   a Cluster bootstrap, not a claim migration, and its old datasets live out a 30-day rollback window
   with ADR-0057 as the decision record. The three monitoring claims moved on 2026-12-05 by being
   recreated empty — see "A claim the chart names itself" above.
-- **`database/valkey-data` is the last claim on `truenas-nfs-retain`.** It is a StatefulSet
-  `volumeClaimTemplate`, so the class lives in a chart value and the claim's name is the pod's —
-  it cannot be renamed, only recreated with the StatefulSet. One PR, when it is wanted. It is the
-  **only** `-retain` class still declared: `truenas-iscsi-retain` went with #524 while its rollback
-  window was still open, so those two `Released` PVs name a missing class (ADR-0057, amended
-  2026-12-07; #526 recreates it by hand if the window is ever exercised).
+- **`truenas-nfs-retain` has had no bound claim since 2026-12-08.** `database/valkey-data` moved to
+  `truenas-nfs-snap7d`; it is a StatefulSet `volumeClaimTemplate`, so the class lives in a chart
+  value and the claim's name is the pod's — the move was a recreate of both, and the AOF files
+  crossed by copy (see "A claim the chart names itself" above). **The class stays declared anyway**:
+  four `Released` PVs name it, and one — `pvc-03fd36c6`, javdb-rss's state — is in
+  `scripts/pv-audit.py`'s `KEEP` map on purpose (ADR-0031). It goes when the last of those does.
+  `truenas-iscsi-retain` remains the opposite case: deleted by #524 while its rollback window was
+  still open, so its two `Released` PVs name a missing class (ADR-0057, amended 2026-12-07; #526
+  recreates it by hand if the window is ever exercised).
 - **Three legacy datasets are stuck on a ZFS unmount** and wait for a NAS reboot (#502). Nothing
   references them.
