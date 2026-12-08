@@ -17,6 +17,9 @@
 #   vps-deploy  vps-deploy wo the VPS headscale backup (vps-deploy, ADR-0002 there):
 #                             fail-only. The same repo may run on more than one VPS —
 #                             one identity for the backup job, not one per machine.
+#   github-ci   github-ci wo   GitHub Actions when validate fails on main (validate.yml):
+#                             fail-only. A red main stalls the automerge backlog behind
+#                             it — 18 hours on 2026-12-07 — and nothing else said so.
 # Everything else is `auth-default-access: deny-all`, so an unknown topic is
 # published to by nobody and read by nobody.
 #
@@ -34,7 +37,7 @@ data:
   NTFY_ATTACHMENT_CACHE_DIR: /var/lib/ntfy/attachments
   NTFY_ATTACHMENT_FILE_SIZE_LIMIT: 15M # Cloudflare caps a proxied request at 100MB
   NTFY_ATTACHMENT_TOTAL_SIZE_LIMIT: 1G # well under the 5Gi PVC; expiry (3h) clears the rest
-  NTFY_AUTH_ACCESS: "zhao:*:ro,pi:pi:wo,grafana:grafana:wo,moviepilot:moviepilot:wo,router:router:wo,vps-deploy:vps-deploy:wo"
+  NTFY_AUTH_ACCESS: "zhao:*:ro,pi:pi:wo,grafana:grafana:wo,moviepilot:moviepilot:wo,router:router:wo,vps-deploy:vps-deploy:wo,github-ci:github-ci:wo"
   NTFY_AUTH_DEFAULT_ACCESS: deny-all
   NTFY_BASE_URL: https://ntfy.example.com # MUST equal the iOS app's Default Server (ADR-0042)
   NTFY_BEHIND_PROXY: "true"
