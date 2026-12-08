@@ -10,9 +10,9 @@ jq = "1.8.2"           # used by scripts/lookups.py's pve filter (via scripts/qu
 kubeconform = "0.8.0"
 kubectl = "1.35.10"    # match cluster minor (terraform/variables.tf k8s_version); skew ±1
 kustomize = "5.8.3"
-lefthook = "2.3.1"
+lefthook = "2.3.2"
 node = "26.14.0"       # runtime for npm:oxfmt
-"npm:oxfmt" = "0.81.0"
+"npm:oxfmt" = "0.82.0"
 # No `python` entry, deliberately (#537): the interpreter belongs to uv, is pinned in
 # `.python-version`, and is installed by `uv sync` (the postinstall hook below). mise
 # cannot read `.python-version` (verified), so keeping a pin here as well would be a
@@ -35,7 +35,7 @@ flux2 = "2.10.1"     # provides `flux`
 # NOT the same binary as flux2: this is the one that renders ResourceSet
 # templates offline (`flux-operator build resourceset`), which scripts/validate.sh
 # now runs on clusters/home/*.yaml. `flux build` has no resourceset subcommand.
-flux-operator = "0.64.0"
+flux-operator = "0.64.1"
 zizmor = "1.33.1"
 
 # [env] deliberately empty: kubeconfig/talosconfig stay wherever they are
