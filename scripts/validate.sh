@@ -132,8 +132,10 @@ command -v "$KUBECONFORM" >/dev/null || {
 # the shell lint is a mise stage (`validate:shellcheck`) that the stage list at the
 # bottom runs — so a preflight for either here tested a tool this file never calls,
 # and would have stopped the pass on a machine that had everything it did need.
-# `uv sync --locked` runs from `mise install`'s postinstall hook, so the venv exists
-# before this pass starts; `uv run` would sync it anyway on first use.
+# `uv sync --locked` runs from the `[deps.uv]` provider in `.mise/config.toml` —
+# `mise install`'s postinstall hook runs `mise deps`, and every `mise run` / `mise exec`
+# runs it automatically when the venv is missing or stale — so the venv exists before
+# this pass starts; `uv run` would sync it anyway on first use.
 command -v uv >/dev/null || {
     echo "uv not found in PATH (mise install)" >&2
     exit 2

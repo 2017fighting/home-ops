@@ -1,0 +1,23 @@
+# Worktrunk project config (https://worktrunk.dev/hook/): the one command a new
+# worktree needs that `git worktree add` cannot give it.
+#
+# `wt switch --create` starts from a CHECKOUT, not a bootstrap: the mise toolchain is
+# already installed machine-wide, so nothing reruns `mise install` — but the uv project
+# environment is per checkout (`.venv/` is gitignored), and a fresh one therefore starts
+# without a venv, which the global `python.uv_venv_auto = "source"` reports as
+# "uv venv not found" at every prompt until something builds it. The `[deps.uv]`
+# provider in `.mise/config.toml` is what builds it; this hook just runs it up front.
+#
+# `pre-start`, not `post-start`: it runs in the NEW worktree and blocks, so `.venv`
+# exists before the shell lands there — `post-start` is background and would race the
+# first prompt.
+#
+# `mise deps`, not a bare `uv sync`, for the reason the postinstall hook gives: a sync
+# that bypasses the provider leaves its state "no previous state", and every prompt then
+# nags `run mise deps` (verified 2026-12-08).
+#
+# Project commands need one-time approval (`wt switch --yes` answers it; approvals live
+# in `~/.config/worktrunk/approvals.toml`), which is the one thing `--no-hooks` skips —
+# an agent flow that passes `--no-hooks` must run `mise deps` itself.
+[pre-start]
+deps = "mise deps"

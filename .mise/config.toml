@@ -1,7 +1,7 @@
 # Project toolchain — `mise install` bootstraps everything: the pinned tools below,
-# the ONE python environment (`uv sync` in the postinstall hook, #537), and the git
-# hooks (lefthook). Versions are Renovate-managed (mise manager). Formatter
-# rationale: ADR-0007.
+# the ONE python environment (`[deps.uv]` below, run by the postinstall hook, #537),
+# and the git hooks (lefthook). Versions are Renovate-managed (mise manager).
+# Formatter rationale: ADR-0007.
 [tools]
 actionlint = "1.7.12"
 betterleaks = "1.10.1" # secret scanner (lefthook pre-commit `secrets`); gitleaks is feature-complete, its authors moved here
@@ -14,7 +14,7 @@ lefthook = "2.3.2"
 node = "26.14.0"       # runtime for npm:oxfmt
 "npm:oxfmt" = "0.82.0"
 # No `python` entry, deliberately (#537): the interpreter belongs to uv, is pinned in
-# `.python-version`, and is installed by `uv sync` (the postinstall hook below). mise
+# `.python-version`, and is installed by `uv sync` (the `[deps.uv]` provider below). mise
 # cannot read `.python-version` (verified), so keeping a pin here as well would be a
 # second source nothing else honours — the exact drift this repo's toolchain work exists
 # to remove. `python3` is therefore NOT on PATH by mise's doing; a script that wants an
@@ -29,7 +29,7 @@ ruff = "0.17.6"       # python linter (lefthook pre-commit + the validate:ruff s
 # hook, the CI stage, an editor — inherits THAT instead of whatever a bump brings.
 talos = "1.14.5"     # talosctl — one minor ahead of live 1.13.5 during the upgrade window (2026-10-31)
 terraform = "1.17.3"
-uv = "0.13.13"       # the one python env: pyproject.toml + uv.lock at the root, `uv sync` in postinstall (#537)
+uv = "0.13.13"       # the one python env: pyproject.toml + uv.lock at the root, `uv sync` in deps.uv (#537)
 yamllint = "1.38.0"  # semantic YAML lint (lefthook pre-commit `yaml-lint`, config: .yamllint)
 flux2 = "2.10.1"     # provides `flux`
 # NOT the same binary as flux2: this is the one that renders ResourceSet
@@ -42,18 +42,47 @@ zizmor = "1.33.1"
 # today (decision 2026-09-09 — repo-local files would break kubectl on
 # machines that follow the terraform outputs' ~/.kube/config convention).
 
+[settings]
+# `[deps.uv]` below is an experimental mise feature, and the switch belongs HERE, not
+# in a user config: CI provisions its toolchain from this file alone
+# (`MISE_TRUSTED_CONFIG_PATHS`, no `~/.config/mise/mise.toml`), where `mise deps` is
+# otherwise a hard error — "deps is experimental. Enable it with `mise settings
+# experimental=true`" failed the validate workflow on this change's first push.
+experimental = true
+
+[deps.uv]
+# The one python environment, declared where mise looks for it (experimental `mise deps`,
+# switched on by `experimental = true` in `[settings]` above). `uv sync --locked` builds
+# it (pyproject.toml + uv.lock, #537) and `--locked` keeps the gate: a lock that no longer
+# matches fails HERE instead of being silently rewritten.
+#
+# Why a deps provider and not only the postinstall hook below: that hook fires on
+# `mise install`, and creating a worktree (`wt switch --create`) does not run it — the
+# tools are all already installed, `.venv/` is gitignored, and the new checkout starts
+# without one (the global `python.uv_venv_auto = "source"` then warns "uv venv not
+# found" at every prompt). `auto = true` makes every `mise run` / `mise exec` repair it
+# first, and a recorded deps state is what silences that warning (verified 2026-12-08:
+# an out-of-band `uv sync` leaves state "no previous state" and the warning persists
+# forever, so the sync belongs HERE and nowhere else).
+auto = true
+run = "uv sync --locked"
+
 [hooks]
 # Two commands, in this order, because they answer two halves of "this checkout can
-# run its own gate": `uv sync --locked` builds the project environment (pyproject.toml
-# + uv.lock, #537) — `--locked` so a lock that no longer matches fails HERE instead of
-# being silently rewritten — and then lefthook installs the hooks. mise runs a hook with
-# cwd = the directory this file lives in, so the `.venv` lands at the repo root even when
-# `mise install` is run from a subdirectory (verified).
+# run its own gate": `mise deps` builds the project environment through the provider
+# above — it IS the `uv sync --locked`, not a second copy of it, and it records the
+# state the provider's freshness check reads — and then lefthook installs the hooks.
+# mise runs a hook with cwd = the directory this file lives in, so the `.venv` lands at
+# the repo root even when `mise install` is run from a subdirectory (verified).
+#
+# It replaces a literal `uv sync --locked` here on purpose: the direct form syncs behind
+# the provider's back, which leaves it "no previous state" and nags `run mise deps` on
+# every prompt until something runs deps (verified 2026-12-08).
 #
 # --reset-hooks-path: self-heal clones that still carry the legacy
 # core.hooksPath=.githooks local config from the pre-lefthook era (see ADR-0007);
 # no-op when no custom hooksPath is set
-postinstall = ["uv sync --locked", "lefthook install --reset-hooks-path"]
+postinstall = ["mise deps", "lefthook install --reset-hooks-path"]
 
 [tasks.render]
 # Render ONE build root the way Flux will. The answer lives in scripts/buildroots.py —
