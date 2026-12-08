@@ -20,3 +20,12 @@ spec:
   cluster:
     name: pg
   databaseReclaimPolicy: delete
+  # `vector` is pre-created HERE because the app role is not a superuser and the API's
+  # first migration runs `CREATE EXTENSION IF NOT EXISTS vector`
+  # (src/be/migrations/postgres/367_baseline.sql:7) — which failed the first deploy with
+  # exactly that sentence: `permission denied to create extension "vector"`. The app's
+  # own `IF NOT EXISTS` then becomes a no-op. Same shape and same reason as pg-immich;
+  # cnpg installs it as the Cluster's superuser, and the extension comes from the
+  # standard operand image's flavour (pgvector), not from an imageVolume mount.
+  extensions:
+    - name: vector
