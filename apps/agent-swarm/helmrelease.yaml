@@ -137,6 +137,40 @@ spec:
         personalSize: 20Gi
         storageClassName: truenas-nfs-retain
 
+    # THE CHART'S DEFAULT `role:` IS WRONG FOR ITS OWN CLI, and every non-lead pool
+    # crashlooped on it: `[entrypoint] Starting coder... / Unknown command: coder`.
+    # `AGENT_ROLE` is not a label here — the entrypoint execs it
+    # (`exec agent-swarm "$AGENT_ROLE"`, docker-entrypoint.sh:1208) and the CLI's commands
+    # are `lead` and `worker` only (src/cli.tsx:493-494, 754, 763). What separates a coder
+    # from a reviewer is `templateId`, which the chart keeps and this does not touch.
+    # Upstream's own reference deployment agrees: docker-compose.example.yml sets
+    # `AGENT_ROLE=worker` + `TEMPLATE_ID=official/<role>` on every pool.
+    #
+    # So: `lead` stays the chart's default (the one coordinator), and the ten workers are
+    # re-declared with the role the CLI understands. Helm merges maps, so `replicas`,
+    # `templateId` and `maxConcurrentTasks` survive from the chart's defaults.
+    pools:
+      coder:
+        role: worker
+      content-reviewer:
+        role: worker
+      content-strategist:
+        role: worker
+      content-writer:
+        role: worker
+      discoverability-optimizer:
+        role: worker
+      forward-deployed-engineer:
+        role: worker
+      researcher:
+        role: worker
+      reviewer:
+        role: worker
+      tester:
+        role: worker
+      ux-principles:
+        role: worker
+
     service:
       type: ClusterIP
 

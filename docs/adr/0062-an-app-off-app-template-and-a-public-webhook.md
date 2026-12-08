@@ -96,6 +96,14 @@ a bet on an image nobody has run that way.
 - **An account-wide GitHub App install.** The token can reach every repository the account
   installs the App on; the per-repo gate is `swarm_repos` registration, not the installation.
   This was chosen deliberately over a single-repo install.
+- **`role:` is overridden to `worker` on the ten worker pools, because the chart's default is
+  wrong for its own CLI.** `AGENT_ROLE` is not a label: the entrypoint execs it
+  (`exec agent-swarm "$AGENT_ROLE"`, `docker-entrypoint.sh:1208`) and the CLI's commands are
+  `lead` and `worker` only (`src/cli.tsx:754,763`). The chart ships `role: coder`-style values,
+  so every non-lead pool died with `Unknown command: coder`; what makes an agent a coder is
+  `templateId`, which the chart keeps. Upstream's own `docker-compose.example.yml` agrees
+  (`AGENT_ROLE=worker` + `TEMPLATE_ID=official/<role>`), so this is the chart drifting from its
+  reference deployment, and the workaround belongs in values rather than in a patch.
 - **The pools run as upstream's root user, with `allowPrivilegeEscalation: false`.** The
   worker entrypoint needs root *with its default capabilities*: it runs `git config --system`
   (writes `/etc/gitconfig`), builds a git template under `/usr/local/share/agent-swarm`, and
