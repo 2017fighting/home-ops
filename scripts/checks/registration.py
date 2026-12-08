@@ -26,6 +26,21 @@ from ._common import (
     substrate_rows,
 )
 
+# ------------------------------------------------- foreign charts (ADR-0062)
+# The fleet rule is ONE chart: every app HelmRelease renders app-template through the
+# shared `chartRef` (one source, one version, one bump). An app whose SHAPE app-template
+# cannot express — agent-swarm's pools are StatefulSets with a per-pod
+# `volumeClaimTemplates` claim, and the pod's entrypoint mints its identity on it — keeps
+# its own chart instead of pretending. The exception is a NAMED entry here rather than a
+# silent `chart`-is-allowed relaxation, and it is checked rather than trusted: no
+# `spec.chart`, an OCIRepository `chartRef`, and the source named here. The VERSION is
+# that source's `ref.tag` (Renovate's file), exactly as app-template's is. Adding an
+# app to this dict is the visible half of a decision whose ADR is the other half.
+FOREIGN_CHARTS: dict[str, str] = {
+    "agent-swarm": "agent-swarm",  # oci://ghcr.io/desplega-ai/charts/agent-swarm
+}
+
+
 # ---------------------------------------------------------------- 1. registry
 # What a row may CARRY is check 1b's business, and that schema covers BOTH
 # ResourceSets — the `edge` value check used to live in this loop and validated App
@@ -282,7 +297,30 @@ def app_rules(snap: Snapshot) -> list[Finding]:
                 continue
             chart = spec.get("chart")
             chart_ref = spec.get("chartRef")
-            if (
+            foreign = FOREIGN_CHARTS.get(name)
+            if foreign is not None:
+                # The named exception: the SAME `chartRef` mechanism the fleet uses, aimed
+                # at the app's own OCIRepository instead of app-template's. It could not be
+                # `chart.spec` even if wanted: that field's sourceRef admits only
+                # HelmRepository/GitRepository/Bucket. What is checked is therefore WHICH
+                # source — no `spec.chart`, an OCIRepository chartRef, the named source —
+                # and the version stays the source file's `ref.tag`, Renovate-tracked.
+                if (
+                    chart
+                    or not isinstance(chart_ref, dict)
+                    or chart_ref.get("kind") != "OCIRepository"
+                    or chart_ref.get("name") != foreign
+                ):
+                    out.append(
+                        _find(
+                            "chart",
+                            f"apps/{name}/{base}: FOREIGN_CHARTS[{name!r}] must render "
+                            f"`spec.chartRef` -> OCIRepository {foreign!r}; the tag in "
+                            f"infrastructure/sources/{foreign}.yaml is the pin, and "
+                            f"`spec.chart.spec.sourceRef` cannot name an OCIRepository",
+                        )
+                    )
+            elif (
                 chart
                 or not isinstance(chart_ref, dict)
                 or chart_ref.get("kind") != "OCIRepository"

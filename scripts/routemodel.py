@@ -167,6 +167,52 @@ def read(rel: str, doc: object, *, owner: str = "") -> RouteDoc:
     )
 
 
+# Apps whose route backends are NOT derived from `releaseName` + `values.service`.
+# Each entry is the reason, read by `diagnose` instead of guessing, and each is named in
+# the ADR that records it. Two shapes are covered: a CHART app whose Service names come
+# from the chart (`agent-swarm` renders `<fullname>-api` and a hand-written Deployment's
+# `agent-swarm-ui`), and a ROUTE-ONLY app whose backend lives in another app's namespace
+# behind a ReferenceGrant (`agent-swarm-webhook`). Neither is unchecked — the evidence
+# changes from chart-derived names to the refs the route states, which is what
+# `_chart_app_backends` holds to name + port + namespace.
+CHART_APPS: dict[str, str] = {
+    "agent-swarm": "chart-rendered services (agent-swarm-api) plus one hand-written Deployment",
+    "agent-swarm-webhook": "route-only app; backend Service is in apps/agent-swarm",
+}
+
+
+def _chart_app_backends(name: str, rules: Sequence[Mapping[str, object]]) -> list[str]:
+    """The check a CHART_APPS route keeps: every backendRef states a name and a port.
+
+    The app-template derivation cannot run here (there is no `releaseName`+`values.service`
+    pair to read), so this asserts what remains decidable from the route alone. A
+    `namespace` on a ref must be readable (`str`): the ReferenceGrant that permits a
+    cross-namespace backend lives in THAT namespace, and an unreadable one hides which
+    grant is doing the permitting.
+    """
+    out: list[str] = []
+    for rule in rules:
+        for ref in rule.get("backendRefs") or []:
+            if not isinstance(ref, dict):
+                continue
+            ref_name = ref.get("name")
+            if not isinstance(ref_name, str) or not ref_name:
+                out.append(f"apps/{name}/httproute.yaml: a backendRef names no service")
+                continue
+            if ref.get("port") is None:
+                out.append(
+                    f"apps/{name}/httproute.yaml: backendRef {ref_name!r} has no port, and "
+                    f"Gateway API treats port as optional — the edge would have no endpoint"
+                )
+            namespace = ref.get("namespace")
+            if namespace is not None and not isinstance(namespace, str):
+                out.append(
+                    f"apps/{name}/httproute.yaml: backendRef {ref_name!r} has an unreadable "
+                    f"`namespace`, so which ReferenceGrant permits it cannot be told"
+                )
+    return out
+
+
 def diagnose(
     route_docs: Sequence[RouteDoc],
     app_releases: Mapping[str, Sequence[tuple[str, object]]],
@@ -179,6 +225,9 @@ def diagnose(
     for name in sorted(app_releases):
         route_rel = f"apps/{name}/httproute.yaml"
         if route_rel not in route_rels:
+            continue
+        if name in CHART_APPS:
+            out.extend(_chart_app_backends(name, readable_rules.get(route_rel, ())))
             continue
         hr_files = app_releases[name]
         if not hr_files:

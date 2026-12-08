@@ -1,0 +1,65 @@
+---
+# The dashboard bundle (apps/ui in the agent-swarm repo) as its own nginx image. It is
+# a plain SPA: nginx serves the build and proxies nothing — the Gateway path-split in
+# httproute.yaml puts the API under the same origin, which is why no CORS and no
+# runtime-config injection are needed here.
+#
+# nginx-unprivileged listens on 8080 (never 80) and keeps its pid and temp paths under
+# /tmp, so the root filesystem can stay read-only as long as /tmp is a writable emptyDir.
+# `/healthz` is the image's own endpoint (apps/ui/nginx.conf), not a file probe.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: agent-swarm-ui
+  namespace: agent-swarm
+spec:
+  replicas: 1
+  revisionHistoryLimit: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: agent-swarm-ui
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: agent-swarm-ui
+      annotations:
+        reloader.stakater.com/auto: "true" # no config to change today; keeps the pod on an image bump
+    spec:
+      containers:
+        - name: ui
+          image: ghcr.io/desplega-ai/agent-swarm-ui:2.17.4
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              memory: 128Mi
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 30
+            failureThreshold: 5
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}

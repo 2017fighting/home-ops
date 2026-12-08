@@ -124,6 +124,15 @@ data:
             - 'immich.example.com'
             - 'vaultwarden.example.com'
             - 'flux-webhook.example.com'
+            # `native` — agent-swarm's dashboard (ADR-0062): the app's own API key is its
+            # gate (magpie's model), and the name is tailnet-only, so an Ext Auth prompt
+            # would add a session layer over a boundary the tailnet already draws.
+            - 'agent-swarm.example.com'
+            # `machine` — agent-swarm's GitHub webhook (ADR-0062): GitHub is a third party
+            # that cannot answer a browser gate; every POST is signed with the App's
+            # webhook secret (X-Hub-Signature-256), compared by the app. The 4th name on
+            # the public internet (ADR-0051 opened three).
+            - 'agent-swarm-webhook.example.com'
             # `machine` — the punch controller (ADR-0044, #351): punchd on the router is
             # a shell script on a timer, so the caller can answer no browser gate at all.
             # The bearer token it sends is validated on every request inside the

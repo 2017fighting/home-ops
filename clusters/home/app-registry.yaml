@@ -88,6 +88,33 @@ metadata:
     fluxcd.controlplane.io/reconcileEvery: "5m"
 spec:
   inputs:
+    # agent-swarm (ADR-0062): a lead agent that delegates to worker agents, one pool
+    # per role. The ONE app off app-template — its pools need per-pod
+    # `volumeClaimTemplates` (the identity lives on that volume), which app-template's
+    # `persistence` cannot express; check 1 carries a named exception for it.
+    # `native` because the dashboard's own API key is its gate, exactly magpie's model,
+    # and the name is tailnet-only (no `public:`), so the key is not alone in front of
+    # it. Its GitHub webhook is the SECOND row below: one row carries one Gate Class.
+    - name: agent-swarm
+      path: apps/agent-swarm
+      edge: native
+      deps:
+        - name: edge
+        - name: magpie # the pi harness sends its traffic to /v1 (ADR-0040)
+        - name: infra-database-cluster # pg-agent-swarm — the swarm's whole control plane
+        - name: reflector # agent-swarm-role-password -> DATABASE_PASSWORD (post-renderer)
+    # agent-swarm's GitHub webhook (ADR-0062): `machine` + `public`, because GitHub is
+    # a third party that cannot join the tailnet AND cannot answer Ext Auth — the same
+    # argument as flux-webhook. The route matches ONLY /api/github/webhook, and the
+    # signature each POST carries (X-Hub-Signature-256) is the credential that makes
+    # `machine` true. A Machine Hop cannot be used instead: it is legal on `gated`
+    # alone, never on a `public: true` row.
+    - name: agent-swarm-webhook
+      path: apps/agent-swarm-webhook
+      edge: machine
+      public: true
+      deps:
+        - name: edge
     - name: authelia
       path: apps/authelia
       edge: native

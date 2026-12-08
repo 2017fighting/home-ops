@@ -1,0 +1,28 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/gateway.networking.k8s.io/referencegrant_v1beta1.json
+# Lets the webhook hostname's route (apps/agent-swarm-webhook, its own namespace and
+# its own `machine`+`public` Gate Class) send traffic to THIS namespace's API Service.
+# Gateway API resolves every cross-namespace backendRef through a ReferenceGrant in the
+# BACKEND's namespace, so the grant lives beside the Service it protects and moves with
+# it (the same shape as apps/authelia/referencegrant.yaml).
+#
+# The split exists because one row carries one Gate Class and one publication flag: the
+# dashboard is a browser (tailnet, `native`), the webhook is GitHub (internet,
+# `machine`), and a Machine Hop on a `public: true` row is rejected by lint. The two
+# names therefore cannot share a row.
+apiVersion: gateway.networking.k8s.io/v1beta1
+kind: ReferenceGrant
+metadata:
+  name: agent-swarm-webhook
+  namespace: agent-swarm
+spec:
+  from:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      namespace: agent-swarm-webhook
+  to:
+    - group: ""
+      kind: Service
+      # The one Service this face may reach — not the namespace. The webhook needs the
+      # API and nothing else, so the grant says so.
+      name: agent-swarm-api

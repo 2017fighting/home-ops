@@ -332,6 +332,18 @@ Implementation: `apps/magpie` (ADR-0040, standing where ADR-0037's bifrost did).
 
 Implementation: `apps/magpie/magpie-secret.sops.yaml`, read as `sops -d … | yq -r .stringData.MAGPIE_WEB_KEY`. Rotation = `sops edit` + the controller's reloader restart, and it signs every browser out.
 
+**Agent Swarm**: The deployed agent-swarm app (ADR-0062) — a **Lead Agent** that decomposes work into tasks and routes them to **Pool**s of **Worker**s, each worker a pod that polls the API and starts a harness process only when it has a task. Its state (tasks, agents, schedules, workflows and the vector memory) is postgres on `pg`; the pools' identity lives on their **Personal Volume**. It is the cluster's first app whose chart is not app-template, because its pools need per-pod claims that app-template cannot express. _Avoid_: "swarm" alone (it names nothing specific — `pi-switch` also fans a session out to many machines), "the agents" (every app that calls a model has one), "OpenAI Swarm" (a different, retired library).
+
+**Lead Agent**: The one pool whose role is `lead` — it receives work, decomposes it, and routes tasks to workers; the chart enforces exactly one lead at `replicas: 1`. _Avoid_: "orchestrator" (the repo's earlier name for a different agent runtime, and it reads as the platform rather than a pod), "manager".
+
+**Pool**: One StatefulSet of identical **Worker**s for one role (`coder`, `reviewer`, `tester`, …), scaled by `replicas` alone — a new ordinal mints a new **Agent ID** on its own volume. _Avoid_: "queue", "team" (the queue is the API's task table, not the pool).
+
+**Worker**: An agent pod of a Pool: a long-lived outbound poller whose harness process exists only while it has a task. _Avoid_: "runner" (ambiguous with the CI sense), "node" (that is a cluster node).
+
+**Personal Volume**: The per-pod `volumeClaimTemplates` PVC at `/workspace/personal` holding the pod's workspace and `.agent-id`. It survives a reschedule and is retained on scale-down, which is why decommissioning an agent is a manual delete of the claim and the API record. _Avoid_: "the swarm's storage" (postgres holds the swarm's state; this volume holds one agent's identity and scratch space).
+
+**Agent ID**: The UUID minted on a pod's first boot and persisted on its **Personal Volume**; the identity tasks, sessions and messages are keyed to. _Avoid_: conflating it with the GitHub bot account (a git identity) or with a magpie caller key (a model credential).
+
 ## Challenge solving
 
 **Solver**: cfsolve — the cluster's one service that answers Cloudflare challenges without a browser: a Turnstile widget becomes a turnstile token, a challenge page becomes a `cf_clearance` cookie. It is CLUSTER-ONLY (ClusterIP, no route, no **Gate Class**) and STATELESS: every request carries its own proxy and browser profile, and the service keeps nothing between requests — no session, no cookie jar, no cached clearance. _Avoid_: "FlareSolverr" as a synonym (a headless browser per solve is the thing it replaces), "captcha service" (it answers Cloudflare's two challenge kinds and nothing else), and reading `proxy: "direct"` in a request body as **Direct Egress** — in the Solver's contract it means "no per-request proxy"; the pod's exit is whatever the cluster and the router make it.

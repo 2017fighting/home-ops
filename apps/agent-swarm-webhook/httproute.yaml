@@ -1,0 +1,38 @@
+---
+# The GitHub App's webhook face (register this URL as the App's "Webhook URL":
+# https://agent-swarm-webhook.example.com/api/github/webhook).
+#
+# A SEPARATE ROW, NOT A PATH ON THE DASHBOARD NAME. GitHub is a third party that will
+# never join the tailnet, and its POST cannot answer an Ext Auth redirect — the same
+# argument that makes flux-webhook `machine` + `public: true`. But one row carries one
+# Gate Class and one publication flag, and the dashboard's is `native` + tailnet-only,
+# so the webhook gets its own row (and its own namespace, hence one ReferenceGrant in
+# apps/agent-swarm). `public: true` is the whole Cloudflare surface: Terraform derives
+# the DNS record and tunnel ingress from this row, and `scripts/checks/gate.py`
+# asserts the two agree.
+#
+# The path match is the WHOLE exemption: only `/api/github/webhook` is reachable from
+# the internet. GitHub signs the body (`X-Hub-Signature-256` with GITHUB_WEBHOOK_SECRET)
+# so the credential is a signature on every request, which is what `machine` means. The
+# sibling endpoints the API also serves (`/api/gitlab/webhook`, `/api/agentmail/webhook`,
+# …) are deliberately NOT declared — a second source becomes a second decision.
+#
+# No parentRefs: the App Registry template's patch owns spec.parentRefs.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: agent-swarm-webhook
+  namespace: agent-swarm-webhook
+spec:
+  hostnames:
+    - agent-swarm-webhook.example.com
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /api/github/webhook
+      backendRefs:
+        # Cross-namespace: granted by apps/agent-swarm/referencegrant.yaml.
+        - name: agent-swarm-api
+          namespace: agent-swarm
+          port: 3013

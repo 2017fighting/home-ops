@@ -245,6 +245,15 @@ spec:
         login: true
         passwordSecret:
           name: ntfy-role-password
+      # ADR-0062: the agent swarm's control plane — tasks, agents, schedules and the
+      # memory vectors (pgvector is in this Cluster's standard operand image). The
+      # Database CR creates the database but NOT its owner role; this row is what makes
+      # `agent-swarm` exist, and omitting it fails pg-agent-swarm with
+      # `role "agent-swarm" does not exist`.
+      - name: agent-swarm
+        login: true
+        passwordSecret:
+          name: agent-swarm-role-password
       # NOT an app role: the REPLICATION login the pg_basebackup copy connected as,
       # now being REMOVED. `pg_basebackup` carried pg_authid, so `pgbootstrap` exists in
       # `pg`'s catalog with REPLICATION and no password Secret (the Secret is gone).

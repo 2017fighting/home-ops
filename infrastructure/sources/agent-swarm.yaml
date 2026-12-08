@@ -1,0 +1,28 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/source.toolkit.fluxcd.io/ocirepository_v1.json
+# agent-swarm's OWN chart as an OCI artifact (ghcr.io/desplega-ai/charts/agent-swarm) —
+# the one app that is not app-template (ADR-0062). Why not app-template: each pool is
+# a StatefulSet whose single pod carries a `volumeClaimTemplates` PVC, and the pod's
+# entrypoint mints/reuses `.agent-id` on that volume. app-template's `persistence`
+# renders ONE claim per release, so a per-pod identity has nowhere to live; its
+# `statefulset` controller does not expose `volumeClaimTemplates` either.
+#
+# The tag is the only version signal, so it lives HERE where Renovate's helm manager
+# sees it (`ref.tag`, the #232 pattern app-template and vector use) instead of aging
+# silently in the app's HelmRelease. The HelmRelease reaches it through `chartRef`
+# (kind: OCIRepository) — the same mechanism every app-template app uses, because
+# `chart.spec.sourceRef` admits only HelmRepository/GitRepository/Bucket. The exception
+# is therefore WHICH source, not WHICH mechanism.
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: OCIRepository
+metadata:
+  name: agent-swarm
+  namespace: flux-system
+spec:
+  interval: 10m
+  url: oci://ghcr.io/desplega-ai/charts/agent-swarm
+  ref:
+    tag: 2.17.4
+  layerSelector:
+    mediaType: application/vnd.cncf.helm.chart.content.v1.tar+gzip
+    operation: copy

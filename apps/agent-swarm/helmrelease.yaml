@@ -1,0 +1,176 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/helm.toolkit.fluxcd.io/helmrelease_v2.json
+# agent-swarm (ADR-0062) — a lead agent that breaks work into tasks and routes them to
+# worker agents, each pool of them a StatefulSet pod that persists its `AGENT_ID` on its
+# own volume (ghcr.io/desplega-ai/agent-swarm + -worker + -ui, upstream Helm chart).
+#
+# THE ONE APP THAT IS NOT APP-TEMPLATE. Pools need `volumeClaimTemplates` (one PVC per
+# pod, holding the identity that survives a reschedule) and the chart is what upstream
+# tests and Renovate can bump as a unit; app-template's `persistence` makes one claim
+# per release. check 1's fleet-uniformity rule therefore carries a named exception for
+# this app (`scripts/checks/registration.py` FOREIGN_CHARTS) and the route check knows
+# its services are chart- and file-declared rather than `releaseName`-derived
+# (`scripts/routemodel.py` CHART_APPS). One ADR records both.
+#
+# THE ROSTER IS THE CHART'S DEFAULT — lead + ten workers at upstream's requests/limits
+# (workers 250m/512Mi req, 4Gi limit; lead 500m/1Gi/4Gi). Restating eleven pools here
+# would duplicate the chart and drift on the first bump; a role is scaled by adding
+# `pools.<name>.replicas` at the moment it is wanted. All eleven run 24/7 as outbound
+# pollers (no HPA, no scale-to-zero); a harness process only starts when a task arrives.
+#
+# MODELS go through magpie (ADR-0040), not a provider key: the worker image ships
+# official pi (`@earendil-works/pi-coding-agent`) and pi's OpenRouter pair is an
+# OpenAI-compatible gateway, which is exactly what magpie serves at `/v1`. The gateway
+# key is a caller key named `agent-swarm` (one SOPS value, rotated there), and
+# MODEL_OVERRIDE is a magpie model id — routing stays magpie's business.
+#
+# POSTGRES on cnpg's `pg` via the Role-Password Mirror. The chart only wires a Secret
+# holding a full `DATABASE_URL`, which would mean copying the cnpg password into an
+# app-local SOPS file — the one thing the mirror forbids. So `DATABASE_URL` arrives
+# passwordless from `agent-swarm-db` and `DATABASE_PASSWORD` arrives from the Reflector
+# mirror of `agent-swarm-role-password`, injected by the post-renderer below (the API
+# composes the two: src/be/storage-root.ts). Litestream is off — it is a SQLite sidecar.
+#
+# STORAGE, two classes for one reason: these NFS exports SQUASH ROOT (apps/ntfy says so)
+# and the server image ships no USER, so a root-running API cannot write an NFS claim.
+# The API's 10Gi (at-rest encryption key + page-session secret) is on a BLOCK tier
+# where root can write and the key gets a snapshot window (snap7d = "irreplaceable but
+# small", ADR-0055); the personal volumes are NFS, written by the worker's own uid 1000
+# under fsGroup. `OnRootMismatch` refuses to chown an NFS tree on every start.
+#
+# THE DASHBOARD IS A SECOND DEPLOYMENT in this directory (agent-swarm-ui at `/`, the
+# API at `/api`,`/mcp`,`/health`,`/status`,`/p`,`/@swarm` — see httproute.yaml), so the
+# SPA and the API share an origin and there is no CORS or third-party session. The
+# chart's own `ingress` stays off: an Ingress and the HTTPRoute would disagree about `/`.
+#
+# EXPOSURE is two names because one row has one Gate Class: this name is `native`
+# (the dashboard's API key is its gate, exactly magpie's model), tailnet-only; GitHub's
+# webhook cannot answer Ext Auth and cannot join the tailnet, so it gets its own
+# `machine`+`public` row scoped to `/api/github/webhook` (apps/agent-swarm-webhook).
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: agent-swarm
+  namespace: agent-swarm
+spec:
+  releaseName: agent-swarm # every rendered object is named agent-swarm-* (the API Service is agent-swarm-api)
+  interval: 30m
+  timeout: 15m # first boot seeds workflows/skills and creates the SQLite-era /app/data tree
+  targetNamespace: agent-swarm
+  chartRef: # same mechanism as app-template; the OCIRepository's tag is the pin
+    kind: OCIRepository
+    name: agent-swarm
+    namespace: flux-system
+  values:
+    podSecurityContext:
+      # The worker image's own user (`useradd -m worker` -> uid 1000) is what must own
+      # the personal volumes. No `runAsUser`: the server image has no USER and the API's
+      # claim is a block tier, so it needs no uid of its own (the header explains).
+      fsGroup: 1000
+      fsGroupChangePolicy: OnRootMismatch
+    securityContext:
+      allowPrivilegeEscalation: false
+      capabilities:
+        drop:
+          - ALL
+
+    auth:
+      existingSecret: agent-swarm-secret # API_KEY, SECRETS_ENCRYPTION_KEY, the magpie key, the GitHub App pair
+
+    database:
+      # Passwordless DATABASE_URL. The password is the mirror's, injected below.
+      existingSecret: agent-swarm-db
+
+    config:
+      appUrl: https://agent-swarm.example.com
+      publicMcpBaseUrl: https://agent-swarm.example.com
+      # The App's SLUG, not its display name: `@<slug>` is the text pattern the bot
+      # matches in comments (src/github/mentions.ts), and an App called
+      # "Raenzo-Agent-Swarm" has the slug `raenzo-agent-swarm` (its bot user is
+      # `raenzo-agent-swarm[bot]`). The upstream default was `agent-swarm-bot`, which
+      # no mention would ever match here — `agent-swarm` was a reserved App name.
+      githubBotName: raenzo-agent-swarm
+      # Commits land attributed to the account rather than to an unowned address.
+      githubName: 2017fighting
+      githubEmail: 2017fighting@users.noreply.github.com
+      # Inventory the bundled catalog, auto-ENABLE nothing: the zero-config schedules
+      # spend magpie quota on a timer nobody has read yet. Each is one toggle later.
+      seedAutomationsEnabled: false
+      extraEnv:
+        # `pi` reads the OpenRouter pair; magpie's `/v1` is the OpenAI-compatible gateway.
+        OPENROUTER_BASE_URL: http://magpie.magpie.svc:3430/v1
+        MODEL_OVERRIDE: group/default
+        # The App is installed account-wide (a deliberate blast radius); per-repo
+        # installation tokens are minted for repos under this owner, and only repos
+        # registered in `swarm_repos` are actually worked on.
+        GITHUB_APP_REPO_OWNERS: 2017fighting
+        # This app's trigger label. Deliberately disjoint from the other orchestrators'
+        # (`ready-for-agent` = agent-sandbox-pi, `agent:implement` = remote-agent).
+        GITHUB_EVENT_LABELS: swarm-review
+        # A SECOND name for the same bot, because the two things the app does with it want
+        # different spellings: a comment mentions the SLUG (`@raenzo-agent-swarm`, what
+        # `githubBotName` holds), while every webhook payload carries the LOGIN
+        # (`raenzo-agent-swarm[bot]`) — and `isBotAssignee` compares that login EXACTLY
+        # against this alias list, with no `[bot]` stripping (src/github/mentions.ts:63).
+        # Without it the app reads its own assignments, reviews and PRs as human ones,
+        # including the guard that stops its own review from notifying itself.
+        GITHUB_BOT_ALIASES: raenzo-agent-swarm[bot]
+
+    api:
+      replicas: 1
+      port: 3013
+      resources:
+        requests:
+          cpu: 250m
+          memory: 512Mi
+        limits:
+          memory: 1Gi
+      storage:
+        size: 10Gi
+        # Block tier, not truenas-nfs-retain: root-squash would refuse the API's writes,
+        # and this volume holds the at-rest key + page-session secret (ADR-0055 snap7d).
+        storageClassName: truenas-iscsi-snap7d
+
+    poolDefaults:
+      harnessProvider: pi # every pool; a role that needs another overrides it per pool
+      storage:
+        personalSize: 20Gi
+        storageClassName: truenas-nfs-retain
+
+    service:
+      type: ClusterIP
+
+    ingress:
+      enabled: false # httproute.yaml owns the hostname; two owners would disagree about `/`
+
+    litestream:
+      enabled: false # SQLite-only sidecar; this app runs on postgres
+
+    agentFs:
+      enabled: false # opt-in shared FS wants an S3 bucket this cluster has none of
+
+  # The chart's database plumbing ends at a full URL; the mirror's password is a
+  # separate env var the API already understands. This is the one seam the chart does
+  # not describe, so it is stated here instead of violating the mirror rule.
+  postRenderers:
+    - kustomize:
+        patches:
+          - target:
+              kind: StatefulSet
+              name: agent-swarm-api
+            patch: |
+              apiVersion: apps/v1
+              kind: StatefulSet
+              metadata:
+                name: agent-swarm-api
+              spec:
+                template:
+                  spec:
+                    containers:
+                      - name: api
+                        env:
+                          - name: DATABASE_PASSWORD
+                            valueFrom:
+                              secretKeyRef:
+                                name: agent-swarm-role-password
+                                key: password

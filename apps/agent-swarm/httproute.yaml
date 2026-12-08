@@ -1,0 +1,54 @@
+---
+# The dashboard hostname. ONE origin, TWO services: the SPA is a static nginx image
+# (agent-swarm-ui) that calls `/api/...` on its own origin, so the API's prefixes are
+# routed first and everything else falls through to the UI. That is what lets the
+# released UI image be self-hosted with no rebuild and no CORS: its client already
+# defaults to `window.location.origin` when no connection is configured.
+#
+# The prefixes are the API's real surface, taken from its own route table rather than
+# guessed: `/api/*` (tasks, fs, webhooks, telemetry), `/mcp` (the MCP endpoint agents
+# dial), `/health` and `/status` (the probes and the status page), `/p/*` and
+# `/@swarm/*` (the dashboard's published links — `src/commands/ui-dev.ts`'s own
+# API_PATH regex is this list). PathPrefix matches whole segments, so `/p` never
+# swallows `/piswitch`.
+#
+# No parentRefs: the App Registry template's patch owns spec.parentRefs (CONTEXT.md
+# "Edge ParentRef"); a hand-written block would be silently overwritten.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: agent-swarm
+  namespace: agent-swarm
+spec:
+  hostnames:
+    - agent-swarm.example.com
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /api
+        - path:
+            type: PathPrefix
+            value: /mcp
+        - path:
+            type: PathPrefix
+            value: /health
+        - path:
+            type: PathPrefix
+            value: /status
+        - path:
+            type: PathPrefix
+            value: /p
+        - path:
+            type: PathPrefix
+            value: /@swarm
+      backendRefs:
+        - name: agent-swarm-api # the chart's API Service (<fullname>-api)
+          port: 3013
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /
+      backendRefs:
+        - name: agent-swarm-ui
+          port: 8080

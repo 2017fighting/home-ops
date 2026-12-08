@@ -310,7 +310,9 @@ class RealFilesTest(unittest.TestCase):
         may = {row.name for row in gateclass.ROWS if row.public is gateclass.Public.OPT_IN}
         for name, row in published.items():
             self.assertIn(row.get("edge"), may, name)
-        self.assertEqual(sorted(published), ["flux-webhook", "ntfy"])
+        # Three since ADR-0062: agent-swarm's GitHub webhook is the second
+        # `machine` name beside flux-webhook (ntfy is the `native` one).
+        self.assertEqual(sorted(published), ["agent-swarm-webhook", "flux-webhook", "ntfy"])
 
     def test_the_ext_auth_column_is_what_the_real_policy_table_says(self):
         """Assert `gateclass.ROWS` matches real `access_control` per Gate Class.

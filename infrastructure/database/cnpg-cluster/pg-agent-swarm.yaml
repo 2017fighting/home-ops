@@ -1,0 +1,22 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/postgresql.cnpg.io/database_v1.json
+# agent-swarm (ADR-0062) — the swarm's control plane: tasks, agents, edges, schedules,
+# workflows, and the memory vectors (pgvector is compiled into this Cluster's standard
+# operand image, which is why immich's header can promise it).
+#
+# Postgres rather than the chart's SQLite default, for the reason pg-qui records: SQLite
+# runs WAL mode, whose shared-memory file locking is unreliable over truenas-nfs-retain —
+# and the engine choice is one-way in practice (the app keeps the two paths mutually
+# exclusive). It also gives the swarm's memory the Cluster's twice-daily recovery points
+# instead of a PVC nobody snapshots.
+apiVersion: postgresql.cnpg.io/v1
+kind: Database
+metadata:
+  name: pg-agent-swarm
+  namespace: database
+spec:
+  name: "agent-swarm"
+  owner: "agent-swarm"
+  cluster:
+    name: pg
+  databaseReclaimPolicy: delete
