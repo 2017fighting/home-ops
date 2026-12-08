@@ -34,6 +34,25 @@ WHAT IT DOES NOT DO, stated so a green never overstates:
     hook has both. Absent either, it SKIPs (exit 0, stderr, with the reason) — the contract
     `ntfy-credentials-check` set, for the same reason: a skip must never read as a pass.
 
+THE ONE EXEMPTION (#576), and why it is not a hole. A brand-new app cannot pass a live-API
+judgement: the App Registry renders its Namespace at MERGE time, so until that merge is applied
+every object in the new root is refused with `namespaces "<app>" not found` — measured on the
+PiSwitch deploy, 2026-12-08, three refusals from one root. The workarounds are both worse: a
+hand-run `kubectl create namespace` writes to the cluster to judge the cluster (and is invisible
+to git, so the repo's own removal runbook and ADR-0016's `ns-audit` then disagree with reality),
+and `LEFTHOOK=0` disarms the whole stage, exactly the check #488 added after the
+`Database.spec.cluster` incident.
+
+So one narrow refusal is not a finding: `namespaces "<ns>" not found`, when `<ns>` is the
+namespace `clusters/home/app-registry.yaml` declares for the VERY ROOT this render was made from
+(`spec.inputs[].path` ← the row, `spec.inputs[].name` → the Namespace it renders). The pairing is
+the whole guard: it is the same commit that declares the namespace and adds the root, so nothing
+is created and nothing is assumed — and a typo stays red, because `apps/foo`'s manifests naming
+`fob` still find no row pairing `fob` with `apps/foo`. The rendered filename carries the root
+(`NNN__apps__piswitch.yaml`), so this is decided per render, in the attribution pass that already
+knows which file a refusal came from. An exempted object was NOT accepted, so the OK line counts
+it apart from the accepted ones and names it on stderr, exactly as it does ciphertext.
+
 CRDs the cluster does not have installed are reported by the API as `no matches for kind`;
 those are a FINDING, not a skip — a root that declares a kind nothing installs would fail
 Flux's dry-run too, and that is exactly the class this stage exists to surface before push.
@@ -59,15 +78,18 @@ Exit:   0 ok or skipped — 1 the API rejected at least one object — 2 cannot 
 from __future__ import annotations
 
 import argparse
+import collections
+from collections.abc import Collection
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import threading
-from dataclasses import dataclass
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -76,6 +98,14 @@ import rendereddocs  # noqa: E402
 import reporead  # noqa: E402
 
 PROGRAM = "server-dry-run"
+# The checkout this script lives in: the exemption below is decided from the App Registry, which
+# no argument names (the rendered directory is a temp dir), so the reader is anchored to the code.
+REPOSITORY = pathlib.Path(__file__).resolve().parent.parent
+# THE ONE REFUSAL THIS STAGE EXCUSES — see "THE ONE EXEMPTION" in the module docstring. Anchored
+# at the end of the line on purpose: kubectl reports the first error per object, so a line that
+# ENDS here was refused for the missing namespace and nothing else. A line that carries another
+# verdict after this sentence keeps it (that refusal has a reason of its own).
+NAMESPACE_NOT_FOUND = re.compile(r'namespaces? "(?P<ns>[^"]+)" not found\s*$')
 # kubectl warns, on every apply, that a resource created by something other than `kubectl
 # apply` lacks this annotation. It is noise about kubectl's bookkeeping, never a verdict.
 WARNING = "last-applied-configuration"
@@ -189,7 +219,76 @@ def _apply(
     return rc, [line for line in lines if WARNING not in line], lines, ""
 
 
-def _attributed(name: str, rc: int, refusals: list[str], lines: list[str], reason: str) -> list[str]:
+def root_of(render: pathlib.Path) -> str | None:
+    """The build root a render was made from (buildroots.py's naming), or None when it is not one.
+
+    `039__apps__piswitch.yaml` -> `apps/piswitch`, and a nested root keeps its slashes
+    (`001__infrastructure__database__cnpg-reaper.yaml`). Two shapes have no root: the ResourceSet
+    renders (`NNN__rset__<name>.yaml` — they ARE the registry, so they can never be the root a row
+    points at) and any name that does not carry the `NNN__` index prefix. None of them is an
+    error: it only means no row can be paired with the render, so nothing is exempted.
+    """
+    stem = render.name.removesuffix(".yaml")
+    prefix, sep, rest = stem.partition("__")
+    if not sep or not prefix.isdigit() or rest.startswith("rset__"):
+        return None
+    return rest.replace("__", "/")
+
+
+def registry_declarations(repo: pathlib.Path) -> tuple[dict[str, frozenset[str]], str | None]:
+    """`root path -> the namespaces the App Registry declares for it`, plus why it was not read.
+
+    ONE file, `reporead.APP_REGISTRY`, because that is the registry this stage is excusing: the
+    infra pivot's rows declare no Namespace, so reading them would only widen the exemption past
+    what anything needs. An unreadable registry is NOT an error here — it means "no exemption",
+    the red direction, and the sentence comes back so the report can say the exemption was off.
+    Silence would leave a new app failing with no hint that a helper had not looked.
+    """
+    import yaml
+    import yamlio
+
+    path = repo / reporead.APP_REGISTRY
+    try:
+        with path.open(encoding="utf-8") as handle:
+            documents = list(yamlio.load_all(handle))
+    except OSError as err:
+        return {}, f"{reporead.APP_REGISTRY}: unreadable ({err.strerror or err.__class__.__name__})"
+    except yaml.YAMLError as err:
+        return {}, f"{reporead.APP_REGISTRY}: unparseable ({err.__class__.__name__})"
+    rows: dict[str, set[str]] = {}
+    for doc in documents:
+        if isinstance(doc, dict) and doc.get("kind") == "ResourceSet":
+            for row in reporead.resourceset_inputs(doc):
+                app_path = row.get("path")
+                if isinstance(app_path, str) and app_path.strip("./"):
+                    rows.setdefault(app_path.strip("./"), set()).add(row["name"])
+    return {app_path: frozenset(names) for app_path, names in rows.items()}, None
+
+
+def declared_for(render: pathlib.Path, declarations: dict[str, Collection[str]]) -> frozenset[str]:
+    """The namespaces the registry declares for THIS render's root — the exemption's whole scope."""
+    root = root_of(render)
+    if root is None:
+        return frozenset()
+    return frozenset(declarations.get(root, ()))
+
+
+def _exempted(line: str, declared: Collection[str]) -> str | None:
+    """The namespace a refusal line is excused by, or None when it stays a finding (#576)."""
+    match = NAMESPACE_NOT_FOUND.search(line)
+    if match is None or match.group("ns") not in declared:
+        return None
+    return match.group("ns")
+
+
+def _attributed(
+    name: str,
+    rc: int,
+    refusals: list[str],
+    lines: list[str],
+    reason: str,
+    declared: Collection[str] = (),
+) -> tuple[list[str], list[str]]:
     """Turn one invocation's answer into the finding lines for the render it was fed.
 
     An exit of 0 is a pass whatever stderr carried — kubectl prints deprecation notices on a
@@ -201,15 +300,30 @@ def _attributed(name: str, rc: int, refusals: list[str], lines: list[str], reaso
     error: unknown field "sops"`), and this stage reported the object as ACCEPTED; a finding with
     the raw stderr is the only honest answer to "kubectl failed and I have nothing to quote" — it
     cannot be a skip, and it cannot be silence.
+
+    Returns `(findings, excused namespaces)`: the two halves of one render's answer, split by the
+    ONE exemption the module docstring argues. A namespace that comes back excused is neither a
+    finding nor a pass — it is reported to the caller so the OK line can count and name it.
     """
     if rc == 0:
-        return []
+        return [], []
     if reason:
-        return [f"{name}: {reason}"]
+        return [f"{name}: {reason}"], []
     if refusals:
-        return [f"{name}: {line}" for line in refusals]
+        findings: list[str] = []
+        excused: list[str] = []
+        for line in refusals:
+            namespace = _exempted(line, declared)
+            if namespace is None:
+                findings.append(f"{name}: {line}")
+            else:
+                excused.append(namespace)
+        return findings, excused
     raw = " ".join(lines)[:400] or "(no stderr)"
-    return [f"{name}: kubectl exited {rc} and every stderr line was a missing-annotation warning — raw stderr: {raw}"]
+    return (
+        [f"{name}: kubectl exited {rc} and every stderr line was a missing-annotation warning — raw stderr: {raw}"],
+        [],
+    )
 
 
 def _attribute(
@@ -218,29 +332,36 @@ def _attribute(
     kubectl: str,
     cwd: pathlib.Path,
     cache_root: pathlib.Path,
+    declarations: dict[str, Collection[str]] | None = None,
     runner=_run_kubectl_apply,
-) -> list[str]:
+) -> tuple[list[str], list[tuple[str, str]]]:
     """Re-run a refused bundle one render at a time, so each refusal names its file.
 
     The happy path never gets here, which is the whole reason the pass can afford to send several
     renders per invocation: attribution costs a second pass, and only on a red — where a developer
     is reading the output anyway. If the re-run refuses nothing, the bundle's own answer is
     reported instead (a flake is still a finding, never a pass).
+
+    Returns the same two halves `_attributed` does, gathered over the bundle's renders: the findings
+    name their render, and each excused namespace is paired with the render that asked for it (#576).
     """
     findings: list[str] = []
+    excused: list[tuple[str, str]] = []
+    declared = declarations if declarations is not None else {}
 
-    def _one(item: tuple[pathlib.Path, tuple[dict, ...]]) -> list[str]:
+    def _one(item: tuple[pathlib.Path, tuple[dict, ...]]) -> tuple[list[str], list[str]]:
         path, docs = item
         rc, refusals, lines, reason = _apply(docs, kubectl=kubectl, cwd=cwd, cache_root=cache_root, runner=runner)
-        return _attributed(path.name, rc, refusals, lines, reason)
+        return _attributed(path.name, rc, refusals, lines, reason, declared_for(path, declared))
 
     # In parallel, because this is a second pass over work the bundle already did once: serial, a
     # red at `--jobs 1` cost 73s against the 27s a green takes (measured 2026-12-06), and the
     # developer reading the failure is the one paying it.
     with ThreadPoolExecutor(max_workers=max(1, min(len(bundle.renders), MAX_WORKERS))) as pool:
-        for lines in pool.map(_one, bundle.renders):
+        for (path, _docs), (lines, namespaces) in zip(bundle.renders, pool.map(_one, bundle.renders)):
             findings.extend(lines)
-    return findings
+            excused.extend((path.name, namespace) for namespace in namespaces)
+    return findings, excused
 
 
 def dry_run(
@@ -249,10 +370,19 @@ def dry_run(
     kubectl: str,
     cwd: pathlib.Path,
     jobs: int = 4,
+    declarations: dict[str, Collection[str]] | None = None,
     runner=_run_kubectl_apply,
 ) -> Outcome:
     require_yaml(PROGRAM)  # the stage's declared dependency, in its own words
     import yamlio
+
+    # The one exemption (#576), read once: root path -> the namespaces the App Registry declares
+    # for it. `None` means "read the registry this checkout has"; a caller passing `{}` turns the
+    # exemption off, which is what the contract suite does except where it is testing it.
+    if declarations is None:
+        declarations, registry_problem = registry_declarations(REPOSITORY)
+    else:
+        registry_problem = None
 
     if not renders:
         # Exit 2, not 1: nothing was judged, and "nothing to judge" is a fact about the
@@ -294,6 +424,7 @@ def dry_run(
     workers = max(1, min(jobs, MAX_WORKERS, len(judged)))
     bundles = _bundles(judged, workers)
     refused: list[str] = []
+    excused: list[tuple[str, str]] = []
     total = 0
     with tempfile.TemporaryDirectory(prefix="dry-run-kubecache-") as cache_root:
         cache = pathlib.Path(cache_root)
@@ -311,14 +442,23 @@ def dry_run(
                 continue
             # One invocation carried several renders, so the refusal it produced names no file.
             # The renders are re-judged one at a time — and if that finds nothing, the bundle's
-            # own answer is reported rather than a green: a flake is still a finding.
-            attributed = _attribute(bundle, kubectl=kubectl, cwd=cwd, cache_root=cache, runner=runner)
-            refused.extend(attributed or [f"{bundle.label}: {' '.join(refusals or ['refused, with no stderr'])[:400]}"])
+            # own answer is reported rather than a green: a flake is still a finding. The ONE
+            # answer that is neither: an exempted namespace (#576) — the refusal is fully
+            # explained by the registry row this same commit adds, so the bundle's raw line must
+            # not be reported over it.
+            findings, namespaces = _attribute(
+                bundle, kubectl=kubectl, cwd=cwd, cache_root=cache, declarations=declarations, runner=runner
+            )
+            refused.extend(findings)
+            excused.extend(namespaces)
+            if not findings and not namespaces:
+                refused.append(f"{bundle.label}: {' '.join(refusals or ['refused, with no stderr'])[:400]}")
     refused.sort()
 
     if refused:
         return Outcome.found(
             findings=refused,
+            notes=[f"{registry_problem} — no new-app namespace exemption applied"] if registry_problem else [],
             summary=(
                 f"{len(refused)} object(s) refused by the live API — Flux's dry-run would "
                 f"refuse the same Kustomization and block every object in it"
@@ -326,9 +466,21 @@ def dry_run(
             epilogue="admission is the only judge of CEL rules, webhooks and immutable fields; "
             "the offline gate cannot see them",
         )
+    counts = collections.Counter(excused)
     notes = sorted(f"{p.name}: {n} ciphertext doc(s) skipped (SOPS; Flux decrypts in-cluster)" for p, n in skipped.items())
+    if registry_problem is not None:
+        notes.append(f"{registry_problem} — no new-app namespace exemption applied")
+    # Named per render AND namespace, so the reader can see what the OK line is counting: these
+    # objects were refused for a namespace that exists in this commit and not yet in the cluster.
+    notes.extend(
+        f"{render}: {count} object(s) judged against namespace {namespace!r} — {reporead.APP_REGISTRY} "
+        "declares it for this root in the same commit (its Namespace step creates it); the object "
+        "itself was not accepted, only unblocked from this one refusal"
+        for (render, namespace), count in sorted(counts.items())
+    )
     return Outcome.clean(
-        f"OK ({total} object(s) across {len(judged)} render(s) accepted by the live API"
+        f"OK ({total - sum(counts.values())} object(s) across {len(judged)} render(s) accepted by the live API"
+        + (f"; {sum(counts.values())} judged against a namespace this commit declares" if counts else "")
         + (f"; {sum(skipped.values())} ciphertext skipped" if skipped else "")
         + ")",
         notes=notes,
@@ -341,6 +493,7 @@ def main(
     which=shutil.which,
     run_probe=None,
     runner=_run_kubectl_apply,
+    declarations: dict[str, Collection[str]] | None = None,
 ) -> int:
     parser = argparse.ArgumentParser(prog=PROGRAM, description=__doc__.split("\n\n")[0])
     parser.add_argument("rendered_dir", type=pathlib.Path, help="the NNN__<root>.yaml directory validate.sh wrote")
@@ -377,7 +530,17 @@ def main(
                 ),
             )
         renders = sorted(args.rendered_dir.glob("*.yaml"))
-        return emit(PROGRAM, dry_run(renders, kubectl=args.kubectl, cwd=args.rendered_dir, jobs=jobs, runner=runner))
+        return emit(
+            PROGRAM,
+            dry_run(
+                renders,
+                kubectl=args.kubectl,
+                cwd=args.rendered_dir,
+                jobs=jobs,
+                declarations=declarations,
+                runner=runner,
+            ),
+        )
 
     return run_cli(PROGRAM, run)
 

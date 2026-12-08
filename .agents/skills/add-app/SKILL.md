@@ -374,6 +374,18 @@ flux build kustomization <app> --path apps/<app>     # if flux CLI available
 sops -d apps/<app>/<app>-secret.sops.yaml >/dev/null # if secrets
 ```
 
+`scripts/validate.sh` also runs the live-API dry-run on the pre-push hook, and that is the one
+check a BRAND-NEW app could not pass before #576: its namespace is rendered by the row you are
+adding, so until the merge is applied the API answers `namespaces "<app>" not found` for every
+object in the new root. The stage now exempts exactly that refusal when the registry row in the
+SAME commit declares the namespace for that root — the OK line counts those objects apart from
+the accepted ones (`2 judged against a namespace this commit declares`) and names them on stderr.
+So: do NOT `kubectl create namespace <app>` to make it green (git never sees it, the removal
+runbook and `mise run ns-audit` then disagree with the cluster, and it writes to judge), and never
+`LEFTHOOK=0` — that disarms the whole stage, #488's admission checks included. A refusal naming a
+different namespace is still a typo to fix (`namespace: fob` in `apps/<app>`), and so is any other
+refusal on the same object.
+
 After committing + push, confirm reconciliation — for EVERY namespace the commit
 touched, not just the new app: a modified shared app (edge/authelia/database)
 can CrashLoop under a green Kustomization, and the app behind it then reports
@@ -399,6 +411,7 @@ Show the user the created files and the registry row, and get confirmation befor
 - **Leaving a manifest in the app dir that should NOT apply** — the dir is a PLAIN build root, so autodetection applies every `*.yaml` that parses as a manifest. There is no opt-out: `# hand-applied:` means "do not apply", which a plain root cannot honour, and lint now REJECTS the marker in an app dir. A one-time or hand-run manifest (a data-copy Job, a migration) belongs OUTSIDE the app dir — put it in the infrastructure tree as its own kustomization root (where the marker still works) or run it and delete it. A `*.yaml` that is not a manifest is worse than useless here: Flux silently DROPS it, so it looks applied and is not.
 - **Putting pod-security labels anywhere but the row's `extraNsLabels`** — the registry template renders the namespace, so labels set elsewhere (or nowhere) drift; only `extraNsLabels` lands on it.
 - **Declaring a namespace yourself** — the registry template renders one per row, so a hand-written `apps/<app>/namespace.yaml` is a second declaration and lint rejects it.
+- **`kubectl create namespace <app>` to satisfy the pre-push dry-run** — a new app's namespace is rendered by its own registry row, and `server-dry-run` exempts the matching `namespaces "<app>" not found` (#576). Creating it by hand writes to the cluster to judge the cluster, is invisible to git, and makes the removal runbook and `ns-audit` disagree with reality for as long as the PR is open.
 - **Setting `edge:` by copy-paste** — a class the four do not contain is one finding, from check 1b, for every row (it also spells out what Terraform does with the value). `gated` promises the app has no login of its own (forward-auth is the gate), `sso` promises it IS an Authelia OIDC client (mirror `apps/outline`), and `native`/`machine` remove both gates and owe a reason. The wrong class is a gate in front of an app that logs in itself, or a browser app nobody can reach.
 - **Copying the image tag from this skill** — pull it from upstream's release page. (No chart version to copy: `chartRef` + the one shared OCIRepository pin it fleet-wide.)
 - **Hand-rolling scheduling under defaultPodOptions** — nodeSelector/affinity/tolerations are rejected by lint; scheduling is resource limits alone (a GPU app's `nvidia.com/gpu` limit IS the pin).

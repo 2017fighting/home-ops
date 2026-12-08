@@ -11,6 +11,12 @@ The last one is the subtle contract: a partial judgement (some docs were SOPS ci
 must never read as a full pass, so the OK line carries both counts. A skip must never read
 as an OK at all — it goes to stderr and carries no `OK`.
 
+The one exception to "refused means finding" is #576's: a brand-new app's root is refused for the
+namespace the App Registry renders in the SAME commit, so an object refused for a namespace the
+registry pairs with that very root is excused, counted apart on the OK line and named on stderr —
+while a typo (`apps/foo` naming `fob`) and a name declared for a DIFFERENT root both stay red.
+That pairing is what these cases pin.
+
 `kubectl` is a fake on PATH: the real check is driven end to end, offline, with the API's
 answers supplied as scripts. Nothing here talks to a cluster.
 
@@ -72,6 +78,22 @@ CIPHER_DOC = (
     "  name: ENC[AES256_GCM,data:gyq=,iv:AAAA,tag:AAAA,type:str]\n"
 )
 
+# The exact refusal the live API gave the PiSwitch deploy, 2026-12-08 (#576) — three of them, one
+# per object in the new root. A test that invents a tidier sentence proves nothing about kubectl.
+NAMESPACE_MISSING = 'Error from server (NotFound): error when creating "STDIN": namespaces "{ns}" not found'
+# The build root of the app that produced it, and the row the same commit adds for it.
+NEW_APP_RENDER = "039__apps__piswitch.yaml"
+PISWITCH = {"apps/piswitch": frozenset({"piswitch"})}
+
+
+def new_app_render(namespace: str) -> str:
+    """The three objects a brand-new app's root renders, all in the namespace it does not have yet."""
+    kinds = ("ConfigMap", "ServiceAccount", "Secret")
+    return "".join(
+        yaml_doc(apiVersion="v1", kind=kind, metadata={"name": f"zz-{kind.lower()}", "namespace": namespace})
+        for kind in kinds
+    )
+
 
 def smoke_kubectl(dir: pathlib.Path, *, dead: bool = False) -> str:
     """Minimal `kubectl` stub solely for the single CLI smoke test."""
@@ -97,6 +119,8 @@ def _port_runner(
     refuse: bool = False,
     filtered: bool = False,
     refuse_if: str | None = None,
+    namespace: str | None = None,
+    also: str | None = None,
     apply_calls: list[str] | None = None,
 ):
     filtered_line = (
@@ -104,10 +128,18 @@ def _port_runner(
         'kubectl.kubernetes.io/last-applied-configuration annotation; error: strict decoding '
         'error: unknown field "sops"\n'
     )
+    namespace_line = NAMESPACE_MISSING.format(ns=namespace)
 
     def runner(_argv, stream: str, _env: dict[str, str], _cwd: pathlib.Path) -> tuple[int, str, bool]:
         if apply_calls is not None:
             apply_calls.append(stream)
+        if namespace is not None and f"namespace: {namespace}" in stream:
+            # ONE refusal per offending object, which is what the API does (the PiSwitch deploy got
+            # three from one root) — the count on the OK line is what that makes observable.
+            refusals = (namespace_line + "\n") * stream.count(f"namespace: {namespace}\n")
+            # `also` is the mixed case: one object refused for the namespace the commit declares, a
+            # second refused for a reason of its own. The exception must not cover the second.
+            return 1, refusals + (f"{also}\n" if also else ""), False
         if refuse_if is not None and refuse_if in stream:
             return 1, filtered_line, False
         if filtered:
@@ -128,8 +160,11 @@ class ServerDryRunTest(unittest.TestCase):
         which=lambda _p: "/usr/bin/kubectl",
         probe_rc: int = 0,
         probe_stderr: str = "",
+        declarations: dict[str, frozenset[str]] | None = {},
         **kubectl_opts: object,
     ) -> subprocess.CompletedProcess[str]:
+        """Drive `main` in process. `declarations={}` is the default so a case never depends on
+        this checkout's registry; `declarations=None` is the production default (read it)."""
         with tempfile.TemporaryDirectory() as tmp:
             renders = pathlib.Path(tmp) / "rendered"
             renders.mkdir()
@@ -142,7 +177,9 @@ class ServerDryRunTest(unittest.TestCase):
                 return subprocess.CompletedProcess(["kubectl", "version"], probe_rc, "", probe_stderr)
 
             with in_process() as (out, err):
-                rc = server_dry_run.main(argv, which=which, run_probe=probe, runner=runner)
+                rc = server_dry_run.main(
+                    argv, which=which, run_probe=probe, runner=runner, declarations=declarations
+                )
         return subprocess.CompletedProcess(args=[str(SCRIPT)], returncode=rc, stdout=out.getvalue(), stderr=err.getvalue())
 
     def test_cli_smoke_clean_and_unreachable_skip(self):
@@ -250,6 +287,105 @@ class ServerDryRunTest(unittest.TestCase):
         self.assertNotEqual(proc.stdout.strip(), f"{PROGRAM}: OK", "an empty read is never OK")
         self.assertEqual(proc.returncode, 2, "an empty read is could-not-look, never a finding about the cluster")
         self.assertEqual(proc.stdout, "")
+
+    # ---- #576: a new app's namespace arrives with the same merge -----------------
+
+    def test_root_of_reads_buildroots_names_and_refuses_the_rest(self):
+        """The render filename IS the pairing key, so what it can and cannot name is load-bearing."""
+        self.assertEqual(server_dry_run.root_of(pathlib.Path(NEW_APP_RENDER)), "apps/piswitch")
+        self.assertEqual(
+            server_dry_run.root_of(pathlib.Path("001__infrastructure__database__cnpg-reaper.yaml")),
+            "infrastructure/database/cnpg-reaper",
+            "a nested root keeps its slashes",
+        )
+        self.assertIsNone(
+            server_dry_run.root_of(pathlib.Path("002__rset__app-registry.yaml")),
+            "a ResourceSet render IS the registry, never the root a row points at",
+        )
+        self.assertIsNone(server_dry_run.root_of(pathlib.Path("hand-made.yaml")), "no NNN__ index prefix")
+
+    def test_a_new_apps_own_namespace_is_not_a_finding(self):
+        """The case #576 measured: three refusals, all for the namespace this commit declares.
+
+        `--jobs 1` is deliberate — both renders share ONE invocation, so this also pins that a
+        bundle refused only by an exempted namespace does not fall back to its raw refusal line.
+        """
+        files = {"001__clusters__home.yaml": CLEAN_DOC, NEW_APP_RENDER: new_app_render("piswitch")}
+        proc = self.run_in_process(files, jobs=1, namespace="piswitch", declarations=PISWITCH)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("1 object(s) across 2 render(s) accepted by the live API", proc.stdout)
+        self.assertIn(
+            "3 judged against a namespace this commit declares",
+            proc.stdout,
+            "an exempted object is not accepted, and the OK line must not claim it was",
+        )
+        self.assertIn(NEW_APP_RENDER, proc.stderr, "the OK line counts them; stderr names them")
+        self.assertIn("'piswitch'", proc.stderr)
+
+    def test_a_typo_in_an_existing_apps_namespace_stays_a_finding(self):
+        """`apps/foo/helmrelease.yaml` says `namespace: fob` — no row pairs `fob` with `apps/foo`."""
+        proc = self.run_in_process(
+            {"012__apps__foo.yaml": new_app_render("fob")},
+            namespace="fob",
+            declarations={"apps/foo": frozenset({"foo"})},
+        )
+        self.assertEqual(proc.returncode, 1, proc.stdout)
+        self.assertEqual(proc.stdout, "", "a refusal must not leak onto stdout")
+        self.assertIn("012__apps__foo.yaml", proc.stderr)
+        self.assertIn('namespaces "fob" not found', proc.stderr)
+
+    def test_a_declared_namespace_exempts_only_the_root_its_row_points_at(self):
+        """The PAIRING is the exemption, not the name: a second app cannot borrow `piswitch`."""
+        proc = self.run_in_process(
+            {"012__apps__bar.yaml": new_app_render("piswitch")}, namespace="piswitch", declarations=PISWITCH
+        )
+        self.assertEqual(proc.returncode, 1, proc.stdout)
+        self.assertEqual(proc.stdout, "", "a refusal must not leak onto stdout")
+        self.assertIn("012__apps__bar.yaml", proc.stderr)
+
+    def test_a_resource_set_render_is_never_exempted(self):
+        """`NNN__rset__app-registry.yaml` has no root to pair, so its refusals stay refusals."""
+        proc = self.run_in_process(
+            {"002__rset__app-registry.yaml": new_app_render("piswitch")},
+            namespace="piswitch",
+            declarations=PISWITCH,
+        )
+        self.assertEqual(proc.returncode, 1, proc.stdout)
+        self.assertIn("002__rset__app-registry.yaml", proc.stderr)
+
+    def test_a_second_refusal_on_the_same_bundle_is_still_a_finding(self):
+        """One excused namespace does not launder the refusal beside it (#519's class stays red)."""
+        proc = self.run_in_process(
+            {NEW_APP_RENDER: new_app_render("piswitch")},
+            namespace="piswitch",
+            also=IMMUTABLE,
+            declarations=PISWITCH,
+        )
+        self.assertEqual(proc.returncode, 1, proc.stdout)
+        self.assertEqual(proc.stdout, "")
+        self.assertIn("immutable after creation", proc.stderr)
+        self.assertNotIn('namespaces "piswitch" not found', proc.stderr, "the excused line is not a finding")
+
+    def test_the_default_declarations_are_read_from_this_checkouts_registry(self):
+        """`declarations=None` is the production wiring: REPOSITORY's registry, not an argument."""
+        declared, problem = server_dry_run.registry_declarations(server_dry_run.REPOSITORY)
+        self.assertIsNone(problem)
+        self.assertIn("apps/jellyfin", declared, "the App Registry is one row per app, read by path")
+        root, namespaces = sorted(declared.items())[0]
+        namespace = sorted(namespaces)[0]
+        proc = self.run_in_process(
+            {f"001__{root.replace('/', '__')}.yaml": new_app_render(namespace)},
+            namespace=namespace,
+            declarations=None,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("3 judged against a namespace this commit declares", proc.stdout)
+
+    def test_an_unreadable_registry_turns_the_exemption_off_and_says_so(self):
+        """No exemption is the red direction, but a silent one hides that the helper never looked."""
+        rows, problem = server_dry_run.registry_declarations(pathlib.Path(tempfile.gettempdir()) / "no-such-checkout")
+        self.assertEqual(rows, {})
+        self.assertIn("unreadable", problem or "")
 
     # ---- transport: one invocation per worker, attribution only on a red --------
 

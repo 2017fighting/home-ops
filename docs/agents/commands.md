@@ -65,7 +65,11 @@ kubectl -n database exec pg-1 -c postgres -- env PGPASSWORD="$(kubectl -n <ns> g
   carry it.
 - **`kubectl apply --dry-run=server` is the only local judge of admission** (CEL rules,
   webhooks, immutable fields) — `validate.sh`'s schema pass cannot see them. Run it on the
-  *rendered* root, not a single file: `mise run validate:server-dry-run`.
+  *rendered* root, not a single file: `mise run validate:server-dry-run`. Exactly ONE refusal is
+  not a finding (#576): `namespaces "<app>" not found` from the root an App Registry row points
+  at, when that row (in the same commit) declares the namespace — a new app's namespace arrives
+  with its merge, so there is nothing to pre-create and `kubectl create namespace` would only
+  make git and the cluster disagree.
 
 `pg`'s own recovery points: `kubectl -n database get backup -l cnpg.io/cluster=pg`. The
 retired `pg-cluster`'s 671 objects are ownerless and labelled `cnpg.io/cluster=pg-cluster`
