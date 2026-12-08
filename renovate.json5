@@ -31,10 +31,24 @@
   //
   // 合入形状仍是 squash：仓库 squashMergeAllowed=true，Renovate 读到的
   // config.mergeMethod 就是 'squash'，与 main 上既有的 "(#144)" 形态一致。
-  // 门禁不变：ignoreTests 默认 false，Renovate 只在分支上 validate 这个 check
+  // 门禁默认不变：ignoreTests 默认 false，Renovate 只在分支上 validate 这个 check
   // 跑绿之后才合（它看的是 check 本身，不是 GitHub 的 required checks——后者在这个
-  // 套餐下同样配不了）。注意 Renovate 每次运行对同一个 target branch 只合一条，
-  // 所以多条自动合并会隔一次运行落地一条，不会挤在一起。
+  // 套餐下同样配不了）。
+  //
+  // 这个选择的代价是「等」：合并只能发生在 Renovate 自己的 run 里，check 变绿不会
+  // 触发任何东西。2026-12-08 实测：automerge PR 的中位停留 3–5 小时、最长 27 小时
+  // （#566 magpie），而 validate 本身只跑 40–60 秒。两条结构性原因，都不在配置的
+  // 表达能力之内：
+  //   1. hosted app 的运行间隔 —— 那天 #566 从 02:20 绿到 09:52 之间 main 没动过、
+  //      分支也没被 rebase，说明这 7.5 小时里 Renovate 一次没跑，PR 就那样绿着挂着；
+  //   2. `automergeType: "pr"` 只合 up-to-date 的分支，每合一条其余分支立刻 behind →
+  //      rebase 重推 → validate 重跑 → 又要等下一次 run。12-08 03:50 main 转绿后的
+  //      阶梯（04:26 一条、05:02 一条、05:26 三条）就是它。
+  //
+  // 所以下面两处收口（2026-12-08）：magpie 那条加 ignoreTests（validate 对 digest
+  // 没有判断力），mise 与 python 并成一个 groupName（减少排队级数）。`rebaseWhen:
+  // "never"` 看起来是第三条捷径，实际不成立：Renovate 只合 up-to-date 的分支，
+  // never 会让 behind 的 PR 永远合不动，官方文档也明确不推荐。
   platformAutomerge: false,
 
   // 语义化提交：启用后下面 packageRules 的 semanticCommitType/Scope 才生效，
@@ -491,12 +505,19 @@
       groupName: "csi storage stack",
       semanticCommitScope: "storage"
     },
-    // ===== mise 工具链：单独成组 + 自动合并 =====
+    // ===== 工具链 pin（mise + python 解释器）：一组 + 自动合并 =====
     //
     // 这两条待在 packageRules 末尾是有意的：后规则覆盖前规则，而上面那套按
     // datasource 铺开的语义规则会把这些 pin 的 scope 指到 github-release——#147
     // 的标题 `feat(github-release): update 0.x minor/patch` 就是这么来的，内容却
     // 全是 .mise/config.toml。
+    //
+    // 为什么 .mise/config.toml 与 .python-version 共用一个 groupName（2026-12-08）：
+    // 合并的代价按「每个 target branch 每次 run 能落几条」计，而不是按 PR 数。合一条
+    // 就让其余 automerge 分支 behind，Renovate 于是 rebase 重推、validate 重跑
+    // （~50s），然后必须等下一次 run 才再试——12-08 四组排队排出了 03:50 → 04:26 →
+    // 05:02 → 05:26 的阶梯。两条并成一条，级数从「工具链一次 run + 解释器一次 run」
+    // 降到一次。代价只是失败时多看一眼是哪个 pin（validate 的报错本来就点名工具）。
     //
     // matchManagers: ["mise"] 就是 Renovate 管 .mise/config.toml `[tools]` 的
     // manager。talos / kubectl 两个 pin 不在此重开：上面那条 enabled: false 按
@@ -507,19 +528,19 @@
     // 同一个 PR、同样自动合。风险交给 CI：validate.sh 真的会跑这些工具
     // （oxfmt / ruff / shellcheck / actionlint / kustomize / flux-operator 都在
     // 链路上，且 workflow 用 mise-action 按这份配置装工具），装不上或行为变了就是
-    // 红灯，Renovate 不会合。
+    // 红灯，Renovate 不会合 —— 这也是这两条**不**加 ignoreTests 的理由：它们恰好是
+    // validate 真正在测的东西（对比下面 magpie 那条，digest 对 validate 是不可见的）。
     //
     // 只放 minor/patch/pin：major（node 27、python 4、kustomize 6、terraform 2）
     // 继续各自单开 PR 等人看。pin 是 `"0.74.0"` 这类精度变更，语义上等价 patch。
     {
-      description: "mise 工具链 minor/patch 单独成组并自动合并",
+      description: "工具链 pin（mise [tools]）minor/patch 成组并自动合并",
       matchManagers: ["mise"],
       matchUpdateTypes: ["minor", "patch", "pin"],
-      groupName: "mise toolchain",
+      groupName: "toolchain",
       automerge: true,
       automergeType: "pr",
-      semanticCommitScope: "mise",
-      commitMessageTopic: "tool {{depName}}"
+      semanticCommitScope: "toolchain"
     },
     {
       // mise-action 自己的升级（#150）：github-actions manager，pin 的形式是
@@ -542,27 +563,32 @@
       // `.python-version` 是解释器的唯一 pin（#537）：mise 不读这个文件（实测），uv 读，
       // Renovate 靠 pyenv manager 读，所以这是唯一一个不用 matchDepNames 的工具规则。
       //
-      // 显式给 groupName 的理由与上面 mise 那条相同：不给就会被吸进 `all minor/patch`
-      // 那个每周不合的组，automerge 静默失效。3.15.x 的 patch 自动合、minor（新的 3.x）
-      // 也自动合 —— 与 mise 工具链原来对 python 的策略一致 —— 而 major（python 4）不在
+      // 与上面那条共用 groupName "toolchain"：解释器 bump 和 [tools] bump 进同一个
+      // PR、由同一次 run 落地（理由见上面那段「合并代价按级数计」）。groupName 还必须
+      // 显式给，否则会被吸进 `all minor/patch` 那个每周不合的组，automerge 静默失效。
+      // 3.15.x 的 patch 自动合、minor（新的 3.x）也自动合，而 major（python 4）不在
       // matchUpdateTypes 里，照旧单开 PR 等人看。
-      description: "python 解释器 pin（.python-version）",
+      description: "python 解释器 pin（.python-version）—— 与 mise 工具链同组",
       matchManagers: ["pyenv"],
       matchUpdateTypes: ["minor", "patch", "pin"],
-      groupName: "python toolchain",
+      groupName: "toolchain",
       automerge: true,
       automergeType: "pr",
-      semanticCommitScope: "python",
-      commitMessageTopic: "interpreter {{depName}}"
+      semanticCommitScope: "toolchain"
     },
     {
       // magpie 的每日 digest 自动合并（#455 之后每天一条，此前每条都靠人手合）。
       //
       // 为什么它值得一个例外：`daily@sha256:…` 钉的是上游 Daily 频道的**当前**镜像
       // （apps/magpie/helmrelease.yaml 头部那段），上游每天重发一版，于是每个工作
-      // 日都有一条只改这一个 40 位摘要的 PR —— 人工合并的那一步除了确认 validate
-      // 跑绿没有别的信息量，而 validate 本来就是 Renovate 合并的前提（下面
-      // platformAutomerge 那段：ignoreTests 默认 false，check 不绿它不合）。
+      // 日都有一条只改这一个 40 位摘要的 PR。
+      //
+      // `ignoreTests: true`（2026-12-08）：四条 automerge 里只有这一条「validate 绿了
+      // 也没有信息量」—— 40 位摘要改的是镜像身份，而 validate 只渲染清单、从不拉镜像，
+      // 它对 digest 的好坏没有判断力。等那个 check 的代价却是实测的：中位 3–5 小时、
+      // 最长 27 小时（#566），因为合并只能发生在 Renovate 自己的 run 里（上面
+      // platformAutomerge 那段）。ignoreTests 让它在开 PR 的那次 run 里就合掉，PR 只
+      // 存在几秒。清单渲染坏了照样有人管：validate.yml 的 push 触发会在 main 上重跑。
       //
       // 升级本身的形状是安全的：ADR-0046 把 magpie 的升级做成同一 RWX claim 上的
       // 滚动交接（maxSurge 1 / maxUnavailable 0、MAGPIE_DRAIN 300s），状态在
@@ -578,7 +604,8 @@
       matchPackageNames: ["ghcr.io/yetone/magpie"],
       matchUpdateTypes: ["digest"],
       automerge: true,
-      automergeType: "pr"
+      automergeType: "pr",
+      ignoreTests: true
     }
   ]
 }
