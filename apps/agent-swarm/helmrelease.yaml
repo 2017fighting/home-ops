@@ -153,14 +153,13 @@ spec:
   # separate env var the API already understands. This is the one seam the chart does
   # not describe, so it is stated here instead of violating the mirror rule.
   #
-  # The second patch is what makes the POOLS run at all: the worker image chowns
-  # `/workspace` to `worker` but its final `USER` is root (Dockerfile.worker:984), and
-  # root with `capabilities.drop: [ALL]` has no DAC_OVERRIDE — so the entrypoint could not
-  # write `/workspace/.mcp.json` and every pool died with `EACCES`. Running the pool
-  # container as the image's own uid/gid 1000 makes the directory it owns writable and
-  # keeps root out of the agent containers. The chart has no per-pool `securityContext`
-  # (`poolDefaults` carries none), which is why this is a post-renderer and not a value;
-  # the replacement restates the chart's container hardening so nothing is lost.
+  # The second patch is what makes the POOLS run at all: the chart applies the global
+  # `securityContext` (drop ALL) to every container, and the worker entrypoint cannot boot
+  # under it — the image chowns `/workspace` to `worker` while its final USER is root, and
+  # root with no DAC_OVERRIDE cannot write that directory (EACCES on `.mcp.json`). The
+  # patch below is that same seam for the pools; the comment beside it records the two
+  # narrower postures that were measured to fail. The API keeps the global hardening: it
+  # runs as root and writes only its own block volume.
   postRenderers:
     - kustomize:
         patches:
@@ -184,8 +183,20 @@ spec:
                                 name: agent-swarm-role-password
                                 key: password
           # `agent-swarm.dev/pool` is on every pool StatefulSet and on no other, so
-          # this selects the eleven pools and never the API (which runs as root and
-          # writes only its own block volume).
+          # this selects the eleven pools and never the API.
+          #
+          # It REPLACES the container securityContext with only `allowPrivilegeEscalation:
+          # false` — i.e. it drops the capability set the fleet default applies. That is
+          # deliberate and measured: the worker entrypoint needs root WITH its default
+          # capabilities. It runs `git config --system` (writes /etc/gitconfig), builds a
+          # git template under /usr/local/share/agent-swarm, and writes
+          # /workspace/.mcp.json — a directory the image chowns to `worker`, so root needs
+          # DAC_OVERRIDE for it. Both narrower postures were tried on the live cluster and
+          # each failed at boot: root + drop ALL could not write /workspace (EACCES on
+          # .mcp.json), and uid 1000 could write /workspace but not /usr/local/share
+          # (mkdir EACCES). Upstream's chart leaves securityContext empty for this reason.
+          # What remains is the one hardening the image tolerates; a real sandbox belongs
+          # in a RuntimeClass, not in a pod-level capability drop.
           - target:
               kind: StatefulSet
               labelSelector: agent-swarm.dev/pool
@@ -194,8 +205,3 @@ spec:
                 path: /spec/template/spec/containers/0/securityContext
                 value:
                   allowPrivilegeEscalation: false
-                  capabilities:
-                    drop:
-                      - ALL
-                  runAsUser: 1000
-                  runAsGroup: 1000

@@ -96,6 +96,15 @@ a bet on an image nobody has run that way.
 - **An account-wide GitHub App install.** The token can reach every repository the account
   installs the App on; the per-repo gate is `swarm_repos` registration, not the installation.
   This was chosen deliberately over a single-repo install.
+- **The pools run as upstream's root user, with `allowPrivilegeEscalation: false`.** The
+  worker entrypoint needs root *with its default capabilities*: it runs `git config --system`
+  (writes `/etc/gitconfig`), builds a git template under `/usr/local/share/agent-swarm`, and
+  writes `/workspace/.mcp.json` — a directory the image chowns to `worker`, so root needs
+  `DAC_OVERRIDE` for it. Both narrower postures were tried on the live cluster and each failed
+  at boot, one EACCES at a time: root with `capabilities.drop: [ALL]` could not write
+  `/workspace`; uid 1000 could write `/workspace` but not `/usr/local/share`. A real sandbox
+  belongs in a RuntimeClass, not in a pod-level capability drop, and that is left undone here
+  rather than pretended.
 - **A public name with no edge gate.** `/api/github/webhook` is reachable by anyone on the
   internet; the only gate is the signature, which is a shared secret in SOPS. That is the same
   posture `flux-webhook` has carried since before ADR-0051. It is inert until that secret
@@ -115,6 +124,14 @@ a bet on an image nobody has run that way.
   bypass entries the Gate Class Table requires (check 4b compares both halves).
 - `scripts/checks/registration.py`, `scripts/routemodel.py` — the two named exceptions.
 - `scripts/wizard-agent-swarm.sh` — the human-only steps (GitHub App, magpie caller key).
+
+Recovery note, measured on the first deploy: helm-controller refuses to upgrade a release whose
+existing StatefulSets are already failing — it reports `failed early due to stalled resources`
+within a second and applies NOTHING, so a fix merged to git can never land while the pools
+crashloop. The deadlock breaks without hand-editing specs: scale the pools to 0
+(`kubectl -n agent-swarm scale sts --all --replicas=0`), which reads as healthy to helm, then
+`flux reconcile helmrelease agent-swarm -n agent-swarm`; the upgrade re-applies the pod template
+and restores `replicas: 1`.
 
 Removal follows the app runbook with one addition: the twelve StatefulSets hold
 `volumeClaimTemplates` claims (`api-data-*`, `personal-*`), which no row and no
