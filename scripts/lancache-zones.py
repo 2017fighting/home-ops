@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Regenerate the lancache zone list in the Cluster DNS Corefile from upstream.
 
 ADR-0005 calls the zone list "a regenerated artifact, not curated". This is the

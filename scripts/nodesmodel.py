@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """The node read both verifiers ask: `kubectl get nodes` items in, nodes and holes out (#474).
 
 WHY THIS MODULE EXISTS. `spegel-verify` and `verify-images` answered the same question from

@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """The Egress Model: Terraform's direct-egress node table and Cilium policies, in one deep module.
 
 PURE INPUTS IN, DIAGNOSTICS OUT — `diagnose(tf_text, policy_files, lb_ranges, *, paths=...)`

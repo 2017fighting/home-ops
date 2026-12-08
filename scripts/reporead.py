@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Reading the repository as git has it: the index, the bytes, and ResourceSet rows.
 
 THE ONE GIT READER. Five tools that are not the lint answer questions about what git

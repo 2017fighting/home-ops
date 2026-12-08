@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """YAML reading, through libyaml when the interpreter has it.
 
 WHY THIS MODULE EXISTS. PyYAML's pure-Python parser is the most expensive thing every

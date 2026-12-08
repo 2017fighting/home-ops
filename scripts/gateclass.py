@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """The Gate Class Table: four rows, two verdicts each, and no opinion about anything else.
 
 WHY THIS MODULE EXISTS. The Gate Class is ONE field (`edge:` on a registration row) and the

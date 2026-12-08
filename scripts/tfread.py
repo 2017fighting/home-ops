@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """The HCL reader: Terraform text in, a value or a reason out.
 
 WHY THIS MODULE EXISTS. Three callers must read Terraform's own text without executing HCL:

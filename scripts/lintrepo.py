@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """The lint's reader: a repository snapshot, plus the Finding/report contract.
 
 This is the ONE module that touches the environment ON THE LINT'S BEHALF — the

@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """The cross-suite test harness: a hermetic git environment, a PATH built from named tools.
 
 WHY THIS MODULE EXISTS (#477). `test_audits.py` held 2 909 lines, and three of its helpers were the
