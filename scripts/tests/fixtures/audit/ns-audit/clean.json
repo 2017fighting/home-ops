@@ -1,5 +1,5 @@
 {
   "exit": 0,
   "stderr": "",
-  "stdout": "ns-audit: OK \u2014 47 live namespaces, all accounted for (43 declared, 2 allow-listed, kube-* ignored)\n"
+  "stdout": "ns-audit: OK \u2014 47 live namespaces, all accounted for (42 declared, 2 allow-listed, kube-* ignored)\n"
 }
