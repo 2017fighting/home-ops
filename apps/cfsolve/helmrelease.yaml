@@ -78,7 +78,7 @@ spec:
           app:
             image:
               repository: ghcr.io/2017fighting/cfsolve-server # upstream name, written verbatim (ADR-0026)
-              tag: "0.2.1"
+              tag: "0.2.2"
               pullPolicy: IfNotPresent
             env:
               MAX_CONCURRENCY: "2"
