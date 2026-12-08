@@ -211,6 +211,56 @@ def _public_field(schema: RowSchema, field: str, value: object) -> RowProblems:
     ]
 
 
+# A literal request path a Machine Hop may name: charset with no regex metacharacter, so
+# gatemodel can compare it with the anchored pattern the policy table writes.
+MACHINE_PATH_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~/")
+
+
+def _machine_paths_field(schema: RowSchema, field: str, value: object) -> RowProblems:
+    """`machinePaths`: the request paths a `gated` row leaves out of Ext Auth (ADR-0061)."""
+    if not isinstance(value, list) or not value:
+        return [
+            (
+                schema.label,
+                f"declares {field}: {value!r} — expected a NON-EMPTY list of literal request "
+                f"paths (`machinePaths: ['/ext']`), the hop a client that cannot answer a "
+                f"browser gate dials (CONTEXT.md 'Machine Hop'). A rule with no paths is a "
+                f"host-wide bypass, which is the `machine` Gate Class, not this field",
+            )
+        ]
+    problems: RowProblems = []
+    seen: set[str] = set()
+    for path in value:
+        if (
+            not isinstance(path, str)
+            or not path.startswith("/")
+            or path == "/"
+            or any(ch not in MACHINE_PATH_CHARS for ch in path)
+        ):
+            problems.append(
+                (
+                    schema.label,
+                    f"declares {field} entry {path!r} — expected a LITERAL request path like "
+                    f"`/ext` (leading slash, no regex metacharacter). `/` itself is refused: "
+                    f"`^/$` exempts every request, so it would be a whole-name bypass wearing a "
+                    f"path's clothes, and check 4b would report the host as `gated` while "
+                    f"nothing of it is",
+                )
+            )
+            continue
+        if path in seen:
+            problems.append(
+                (
+                    schema.label,
+                    f"declares {field} entry {path!r} twice — one hop, one entry; check 4b "
+                    f"compares the SET against the policy table's `resources:`, so a repeat is "
+                    f"noise that reads as two hops",
+                )
+            )
+        seen.add(path)
+    return problems
+
+
 def _deps_field(schema: RowSchema, field: str, value: object) -> RowProblems:
     """`deps`: a list of `- name: <dep>` objects — Flux's `dependsOn` shape, verbatim."""
     if not isinstance(value, list):
@@ -251,6 +301,7 @@ ROW_VALIDATORS: tuple[Callable[[RowSchema, str, object], RowProblems], ...] = (
     _deps_field,
     _public_field,
     _preferred_field,
+    _machine_paths_field,
 )
 
 ROW_FIELDS: dict[str, RowField] = {
@@ -300,6 +351,25 @@ ROW_FIELDS: dict[str, RowField] = {
         "its reader is cited outside both templates",
         readers=("terraform/cloudflare/locals.tf",),
     ),
+    "machinePaths": RowField(
+        _machine_paths_field,
+        "the row's MACHINE HOP (ADR-0061) — the request paths this `gated` name leaves out of "
+        "Ext Auth for a client that cannot answer a browser gate (PiSwitch's `/ext`, where the "
+        "extension dials with a bearer token). Legal on `edge: gated` only (`conjunction_problems` "
+        "holds that half, because it needs the row): `sso`/`native`/`machine` are exempt whole, "
+        "and a path rule on one of those halves an exemption that must be whole. It renders "
+        "NOTHING in Kubernetes and nothing else in this repo reads it as text — the policy "
+        "table's `resources:` line is written by hand in `apps/authelia/configmap.yaml`, and "
+        "check 4b compares the two, which is the whole point of declaring it here",
+        no_external_reader=(
+            "no file outside the two templates reads `machinePaths`, and none should: what it "
+            "describes is Authelia's `access_control` table, which is hand-written config "
+            "rather than rendered from a row. The declaration exists so check 4b can weigh "
+            "the path-scoped `bypass` rule against something a reviewer agreed to (the same "
+            "shape `edge` has: a row field with no renderer and one consumer that compares it "
+            "with the policy table)"
+        ),
+    ),
     "deps": RowField(
         _deps_field,
         "the registration's topology: rendered verbatim as Flux `dependsOn`, so every entry "
@@ -342,13 +412,13 @@ SCHEMAS = (
         where=REGISTRY_PATH,
         template="spec.steps",
         label="registry",
-        fields=("name", "path", "edge", "public", "preferred", "deps", "extraNsLabels"),
+        fields=("name", "path", "edge", "public", "preferred", "machinePaths", "deps", "extraNsLabels"),
     ),
     RowSchema(
         where=PIVOT_PATH,
         template="spec.resources",
         label="pivot",
-        fields=("name", "path", "edge", "public", "preferred", "deps", "source", "timeout", "wait"),
+        fields=("name", "path", "edge", "public", "preferred", "machinePaths", "deps", "source", "timeout", "wait"),
     ),
 )
 
@@ -452,6 +522,35 @@ def unknown_field_hint(
     return f"Row fields: {', '.join(schema.fields)}"
 
 
+def _machine_paths_row_problems(schema: RowSchema, row: dict, served: Collection[str]) -> RowProblems:
+    """A Machine Hop is a `gated` name's exception, and it needs a name to be an exception on."""
+    problems: RowProblems = []
+    klass = gateclass.row(row.get("edge"))
+    if klass is None or klass.ext_auth is not gateclass.ExtAuth.NONE:
+        problems.append(
+            (
+                schema.label,
+                f"declares machinePaths on edge: {row.get('edge')!r} — a Machine Hop is a path "
+                f"a GATED name leaves out of Ext Auth, so it belongs to `gated` alone (the one "
+                f"class whose ext-auth column is `none`). On `sso`/`native`/`machine` the name "
+                f"is already exempt whole, and a path-scoped rule there halves an exemption "
+                f"that must be whole — check 4b reports exactly that. Give the row "
+                f"`edge: gated`, or drop the field",
+            )
+        )
+    if not served:
+        problems.append(
+            (
+                schema.label,
+                f"declares machinePaths but no route hostname derives from it — check 4b "
+                f"weighs the hop against the hostname `apps/{row.get('name')}/httproute.yaml` "
+                f"serves, so with that file missing, untracked or empty nothing compares with "
+                f"the policy table and the declared hop is a claim nobody checks",
+            )
+        )
+    return problems
+
+
 def conjunction_problems(
     schema: RowSchema,
     row: dict,
@@ -472,6 +571,8 @@ def conjunction_problems(
                 "drop `preferred`",
             )
         )
+    if "machinePaths" in row:
+        problems.extend(_machine_paths_row_problems(schema, row, served))
     if "public" not in schema.fields or row.get("public") is not True:
         return problems
     if row.get("name") in protected_public_names:

@@ -1,0 +1,17 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/configmap-v1.json
+# Non-secret piswitch env. Both keys are the container's own (PISWITCH_*), and neither
+# is a secret: the token lives in piswitch-secret.sops.yaml and nowhere else.
+#
+# PISWITCH_ALLOW_ORIGIN: TLS terminates at the edge, so the browser's WebSocket Origin
+# header is the https origin while the server sees plain HTTP from Envoy. Its Origin
+# check refuses anything not in its own origin + this list, which is what stops a random
+# page from driving the terminals — it is not authentication (Ext Auth is, on `/`).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: piswitch-env
+  namespace: piswitch
+data:
+  TZ: Asia/Shanghai
+  PISWITCH_ALLOW_ORIGIN: https://piswitch.example.com

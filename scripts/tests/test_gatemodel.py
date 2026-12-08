@@ -349,6 +349,60 @@ class GateModelTest(unittest.TestCase):
         self.assertEqual(len(msgs_scoped), 1, msgs_scoped)
         self.assertIn("scoped to ['10.244.0.0/16']", msgs_scoped[0])
 
+    def test_gate_bypass_machine_hop_is_declared_compared_and_undeclared(self):
+        """ADR-0061: a path-scoped exemption is only legal where a row declares it."""
+        hop_rule = (
+            "    - domain: 'piswitch.example.com'\n"
+            "      policy: 'bypass'\n"
+            "      resources: ['^/ext$']\n"
+        )
+
+        def model(*rules: str) -> gatemodel.AutheliaModel:
+            text = "access_control:\n  default_policy: deny\n  rules:\n" + "".join(rules)
+            return gatemodel.read_authelia_configmap(_authelia_cm(text))
+
+        hop = model(hop_rule)
+
+        def gate(rows: dict[str, dict], routes: dict[str, list[str]]) -> hostclass.HostClasses:
+            return hostclass.HostClasses(rows, {}, routes)
+
+        declared = {"piswitch": {"name": "piswitch", "edge": "gated", "machinePaths": ["/ext"]}}
+        routes = {"piswitch": ["piswitch.example.com"]}
+        self.assertEqual(gatemodel.diagnose_gate_bypass(gate(declared, routes), hop), ())
+
+        undeclared = {"piswitch": {"name": "piswitch", "edge": "gated"}}
+        msgs = gatemodel.diagnose_gate_bypass(gate(undeclared, routes), hop)
+        self.assertEqual(len(msgs), 1, msgs)
+        self.assertIn("declares no `machinePaths`", msgs[0])
+
+        wrong = {"piswitch": {"name": "piswitch", "edge": "gated", "machinePaths": ["/admin"]}}
+        msgs = gatemodel.diagnose_gate_bypass(gate(wrong, routes), hop)
+        self.assertEqual(len(msgs), 1, msgs)
+        self.assertIn("must name the SAME paths", msgs[0])
+
+        # No rule at all: the extension hop would be challenged, and nothing says so.
+        quiet = model("    - domain: 'elsewhere.example.com'\n      policy: 'one_factor'\n")
+        msgs = gatemodel.diagnose_gate_bypass(gate(declared, routes), quiet)
+        self.assertEqual(len(msgs), 1, msgs)
+        self.assertIn("has no path-scoped `bypass` rule", msgs[0])
+
+        # A hop on a hostname no row owns: an exemption nobody declared.
+        msgs = gatemodel.diagnose_gate_bypass(gate({}, {"ghost": ["piswitch.example.com"]}), hop)
+        self.assertEqual(len(msgs), 1, msgs)
+        self.assertIn("no row in either ResourceSet owns that hostname", msgs[0])
+
+        # A `sso` row: the name must be exempt WHOLE, so half an exemption is a finding.
+        sso_row = {"piswitch": {"name": "piswitch", "edge": "sso"}}
+        msgs = gatemodel.diagnose_gate_bypass(gate(sso_row, routes), hop)
+        self.assertEqual(len(msgs), 1, msgs)
+        self.assertIn("only exempts it at ['/ext']", msgs[0])
+
+        # A declared hop plus a host-wide bypass: the web hop is ungated too.
+        whole = model(hop_rule, "    - domain: 'piswitch.example.com'\n      policy: 'bypass'\n")
+        msgs = gatemodel.diagnose_gate_bypass(gate(declared, routes), whole)
+        self.assertEqual(len(msgs), 1, msgs)
+        self.assertIn("WHOLESALE", msgs[0])
+
     def test_gate_policy_missing_and_shape_guards(self):
         self.assertEqual(
             gatemodel.diagnose_gate_policy(None),
@@ -753,6 +807,86 @@ class ScopedRuleTest(AutheliaModelCase):
         self.assertEqual(model.rules[1].policy, "one_factor")
         self.assertEqual(model.rules[1].predicates, ("domain_regex", "subject"))
         self.assertIs(model.rules[1].scope.kind, gatemodel.NetworkScope.Kind.UNSPECIFIED)
+
+
+class MachineHopTest(AutheliaModelCase):
+    """`resources:` in ONE narrow shape (ADR-0061): a path set, never a whole-host bypass."""
+
+    HOP = (
+        "access_control:\n"
+        "  default_policy: deny\n"
+        "  rules:\n"
+        "    - domain: 'piswitch.example.com'\n"
+        "      policy: 'bypass'\n"
+        "      resources:\n"
+        "        - '^/ext$'\n"
+    )
+
+    def test_an_anchored_literal_path_is_partial_not_bypass(self):
+        model = self.read(self.HOP)
+        self.assertEqual(model.diagnostics, ())
+        verdict = model.bypass("piswitch.example.com")
+        self.assertIs(verdict.placement, gatemodel.Bypass.PARTIAL)
+        self.assertEqual(verdict.paths, ("/ext",))
+        self.assertEqual(verdict.causes, ())
+
+    def test_the_hostname_is_a_path_domain_and_not_a_bypassed_one(self):
+        model = self.read(self.HOP)
+        self.assertEqual(model.bypass_domains, frozenset())
+        self.assertEqual(model.path_domains, frozenset({"piswitch.example.com"}))
+
+    def test_the_documented_query_suffix_reads_as_the_same_path(self):
+        text = self.HOP.replace("'^/ext$'", "'^/ext([/?].*)?$'")
+        self.assertEqual(self.read(text).bypass("piswitch.example.com").paths, ("/ext",))
+
+    def test_anything_but_an_anchored_literal_is_unknowable(self):
+        for pattern in ("'/ext'", "'^/e.*$'", "'^/$'", "'^/[a-z]+$'"):
+            with self.subTest(pattern=pattern):
+                model = self.read(self.HOP.replace("'^/ext$'", pattern))
+                verdict = model.bypass("piswitch.example.com")
+                self.assertIs(verdict.placement, gatemodel.Bypass.UNKNOWABLE, pattern)
+                self.assertEqual([c.field for c in verdict.causes], ["resources"], pattern)
+
+    def test_a_second_predicate_leaves_the_rule_unknowable(self):
+        text = self.HOP.replace("      policy: 'bypass'\n", "      policy: 'bypass'\n      subject: 'user:zhao'\n")
+        verdict = self.read(text).bypass("piswitch.example.com")
+        self.assertIs(verdict.placement, gatemodel.Bypass.UNKNOWABLE)
+        self.assertEqual([c.field for c in verdict.causes], ["predicate"])
+
+    def test_one_rule_may_not_hop_two_hostnames(self):
+        text = self.HOP.replace(
+            "    - domain: 'piswitch.example.com'\n",
+            "    - domain: ['piswitch.example.com', 'other.example.com']\n",
+        )
+        verdict = self.read(text).bypass("piswitch.example.com")
+        self.assertIs(verdict.placement, gatemodel.Bypass.UNKNOWABLE)
+        self.assertEqual([c.field for c in verdict.causes], ["resources"])
+
+    def test_a_non_bypass_path_rule_exempts_nothing(self):
+        verdict = self.read(self.HOP.replace("policy: 'bypass'", "policy: 'one_factor'")).bypass(
+            "piswitch.example.com"
+        )
+        self.assertIs(verdict.placement, gatemodel.Bypass.ABSENT)
+
+    def test_a_hop_below_an_answering_rule_never_runs(self):
+        text = (
+            "access_control:\n"
+            "  default_policy: deny\n"
+            "  rules:\n"
+            "    - domain: 'piswitch.example.com'\n"
+            "      policy: 'one_factor'\n"
+            "    - domain: 'piswitch.example.com'\n"
+            "      policy: 'bypass'\n"
+            "      resources: ['^/ext$']\n"
+        )
+        self.assertIs(self.read(text).bypass("piswitch.example.com").placement, gatemodel.Bypass.ABSENT)
+
+    def test_a_hop_plus_a_host_wide_bypass_is_a_plain_bypass(self):
+        verdict = self.read(self.HOP + "    - domain: 'piswitch.example.com'\n      policy: 'bypass'\n").bypass(
+            "piswitch.example.com"
+        )
+        self.assertIs(verdict.placement, gatemodel.Bypass.BYPASS)
+        self.assertEqual(verdict.paths, ())
 
 
 class NetworkScopeTest(AutheliaModelCase):

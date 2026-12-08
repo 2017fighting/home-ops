@@ -281,6 +281,20 @@ spec:
         - name: smtp-relay # Mail Relay (CONTEXT.md)
         - name: edge
         - name: authelia
+    - name: piswitch
+      path: apps/piswitch
+      # `gated` with ONE declared Machine Hop (CONTEXT.md, ADR-0061): the browser hops
+      # (`/`, `/web`) sit behind Ext Auth like any gated name — that client can prompt,
+      # abort and steer every attached pi — while `/ext` is the extension's WebSocket, a
+      # bearer token no browser gate can answer. The hop is DECLARED here and GRANTED by
+      # one path-scoped `bypass` rule in authelia's `access_control`; check 4b compares
+      # the two, so neither half can drift into an ungated web client or a blocked machine.
+      edge: gated
+      machinePaths:
+        - /ext
+      deps:
+        - name: edge
+        - name: authelia # ext-auth policy table = the gate the browser hops rely on
     - name: qbittorrent-private
       path: apps/qbittorrent-private
       edge: gated

@@ -36,6 +36,11 @@ DEFAULT_AUTHELIA_PATH = "apps/authelia/configmap.yaml"
 DEFAULT_SECURITY_POLICY_PATH = "infrastructure/edge/securitypolicy.yaml"
 DEFAULT_CLIENT_TRAFFIC_POLICY_PATH = "infrastructure/edge/clienttrafficpolicy.yaml"
 
+# The predicates Ext Auth evaluates per request that this model does NOT read, and so the
+# reason a rule carrying one leaves its hostname UNKNOWABLE. `resources` is the exception the
+# Machine Hop carved out (ADR-0061): in the one anchored-literal shape `PathScope` reads it is a
+# VALUE (a path set a row can declare), and in any other shape it stays a cause of its own —
+# never a silent whole-host match.
 UNMODELLED: tuple[str, ...] = ("domain_regex", "subject", "query", "resources")
 NOT_A_MAPPING = "<not a mapping>"
 
@@ -77,6 +82,7 @@ class Bypass(Enum):
     """Where `access_control` puts ONE hostname, as far as the text says."""
 
     BYPASS = "bypass"  # a `policy: bypass` rule names it and nothing shadows that rule
+    PARTIAL = "partial"  # a path-scoped `bypass` rule exempts `Verdict.paths`, not the host
     ABSENT = "absent"  # a rule decides otherwise, or the default policy is not bypass
     UNKNOWABLE = "unknowable"  # the text does not let this model place it
 
@@ -109,12 +115,18 @@ class Cause:
 
 @dataclass(frozen=True)
 class Verdict:
-    """The answer for one hostname: the placement, the rule that decided it, why not."""
+    """The answer for one hostname: the placement, the rule that decided it, why not.
+
+    `paths` is only ever non-empty on a PARTIAL placement — the Machine Hop (CONTEXT.md):
+    the request paths a `gated` hostname leaves out of Ext Auth for a client that cannot
+    answer it. Every other placement answers for the whole host, so it carries no paths.
+    """
 
     placement: Bypass
     rule: int | None = None
     shadowed: int | None = None
     causes: tuple[Cause, ...] = ()
+    paths: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -154,6 +166,51 @@ class NetworkScope:
 
 
 @dataclass(frozen=True)
+class PathScope:
+    """One rule's `resources:` as a VALUE: the whole host, listed paths, or unreadable.
+
+    `resources` was unmodelled until the first app needed it (ADR-0061): it is a REGEX list,
+    and a pattern matching a set nobody can enumerate makes its hostname unanswerable. The ONE
+    shape this model reads is the anchored LITERAL one the cluster's own policy table writes —
+    `^/ext$`, or `^/ext([/?].*)?$` as Authelia's documentation writes it — because that is a
+    path a registration row can DECLARE (`machinePaths`) and check 4b can compare. Everything
+    else stays UNREADABLE, which is the fail-closed answer: an unreadable `resources:` is a
+    `cannot judge` finding, never a silent host-wide bypass.
+    """
+
+    class Kind(Enum):
+        """The three answers — the one field every consumer switches on."""
+
+        UNSPECIFIED = "unspecified"  # no `resources:` key: the rule answers for the whole host
+        LISTED = "listed"  # anchored literal paths: the rule answers for those paths alone
+        UNREADABLE = "unreadable"  # a pattern this model cannot turn into a path set
+
+    kind: Kind
+    paths: tuple[str, ...] = ()
+    raw: object = None
+
+    def __post_init__(self) -> None:
+        if self.kind is PathScope.Kind.LISTED and not self.paths:
+            raise ValueError("a listed scope carries at least one path; empty is unspecified")
+        if self.kind is not PathScope.Kind.LISTED and self.paths:
+            raise ValueError("only a listed scope carries paths")
+        if self.kind is PathScope.Kind.UNREADABLE and self.raw is None:
+            raise ValueError("an unreadable scope carries the value the file wrote")
+
+    @staticmethod
+    def unspecified() -> PathScope:
+        return PathScope(PathScope.Kind.UNSPECIFIED)
+
+    @staticmethod
+    def listed(paths: tuple[str, ...]) -> PathScope:
+        return PathScope(PathScope.Kind.LISTED, paths)
+
+    @staticmethod
+    def unreadable(raw: object) -> PathScope:
+        return PathScope(PathScope.Kind.UNREADABLE, raw=raw)
+
+
+@dataclass(frozen=True)
 class ScopedRule:
     """A `networks:` rule AS WRITTEN: the slice of clients it answers for, and the names."""
 
@@ -183,6 +240,7 @@ class Rule:
     bypass: bool
     policy: str
     scope: NetworkScope
+    paths: PathScope = PathScope(PathScope.Kind.UNSPECIFIED)
 
 
 class _Match(Enum):
@@ -215,13 +273,41 @@ class AutheliaModel:
     def diagnostics_for(self, subject: str) -> tuple[Diagnostic, ...]:
         return tuple(d for d in self.diagnostics if d.subject == subject)
 
+    @property
+    def path_domains(self) -> frozenset[str]:
+        """Every hostname a `resources:`-carrying `bypass` rule names — exempted on PATHS.
+
+        The counterpart of `bypass_domains`, which deliberately excludes them: a path-scoped
+        rule does not exempt its hostname, but check 4b still has to weigh the host — so it is
+        a candidate there without pretending to be a bypass.
+        """
+        return frozenset(
+            domain.lower()
+            for rule in self.rules
+            if rule.bypass
+            and rule.paths.kind is not PathScope.Kind.UNSPECIFIED
+            for domain in rule.domains
+            if _literal(domain)
+        )
+
     def bypass(self, host: str) -> Verdict:
-        """Whether `access_control` exempts `host` from the gate — ORDER-AWARE."""
+        """Whether `access_control` exempts `host` from the gate — ORDER-AWARE.
+
+        A placeable Machine Hop rule exempts its PATHS, not the hostname, so it does not stop
+        the walk: the host's own placement is still whatever the first rule that answers for
+        the whole host says. When the walk ends with hops and no such rule, the answer is
+        PARTIAL — gated everywhere except the declared paths.
+        """
         blocking = tuple(d for d in self.diagnostics if d.blocks_compare)
         if blocking:
             return Verdict(Bypass.UNKNOWABLE, causes=(Cause("table", blocking[0].message),))
         unclear: Rule | None = None
+        hops: tuple[str, ...] = ()
         for rule in self.rules:
+            hop = _hop(rule, host)
+            if hop is not None:
+                hops = tuple(dict.fromkeys((*hops, *hop)))
+                continue
             match = _match(rule, host)
             if match is _Match.NO_MATCH:
                 continue
@@ -239,6 +325,8 @@ class AutheliaModel:
                     causes=causes,
                 )
             if match is _Match.MATCH:
+                if hops:
+                    return Verdict(Bypass.PARTIAL, rule=rule.number, paths=hops)
                 return Verdict(
                     Bypass.ABSENT,
                     rule=rule.number,
@@ -246,12 +334,83 @@ class AutheliaModel:
                 )
             if unclear is None:
                 unclear = rule
+        if hops:
+            return Verdict(Bypass.PARTIAL, paths=hops)
         return Verdict(Bypass.BYPASS if self._default_policy == "bypass" else Bypass.ABSENT)
 
 
 def _literal(domain: object) -> bool:
     """True when the entry is one hostname: a STRING, with no wildcard to expand."""
     return isinstance(domain, str) and "*" not in domain
+
+
+# The one `resources:` shape this model reads: an anchored literal path, optionally followed by
+# the `([/?].*)?` suffix Authelia's own documentation writes to catch `/ext/` and `/ext?x=1`.
+# The literal's charset carries no regex metacharacter, so nothing here can match a set.
+_PATH_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~/")
+_PATH_SUFFIX = "([/?].*)?"
+
+
+def _literal_path(pattern: object) -> str | None:
+    """The literal path an anchored `resources:` pattern names, or None when it is not one.
+
+    `/` alone is refused on purpose: `^/$` would exempt EVERY request and so be a host-wide
+    bypass wearing a path's clothes — the one thing a row's `machinePaths` must never be able
+    to declare while check 4b reports its host as `gated`.
+    """
+    if not isinstance(pattern, str) or len(pattern) < 3:
+        return None
+    if not (pattern.startswith("^") and pattern.endswith("$")):
+        return None
+    body = pattern[1:-1]
+    if body.endswith(_PATH_SUFFIX):
+        body = body[: -len(_PATH_SUFFIX)]
+    if body == "/" or not body.startswith("/") or any(ch not in _PATH_CHARS for ch in body):
+        return None
+    return body
+
+
+def resources_scope(rule: dict) -> PathScope:
+    """One rule's `resources:` AS A VALUE — the ONE normalization of that field."""
+    raw = rule.get("resources")
+    if raw is None:
+        return PathScope.unspecified()
+    entries = [raw] if isinstance(raw, str) else raw
+    if not isinstance(entries, list) or not entries:
+        return PathScope.unreadable(raw)
+    paths: list[str] = []
+    for entry in entries:
+        path = _literal_path(entry)
+        if path is None:
+            return PathScope.unreadable(raw)
+        if path not in paths:
+            paths.append(path)
+    return PathScope.listed(tuple(paths))
+
+
+def _hop_shape(rule: Rule) -> bool:
+    """Whether this rule's STRUCTURE is one host plus a path set — the shape a row can declare.
+
+    Deliberately narrow: a path-scoped rule is a per-request predicate, so the one shape that
+    can be compared with a row is the simplest — `policy: bypass`, ONE literal `domain`, no
+    `networks:`, every `resources:` entry an anchored literal path. A rule that is structurally
+    this but carries another predicate is refused by `_hop` (it exempts one user, not a hop),
+    and `_causes` names that predicate.
+    """
+    return (
+        rule.bypass
+        and rule.paths.kind is PathScope.Kind.LISTED
+        and rule.scope.kind is NetworkScope.Kind.UNSPECIFIED
+        and len(rule.domains) == 1
+        and _literal(rule.domains[0])
+    )
+
+
+def _hop(rule: Rule, host: str) -> tuple[str, ...] | None:
+    """The paths this rule exempts on `host`, or None when it is not that host's hop."""
+    if rule.predicates or not _hop_shape(rule) or str(rule.domains[0]).lower() != host.lower():
+        return None
+    return rule.paths.paths
 
 
 def _match(rule: Rule, host: str) -> _Match:
@@ -261,7 +420,14 @@ def _match(rule: Rule, host: str) -> _Match:
     wanted = host.lower()
     named = any(_literal(d) and d.lower() == wanted for d in rule.domains)
     unresolvable = "domain_regex" in rule.predicates or any(not _literal(d) for d in rule.domains)
-    if rule.scope.kind is NetworkScope.Kind.UNSPECIFIED and named and not rule.predicates and not unresolvable:
+    host_wide = (
+        rule.scope.kind is NetworkScope.Kind.UNSPECIFIED
+        and rule.paths.kind is PathScope.Kind.UNSPECIFIED
+        and named
+        and not rule.predicates
+        and not unresolvable
+    )
+    if host_wide:
         return _Match.MATCH
     if named or unresolvable:
         return _Match.MAYBE
@@ -288,8 +454,29 @@ def _causes(rule: Rule) -> tuple[Cause, ...]:
             Cause(
                 "predicate",
                 f"{where} carries {quotes} — a predicate Ext Auth evaluates per request "
-                f"(domain_regex/subject/query/resources), which `scripts/gatemodel.py` does not "
-                f"model, so whether it exempts this name cannot be answered here",
+                f"(domain_regex/subject/query), which `scripts/gatemodel.py` does not model, so "
+                f"whether it exempts this name cannot be answered here",
+            )
+        )
+    if rule.paths.kind is PathScope.Kind.UNREADABLE:
+        causes.append(
+            Cause(
+                "resources",
+                f"{where} scopes its policy with `resources:` {rule.paths.raw!r}, which is not "
+                f"an anchored LITERAL path (`^/ext$`, or `^/ext([/?].*)?$` as Authelia writes "
+                f"it) — a pattern matching a set nobody can enumerate cannot be compared with "
+                f"a row's `machinePaths`, and reading it as no path scope at all would exempt "
+                f"the whole hostname",
+            )
+        )
+    if rule.paths.kind is PathScope.Kind.LISTED and not _hop_shape(rule):
+        causes.append(
+            Cause(
+                "resources",
+                f"{where} scopes `resources:` to {list(rule.paths.paths)} but is not the one "
+                f"shape this model places: a Machine Hop must be `policy: bypass` on ONE "
+                f"literal `domain`, with no `networks:` and no other predicate (a `subject:` "
+                f"would make it one user's exemption, a second domain one nobody declared)",
             )
         )
     unnameable = tuple(d for d in rule.domains if not _literal(d))
@@ -475,19 +662,31 @@ def read_authelia(config_text: str, *, config_file: str = DEFAULT_AUTHELIA_PATH)
             continue
         policy = str(raw.get("policy") or "")
         scope = networks_scope(raw)
+        paths = resources_scope(raw)
         rule = Rule(
             number=number,
             domains=_domains(raw),
-            predicates=tuple(k for k in UNMODELLED if k in raw),
+            # `resources` leaves the predicate list in the ONE shape this model reads: a listed
+            # path set is a value (`PathScope`), not an unmodelled predicate. An UNREADABLE one
+            # stays a cause of its own (`_causes`), never a silent host-wide match.
+            predicates=tuple(
+                k for k in UNMODELLED if k in raw and not (k == "resources" and paths.kind is not PathScope.Kind.UNSPECIFIED)
+            ),
             bypass=policy == "bypass",
             policy=policy,
             scope=scope,
+            paths=paths,
         )
         rules.append(rule)
         if scope.kind is NetworkScope.Kind.LISTED:
             scoped.append(ScopedRule(number, policy, rule.domains, scope.cidrs))
             continue
         if not rule.bypass:
+            continue
+        if rule.paths.kind is not PathScope.Kind.UNSPECIFIED:
+            # A path-scoped rule exempts PATHS, not the hostname (`path_domains` carries it):
+            # enumerating its domain here would call the host ungated and hide the gate a
+            # `gated` row's own `machinePaths` is there to describe.
             continue
         for domain in rule.domains:
             if _literal(domain):
@@ -668,6 +867,78 @@ def _authelia_missing(host: str, klass: str, verdict: Verdict, model: AutheliaMo
     )
 
 
+def _declared_hops(row: Mapping[str, object] | None) -> tuple[str, ...]:
+    """The `machinePaths` a row declares — the paths it says are its Machine Hop."""
+    raw = row.get("machinePaths") if isinstance(row, Mapping) else None
+    return tuple(str(p) for p in raw) if isinstance(raw, list) else ()
+
+
+def _authelia_hop_undeclared(
+    host: str,
+    owner: str | None,
+    row: Mapping[str, object] | None,
+    verdict: Verdict,
+    authelia_file: str,
+) -> str:
+    """A path-scoped exemption nothing in the rows asks for: an unreviewed hole in the gate."""
+    if owner is None or row is None:
+        return (
+            f"{authelia_file} exempts {host} at {list(verdict.paths)} from Ext Auth (rule "
+            f"#{verdict.rule}), but no row in either ResourceSet owns that hostname — the path "
+            f"is ungated and nothing declares it. A Machine Hop is the row field `machinePaths` "
+            f"(CONTEXT.md), so either register the app or delete the rule"
+        )
+    return (
+        f"{authelia_file} exempts {host} at {list(verdict.paths)} from Ext Auth (rule "
+        f"#{verdict.rule}), but its row ({owner}) declares no `machinePaths` — a `gated` row "
+        f"that declares nothing says the WHOLE name sits behind Ext Auth, so this rule opens a "
+        f"path the registry does not describe (and nothing states what protects it)"
+    )
+
+
+def _authelia_hop_mismatch(
+    host: str,
+    owner: str | None,
+    hops: tuple[str, ...],
+    verdict: Verdict,
+    authelia_file: str,
+) -> str:
+    """A declared Machine Hop the policy table does not state, or states differently."""
+    if verdict.placement is Bypass.BYPASS:
+        return (
+            f"{owner} declares machinePaths {list(hops)}, but {authelia_file} bypasses {host} "
+            f"WHOLESALE (rule #{verdict.rule}) — a declared hop is a path exemption, and a "
+            f"host-wide `bypass` rule hands every client the web hop too: narrow the rule to "
+            f"`resources:` so only the declared paths leave Ext Auth"
+        )
+    if verdict.placement is Bypass.ABSENT:
+        shadow = (
+            f" A rule at #{verdict.rule} answers for the whole host first, so a hop rule below "
+            f"it never runs (access_control is first-match-wins)."
+            if verdict.rule is not None
+            else ""
+        )
+        return (
+            f"{owner} declares machinePaths {list(hops)}, but {authelia_file} has no "
+            f"path-scoped `bypass` rule for {host} — Ext Auth then challenges the machine hop "
+            f"and the extension gets a redirect it cannot follow.{shadow}"
+        )
+    return (
+        f"{owner} declares machinePaths {list(hops)}, but {authelia_file} exempts {host} at "
+        f"{list(verdict.paths)} — the row and the policy table must name the SAME paths, or the "
+        f"row describes a hop it does not have and a path stays gated (or open) at the edge"
+    )
+
+
+def _authelia_hop_blocked(host: str, klass: str, verdict: Verdict) -> str:
+    """A `sso`/`native`/`machine` host the table only exempts on a path: a half-exemption."""
+    return (
+        f"{host} is {klass} but authelia only exempts it at {list(verdict.paths)} — the Gate "
+        f"Class table says `bypass` for {klass}, so the client that cannot answer a browser gate "
+        f"is blocked everywhere else on this name. Exempt the hostname whole, not a path of it"
+    )
+
+
 def _authelia_stray(host: str, owner: str | None, row: Mapping[str, object] | None) -> str:
     if owner is None:
         return (
@@ -713,15 +984,27 @@ def diagnose_gate_bypass(
     candidates = set(gate.hosts())
     if enumerable and model.bypass_domains is not None:
         candidates |= model.bypass_domains
+    candidates |= model.path_domains
     for host in sorted(candidates):
         answer = gate.class_of(host)
         owner = answer.owner if answer is not None else None
         row = answer.row if answer is not None else None
         declared = row.get("edge") if row else None
         klass = answer.klass if answer is not None else None
+        hops = _declared_hops(row)
         verdict = model.bypass(host)
         if verdict.placement is Bypass.UNKNOWABLE:
             out.extend(_authelia_cannot_judge(host, verdict, authelia_file))
+            continue
+        if verdict.placement is Bypass.PARTIAL or hops:
+            if klass is not None and klass.ext_auth is gateclass.ExtAuth.BYPASS:
+                out.append(_authelia_hop_blocked(host, klass.name, verdict))
+                continue
+            if verdict.placement is Bypass.PARTIAL and not hops:
+                out.append(_authelia_hop_undeclared(host, owner, row, verdict, authelia_file))
+                continue
+            if set(verdict.paths) != set(hops):
+                out.append(_authelia_hop_mismatch(host, owner, hops, verdict, authelia_file))
             continue
         if klass is not None and klass.ext_auth is gateclass.ExtAuth.BYPASS:
             if verdict.placement is Bypass.ABSENT and enumerable:

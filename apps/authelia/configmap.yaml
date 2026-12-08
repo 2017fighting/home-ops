@@ -151,6 +151,27 @@ data:
             - 'home.example.com'
           policy: 'bypass'
 
+        # (5) MACHINE HOP — one PATH of one gated name (CONTEXT.md "Machine Hop",
+        #     ADR-0061). PiSwitch's `/ext` is where each machine's `pi` extension dials
+        #     with `Authorization: Bearer $PISWITCH_TOKEN`; a bearer token is not a browser
+        #     session, so the gate above would answer that hop with a redirect no machine
+        #     can follow. `resources:` is the only path-scoped rule in this table, and it is
+        #     written in the ONE shape `scripts/gatemodel.py` reads: `policy: bypass`, one
+        #     LITERAL `domain`, `resources:` an anchored LITERAL path. Check 4b compares it
+        #     with the app's registry row (`machinePaths: ['/ext']`), so a hop nobody
+        #     declared — or a declaration no rule grants — is a lint failure, not a hole
+        #     someone has to notice.
+        #     `^/ext$` is the WHOLE exemption: the web hops (`/`, `/web`) stay behind Ext
+        #     Auth, and the bearer token is what `/ext` has instead. The path matched here is
+        #     the request's own: the edge's ext-authz call renders `path_prefix:
+        #     /api/authz/ext-authz/` and Envoy appends the original path, which Authelia
+        #     cleans to `/ext` before `resources:` sees it (measured against the live Envoy
+        #     config, 2026-12-08).
+        - domain: 'piswitch.example.com'
+          policy: 'bypass'
+          resources:
+            - '^/ext$'
+
         # Every explicit `domain:` below names an object the cluster actually serves,
         # and lint check 4c enforces that: a rule for a hostname no HTTPRoute declares
         # guards nothing today while bypassing SILENTLY the day a route appears under

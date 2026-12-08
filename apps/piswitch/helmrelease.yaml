@@ -1,0 +1,105 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/bjw-s-labs/helm-charts/main/charts/other/app-template/schemas/helmrelease-helm-v2.schema.json
+# piswitch — one running `pi` with a second window: a web client that mirrors the
+# terminal session and can drive it (github.com/2017fighting/pi-switch). The server is
+# a Bun process that holds NOTHING on disk (the tree is rebuilt from the machines as
+# they reconnect), so there is no PVC, no init chown and no state to lose on a restart.
+#
+# THE TWO HOPS (CONTEXT.md "Machine Hop", ADR-0061). `/` and `/web` are the BROWSER:
+# it can prompt, abort and steer every attached pi, so Ext Auth gates them like any
+# `gated` app. `/ext` is a WebSocket the extension dials with `Authorization: Bearer
+# $PISWITCH_TOKEN` — a credential no browser gate can answer, and the reason this app's
+# registry row declares `machinePaths: ['/ext']`. NEITHER side is rendered here: the
+# exemption is one path-scoped `bypass` rule in apps/authelia/configmap.yaml (the
+# cluster's ONE policy table), and the route carries no filter, because a bypass is
+# never written on a route.
+#
+# PISWITCH_ALLOW_ORIGIN is not optional behind the edge: TLS terminates at the Gateway,
+# so the browser's WebSocket Origin is `https://…` while the server only ever sees plain
+# HTTP — without it every upgrade is refused as cross-origin (the server's own check,
+# not authentication). `PISWITCH_TOKEN` comes from piswitch-secret.sops.yaml; the
+# server refuses to start without it.
+#
+# securityContext drops to the image's own nonroot uid (65532, distroless) with a
+# read-only root: upstream states the container holds nothing on disk, and /healthz is
+# the one probe surface it needs.
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: piswitch
+  namespace: piswitch
+spec:
+  releaseName: piswitch # so app-template's sole service is named `piswitch` (HTTPRoute backendRef)
+  interval: 30m
+  targetNamespace: piswitch
+  chartRef: # the ONE fleet-wide source; version pinned in infrastructure/sources/app-template.yaml
+    kind: OCIRepository
+    name: app-template
+    namespace: flux-system
+  values:
+    controllers:
+      main:
+        annotations:
+          reloader.stakater.com/auto: "true" # rolling-restart on config/secret change
+        containers:
+          app:
+            image:
+              repository: ghcr.io/2017fighting/pi-switch
+              tag: "0.1.1"
+              pullPolicy: IfNotPresent
+            envFrom:
+              - configMapRef:
+                  name: piswitch-env
+              - secretRef:
+                  name: piswitch-secret # PISWITCH_TOKEN
+            resources:
+              requests:
+                cpu: 10m
+                memory: 64Mi
+              limits:
+                # In-memory: the hub's tree + the history ring. A session that fills the
+                # ring is bounded by the ring, not by this limit.
+                memory: 512Mi
+            probes:
+              liveness:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /healthz
+                    port: &port 7777
+                  periodSeconds: 30
+                  failureThreshold: 5
+              readiness:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /healthz
+                    port: *port
+                  periodSeconds: 10
+              startup:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /healthz
+                    port: *port
+                  failureThreshold: 30
+                  periodSeconds: 5
+            securityContext:
+              runAsUser: 65532 # the image's nonroot uid/gid
+              runAsGroup: 65532
+              runAsNonRoot: true
+              allowPrivilegeEscalation: false
+              readOnlyRootFilesystem: true
+              capabilities:
+                drop:
+                  - ALL
+    service:
+      main:
+        controller: main
+        ports:
+          http:
+            port: *port
+            protocol: TCP

@@ -278,13 +278,17 @@ class RealFilesTest(unittest.TestCase):
                 )
         return hosts
 
-    def hosts_by_class(self) -> dict[str, set[str]]:
-        """Every route hostname on disk, grouped via `HostClasses` by Gate Class."""
-        gate = hostclass.HostClasses(
+    def gate(self) -> hostclass.HostClasses:
+        """Both registries' rows + every route hostname on disk, as `HostClasses`."""
+        return hostclass.HostClasses(
             self.read_registry("clusters/home/app-registry.yaml"),
             self.read_registry("clusters/home/infra-pivot.yaml"),
             self.route_hosts(),
         )
+
+    def hosts_by_class(self) -> dict[str, set[str]]:
+        """Every route hostname on disk, grouped via `HostClasses` by Gate Class."""
+        gate = self.gate()
         out: dict[str, set[str]] = {}
         for host in gate.hosts():
             classified = gate.class_of(host)
@@ -309,21 +313,38 @@ class RealFilesTest(unittest.TestCase):
         self.assertEqual(sorted(published), ["flux-webhook", "ntfy"])
 
     def test_the_ext_auth_column_is_what_the_real_policy_table_says(self):
-        """Assert `gateclass.ROWS` matches real `access_control` per Gate Class."""
+        """Assert `gateclass.ROWS` matches real `access_control` per Gate Class.
+
+        A `gated` row that declares `machinePaths` (ADR-0061, CONTEXT.md "Machine Hop") is the
+        one case the two columns do not settle alone: its hostname is exempt on the declared
+        paths and gated everywhere else, which `gatemodel.Bypass.PARTIAL` states. Iterating the
+        ROWS is what lets the declaration be read — `hosts_by_class` keeps only the class.
+        """
         model = self.authelia()
-        hosts = self.hosts_by_class()
-        for row in gateclass.ROWS:
-            served = hosts.get(row.name, set())
-            self.assertTrue(served, f"no real route hostname for class {row.name} — the control is vacuous")
+        gate = self.gate()
+        seen: set[str] = set()
+        for name, row in self.registry_rows().items():
+            klass = gateclass.row(row.get("edge"))
+            if klass is None:
+                continue
+            served = gate.hosts_of(name)
+            if not served:
+                continue
+            seen.add(klass.name)
+            hops = tuple(row.get("machinePaths") or ())
             for host in sorted(served):
                 verdict = model.bypass(host)
-                self.assertIs(
-                    verdict.placement,
-                    gatemodel.Bypass.BYPASS
-                    if row.ext_auth is gateclass.ExtAuth.BYPASS
-                    else gatemodel.Bypass.ABSENT,
-                    (row.name, host, verdict),
-                )
+                if klass.ext_auth is gateclass.ExtAuth.BYPASS:
+                    expected = gatemodel.Bypass.BYPASS
+                elif hops:
+                    expected = gatemodel.Bypass.PARTIAL
+                else:
+                    expected = gatemodel.Bypass.ABSENT
+                self.assertIs(verdict.placement, expected, (klass.name, host, verdict))
+                if hops:
+                    self.assertEqual(tuple(verdict.paths), hops, (klass.name, host, verdict))
+        for row in gateclass.ROWS:
+            self.assertIn(row.name, seen, f"no real route hostname for class {row.name} — the control is vacuous")
 
     def test_every_class_the_real_rows_use_is_a_row_of_the_table(self):
         """Every class in the registries is in `gateclass.NAMES` and every row is exercised."""
