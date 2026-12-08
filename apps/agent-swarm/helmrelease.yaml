@@ -99,7 +99,7 @@ spec:
       extraEnv:
         # `pi` reads the OpenRouter pair; magpie's `/v1` is the OpenAI-compatible gateway.
         OPENROUTER_BASE_URL: http://magpie.magpie.svc:3430/v1
-        MODEL_OVERRIDE: group/default
+        MODEL_OVERRIDE: openrouter/group/default
         # The App is installed account-wide (a deliberate blast radius); per-repo
         # installation tokens are minted for repos under this owner, and only repos
         # registered in `swarm_repos` are actually worked on.
