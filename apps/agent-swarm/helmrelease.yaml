@@ -32,6 +32,15 @@
 # without that mount `MODEL_OVERRIDE` can only name an id that exists in BOTH
 # catalogs, and magpie's own namespace and OpenRouter's do not intersect.
 #
+# AND `MODEL_OVERRIDE` IS NOT WHAT A TASK USES: every task is created with a model,
+# resolved from its `model` field, then the tier config below, then
+# `DEFAULT_MODEL_TIER_MAP[pi]` — whose `smart` default is
+# `openrouter/moonshotai/kimi-k3.1-pro`, a real OpenRouter id magpie has never served.
+# That default is why the swarm 404'd on `moonshotai/kimi-k3.1-pro` (the whole tier map
+# is overridable per harness through `MODEL_TIER_<PROVIDER>_<TIER>`, src/be/model-tier-keys.ts).
+# All four pi tiers therefore point at magpie's group: which model actually runs is
+# magpie's routing decision, exactly as MODEL_OVERRIDE intends.
+#
 # POSTGRES on cnpg's `pg` via the Role-Password Mirror. The chart only wires a Secret
 # holding a full `DATABASE_URL`, which would mean copying the cnpg password into an
 # app-local SOPS file — the one thing the mirror forbids. So `DATABASE_URL` arrives
@@ -108,6 +117,14 @@ spec:
         # `pi` reads the OpenRouter pair; magpie's `/v1` is the OpenAI-compatible gateway.
         OPENROUTER_BASE_URL: http://magpie.magpie.svc:3430/v1
         MODEL_OVERRIDE: openrouter/group/default
+        # The tier map a NEW TASK resolves its model from (see the MODELS header). The
+        # chart's default for pi's `smart` tier is an OpenRouter model magpie does not
+        # serve, so every task that did not pin a model of its own died at magpie with
+        # a 404; all four tiers go to magpie's group instead.
+        MODEL_TIER_PI_SMOL: openrouter/group/default
+        MODEL_TIER_PI_REGULAR: openrouter/group/default
+        MODEL_TIER_PI_SMART: openrouter/group/default
+        MODEL_TIER_PI_ULTRA: openrouter/group/default
         # The App is installed account-wide (a deliberate blast radius); per-repo
         # installation tokens are minted for repos under this owner, and only repos
         # registered in `swarm_repos` are actually worked on.
