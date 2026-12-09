@@ -1,0 +1,99 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/configmap-v1.json
+# dynacat.yml — the SEED of the house dashboard's config, NOT its owner.
+#
+# WHY A SEED: dynacat's headline feature is its UI editor, which writes YAML back into
+# /app/config. A read-only ConfigMap would make the editor dead weight, so /app/config
+# is a claim (`dynacat-config-pvc.yaml`) and this file is copied into it by the
+# HelmRelease's `seed-config` init container ONCE — only while /app/config/dynacat.yml
+# does not exist. From the first boot on, the claim is the truth: editing this file
+# changes nothing but what a FRESH volume would start from. ADR-0065 records the trade
+# and its exit (editor off + this file promoted back to the config) for when the
+# discovery sidecar lands.
+#
+# HOME, NOT DYNACAT, IS THE NAME: `home.example.com` is the hostname ADR-0064 left
+# waiting for the replacement dashboard, and authelia's `session.default_redirection_url`
+# already points at it (apps/authelia/configmap.yaml). The directory and namespace stay
+# `dynacat` because that is the software's name — the same split as
+# `apps/qbittorrent-private → download.example.com` and `apps/oh-my-mdc → mdc.example.com`.
+#
+# AUTH IS OIDC ONLY (Gate Class `sso`, ADR-0065): `disable-password: true` because there
+# is no second identity store worth keeping, and `auto-redirect-oidc: true` so a bare
+# visit does not stop at a login page with one button on it. `allowed-users` /
+# `allowed-groups` here decide WHO MAY SIGN IN (zhao, plus the lldap `friends` group
+# authelia already names in a comment) — per-PAGE visibility is a different field
+# (`allowed-users`/`allowed-groups` on a page), which is what the follow-up work uses.
+#
+# THE OIDC PROVIDER IS FETCHED AT STARTUP AND A FAILURE IS FATAL (dynacat.go:178 wraps
+# `initOIDCProvider`; the fetch has a 10s timeout), which is WHY the registry row carries
+# `deps: authelia`: a dynacat pod that starts while authelia is down exits and
+# CrashLoops until it is back. Nothing here degrades to password login on its own.
+#
+# `proxied: true` + `trusted-proxies` = the pod CIDR, not the world: the edge's
+# ClientTrafficPolicy already trusts exactly 10.244.0.0/16 for X-Forwarded-*, and
+# dynacat reads the client IP from that header only for a trusted peer. An empty list
+# would make every failed login look like it came from the edge (dynacat disables its
+# brute-force block by IP), and a wider one would trust a LAN peer's spoof.
+#
+# `db-path` and `cache-dir` are REPOINTED off the image's defaults on purpose: the SQLite
+# file belongs on the config claim next to the YAML that describes it (one claim, not
+# two), and the image cache is disposable, so it lives on an emptyDir — a restart
+# rebuilds it and `IMAGE_CACHE_MAX_SIZE` bounds it.
+#
+# `${AUTH_SECRET_KEY}` and `${OIDC_CLIENT_SECRET}` are dynacat's own config-variable
+# expansion (config.go), read from `dynacat-secret` (SOPS) via the HelmRelease's env. A
+# missing variable is a startup ERROR rather than an empty string, which is the failure
+# mode we want: a dashboard nobody can log into should not look like it works.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: dynacat-config
+  namespace: dynacat
+data:
+  dynacat.yml: |
+    server:
+      host: 0.0.0.0
+      port: 8080
+      base-url: https://home.example.com
+      proxied: true
+      trusted-proxies:
+        - 10.244.0.0/16
+      db-path: /app/config/dynacat.db
+      cache-dir: /app/.cache
+      allow-editing: true
+      editing-users:
+        - zhao
+
+    auth:
+      secret-key: ${AUTH_SECRET_KEY}
+      disable-password: true
+      auto-redirect-oidc: true
+      allowed-users:
+        - zhao
+      allowed-groups:
+        - friends
+      oidc:
+        issuer-url: https://authelia.example.com
+        client-id: dynacat
+        client-secret: ${OIDC_CLIENT_SECRET}
+        redirect-url: https://home.example.com/api/oidc/callback
+        scopes:
+          - openid
+          - profile
+          - email
+          - groups
+        username-claim: preferred_username
+        groups-claim: groups
+
+    # An EMPTY page, deliberately: discovery is the follow-up (see the registry row's
+    # comment), and until then the dashboard is whatever the editor is used to build.
+    # It cannot be omitted — a config with no `pages` sends dynacat into first-run setup
+    # mode, an UNAUTHENTICATED page that writes the initial config ("anyone who can
+    # reach this server can create it", setup.go), and the pod would answer the route
+    # with that instead of the app. A page needs at least one column, and at least one
+    # column must be `full` (config.go), so `widgets: []` is the smallest valid page.
+    pages:
+      - name: Home
+        columns:
+          - size: full
+            widgets: []

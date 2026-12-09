@@ -123,6 +123,13 @@ data:
             - 'jellyfin.example.com'
             - 'immich.example.com'
             - 'vaultwarden.example.com'
+            # `sso` — the house dashboard (ADR-0065). ADR-0064 retired homarr and this
+            # name's bypass with it; the replacement brings both back, and the app's own
+            # OIDC login (client `dynacat`, below) is what stands in front of a tailnet
+            # peer from here. The name is deliberately not the app's: `home.<zone>` is the
+            # name ADR-0064's window left waiting, and `default_redirection_url` points at
+            # it (apps/dynacat/httproute.yaml has the same note on the app side).
+            - 'home.example.com'
             - 'flux-webhook.example.com'
             # `native` — agent-swarm's dashboard (ADR-0062): the app's own API key is its
             # gate (magpie's model), and the name is tailnet-only, so an Ext Auth prompt
@@ -313,6 +320,13 @@ data:
             id_token: ['groups', 'email', 'email_verified', 'preferred_username', 'name']
           openlist:
             id_token: ['groups', 'email', 'email_verified', 'alt_emails', 'preferred_username', 'name']
+          # dynacat (ADR-0065) requests `groups` in its scopes, and both its sign-in
+          # allow-list (`auth.oidc.allowed-groups: [friends]`) and any page's
+          # `allowed-groups` read that claim off the ID TOKEN, not the userinfo endpoint
+          # (auth_oidc.go) — so the policy has to put it there, which is the whole reason
+          # this map exists.
+          dynacat:
+            id_token: ['groups', 'email', 'email_verified', 'preferred_username', 'name']
           # (No `cloudflare` policy: ADR-0051 deleted the `cloudflare-access` client.
           # Cloudflare Access read its claims OFF-cluster, which is why this policy
           # existed at all — the remaining Access application authenticates against the
@@ -532,3 +546,35 @@ data:
           # OIDC login, one of the `sso` rows. Retired with the app — ADR-0064. The
           # name is expected back on a replacement dashboard, which brings its own
           # client; the `default_redirection_url` above points at it meanwhile.)
+
+          # ...and this is the replacement that comment was waiting for (ADR-0065):
+          # dynacat at home.example.com. Its digest was generated with the DEPLOYED
+          # authelia's own command, never by hand (go-crypt's alphabet is crypt(3) `./`,
+          # not base64 `+/`; a `+` crashes authelia at config load and, when it does not,
+          # the login simply fails — the lint's `authelia_oidc` walk catches only the first):
+          #   authelia crypto hash generate pbkdf2 --variant sha512 --random \
+          #     --random.length 72 --random.charset rfc3986
+          # The plaintext counterpart lives in apps/dynacat/dynacat-secret.sops.yaml.
+          # `require_pkce` because dynacat sends S256 code challenges (auth_oidc.go), and
+          # `claims_policy: dynacat` is what carries `groups` into the ID token.
+          - client_id: 'dynacat'
+            client_name: 'Dynacat'
+            client_secret: '$pbkdf2-sha512$310000$376Z2EkjdPT2LAVsNsqYhg$F7xHpMuk13ZhPP8Er9RtjOTvGPxWz/TS9uSfc2vh3wcNIGhJAYqAbX/W19i0Je1x9jNDd2Ww0.0siiyRcU9QQg'
+            public: false
+            authorization_policy: 'two_factor'
+            claims_policy: 'dynacat'
+            require_pkce: true
+            pkce_challenge_method: 'S256'
+            redirect_uris:
+              - 'https://home.example.com/api/oidc/callback'
+            scopes:
+              - 'openid'
+              - 'profile'
+              - 'email'
+              - 'groups'
+            response_types:
+              - 'code'
+            grant_types:
+              - 'authorization_code'
+            userinfo_signed_response_alg: 'none'
+            token_endpoint_auth_method: 'client_secret_basic'
