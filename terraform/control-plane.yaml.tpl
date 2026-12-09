@@ -108,6 +108,61 @@ content: |
   [plugins."io.containerd.cri.v1.images"]
     discard_unpacked_layers = false
 ---
+# ── Audit log: silence the lease pollers (2026-12-09, #618) ───────────────────
+#
+# THE MEASUREMENT. `/var/log/audit/kube` on cp-1 holds 100 MiB files
+# (`--audit-log-maxsize=100`, `--audit-log-maxbackup=10`), one rolling over every
+# ~70 min, so the window saturates near 1 GiB. Parsing the last 40,000 events
+# (46.3 MiB) by BYTES rather than by count:
+#
+#     lease polling (coordination.k8s.io/leases)   37.55 MiB   81.0%
+#     health probes (/readyz,/healthz,/livez)       2.68 MiB    5.8%
+#     watches                                       2.48 MiB    5.4%
+#     everything else                               3.64 MiB    7.9%
+#
+# The top single offenders are all Cilium's per-Service L2 announcement leases —
+# `cilium-l2announce-qbittorrent-private` 2,916 `get`, `l2announce-syncthing`
+# 2,896, `l2announce-dns` 2,894, `l2announce-envoy-edge` 2,850, and
+# `cilium-operator-resource-lock` 1,448 — each a `Metadata` event recording
+# nothing anybody can act on. `system:serviceaccount:kube-system:cilium` alone is
+# 23,609 of those 40,000 events.
+#
+# WHY THIS MATTERS ON THIS CLUSTER: `/var` is the 50 GB EPHEMERAL partition
+# (`vm_disk_size`), and on 2026-12-09 cp-1 crossed `imagefs.available < 15%` and
+# evicted pods (autosubs + three agent-swarm workers, #618). Image GC could not
+# recover it — the space is containerd's content+overlay layers (26.2 of 42.8
+# GiB), because `discard_unpacked_layers = false` above keeps BOTH the compressed
+# blob and the unpacked layer, for Spegel. So this audit window is pure overhead
+# on the same full disk, and it is the cheapest thing to stop writing: the rule
+# below removes ~80% of the bytes with no semantic loss — a lease carries
+# leader-election bookkeeping, never workload data.
+#
+# SCOPE IS DELIBERATELY NARROW: `level: None` on leases and NOTHING else. No
+# `RequestResponse` anywhere (that would log request bodies), no `omitStages`
+# (the stages are not the cost — the volume is). Health probes and watches stay:
+# 11% combined, and they are the part a person actually reads when the API server
+# misbehaves. Talos's default policy is a single `{level: Metadata}` and this
+# document replaces it wholesale — the trailing `level: Metadata` is what keeps
+# every other request logged exactly as before.
+#
+# ONLY ONE VARIABLE MOVES IN THIS COMMIT. `--audit-log-maxbackup` stays at
+# Talos's 10, so the window ceiling does not change — what changes is how fast it
+# fills. The next lever, if a week shows the window still saturating, is
+# `audit-log-maxbackup: "5"` (a 500 MiB ceiling) via KubeAPIServerConfig.extraArgs
+# as its own commit: shrinking both at once would leave no way to attribute the
+# drop to either.
+apiVersion: v1alpha1
+kind: KubeAuditPolicyConfig
+configuration:
+  apiVersion: audit.k8s.io/v1
+  kind: Policy
+  rules:
+    - level: None
+      resources:
+        - group: coordination.k8s.io
+          resources: [leases]
+    - level: Metadata
+---
 # KubePrism = node-local API load balancer. Was `machine.features.kubePrism`.
 # 7445 is what the cilium HelmRelease's `k8sServicePort` and every kubelet point
 # at, so this port is load-bearing.
