@@ -14,12 +14,22 @@
 # provider's list (the OpenRouter ids stay selectable — and still 404 at magpie, which
 # is why a per-agent MODEL_OVERRIDE should name one of THESE).
 #
-# The ids are magpie's, not OpenRouter's. `group/default` is the routing group magpie
-# fans out to and the one this app should default to; the four provider ids are what
-# the gateway key `agent-swarm` is scoped to (`curl $MAGPIE/v1/models`, or the list a
-# wrong model's 404 returns). Refresh this file when magpie's inventory changes: a
-# stale id resolves in pi and 404s at magpie, which is exactly the failure this file
-# removes.
+# The ids are magpie's, not OpenRouter's: this key serves exactly three of them, and
+# the file lists those three — `group/default` (the routing group magpie fans out to
+# and what this app defaults to), `group/ux` (the UX routing group helmrelease.yaml's
+# ux-principles pool prefers), and `auto/deepseek-v4.1-flash` (magpie's auto-economy
+# alias). Read the list back with the app's OWN key, from a pool pod, because that is
+# the client this inventory belongs to:
+#   kubectl -n agent-swarm exec agent-swarm-ux-principles-0 -- \
+#     curl -s -H "Authorization: Bearer $OPENROUTER_API_KEY" \
+#       http://magpie.magpie.svc:3430/v1/models
+# Refresh this file when that list changes: a stale id resolves in pi and 404s at
+# magpie, which is exactly the failure this file removes (the four provider ids that
+# used to sit here had already dropped out of the key's scope).
+#
+# `thinkingLevelMap` mirrors the endpoint's own `supported_reasoning_levels`: pi offers
+# only the levels a model lists, so `group/ux` — low/high, no `max` — can never be asked
+# for an effort magpie would reject, while `group/default` keeps all three.
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -35,41 +45,28 @@ data:
               "id": "group/default",
               "name": "magpie group/default",
               "reasoning": true,
+              "thinkingLevelMap": { "low": "low", "high": "high", "max": "max" },
               "input": ["text", "image"],
               "contextWindow": 1000000,
               "maxTokens": 384000
             },
             {
-              "id": "deepseek/deepseek-flash",
-              "name": "magpie deepseek/deepseek-flash",
+              "id": "group/ux",
+              "name": "magpie group/ux",
               "reasoning": true,
-              "input": ["text", "image"],
-              "contextWindow": 1048576,
-              "maxTokens": 32768
-            },
-            {
-              "id": "opendesign/deepseek-v4.1-flash-eco",
-              "name": "magpie opendesign/deepseek-v4.1-flash-eco",
-              "reasoning": false,
-              "input": ["text"],
-              "contextWindow": 1048576,
-              "maxTokens": 32768
-            },
-            {
-              "id": "zhipu/glm-5.3",
-              "name": "magpie zhipu/glm-5.3",
-              "reasoning": true,
-              "input": ["text"],
-              "contextWindow": 1000000,
-              "maxTokens": 131072
-            },
-            {
-              "id": "zhipu/glm-5.3-flash",
-              "name": "magpie zhipu/glm-5.3-flash",
-              "reasoning": true,
+              "thinkingLevelMap": { "low": "low", "high": "high" },
               "input": ["text", "image"],
               "contextWindow": 1000000,
-              "maxTokens": 131072
+              "maxTokens": 384000
+            },
+            {
+              "id": "auto/deepseek-v4.1-flash",
+              "name": "magpie auto/deepseek-v4.1-flash",
+              "reasoning": true,
+              "thinkingLevelMap": { "low": "low", "high": "high", "max": "max" },
+              "input": ["text", "image"],
+              "contextWindow": 1000000,
+              "maxTokens": 384000
             }
           ]
         }
