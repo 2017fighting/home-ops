@@ -6,7 +6,7 @@ metadata:
   name: vaultwarden
   namespace: vaultwarden
   annotations:
-    dynacat/icon: di:vaultwarden
+    dynacat/icon: auto-invert di:vaultwarden
 spec:
   hostnames:
     - vaultwarden.example.com
