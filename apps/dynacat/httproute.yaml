@@ -22,6 +22,10 @@ kind: HTTPRoute
 metadata:
   name: dynacat
   namespace: dynacat
+  annotations:
+    # The dashboard does not list itself (glance did the same). Removing this line
+    # is all it takes to give it a card (ADR-0066).
+    dynacat/hide: "true"
 spec:
   hostnames:
     - home.example.com

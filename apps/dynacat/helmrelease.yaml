@@ -54,8 +54,21 @@ spec:
     name: app-template
     namespace: flux-system
   values:
+    global:
+      # The ServiceAccount is declared in rbac.yaml (the ClusterRoleBinding binds that
+      # name). app-template 5.x creates one per release by default unless this key is set —
+      # `controllers.main.serviceAccount.name` does NOT suppress it — so without this the
+      # chart would create a SECOND `dynacat` ServiceAccount and fight git for the object.
+      createDefaultServiceAccount: false
+    defaultPodOptions:
+      # The discovery sidecar reads HTTPRoutes with this pod's identity (rbac.yaml: one
+      # ClusterRole over `httproutes`, read-only). Stated rather than inherited because it
+      # is the whole point of the ServiceAccount existing.
+      automountServiceAccountToken: true
     controllers:
       main:
+        serviceAccount:
+          name: dynacat
         annotations:
           reloader.stakater.com/auto: "true" # ConfigMap/Secret change -> rolling restart
         strategy: Recreate
@@ -66,18 +79,27 @@ spec:
               tag: "3.0.4"
               pullPolicy: IfNotPresent
             # Copy ONLY while the target is absent: every later start (an image bump, a
-            # reloader restart, a node drain) must keep the config the editor produced.
+            # reloader restart, a node drain) must keep the config the editor produced,
+            # and the discovered pages are the sidecar's from its first tick on.
             # `[ -f ]` rather than `cp -n` because busybox's `-n` is not the flag the
-            # GNU habit expects.
+            # GNU habit expects. The pages directory must exist before either copy: the
+            # config `$include`s a file inside it.
             command:
               - /bin/sh
               - -c
               - |
+                mkdir -p /app/config/pages
                 if [ -f /app/config/dynacat.yml ]; then
                   echo "seed-config: keeping the existing /app/config/dynacat.yml"
                 else
                   cp /app/config-template/dynacat.yml /app/config/dynacat.yml
                   echo "seed-config: seeded /app/config/dynacat.yml from the ConfigMap"
+                fi
+                if [ -f /app/config/pages/discovered.yml ]; then
+                  echo "seed-config: keeping the existing pages/discovered.yml"
+                else
+                  cp /app/config-template/discovered.yml /app/config/pages/discovered.yml
+                  echo "seed-config: seeded pages/discovered.yml from the ConfigMap"
                 fi
         containers:
           app:
@@ -140,6 +162,30 @@ spec:
                   # budget is there to outlast the pull, not the app.
                   failureThreshold: 60
                   periodSeconds: 10
+          # The discovery loop (ADR-0066): HTTPRoutes in, `pages/discovered.yml` out, on
+          # the SAME claim the app reads. Standard library only, so the image is the one
+          # the repo already pins for its two other stdlib scripts.
+          #
+          # NO PROBES, and no readiness contribution either: the sidecar serves nothing, so a
+          # probe could only restart the pod over a failed list call — and the script already
+          # keeps the last good file when the API refuses it.
+          discovery:
+            image:
+              repository: library/python
+              tag: "3.15-alpine"
+              pullPolicy: IfNotPresent
+            command:
+              - python3
+              - /scripts/discover.py
+            env:
+              - name: DISCOVERY_INTERVAL
+                value: "60" # seconds; a route annotation is a change nobody is waiting on
+            resources:
+              requests:
+                cpu: 5m
+                memory: 32Mi
+              limits:
+                memory: 128Mi
     service:
       main:
         controller: main
@@ -159,6 +205,17 @@ spec:
         defaultMode: 0444 # read-only by mount; the init container copies, never edits
         globalMounts:
           - path: /app/config-template
+      script:
+        type: configMap
+        name: dynacat-discovery
+        defaultMode: 0444
+        # The `discovery` container only: the app has no use for the script, and a mount
+        # nobody reads is a file every process can open.
+        advancedMounts:
+          main:
+            discovery:
+              - path: /scripts
+                readOnly: true
       cache:
         type: emptyDir
         globalMounts:

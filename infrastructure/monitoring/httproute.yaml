@@ -9,6 +9,8 @@ kind: HTTPRoute
 metadata:
   name: grafana
   namespace: monitoring
+  annotations:
+    dynacat/audience: ops
 spec:
   hostnames:
     - grafana.example.com

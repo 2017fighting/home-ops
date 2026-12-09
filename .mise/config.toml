@@ -179,6 +179,7 @@ depends = [
   "validate:test-stage-list",
   "validate:test-announce",
   "validate:test-egress-canary",
+  "validate:test-dynacat-discovery",
   "validate:test-cnpg-reaper",
   "validate:test-snapshot-watch",
   "validate:test-qbt-init",
@@ -554,6 +555,16 @@ run = "uv run --quiet --locked scripts/tests/test_announce.py"
 [tasks."validate:test-egress-canary"]
 description = "Contract tests for the egress canary probe (offline)"
 run = "uv run --quiet --locked scripts/tests/test_egress_canary.py"
+
+[tasks."validate:test-dynacat-discovery"]
+# The discovery loop's contract (ADR-0066): HTTPRoute annotations in, the two pages out —
+# and the two decisions its header argues, which are the ones a refactor would quietly
+# reverse: rewrite only when the bytes change (every dynacat config reload clears its
+# widget cache) and rewrite IN PLACE (a renamed file stops being watched, so the dashboard
+# would freeze on the last page shape while the script kept reporting success).
+# Offline: the module is extracted from the ConfigMap the sidecar mounts.
+description = "Contract tests for the dynacat discovery loop (offline)"
+run = "uv run --quiet --locked scripts/tests/test_dynacat_discovery.py"
 
 [tasks."validate:test-cnpg-reaper"]
 # The reaper's contract (ADR-0057): the keep window, the two interlocks that refuse to

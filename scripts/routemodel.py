@@ -49,6 +49,7 @@ class RouteDoc:
     rel: str
     owner: str = ""
     spec: dict | None = None
+    annotations: dict = field(default_factory=dict)
     hostnames: list | None = None
     rules: list | None = None
     readable_rules: tuple[dict, ...] = ()
@@ -74,6 +75,93 @@ class RouteDoc:
         return [(idx, rule) for idx, rule in enumerate(self.rules) if isinstance(rule, dict)]
 
 
+# The discovery vocabulary (ADR-0066). A route annotates itself INTO the dashboard, and the
+# program that reads these annotations is a sidecar in another language — so this model is the
+# only thing between a typo and a dashboard entry that silently never appears.
+DYNACAT_PREFIX = "dynacat/"
+DYNACAT_AUDIENCES = ("all", "ops")
+DYNACAT_KEYS = ("audience", "hide", "title", "icon", "description")
+# The two that change WHERE an entry goes, and therefore the two that are pointless without a
+# hostname to place. `title`/`icon`/`description` are decoration on an entry that has one.
+DYNACAT_PLACING_KEYS = ("audience", "hide")
+
+
+def _annotations(doc: object, rel: str) -> tuple[dict, list[str]]:
+    """`metadata.annotations`, as written, plus the shape problems met reading it.
+
+    Read here rather than by each consumer because the walk is the same one: a route's
+    annotations are part of the document `read` already owns. Only the `dynacat/*` half is
+    judged (`_dynacat_problems`); every other annotation is somebody else's business.
+    """
+    problems: list[str] = []
+    metadata, _ = yamlshape.mapping(doc, "metadata")
+    if metadata is None:
+        # A non-mapping `metadata` is check 20's finding (key order and shape), not this one.
+        return {}, problems
+    raw, raw_err = yamlshape.mapping(metadata, "annotations", prefix="metadata")
+    if raw is None:
+        if raw_err is not None:
+            problems.append(
+                raw_err.format(
+                    rel,
+                    "the annotations this route carries cannot be read, so which discovery "
+                    "entries (ADR-0066) it declares is not weighed here",
+                )
+            )
+        return {}, problems
+    kept: dict = {}
+    for key, value in raw.items():
+        if not isinstance(key, str) or not isinstance(value, str):
+            problems.append(
+                f"{rel}: an annotation under `metadata.annotations` is not a string "
+                f"key/value pair ({key!r}) — a discovery entry read from it would be "
+                f"silently wrong (ADR-0066)"
+            )
+            continue
+        kept[key] = value
+    return kept, problems
+
+
+def _dynacat_problems(doc: RouteDoc) -> tuple[str, ...]:
+    """What a route's `dynacat/*` annotations get wrong (ADR-0066's vocabulary)."""
+    out: list[str] = []
+    placing: list[str] = []
+    for key in sorted(doc.annotations):
+        if not key.startswith(DYNACAT_PREFIX):
+            continue
+        short = key[len(DYNACAT_PREFIX) :]
+        value = doc.annotations[key]
+        if short not in DYNACAT_KEYS:
+            out.append(
+                f"{doc.rel}: unknown annotation {key!r} — the discovery vocabulary is "
+                f"{', '.join(DYNACAT_PREFIX + name for name in DYNACAT_KEYS)} (ADR-0066). "
+                f"An annotation nothing reads is a dashboard entry that silently never "
+                f"appears, which is the failure this vocabulary exists to make loud"
+            )
+        elif short == "audience" and value not in DYNACAT_AUDIENCES:
+            out.append(
+                f"{doc.rel}: {key}: {value!r} is not an audience — it is one of "
+                f"{', '.join(DYNACAT_AUDIENCES)} (ADR-0066), and the generator falls back to "
+                f"`all` on anything else, which is the WRONG page for an ops-only name: it "
+                f"would be shown to friends"
+            )
+        elif short == "hide" and value not in ("true", "false"):
+            out.append(
+                f"{doc.rel}: {key}: {value!r} is not `\"true\"`/`\"false\"` — the generator "
+                f"hides on `\"true\"` and shows everything else (ADR-0066), so this line "
+                f"does nothing"
+            )
+        if short in DYNACAT_PLACING_KEYS:
+            placing.append(key)
+    if placing and not doc.valid_hostnames:
+        out.append(
+            f"{doc.rel}: {', '.join(repr(key) for key in placing)} names no hostname to "
+            f"place — a route with no readable `spec.hostnames` entry has no URL to link, so "
+            f"the annotation has nothing to act on (ADR-0066)"
+        )
+    return tuple(out)
+
+
 def read(rel: str, doc: object, *, owner: str = "") -> RouteDoc:
     """Read one HTTPRoute document's shape once, into a `RouteDoc` with its problems.
 
@@ -83,6 +171,8 @@ def read(rel: str, doc: object, *, owner: str = "") -> RouteDoc:
     rule, its own shape and its `backendRefs` list. `problems` therefore reads in report order.
     """
     problems: list[str] = []
+    annotations, annotation_problems = _annotations(doc, rel)
+    problems.extend(annotation_problems)
     spec, spec_err = yamlshape.mapping(doc, "spec")
     if spec_err is not None:
         problems.append(
@@ -92,7 +182,7 @@ def read(rel: str, doc: object, *, owner: str = "") -> RouteDoc:
                 "here, so neither is weighed",
             )
         )
-        return RouteDoc(rel=rel, owner=owner, problems=tuple(problems))
+        return RouteDoc(rel=rel, owner=owner, annotations=annotations, problems=tuple(problems))
 
     hostnames, hostnames_err = yamlshape.listing(spec, "hostnames", prefix="spec")
     if hostnames_err is not None:
@@ -128,6 +218,7 @@ def read(rel: str, doc: object, *, owner: str = "") -> RouteDoc:
             rel=rel,
             owner=owner,
             spec=spec,
+            annotations=annotations,
             hostnames=hostnames,
             problems=tuple(problems),
         )
@@ -160,6 +251,7 @@ def read(rel: str, doc: object, *, owner: str = "") -> RouteDoc:
         rel=rel,
         owner=owner,
         spec=spec,
+        annotations=annotations,
         hostnames=hostnames,
         rules=rules,
         readable_rules=tuple(readable),
@@ -219,6 +311,7 @@ def diagnose(
 ) -> tuple[str, ...]:
     """Emit each `RouteDoc`'s shape problems, then validate app backendRefs against releases."""
     out: list[str] = [problem for doc in route_docs for problem in doc.problems]
+    out.extend(problem for doc in route_docs for problem in _dynacat_problems(doc))
     readable_rules = {doc.rel: doc.readable_rules for doc in route_docs}
     route_rels = set(readable_rules)
 

@@ -27,6 +27,8 @@ kind: HTTPRoute
 metadata:
   name: magpie
   namespace: magpie
+  annotations:
+    dynacat/audience: ops
 spec:
   hostnames:
     - magpie.example.com

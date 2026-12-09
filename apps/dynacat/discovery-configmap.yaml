@@ -1,0 +1,221 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/configmap-v1.json
+# The discovery loop (ADR-0066): HTTPRoute annotations in, dynacat pages out.
+#
+# Runs as the `discovery` sidecar of the dynacat pod, reads the same claim the app
+# reads, and rewrites ONE file — `pages/discovered.yml` — which the app's config
+# `$include`s. Annotate a route and it appears on the next tick; delete the annotation
+# (or the route) and it disappears; nothing else in the dashboard's config moves.
+#
+# WHY A SIDECAR AND NOT A CRONJOB: the writer and the reader must share `/app/config`,
+# and a sidecar shares the pod's claim (`ReadWriteOnce`) with no second scheduler, no
+# RWX, and no cross-root claim name to keep in step.
+#
+# WHY THE SCRIPT IS HERE AND NOT IN AN IMAGE: it is ~150 lines of standard library that
+# reads one API resource and writes one file. A ConfigMap is reviewable in the PR, and
+# the image it runs in (`library/python:*-alpine`) is one the repo already pins for the
+# two other stdlib scripts (`infrastructure/monitoring/truenas-snapshot-watch`,
+# `infrastructure/database/cnpg-reaper`).
+#
+# THE VOCABULARY (also asserted by `scripts/routemodel.py`, check 12, so a typo is a
+# lint failure rather than a silently unchanged dashboard):
+#   dynacat/audience      `all` | `ops`   which page the entry lands on (default `all`)
+#   dynacat/hide          `"true"`        keep the route off both pages
+#   dynacat/title         free text       link text (default: first hostname label)
+#   dynacat/icon          dynacat spec    e.g. `di:jellyfin`, `si:github`, or an image URL
+#   dynacat/description   free text       the line under the link
+# Any other `dynacat/*` key is a lint failure — a typo that renders as "nothing changed"
+# is the failure mode this vocabulary has to be able to catch.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: dynacat-discovery
+  namespace: dynacat
+data:
+  discover.py: |
+    #!/usr/bin/env python3
+    """Render dynacat's discovered pages from HTTPRoute annotations (ADR-0066)."""
+
+    import json
+    import os
+    import ssl
+    import sys
+    import time
+    import urllib.error
+    import urllib.request
+
+    SA_DIR = "/var/run/secrets/kubernetes.io/serviceaccount"
+    API = "https://kubernetes.default.svc"
+    ROUTES = "/apis/gateway.networking.k8s.io/v1/httproutes"
+    OUT = os.environ.get("DISCOVERY_OUT", "/app/config/pages/discovered.yml")
+    INTERVAL = int(os.environ.get("DISCOVERY_INTERVAL", "60"))
+
+    # The two pages this renders, and who may open them (dynacat's own per-page fields:
+    # `allowed-users` / `allowed-groups`, which need OIDC — groups only ever come from
+    # claims). The app's `auth` block decides who may SIGN IN; this decides what they SEE,
+    # which is why the two lists are not derived from each other.
+    PAGES = (
+        {
+            "name": "Home",
+            "audience": "all",
+            "allowed-users": ["zhao"],
+            "allowed-groups": ["friends"],
+        },
+        {
+            "name": "Ops",
+            "audience": "ops",
+            "allowed-users": ["zhao"],
+        },
+    )
+
+
+    def log(message):
+        print(f"discovery: {message}", flush=True)
+
+
+    def get_routes():
+        """List every HTTPRoute. The token is re-read on every call on purpose: projected
+        ServiceAccount tokens rotate, and a value captured at startup goes stale."""
+        with open(f"{SA_DIR}/token", encoding="utf-8") as handle:
+            token = handle.read().strip()
+        request = urllib.request.Request(
+            API + ROUTES,
+            headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
+        )
+        context = ssl.create_default_context(cafile=f"{SA_DIR}/ca.crt")
+        with urllib.request.urlopen(request, context=context, timeout=30) as response:
+            return json.load(response).get("items", [])
+
+
+    def first_hostname(route):
+        names = (route.get("spec") or {}).get("hostnames") or []
+        return next((name for name in names if isinstance(name, str)), "")
+
+
+    def default_title(host):
+        """`agent-swarm.example.com` -> `Agent Swarm`: useful without any annotation."""
+        label = host.split(".")[0].replace("-", " ")
+        return " ".join(word.capitalize() for word in label.split())
+
+
+    def entry(route, warnings):
+        """One link, or None when this route should not appear."""
+        meta = route.get("metadata") or {}
+        annotations = meta.get("annotations") or {}
+        where = f"{meta.get('namespace')}/{meta.get('name')}"
+        if annotations.get("dynacat/hide", "").lower() == "true":
+            return None
+        host = first_hostname(route)
+        if not host:
+            warnings.append(f"{where}: no spec.hostnames entry, so there is no URL to link")
+            return None
+        link = {
+            "title": annotations.get("dynacat/title") or default_title(host),
+            "url": f"https://{host}",
+        }
+        if icon := annotations.get("dynacat/icon"):
+            link["icon"] = icon
+        if description := annotations.get("dynacat/description"):
+            link["description"] = description
+        audience = annotations.get("dynacat/audience", "all")
+        if audience not in {"all", "ops"}:
+            # The lint rejects this too; here it must not silently hide an entry.
+            warnings.append(f"{where}: unknown dynacat/audience {audience!r}, showing it on `all`")
+            audience = "all"
+        return meta.get("namespace", ""), audience, link
+
+
+    def build(routes):
+        """The two pages, each with one bookmarks widget grouped by namespace."""
+        warnings = []
+        by_namespace = {}
+        for route in routes:
+            parsed = entry(route, warnings)
+            if parsed is None:
+                continue
+            namespace, audience, link = parsed
+            by_namespace.setdefault(audience, {}).setdefault(namespace, []).append(link)
+
+        pages = []
+        for page in PAGES:
+            groups = []
+            for namespace in sorted(by_namespace.get(page["audience"], {})):
+                links = sorted(
+                    by_namespace[page["audience"]][namespace], key=lambda item: item["title"]
+                )
+                groups.append({"title": namespace, "links": links})
+            rendered = {key: value for key, value in page.items() if key != "audience"}
+            rendered["columns"] = [
+                {
+                    "size": "full",
+                    "widgets": [{"type": "bookmarks", "style": "grid", "groups": groups}],
+                }
+            ]
+            pages.append(rendered)
+        return pages, warnings
+
+
+    def render(pages):
+        """JSON is a subset of YAML, so `json` is the serializer; the two comment lines
+        ahead of it are for a human who opens the file on the claim."""
+        header = (
+            "# GENERATED by the dynacat discovery sidecar — do not edit.\n"
+            "# Source: `dynacat/audience`, `dynacat/hide`, `dynacat/title`, `dynacat/icon`,\n"
+            "# `dynacat/description` annotations on HTTPRoutes (ADR-0066).\n"
+        )
+        return header + json.dumps(pages, indent=2, ensure_ascii=False) + "\n"
+
+
+    def publish(text):
+        """Write in place, and only when the bytes changed.
+
+        In place, because dynacat watches the INCLUDED file and a renamed replacement
+        stops being watched even if it is recreated (upstream's own note). Only on
+        change, because every reload clears dynacat's widget cache."""
+        try:
+            with open(OUT, encoding="utf-8") as handle:
+                if handle.read() == text:
+                    return False
+        except FileNotFoundError:
+            pass
+        os.makedirs(os.path.dirname(OUT), exist_ok=True)
+        with open(OUT, "w", encoding="utf-8") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        return True
+
+
+    def tick():
+        started = time.monotonic()
+        try:
+            pages, warnings = build(get_routes())
+        except (urllib.error.URLError, TimeoutError, OSError, ValueError) as error:
+            # Keep serving the last good file: an API blip must not empty the dashboard.
+            log(f"could not read HTTPRoutes ({error}); keeping {OUT} as it was")
+            return
+        for warning in warnings:
+            log(f"warning: {warning}")
+        changed = publish(render(pages))
+        counts = ", ".join(
+            f"{page['name']} {sum(len(g['links']) for g in page['columns'][0]['widgets'][0]['groups'])}"
+            for page in pages
+        )
+        log(
+            f"{'wrote' if changed else 'unchanged'} {OUT} ({counts}) "
+            f"in {time.monotonic() - started:.2f}s"
+        )
+
+
+    def main():
+        log(f"starting: every {INTERVAL}s, {API}{ROUTES} -> {OUT}")
+        while True:
+            tick()
+            time.sleep(INTERVAL)
+
+
+    if __name__ == "__main__":
+        try:
+            main()
+        except KeyboardInterrupt:
+            sys.exit(0)

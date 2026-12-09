@@ -11,6 +11,8 @@ kind: HTTPRoute
 metadata:
   name: syncthing
   namespace: syncthing
+  annotations:
+    dynacat/audience: ops
 spec:
   hostnames:
     - syncthing.example.com

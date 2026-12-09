@@ -134,11 +134,12 @@ class ModuleLoading(unittest.TestCase):
         a gate (and the moment a mistyped `data` key that stops matching gets caught).
         Four, not three, since cnpg-reaper joined — the extractor's header still says
         "two ConfigMaps", and that sentence no longer counts what it walks. Five since the
-        snapshot watch joined (ADR-0059).
+        snapshot watch joined (ADR-0059), six since dynacat's discovery loop did (ADR-0066).
         """
         self.assertEqual(
             [s.where for s in embeddedpy.discover(SCRIPTS.parent)],
             [
+                "apps/dynacat/discovery-configmap.yaml:data.discover.py",
                 "apps/egress-canary/configmap.yaml:data.canary.py",
                 "apps/qbittorrent-private/configmap.yaml:data.init_conf.py",
                 "apps/qbittorrent-private/configmap.yaml:data.announce.py",

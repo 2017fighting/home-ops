@@ -5,6 +5,8 @@ kind: HTTPRoute
 metadata:
   name: headlamp
   namespace: headlamp
+  annotations:
+    dynacat/audience: ops
 spec:
   hostnames:
     - headlamp.example.com

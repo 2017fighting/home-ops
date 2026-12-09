@@ -19,6 +19,8 @@ kind: HTTPRoute
 metadata:
   name: agent-swarm
   namespace: agent-swarm
+  annotations:
+    dynacat/audience: ops
 spec:
   hostnames:
     - agent-swarm.example.com

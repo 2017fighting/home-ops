@@ -1,0 +1,38 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/serviceaccount-v1.json
+# The dashboard pod's own identity (ADR-0066). It exists for the `discovery` sidecar,
+# which reads HTTPRoutes to render the pages — the app container needs nothing from the
+# API, so the grant below is the whole of it.
+#
+# LEAST PRIVILEGE, AND NAMED FOR IT: one ClusterRole over one resource, `httproutes` in
+# `gateway.networking.k8s.io`, read-only. Cluster-scoped because the routes to discover
+# live in every app's namespace — a namespaced Role would only ever see `dynacat`. No
+# `watch`: the loop polls once a minute, and a verb nobody calls is a permission nobody
+# needs. This is why the dashboard does NOT reuse headlamp's `cluster-admin` shape.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: dynacat
+  namespace: dynacat
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: dynacat-discovery
+rules:
+  - apiGroups: ["gateway.networking.k8s.io"]
+    resources: ["httproutes"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: dynacat-discovery
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: dynacat-discovery
+subjects:
+  - kind: ServiceAccount
+    name: dynacat
+    namespace: dynacat

@@ -11,6 +11,8 @@ kind: HTTPRoute
 metadata:
   name: lldap
   namespace: lldap
+  annotations:
+    dynacat/audience: ops
 spec:
   hostnames:
     - lldap.example.com

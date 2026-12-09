@@ -4,6 +4,8 @@ kind: HTTPRoute
 metadata:
   name: piswitch
   namespace: piswitch
+  annotations:
+    dynacat/audience: ops
 spec:
   hostnames:
     - piswitch.example.com
