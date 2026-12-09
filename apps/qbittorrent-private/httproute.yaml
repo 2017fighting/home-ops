@@ -9,7 +9,7 @@ metadata:
   namespace: qbittorrent-private
   annotations:
     dynacat/audience: ops
-    dynacat/icon: si:qbittorrent
+    dynacat/icon: di:qbittorrent
 spec:
   hostnames:
     - download.example.com
