@@ -566,11 +566,18 @@ data:
           # never asks; the warning against it is about PUBLIC clients and exposed secrets,
           # and this one is confidential, server-side, and asks for nothing but
           # openid/profile/email/groups.
+          # `authorization_policy: one_factor` — the operator's call, 2026-12-09: a dashboard
+          # is a page that stays open, and re-asking for TOTP whenever the authelia session is
+          # still at 1FA made the name worse to use than the rest of the fleet. The blast radius
+          # is this CLIENT only: authelia's own login still uses whatever factor the session has,
+          # and the dashboard's `Ops` page keeps `allowed-users: [zhao]`, so a password-only
+          # session does not see the control plane. Same class as headlamp (one_factor) rather
+          # than outline/grafana/moviepilot/qui (two_factor).
           - client_id: 'dynacat'
             client_name: 'Dynacat'
             client_secret: '$pbkdf2-sha512$310000$376Z2EkjdPT2LAVsNsqYhg$F7xHpMuk13ZhPP8Er9RtjOTvGPxWz/TS9uSfc2vh3wcNIGhJAYqAbX/W19i0Je1x9jNDd2Ww0.0siiyRcU9QQg'
             public: false
-            authorization_policy: 'two_factor'
+            authorization_policy: 'one_factor'
             claims_policy: 'dynacat'
             consent_mode: 'implicit'
             require_pkce: true
