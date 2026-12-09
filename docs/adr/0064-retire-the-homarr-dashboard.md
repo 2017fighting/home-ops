@@ -114,7 +114,51 @@ broken one, and asks every future audit what it is for.
   deletes was 17 MB and 1Gi, and the residue it removes was a route, a client, a database, a
   claim, an image in renovate and three lint couplings.
 
-## Measured, after the live run
+## Measured, after the live run (2026-12-09)
 
-To be appended once the runbook above has run on `home` — the same table as "The problem",
-re-taken, plus the two counting lines (`ns-audit`, `pv-audit`, `pvc-audit`) on that day.
+The same table as "The problem", re-taken once the runbook above had run:
+
+| what | before | after |
+|---|---|---|
+| `HelmRelease/homarr` | `Ready` 25d | gone — the Kustomization's finalizer pruned HR, Service, ConfigMap, Secret and the PVC, and helm-controller uninstalled release `homarr.v8` |
+| the pod | 228Mi actual, requests 200m / 512Mi | gone; 127 pods remain, 128 before |
+| `/appdata` | `homarr-appdata` `Bound` on `snap30d`, PV `pvc-f92707b8-…` | PVC pruned with the namespace, PV `Released` → deleted by hand |
+| cnpg | database `homarr` 17 MB, role `homarr` | `DROP DATABASE` by the CR's reclaim policy; role dropped by hand (see below) |
+| authelia | client `homarr`, `bypass` for `home.example.com` | both gone; `default_redirection_url` still `https://home.example.com`, now a 404 until the replacement lands |
+
+Node memory, `kubectl top node`, used: cp-0 65% → 66%, cp-1 81% → 80%, cp-2 70% → 68% —
+inside node-level noise, which is what a 228Mi pod in a 9Gi-per-node cluster is. The number
+that is not noise is cluster-wide **memory requests 28.67Gi / 128 pods → 28.17Gi / 127 pods**:
+exactly the 512Mi this release asked for.
+
+Audits on the same day: `ns-audit` OK (50 live namespaces, 44 declared, 2 allow-listed),
+`pvc-audit` OK (51 claims, 0 unexplained), `va-audit` OK (43 attachments, none dangling or
+stuck). **`pv-audit` is NOT clean, and this change is not why**: it reports 5 unclaimed
+`Released` volumes — `hath/hath`, `syncthing/syncthing-config`, `magpie/magpie-config`,
+`database/pg-cluster-1`, `database/pg-cluster-2` — all created between 2026-07-11 and
+2026-11-26. homarr's PV was never one of them (it was `Bound` until this run), so the set of
+findings is the same before and after, minus nothing. They are someone else's runbook.
+
+Three things this run taught that the decision above did not know:
+
+**1. cnpg does not drop a role that leaves `spec.managed.roles`.** The Cluster reconciled
+healthy, with `homarr` still in `pg_roles`, owning nothing, and no condition or event saying
+so — measured on 2026-12-09 rather than read from the docs. `DROP ROLE homarr` by hand then
+succeeded. That list DECLARES roles; it does not reap them, and the note now sits above it in
+`cluster-pg.yaml` so the next retirement's author does not learn it the same way.
+
+**2. The event order is app → namespace → database, not the database first.** Deleting the
+`Database` CR first is still correct in principle — the role must outlive the objects it owns
+— but its `cnpg.io/deleteDatabase` finalizer waits for the app's connections to go, so the CR
+sat with a `deletionTimestamp` until the pod did. Either order converges; the runbook now says
+so instead of implying the first step is instant.
+
+**3. The TrueNAS half is reported, not touched.** No API credential was in the session, and
+`Retain` means nothing called `deleteSnapshotTaskForDataset`; so the backing dataset and its
+periodic snapshot task are still on the appliance at
+`nova/home-ops/nfs/snap30d/pvc-f92707b8-3f72-452a-bb88-f4112d7d961f`. Steps 1–3 of
+`docs/storage-snapshots.md` › "Deleting a `snap*` PVC" are the cleanup, and step 1 (the task)
+before step 3 (the dataset) is the order that matters: a task whose dataset is gone fails
+silently and forever. This is the same "report the backing store" stance ADR-0036 took, with
+one difference worth stating — the dataset here is a `snap30d` cohort member, so leaving it
+long enough accrues snapshots the class promised to bound.

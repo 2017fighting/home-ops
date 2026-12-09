@@ -190,6 +190,12 @@ spec:
       # `backupMaintenance` behind `BarmanObjectStore`; upstream #6009 is open since
       # 2024-11). Re-adding it here would read as a guarantee that does not exist. What
       # bounds these 30 is CronJob/database/cnpg-reaper, enrolled by the annotation above.
+  # REMOVING A ROW HERE DOES NOT DROP THE ROLE — measured, not assumed: `homarr`'s row left
+  # this list on 2026-12-09 and the operator reconciled the Cluster healthy with the role still
+  # in `pg_roles`, owning nothing, no condition and no event saying so (ADR-0064). This list
+  # DECLARES roles, it does not reap them, so a retirement's runbook ends with
+  # `DROP ROLE <app>` by hand — after the `Database` CR is gone, because `DROP ROLE` refuses
+  # while the role owns objects. Keeping a stale row here is the safer mistake of the two.
   managed:
     roles:
       - name: authelia
