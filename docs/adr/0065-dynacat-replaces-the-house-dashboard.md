@@ -84,3 +84,47 @@ a page's `allowed-users`/`allowed-groups`. The seed ships an empty page in the m
   name, `kubectl delete ns dynacat` — plus the two authelia halves this decision added (the
   client and the `home.example.com` bypass entry), which check 4b will report the moment the row
   is gone.
+
+## Measured, after the live run (2026-12-09)
+
+Shipped as #603 (the app), #604 (the auth secret), #605 (`base-url`). The two follow-ups exist
+because the app did not start, then logged in forever — neither was visible in review, and both
+are recorded in the file that would reintroduce them:
+`apps/dynacat/dynacat-secret.sops.yaml` and `apps/dynacat/configmap.yaml`.
+
+| what | measured once the fixes were in |
+|---|---|
+| the pod | `1/1 Running`, 0 restarts, `panonim/dynacat:3.0.4` |
+| the claim | `Bound`, `ReadWriteOnce`, `truenas-nfs-snap30d`, 1Gi |
+| the route | `home.example.com`, `Accepted=True`, `ResolvedRefs=True` |
+| the OIDC client | `/api/oidc/login` → authelia `authorize` (`client_id=dynacat`, PKCE S256) → its `openid_connect` flow, 303 |
+| the app's own surface | `/api/healthz` 200, `/` 303 → `/login` → 303 → `/api/oidc/login` |
+| `seed-config` | `keeping the existing /app/config/dynacat.yml` on every restart after the first |
+
+**1. `auth.secret-key` is BASE64 and must decode to exactly 64 bytes.** `dynacat.go:112`
+base64-decodes the value and requires `AUTH_SECRET_KEY_LENGTH` (32 + 32). A 64-character hex
+string — the first thing `openssl rand -hex 32` gives you — is itself valid base64 and decodes to
+48 bytes, so the app exited at startup with `secret-key must be exactly 64 bytes`. The value has
+to be what `secret:make` prints: base64 of 64 random bytes, 88 characters. Rotating it cost
+nothing because no session existed yet; it is the same rotation that invalidates every session
+later, which is worth knowing before the next one.
+
+**2. `base-url` is a SUBPATH field, and an absolute URL there destroys the session cookie.**
+The launch config used the form the upstream docs allow ("the full domain and path"), and the
+app builds the cookie Path as `base-url + "/"` (`auth.go:460`), so every `Set-Cookie` carried
+`Path=https://home.example.com/`. That is not a path: browsers ignore an invalid `Path`
+(RFC 6265 §4.1.2.4) and fall back to the response's own directory — `/api/oidc` for the callback
+— so the session cookie was never sent to `/`. The symptom is what makes this one expensive:
+**the callback SUCCEEDS** (`OIDC user logged in username=zhao` in the app log), `auto-redirect-oidc`
+then re-authorizes the already-signed-in authelia session, and the browser loops
+`authorize → callback → authorize` with authelia looking broken. Fixed by removing the field:
+`Path=https://home.example.com/` → `Path=/`, same URL, no browser needed to check.
+
+**3. The seed-only-if-absent guard did its job on day one, and it also fixed the repair order.**
+Both fixes had to reach the RUNNING config, which lives on the claim — so each was applied to
+`/app/config/dynacat.yml` first (dynacat hot-reloads: `Config file changed, reloading`) and to
+the ConfigMap after, for the next fresh volume. `seed-config` reported `keeping the existing`
+on both restarts, i.e. the guard never fought the repair. This is the `git does not describe the
+dashboard` consequence above, exercised within the hour of the deploy: after first boot the two
+copies can only be reconciled by hand, in that direction.
+
