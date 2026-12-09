@@ -10,6 +10,8 @@ kind: HTTPRoute
 metadata:
   name: whoami
   namespace: whoami
+  annotations:
+    dynacat/icon: mdi:account-question
 spec:
   hostnames:
     - whoami.example.com

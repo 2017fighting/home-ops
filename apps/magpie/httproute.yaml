@@ -29,6 +29,7 @@ metadata:
   namespace: magpie
   annotations:
     dynacat/audience: ops
+    dynacat/icon: mdi:brain
 spec:
   hostnames:
     - magpie.example.com

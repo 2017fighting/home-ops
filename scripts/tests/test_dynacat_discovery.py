@@ -68,6 +68,13 @@ class DiscoveryBuildTest(unittest.TestCase):
         pages, warnings = self.md.build([_route("immich", ["immich.example.com"])])
         self.assertEqual(warnings, [])
         self.assertEqual([page["name"] for page in pages], ["Home", "Ops"])
+        widget = pages[0]["columns"][0]["widgets"][0]
+        self.assertTrue(widget["hide-header"], "the widget type name is not a page heading")
+        self.assertEqual(
+            widget["groups"][0]["links"][0]["icon"],
+            self.md.DEFAULT_ICON,
+            "a grid tile with no icon collapses the widget back to a text row",
+        )
         self.assertEqual(_links(self.md, [_route("immich", ["immich.example.com"])], "Home"), ["Immich"])
         home = pages[0]
         self.assertEqual(home["allowed-users"], ["zhao"])

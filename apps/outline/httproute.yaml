@@ -7,6 +7,8 @@ kind: HTTPRoute
 metadata:
   name: outline
   namespace: outline
+  annotations:
+    dynacat/icon: di:outline
 spec:
   hostnames:
     - outline.example.com

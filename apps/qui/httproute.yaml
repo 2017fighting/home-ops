@@ -6,6 +6,7 @@ metadata:
   namespace: qui
   annotations:
     dynacat/audience: ops
+    dynacat/icon: di:qui
 spec:
   hostnames:
     - qui.example.com

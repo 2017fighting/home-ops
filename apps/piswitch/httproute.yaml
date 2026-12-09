@@ -6,6 +6,7 @@ metadata:
   namespace: piswitch
   annotations:
     dynacat/audience: ops
+    dynacat/icon: mdi:raspberry-pi
 spec:
   hostnames:
     - piswitch.example.com

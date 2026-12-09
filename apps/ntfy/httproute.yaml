@@ -11,6 +11,8 @@ kind: HTTPRoute
 metadata:
   name: ntfy
   namespace: ntfy
+  annotations:
+    dynacat/icon: di:ntfy
 spec:
   hostnames:
     - ntfy.example.com

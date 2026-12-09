@@ -8,6 +8,8 @@ kind: HTTPRoute
 metadata:
   name: lanraragi
   namespace: lanraragi
+  annotations:
+    dynacat/icon: mdi:book-open
 spec:
   hostnames:
     - lanraragi.example.com

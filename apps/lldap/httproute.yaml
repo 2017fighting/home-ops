@@ -13,6 +13,7 @@ metadata:
   namespace: lldap
   annotations:
     dynacat/audience: ops
+    dynacat/icon: di:lldap
 spec:
   hostnames:
     - lldap.example.com

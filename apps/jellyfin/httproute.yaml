@@ -5,6 +5,8 @@ kind: HTTPRoute
 metadata:
   name: jellyfin
   namespace: jellyfin
+  annotations:
+    dynacat/icon: di:jellyfin
 spec:
   hostnames:
     - jellyfin.example.com

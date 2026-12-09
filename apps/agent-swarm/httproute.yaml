@@ -21,6 +21,7 @@ metadata:
   namespace: agent-swarm
   annotations:
     dynacat/audience: ops
+    dynacat/icon: mdi:robot
 spec:
   hostnames:
     - agent-swarm.example.com

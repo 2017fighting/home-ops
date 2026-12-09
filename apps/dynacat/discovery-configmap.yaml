@@ -48,6 +48,9 @@ data:
     API = "https://kubernetes.default.svc"
     ROUTES = "/apis/gateway.networking.k8s.io/v1/httproutes"
     OUT = os.environ.get("DISCOVERY_OUT", "/app/config/pages/discovered.yml")
+    # The tile icon for a route that names none: `mdi:apps` is the grid glyph, deliberately
+    # generic rather than a guess at the app's brand icon.
+    DEFAULT_ICON = "mdi:apps"
     INTERVAL = int(os.environ.get("DISCOVERY_INTERVAL", "60"))
 
     # The two pages this renders, and who may open them (dynacat's own per-page fields:
@@ -113,8 +116,10 @@ data:
             "title": annotations.get("dynacat/title") or default_title(host),
             "url": f"https://{host}",
         }
-        if icon := annotations.get("dynacat/icon"):
-            link["icon"] = icon
+        # `style: grid` renders a TILE per link, and a tile with no icon collapses the whole
+        # widget back into a row of plain text (measured on this dashboard). So the fallback
+        # is a generic icon, not nothing: `dynacat/icon` is how an entry gets the right one.
+        link["icon"] = annotations.get("dynacat/icon") or DEFAULT_ICON
         if description := annotations.get("dynacat/description"):
             link["description"] = description
         audience = annotations.get("dynacat/audience", "all")
@@ -152,6 +157,10 @@ data:
                         {
                             "type": "bookmarks",
                             "style": "grid",
+                            # `grid` renders icon tiles; `hide-header` drops the widget's own
+                            # type name ("BOOKMARKS") from the top of the page, which was the
+                            # only heading on an otherwise self-describing grid.
+                            "hide-header": True,
                             "groups": [{"links": links}] if links else [],
                         }
                     ],

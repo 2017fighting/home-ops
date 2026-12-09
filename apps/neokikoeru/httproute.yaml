@@ -6,6 +6,8 @@ kind: HTTPRoute
 metadata:
   name: neokikoeru
   namespace: neokikoeru
+  annotations:
+    dynacat/icon: mdi:music-box
 spec:
   hostnames:
     - neokikoeru.example.com
