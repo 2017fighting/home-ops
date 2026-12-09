@@ -52,7 +52,8 @@ their NFS twins (`20 3`, `40 3`) and with the iSCSI parameter set carried per cl
 volblocksize, LZ4, `iscsi.blocksize: 4096`, `datasetPath: home-ops/iscsi/<tier>`. `Retain` on both,
 because PGDATA is the one volume whose dataset must outlive any CR mistake. Unlike the NFS set there
 is no `snap14d`/`snap90d`/`scratch`: **a class earns its existence from a member**, and adding one
-later is a class plus a migration, never an edit.
+later is a class plus a migration, never an edit. (Amended 2026-12-09: `truenas-iscsi-snap30d`
+takes its second member, agent-fs's claim; ADR-0062's amendment records why.)
 
 **2. PGDATA's tier is a floor under CNPG's chain, not a second recovery mechanism.** CNPG's
 twice-daily `volumeSnapshot` chain stays the recovery path (ADR-0013 owns it, and its freshness alert

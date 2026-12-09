@@ -147,3 +147,57 @@ prune marker covers. Delete both rows, `flux delete kustomization` both names, d
 the claims by their LIVE names (`kubectl -n agent-swarm get pvc`,
 `kubectl -n agent-swarm-webhook get pvc`), then both namespaces — both carry the
 prune-disabled markers, so neither is garbage-collected.
+
+## Amendment (2026-12-09) — agent-fs is on, and it is why an agent's file can be downloaded
+
+The values above shipped with `agentFs.enabled: false`, and the no-agent-fs prompt section
+("Documents: Markdown task attachments") is what the agents then followed. Measured on the first
+completed task that delivered a document, that guidance produces a row nothing can serve:
+
+- the lead registered `kind=shared-fs` with `path=/workspace/shared/misc/<agent-id>/<name>.md`, and
+  `defaultProviderId` stamped `provider_id=agent-fs` on it — `shared-fs` defaults to that
+  (`src/be/db/tasks/attachment-write.ts`) whether or not an agent-fs exists;
+- `/workspace/shared` in a pool pod is a **per-pod emptyDir** (`sharedVolume.existingClaim` was
+  never set; the mount is the node's disk), so the bytes exist inside one pod on one node, and the
+  API pod mounts only `api-data`;
+- `GET /api/fs/tasks/{task}/files/{attachment}/raw` streams from the ACTIVE provider and
+  `backingProviderId` answers null for every pointer row, so the route replies
+  `404 "Attachment is not available for download via the active file provider"` — while the
+  dashboard still renders that same row as a downloadable, previewable file.
+
+Every agent deliverable in this cluster was therefore a dead link, reachable only by `kubectl exec`.
+That is a defect of this deployment's values, not of the task that hit it.
+
+**Decision: `agentFs.enabled: true` with `storageProvider: local`.** agent-fs keeps its SQLite
+database and blobs on its own claim under `/data/storage`, and the chart renders no S3 secret at
+all in that mode — so the earlier "opt-in shared FS wants an S3 bucket this cluster has none of"
+note is stale for chart 2.18.0. Attachments become `kind: agent-fs` objects: streamed back through
+the API, previewable in Comb, searchable, and verified by `store-progress` against the agent's own
+credentials before task state changes.
+
+**Its claim is `truenas-iscsi-snap30d`** — ADR-0055's "irreplaceable-but-small" 30-day tier, because
+that volume is the ONLY copy of every deliverable plus agent-fs's own org/drive/version rows; block
+rather than NFS for the reason already in the STORAGE header, and measured again for this image:
+`config.User` is empty, so agent-fs runs as root and these NFS exports squash root. 10Gi at the
+chart default — documents, not build artifacts.
+
+**Three prefixes join the route: `/agentfs`, `/share`, `/site`.** They are agent-fs's, served by the
+API's streaming proxy (`AGENT_FS_PROXY`, on by default once `AGENT_FS_API_URL` is set; `publicUrl`
+stays blank so Comb and the file links derive `<PUBLIC_MCP_BASE_URL>/agentfs`). Without them the
+SPA's `/` catch-all answers the dashboard's Files view with its own NotFound page while the API
+behind it is healthy. This widens the PATH surface of an existing `edge: native` name, not its
+audience.
+
+What this accepts:
+
+- **The claim is the record.** `snap30d` is a floor under it, not a backup: nothing else holds those
+  blobs, so a lost claim loses the deliverables it held.
+- **First boot downloads the local embedding model** into the same claim (the chart's default
+  `EMBEDDING_PROVIDER=local`). The chart gives agent-fs no probes, so the API's boot seeder can log
+  a skipped provisioning and the on-demand path (`resolveAgentFsSharedContext`) provisions it on the
+  first filesystem request instead — the provider is `agent-fs` from boot either way, because
+  `AGENT_FS_API_URL` is static env.
+- **The container's requests/limits are a starting point, not a measurement** (512Mi request, 2Gi
+  limit), sized for that embedding model.
+- **One more pod and one more claim** in an app this ADR already recorded as fitting the cluster
+  "only just".

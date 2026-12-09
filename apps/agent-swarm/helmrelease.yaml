@@ -62,12 +62,36 @@
 # The API's 10Gi (at-rest encryption key + page-session secret) is on a BLOCK tier
 # where root can write and the key gets a snapshot window (snap7d = "irreplaceable but
 # small", ADR-0055); the personal volumes are NFS, written by the worker's own uid 1000
-# under fsGroup. `OnRootMismatch` refuses to chown an NFS tree on every start.
+# under fsGroup. `OnRootMismatch` refuses to chown an NFS tree on every start. The
+# agent-fs volume below is a third claim on the same terms — block, because its image
+# also ships no USER (`config.User` is empty in the image config).
+#
+# AGENT-FS IS ON, AND WITHOUT IT NOTHING AN AGENT PRODUCES CAN BE FETCHED. That is not a
+# preference, it is the measured behaviour: with no provider configured the API falls
+# back to `local-fs`, whose root is `/app/data/fs`, so an agent's deliverable is only
+# ever a `shared-fs` POINTER (a path inside its own pod, whose `/workspace/shared` is a
+# per-pod emptyDir — `sharedVolume` is unset and the API pod mounts only `api-data`) and
+# `/api/fs/tasks/{id}/files/{id}/raw` answers 404 "not available for download via the
+# active file provider" for every pointer row (src/be/task-attachment-store.ts
+# `backingProviderId`). The prompt's own no-agent-fs output section then tells agents to
+# deliver documents as "Markdown task attachments" — a dead link on this cluster, and
+# the dashboard still renders it as a file. With agent-fs the upload is a real object:
+# `kind: agent-fs`, streamed back through the API, previewable, searchable.
+#
+# ITS STORAGE IS `local`, NOT S3: `storageProvider: local` keeps agent-fs's SQLite and
+# blobs on its own claim under /data/storage and skips the S3 credential entirely (the
+# chart's secret template is not rendered), so the earlier "wants an S3 bucket this
+# cluster has none of" note is stale for this chart version. That claim is then the ONLY
+# copy of every agent deliverable plus the org/drive/version rows, which is exactly
+# ADR-0055's "30 days for the irreplaceable-but-small" — `truenas-iscsi-snap30d`, the
+# iSCSI tier ADR-0057 reserved for PGDATA until it had a second member. 10Gi at the
+# chart's default: documents, not build artifacts.
 #
 # THE DASHBOARD IS A SECOND DEPLOYMENT in this directory (agent-swarm-ui at `/`, the
-# API at `/api`,`/mcp`,`/health`,`/status`,`/p`,`/@swarm` — see httproute.yaml), so the
-# SPA and the API share an origin and there is no CORS or third-party session. The
-# chart's own `ingress` stays off: an Ingress and the HTTPRoute would disagree about `/`.
+# API at `/api`,`/mcp`,`/health`,`/status`,`/p`,`/@swarm` plus agent-fs's proxy at
+# `/agentfs`,`/share`,`/site` — see httproute.yaml), so the SPA and the API share an
+# origin and there is no CORS or third-party session. The chart's own `ingress` stays
+# off: an Ingress and the HTTPRoute would disagree about `/`.
 #
 # EXPOSURE is two names because one row has one Gate Class: this name is `native`
 # (the dashboard's API key is its gate, exactly magpie's model), tailnet-only; GitHub's
@@ -235,7 +259,28 @@ spec:
       enabled: false # SQLite-only sidecar; this app runs on postgres
 
     agentFs:
-      enabled: false # opt-in shared FS wants an S3 bucket this cluster has none of
+      enabled: true # see the AGENT-FS header: without it agent deliverables are unfetchable pointers
+      # Local storage keeps SQLite + blobs on the claim; no S3 secret is rendered.
+      storageProvider: local
+      # The base agent-fs builds its browser-facing share/file links from. It must be the
+      # API's proxy path: there is no agent-fs ingress here, and `/agentfs/*` is the only
+      # origin the tailnet reaches it through. `publicUrl` stays blank on purpose — that is
+      # the API's OWN knob (AGENT_FS_PUBLIC_URL), and blank already makes Comb and the
+      # attachment links use `<PUBLIC_MCP_BASE_URL>/agentfs`.
+      appUrl: https://agent-swarm.example.com/agentfs
+      # Unmeasured starting point, sized for the local embedding model the chart defaults
+      # to (EMBEDDING_PROVIDER=local downloads its weights into /data on first boot).
+      resources:
+        requests:
+          cpu: 100m
+          memory: 512Mi
+        limits:
+          memory: 2Gi
+      storage:
+        size: 10Gi
+        # Root-written, so block (see STORAGE above); snap30d because this volume is the
+        # only copy (ADR-0055's rule, ADR-0057's reserved iSCSI path).
+        storageClassName: truenas-iscsi-snap30d
 
   # The chart's database plumbing ends at a full URL; the mirror's password is a
   # separate env var the API already understands. This is the one seam the chart does

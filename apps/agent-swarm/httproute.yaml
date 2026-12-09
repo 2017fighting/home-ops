@@ -12,6 +12,14 @@
 # API_PATH regex is this list). PathPrefix matches whole segments, so `/p` never
 # swallows `/piswitch`.
 #
+# `/agentfs`, `/share` and `/site` are agent-fs's, served by the API as a streaming
+# proxy (`AGENT_FS_PROXY`, on by default once `AGENT_FS_API_URL` is set —
+# src/http/agentfs-proxy.ts). They MUST be routed above the `/` catch-all: without them
+# the SPA answers `/agentfs/...` with its own NotFound page, and the dashboard's Files
+# view (Comb), the file links agents post, and every public share page would be dead
+# while the API behind them was perfectly healthy. `/share` and `/site` are the public
+# halves of that proxy; they shadow nothing in the SPA, which has no routes under them.
+#
 # No parentRefs: the App Registry template's patch owns spec.parentRefs (CONTEXT.md
 # "Edge ParentRef"); a hand-written block would be silently overwritten.
 apiVersion: gateway.networking.k8s.io/v1
@@ -45,6 +53,15 @@ spec:
         - path:
             type: PathPrefix
             value: /@swarm
+        - path:
+            type: PathPrefix
+            value: /agentfs
+        - path:
+            type: PathPrefix
+            value: /share
+        - path:
+            type: PathPrefix
+            value: /site
       backendRefs:
         - name: agent-swarm-api # the chart's API Service (<fullname>-api)
           port: 3013
