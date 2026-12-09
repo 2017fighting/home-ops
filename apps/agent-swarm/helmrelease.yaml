@@ -325,13 +325,18 @@ spec:
           # `MODEL_OVERRIDE` (the harness fallback) — so the only declarative layer that
           # beats the global tier map is the WORKER's own `MODEL_TIER_*`. A worker reports
           # those on every poll (`X-Model-Tier-Overrides`, stored as
-          # `agents.modelTierOverrides`) and they win as resolution layer 3. The chart
-          # renders no per-pool env map, so this patch is where that layer is stated; the
-          # pod-template env overlays the shared ConfigMap's envFrom, so the global values
-          # stay as they are for the other eleven pools. `MODEL_OVERRIDE` rides along so a
-          # task that pins no model at all lands on group/ux too, rather than on the
-          # adapter default. `group/ux` offers low/high only (no `max`); pi clamps to the
-          # levels the catalog entry lists, and pi-models.configmap.yaml states them.
+          # `agents.modelTierOverrides`) and they win as resolution layer 3. THEIR NAMES
+          # CARRY NO PROVIDER — `MODEL_TIER_SMART`, not `MODEL_TIER_PI_SMART` — because the
+          # runner tags the map with its own harness when it builds the header
+          # (parseWorkerModelTierOverrides reads the bare key and returns
+          # `{ pi: { smart: ... } }`; src/types.ts). The provider-prefixed spelling above
+          # is swarm_config's, read by the API from its own process env. The chart renders
+          # no per-pool env map, so this patch is where that layer is stated; the pod-template
+          # env overlays the shared ConfigMap's envFrom, so the global values stay as they
+          # are for the other eleven pools. `MODEL_OVERRIDE` rides along so a task that pins
+          # no model at all lands on group/ux too, rather than on the adapter default.
+          # `group/ux` offers low/high only (no `max`); pi clamps to the levels the catalog
+          # entry lists, and pi-models.configmap.yaml states them.
           - target:
               kind: StatefulSet
               name: agent-swarm-ux-principles
@@ -348,13 +353,13 @@ spec:
                         env:
                           - name: MODEL_OVERRIDE
                             value: openrouter/group/ux
-                          - name: MODEL_TIER_PI_SMOL
+                          - name: MODEL_TIER_SMOL
                             value: openrouter/group/ux
-                          - name: MODEL_TIER_PI_REGULAR
+                          - name: MODEL_TIER_REGULAR
                             value: openrouter/group/ux
-                          - name: MODEL_TIER_PI_SMART
+                          - name: MODEL_TIER_SMART
                             value: openrouter/group/ux
-                          - name: MODEL_TIER_PI_ULTRA
+                          - name: MODEL_TIER_ULTRA
                             value: openrouter/group/ux
           - target:
               kind: StatefulSet
