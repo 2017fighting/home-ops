@@ -54,7 +54,18 @@ data:
     server:
       host: 0.0.0.0
       port: 8080
-      base-url: https://home.example.com
+      # NO `base-url`, and it must stay out — this cost a live debugging session on
+      # 2026-12-09 (dynacat 3.0.4): the app builds the session cookie's Path as
+      # `base-url + "/"` (auth.go:460), so the documented "full domain and path" form
+      # (`https://home.example.com`) produced `Path=https://home.example.com/` — not a path.
+      # Browsers ignore an invalid Path and fall back to the response's own directory,
+      # which for the OIDC callback is `/api/oidc`, so the session cookie was never sent
+      # to `/`: every page request looked anonymous, and `auto-redirect-oidc` turned that
+      # into an endless authorize → callback → authorize loop (the callback itself
+      # succeeded — the log said `OIDC user logged in username=zhao` — which is what made
+      # it look like an authelia problem rather than a cookie problem).
+      # The field is for SUBPATH hosting only ("set this value to /dynacat"); this app
+      # serves the hostname's ROOT, because the HTTPRoute owns the prefix.
       proxied: true
       trusted-proxies:
         - 10.244.0.0/16
