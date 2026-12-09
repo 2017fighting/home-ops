@@ -49,27 +49,37 @@ per-object. It is also internally consistent on purpose: every `volumeattachment
 
 - `pvc.json` (8) — three Flux inventory label families, because three exist and a rule
   that knew only one would report the other two:
-  `homarr/homarr` (`helm.toolkit.fluxcd.io/name`), `hath/hath-cache`
-  (`kustomize.toolkit.fluxcd.io/name`), `autosubs/media`
+  `outline/outline-legacy-inline` (`helm.toolkit.fluxcd.io/name` — **synthesized**, see
+  the note below), `hath/hath-cache` (`kustomize.toolkit.fluxcd.io/name`), `autosubs/media`
   (`resourceset.fluxcd.controlplane.io/name`); two controller-owned
   (`database/pg-cluster-1` by CNPG's `Cluster`, `monitoring/vmsingle-…` by `VMSingle`);
   **two StatefulSet claims with neither a label nor an owner** —
   `database/valkey-data-…-0` and `monitoring/vmalertmanager-…-0` — which are the false
   positives the whole design has to avoid; and `openlist/openlist-old-data`, the one
   claim nothing accounts for (issue #85).
+
+  **The `helm.toolkit.fluxcd.io/name` sample is the one SYNTHETIC object here**, and it
+  is named as such rather than passed off as a capture. That family has no live producer
+  any more: ADR-0055 moved every app-template claim into a file of its own, and
+  `homarr`'s claim — the last chart-named one, and this file's exemplar since ADR-0036 —
+  went with the app (ADR-0064). The rule survives in `pvc-audit.py` because re-inlining
+  a `persistence:` block would resurrect the generator silently, so the fixture stays and
+  only the names change: `outline-legacy-inline`, uid and PV `pvc-00000000-…-aa`, so no
+  real app is described by a claim it does not have.
 - `pv.json` (9) — the volumes behind the claims above, plus a static NFS PV and an
-  iSCSI PV so both volume shapes appear.
+  iSCSI PV so both volume shapes appear. The synthetic claim's PV
+  (`pvc-00000000-…-aa`) is synthetic for the same reason.
 - `statefulset.json` (2) — **trimmed** to `metadata.{name,namespace}` and
   `spec.volumeClaimTemplates[].metadata.name`, the only fields `pvc-audit.py` reads.
   The untrimmed operator bodies are ~9 KB each of irrelevant spec. This is the one place
   fidelity was traded away, and only because the audit's read surface is two fields.
-- `volumeattachment.json` (5) — real attachments, all healthy. The two **stuck** ones
+- `volumeattachment.json` (4) — real attachments, all healthy. The two **stuck** ones
   this audit was written for were cleared on 2026-10-13 and are recorded in issue #84
   (`pvc-75f6cf32-…` on `home-cp-0` from `2026-07-14T13:49:54Z`, `pvc-39dd55da-…` on
   `home-cp-2` from `2026-07-15T13:52:49Z`, both holding
   `external-attacher/csi-truenas-io`), so the tests *derive* that shape from a captured
   attachment instead — `terminating()` in the test file says so.
-- `ns.json` (48) — **trimmed** to `metadata.name`, the only field `pv-audit.py` reads from
+- `ns.json` (46) — **trimmed** to `metadata.name`, the only field `pv-audit.py` reads from
   a namespace (it uses the live set to flag a `claimRef` whose namespace no longer exists).
   Kept because a missing fixture is an error in the stub, and that audit asks for
   namespaces: without this file its contract tests would fail for the wrong reason.
@@ -82,7 +92,9 @@ per-object. It is also internally consistent on purpose: every `volumeattachment
   cluster (the namespace itself was deleted by hand, the registry's prune being disarmed).
   ADR-0031 repeats it for `javdb-rss`, and `iyuu`'s decommission (2026-11-28) is a third — that
   one also re-captured the file in full, which is why it carries every live namespace again
-  rather than the 39-of-48 slice the previous capture had drifted to.
+  rather than the 39-of-48 slice the previous capture had drifted to. `homarr` is the fourth
+  (ADR-0064), dropped here in the same commit as its App Registry row; this capture was never
+  re-taken in full, so 46 is the slice rather than the live count.
 - `nodes.json` (3) and `daemonset.json` (1) — the cluster as `spegel-verify.py` sees it, so its
   clean case is a real node set and a real Spegel DaemonSet status. **Trimmed**, like
   `statefulset.json` and for the same reason: the captures are 92 KB and 12 KB of taints,

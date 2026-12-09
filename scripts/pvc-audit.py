@@ -23,8 +23,13 @@ repo writes down:
 
     1. PVC documents            apps/autosubs/models-pvc.yaml, … (4 files)
     2. ResourceSet rows         clusters/home/hardlink-substrate.yaml renders one per row
-    3. HelmRelease values       apps/homarr/helmrelease.yaml: persistence.appdata.* — the
-                               chart decides the name; nothing in the repo states it
+    3. HelmRelease values       persistence.<key> with no `existingClaim` — the chart
+                               decides the name; nothing in the repo states it. NO
+                               PRODUCER TODAY: ADR-0055 moved every claim into a file of
+                               its own, and the 2026-12-09 homarr retirement (ADR-0064)
+                               took the last chart-named one with it. The rule stays
+                               because re-inlining a `persistence:` block would
+                               resurrect this generator silently.
     4. operator/StatefulSet     database/pg-1 (CNPG spec.storage),
                                database/valkey-data-…-0, monitoring/vmalertmanager-…-0
 

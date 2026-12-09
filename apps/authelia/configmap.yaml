@@ -154,10 +154,6 @@ data:
             # headers only).
             - 'speedtest.example.com'
             - 'whoami.example.com'
-            # `sso` — homarr: the home.example.com dashboard is an Authelia OIDC
-            # client (replaced glance, which was `native` while empty); its own
-            # OIDC login is the gate, an ext-auth prompt would just double it.
-            - 'home.example.com'
           policy: 'bypass'
 
         # (5) MACHINE HOP — one PATH of one gated name (CONTEXT.md "Machine Hop",
@@ -235,6 +231,10 @@ data:
           # A bare visit to the portal lands on the dashboard instead of the
           # login page's blank state. Must be under `domain` (it is) and must NOT
           # equal `authelia_url` (it doesn't) — authelia refuses that pair.
+          # KEPT THROUGH THE 2026-12-09 HOMARR RETIREMENT (ADR-0064) on purpose: that
+          # route was the name's only producer, so between the retirement and the
+          # replacement app this redirect answers 404. The alternative was a blank
+          # portal for every bare visit, and the name is about to mean something again.
           default_redirection_url: 'https://home.example.com'
       redis:
         host: 'redis.database.svc'
@@ -528,32 +528,7 @@ data:
           # is tailnet-only now. The one remaining application uses the account's own
           # IdPs instead; see terraform/cloudflare/access.tf.)
 
-          # homarr — home.example.com dashboard. Profile comes from the userinfo
-          # endpoint (AUTH_OIDC_FORCE_USERINFO, the shape authelia ≥4.39 wants
-          # — homarr#2635), so no claims_policy is needed. BASIC is homarr's
-          # default token auth. access_token/userinfo both plain-JSON — the
-          # official guide sets both to none for better-auth. one_factor like
-          # headlamp: a daily dashboard, not a data app. groups feeds homarr's
-          # group mapping. Digest generated with the config-header recipe
-          # (authelia crypto hash generate pbkdf2 — the FIRST digest here was
-          # hand-minted with standard base64 (+/) and crashed authelia on load:
-          # go-crypt's alphabet is crypt(3)-style ./ only).
-          - client_id: 'homarr'
-            client_name: 'Homarr'
-            client_secret: '$pbkdf2-sha512$310000$9B.d5CYrPJjmCzxcW6obvg$Vkoxt1WqyTHx4CJQD9wIUGiDhfbQtb2s08qZdHI6QtX/whgHvyxcjCCH6sfQuTKW.b9NvwepEOSR7533nSI.7w'
-            public: false
-            authorization_policy: 'one_factor'
-            redirect_uris:
-              - 'https://home.example.com/api/auth/callback/oidc'
-            scopes:
-              - 'openid'
-              - 'profile'
-              - 'email'
-              - 'groups'
-            token_endpoint_auth_method: 'client_secret_basic'
-            access_token_signed_response_alg: 'none'
-            userinfo_signed_response_alg: 'none'
-            grant_types:
-              - 'authorization_code'
-            response_types:
-              - 'code'
+          # (The `homarr` client lived here: home.example.com was the house dashboard's
+          # OIDC login, one of the `sso` rows. Retired with the app — ADR-0064. The
+          # name is expected back on a replacement dashboard, which brings its own
+          # client; the `default_redirection_url` above points at it meanwhile.)

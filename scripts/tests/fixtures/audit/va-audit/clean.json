@@ -1,5 +1,5 @@
 {
   "exit": 0,
   "stderr": "",
-  "stdout": "va-audit: OK \u2014 5 VolumeAttachments: no dangling PersistentVolume reference, no stuck detach\n"
+  "stdout": "va-audit: OK \u2014 4 VolumeAttachments: no dangling PersistentVolume reference, no stuck detach\n"
 }

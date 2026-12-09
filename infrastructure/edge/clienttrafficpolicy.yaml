@@ -63,7 +63,7 @@ spec:
   # clients, not old servers: Android ≤9, iOS/tvOS ≤12, Java 8, OpenSSL <1.1.1, Windows 7
   # SChannel, and the smart-TV/Kodi boxes of the same vintage. Everything inside this cluster
   # that speaks HTTPS to the edge is Go, Node, Rust or OpenSSL 1.1.1+ (cloudflared →
-  # envoy-edge, grafana/outline/homarr → authelia, punchd is Go), so the exposure is the
+  # envoy-edge, grafana/outline → authelia, punchd is Go), so the exposure is the
   # media client on a TV, not the platform. The revert is deleting `tls:` — the listener
   # returns to the Envoy Gateway default (1.2–1.3) on the next reconcile.
   #

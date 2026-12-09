@@ -27,8 +27,8 @@ spec:
         enabled: true
         # `truenas-nfs-snap7d` (ADR-0055's 7-day tier), not the flat
         # `truenas-nfs-retain` this claim sat on for 150 days. Redis is the most
-        # rebuildable volume in the cluster — authelia sessions, immich/outline/
-        # homarr caches — so it wants the shortest window that exists rather than
+        # rebuildable volume in the cluster — authelia sessions, immich/outline
+        # caches — so it wants the shortest window that exists rather than
         # none at all. The class is IMMUTABLE on a `volumeClaimTemplate` and the
         # chart names the claim after the pod, so this moved by RECREATING the
         # claim and the StatefulSet, with the AOF files copied across in between:

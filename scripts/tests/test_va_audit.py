@@ -82,7 +82,10 @@ class VaAuditContract(SharedContract, AuditCase):
 
         self.assertEqual(
             proc.stdout.splitlines(),
-            ["va-audit: OK — 5 VolumeAttachments: no dangling PersistentVolume reference, no stuck detach"],
+            [
+                f"va-audit: OK — {len(MEMBER.clean['volumeattachment'])} VolumeAttachments: "
+                "no dangling PersistentVolume reference, no stuck detach"
+            ],
         )
 
     def test_attachment_pointing_at_a_deleted_volume_is_a_finding(self):

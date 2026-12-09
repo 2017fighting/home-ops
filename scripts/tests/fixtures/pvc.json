@@ -145,51 +145,6 @@
       "kind": "PersistentVolumeClaim",
       "metadata": {
         "annotations": {
-          "meta.helm.sh/release-name": "homarr",
-          "meta.helm.sh/release-namespace": "homarr",
-          "pv.kubernetes.io/bind-completed": "yes",
-          "pv.kubernetes.io/bound-by-controller": "yes",
-          "volume.beta.kubernetes.io/storage-provisioner": "csi.truenas.io",
-          "volume.kubernetes.io/storage-provisioner": "csi.truenas.io"
-        },
-        "creationTimestamp": "2026-11-13T06:24:43Z",
-        "finalizers": ["kubernetes.io/pvc-protection"],
-        "labels": {
-          "app.kubernetes.io/instance": "homarr",
-          "app.kubernetes.io/managed-by": "Helm",
-          "app.kubernetes.io/name": "homarr",
-          "helm.sh/chart": "app-template-5.3.0_0e13b1456564",
-          "helm.toolkit.fluxcd.io/name": "homarr",
-          "helm.toolkit.fluxcd.io/namespace": "homarr"
-        },
-        "name": "homarr",
-        "namespace": "homarr",
-        "uid": "abfe2548-3c99-45fb-b216-fcdb3f335c68"
-      },
-      "spec": {
-        "accessModes": ["ReadWriteOnce"],
-        "resources": {
-          "requests": {
-            "storage": "1Gi"
-          }
-        },
-        "storageClassName": "truenas-nfs-retain",
-        "volumeMode": "Filesystem",
-        "volumeName": "pvc-abfe2548-3c99-45fb-b216-fcdb3f335c68"
-      },
-      "status": {
-        "accessModes": ["ReadWriteOnce"],
-        "capacity": {
-          "storage": "1Gi"
-        },
-        "phase": "Bound"
-      }
-    },
-    {
-      "apiVersion": "v1",
-      "kind": "PersistentVolumeClaim",
-      "metadata": {
-        "annotations": {
           "pv.kubernetes.io/bind-completed": "yes",
           "pv.kubernetes.io/bound-by-controller": "yes",
           "volume.beta.kubernetes.io/storage-provisioner": "csi.truenas.io",
@@ -344,6 +299,51 @@
         "storageClassName": "truenas-nfs-retain",
         "volumeMode": "Filesystem",
         "volumeName": "pvc-b68281cb-65b7-4bbc-aa37-77d5851c8ed6"
+      },
+      "status": {
+        "accessModes": ["ReadWriteOnce"],
+        "capacity": {
+          "storage": "1Gi"
+        },
+        "phase": "Bound"
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "PersistentVolumeClaim",
+      "metadata": {
+        "annotations": {
+          "meta.helm.sh/release-name": "outline",
+          "meta.helm.sh/release-namespace": "outline",
+          "pv.kubernetes.io/bind-completed": "yes",
+          "pv.kubernetes.io/bound-by-controller": "yes",
+          "volume.beta.kubernetes.io/storage-provisioner": "csi.truenas.io",
+          "volume.kubernetes.io/storage-provisioner": "csi.truenas.io"
+        },
+        "creationTimestamp": "2026-11-13T06:24:43Z",
+        "finalizers": ["kubernetes.io/pvc-protection"],
+        "labels": {
+          "app.kubernetes.io/instance": "outline",
+          "app.kubernetes.io/managed-by": "Helm",
+          "app.kubernetes.io/name": "outline",
+          "helm.sh/chart": "app-template-5.3.0_0e13b1456564",
+          "helm.toolkit.fluxcd.io/name": "outline",
+          "helm.toolkit.fluxcd.io/namespace": "outline"
+        },
+        "name": "outline-legacy-inline",
+        "namespace": "outline",
+        "uid": "00000000-0000-4000-8000-0000000000aa"
+      },
+      "spec": {
+        "accessModes": ["ReadWriteOnce"],
+        "resources": {
+          "requests": {
+            "storage": "1Gi"
+          }
+        },
+        "storageClassName": "truenas-nfs-retain",
+        "volumeMode": "Filesystem",
+        "volumeName": "pvc-00000000-0000-4000-8000-0000000000aa"
       },
       "status": {
         "accessModes": ["ReadWriteOnce"],

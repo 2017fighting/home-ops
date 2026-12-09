@@ -36,34 +36,6 @@
       "kind": "VolumeAttachment",
       "metadata": {
         "annotations": {
-          "csi.alpha.kubernetes.io/node-id": "home-cp-0"
-        },
-        "creationTimestamp": "2026-11-17T07:08:55Z",
-        "finalizers": ["external-attacher/csi-truenas-io"],
-        "name": "csi-2879b2e2ed6fad095df804dbc44b2e02162efb4f791afe5cf54bbf2bcb9b364f",
-        "uid": "546b01dc-6e12-4219-aeff-069306b338f6"
-      },
-      "spec": {
-        "attacher": "csi.truenas.io",
-        "nodeName": "home-cp-0",
-        "source": {
-          "persistentVolumeName": "pvc-abfe2548-3c99-45fb-b216-fcdb3f335c68"
-        }
-      },
-      "status": {
-        "attached": true,
-        "attachmentMetadata": {
-          "nfsPath": "/mnt/nova/k8s/pvc-abfe2548-3c99-45fb-b216-fcdb3f335c68",
-          "nfsServer": "truenas.example.com",
-          "protocol": "nfs"
-        }
-      }
-    },
-    {
-      "apiVersion": "storage.k8s.io/v1",
-      "kind": "VolumeAttachment",
-      "metadata": {
-        "annotations": {
           "csi.alpha.kubernetes.io/node-id": "home-cp-1"
         },
         "creationTimestamp": "2026-09-12T06:27:29Z",
