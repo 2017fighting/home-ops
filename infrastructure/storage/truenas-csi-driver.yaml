@@ -287,10 +287,10 @@ spec:
               mountPath: /csi
           resources:
             requests:
-              memory: "32Mi" # 7d peak ~20Mi
+              memory: "32Mi" # 7d peak ~11Mi: the driver process itself is light,
               cpu: "25m"
             limits:
-              memory: "64Mi" # 7d peak ~20Mi
+              memory: "64Mi" # the leader-election sidecars carry the pod's weight
               cpu: "200m"
           livenessProbe:
             httpGet:
@@ -322,6 +322,13 @@ spec:
           volumeMounts:
             - name: socket-dir
               mountPath: /csi
+          resources:
+            requests:
+              memory: "48Mi" # 7d peak ~47Mi, the heaviest container in the pod:
+              cpu: "10m" # it lists every PV/PVC it may provision for
+            limits:
+              memory: "64Mi"
+              cpu: "100m"
 
         # CSI Attacher
         - name: csi-attacher
@@ -338,6 +345,13 @@ spec:
           volumeMounts:
             - name: socket-dir
               mountPath: /csi
+          resources:
+            requests:
+              memory: "32Mi" # 7d peak ~29Mi
+              cpu: "10m"
+            limits:
+              memory: "48Mi"
+              cpu: "100m"
 
         # CSI Snapshotter
         - name: csi-snapshotter
@@ -354,6 +368,13 @@ spec:
           volumeMounts:
             - name: socket-dir
               mountPath: /csi
+          resources:
+            requests:
+              memory: "32Mi" # 7d peak ~30Mi
+              cpu: "10m"
+            limits:
+              memory: "48Mi"
+              cpu: "100m"
 
         # CSI Resizer
         - name: csi-resizer
@@ -370,6 +391,13 @@ spec:
           volumeMounts:
             - name: socket-dir
               mountPath: /csi
+          resources:
+            requests:
+              memory: "32Mi" # 7d peak ~31Mi
+              cpu: "10m"
+            limits:
+              memory: "48Mi"
+              cpu: "100m"
 
         # Liveness Probe
         - name: liveness-probe
@@ -380,6 +408,13 @@ spec:
           volumeMounts:
             - name: socket-dir
               mountPath: /csi
+          resources:
+            requests:
+              memory: "16Mi" # 7d peak ~10Mi
+              cpu: "10m"
+            limits:
+              memory: "32Mi"
+              cpu: "100m"
 
       volumes:
         - name: socket-dir
@@ -539,10 +574,10 @@ spec:
               mountPropagation: Bidirectional
           resources:
             requests:
-              memory: "64Mi" # 7d peak ~33Mi
+              memory: "32Mi" # 7d peak ~22Mi
               cpu: "100m"
             limits:
-              memory: "64Mi" # 7d peak ~33Mi
+              memory: "64Mi" # headroom for a stage/publish burst on the node
               cpu: "200m"
           livenessProbe:
             httpGet:
@@ -570,6 +605,13 @@ spec:
               mountPath: /csi
             - name: registration-dir
               mountPath: /registration
+          resources:
+            requests:
+              memory: "16Mi" # 7d peak ~8Mi
+              cpu: "10m"
+            limits:
+              memory: "32Mi"
+              cpu: "100m"
 
         # Liveness Probe
         - name: liveness-probe
@@ -580,6 +622,13 @@ spec:
           volumeMounts:
             - name: plugin-dir
               mountPath: /csi
+          resources:
+            requests:
+              memory: "24Mi" # 7d peak ~16Mi
+              cpu: "10m"
+            limits:
+              memory: "32Mi"
+              cpu: "100m"
 
       volumes:
         - name: registration-dir
