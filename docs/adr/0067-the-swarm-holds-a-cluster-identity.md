@@ -48,6 +48,14 @@ ship `kubectl` into the pod.**
   `pods/attach` and `serviceaccounts` write). In this cluster every SOPS ciphertext is plaintext
   in-cluster, so a Secrets read is every database password, both API keys and the GitHub App's
   private key at once.
+- **`view` alone was not enough, and the first version of this file was merged before that was
+  measured.** An agent's first triage command (`kubectl get nodes`) 403'd: this cluster's
+  `view` carries no `nodes`, no `storageclasses`, no `persistentvolumes`, and none of
+  `gateway.networking.k8s.io` — the reads that answer "why is this pod Pending", and (for the
+  routes) the read half of a write this file already granted. They are enumerated beside the
+  writes now, and the lesson is recorded rather than the fix alone: `view`'s SHAPE is
+  upstream's default set, not this cluster's, so "it is broad" was a claim about a role
+  nobody had listed.
 - **Write is enumerated**, because RBAC has no `deny`: the only way to keep Secrets out of a
   grant is to never say `resources: ["*"]`. The set is `pods/delete`, `services`, `configmaps`,
   `events`, the four workload kinds, Jobs/CronJobs, HPAs, Ingresses/NetworkPolicies, HTTPRoutes,

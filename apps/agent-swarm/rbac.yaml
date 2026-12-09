@@ -36,6 +36,15 @@
 # agents, one of which browses the web. There is no RBAC "deny", so the only way to exclude
 # Secrets is to not say `resources: ["*"]` — hence the enumeration below for writes.
 #
+# `view` IS NOT SUFFICIENT, and that was measured rather than assumed — the first version of
+# this file bound `view` and nothing else for reads, and an agent's first triage command
+# 403'd. This cluster's `view` carries no `nodes`, no `storageclasses`, no
+# `persistentvolumes`, and none of the `gateway.networking.k8s.io` group at all (check with
+# `kubectl get clusterrole view -o yaml`). Those are exactly the reads that answer "why is
+# this pod Pending": node pressure, an unbound claim's class, a route with no backend. They
+# are enumerated below — including a READ on the route objects whose writes are granted
+# further down, because a role that can create and delete an object it cannot list is a trap.
+#
 # WHAT THE WRITE SET IS FOR. Operating a running cluster, not declaring one: restart a
 # rollout, scale a workload, delete a wedged Job, suspend a HelmRelease, force a Flux
 # reconcile, roll the CNPG cluster. Anything that changes what the cluster SHOULD be belongs
@@ -84,6 +93,30 @@ rules:
   # control plane — an agent explaining a failed task reads `clusters.pg` first.
   - apiGroups: ["postgresql.cnpg.io"]
     resources: ["clusters", "backups", "scheduledbackups", "poolers"]
+    verbs: ["get", "list", "watch"]
+  # The Gateway API group is absent from this cluster's `view`, so a route is unreadable to
+  # the role that may rewrite one. Read the four kinds; write stays on the two route kinds.
+  - apiGroups: ["gateway.networking.k8s.io"]
+    resources: ["httproutes", "grpcroutes", "gateways", "gatewayclasses"]
+    verbs: ["get", "list", "watch"]
+  # Pending-pod triage, which is what `view` was assumed to cover and does not: a node's
+  # pressure and taints, the claim's class and its volume, and the CSI objects in between.
+  - apiGroups: [""]
+    resources: ["nodes", "persistentvolumes"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["storage.k8s.io"]
+    resources: ["storageclasses", "volumeattachments", "csidrivers", "csinodes"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["node.k8s.io"]
+    resources: ["runtimeclasses"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["scheduling.k8s.io"]
+    resources: ["priorityclasses"]
+    verbs: ["get", "list", "watch"]
+  # `kubectl explain`, `api-resources` and "does this kind exist at this version" all read
+  # CRDs; `apiextensions` is not in `view` either. The definitions, not their instances.
+  - apiGroups: ["apiextensions.k8s.io"]
+    resources: ["customresourcedefinitions"]
     verbs: ["get", "list", "watch"]
   # Pods: delete is a restart, and it is the one core write granted. Create is excluded
   # (hostPath = node root) and `pods/eviction` is the polite form of the same delete.
