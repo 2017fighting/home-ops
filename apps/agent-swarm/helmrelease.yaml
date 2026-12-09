@@ -303,6 +303,27 @@ spec:
           # `models-store.json` beside it). The image already ships that directory, so
           # a subPath mount has a parent to land in; a directory mount would shadow the
           # 300+ skills the entrypoint syncs into `$HOME/.pi/agent/skills`.
+          #
+          # THE KUBECTL CLIENT RIDES THE SAME PATCH (ADR-0067; the grant is rbac.yaml). The
+          # worker image ships curl, jq, node, git and gh — no `kubectl`, so a pool token
+          # alone would leave agents calling the API by hand. One initContainer copies the
+          # binary out of a pinned image into an emptyDir mounted at
+          # `/home/worker/.local/bin`: a directory that is EMPTY in the image (measured
+          # before the mount was chosen) and already first on the pool's PATH — the
+          # entrypoint captures the container's PATH and hands it to the worker verbatim
+          # (`exec tini -- gosu worker env PATH="$WORKER_PATH"`), so mounting there needs no
+          # env patch and survives both the gosu and a login shell.
+          #
+          # `alpine/k8s` rather than `registry.k8s.io/kubectl` because the copy needs a
+          # SHELL: the official image is distroless and its one runnable command is kubectl
+          # itself. The cost is stated rather than discovered — 322MB compressed per node
+          # (a 1.0GB rootfs) for a 56MB binary, pulled once and cached, and kubectl lives at
+          # `/usr/bin/kubectl` there, not `/usr/local/bin` (both measured by running this
+          # exact command in a throwaway pod: the copy landed and `/out/kubectl version
+          # --client` answered v1.35.10). The tag tracks the cluster's SERVER minor (v1.35):
+          # `kubectl` may be one minor off in either direction, and a client on its own
+          # release train would be a second version to keep in step with the one thing it
+          # talks to.
           - target:
               kind: StatefulSet
               labelSelector: agent-swarm.dev/pool
@@ -314,11 +335,42 @@ spec:
                   configMap:
                     name: agent-swarm-pi-models
               - op: add
+                path: /spec/template/spec/volumes/-
+                value:
+                  name: kubectl
+                  emptyDir: {}
+              - op: add
+                path: /spec/template/spec/initContainers/-
+                value:
+                  name: kubectl
+                  image: docker.io/alpine/k8s:1.35.10
+                  command:
+                    - /bin/sh
+                    - -c
+                  args:
+                    - cp /usr/bin/kubectl /kubectl-bin/kubectl && chmod 0755 /kubectl-bin/kubectl
+                  securityContext:
+                    allowPrivilegeEscalation: false
+                  resources:
+                    requests:
+                      cpu: 10m
+                      memory: 16Mi
+                    limits:
+                      memory: 64Mi
+                  volumeMounts:
+                    - name: kubectl
+                      mountPath: /kubectl-bin
+              - op: add
                 path: /spec/template/spec/containers/0/volumeMounts/-
                 value:
                   name: pi-models
                   mountPath: /home/worker/.pi/agent/models.json
                   subPath: models.json
+              - op: add
+                path: /spec/template/spec/containers/0/volumeMounts/-
+                value:
+                  name: kubectl
+                  mountPath: /home/worker/.local/bin
           # UX work prefers magpie's `group/ux` routing group. `MODEL_OVERRIDE` alone
           # cannot express that: claim-time resolution puts a task's model/profile/
           # modelGroup, then the global `MODEL_TIER_PI_*`, then the tier default, then

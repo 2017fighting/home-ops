@@ -1,0 +1,174 @@
+---
+# The pool identity's cluster grant (ADR-0067): every agent-swarm pool pod — the lead and
+# the ten workers — authenticates to the API server as ONE ServiceAccount, and this file is
+# what that ServiceAccount may do.
+#
+# NOTHING IS CREATED HERE. The chart already makes the identity and puts it on every pool
+# pod: `poolServiceAccount.create: true` renders `agent-swarm-pool`, and the pool
+# StatefulSets name it (verified on the live cluster: pods run as `agent-swarm-pool`, with
+# the token auto-mounted at `/var/run/secrets/kubernetes.io/serviceaccount/`). Declaring a
+# second ServiceAccount object of the same name from git would give one object two owners —
+# Helm and the Flux Kustomization — which is the fight the repo's `app-template` apps avoid
+# by naming the chart's SA rather than copying it. So these two bindings are the whole file,
+# and the subject below is a CONTRACT with the chart's naming: `fullname` is pinned to
+# `agent-swarm` by `releaseName`, so `<fullname>-pool` is `agent-swarm-pool` and stays so
+# unless `poolServiceAccount.name` is set (don't: this file names it).
+#
+# WHY NOT THE API's IDENTITY. The chart keeps `serviceAccount` (the API) and
+# `poolServiceAccount` (the pools) separate for exactly this reason — its own values file
+# says so — and the API needs nothing from the API server: it talks to the swarm's own HTTP
+# API. The grant therefore lands on the pods that run a HARNESS, which is where the work is.
+#
+# WHY A TOKEN AND NOT THE KUBECONFIG. `/root/.kube/config` on an operator's machine is a
+# client certificate for `cluster-admin`, valid until 2126, copied through no rotation. In
+# the cluster the same authority is a projected, short-lived token that the kubelet rewrites
+# on its own schedule — nothing to store in SOPS, nothing to rotate by hand, and revocable
+# by deleting one binding. A kubeconfig passed into this app would be a long-lived admin
+# credential inside a container whose agents read the internet (`researcher`,
+# `discoverability-optimizer`), which is the threat model this file is written against.
+#
+# READ IS `view`, WRITE IS ENUMERATED. The read baseline is the built-in `view` ClusterRole,
+# bound separately below: it is upstream-maintained, it covers every core workload kind plus
+# the CRDs this cluster installs (Flux, cert-manager, VictoriaMetrics), and — the load-bearing
+# part — it grants NO read on Secrets. A read-everything role would have put every SOPS
+# ciphertext's plaintext (Flux decrypts in-cluster: database passwords, both API keys, the
+# GitHub App private key) one `kubectl get secret -A -o yaml` away from eleven autonomous
+# agents, one of which browses the web. There is no RBAC "deny", so the only way to exclude
+# Secrets is to not say `resources: ["*"]` — hence the enumeration below for writes.
+#
+# WHAT THE WRITE SET IS FOR. Operating a running cluster, not declaring one: restart a
+# rollout, scale a workload, delete a wedged Job, suspend a HelmRelease, force a Flux
+# reconcile, roll the CNPG cluster. Anything that changes what the cluster SHOULD be belongs
+# in git — Flux owns those objects and reverts a hand-applied spec within its reconcile
+# interval (`helmrelease.yaml`'s header is the same distinction for the swarm's own values).
+# An agent that needs a manifest change commits it; `kubectl apply` is for the window where
+# the git change has already merged.
+#
+# WHAT IS HELD BACK, each for a stated reason:
+#   Secrets                  — read AND write. Read is every credential in the cluster; write
+#                              is forging one (a JWT signing key, a registry credential).
+#   pods (create)            — a pod creator can mount a hostPath and be root on a node. No
+#                              hostPath, privileged or `hostNetwork` admission policy is
+#                              installed here, so the verb would be node-level escalation.
+#                              `delete` stays: restarting a pod is the most common operation
+#                              and cannot escalate anything.
+#   pods/exec, pods/attach   — a shell in ANY pod defeats every exclusion above (exec into a
+#                              pod whose SA is broader, or read its decrypted env).
+#   serviceaccounts/token    — minting a token for another SA is impersonation with one verb.
+#   RBAC (roles, bindings, clusterroles, clusterrolebindings)
+#                            — otherwise the grant is self-widening: create a binding to
+#                              `cluster-admin`.
+#   namespaces (create/delete), crds, webhook configurations, nodes (write)
+#                            — cluster-scoped objects whose deletion or edit is cluster-wide
+#                              breakage of the thing agents debug FROM.
+#   PVCs / PVs (write)       — `delete` on a claim is data loss; nothing the swarm operates
+#                              needs to create storage.
+#
+# THE CLIENT IS NOT IN THE IMAGE. The worker image ships curl, jq, node, git and gh — no
+# `kubectl`, and no Helm or Flux CLI. `kubectl` arrives through the post-renderer patch in
+# `helmrelease.yaml` (one initContainer copies it into an emptyDir mounted at
+# `/home/worker/.local/bin`, already first on the pool's PATH), so this file and that patch
+# are two halves of one change: the grant without the client is a token nothing can use, and
+# the client without the grant 403s on first call. Read the two together.
+#
+# NOT HARDENED AGAINST A HOSTILE HARNESS, and it cannot be: the identity lives in the pod, so
+# the agent process and any command it runs share it. The exclusions above bound what a
+# prompt-injected agent can do to the cluster; they do not make it safe to run untrusted
+# prompts. Widening this file is a security decision — the ADR records the current one.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: agent-swarm-pool
+rules:
+  # The read baseline (`view`, bound below) has no cnpg, and postgres is the app's whole
+  # control plane — an agent explaining a failed task reads `clusters.pg` first.
+  - apiGroups: ["postgresql.cnpg.io"]
+    resources: ["clusters", "backups", "scheduledbackups", "poolers"]
+    verbs: ["get", "list", "watch"]
+  # Pods: delete is a restart, and it is the one core write granted. Create is excluded
+  # (hostPath = node root) and `pods/eviction` is the polite form of the same delete.
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["delete", "deletecollection"]
+  - apiGroups: [""]
+    resources: ["pods/eviction"]
+    verbs: ["create"]
+  - apiGroups: [""]
+    resources: ["services", "configmaps", "events"]
+    verbs: ["create", "delete", "deletecollection", "patch", "update"]
+  # The workloads themselves. `delete` on a Deployment or StatefulSet is recoverable here —
+  # Flux re-renders it — which is why it stays in the list while PVC delete does not.
+  - apiGroups: ["apps"]
+    resources: ["deployments", "statefulsets", "daemonsets", "replicasets"]
+    verbs: ["create", "delete", "deletecollection", "patch", "update"]
+  - apiGroups: ["batch"]
+    resources: ["jobs", "cronjobs"]
+    verbs: ["create", "delete", "deletecollection", "patch", "update"]
+  - apiGroups: ["autoscaling"]
+    resources: ["horizontalpodautoscalers"]
+    verbs: ["create", "delete", "deletecollection", "patch", "update"]
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["ingresses", "networkpolicies"]
+    verbs: ["create", "delete", "deletecollection", "patch", "update"]
+  # Routes only: the Gateway objects they attach to are edge infrastructure, and a route
+  # edit that Flux reverts is the ordinary case. (`gateways` stays read-only via `view`.)
+  - apiGroups: ["gateway.networking.k8s.io"]
+    resources: ["httproutes", "grpcroutes"]
+    verbs: ["create", "delete", "deletecollection", "patch", "update"]
+  - apiGroups: ["cert-manager.io"]
+    resources: ["certificates"]
+    verbs: ["create", "delete", "deletecollection", "patch", "update"]
+  # Flux: PATCH, never create or delete. Suspend/resume, `reconcile.fluxcd.io/forceAt`
+  # and `reconcile.fluxcd.io/requestedAt` are annotations on an existing object, so the
+  # useful verbs are the ones that leave its existence alone. A Kustomization the agents
+  # could delete is a diff Flux would have to notice before anything ran again.
+  - apiGroups: ["helm.toolkit.fluxcd.io"]
+    resources: ["helmreleases"]
+    verbs: ["patch", "update"]
+  - apiGroups: ["kustomize.toolkit.fluxcd.io"]
+    resources: ["kustomizations"]
+    verbs: ["patch", "update"]
+  - apiGroups: ["source.toolkit.fluxcd.io"]
+    resources: ["gitrepositories", "ocirepositories", "helmrepositories"]
+    verbs: ["patch", "update"]
+  # CNPG: a rolling restart and a switchover are annotations on the cluster object
+  # (`kubectl.kubernetes.io/restartedAt`, `cnpg.io/...`), so this is the same shape as
+  # Flux's — patch the running object, never replace it. Backup creation is its own CR and
+  # is deliberately not granted: a `kubectl cnpg backup` belongs to the operator's runbook
+  # (`docs/agents/commands.md`), not to an agent's improvisation.
+  - apiGroups: ["postgresql.cnpg.io"]
+    resources: ["clusters"]
+    verbs: ["patch", "update"]
+---
+# The read baseline: upstream's `view`, bound to the same identity. It carries no Secrets
+# read (which is why it was chosen over `edit`, whose first rule hands over secret READ
+# access), and it covers the CRDs a debugging agent needs without this repo enumerating
+# them: Flux's four groups, cert-manager, VictoriaMetrics, and `metrics.k8s.io` (`kubectl
+# top`). A future CRD group that agents must read is a one-line rule above; the reverse
+# (bind `edit`) would silently widen the write set the same way.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: agent-swarm-pool-view
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: view
+subjects:
+  - kind: ServiceAccount
+    name: agent-swarm-pool
+    namespace: agent-swarm
+---
+# The write half, bound to the enumerated ClusterRole above.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: agent-swarm-pool
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: agent-swarm-pool
+subjects:
+  - kind: ServiceAccount
+    name: agent-swarm-pool
+    namespace: agent-swarm
