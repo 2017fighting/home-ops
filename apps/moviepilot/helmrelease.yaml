@@ -93,10 +93,16 @@ spec:
               - secretRef:
                   name: moviepilot-secret
             resources:
+              # Memory is a sawtooth, not a leak: ~26Mi/day of creep then a GC back
+              # down (612Mi peak against a 434Mi trough), and the 15m startup path
+              # — 43-hop alembic migration + first-boot CloakBrowser kernel install
+              # — is the one genuine spike. So the limit sits at 1.7x the peak.
               requests:
-                memory: 672Mi # 7d peak ~589Mi
+                memory: 640Mi # 7d peak ~612Mi, typical 590-600
+                cpu: 50m # steady state is 4-22m
               limits:
-                memory: 768Mi # 7d peak ~589Mi
+                memory: 1Gi
+                cpu: 750m # 30d peak 675m (a media-organise crawl)
             probes:
               liveness:
                 enabled: true
