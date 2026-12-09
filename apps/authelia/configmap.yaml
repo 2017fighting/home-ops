@@ -557,12 +557,22 @@ data:
           # The plaintext counterpart lives in apps/dynacat/dynacat-secret.sops.yaml.
           # `require_pkce` because dynacat sends S256 code challenges (auth_oidc.go), and
           # `claims_policy: dynacat` is what carries `groups` into the ID token.
+          #
+          # `consent_mode: implicit` is NOT a nicety — authelia's default (`auto`) resolves to
+          # `explicit`, which its docs define as "the user provide unique explicit consent for
+          # EVERY authorization". Without this line every visit to the dashboard showed a
+          # consent page even with authelia's own session already established, which read as
+          # "the dashboard keeps asking me to authorize" (measured 2026-12-09). `implicit`
+          # never asks; the warning against it is about PUBLIC clients and exposed secrets,
+          # and this one is confidential, server-side, and asks for nothing but
+          # openid/profile/email/groups.
           - client_id: 'dynacat'
             client_name: 'Dynacat'
             client_secret: '$pbkdf2-sha512$310000$376Z2EkjdPT2LAVsNsqYhg$F7xHpMuk13ZhPP8Er9RtjOTvGPxWz/TS9uSfc2vh3wcNIGhJAYqAbX/W19i0Je1x9jNDd2Ww0.0siiyRcU9QQg'
             public: false
             authorization_policy: 'two_factor'
             claims_policy: 'dynacat'
+            consent_mode: 'implicit'
             require_pkce: true
             pkce_challenge_method: 'S256'
             redirect_uris:

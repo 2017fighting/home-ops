@@ -120,7 +120,16 @@ then re-authorizes the already-signed-in authelia session, and the browser loops
 `authorize → callback → authorize` with authelia looking broken. Fixed by removing the field:
 `Path=https://home.example.com/` → `Path=/`, same URL, no browser needed to check.
 
-**3. The seed-only-if-absent guard did its job on day one, and it also fixed the repair order.**
+**3. authelia's `consent_mode` default is `explicit`, i.e. a consent screen on EVERY
+authorization.** The `dynacat` client inherited the default (`auto` → `explicit`), so every
+visit asked for consent again even with authelia's own session already established — which
+reads as "the dashboard keeps sending me to authelia", and was reported as exactly that.
+`consent_mode: implicit` on the client fixes it; the documented caveat against `implicit` is
+about public clients and exposed secrets, and this one is confidential and asks for
+`openid profile email groups` only. The fleet's other clients carry the same default, so they
+would show the same screen whenever their own session expires.
+
+**4. The seed-only-if-absent guard did its job on day one, and it also fixed the repair order.**
 Both fixes had to reach the RUNNING config, which lives on the claim — so each was applied to
 `/app/config/dynacat.yml` first (dynacat hot-reloads: `Config file changed, reloading`) and to
 the ConfigMap after, for the next fresh volume. `seed-config` reported `keeping the existing`
