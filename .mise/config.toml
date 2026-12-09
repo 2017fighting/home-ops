@@ -169,6 +169,7 @@ depends = [
   "validate:test-pv-audit",
   "validate:test-pvc-audit",
   "validate:test-va-audit",
+  "validate:test-sizing-audit",
   "validate:test-image-audit",
   "validate:test-spegel-verify",
   "validate:test-ntfy-credentials",
@@ -466,6 +467,15 @@ run = "uv run --quiet --locked scripts/tests/test_audit_common.py"
 description = "Contract tests for ns-audit (offline)"
 run = "uv run --quiet --locked scripts/tests/test_ns_audit.py"
 
+[tasks."validate:test-sizing-audit"]
+# NOT a row in `scripts/tests/auditharness.py`'s MEMBERS, deliberately: that contract's fixture
+# protocol models `kubectl -o json` payloads, and this member's primary read is a PromQL response
+# through the apiserver service proxy. Joining MEMBERS means extending the harness, which is its
+# own change; until then this suite asserts the same three things by hand (a finding is exit 1, a
+# clean run is exit 0, an unreadable endpoint is exit 2).
+description = "Contract tests for sizing-audit (offline)"
+run = "uv run --quiet --locked scripts/tests/test_sizing_audit.py"
+
 [tasks."validate:test-pv-audit"]
 description = "Contract tests for pv-audit (offline)"
 run = "uv run --quiet --locked scripts/tests/test_pv_audit.py"
@@ -507,6 +517,7 @@ depends = [
   "validate:test-pv-audit",
   "validate:test-pvc-audit",
   "validate:test-va-audit",
+  "validate:test-sizing-audit",
   "validate:test-image-audit",
   "validate:test-spegel-verify",
   "validate:test-ntfy-credentials",
@@ -632,6 +643,14 @@ run = "uv run --quiet --locked scripts/tests/test_lookups.py"
 # say so; it is no longer proved by which command the row uses.
 description = "Report drift in the regenerated lancache zone list (ADR-0005)"
 run = "uv run --quiet --locked scripts/lancache-zones.py"
+
+[tasks.sizing-audit]
+# The **Right-size pass** as a command (#618): reports every container whose `requests` no longer
+# match its measured p99, in BOTH directions, from VictoriaMetrics read through the apiserver's
+# service proxy. Under-requested is exit 1 (a finding), over-requested is exit 0 (info), and an
+# unreadable metrics endpoint is exit 2. Nothing consumes the exit code — it never gates.
+description = "Report containers whose requests drifted from their measured p99 (#618)"
+run = "uv run --quiet --locked scripts/sizing-audit.py"
 
 [tasks.ns-audit]
 # Report namespaces that exist in the cluster but are declared nowhere in the repo

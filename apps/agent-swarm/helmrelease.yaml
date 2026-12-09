@@ -193,10 +193,13 @@ spec:
     api:
       replicas: 1
       port: 3013
+      # Raised, not lowered, and that is the point of a right-size pass: the API's own
+      # 28h p99 is 489Mi (max 523Mi), so 512Mi was BELOW p99 × 1.15 = 562Mi. CPU goes
+      # the other way (p99 123m → 150m). Both measured 2026-12-09; see poolDefaults.
       resources:
         requests:
-          cpu: 250m
-          memory: 512Mi
+          cpu: 150m
+          memory: 576Mi
         limits:
           memory: 1Gi
       storage:
@@ -205,11 +208,42 @@ spec:
         # and this volume holds the at-rest key + page-session secret (ADR-0055 snap7d).
         storageClassName: truenas-iscsi-snap7d
 
+    # REQUESTS ARE A MEASUREMENT (2026-12-09, #618) — the **Right-size pass** defined in
+    # CONTEXT.md: `request = ceil(p99 × 1.15)`, CPU from
+    # `rate(container_cpu_usage_seconds_total[5m])`, memory from
+    # `container_memory_working_set_bytes` — NOT `container_memory_usage_bytes`, which
+    # carries reclaimable page cache (lanraragi reads 1267Mi there against 752Mi on
+    # working set) and would systematically over-size every request.
+    #
+    # THIS WINDOW IS 28 HOURS, NOT 7 DAYS, and the number is labelled that way on purpose:
+    # the app's first metric sample is 2026-12-08 18:00, so 7d p99 does not exist yet.
+    # Revisit after 2026-12-15 18:00 — the checklist item lives in #618. One measured fact
+    # says the revisit will likely go UP, not down: worker CPU max over the same window is
+    # 314m, i.e. a task burst has already exceeded the old 250m request.
+    #
+    # ONE UNIFORM VALUE COVERS TEN POOLS, and that reverses this file's earlier rule
+    # ("Restating eleven pools would duplicate the chart and drift on the first bump").
+    # What changed is a measurement, not a preference: the chart's own
+    # `poolDefaults.resources` is one map, and 170m/288Mi — each pool's p99×1.15, max across
+    # pools — fits all ten, so only the three cheapest pools need an override. That is
+    # three blocks to keep in step with the chart, not eleven. ADR-0068 records the reversal.
+    #
+    # THE OVERRIDES MUST RESTATE `limits`. Rendered the chart both ways: a
+    # `pools.<name>.resources` block carrying only `requests` renders NO limits at all (the
+    # pool silently loses the 4Gi ceiling), while omitting `limits` here inherits the chart's
+    # 4Gi. The 4Gi limit is untouched by this pass on purpose — limits set the OOMKill line,
+    # requests set scheduling, and only the second one was wrong.
     poolDefaults:
       harnessProvider: pi # every pool; a role that needs another overrides it per pool
       storage:
         personalSize: 20Gi
         storageClassName: truenas-nfs-retain
+      resources:
+        requests:
+          cpu: 170m # 28h p99 max across pools: ux-principles 141.6m → 163m → 170m (10m steps)
+          memory: 288Mi # 28h p99 max across pools: coder 243Mi → 280Mi → 288Mi (8Mi steps)
+        limits:
+          memory: 4Gi
 
     # THE CHART'S DEFAULT `role:` IS WRONG FOR ITS OWN CLI, and every non-lead pool
     # crashlooped on it: `[entrypoint] Starting coder... / Unknown command: coder`.
@@ -223,7 +257,19 @@ spec:
     # So: `lead` stays the chart's default (the one coordinator), and the ten workers are
     # re-declared with the role the CLI understands. Helm merges maps, so `replicas`,
     # `templateId` and `maxConcurrentTasks` survive from the chart's defaults.
+    # lead IS NOT COVERED BY poolDefaults. Rendered the chart: `pools.lead` carries its
+    # own hard-coded 500m/1Gi request (4Gi limit), so a poolDefaults change leaves the
+    # swarm's biggest single over-request untouched — 7.4× on CPU against a 28h p99 of 68m,
+    # and 3.9× on memory against 262Mi. This block is that override; `limits` is restated
+    # for the same reason as the three worker pools above.
     pools:
+      lead:
+        resources:
+          requests:
+            cpu: 80m
+            memory: 304Mi
+          limits:
+            memory: 4Gi
       coder:
         role: worker
       content-reviewer:
@@ -236,12 +282,33 @@ spec:
         role: worker
       forward-deployed-engineer:
         role: worker
+        # The three pools that are measurably cheaper than poolDefaults — 28h p99 of
+        # 54m/140Mi, 57m/148Mi and 56m/140Mi. `limits` restated because a per-pool block
+        # REPLACES the map (see poolDefaults: omitting it renders no limit at all).
+        resources:
+          requests:
+            cpu: 70m
+            memory: 176Mi
+          limits:
+            memory: 4Gi
       researcher:
         role: worker
+        resources:
+          requests:
+            cpu: 70m
+            memory: 176Mi
+          limits:
+            memory: 4Gi
       reviewer:
         role: worker
       tester:
         role: worker
+        resources:
+          requests:
+            cpu: 70m
+            memory: 176Mi
+          limits:
+            memory: 4Gi
       ux-principles:
         role: worker
         # UX work runs on magpie's `group/ux` instead of the shared default; the env that

@@ -575,7 +575,7 @@ spec:
           resources:
             requests:
               memory: "32Mi" # 7d peak ~22Mi
-              cpu: "100m"
+              cpu: "10m" # 7d p99 1.5m × 1.15 — deviation 8 in kustomization.yaml's header
             limits:
               memory: "64Mi" # headroom for a stage/publish burst on the node
               cpu: "200m"

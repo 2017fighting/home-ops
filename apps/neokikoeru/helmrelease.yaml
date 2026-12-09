@@ -73,8 +73,8 @@ spec:
               pullPolicy: IfNotPresent
             resources:
               requests:
-                cpu: 100m
-                memory: 64Mi # 7d peak ~13M
+                cpu: 10m # 7d p99 0.1m (2026-12-09, #618)
+                memory: 16Mi # 7d p99 9Mi × 1.15 (was 64Mi, 7× the ask)
               limits:
                 memory: 96Mi # 7d peak ~51Mi
             env:

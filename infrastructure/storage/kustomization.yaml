@@ -11,7 +11,7 @@
 # `NotFound: volume not found`. That broke a PVC resize AND a scheduled cnpg Backup
 # before anyone noticed. See docs/adr/0017.
 #
-# Re-vendoring = diff the tag against the pinned one, then re-apply these SEVEN local
+# Re-vendoring = diff the tag against the pinned one, then re-apply these EIGHT local
 # deviations, which are the only differences from upstream's file:
 #   1. namespace `truenas-csi` carries the prune-disabled marker + PodSecurity privileged
 #   2. upstream's plaintext Secret is REMOVED (ours is truenas-csi-secret.sops.yaml)
@@ -20,6 +20,9 @@
 #   5. csi-provisioner cpu request lowered to 25m
 #   6. hostPath /lib/modules and /etc/iscsi as DirectoryOrCreate (Talos has neither)
 #   7. two whitespace-only lines dropped (this repo carries no trailing whitespace)
+#   8. csi-node cpu request lowered to 10m (2026-12-09, #618: 7d p99 1.5m × 1.15;
+#      said 100m until the cluster-wide requests pass. Only the NUMBER moved — the
+#      `limits` beside it are upstream's and untouched.)
 # Deviation 5 of the v1.1.1 copy (shim calling /usr/local/sbin/iscsiadm, the Talos
 # path) is GONE: v1.4.0 generalised it into a PATH search in the same shim.
 #
@@ -28,8 +31,8 @@
 # (see `images:` below). They are deliberately not copies we own: a Renovate PR
 # bumping them *inside* the copy (PR #78, 2026-10-13) leaves the file disagreeing
 # with upstream at a tag upstream never wrote — upstream's master IS the v1.4.0 tree
-# (`git diff v1.4.0 master -- deploy/` is empty) — which is an eighth deviation on a
-# file whose whole premise is "upstream + seven". The next three-way merge would
+# (`git diff v1.4.0 master -- deploy/` is empty) — which would be one more deviation on a
+# file whose whole premise is a short numbered list. The next three-way merge would
 # then either conflict on those lines or silently keep ours. Overriding here instead
 # keeps the copy mechanical to re-vendor: the sidecar lines need no attention at all,
 # and the versions live in a file this repo owns outright. Renovate tracks THESE

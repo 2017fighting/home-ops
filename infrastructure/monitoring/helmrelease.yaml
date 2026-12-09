@@ -141,8 +141,22 @@ spec:
         # What still watches this ground: NodeMemoryHighUtilization (node-exporter,
         # >90% for 15m) for actual host pressure, which is the failure mode a
         # requests-vs-allocatable question cannot see; KubeCPUOvercommit in the same
-        # group is untouched — CPU requests are not this cluster's binding
-        # constraint. To re-enable, delete the override below: the rule and its
+        # group is live, and since the 2026-12-09 requests pass (ADR-0068) it is
+        # measuring something real — CPU requests came down 9.86 → 6.92 cores against
+        # the 7.90-core Survivable budget (CONTEXT.md), so it now has 0.98 cores of
+        # margin to be a warning about rather than a standing condition.
+        #
+        # THE MEMORY ARITHMETIC, PROJECTED 2026-12-09 by that pass and still to be
+        # re-read with the rule's own expression once it lands: requests 25.10 GiB against a 22.00 GiB
+        # budget — 3.10 GiB over, down from 6.47 GiB and still nowhere near the
+        # 200 MiB this comment records from 2026-12-05. That is why the override
+        # below stays: the pass freed 3.38 GiB of requests, it did not free 6.47 GiB.
+        # Three workloads are knowingly left above their measured need and listed in
+        # #618 instead — lanraragi (384Mi vs a 752Mi working-set p99), grafana (512Mi
+        # vs 755Mi) and lancache (512Mi is a configured 500m shm index, not a
+        # ceiling). Re-enable = free ~3 GiB, not a policy change.
+        #
+        # To re-enable, delete the override below: the rule and its
         # expression are upstream-synced (prometheus-operator/kube-prometheus@main,
         # UNPINNED — see defaultRules.sources) and need no local copy. Re-measure it
         # with the rule's own expression, never a hand-sum of raw kube-state-metrics:

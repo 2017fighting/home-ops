@@ -95,7 +95,11 @@ spec:
                   name: lancache-env
             resources:
               requests:
-                cpu: 100m
+                # 7d p99 0.2m — but this is a burst absorber, not an idle app. The
+                # request only decides CFS share under contention (there is none:
+                # nodes sit at 25–36% used) and the 2000m limit still lets a game
+                # download run flat out, so 10m is the honest number (#618).
+                cpu: 10m
                 memory: 512Mi # stays: CACHE_INDEX_SIZE=500m below is resident shared memory, not disk
               limits:
                 cpu: 2000m

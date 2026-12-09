@@ -42,12 +42,16 @@ spec:
     kubernetes:
       envoyDaemonSet:
         container:
-          # Parity with the Traefik DaemonSet this replaces (100m/128Mi reserved
-          # per node, 512Mi ceiling) — a DaemonSet's requests are multiplied by
-          # the node count, so they are the number that matters.
+          # Parity with the Traefik DaemonSet this replaces (128Mi reserved per
+          # node, 512Mi ceiling) — a DaemonSet's requests are multiplied by the
+          # node count, so they are the number that matters. The CPU request is the
+          # exception to that parity: 7d p99 is 5–13m across the three pods, so 100m
+          # was ~8–20× what the process asks for and it drops to 20m (2026-12-09,
+          # #618). Memory stays at 128Mi on purpose — this is the edge data plane,
+          # and its p99 of 39–48Mi is an idle-ish week, not a peak.
           resources:
             requests:
-              cpu: 100m
+              cpu: 20m
               memory: 128Mi
             limits:
               memory: 512Mi

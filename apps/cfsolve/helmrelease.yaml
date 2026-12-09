@@ -123,8 +123,8 @@ spec:
                   periodSeconds: 10
             resources:
               requests:
-                cpu: 100m
-                memory: 512Mi
+                cpu: 10m # 7d p99 0.1m × 1.15 (2026-12-09, #618)
+                memory: 512Mi # 7d p99 484Mi — correctly sized, deliberately untouched
               limits:
                 cpu: 2
                 memory: 1Gi # with MAX_CONCURRENCY=2: floor((1 − 0.1) / 0.4) = 2 (upstream formula)

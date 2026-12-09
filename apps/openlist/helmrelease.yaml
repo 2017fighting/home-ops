@@ -72,8 +72,8 @@ spec:
               pullPolicy: IfNotPresent
             resources:
               requests:
-                cpu: 100m
-                memory: 128Mi
+                cpu: 10m # 7d p99 0.1m (2026-12-09, #618: an idle-listing app)
+                memory: 32Mi # 7d p99 20Mi × 1.15 (was 128Mi, 6× the ask)
               limits:
                 memory: 160Mi # 7d peak ~109Mi
             env:

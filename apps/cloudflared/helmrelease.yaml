@@ -111,7 +111,7 @@ spec:
               TUNNEL_POST_QUANTUM: "false"
             resources:
               requests:
-                cpu: 100m
+                cpu: 10m # 7d p99 0.5m × 1.15 (2026-12-09, #618) — was 100m, 200× the ask
                 memory: 64Mi # 7d peak ~55Mi
               limits:
                 memory: 96Mi # 7d peak ~55Mi

@@ -147,8 +147,8 @@ spec:
                 protocol: TCP
             resources:
               requests:
-                cpu: 100m
-                memory: 128Mi
+                cpu: 10m # 7d p99 3.6m × 1.15 (2026-12-09, #618)
+                memory: 48Mi # 7d p99 31Mi × 1.15 (was 128Mi, 4× the ask)
               limits:
                 memory: 192Mi # 7d peak ~126Mi
             probes:

@@ -41,8 +41,14 @@ spec:
                 value: "1500"
             resources:
               requests:
-                cpu: 200m # was 1000m — a Perl reader needn't reserve a whole core; let it burst
-                memory: 384Mi # unchanged for now: 7d p99 ~1.1Gi, so this is a stage-2 candidate; the 2Gi limit was the real risk
+                cpu: 20m # 28h p99 4.9m × 1.15 (2026-12-09, #618) — was 200m, i.e. 40× what it asks for
+                # 384Mi is right-sized against the series kubelet actually evicts on:
+                # `container_memory_working_set_bytes` 7d p99 = 752Mi on this pod, so the
+                # request is UNDER p99 and the earlier note ("7d p99 ~1.1Gi") measured
+                # `container_memory_usage_bytes` instead, which reads 1267Mi because it
+                # counts reclaimable page cache. Left alone deliberately — #618 carries it
+                # as stage-2 debt rather than a number to fix in the requests pass.
+                memory: 384Mi
               limits:
                 memory: 2656Mi # 7d peak ~2.0Gi (a library rescan) against the old 2Gi — 99.7% of it
             probes:
