@@ -57,6 +57,23 @@ spec:
         memory: 64Mi
       limits:
         memory: 64Mi # 7d peak ~38Mi
+    # THE INJECTED init CONTAINER IS A NAMESPACE'S LIMITRANGE, OTHERWISE (#625).
+    # It carries no resources of its own, so a namespace LimitRange's
+    # `defaultRequest` lands on it — and because a pod's request is
+    # max(sum(containers), max(initContainers)) per resource, that init container
+    # silently sets the FLOOR for every pod the webhook touches. Measured in
+    # `autosubs` (2026-12-09): its LimitRange gave the k8tz init the namespace's
+    # defaults, and raising those defaults to the transcribe Job's real 2Gi would
+    # have dragged the namespace's long-running app pod from 128Mi to 2Gi
+    # requested. Pinning the init container here keeps the LimitRange pointed at
+    # the containers it is meant for. Values measured from the injected container
+    # itself (it copies tzdata and exits), not guessed.
+    initContainerResources:
+      requests:
+        cpu: 10m
+        memory: 16Mi
+      limits:
+        memory: 32Mi
     webhook:
       certManager:
         enabled: true

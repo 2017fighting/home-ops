@@ -12,14 +12,42 @@
 # no resources of its own.
 #
 # What the defaults buy, per container that declares nothing:
-# - defaultRequest 256Mi → pod becomes Burstable and COUNTS in the node's
-#   requests (cp-1 sits ~83% requested; a full node then refuses the Job with a
-#   Pending you can read, instead of accepting it and letting the kernel OOM).
+# - defaultRequest → pod becomes Burstable and COUNTS in the node's requests, so
+#   a full node refuses the Job with a Pending a human can read, instead of
+#   accepting it and letting the kernel OOM something else.
 # - default limit 4Gi → an overrun dies inside its own cgroup (container
 #   OOMKilled, ~2.6 GiB measured peak leaves headroom) instead of as a
 #   node-level OOM that takes shots at etcd/apiserver as collateral.
 # Deliberately NOT a receiver.py change: this protects every container the
 # namespace admits, now and later, without an image rebuild.
+#
+# THE 256Mi/NO-CPU VERSION DID NOT DO WHAT ITS OWN COMMENT PROMISED (2026-12-09,
+# #625). A transcribe Job ran 37 minutes on cp-1 and used 2.6 GiB and 2.8 CORES —
+# against a 256Mi request, i.e. a request one order of magnitude below the use it
+# was supposed to make visible, and no CPU request at all, so those 2.8 cores
+# were free as far as the scheduler was concerned. cp-1 accepted the pod (it
+# always would: 256Mi fits anywhere) and then ran out of memory at 14:41:53Z; the
+# OOM controller's victim was **cilium-operator**, not the Job, because the Job's
+# 4Gi limit held while the kernel went looking for a besteffort cgroup. Node
+# memory peaked at 93.5 % and load1 at 36.7 — two alerts, and a CNI control-plane
+# pod killed, for a subtitle job.
+#
+# SO THE NUMBERS ARE THE MEASUREMENT NOW: 2Gi memory (peak working set 2.6 GiB
+# seen again in the same incident) and 500m cpu. The trade this buys is exactly
+# the one the first paragraph asks for — on a full cp-1 the Job goes PENDING
+# instead of starting, which delays subtitles and no longer kills the CNI. No CPU
+# limit on purpose: whisper is the workload, and throttling it to a chosen number
+# of cores would make every transcription slower to buy nothing (the request is
+# what the scheduler needs; a limit only caps speed).
+#
+# THE k8tz INIT CONTAINER USED TO INHERIT THESE DEFAULTS, which is why
+# infrastructure/k8tz/helmrelease.yaml now pins `initContainerResources`: a pod's
+# request is max(sum(containers), max(initContainers)), so an inherited 2Gi on the
+# injected init would have set the floor for the namespace's app Deployment too.
+#
+# KNOWN GAP, deliberately not fixed here: a Pending Job waits indefinitely for GPU
+# capacity (no backoff, no CPU fallback), and it surfaces only as KubeJobFailed
+# once a run actually fails. That is #625's second half.
 apiVersion: v1
 kind: LimitRange
 metadata:
@@ -29,6 +57,7 @@ spec:
   limits:
     - type: Container
       defaultRequest:
-        memory: 256Mi
+        cpu: 500m
+        memory: 2Gi
       default:
         memory: 4Gi
