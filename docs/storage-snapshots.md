@@ -516,9 +516,15 @@ curl -s -X POST -H "Authorization: Bearer <key>" -H 'Content-Type: application/j
 # 3. the dataset, and with it every snapshot it held. Through the API, not SSH: `zfs destroy`
 #    needs root and the appliance's SSH account is not root. Note the verb — dataset deletion is
 #    DELETE on the id, and `POST .../id/<ds>/delete` is a 404 that reads like a missing dataset.
-curl -s -X DELETE -H "Authorization: Bearer <key>" \
+#    RECURSIVE GOES IN THE BODY, NOT THE QUERY — measured 2026-12-09 on a `snap30d` cohort
+#    member: `?recursive=true` answered 422 `cannot destroy …: filesystem has children`, listing
+#    the dataset's own snapshots, and `?recursive=1` answered the same. The body form returned
+#    200. The trap is that the FAILED call had already deleted the dataset's NFS share, so the
+#    second attempt's error was the only evidence the dataset was still there at all.
+curl -s -X DELETE -H "Authorization: Bearer <key>" -H 'Content-Type: application/json' \
+  -d '{"recursive": true, "force": false}' \
   "https://truenas.example.com/api/v2.0/pool/dataset/id/$(uv run --quiet python -c \
-    'import urllib.parse,sys;print(urllib.parse.quote(sys.argv[1],safe=""))' "$handle")?recursive=true"
+    'import urllib.parse,sys;print(urllib.parse.quote(sys.argv[1],safe=""))' "$handle")"
 
 # 4. the Released PV, and any KEEP entry in scripts/pv-audit.py that named it
 kubectl delete pv <pv>

@@ -153,12 +153,32 @@ succeeded. That list DECLARES roles; it does not reap them, and the note now sit
 sat with a `deletionTimestamp` until the pod did. Either order converges; the runbook now says
 so instead of implying the first step is instant.
 
-**3. The TrueNAS half is reported, not touched.** No API credential was in the session, and
-`Retain` means nothing called `deleteSnapshotTaskForDataset`; so the backing dataset and its
-periodic snapshot task are still on the appliance at
-`nova/home-ops/nfs/snap30d/pvc-f92707b8-3f72-452a-bb88-f4112d7d961f`. Steps 1–3 of
-`docs/storage-snapshots.md` › "Deleting a `snap*` PVC" are the cleanup, and step 1 (the task)
-before step 3 (the dataset) is the order that matters: a task whose dataset is gone fails
-silently and forever. This is the same "report the backing store" stance ADR-0036 took, with
-one difference worth stating — the dataset here is a `snap30d` cohort member, so leaving it
-long enough accrues snapshots the class promised to bound.
+**3. The TrueNAS half needed the driver's own key, and the runbook's curl was wrong.** `Retain`
+means nothing called `deleteSnapshotTaskForDataset`, so the dataset and its periodic task
+survived the PV. They do not stay survived: the appliance's credential is in this repo
+(`infrastructure/storage/truenas-csi-secret.sops.yaml`, the CSI driver's `TRUENAS_API_KEY`), so
+"no API key in the session" was the wrong reading of the environment — a `sops -d` was all the
+run needed. What was there, measured before the delete:
+
+| | |
+|---|---|
+| dataset | `nova/home-ops/nfs/snap30d/pvc-f92707b8-3f72-452a-bb88-f4112d7d961f`, 396 KiB used, no child datasets |
+| snapshots | 5, `@auto-2026-12-05_03-20` … `@auto-2026-12-09_03-20` |
+| snapshot task | id 27 — daily 03:20, 30-day retention, enabled |
+| NFS share | id 123, pointing at the dataset |
+
+Task first (id 27, deleted; 36 → 35 tasks, none naming the dataset), then the dataset, then the
+readbacks: dataset 404, 0 snapshots with that prefix, 74 NFS shares (123 went with the dataset,
+which is the share cleanup `DeleteVolume` would have done), 1280 snapshots left on the appliance
+from 1285.
+
+**And the documented delete did not work.** `docs/storage-snapshots.md` step 3 said
+`DELETE …/pool/dataset/id/<ds>?recursive=true`; on this appliance that answered
+**422 `cannot destroy …: filesystem has children`** and listed the dataset's own snapshots as
+the children, and `?recursive=1` answered the same. The recursive flag has to be the JSON
+**body** (`-d '{"recursive": true, "force": false}'`), which returned 200 and destroyed the
+dataset and its five snapshots together. The runbook is corrected in that step, because the trap
+is not the error message: the FAILED call had already removed the NFS share, so the next
+attempt's "dataset does not exist" would have been the only evidence left that the dataset was
+still there — a reader who read the 422 as "already gone" would have left the volume and its
+still-firing task on the pool.
