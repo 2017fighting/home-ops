@@ -228,13 +228,29 @@ data:
         - name: 'authelia_session'
           domain: 'example.com'
           authelia_url: 'https://authelia.example.com'
-          # Two gates, two clocks (ADR-0020 §5): Cloudflare Access holds 24h, and
-          # the Authelia session — the one every app's OIDC client and the edge's
-          # ext-auth check sit behind — is deliberately the shorter of the two. The
-          # frp-era 1h/5min budget was written when Authelia was the ONLY gate for
-          # four apps; under a global gate it would re-prompt on every idle tab.
-          expiration: '12 hours'
-          inactivity: '30 minutes'
+          # 30 days, 24h idle — the operator's call (2026-12-09), replacing 12h/30min.
+          #
+          # WHY IT MOVED: this cookie is the session behind EVERY gated name and every
+          # app's OIDC client, so the budget is felt on every tab, not on one app. 30
+          # minutes of inactivity signed you out of a dashboard you had open in another
+          # window, and a 12h ceiling signed you out mid-day; neither bought anything the
+          # tailnet does not already provide for the fleet's non-public names (ADR-0051
+          # made publication a per-row permission — five names, ADR-0063).
+          #
+          # THE HISTORY, so the numbers do not drift unexplained: the frp-era budget was
+          # 1h/5min, written when Authelia was the ONLY gate in front of four apps; it went
+          # to 12h/30min when the gate became global (ADR-0020 §5, whose "Access 24h" half
+          # retired with the wildcard edge). This is the third step of the same argument:
+          # each time the session got longer, the reason was that its cost was paid on EVERY
+          # page while the risk it bought was already carried by another boundary.
+          #
+          # WHAT IT COSTS, named rather than assumed: a stolen, already-unlocked device now
+          # carries a live session for up to 30 days. Revocation is by hand and is not
+          # session-scoped — change the lldap password (or clear `oauth2_*` sessions in
+          # authelia's database) and every session dies at its next check. `inactivity` must
+          # stay below `expiration`; authelia clamps it otherwise.
+          expiration: '30 days'
+          inactivity: '24 hours'
           # A bare visit to the portal lands on the dashboard instead of the
           # login page's blank state. Must be under `domain` (it is) and must NOT
           # equal `authelia_url` (it doesn't) — authelia refuses that pair.

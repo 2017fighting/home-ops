@@ -170,6 +170,13 @@ clocks means "Access thinks you are in, Authelia asks again"; the Authelia cooki
 OIDC clients sit behind, so it is the longer-lived of the two after Access. `session.cookies[].domain`
 is already `example.com`, so no per-app client changes.
 
+> **Amended 2026-12-09.** The Access half retired with the wildcard edge (ADR-0051). The Authelia
+> half now reads **30 days / 24h inactivity**: the 12h/30min numbers re-prompted on every idle
+> tab, and the argument above is the reason it moved rather than a reason it had to stay — the
+> cost of a long session is carried by the tailnet (and, for the five published names, by
+> ADR-0063's Client Certificate Gate), not by the cookie. `apps/authelia/configmap.yaml` records
+> the trade and the revocation procedure; the numbers live there, never here.
+
 **6. "Never public" is an Authelia rule, not a mechanism.** No name is LAN-only today. If one ever
 must be, it is one `access_control` rule (`domain` + `networks` + `policy`) — *not* a second Gateway.
 Envoy-shaped homelabs get structural isolation because Envoy Gateway materializes a Service per
