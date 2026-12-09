@@ -46,12 +46,18 @@ def _route(namespace: str, hostnames: list | None, annotations: dict | None = No
     return {"metadata": metadata, "spec": {"hostnames": hostnames or []}}
 
 
-def _links(module, routes, page: str) -> list[tuple[str, str]]:
-    """`(group, title)` pairs on one page, so a case reads as a dashboard outline."""
+def _links(module, routes, page: str) -> list[str]:
+    """The link titles on one page, in render order, so a case reads as the dashboard shows it."""
     pages, _ = module.build(routes)
     rendered = next(item for item in pages if item["name"] == page)
     groups = rendered["columns"][0]["widgets"][0]["groups"]
-    return [(group["title"], link["title"]) for group in groups for link in group["links"]]
+    return [link["title"] for group in groups for link in group["links"]]
+
+
+def _groups(module, routes, page: str) -> list[dict]:
+    pages, _ = module.build(routes)
+    rendered = next(item for item in pages if item["name"] == page)
+    return rendered["columns"][0]["widgets"][0]["groups"]
 
 
 class DiscoveryBuildTest(unittest.TestCase):
@@ -62,9 +68,7 @@ class DiscoveryBuildTest(unittest.TestCase):
         pages, warnings = self.md.build([_route("immich", ["immich.example.com"])])
         self.assertEqual(warnings, [])
         self.assertEqual([page["name"] for page in pages], ["Home", "Ops"])
-        self.assertEqual(_links(self.md, [_route("immich", ["immich.example.com"])], "Home"), [
-            ("immich", "Immich")
-        ])
+        self.assertEqual(_links(self.md, [_route("immich", ["immich.example.com"])], "Home"), ["Immich"])
         home = pages[0]
         self.assertEqual(home["allowed-users"], ["zhao"])
         self.assertEqual(home["allowed-groups"], ["friends"])
@@ -80,8 +84,8 @@ class DiscoveryBuildTest(unittest.TestCase):
         self.assertEqual(ops["name"], "Ops")
         self.assertEqual(ops["allowed-users"], ["zhao"])
         self.assertNotIn("allowed-groups", ops, "an ops page open to a group is not an ops page")
-        self.assertEqual(_links(self.md, routes, "Ops"), [("headlamp", "Headlamp")])
-        self.assertEqual(_links(self.md, routes, "Home"), [("jellyfin", "Jellyfin")])
+        self.assertEqual(_links(self.md, routes, "Ops"), ["Headlamp"])
+        self.assertEqual(_links(self.md, routes, "Home"), ["Jellyfin"])
 
     def test_hide_removes_the_entry_from_both_pages(self):
         routes = [
@@ -89,7 +93,7 @@ class DiscoveryBuildTest(unittest.TestCase):
             _route("punch", ["punch.example.com"], {"dynacat/hide": "TRUE"}),
             _route("jellyfin", ["jellyfin.example.com"]),
         ]
-        self.assertEqual(_links(self.md, routes, "Home"), [("jellyfin", "Jellyfin")])
+        self.assertEqual(_links(self.md, routes, "Home"), ["Jellyfin"])
         self.assertEqual(_links(self.md, routes, "Ops"), [])
 
     def test_title_icon_and_description_decorate_the_link(self):
@@ -116,15 +120,18 @@ class DiscoveryBuildTest(unittest.TestCase):
         link = pages[0]["columns"][0]["widgets"][0]["groups"][0]["links"][0]
         self.assertEqual(link["title"], "Mdc", "the default is the HOSTNAME's first label, not the namespace")
 
-    def test_groups_follow_the_namespace_and_are_alphabetical(self):
+    def test_one_untitled_group_per_page_however_many_namespaces(self):
+        """An app IS a namespace, so a group per namespace printed a heading per link."""
         routes = [
             _route("qui", ["qui.example.com"]),
             _route("immich", ["immich.example.com"]),
             _route("immich", ["photos.example.com"]),
         ]
+        groups = _groups(self.md, routes, "Home")
+        self.assertEqual(len(groups), 1)
+        self.assertNotIn("title", groups[0], "an untitled group renders the grid without a heading")
         self.assertEqual(
-            _links(self.md, routes, "Home"),
-            [("immich", "Immich"), ("immich", "Photos"), ("qui", "Qui")],
+            _links(self.md, routes, "Home"), ["Immich", "Photos", "Qui"], "alphabetical by title"
         )
 
     def test_only_the_first_hostname_is_linked_and_the_rest_are_not_dropped_silently(self):
@@ -142,7 +149,7 @@ class DiscoveryBuildTest(unittest.TestCase):
 
     def test_an_unknown_audience_shows_on_home_and_warns(self):
         routes = [_route("a", ["a.example.com"], {"dynacat/audience": "wysiwyg"})]
-        self.assertEqual(_links(self.md, routes, "Home"), [("a", "A")])
+        self.assertEqual(_links(self.md, routes, "Home"), ["A"])
         _, warnings = self.md.build(routes)
         self.assertEqual(len(warnings), 1)
         self.assertIn("unknown dynacat/audience 'wysiwyg'", warnings[0])
@@ -151,7 +158,9 @@ class DiscoveryBuildTest(unittest.TestCase):
         pages, warnings = self.md.build([])
         self.assertEqual(warnings, [])
         self.assertEqual([page["name"] for page in pages], ["Home", "Ops"])
-        self.assertEqual(pages[1]["columns"][0]["widgets"][0]["groups"], [])
+        self.assertEqual(
+            pages[1]["columns"][0]["widgets"][0]["groups"], [], "no links means no group"
+        )
 
 
 class DiscoveryRenderTest(unittest.TestCase):
@@ -169,7 +178,9 @@ class DiscoveryRenderTest(unittest.TestCase):
         pages, _ = self.md.build([_route("immich", ["immich.example.com"])])
         parsed = yamlio.load(self.md.render(pages))
         self.assertEqual([page["name"] for page in parsed], ["Home", "Ops"])
-        self.assertEqual(parsed[0]["columns"][0]["widgets"][0]["groups"][0]["title"], "immich")
+        self.assertEqual(
+            parsed[0]["columns"][0]["widgets"][0]["groups"][0]["links"][0]["title"], "Immich"
+        )
 
 
 class DiscoveryPublishTest(unittest.TestCase):

@@ -138,12 +138,9 @@ spec:
     service:
       main:
         controller: main
-        annotations: # Glance dashboard card (a phone push service is worth one)
-          glance/name: ntfy
-          glance/icon: di:ntfy
-          glance/url: https://ntfy.example.com
-          glance/same-tab: "true"
-          glance/description: Push notifications, iOS via the ntfy.sh relay
+        # (Five `glance/*` annotations lived here until 2026-12-09 — the retired dashboard's
+        # cards. Nothing has read them since glance was retired (2026-11-13), and dashboard
+        # entries are route annotations now, ADR-0066.)
         ports:
           http:
             # 8080, not the image's default 80: the container runs as uid 1000.

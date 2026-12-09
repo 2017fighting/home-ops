@@ -122,33 +122,39 @@ data:
             # The lint rejects this too; here it must not silently hide an entry.
             warnings.append(f"{where}: unknown dynacat/audience {audience!r}, showing it on `all`")
             audience = "all"
-        return meta.get("namespace", ""), audience, link
+        return audience, link
 
 
     def build(routes):
-        """The two pages, each with one bookmarks widget grouped by namespace."""
+        """The two pages: ONE untitled bookmarks group each, sorted by title.
+
+        No grouping by namespace on purpose — an app already IS a namespace, so a group per
+        namespace printed one heading per link. `groups` stays a list because it is required
+        by the widget; an empty page emits `[]` rather than an empty group.
+        """
         warnings = []
-        by_namespace = {}
+        by_audience = {}
         for route in routes:
             parsed = entry(route, warnings)
             if parsed is None:
                 continue
-            namespace, audience, link = parsed
-            by_namespace.setdefault(audience, {}).setdefault(namespace, []).append(link)
+            audience, link = parsed
+            by_audience.setdefault(audience, []).append(link)
 
         pages = []
         for page in PAGES:
-            groups = []
-            for namespace in sorted(by_namespace.get(page["audience"], {})):
-                links = sorted(
-                    by_namespace[page["audience"]][namespace], key=lambda item: item["title"]
-                )
-                groups.append({"title": namespace, "links": links})
+            links = sorted(by_audience.get(page["audience"], []), key=lambda item: item["title"])
             rendered = {key: value for key, value in page.items() if key != "audience"}
             rendered["columns"] = [
                 {
                     "size": "full",
-                    "widgets": [{"type": "bookmarks", "style": "grid", "groups": groups}],
+                    "widgets": [
+                        {
+                            "type": "bookmarks",
+                            "style": "grid",
+                            "groups": [{"links": links}] if links else [],
+                        }
+                    ],
                 }
             ]
             pages.append(rendered)
