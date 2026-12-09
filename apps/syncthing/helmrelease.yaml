@@ -45,7 +45,7 @@ spec:
           app:
             image:
               repository: linuxserver/syncthing
-              tag: "2.1.7"
+              tag: "2.2.0"
               pullPolicy: IfNotPresent
             env:
               - name: PUID
