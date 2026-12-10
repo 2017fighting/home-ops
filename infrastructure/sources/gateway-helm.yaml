@@ -22,7 +22,7 @@ spec:
   interval: 10m
   url: oci://docker.io/envoyproxy/gateway-helm
   ref:
-    tag: v1.10.0
+    tag: 1.10.1
   layerSelector:
     mediaType: application/vnd.cncf.helm.chart.content.v1.tar+gzip
     operation: copy
