@@ -5,7 +5,13 @@ Status: Accepted (2026-12-09). It reads [ADR-0062](0062-an-app-off-app-template-
 pools'), [ADR-0029](0029-one-ghcr-identity-per-node.md) (the precedent for a credential that lives
 beside the thing that needs it rather than in an operator's shell) and ADR-0011 (why an ambient
 `AWS_*` pair is the shape to avoid: a credential in the environment changes what every tool
-believes it may do). It amends nothing and adds no vocabulary to `CONTEXT.md`.
+believes it may do). **Amended 2026-12-10** ([ADR-0069](0069-pools-run-a-toolbox-image.md)): the DECISION
+stands — the pools hold a cluster identity, and the ServiceAccount, the `view` binding and the
+enumerated writes below are unchanged — while the MECHANISM that ships the client moved. `kubectl`
+is no longer an initContainer copying `alpine/k8s` into an emptyDir; it is a `COPY --from` in the
+image the pools run, so its tag now lives in `2017fighting/agent-swarm-images` and its bump is a
+rebuild rather than a pod-template edit. Six more tools rode along in that image, which is why the
+mechanism changed at all. It amends nothing else and adds no vocabulary to `CONTEXT.md`.
 
 ## The problem
 
@@ -101,3 +107,9 @@ ship `kubectl` into the pod.**
   setup-script hook, and it is runtime state in the database — the same place `CORS_ALLOWED_ORIGINS`
   was put and reset once already (ADR-0062's header). A binary the fleet depends on belongs in the
   pod template, pinned where Renovate and a diff can see it.
+
+  *(That bullet is the argument ADR-0069 finished. "The pod template" turned out to be the wrong
+  address for a binary the fleet shares: six more tools wanted the same slot, and an emptyDir is
+  per-pod while an image layer is per-node. The principle — the fleet's binaries are pinned where
+  Renovate and a diff can see them — is the one that survived; the file they are pinned in is a
+  Dockerfile.)*

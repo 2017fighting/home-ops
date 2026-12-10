@@ -124,6 +124,47 @@ spec:
         drop:
           - ALL
 
+    # THE POOLS RUN OUR IMAGE, NOT UPSTREAM'S, and that is the whole of ADR-0069. The layer
+    # is built in `2017fighting/agent-swarm-images` from upstream's `agent-swarm-worker`
+    # (the FULL target — `:slim` drops the Chromium/agent-browser the ux and coder pools use)
+    # plus the CLI tools an agent is expected to find on PATH: mise, uv, direnv, fd, rg, yq,
+    # and kubectl. Each of those was refused a home in this file first: six binaries cannot
+    # ride ADR-0067's initContainer trick (one image pull and one download per pod per tool),
+    # upstream's own DEPLOYMENT.md says to bake them into the image, and the pools run as
+    # `worker` with no sudo, so `apt-get install` at runtime was never an option.
+    #
+    # THE TAG IS THE PIN, AND IT IS IMMUTABLE. `v<upstream tag>-r<N>` is decoded by
+    # `renovate.json5`'s existing `ghcr.io/2017fighting/**` rule (`-rN` = a rebuild of that
+    # upstream tag) and N is the image repository's `github.run_number`; a tag is never
+    # repushed, because under `IfNotPresent` two nodes would run different bytes. A rebuild
+    # after an upstream release is therefore a DEPLOY step, not a pull: bump `tag` here.
+    #
+    # THE COUPLING THIS INTRODUCES IS NAMED RATHER THAN HIDDEN: the cluster's k8s minor now
+    # reaches the pools through that image (the kubectl half), so raising
+    # `terraform/variables.tf`'s `k8s_version` also means rebuilding that image with a new
+    # `docker.io/alpine/k8s:<tag>` and bumping this tag. `docs/agents/commands.md`'s cluster
+    # upgrade procedure carries the step; nothing in `validate.sh` can see across the seam.
+    workerImage:
+      registry: ghcr.io
+      repository: 2017fighting/agent-swarm-worker
+      tag: v2.17.4-r1 # published 2026-12-10, run #1 of `agent-swarm-images`' publish workflow
+      pullPolicy: IfNotPresent
+
+    # The pools' tool caches, pointed at the one directory that survives a restart. Pools are
+    # StatefulSets whose `/home/worker` is the IMAGE's (nothing persists there), while
+    # `/workspace/personal` is the agent's own PVC — so a `mise install` of a project's
+    # toolchain or uv's wheel cache would otherwise be re-downloaded after every reschedule.
+    # `config.extraEnv` renders into the shared `agent-swarm-config` ConfigMap, which the pools
+    # consume through `envFrom`; the API reads the same two variables and has no use for them.
+    #
+    # MISE_TRUSTED_CONFIG_PATHS IS DELIBERATELY NOT SET, for the same reason direnv is installed
+    # without a shell hook (ADR-0069): trusting a path means every `mise.toml` an agent clones
+    # from anywhere executes, which is the `.envrc` hazard wearing a different hat. An agent
+    # that means it runs `mise trust` itself.
+    #
+    # The two variables are rows in the `config.extraEnv` map below, beside the model knobs:
+    # one map for everything the pool containers read from the environment.
+
     auth:
       existingSecret: agent-swarm-secret # API_KEY, SECRETS_ENCRYPTION_KEY, the magpie key, the GitHub App pair
 
@@ -189,6 +230,13 @@ spec:
         # Without it the app reads its own assignments, reviews and PRs as human ones,
         # including the guard that stops its own review from notifying itself.
         GITHUB_BOT_ALIASES: raenzo-agent-swarm[bot]
+        # The tool caches of ADR-0069, on the one directory that survives a reschedule:
+        # `/home/worker` is the IMAGE's, `/workspace/personal` is the agent's own claim, so a
+        # `mise install` of a project's toolchain or uv's wheel cache would otherwise be
+        # re-downloaded after every pod restart. The tool BINARIES are in the image
+        # (`workerImage` above); only what they fetch at runtime is per-agent.
+        MISE_DATA_DIR: /workspace/personal/.cache/mise
+        UV_CACHE_DIR: /workspace/personal/.cache/uv
 
     api:
       replicas: 1
@@ -416,26 +464,18 @@ spec:
           # a subPath mount has a parent to land in; a directory mount would shadow the
           # 300+ skills the entrypoint syncs into `$HOME/.pi/agent/skills`.
           #
-          # THE KUBECTL CLIENT RIDES THE SAME PATCH (ADR-0067; the grant is rbac.yaml). The
-          # worker image ships curl, jq, node, git and gh — no `kubectl`, so a pool token
-          # alone would leave agents calling the API by hand. One initContainer copies the
-          # binary out of a pinned image into an emptyDir mounted at
-          # `/home/worker/.local/bin`: a directory that is EMPTY in the image (measured
-          # before the mount was chosen) and already first on the pool's PATH — the
-          # entrypoint captures the container's PATH and hands it to the worker verbatim
-          # (`exec tini -- gosu worker env PATH="$WORKER_PATH"`), so mounting there needs no
-          # env patch and survives both the gosu and a login shell.
+          # WHAT LEFT THIS PATCH: the kubectl initContainer and the emptyDir at
+          # `/home/worker/.local/bin` (ADR-0067's mechanism). ADR-0069 moved that binary — and
+          # five tools beside it — into the pools' own image, which is what `workerImage` above
+          # points at. Removing it costs nothing that was being relied on: the initContainer
+          # existed only because the upstream worker image ships no `kubectl`, and the copy's
+          # own 322MB/1.0GB source image is no longer pulled per node. The ADR-0067 grant in
+          # `rbac.yaml` is untouched — an agent can still drive the cluster, it now finds the
+          # client at `/usr/local/bin/kubectl` in the image instead of in a mounted emptyDir.
           #
-          # `alpine/k8s` rather than `registry.k8s.io/kubectl` because the copy needs a
-          # SHELL: the official image is distroless and its one runnable command is kubectl
-          # itself. The cost is stated rather than discovered — 322MB compressed per node
-          # (a 1.0GB rootfs) for a 56MB binary, pulled once and cached, and kubectl lives at
-          # `/usr/bin/kubectl` there, not `/usr/local/bin` (both measured by running this
-          # exact command in a throwaway pod: the copy landed and `/out/kubectl version
-          # --client` answered v1.35.10). The tag tracks the cluster's SERVER minor (v1.35):
-          # `kubectl` may be one minor off in either direction, and a client on its own
-          # release train would be a second version to keep in step with the one thing it
-          # talks to.
+          # THE pi-models MOUNT STAYS BECAUSE IT IS CONFIGURATION, NOT A TOOL: a tool is the
+          # same bytes for every pool and belongs in the image; a catalog is this cluster's own
+          # inventory of magpie model ids and changes without a rebuild.
           - target:
               kind: StatefulSet
               labelSelector: agent-swarm.dev/pool
@@ -447,42 +487,11 @@ spec:
                   configMap:
                     name: agent-swarm-pi-models
               - op: add
-                path: /spec/template/spec/volumes/-
-                value:
-                  name: kubectl
-                  emptyDir: {}
-              - op: add
-                path: /spec/template/spec/initContainers/-
-                value:
-                  name: kubectl
-                  image: docker.io/alpine/k8s:1.35.10
-                  command:
-                    - /bin/sh
-                    - -c
-                  args:
-                    - cp /usr/bin/kubectl /kubectl-bin/kubectl && chmod 0755 /kubectl-bin/kubectl
-                  securityContext:
-                    allowPrivilegeEscalation: false
-                  resources:
-                    requests:
-                      cpu: 10m
-                      memory: 16Mi
-                    limits:
-                      memory: 64Mi
-                  volumeMounts:
-                    - name: kubectl
-                      mountPath: /kubectl-bin
-              - op: add
                 path: /spec/template/spec/containers/0/volumeMounts/-
                 value:
                   name: pi-models
                   mountPath: /home/worker/.pi/agent/models.json
                   subPath: models.json
-              - op: add
-                path: /spec/template/spec/containers/0/volumeMounts/-
-                value:
-                  name: kubectl
-                  mountPath: /home/worker/.local/bin
           # UX work prefers magpie's `group/ux` routing group. `MODEL_OVERRIDE` alone
           # cannot express that: claim-time resolution puts a task's model/profile/
           # modelGroup, then the global `MODEL_TIER_PI_*`, then the tier default, then

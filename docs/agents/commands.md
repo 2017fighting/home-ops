@@ -84,6 +84,20 @@ mise run verify-images --dry-run
 mise run verify-images --talos v1.14.5 --k8s v1.35.10
 ```
 
+### The same minor step also rebuilds the pools' toolbox image (ADR-0069)
+
+The agent-swarm pools carry their `kubectl` inside `ghcr.io/2017fighting/agent-swarm-worker`, whose
+source image is `docker.io/alpine/k8s:<cluster minor>`. Nothing in this repo can see that seam, so
+raising `k8s_version` in `terraform/variables.tf` is three steps, not one:
+
+1. bump `docker.io/alpine/k8s:<tag>` in `2017fighting/agent-swarm-images`' `Dockerfile` (the
+   `COPY --from` line) — Renovate is deliberately disabled for it, see that repo's `renovate.json5`;
+2. publish (`workflow_dispatch`) and read the `v<upstream>-r<N>` tag the run prints;
+3. bump `workerImage.tag` in `apps/agent-swarm/helmrelease.yaml` to it.
+
+Skipping 1–3 does not break anything loudly: the pools keep a `kubectl` one minor off, which the
+client tolerates in either direction — which is exactly why it needs to be written down.
+
 ## Rotating the SOPS age key (ADR-0054)
 
 The one hand-made object in the cluster: `flux-system/sops-age` is the decryption key for every
