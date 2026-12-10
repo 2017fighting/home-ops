@@ -17,7 +17,37 @@ flux build kustomization <name>             # from the path Flux would sync
 flux check
 flux get kustomizations -A
 flux get helmreleases -A
+flux reconcile ks <name> --with-source   # the cutover, now: re-fetch main and apply ONE Kustomization
+                                         # (app intervals are 1h — a merge otherwise waits for them)
 ```
+
+`flux build kustomization <name>` under Manifests above is the offline half; everything here talks to
+the cluster.
+
+### A target is down (`TargetDown` on `<ns>/<job>`)
+
+Walk it outside-in — the alert names the scrape, the cause is one hop further in each time:
+
+```bash
+kubectl -n <ns> get endpointslices                 # empty / ready=false → no pod is serving the port
+kubectl -n <ns> get pods -o wide                   # 0/1: the pod is up, the container is not listening
+kubectl -n <ns> describe pod <pod> | sed -n '/Events:/,$p'
+                                                  # `Startup probe failed … connection refused` = the process
+                                                  # is still starting (or looping: #650); `OOMKilled` /
+                                                  # `BackOff` = it is dying
+kubectl -n <ns> logs deploy/<app> --tail=200 | cut -c1-200
+mise run vmq  'up{namespace="<ns>"}'               # what vmagent last saw, per target
+mise run vmq  'ALERTS{namespace="<ns>"}'           # pending AND firing, as vmalert holds them
+mise run vlogs 'namespace:<ns>'                  # the pod's logs as vector shipped them (pre-restart pods too)
+```
+
+`vmq` / `vlogs` are the whole metrics and log store (`scripts/query.sh` — read-only, exit 2 = could not
+look, NOT "empty"; JSON on stdout, the mise `[vmq] $ …` line on stderr, so pipe through `jq`). They
+replace the `kubectl port-forward` + `curl` + `python -c` incantation — `query.sh`'s header counts 16,
+16 and 12 of those in one session before it existed, and the 2026-12-10 hath session added two more.
+Measuring a process INSIDE a pod: `/proc/<pid>/io` and `/proc/<pid>/stat` sampled twice a few seconds
+apart gives bytes read, syscalls and CPU ticks without touching the filesystem — `df` and `du` on a
+`hard` NFS mount block for as long as the server is slow, past any `kubectl exec` timeout.
 
 ## The GPU
 

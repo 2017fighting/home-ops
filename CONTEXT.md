@@ -159,6 +159,28 @@ an empty state: the process keeps running and keeps reading the Punch File. _Avo
 the Punch's state; the client is its consequence), "stopped"/"crashed", "paused" (the RPC is
 `client_suspend`; the state is **Halted**).
 
+**Cache Verification**: The H@H tracker's per-client switch — its settings page, "verify cache on next
+startup" — that makes `client_login` answer `verify_cache=true` and has the client SHA-1 every file of
+its 512 GiB cache against the hash in the file name before it trusts the cache again. The client only
+clears the switch with a successful `client_start`, which is what makes it a trap: hath-rust's startup
+order is scan → listen → `client_start`, and the pass is I/O-bound on NFS (~16 MiB/s, the process in
+`D` state at ~0 CPU: `Scanned 100/1217 static ranges` after 49 minutes, measured 2026-12-10), so a full
+verification is ~9–10 h against a startup-probe budget of one. kubelet killed the container at the hour
+mark, the restart logged in to the same `verify_cache=true`, and the loop had no exit — `TargetDown` on
+`hath/hath` for as long as the switch was on. The client runs the scan in the background instead
+(`--force-background-scan`, always on: the listener binds within seconds of login and the pass runs
+underneath), so the switch is now a ~10 h read load on the NAS rather than an outage. It is NOT a
+replica of the cleaner's size check (that runs every tick against the 512 GiB limit and never reads a
+file), and NOT the low-disk path (<100 MiB free scans in the foreground whatever the flag says).
+_Avoid_: "rescan" / "cache check" unqualified (the client's own log says `force cache check` for the
+foreground pass and `background force cache check` for the other — quote the line), reading
+`diskremaining_bytes=0` in the login response as the cause (the tracker reports it; it is not what
+triggers anything), and "the cache is corrupt" (the switch is set by hand; nothing has failed yet).
+
+Implementation: `apps/hath/helmrelease.yaml` (the flag, the probe budget, and the comment that carries
+the measurement); the client's order is `CacheManager::new(...).await` ahead of `Server::new` in the
+fork's `src/main.rs` (tag `v1.19.0-r4`, #650).
+
 **Port Whitelist**: The router's `proxy_dport` set (tcp 21,22,80,110,143,194,443,465,853,993,995,8080,8443
 + udp 123,443,8443): only those destination ports are ever routed through the proxy core, which is *why* BT peers were
 never at risk even while the egress judgement was wrong. Untouched by ADR-0025; widening it re-creates
