@@ -256,6 +256,15 @@ spec:
         login: true
         passwordSecret:
           name: agent-swarm-role-password
+      # ADR-0069: Casdoor, the user directory that replaced lldap. Same shape as every
+      # other app role — the Database CR (pg-casdoor) creates the database, this row is
+      # what makes the `casdoor` login exist, and omitting it fails pg-casdoor with
+      # `role "casdoor" does not exist`. Casdoor must OWN this role: its first start
+      # creates every table in that database.
+      - name: casdoor
+        login: true
+        passwordSecret:
+          name: casdoor-role-password
       # NOT an app role: the REPLICATION login the pg_basebackup copy connected as,
       # now being REMOVED. `pg_basebackup` carried pg_authid, so `pgbootstrap` exists in
       # `pg`'s catalog with REPLICATION and no password Secret (the Secret is gone).

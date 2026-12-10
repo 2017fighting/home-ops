@@ -1,0 +1,38 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/gateway.networking.k8s.io/httproute_v1.json
+# casdoor.example.com — the directory's admin UI and self-service signup (ADR-0069).
+#
+# `edge: sso` on the App Registry row, for the same reason lldap carried it: a gate in
+# front of the identity store Authelia binds would be circular, so this name sits in
+# authelia's `access_control` bypass list in the same commit and the app's own login is
+# the gate. scripts/lint.py check 4b compares the two lists; check 4c requires this
+# route to exist for the bypass name to be legal at all.
+#
+# NOT published, deliberately: no `public:` on the row, so the name is tailnet-only.
+# ADR-0069 records the consequence in the open — a friend who has not joined the
+# tailnet cannot reach the signup page, which is the migration's whole motivation
+# and therefore an unresolved part of it rather than a detail.
+#
+# The LDAP port (3890) never gets a route: it is the in-cluster auth backend, exactly
+# like lldap's, and the Service's `ldap` port is ClusterIP-only.
+#
+# No `parentRefs` and no component: the App Registry template owns that field wholesale.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: casdoor
+  namespace: casdoor
+  annotations:
+    dynacat/audience: ops
+    dynacat/icon: mdi:shield-account
+spec:
+  hostnames:
+    - casdoor.example.com
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /
+      backendRefs: # app-template names the sole service after releaseName
+        - name: casdoor
+          port: 8000

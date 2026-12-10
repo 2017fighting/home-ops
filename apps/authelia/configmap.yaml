@@ -120,6 +120,11 @@ data:
             - 'moviepilot.example.com'
             - 'qui.example.com'
             - 'lldap.example.com'
+            # Casdoor's own login (ADR-0069), for the reason lldap's name is above it:
+            # this is the directory authelia binds, so a gate here is a redirect loop.
+            # Its LDAP port is not routed; only this web UI is, and check 4c requires
+            # the route to exist for the name to be legal here.
+            - 'casdoor.example.com'
             - 'jellyfin.example.com'
             - 'immich.example.com'
             - 'vaultwarden.example.com'

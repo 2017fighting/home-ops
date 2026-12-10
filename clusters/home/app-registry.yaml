@@ -129,6 +129,20 @@ spec:
         - name: storage
         - name: gpu-operator
         - name: jellyfin
+    # Casdoor (ADR-0069) — the user directory that replaced lldap's role. `sso` because a
+    # gate in front of the identity store authelia binds would be circular (the same
+    # argument lldap's row carries), and NOT `public:`: a friend who has not joined the
+    # tailnet still cannot reach the signup page, which the ADR records as an open part
+    # of the migration rather than a finished one. `infra-database-cluster` + `reflector`
+    # for pg-casdoor and the mirrored role Secret; `edge` because the web UI has a route.
+    # The LDAP port is ClusterIP-only and is not a route.
+    - name: casdoor
+      path: apps/casdoor
+      edge: sso
+      deps:
+        - name: infra-database-cluster
+        - name: reflector
+        - name: edge
     # The Solver (CONTEXT.md, ADR-0050): a stateless Cloudflare Turnstile /
     # cf_clearance solver, CLUSTER-ONLY — ClusterIP, no HTTPRoute, so no `edge:`
     # and nothing in either Cloudflare surface. Empty deps on purpose (the key is

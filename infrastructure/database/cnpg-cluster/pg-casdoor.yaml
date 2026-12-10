@@ -1,0 +1,17 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/postgresql.cnpg.io/database_v1.json
+# Casdoor's database (ADR-0069): the user directory that replaced lldap's role for
+# Authelia and Jellyfin. `owner` must match the `managed.roles` row in cluster-pg.yaml —
+# this CR creates the database but NOT its owner role, and Casdoor's `-createDatabase`
+# is false (it never creates a DB, only its tables, via xorm's sync on first start).
+apiVersion: postgresql.cnpg.io/v1
+kind: Database
+metadata:
+  name: pg-casdoor
+  namespace: database
+spec:
+  name: "casdoor"
+  owner: "casdoor"
+  cluster:
+    name: pg
+  databaseReclaimPolicy: delete

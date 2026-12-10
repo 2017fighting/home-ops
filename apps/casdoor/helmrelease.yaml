@@ -1,0 +1,170 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/bjw-s-labs/helm-charts/main/charts/other/app-template/schemas/helmrelease-helm-v2.schema.json
+# Casdoor — the cluster's user directory (ADR-0069). It replaces **lldap**, not
+# Authelia: the ext-authz gate and the OIDC provider (11 clients) stay where they are,
+# and Authelia reaches this directory over LDAP on `casdoor.casdoor.svc:3890`.
+#
+# WHY THIS EXISTS AT ALL: Authelia cannot sign anyone up, so adding a person was an
+# operator job in lldap's admin UI. Casdoor has a signup flow with approval, which is
+# the one capability the migration buys. Everything else it costs is written down in
+# the ADR (no LDAP password writes, no MFA for anyone who binds, bind accounts must be
+# org admins).
+#
+# Image docker.io/casbin/casdoor:v4.34.0 — pinned tag like every app here (ADR-0026).
+# The image runs as uid/gid 1000 and its WORKDIR is `/`, so every relative path in
+# Casdoor's own config is cluster-root: `./files` is where avatars/uploads land and
+# `./tmp` is beego's file-session directory (main.go sets SessionProviderConfig to
+# "./tmp" when there is no redis). Both get emptyDirs below rather than relying on the
+# image layer being writable forever.
+#
+# DB: cnpg postgres `pg-casdoor`. The Database CR creates the database but NOT its
+# owner role — `casdoor` is also a `managed.roles` row in cluster-pg.yaml, or the CR
+# fails with `role "casdoor" does not exist` (the multica lesson). Tables are created
+# by Casdoor's own xorm sync on first start; `createDatabase` is never true.
+#
+# ALL configuration is env. conf.GetConfigString reads the process environment FIRST
+# (then `<key>_FILE`, then conf/app.conf), so no app.conf is mounted — and the ORDER of
+# the two database rows below is load-bearing: the kubelet expands
+# $(CASDOOR_DB_PASSWORD) from an entry declared ABOVE the one that uses it.
+#
+# initAdminPassword is NOT optional. object/init.go creates built-in/admin with
+# getInitAdminPassword(), which is EMPTY when the key is absent — and the welcome page
+# then lets the first visitor set it (IsInitAdminPending + SetInitAdminPassword, first
+# request wins). On a tailnet with more than one member that is a takeover window, so
+# the value comes from SOPS.
+#
+# LDAP (3890) is served but never routed: it is the in-cluster auth backend, exactly
+# like lldap's port today. The HTTPRoute covers 8000 only.
+#
+# NOT mounted, deliberately: init_data.json. Casdoor reads `./init_data.json` at start
+# and only seeds records that are absent. The directory's declarative home is a later
+# phase (ADR-0069 names init_data.json as the mechanism); until then the organization,
+# users and groups are created through the UI. If that file is ever mounted it MUST be
+# a SOPS Secret — it carries plaintext passwords.
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: casdoor
+  namespace: casdoor
+spec:
+  releaseName: casdoor # app-template names the sole service after this (HTTPRoute backendRef)
+  interval: 30m
+  timeout: 15m
+  targetNamespace: casdoor
+  chartRef:
+    kind: OCIRepository
+    name: app-template
+    namespace: flux-system
+  values:
+    defaultPodOptions:
+      securityContext:
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
+    controllers:
+      main:
+        annotations:
+          reloader.stakater.com/auto: "true"
+        # Recreate, not RollingUpdate: one replica and no shared state between two
+        # pods during a restart. (app-template already defaults a Deployment to
+        # Recreate; stated so the invariant survives a chart swap.)
+        strategy: Recreate
+        containers:
+          app:
+            image:
+              repository: casbin/casdoor
+              tag: v4.34.0
+              pullPolicy: IfNotPresent
+            securityContext:
+              runAsUser: 1000
+              runAsGroup: 1000
+            env:
+              - name: TZ
+                value: Asia/Shanghai
+              - name: httpport
+                value: "8000"
+              - name: ldapServerPort
+                value: "3890"
+              - name: runmode
+                value: "prod"
+              - name: origin
+                value: "https://casdoor.example.com"
+              - name: driverName
+                value: postgres
+              - name: dbName
+                value: casdoor
+              - name: CASDOOR_DB_PASSWORD # ordered: defined before the DSN that references it
+                valueFrom:
+                  secretKeyRef:
+                    name: casdoor-role-password # reflector mirror of the database-ns source
+                    key: password
+              - name: dataSourceName # kubelet expands $(CASDOOR_DB_PASSWORD) from the entry above
+                value: "host=pg-rw.database.svc port=5432 user=casdoor password=$(CASDOOR_DB_PASSWORD) dbname=casdoor sslmode=disable"
+              - name: initAdminPassword # empty = built-in/admin waits for the first visitor to set it
+                valueFrom:
+                  secretKeyRef:
+                    name: casdoor-secret
+                    key: CASDOOR_INIT_ADMIN_PASSWORD
+            resources:
+              # No measurement exists yet (this app has never run here), so these are
+              # the floor a Go service of this shape needs rather than a 7d peak:
+              # requests say what the scheduler may count on, the limit is headroom.
+              # Revisit with `mise run sizing-audit` once there is a week of data.
+              requests:
+                cpu: 50m
+                memory: 128Mi
+              limits:
+                memory: 512Mi
+            probes:
+              liveness:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /api/health
+                    port: &port 8000
+                  periodSeconds: 30
+                  failureThreshold: 5
+              readiness:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /api/health
+                    port: *port
+                  periodSeconds: 10
+              startup:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /api/health
+                    port: *port
+                  # The first start creates every table and the built-in records
+                  # (organization, permission, provider, user, ldap, application,
+                  # cert, enforcers) before it listens — slower than any later start,
+                  # so the window is generous on purpose.
+                  failureThreshold: 60
+                  periodSeconds: 10
+    service:
+      main:
+        controller: main
+        ports:
+          http:
+            port: 8000
+            protocol: TCP
+          ldap: # ClusterIP-only: the in-cluster auth backend, never an edge name
+            port: 3890
+            protocol: TCP
+    persistence:
+      files: # ./files — avatars and uploads; the directory itself lives in postgres
+        type: emptyDir
+        globalMounts:
+          - path: /files
+      tmp: # ./tmp — beego's file-backed session store when redisEndpoint is empty
+        type: emptyDir
+        globalMounts:
+          - path: /tmp
+      logs: # ./logs — the file log adapter's home; emptyDir so the image's own
+        type: emptyDir # ownership of /logs is not load-bearing
+        globalMounts:
+          - path: /logs
