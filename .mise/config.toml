@@ -182,7 +182,6 @@ depends = [
   "validate:test-egress-canary",
   "validate:test-dynacat-discovery",
   "validate:test-cnpg-reaper",
-  "validate:test-snapshot-watch",
   "validate:test-dataset-audit",
   "validate:test-qbt-init",
   "validate:test-verify-images",
@@ -586,16 +585,6 @@ run = "uv run --quiet --locked scripts/tests/test_dynacat_discovery.py"
 # principal allowed to destroy a recovery point; a regression must fail the push, not a run.
 description = "Contract tests for the CNPG recovery-point reaper (offline)"
 run = "uv run --quiet --locked scripts/tests/test_cnpg_reaper.py"
-
-[tasks."validate:test-snapshot-watch"]
-# The watch's contract (ADR-0059): the denominator read off the live StorageClass list, the
-# absent/disabled/never-snapshotted shapes, auto-only snapshot evidence, the refusal to
-# guess an unmodelled schedule, and the all-or-nothing push. Offline, over fakes —
-# `kube_get`/`appliance_get`/`push` are module globals. A stage rather than a hook-only
-# test because its regressions are silent by construction: the alerts would keep firing
-# and simply stop meaning what their names say.
-description = "Contract tests for the TrueNAS snapshot-tier watch (offline)"
-run = "uv run --quiet --locked scripts/tests/test_snapshot_watch.py"
 
 [tasks."validate:test-dataset-audit"]
 # The dataset audit's contract (#487). NOT an `auditharness.Member` row — the harness's fixture

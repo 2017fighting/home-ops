@@ -133,8 +133,9 @@ class ModuleLoading(unittest.TestCase):
         script has to be added here, which is the moment someone notices it is now inside
         a gate (and the moment a mistyped `data` key that stops matching gets caught).
         Four, not three, since cnpg-reaper joined — the extractor's header still says
-        "two ConfigMaps", and that sentence no longer counts what it walks. Five since the
-        snapshot watch joined (ADR-0059), six since dynacat's discovery loop did (ADR-0066).
+        "two ConfigMaps", and that sentence no longer counts what it walks. Five since
+        dynacat's discovery loop did (ADR-0066); the snapshot watch's script (ADR-0059) was
+        the sixth and left with it (ADR-0073).
         """
         self.assertEqual(
             [s.where for s in embeddedpy.discover(SCRIPTS.parent)],
@@ -144,7 +145,6 @@ class ModuleLoading(unittest.TestCase):
                 "apps/qbittorrent-private/configmap.yaml:data.init_conf.py",
                 "apps/qbittorrent-private/configmap.yaml:data.announce.py",
                 "infrastructure/database/cnpg-reaper/configmap.yaml:data.reaper.py",
-                "infrastructure/monitoring/truenas-snapshot-watch/configmap.yaml:data.snapshot_watch.py",
             ],
         )
 

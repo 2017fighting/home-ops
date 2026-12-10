@@ -13,9 +13,8 @@
 #
 # WHY THE SCRIPT IS HERE AND NOT IN AN IMAGE: it is ~150 lines of standard library that
 # reads one API resource and writes one file. A ConfigMap is reviewable in the PR, and
-# the image it runs in (`library/python:*-alpine`) is one the repo already pins for the
-# two other stdlib scripts (`infrastructure/monitoring/truenas-snapshot-watch`,
-# `infrastructure/database/cnpg-reaper`).
+# the image it runs in (`library/python:*-alpine`) is one the repo already pins for
+# the other stdlib script (`infrastructure/database/cnpg-reaper`).
 #
 # THE VOCABULARY (also asserted by `scripts/routemodel.py`, check 12, so a typo is a
 # lint failure rather than a silently unchanged dashboard):

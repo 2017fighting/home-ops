@@ -1,8 +1,11 @@
 # The tiers get a watcher, and it ships timestamps rather than ages
 
-Status: Accepted (2026-12-06). Continues ADR-0055 (the five NFS tiers) and ADR-0057 (the iSCSI ones,
-and the reaper). #486 is the issue; the alert-by-alert procedure is `docs/storage-snapshots.md`; the
-term is **Snapshot watch** in `CONTEXT.md`.
+Status: Accepted (2026-12-06). **Superseded by [ADR-0073](0073-the-snapshot-watch-is-retired.md)
+(2026-12-10): the watch was retired after four days**, its run having outgrown its own deadline once
+the NAS lost half its memory. D1–D3 and D8 below remain the record of how to build one; the
+component, its rules and its test stage are gone. Continues ADR-0055 (the five NFS tiers) and
+ADR-0057 (the iSCSI ones,
+and the reaper). #486 is the issue; the term is **Snapshot class** in `CONTEXT.md`.
 
 ADR-0055 ended with a bullet that named this work and deferred it: "**Nothing watches these tasks
 yet.** A `pool.snapshottask` that stops does not fail, does not alert and does not age — the exact

@@ -261,8 +261,8 @@
       datasourceTemplate: "docker"
     },
     {
-      // infrastructure/ 下每个带镜像的 CronJob（ADR-0057 的 cnpg-reaper、ADR-0059 的
-      // truenas-snapshot-watch）里的 `library/python`（与 egress-canary 同一镜像、同一
+      // infrastructure/ 下每个带镜像的 CronJob（ADR-0057 的 cnpg-reaper；ADR-0059 的
+      // truenas-snapshot-watch 已随 ADR-0073 退役）里的 `library/python`（与 egress-canary 同一镜像、同一
       // tag 形状）。同一个坑第四次重演：内置 kubernetes manager 只扫 `k8s/`，而这批
       // CronJob 一个都不在 `k8s/` 下 —— 没有这几行时，它们的 image 停在哪个 tag 没有任何
       // 人读。

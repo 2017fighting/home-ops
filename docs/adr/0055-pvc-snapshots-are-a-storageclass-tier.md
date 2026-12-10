@@ -81,12 +81,15 @@ rather than by trusting the class it claims.
   this was written, and already carried 23 such orphans. The runbook
   (`docs/storage-snapshots.md`) therefore makes deleting a `snap*` PVC a three-step operation with
   a fixed order — delete the task, then the dataset — and the orphan audit is a separate issue.
-- **~~Nothing watches these tasks yet.~~** A `pool.snapshottask` that stops does not fail, does
+- **~~Nothing watches these tasks yet.~~** ~~A `pool.snapshottask` that stops does not fail, does
   not alert and does not age — the exact shape ADR-0013 recorded for a suspended `ScheduledBackup`,
   which read as "healthy" for 68 days. [ADR-0059](./0059-the-tiers-get-a-watcher-that-ships-timestamps.md)
   closes this: a **Snapshot watch** reads the classes, measures every tier dataset hourly and alerts on
-  absent / disabled / stale / never-produced. Recorded here rather than deleted because the bullet is
-  what the issue (#486) was filed against.
+  absent / disabled / stale / never-produced.~~ **Open again since 2026-12-10**: ADR-0059's watch was
+  retired by [ADR-0073](0073-the-snapshot-watch-is-retired.md), so the bullet is true as first written
+  — a task that stops does not fail, does not alert and does not age, and the hand check is
+  `docs/storage-snapshots.md` › "Verify that a volume is actually scheduled". Recorded rather than
+  deleted because the bullet is what the issue (#486) was filed against.
 - **Restoring is a procedure, not a `kubectl` one-liner.** These snapshots are ZFS snapshots, so
   recovery goes through a hand-built `VolumeSnapshotContent` with an explicit `snapshotHandle`
   adopting the ZFS snapshot back into k8s, then a PVC from that `VolumeSnapshot`. That path is

@@ -13,8 +13,9 @@ protocol, which is its own change.
 THE APPLIANCE PAYLOADS ARE CONSTRUCTED, NOT CAPTURED, and that is the one place this suite departs
 from `scripts/tests/fixtures/README.md`'s rule. There is no captured library for `pool/dataset`,
 `pool/snapshot` or `pool/snapshottask`, and the shapes below are not this author's model of the API:
-each field was taken from `infrastructure/monitoring/truenas-snapshot-watch/configmap.yaml`, which
-reads those same three endpoints against TrueNAS-25.10.4 and records in its header which spellings it
+each field was taken from the ConfigMap of the Snapshot watch (ADR-0059, retired by ADR-0073 —
+`git log --all -- infrastructure/monitoring/truenas-snapshot-watch/configmap.yaml`), which read
+those same three endpoints against TrueNAS-25.10.4 and recorded in its header which spellings it
 verified and which answer 404 (`zfs/snapshot`, the `*/query` verbs). `used` keeps both spellings the
 api answers (`parsed` and `rawvalue`) because ADR-0059's whole point about `properties.creation` is
 that both exist and a reader that knows only one reports garbage.
@@ -305,7 +306,7 @@ class RetentionDebt(unittest.TestCase):
 
         The newest snapshot is ANY name, not only `auto-…`: here `auto-` is newer, and the case
         below proves a hand-taken one is found when it is the only one — the difference from the
-        Snapshot watch, which counts only what a schedule produced.
+        retired Snapshot watch (ADR-0059), which counted only what a schedule produced.
         """
         _, _, err = run(estate())
         self.assertIn("used=432.0GiB", err)

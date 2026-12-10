@@ -90,9 +90,9 @@ from clusterread import kubectl_json
 
 PROGRAM = "dataset-audit"
 
-# The appliance's own address, overridable for a NAS that moves. The watch
-# (infrastructure/monitoring/truenas-snapshot-watch) reads the same two names in-cluster, where the
-# key arrives by reflection; here it arrives from the environment, because this runs by hand.
+# The appliance's own address, overridable for a NAS that moves. ADR-0073 retired the
+# in-cluster reader of the same two names (the Snapshot watch); this audit is now the only
+# reader left, and the key arrives from the environment because this runs by hand.
 TRUENAS_URL = os.environ.get("TRUENAS_URL", "https://truenas.example.com").rstrip("/")
 
 # Reported objects this repo has decided to KEEP. Same purpose and shape as pv-audit's map: the

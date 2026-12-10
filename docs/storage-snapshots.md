@@ -37,24 +37,12 @@ A task exists from the moment `CreateVolume` returns, but **its first snapshot i
 next scheduled minute on the appliance's clock** — a volume migrated at 14:00 has nothing to restore
 from until 03:20 the next morning.
 
-## When this alert fires
+## Checking that a tier is still producing
 
-Five alerts (all `warning`, `VMRule/truenas-snapshot-watch`, ADR-0059) do the manual check above
-every hour. They measure the appliance's declared tasks and the snapshots that exist — not the
-volume's contents — so each one ends in a small number of questions.
-
-| Alert | Means | First move |
-|---|---|---|
-| `SnapshotTaskAbsent` | A dataset lives under a tier's `datasetPath` and the appliance has no `pool.snapshottask` for it. | The half-created-volume shape from "Creating many claims at once" below, **or** a restored volume (`createVolumeFromSource` creates no task, by design). Find the claim with `kubectl get pv -o json \| jq -r '.items[] \| select(.spec.csi.volumeHandle=="<dataset>") \| .spec.claimRef.name+'`; a restore is expected, a migrated volume is rebuilt, not patched. |
-| `SnapshotTaskDisabled` | The task exists with `enabled: false` — someone turned it off on the appliance. | Re-enable it in the TrueNAS UI. If the pause is intended, record it in a ticket and silence the alert deliberately; a quiet one-line edit is how the 68-day suspension of #44 happened. |
-| `SnapshotStale` | Task present and enabled, newest `auto-…` snapshot older than 1.5x the tier's schedule. | Read the task's own entry (`GET /api/v2.0/pool/snapshottask`) for a `state` other than `FINISHED`, then the dataset's snapshot list. Pool full, a `zfs` error during the run, and a `readonly`/locked dataset are the three usual causes; `zfs list -t snapshot <dataset>` on the appliance names the last one that did land. |
-| `SnapshotNeverProduced` | Task present longer than one schedule period, **zero** `auto-…` snapshots ever. | Distinguish "every run failed" from "the snapshots are somewhere else": a renamed dataset and a task whose `naming_schema` no longer matches `auto-…` both produce this. Then check whether the task was added by hand after a restore (see the first row). |
-| `SnapshotWatchNotRunning` / `Stopped` / `Suspended` / `RunFailed` | Nothing is being measured: the CronJob has never completed, stopped for 3h, was suspended, or a run failed. | `kubectl -n monitoring get jobs \| grep truenas-snapshot-watch`, then `kubectl -n monitoring logs job/<name>`. The program exits non-zero **without pushing** when it cannot collect every fact, so the first `FAILED:` line names the cause — usually the appliance being unreachable, the reflector mirror of `truenas-api-credentials` missing in `monitoring`, or a StorageClass whose `snapshot.schedule` it cannot turn into an interval. |
-
-Two things are **not** bugs when they appear: a volume created or migrated in the last day will not
-have its first snapshot until the tier's hour on the clock (that is the grace `SnapshotNeverProduced`
-waits out), and while the watcher is down the four data alerts **resolve on purpose** as their series
-leave the 3h window — `SnapshotWatchStopped` is the one to read.
+Nothing in the cluster alerts on a stopped `pool.snapshottask` (ADR-0073 retired the Snapshot watch;
+see Known gaps). The three reads above, run by hand, are the whole check — and `mise run dataset-audit`
+reports, for every dataset under a tier, its newest snapshot and the ids of the tasks still keyed to
+it, which answers the same question for the whole estate in one command.
 
 ## Migrate one PVC onto a tier
 
@@ -604,12 +592,17 @@ visible from the node — `kubectl debug` cannot reach it (kube-system enforces 
 
 ## Known gaps
 
-- **A stopped task is only visible through what it produced.** `VMRule/truenas-snapshot-watch`
-  (ADR-0059) alerts on absent, disabled, stale and never-produced, hourly — but it measures snapshots,
-  not contents: a task that succeeds and produces an empty or corrupt snapshot passes all five. The
-  only check for that is a restore drill, which is the section above.
-- **A hand-made task is still unwatched.** `nova/data` and `nova/data/media` cover the hardlink
-  substrate and are outside the watch's denominator by construction: the watch reads StorageClasses,
+- **Nothing alerts on a stopped task.** A `pool.snapshottask` that is disabled by hand, deleted, or
+  left behind by a half-created volume produces no failure, no event and no age — the shape ADR-0013
+  recorded for a `ScheduledBackup` that read as healthy for 68 days. The Snapshot watch that closed
+  this gap for four days was retired by ADR-0073; its design (ADR-0059) and the measurements a
+  replacement needs are kept. Until one exists, the manual check is "Verify that a volume is actually
+  scheduled" above, or `mise run dataset-audit` for the whole estate.
+- **A stopped task is only visible through what it produced — and today, only by hand.** The check
+  above measures snapshots, not contents: a task that succeeds and produces an empty or corrupt
+  snapshot passes it. The only check for that is a restore drill, which is the section above.
+- **A hand-made task is unwatched.** `nova/data` and `nova/data/media` cover the hardlink
+  substrate and were outside the watch's denominator by construction: the watch read StorageClasses,
   and a hand-made task is not one (ADR-0059 states why that is deliberate).
 - **A tier change is a migration**, not an edit: the `snapshot.*` keys reach no volume that already
   exists.
