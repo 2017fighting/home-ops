@@ -1,0 +1,617 @@
+"""dataset-audit: TrueNAS datasets no PersistentVolume names, and VolumeSnapshotContents naming none (#487).
+
+WHY THIS MEMBER IS NOT AN `auditharness.Member` ROW. The shared harness's fixture protocol models
+`kubectl -o json` payloads written into one directory that a stub serves by resource name, and its
+`SharedContract` asserts the family's three answers over those. This member has a SECOND read — the
+appliance's REST API — which the audit reaches through an injected `appliance` port exactly as the
+kubectl read has always been injected, and a stub directory has no way to express "a dataset
+directory with a snapshot listing per child". So the row is skipped and the same contract is
+asserted here by hand: 0 on a clean estate, 1 with the object named on stderr and stdout clean, 2 on
+an unreadable read, and an empty read is never OK. Sharing the harness would mean extending its
+protocol, which is its own change.
+
+THE APPLIANCE PAYLOADS ARE CONSTRUCTED, NOT CAPTURED, and that is the one place this suite departs
+from `scripts/tests/fixtures/README.md`'s rule. There is no captured library for `pool/dataset`,
+`pool/snapshot` or `pool/snapshottask`, and the shapes below are not this author's model of the API:
+each field was taken from `infrastructure/monitoring/truenas-snapshot-watch/configmap.yaml`, which
+reads those same three endpoints against TrueNAS-25.10.4 and records in its header which spellings it
+verified and which answer 404 (`zfs/snapshot`, the `*/query` verbs). `used` keeps both spellings the
+api answers (`parsed` and `rawvalue`) because ADR-0059's whole point about `properties.creation` is
+that both exist and a reader that knows only one reports garbage.
+
+WHAT THE CASES PIN, and the two are the issue's acceptance criteria rather than restatements of the
+code. An orphan left by deleting a `snap*` PVC is reported WITH the id of the task still running
+against it — the difference between an actionable report and a `zfs destroy` prompt — while a
+dataset whose task is gone says so. And ADR-0013's four hand-taken `VolumeSnapshotContent` objects
+can be marked KEEP by name with a reason, which is what stops a deliberate record failing the audit
+forever; the same suite asserts the map has no entry without a reason and no dead entry, for the
+reason `test_pv_audit.py` does: a decision log that outlives its reason is how the next reader
+deletes the wrong dataset.
+
+Run: uv run scripts/tests/test_dataset_audit.py
+"""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import os
+import sys
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from auditharness import load_audit  # noqa: E402
+import audit_common  # noqa: E402
+
+SCRIPTS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+dataset = load_audit("dataset_audit", os.path.join(SCRIPTS, "dataset-audit.py"))
+
+
+# ---------------------------------------------------------------- the appliance, as data
+def dataset_object(name: str, *, use: int = 1024, children: list | None = None) -> dict:
+    """One `pool/dataset?id=…` answer: the tier root, or a volume with its own children.
+
+    `used` carries both spellings the API answers. `creation` does too, because the audit reads it
+    through the same helper the watch uses and a case that only exercised one shape would let the
+    two drift apart unnoticed.
+    """
+    return {
+        "id": name,
+        "name": name,
+        "type": "FILESYSTEM",
+        "used": {"parsed": use, "rawvalue": str(use), "value": f"{use}B"},
+        "available": {"parsed": 20 * 2**40, "rawvalue": str(20 * 2**40)},
+        "children": children or [],
+        "creation": {"parsed": {"$date": 1_763_000_000_000}, "rawvalue": "1763000000"},
+    }
+
+
+def snapshot(dataset_path: str, label: str, epoch_ms: int) -> dict:
+    return {
+        "id": f"{dataset_path}@{label}",
+        "snapshot_name": label,
+        "dataset": dataset_path,
+        "properties": {"creation": {"parsed": {"$date": epoch_ms}, "rawvalue": str(epoch_ms // 1000)}},
+    }
+
+
+def task(task_id: int, target: str, *, enabled: bool = True) -> dict:
+    return {"id": task_id, "dataset": target, "enabled": enabled, "naming_schema": "auto-%Y-%m-%d_%H-%M"}
+
+
+def storage_class(pool: str, path: str | None) -> dict:
+    parameters = {"protocol": "nfs", "pool": pool}
+    if path is not None:
+        parameters["datasetPath"] = path
+    return {"metadata": {"name": f"class-{path or 'flat'}"}, "parameters": parameters}
+
+
+def volume(handle: str) -> dict:
+    return {"metadata": {"name": f"pv-{handle.rsplit('/', 1)[-1]}"}, "spec": {"csi": {"volumeHandle": handle}}}
+
+
+def content(name: str, handle: str) -> dict:
+    return {"metadata": {"name": name}, "spec": {"source": {"snapshotHandle": handle}, "deletionPolicy": "Retain"}}
+
+
+# Tier paths used by every case, so a finding is about the object and not about the denominator.
+TIERS = ("nova/home-ops/nfs/snap30d", "nova/k8s")
+
+
+def estate(**overrides) -> dict:
+    """The default world: two tiers, one live volume each, one orphan with a task, one without.
+
+    Built once and overridden per case, so every case says only what it is about. The two live
+    volumes are the shape the cluster really has (`snap30d/pvc-…` and a `nova/k8s/pvc-…` handle);
+    the orphan on `nova/k8s` is the older-tree debt and the one on `snap30d` is the `snap*` PVC
+    deletion this issue exists for.
+    """
+    world = {
+        "classes": [storage_class("nova", "home-ops/nfs/snap30d"), storage_class("nova", "k8s")],
+        "pvs": [volume(f"{TIERS[0]}/pvc-aaaa"), volume(f"{TIERS[1]}/pvc-cccc"), volume("nova/media")],
+        "datasets": {
+            TIERS[0]: [
+                dataset_object(f"{TIERS[0]}/pvc-aaaa"),
+                dataset_object(f"{TIERS[0]}/pvc-orphan-with-task", use=432 * 2**30),
+            ],
+            TIERS[1]: [
+                dataset_object(f"{TIERS[1]}/pvc-cccc"),
+                dataset_object(f"{TIERS[1]}/pvc-orphan-bare"),
+            ],
+        },
+        "snapshots": {
+            f"{TIERS[0]}/pvc-orphan-with-task": [
+                snapshot(f"{TIERS[0]}/pvc-orphan-with-task", "auto-2026-12-05_03-20", 1_764_900_000_000),
+                snapshot(f"{TIERS[0]}/pvc-orphan-with-task", "migrate", 1_764_000_000_000),
+            ]
+        },
+        "tasks": [task(41, f"{TIERS[0]}/pvc-orphan-with-task"), task(11, f"{TIERS[0]}/pvc-aaaa")],
+        "contents": [],
+    }
+    world.update(overrides)
+    return world
+
+
+class Ports:
+    """The two injected read verbs, answering from one `estate()`."""
+
+    def __init__(self, world: dict, *, fail: tuple[str, ...] = (), fail_kubectl: tuple[str, ...] = ()):
+        self.world = world
+        self.fail = fail
+        self.fail_kubectl = fail_kubectl
+
+    def kubectl(self, *args: str) -> dict:
+        resource = next((a for a in args if a in ("storageclasses", "pv", "volumesnapshotcontent")), None)
+        if resource is None:
+            raise audit_common.AuditError(f"kubectl {' '.join(args)} failed: unsupported invocation")
+        if resource in self.fail_kubectl:
+            raise audit_common.AuditError(f"kubectl get {resource} failed: simulated failure")
+        key = {"storageclasses": "classes", "pv": "pvs", "volumesnapshotcontent": "contents"}[resource]
+        return {"apiVersion": "v1", "kind": "List", "items": self.world[key]}
+
+    def appliance(self, path: str) -> object:
+        if any(marker in path for marker in self.fail):
+            raise audit_common.AuditError(f"GET {path} -> simulated failure")
+        if path.startswith("/api/v2.0/pool/dataset?"):
+            wanted = path.partition("id=")[2].replace("%2F", "/")
+            root = self.world["datasets"].get(wanted)
+            if root is None:
+                return []
+            return [dataset_object(wanted, children=root)]
+        if path.startswith("/api/v2.0/pool/snapshot?"):
+            target = path.partition("dataset=")[2].replace("%2F", "/")
+            return self.world["snapshots"].get(target, [])
+        if path == "/api/v2.0/pool/snapshottask":
+            return self.world["tasks"]
+        raise audit_common.AuditError(f"GET {path} -> 404")
+
+
+def run(world: dict, **kwargs) -> tuple[int, str, str]:
+    """One audit run over an injected `estate()`, with stdout/stderr captured."""
+    ports = Ports(world, **kwargs)
+    with in_process() as (out, err):
+        rc = audit_common.run_cli(
+            dataset.PROGRAM,
+            lambda: dataset.main(kubectl=ports.kubectl, appliance=ports.appliance, prefixes=list(TIERS)),
+        )
+    return rc, out.getvalue(), err.getvalue()
+
+
+@contextlib.contextmanager
+def in_process():
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        yield out, err
+
+
+# ---------------------------------------------------------------- the contract
+class Contract(unittest.TestCase):
+    def test_a_clean_estate_is_one_ok_line_on_stdout(self):
+        world = estate(
+            datasets={
+                TIERS[0]: [dataset_object(f"{TIERS[0]}/pvc-aaaa")],
+                TIERS[1]: [dataset_object(f"{TIERS[1]}/pvc-cccc")],
+            },
+            pvs=[volume(f"{TIERS[0]}/pvc-aaaa"), volume(f"{TIERS[1]}/pvc-cccc")],
+        )
+
+        rc, out, _ = run(world)
+
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(out.splitlines()), 1, out)
+        self.assertTrue(out.startswith("dataset-audit: OK"), out)
+        self.assertIn("2 datasets", out)
+        self.assertIn("2 named by a PersistentVolume", out)
+
+    def test_a_finding_exits_one_names_the_dataset_and_keeps_stdout_clean(self):
+        rc, out, err = run(estate())
+
+        self.assertEqual(rc, 1, err)
+        self.assertEqual(out, "", "a finding must not leak onto stdout")
+        self.assertIn("pvc-orphan-with-task", err)
+        self.assertIn("pvc-orphan-bare", err)
+
+    def test_an_unreadable_appliance_is_exit_2_not_a_finding(self):
+        rc, out, err = run(estate(), fail=("snapshottask",))
+
+        self.assertEqual(rc, 2, err)
+        self.assertEqual(out, "", "could-not-look must never print OK")
+        self.assertTrue(err.startswith("dataset-audit: "), err)
+
+    def test_an_unreadable_kubectl_is_exit_2_not_a_finding(self):
+        rc, out, err = run(estate(), fail_kubectl=("pv",))
+
+        self.assertEqual(rc, 2, err)
+        self.assertEqual(out, "")
+
+    def test_an_empty_dataset_read_is_never_clean(self):
+        rc, out, err = run(estate(datasets={}))
+
+        self.assertEqual(rc, 2, err)
+        self.assertEqual(out, "", "an empty read must never be reported as clean")
+        self.assertIn("no datasets under the audited paths", err)
+
+
+# ---------------------------------------------------------------- the acceptance criteria
+class RetentionDebt(unittest.TestCase):
+    def test_an_orphan_names_the_task_still_snapshotting_it(self):
+        """The issue's second criterion: an actionable report, not a `zfs destroy` prompt.
+
+        `DeleteVolume` is what deletes a task, and `Retain` means it never runs — so the dataset a
+        deleted PVC leaves behind keeps being snapshotted forever unless someone deletes the task
+        FIRST. The finding has to carry that id, because the runbook's order starts there.
+        """
+        _, _, err = run(estate())
+
+        self.assertIn("pvc-orphan-with-task", err)
+        self.assertIn("task=41 (enabled)", err)
+        self.assertIn("delete this task FIRST", err)
+
+    def test_a_disabled_task_is_reported_as_disabled(self):
+        world = estate(tasks=[task(41, f"{TIERS[0]}/pvc-orphan-with-task", enabled=False)])
+
+        _, _, err = run(world)
+
+        self.assertIn("task=41 (DISABLED)", err)
+
+    def test_an_orphan_with_no_task_says_so_rather_than_nothing(self):
+        """The other half: "no task" is the 23-orphan shape, and silence would read as "fine"."""
+        _, _, err = run(estate())
+
+        self.assertIn("task=none", err)
+
+    def test_the_finding_carries_the_size_and_the_newest_snapshot(self):
+        """432 GiB (`used`) is the headline number in the issue; a reader sizes the debt by it.
+
+        The newest snapshot is ANY name, not only `auto-…`: here `auto-` is newer, and the case
+        below proves a hand-taken one is found when it is the only one — the difference from the
+        Snapshot watch, which counts only what a schedule produced.
+        """
+        _, _, err = run(estate())
+        self.assertIn("used=432.0GiB", err)
+        self.assertIn("newest=auto-2026-12-05_03-20", err)
+
+        world = estate(
+            snapshots={f"{TIERS[0]}/pvc-orphan-with-task": [
+                snapshot(f"{TIERS[0]}/pvc-orphan-with-task", "migrate", 1_764_000_000_000)
+            ]}
+        )
+        _, _, err = run(world)
+        self.assertIn("newest=migrate", err)
+
+    def test_a_released_volume_still_names_its_dataset(self):
+        """A `Released` PV is pv-audit's finding, not this one's.
+
+        It still carries the `volumeHandle` of its dataset, so calling that dataset an orphan here
+        would report the same object twice under two names and send the reader to destroy a
+        dataset that has a PV explaining it.
+        """
+        released = volume(f"{TIERS[0]}/pvc-aaaa")
+        released["status"] = {"phase": "Released"}
+
+        rc, out, _ = run(
+            estate(
+                pvs=[released, volume("nova/media")],
+                datasets={TIERS[0]: [dataset_object(f"{TIERS[0]}/pvc-aaaa")], TIERS[1]: []},
+            )
+        )
+
+        self.assertEqual(rc, 0, out)
+        self.assertIn("1 named by a PersistentVolume", out)
+
+    def test_a_static_nfs_volume_names_its_dataset_through_the_export_path(self):
+        """The hardlink substrate's spelling: `/mnt/<dataset>` on a static `nfs:` volume.
+
+        `lifecycle.py`-era volumes carry a CSI handle and substrate volumes do not, so a reader
+        that only walked `spec.csi.volumeHandle` would report every shared media mount as an
+        orphan — the noise that trains a reader to ignore the audit.
+        """
+        world = estate(
+            pvs=[
+                {"metadata": {"name": "media-hardlink-substrate-plex"}, "spec": {"nfs": {"path": "/mnt/nova/data/media"}}}
+            ],
+            datasets={TIERS[0]: [dataset_object("nova/data/media")], TIERS[1]: []},
+        )
+
+        rc, out, _ = run(world)
+
+        self.assertEqual(rc, 0, out)
+        self.assertIn("1 named by a PersistentVolume", out)
+
+    def test_a_tier_directory_is_not_a_volume(self):
+        """`create_ancestors` builds the tier dir; no PV ever names it, and it is not debt.
+
+        Reporting it would be one permanent false finding in front of every reader of this audit,
+        which is the failure mode the whole KEEP mechanism exists to avoid needing.
+        """
+        rc, out, _ = run(
+            estate(
+                datasets={TIERS[0]: [], TIERS[1]: [dataset_object(f"{TIERS[1]}/pvc-cccc")]},
+                pvs=[volume(f"{TIERS[1]}/pvc-cccc")],
+            )
+        )
+
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn("nova/home-ops/nfs/snap30d", out)
+
+
+class DanglingContents(unittest.TestCase):
+    def test_a_content_naming_a_missing_dataset_is_a_finding(self):
+        world = estate(
+            contents=[content("restore-vaultwarden", f"{TIERS[1]}/pvc-gone@auto-2026-12-05_03-20")]
+        )
+
+        rc, out, err = run(world)
+
+        self.assertEqual(rc, 1, err)
+        self.assertEqual(out, "")
+        self.assertIn("restore-vaultwarden", err)
+        self.assertIn("does not exist on the appliance", err)
+
+    def test_a_content_naming_a_live_dataset_is_silent(self):
+        world = estate(
+            contents=[content("restore-vaultwarden", f"{TIERS[0]}/pvc-aaaa@auto-2026-12-05_03-20")],
+            datasets={TIERS[0]: [dataset_object(f"{TIERS[0]}/pvc-aaaa")], TIERS[1]: []},
+            pvs=[volume(f"{TIERS[0]}/pvc-aaaa")],
+        )
+
+        rc, out, _ = run(world)
+
+        self.assertEqual(rc, 0, out)
+
+    def test_a_handle_outside_every_audited_path_is_counted_not_judged(self):
+        """The flat era, and `nova/data`: 300+ handles no class declares.
+
+        ADR-0057 records ~316 `VolumeSnapshotContent` objects whose handles point at
+        `nova/pvc-<uuid>` zvols the flat `truenas-iscsi-retain` class created. None of those
+        datasets is under a `datasetPath`, so this audit cannot tell a live zvol from a destroyed
+        one — and guessing would produce the largest finding set in the repo on its first run.
+        Counted on the line, named as not judged on stderr, and the count is what a reader needs
+        in order to notice the excluded population at all.
+        """
+        world = estate(
+            contents=[
+                content("backup-flat-1", "nova/pvc-03fd36c6@auto-x"),
+                content("backup-flat-2", "nova/pvc-75f6cf32@auto-y"),
+                content("no-handle", ""),
+            ],
+            datasets={TIERS[0]: [dataset_object(f"{TIERS[0]}/pvc-aaaa")], TIERS[1]: []},
+            pvs=[volume(f"{TIERS[0]}/pvc-aaaa")],
+        )
+
+        rc, out, err = run(world)
+
+        self.assertEqual(rc, 0, out)
+        self.assertIn("3 outside these paths", out)
+        self.assertIn("outside these paths, not judged: 3", err)
+        self.assertNotIn("backup-flat-1", err)
+
+
+class Keep(unittest.TestCase):
+    """ADR-0013's four contents: a deliberate record must not fail the audit forever."""
+
+    def test_a_kept_content_is_accepted_with_its_reason(self):
+        world = estate(
+            contents=[content("restore-adr0013", f"{TIERS[1]}/pvc-gone@auto-2026-12-05_03-20")],
+            datasets={TIERS[0]: [dataset_object(f"{TIERS[0]}/pvc-aaaa")], TIERS[1]: []},
+            pvs=[volume(f"{TIERS[0]}/pvc-aaaa")],
+        )
+        kept = {"restore-adr0013": "ADR-0013 evidence of the July deletion"}
+        original = dict(dataset.KEEP)
+        dataset.KEEP.update(kept)
+        try:
+            rc, out, err = run(world)
+        finally:
+            dataset.KEEP.clear()
+            dataset.KEEP.update(original)
+
+        self.assertEqual(rc, 0, err)
+        self.assertIn("1 kept by decision", out)
+        self.assertIn("kept by decision: VolumeSnapshotContent restore-adr0013 — ADR-0013", err)
+
+    def test_a_kept_dataset_is_accepted_with_its_reason(self):
+        original = dict(dataset.KEEP)
+        dataset.KEEP.update(
+            {f"{TIERS[1]}/pvc-orphan-bare": "a human is still deciding; the PV is in pv-audit's KEEP"}
+        )
+        try:
+            rc, out, err = run(estate())
+        finally:
+            dataset.KEEP.clear()
+            dataset.KEEP.update(original)
+
+        self.assertEqual(rc, 1, err)  # the other orphan still fails it
+        self.assertIn("kept by decision: dataset nova/k8s/pvc-orphan-bare", err)
+        self.assertIn("pvc-orphan-with-task", err)
+
+    def test_the_ok_line_counts_a_kept_object(self):
+        """A kept volume is a decision, not a finding — the clean line still has to show it."""
+        original = dict(dataset.KEEP)
+        dataset.KEEP.update(
+            {
+                f"{TIERS[1]}/pvc-orphan-bare": "a human is still deciding",
+                f"{TIERS[0]}/pvc-orphan-with-task": "a human is still deciding",
+            }
+        )
+        try:
+            rc, out, err = run(estate())
+        finally:
+            dataset.KEEP.clear()
+            dataset.KEEP.update(original)
+
+        self.assertEqual(rc, 0, err)
+        self.assertIn("0 orphaned, 2 kept by decision", out)
+
+    def test_every_keep_entry_states_a_reason(self):
+        """The map's own contract, same as pv-audit's: an entry without a reason is drift."""
+        for name, reason in dataset.KEEP.items():
+            self.assertTrue(reason.strip(), f"{name} is kept with no reason")
+
+    def test_no_keep_entry_names_something_that_is_no_longer_an_orphan(self):
+        """A dead entry lies about what is unexplained, and hides the next real one.
+
+        Asserted against the current KEEP contents by asking the judge: every dataset path and
+        every VolumeSnapshotContent name in the map must still be reported (and therefore still be
+        an orphan). An entry for an object that no longer exists is removed in the commit that
+        removes the object — pv-audit states the same rule for its own map.
+        """
+        world = estate(
+            datasets={
+                TIERS[0]: [
+                    dataset_object(f"{TIERS[0]}/pvc-aaaa"),
+                    dataset_object(f"{TIERS[0]}/pvc-orphan-with-task"),
+                ],
+                TIERS[1]: [dataset_object(f"{TIERS[1]}/pvc-orphan-bare")],
+            },
+            contents=[
+                content(name, f"{TIERS[1]}/pvc-gone@auto-x") for name in dataset.KEEP if "/" not in name
+            ],
+        )
+        ports = Ports(world)
+        named = dataset.referenced_datasets(world["pvs"])
+        judged = dataset.judge(
+            dataset.read_datasets(ports.appliance, TIERS, named),
+            named,
+            dataset.task_index(world["tasks"]),
+            ports.kubectl("get", "volumesnapshotcontent")["items"],
+            TIERS,
+        )
+
+        live = {record["name"] for record in judged.orphans + judged.kept}
+        self.assertEqual([name for name in dataset.KEEP if name not in live], [], "KEEP names a subject that is gone")
+
+
+class Derivation(unittest.TestCase):
+    """The two derivations that decide what is even judged — both pure over captured shapes."""
+
+    def test_class_paths_needs_both_pool_and_dataset_path(self):
+        classes = [
+            storage_class("nova", "home-ops/nfs/snap30d"),
+            storage_class("nova", None),  # the flat retain class: no tree
+            {"metadata": {"name": "half"}, "parameters": {"pool": "nova"}},
+            {"metadata": {"name": "empty"}, "parameters": {"pool": "", "datasetPath": "k8s"}},
+        ]
+
+        self.assertEqual(dataset.class_paths(classes), ["nova/home-ops/nfs/snap30d"])
+
+    def test_referenced_datasets_reads_both_spellings_and_ignores_a_bare_path(self):
+        pvs = [
+            volume("nova/home-ops/nfs/snap30d/pvc-aaaa"),
+            {"metadata": {"name": "static"}, "spec": {"nfs": {"path": "/mnt/nova/data/media"}}},
+            {"metadata": {"name": "relative"}, "spec": {"nfs": {"path": "nova/data/other"}}},
+            {"metadata": {"name": "empty"}, "spec": {}},
+        ]
+
+        self.assertEqual(
+            dataset.referenced_datasets(pvs),
+            {"nova/home-ops/nfs/snap30d/pvc-aaaa", "nova/data/media"},
+        )
+
+    def test_a_blank_derivation_is_a_broken_script_not_a_dirty_cluster(self):
+        """The pv-audit rule, and the reason it matters more here.
+
+        With no handle derived, every dataset looks unreferenced — so the audit would report the
+        whole estate as debt and exit 1. That is the right direction and the wrong diagnosis, and
+        it is exactly the shape `refuse_blank_derivation` exists for.
+        """
+        judged = dataset.judge(
+            [{"name": "nova/k8s/pvc-x", "used": 1, "newest": None}], set(), {}, [], ("nova/k8s",)
+        )
+
+        self.assertIsInstance(judged, audit_common.Refusal)
+        self.assertIn("this script is broken", judged.reason)
+
+    def test_an_unset_key_is_a_could_not_look_that_teaches_the_read(self):
+        """No sops call of the audit's own: the error names the runbook's command."""
+        original = os.environ.pop("TRUENAS_API_KEY", None)
+        try:
+            with self.assertRaises(audit_common.AuditError) as caught:
+                dataset.appliance_get("/api/v2.0/pool/snapshottask")
+        finally:
+            if original is not None:
+                os.environ["TRUENAS_API_KEY"] = original
+
+        self.assertIn("TRUENAS_API_KEY is unset", str(caught.exception))
+        self.assertIn("truenas-csi-secret.sops.yaml", str(caught.exception))
+
+
+class ReadBudget(unittest.TestCase):
+    def test_a_live_volume_is_never_asked_for_its_snapshots(self):
+        """The audit pays per ORPHAN, not per dataset — what keeps ~50 appliance calls down to ~25.
+
+        A snapshot listing only makes a finding readable, so asking for one about a volume no
+        report will mention is a call made for nothing. On an estate that is mostly live volumes
+        that is the difference between this being runnable during an incident and being a scan.
+        """
+        world = estate(
+            datasets={TIERS[0]: [dataset_object(f"{TIERS[0]}/pvc-aaaa")], TIERS[1]: []},
+            pvs=[volume(f"{TIERS[0]}/pvc-aaaa")],
+        )
+        ports = Ports(world)
+        asked: list[str] = []
+        original = ports.appliance
+
+        def recording(path: str):
+            asked.append(path)
+            return original(path)
+
+        dataset.read_datasets(recording, TIERS, dataset.referenced_datasets(world["pvs"]))
+
+        self.assertEqual([path for path in asked if path.startswith("/api/v2.0/pool/snapshot?")], [])
+        self.assertEqual(len([path for path in asked if path.startswith("/api/v2.0/pool/dataset?")]), 2)
+
+    def test_an_orphan_is_asked_for_its_snapshots(self):
+        """The other half, so the optimisation cannot silently stop reporting what a volume holds."""
+        world = estate()
+        ports = Ports(world)
+        asked: list[str] = []
+        original = ports.appliance
+
+        def recording(path: str):
+            asked.append(path)
+            return original(path)
+
+        dataset.read_datasets(recording, TIERS, dataset.referenced_datasets(world["pvs"]))
+
+        snapshots = [path for path in asked if path.startswith("/api/v2.0/pool/snapshot?")]
+        self.assertEqual(len(snapshots), 2, snapshots)  # the two orphans, neither live volume
+
+
+class Report(unittest.TestCase):
+    def test_the_ok_line_states_what_was_judged_and_what_was_not(self):
+        """A partial judgement must never read as a full pass (the `server-dry-run` rule)."""
+        world = estate(
+            contents=[content("flat", "nova/pvc-flat@auto-x")],
+            datasets={TIERS[0]: [dataset_object(f"{TIERS[0]}/pvc-aaaa")], TIERS[1]: []},
+            pvs=[volume(f"{TIERS[0]}/pvc-aaaa")],
+        )
+
+        rc, out, _ = run(world)
+
+        self.assertEqual(rc, 0)
+        self.assertIn("1 VolumeSnapshotContents", out)
+        self.assertIn("1 outside these paths", out)
+
+    def test_the_summary_counts_both_buckets(self):
+        world = estate(contents=[content("gone", f"{TIERS[1]}/pvc-gone@auto-x")])
+
+        _, _, err = run(world)
+
+        self.assertIn("2 dataset(s) no PersistentVolume names", err)
+        self.assertIn("1 VolumeSnapshotContent(s) name a dataset", err)
+
+    def test_a_size_the_api_answers_in_neither_spelling_is_unknown_not_zero(self):
+        """"0 B" about a 432 GiB dataset is a lie a coerced default would tell."""
+        broken = dataset_object(f"{TIERS[1]}/pvc-orphan-bare")
+        broken["used"] = {"value": "?"}
+        world = estate(datasets={TIERS[0]: [], TIERS[1]: [broken]})
+
+        _, _, err = run(world)
+
+        self.assertIn("used=unknown", err)
+
+
+if __name__ == "__main__":
+    unittest.main()

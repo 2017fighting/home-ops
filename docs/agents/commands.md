@@ -30,11 +30,19 @@ kubectl get node home-cp-1 -o jsonpath='{.status.allocatable.nvidia\.com/gpu}'  
 
 ## Cluster audits (ADR-0016)
 
-Objects that exist in the cluster but are declared nowhere — namespaces, and volumes that outlive their claim. Neither is part of `scripts/validate.sh`: that pass is offline by design, and these need a cluster. Both exit 1 on anything found and 2 when they cannot run.
+Objects that exist in the cluster but are declared nowhere — namespaces, volumes that outlive their claim, claims nothing accounts for, and the TrueNAS datasets behind them. None is part of `scripts/validate.sh`: that pass is offline by design, and these need a cluster. All of them exit 1 on anything found and 2 when they cannot run.
 
 ```bash
 mise run ns-audit
 mise run pv-audit
+mise run pvc-audit
+
+# The storage-layer one (#487, ADR-0055): datasets no PV names, and VolumeSnapshotContents
+# naming a dataset that is gone. Reads the live StorageClass list to decide which trees exist,
+# and the appliance for what is in them — so it needs the driver's API key, which the runbook's
+# Verify step shows how to read out of SOPS. `-- --prefix nova/important/app` aims it at a
+# host-managed tree the default denominator deliberately excludes (ADR-0059).
+mise run dataset-audit
 ```
 
 ## Talking to the databases (`pg`)

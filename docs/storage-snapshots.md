@@ -530,6 +530,43 @@ curl -s -X DELETE -H "Authorization: Bearer <key>" -H 'Content-Type: application
 kubectl delete pv <pv>
 ```
 
+### Finding what was missed: `mise run dataset-audit`
+
+The three steps above are a procedure, and a procedure somebody skips leaves no trace a Kubernetes
+check can see. `scripts/dataset-audit.py` (#487, ADR-0055) is the detector: it reads the live
+StorageClass list for the trees this repo owns (`pool` + `datasetPath`), asks the appliance for the
+datasets under each, and compares them against every PersistentVolume's `spec.csi.volumeHandle` and
+static `spec.nfs.path`. What is left over is the invisible storage — 23 datasets under `nova/k8s`
+alone when the issue was filed, the largest 432 GiB.
+
+```bash
+sops -d infrastructure/storage/truenas-csi-secret.sops.yaml \
+  | yq '.stringData."api-key"' > /dev/shm/tn.key && chmod 600 /dev/shm/tn.key
+export TRUENAS_API_KEY="$(cat /dev/shm/tn.key)"
+mise run dataset-audit
+rm -f /dev/shm/tn.key
+
+# A host-managed tree the audit deliberately does not audit by default (ADR-0059: it is not a
+# Snapshot class artifact): the k3s-era nova/important/app, 62 GiB with no PV naming it.
+mise run dataset-audit -- --prefix nova/important/app
+```
+
+Every orphan is reported with its `used`, its newest snapshot (any name — a hand-taken `@migrate`
+is as interesting as an `auto-…` when the question is "what does this hold") and the **id of any
+`pool.snapshottask` still keyed to it**. That last field is what makes the report actionable rather
+than a `zfs destroy` prompt: on a `snap*` tier the task is the thing step 1 has not happened to
+yet, and once someone deletes the dataset without it, the task has nothing to snapshot and
+TrueNAS starts failing it silently.
+
+A dataset someone decided to keep goes in the script's `KEEP` map with its reason — the same
+contract `scripts/pv-audit.py` and `scripts/pvc-audit.py` carry, and the reason a deliberate
+recovery point does not fail the audit with exit 1 forever. ADR-0013's four hand-taken
+`VolumeSnapshotContent` objects are the first candidates: their handles name datasets that went
+with the `datasetPath: k8s` change, they are kept as the only trace of the 22 lost recovery
+points, and each has to be entered by name with its own reason. The same bucket also catches a
+content whose handle names a dataset that is gone for a reason nobody chose — which is the shape a
+half-deleted volume leaves.
+
 Deleting the PVC before step 1 is recoverable (do 1–3 anyway); deleting the dataset before step 1
 is not, because the task then has nothing to snapshot and TrueNAS will start failing it silently.
 

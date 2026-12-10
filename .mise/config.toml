@@ -183,6 +183,7 @@ depends = [
   "validate:test-dynacat-discovery",
   "validate:test-cnpg-reaper",
   "validate:test-snapshot-watch",
+  "validate:test-dataset-audit",
   "validate:test-qbt-init",
   "validate:test-verify-images",
   "validate:test-lookups",
@@ -596,6 +597,20 @@ run = "uv run --quiet --locked scripts/tests/test_cnpg_reaper.py"
 description = "Contract tests for the TrueNAS snapshot-tier watch (offline)"
 run = "uv run --quiet --locked scripts/tests/test_snapshot_watch.py"
 
+[tasks."validate:test-dataset-audit"]
+# The dataset audit's contract (#487). NOT an `auditharness.Member` row — the harness's fixture
+# protocol models `kubectl -o json` and this member's second read is the appliance's REST API, so
+# the suite asserts the family's same four answers by hand over two injected ports (see its
+# header). What it adds beyond those is the issue's two acceptance criteria: an orphan left by a
+# deleted `snap*` PVC carries the ID of the task still snapshotting it, and ADR-0013's hand-taken
+# `VolumeSnapshotContent` objects can be kept with a stated reason.
+#
+# A stage rather than a hook-only test because both regressions it guards are silent: an audit
+# that stops reading `pool.snapshottask` still reports orphans (just not actionable ones), and one
+# that mis-parses `used` still reports a size (a wrong one).
+description = "Contract tests for the TrueNAS dataset audit (offline)"
+run = "uv run --quiet --locked scripts/tests/test_dataset_audit.py"
+
 [tasks."validate:test-qbt-init"]
 description = "Contract tests for the qBittorrent init_conf script (offline)"
 run = "uv run --quiet --locked scripts/tests/test_qbt_init.py"
@@ -698,6 +713,31 @@ run = "uv run --locked scripts/va-audit.py"
 # Reports only — never deletes: a claim may hold something a human chose to keep.
 description = "Report PersistentVolumeClaims nothing accounts for (#85)"
 run = "uv run --locked scripts/pvc-audit.py"
+
+[tasks.dataset-audit]
+# Report TrueNAS datasets that no PersistentVolume names (#487) — the storage-layer half of
+# the same gap pv-audit covers at the object layer. `Retain` means a dataset outlives every
+# object that named it, so deleting a claim, an app or a whole tree leaves storage nothing in
+# git or the cluster can see: measured when the issue was filed, 23 datasets under nova/k8s
+# alone, the largest 432 GiB.
+#
+# It reads the live StorageClass list to learn which trees to audit (every class that declares
+# pool+datasetPath), so nova/k8s is covered by truenas-nfs-retain with no special case and a new
+# tier is audited the day its class ships — ADR-0059's denominator, for the same reasons.
+#
+# On a `snap*` tier the debt compounds: DeleteVolume is what deletes the volume's snapshot task,
+# and Retain means it never runs, so every orphan keeps being snapshotted forever. Each one is
+# therefore reported with the id of the task still running against it.
+#
+# Reports only — never deletes, and never destroys a snapshot. A dataset may be a deliberate
+# recovery point, so the judgement stays with a human and the KEEP map in the script is where
+# that human records it.
+#
+# Needs the appliance, so it is NOT in validate.sh: TRUENAS_API_KEY comes from the driver's
+# SOPS secret (the read is in docs/storage-snapshots.md › Verify). Its CLI contract is pinned
+# offline in scripts/tests/test_dataset_audit.py, which validate.sh does run.
+description = "Report TrueNAS datasets no PersistentVolume references (#487)"
+run = "uv run --locked scripts/dataset-audit.py"
 
 [tasks.image-audit]
 # Report Running pods whose image references — containers, initContainers and
