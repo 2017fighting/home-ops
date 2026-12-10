@@ -88,6 +88,16 @@ spec:
                 value: "prod"
               - name: origin
                 value: "https://casdoor.example.com"
+              # `conf.GetConfigString("defaultApplication")` — and the SPA's bootstrap
+              # config embeds it verbatim (`/login`'s HTML carries
+              # `"defaultApplication":"app-built-in"` when this is unset). Left at the
+              # image default, every bare `/login` is served as the `built-in`
+              # ORGANIZATION, so a `people` user is told "用户 built-in/zhao 不存在"
+              # even though the credentials are right (the API accepts them:
+              # POST /api/login with application=people-app returns people/zhao).
+              # The built-in admin now signs in at `/login/built-in`.
+              - name: defaultApplication
+                value: people-app
               - name: driverName
                 value: postgres
               - name: dbName
