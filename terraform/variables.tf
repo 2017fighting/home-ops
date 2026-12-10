@@ -127,13 +127,15 @@ variable "vm_cpu" {
 }
 variable "vm_memory" {
   type = map(number)
-  # Per-node MiB — 12 GiB on all three, symmetric on purpose (#275). cp-2's old
-  # 8 GB was sized for the media workload it once carried alone; since #199/#217
-  # nothing pins pods to a node, and since ADR-0032 egress follows the pod's own
-  # node rather than a gateway node, no node deserves a different memory budget
-  # than its peers. cp-0/cp-1 drop 15 → 12 GiB to pay for cp-2's raise, which is
+  # Per-node MiB — 14 GiB on all three, symmetric on purpose. cp-2's old 8 GB was
+  # sized for the media workload it once carried alone; since #199/#217 nothing
+  # pins pods to a node, and since ADR-0032 egress follows the pod's own node
+  # rather than a gateway node, no node deserves a different memory budget than
+  # its peers. #275 took them to 12/12/12 to pay for cp-2's raise, which was
   # about rescheduling headroom (#175: cp-0/cp-2 sat at 81% memory requests and
-  # could not absorb cp-1's evicted pods), not about new workloads.
+  # could not absorb cp-1's evicted pods), not about new workloads; the
+  # 2026-12-10 window (#618) raised all three to 14 for the same reason, once the
+  # NAS had paid for it.
   #
   # Host arithmetic (62.6 GiB physical; invariant: host MemAvailable ≥ 4 GiB).
   # Pre-#275 commits 62 GiB to VMs (truenas 18 + haos 2 + dev-arch 4 + 15 + 15
@@ -144,6 +146,24 @@ variable "vm_memory" {
   # committed → 4.6 GiB physically uncommitted for the host itself and the
   # invariant. ORDER MATTERS: raising cp-2 to 12 before the truenas trim lands
   # commits 60 GiB of 62.6 and breaks the invariant — do both in one window.
+  #
+  # After #618 (2026-12-10): truenas 8 (PVE-side, operator step — the appliance's
+  # own supported minimum; the 9.8 GiB ARC that lived in the other 8 goes with it)
+  # + haos 2 + dev-arch 4 + 3 × 14 = 56 GiB committed → 6.6 GiB physically
+  # uncommitted. MEASURED after the 2026-12-10 window, and it did deliver: Σ guest
+  # RSS 55.3 GiB and host MemAvailable 5.5 GiB, flat across ten minutes of samples,
+  # against 2.12 GiB before the window. DO NOT judge this inside the first hour
+  # after a cold boot — a sample taken ~25 minutes in read 2.03 GiB, because the
+  # guests were still filling their page cache and the host was still absorbing
+  # six simultaneous starts; it climbed 3.5 GiB after that. The window's own
+  # acceptance is therefore a multi-sample reading, not a grep.
+  # This is not a new workload: requests sat 3.10 GiB above the 22.00 GiB
+  # survivable budget with cp-0 at 96% of its allocatable, and every request in
+  # the cluster had just been measured down (ADR-0068). 14 GiB is the largest
+  # raise 62.6 GiB of physical memory pays for at all: 4 × 16 GB, every slot of
+  # the X11SSH-F filled, SMBIOS "Maximum Capacity: 64 GB" (ADR-0072). The NAS
+  # row is not in git, so the sum above is the only guard — recompute it by hand
+  # on any memory change; docs/hypervisor.md holds the 2026-12-10 window.
   #
   # CHANGING THESE INVALIDATES ANYTHING TUNED TO A NODE'S PERCENTAGE (2026-11-17:
   # the 15 → 12 GiB drop silently turned the descheduler into a no-op, because
@@ -156,14 +176,27 @@ variable "vm_memory" {
   # (disabled 2026-12-05: requests came back to within 200MiB of the survivable
   # budget and stayed there — measure by hand with the rule's own expression).
   default = {
-    "cp-0" = 12288
-    "cp-1" = 12288
-    "cp-2" = 12288
+    "cp-0" = 14336
+    "cp-1" = 14336
+    "cp-2" = 14336
   }
 }
 variable "vm_disk_size" {
-  type    = number
-  default = 50 # GB; 3x50 fits local ~184GB
+  type = number
+  # Per-Node GiB — 80 since the 2026-12-10 window (#618). At 50 the Nodes hold
+  # 42.76 GiB of ephemeral-storage allocatable, of which containerd alone used
+  # 26.2 GiB on cp-1 (overlay snapshots + the content cache, stored twice because
+  # Spegel needs `discard_unpacked_layers = false`) — kubelet's image GC kept
+  # freeing 0.5–3.3 GiB of *unused images* against a bill that is not images, could
+  # not get back above the 15% floor, and evicted pods on 2026-12-09. 80 GiB is
+  # what the thin pool pays for: local-lvm is 419.4 GiB with 186.4 GiB free, and
+  # dev-arch + the NAS boot disk already occupy ~93 GiB of it, so +90 GiB of
+  # declared size still leaves ~96 GiB (thin provisioning consumes only what is
+  # written). 100 GiB would leave ~36 GiB — less than one Node's worth if all
+  # three ever fill. No reinstall and no partition work: the live
+  # `VolumeConfig/EPHEMERAL` carries `grow: true`, so Talos expands the partition
+  # on the Node's next boot (docs/hypervisor.md, the 2026-12-10 window there).
+  default = 80
 }
 # scsi0 read throttle (MB/s) — PVE mbps_rd via QEMU's throttle group. A FAIRNESS
 # GUARDRAIL, not a performance target and not a recovery means: it exists so one

@@ -15,13 +15,13 @@ of it is Kubernetes' or Talos's to fix.
 The host has **62.6 GiB** physical. Ballooning is off on every VM (`balloon=0`), so a VM's `memory`
 value is not a ceiling — it is memory QEMU has committed and the kernel has handed out. The ledger:
 
-| VM | role | before #275 | after #275 |
-| --- | --- | ---: | ---: |
-| 110/111/112 — cp-0/1/2 | Talos control planes | 15 + 15 + 8 = 38 GiB | 12 + 12 + 12 = 36 GiB |
-| 100 — truenas | NAS (PCIe passthrough storage) | 18 GiB | 16 GiB (operator-side) |
-| 103 — dev-arch | dev desktop | 4 GiB | 4 GiB |
-| 102 — haos | home assistant | 2 GiB | 2 GiB |
-| **Σ committed** | | **62 GiB of 62.6** | **58 GiB of 62.6** |
+| VM | role | before #275 | after #275 | after #618 (2026-12-10) |
+| --- | --- | ---: | ---: | ---: |
+| 110/111/112 — cp-0/1/2 | Talos control planes | 15 + 15 + 8 = 38 GiB | 12 + 12 + 12 = 36 GiB | 14 + 14 + 14 = 42 GiB |
+| 100 — truenas | NAS (PCIe passthrough storage) | 18 GiB | 16 GiB (operator-side) | 8 GiB (operator-side) |
+| 103 — dev-arch | dev desktop | 4 GiB | 4 GiB | 4 GiB |
+| 102 — haos | home assistant | 2 GiB | 2 GiB | 2 GiB |
+| **Σ committed** | | **62 GiB of 62.6** | **58 GiB of 62.6** | **56 GiB of 62.6** |
 
 The invariant: **Σ committed VM memory must leave host `MemAvailable` ≥ 4 GiB in steady state.**
 Before #175 the ledger summed to 62 of 62.6 GiB — 0.6 GiB of true headroom, dressed up as 5.6 GiB
@@ -40,11 +40,96 @@ committed → **4.6 GiB physically uncommitted**, meeting the floor with ~0.6 Gi
 TrueNAS trim (18 → 16 GiB) is the 2 GiB that closes the gap: git's 12/12/12 with TrueNAS still at 18
 commits 60 of 62.6 and sits below the floor, which is why #275 lands as one maintenance window.
 
+**2026-12-10 (#618)** moved the sum again, in the same shape and for the same reason: the NAS
+16 → 8 GiB and the three Nodes 12 → 14 GiB, so **56 of 62.6 GiB committed**. Measured once the
+guests settled, the floor is met with room: Σ guest RSS 55.3 GiB, host `MemAvailable` **5.5 GiB**,
+flat across ten minutes — against 2.12 GiB before the window. The first sample, taken ~25 minutes
+after the cluster came back, read **2.03 GiB** and looked like the transfer had bought nothing: six
+simultaneous boots had the guests still filling their page cache and the host still absorbing them,
+and the reading climbed 3.5 GiB over the next half hour. **A single `grep MemAvailable` inside the
+first hour after a cold boot understates this host by ~3 GiB** — sample over five minutes instead.
+The window, its measurements and its own ORDER MATTERS are below.
+
 The ledger has to be a document rather than a Terraform constraint because half of it is not in
 git: TrueNAS, dev-arch and haos are operator-configured on the PVE host. Any memory change to *any*
 VM — including those — re-checks the sum. The #175 sizing (15/15/8) was itself historical: cp-2 was
 small because it alone used to carry the egress-pinned media workload; ADR-0032 moved egress to
 follow the pod, so the three control planes are now symmetric.
+
+### The 2026-12-10 window (#618): 2 GiB per Node out of the NAS's ARC, 50 → 80 GiB disks
+
+The cluster outgrew the ledger, not the workload. Requests ended **3.10 GiB above the Survivable
+budget** with cp-0 at **96 % of its allocatable** — and no Node has been under `MemoryPressure`
+since the rebuild's first week (2026-11-17/21). That is a scheduling wall, not exhaustion: the
+thing to fix was allocatable, not usage. Nothing in the cluster could produce 3 GiB (ADR-0068 had
+just measured every request *down*), and the host had no free memory either — 58 of 62.6 GiB
+committed, `MemAvailable` at 2.12 GiB, already below this document's floor. One allocation on the
+box was soft: vm 100's **ARC**, 9.83 GiB of the 16 GiB VM, with the appliance itself at ~3.3 GiB,
+no apps, no Docker, no k3s, pools on HDD disks with no L2ARC and no SLOG. It was taken from there.
+
+| VM | before | after |
+| --- | ---: | ---: |
+| 110/111/112 — cp-0/1/2 | 12 + 12 + 12 = 36 GiB | **14 + 14 + 14 = 42 GiB** |
+| 100 — truenas | 16 GiB (operator-side) | **8 GiB** (operator-side) |
+| 103 — dev-arch | 4 GiB | 4 GiB |
+| 102 — haos | 2 GiB | 2 GiB |
+| **Σ committed** | **58 GiB of 62.6** | **56 GiB of 62.6** |
+| Σ guest RSS (measured) | 57.7 GiB | 55.3 GiB |
+| host `MemAvailable` | 2.12 GiB | **5.5 GiB** (2.03 GiB at +25 min — boot churn, not the state) |
+| swap | `pswpout` 0 | `pswpout` 0 |
+
+Kubelet allocatable goes **11.0 → 13.0 GiB** per Node (Talos reserves ~1 GiB of the VM either way),
+so the cluster's **Survivable budget** goes **22.00 → 26.00 GiB** against the same ~25.1 GiB of
+requests — measured after the window: **25.94 GiB against 25.72 GiB of raw requests**, i.e. inside
+by 0.22 GiB raw and ~0.8 GiB by the rule's own dedup. Thin, and deliberately not re-derived in this
+window (see the note on the alerts at the end of this section). The cost lands on the NAS's read
+cache: demand-data hits were **88.3 % at 9.83 GiB** before the window and read **72.6 % with a 4.47
+GiB ARC** an hour after it (cold cache, rising). Sequential media streaming does not care; directory
+scans and re-reads do, and the 1.5 GiB of ARC *metadata* is what a smaller cache is worst at holding,
+while the appliance grew a 1.6 GiB reclaimable slab of its own for the same file tree. No
+`zfs_arc_max` was set — the adaptive target settled at 4.5 GiB against a 6.76 GiB `c_max` on its own,
+so a cap would have bought the host ~1.5 GiB it does not need while costing the NAS hit rate it does.
+
+The disk half is #618's second finding: `/var` on a 50 GiB virtio disk held **26.2 GiB of
+containerd** (overlay snapshots plus the content cache, stored twice because Spegel requires
+`discard_unpacked_layers = false`) inside an EPHEMERAL partition Talos sizes to the whole disk —
+42.76 GiB of ephemeral-storage allocatable. Image GC could release only 0.5–3.3 GiB of *unused
+images* against a bill that is not images, so kubelet never got back above its 15 % floor and
+evicted pods on 2026-12-09. `vm_disk_size` 50 → 80 GiB gives **69.75 GiB** allocatable (capacity 77.8 GiB, kubelet's eviction
+reserve deducted); the thin pool (419.4 GiB declared, 182.8 GiB free after the resize, ~93 GiB of it
+already in dev-arch and the NAS boot disk) still keeps room, and thin provisioning consumes only what
+is written — the three disks went 92/94/58 % at 50 GiB to 58/59/51 % at 80. **No reinstall and no
+partition work**: the live `VolumeConfig/EPHEMERAL` carries `grow: true`, so Talos expanded the
+partition on the Node's first boot — measured: 51,376,029,696 → **83,886,080,000 B (84 GB)**, node
+filesystem available 11.7/19.2/20.1 GiB → **41.6/52.2/56.3 GiB**.
+
+**The window, in order.** Every step's position is load-bearing — the first three are the ledger,
+the fourth is an automation nobody expects:
+
+| # | step | why here |
+| --- | --- | --- |
+| 1 | `for n in 192.168.9.10 192.168.9.11 192.168.9.12; do talosctl -n $n shutdown; done` | three sequential shutdowns is how etcd loses quorum repeatedly (2026-11-21) |
+| 2 | `qm shutdown 100`, then `qm set 100 -memory 8192` | the NAS gives up its 8 GiB **before** the Nodes claim 6, or the intermediate ledger exceeds 62.6. Cluster already down → nothing to quiesce, no NFS/iSCSI client inside the drop |
+| 3 | `qm set <vmid> -memory 14336` + `qm resize <vmid> scsi0 80G` on each stopped Node, then `mise run tf-apply` **only to prove it reports no changes** | both are config mutations on a stopped VM (`qm set` refuses a memory change on a running one). Doing them by hand rather than by apply means the apply that follows is a read-only assertion: `No changes. Your infrastructure matches the configuration.` is the proof that the PVE side and git agree, and it keeps the provider's `started = false → true` diff from booting the Nodes before the NAS is up |
+| 4 | `qm start 100` | vm 100 starts the Nodes itself: a POSTINIT init script (`/mnt/nova/important/app/home/zhao/pve-qemu-start-home-server.sh`, visible via `midclt call initshutdownscript.query`) curls `status/start` for 110/111/112. That is why step 3 must not start them and why step 4 is the *only* thing that does — and it is also what makes `qm set <vmid> -memory` possible at all, since PVE refuses a memory change on a running VM |
+| 5 | `kubectl get nodes -o custom-columns=…` (13.0 GiB memory, 69.75 GiB ephemeral), `talosctl get volumestatus EPHEMERAL -n <ip>` (84 GB), `kubectl top nodes`, `mise run sizing-audit`, and `grep MemAvailable /proc/meminfo` on the host | the numbers the window exists for — plus the one it does *not* move (see the note above) |
+| 6 | #502: three `pool.dataset.delete` calls (`nova/k8s/pvc-5843c5fe…`, `…286fc1dc…`, `…2e43cb78…`, 573 MiB together — stuck on a kernel ZFS reference no userspace call releases), then `kubectl delete pv` for the same three, and confirm every Bound PVC came back | the reboot #502 was waiting for is this one. **Both halves succeeded on the first try after the restart** — the one thing the issue's two failed attempts established is that the reference survives `zfs unmount -f`, so a reboot is the only reset, and this is the record that it worked |
+
+Rollback is `git revert` plus one `mise run tf-apply` and `qm set 100 -memory 16384` plus a Node
+stop/start: the declared change is in git but the hardware change is not, so the revert alone does
+nothing until something restarts each VM.
+
+**What the window measured.** The disk half worked exactly as sized (above). The memory half did
+both things it was for: **13.0 GiB of allocatable per Node** and a **25.94 GiB Survivable budget
+against 25.72 GiB of requests**, and **3.4 GiB of host headroom** — `MemAvailable` 2.12 → 5.5 GiB
+with Σ guest RSS at 55.3 GiB, over ten minutes of sampling, swap untouched throughout (`pswpout` 0,
+`SwapFree` = `SwapTotal`). The one reading that looked like a failure was the first: 2.03 GiB at
++25 minutes, while the six guests were still booting. That is a measurement trap worth the space it
+takes — on a KVM host, `MemAvailable` during and just after a cold start describes the boot, not
+the steady state, and the whole point of this section is that the two get confused. Anything tuned to a Node's **percentage** is
+stale by construction once these land — including the descheduler's `LowNodeUtilization` floors,
+which now measure against 13 GiB Nodes; re-deriving them, and whether `KubeMemoryOvercommit` comes
+back on, stays in #618 behind a 7-day measurement rather than riding this window.
 
 ## Block layer (why the `disk` block reads the way it does)
 
