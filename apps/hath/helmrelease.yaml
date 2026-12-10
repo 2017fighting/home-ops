@@ -155,6 +155,27 @@ spec:
               - name: main
                 containerPort: 44388
                 protocol: TCP
+            # The cache verification scan runs in the BACKGROUND, so the listener
+            # comes up first. Without it the order is scan-then-listen, and a full
+            # verification never fits the startup probe: the 2026-12-10 outage. The
+            # tracker's "verify cache on next startup" switch (e-hentai settings)
+            # makes `client_login` answer `verify_cache=true`, and the client then
+            # SHA-1s the whole 512 GiB cache BEFORE binding :44388 — measured that
+            # night at ~16 MiB/s over NFS with the process in `D` state and ~0 CPU,
+            # i.e. ~9 h for a full pass. The startup probe allows 5s + 60x60s, so
+            # kubelet killed the container at ~60 min, every time: the scan cannot
+            # finish, the port never opens, `client_start` is never sent, and the
+            # tracker never clears the flag. A restart loop the switch cannot
+            # exit — `TargetDown` on hath/hath for as long as it is on.
+            # With this flag `CacheManager::new` returns immediately
+            # (`Start background force cache check`, 4-way instead of 16), the
+            # server binds and the target is up within seconds while the pass
+            # runs underneath (~9 h). Leave it on: with the switch off it changes
+            # nothing (`CacheManager::new` already scans in the background when
+            # `verify_cache` is false — the flag only matters inside that one
+            # branch), and a low-disk cache (<100 MiB free) still scans in the
+            # foreground either way. The next time the switch is flipped the node
+            # stays reachable instead of looping.
             args:
               - --port=44388
               - --disable-ip-origin-check
@@ -162,6 +183,8 @@ spec:
               # client port is TLS-only (H@H serves content over TLS on it), so the
               # scrape is https with insecureSkipVerify — see vmpodscrape.yaml.
               - --enable-metrics
+              # See the comment above `args` — the scan-then-listen deadlock.
+              - --force-background-scan
             envFrom:
               - configMapRef:
                   name: hath-env
