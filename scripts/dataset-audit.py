@@ -10,8 +10,9 @@ WHY IT COMBOUNDS, which is why the issue is not just housekeeping. On a `snap*` 
 never runs (ADR-0055), and `DeleteVolume` is what calls `deleteSnapshotTaskForDataset` — so a PVC
 deleted without the runbook's three steps leaves a dataset whose periodic task **keeps snapshotting
 it forever**. The runbook is the mitigation; this is the detector. Which is why every orphan is
-reported with the id of the task still running against it: without that id the report is a
-`zfs destroy` prompt, and with it, it is the runbook's own order (task, then dataset).
+reported with the ids of the tasks still running against it: without them the report is a
+`zfs destroy` prompt, and with them, it is the runbook's own order (task, then dataset). Every
+task, not the last one — a dataset can carry two, and the reader has to delete all of them.
 
 THE DENOMINATOR IS THE LIVE STORAGECLASS LIST, not a list of paths kept here. Every class carrying
 `pool` + `datasetPath` names one tree, and the audit reads the datasets under each. Three things
@@ -28,7 +29,7 @@ THREE BUCKETS, because the retention debt has three shapes:
 
   dataset, no PV          A dataset under an audited path that no PersistentVolume's
                          `spec.csi.volumeHandle` (or static `spec.nfs.path`) names. Reported with
-                         its `used`, its newest snapshot and any `pool.snapshottask` keyed to it.
+                         its `used`, its newest snapshot and every `pool.snapshottask` keyed to it.
   VolumeSnapshotContent   A snapshot object whose `snapshotHandle` names a dataset the appliance
                          does not have. This is ADR-0013's deliberate residue — four hand-taken
                          contents whose datasets went with the `datasetPath: k8s` change, kept as
@@ -279,13 +280,20 @@ def read_datasets(read, prefixes: tuple[str, ...], named: set[str]) -> list[dict
     return found
 
 
-def task_index(tasks: object) -> dict[str, dict]:
-    """`pool.snapshottask` entries keyed by dataset — the id the delete order needs first."""
-    index: dict[str, dict] = {}
+def task_index(tasks: object) -> dict[str, list[dict]]:
+    """`pool.snapshottask` entries keyed by dataset — every id the delete order needs first.
+
+    A LIST per dataset, because one dataset can carry more than one task and the field's whole job
+    is "delete this task FIRST". Keeping the last one silently is the failure this collection
+    exists to prevent: the reader deletes the id they were shown, the remaining task keeps
+    snapshotting a dataset nobody is watching, and the audit goes quiet about it — a worse state
+    than the one it was written to report. Any number is fine; hiding one is not.
+    """
+    index: dict[str, list[dict]] = {}
     for task in tasks if isinstance(tasks, list) else []:
         dataset = task.get("dataset") if isinstance(task, dict) else None
         if dataset:
-            index[dataset] = task
+            index.setdefault(dataset, []).append(task)
     return index
 
 
@@ -311,7 +319,7 @@ def _under(dataset: str, prefixes: tuple[str, ...]) -> bool:
 def judge(
     datasets: list[dict],
     named: set[str],
-    tasks: dict[str, dict],
+    tasks: dict[str, list[dict]],
     vscontents: list[dict],
     prefixes: tuple[str, ...],
 ) -> Assessment | Refusal:
@@ -336,7 +344,7 @@ def judge(
             "name": record["name"],
             "used": record["used"],
             "newest": record["newest"],
-            "task": tasks.get(record["name"]),
+            "tasks": tasks.get(record["name"], []),
         }
         if record["name"] in KEEP:
             finding["reason"] = KEEP[record["name"]]
@@ -417,13 +425,14 @@ def render(assessment: Assessment) -> Outcome:
     for record in sorted(assessment.orphans, key=lambda r: r["name"]):
         details.append(f"    {record['name']}")
         details.append(f"      used={human(record['used'])} newest={record['newest'] or 'none'}")
-        task = record["task"]
-        if task:
-            enabled = "enabled" if task.get("enabled") else "DISABLED"
-            details.append(
-                f"      task={task.get('id')} ({enabled}) — delete this task FIRST; "
-                f"DeleteVolume never runs under Retain, so it outlives the dataset's owner otherwise"
-            )
+        tasks = record["tasks"]
+        if tasks:
+            for task in tasks:
+                enabled = "enabled" if task.get("enabled") else "DISABLED"
+                details.append(
+                    f"      task={task.get('id')} ({enabled}) — delete this task FIRST; "
+                    f"DeleteVolume never runs under Retain, so it outlives the dataset's owner otherwise"
+                )
         else:
             details.append("      task=none — nothing is snapshotting it any more")
     for record in sorted(assessment.dangling, key=lambda r: r["name"]):

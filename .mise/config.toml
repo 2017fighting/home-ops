@@ -727,7 +727,7 @@ run = "uv run --locked scripts/pvc-audit.py"
 #
 # On a `snap*` tier the debt compounds: DeleteVolume is what deletes the volume's snapshot task,
 # and Retain means it never runs, so every orphan keeps being snapshotted forever. Each one is
-# therefore reported with the id of the task still running against it.
+# therefore reported with the ids of every task still running against it.
 #
 # Reports only — never deletes, and never destroys a snapshot. A dataset may be a deliberate
 # recovery point, so the judgement stays with a human and the KEEP map in the script is where

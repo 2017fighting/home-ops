@@ -20,13 +20,16 @@ api answers (`parsed` and `rawvalue`) because ADR-0059's whole point about `prop
 that both exist and a reader that knows only one reports garbage.
 
 WHAT THE CASES PIN, and the two are the issue's acceptance criteria rather than restatements of the
-code. An orphan left by deleting a `snap*` PVC is reported WITH the id of the task still running
-against it — the difference between an actionable report and a `zfs destroy` prompt — while a
-dataset whose task is gone says so. And ADR-0013's four hand-taken `VolumeSnapshotContent` objects
-can be marked KEEP by name with a reason, which is what stops a deliberate record failing the audit
-forever; the same suite asserts the map has no entry without a reason and no dead entry, for the
-reason `test_pv_audit.py` does: a decision log that outlives its reason is how the next reader
-deletes the wrong dataset.
+code. An orphan left by deleting a `snap*` PVC is reported WITH the ids of the tasks still running
+against it — the difference between an actionable report and a `zfs destroy` prompt — while a dataset
+whose task is gone says so. And ADR-0013's four hand-taken `VolumeSnapshotContent` objects can be
+marked KEEP by name with a reason, which is what stops a deliberate record failing the audit forever;
+the same suite asserts the map has no entry without a reason and no dead entry. A decision log that
+outlives its reason is how the next reader deletes the wrong dataset — and that rule is only worth
+having if the test that enforces it can fail. It can: the kept DATASETS are taken from `KEEP`
+(grouped by prefix, so a real entry is expressible) while the kept CONTENTS come from
+`RECORDED_CONTENTS`, an independent record of the objects (#630's first version built both from the
+map's own keys, which made every entry live by construction).
 
 Run: uv run scripts/tests/test_dataset_audit.py
 """
@@ -98,6 +101,21 @@ def content(name: str, handle: str) -> dict:
 
 # Tier paths used by every case, so a finding is about the object and not about the denominator.
 TIERS = ("nova/home-ops/nfs/snap30d", "nova/k8s")
+
+# The VolumeSnapshotContents the cluster is known to carry, recorded HERE rather than read off
+# `KEEP`. That separation is the whole point of this tuple: a fixture built from the keys of the map
+# it is judging makes every entry "live" by construction, so the dead-entry rule could never fire
+# (the bug this list was added to fix). A name only becomes live by appearing here, which means the
+# commit that enters an ADR-0013 content in `KEEP` has to record the object in this tuple as well.
+#
+# Empty today, and deliberately so: ADR-0013's four hand-taken contents have to be entered from
+# their live names, and no one has read them off the cluster yet (#630's body records that debt).
+# Listing a guessed name here would be exactly the invented entry the map's contract forbids.
+RECORDED_CONTENTS: tuple[str, ...] = ()
+
+# A third tier no other case populates: a `KEEP` entry under it is the shape `_dead_keep_entries`
+# has to grow its prefix list for, and the one the hardcoded fixture could never express.
+UNPOPULATED_TIER = "nova/home-ops/nfs/scratch"
 
 
 def estate(**overrides) -> dict:
@@ -255,6 +273,26 @@ class RetentionDebt(unittest.TestCase):
         _, _, err = run(world)
 
         self.assertIn("task=41 (DISABLED)", err)
+
+    def test_every_task_on_a_dataset_is_reported_not_only_the_last(self):
+        """Regression: `task_index` used `index[dataset] = task`, so a second task vanished.
+
+        Verified before the fix: tasks 41 (enabled) and 77 (disabled) on one dataset yielded only
+        77. That is the worst answer this field can give, because its whole job is "delete this
+        task FIRST" — a reader who deletes the one id they were shown leaves the other
+        snapshotting a dataset nobody is watching, and this audit never mentions it again.
+        """
+        world = estate(
+            tasks=[
+                task(41, f"{TIERS[0]}/pvc-orphan-with-task"),
+                task(77, f"{TIERS[0]}/pvc-orphan-with-task", enabled=False),
+            ]
+        )
+
+        _, _, err = run(world)
+
+        self.assertIn("task=41 (enabled)", err)
+        self.assertIn("task=77 (DISABLED)", err)
 
     def test_an_orphan_with_no_task_says_so_rather_than_nothing(self):
         """The other half: "no task" is the 23-orphan shape, and silence would read as "fine"."""
@@ -452,35 +490,105 @@ class Keep(unittest.TestCase):
     def test_no_keep_entry_names_something_that_is_no_longer_an_orphan(self):
         """A dead entry lies about what is unexplained, and hides the next real one.
 
-        Asserted against the current KEEP contents by asking the judge: every dataset path and
+        Asserted against the current `KEEP` contents by asking the judge: every dataset path and
         every VolumeSnapshotContent name in the map must still be reported (and therefore still be
         an orphan). An entry for an object that no longer exists is removed in the commit that
-        removes the object — pv-audit states the same rule for its own map.
+        removes the object.
+
+        THE FIXTURE IS TAKEN FROM THE OBJECTS, NOT FROM THE MAP IT JUDGES, and the two buckets are
+        read from two different places for two different reasons (the bug #630 shipped with):
+
+        - bucket 1 (dataset paths) comes from `KEEP`'s own dataset keys, grouped by tier prefix.
+          A dataset that is kept IS a dataset that has to exist for the entry to mean anything, so
+          building it from the key is the only fixture that can express a real entry at all. The
+          hardcoded pair this replaced could never contain one, so every real entry failed.
+        - bucket 2 (VolumeSnapshotContent names) comes from `RECORDED_CONTENTS`, a record of the
+          objects that exist. Deriving these from the key is the opposite mistake: it fabricates
+          the object, so a dead entry always reads as live and the rule is unenforced.
+
+        The prefixes grow to cover every dataset prefix the map names, because a kept dataset has
+        to exist for its entry to mean anything, so bucket 1 fabricates whatever the key names.
+        The cost is stated rather than hidden: bucket 1 can never report a dead dataset, only
+        bucket 2 can, because only contents have an independent record to check against. A dataset
+        entry needs the same independent record as a content before its death is visible.
         """
-        world = estate(
-            datasets={
-                TIERS[0]: [
-                    dataset_object(f"{TIERS[0]}/pvc-aaaa"),
-                    dataset_object(f"{TIERS[0]}/pvc-orphan-with-task"),
-                ],
-                TIERS[1]: [dataset_object(f"{TIERS[1]}/pvc-orphan-bare")],
-            },
-            contents=[
-                content(name, f"{TIERS[1]}/pvc-gone@auto-x") for name in dataset.KEEP if "/" not in name
-            ],
-        )
-        ports = Ports(world)
-        named = dataset.referenced_datasets(world["pvs"])
-        judged = dataset.judge(
-            dataset.read_datasets(ports.appliance, TIERS, named),
-            named,
-            dataset.task_index(world["tasks"]),
-            ports.kubectl("get", "volumesnapshotcontent")["items"],
-            TIERS,
+        self.assertEqual(
+            _dead_keep_entries(), [], "KEEP names a subject that is gone or a content nobody recorded"
         )
 
-        live = {record["name"] for record in judged.orphans + judged.kept}
-        self.assertEqual([name for name in dataset.KEEP if name not in live], [], "KEEP names a subject that is gone")
+    def test_a_real_orphan_entry_under_a_new_prefix_is_accepted(self):
+        """Regression: the guard failed the FIRST action #630's body prescribes for a human.
+
+        The fixture used to hardcode its two tier paths, so a `KEEP` entry naming a real orphan was
+        never in `live` and the suite went red. Issue #502 lists 24 orphans waiting to be judged, so
+        that fired on the first entry anyone added — and `validate.sh` runs this stage, which blocks
+        every later PR. This case is that entry, under a prefix no other case populates.
+        """
+        original = dict(dataset.KEEP)
+        dataset.KEEP[f"{UNPOPULATED_TIER}/pvc-real-orphan"] = "a real recovery point"
+        try:
+            self.assertEqual(_dead_keep_entries(), [], "a kept orphan under a third tier is still an orphan")
+        finally:
+            dataset.KEEP.clear()
+            dataset.KEEP.update(original)
+
+    def test_a_keep_entry_naming_a_content_nobody_recorded_is_reported_dead(self):
+        """Regression, the other direction: the guard passed every content entry unconditionally.
+
+        `content(name, …)` was built from the `KEEP` key itself, so the object the entry named was
+        fabricated by the fixture and always came back live. A `VolumeSnapshotContent` name becomes
+        live only by being in `RECORDED_CONTENTS`, and this asserts the difference is visible.
+        """
+        original = dict(dataset.KEEP)
+        dataset.KEEP["a-content-that-does-not-exist-anywhere"] = "a reason, on a ghost"
+        try:
+            self.assertEqual(_dead_keep_entries(), ["a-content-that-does-not-exist-anywhere"])
+            self.assertEqual(
+                _dead_keep_entries(recorded=("a-content-that-does-not-exist-anywhere",)),
+                [],
+                "the same entry is live once the object is recorded",
+            )
+        finally:
+            dataset.KEEP.clear()
+            dataset.KEEP.update(original)
+
+
+# The judge over the current `KEEP`, shared by the dead-entry guard and the two regressions above,
+# so the three cases cannot drift apart about what "live" means. `recorded` is injectable so a case
+# can say "this object exists" without mutating the module-level record.
+def _dead_keep_entries(recorded: tuple[str, ...] | None = None) -> list[str]:
+    kept_datasets = [name for name in dataset.KEEP if "/" in name]
+    by_prefix: dict[str, list[str]] = {}
+    for name in kept_datasets:
+        by_prefix.setdefault(name.rsplit("/", 1)[0], []).append(name)
+
+    datasets = {
+        TIERS[0]: [dataset_object(f"{TIERS[0]}/pvc-aaaa"), dataset_object(f"{TIERS[0]}/pvc-orphan-with-task")],
+        TIERS[1]: [dataset_object(f"{TIERS[1]}/pvc-orphan-bare")],
+    }
+    for prefix, names in by_prefix.items():
+        datasets.setdefault(prefix, []).extend(dataset_object(name) for name in names)
+
+    world = estate(
+        datasets=datasets,
+        contents=[
+            content(name, f"{TIERS[1]}/pvc-gone@auto-x")
+            for name in (RECORDED_CONTENTS if recorded is None else recorded)
+        ],
+    )
+    ports = Ports(world)
+    named = dataset.referenced_datasets(world["pvs"])
+    prefixes = TIERS + tuple(sorted(prefix for prefix in by_prefix if prefix not in TIERS))
+    judged = dataset.judge(
+        dataset.read_datasets(ports.appliance, prefixes, named),
+        named,
+        dataset.task_index(world["tasks"]),
+        ports.kubectl("get", "volumesnapshotcontent")["items"],
+        prefixes,
+    )
+
+    live = {record["name"] for record in judged.orphans + judged.kept}
+    return [name for name in dataset.KEEP if name not in live]
 
 
 class Derivation(unittest.TestCase):

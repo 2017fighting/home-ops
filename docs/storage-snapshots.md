@@ -552,11 +552,12 @@ mise run dataset-audit -- --prefix nova/important/app
 ```
 
 Every orphan is reported with its `used`, its newest snapshot (any name — a hand-taken `@migrate`
-is as interesting as an `auto-…` when the question is "what does this hold") and the **id of any
+is as interesting as an `auto-…` when the question is "what does this hold") and the **id of every
 `pool.snapshottask` still keyed to it**. That last field is what makes the report actionable rather
 than a `zfs destroy` prompt: on a `snap*` tier the task is the thing step 1 has not happened to
 yet, and once someone deletes the dataset without it, the task has nothing to snapshot and
-TrueNAS starts failing it silently.
+TrueNAS starts failing it silently. Every task, not the newest: one dataset can carry more than
+one, and the two are reported as separate lines because both have to be deleted.
 
 A dataset someone decided to keep goes in the script's `KEEP` map with its reason — the same
 contract `scripts/pv-audit.py` and `scripts/pvc-audit.py` carry, and the reason a deliberate
