@@ -116,6 +116,20 @@ truth for the default identity, as it is for the rest of the deployment.
   having run on that commit, i.e. the tag the patch's own run printed. The `workerImage` comment
   says so, and a tag below the first patched one of its base silently restores one identity per
   pod.
+- **The `-rN` chain hides a second silent no-op: a change the publish filter does not name.**
+  The workflow triggered on `Dockerfile` and on itself, so the PR that fixed the patch's
+  trailing-slash defect (`-r7`) merged green and published NOTHING — the fix sat on `main` and in
+  no image, with no red check anywhere, and only a pull of `-r6`'s entrypoint showed the deployed
+  bytes were older than the branch. The filter now names `patches/**`. Both lessons are the same
+  one: what a tag contains is established by reading the image, never by the merge's timestamp or
+  its green checks.
+- **The trailing slash is the reason `harbor.16view.com.cn` needs three globs, and why one of them
+  was dead.** `GITLAB_URL` is written `https://host/` in `swarm_config`, upstream's `sed` stripped
+  only the scheme, so the bare host kept the slash and the two non-https includes came out as
+  `ssh://git@host//**` and `git@host/:**/**` — globs that match nothing. Measured on a live pool
+  before the fix: a work repository cloned over https committed as `liuyuzhao`, and the same
+  repository cloned over ssh committed as the personal default. Correct in `-r7`; the stale
+  includes are removed by the boot cleanup rather than by hand.
 
 ## Alternatives rejected
 
