@@ -311,3 +311,52 @@ Casdoor 的 `init_data.json`（`object/init_data.go`，另有 `init_data_dump.go
 - 阶段 3（Authelia）：30 分钟 + 观察
 - 阶段 4（Jellyfin）：20 分钟 + 真人验证
 - 阶段 5/6：两周浸泡 + 1 小时下线
+
+---
+
+## 14. 阶段 1/2 执行记录（2026-12-10，已合并 PR #632 + 目录已建）
+
+### 14.1 阶段 1 观察到的两件事
+
+- **首次启动会 CrashLoop 到 `pg-casdoor` 建好为止**：`panic: pq: database "casdoor" does not exist`，三次重启后自愈。原因不是配置错，是 `deps: infra-database-cluster` 只保证 Database CR 被 apply，不保证 cnpg 已把库建出来。`startupProbe`（60×10s）兜住了它，**不要缩短这个窗口**。
+- 内置 admin 种子数据带 `phone: 12345678910 / countryCode: US`。这**只影响 code-signin（无口令）分支**（`GetVerifyType("admin")` 把它当电话号校验 → `phone-invalid`），用真实口令登录不受影响。DB 里已把该电话清空（一次性 bootstrap 动作，不是必须步骤）。
+
+### 14.2 目录实体（已建，可复核）
+
+| 实体 | 值 |
+| --- | --- |
+| 组织 | `people` — `passwordType: bcrypt`、`ldapAttributes: []`、`enableLdapPassword: false`、`defaultApplication: people-app` |
+| 应用 | `people-app`（属于 `people`）— `enableSignUp: true`、`signupApproval: true`、`defaultGroup: ""`、signupItems 里 Phone 隐藏且非必填、Email 规则 `No verification` |
+| 用户 | `zhao`(display `raincore`, hello@)、`test`(test@) — 均 bcrypt；`authelia`(authelia@, org admin)、`jellyfin-lldap-admin`(no-reply@, org admin) |
+| 组 | `friends`(gid 5: zhao,test)、`GrafanaAdmin`(4: zhao)、`admins`(6: zhao)、`JellyfinAdmin`(7: zhao) |
+| 口令 | zhao/test 的临时口令已进 `apps/casdoor/casdoor-secret.sops.yaml`（`CASDOOR_TEMP_PASSWORD_{ZHAO,TEST}`）；两个绑定账号用该文件的另外两个 key |
+
+成员关系落在 `casbin_user_rule`（`user_enforcer`），不是 group 行——改成员要 `POST /api/update-user?id=…&columns=groups`，**不带 `columns=groups` 就不会同步 enforcer**。
+
+### 14.3 验收结果（8 条，全过）
+
+| # | 探针 | 结果 |
+| --- | --- | --- |
+| 1 | `-D cn=authelia,…` + `(&(objectClass=posixAccount)(cn=zhao))` | 命中，`cn=zhao` / `uid=<uuid>` / `mail` / `displayName=raincore` / 4 条 `memberOf` |
+| 2 | `(&(objectClass=posixGroup)(cn=friends))` | `gidNumber: 5`、`memberUid: test, zhao` |
+| 3 | Jellyfin 准入 `(&(memberof=cn=friends,…)(|(uid=zhao)(mail=zhao)))` | 只返回 zhao |
+| 4 | 同一 filter，非成员 `authelia` | **0 条**（friends-only 保住） |
+| 5 | `(memberof=cn=JellyfinAdmin,…)` | 只返回 zhao |
+| 6 | 以条目 DN `uid=<uuid>,cn=zhao,…` + 本人口令绑定 | 成功 |
+| 7 | 错口令 | `Invalid credentials (49)` + 计数（见 14.4） |
+| 8 | 短形式 `cn=zhao,…` 绑定 | 也成功（`getNameAndOrgFromDN` 取 cn/ou、忽略 uid） |
+
+`userPassword` / `sambaNTPassword` 没有被发布（`enableLdapPassword: false` 生效），`samba*` 其余属性照发——无害，但如果哪天要求收紧，用组织的 `ldapAttributes` 白名单。
+
+### 14.4 两条原来"未验证"的事实，现在有答案了
+
+1. **`ApplySignupApproval` 不置 `NeedUpdatePassword`。** 注册出来的一行是 `is_forbidden = t` + `pending_approval = t`，登录被拒（`Your account is waiting for the administrator's approval`）；`need_update_password = f`。审批 = `POST /api/update-user?id=people/<u>&columns=is_forbidden` 把 `is_forbidden` 设 false（`UpdateUser` 里有专门的 `PendingApproval` 分支）。所以"第三方登录后强制设口令"**不是注册自动带来的**：那条路要显式给用户打 `need_update_password`，否则空口令账号能进 Casdoor 但永远绑不上 LDAP。
+2. **电话不是障碍**：`phone-invalid` 只出现在 code-signin 分支。
+
+### 14.5 新发现的一条风险
+
+**失败的 LDAP 绑定计入 Casdoor 的登录失败计数**（探针 7 的响应里就有 `you have 4 remaining chances`）。Jellyfin/Authelia 的重试会消耗同一个计数器，撞到阈值后该用户在全网都被锁一段时间——这是 lldap 时代没有的形态。真出现"突然全线登录失败"，先去 Casdoor 看 `signin_wrong_times` 而不是查口令。
+
+### 14.6 剩下的
+
+阶段 3（Authelia 切 custom 实现 + reset/change 处置）和阶段 4（Jellyfin 插件）还没动；两者都改仓库文件，各自一个 PR，且必须先安排口令交付窗口（§9）。
