@@ -7,22 +7,26 @@
 #     wins over file values, so those keys stay ABSENT below).
 #   - LDAP bind password → AUTHELIA_AUTHENTICATION_BACKEND_LDAP_PASSWORD env
 #     from Secret/authelia-secret. authentication_backend.ldap binds as
-#     uid=authelia,ou=people against lldap.lldap.svc (in-cluster, plaintext —
-#     port 3890 is ClusterIP-only).
+#     cn=authelia,ou=people against casdoor.casdoor.svc (in-cluster, plaintext —
+#     port 3890 is ClusterIP-only). ADR-0069: Casdoor is the directory; this file
+#     is still the gate, and still the OIDC provider.
 #   - RSA OIDC issuer key → injected by the file filter
 #     (X_AUTHELIA_CONFIG_FILTERS=template) from Secret/authelia-oidc-jwks via
 #     fileContent (see jwks). JWKS is a list so it can't use the _FILE env path.
 #   - users_database.yml → Secret/authelia-users-database, mounted at
 #     /config/users_database.yml. DORMANT since the auth backend switched to
-#     ldap→lldap; kept mounted so the file backend still works on rollback.
-#     ROLLBACK = git revert <the cutover commit> (e.g. 6325c39) — it removes
-#     BOTH the ldap block here AND the LDAP env var in the HelmRelease.
+#     ldap→lldap→casdoor; kept mounted so the file backend still works on rollback.
+#     ROLLBACK = git revert <the casdoor cutover commit> — it restores BOTH the
+#     lldap address/bind DN here AND the old bind password ciphertext in
+#     authelia-secret.sops.yaml (one commit changes both; the old ciphertext is
+#     also recoverable from history with `git show <rev>:<file> | sops -d -`).
 #     Reverting ONLY this ConfigMap's auth block is NOT enough: the env var
 #     materializes authentication_backend.ldap next to file:, which Authelia
 #     4.39 rejects fatally ("only one of the 'file' or 'ldap' backend").
 #     Deleting the SOPS key instead is also wrong → CreateContainerConfigError.
-#     Note: bind user uid=authelia is a normal directory user — it can log
-#     into this portal (1FA) but default_policy deny authorizes it to nothing.
+#     Note: bind user authelia is a normal directory user — it can log
+#     into this portal (1FA) but default_policy deny authorizes it to nothing,
+#     and it must stay an ORG ADMIN in Casdoor (its LDAP searches need it).
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -81,14 +85,55 @@ data:
         jwt_secret: ''   # supplied via AUTHELIA_IDENTITY_VALIDATION_RESET_PASSWORD_JWT_SECRET
 
     authentication_backend:
+      # Nothing downstream can write to the directory: Casdoor's LDAP server
+      # implements Bind + Search only (no Modify, no PasswordModify), so both
+      # self-service flows are answered elsewhere. `reset` keeps its button and
+      # sends people to Casdoor; `change` has no custom_url key at all and is
+      # simply off. ADR-0069.
+      password_reset:
+        custom_url: 'https://casdoor.example.com/login'
+      password_change:
+        disable: true
       ldap:
-        implementation: 'lldap'
-        address: 'ldap://lldap.lldap.svc:3890'
+        # `custom`, NOT `lldap`: that implementation injects `(objectClass=person)`
+        # into the user filter and Casdoor publishes `posixAccount` — the filter
+        # then matches nothing and every login fails with "invalid credentials"
+        # while the directory answers fine (an unknown attribute becomes `1 != 1`
+        # inside Casdoor, silently).
+        implementation: 'custom'
+        address: 'ldap://casdoor.casdoor.svc:3890'
         base_dn: 'dc=raenzo,dc=com'
-        user: 'uid=authelia,ou=people,dc=raenzo,dc=com'
+        # Casdoor's search parser REQUIRES an `ou=` in the base and reads it as the
+        # organization name — which is why the org is called `people` and the DN
+        # shape is the one lldap had (ADR-0069).
+        additional_users_dn: 'ou=people'
+        additional_groups_dn: 'ou=people'
+        user: 'cn=authelia,ou=people,dc=raenzo,dc=com'
         # password supplied via AUTHELIA_AUTHENTICATION_BACKEND_LDAP_PASSWORD
         # (Secret/authelia-secret) — deliberately ABSENT here, matching the
         # storage.postgres.password convention. Env wins over file values.
+        # A username or an email both sign in, as they did under lldap.
+        users_filter: '(&(|({username_attribute}={input})({mail_attribute}={input}))(objectClass=posixAccount))'
+        # Casdoor publishes no `member`/`uniqueMember`; group entries carry
+        # `memberUid` = the user's NAME, which is what {username} resolves to here
+        # (the username attribute is `cn`, see below). filter mode, because the
+        # user entry has no group attribute this search can rely on.
+        groups_filter: '(&(objectClass=posixGroup)(memberUid={username}))'
+        group_search_mode: 'filter'
+        # Pooling stays off: a pooled connection's health check is the pre-bind
+        # discovery query, and Casdoor's RootDSE answer does not satisfy it, so
+        # every pooled connection would be judged dead.
+        pooling:
+          enable: false
+        attributes:
+          # `cn`, never `uid`: Casdoor puts the user's UUID in `uid` and the
+          # username in `cn`. A session named by the UUID authenticates fine and
+          # then matches no `subject: user:<name>` rule anywhere — no error, just
+          # an operator who cannot get past the gate.
+          username: 'cn'
+          display_name: 'displayName'
+          mail: 'mail'
+          group_name: 'cn'
 
     access_control:
       default_policy: 'deny'

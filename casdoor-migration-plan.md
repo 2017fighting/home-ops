@@ -360,3 +360,34 @@ Casdoor 的 `init_data.json`（`object/init_data.go`，另有 `init_data_dump.go
 ### 14.6 剩下的
 
 阶段 3（Authelia 切 custom 实现 + reset/change 处置）和阶段 4（Jellyfin 插件）还没动；两者都改仓库文件，各自一个 PR，且必须先安排口令交付窗口（§9）。
+
+---
+
+## 15. 阶段 3 预检（merge 前做完，2026-12-10）
+
+方案里阶段 3 的验收是"merge 后看 Authelia 起不起来"。因为门是 `failOpen: false`，配置坏了会直接关掉整个边缘，所以这次在 merge **之前**先做了一次真启动 + 真登录：
+
+| 检查 | 结果 |
+| --- | --- |
+| `authelia config validate`（4.39.28，逐行 diff 生产配置） | 发现问题**与生产完全一致**，没有新增 |
+| 用新配置启动（同镜像、同 Secret、同挂载） | `Startup complete`，只有两条预期 warning（RootDSE 不支持发现；Casdoor 的哈希方法未知） |
+| 1FA 登录 `zhao` + Casdoor 口令（经 Casdoor LDAP） | `{"status":"OK"}` |
+| 1FA 登录 `hello@example.com` + 同一口令 | `{"status":"OK"}`（邮箱登录保住） |
+| 错口令 / 不存在的用户 | `401 Authentication failed` |
+
+三条实测修正，已写进配置注释：
+
+1. **`permit_feature_detection_failure` 在 4.39.16 已被移除**（校验器明确报 deprecated+removed）。删掉该键后行为不变，且不再每次启动刷一条 warning。RootDSE 缺失仍然只是 warning —— 方案原来那句话对这个版本是对的。
+2. **Authelia 启动时会做一次 LDAP bind 自检**（`Error occurred running a startup check … provider=user`）。所以绑定口令错不是"登录时才失败"，而是启动即报错。这条让回滚信号非常早。
+3. **两个探针环境的坑**（与配置无关，但下次别再踩）：
+   - 不要在生产命名空间里用裸 pod 起 Authelia：K8s 的 service links 会注入 `AUTHELIA_PORT=tcp://…`，Authelia 把它当成已废弃的 `port` 键，与 `server.address` 冲突 → 启动失败。加 `enableServiceLinks: false`（app-template 默认就是关的）。
+   - 会话 cookie 域是 `example.com`，用 `127.0.0.1` 打 `/api/firstfactor` 会先死在 session provider 上（日志是 `no configured session cookie domain matches`，不是口令错）。请求要带 `Host: authelia.example.com`。
+
+### 15.1 合入顺序（这一条比配置本身重要）
+
+阶段 3 的 PR 一 merge，reloader 就重启 Authelia，绑定立刻切到 Casdoor。所以：
+
+1. 先发临时口令（§9），两人各自在 Casdoor 改掉；
+2. 再 merge 阶段 3；
+3. 阶段 4（Jellyfin）是 PVC 上的 XML，不在 git —— merge 之后按 §8 的表手工改 + 重启 Pod，**先备份 XML**；
+4. 回滚 = `git revert` 这个 merge（同时还原 configmap 与旧绑定口令密文）。
