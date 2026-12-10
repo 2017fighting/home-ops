@@ -10,7 +10,8 @@
 # dial), `/health` and `/status` (the probes and the status page), `/p/*` and
 # `/@swarm/*` (the dashboard's published links — `src/commands/ui-dev.ts`'s own
 # API_PATH regex is this list). PathPrefix matches whole segments, so `/p` never
-# swallows `/piswitch`.
+# swallows `/piswitch`. Three MORE paths sit outside `/api` and are listed at the end
+# of the rule for the off-cluster worker: `/me`, `/cancelled-tasks` and `/ping`.
 #
 # `/agentfs`, `/share` and `/site` are agent-fs's, served by the API as a streaming
 # proxy (`AGENT_FS_PROXY`, on by default once `AGENT_FS_API_URL` is set —
@@ -53,6 +54,7 @@ spec:
         - path:
             type: PathPrefix
             value: /@swarm
+
         - path:
             type: PathPrefix
             value: /agentfs
@@ -62,6 +64,30 @@ spec:
         - path:
             type: PathPrefix
             value: /site
+        # THE OFF-CLUSTER WORKER'S THREE (added with the work-laptop worker,
+        # /root/agent-swarm-laptop on the company machine). A worker resolves its own
+        # identity at `<origin>/me` — NOT under `/api`: `src/commands/runner.ts` fetches
+        # `${apiUrl}/me` with the worker's bearer token, and `apiUrl` is `MCP_BASE_URL`.
+        # The in-cluster pools never noticed, because their `MCP_BASE_URL` is the Service
+        # itself (`http://agent-swarm-api:3013`), so `/me` already reached the API; an
+        # outside worker's `MCP_BASE_URL` is this hostname, so `/me` fell through to the
+        # SPA — `200 text/html`, `resp.json()` threw, and the runner logged "Could not
+        # fetch agent profile for identity — proceeding without" and ran every task with
+        # no identity, no soul and no house rules. Measured from the laptop before this
+        # change (`curl /me` → text/html, `curl /api/...` → application/json).
+        # `/cancelled-tasks` is the cancellation poll and `/ping` the liveness probe the
+        # same loop uses; both are root-level for the same reason. `/docs` and
+        # `/openapi.json` are deliberately NOT here: they are the API's own
+        # documentation surface and no worker reads them.
+        - path:
+            type: PathPrefix
+            value: /me
+        - path:
+            type: PathPrefix
+            value: /cancelled-tasks
+        - path:
+            type: PathPrefix
+            value: /ping
       backendRefs:
         - name: agent-swarm-api # the chart's API Service (<fullname>-api)
           port: 3013
