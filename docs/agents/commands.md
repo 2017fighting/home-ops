@@ -42,7 +42,11 @@ mise run vlogs 'namespace:<ns>'                  # the pod's logs as vector ship
 ```
 
 `vmq` / `vlogs` are the whole metrics and log store (`scripts/query.sh` — read-only, exit 2 = could not
-look, NOT "empty"; JSON on stdout, the mise `[vmq] $ …` line on stderr, so pipe through `jq`). They
+look, NOT "empty"; the mise `[vmq] $ …` line is stderr). Output shape, from `lookups.py`'s `pretty()`:
+`vmq` is one pretty-printed JSON document (`jq` it); `vlogs` is one JSON record per LINE when more
+than one line matched (parse line by line — a whole-document `json.load` fails with "Extra data"),
+a pretty-printed document when exactly one did, and nothing when none did. `| stats by (_time:1h)
+count() as n` turns a noisy stream into a table before it reaches the context.
 replace the `kubectl port-forward` + `curl` + `python -c` incantation — `query.sh`'s header counts 16,
 16 and 12 of those in one session before it existed, and the 2026-12-10 hath session added two more.
 Measuring a process INSIDE a pod: `/proc/<pid>/io` and `/proc/<pid>/stat` sampled twice a few seconds
