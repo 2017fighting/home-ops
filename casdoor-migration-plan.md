@@ -391,3 +391,50 @@ Casdoor 的 `init_data.json`（`object/init_data.go`，另有 `init_data_dump.go
 2. 再 merge 阶段 3；
 3. 阶段 4（Jellyfin）是 PVC 上的 XML，不在 git —— merge 之后按 §8 的表手工改 + 重启 Pod，**先备份 XML**；
 4. 回滚 = `git revert` 这个 merge（同时还原 configmap 与旧绑定口令密文）。
+
+---
+
+## 16. 阶段 4 执行记录（2026-12-10，Jellyfin）
+
+### 16.1 改了什么（PVC 上，不在 git）
+
+先备份到同目录 `LDAP-Auth.xml.pre-casdoor`（重启后仍在，回滚就是 `cp` 回来 + 重启），再改 8 格：
+
+| 字段 | 旧 | 新 |
+| --- | --- | --- |
+| `LdapServer` | `lldap.lldap.svc.cluster.local` | `casdoor.casdoor.svc` |
+| `LdapBindUser` | `uid=jellyfin-lldap-admin,…` | `cn=jellyfin-lldap-admin,…` |
+| `LdapBindPassword` | lldap 那份 | Casdoor 里该账号的口令 |
+| `LdapSearchFilter` | `(memberof=cn=friends,ou=groups,…)` | `(memberof=cn=friends,ou=people,…)` |
+| `LdapAdminFilter` | `(memberof=cn=JellyfinAdmin,ou=groups,…)` | `(memberof=cn=JellyfinAdmin,ou=people,…)` |
+| `LdapUidAttribute` | `uid` | `cn` |
+| `LdapUsernameAttribute` | `uid` | `cn` |
+| `AllowPassChange` | `true` | `false` |
+
+`LdapSearchAttributes` 保持 `uid, mail`（Casdoor 把 `uid` 过滤翻成 `name` 列，仍是登录名匹配），`CreateUsersFromLdap` 保持 `true`，`EnableLdapAdminFilterMemberUid` 保持 `false`。
+
+### 16.2 验收（`POST /Users/AuthenticateByName`，即客户端真实走的那个接口）
+
+| 请求 | 结果 |
+| --- | --- |
+| `zhao` + Casdoor 口令 | 通过，`id=5d04a92a…`（**原用户**）、`IsAdministrator=true`（来自 `JellyfinAdmin` 组） |
+| `test` + Casdoor 口令 | 通过，`id=c40535ba…`（原用户）、`IsAdministrator=false`（它不在该组） |
+| `authelia`（org admin，但不在 friends） | 拒绝（`Found no users matching … in LDAP search`）—— friends-only 保住 |
+
+插件映射文件现在两条：`LdapUid=test`、`LdapUid=zhao`，`LinkedJellyfinUserId` 分别指向那两个原用户。`"Users"` 表仍然只有 2 行 —— 没有新建账号、没有孤儿。
+
+### 16.3 一个方案没预见到的既有状态
+
+**zhao 在 Jellyfin 里原本是本地账号**（`AuthenticationProviderId = DefaultAuthenticationProvider`），不是 LDAP 账号 —— 这是 LDAP 插件上线前就存在的状态。插件的逻辑是"只认领自己创建的用户"，于是：按名字找到了 LDAP 记录、**绑定也成功了**（所以 Casdoor 侧没有 `Bind failed`），但比较 `AuthenticationProviderId` 不一致 → 视为无此人 → 尝试新建同名用户 → 冲突 → 401。
+
+处置（已确认后执行）：把该用户的两列 provider 改成 LDAP 插件（一行 SQL），用户 Id 不变、播放记录/收藏/启用文件夹不动；下次登录插件自己补上映射并按组给管理员。代价是每台设备重登一次 —— 这也是 `AllowPassChange` 变 false 之后唯一的口令来源。
+
+`EnableAllFolders` / `EnabledFolders` **没有被动过**：插件那两行 `SetPermission` 只在 `user == null`（新建）分支里执行，对已存在用户只同步 `IsAdministrator`。zhao 的 8 个文件夹偏好（`Preferences` Kind 11）原样保留。
+
+### 16.4 回滚
+
+1. `cp /config/plugins/configurations/LDAP-Auth.xml.pre-casdoor /config/plugins/configurations/LDAP-Auth.xml`
+2. 重启 Jellyfin（`kubectl -n jellyfin rollout restart deploy/jellyfin`，Recreate）
+3. zhao 的两列 provider 若要一并退回，改成 `Jellyfin.Server.Implementations.Users.DefaultAuthenticationProvider` / `…DefaultPasswordResetProvider`
+
+lldap 仍在跑、凭据仍在 SOPS，所以在浸泡期内整条链路可退。
