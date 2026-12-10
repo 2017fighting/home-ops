@@ -106,6 +106,22 @@ raising `k8s_version` in `terraform/variables.tf` is three steps, not one:
 Skipping 1–3 does not break anything loudly: the pools keep a `kubectl` one minor off, which the
 client tolerates in either direction — which is exactly why it needs to be written down.
 
+### An upstream base bump must re-apply the entrypoint patch (ADR-0071)
+
+`2017fighting/agent-swarm-images` carries one behavioural patch over upstream's
+`/docker-entrypoint.sh` — the per-forge commit identity, `patches/0001`, and the reason the pools
+no longer export `GIT_AUTHOR_*`. Renovate's `FROM` PR needs no action from you when the patched
+lines are untouched; when upstream moves them, **the image build fails on `git apply` instead of
+publishing**, and the fix is to re-derive that hunk against the new base (never to drop the patch
+and never to `COPY` a forked entrypoint — ADR-0071's alternatives record why). The build also
+asserts the result (`bash -n`, `swarm_git_identity()` present, no `export GIT_AUTHOR_EMAIL`), so a
+half-applied patch cannot reach a pool.
+
+After the tag lands here, a pool restart is the whole cutover: `~/.gitconfig` and the identity
+fragments are rewritten at boot, and no volume holds them. Check it in one command — `kubectl -n
+agent-swarm exec agent-swarm-lead-0 -c lead -- gosu worker git config --global --get-regexp
+'^includeif'`, which must list one entry per URL form of `harbor.16view.com.cn` and nothing else.
+
 ## Rotating the SOPS age key (ADR-0054)
 
 The one hand-made object in the cluster: `flux-system/sops-age` is the decryption key for every

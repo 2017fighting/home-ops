@@ -163,10 +163,17 @@ spec:
     # `terraform/variables.tf`'s `k8s_version` also means rebuilding that image with a new
     # `docker.io/alpine/k8s:<tag>` and bumping this tag. `docs/agents/commands.md`'s cluster
     # upgrade procedure carries the step; nothing in `validate.sh` can see across the seam.
+    #
+    # THE IMAGE ALSO CARRIES ONE PATCH OVER UPSTREAM'S ENTRYPOINT (ADR-0071): the per-forge
+    # commit identity, `patches/0001` in the image repository. NOT EVERY TAG OF A BASE HAS
+    # IT: r4 and r5 were published by two Renovate merges in the same minute as the patch's
+    # PR and carry r3's entrypoint (measured — pulled both, `swarm_git_identity()` absent,
+    # the `GIT_AUTHOR_*` export still present); r6 is the patched build. A tag below the
+    # first patched one of its base silently restores the one-identity-per-pod behaviour.
     workerImage:
       registry: ghcr.io
       repository: 2017fighting/agent-swarm-worker
-      tag: v2.18.1-r3 # published 2026-12-10, run #3 (upstream base 2.18.1 + this layer)
+      tag: v2.18.1-r6 # published 2026-12-10, run #6 (upstream base 2.18.1 + this layer + patches/0001)
       pullPolicy: IfNotPresent
 
     # The pools' tool caches, pointed at the one directory that survives a restart. Pools are
@@ -200,7 +207,18 @@ spec:
       # `raenzo-agent-swarm[bot]`). The upstream default was `agent-swarm-bot`, which
       # no mention would ever match here — `agent-swarm` was a reserved App name.
       githubBotName: raenzo-agent-swarm
-      # Commits land attributed to the account rather than to an unowned address.
+      # THE DEFAULT COMMIT IDENTITY, not the only one (ADR-0071): these pools work
+      # 2017fighting/* on GitHub AND harbor.16view.com.cn/* on the company GitLab,
+      # and the repository's own remote URL decides the author — a work checkout
+      # commits as the GITLAB_EMAIL/GITLAB_NAME swarm_config rows while a personal
+      # one commits as this pair. The commit lands attributed to the account rather
+      # than to an unowned address.
+      #
+      # ⚠️ A swarm_config ROW OF THE SAME NAME SHADOWS THESE. The entrypoint sources
+      # swarm_config (exportToEnv rows) over the pod env before it configures any
+      # forge, so a GITHUB_EMAIL/GITHUB_NAME row in the dashboard wins and this pair
+      # is decoration; both were deleted there on 2026-12-10 for exactly that reason.
+      # Keep them deleted, or move the value here and delete the row.
       githubName: 2017fighting
       githubEmail: 2017fighting@users.noreply.github.com
       # Inventory the bundled catalog, auto-ENABLE nothing: the zero-config schedules
