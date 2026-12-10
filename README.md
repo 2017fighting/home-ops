@@ -92,4 +92,4 @@ Renders every build root the way Flux does, schema-validates the result with kub
 
 ## Contributing
 
-Designs and bugs are GitHub issues — see [`docs/agents/issue-tracker.md`](docs/agents/issue-tracker.md) and the [triage labels](docs/agents/triage-labels.md). A decision goes in `docs/adr/`, a domain term in `CONTEXT.md`.
+Designs and bugs are GitHub issues — see [`docs/agents/issue-tracker.md`](docs/agents/issue-tracker.md) and the [triage labels](docs/agents/triage-labels.md). A decision goes in `docs/adr/`, a domain term in `CONTEXT.md`. The checks a PR runs and the merge bar it clears are in [`docs/agents/pr-checks.md`](docs/agents/pr-checks.md).

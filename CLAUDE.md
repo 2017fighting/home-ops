@@ -66,6 +66,10 @@ Mutating cluster operations (`kubectl apply`, `flux reconcile`, `flux suspend`, 
 
 Issues live as GitHub issues on `2017fighting/home-ops`, driven by the `gh` CLI. See `docs/agents/issue-tracker.md`.
 
+### PR checks and the merge bar
+
+The checks a PR runs, the bar it clears before a human merges it, and what a reviewer looks for. See `docs/agents/pr-checks.md`.
+
 ### Triage labels
 
 `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix` — the label string equals the role name. See `docs/agents/triage-labels.md`.
