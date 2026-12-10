@@ -195,9 +195,106 @@ What this accepts:
 - **First boot downloads the local embedding model** into the same claim (the chart's default
   `EMBEDDING_PROVIDER=local`). The chart gives agent-fs no probes, so the API's boot seeder can log
   a skipped provisioning and the on-demand path (`resolveAgentFsSharedContext`) provisions it on the
-  first filesystem request instead — the provider is `agent-fs` from boot either way, because
-  `AGENT_FS_API_URL` is static env.
+  first filesystem request instead. This bullet used to end "the provider is `agent-fs` from boot
+  either way, because `AGENT_FS_API_URL` is static env" — **that was false**, measured on the first
+  deploy after #619 and corrected by the 2026-12-10 amendment below.
 - **The container's requests/limits are a starting point, not a measurement** (512Mi request, 2Gi
   limit), sized for that embedding model.
 - **One more pod and one more claim** in an app this ADR already recorded as fitting the cluster
   "only just".
+
+## Amendment (2026-12-10) — `OnRootMismatch` is a match test, and the pool claims never matched
+
+Issue #623 reported a pool held in `Init` for ~7 minutes after a node move, with
+`VolumePermissionChangeInProgress … processed 1514 files` on its `truenas-nfs-retain`
+claim. It was filed against the sentence "`OnRootMismatch` refuses to chown an NFS tree on
+every start", and that sentence is wrong twice over: the policy **skips** the recursive
+chown when the claim's root directory already carries `fsGroup`, and **runs** the whole
+walk when it does not. It also was never in this ADR — it lived only in the HelmRelease's
+STORAGE header — which is why the fix touches both, and why this amendment is the record
+the issue asked for.
+
+**Measured** (`kubectl exec` into the pools, 2026-12-10): the claim roots were `1001:1001`
+while `fsGroup` was `1000`, and the trees under them held 17,076 entries on `lead-0`
+(747M, 663M of it the ADR-0070 tool caches), 4,062 on `coder-0` and 1,316 on
+`researcher-0`. `worker` is **uid/gid 1001** in the pools' image, and the entrypoint
+chowns the claim root to `worker:worker` on every start (`docker-entrypoint.sh:384`) — so
+the root was put back out of match on every boot, and every re-attach owed a full-tree
+chown however the pod was scheduled. This was never a node-move accident. The `1000` was
+not the worker's id at all: it is the image's `ubuntu` group.
+
+**Decision: `fsGroup: 1001`**, one number, release-level so the API, agent-fs and all
+eleven pools agree. The walk is removed rather than documented: the root the kubelet
+compares against is now the one the workload writes back. The old value granted nothing —
+the pools run as root with `DAC_OVERRIDE`, and membership of `1000(ubuntu)` is a distro
+artifact, not an authorisation.
+
+What this accepts:
+
+- **The number is a contract with the entrypoint**, and the entrypoint lives in the worker
+  image's uid. ADR-0070's layer is rebuilt on every upstream release, so a rebuild that
+  moves `worker`'s uid re-arms the walk silently; nothing in `validate.sh` can see across
+  that seam, which is why the HelmRelease comment states it where the number is.
+- **The existing bytes stay as they are.** The trees hold a mix of `0:1000`, `0:1001` and
+  `1001:1001`; the policy judges only the root, and root writes with `DAC_OVERRIDE`, so no
+  migration is owed.
+- **A one-time chown on the next attach** for the API's and agent-fs's block claims, whose
+  roots still carry the old group. Both are small, and neither is the NFS tree this is
+  about.
+- **`/workspace/personal`'s size is untouched.** 20Gi was never a measurement and 663M of
+  that tree is a tool cache — #642's subject. With the walk gone, tree size is a
+  disk-budget question rather than a startup-latency one.
+
+The tier the API's claim sits on — `truenas-iscsi-snap7d`, ADR-0055's
+"regenerable-but-slow", holding the at-rest encryption key — is **not** decided here. The
+header now says what it actually is and #641 carries the migration question.
+
+## Amendment (2026-12-10) — the provider is chosen once, so the boot race is permanent
+
+The 2026-12-09 amendment asserted that the provider is `agent-fs` from boot because
+`AGENT_FS_API_URL` is static env. It is not: `selectProvider()` requires the URL *and* a
+key, memoizes the result for the life of the process, and the key only exists once
+provisioning has succeeded. Measured on the first deploy after #619: the API's boot seeder
+ran at t+5s while agent-fs was still pulling (210MB, 40.8s to listen), logged
+`[seed:agent-fs-provision] FAILED shared-org-drive: ECONNREFUSED`, left
+`AGENT_FS_PROVISION_HASH=retry-pending`, and `GET /api/fs/capabilities` then answered
+`{"providerId":"local-fs"}` for the rest of the pod's life. A
+`kubectl rollout restart sts agent-swarm-api` fixed it; nothing else would have.
+
+**Why nothing repairs it.** `runAllSeeders()` is called once, before the HTTP server binds
+(`src/http/index.ts:833`). The only other route to a key is `resolveAgentFsSharedContext()`
+→ `ensureAgentFsSharedProvisioning()` (`src/be/seed/agent-fs-provision.ts:167,248`, which
+sets `process.env.API_AGENT_FS_API_KEY` and then calls `resetFileStorageProvider()`), and
+it is reached from exactly two routes: `GET /api/fs/me` and `POST /api/fs/agent-credentials`
+(`src/http/fs.ts:534,285`). Every other fs route — capabilities, task-file upload,
+download — takes the memoized provider and cannot repair what it observes.
+`POST /api/config/reload` clears the memoization but only re-reads `swarm_config`, so with
+no key row yet it re-selects `local-fs`.
+
+**Why it is worse than a degradation.** An upload in the window is recorded with
+`provider_id=local-fs`; `sendDownload` compares `backingProviderId(row)` against the active
+provider and answers `404 "Attachment is not available for download via the active file
+provider"` for that row forever, while the bytes stay on the API's claim.
+
+**Decision: a `lifecycle.postStart` probe on the API container**, added by the existing
+`agent-swarm-api` postRenderer patch. It waits for the API's `/health`, exits immediately
+when `/api/fs/capabilities` already reports `agent-fs` (the ordinary case, which therefore
+pays nothing), and otherwise waits for agent-fs `/health` — which only answers once the
+embedding weights are loaded — then calls `POST /api/config/reload` with the operator key
+the API already holds. Every path exits 0, and the hook runs beside the entrypoint, so the
+control plane keeps its own boot schedule; `wait-for-api` is deliberately not reused, since
+that pattern gates the caller on the API rather than on a filesystem.
+
+What this accepts:
+
+- **The window is shortened, not closed.** An upload that lands before agent-fs answers is
+  still a `local-fs` row. Closing it needs a change upstream — the issue
+  desplega-ai/agent-swarm#4087 carries three candidates, of which only "refuse writes while
+  the intended provider is unavailable" makes the window harmless; the other two shorten it.
+- **One more thing to keep true.** The hook hardcodes agent-fs's Service
+  (`agent-swarm-agent-fs:7433`), its `/health` and the API's operator key. The chart owns
+  all three, and no check in this repo models a `lifecycle` block — a chart bump that renames
+  the Service makes the hook a 10-minute no-op that logs and exits, not a failure.
+- **A reload re-inits Slack, GitHub, Linear and AgentMail** on the one boot where the
+  provider had to be repaired. It is the same work boot already did, and it happens at most
+  once per container start.

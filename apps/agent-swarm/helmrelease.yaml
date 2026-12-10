@@ -59,12 +59,23 @@
 #
 # STORAGE, two classes for one reason: these NFS exports SQUASH ROOT (apps/ntfy says so)
 # and the server image ships no USER, so a root-running API cannot write an NFS claim.
-# The API's 10Gi (at-rest encryption key + page-session secret) is on a BLOCK tier
-# where root can write and the key gets a snapshot window (snap7d = "irreplaceable but
-# small", ADR-0055); the personal volumes are NFS, written by the worker's own uid 1000
-# under fsGroup. `OnRootMismatch` refuses to chown an NFS tree on every start. The
-# agent-fs volume below is a third claim on the same terms — block, because its image
-# also ships no USER (`config.User` is empty in the image config).
+# The API's 10Gi (at-rest encryption key + page-session secret) is on a BLOCK tier where
+# root can write and the key gets a snapshot window — `truenas-iscsi-snap7d`, which
+# ADR-0055 defines as "regenerable but slow" and NOT as "irreplaceable but small" (that
+# is snap30d, where agent-fs's claim below sits). That mismatch is #641's to decide, not a
+# reason to re-tier here. The personal volumes are NFS, written by the worker's own uid
+# 1001 under fsGroup.
+#
+# `OnRootMismatch` SKIPS THE WALK ONLY WHEN THE CLAIM'S ROOT ALREADY CARRIES `fsGroup`;
+# it is not "never chown an NFS tree". It read as the latter here until #623, and the
+# root could never stay matched: `fsGroup` was 1000 — the image's `ubuntu` group, never
+# an authorisation — while the entrypoint chowns the claim root to `worker:worker` on
+# every boot (docker-entrypoint.sh:384), and `worker` is uid/gid 1001. So every re-attach
+# owed a full-tree chown, measured at 17,076 entries on lead-0's claim (663M of it tool
+# cache, #642) at the ~6 files/s apps/neokikoeru recorded. One number, stated in
+# `podSecurityContext` below, is what removes the walk. The agent-fs volume below is a
+# third claim on the same terms — block, because its image also ships no USER
+# (`config.User` is empty in the image config).
 #
 # AGENT-FS IS ON, AND WITHOUT IT NOTHING AN AGENT PRODUCES CAN BE FETCHED. That is not a
 # preference, it is the measured behaviour: with no provider configured the API falls
@@ -113,11 +124,19 @@ spec:
     namespace: flux-system
   values:
     podSecurityContext:
-      # The worker image's own user (`useradd -m worker` -> uid 1000) is what must own
-      # the personal volumes. No `runAsUser`: the server image has no USER and the API's
-      # claim is a block tier, so it needs no uid of its own (the header explains).
-      fsGroup: 1000
+      # THE IDENTITY THE POOLS' ENTRYPOINT WRITES BACK, which is the only thing this number
+      # is allowed to be. `worker` is uid/gid 1001 in the worker image (`useradd -m worker`,
+      # and 1001 is the uid the base image left free) — not the 1000 this carried until
+      # #623, which is the image's `ubuntu` group. `OnRootMismatch` compares `fsGroup`
+      # against the claim's ROOT directory, so a value the workload does not chown the root
+      # back to is a full-tree chown on every re-attach (the STORAGE header above measures
+      # that walk). Release-level on purpose: API, agent-fs and all eleven pools agree.
+      # A worker image whose `worker` uid changes re-arms the walk, and no check in this
+      # repo can see across that seam — ADR-0070 is where that rebuild is described.
+      fsGroup: 1001
       fsGroupChangePolicy: OnRootMismatch
+      # No `runAsUser`: the server image has no USER and the API's claim is a block tier,
+      # so it needs no uid of its own (the header explains).
     securityContext:
       allowPrivilegeEscalation: false
       capabilities:
@@ -411,6 +430,36 @@ spec:
   postRenderers:
     - kustomize:
         patches:
+          # THE FILE PROVIDER IS SELECTED ONCE, SO A SEEDER THAT RAN TOO EARLY IS PERMANENT (#622).
+          # The API's boot seeder provisions agent-fs before the HTTP server binds, and
+          # `selectProvider()` memoizes what it found for the life of the process. agent-fs is
+          # a Deployment that pulls 210MB and only then answers `:7433`, so on a first install —
+          # or any rollout that restarts both — the seeder gets ECONNREFUSED, leaves
+          # `AGENT_FS_PROVISION_HASH=retry-pending`, and every fs route is served by `local-fs`
+          # until someone restarts the API by hand (measured on the first deploy after #619:
+          # `GET /api/fs/capabilities` answered `local-fs` for the pod's whole life). Worse than
+          # a degradation: an upload in that window is stamped `provider_id=local-fs`, and
+          # `sendDownload` refuses any row whose backing provider is not the active one, so that
+          # file is a permanent 404 once the provider flips.
+          #
+          # THE HOOK BELOW IS A PROBE, NOT A DEPENDENCY. `postStart` runs beside the entrypoint,
+          # so the API boots on its own schedule — no Init, no readiness gate, and none of the
+          # pools' `wait-for-api` treatment, whose trade is the opposite one (a pool has nothing
+          # to do until the API answers; the API is the control plane, the task table and the
+          # GitHub webhook). It waits for agent-fs `/health`, which only answers after the
+          # embedding weights are in — i.e. it means "agent-fs can serve /auth/register" — then
+          # calls `POST /api/config/reload`, which re-reads `swarm_config` into `process.env`
+          # and runs `resetFileStorageProvider()`. Every path exits 0: a hook cannot kill a
+          # healthy container. And a healthy boot pays nothing, because the first check already
+          # sees `providerId: agent-fs` and never reaches the reload (which would otherwise
+          # re-init Slack/GitHub/Linear/AgentMail for no reason). Output goes to `/proc/1/fd/1`,
+          # the entrypoint's stdout, because postStart's own output is not in the container log.
+          #
+          # WHAT THIS DOES NOT DO IS CLOSE THE WINDOW — it shortens it to agent-fs's boot time and
+          # removes the "until someone restarts the API" half. An upload that lands before
+          # agent-fs answers is still a `local-fs` row. The real fix is upstream
+          # (desplega-ai/agent-swarm#4087: fs routes that provision on demand, a seeder retry, or
+          # the fail-closed option that makes the window harmless); this hook is the stopgap.
           - target:
               kind: StatefulSet
               name: agent-swarm-api
@@ -439,6 +488,38 @@ spec:
                               secretKeyRef:
                                 name: agent-swarm-secret
                                 key: OPENROUTER_API_KEY
+                        lifecycle:
+                          postStart:
+                            exec:
+                              command:
+                                - /bin/sh
+                                - -c
+                                - |
+                                  [ -n "$AGENT_FS_API_URL" ] || exit 0
+                                  exec >/proc/1/fd/1 2>&1 || true
+                                  api=http://localhost:3013
+                                  afs=http://agent-swarm-agent-fs:7433
+                                  state() { curl -s -m 3 -H "Authorization: Bearer $API_KEY" "$api/api/fs/capabilities" 2>/dev/null || true; }
+                                  i=0
+                                  while [ "$i" -lt 60 ]; do
+                                    if curl -sf -m 3 -o /dev/null "$api/health"; then
+                                      case "$(state)" in
+                                        *'"providerId":"agent-fs"'*)
+                                          echo "[fs-provider] provider is agent-fs; nothing to do"
+                                          exit 0 ;;
+                                      esac
+                                      if curl -sf -m 3 -o /dev/null "$afs/health"; then
+                                        echo "[fs-provider] API is up on $(state) and agent-fs answers; reloading swarm_config"
+                                        curl -s -m 15 -X POST -H "Authorization: Bearer $API_KEY" -H 'content-type: application/json' -d '{}' "$api/api/config/reload" || true
+                                        echo
+                                        echo "[fs-provider] after reload: $(state)"
+                                        exit 0
+                                      fi
+                                    fi
+                                    i=$((i+1)); sleep 10
+                                  done
+                                  echo "[fs-provider] gave up after 10m with $(state)"
+                                  exit 0
           # `agent-swarm.dev/pool` is on every pool StatefulSet and on no other, so
           # this selects the eleven pools and never the API.
           #
