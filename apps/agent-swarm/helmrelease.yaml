@@ -124,7 +124,7 @@ spec:
         drop:
           - ALL
 
-    # THE POOLS RUN OUR IMAGE, NOT UPSTREAM'S, and that is the whole of ADR-0069. The layer
+    # THE POOLS RUN OUR IMAGE, NOT UPSTREAM'S, and that is the whole of ADR-0070. The layer
     # is built in `2017fighting/agent-swarm-images` from upstream's `agent-swarm-worker`
     # (the FULL target — `:slim` drops the Chromium/agent-browser the ux and coder pools use)
     # plus the CLI tools an agent is expected to find on PATH: mise, uv, direnv, fd, rg, yq,
@@ -147,7 +147,7 @@ spec:
     workerImage:
       registry: ghcr.io
       repository: 2017fighting/agent-swarm-worker
-      tag: v2.17.4-r1 # published 2026-12-10, run #1 of `agent-swarm-images`' publish workflow
+      tag: v2.18.1-r3 # published 2026-12-10, run #3 (upstream base 2.18.1 + this layer)
       pullPolicy: IfNotPresent
 
     # The pools' tool caches, pointed at the one directory that survives a restart. Pools are
@@ -158,7 +158,7 @@ spec:
     # consume through `envFrom`; the API reads the same two variables and has no use for them.
     #
     # MISE_TRUSTED_CONFIG_PATHS IS DELIBERATELY NOT SET, for the same reason direnv is installed
-    # without a shell hook (ADR-0069): trusting a path means every `mise.toml` an agent clones
+    # without a shell hook (ADR-0070): trusting a path means every `mise.toml` an agent clones
     # from anywhere executes, which is the `.envrc` hazard wearing a different hat. An agent
     # that means it runs `mise trust` itself.
     #
@@ -230,7 +230,7 @@ spec:
         # Without it the app reads its own assignments, reviews and PRs as human ones,
         # including the guard that stops its own review from notifying itself.
         GITHUB_BOT_ALIASES: raenzo-agent-swarm[bot]
-        # The tool caches of ADR-0069, on the one directory that survives a reschedule:
+        # The tool caches of ADR-0070, on the one directory that survives a reschedule:
         # `/home/worker` is the IMAGE's, `/workspace/personal` is the agent's own claim, so a
         # `mise install` of a project's toolchain or uv's wheel cache would otherwise be
         # re-downloaded after every pod restart. The tool BINARIES are in the image
@@ -465,7 +465,7 @@ spec:
           # 300+ skills the entrypoint syncs into `$HOME/.pi/agent/skills`.
           #
           # WHAT LEFT THIS PATCH: the kubectl initContainer and the emptyDir at
-          # `/home/worker/.local/bin` (ADR-0067's mechanism). ADR-0069 moved that binary — and
+          # `/home/worker/.local/bin` (ADR-0067's mechanism). ADR-0070 moved that binary — and
           # five tools beside it — into the pools' own image, which is what `workerImage` above
           # points at. Removing it costs nothing that was being relied on: the initContainer
           # existed only because the upstream worker image ships no `kubectl`, and the copy's

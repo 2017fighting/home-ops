@@ -1,6 +1,8 @@
 # The pools run a toolbox image: our layer, our pins, one tag
 
-Status: Accepted (2026-12-10). It amends [ADR-0067](0067-the-swarm-holds-a-cluster-identity.md)
+Status: Accepted (2026-12-10). **Renumbered from 0069 the same day**: `0069-casdoor-holds-the-directory.md`
+landed in the same hour and took the slot; that number's references are the directory's, and nothing
+but this file's first hour ever called it 0069. It amends [ADR-0067](0067-the-swarm-holds-a-cluster-identity.md)
 (the kubectl half of it moves from an initContainer copy into the image; the grant, the
 ServiceAccount and the read/write sets are unchanged) and reads
 [ADR-0062](0062-an-app-off-app-template-and-a-public-webhook.md) (the app). It defines one

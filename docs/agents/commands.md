@@ -84,7 +84,7 @@ mise run verify-images --dry-run
 mise run verify-images --talos v1.14.5 --k8s v1.35.10
 ```
 
-### The same minor step also rebuilds the pools' toolbox image (ADR-0069)
+### The same minor step also rebuilds the pools' toolbox image (ADR-0070)
 
 The agent-swarm pools carry their `kubectl` inside `ghcr.io/2017fighting/agent-swarm-worker`, whose
 source image is `docker.io/alpine/k8s:<cluster minor>`. Nothing in this repo can see that seam, so
