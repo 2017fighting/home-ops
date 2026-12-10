@@ -3163,6 +3163,65 @@ class YamlDoorTest(FixtureTree):
         self.assertEqual(self.door_lines(), [], "a docstring and a comment are not calls")
 
 
+class AdrNumbersTest(FixtureTree):
+    """Check 23: one number, one decision — and the links a renumbering leaves behind.
+
+    Its own (empty) spine, and judged through `checks.adr_numbers` rather than
+    `self.findings()`: what a case asserts is this check's verdict on a directory of
+    documents, not the whole report a shared tree would produce around it.
+
+    The non-rule is asserted too — `test_a_hole_in_the_sequence_is_the_formats_own_shape` —
+    because "numbers are dense" is the first thing a reader will assume a numbering check
+    means, and ADR-FORMAT deletes the ADR a new one replaces.
+    """
+
+    def adr_lines(self) -> list[str]:
+        return [f.check + ": " + f.msg for f in checks.adr_numbers(self.snapshot())]
+
+    def test_the_spine_alone_is_green(self):
+        self.write("docs/adr/0001-one-decision.md", "An ADR.\n")
+        self.assertEqual(self.adr_lines(), [])
+
+    def test_two_decisions_claiming_one_number(self):
+        # The 2026-12-10 shape, in a fixture: two branches each scanned the directory and
+        # each took the highest number, so both files are well-formed and only the pair is
+        # wrong.
+        self.write("docs/adr/0069-casdoor-holds-the-directory.md", "A.\n")
+        self.write("docs/adr/0069-pools-run-a-toolbox-image.md", "B.\n")
+        lines = self.adr_lines()
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn("2 decisions claim number 0069", lines[0])
+        self.assertIn("0069-casdoor-holds-the-directory.md", lines[0])
+        self.assertIn("0069-pools-run-a-toolbox-image.md", lines[0])
+
+    def test_a_filename_outside_the_numbered_shape(self):
+        self.write("docs/adr/toolbox.md", "A decision with no number.\n")
+        lines = self.adr_lines()
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn("not `NNNN-slug.md`", lines[0])
+
+    def test_a_link_to_an_adr_that_is_not_there(self):
+        # Both real cases this check found on 2026-12-10: the target had been renumbered and
+        # the inbound link was not.
+        self.write("docs/adr/0061-two-hops.md", "Amends [ADR-0020](0020-gate-class-taxonomy.md).\n")
+        self.write("docs/adr/0020-edge-gate-classes.md", "The gate.\n")
+        lines = self.adr_lines()
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn("0020-gate-class-taxonomy.md", lines[0])
+
+    def test_a_link_that_resolves_is_not_a_finding(self):
+        self.write("docs/adr/0067-identity.md", "Reads [ADR-0029](0029-registry.md) and [ADR-0029](0029-registry.md#why).\n")
+        self.write("docs/adr/0029-registry.md", "The credential.\n")
+        self.assertEqual(self.adr_lines(), [], "an anchor on a real target is still a real target")
+
+    def test_a_hole_in_the_sequence_is_the_formats_own_shape(self):
+        # ADR-FORMAT: write a new ADR, list the old approach among its alternatives, delete
+        # the old file. Git keeps it; the directory has a hole.
+        self.write("docs/adr/0001-first.md", "A.\n")
+        self.write("docs/adr/0007-seventh.md", "B.\n")
+        self.assertEqual(self.adr_lines(), [], "contiguity is not this check's rule")
+
+
 class DocsCommandTest(FixtureTree):
     """Check 19 (#365): a command the front-door docs advertise must resolve.
 

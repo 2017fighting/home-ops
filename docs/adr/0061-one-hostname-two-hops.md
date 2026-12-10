@@ -1,7 +1,7 @@
 ---
 # One hostname, two hops: the machine hop is a declared PATH, not a fifth Gate Class
 
-Status: Accepted (2026-12-08). Amends [ADR-0020](0020-gate-class-taxonomy.md) as ADR-0051 did
+Status: Accepted (2026-12-08). Amends [ADR-0020](0020-edge-gate-classes.md) as ADR-0051 did
 (the class→gate relation), and depends on ADR-0030's single Gateway-scoped Ext Auth. It is the
 first application of the Gate Class table to a shape the four classes do not describe.
 

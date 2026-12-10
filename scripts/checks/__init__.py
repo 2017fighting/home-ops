@@ -49,6 +49,7 @@ from ._common import pivot_rows as pivot_rows
 from ._common import rows as rows
 from ._common import substrate_rows as substrate_rows
 from ._common import Check as _Check
+from .docs_order import adr_numbers as adr_numbers
 from .docs_order import docs as docs
 from .docs_order import key_order as key_order
 from .docs_order import sops_recipient as sops_recipient
@@ -96,7 +97,10 @@ from .storage_vip import vip_ownership as vip_ownership
 # only placement that keeps the promise above: every report that exists today prints in
 # the order it printed in before #333. Check 19 (the commands the docs advertise, #365)
 # follows it for the same reason, and because it is about the documents rather than about
-# anything Flux applies. Check 20 (structural key order, #366) follows that.
+# anything Flux applies. Check 20 (structural key order, #366) follows that, 21 (the SOPS
+# recipient, ADR-0054) after it, and 23 (ADR numbering, 2026-12-10) last — all appended for
+# the same reason: every report that existed before 23 prints in the order it printed in
+# without it.
 #
 # The Gate Class is FIVE records since #411 (`route_class`, `authelia_oidc`,
 # `gate_bypass`, `gate_policy`, `retired_route_filters`), listed in the order the one
@@ -149,6 +153,7 @@ ORDER = (
     _Check("key_order", "20", key_order),
     _Check("sops_recipient", "21", sops_recipient),
     _Check("yaml_door", "22", yaml_door),
+    _Check("adr_numbers", "23", adr_numbers),
 )
 
 

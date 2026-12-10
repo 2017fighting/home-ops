@@ -1,4 +1,5 @@
-"""Checks 16, 19, 20, 21: retired superpowers record, docs commands, structural YAML key order, SOPS recipient."""
+"""Checks 16, 19, 20, 21, 23: retired superpowers record, docs commands, structural YAML key order,
+SOPS recipient, ADR numbering."""
 
 from __future__ import annotations
 
@@ -444,3 +445,72 @@ def sops_recipient(snap: Snapshot) -> list[Finding]:
     return out
 
 
+
+
+# ------------------------------- 23. one number, one decision (2026-12-10)
+# THE FAILURE THIS EXISTS FOR, timed: #631 and #632 were written hours apart on 2026-12-10,
+# each scanned `docs/adr/` for the highest number, and each took 0069 —
+# `0069-casdoor-holds-the-directory.md` and `0069-pools-run-a-toolbox-image.md` then sat on
+# `main` together with every run of this lint reporting the repository consistent. Nobody
+# was careless; two branches that cannot see each other are the shape of the work, and the
+# number is not a label — it is the CITATION. CONTEXT.md, ADR headers and manifest comments
+# write "ADR-0054", "ADR-0062" far more often than they write a title, so two files under one
+# number is one citation that answers two questions.
+#
+# WHAT IS JUDGED: every tracked `docs/adr/*.md` is named `NNNN-slug.md`, no two share NNNN,
+# and every `](NNNN-slug.md)` link inside one of them resolves to a tracked file (a
+# renumbering that leaves its inbound links behind is the same defect, one indirection
+# later — it is how the 0069 fix had to be done by hand).
+#
+# WHAT IS NOT, said out loud so a green run is not read as more than it is: CONTIGUITY.
+# ADR-FORMAT deletes the ADR a new one replaces and Git keeps it, so a missing number is the
+# expected shape and a "numbers are dense" rule would flag the format's own instruction —
+# the opposite of check 15's reasoning, where the hole IS the history. And PROSE: an ADR
+# that names `ADR-0031` without linking it is not judged, for the reason check 19 gives about
+# illustrative commands — prose carries examples, and a link is a claim about a path.
+ADR_FILE = re.compile(r"\Adocs/adr/(?P<number>\d{4})-(?P<slug>[a-z0-9]+(?:-[a-z0-9]+)*)\.md\Z")
+ADR_LINK = re.compile(r"\]\((?P<target>\d{4}-[a-z0-9]+(?:-[a-z0-9]+)*\.md)(?:#[^)]*)?\)")
+
+
+def adr_numbers(snap: Snapshot) -> list[Finding]:
+    out: list[Finding] = []
+    claimed: dict[str, list[str]] = {}
+    for rel in sorted(snap.tracked):
+        if not rel.startswith("docs/adr/") or not rel.endswith(".md"):
+            continue
+        name = rel[len("docs/adr/") :]
+        matched = ADR_FILE.match(rel)
+        if matched is None:
+            out.append(
+                _find(
+                    "docs",
+                    f"{rel}: not `NNNN-slug.md` — an ADR's number is the key every document "
+                    "cites it by, so the filename is the only place it is stated (ADR-FORMAT)",
+                )
+            )
+            continue
+        claimed.setdefault(matched["number"], []).append(name)
+    for number, names in sorted(claimed.items()):
+        if len(names) > 1:
+            out.append(
+                _find(
+                    "docs",
+                    f"docs/adr: {len(names)} decisions claim number {number} — "
+                    f"{', '.join(sorted(names))}; the number is the citation, so one of them "
+                    "must take the next free one and follow its own references (2026-12-10)",
+                )
+            )
+    for path in sorted(snap.text):
+        rel = snap.rel(path)
+        if not rel.startswith("docs/adr/"):
+            continue
+        for target in sorted(set(ADR_LINK.findall(snap.text[path]))):
+            if f"docs/adr/{target}" not in snap.tracked:
+                out.append(
+                    _find(
+                        "docs",
+                        f"{rel}: links `{target}`, which is not a tracked file in docs/adr — "
+                        "a renumbered ADR keeps its number and loses its inbound links",
+                    )
+                )
+    return out

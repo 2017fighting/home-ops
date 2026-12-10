@@ -2,7 +2,7 @@
 
 Status: Accepted (2026-12-09). It reads [ADR-0062](0062-an-app-off-app-template-and-a-public-webhook.md)
 (the app whose pools this is about, and whose chart already separates the API's identity from the
-pools'), [ADR-0029](0029-one-ghcr-identity-per-node.md) (the precedent for a credential that lives
+pools'), [ADR-0029](0029-node-level-registry-credentials.md) (the precedent for a credential that lives
 beside the thing that needs it rather than in an operator's shell) and ADR-0011 (why an ambient
 `AWS_*` pair is the shape to avoid: a credential in the environment changes what every tool
 believes it may do). **Amended 2026-12-10** ([ADR-0070](0070-pools-run-a-toolbox-image.md)): the DECISION

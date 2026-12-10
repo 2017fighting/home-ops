@@ -96,6 +96,17 @@ Four facts about where a tool can come from here, all of them already recorded s
   fleet quietly losing `rg`, `fd` and `yq` — is accepted rather than caught. The comment block
   above `workerImage` is the only thing standing in its way, which is a weaker guarantee than
   check 1's named exception for this chart.
+- **The ADR-numbering half of that gap is closed; the image half is not.** Two decisions
+  claimed number 0069 on 2026-12-10 with this lint green —
+  `0069-casdoor-holds-the-directory.md` and the first version of this file — because both
+  branches scanned `docs/adr/` for the highest number and neither could see the other.
+  `check 23` now judges what nobody was reading: one number per decision, the `NNNN-slug.md`
+  filename, and every `](NNNN-….md)` link resolving. It found two further instances of the
+  same defect on its first run — 0061 linked `0020-gate-class-taxonomy.md` and 0067 linked
+  `0029-one-ghcr-identity-per-node.md`, both targets renumbered long before — so the check
+  arrives with those links repaired rather than with an exemption. Deliberately NOT judged:
+  contiguity (ADR-FORMAT deletes the ADR a new one replaces, so a hole is the format's own
+  shape) and prose that names a number without linking it.
 
 ## Alternatives rejected
 
