@@ -505,19 +505,24 @@
       groupName: "csi storage stack",
       semanticCommitScope: "storage"
     },
-    // ===== 工具链 pin（mise + python 解释器）：一组 + 自动合并 =====
+    // ===== 工具链 pin（mise [tools]）：一组 + 自动合并 =====
     //
-    // 这两条待在 packageRules 末尾是有意的：后规则覆盖前规则，而上面那套按
+    // 这几条待在 packageRules 末尾是有意的：后规则覆盖前规则，而上面那套按
     // datasource 铺开的语义规则会把这些 pin 的 scope 指到 github-release——#147
     // 的标题 `feat(github-release): update 0.x minor/patch` 就是这么来的，内容却
     // 全是 .mise/config.toml。
     //
-    // 为什么 .mise/config.toml 与 .python-version 共用一个 groupName（2026-12-08）：
+    // 为什么 .mise/config.toml 与 .python-version 曾共用一个 groupName（2026-12-08，
+    // 2026-12-11 解除——见下面 python 那条的 enabled: false）：
     // 合并的代价按「每个 target branch 每次 run 能落几条」计，而不是按 PR 数。合一条
     // 就让其余 automerge 分支 behind，Renovate 于是 rebase 重推、validate 重跑
     // （~50s），然后必须等下一次 run 才再试——12-08 四组排队排出了 03:50 → 04:26 →
     // 05:02 → 05:26 的阶梯。两条并成一条，级数从「工具链一次 run + 解释器一次 run」
     // 降到一次。代价只是失败时多看一眼是哪个 pin（validate 的报错本来就点名工具）。
+    //
+    // 2026-12-11：`.python-version` 退出本组，也不再由 Renovate 提任何 PR（#595 的
+    // 教训：解释器的 patch 会跑在 uv 内嵌下载清单前面，一红就是整组）。理由写在下面
+    // python 那条里，这里只记「组里再也没有它」。
     //
     // matchManagers: ["mise"] 就是 Renovate 管 .mise/config.toml `[tools]` 的
     // manager。talos / kubectl 两个 pin 不在此重开：上面那条 enabled: false 按
@@ -561,20 +566,24 @@
     },
     {
       // `.python-version` 是解释器的唯一 pin（#537）：mise 不读这个文件（实测），uv 读，
-      // Renovate 靠 pyenv manager 读，所以这是唯一一个不用 matchDepNames 的工具规则。
+      // Renovate 靠 pyenv manager 读 —— 这就是那个 manager 的规则。
       //
-      // 与上面那条共用 groupName "toolchain"：解释器 bump 和 [tools] bump 进同一个
-      // PR、由同一次 run 落地（理由见上面那段「合并代价按级数计」）。groupName 还必须
-      // 显式给，否则会被吸进 `all minor/patch` 那个每周不合的组，automerge 静默失效。
-      // 3.15.x 的 patch 自动合、minor（新的 3.x）也自动合，而 major（python 4）不在
-      // matchUpdateTypes 里，照旧单开 PR 等人看。
-      description: "python 解释器 pin（.python-version）—— 与 mise 工具链同组",
+      // **2026-12-11 起 enabled: false：解释器的 patch 由人升，Renovate 不再提。**
+      // 一次实测的红灯（#595）比任何论证都直接：3.15.3 发布后，uv 0.13.14 内嵌的下载
+      // 清单里还没有它，`uv python find` 报 "No interpreter found for Python 3.15.3"
+      // （本地同版 uv 复现），validate 于是红；而 python 只是 toolchain 组里的一员，
+      // 它红着，同组的 uv/ruff/node/flux2/flux-operator 一起排不上队。
+      // 这不是 pin 写错，是两个上游的节奏：python 的 patch 先于 python-build-standalone
+      // 的构建，uv 的清单又随 uv 自己发版才更新。「pin ≤ uv 能装的版本」这条不变式只
+      // 有人能判，Renovate 看不见它。
+      //
+      // 与 talos/kubectl 同一个先例：pin 留着（升级路径就写在这里），PR 由人在 uv 能装
+      // 的时候提 —— `uv python list` 看到目标 patch 落地（不再是 `<download available>`
+      // 或直接出现路径）再改 `.python-version`，一次 PR。
+      // pyproject.toml 的 `requires-python = "..."` 照旧是代码的地板，不是 pin。
+      description: "python 解释器 pin（.python-version）—— 手工升级，uv 内嵌清单滞后",
       matchManagers: ["pyenv"],
-      matchUpdateTypes: ["minor", "patch", "pin"],
-      groupName: "toolchain",
-      automerge: true,
-      automergeType: "pr",
-      semanticCommitScope: "toolchain"
+      enabled: false
     },
     {
       // magpie 的每日 digest 自动合并（#455 之后每天一条，此前每条都靠人手合）。

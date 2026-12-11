@@ -12,10 +12,12 @@
 # Now: one declaration, one lock, and every caller — the `.mise/config.toml` rows,
 # `scripts/tests/*`, the shell adapters — reads this environment.
 #
-# `python` lives in `.python-version` (uv and Renovate read it); `requires-python`
+# `python` lives in `.python-version` (uv reads it); `requires-python`
 # below is the floor the CODE needs (`tomllib` in tfread, `X | Y` annotations),
 # not a pin. Keep them apart: the floor is a property of the source, the pin is a
-# property of the checkout.
+# property of the checkout. Since 2026-12-11 Renovate does NOT read it either —
+# a python patch outran uv's embedded download list and reddened the whole
+# toolchain group (#595), so the patch is a human's edit (renovate.json5).
 #
 # `package = false` — nothing here is built or installed. The project exists to
 # declare dependencies and to pin the interpreter, not to be a distribution.

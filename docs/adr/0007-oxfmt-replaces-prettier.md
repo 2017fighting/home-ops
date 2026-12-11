@@ -196,3 +196,64 @@ list.
 - Landed in two PRs so `main` stays green between them: the environment first
   (#537), then the pin handover — `[tools] python` removed, `.python-version`
   added, CI cache and the `.python-version` Renovate rule.
+
+## Amendment (2026-12-11) — the Python patch is a human's edit, not Renovate's
+
+The 2026-12-06 amendment's third bullet is half retracted: `.python-version` is
+still the one pin and uv is still its only reader, but **Renovate no longer owns
+it** — its `pyenv` rule is `enabled: false` (#595).
+
+### What the red was
+
+Renovate raised `3.15.2 → 3.15.3` inside the `toolchain` group, and validate
+failed with:
+
+```
+error: No interpreter found for Python 3.15.3 in managed installations or search path
+hint: uv embeds available Python downloads and may require an update to install new versions.
+```
+
+Reproduced on this machine with the same uv (0.13.13): `uv python list` offers no
+3.15.3 build, and `uv python find` under a `3.15.3` pin is that same error. The
+newer uv that came in the same PR (0.13.14) does not carry it either — which is
+the whole point: the pin was not merely wrong, it was **ahead of the thing that
+installs it**. And the failure is the group's, not the pin's: `uv`, `ruff`,
+`node`, `flux2` and `flux-operator` sat behind the same red check.
+
+### The decision
+
+- `.python-version` stays at `3.15.2`, and a human bumps it. The invariant
+  Renovate cannot see is `pin ≤ what the pinned uv can install`: python's patch
+  ships before python-build-standalone builds it, and uv's copy of the download
+  list changes only when uv itself releases.
+- The upgrade path, recorded in `renovate.json5` beside the disabled rule:
+  `uv python list` until the target patch is no longer `<download available>`
+  (or `uv python install 3.15.x` succeeds), then edit `.python-version`, then
+  `bash scripts/validate.sh`.
+- This is the existing talos/kubectl shape, not a new one: a pin that only a
+  person moves stays in the file, with its Renovate rule disabled in front of it.
+
+### What was not taken
+
+- **Drop `.python-version` and let uv resolve `requires-python`.** uv picks the
+  newest interpreter it embeds (measured with 0.13.13: 3.15.2), so it would be
+  green by construction — but the interpreter becomes a property of the uv
+  BINARY rather than of the tree, which is exactly the drift #537 removed. A uv
+  bump would move the gate's CPython with no diff saying so.
+- **Pin the minor (`3.15`).** uv treats a partial version as a request, so the
+  patch floats with uv's embedded list — attractive — but it has the property
+  above: which CPython ran the gate is written down nowhere. It is the fallback
+  if stale patches ever become the thing that hurts instead.
+- **Keep tracking but leave the group** (`groupName` unset, no automerge): the
+  PR would still be red, just on its own branch. The red is the symptom; the pin
+  outrunning uv is the defect, and only a human can judge that edge.
+
+### Consequences
+
+- No PR ever adjusts the interpreter again. The `toolchain` group holds mise
+  `[tools]` rows and nothing else, so one member's red can no longer stall the
+  rest.
+- The CI cache key `hashFiles('.python-version')` keeps working unchanged: the
+  file still names a full version, so a bump is still a cache miss.
+- `requires-python = ">=3.11"` is untouched — the floor is still the code's, the
+  pin is still the checkout's.
