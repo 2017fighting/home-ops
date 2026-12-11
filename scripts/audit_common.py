@@ -16,8 +16,8 @@ ASKED here — no age key on this machine, no `uklans/cache-domains` clone in a 
 which is neither a pass nor a refusal. It prints one `<program>: SKIP (…)` line on STDERR, so it
 can never be mistaken for the OK line by a caller reading stdout alone, and it exits 0 because a
 gate that legitimately cannot look must not go red. That is the whole reason it is a constructor
-of its own rather than `clean()` with a prefix: `ntfy-credentials-check` printed its skip to
-stdout and `lancache-zones` exited 1 for an unreadable input — the code real drift uses — which
+of its own rather than `clean()` with a prefix: one member printed its skip to stdout and
+`lancache-zones` exited 1 for an unreadable input — the code real drift uses — which
 are the two states this answer removes. A distinct exit code 3 was the alternative and is rejected
 here: lefthook, every `mise` row and `scripts/validate.sh` would each have to learn that 3 is
 neither green nor red, and two non-fatal answers do not need two numbers.

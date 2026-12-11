@@ -46,8 +46,9 @@ locals {
   # THE FIELD, projected once: which owners asked to stay on the internet.
   public_rows = { for name, row in local.all_rows : name => try(row.public, false) }
 
-  # THE ALLOWLIST. Three names today (`flux-webhook`, `ntfy`, `router-ssh`); a fourth is a
-  # row with `public: true`, never an edit here — except `router-ssh`, which has no row:
+  # THE ALLOWLIST. Four names today (`flux-webhook`, `router-ssh`, and the two certificate-gated
+  # names ADR-0063 added); a fifth is a row with `public: true`, never an edit here — except
+  # `router-ssh`, which has no row:
   # it is a non-HTTP tunnel origin (CONTEXT.md "Gate Class"), the same exception ADR-0020
   # needed for its Access application, declared once in `extra_public_hosts` below.
   public_hosts = toset(flatten([
@@ -78,7 +79,7 @@ locals {
   # read this ONE list, which is what makes the association and the rule unable to disagree
   # about which names are gated. Legal on `native` rows only (check 1b): the classes whose
   # clients cannot join a tailnet are not one kind, and only some of those clients can hold a
-  # certificate — an ntfy iOS client and a GitHub webhook cannot (ADR-0063 fact 2).
+  # certificate — a phone client and a GitHub webhook cannot (ADR-0063 fact 2).
   mtls_rows = { for name, row in local.all_rows : name => true if try(row.mtls, false) }
 
   mtls_hosts = toset(flatten([
@@ -111,7 +112,10 @@ locals {
   # serving (the fetch would be resolved again, and the public record is grey anyway).
   # `origin-<name>.<zone>` is a proxied CNAME at the tunnel, and its ingress rule rewrites `Host`
   # back to the public name, which is what lets the EXISTING HTTPRoute serve it with no second
-  # route and no rename (and therefore no `base-url` change on ntfy's iOS clients, ADR-0042).
+  # route and no client-side rename (ADR-0042's `base-url` argument; that client is gone with
+  # ntfy, ADR-0074). **No row sets `preferred: true` today**, so this map is empty and the three
+  # consumers below derive nothing — kept rather than deleted because the next name whose clients
+  # pick their own edge needs no edit beyond its own row (ADR-0053).
   preferred_rows = {
     for name, row in local.all_rows : name => true
     if try(row.preferred, false)
@@ -122,8 +126,8 @@ locals {
     if lookup(local.preferred_rows, owner, false)
   ]))
 
-  # One origin name per preferred NAME, derived from its first label: `ntfy.<zone>` is fetched as
-  # `origin-ntfy.<zone>`. THREE consumers share this one key — the tunnel ingress rule, the
+  # One origin name per preferred NAME, derived from its first label: `<name>.<zone>` is fetched as
+  # `origin-<name>.<zone>`. THREE consumers share this one key — the tunnel ingress rule, the
   # custom hostname's `custom_origin_server` (saas.tf) and the WAF skip below — so a second
   # preferred name needs no edit anywhere but its own row, and a mismatch between them is an
   # outage with no symptom until someone in the wrong country fetches it. `public_surface`
@@ -153,7 +157,7 @@ locals {
   # THE 優選 ORIGINS ARE IN THE SET TOO (ADR-0053), and the reason is the client, not the name:
   # every request to a preferred name is FETCHED from `origin-<name>.<zone>` on behalf of the
   # person who made it, so the zone's geo challenge (`ip.src.country ne CN/HK/JP`) would answer
-  # that fetch — not the visitor — with a page no ntfy client can solve. The claim in ADR-0052's
+  # that fetch — not the visitor — with a page no browserless client can solve. The claim in ADR-0052's
   # consequences ("carries the same gate as the name it mirrors") was true of the app's own ACLs
   # and false of this file until now; the origin name is not a second door, it is the same door
   # seen from Cloudflare's side. NOT verified from a source outside `$my_vps` — a US VPS on that
@@ -165,7 +169,7 @@ locals {
 
   # The ONE Access application left (ADR-0051): `router-ssh`, because a bare SSH port behind
   # a tunnel is the only shape here worth a person-shaped door. Not route-derived — the name
-  # has no row to derive it from — and deliberately NOT `ntfy`/`flux-webhook`, whose clients
+  # has no row to derive it from — and deliberately NOT `flux-webhook`/`agent-swarm-webhook`, whose clients
   # cannot answer a browser gate (that is what `machine` and `native` mean).
   access_host_list = sort(tolist(local.extra_public_hosts))
 }

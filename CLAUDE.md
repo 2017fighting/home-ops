@@ -46,8 +46,9 @@ kustomize build infrastructure/<component> | kubectl apply --dry-run=client -f -
 ```
 
 > The edge prose that used to sit here — the per-PoP probe, the WAF skip — is ADR-0051's
-> subject now: the public surface is three names (`flux-webhook`, `ntfy`, `router-ssh`), so
-> `$my_vps` only decides the WAF skip, never a redirect. `docs/edge-debugging.md` is the probe.
+> subject now: the public surface is an allowlist derived from the registry rows (`flux-webhook`
+> and `router-ssh`, plus the two certificate-gated names since ADR-0063), so `$my_vps` only
+> decides the WAF skip, never a redirect. `docs/edge-debugging.md` is the probe.
 
 Everything else — the Flux cluster checks, the GPU runbook, the cluster audits, talking to `pg` (the `exec -i … <<'SQL'` shape that works and the four that don't), image verification, the edge probes, both Terraform roots — is in `docs/agents/commands.md`, and `mise tasks` lists every task with a one-line description.
 

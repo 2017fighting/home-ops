@@ -40,17 +40,24 @@ wildcard hostname, both projections present, no stray hostname literal, `enroll.
 Three switches change live traffic: `enable_access` (enforce the one application),
 `manage_dns` (own the explicit records), `manage_wildcard` (the cutover window only).
 
-### 優選: the one name that resolves through a community edge (ADR-0052, ADR-0053)
+### 優選: a name that resolves through a community edge (ADR-0052, ADR-0053) — **no instance today**
 
 A row with `preferred: true` publishes its names through a community edge list instead of the
-anycast address Cloudflare assigns. The chain, as enforced:
+anycast address Cloudflare assigns. **No row says it any more**: `ntfy` was the only one and it is
+retired (ADR-0074), so every object below derives to nothing and the next apply destroys them. The
+code is kept — a DNS-only name is a client-side decision unrelated to push, and the next row that
+needs one should add a row rather than rebuild this shape. What it is for is worth remembering
+when the next notification server lands: a preferred name exists so a phone that FETCHES from this
+cluster gets a reachable edge, and a server that hands its body to APNs (bark) has no such phone.
+
+The chain, as enforced:
 
 ```
-ntfy.<zone>          CNAME cdn.<zone>                 (DNS-only)   ← one record, two shapes
+<name>.<zone>        CNAME cdn.<zone>                 (DNS-only)   ← one record, two shapes
 cdn.<zone>           CNAME $var.preferred_cname       (DNS-only)   ← the one place to switch lists
-custom hostname      ntfy.<zone>, origin = origin-ntfy.<zone>      ← Cloudflare for SaaS (saas.tf)
-origin-ntfy.<zone>   CNAME <tunnel>.cfargotunnel.com  (proxied)    ← ingress rewrites Host back
-<zone> ingress       origin-ntfy.<zone> -> envoy, httpHostHeader = ntfy.<zone>
+custom hostname      <name>.<zone>, origin = origin-<name>.<zone>  ← Cloudflare for SaaS (saas.tf)
+origin-<name>.<zone> CNAME <tunnel>.cfargotunnel.com  (proxied)    ← ingress rewrites Host back
+<zone> ingress       origin-<name>.<zone> -> envoy, httpHostHeader = <name>.<zone>
 fallback.<zone>      A 192.0.2.1                      (proxied)    ← required field, serves nothing
 ```
 
@@ -80,20 +87,26 @@ entry all derive from the field. The one thing that does NOT multiply is the fal
 the SaaS zone has exactly one, which is why it is a `count` over "any preferred name at all".
 
 **Before trusting a list**, probe it — a list whose addresses do not serve this zone's names
-answers `1000` instead of the app. Pin the resolver: from inside the LAN, `ntfy.<zone>` resolves
+answers `1000` instead of the app. Pin the resolver: from inside the LAN, a preferred name resolves
 through the cluster's CoreDNS to the **Edge VIP** and a plain `curl` measures the LAN edge (which
-is what makes its `*.example.com` certificate look like the wrong answer):
+is what makes its `*.example.com` certificate look like the wrong answer). The recipe, with the name
+substituted (`ntfy` below is the last name it ran on):
 
 ```bash
 curl -s -H 'accept: application/dns-json' \
-  'https://1.1.1.1/dns-query?name=ntfy.<zone>&type=CNAME'      # CNAME -> cdn.<zone>, then the list
+  'https://1.1.1.1/dns-query?name=<name>.<zone>&type=CNAME'    # CNAME -> cdn.<zone>, then the list
 dig +short @1.1.1.1 cdn.<zone>                                 # the addresses the list hands out
-curl --doh-url https://1.1.1.1/dns-query -sI https://ntfy.<zone>/v1/health | head -1   # 200
-echo | openssl s_client -servername ntfy.<zone> -connect <one of those addresses>:443 2>/dev/null \
-  | openssl x509 -noout -subject                              # CN=ntfy.<zone>, not CN=<zone>
+curl --doh-url https://1.1.1.1/dns-query -sI https://<name>.<zone>/ | head -1   # 200
+echo | openssl s_client -servername <name>.<zone> -connect <one of those addresses>:443 2>/dev/null \
+  | openssl x509 -noout -subject                              # CN=<name>.<zone>, not CN=<zone>
 curl -s -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
   "https://api.cloudflare.com/client/v4/zones/<zone_id>/custom_hostnames/fallback_origin"  # active
 ```
+
+**This is also the measured teardown.** ADR-0074 dropped `preferred: true` from the one row, and
+the apply that followed is the rollback below, run for real: the record returned in place to a
+proxied CNAME at the tunnel, and the custom hostname, its certificate, the fallback origin and the
+`cdn`/`origin-*`/`fallback` names all went.
 
 **Rollback**: drop `preferred: true` from the row and apply — the record returns in place to a
 proxied CNAME at the tunnel, and the custom hostname, the fallback origin, the `cdn`/`origin-*`/
@@ -260,8 +273,8 @@ dig +short immich.example.com                                              # the
 ```
 
 Then the three consumers, because each fails differently: a GitHub **redelivery** from the
-hook's delivery log (expect `200`), one ntfy message that arrives WITH its body on the phone,
-and `ssh router` through the `cloudflared access` ProxyCommand.
+hook's delivery log (expect `200`), one push message that arrives WITH its body on the phone
+(ntfy's — retired since, ADR-0074), and `ssh router` through the `cloudflared access` ProxyCommand.
 
 **3. Second apply — the wildcard goes.** Same shape (this plan only deletes the record, but
 `cloudflare_dns_record` is not exempt either, so the gate would stop here too):
@@ -300,8 +313,8 @@ mise run tf-cloudflare-apply     # creates: 1 client certificate, 1 association,
 ```
 
 **Do NOT reach for `-var='manage_dns=false'` to "publish later"**: `false` empties the `for_each`,
-which DESTROYS every public record this root owns — `flux-webhook`, `ntfy` and `router-ssh` with
-them. It is a bootstrap switch for a zone whose records live elsewhere, and that is all it is.
+which DESTROYS every public record this root owns — `flux-webhook`, `router-ssh` and the two
+certificate-gated names with them. It is a bootstrap switch for a zone whose records live elsewhere, and that is all it is.
 
 Then install the certificate on the device (`client-certs/README.md`) and PROVE the gate refuses a
 certificate-less request, from a machine that is neither in the tailnet nor exempted in `$my_vps` (a
@@ -354,6 +367,6 @@ terraform -chdir=terraform/cloudflare output waf_skip_hosts                # the
 terraform -chdir=terraform/cloudflare output mtls_hosts                    # the certificate gate as enforced
 ```
 
-From outside the LAN, `https://immich.<zone>/` must be NXDOMAIN and `https://ntfy.<zone>/`
-must reach the origin (or a WAF block/challenge for a scanner-shaped request) — never
-Cloudflare's `1033`. `docs/edge-debugging.md` is the per-PoP probe.
+From outside the LAN, an unpublished name (`https://jellyfin.<zone>/`) must be NXDOMAIN while a
+published one must reach the origin (or a WAF block/challenge for a scanner-shaped request) —
+never Cloudflare's `1033`. `docs/edge-debugging.md` is the per-PoP probe.

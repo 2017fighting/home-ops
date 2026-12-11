@@ -81,9 +81,9 @@ variable "enable_access" {
 }
 
 # NOT a cutover switch, whatever it looks like: `false` makes `for_each` empty, so every public
-# record this root owns is DESTROYED — including `flux-webhook`, `ntfy` and `router-ssh`, which
-# have nothing to do with the change you were making. It exists for bootstrapping a zone whose
-# records are still managed elsewhere. Ordering a cutover is `depends_on`'s job now (ADR-0063 D7).
+# record this root owns is DESTROYED — including `flux-webhook`, `router-ssh` and the two
+# certificate-gated names, which have nothing to do with the change you were making. It exists
+# for bootstrapping a zone whose records are still managed elsewhere. Ordering a cutover is `depends_on`'s job now (ADR-0063 D7).
 variable "manage_dns" {
   description = "Own the explicit public records. FALSE DESTROYS THEM ALL — a bootstrap switch, not a cutover switch."
   type        = bool

@@ -25,7 +25,7 @@ WHAT IS SHARED, and why each thing is here rather than copied:
     `UPDATE_GOLDEN=1 uv run scripts/tests/test_<member>.py`, in a change that says why the
     output moved.
   * `CheckoutCase` (a temporary git checkout) and the module loaders (`load_ns_audit`,
-    `load_pv_audit`, `load_ntfy`, `load_lancache`): a member's derivation is pure, so it can be
+    `load_pv_audit`, `load_lancache`): a member's derivation is pure, so it can be
     asserted directly instead of through a subprocess. The derivations read git's INDEX — the same
     file source as the lint (#330) — so a temporary tree that is not a repository has no index, and
     that is cannot-run rather than "declares nothing".
@@ -479,8 +479,6 @@ NS_AUDIT = os.path.join(SCRIPTS, "ns-audit.py")
 
 PV_AUDIT = os.path.join(SCRIPTS, "pv-audit.py")
 
-NTFY = os.path.join(SCRIPTS, "ntfy-credentials-check.py")
-
 LANCACHE = os.path.join(SCRIPTS, "lancache-zones.py")
 
 
@@ -512,16 +510,6 @@ def load_ns_audit():
 def load_pv_audit():
     """pv-audit as a module, exposing its offline git-index PV derivation seam."""
     return load_audit("pv_audit", PV_AUDIT)
-
-
-def load_ntfy():
-    """ntfy-credentials-check as a module: its rules are pure, its reads are not.
-
-    The member joined the family on 2026-12-02 — it needs no cluster, so the whole point of
-    importing it is that its judgement (`problems`) and its answers (skip / found / refusal)
-    are reachable without a `sops` binary, an age key or a committed ciphertext.
-    """
-    return load_audit("ntfy_credentials_check", NTFY)
 
 
 def load_lancache():

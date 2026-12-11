@@ -1,9 +1,10 @@
 """Contract tests for the shared git reader (`scripts/reporead.py`).
 
-WHAT THIS SEAM IS FOR, and why it has a suite of its own. Five tools that are not the lint read
-the index — `audit_common` (for `ns`/`pv`), `buildroots`, `ns-audit`, `pv-audit`,
-`ntfy-credentials-check` — and until 2026-12-05 they imported the reader from
-`scripts/lintrepo.py`, a module that also owns the lint's scope and its `CannotRun` vocabulary.
+WHAT THIS SEAM IS FOR, and why it has a suite of its own. Four tools that are not the lint read
+the index — `audit_common` (for `ns`/`pv`), `buildroots`, `ns-audit`, `pv-audit` (a fifth,
+`ntfy-credentials-check`, left with ntfy, ADR-0074) — and until 2026-12-05 they imported the
+reader from `scripts/lintrepo.py`, a module that also owns the lint's scope and its `CannotRun`
+vocabulary.
 That made one module the home of two questions, so `audit_common` had to import it from INSIDE a
 function and translate its exception. The reader is now `reporead`, and the properties below are
 the ones the split has to keep true — a case here names a SHAPE OF GIT'S ANSWER, so a failure
@@ -18,7 +19,7 @@ lands in the reader rather than in a check's wording or an audit's report.
     and "there is nothing" are the two statuses this whole family exists to keep apart;
   * `GIT_*` inherited from a caller (the pre-push hook exports `GIT_DIR`) cannot redirect the
     read: `-C` must mean the directory it names;
-  * `git_show` returns COMMITTED bytes — the rule `ntfy-credentials-check` runs on, so a
+  * `git_show` returns COMMITTED bytes — the property a credential gate runs on, so a
     working-tree edit after the commit is deliberately invisible to it;
   * `resourceset_inputs` answers rows, and an unreadable `spec` is an empty row list rather than
     an exception (#416: `spec: 7` used to raise out of the gate).
@@ -173,28 +174,28 @@ class TrackedYaml(unittest.TestCase):
 
 
 class GitShow(unittest.TestCase):
-    """The committed bytes, which is what `ntfy-credentials-check` runs on in the pre-push hook."""
+    """The committed bytes — what a gate judging the push reads, never the working tree."""
 
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = init_git_repo(
             self.tmp.name,
-            {"apps/ntfy/configmap.yaml": "committed: true\n"},
+            {"apps/authelia/configmap.yaml": "committed: true\n"},
             commit=True,
             message="one",
             user_name="reporead",
             user_email="reporead@example.invalid",
         )
-        (self.root / "apps/ntfy/configmap.yaml").write_text("committed: false\n", encoding="utf-8")
+        (self.root / "apps/authelia/configmap.yaml").write_text("committed: false\n", encoding="utf-8")
 
     def test_it_returns_the_committed_bytes_not_the_working_tree(self):
         """The one property that makes the pre-push check mean "what Flux will apply"."""
-        self.assertEqual(reporead.git_show(self.root, "HEAD:apps/ntfy/configmap.yaml"), b"committed: true\n")
+        self.assertEqual(reporead.git_show(self.root, "HEAD:apps/authelia/configmap.yaml"), b"committed: true\n")
 
     def test_a_path_the_commit_does_not_have_is_could_not_look(self):
         with self.assertRaises(reporead.RepoReadError) as err:
-            reporead.git_show(self.root, "HEAD:apps/ntfy/absent.yaml")
+            reporead.git_show(self.root, "HEAD:apps/authelia/absent.yaml")
         self.assertIn("absent.yaml", str(err.exception.err))
 
 
@@ -244,7 +245,6 @@ class TheSplit(unittest.TestCase):
         "buildroots.py",
         "ns-audit.py",
         "pv-audit.py",
-        "ntfy-credentials-check.py",
     )
 
     def imports_of(self, name: str) -> set[str]:

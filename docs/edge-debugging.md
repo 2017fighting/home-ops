@@ -29,17 +29,19 @@ origin. Two traps decide *which* hostname you ask:
   `www.cloudflare.com` through a VPS. A trace from `www.cloudflare.com` and a request to
   `jellyfin.example.com` are two different sources; never infer one from the other.
 - **A hostname with a rule of its own answers before `trace` can.** `router-ssh.<zone>` is an
-  SSH origin — it has no HTTP surface at all — and the two HTTP names left (`ntfy`,
-  `flux-webhook`) are the ones whose rules exist to let a browserless client through. Use a
-  name from a tailnet-less vantage, or accept that the trace comes back from the edge itself:
-  after ADR-0051 there is no `authelia.<zone>` to borrow (it is DNS-only from outside).
+  SSH origin — it has no HTTP surface at all — and the HTTP names left are the ones whose rules
+  exist to let a browserless client through (`flux-webhook` is the one that answers a plain
+  request today; `ntfy`'s rule went with it, ADR-0074). Use a name from a tailnet-less vantage,
+  or accept that the trace comes back from the edge itself: after ADR-0051 there is no
+  `authelia.<zone>` to borrow (it is DNS-only from outside).
 - **A LAN resolver answers this zone, and that is not the edge you meant.** The cluster's own
-  CoreDNS serves `*.example.com` from the routes, so `ntfy.<zone>` resolves to the **Edge VIP**
-  (`192.168.9.64`) at a machine on the LAN: a plain `curl`/`openssl` then measures the LAN edge,
-  reports the zone's `*.example.com` certificate, and looks exactly like a broken CDN name. Pin the
-  public path with `--doh-url https://1.1.1.1/dns-query` (or `--resolve` at one address from the
-  public chain). Measured 2026-12-03: the first probe of the SaaS shape did exactly this and
-  blamed the zone certificate for a name whose own certificate is `CN=ntfy.<zone>`.
+  CoreDNS serves `*.example.com` from the routes, so `immich.<zone>` or `flux-webhook.<zone>`
+  resolves to the **Edge VIP** (`192.168.9.64`) at a machine on the LAN: a plain `curl`/`openssl`
+  then measures the LAN edge, reports the zone's `*.example.com` certificate, and looks exactly
+  like a broken CDN name. Pin the public path with `--doh-url https://1.1.1.1/dns-query` (or
+  `--resolve` at one address from the public chain). Measured 2026-12-03: the first probe of the
+  SaaS shape did exactly this and blamed the zone certificate for a name whose own certificate is
+  `CN=<name>.<zone>`.
 - **An operator vantage is exempt by construction, so it cannot test the challenge.** Every VPS in
   `~/.ssh/config` is on `$my_vps`, which the zone WAF's skip rule exempts before the geo challenge
   is consulted: a request from San Jose and one from Tokyo answered `200` on a name and an origin

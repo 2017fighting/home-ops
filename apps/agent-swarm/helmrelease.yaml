@@ -57,7 +57,8 @@
 # mirror of `agent-swarm-role-password`, injected by the post-renderer below (the API
 # composes the two: src/be/storage-root.ts). Litestream is off — it is a SQLite sidecar.
 #
-# STORAGE, two classes for one reason: these NFS exports SQUASH ROOT (apps/ntfy says so)
+# STORAGE, two classes for one reason: these NFS exports SQUASH ROOT (ADR-0062 records it;
+# `apps/ntfy`'s header, its original home, went with ntfy — ADR-0074)
 # and the server image ships no USER, so a root-running API cannot write an NFS claim.
 # The API's 10Gi (at-rest encryption key + page-session secret) is on a BLOCK tier where
 # root can write and the key gets a snapshot window — `truenas-iscsi-snap7d`, which

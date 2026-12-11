@@ -82,16 +82,6 @@ pre-push:
     validate:
       run: bash scripts/validate.sh
 
-    # The one check validate.sh cannot hold: it needs the age key, which CI does not
-    # have. ntfy's credentials are ciphertext to everything offline, and a credential
-    # ntfy's own startup parsers reject takes the server down — it happened
-    # 2026-11-25 (a token one char too long; ~20 min outage; validate.sh green).
-    # Where the key is, this runs; where it is not, the script says SKIP and exits 0
-    # (never a silent pass — the reason is printed). Rules are ntfy's own, verified by
-    # parity against its real parsers; see the script's header.
-    ntfy-credentials:
-      run: uv run --locked scripts/ntfy-credentials-check.py
-
 # Conventional Commits, locally. Until this row existed the shape was enforced
 # only by the PR title GitHub squash-merges, so a local `git commit` could say
 # anything between the developer and the rebase. `cog verify` is one Rust binary

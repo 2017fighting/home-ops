@@ -199,9 +199,9 @@ test honestly. And a PQ public key is ~1959 characters with digits in it, so
 Two secrets here are read by something that is not Flux, so editing the file alone breaks a live
 integration. Both were rotated on 2026-12-05 after betterleaks found their **pre-rotation plaintext
 in git history** — the plaintext `token:` in `96ae7ec` and the private key in `8c2011a`'s authelia
-ConfigMap — which is why they had to be replaced rather than merely re-encrypted. A third, the
-`github-ci` ntfy token at the end of this section, is read by GitHub Actions instead of by another
-service, and has the same shape: the file alone is not the rotation.
+ConfigMap — which is why they had to be replaced rather than merely re-encrypted. (A third, the
+`github-ci` ntfy token, was read by GitHub Actions and had the same shape; it went with ntfy,
+ADR-0074.)
 
 ### The GitHub → Flux webhook token
 
@@ -258,29 +258,6 @@ kubectl -n authelia rollout status deploy/authelia
 curl -s https://authelia.example.com/jwks.json | jq -r '.keys[] | "kid=\(.kid) n_chars=\(.n|length) e=\(.e)"'
 # kid=ed74e6-rs256 n_chars=683 e=AQAB        (the 2026-12-05 rotation)
 ```
-
-### The CI → ntfy publisher token
-
-`.github/workflows/validate.yml` pushes one notification when validate fails on `main` (a red main
-stalls the automerge backlog behind it — 18 hours on 2026-12-07). It publishes as the `github-ci`
-identity, which lives in `apps/ntfy/ntfy-secret.sops.yaml` as a user plus an `NTFY_AUTH_TOKENS`
-entry, with `wo` on the `github-ci` topic in the ConfigMap beside it. GitHub holds the same token as
-two repository secrets, `NTFY_URL` (the topic URL) and `NTFY_TOKEN`:
-
-```bash
-# the token out of the SOPS file, never echoed
-sops -d apps/ntfy/ntfy-secret.sops.yaml \
-  | uv run --quiet --with pyyaml python -c 'import sys,yaml;print([t for t in yaml.safe_load(sys.stdin)["stringData"]["NTFY_AUTH_TOKENS"].split(",") if t.startswith("github-ci")][0].split(":")[1])' \
-  | gh secret set NTFY_TOKEN --repo 2017fighting/home-ops
-gh secret set NTFY_URL --repo 2017fighting/home-ops --body https://ntfy.example.com/github-ci
-gh secret list --repo 2017fighting/home-ops
-```
-
-Rotation order is the opposite of the webhook's: the CLUSTER first (`sops` edit → merge, where the
-reloader's rolling restart makes ntfy re-sync users and tokens into postgres on start), GitHub
-second. A new token sent to an ntfy that still holds the old one is a 403 in a job whose whole
-purpose is to say something when a run is red, so nobody would notice. An unset secret is not an
-error either — the job prints `NTFY_URL is not set` and exits 0 — which is what a fork gets.
 
 ### Two facts that cost time to learn
 

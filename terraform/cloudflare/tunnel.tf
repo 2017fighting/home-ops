@@ -91,8 +91,8 @@ data "cloudflare_zero_trust_tunnel_cloudflared_token" "edge" {
 #
 # Every `comment` below stays under 100 characters — Cloudflare's cap (error 9313), which has now
 # refused an apply twice (2026-11-27, 2026-12-03). An interpolated name is the trap: the limit
-# applies to the RENDERED string, so a sentence that fits with `ntfy.example.com` in it is at 74 of
-# the 100 here.
+# applies to the RENDERED string, so a comment written against one name and rendered with a longer
+# one has already spent part of that budget.
 resource "cloudflare_dns_record" "public" {
   for_each = var.manage_dns ? toset(local.public_host_list) : toset([])
 

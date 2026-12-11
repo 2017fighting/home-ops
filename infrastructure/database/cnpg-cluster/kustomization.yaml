@@ -43,8 +43,6 @@ resources:
   - pg-qui.yaml
   - role-password-oh-my-mdc.sops.yaml
   - pg-oh-my-mdc.yaml
-  - role-password-ntfy.sops.yaml
-  - pg-ntfy.yaml
   - role-password-agent-swarm.sops.yaml
   - pg-agent-swarm.yaml
   # ADR-0069: Casdoor's directory database. The role is created by cluster-pg.yaml's

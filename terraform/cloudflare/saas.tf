@@ -3,16 +3,25 @@
 #
 # THE SHAPE, end to end, for one preferred row:
 #
-#   client → ntfy.<zone>                    (DNS-only CNAME)
+#   client → <name>.<zone>                  (DNS-only CNAME)
 #          → cdn.<zone>                     (DNS-only CNAME at var.preferred_cname)
 #          → a community list's edge IP     (the client's resolver picked it)
-#          → Cloudflare edge, SNI ntfy.<zone>
+#          → Cloudflare edge, SNI <name>.<zone>
 #          → the CUSTOM HOSTNAME below      ← this file; the only thing that attributes a grey
 #                                             hostname to the zone, and the only thing that
 #                                             answers it with a certificate of its own
-#          → origin-ntfy.<zone>             (custom_origin_server, proxied CNAME at the tunnel)
-#          → tunnel ingress rewrites Host back to ntfy.<zone> (tunnel.tf)
+#          → origin-<name>.<zone>           (custom_origin_server, proxied CNAME at the tunnel)
+#          → tunnel ingress rewrites Host back to <name>.<zone> (tunnel.tf)
 #          → Envoy → the app's existing HTTPRoute
+#
+# NO INSTANCE TODAY, AND THE WHOLE FILE IS COUNTED OUT TO ZERO. `ntfy` was the only row that ever
+# set `preferred: true`, and it is retired (ADR-0074) — so `local.preferred_hosts` is empty, the
+# custom hostname (with its certificate), the `origin-<name>` record, `cdn.<zone>` and the
+# fallback origin all derive to nothing and the next apply destroys them. The code stays: a
+# DNS-only name is a client-side decision that has nothing to do with push, and the next row that
+# needs one should have to add a row, not rebuild this shape from ADR-0053. Note what a preferred
+# row is FOR, though, because bark does not want one: it exists so a phone that FETCHES from this
+# cluster gets a reachable edge, and a push server whose phone never fetches does not care.
 #
 # WHY THE ORIGIN IS A SECOND NAME IN THIS ZONE, and not the fallback origin: a custom hostname
 # cannot fetch the name it is serving, and ADR-0052 measured the obvious alternative — a fallback
@@ -22,9 +31,9 @@
 #
 # WHY `custom_origin_server` IS THE WHOLE DIFFERENCE. ADR-0052 built this shape too, without that
 # field, and it failed twice over: `1000` for a same-zone hostname and `1016` on the origin fetch.
-# With the field pinned, the origin fetch has somewhere to go — measured 2026-12-03: `200` through
-# the 優選 chain from a CN source, certificate `CN=ntfy.example.com` (SSL Corporation / Cloudflare
-# TLS Issuing ECC CA 4), `_cf-custom-hostname` TXT written by Cloudflare itself (a same-zone
+# With the field pinned, the origin fetch has somewhere to go — measured 2026-12-03 on `ntfy`, the
+# only preferred row this zone has had: `200` through the 優選 chain from a CN source, certificate
+# `CN=ntfy.example.com` (SSL Corporation / Cloudflare TLS Issuing ECC CA 4), `_cf-custom-hostname` TXT written by Cloudflare itself (a same-zone
 # custom hostname validates its own DNS control — no hand-placed `_acme-challenge` record, which
 # ADR-0052's fact 2 had needed).
 #

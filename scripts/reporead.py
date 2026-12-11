@@ -1,9 +1,10 @@
 """Reading the repository as git has it: the index, the bytes, and ResourceSet rows.
 
-THE ONE GIT READER. Five tools that are not the lint answer questions about what git
-tracks — `audit_common` (for `ns`/`pv`), `buildroots`, `ns-audit`, `pv-audit` and
-`ntfy-credentials-check` — and until 2026-12-05 they imported them from `scripts/lintrepo.py`,
-whose docstring is about the lint's scope and its Finding/report contract. That import was
+THE ONE GIT READER. Four tools that are not the lint answer questions about what git
+tracks — `audit_common` (for `ns`/`pv`), `buildroots`, `ns-audit` and `pv-audit` (a fifth,
+`ntfy-credentials-check`, left with ntfy, ADR-0074) — and until 2026-12-05 they imported them
+from `scripts/lintrepo.py`, whose docstring is about the lint's scope and its Finding/report
+contract. That import was
 wrong in both directions: those tools were handed a module that also owns a scope
 (`MANIFEST_ROOTS` + `EXTRA_GLOBS`) and an error type (`CannotRun`) neither of them is about, so
 `audit_common` had to lazy-import it INSIDE a function and translate the exception across a
@@ -82,9 +83,9 @@ def clean_git_env() -> dict[str, str]:
     """This process's environment minus git's repo-override variables.
 
     HERMETIC BY STRIPPING (`GIT_DIR` et al. dropped from the child env): checks run under
-    `git push` (lefthook's pre-push calls validate.sh and ntfy-credentials-check), and git
-    EXPORTS its repo variables to hooks — so without the strip, `git -C <repo>` under a hook
-    would answer for the directory the HOOK was invoked from, not the `-C` target.
+    `git push` (lefthook's pre-push calls validate.sh), and git EXPORTS its repo variables to
+    hooks — so without the strip, `git -C <repo>` under a hook would answer for the directory
+    the HOOK was invoked from, not the `-C` target.
     """
     return {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
 
@@ -128,9 +129,12 @@ def git_show(root: pathlib.Path | str, rev_path: str) -> bytes:
     """The raw bytes of ``rev_path`` (e.g. ``HEAD:path``) under ``root``.
 
     The COMMITTED bytes, for the readers whose subject is what is being pushed rather than
-    what is on the disk: ntfy's secrets are read this way in the pre-push hook, because a
-    working-tree file edited after the commit is not what Flux will apply. `GIT_*` hook
-    overrides are stripped exactly as in `git_ls_files`.
+    what is on the disk: a working-tree file edited after the commit is not what Flux will
+    apply, so a gate that judges a committed SOPS blob must not read the disk. Nothing calls it
+    today — its one caller, `ntfy-credentials-check`, left with ntfy (ADR-0074) — and it stays
+    because that guarantee is the reader's contract, asserted by its own suite, and the next
+    credential gate (bark's, ADR-0074) is what will want it back. `GIT_*` hook overrides are
+    stripped exactly as in `git_ls_files`.
     """
     completed = subprocess.run(
         ["git", "-C", str(root), "show", rev_path],

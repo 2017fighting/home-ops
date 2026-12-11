@@ -220,7 +220,7 @@ if [ "${#renders[@]}" -gt 0 ]; then
     # path); every stage above was green; Flux's dry-run refused the whole Kustomization.
     # Same renders, one `kubectl apply --dry-run=server` each, nothing applied. Needs a
     # kubeconfig, which CI does not have: there it SKIPs — exit 0, on stderr, with the
-    # reason, the contract ntfy-credentials-check set. It lives in this body, not as a
+    # reason, the contract the audit family's `Skipped` answer set. It lives in this body, not as a
     # validate:checks row, for the two reasons .mise/config.toml gives the guardrail above:
     # it consumes the scratch directory this pass owns (no standalone form), and every row
     # of that list is offline by contract while this one is not.

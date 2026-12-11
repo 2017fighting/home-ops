@@ -9,8 +9,8 @@
 # still worth paying for: `router-ssh` (locals.tf `extra_public_hosts`) is a bare SSH port,
 # reached by `cloudflared access ssh` from a laptop, and the break-glass path for when the
 # tailnet itself is down — the one thing a tailnet-only design cannot otherwise offer itself.
-# Its client CAN answer a browser (that is the whole difference from `flux-webhook` and
-# `ntfy`), so a challenge is an authenticator here rather than an outage.
+# Its client CAN answer a browser (that is the whole difference from `flux-webhook`),
+# so a challenge is an authenticator here rather than an outage.
 #
 # NO AUTHELIA, AND THAT IS LOAD-BEARING. Access authenticates the browser against the IdP
 # configured here, and the OIDC token exchange is made from CLOUDFLARE's servers to the

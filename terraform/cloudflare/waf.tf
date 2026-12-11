@@ -35,8 +35,8 @@
 #
 # WHY the public names skip (2026-10-30, narrowed by ADR-0051). The geo challenge is
 # a browser-shaped answer applied to clients that have no browser: a terminal Managed
-# Challenge is unsolvable for GitHub's webhook POST, for the ntfy iOS client, for
-# `cloudflared access ssh`, and for a Bitwarden or Immich app holding a certificate.
+# Challenge is unsolvable for GitHub's webhook POST, for a phone app posting to a push
+# server, for `cloudflared access ssh`, and for a Bitwarden or Immich app holding a certificate.
 # Every webhook delivery answered `403` with `Cf-Mitigated: challenge` (proven from
 # `gh api repos/…/hooks/<id>/deliveries`), and so does every `native`/`machine` name
 # the moment its user is outside China/HK/Japan.

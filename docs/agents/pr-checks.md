@@ -9,12 +9,11 @@ The gate a pull request has to pass here, and the same policy the swarm's agents
 - `actionlint` and `zizmor --offline .github/workflows` — only when the diff touches `.github/workflows/`. Both exit 3 on zero inputs, so neither says anything about a diff with no workflow file in it.
 - Conventional Commits via `cog verify` (the commit-msg hook runs it), and the PR title has to be one too: it becomes the squash subject on `main`, which is the line `git log` keeps.
 - Hooks stay on. No `--no-verify` and no `LEFTHOOK=0` — a failing hook is a finding, not an obstacle.
-- `uv run --locked scripts/ntfy-credentials-check.py` when the diff touches ntfy credentials. Where no age key is present it prints `SKIP` and exits 0; a skip is not a pass, and CI has no key.
 - The PR body states which of these ran, with the output.
 
 ## Before merge
 
-- **Validate green on the PR head commit.** Merging over a red check is how `main` stayed red for 18 hours on 2026-12-07: #568 merged with a failing check and every Renovate automerge branch behind it stalled (the measurement is in `.github/workflows/validate.yml`'s failure-signal comment). A red `main` comes before any other merge.
+- **Validate green on the PR head commit.** Merging over a red check is how `main` stayed red for 18 hours on 2026-12-07: #568 merged with a failing check and every Renovate automerge branch behind it stalled. A red `main` comes before any other merge. Nothing pushes that red-main alert today — it was ntfy's, and ADR-0074 retires ntfy until bark lands.
 - **Every check that applies to the diff ran on the pushed head**, and the PR body says so. Re-run `validate.sh` after any push that changes a manifest.
 - **At least one human approval on the head commit.** An agent approval does not merge.
 - **One logical change.** A bundled unrelated fix goes back to the author.

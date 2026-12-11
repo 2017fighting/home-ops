@@ -172,7 +172,6 @@ depends = [
   "validate:test-sizing-audit",
   "validate:test-image-audit",
   "validate:test-spegel-verify",
-  "validate:test-ntfy-credentials",
   "validate:test-server-dry-run",
   "validate:test-lancache-zones",
   "validate:test-render-root",
@@ -496,17 +495,13 @@ run = "uv run --quiet --locked scripts/tests/test_image_audit.py"
 description = "Contract tests for spegel-verify (offline)"
 run = "uv run --quiet --locked scripts/tests/test_spegel_verify.py"
 
-[tasks."validate:test-ntfy-credentials"]
-description = "Contract tests for ntfy-credentials-check (offline)"
-run = "uv run --quiet --locked scripts/tests/test_ntfy_credentials.py"
-
 [tasks."validate:test-lancache-zones"]
 description = "Contract tests for lancache-zones (offline)"
 run = "uv run --quiet --locked scripts/tests/test_lancache_zones.py"
 
 [tasks."validate:test-audits"]
-# The nine member suites as ONE command, and the historic stage name. It is deliberately NOT a
-# stage of `validate:checks` — that list names the nine rows themselves, so each member's verdict
+# The eight member suites as ONE command, and the historic stage name. It is deliberately NOT a
+# stage of `validate:checks` — that list names the eight rows themselves, so each member's verdict
 # is attributed to its own suite; this row is the by-hand entry point (`mise run audit-test`) and
 # the name that predates the list (#335).
 description = "Every audit member's contract suite, in one command"
@@ -520,7 +515,6 @@ depends = [
   "validate:test-sizing-audit",
   "validate:test-image-audit",
   "validate:test-spegel-verify",
-  "validate:test-ntfy-credentials",
   "validate:test-lancache-zones",
 ]
 

@@ -310,13 +310,14 @@ class RealFilesTest(unittest.TestCase):
         may = {row.name for row in gateclass.ROWS if row.public is gateclass.Public.OPT_IN}
         for name, row in published.items():
             self.assertIn(row.get("edge"), may, name)
-        # Five since ADR-0062 and ADR-0063: agent-swarm's GitHub webhook is the second
-        # `machine` name beside flux-webhook (ntfy is the `native` one), and the two
-        # certificate-gated names come back as `public: true` rows. The list stays pinned so a
-        # silent publication is a red test rather than a plan diff nobody reads.
+        # Four since ADR-0062 and ADR-0063: agent-swarm's GitHub webhook is the second
+        # `machine` name beside flux-webhook, and the two certificate-gated names come back as
+        # `public: true` rows. (The fifth was ntfy, the `native` one, and it is retired —
+        # ADR-0074.) The list stays pinned so a silent publication is a red test rather than a
+        # plan diff nobody reads.
         self.assertEqual(
             sorted(published),
-            ["agent-swarm-webhook", "flux-webhook", "immich", "ntfy", "vaultwarden"],
+            ["agent-swarm-webhook", "flux-webhook", "immich", "vaultwarden"],
         )
 
     def test_the_ext_auth_column_is_what_the_real_policy_table_says(self):

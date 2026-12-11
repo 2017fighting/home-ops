@@ -1,0 +1,135 @@
+# ntfy retired: push comes back as bark, and only the SENDER has to reach this cluster
+
+Status: Accepted (2026-12-11). Supersedes **ADR-0042** (the server this retires) and answers
+**ADR-0043** (bark's own retirement, whose premise — "push notifications are ntfy's" — no longer
+holds, while its teardown runbook still does). Relates to **ADR-0051** (the public allowlist
+`ntfy` was one of), **ADR-0052**/**ADR-0053** (the DNS-only/優選 shape `ntfy` was the only
+instance of), **ADR-0020** (the `native` Gate Class, whose instance count drops by one and whose
+definition does not change), **ADR-0055** (the snap30d tier the attachments claim was on) and
+**ADR-0023** (the hapi-hub retirement this one follows the shape of).
+
+## The problem
+
+ntfy's iOS delivery does not push the message; it wakes the phone and lets the *phone* fetch the
+message from this cluster. ADR-0042 D1 spells the hop out (a `poll_request` to `ntfy.sh`, APNs
+wakes the app, the app GETs the body from `ntfy.example.com`) and calls it a permanent part of the
+design. It is permanent and it is on the wrong side of the network: **the receiving end has to
+reach this cluster**, and a phone that is roaming (mainland China ↔ elsewhere) has an unreliable
+path to Cloudflare — which is exactly the hop every notification depends on.
+
+This is not a measurement, and saying so is part of the record: the failure is intermittent and
+tied to where the phone is, so it never produced a clean probe — it produced "notifications do not
+arrive" often enough that the design's premise stopped being worth defending. ADR-0042 chose ntfy
+over bark for its clients (Android, iOS, desktop, shell from one topic name), for attachments and
+for plain HTTP. None of those is the constraint that decides it.
+
+bark inverts which end must be reachable. The server hands the **body** to the platform push
+service (APNs) itself, so the phone needs nothing from this cluster — only the *sender* does, and
+the senders are the same machines that already POST today: a fail-only backup job, a CI job, the
+coding agent, an alerting rule. Sender reachability is a server-to-server hop that already works;
+receiver reachability is the thing that does not.
+
+## The decision
+
+Retire ntfy now, end to end, and bring bark up as its own change. The order is deliberate even
+though the successor does not exist yet: the reason to remove ntfy is the phone's path, and that
+path does not improve while we wait — while every day it lives is a day a public name, a WAF skip
+and a database exist for a client that cannot reliably use them.
+
+**The senders are the checklist, not the app.** Six identities published to ntfy, and this list is
+what bark has to wire before it is done — each one lives outside this repo, so each is its own
+follow-up change:
+
+| identity | sender | where it is wired |
+| --- | --- | --- |
+| `pi` | the coding agent's notifier | the agent's own config, outside this repo |
+| `grafana` | Grafana alerting | Grafana's own store (no contact point in `infrastructure/monitoring`) |
+| `moviepilot` | the download pipeline | pasted into its UI |
+| `router` | `router-backup` (immortalwrt-image), **fail-only** | the router's `/etc/router-backup/secrets.conf` |
+| `vps-deploy` | `headscale-backup` (vps-deploy), **fail-only** | `/etc/vps-deploy/backup.env` |
+| `github-ci` | `validate.yml`'s red-main alert | two GitHub repository secrets |
+
+A fail-only channel with no server is **silent, not broken**: the two backups send only when
+something already failed, and their `-f`/`exit 1` (ADR-0043's fix) still reports the *backup's*
+failure in the log. What is lost in the meantime is the message, not the signal that a message was
+due.
+
+**The cluster, the edge and the gate.**
+
+- App Registry row, `apps/ntfy/`, `pg-ntfy` + its `managed.roles` row + `role-*-ntfy.sops.yaml`,
+  and the `ntfy-attachments` PVC. 31 → 30 apps, 14 → 13 databases.
+- The PV is deleted by hand after `mise run va-audit` shows its attachment gone (issue #84's
+  shape), and the TrueNAS dataset (`nova/k8s/pvc-…`) is **reported, never touched** — a 3h-expiry
+  message cache is not a recovery point, which is ADR-0043's reasoning about bark's SQLite and
+  holds here for the same reason.
+- Edge: the row IS the derivation. Removing it takes the DNS-only CNAME, the `preferred: true`
+  優選 chain (`cdn.<zone>`, the custom hostname with its certificate, `origin-ntfy.<zone>`, the
+  tunnel ingress rewrite, `fallback.<zone>` and the SaaS fallback origin) and the zone-WAF skip
+  entry with it — all of it derives from `local.preferred_hosts`, so all of it counts out to zero.
+  The apply is `mise run tf-cloudflare-apply`, **read line by line**, and a second plan must say
+  *No changes*: ADR-0043 caught a second, unexpected line the last time a row left this file.
+  Until that apply lands the name still resolves and the tunnel still owns a host with nothing
+  behind it.
+- `apps/authelia/configmap.yaml`'s bypass entry goes with the row (check 4b keeps the two in step);
+  the tunnel alert stops counting ntfy among the names it says are dead.
+- **The 2026-11-25 outage gate goes with its server.** `scripts/ntfy-credentials-check.py` judged
+  `NTFY_AUTH_*` against ntfy's own startup parsers, because a malformed value takes the server down
+  with `validate.sh` green (ADR-0043's outage). With the server gone the rule has no subject, and
+  bark's credential is a device key in a URL path — nothing an ntfy parser knows about. The audit
+  family is **eight members**; what `Skipped` learned from that gate (a skip is not a pass, and its
+  reason goes to stderr) stays, and so does `reporead.git_show`, whose only caller it was: reading
+  the COMMITTED bytes is a guarantee the next credential gate will want.
+- **`validate.yml`'s red-main job is deleted, not left dormant.** It pushed a notification when a
+  push to `main` failed validate (the 2026-12-07 / #568 18-hour red `main`). A job whose own header
+  explains a dead endpoint is the drift this repo's ADRs exist to stop, and bark's protocol is a
+  different one (`POST /<device-key>` with a JSON body), so the step is a rewrite either way. The
+  two repository secrets are deleted by hand; until bark lands, a red `main` shows up as GitHub's
+  failure mail alone.
+
+## Alternatives rejected
+
+- **Keep ntfy alive until bark is deployed and cut over in one step.** The phone's path is the
+  reason to remove it, and waiting does not improve it. It also keeps a public name, a WAF-skip
+  entry, a database and a message cache alive for a client that cannot use them — the "nobody can
+  tell whether it is alive" state ADR-0043 refused for a scaled-to-zero bark.
+- **Leave `notify-red-main` dormant (it already skips when `NTFY_URL` is unset).** Free today, and
+  a YAML block explaining ntfy to every reader until bark's PR rewrites it anyway.
+- **Stand up a placeholder endpoint so the fail-only senders keep a live target.** A fake app, a
+  fake row and a WAF-skip line to police, bought to change whose log a silent failure lands in.
+- **Repoint the six senders at the SMTP relay in the meantime.** Touches three other repos for a
+  channel that bark is meant to replace, and email on a phone is the notification nobody reads.
+- **Remove the 優選/Cloudflare-for-SaaS machinery as well** (it has zero instances after this).
+  Rejected: a DNS-only name is a client-side decision that has nothing to do with push — the phone
+  picks its own edge — and ADR-0053's shape should be one row away for the next such name, not a
+  rebuild. It costs nothing to keep declared: every object in it counts out to zero.
+- **Keep the PVC/PV (or the database) for bark's attachments and message cache.** bark's storage is
+  bark's decision, made in bark's own ADR; a claim named `ntfy-attachments` would outlive its
+  reason, and `databaseReclaimPolicy: delete` already says what this database is worth.
+
+## Consequences
+
+- **30 apps, 7 substrate rows, 13 databases** (31/7/14 before): the lint's golden line moves in
+  the same commit, by its own rule (`scripts/tests/fixtures/lint/main.stdout`).
+- **The public surface is four names, all proxied**: `flux-webhook`, `router-ssh` (`machine`
+  authority), `vaultwarden` and `immich` (Client Certificate Gate). The **DNS-only preferred shape
+  has no instance**, and `Published Address` / `優選 Origin` in `CONTEXT.md` say so; the mechanism,
+  its terraform and the `public_surface` checks that pin it stay.
+- **A name with no owner.** After the apply, `ntfy.example.com` is NXDOMAIN — not the edge's 404 —
+  because ADR-0051 removed the wildcard that used to answer unmatched names.
+- **Nothing announces anything until bark.** The fail-only pattern is still the whole notification
+  surface (ADR-0043's closing point) and it now has no server behind it. Each of the six is
+  follow-up work in its own repo; this ADR is the list.
+- **ADR-0062's citation now points at a deleted file**: it records the NFS root-squash measurement
+  as `apps/ntfy`'s header's, and that header went with the app. The fact it cites, restated: these
+  NFS exports squash root, so a container running as root cannot write a claim — which is why
+  `apps/agent-swarm`'s two storage classes exist, and what its comment now points at.
+- **`CONTEXT.md` loses `Upstream Relay` and `Publisher User`** — both are ntfy mechanisms (a relay
+  hop and a write-only topic account), and bark has neither: a device key identifies the phone and
+  there is no subscriber account. `Push Notification Server` stays as the concept with no instance,
+  because the *reason* it was retired is the vocabulary worth keeping: which end has to be able to
+  reach this cluster.
+- **The teardown, as it must be run** (the merge only deletes files; Flux prunes, a human steps):
+  `flux delete kustomization ntfy -n flux-system --silent` → `kubectl delete ns ntfy` → `mise run
+  va-audit` → `kubectl delete pv <the ntfy-attachments PV>` → `mise run tf-cloudflare-apply` (twice:
+  the second plan must say *No changes*) → `gh secret delete NTFY_URL`/`NTFY_TOKEN`. The as-run
+  measurements belong in the PR body on issue #658.

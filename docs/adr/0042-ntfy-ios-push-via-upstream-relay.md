@@ -1,6 +1,9 @@
 # ntfy: iOS push through the ntfy.sh relay, with postgres as the only store
 
-Status: Accepted (2026-11-24). Relates to **ADR-0019** (the tunnel every public name rides on),
+Status: **Superseded by [ADR-0074](0074-ntfy-retired-push-returns-as-bark.md)** (2026-12-11) — the
+server is retired; the phone in this design had to reach THIS cluster for every notification, which
+a roaming phone does not do reliably. The reasoning below stays as the record of why it was chosen.
+Relates to **ADR-0019** (the tunnel every public name rides on),
 **ADR-0020** (Gate Class — this row is `native`), **ADR-0025** (egress identity: the relay hop
 leaves through the router's proxy, so ntfy.sh sees the VPS address), **ADR-0026** (the image pin is
 written as the upstream name) and **ADR-0030** (the Envoy edge whose `X-Forwarded-For` the

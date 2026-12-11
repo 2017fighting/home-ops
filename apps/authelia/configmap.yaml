@@ -200,11 +200,6 @@ data:
             # present gateway keys, not browser sessions, so an ext-auth prompt
             # would lock out every agent while MAGPIE_WEB_KEY is the page's own gate.
             - 'magpie.example.com'
-            # `native` — ntfy (ADR-0042): the iOS app and curl/the CLI subscribe with
-            # an ntfy user or token, so a browser gate in front would lock out the
-            # only clients the app exists for. Its `auth-default-access: deny-all`
-            # is the real gate.
-            - 'ntfy.example.com'
             # `sso` — no-auth utility surfaces: they have no login of their own, and
             # since ADR-0051 nothing public stands in front of them either (the tailnet
             # does). speedtest for network checks, whoami the debug echo (its own

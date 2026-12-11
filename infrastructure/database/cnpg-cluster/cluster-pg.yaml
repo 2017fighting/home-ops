@@ -242,11 +242,6 @@ spec:
         login: true
         passwordSecret:
           name: oh-my-mdc-role-password
-      # ADR-0042: ntfy keeps its message cache AND its users/ACL/tokens in postgres.
-      - name: ntfy
-        login: true
-        passwordSecret:
-          name: ntfy-role-password
       # ADR-0062: the agent swarm's control plane — tasks, agents, schedules and the
       # memory vectors (pgvector is in this Cluster's standard operand image). The
       # Database CR creates the database but NOT its owner role; this row is what makes

@@ -1,7 +1,7 @@
 """Cluster API (`kubectl`), tracked-YAML manifest reads, and PV helpers for audits (#545).
 
 Separated from `scripts/audit_common.py` so non-cluster tools (`server-dry-run`, `lancache-zones`,
-`ntfy-credentials-check`, `lookups`) depend only on the pure `Outcome` / `run_cli` contract, while
+`lookups`) depend only on the pure `Outcome` / `run_cli` contract, while
 cluster/PV audits share one read seam (`kubectl_json`, `tracked_yaml_docs`, `pv_backing`).
 
 Stays stdlib-only at module import time: `yamlio` (PyYAML) is loaded lazily inside

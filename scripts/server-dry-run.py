@@ -32,7 +32,7 @@ WHAT IT DOES NOT DO, stated so a green never overstates:
     were judged;
   - it needs a kubeconfig and a reachable cluster. CI has neither, and the lefthook pre-push
     hook has both. Absent either, it SKIPs (exit 0, stderr, with the reason) — the contract
-    `ntfy-credentials-check` set, for the same reason: a skip must never read as a pass.
+    the audit family's `Skipped` answer set, for the same reason: a skip must never read as a pass.
 
 THE ONE EXEMPTION (#576), and why it is not a hole. A brand-new app cannot pass a live-API
 judgement: the App Registry renders its Namespace at MERGE time, so until that merge is applied

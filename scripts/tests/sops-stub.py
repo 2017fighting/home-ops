@@ -4,23 +4,22 @@
 # kubectl-stub.py.)
 """A `sops` that answers from a value table instead of decrypting anything.
 
-The seam `scripts/tests/test_shim.py` and `scripts/tests/test_ntfy_credentials.py` sit on, in the two
-shapes those suites actually reach:
+The seam `scripts/tests/test_shim.py` sits on, in the shape that suite actually reaches:
 
   1. `sops -d --output-type json <file>` — single-pass JSON decryption, used by
      `scripts/tfgate.py`'s `apply`, `snapshot` and `shim` (reached through the shim's own
-     suite; `test_tfgate.py` injects a `Runner` instead since #474);
-  2. `sops -d --input-type yaml --output-type json /dev/stdin` — what
-     `scripts/ntfy-credentials-check.py` decrypts the committed secret with.
+     suite; `test_tfgate.py` injects a `Runner` instead since #474).
 
 Deliberately NOT forgiving: an invocation this stub does not implement is an error (exit 3),
 not an empty answer. Every supported shape respects $STUB_SOPS_FAIL and logs to $STUB_SOPS_LOG.
 
-WHAT LEFT, and why: the `-e --age ... --input-type binary --output-type binary` shape, which
-the R2 snapshot used to drive through a `PATH` stub. The snapshot's encryption now goes the
-same way as every other process `scripts/tfgate.py` spawns — through the `Runner` port — so
-the branch had no caller left. A stub that implements a shape nobody exercises is a second
-statement of the answer, free to disagree with the one under test.
+WHAT LEFT, and why: two shapes whose callers are gone. The
+`-e --age ... --input-type binary --output-type binary` shape the R2 snapshot used to drive
+through a `PATH` stub — the snapshot's encryption now goes the same way as every other process
+`scripts/tfgate.py` spawns, through the `Runner` port — and the
+`-d --input-type yaml --output-type json /dev/stdin` shape, whose only caller was
+`ntfy-credentials-check` (retired with ntfy, ADR-0074). A stub that implements a shape nobody
+exercises is a second statement of the answer, free to disagree with the one under test.
 """
 
 import json
@@ -49,7 +48,7 @@ def _take_flag_value(argv, i, flag):
 def parse(argv):
     """Parse the supported sops shape (`-d` to JSON), or refuse with exit 3."""
     action = None
-    path = output_type = input_type = None
+    path = output_type = None
     i = 0
     while i < len(argv):
         arg = argv[i]
@@ -60,8 +59,6 @@ def parse(argv):
             i += 1
         elif arg == "--output-type" or arg.startswith("--output-type="):
             output_type, i = _take_flag_value(argv, i, "--output-type")
-        elif arg == "--input-type" or arg.startswith("--input-type="):
-            input_type, i = _take_flag_value(argv, i, "--input-type")
         elif arg.startswith("-"):
             refuse(f"unsupported flag {arg!r} in {argv!r}")
         else:
@@ -73,7 +70,7 @@ def parse(argv):
         refuse(f"not a supported sops invocation: {argv!r}")
     if action != "-d":
         refuse(f"only `-d` is implemented: {argv!r}")
-    if output_type == "json" and input_type in (None, "yaml"):
+    if output_type == "json":
         return {"path": path}
     refuse(f"unsupported -d shape: {argv!r}")
 
@@ -93,7 +90,7 @@ def _unquote(value: str) -> str:
 
 def _read_document(path):
     document = {}
-    text = sys.stdin.read() if path == "/dev/stdin" else pathlib.Path(path).read_text(encoding="utf-8")
+    text = pathlib.Path(path).read_text(encoding="utf-8")
     for line in text.splitlines():
         name, sep, value = line.partition(":")
         if sep:

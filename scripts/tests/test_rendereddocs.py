@@ -140,7 +140,7 @@ class JudgeableTextTest(unittest.TestCase):
         """kubeconform reads this as a file of documents: two mappings with no `---` between
         them are one malformed document, which is the failure a schema pass reports as a
         parse error instead of a verdict."""
-        body, _ = rendereddocs.judgeable_text(PLAIN + "---\n" + PLAIN.replace("authelia", "ntfy"))
+        body, _ = rendereddocs.judgeable_text(PLAIN + "---\n" + PLAIN.replace("authelia", "openlist"))
         self.assertEqual(body.count("---"), 2)
         self.assertEqual(len(list(yamlio.load_all(body))), 2)
 
@@ -156,9 +156,9 @@ class JudgeableTextTest(unittest.TestCase):
         self.assertEqual(len(list(yamlio.load_all(body))) + judged.dropped, len(list(yamlio.load_all(text))))
 
     def test_dump_stream_separates_every_document_with_explicit_markers(self) -> None:
-        body = rendereddocs.dump_stream([yamlio.load(PLAIN), yamlio.load(PLAIN.replace("authelia", "ntfy"))])
+        body = rendereddocs.dump_stream([yamlio.load(PLAIN), yamlio.load(PLAIN.replace("authelia", "openlist"))])
         self.assertEqual(body.count("---"), 2)
-        self.assertEqual([d["metadata"]["name"] for d in yamlio.load_all(body)], ["authelia", "ntfy"])
+        self.assertEqual([d["metadata"]["name"] for d in yamlio.load_all(body)], ["authelia", "openlist"])
         self.assertEqual(rendereddocs.dump_stream([]), "")
 
 
