@@ -120,11 +120,20 @@ resource "cloudflare_dns_record" "public" {
   comment = contains(local.preferred_hosts, each.key) ? "優選 (ADR-0053) — DNS-only at cdn.<zone>; served by the SaaS custom hostname in saas.tf" : "public allowlist (ADR-0051) — terraform/cloudflare owns this"
 }
 
-# ── the 優選 hop's own names (ADR-0052) ─────────────────────────────────────────────────────
-# `cdn.<zone>`: the shared DNS-only hop every `preferred:` row CNAMEs at. Its target is the
-# community edge list (`var.preferred_cname`) — the one string to change to switch lists.
-resource "cloudflare_dns_record" "preferred_cdn" {
-  count = var.manage_dns && length(local.preferred_hosts) > 0 ? 1 : 0
+# ── the 優選 hop ITSELF (ADR-0052) ──────────────────────────────────────────────────────────
+# `cdn.<zone>`: the shared DNS-only hop a `preferred:` row CNAMEs at, and — the part that is easy
+# to get wrong — the hop SEVEN hand-made names already point at, none of which this root declares:
+# `www`, `geodata`, `mihomo`, `assets`, `oci`, `track` and `vps`. Its target is the community edge
+# list (`var.preferred_cname`), the one string to change to switch lists.
+#
+# SO IT IS NOT CONDITIONAL ON A PREFERRED ROW EXISTING (measured 2026-12-11, ADR-0074). It used to
+# be `count = ... && length(local.preferred_hosts) > 0`, and retiring the last preferred row deleted
+# this record — which broke all seven names above at once, `www.example.com` (the apex redirect's
+# target) included, because their CNAME pointed at a name that no longer existed. The row's absence
+# says nothing about the hop: `preferred: true` decides how a name RESOLVES, while this record is
+# what any name resolves *through*.
+resource "cloudflare_dns_record" "cdn_hop" {
+  count = var.manage_dns ? 1 : 0
 
   zone_id = var.zone_id
   name    = local.preferred_cdn
@@ -132,7 +141,7 @@ resource "cloudflare_dns_record" "preferred_cdn" {
   content = var.preferred_cname
   proxied = false
   ttl     = 1
-  comment = "優選 hop (ADR-0052) — DNS-only CNAME at the community edge list"
+  comment = "優選 hop (ADR-0052) — shared by seven hand-made names; not a preferred-row artefact"
 }
 
 # `origin-<name>.<zone>`: what the custom hostname fetches (proxied, at the tunnel). No ingress rule

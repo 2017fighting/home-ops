@@ -144,6 +144,18 @@ due.
   Database CR dropped the `ntfy` database, and the `ntfy` **role had to be dropped by hand**
   (`DROP ROLE ntfy`; removing a row from `managed.roles` deletes nothing) → the edge apply → the two
   repository secrets deleted.
+- **The 優選 hop belongs to names this root never declared, and taking it down took seven with it
+  (measured 2026-12-11 — the one real damage of this retirement).** `cdn.<zone>` was
+  `count = var.manage_dns && length(local.preferred_hosts) > 0`, so the apply that removed ntfy
+  deleted it. Seven dashboard-made records CNAME at it — `www`, `geodata`, `mihomo`, `assets`,
+  `oci`, `track`, `vps` — and every one of them stopped resolving at once: `www.example.com` is the
+  apex redirect's target, and `geodata.example.com` is where the router and mihomo download the
+  geosite/geoip files. It was restored by hand within minutes (same content: DNS-only CNAME at
+  `var.preferred_cname`), verified end to end (`geodata.example.com/geosite.dat` → `200`, 2.2 MB;
+  `www.example.com` → `200`), and then **imported** into state as `cloudflare_dns_record.cdn_hop`
+  with `count = var.manage_dns ? 1 : 0`, so it now outlives every preferred row. The trap is the
+  field's name: `preferred: true` decides how a name RESOLVES; `cdn.<zone>` is what names resolve
+  *through*, and its consumer list is not a property of this repository.
 - **The edge apply takes TWO runs, and the first one fails on a real API rule.** The gate refuses a
   destructive plan by design ("inspect it, then apply by hand if intended") and deletes `tfplan` as
   it exits, so the hand-apply from `terraform/cloudflare/README.md` is the path. The first apply

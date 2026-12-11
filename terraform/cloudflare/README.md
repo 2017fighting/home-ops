@@ -55,6 +55,8 @@ The chain, as enforced:
 ```
 <name>.<zone>        CNAME cdn.<zone>                 (DNS-only)   ← one record, two shapes
 cdn.<zone>           CNAME $var.preferred_cname       (DNS-only)   ← the one place to switch lists
+                     ^ SHARED, and unconditional: `www`, `geodata`, `mihomo`, `assets`, `oci`,
+                       `track` and `vps` CNAME at it too, none of them declared here.
 custom hostname      <name>.<zone>, origin = origin-<name>.<zone>  ← Cloudflare for SaaS (saas.tf)
 origin-<name>.<zone> CNAME <tunnel>.cfargotunnel.com  (proxied)    ← ingress rewrites Host back
 <zone> ingress       origin-<name>.<zone> -> envoy, httpHostHeader = <name>.<zone>
@@ -111,6 +113,12 @@ this record is not allowed. This has been configured as a fallback origin server
 SaaS"* — even though the origin's destruction had already reported complete. A second plan a minute
 later was that one record, and it applied. Expect the two passes; 1039 here is the shape, not a
 mistake.
+
+**`cdn.<zone>` is not deleted with the last preferred row** (it is `cloudflare_dns_record.cdn_hop`,
+unconditional). The first run of this teardown DID delete it, because the record was still
+`count = … && length(local.preferred_hosts) > 0` — and seven names this root does not declare went
+down with it (`www`, `geodata`, `mihomo`, `assets`, `oci`, `track`, `vps`). If a future change ever
+makes that count conditional again, this paragraph is the reason not to.
 
 **Rollback**: drop `preferred: true` from the row and apply — the record returns in place to a
 proxied CNAME at the tunnel, and the custom hostname, the fallback origin, the `cdn`/`origin-*`/

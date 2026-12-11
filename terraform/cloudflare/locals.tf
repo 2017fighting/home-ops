@@ -97,7 +97,9 @@ locals {
   # cannot stay proxied.
   #
   # WHY A HOP AND NOT THE LIST IN THE ROW: one place to switch the edge list for every preferred
-  # name. `cdn.<zone>` exists only as that chain — no ingress rule and no HTTPRoute mention it.
+  # name. No ingress rule and no HTTPRoute mentions it — but do NOT read it as belonging to the
+  # preferred rows: seven dashboard-made names (`www`, `geodata`, `mihomo`, `assets`, `oci`, `track`,
+  # `vps`) CNAME at it today, which is why `tunnel.tf` keeps the record unconditionally (ADR-0074).
   #
   # WHY THE NAME NEEDS CLOUDFLARE FOR SAAS (ADR-0053; measured 2026-12-03): a DNS-only record ALONE
   # is refused — `403`, "DNS points to prohibited IP" (error 1000) — because the edge does not

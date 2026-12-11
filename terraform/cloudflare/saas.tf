@@ -88,7 +88,7 @@ resource "cloudflare_custom_hostname" "preferred" {
   # Cloudflare will attribute it. On a fresh apply the order is otherwise Terraform's guess.
   depends_on = [
     cloudflare_dns_record.public,
-    cloudflare_dns_record.preferred_cdn,
+    cloudflare_dns_record.cdn_hop,
     cloudflare_dns_record.preferred_origin,
   ]
 }
