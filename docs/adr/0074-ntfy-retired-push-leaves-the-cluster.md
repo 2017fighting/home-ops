@@ -1,10 +1,12 @@
 # ntfy retired: push leaves the cluster, and only the SENDER reaches anything
 
 Status: Accepted (2026-12-11). **Amended the same day, before anything of the successor was
-built: the replacement is Slack, not bark** (an incoming webhook per sender). The removal below
-is unchanged and so is the rule underneath it — the *sender* is the only end that has to reach
-anything. bark's paragraphs stay as the reasoning that got us here; the Decision and the
-Consequences say what the successor is.
+built: the replacement is Slack, not bark** (an incoming webhook per sink). **Amended again the
+same day, when the first sender was actually wired: `alertmanager`, and the rule is one webhook per
+SINK rather than per sender** (#664 — see "One webhook per sink"). The removal below is unchanged
+and so is the rule underneath it — the *sender* is the only end that has to reach anything. bark's
+paragraphs stay as the reasoning that got us here; the Decision and the Consequences say what the
+successor is.
 
 Supersedes **ADR-0042** (the server this retires) and answers
 **ADR-0043** (bark's own retirement, whose premise — "push notifications are ntfy's" — no longer
@@ -51,15 +53,24 @@ though nothing is wired yet: the reason to remove ntfy is the phone's path, and 
 improve while we wait — while every day it lives is a day a public name, a WAF skip and a database
 exist for a client that cannot reliably use them.
 
-**One webhook per sender, and that is a decision, not an accident.** A Slack webhook URL *is* its
+**One webhook per sink, and that is a decision, not an accident.** A Slack webhook URL *is* its
 credential — there is no account, no ACL and no admin to separate publishers the way ntfy's
 `deny-all` plus one write-only token per sender did. So the separation is per-URL: six senders, six
 webhooks, and a leaked one can post as that sender and no other. Rotating or revoking one leaves the
 other five alone. None of the six needs to live in this repo — see the last column.
 
-**The senders are the checklist, not the app.** Six identities published to ntfy, and this list is
-what the successor has to wire before it is done — each one lives outside this repo, so each is its
-own follow-up change (issue #662):
+**One webhook per SINK, not per sender** (amended 2026-12-11, #664 — the first sender to be wired
+forced the distinction). This paragraph first said "one webhook per sender", and `alertmanager`
+split it on its first day: an incoming webhook is **bound to one channel when Slack issues it**, so a
+sender that wants two channels needs two URLs. The rule that survives is per *sink* — ``(sender,
+channel)`` — and the reason is unchanged: a leaked or revoked URL exposes exactly the one channel it
+posts into. One sender holding several URLs is not the accident the original sentence forbade; one
+URL shared by several senders is.
+
+**The senders are the checklist, not the app.** Six identities published to ntfy, plus the cluster's
+own alertmanager — seven now, and this list is what the successor has to wire before it is done.
+Six of them live outside this repo, so each is its own follow-up change (issue #662); the seventh
+lives in it:
 
 | identity | sender | where it is wired |
 | --- | --- | --- |
@@ -69,6 +80,7 @@ own follow-up change (issue #662):
 | `router` | `router-backup` (immortalwrt-image), **fail-only** | the router's `/etc/router-backup/secrets.conf` |
 | `vps-deploy` | `headscale-backup` (vps-deploy), **fail-only** | `/etc/vps-deploy/backup.env` |
 | `github-ci` | `validate.yml`'s red-main alert | two GitHub repository secrets |
+| `alertmanager` | vmalertmanager, delivering every cluster alert. **Two sinks**: `#homelab-alerts` for alerts, `#homelab-gitops` for `FluxConverged` alone | `infrastructure/monitoring/vmalertmanager-config.sops.yaml` — in this repo (#664) |
 
 A fail-only channel with no server is **silent, not broken**: the two backups send only when
 something already failed, and their `-f`/`exit 1` (ADR-0043's fix) still reports the *backup's*
@@ -121,6 +133,18 @@ due.
   fake row and a WAF-skip line to police, bought to change whose log a silent failure lands in.
 - **Repoint the six senders at the SMTP relay in the meantime.** Touches three other repos for a
   channel that Slack is meant to replace, and email on a phone is the notification nobody reads.
+- **Leave the alertmanager on email (#664).** The cluster's own alerts were the one sender that
+  already worked, and moving them looks like churn. Rejected on the same sentence as the bullet
+  above — the mailbox is where a cluster alert goes to not be read — and because keeping two
+transports is two things that can fail and only one of them tells you when it does.
+- **Give the alertmanager one `channel:` per webhook instead of two URLs (#664).** An incoming
+  webhook carries its channel; `channel:` is only needed for a bot token against
+  `chat.postMessage`. Writing it in the config would add a second copy of a name Slack already owns,
+  and would not split `FluxConverged` away from the rest — a webhook posts where it was created.
+- **Keep `Watchdog` on so the Slack channel gets a heartbeat (#664).** The alert fires by design and
+  would have to be watched by something OUTSIDE this cluster to mean anything; with no external
+  dead-man's switch, re-enabling it is a message nobody reads in a channel people read. The
+  consequence of leaving it off is written down instead (see Consequences).
 - **Remove the 優選/Cloudflare-for-SaaS machinery as well** (it has zero instances after this).
   Rejected: a DNS-only name is a client-side decision that has nothing to do with push — the phone
   picks its own edge — and ADR-0053's shape should be one row away for the next such name, not a
@@ -145,9 +169,22 @@ due.
   non-terminal, not an absence. A name that never existed answers NXDOMAIN on the same zone — that
   comparison is the measurement. ADR-0053 already said that TXT is not ours to declare; deleting it
   by hand is what would make the name truly absent, and nothing does that automatically.
+- **The cluster's alerts now leave through Slack, and the Mail Relay kept its other customers**
+  (#664, `infrastructure/monitoring/vmalertmanager-config.sops.yaml`). Alertmanager delivers to
+  `#homelab-alerts`, with `FluxConverged` alone in `#homelab-gitops`. The four `global.smtp_*` keys
+  and both `email_configs` receivers went with it; the Mail Relay itself is untouched, because other
+  apps still submit their mail through it.
+- **One transport, accepted rather than mitigated.** With the mailbox gone there is a single delivery
+  path: a revoked webhook, a Slack policy change, or an alertmanager that cannot reach Slack fails
+  silently from the cluster's point of view — `AlertmanagerFailedToSendAlerts` would have to travel
+  over the channel that is failing, and `Watchdog` stays disabled
+  (`defaultRules.rules.Watchdog.enabled: false`). This is the same exposure the mailbox had, not a
+  new one, and the levers if it stops being acceptable are a second webhook on a second transport or
+  an external dead-man's switch that pings this sender.
 - **Nothing announces anything until #662 wires the six webhooks.** The fail-only pattern is still
   the whole notification surface (ADR-0043's closing point) and it now has no server behind it.
-  Each of the six is follow-up work in its own repo or dashboard; this ADR is the list.
+  Each of the six is follow-up work in its own repo or dashboard; this ADR is the list. The seventh,
+  `alertmanager`, IS wired (#664) — so what announces anything today is cluster alerts only.
 - **ADR-0062's citation now points at a deleted file**: it records the NFS root-squash measurement
   as `apps/ntfy`'s header's, and that header went with the app. The fact it cites, restated: these
   NFS exports squash root, so a container running as root cannot write a claim — which is why

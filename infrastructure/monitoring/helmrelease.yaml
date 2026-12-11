@@ -63,7 +63,10 @@ spec:
       enabled: true
       rules:
         # Watchdog is a dead-man's switch that fires by design; on this single-replica
-        # cluster with email alerting it only produces noise, so disable it.
+        # cluster with ONE flat notification channel it only produces noise, so disable it.
+        # A heartbeat is only worth sending if something OUTSIDE the cluster notices it
+        # stopped, and nothing does (ADR-0074's #664 amendment records the single-transport
+        # exposure that leaves).
         # Per-rule overrides live under defaultRules.rules.<AlertName> as a map with an
         # `enabled` key (NOT a bare bool): the sync-job template indexes `$ruleVal.enabled`,
         # so a bare `false` crashes helm rendering.
@@ -331,8 +334,9 @@ spec:
           limits:
             memory: 512Mi
 
-    # ── VMAlertmanager (email alerts → hello@example.com via the Mail Relay,
-    # CONTEXT.md — plaintext unauth :25, From alertmanager@example.com) ──
+    # ── VMAlertmanager (Slack alerts → #homelab-alerts, plus #homelab-gitops for
+    # FluxConverged alone — ADR-0074's seventh sender, #664; the Mail Relay kept its
+    # other customers and lost this one) ──
     # configSecret points at the SOPS-encrypted vmalertmanager-config Secret in
     # this dir (key: alertmanager.yaml); the chart skips its own managed config
     # when spec.configSecret is set
