@@ -111,6 +111,13 @@ resource "cloudflare_custom_hostname_fallback_origin" "preferred" {
 # visibly instead of quietly serving whatever a real origin would. Proxied because that is the
 # condition Cloudflare checks; the zone WAF's geo challenge would also answer it, which is fine for
 # a name no client is given.
+#
+# TEARING IT DOWN IS TWO APPLIES (measured 2026-12-11, ADR-0074). Destroying the origin first and
+# the record second is the correct order and it is what the graph does — and Cloudflare still
+# refused the record DELETE with error 1039 ("configured as a fallback origin server for SSL for
+# SaaS"), because the origin association was still visible to that check a moment after its own
+# destroy reported complete. The retry a minute later was the record alone and it applied. So a
+# 1039 on this record during a teardown is expected: plan again, do not reach for a `-target`.
 resource "cloudflare_dns_record" "preferred_fallback" {
   count = var.manage_dns && length(local.preferred_hosts) > 0 ? 1 : 0
 

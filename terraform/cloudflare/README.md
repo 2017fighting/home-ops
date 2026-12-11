@@ -103,10 +103,14 @@ curl -s -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
   "https://api.cloudflare.com/client/v4/zones/<zone_id>/custom_hostnames/fallback_origin"  # active
 ```
 
-**This is also the measured teardown.** ADR-0074 dropped `preferred: true` from the one row, and
-the apply that followed is the rollback below, run for real: the record returned in place to a
-proxied CNAME at the tunnel, and the custom hostname, its certificate, the fallback origin and the
-`cdn`/`origin-*`/`fallback` names all went.
+**This is also the measured teardown, and it takes TWO applies.** ADR-0074 dropped `preferred: true`
+from the one row, and the apply that followed is the rollback below, run for real (2026-12-11): the
+custom hostname with its certificate, both `ntfy` records, `cdn.<zone>` and the fallback ORIGIN all
+went in the first pass, which then FAILED on `fallback.<zone>` with error **1039** — *"Deletion of
+this record is not allowed. This has been configured as a fallback origin server for SSL for
+SaaS"* — even though the origin's destruction had already reported complete. A second plan a minute
+later was that one record, and it applied. Expect the two passes; 1039 here is the shape, not a
+mistake.
 
 **Rollback**: drop `preferred: true` from the row and apply — the record returns in place to a
 proxied CNAME at the tunnel, and the custom hostname, the fallback origin, the `cdn`/`origin-*`/

@@ -110,12 +110,18 @@ due.
 
 - **30 apps, 7 substrate rows, 13 databases** (31/7/14 before): the lint's golden line moves in
   the same commit, by its own rule (`scripts/tests/fixtures/lint/main.stdout`).
-- **The public surface is four names, all proxied**: `flux-webhook`, `router-ssh` (`machine`
-  authority), `vaultwarden` and `immich` (Client Certificate Gate). The **DNS-only preferred shape
-  has no instance**, and `Published Address` / `優選 Origin` in `CONTEXT.md` say so; the mechanism,
-  its terraform and the `public_surface` checks that pin it stay.
-- **A name with no owner.** After the apply, `ntfy.example.com` is NXDOMAIN — not the edge's 404 —
-  because ADR-0051 removed the wildcard that used to answer unmatched names.
+- **The public surface is five names, all proxied**: the four rows that say `public: true` —
+  `flux-webhook` and `agent-swarm-webhook` (`machine` authority), `vaultwarden` and `immich`
+  (Client Certificate Gate) — plus `router-ssh`, the one rowless origin. The **DNS-only preferred
+  shape has no instance**, and `Published Address` / `優選 Origin` in `CONTEXT.md` say so; the
+  mechanism, its terraform and the `public_surface` checks that pin it stay.
+- **A name with no owner — and not quite NXDOMAIN, measured.** After the apply nothing serves
+  `ntfy.example.com`, but the name still ANSWERS as NOERROR/empty (NODATA) rather than NXDOMAIN: the
+  custom hostname's ownership record, `_cf-custom-hostname.ntfy.example.com` (a grey TXT Cloudflare
+  wrote itself), outlives the hostname, and a name with a record at a *child* is an empty
+  non-terminal, not an absence. A name that never existed answers NXDOMAIN on the same zone — that
+  comparison is the measurement. ADR-0053 already said that TXT is not ours to declare; deleting it
+  by hand is what would make the name truly absent, and nothing does that automatically.
 - **Nothing announces anything until bark.** The fail-only pattern is still the whole notification
   surface (ADR-0043's closing point) and it now has no server behind it. Each of the six is
   follow-up work in its own repo; this ADR is the list.
@@ -128,8 +134,22 @@ due.
   there is no subscriber account. `Push Notification Server` stays as the concept with no instance,
   because the *reason* it was retired is the vocabulary worth keeping: which end has to be able to
   reach this cluster.
-- **The teardown, as it must be run** (the merge only deletes files; Flux prunes, a human steps):
-  `flux delete kustomization ntfy -n flux-system --silent` → `kubectl delete ns ntfy` → `mise run
-  va-audit` → `kubectl delete pv <the ntfy-attachments PV>` → `mise run tf-cloudflare-apply` (twice:
-  the second plan must say *No changes*) → `gh secret delete NTFY_URL`/`NTFY_TOKEN`. The as-run
-  measurements belong in the PR body on issue #658.
+- **The teardown, as run (2026-12-11), so the next one has a measured runbook rather than a
+  predicted one.** After the merge Flux did nothing to the app, exactly as ADR-0043 warns: the
+  rendered Kustomization went `Ready=False` ("kustomization path not found") with Deployment,
+  Service, HTTPRoute, PVC and the `pg-ntfy` CR still live. `flux delete kustomization ntfy
+  --silent` → the finalizer pruned the app's objects and helm-controller uninstalled the release →
+  `kubectl delete ns ntfy` (gone in 20s) → the PV went `Released`, its VolumeAttachment detached on
+  its own within seconds (`va-audit` clean, 44 attachments) → `kubectl delete pv` → the CNPG
+  Database CR dropped the `ntfy` database, and the `ntfy` **role had to be dropped by hand**
+  (`DROP ROLE ntfy`; removing a row from `managed.roles` deletes nothing) → the edge apply → the two
+  repository secrets deleted.
+- **The edge apply takes TWO runs, and the first one fails on a real API rule.** The gate refuses a
+  destructive plan by design ("inspect it, then apply by hand if intended") and deletes `tfplan` as
+  it exits, so the hand-apply from `terraform/cloudflare/README.md` is the path. The first apply
+  destroyed the custom hostname (with its certificate), both `ntfy` records, `cdn.<zone>` and the
+  fallback ORIGIN, then failed on `fallback.<zone>` with API error **1039** — *"Deletion of this
+  record is not allowed. This has been configured as a fallback origin server for SSL for SaaS"* —
+  even though the origin's own destruction had already reported complete. A second plan a minute
+  later was the one record, and it applied. So: dropping the last `preferred: true` row is a
+  two-apply teardown, and code 1039 on the fallback record is expected, not a mistake.
