@@ -20,8 +20,9 @@
 # fallback origin all derive to nothing and the next apply destroys them. The code stays: a
 # DNS-only name is a client-side decision that has nothing to do with push, and the next row that
 # needs one should have to add a row, not rebuild this shape from ADR-0053. Note what a preferred
-# row is FOR, though, because bark does not want one: it exists so a phone that FETCHES from this
-# cluster gets a reachable edge, and a push server whose phone never fetches does not care.
+# row is FOR, though, because nothing here wants one now: it exists so a phone that FETCHES from
+# this cluster gets a reachable edge, and a Slack webhook (ADR-0074) has no such phone — the sender
+# only has to reach Slack.
 #
 # WHY THE ORIGIN IS A SECOND NAME IN THIS ZONE, and not the fallback origin: a custom hostname
 # cannot fetch the name it is serving, and ADR-0052 measured the obvious alternative — a fallback

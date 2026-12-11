@@ -132,8 +132,8 @@ def git_show(root: pathlib.Path | str, rev_path: str) -> bytes:
     what is on the disk: a working-tree file edited after the commit is not what Flux will
     apply, so a gate that judges a committed SOPS blob must not read the disk. Nothing calls it
     today — its one caller, `ntfy-credentials-check`, left with ntfy (ADR-0074) — and it stays
-    because that guarantee is the reader's contract, asserted by its own suite, and the next
-    credential gate (bark's, ADR-0074) is what will want it back. `GIT_*` hook overrides are
+    because that guarantee is the reader's contract, asserted by its own suite, and it is what a
+    future credential gate will want back. `GIT_*` hook overrides are
     stripped exactly as in `git_ls_files`.
     """
     completed = subprocess.run(

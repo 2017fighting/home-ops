@@ -47,8 +47,9 @@ anycast address Cloudflare assigns. **No row says it any more**: `ntfy` was the 
 retired (ADR-0074), so every object below derives to nothing and the next apply destroys them. The
 code is kept — a DNS-only name is a client-side decision unrelated to push, and the next row that
 needs one should add a row rather than rebuild this shape. What it is for is worth remembering
-when the next notification server lands: a preferred name exists so a phone that FETCHES from this
-cluster gets a reachable edge, and a server that hands its body to APNs (bark) has no such phone.
+when the next notification path lands: a preferred name exists so a phone that FETCHES from this
+cluster gets a reachable edge, and a Slack webhook (ADR-0074) has no such phone — the sender only
+has to reach Slack.
 
 The chain, as enforced:
 

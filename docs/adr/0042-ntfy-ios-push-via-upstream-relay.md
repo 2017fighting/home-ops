@@ -1,6 +1,6 @@
 # ntfy: iOS push through the ntfy.sh relay, with postgres as the only store
 
-Status: **Superseded by [ADR-0074](0074-ntfy-retired-push-returns-as-bark.md)** (2026-12-11) — the
+Status: **Superseded by [ADR-0074](0074-ntfy-retired-push-leaves-the-cluster.md)** (2026-12-11) — the
 server is retired; the phone in this design had to reach THIS cluster for every notification, which
 a roaming phone does not do reliably. The reasoning below stays as the record of why it was chosen.
 Relates to **ADR-0019** (the tunnel every public name rides on),

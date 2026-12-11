@@ -1,6 +1,12 @@
-# ntfy retired: push comes back as bark, and only the SENDER has to reach this cluster
+# ntfy retired: push leaves the cluster, and only the SENDER reaches anything
 
-Status: Accepted (2026-12-11). Supersedes **ADR-0042** (the server this retires) and answers
+Status: Accepted (2026-12-11). **Amended the same day, before anything of the successor was
+built: the replacement is Slack, not bark** (an incoming webhook per sender). The removal below
+is unchanged and so is the rule underneath it — the *sender* is the only end that has to reach
+anything. bark's paragraphs stay as the reasoning that got us here; the Decision and the
+Consequences say what the successor is.
+
+Supersedes **ADR-0042** (the server this retires) and answers
 **ADR-0043** (bark's own retirement, whose premise — "push notifications are ntfy's" — no longer
 holds, while its teardown runbook still does). Relates to **ADR-0051** (the public allowlist
 `ntfy` was one of), **ADR-0052**/**ADR-0053** (the DNS-only/優選 shape `ntfy` was the only
@@ -23,22 +29,37 @@ arrive" often enough that the design's premise stopped being worth defending. AD
 over bark for its clients (Android, iOS, desktop, shell from one topic name), for attachments and
 for plain HTTP. None of those is the constraint that decides it.
 
-bark inverts which end must be reachable. The server hands the **body** to the platform push
-service (APNs) itself, so the phone needs nothing from this cluster — only the *sender* does, and
-the senders are the same machines that already POST today: a fail-only backup job, a CI job, the
-coding agent, an alerting rule. Sender reachability is a server-to-server hop that already works;
-receiver reachability is the thing that does not.
+The successor inverts which end must be reachable. bark would have handed the **body** to the
+platform push service (APNs) itself, so the phone needs nothing from this cluster — only the
+*sender* does, and the senders are the same machines that already POST today: a fail-only backup
+job, a CI job, the coding agent, an alerting rule. Sender reachability is a server-to-server hop
+that already works; receiver reachability is the thing that does not.
+
+**And the successor is Slack, not bark** (amended the same day). A Slack incoming webhook is the
+same inversion with nothing to run and nothing to keep: the sender POSTs to a URL Slack issued, and
+Slack owns everything past it — transport, the phone app, history, the lot. Nothing of ours is
+deployed, published, backed up or audited, which is exactly the class of thing this teardown just
+spent a day deleting. The cost is the one that made ntfy attractive (ADR-0042 chose it because its
+clients existed everywhere and the server was ours): the notification's CONTENT leaves the house and
+is read by a third party. That is the trade taken — the alternative was a self-hosted server whose
+one client cannot reliably reach it.
 
 ## The decision
 
-Retire ntfy now, end to end, and bring bark up as its own change. The order is deliberate even
-though the successor does not exist yet: the reason to remove ntfy is the phone's path, and that
-path does not improve while we wait — while every day it lives is a day a public name, a WAF skip
-and a database exist for a client that cannot reliably use them.
+Retire ntfy now, end to end, and wire the successor as its own change. The order is deliberate even
+though nothing is wired yet: the reason to remove ntfy is the phone's path, and that path does not
+improve while we wait — while every day it lives is a day a public name, a WAF skip and a database
+exist for a client that cannot reliably use them.
+
+**One webhook per sender, and that is a decision, not an accident.** A Slack webhook URL *is* its
+credential — there is no account, no ACL and no admin to separate publishers the way ntfy's
+`deny-all` plus one write-only token per sender did. So the separation is per-URL: six senders, six
+webhooks, and a leaked one can post as that sender and no other. Rotating or revoking one leaves the
+other five alone. None of the six needs to live in this repo — see the last column.
 
 **The senders are the checklist, not the app.** Six identities published to ntfy, and this list is
-what bark has to wire before it is done — each one lives outside this repo, so each is its own
-follow-up change:
+what the successor has to wire before it is done — each one lives outside this repo, so each is its
+own follow-up change (issue #662):
 
 | identity | sender | where it is wired |
 | --- | --- | --- |
@@ -61,7 +82,8 @@ due.
 - The PV is deleted by hand after `mise run va-audit` shows its attachment gone (issue #84's
   shape), and the TrueNAS dataset (`nova/k8s/pvc-…`) is **reported, never touched** — a 3h-expiry
   message cache is not a recovery point, which is ADR-0043's reasoning about bark's SQLite and
-  holds here for the same reason.
+  holds here for the same reason — and now applies to nothing at all, since a webhook keeps no
+  state here either.
 - Edge: the row IS the derivation. Removing it takes the DNS-only CNAME, the `preferred: true`
   優選 chain (`cdn.<zone>`, the custom hostname with its certificate, `origin-ntfy.<zone>`, the
   tunnel ingress rewrite, `fallback.<zone>` and the SaaS fallback origin) and the zone-WAF skip
@@ -74,37 +96,38 @@ due.
   the tunnel alert stops counting ntfy among the names it says are dead.
 - **The 2026-11-25 outage gate goes with its server.** `scripts/ntfy-credentials-check.py` judged
   `NTFY_AUTH_*` against ntfy's own startup parsers, because a malformed value takes the server down
-  with `validate.sh` green (ADR-0043's outage). With the server gone the rule has no subject, and
-  bark's credential is a device key in a URL path — nothing an ntfy parser knows about. The audit
+  with `validate.sh` green (ADR-0043's outage). With the server gone the rule has no subject, and a
+  webhook URL is not a credential this repo can judge offline anyway — nothing an ntfy parser knows
+  about. The audit
   family is **eight members**; what `Skipped` learned from that gate (a skip is not a pass, and its
   reason goes to stderr) stays, and so does `reporead.git_show`, whose only caller it was: reading
   the COMMITTED bytes is a guarantee the next credential gate will want.
 - **`validate.yml`'s red-main job is deleted, not left dormant.** It pushed a notification when a
   push to `main` failed validate (the 2026-12-07 / #568 18-hour red `main`). A job whose own header
-  explains a dead endpoint is the drift this repo's ADRs exist to stop, and bark's protocol is a
-  different one (`POST /<device-key>` with a JSON body), so the step is a rewrite either way. The
-  two repository secrets are deleted by hand; until bark lands, a red `main` shows up as GitHub's
-  failure mail alone.
+  explains a dead endpoint is the drift this repo's ADRs exist to stop, and a Slack webhook's
+  request shape (`POST` with `{"text": …}`) is a different one, so the step is a rewrite either way.
+  The two repository secrets are deleted by hand; until #662 wires a webhook, a red `main` shows up
+  as GitHub's failure mail alone.
 
 ## Alternatives rejected
 
-- **Keep ntfy alive until bark is deployed and cut over in one step.** The phone's path is the
+- **Keep ntfy alive until the successor is wired and cut over in one step.** The phone's path is the
   reason to remove it, and waiting does not improve it. It also keeps a public name, a WAF-skip
   entry, a database and a message cache alive for a client that cannot use them — the "nobody can
   tell whether it is alive" state ADR-0043 refused for a scaled-to-zero bark.
 - **Leave `notify-red-main` dormant (it already skips when `NTFY_URL` is unset).** Free today, and
-  a YAML block explaining ntfy to every reader until bark's PR rewrites it anyway.
+  a YAML block explaining ntfy to every reader until the wiring PR rewrites it anyway.
 - **Stand up a placeholder endpoint so the fail-only senders keep a live target.** A fake app, a
   fake row and a WAF-skip line to police, bought to change whose log a silent failure lands in.
 - **Repoint the six senders at the SMTP relay in the meantime.** Touches three other repos for a
-  channel that bark is meant to replace, and email on a phone is the notification nobody reads.
+  channel that Slack is meant to replace, and email on a phone is the notification nobody reads.
 - **Remove the 優選/Cloudflare-for-SaaS machinery as well** (it has zero instances after this).
   Rejected: a DNS-only name is a client-side decision that has nothing to do with push — the phone
   picks its own edge — and ADR-0053's shape should be one row away for the next such name, not a
   rebuild. It costs nothing to keep declared: every object in it counts out to zero.
-- **Keep the PVC/PV (or the database) for bark's attachments and message cache.** bark's storage is
-  bark's decision, made in bark's own ADR; a claim named `ntfy-attachments` would outlive its
-  reason, and `databaseReclaimPolicy: delete` already says what this database is worth.
+- **Keep the PVC/PV (or the database) for the successor's attachments and message cache.** A
+  webhook keeps neither, so there is nothing to inherit; a claim named `ntfy-attachments` would
+  outlive its reason, and `databaseReclaimPolicy: delete` already says what this database is worth.
 
 ## Consequences
 
@@ -122,18 +145,18 @@ due.
   non-terminal, not an absence. A name that never existed answers NXDOMAIN on the same zone — that
   comparison is the measurement. ADR-0053 already said that TXT is not ours to declare; deleting it
   by hand is what would make the name truly absent, and nothing does that automatically.
-- **Nothing announces anything until bark.** The fail-only pattern is still the whole notification
-  surface (ADR-0043's closing point) and it now has no server behind it. Each of the six is
-  follow-up work in its own repo; this ADR is the list.
+- **Nothing announces anything until #662 wires the six webhooks.** The fail-only pattern is still
+  the whole notification surface (ADR-0043's closing point) and it now has no server behind it.
+  Each of the six is follow-up work in its own repo or dashboard; this ADR is the list.
 - **ADR-0062's citation now points at a deleted file**: it records the NFS root-squash measurement
   as `apps/ntfy`'s header's, and that header went with the app. The fact it cites, restated: these
   NFS exports squash root, so a container running as root cannot write a claim — which is why
   `apps/agent-swarm`'s two storage classes exist, and what its comment now points at.
-- **`CONTEXT.md` loses `Upstream Relay` and `Publisher User`** — both are ntfy mechanisms (a relay
-  hop and a write-only topic account), and bark has neither: a device key identifies the phone and
-  there is no subscriber account. `Push Notification Server` stays as the concept with no instance,
-  because the *reason* it was retired is the vocabulary worth keeping: which end has to be able to
-  reach this cluster.
+- **`CONTEXT.md` loses `Upstream Relay`, `Publisher User` and the `Push Notification Server` concept
+  itself** — a relay hop, a write-only topic account and a server are all ntfy's mechanisms, and the
+  successor has none of them: a webhook URL is the identity *and* the credential, and there is no
+  account, topic or subscriber on our side at all. What the glossary keeps is the durable
+  distinction, now under **Notification Webhook**: which end has to be able to reach anything.
 - **The teardown, as run (2026-12-11), so the next one has a measured runbook rather than a
   predicted one.** After the merge Flux did nothing to the app, exactly as ADR-0043 warns: the
   rendered Kustomization went `Ready=False` ("kustomization path not found") with Deployment,

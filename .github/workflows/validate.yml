@@ -101,6 +101,6 @@ jobs:
           actionlint
           zizmor --offline .github/workflows
 
-  # There is no red-main push signal at the moment: it was ntfy's (ADR-0042, ADR-0043),
-  # and ntfy is retired (ADR-0074) until bark lands. A red main shows up as GitHub's
-  # failure mail alone — which is what let #568 sit red for 18 hours on 2026-12-07.
+  # There is no red-main push signal at the moment: it was ntfy's (ADR-0042, ADR-0043), and
+  # ntfy is retired (ADR-0074) until #662 wires a Slack webhook. A red main shows up as
+  # GitHub's failure mail alone — which is what let #568 sit red for 18 hours on 2026-12-07.

@@ -1,7 +1,7 @@
 ---
 # bark retired: push notifications are ntfy's, and every sender moved first
 
-Status: Accepted (2026-11-25). **Its premise is void since [ADR-0074](0074-ntfy-retired-push-returns-as-bark.md)
+Status: Accepted (2026-11-25). **Its premise is void since [ADR-0074](0074-ntfy-retired-push-leaves-the-cluster.md)
 (2026-12-11)**: ntfy is retired, so push is nobody's again and bark comes back as the successor. The
 teardown runbook and the fail-only reasoning below stand. Relates to **ADR-0042** (ntfy, the successor), **ADR-0020** (the Gate
 Class — bark's row was `machine`), **ADR-0016** (the audits that would keep reporting it) and
