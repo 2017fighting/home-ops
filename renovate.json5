@@ -49,6 +49,9 @@
   // 没有判断力），mise 与 python 并成一个 groupName（减少排队级数）。`rebaseWhen:
   // "never"` 看起来是第三条捷径，实际不成立：Renovate 只合 up-to-date 的分支，
   // never 会让 behind 的 PR 永远合不动，官方文档也明确不推荐。
+  //
+  // 2026-12-11（#666）：python 退出该组并被禁用 —— 它的 patch 会跑在 uv 内嵌清单
+  // 前面，一个成员的红灯就能卡住整组；详写见 packageRules 末尾那条。
   platformAutomerge: false,
 
   // 语义化提交：启用后下面 packageRules 的 semanticCommitType/Scope 才生效，
