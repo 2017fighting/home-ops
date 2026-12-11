@@ -11,7 +11,7 @@ kubeconform = "0.8.0"
 kubectl = "1.35.10"    # match cluster minor (terraform/variables.tf k8s_version); skew ±1
 kustomize = "5.8.3"
 lefthook = "2.3.2"
-node = "26.14.0"       # runtime for npm:oxfmt
+node = "26.15.0"       # runtime for npm:oxfmt
 "npm:oxfmt" = "0.82.0"
 # No `python` entry, deliberately (#537): the interpreter belongs to uv, is pinned in
 # `.python-version`, and is installed by `uv sync` (the `[deps.uv]` provider below). mise
@@ -22,20 +22,20 @@ node = "26.14.0"       # runtime for npm:oxfmt
 # from a PATH the suite itself builds.
 sops = "3.13.3"
 shellcheck = "0.12.0" # bash linter (lefthook pre-commit)
-ruff = "0.17.6"       # python linter (lefthook pre-commit + the validate:ruff stage, #477)
+ruff = "0.17.7"       # python linter (lefthook pre-commit + the validate:ruff stage, #477)
 # Pinned because ruff's DEFAULT rule set is version-coupled: 0.17.6's default
 # reports 140 findings on this tree, so `ruff.toml` at the repo root selects
 # E4/E7/E9/F explicitly (the pycodestyle+pyflakes floor) and every caller — the
 # hook, the CI stage, an editor — inherits THAT instead of whatever a bump brings.
 talos = "1.14.5"     # talosctl — one minor ahead of live 1.13.5 during the upgrade window (2026-10-31)
 terraform = "1.17.3"
-uv = "0.13.13"       # the one python env: pyproject.toml + uv.lock at the root, `uv sync` in deps.uv (#537)
+uv = "0.13.14"       # the one python env: pyproject.toml + uv.lock at the root, `uv sync` in deps.uv (#537)
 yamllint = "1.38.0"  # semantic YAML lint (lefthook pre-commit `yaml-lint`, config: .yamllint)
-flux2 = "2.10.1"     # provides `flux`
+flux2 = "2.10.2"     # provides `flux`
 # NOT the same binary as flux2: this is the one that renders ResourceSet
 # templates offline (`flux-operator build resourceset`), which scripts/validate.sh
 # now runs on clusters/home/*.yaml. `flux build` has no resourceset subcommand.
-flux-operator = "0.64.1"
+flux-operator = "0.65.0"
 zizmor = "1.33.1"
 
 # [env] deliberately empty: kubeconfig/talosconfig stay wherever they are
