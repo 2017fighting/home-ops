@@ -23,7 +23,11 @@
 #
 # Secrets in pi-slack-signal-secret.sops.yaml: the two Slack tokens, PISIG_TOKEN, and
 # VALKEY_URL with the shared Valkey auth inline. A missing one stops the container before its
-# first log line with `<NAME> is required` — that sentence is the whole diagnosis.
+# first log line with `<NAME> is required` — that sentence is the whole diagnosis. Since 0.1.1
+# so does a `SLACK_USER_ID` Slack will not open a DM to: the relay opens the DM once at
+# startup, and `cannot_dm_bot` / `user_not_found` exit 1 with `slack.dm.refused` as the last
+# line (0.1.0 ran green and skipped every notice — the first deploy shipped the bot's own id,
+# home-ops #670 → #672). A correct id adds exactly one line, `slack.dm.ready {channel}`.
 #
 # Resources are NOT a right-sized pass (CONTEXT.md "Right-size pass"): nothing has been
 # measured yet, so they are inherited from piswitch, the same class of process (one Bun
@@ -51,7 +55,7 @@ spec:
           app:
             image:
               repository: ghcr.io/2017fighting/pi-slack-signal # upstream name, written verbatim (ADR-0026)
-              tag: "0.1.0" # the only tag there is: a version tag is the only thing that publishes
+              tag: "0.1.1" # the only tag there is: a version tag is the only thing that publishes
               pullPolicy: IfNotPresent
             envFrom:
               - configMapRef:
