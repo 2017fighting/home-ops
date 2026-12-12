@@ -268,6 +268,13 @@ spec:
         # state and have already been reset once, and this one is part of the app's
         # address, not a per-agent knob.
         CORS_ALLOWED_ORIGINS: https://agent-swarm.example.com
+        # The script executor is the sandbox every inline `script-run` and every
+        # `code-match` node runs in. quickjs is the deployment's executor: `native`
+        # runs as root with all capabilities dropped and dies with EPERM chown on /tmp.
+        # Stated in deployment env for the same reason as CORS_ALLOWED_ORIGINS above,
+        # and it must win: a global swarm_config row of the same name is copied over
+        # process.env at boot, so the row is deleted after this merges (PR body).
+        SCRIPT_EXECUTOR: quickjs
         # The App is installed account-wide (a deliberate blast radius); per-repo
         # installation tokens are minted for repos under this owner, and only repos
         # registered in `swarm_repos` are actually worked on.
