@@ -41,20 +41,46 @@ HDD pools with **no SLOG and no L2ARC**. Three consequences, all measured rather
 
 ADR-0055 and ADR-0057 both record migration cost as **~6–10 files/s** (`lanraragi-library` 5.7,
 `syncthing-folders` 7.9), and this ADR was written expecting `hath-upload-cache`'s ~3 000 000 files
-to be an **83-hour** copy. Measured on 2026-12-12 in the running pod:
+to be an **83-hour** copy. The first probes, taken on 2026-12-12 in the running pod, said the
+estimate was wrong by three orders of magnitude:
 
-| Probe | Result |
+| Probe (warm) | Result |
 |---|---|
 | `tar -cf /dev/null -C /hath/cache/00 .` (12 184 files, 2.0 GiB) | **2 s ≈ 6 000 files/s** |
 | synthetic 2 000 × 100 KiB files into the Node's `/tmp` | 1 s |
 | `dd if=/dev/zero of=/tmp/x bs=1M count=1024 oflag=direct` on a Node | 1 s ≈ 1 GB/s |
 | the same 12 184 files through a `tar`→`tar` pipe into `/tmp` | **did not finish in 100 s — unexplained** |
 
-So the ~10 files/s figure is a property of **`rsync` writing over NFS**, not of NFS reading: the
-read half is nearly free and the write half is what the old numbers measured. The one probe that
-disagrees is labelled rather than discarded, and it is why the batch below opens with a calibration
-step instead of a window: **a copy's cost has a direction**, and a migration budget derived from a
-two-sided NFS→NFS number will be wrong by an order of magnitude in either direction.
+**The 6 000 was the ARC.** That probe read a directory the same session had already read once, and
+a 2 GiB directory fits in the appliance's ~4.5 GiB cache; the copy that actually ran — 24 concurrent
+`tar` lanes over the same volume — measured **~44 files/s aggregate**, and one *cold* directory read
+took over 200 s for ~12 000 files. So ADR-0055's ~10 files/s was much closer than the table above
+claimed, and the 83-hour estimate was the right order of magnitude after all: the honest projection
+for that volume is **~19 hours**.
+
+Both directions are real and they are not symmetric, which is the part worth keeping:
+
+| Side | Measured | Where |
+|---|---|---|
+| NFS **read**, cold, small files | ~40–60 files/s | this ADR, the copy that ran |
+| NFS **write**, small files | 5.7–7.9 files/s | ADR-0055's two batches |
+| block **write**, the same copy's destination | 1 GiB in 2 s; 2 000 × 150 KiB creates in 3 s | this ADR |
+
+So the destination was never the wall, and neither was the link: **the appliance's per-file NFS
+service is**, at ~50 files/s whatever the stream count once a handful of lanes have saturated it.
+More lanes did not fix it (6 lanes ran at ~12 files/s; 24 at ~44), which is the same ceiling
+`nfsd`'s four threads put under everything else in this repo.
+
+What this changes about the batch, and what it does not:
+
+- **`hath-upload-cache` is a ~19-hour background copy, not a window.** It runs while the app keeps
+  serving from the old claim (an NFS source is mountable beside a live claim), so the cost is
+  sustained appliance load rather than downtime — which is a cost this ADR's own premise says to be
+  suspicious of, and the reason the refill path stays on the table for any cache this size.
+- **The calibration step earned itself.** It was written into the batch on the strength of an
+  unexplained probe, and the probe was the thing that was wrong.
+- **The rule still holds**: a copy's cost is a per-file round trip, and a budget derived from a
+  two-sided number will be wrong — just less often in the direction this ADR first guessed.
 
 ## Decision
 
@@ -141,9 +167,11 @@ config volumes whose migration costs more than their I/O does.
   `refquota` is; a zvol goes through `csi-resizer` + the filesystem's own grow, which this repo has
   never run. `hath-upload-cache`'s 544 GiB is the volume most likely to need it, and its header
   currently promises the NFS behaviour.
-- **The migration's unit of cost is a file, and its direction matters.** Read is fast, write is not;
-  a budget derived from ADR-0055's two-sided NFS→NFS numbers is wrong in both directions. The window
-  opens with a calibration on a throwaway 50 GiB claim, not with the copy.
+- **The migration's unit of cost is a file, and neither direction is free.** Cold NFS reads run at
+  ~40–60 files/s and NFS writes at 5.7–7.9, so a budget taken from either alone is wrong — and
+  `hath-upload-cache`'s ~3.0M files are therefore ~19 hours of sustained appliance load, not a
+  window. The batch opens with a calibration for exactly this reason, and it is the step that
+  caught the first estimate being an ARC hit.
 - **`truenas-nfs-retain` outlives this batch without keeping its promise.** The eleven personal
   volumes are its only bound claims, and `docs/storage-snapshots.md` claims it has had none since
   2026-12-08 (they landed on the same day, in the same launch). After window 2 that sentence becomes
