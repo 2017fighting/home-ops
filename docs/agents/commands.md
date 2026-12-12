@@ -66,6 +66,8 @@ kubectl get node home-cp-1 -o jsonpath='{.status.allocatable.nvidia\.com/gpu}'  
 
 Objects that exist in the cluster but are declared nowhere — namespaces, volumes that outlive their claim, claims nothing accounts for, and the TrueNAS datasets behind them. None is part of `scripts/validate.sh`: that pass is offline by design, and these need a cluster. All of them exit 1 on anything found and 2 when they cannot run.
 
+> Run these from a checkout at the revision the cluster is on: "declared" means *tracked in this checkout's git index*, so a `main` that is behind reports every app merged since as undeclared (2026-12-12: `pi-slack-signal`, one merge after the checkout).
+
 ```bash
 mise run ns-audit
 mise run pv-audit

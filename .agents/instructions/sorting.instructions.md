@@ -12,5 +12,5 @@ Every manifest starts with a `#` comment block (after the leading `---`) describ
 
 ## What NOT to sort
 
-- **Values inside `configMap.data.*`** that are embedded config strings (e.g. an app's YAML/INI blob stored as a string) — leave the embedded content as-is.
+- **Values inside `configMap.data.*`** that are embedded config strings (e.g. an app's YAML/INI blob stored as a string) — leave the embedded content as-is. The formatter does not honour this: it re-indents a block scalar's lines when it reflows around it, the outer file stays valid, and only the string breaks. A `data` key named `*.yml`/`*.yaml` is therefore parsed on its own by `scripts/embeddedyaml.py` (`validate:embeddedyaml`; pre-commit's `embedded-yaml` row reads the staged tree) — if it names YOUR key after an `oxfmt --write`, re-indent the block to its neighbours and check again.
 - **`env`/`data` maps** where order is meaningful to the image (rare; if an app's docs say order matters, leave it).

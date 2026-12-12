@@ -57,6 +57,20 @@ pre-commit:
       glob: ["*.sh"]
       run: shellcheck {staged_files}
 
+    # The YAML INSIDE a ConfigMap, parsed on its own (scripts/embeddedyaml.py, 2026-12-12).
+    # oxfmt — the `format-yaml` row — treats a `data:` string as an opaque scalar and re-indents
+    # its lines when it reflows around it: six lines of apps/authelia/configmap.yaml's embedded
+    # policy moved by two columns, the outer document stayed valid, the formatter said clean,
+    # and the embedded one stopped parsing. WHAT THIS ROW CATCHES is an embedded document that
+    # is already broken when it is staged — a hand edit, a paste. It runs in parallel with the
+    # formatters and reads the working tree, so it cannot promise to see what THEY write; the
+    # formatter-caused break is the `validate:embeddedyaml` stage's to catch, on pre-push and in
+    # CI, where the tree is the committed one. Only a `.yml`/`.yaml` data key is read; a scoped
+    # run that finds none is green, so an ordinary ConfigMap does not redden the commit.
+    embedded-yaml:
+      glob: ["*.yaml", "*.yml"]
+      run: uv run --quiet --locked scripts/embeddedyaml.py --check -- {staged_files}
+
     # The python half of the shellcheck gate: a defect floor, not a style mandate. The rule
     # set is `ruff.toml` at the repo root, NOT ruff's default — 0.17.6's default is broader and
     # version-coupled (it reports 140 findings on this tree), so the repo selects E4/E7/E9/F

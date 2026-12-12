@@ -161,6 +161,8 @@ depends = [
   "validate:lint",
   "validate:test-embeddedpy",
   "validate:ruff",
+  "validate:test-embeddedyaml",
+  "validate:embeddedyaml",
   "validate:shellcheck",
   "validate:test-shim",
   "validate:test-tfgate",
@@ -400,6 +402,29 @@ ruff check .
 exec uv run --quiet --locked scripts/embeddedpy.py --check
 ' _ "$@"
 '''
+
+[tasks."validate:test-embeddedyaml"]
+# The embedded-YAML parser's contract (scripts/embeddedyaml.py, 2026-12-12): which `data:` keys
+# count as an embedded document, that parseability is the WHOLE contract (a list at the top
+# level parses — dynacat's pages), that a scoped run finding nothing is green while the
+# whole-tree walk finding nothing is exit 2, and the breakage of 2026-12-12 verbatim. It runs
+# BEFORE the check row for the same reason every other suite does: a reader that stopped
+# finding the documents must read as a broken reader, never as "the embedded YAML is clean".
+description = "Contract tests for the ConfigMap YAML parser (offline)"
+run = "uv run --quiet --locked scripts/tests/test_embeddedyaml.py"
+
+[tasks."validate:embeddedyaml"]
+# The YAML INSIDE ConfigMaps, parsed as YAML (scripts/embeddedyaml.py). `oxfmt` treats a `data:`
+# string as an opaque scalar and re-indents its lines when it reflows the document around it;
+# on 2026-12-12 six lines moved by two columns inside apps/authelia/configmap.yaml's embedded
+# policy, the OUTER document stayed valid, `oxfmt --check` said clean, and only `gatemodel`
+# reading that one key surfaced it — a ConfigMap nothing else reads would have failed at pod
+# start. This row parses each `*.yml`/`*.yaml` data key on its own, so the gap is closed for
+# every ConfigMap, not the one with a reader. Depends on its contract suite for the same
+# reason validate:lint does.
+description = "Parse every YAML document embedded in a ConfigMap as YAML on its own"
+depends = ["validate:test-embeddedyaml"]
+run = "uv run --quiet --locked scripts/embeddedyaml.py --check"
 
 [tasks."validate:shellcheck"]
 # Shell lint over EVERY script in the tree (2026-11-02, #166). lefthook's pre-commit hook

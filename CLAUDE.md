@@ -45,6 +45,8 @@ mise run render apps/<app>                  # app dirs are PLAIN roots (no
 kustomize build infrastructure/<component> | kubectl apply --dry-run=client -f -
 ```
 
+> Read a registry ROW with `rg -n -A12 'name: <app>' clusters/home/app-registry.yaml`, not the whole file — it is 27 KB of comments, one row of which is yours. > And stage first: `scripts/lint.py` judges what git TRACKS, so an untracked app dir does not exist to it and its row reads as `points at missing apps/<app>`.
+
 > The edge prose that used to sit here — the per-PoP probe, the WAF skip — is ADR-0051's
 > subject now: the public surface is an allowlist derived from the registry rows (the `public: true`
 > rows plus the rowless `router-ssh` origin), so `$my_vps` only decides the WAF skip, never a
