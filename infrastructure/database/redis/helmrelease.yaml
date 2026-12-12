@@ -25,15 +25,19 @@ spec:
     primary:
       persistence:
         enabled: true
-        # `truenas-nfs-snap7d` (ADR-0055's 7-day tier), not the flat
-        # `truenas-nfs-retain` this claim sat on for 150 days. Redis is the most
-        # rebuildable volume in the cluster — authelia sessions, immich/outline
-        # caches — so it wants the shortest window that exists rather than
-        # none at all. The class is IMMUTABLE on a `volumeClaimTemplate` and the
-        # chart names the claim after the pod, so this moved by RECREATING the
-        # claim and the StatefulSet, with the AOF files copied across in between:
-        # docs/storage-snapshots.md › "A claim the chart names itself".
-        storageClass: truenas-nfs-snap7d
+        # `truenas-iscsi-snap7d` — the block twin of ADR-0055's 7-day tier, since ADR-0075.
+        # AOF puts `fsync` on the write path, which is the one thing NFS should not be asked
+        # for (a 190 MiB `appendonlydir`, measured 2026-12-12). The window stays the shortest
+        # that exists: Redis is still the most rebuildable volume in the cluster — authelia
+        # sessions, immich/outline caches — it is the protocol that was wrong, not the tier.
+        #
+        # The class is IMMUTABLE on a `volumeClaimTemplate`, and the chart names the claim
+        # after the pod, so this is a RECREATE and never an edit: the claim and the
+        # StatefulSet go, the operator provisions an empty volume on the new class, and the
+        # AOF is copied in from the old dataset's NFS path while the pod is stopped
+        # (docs/storage-snapshots.md › "A claim the chart names itself"). Which also means the
+        # merge alone changes nothing live — the old claim keeps its class until that runs.
+        storageClass: truenas-iscsi-snap7d
         size: 8Gi
       resources:
         requests: { cpu: 100m, memory: 128Mi } # 7d p99 71Mi (15s steps) × 1.15 = 82Mi;
