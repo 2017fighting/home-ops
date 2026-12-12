@@ -610,12 +610,17 @@ visible from the node — `kubectl debug` cannot reach it (kube-system enforces 
   a Cluster bootstrap, not a claim migration, and its old datasets live out a 30-day rollback window
   with ADR-0057 as the decision record. The three monitoring claims moved on 2026-12-05 by being
   recreated empty — see "A claim the chart names itself" above.
-- **`truenas-nfs-retain` has had no bound claim since 2026-12-08.** `database/valkey-data` moved to
-  `truenas-nfs-snap7d`; it is a StatefulSet `volumeClaimTemplate`, so the class lives in a chart
-  value and the claim's name is the pod's — the move was a recreate of both, and the AOF files
-  crossed by copy (see "A claim the chart names itself" above). **The class stays declared anyway**:
+- **`truenas-nfs-retain` was empty for a day, and agent-swarm refilled it.** `database/valkey-data`
+  moved to `truenas-nfs-snap7d` on 2026-12-08, and this bullet used to say the class had had no bound
+  claim since then; the same launch bound **eleven** — `agent-swarm`'s `personal-*`
+  `volumeClaimTemplates` claims (ADR-0062), which are `truenas-nfs-retain` and sit in the legacy
+  `nova/k8s` tree with no schedule at all. So the class did not retire, it changed hands, and the
+  sentence was true only for the hours between the two. ADR-0075 moves those eleven onto
+  `truenas-iscsi-snap30d`, which is what makes it true again — **the class stays declared anyway**:
   four `Released` PVs name it, and one — `pvc-03fd36c6`, javdb-rss's state — is in
   `scripts/pv-audit.py`'s `KEEP` map on purpose (ADR-0031). It goes when the last of those does.
+  (Its `volumeClaimTemplate` twin is the reason a class move for a StatefulSet is a claim recreate,
+  not an edit: the class lives in a chart value and the claim's name is the pod's.)
   `truenas-iscsi-retain` remains the opposite case: deleted by #524 while its rollback window was
   still open, so its two `Released` PVs name a missing class (ADR-0057, amended 2026-12-07; #526
   recreates it by hand if the window is ever exercised).

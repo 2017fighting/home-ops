@@ -1,0 +1,162 @@
+# The protocol boundary: block for metadata, NFS for sharing, the Node for what its app rebuilds
+
+Status: Accepted (2026-12-12). Continues [ADR-0055](0055-pvc-snapshots-are-a-storageclass-tier.md)
+(the five NFS tiers) and [ADR-0057](0057-iscsi-tiers-and-the-reaper-that-bounds-recovery-points.md)
+(their iSCSI twins, and the reserved `home-ops/iscsi/<tier>` path). It supersedes nothing. The two
+findings it answers are #654 (a 56-minute `qbittorrent-private` startup) and the
+`NodeSystemSaturation` alert that opened this work, whose root cause was four `agent-swarm` pools
+running `bun install` on `/workspace/personal` over NFSv4.1 and dragging the whole `nova` pool down
+with them.
+
+## The question this ADR exists to answer
+
+"Is it worth moving a volume off NFS onto iSCSI?" — asked once per volume, with the answer
+re-derived from scratch each time, is how `hath-upload-cache` came to be classified as "bulk
+sequential, leave it on NFS" in the very session that measured it as **3 000 000 small files**. So
+the decision recorded here is not a list of volumes; it is **which question decides a volume's
+protocol**, plus a check that fails when a manifest contradicts it.
+
+## What the protocols actually are on this cluster
+
+Both terminate on **one appliance**: vm 100, 4 cores, **8 GiB** since ADR-0072 took 8 GiB off its
+ARC (which fell from 9.83 to ~4.5 GiB and lost its demand-data hit rate 88.3 % → 72.6 %), serving
+HDD pools with **no SLOG and no L2ARC**. Three consequences, all measured rather than argued:
+
+- **The protocol gives no bandwidth, no IOPS and no isolation.** That alert is the evidence: while
+  four pools ran `bun install` over NFS, the **iSCSI** volumes on the same pool went from 12–21 ms to
+  26–41 ms write latency (`pg-1/2`, `magpie`, `valkey`, `qbittorrent` all stalled). Moving a volume
+  between protocols moves *how it asks the NAS*, never *how much the NAS has*.
+- **What NFS charges is one round trip per file path.** #654's stalled loader thread has one kernel
+  stack for 7842 torrents — `vfs_getattr → nfs_getattr → __nfs_revalidate_inode → nfs4_proc_getattr
+  → rpc_wait_bit_killable` — and the storm is the same cost from the other side: `Open`/`Write`/
+  `Link` at 30–49/s against 4 `nfsd` threads on 4 cores, all in `D`. A block device pays none of it:
+  the metadata is XFS/ext4's, committed to a zvol, and the NAS sees one queue instead of a
+  conversation.
+- **What iSCSI costs is structural, and it is not performance.** One writer per volume
+  (`ReadWriteOnce`); a detach/attach cycle per Node move; an iSCSI session in the Node's data path
+  (the `iscsi-tools` extension is in the base Talos schematic, so all three Nodes can serve one);
+  and a zvol that is **fully reserved** whether or not it holds data (measured below).
+
+## The measurement that decided the batch, and the number it replaced
+
+ADR-0055 and ADR-0057 both record migration cost as **~6–10 files/s** (`lanraragi-library` 5.7,
+`syncthing-folders` 7.9), and this ADR was written expecting `hath-upload-cache`'s ~3 000 000 files
+to be an **83-hour** copy. Measured on 2026-12-12 in the running pod:
+
+| Probe | Result |
+|---|---|
+| `tar -cf /dev/null -C /hath/cache/00 .` (12 184 files, 2.0 GiB) | **2 s ≈ 6 000 files/s** |
+| synthetic 2 000 × 100 KiB files into the Node's `/tmp` | 1 s |
+| `dd if=/dev/zero of=/tmp/x bs=1M count=1024 oflag=direct` on a Node | 1 s ≈ 1 GB/s |
+| the same 12 184 files through a `tar`→`tar` pipe into `/tmp` | **did not finish in 100 s — unexplained** |
+
+So the ~10 files/s figure is a property of **`rsync` writing over NFS**, not of NFS reading: the
+read half is nearly free and the write half is what the old numbers measured. The one probe that
+disagrees is labelled rather than discarded, and it is why the batch below opens with a calibration
+step instead of a window: **a copy's cost has a direction**, and a migration budget derived from a
+two-sided NFS→NFS number will be wrong by an order of magnitude in either direction.
+
+## Decision
+
+**1. Three places, and each volume has exactly one judge.**
+
+| Place | The volumes it is for | The judge |
+|---|---|---|
+| **Block** (`truenas-iscsi-*`) | metadata-dense, single-writer, can be stopped once | one round trip per file path is its enemy |
+| **NFS** (`truenas-nfs-*`, the hardlink substrate) | shared (`ReadWriteMany`), or bulk sequential | many readers, or a few large reads |
+| **Node-local** (emptyDir) | what its app can rebuild by itself | it should never have crossed the network |
+
+The third place is new to this repo's vocabulary and it is the cheapest of the three: the Nodes'
+`ephemeral-storage` is **69.75 GiB each, on the hypervisor's NVMe thin pool** (ADR-0072), measured
+at ~1 GB/s, against a NAS whose pool is HDD. A build cache or a transcode scratch file does not need
+to be on any NAS.
+
+**2. The rule is enforced where it can be machine-checked.** `scripts/lint.py` check 24
+(`storagemodel.protocol_problems`) files a finding for any declared `PersistentVolumeClaim` whose
+`accessModes` contain `ReadWriteMany` while its StorageClass declares `parameters.protocol: iscsi`
+(or `nvmeof`). A class that declares no protocol is declined rather than accused, because "which
+protocol" is exactly what such a class has not said.
+
+**3. `scratch` gets an iSCSI twin, and `hath-upload-cache` is its member.** `truenas-iscsi-scratch`
+joins `snap30d`/`snap7d` in `storageclass-iscsi-tiers.yaml`: no `snapshot.*` keys and
+`reclaimPolicy: Delete`, mirroring `truenas-nfs-scratch` — a cache's 544 GiB under `Retain` is the
+leak `docs/storage-snapshots.md` exists to prevent. ADR-0057's rule that "a class earns its
+existence from a member" is satisfied by that one volume, and `volblocksize: 16K` is free here
+because the cache's p50 file is **111 KB** (p90 360 KB): nothing aliases below a 16 KiB record.
+
+**4. The batch, in three windows, each a PR.** Tier membership is per volume and survives the
+window; the *reasons* are in the table below.
+
+| Volume | Now | To | Why |
+|---|---|---|---|
+| `qbittorrent-private/qbittorrent-state` | 10Gi `nfs-snap30d`, RWX | 10Gi `iscsi-snap30d`, RWO | SQLite + WAL, 1.2 GB db + 46 MB WAL, one GETATTR per torrent at startup (#654) |
+| `agent-swarm/personal-*` × 11 | 20Gi `nfs-retain` (the legacy `nova/k8s` tree, no schedule) | 20Gi `iscsi-snap30d` | git worktrees and `bun install`; the 17 076-entry chown walk (#642) is a local-fs walk afterwards |
+| `database/valkey-data` | 8Gi `nfs-snap7d` | 8Gi `iscsi-snap7d` | AOF `fsync` on NFS |
+| `hath/hath-upload-cache` | 544Gi `nfs-scratch` | 544Gi `iscsi-scratch` (new class) | ≈3 000 000 files averaging 180 KiB served to peers — the estate's only random-small-read volume |
+| `jellyfin/jellyfin-transcode`'s `transcodes/` | 50Gi `nfs-snap7d` | **emptyDir** | transcode output is scratch by definition; `cache/images` (trickplay, measured **50 MiB**) stays on the PVC |
+
+**5. What stays on NFS is a decision too, not an omission.** The hardlink substrate's PVs (7 apps,
+one dataset — hardlinks cannot cross a filesystem), `magpie-state` (ADR-0046's rolling upgrade needs
+RWX), `immich-upload`, `lanraragi-library`, `lancache-store`, `hath-state`, `syncthing-folders`
+(95 383 files, and its 3 h 20 m migration buys a sync daemon a little latency) and the sixteen 1–10 GiB
+config volumes whose migration costs more than their I/O does.
+
+## Counter-examples: when this rule does not apply
+
+- **`ReadWriteMany` on a block class is not a tuning problem, it is a wrong volume.** Two writers on
+  one zvol is corruption, not contention. There is no "block RWX" in this cluster and adding one
+  (a filesystem cluster layer, or NFS re-exported from a zvol) re-adds every cost this ADR removes.
+- **A cache may take a `Delete` class — but the test is "the app rebuilds it", not "I do not want to
+  migrate it".** `hath-upload-cache` passes (`refillable purely by staying online`); a volume whose
+  contents took a human a week to produce does not.
+- **A large, incompressible, sequential volume gains nothing from block.** Same pool, same HDD, same
+  NAS — a protocol swap there is pure migration cost.
+- **A small, low-I/O config volume is not worth a window.** Twelve 1–5 GiB claims stay where they are
+  even where the shape is nominally wrong; the boundary is a budget, and a migration is paid in the
+  app's downtime, not in bytes.
+- **Do not read this as "NFS is slow".** The read half measured 6 000 files/s. What is slow is the
+  cross-network *write* of many small files, and the per-file metadata storm a client-side tree walk
+  generates.
+
+## What this costs, stated
+
+- **Eleven RWO block volumes are a detach/attach in the descheduler's path.** `descheduler` runs in
+  live mode with `PodWithPVC` protection deliberately **off**
+  (`infrastructure/descheduler/helmrelease.yaml`), so after this batch a swarm pod's move costs a
+  session teardown and a re-attach on the destination Node. That is the standing rent of this path,
+  not a defect in it; the alternative (pinning each pool to a Node) trades it for a worse one.
+- **A zvol is fully reserved, so `hath-upload-cache` costs the pool its whole capacity on the day
+  it is created.** Measured 2026-12-12 on the first block volume this ADR provisioned: a brand-new
+  10 GiB claim came back with `refreservation` **12.16 GiB** and `used` at 12.16 GiB *before a byte
+  was written* — the reservation is `volsize` plus the 16 KiB-block rounding and ZFS overhead, and
+  there is no thin option in the class parameters. So the 544 GiB cache will hold **~660 GiB** of a
+  pool that reads 15.42 TiB available, immediately and permanently, whether or not the app fills it.
+  That is affordable here and it is still the number to budget from — not "it will grow as it
+  fills". (This paragraph is the amendment: the first version of this ADR said the reservation was
+  unknown and had to be read off the appliance. It was, and it was the less convenient answer.)
+  Nothing else in the batch is big enough for the difference to matter: the eleven personal volumes
+  reserve 20 GiB each out of a claim they fill to ~1 GiB, which is 220 GiB of pool for 11 GiB of
+  data — stated here so the next reader does not discover it in `zpool list`.
+- **Expansion on block is unverified here.** ADR-0055's class expansion is online because a dataset's
+  `refquota` is; a zvol goes through `csi-resizer` + the filesystem's own grow, which this repo has
+  never run. `hath-upload-cache`'s 544 GiB is the volume most likely to need it, and its header
+  currently promises the NFS behaviour.
+- **The migration's unit of cost is a file, and its direction matters.** Read is fast, write is not;
+  a budget derived from ADR-0055's two-sided NFS→NFS numbers is wrong in both directions. The window
+  opens with a calibration on a throwaway 50 GiB claim, not with the copy.
+- **`truenas-nfs-retain` outlives this batch without keeping its promise.** The eleven personal
+  volumes are its only bound claims, and `docs/storage-snapshots.md` claims it has had none since
+  2026-12-08 (they landed on the same day, in the same launch). After window 2 that sentence becomes
+  true, and the class stays declared only for its four `Released` PVs.
+
+## Consequences
+
+- `CONTEXT.md` gains **Block-backed volume** and **Node-local cache**, tightens **Personal Volume**,
+  and stops describing **Snapshot class** as two flat lists — the tier is the window, the protocol is
+  the second dimension, and `scratch` now exists on both.
+- `docs/storage-snapshots.md`'s `truenas-nfs-retain` bullet is corrected to say what is true now
+  (eleven bound claims) rather than what was true before agent-swarm launched.
+- #641 (`agent-swarm`'s `api-data` on `snap7d` while it holds an at-rest key) rides along in no
+  window: it is a tier decision on an existing block volume, and it stays its own issue.
+- The next volume that arrives gets one question, not a debate: does its access mode permit block,
+  and is it metadata-dense enough to pay for the move?

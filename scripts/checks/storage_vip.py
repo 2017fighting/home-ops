@@ -103,6 +103,25 @@ def storage_classes(snap: Snapshot) -> list[Finding]:
     return [_find("storage", msg) for msg in storagemodel.diagnose(manifest_docs)]
 
 
+# -------------------------- 24. The protocol boundary (ADR-0075)
+# A `ReadWriteMany` claim on a class whose `parameters.protocol` is block (`iscsi`,
+# `nvmeof`) is not a tuning mistake — two Nodes mounting one zvol corrupt it, silently,
+# with no API-server or driver complaint until the corruption shows. The rule that
+# decides which protocol a volume takes is ADR-0075's, and it is a judgment a human
+# makes (metadata-dense and single-writer → block; shared or bulk → NFS; rebuildable →
+# the Node); what this check can judge is the ONE pairing the judgment must never
+# produce, so it judges that and declines everything else — a class that names no
+# protocol is skipped rather than guessed at from its name.
+#
+# It reads the declaration, not the live cluster: a claim already bound keeps its class
+# (`storageClassName` is immutable), so the only moment this is fixable cheaply is
+# before the merge. `scripts/tests/test_lint.py` pins both directions plus the decline.
+def protocol_boundary(snap: Snapshot) -> list[Finding]:
+    """Check 24: adapt Snapshot to `storagemodel.protocol_problems`."""
+    manifest_docs = [(snap.rel(path), snap.docs.get(path, [])) for path in snap.manifest_files()]
+    return [_find("storage", msg) for msg in storagemodel.protocol_problems(manifest_docs)]
+
+
 
 # --------------- 17. direct egress: Terraform node table <-> policy file
 # ADR-0032 D6. The address an `egress: direct` pod leaves from is a function of

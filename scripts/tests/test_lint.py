@@ -3163,6 +3163,138 @@ class YamlDoorTest(FixtureTree):
         self.assertEqual(self.door_lines(), [], "a docstring and a comment are not calls")
 
 
+ISCSI_CLASS = """\
+    apiVersion: storage.k8s.io/v1
+    kind: StorageClass
+    metadata:
+      name: truenas-iscsi-snap30d
+    provisioner: driver.truenas.com
+    parameters:
+      protocol: iscsi
+      pool: nova
+    """
+
+NFS_CLASS = """\
+    apiVersion: storage.k8s.io/v1
+    kind: StorageClass
+    metadata:
+      name: truenas-nfs-snap30d
+    provisioner: driver.truenas.com
+    parameters:
+      protocol: nfs
+      pool: nova
+    """
+
+
+def pvc(*, modes: str, cls: str, name: str = "shared") -> str:
+    """A claim document in the shape the check reads — one access mode, one class."""
+    return (
+        "apiVersion: v1\n"
+        "kind: PersistentVolumeClaim\n"
+        "metadata:\n"
+        f"  name: {name}\n"
+        "  namespace: one\n"
+        "spec:\n"
+        "  accessModes:\n"
+        f"    - {modes}\n"
+        "  resources:\n"
+        "    requests:\n"
+        "      storage: 1Gi\n"
+        f"  storageClassName: {cls}\n"
+    )
+
+
+class ProtocolBoundaryTest(FixtureTree):
+    """Check 24: `ReadWriteMany` on a block class is the one pairing that cannot work (ADR-0075).
+
+    Its own (empty) spine and judged through `checks.protocol_boundary`, like check 22's cases: a
+    claim under `apps/one` would otherwise have to keep every other check green around it, and
+    what a case here asserts is this check's verdict.
+
+    The DECLINE is a case of its own: a class that declares no `protocol` must not be judged, and
+    the fixture's class carries none — guessing a protocol from a class's NAME is the mistake this
+    check exists to avoid making, not one to repeat inside it.
+    """
+
+    def findings_for(self) -> list[str]:
+        return [f.msg for f in checks.protocol_boundary(self.snapshot())]
+
+    def test_a_shared_claim_on_a_block_class_is_a_finding(self):
+        self.write("infrastructure/storage/iscsi.yaml", ISCSI_CLASS)
+        self.write("apps/one/volume-pvc.yaml", pvc(modes="ReadWriteMany", cls="truenas-iscsi-snap30d"))
+        messages = self.findings_for()
+        self.assertEqual(len(messages), 1, messages)
+        self.assertIn("apps/one/volume-pvc.yaml: spec.accessModes is ReadWriteMany", messages[0])
+        self.assertIn("'truenas-iscsi-snap30d'", messages[0])
+        self.assertIn("ADR-0075", messages[0])
+
+    def test_one_writer_on_a_block_class_is_green(self):
+        self.write("infrastructure/storage/iscsi.yaml", ISCSI_CLASS)
+        self.write("apps/one/volume-pvc.yaml", pvc(modes="ReadWriteOnce", cls="truenas-iscsi-snap30d"))
+        self.assertEqual(self.findings_for(), [])
+
+    def test_a_shared_claim_on_an_nfs_class_is_green(self):
+        """The rule is about the pairing, not about `ReadWriteMany` — NFS is what sharing is for."""
+        self.write("infrastructure/storage/nfs.yaml", NFS_CLASS)
+        self.write("apps/one/volume-pvc.yaml", pvc(modes="ReadWriteMany", cls="truenas-nfs-snap30d"))
+        self.assertEqual(self.findings_for(), [])
+
+    def test_a_class_that_names_no_protocol_is_declined_not_accused(self):
+        """`truenas-nfs-retain` declares no `parameters.protocol`; the check says nothing about it.
+
+        It could be read off the name, and that is exactly what the check refuses to do: the
+        name is a convention this repo keeps, not a declaration the driver obeys.
+        """
+        self.write(
+            "infrastructure/storage/legacy.yaml",
+            "apiVersion: storage.k8s.io/v1\n"
+            "kind: StorageClass\n"
+            "metadata:\n"
+            "  name: truenas-nfs-retain\n"
+            "provisioner: driver.truenas.com\n",
+        )
+        self.write("apps/one/volume-pvc.yaml", pvc(modes="ReadWriteMany", cls="truenas-nfs-retain"))
+        self.assertEqual(self.findings_for(), [])
+
+    def test_a_statefulset_template_is_judged_by_its_own_path(self):
+        """`volumeClaimTemplates` is where half this repo's claims are written (ADR-0062)."""
+        self.write("infrastructure/storage/iscsi.yaml", ISCSI_CLASS)
+        self.write(
+            "apps/one/statefulset.yaml",
+            "apiVersion: apps/v1\n"
+            "kind: StatefulSet\n"
+            "metadata:\n"
+            "  name: one\n"
+            "  namespace: one\n"
+            "spec:\n"
+            "  serviceName: one\n"
+            "  selector:\n"
+            "    matchLabels:\n"
+            "      app: one\n"
+            "  template:\n"
+            "    metadata:\n"
+            "      labels:\n"
+            "        app: one\n"
+            "    spec:\n"
+            "      containers:\n"
+            "        - name: app\n"
+            "          image: one:1\n"
+            "  volumeClaimTemplates:\n"
+            "    - metadata:\n"
+            "        name: personal\n"
+            "      spec:\n"
+            "        accessModes:\n"
+            "          - ReadWriteMany\n"
+            "        storageClassName: truenas-iscsi-snap30d\n"
+            "        resources:\n"
+            "          requests:\n"
+            "            storage: 1Gi\n",
+        )
+        messages = self.findings_for()
+        self.assertEqual(len(messages), 1, messages)
+        self.assertIn("spec.volumeClaimTemplates[0].spec.accessModes is ReadWriteMany", messages[0])
+
+
 class AdrNumbersTest(FixtureTree):
     """Check 23: one number, one decision — and the links a renumbering leaves behind.
 

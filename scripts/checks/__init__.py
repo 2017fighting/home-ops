@@ -69,6 +69,7 @@ from .roots import routes as routes
 from .storage_vip import db_sets as db_sets
 from .storage_vip import egress as egress
 from .storage_vip import pg_apps as _pg_apps
+from .storage_vip import protocol_boundary as protocol_boundary
 from .storage_vip import storage_classes as storage_classes
 from .storage_vip import vip_ownership as vip_ownership
 
@@ -100,7 +101,9 @@ from .storage_vip import vip_ownership as vip_ownership
 # anything Flux applies. Check 20 (structural key order, #366) follows that, 21 (the SOPS
 # recipient, ADR-0054) after it, and 23 (ADR numbering, 2026-12-10) last — all appended for
 # the same reason: every report that existed before 23 prints in the order it printed in
-# without it.
+# without it. Check 24 (the protocol boundary, ADR-0075) is appended after 23 on the same
+# rule, and it sits away from 14 in the order for it: the two read the same files but a
+# report's shape is not worth re-ordering for tidiness.
 #
 # The Gate Class is FIVE records since #411 (`route_class`, `authelia_oidc`,
 # `gate_bypass`, `gate_policy`, `retired_route_filters`), listed in the order the one
@@ -154,6 +157,7 @@ ORDER = (
     _Check("sops_recipient", "21", sops_recipient),
     _Check("yaml_door", "22", yaml_door),
     _Check("adr_numbers", "23", adr_numbers),
+    _Check("protocol_boundary", "24", protocol_boundary),
 )
 
 

@@ -22,6 +22,14 @@ STORAGE_CLASS_KEYS = ("storageClass", "storageClassName")
 SNAPSHOT_CLASS_KEYS = ("className",)
 SNAPSHOT_CLASS_PARENT = "volumeSnapshot"
 
+# The protocol boundary (ADR-0075, check 24). A class says what a volume IS by its
+# `parameters.protocol`; the two block values below are the ones that cannot carry a
+# second writer. The name prefix is deliberately NOT the source: `truenas-iscsi-*` is a
+# naming convention this repo happens to keep, and a class that says `protocol: nvmeof`
+# while being called something else would still be a block volume.
+BLOCK_PROTOCOLS = frozenset({"iscsi", "nvmeof"})
+MANY_WRITERS = "ReadWriteMany"
+
 
 def storage_refs(
     node: object,
@@ -44,6 +52,84 @@ def storage_refs(
     elif isinstance(node, list):
         for i, item in enumerate(node):
             yield from storage_refs(item, f"{path}[{i}]", parent_key, in_configmap_data)
+
+
+def class_protocols(manifest_docs: Sequence[tuple[str, Sequence[object]]]) -> dict[str, str]:
+    """Every declared StorageClass's `parameters.protocol`, lowercased.
+
+    A class that declares none is simply absent from the answer — "which protocol" is what
+    such a class has not said, and `protocol_problems` declines to accuse it rather than
+    guessing from its name.
+    """
+    protocols: dict[str, str] = {}
+    for _, docs in manifest_docs:
+        for doc in docs:
+            if not isinstance(doc, dict) or doc.get("kind") != "StorageClass":
+                continue
+            md = doc.get("metadata")
+            name = md.get("name") if isinstance(md, dict) else None
+            params = doc.get("parameters")
+            proto = params.get("protocol") if isinstance(params, dict) else None
+            if isinstance(name, str) and isinstance(proto, str) and proto:
+                protocols[name] = proto.lower()
+    return protocols
+
+
+def claims(node: object, where: str = "") -> Iterator[tuple[str, object, object]]:
+    """Yield `(where, access_modes, storage_class_name)` for every claim shape in a document.
+
+    Two shapes declare a claim: a `PersistentVolumeClaim` itself, and a workload's
+    `spec.volumeClaimTemplates` (which is how `agent-swarm` and every StatefulSet say it —
+    the class lives in a chart value, the claim's name is the pod's). Both are judged,
+    because the mistake this check exists for is a *manifest* pairing a shared claim with a
+    block class, and the template is where half of this repo's claims are written.
+    """
+    if not isinstance(node, dict):
+        return
+    spec = node.get("spec")
+    if node.get("kind") == "PersistentVolumeClaim" and isinstance(spec, dict):
+        yield f"{where}spec" if where else "spec", spec.get("accessModes"), spec.get("storageClassName")
+    if isinstance(spec, dict) and isinstance(spec.get("volumeClaimTemplates"), list):
+        for i, template in enumerate(spec["volumeClaimTemplates"]):
+            tspec = template.get("spec") if isinstance(template, dict) else None
+            if isinstance(tspec, dict):
+                yield (
+                    f"{where}spec.volumeClaimTemplates[{i}].spec",
+                    tspec.get("accessModes"),
+                    tspec.get("storageClassName"),
+                )
+
+
+def protocol_problems(manifest_docs: Sequence[tuple[str, Sequence[object]]]) -> tuple[str, ...]:
+    """A `ReadWriteMany` claim on a block class — the one pairing that cannot work (ADR-0075).
+
+    Not a tuning mismatch: two Nodes mounting one zvol is corruption, and the failure mode is
+    silent until it is not (two write caches, one block device). The driver has no guard, the
+    API server has no opinion, and the claim binds happily — so the only place this is
+    catchable is here, offline, before the merge.
+    """
+    protocols = class_protocols(manifest_docs)
+    if not protocols:
+        return ()
+    out: list[str] = []
+    for rel, docs in manifest_docs:
+        for doc in docs:
+            for where, modes, class_name in claims(doc):
+                if not isinstance(class_name, str) or not class_name:
+                    continue
+                proto = protocols.get(class_name)
+                if proto is None or proto not in BLOCK_PROTOCOLS:
+                    continue
+                if not isinstance(modes, list) or MANY_WRITERS not in modes:
+                    continue
+                out.append(
+                    f"{rel}: {where}.accessModes is {MANY_WRITERS} while {where}.storageClassName "
+                    f"names {class_name!r}, whose parameters.protocol is {proto!r} — a block volume "
+                    f"has one writer, so a second Node mounting this claim corrupts it silently "
+                    f"(ADR-0075); a shared volume is NFS, and a single-writer one is "
+                    f"{MANY_WRITERS.replace('Many', 'Once')}"
+                )
+    return tuple(out)
 
 
 def diagnose(manifest_docs: Sequence[tuple[str, Sequence[object]]]) -> tuple[str, ...]:
