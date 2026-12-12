@@ -72,7 +72,7 @@ spec:
           app:
             image:
               repository: casbin/casdoor
-              tag: v4.35.0
+              tag: v4.37.0
               pullPolicy: IfNotPresent
             securityContext:
               runAsUser: 1000
