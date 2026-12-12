@@ -136,6 +136,23 @@ spec:
         existingClaim: jellyfin-transcode
         globalMounts:
           - path: /cache # JELLYFIN_CACHE_DIR; transcode/cache kept off /config
+      transcodes:
+        # THE TRANCODE DIRECTORY IS NODE-LOCAL, and the rest of /cache is not (ADR-0075).
+        # Measured 2026-12-12: `cache/images` (trickplay) is **50 MiB** and `transcodes/` is
+        # empty between plays — so the 50Gi claim was sized for the one directory whose
+        # contents are pure scratch, while the thing worth keeping is the small one. A
+        # transcode segment is write-once, read-once and 4K-sized: on NFS that is thousands of
+        # small round trips a minute against the appliance that also serves the media itself.
+        # An emptyDir puts them on the Node's own NVMe (69.75 GiB, ADR-0072) and costs the
+        # transcode a restart if the pod moves — which is what a transcode is anyway.
+        # 20Gi rather than unlimited: an unbounded emptyDir is a Node-eviction waiting to
+        # happen (#618 is what that looks like), and 20 GiB is ~a dozen concurrent 4K sessions
+        # against one GPU.
+        type: emptyDir
+        globalMounts:
+          - path: /cache/transcodes
+        medium: ""
+        sizeLimit: 20Gi
       fonts:
         type: persistentVolumeClaim
         existingClaim: jellyfin-fallback-fonts
