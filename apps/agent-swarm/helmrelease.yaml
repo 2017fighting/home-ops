@@ -64,8 +64,20 @@
 # root can write and the key gets a snapshot window — `truenas-iscsi-snap7d`, which
 # ADR-0055 defines as "regenerable but slow" and NOT as "irreplaceable but small" (that
 # is snap30d, where agent-fs's claim below sits). That mismatch is #641's to decide, not a
-# reason to re-tier here. The personal volumes are NFS, written by the worker's own uid
-# 1001 under fsGroup.
+# reason to re-tier here.
+#
+# THE PERSONAL VOLUMES ARE BLOCK TOO, since ADR-0075, and for the opposite reason to the
+# squashed-root one: a pool's `/workspace/personal` is a git-worktree and `bun install`
+# tree — measured 73,332 files and 291 MiB on coder-0 (39,898 of them under `worktrees/`,
+# 29,149 under `.bun-cache/`) — which is exactly the metadata-per-file storm that made
+# four pools running `bun install` drag the whole `nova` pool into `NodeSystemSaturation`.
+# On a block volume that metadata is the local filesystem's. It also retires #642's cost:
+# the 17,076-entry chown a re-attach owed is a local walk afterwards, whatever `fsGroup`
+# says.
+#
+# THE TREE DID NOT MOVE, ONLY ITS PROTOCOL (still snap30d: identity is irreplaceable and
+# the volume is small) and its price: an RWO block volume detaches and re-attaches when a
+# pool moves Node, and `descheduler` runs live here with `PodWithPVC` protection off.
 #
 # `OnRootMismatch` SKIPS THE WALK ONLY WHEN THE CLAIM'S ROOT ALREADY CARRIES `fsGroup`;
 # it is not "never chown an NFS tree". It read as the latter here until #623, and the
@@ -73,7 +85,9 @@
 # an authorisation — while the entrypoint chowns the claim root to `worker:worker` on
 # every boot (docker-entrypoint.sh:384), and `worker` is uid/gid 1001. So every re-attach
 # owed a full-tree chown, measured at 17,076 entries on lead-0's claim (663M of it tool
-# cache, #642) at the ~6 files/s apps/neokikoeru recorded. One number, stated in
+# cache, #642) at the ~6 files/s apps/neokikoeru recorded — the number that made the walk
+# worth removing by configuring `fsGroup` correctly, and, on a block volume, worth a
+# migration of its own. One number, stated in
 # `podSecurityContext` below, is what removes the walk. The agent-fs volume below is a
 # third claim on the same terms — block, because its image also ships no USER
 # (`config.User` is empty in the image config).
@@ -324,7 +338,11 @@ spec:
       harnessProvider: pi # every pool; a role that needs another overrides it per pool
       storage:
         personalSize: 20Gi
-        storageClassName: truenas-nfs-retain
+        # The block tier (ADR-0075). The class is immutable on a `volumeClaimTemplate` and
+        # the chart names the claim after the pod, so changing this line changes NOTHING
+        # live: each pool's claim keeps `truenas-nfs-retain` until it is recreated
+        # (docs/storage-snapshots.md › "A claim the chart names itself").
+        storageClassName: truenas-iscsi-snap30d
       resources:
         requests:
           cpu: 170m # 28h p99 max across pools: ux-principles 141.6m → 163m → 170m (10m steps)
