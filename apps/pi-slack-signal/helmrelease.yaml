@@ -1,0 +1,116 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/bjw-s-labs/helm-charts/main/charts/other/app-template/schemas/helmrelease-helm-v2.schema.json
+# pi-slack-signal — the relay of the bridge between a locally running `pi` and one Slack DM
+# (github.com/2017fighting/pi-slack-signal): pi asks, the question arrives in Slack, the answer goes back
+# to the pi that asked it; when a run settles, the result arrives and a reply in its thread
+# continues the run. It REPLACES piswitch (ADR-0061's only instance, retired 2026-12-12): the
+# web client that could drive every attached agent became a one-way notice + decision channel,
+# so nothing in Slack can steer a session any more.
+#
+# ONE PROCESS, ONE INBOUND PATH. The relay owns the Slack app over Socket Mode (outbound, so
+# nothing from Slack needs a route in) and accepts ONE inbound thing: the plugin's WebSocket on
+# `/ext`. It serves `/healthz` and `/ext` and nothing else — `/` is a 404 — which is why the
+# route below matches `/ext` alone and carries `dynacat/hide` (there is no page to open).
+#
+# `edge: machine`, NOT a Machine Hop: the credential is `PISIG_TOKEN`, sent in the plugin's
+# first `hello` FRAME (never in a URL, never an HTTP header) and compared by the relay. There
+# is no browser hop on this name, so the whole name is exempt from Ext Auth — one line in
+# authelia's bypass list — rather than one path of it (CONTEXT.md "Gate Class" vs "Machine Hop").
+#
+# STATELESS: every decision lives in the shared Valkey under `pisig:` (db 5 — see the ConfigMap
+# for why not the default 4), so there is no PVC, no init chown and nothing to lose on a
+# restart. `readOnlyRootFilesystem: true` holds: upstream writes no file (distroless, uid 65532).
+#
+# Secrets in pi-slack-signal-secret.sops.yaml: the two Slack tokens, PISIG_TOKEN, and
+# VALKEY_URL with the shared Valkey auth inline. A missing one stops the container before its
+# first log line with `<NAME> is required` — that sentence is the whole diagnosis.
+#
+# Resources are NOT a right-sized pass (CONTEXT.md "Right-size pass"): nothing has been
+# measured yet, so they are inherited from piswitch, the same class of process (one Bun
+# process, a socket, a few JSON frames). `mise run sizing-audit` after a week is what replaces
+# them.
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: pi-slack-signal
+  namespace: pi-slack-signal
+spec:
+  releaseName: pi-slack-signal # so app-template's sole service is named `pi-slack-signal` (HTTPRoute backendRef)
+  interval: 30m
+  targetNamespace: pi-slack-signal
+  chartRef: # the ONE fleet-wide source; version pinned in infrastructure/sources/app-template.yaml
+    kind: OCIRepository
+    name: app-template
+    namespace: flux-system
+  values:
+    controllers:
+      main:
+        annotations:
+          reloader.stakater.com/auto: "true" # rolling-restart on config/secret change
+        containers:
+          app:
+            image:
+              repository: ghcr.io/2017fighting/pi-slack-signal # upstream name, written verbatim (ADR-0026)
+              tag: "0.1.0" # the only tag there is: a version tag is the only thing that publishes
+              pullPolicy: IfNotPresent
+            envFrom:
+              - configMapRef:
+                  name: pi-slack-signal-env
+              - secretRef:
+                  name: pi-slack-signal-secret
+            resources:
+              requests:
+                cpu: 10m
+                memory: 64Mi
+              limits:
+                # In-memory: the sockets, the question→message map it caches, and Slack's
+                # block payloads. The store of record is Valkey, so a session that fills
+                # this limit loses nothing the reconnect does not restore.
+                memory: 512Mi
+            probes:
+              # `/healthz` answers as soon as the port is bound, BEFORE Socket Mode is dialled
+              # and without contacting Slack — so a Slack outage never looks like a dead pod.
+              # 503 means Valkey is unreachable: the one thing the relay cannot work without,
+              # and the only reason readiness should ever fail.
+              liveness:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /healthz
+                    port: &port 7777
+                  periodSeconds: 30
+                  failureThreshold: 5
+              readiness:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /healthz
+                    port: *port
+                  periodSeconds: 10
+              startup:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /healthz
+                    port: *port
+                  failureThreshold: 30
+                  periodSeconds: 5
+            securityContext:
+              runAsUser: 65532 # the image's nonroot uid/gid
+              runAsGroup: 65532
+              runAsNonRoot: true
+              allowPrivilegeEscalation: false
+              readOnlyRootFilesystem: true
+              capabilities:
+                drop:
+                  - ALL
+    service:
+      main:
+        controller: main
+        ports:
+          http:
+            port: *port
+            protocol: TCP

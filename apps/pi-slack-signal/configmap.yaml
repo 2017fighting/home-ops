@@ -1,0 +1,24 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/configmap-v1.json
+# Non-secret pi-slack-signal env. Everything here is a name or a number; the four credentials
+# (the two Slack tokens, PISIG_TOKEN, VALKEY_URL) live in pi-slack-signal-secret.sops.yaml.
+#
+# VALKEY_DB: NOT the relay's default of 4. The shared Valkey has no per-app instance, and on
+# 2026-12-12 db 0–4 all held keys (authelia sessions on 1, outline on 2, immich on 3, and db 4
+# — the relay's documented default — already carried `update-checker:stale:*`, `list:logging:*`
+# and `pubSub:last:cron-job-status:*` from another app). The relay's own keys are all under
+# `pisig:`, so a collision would not corrupt either side's values, but two writers in one
+# keyspace make `redis-cli --scan` and every TTL count unreadable. 5 was the first empty one.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: pi-slack-signal-env
+  namespace: pi-slack-signal
+data:
+  TZ: Asia/Shanghai
+  VALKEY_DB: "5"
+  # The one Slack member allowed to answer, and the owner of the DM the relay opens. An id,
+  # not a credential: Slack's `message.im` handler compares the sender against it and ignores
+  # everyone else before any Slack call is made. The app manifest (upstream docs/slack-app.md)
+  # carries the same value.
+  SLACK_USER_ID: "U0CRNCQEBLH"

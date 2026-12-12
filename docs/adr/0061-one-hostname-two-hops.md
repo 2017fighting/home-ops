@@ -5,9 +5,15 @@ Status: Accepted (2026-12-08). Amends [ADR-0020](0020-edge-gate-classes.md) as A
 (the class→gate relation), and depends on ADR-0030's single Gateway-scoped Ext Auth. It is the
 first application of the Gate Class table to a shape the four classes do not describe.
 
+**Amended 2026-12-12 — the mechanism stands, its only instance is gone.** PiSwitch was retired
+and its successor (`pi-slack-signal`) is NOT a hop: it has no browser hop to gate, so its whole
+name is `machine`. The row field, the policy-table shape, `gatemodel`'s reader and check 4b all
+stay, with their contract suites; what follows is the reasoning that built them, and the next
+app with one name and two credentials is what they are waiting for.
+
 ## The problem
 
-PiSwitch (`ghcr.io/2017fighting/pi-switch`) gives one running `pi` a second window: a web client
+**The problem, as it stood on 2026-12-08.** PiSwitch (`ghcr.io/2017fighting/pi-switch`) gave one running `pi` a second window: a web client
 that mirrors the terminal session and can drive it. The server is one stateless Bun process, and
 it answers TWO hops on ONE hostname:
 
@@ -77,9 +83,9 @@ field, one shape the lint reads, one comparison.
   declaration under a WHOLESALE bypass (the web hop is ungated too), and a hop on a `sso`/`native`/
   `machine` name (a half-exemption where the class promises a whole one).
 
-PiSwitch is the first (and today only) row carrying it: `edge: gated`, `machinePaths: ['/ext']`,
-`deps: [edge, authelia]`, no `public:` — so the name resolves on the LAN/tailnet only, as every
-non-published name does since ADR-0051.
+PiSwitch was the first row carrying it — `edge: gated`, `machinePaths: ['/ext']`,
+`deps: [edge, authelia]`, no `public:`, so the name resolved on the LAN/tailnet only, as every
+non-published name does since ADR-0051 — until it was retired (see the amendment above):
 
 ## Alternatives rejected
 
@@ -115,9 +121,11 @@ non-published name does since ADR-0051.
 - The pattern is available to the next app with a machine hop, at the cost of one row field and one
   policy rule. The lint is what keeps that honest: an exemption nothing declares is now a finding in
   both directions.
-- `/ext` is reachable by every client that can reach the edge, and the ONLY gate on it is
-  `PISWITCH_TOKEN` compared by the server. That is the trade the hop makes: rotate the token in
-  `apps/piswitch/piswitch-secret.sops.yaml` and every machine's `~/.pi/agent/pi-switch.json` with it.
+- On PiSwitch, `/ext` was reachable by every client that could reach the edge, and the ONLY gate on
+  it was `PISWITCH_TOKEN`, compared by the server. That is the trade every hop makes: the token is
+  the whole protection of that one path, so rotating it is one SOPS file and every machine's copy
+  of it, changed together. (For PiSwitch that was `apps/piswitch/piswitch-secret.sops.yaml` and
+  each machine's `~/.pi/agent/pi-switch.json`, until the app left.)
 - A browser that reaches the web hop gets Authelia's `one_factor` session for `user:zhao` (the
   operator fallback rule), not a second factor. No dedicated rule was added: a `subject:`-carrying
   one would be an UNMODELLED predicate on the same hostname the hop rule is judged on, i.e. it would

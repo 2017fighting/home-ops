@@ -1,0 +1,36 @@
+---
+# The plugin's WebSocket, and nothing else. Each machine's `pi` extension dials
+# `wss://pi-slack-signal.example.com/ext` and presents PISIG_TOKEN in its first `hello` frame.
+#
+# `/ext` is the WHOLE route: the relay also answers `/healthz` on this port, but a probe path
+# is not a surface — the kubelet reaches it on the pod IP — and every other path is a 404 the
+# relay never serves on purpose. Routing `/` would publish that 404 for nothing.
+#
+# `edge: machine` (the registry row), so the name is exempt from Ext Auth whole and the token
+# in the `hello` frame is the only gate. That is what makes this NOT a Machine Hop: a hop is
+# one path of a name whose OTHER paths answer to a browser (ADR-0061), and there is no browser
+# here. Slack cannot reach this name at all — Socket Mode dials OUT — and the pi machines are
+# on the tailnet, so the row is not `public:` and this name does not resolve off it.
+#
+# No parentRefs: the App Registry template's patch owns spec.parentRefs (CONTEXT.md
+# "Edge ParentRef"); a hand-written block would be silently overwritten.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: pi-slack-signal
+  namespace: pi-slack-signal
+  annotations:
+    # Not a page entry: a machine dials this WebSocket, there is nothing for a human to open
+    # (ADR-0066's `hide` annotation).
+    dynacat/hide: "true"
+spec:
+  hostnames:
+    - pi-slack-signal.example.com
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /ext
+      backendRefs:
+        - name: pi-slack-signal # app-template names the sole service <release> = pi-slack-signal
+          port: 7777

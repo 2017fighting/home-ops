@@ -318,20 +318,29 @@ spec:
         - name: smtp-relay # Mail Relay (CONTEXT.md)
         - name: edge
         - name: authelia
-    - name: piswitch
-      path: apps/piswitch
-      # `gated` with ONE declared Machine Hop (CONTEXT.md, ADR-0061): the browser hops
-      # (`/`, `/web`) sit behind Ext Auth like any gated name — that client can prompt,
-      # abort and steer every attached pi — while `/ext` is the extension's WebSocket, a
-      # bearer token no browser gate can answer. The hop is DECLARED here and GRANTED by
-      # one path-scoped `bypass` rule in authelia's `access_control`; check 4b compares
-      # the two, so neither half can drift into an ungated web client or a blocked machine.
-      edge: gated
-      machinePaths:
-        - /ext
+    # pi-slack-signal (github.com/2017fighting/pi-slack-signal): the relay of the pi ↔ Slack DM bridge —
+    # a question pi asks becomes one Slack message, the answer goes back to the pi that asked,
+    # and a settled run's result continues from a reply in its thread. It REPLACES piswitch,
+    # which was ADR-0061's only Machine Hop: nothing in Slack can drive a session, so the
+    # web client that could is gone and the hop with it.
+    #
+    # `machine`, and NOT a Machine Hop: the only inbound path is `/ext`, a WebSocket each pi
+    # extension dials with PISIG_TOKEN in its first `hello` FRAME. No browser ever reaches this
+    # name (`/` is a 404 the relay serves on purpose), so the name is exempt from Ext Auth
+    # WHOLE — one line in authelia's bypass list — instead of one path of it. Slack reaches it
+    # never: Socket Mode dials OUT. Not `public:` — the pi machines are on the tailnet, and a
+    # token-only endpoint stays off the internet unless a client cannot join one.
+    #
+    # `infra-database`, not `infra-database-cluster`: the relay's whole state is in the shared
+    # Valkey that Kustomization installs (db 5, apps/pi-slack-signal/configmap.yaml). It has no
+    # CNPG Database CR, so the `-cluster` + `reflector` pair that check 3 ties to one would
+    # describe a dependency this app does not have.
+    - name: pi-slack-signal
+      path: apps/pi-slack-signal
+      edge: machine
       deps:
         - name: edge
-        - name: authelia # ext-auth policy table = the gate the browser hops rely on
+        - name: infra-database # the shared Valkey every decision lives in
     - name: qbittorrent-private
       path: apps/qbittorrent-private
       edge: gated
