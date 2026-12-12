@@ -251,6 +251,18 @@ spec:
         login: true
         passwordSecret:
           name: agent-swarm-role-password
+      # ADR-0076: the swarm's READ-ONLY login — the role `db-query` runs as. NOT an app
+      # role: it owns no database and has no pg-<x>.yaml, so only the Secret half of the
+      # model applies to it (scripts/dbsetsmodel.py NON_APP_ROLES). Its SELECT grants are
+      # reconciled hourly by CronJob/agent-swarm-reader-grants, and the API's boot probe
+      # (upstream packages/storage-postgres/src/query-reader.ts) keeps `db-query` off
+      # unless the role is exactly that restricted: no superuser, no CREATEROLE/CREATEDB,
+      # owns nothing, cannot write, and cannot read the seven tables listed in
+      # packages/storage/src/query-reader.ts.
+      - name: agent-swarm-reader
+        login: true
+        passwordSecret:
+          name: agent-swarm-reader-role-password
       # ADR-0069: Casdoor, the user directory that replaced lldap. Same shape as every
       # other app role — the Database CR (pg-casdoor) creates the database, this row is
       # what makes the `casdoor` login exist, and omitting it fails pg-casdoor with

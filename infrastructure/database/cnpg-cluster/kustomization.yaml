@@ -45,6 +45,13 @@ resources:
   - pg-oh-my-mdc.yaml
   - role-password-agent-swarm.sops.yaml
   - pg-agent-swarm.yaml
+  # ADR-0076: the read-only login `db-query` runs as, and the hourly CronJob that keeps
+  # its SELECT grants in step with the app's migrations. The role is a Cluster managed
+  # role (cluster-pg.yaml) that owns no database, so there is no pg-<x>.yaml beside it —
+  # only its mirrored Secret and the grants Job. The file is deliberately NOT named
+  # `pg-…`: scripts/dbsetsmodel.py reads every `pg-*.yaml` here as a Database CR's app.
+  - role-password-agent-swarm-reader.sops.yaml
+  - agent-swarm-reader-grants.yaml
   # ADR-0069: Casdoor's directory database. The role is created by cluster-pg.yaml's
   # managed.roles row, not by the Database CR — the two files ship together.
   - role-password-casdoor.sops.yaml

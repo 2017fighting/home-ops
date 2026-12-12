@@ -57,6 +57,17 @@
 # mirror of `agent-swarm-role-password`, injected by the post-renderer below (the API
 # composes the two: src/be/storage-root.ts). Litestream is off — it is a SQLite sidecar.
 #
+# `db-query` IS THE SAME PATTERN ONE ROLE FURTHER (ADR-0076): its DSN is composed in the
+# same patch from `agent-swarm-reader-role-password`, a SECOND mirrored role that owns
+# nothing and may only SELECT, and the API keeps the tool off unless its boot probe proves
+# exactly that (upstream packages/storage-postgres/src/query-reader.ts). The chart renders
+# `DATABASE_QUERY_URL` as an OPTIONAL key of its own database Secret, which holds no such
+# key here, so without this patch the tool stays disabled. `env` merges BY NAME, which
+# means the patch entry cannot simply state a value: it also has to null the chart's
+# `valueFrom` (the `valueFrom: null` below), or the merged entry carries both fields and
+# the API server refuses the pod. The grants that role depends on are reconciled hourly
+# by CronJob/database/agent-swarm-reader-grants.
+#
 # STORAGE, two classes for one reason: these NFS exports SQUASH ROOT (ADR-0062 records it;
 # `apps/ntfy`'s header, its original home, went with ntfy — ADR-0074)
 # and the server image ships no USER, so a root-running API cannot write an NFS claim.
@@ -524,6 +535,24 @@ spec:
                               secretKeyRef:
                                 name: agent-swarm-role-password
                                 key: password
+                          # ADR-0076: the read-only login `db-query` runs as. Two entries,
+                          # because libpq wants a URL and the password must not be
+                          # written into one: kubelet expands `$(DATABASE_QUERY_PASSWORD)`
+                          # in order (the URL-style consumer pattern in CONTEXT.md ›
+                          # Role-Password Mirror), which is why the password is hex.
+                          - name: DATABASE_QUERY_PASSWORD
+                            valueFrom:
+                              secretKeyRef:
+                                name: agent-swarm-reader-role-password
+                                key: password
+                          # `valueFrom: null` IS LOAD-BEARING. The chart already renders this
+                          # name as an optional `secretKeyRef`, and a strategic merge merges
+                          # list items BY NAME rather than replacing them — so without the
+                          # null the result carries both `value` and `valueFrom`, which the
+                          # API server refuses ("may not have both") and the pod never starts.
+                          - name: DATABASE_QUERY_URL
+                            value: postgres://agent-swarm-reader:$(DATABASE_QUERY_PASSWORD)@pg-rw.database.svc.cluster.local:5432/agent-swarm
+                            valueFrom: null
                           # Memory's embedding key, under the name the memory code reads
                           # (EMBEDDING_API_KEY); the value is the magpie caller key this app
                           # already keeps as OPENROUTER_API_KEY, referenced rather than

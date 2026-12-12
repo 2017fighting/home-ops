@@ -1,0 +1,150 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/cronjob-batch-v1.json
+# The `db-query` reader's grants (ADR-0076). CronJob/database/agent-swarm-reader-grants
+# re-applies, hourly and as the DATABASE OWNER, the three grants and the one revocation
+# that make the `agent-swarm-reader` role usable — and safe.
+#
+# WHY A RECONCILER AND NOT A ONE-OFF RUN. No role in this Cluster can create a table in
+# `agent-swarm` except the owner, so the app's migrations are the only writer of the
+# schema, and every new table starts readable by the reader via the ALTER DEFAULT
+# PRIVILEGES row below. That default is why the REVOKE also runs on a timer: the same
+# default grants SELECT on a DENIED table the day a migration re-creates one, so a
+# re-created `user_tokens` is readable for one hour at most and never after this Job has
+# run once more. The denied list is not this repo's opinion — it is upstream's
+# `DB_QUERY_DENIED_TABLES` (packages/storage/src/query-reader.ts), the seven tables whose
+# rows are credentials.
+#
+# THE ROLE IS THE SECURITY BOUNDARY, and the API proves it at boot rather than trusting
+# this file: upstream's probe (packages/storage-postgres/src/query-reader.ts) refuses the
+# `db-query` tool unless the login is not a superuser, has no CREATEROLE/CREATEDB, no
+# CREATE on the database, owns nothing, cannot write anywhere, cannot read any denied
+# table, and cannot read a view over one. So a mistake here turns `db-query` off with a
+# named reason in the API log instead of shipping a reader that can read tokens.
+#
+# THE SQL RUNS AS `agent-swarm` (the owner), not as the reader: only an owner may GRANT,
+# and the reader must stay unable to grant itself anything. `PGPASSWORD` is the owner
+# Secret's own key, read from the same `database` namespace — no second copy, no DSN.
+#
+# NO `timeZone`: k8tz's webhook sets it (the reaper's header records the measurement), and
+# an hourly schedule is the one case where the zone cannot change which hours it fires.
+# `47` only keeps it off the reaper's `:17`.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: agent-swarm-reader-grants
+  namespace: database
+spec:
+  schedule: "47 * * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      activeDeadlineSeconds: 120
+      template:
+        spec:
+          restartPolicy: Never
+          # uid/gid 26 is the operand image's own USER (measured: `.config.User` = "26" in
+          # the image config at the digest cluster-pg.yaml pins), so this states what the
+          # image already is rather than asking for a different identity.
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 26
+            runAsGroup: 26
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: grants
+              image: "ghcr.io/cloudnative-pg/postgresql:18-standard-bookworm@sha256:cdb5c283a473507f7c597ea7e045d1a5e8efcbc4c5101aada013af9bd37ccc43"
+              command:
+                - psql
+              args:
+                # -X: ignore any .psqlrc; ON_ERROR_STOP is what makes a failed GRANT exit
+                # non-zero instead of leaving a green Job over a half-applied file.
+                - -X
+                - -v
+                - ON_ERROR_STOP=1
+                - -f
+                - /sql/grants.sql
+              env:
+                - name: PGHOST
+                  value: pg-rw.database.svc.cluster.local
+                - name: PGPORT
+                  value: "5432"
+                - name: PGDATABASE
+                  value: agent-swarm
+                - name: PGUSER
+                  value: agent-swarm
+                - name: PGPASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: agent-swarm-role-password
+                      key: password
+                - name: PGSSLMODE
+                  value: prefer
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop:
+                    - ALL
+              resources:
+                requests:
+                  cpu: 10m
+                  memory: 32Mi
+                limits:
+                  memory: 128Mi
+              volumeMounts:
+                - name: sql
+                  mountPath: /sql
+                  readOnly: true
+          volumes:
+            - name: sql
+              configMap:
+                name: agent-swarm-reader-grants
+---
+# The SQL the Job runs. Kept in a ConfigMap so the statement is reviewable in the diff
+# rather than buried in a shell string, and so a fix is a manifest change.
+#
+# WHY THE REVOKE IS A LOOP AND NOT ONE STATEMENT. A fresh Cluster has no tables yet, and
+# `REVOKE ... ON <missing table>` is an error that `ON_ERROR_STOP` would turn into a failed
+# Job — so a table that does not exist is skipped rather than fatal, while a table that
+# DOES exist and cannot be revoked still fails the run.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: agent-swarm-reader-grants
+  namespace: database
+data:
+  grants.sql: |
+    -- ADR-0076. Re-applied hourly as the owner `agent-swarm`; see the file header.
+    GRANT CONNECT ON DATABASE "agent-swarm" TO "agent-swarm-reader";
+    GRANT USAGE ON SCHEMA public TO "agent-swarm-reader";
+    GRANT SELECT ON ALL TABLES IN SCHEMA public TO "agent-swarm-reader";
+
+    DO $$
+    DECLARE
+      denied text;
+    BEGIN
+      FOREACH denied IN ARRAY ARRAY[
+        'oauth_authorizations',
+        'oauth_apps',
+        'oauth_pending',
+        'user_tokens',
+        'session_tokens',
+        'script_apis',
+        'codex_oauth_device_flows'
+      ] LOOP
+        IF to_regclass(denied) IS NOT NULL THEN
+          EXECUTE format('REVOKE SELECT ON %I FROM "agent-swarm-reader"', denied);
+        END IF;
+      END LOOP;
+    END
+    $$;
+
+    -- The half that makes the three GRANTs survive the next migration: every table the
+    -- owner creates from now on starts readable by the reader. USAGE on the schema is
+    -- already held, so a new table needs no second manual step.
+    ALTER DEFAULT PRIVILEGES FOR ROLE "agent-swarm" IN SCHEMA public
+      GRANT SELECT ON TABLES TO "agent-swarm-reader";
