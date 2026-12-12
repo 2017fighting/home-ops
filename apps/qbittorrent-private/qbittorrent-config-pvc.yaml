@@ -1,0 +1,38 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/persistentvolumeclaim-v1.json
+# `/config` on a BLOCK tier (ADR-0075): qBittorrent's resume store is SQLite + WAL
+# (`torrents.db` 1.2 GB + 46 MB WAL, 7842 torrents) and `BT_backup` on top of it —
+# **11,666 files / 1.9 GiB**, every one of them stat'ed at startup. On NFSv4.1 that is one
+# GETATTR round trip per torrent: #654 measured the loader thread pinned in
+# `nfs4_proc_getattr → rpc_wait_bit_killable` and a cold boot taking 56 of the 90 minutes
+# the startupProbe allowed, while the NAS's four `nfsd` threads were all in `D`. A block
+# device moves that metadata into the local filesystem, which is what ADR-0075's boundary
+# is for.
+#
+# `truenas-iscsi-snap30d` for the same reason `truenas-nfs-snap30d` was: irreplaceable and
+# small (ADR-0055). Losing this volume loses every torrent's resume position, and 30 days
+# is what makes a mistake found a fortnight later recoverable.
+#
+# ReadWriteOnce, and that is the tier's own constraint (ADR-0075): a block volume has one
+# writer, so `ReadWriteMany` here is check 24's finding and would have been a corruption,
+# not a tuning mistake. The old claim declared RWX only because iyuu read it, and iyuu
+# retired — narrowing the mode was never possible in place (`accessModes` is immutable),
+# which this rename pays once.
+#
+# A NEW NAME, not an edit: `storageClassName` is immutable, so a tier or protocol move is
+# always a new claim (docs/storage-snapshots.md › "Migrate one PVC onto a tier"). The
+# claim it replaces — `qbittorrent-state`, `truenas-nfs-snap30d`, same contents — is
+# deleted once the copy into this one is verified, and its dataset outlives that delete
+# under `Retain`.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: qbittorrent-config
+  namespace: qbittorrent-private
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 10Gi
+  storageClassName: truenas-iscsi-snap30d

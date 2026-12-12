@@ -134,10 +134,19 @@ spec:
                   httpGet:
                     path: /
                     port: *webui
-                  # 90min window: 540 × 10s = 5400s (absorbs lt2 recheck of ~6900 torrents over NFS)
+                  # 150 min window: 900 × 10s = 9000s. Measured 2026-12-10 (#654): a cold
+                  # boot of the whole cluster — every NFS client scanning at once, the NAS's
+                  # four `nfsd` threads all in `D` — took this container **56 minutes** from
+                  # start to WebUI listen, against the 90 minutes (540 × 10s) it allowed.
+                  # That number is what 540 was sized for and what 900 is now sized from.
+                  # It is INSURANCE, not the fix: ADR-0075 moves `/config` to a block volume,
+                  # which removes the per-torrent GETATTR that the 56 minutes was made of. If
+                  # the estimate below is right, this budget is never approached — and if it
+                  # is wrong, the alternative was a container killed at 90 minutes and a
+                  # second 56-minute attempt.
                   periodSeconds: 10
                   timeoutSeconds: 5
-                  failureThreshold: 540
+                  failureThreshold: 900
           announce:
             image:
               repository: library/python
@@ -191,11 +200,13 @@ spec:
       # app to a machine. (The hostPath era and its retirement are recorded in the header of
       # qbittorrent-state-pvc.yaml.)
       config:
-        # config + BT_backup; declared beside this file in qbittorrent-state-pvc.yaml (snap30d,
-        # ADR-0055). Replaces config-pvc.yaml, whose "snapshotted there" comment described
-        # nothing that was ever scheduled for nova/k8s.
+        # config + BT_backup; declared beside this file in qbittorrent-config-pvc.yaml
+        # (`truenas-iscsi-snap30d`, RWO — ADR-0075: SQLite + WAL and 11,666 files at startup
+        # are what a block volume is for). It replaces `qbittorrent-state`, whose
+        # `storageClassName` and `accessModes` are both immutable — the copy into this claim,
+        # not an edit of that one, is the migration (docs/storage-snapshots.md).
         type: persistentVolumeClaim
-        existingClaim: qbittorrent-state
+        existingClaim: qbittorrent-config
         advancedMounts:
           main:
             check:

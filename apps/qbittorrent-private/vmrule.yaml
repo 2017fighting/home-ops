@@ -92,11 +92,22 @@ spec:
           # infrastructure/punch/00-crds.yaml and its surface is the sidecar's WARN.
           # `qbt_punch_up` is the guard the `file_present` check used to be: "down" is a
           # document now, so a present file says nothing on its own.
-          expr: (qbt_punch_up == 1) and (time() - qbt_punch_last_success_timestamp_seconds > 900)
+          #
+          # THE THIRD TERM IS #654's: while the `app` container is not Ready there is no
+          # WebUI to call, so the sidecar's every tick fails by construction and this alert
+          # reported "a punch that is up but not applied" for the whole of a cold boot —
+          # measured at 50 minutes, with the app 56 minutes from ready. `and on (namespace,
+          # pod)` matches the readiness series to the SAME pod the metric came from (both
+          # carry `namespace` and `pod`, verified on 2026-12-12), so an old pod's leftover
+          # `1` cannot silence a new pod's finding — and a crash-looping app stays
+          # `KubePodNotReady`'s to report, which is the boundary this alert should have had.
+          expr: >-
+            (qbt_punch_up == 1) and (time() - qbt_punch_last_success_timestamp_seconds > 900) and on (namespace, pod)
+              kube_pod_container_status_ready{namespace="qbittorrent-private", container="app"} == 1
           for: 5m
           labels:
             severity: warning
           annotations:
             summary: "qbittorrent-private: a punch is declared, but the sidecar has not applied it for 15m"
             description: >-
-              The announce sidecar is serving a punch that says it is UP (`qbt_punch_up` is 1, so `qbittorrent-punch` carries a public tuple) but has not confirmed a port in effect for over 15 minutes, and `qbt_punch_failures_total` is climbing: qBittorrent's `announce_port` is whatever the last successful apply left there, or nothing at all (`qbt_punch_applied_port` 0 — the app is announcing on the fixed listen port 6881 with no public port). The punch itself is fine on the router side; the break is between the file and the app. Read `kubectl -n qbittorrent-private logs deploy/qbittorrent -c announce --tail=40`: `cannot read /punch/punch.json` or `is not a punch document` means the Controller wrote something malformed (compare `kubectl -n qbittorrent-private get cm qbittorrent-punch -o jsonpath='{.data.punch\.json}'` with the natmap schema `{ip, port, inner_port, protocol}`); `HTTP error ... from WebUI setPreferences` / `... reannounce` means qBittorrent refused the call; `still reads N after 20s` means the deferred configure never landed, and the sidecar is right not to re-announce a port the app is not using; `qBittorrent reports announce_port=N, the punch wants M` repeating every tick means the app keeps dropping the setting (a `qbittorrent-nox` restart loop inside the pod). `kubectl get pod -n qbittorrent-private` first, though: if the pod is young, this is qBittorrent's own startup (the 90m startup-probe budget is for a recheck of ~6900 torrents) and the alert clears on the first successful tick. Fixing it never requires restarting qbt — a `kubectl rollout restart` costs that recheck.
+              The announce sidecar is serving a punch that says it is UP (`qbt_punch_up` is 1, so `qbittorrent-punch` carries a public tuple) but has not confirmed a port in effect for over 15 minutes, and `qbt_punch_failures_total` is climbing: qBittorrent's `announce_port` is whatever the last successful apply left there, or nothing at all (`qbt_punch_applied_port` 0 — the app is announcing on the fixed listen port 6881 with no public port). The punch itself is fine on the router side; the break is between the file and the app. Read `kubectl -n qbittorrent-private logs deploy/qbittorrent -c announce --tail=40`: `cannot read /punch/punch.json` or `is not a punch document` means the Controller wrote something malformed (compare `kubectl -n qbittorrent-private get cm qbittorrent-punch -o jsonpath='{.data.punch\.json}'` with the natmap schema `{ip, port, inner_port, protocol}`); `HTTP error ... from WebUI setPreferences` / `... reannounce` means qBittorrent refused the call; `still reads N after 20s` means the deferred configure never landed, and the sidecar is right not to re-announce a port the app is not using; `qBittorrent reports announce_port=N, the punch wants M` repeating every tick means the app keeps dropping the setting (a `qbittorrent-nox` restart loop inside the pod). This alert cannot fire while the `app` container is not Ready — that window belongs to `KubePodNotReady`, and the startup budget is the `startupProbe`'s business (#654) — so a firing instance means qBittorrent answered the WebUI and still would not take the port. Fixing it never requires restarting qbt — a `kubectl rollout restart` costs the recheck of every torrent.
