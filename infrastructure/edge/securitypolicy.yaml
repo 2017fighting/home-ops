@@ -1,11 +1,20 @@
 ---
 # yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/gateway.envoyproxy.io/securitypolicy_v1alpha1.json
 # THE GATE (ADR-0030 D3). One object, Gateway-scoped: every route attached to the
-# edge is challenged, so an app opts OUT through Authelia's access_control table
-# (apps/authelia/configmap.yaml, the cluster's single policy table) instead of
+# edge is challenged, so an app opts OUT through the ONE policy table instead of
 # opting in. That inversion is the property ADR-0020 introduced and this object
 # preserves — a per-route SecurityPolicy would silently restore the old
 # hand-mounted shape (5 of 28 routes gated).
+#
+# THE POLICY TABLE IS CASDOOR SINCE ADR-0078 (it was Authelia's `access_control`
+# until 2026-12-13): one `Site` per hostname and one `Permission` per question,
+# both in apps/casdoor/init-data-configmap.yaml, and the answer comes from
+# Casdoor's `/api/forward-auth`. A hostname with NO Site is a 403 there, which
+# is the same fail-closed direction as `failOpen: false` below — a new route is
+# unreachable until it is declared. Authelia is still deployed and its
+# `access_control` is still in git, unchanged: it is the rollback, and it is
+# also what check 4b holds the registry against until the retirement replaces
+# that reader with one that reads the Sites.
 #
 # `scripts/checks/gate.py`'s `gate_policy` check asserts this file's contents (failOpen false, the
 # ext-authz path, the header sets) because the failure mode is an OPEN edge, not
@@ -16,13 +25,17 @@
 # header sets, verified against Envoy Gateway v1.10's API:
 #   - `headersToExtAuth` is REQUIRED, not a nicety. For an HTTP ext-authz backend
 #     Envoy Gateway forwards only Host, Method, Path, Content-Length and
-#     Authorization by default. No `cookie` → no session; no `x-forwarded-for` →
-#     Authelia sees the edge pod's address instead of the client (the collapse
-#     ADR-0019 §4a measured against).
-#   - `headersToBackend` lives under `http` in this version (Authelia's published
-#     snippet puts it on `extAuth`; that key does not exist there in v1.10).
-#     These are the same identity headers Traefik's `authResponseHeaders` handed
-#     back, so no app-side change.
+#     Authorization by default, and it COPIES what the request carries — it does
+#     not add anything. `cookie` is the session; `x-forwarded-for` is the client
+#     (ADR-0019 §4a's collapse). Nothing else is needed: this list can only
+#     forward headers the request carries, and the three the endpoint used to
+#     require (a host, a path, an original URL) are read from the subrequest
+#     itself by the four-line patch ADR-0079 ships — measured, because an
+#     `earlyRequestHeaders` value reaches backends and not the auth subrequest.
+#   - `headersToBackend` lives under `http` in this version. The names are
+#     Casdoor's (`X-Forwarded-User/Email/Groups`), not the `Remote-*` set
+#     Traefik's `authResponseHeaders` handed back — no app in the cluster reads
+#     either, so nothing changed on the app side.
 apiVersion: gateway.envoyproxy.io/v1alpha1
 kind: SecurityPolicy
 metadata:
@@ -35,8 +48,10 @@ spec:
       name: edge
   extAuth:
     # Fail CLOSED. Envoy Gateway's default is already false; it is written down
-    # because a gate that opens when Authelia is down is the one default nobody
-    # should have to infer from an API reference.
+    # because a gate that opens when the auth server is down is the one default
+    # nobody should have to infer from an API reference. Measured shape of the
+    # closed edge: killing the Casdoor pod turns every gated name into a 503,
+    # while already-issued OIDC tokens keep working (they are self-contained).
     failOpen: false
     headersToExtAuth:
       - accept
@@ -47,15 +62,16 @@ spec:
       - x-forwarded-for
     http:
       backendRefs:
-        - name: authelia
-          namespace: authelia
-          port: 9091
-      # The endpoint built for Envoy's ext_authz filter, NOT
-      # /api/authz/forward-auth (that shape belongs to a proxy that rewrites the
-      # request before asking; this one asks about the request as it stands).
-      path: /api/authz/ext-authz/
+        - name: casdoor
+          namespace: casdoor
+          port: 8000
+      # Casdoor's forward-auth endpoint — the one it documents for Traefik,
+      # Caddy and nginx. Reaching it cross-namespace needs the ReferenceGrant
+      # beside the Service (apps/casdoor/referencegrant.yaml); without it the
+      # policy is Accepted=False and Envoy answers 500 on every route it holds,
+      # which is fail-closed but silent until you read the controller log.
+      path: /api/forward-auth
       headersToBackend:
-        - Remote-User
-        - Remote-Groups
-        - Remote-Email
-        - Remote-Name
+        - X-Forwarded-User
+        - X-Forwarded-Groups
+        - X-Forwarded-Email

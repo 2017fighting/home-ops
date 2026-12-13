@@ -105,13 +105,12 @@ def _green_sp() -> dict:
                     "x-forwarded-proto",
                 ],
                 "http": {
-                    "path": "/api/authz/ext-authz/",
-                    "backendRefs": [{"name": "authelia", "port": 9091}],
+                    "path": "/api/forward-auth",
+                    "backendRefs": [{"name": "casdoor", "port": 8000}],
                     "headersToBackend": [
-                        "remote-user",
-                        "remote-groups",
-                        "remote-email",
-                        "remote-name",
+                        "x-forwarded-user",
+                        "x-forwarded-groups",
+                        "x-forwarded-email",
                     ],
                 },
             },
@@ -432,13 +431,13 @@ class GateModelTest(unittest.TestCase):
         bad_headers["spec"]["extAuth"]["http"]["path"] = "/wrong"
         bad_headers["spec"]["extAuth"]["http"]["backendRefs"] = [7]
         bad_headers["spec"]["extAuth"]["headersToExtAuth"] = ["cookie", 7]
-        bad_headers["spec"]["extAuth"]["http"]["headersToBackend"] = ["remote-user"]
+        bad_headers["spec"]["extAuth"]["http"]["headersToBackend"] = ["x-forwarded-user"]
         joined = "\n".join(gatemodel.diagnose_gate_policy(bad_headers))
         self.assertIn("extAuth.failOpen must be present and false", joined)
         self.assertIn("extAuth.http.path is '/wrong'", joined)
         self.assertIn("`extAuth.http.backendRefs[0]` is int", joined)
         self.assertIn("`extAuth.headersToExtAuth[1]` is int", joined)
-        self.assertIn("headersToBackend is missing 'remote-groups'", joined)
+        self.assertIn("headersToBackend is missing 'x-forwarded-groups'", joined)
 
     def test_retired_route_filters_flags_legacy_filter_and_bad_shapes(self):
         route_rules = [

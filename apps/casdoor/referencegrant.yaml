@@ -1,0 +1,35 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/gateway.networking.k8s.io/referencegrant_v1beta1.json
+# Lets the edge's ext-auth SecurityPolicy (infrastructure/edge/securitypolicy.yaml,
+# in `networking`) call this Service. It replaces apps/authelia/referencegrant.yaml,
+# which was the same object in front of the same gate until ADR-0078 moved both the
+# policy table and the endpoint that answers it.
+#
+# Gateway API resolves every cross-namespace backendRef through a ReferenceGrant in
+# the BACKEND's namespace — Envoy Gateway's own SecurityPolicy included — and the
+# failure is the loud-at-the-controller, silent-at-the-edge kind:
+#
+#   ExtAuth: backend ref to Service casdoor/casdoor not permitted by any ReferenceGrant
+#
+# The policy then stores "500 direct response in routes due to errors in
+# SecurityPolicy" and the edge answers 500 on every route the policy holds —
+# fail-closed, so nothing is exposed, but nothing is served either, and the message
+# lives only in the controller's log. The grant is the object that makes the gate
+# real, so it lives beside the Service it protects and moves with it.
+#
+# `from` names the policy group, not `gateway.networking.k8s.io`: the caller is a
+# gateway.envoyproxy.io/SecurityPolicy object, not an HTTPRoute.
+apiVersion: gateway.networking.k8s.io/v1beta1
+kind: ReferenceGrant
+metadata:
+  name: ext-auth
+  namespace: casdoor
+spec:
+  from:
+    - group: gateway.envoyproxy.io
+      kind: SecurityPolicy
+      namespace: networking
+  to:
+    - group: ""
+      kind: Service
+      name: casdoor

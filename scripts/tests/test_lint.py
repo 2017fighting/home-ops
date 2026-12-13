@@ -344,11 +344,11 @@ SPINE: dict[str, str] = {
           extAuth:
             failOpen: false
             http:
-              path: /api/authz/ext-authz/
+              path: /api/forward-auth
               backendRefs:
-                - name: authelia
-                  port: 9091
-              headersToBackend: ["remote-user", "remote-groups", "remote-email", "remote-name"]
+                - name: casdoor
+                  port: 8000
+              headersToBackend: ["x-forwarded-user", "x-forwarded-groups", "x-forwarded-email"]
             headersToExtAuth: ["cookie", "authorization", "x-forwarded-for", "x-forwarded-proto"]
         """,
     "infrastructure/edge/clienttrafficpolicy.yaml": """\

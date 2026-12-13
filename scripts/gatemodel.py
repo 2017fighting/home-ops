@@ -1117,16 +1117,17 @@ def _gate_policy_ext_auth(sp_file: str, spec: dict) -> list[str]:
         ext,
         "http",
         prefix="extAuth",
-        why="the ext-authz path, the Service it reaches and the headers it forwards "
+        why="the ext-auth path, the Service it reaches and the headers it forwards "
         "cannot be read here, so none of them is weighed",
     )
     if http is None:
         return out
-    if http.get("path") != "/api/authz/ext-authz/":
+    if http.get("path") != "/api/forward-auth":
         out.append(
-            f"{sp_file}: extAuth.http.path is {http.get('path')!r} — the ext_authz "
-            f"endpoint is /api/authz/ext-authz/ (the forward-auth endpoint answers a "
-            f"different request shape)"
+            f"{sp_file}: extAuth.http.path is {http.get('path')!r} — the ext-auth "
+            f"endpoint is /api/forward-auth (ADR-0078: Casdoor answers it, and the "
+            f"`X-Original-URL` header is what makes it reply 401 + Location rather "
+            f"than a 302 Envoy turns into a 500)"
         )
     backends = yamlshape.read_list(
         out,
@@ -1135,7 +1136,7 @@ def _gate_policy_ext_auth(sp_file: str, spec: dict) -> list[str]:
         "backendRefs",
         prefix="extAuth.http",
         why="the Service the gate calls for every decision cannot be read, so whether "
-        "it reaches authelia:9091 is not weighed here",
+        "it reaches casdoor:8000 is not weighed here",
     )
     if backends is not None:
         backend_rows, errs = yamlshape.items(backends, "extAuth.http.backendRefs", dict)
@@ -1144,30 +1145,32 @@ def _gate_policy_ext_auth(sp_file: str, spec: dict) -> list[str]:
                 err.format(
                     sp_file,
                     "a backendRef that is not a mapping names no Service, so whether the gate "
-                    "reaches authelia:9091 is not weighed here",
+                    "reaches casdoor:8000 is not weighed here",
                 )
                 for err in errs
             )
         elif not any(
-            b.get("name") == "authelia" and str(b.get("port")) == "9091" for _, b in backend_rows
+            b.get("name") == "casdoor" and str(b.get("port")) == "8000" for _, b in backend_rows
         ):
-            out.append(f"{sp_file}: extAuth.http.backendRefs must reach authelia:9091")
+            out.append(f"{sp_file}: extAuth.http.backendRefs must reach casdoor:8000")
     to_auth = _header_names(sp_file, "extAuth.headersToExtAuth", ext.get("headersToExtAuth"), out)
     if to_auth is not None:
         for need in ("cookie", "authorization", "x-forwarded-for", "x-forwarded-proto"):
             if need not in to_auth:
                 out.append(
                     f"{sp_file}: extAuth.headersToExtAuth is missing {need!r}. Envoy Gateway's "
-                    f"HTTP ext-authz forwards ONLY Host/Method/Path/Content-Length/Authorization "
-                    f"unless this list says otherwise: no `cookie` = no session ever, no "
-                    f"`x-forwarded-for` = Authelia sees the connector pod instead of the client. "
-                    f"Neither errors."
+                    f"HTTP ext-auth forwards ONLY Host/Method/Path/Content-Length/Authorization "
+                    f"unless this list says otherwise, and it only copies what the request "
+                    f"carries: no `cookie` = no session ever, no `x-forwarded-for` = the auth "
+                    f"server sees the connector pod instead of the client. Neither errors on "
+                    f"its own, and neither list can invent a value (ADR-0079 is why the host and "
+                    f"the path are read from the subrequest instead)."
                 )
     to_backend = _header_names(
         sp_file, "extAuth.http.headersToBackend", http.get("headersToBackend"), out
     )
     if to_backend is not None:
-        for need in ("remote-user", "remote-groups", "remote-email", "remote-name"):
+        for need in ("x-forwarded-user", "x-forwarded-groups", "x-forwarded-email"):
             if need not in to_backend:
                 out.append(f"{sp_file}: extAuth.http.headersToBackend is missing {need!r}")
     return out
