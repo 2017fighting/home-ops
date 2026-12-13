@@ -114,9 +114,16 @@ spec:
                   httpGet:
                     path: /
                     port: &webui 8082
+                  # 60 min window: 60 × 60s = 3600s (was 10 × 60s = 600s). Measured 2026-12-13:
+                  # under shared iSCSI pool contention (~2 MB/s serial reads across ~11.7k
+                  # session files), cold startup stretched from 96s to 103-114 min and the
+                  # post-startup WebUI event loop stalled >10s on `/config` I/O, triggering
+                  # four consecutive liveness kills (04:57/07:07/09:26/11:54 CST) that each
+                  # forced another ~105 min reload. Readiness (20s × 6) still pulls the pod
+                  # from endpoints while stalled without restarting the session load.
                   periodSeconds: 60
                   timeoutSeconds: 10
-                  failureThreshold: 10
+                  failureThreshold: 60
               readiness:
                 enabled: true
                 custom: true
