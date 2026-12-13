@@ -1,7 +1,7 @@
 ---
 # yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/helm.toolkit.fluxcd.io/helmrelease_v2.json
 # VictoriaMetrics k8s-stack — full monitoring stack for the home cluster.
-# Single-replica (no HA), Grafana via Authelia SSO.
+# Single-replica (no HA), Grafana via OIDC SSO (Casdoor, ADR-0077).
 # Uses VM Operator CRDs (VMSingle, VMAgent, VMAlert, VMAlertmanager).
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
@@ -393,13 +393,24 @@ spec:
         enabled: false
       grafana.ini:
         auth.generic_oauth:
-          name: Authelia
+          # The OIDC Provider is Casdoor since ADR-0077 (it was Authelia).
+          # Three explicit endpoints, not discovery: grafana's generic_oauth
+          # has no issuer-url key and its `api_url` is what feeds `role_attribute_path`.
+          # The `groups` claim arrives on BOTH ends: the ID token carries the bare names
+          # (Casdoor `tokenAttributes` `groups` ← the User's Groups, `tokenGroupFormat:
+          # Name`) and /api/userinfo returns them too (empty `tokenFields` = no
+          # whitelist, and userinfo emits `groups` under the `profile` scope). Grafana
+          # reads userinfo into its claim map, so `role_attribute_path` is unchanged.
+          # RS256 access tokens are what Casdoor signs; the Authelia client asked for
+          # `access_token_signed_response_alg: none` because it could, not because
+          # grafana needed it.
+          name: Casdoor
           enabled: true
           client_id: grafana
           scopes: openid profile groups email offline_access
-          auth_url: https://authelia.example.com/api/oidc/authorization
-          token_url: https://authelia.example.com/api/oidc/token
-          api_url: https://authelia.example.com/api/oidc/userinfo
+          auth_url: https://casdoor.example.com/login/oauth/authorize
+          token_url: https://casdoor.example.com/api/login/oauth/access_token
+          api_url: https://casdoor.example.com/api/userinfo
           email_attribute_name: email
           login_attribute_path: preferred_username
           name_attribute_path: name

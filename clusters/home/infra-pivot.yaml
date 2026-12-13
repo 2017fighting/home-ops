@@ -204,10 +204,12 @@ spec:
         - name: infra-sources
         - name: gateway-api-crds
     # VictoriaMetrics k8s-stack + Grafana (grafana.example.com, OIDC). SOPS.
-    # edge: sso — Grafana is an Authelia OIDC client, and its route is not an App
+    # edge: sso — Grafana is an OIDC client of the OIDC Provider (Casdoor, ADR-0077;
+    # Authelia until 2026-12-13), and its route is not an App
     # Registry row, so its Gate Class is declared here: check 4b reads BOTH ResourceSets'
     # rows into one table (CONTEXT.md "Gate Class Table"), so this row's hostname is
-    # compared with apps/authelia/configmap.yaml exactly as an app row's is.
+    # compared with the gate's policy table exactly as an app row's is (authelia's
+    # `access_control` until ADR-0078 moves it into casdoor's init_data).
     - name: monitoring
       path: infrastructure/monitoring
       edge: sso
