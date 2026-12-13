@@ -237,13 +237,20 @@ spec:
             port: 44388
             protocol: TCP
     persistence:
-      # cache on the dedicated hath-upload-cache PVC (declared beside this file in
-      # cache-pvc.yaml; mounts directly with no subPath). `scratch` tier — no snapshot,
-      # `Delete` on release (ADR-0055): the cache refills by staying online, and 544 Gi of
-      # `Retain` was the largest single piece of unaccounted pool space.
+      # cache on the dedicated `hath-cache` claim (declared beside this file in
+      # hath-cache-pvc.yaml; mounts directly with no subPath). `scratch` tier on the BLOCK
+      # protocol since ADR-0075 — no snapshot, `Delete` on release (ADR-0055): the cache
+      # refills by staying online, and 544 Gi of `Retain` was the largest single piece of
+      # unaccounted pool space. The reason it is block and not NFS is measured in that file:
+      # ~3.0M files averaging 180 KiB, one round trip each.
+      #
+      # A NEW NAME, not an edit: `storageClassName` is immutable, and under `Delete` the old
+      # claim's dataset is destroyed the moment the claim is pruned — so the copy into
+      # `hath-cache` has to be complete BEFORE this line lands, which is why the two claims
+      # coexist while it runs.
       cache:
         type: persistentVolumeClaim
-        existingClaim: hath-upload-cache
+        existingClaim: hath-cache
         advancedMounts:
           main:
             app:

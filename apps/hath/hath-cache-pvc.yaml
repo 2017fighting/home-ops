@@ -1,0 +1,46 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/persistentvolumeclaim-v1.json
+# The H@H upload cache — content the client serves to peers, refillable purely by
+# staying online. `lancache-store`'s sibling on the same tier.
+#
+# `truenas-iscsi-scratch` (ADR-0075): the same `scratch` window, on the BLOCK protocol. The
+# measurement is why — **255 top-level directories, ~3.0M files averaging 180 KiB** (one
+# sampled directory: 12,184 files / 2.0 GiB, p50 111 KB). Read over NFSv4.1 that is one round
+# trip per file against a 4-core appliance, which is what made this the estate's worst client
+# in the 2026-12 alerts; on a block device the metadata is the local filesystem's.
+#
+# `scratch` semantics are unchanged and they matter more on block: no snapshot schedule, and
+# `reclaimPolicy: Delete`, so deleting the claim actually frees the space. A ZFS snapshot of a
+# cache buys nothing — the app rebuilds it — and a `Retain` volume of this size is the debt the
+# orphan audit exists to find. Note the zvol is FULLY RESERVED (`refreservation` = volsize +
+# 16 KiB-block rounding, measured at 12.16 GiB on a 10 GiB claim): the pool gives up ~660 GiB
+# the day this claim is created, not as the cache fills.
+#
+# Sized 544 Gi, not 512: the H@H cache limit (nlimit_bytes, 512 GB decimal) is a
+# client setting, and hath-rust's cleaner never deletes files newer than the
+# per-range cutoff (~1 day young) — so steady state sits at limit + roughly a
+# day of intake (~534 GB used, 2026-11 measured). At 512 Gi that left only
+# ~2.8% free and KubePersistentVolumeFillingUp (<3%) fired permanently
+# (2026-11-17). +32 Gi puts free at ~8-9%, keeping the stock rule quiet while
+# still guarding a real runaway (cleaner wedged / limit raised). If the H@H
+# limit is ever raised, grow this PVC with it (~6% headroom over the limit).
+#
+# EXPANSION IS NOT THE NFS BEHAVIOUR ANY MORE. A dataset's `refquota` grows in place with no
+# pod restart; a zvol goes through `csi-resizer` and then the filesystem's own grow, which this
+# repo has never run on this cluster. Verify before relying on it, and prefer creating the
+# claim at the size the limit wants.
+#
+# `hath-upload-cache` is the claim this replaces; the two coexist only until the copy into this
+# one is verified, because `Delete` destroys the old dataset the moment its claim is pruned.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: hath-cache
+  namespace: hath
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 544Gi
+  storageClassName: truenas-iscsi-scratch
