@@ -360,7 +360,7 @@ spec:
       path: apps/qui
       edge: sso
       deps:
-        - name: authelia # OIDC issuer — must be up before qui (outline precedent)
+        - name: casdoor # OIDC issuer — discovery is fatal at startup (outline precedent, ADR-0077)
         - name: infra-database-cluster
         - name: qbittorrent-private
         - name: reflector
