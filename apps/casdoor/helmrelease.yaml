@@ -102,9 +102,25 @@ spec:
                 memory: 64Mi
         containers:
           app:
+            # NOT casbin/casdoor: this is the upstream v4.37.0 image with ONE file replaced —
+            # /server, built from 2017fighting/casdoor@forward-auth-from-subrequest (upstream
+            # PR casdoor/casdoor#6186). ADR-0079 records why: Envoy's ext_authz does not send
+            # X-Forwarded-Host/X-Forwarded-Uri, and upstream's /api/forward-auth reads the site
+            # and the request path only from those headers, so without the patch the gate is
+            # either a 400 on everything or a path-blind decision (publicPaths matching whole
+            # sites, the /caswaf-handler login callback never running).
+            #
+            # Pinned by DIGEST as well as tag: the tag is a name we control, not an identity,
+            # and a re-push under it must not silently change what the cluster runs. The
+            # package is private, which is fine — the node credential is the 2017fighting
+            # account (ADR-0029) with read:packages.
+            #
+            # RETURN PATH: when #6186 merges and a casdoor release tag contains it, this row
+            # goes back to casbin/casdoor:<tag>@sha256:… and the fork image is deleted. That is
+            # the whole content of ADR-0079.
             image:
-              repository: casbin/casdoor
-              tag: v4.37.0
+              repository: ghcr.io/2017fighting/casdoor
+              tag: v4.37.0-forwardauth-1@sha256:ce1788ce320a709c96265c0a6e1c5a9f2bfb610a4376d2ebbcd8f0a641bba932
               pullPolicy: IfNotPresent
             securityContext:
               runAsUser: 1000
