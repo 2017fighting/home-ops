@@ -278,9 +278,11 @@ ldapsearch -x -H ldap://casdoor.casdoor.svc:3890 \
 
 ## 12. 明确不做 / 后续独立议题
 
+> **2026-12-13 更新**：第一条"不做"已推翻 —— 用户决定整体废弃 Authelia（OIDC + 门）。立项见 [ADR-0077](docs/adr/0077-casdoor-issues-the-tokens.md)（OIDC）与 [ADR-0078](docs/adr/0078-the-gate-answers-from-casdoor.md)（门），执行计划是本文 §17–§19。§12.1 的两个 spike 问题都在源码里有了答案（§17.1），不再需要单独 spike。
+
 **不做**：
 
-- 用 Casdoor 替换 Authelia（本轮）。如果要做，先跑 §12.1 的 spike，再单独立项 + ADR。
+- ~~用 Casdoor 替换 Authelia（本轮）。~~ → 已立项，见 §17。
 - 方案 B（密码代理回 lldap）。理由：lldap 要活到最后、退出代理是两步且中间用户没有可用口令、Casdoor 的 LDAP 同步是社区路径。人只有 2 个，A 的成本远低于 B 的长期成本。
 - 把 lldap 的 `password_hash` 往 Casdoor 里塞（OPAQUE 注册记录，不是任何 Casdoor 支持的哈希格式）。
 - 给 Casdoor 开 MFA（见 §11.3）。
@@ -438,3 +440,66 @@ Casdoor 的 `init_data.json`（`object/init_data.go`，另有 `init_data_dump.go
 3. zhao 的两列 provider 若要一并退回，改成 `Jellyfin.Server.Implementations.Users.DefaultAuthenticationProvider` / `…DefaultPasswordResetProvider`
 
 lldap 仍在跑、凭据仍在 SOPS，所以在浸泡期内整条链路可退。
+
+---
+
+## 17. 阶段 7–9：Casdoor 接管 OIDC 与门，Authelia 退役（2026-12-13 定稿）
+
+**决策记录**：ADR-0077（OIDC Provider）、ADR-0078（Ext Auth 换实现）。术语：CONTEXT.md `OIDC Provider`、`User Directory`。本节是执行计划，理由在两份 ADR 里。
+
+### 17.1 §12.1 两个 spike 的答案（源码核实，v4.37.0 tag 与 clone 一致）
+
+| spike 问题 | 答案 | 出处 |
+| --- | --- | --- |
+| Envoy 子请求是否带 `X-Forwarded-Host` | **默认不带**。Envoy Gateway 的 `headersToExtAuth` 未列出的头只转 Host/Method/Path/Content-Length/Authorization；今天的列表没有 `x-forwarded-host`。要显式加。 | `infrastructure/edge/securitypolicy.yaml`；Casdoor `service/forward_auth.go:40` 读 `X-Forwarded-Host`，缺失直接 400 |
+| cookie 能否跨 `*.example.com` | **不能，也不需要**。`casdoor_access_token` 是 host-only（`service/oauth.go:118` 无 Domain），**每个受保护域名各自一次 OAuth 跳转 + 各自一份 cookie**；浏览器已有 `casdoor_session_id`（Casdoor 自身会话，滑动 30 天）时 authorize 静默通过，UX 仍是 SSO。代价：每个域名第一次访问多一跳；**没有 idle 超时**（Authelia 的 24h 不活动登出在 Casdoor 上无等价物）。 | `service/oauth.go`、`service/identity.go` |
+
+另外三条定稿前核实的事实：
+
+- **没有 Site 的域名是 403，不是放行**（`HandleForwardAuth` → `responseForbidden`）。15 个 bypass 域名必须各建一个 Site。
+- **bypass 的形态是 `Permission{users:["*"], effect:Allow, resources:["gate-bypass"]}`**，不是 `PublicPaths`：`CheckLoginPermission` 是 deny-override → allow → "只有 Allow 权限时默认拒"；`IsUserHit` 对 `*` 返回 true。`PublicPaths` 留给 Machine Hop（path 语义）。
+- **`init_data.json` 的 merge 对 User 保留密码**（`initDefinedUser` 显式 `existed.Password`），**对 Application/Cert 不保留任何字段**（裸 `json.Unmarshal(raw, existed)`）：漏写 `clientSecret`/`privateKey` 会把它们清空。所以文件必须完整，完整的唯一来源是 dump。
+
+### 17.2 Casdoor 侧的对象形状（`apps/casdoor/init-data.sops.yaml`，整文件 SOPS）
+
+- `certs[]`：一条，`owner: admin`、`name: authelia-oidc`、`type: x509`、`scope: JWT`、`cryptoAlgorithm: RS256`、`bitSize: 4096`、`expireInYears: 20`，`certificate` = 用 Authelia 的 RSA 私钥自签的一张证书（JWKS 从证书解析公钥），`privateKey` = `apps/authelia/authelia-oidc-jwks.sops.yaml` 的 `oidc.pem` 原字节。`kid` = `cert.Name`（`KeyId` 空时回退），两个 issuer 并行期 JWKS 里 `kid` 不变。
+- `applications[]`：8 个 OIDC client 一对一（outline、immich、openlist、home-assistant→见 17.4、headlamp、movipilot、grafana、qui、dynacat），`owner: admin`、`organization: people`、`cert: authelia-oidc`、`tokenFormat: JWT-Standard`（**不是 JWT-Custom**：Custom 产不出 `preferred_username`/`email_verified`，Standard 的 `UserStandard` 用标准 OIDC claim 名且 userinfo 端点同名）、`tokenGroupFormat: Name`（`groups` 是裸名 `friends`，和 Authelia 一致）、`tokenSigningMethod: RS256`、`expireInHours: 168`、`refreshExpireInHours: 168`、`grantTypes: [authorization_code, refresh_token]`、`redirectUris`/`clientId`/`clientSecret`/`scopes` 从 Authelia 的 client 块逐条搬（`clientSecret` 是**明文**，Casdoor 只做常量时间比较，沿用各 app SOPS 里的现有值，app 的 secret 文件不动）。**Casdoor 只接受 PKCE S256、但 PKCE 可省略**（`controllers/auth.go:290` 拒 `plain`；无 `code_challenge` 时 token 端点回退到 client_secret）。outline（1.9.2 `plugins/oidc/server/auth/oidc.ts:55`）和 qui 从 discovery 自动发 S256；openlist（`server/handles/ssologin.go` 裸 `AuthCodeURL`）无 PKCE、靠 secret 登。三个都能迁。
+- `applications[]` 另一条 `gate`（owner admin、org people、cert authelia-oidc、`expireInHours: 720`、`refreshExpireInHours: 0`、无 redirectUri）：门的 cookie 寿命 = 它的 access token 寿命，30 天绝对、无 idle。
+- `sites[]`：20 条，5 个 `gated` 域名（lanraragi/neokikoeru/oh-my-mdc/qbittorrent-private/syncthing）`casdoorApplication: gate`，15 个 bypass 域名 `casdoorApplication: gate-bypass`（一个占位 Application）。
+- `permissions[]`：`gate-bypass`（`users: ["*"]`、`resourceType: Application`、`resources: ["gate-bypass"]`、`actions: [Read]`、`effect: Allow`、`state: Approved`）；`gate` 的 permission：`users: [people/zhao]`（operator fallback，对应 Authelia 的 `subject: user:zhao policy: one_factor`）。
+- HelmRelease 加 `initDataFile=/init_data.json`、`initDataMerge=true`、`initDataWatchInterval=30`；挂载点 `/init_data.json`（readOnly，SOPS Secret）。
+
+### 17.3 落地顺序（每个 PR 一个回滚单位）
+
+| PR | 内容 | 验收 | 回滚 |
+| --- | --- | --- | --- |
+| **PR-1** | ADR-0077 + `init-data.sops.yaml` 挂载 + Cert + 8 Application + `gate`/`gate-bypass` Application；**sites/permissions 暂不加**（门还没切） | ① 挂载前 `casdoor -export` dump A（一次性 pod，同 DSN）；② 挂载后 pod Ready、日志无 panic；③ dump B；④ `diff A B` 只允许 `createdTime`/`updatedTime`；⑤ `/.well-known/openid-configuration` → `jwks_uri` 的 `kid` == Authelia 当前 JWKS 的 `kid`；⑥ 解码一个真 ID token：`preferred_username`/`email`/`email_verified`/`groups`（裸名）四个 claim 在，`properties`/`ldap`/`isAdmin` 不在；⑦ Authelia 登录、一个 gated app、一个 OIDC app 不受影响 | 去掉挂载 + revert；merge 没删任何对象，DB 原样 |
+| **PR-client × 5** | outline / qui / dynacat（ConfigMap）/ grafana（infra monitoring）/ headlamp（SOPS）；K8s apiserver 那条（`terraform/control-plane.yaml.tpl`）走 `mise run tf-apply` | 每个：登录 → 四个 claim 与 Authelia 时代逐个对比（`sub` 变、其余不变）→ 老用户还是老用户（Grafana org/偏好、Outline 文档归属）→ refresh 活过 access token 寿命 | 改回 Authelia issuer + 旧 secret（**浸泡期 SOPS 里的旧值不删**） |
+| **手工 × 3** | immich / openlist / moviepilot 的 OIDC 配置在各自 UI/DB/PVC（不在 git，ADR-0077 记为有意不修） | 同上 | 同上 |
+| **PR-gate** | ADR-0078 + sites/permissions 进 init_data + `securitypolicy.yaml`（backend→`casdoor:8000`、path→`/api/forward-auth`、`headersToExtAuth` +`x-forwarded-host`、`headersToBackend`→`X-Forwarded-User/Email/Groups`）+ `apps/casdoor/referencegrant.yaml` + Authelia bypass 表**清空**（否则 lint 4b 两边不一致） | 合并前：`--dry-run=server` 过、20 个 Site 的 dump 比对通过、ReferenceGrant 就位。合并后：① 5 个 gated 名未登录 302 到 `casdoor.example.com/login`，登录后回跳且 `X-Forwarded-User` 到 backend；② 15 个 bypass 名**无 cookie 直接 200**；③ OIDC client 登录不经门；④ 杀 Casdoor pod → 全部门 **503 而非放行**（`failOpen: false`；已签发的 OIDC token 自包含，不受影响）；⑤ `casdoor.example.com` 自身可达 | `git revert` SecurityPolicy 一个文件，Authelia 还在跑 |
+| **soak 14 天** | 同 lldap 的节奏（D13） | — | — |
+| **PR-retire** | 见 17.5 | `bash scripts/validate.sh` 全绿 | revert |
+
+### 17.4 明确放弃的 client
+
+- **headscale**（vps-hk）、**Proxmox**（pve.example.com）、**Home Assistant**（homeassistant.lan）—— 用户 2026-12-13 决定不要。需要时在 Casdoor 里加一条 `applications[]` 即可，与本仓库的迁移无关。
+- Authelia 的 `cloudflare-access`、`homarr`、`newapi`、`gitea` 早已退役，不在此列。
+
+### 17.5 PR-retire 清单（浸泡后一个 PR）
+
+- `apps/authelia/` 整目录；App Registry `authelia` 行；6 行 `deps: authelia`（dynacat、lanraragi、oh-my-mdc、outline、qui、syncthing）改为 `deps: casdoor`（gated 行与 OIDC client 行都依赖 Casdoor 了）
+- `infrastructure/database/cnpg-cluster/`：`pg-authelia.yaml`、`role-password-authelia.sops.yaml`、kustomization 两行、`cluster-pg.yaml` 的 `authelia` managed role
+- `apps/casdoor/casdoor-secret.sops.yaml`：删 `CASDOOR_LDAP_BIND_PASSWORD_AUTHELIA`；Casdoor 里删 `authelia` 用户（它是 org admin，退役后没有理由存在）
+- `infrastructure/database/redis`：db 1 的分配注释
+- `scripts/`：`gatemodel.py` 的 `AutheliaModel`/`read_authelia`/`diagnose_authelia_oidc` → 读 `init-data.sops.yaml` 的 `sites`/`permissions`（Gate Model，编号 4b/4c 不换）；`gateclass.py` 的四行表不变、`test_gateclass.py` 改断言对象；`rowschemamodel.py` 的 `PROTECTED_PUBLIC_NAMES = ("authelia",)` 改 `casdoor`；`test_gatemodel`/`test_lint`/`test_reporead`/`test_rendereddocs`/`test_image_audit`/`test_rowschemamodel`/`test_embeddedyaml` 跟改
+- `infrastructure/edge/clienttrafficpolicy.yaml`、`securitypolicy.yaml` 的 Authelia 注释
+- 文档：CONTEXT.md 16 处（`Ext Auth`/`Authelia Model`/`Machine Hop`/`Retired: Edge Gate`）、`docs/agents/commands.md` 9 处、`docs/edge-debugging.md`、`docs/hypervisor.md`、`terraform/cloudflare/{README,access,variables}.tf` 的 Authelia 提法；ADR-0020/0030/0047/0051/0060/0061/0064/0065/0069 **只加一行 "superseded by ADR-0078 in part" 注记，不改正文**
+- `.agents/skills/add-app/SKILL.md` 的 Authelia 提法
+- `casdoor-migration-plan.md`：§1 D15 改为"已做"，§12.2 标"已实施"
+
+### 17.6 能力回退（写进 ADR-0078 的后果段，和 §11 的 LDAP 约束并列）
+
+1. **2FA → 1FA**：Authelia 的 `authorization_policy: two_factor`（outline/immich/openlist/grafana/qui/headscale/proxmox）在 Casdoor 上无等价物——MFA 是 org 级 `mfaItems` 或 user 级，对所有登录生效，且开了 MFA 的用户 Jellyfin LDAP bind 失效（§11.3）。本轮全集群 1FA；紧随其后的独立步骤：给 zhao 开 user 级 TOTP + Jellyfin 换 OIDC 插件。
+2. **24h idle 超时消失**：Casdoor 的 access token 是绝对寿命（gate 应用 30 天），没有不活动登出。
+3. **每个域名一跳**：首次访问多一次 302 到 `casdoor.example.com`（之后靠 `casdoor_session_id` 静默）。
+4. **策略表从 ConfigMap 搬进 DB**：`init_data.json` 是声明式入口，但 lint 4b/4c 从"读 YAML"变成"读 SOPS 解密后的 JSON"——本地跑 lint 需要 age key，CI 没有。**这是 PR-gate 的一个前置决策**：要么 4b/4c 改读 SOPS 文件的**密文无关部分**（`sops` 的 `mac`/`lastModified` 之外没有明文），要么 Gate Model 读 `init-data.sops.yaml` 的一份**非密镜像**（`apps/casdoor/init-data-public.yaml`：sites/permissions 无密钥，applications 只留 `name`/`clientId`/`redirectUris`）。推荐后者：sites/permissions/applications 的非密字段进 git 明文，`init-data.sops.yaml` 只装 8 个 `clientSecret` + cert 私钥，两者由一个 lint 检查保证 key 集合一致。

@@ -1,0 +1,84 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/configmap-v1.json
+# The merge half of ADR-0077's two-layer init_data.json. Read by the merge-init-data
+# initContainer in helmrelease.yaml; the other half is casdoor-init-data (the plaintext
+# skeleton) and casdoor-init-secrets (the SOPS overlay).
+#
+# CONTRACT: every string value in the skeleton that is exactly `@@SECRET <key>@@` is
+# replaced by the whole content of /secrets/<key>. Nothing else is rewritten. The script
+# exits non-zero when the skeleton names a key the Secret does not have, when the Secret
+# has a key the skeleton does not name, or when a placeholder survives — so a skeleton
+# edited without its secret (or the reverse) stops the pod at Init:Error instead of
+# starting Casdoor with a blank clientSecret, which init_data merge would then write
+# into the database.
+#
+# The two "unused key" directions are both failures on purpose. A key without a
+# placeholder is a secret nobody reads (drift); a placeholder without a key is a client
+# whose logins would all fail at the token endpoint.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: casdoor-merge-script
+  namespace: casdoor
+data:
+  merge.py: |
+    import json
+    import re
+    import sys
+    from pathlib import Path
+
+    SKELETON = Path("/skeleton/init-data.json")
+    SECRETS = Path("/secrets")
+    OUT = Path("/init-data/init_data.json")
+    PLACEHOLDER = re.compile(r"^@@SECRET (.+)@@$")
+
+
+    def fail(msg: str) -> None:
+        print(f"merge-init-data: {msg}", file=sys.stderr)
+        sys.exit(1)
+
+
+    def merge(node, used: set):
+        if isinstance(node, dict):
+            return {k: merge(v, used) for k, v in node.items()}
+        if isinstance(node, list):
+            return [merge(v, used) for v in node]
+        if isinstance(node, str):
+            m = PLACEHOLDER.match(node)
+            if not m:
+                return node
+            key = m.group(1)
+            path = SECRETS / key
+            if not path.is_file():
+                fail(f"skeleton names secret {key!r} but /secrets has no such key")
+            used.add(key)
+            value = path.read_text()
+            if not value:
+                fail(f"secret {key!r} is empty")
+            return value
+        return node
+
+
+    def main() -> None:
+        if not SKELETON.is_file():
+            fail(f"{SKELETON} missing")
+        skeleton = json.loads(SKELETON.read_text())
+        used: set = set()
+        merged = merge(skeleton, used)
+        available = {p.name for p in SECRETS.iterdir() if p.is_file() and not p.name.startswith("..")}
+        unused = available - used
+        if unused:
+            fail(f"secrets never referenced by the skeleton: {sorted(unused)}")
+        text = json.dumps(merged, indent=2, ensure_ascii=False)
+        if "@@SECRET" in text:
+            fail("a placeholder survived the merge")
+        OUT.parent.mkdir(parents=True, exist_ok=True)
+        OUT.write_text(text + "\n")
+        apps = merged.get("applications", [])
+        sites = merged.get("sites", [])
+        print(f"merge-init-data: wrote {OUT} — {len(apps)} applications, {len(sites)} sites, "
+              f"{len(used)} secrets substituted")
+
+
+    if __name__ == "__main__":
+        main()

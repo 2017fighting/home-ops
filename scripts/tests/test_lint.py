@@ -3009,6 +3009,97 @@ class KeyOrderTest(FixtureTree):
         self.assertIn("apps/three/multi.yaml (document 2)", lines[0])
 
 
+class CasdoorInitLayersTest(FixtureTree):
+    """The unnumbered check behind ADR-0077's two-layer init_data.json.
+
+    Its own spine rather than `SPINE`: it reads exactly two files and compares two sets of
+    strings — the `@@SECRET <key>@@` placeholders in the plaintext skeleton's embedded JSON
+    against the `stringData` KEYS of the SOPS overlay, which sops leaves in plaintext around
+    the encrypted values. Both directions are a finding, and neither needs the age key: that
+    is the whole reason the policy table is plaintext and the secrets are a separate layer
+    (CI never decrypts SOPS in this repo).
+
+    A case asserts this check's verdict alone, through `checks.casdoor_init`.
+    """
+
+    SKELETON = "apps/casdoor/init-data-configmap.yaml"
+    OVERLAY = "apps/casdoor/init-data.sops.yaml"
+
+    def skeleton(self, *placeholders: str) -> str:
+        apps = "".join(
+            f'    {{"name": "app{i}", "clientSecret": "@@SECRET {p}@@"}}' + ("," if i < len(placeholders) - 1 else "")
+            for i, p in enumerate(placeholders)
+        )
+        embedded = "{\n  \"applications\": [\n" + apps + "\n  ]\n}"
+        body = "".join(f"    {line}\n" for line in embedded.splitlines())
+        return (
+            "---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: casdoor-init-data\n"
+            "data:\n  init-data.json: |\n" + body
+        )
+
+    @staticmethod
+    def overlay(*keys: str) -> str:
+        string_data = "".join(f"  {k}: ENC[AES256_GCM,data:AA==,iv:AA==,tag:AA==,type:str]\n" for k in keys)
+        return (
+            "apiVersion: v1\nkind: Secret\nmetadata:\n  name: casdoor-init-secrets\n"
+            "stringData:\n" + string_data + "sops:\n    mac: ENC[AES256_GCM,data:AA==]\n"
+        )
+
+    def lines(self) -> list[str]:
+        return [ f"{f.check}: {f.msg}" for f in checks.casdoor_init(self.snapshot())]
+
+    def test_absent_layers_are_not_a_finding(self):
+        """A tree without either layer is not this check's subject."""
+        self.assertEqual(self.lines(), [])
+
+    def test_agreeing_layers_are_green(self):
+        self.write(self.SKELETON, self.skeleton("apps.a.clientSecret", "certs.c.privateKey"))
+        self.write(self.OVERLAY, self.overlay("apps.a.clientSecret", "certs.c.privateKey"))
+        self.assertEqual(self.lines(), [])
+
+    def test_a_placeholder_without_its_secret(self):
+        self.write(self.SKELETON, self.skeleton("apps.a.clientSecret", "certs.c.privateKey"))
+        self.write(self.OVERLAY, self.overlay("apps.a.clientSecret"))
+        (line,) = self.lines()
+        self.assertIn("names secret 'certs.c.privateKey'", line)
+
+    def test_a_secret_nobody_references(self):
+        self.write(self.SKELETON, self.skeleton("apps.a.clientSecret"))
+        self.write(self.OVERLAY, self.overlay("apps.a.clientSecret", "apps.z.clientSecret"))
+        (line,) = self.lines()
+        self.assertIn("never references", line)
+        self.assertIn("'apps.z.clientSecret'", line)
+
+    def test_a_plaintext_value_in_the_overlay(self):
+        """The overlay that was never encrypted: readable as a dict, and wrong.
+
+        More specific than `sops_recipient` (check 21), which declines a file with no
+        `sops:` block as "on its way to being encrypted" — this check cannot decline it,
+        because it would then compare a plaintext secret as if it were a key.
+        """
+        self.write(self.SKELETON, self.skeleton("apps.a.clientSecret"))
+        text = self.overlay("apps.a.clientSecret").replace(
+            "ENC[AES256_GCM,data:AA==,iv:AA==,tag:AA==,type:str]", "hunter2"
+        )
+        self.write(self.OVERLAY, text)
+        (line,) = self.lines()
+        self.assertIn("plaintext values under stringData", line)
+
+    def test_a_placeholder_that_is_not_the_whole_value(self):
+        """`@@SECRET k@@` embedded in a longer string is NOT a placeholder — merge.py
+        matches the whole value — so it is not this check's business either; the two must
+        agree on that or the check flags what the merge would leave alone."""
+        self.write(self.SKELETON, self.skeleton("apps.a.clientSecret").replace(
+            '"@@SECRET apps.a.clientSecret@@"', '"prefix @@SECRET apps.a.clientSecret@@"'
+        ))
+        self.write(self.OVERLAY, self.overlay("apps.a.clientSecret"))
+        findings = self.lines()
+        # the placeholder is no longer named, so the overlay key is unreferenced: ONE finding,
+        # and it is the unreferenced-secret one, not a fake placeholder match
+        self.assertEqual(len(findings), 1, findings)
+        self.assertIn("never references", findings[0])
+
+
 class SopsRecipientTest(FixtureTree):
     """Check 21 (ADR-0054): one post-quantum age recipient, in the rules and in every file.
 

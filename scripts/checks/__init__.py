@@ -36,6 +36,7 @@ from __future__ import annotations
 from lintrepo import Finding as _Finding
 from lintrepo import Snapshot as _Snapshot
 
+from . import casdoor as casdoor
 from . import docs_order as docs_order
 from . import gate as gate
 from . import loader as loader
@@ -49,6 +50,7 @@ from ._common import pivot_rows as pivot_rows
 from ._common import rows as rows
 from ._common import substrate_rows as substrate_rows
 from ._common import Check as _Check
+from .casdoor import casdoor_init as casdoor_init
 from .docs_order import adr_numbers as adr_numbers
 from .docs_order import docs as docs
 from .docs_order import key_order as key_order
@@ -158,6 +160,8 @@ ORDER = (
     _Check("yaml_door", "22", yaml_door),
     _Check("adr_numbers", "23", adr_numbers),
     _Check("protocol_boundary", "24", protocol_boundary),
+    # 25 (Casdoor's two init_data layers agree, ADR-0077) is appended on the same rule.
+    _Check("casdoor_init", "25", casdoor_init),
 )
 
 

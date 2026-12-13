@@ -1,0 +1,709 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/configmap-v1.json
+# Casdoor's init_data.json — the PLAINTEXT layer (ADR-0077, ADR-0078). Everything here is
+# public: the OIDC clients' ids and redirect URIs, the gate's sites and permissions, the
+# imported signing certificate. The three secret-bearing fields are placeholders
+# (`@@SECRET <key>@@`) filled from Secret/casdoor-init-secrets (init-data.sops.yaml) by the
+# merge-init-data initContainer in helmrelease.yaml. A lint check asserts that the two
+# files' key sets agree: a client added here without its secret is a finding, not a login
+# that fails at the token endpoint.
+#
+# WHY PLAINTEXT + OVERLAY rather than one SOPS file: CI never decrypts SOPS in this repo
+# (validate.sh withholds ciphertext, check 21 reads the age stanza without a key) and lint
+# 4b/4c must READ the policy table — sites[] and permissions[] — to hold it against the
+# App Registry. The age key has two consumers, Flux in-cluster and `mise run` here, and
+# a policy table is not worth a third.
+#
+# MERGE SEMANTICS (object/init_data.go, initDataMerge=true): a collection entry whose
+# owner/name already exists has the fields NAMED IN THE FILE written over it and is then
+# saved; a field the file omits is left as the Go zero value. That is safe for a NEW object
+# and destructive for an EXISTING one — which is why this file contains only objects this
+# repo CREATED (the ten applications, the imported cert, the sites, the permissions) and
+# never the hand-built ones (organization `people`, `people-app`, the users, the groups):
+# an entry for `people-app` here would blank its 10 signupItems and 4 signinMethods.
+# Verified at PR-1 by a dump diff: `casdoor -export` before and after the mount, identical
+# except timestamps.
+#
+# `organizations: []` is deliberate: the org's `tokenGroupFormat` lives on the APPLICATION
+# in Casdoor, so the org row is untouched.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: casdoor-init-data
+  namespace: casdoor
+data:
+  init-data.json: |
+    {
+      "applications": [
+        {
+          "organization": "people",
+          "cert": "authelia-oidc",
+          "type": "All",
+          "category": "Default",
+          "tokenFormat": "JWT-Standard",
+          "tokenSigningMethod": "RS256",
+          "tokenGroupFormat": "Name",
+          "grantTypes": [
+            "authorization_code",
+            "refresh_token"
+          ],
+          "expireInHours": 168,
+          "refreshExpireInHours": 168,
+          "enablePassword": true,
+          "enableSignUp": false,
+          "enableCodeSignin": false,
+          "enableWebAuthn": false,
+          "ipRestriction": "",
+          "tokenEndpointAuthMethod": "client_secret_post",
+          "owner": "admin",
+          "name": "outline",
+          "clientId": "outline",
+          "displayName": "Outline",
+          "redirectUris": [
+            "https://outline.example.com/auth/oidc.callback"
+          ],
+          "scopes": [
+            {
+              "name": "openid",
+              "displayName": "openid"
+            },
+            {
+              "name": "offline_access",
+              "displayName": "offline_access"
+            },
+            {
+              "name": "profile",
+              "displayName": "profile"
+            },
+            {
+              "name": "email",
+              "displayName": "email"
+            }
+          ],
+          "clientSecret": "@@SECRET apps.outline.clientSecret@@"
+        },
+        {
+          "organization": "people",
+          "cert": "authelia-oidc",
+          "type": "All",
+          "category": "Default",
+          "tokenFormat": "JWT-Standard",
+          "tokenSigningMethod": "RS256",
+          "tokenGroupFormat": "Name",
+          "grantTypes": [
+            "authorization_code"
+          ],
+          "expireInHours": 168,
+          "refreshExpireInHours": 0,
+          "enablePassword": true,
+          "enableSignUp": false,
+          "enableCodeSignin": false,
+          "enableWebAuthn": false,
+          "ipRestriction": "",
+          "tokenEndpointAuthMethod": "client_secret_post",
+          "owner": "admin",
+          "name": "immich",
+          "clientId": "qxMUYdOD7pb5KTyY4p2p7hw~lq~5tj5bM4r9-COJXajHaP~25LnhVA00p._X~mEydE6OCck6",
+          "displayName": "Immich",
+          "redirectUris": [
+            "https://immich.example.com/auth/login",
+            "https://immich.example.com/user-settings",
+            "https://immich.example.com/api/oauth/callback",
+            "app.immich:///oauth-callback"
+          ],
+          "scopes": [
+            {
+              "name": "openid",
+              "displayName": "openid"
+            },
+            {
+              "name": "profile",
+              "displayName": "profile"
+            },
+            {
+              "name": "email",
+              "displayName": "email"
+            }
+          ],
+          "clientSecret": "@@SECRET apps.immich.clientSecret@@"
+        },
+        {
+          "organization": "people",
+          "cert": "authelia-oidc",
+          "type": "All",
+          "category": "Default",
+          "tokenFormat": "JWT-Standard",
+          "tokenSigningMethod": "RS256",
+          "tokenGroupFormat": "Name",
+          "grantTypes": [
+            "authorization_code",
+            "refresh_token"
+          ],
+          "expireInHours": 168,
+          "refreshExpireInHours": 168,
+          "enablePassword": true,
+          "enableSignUp": false,
+          "enableCodeSignin": false,
+          "enableWebAuthn": false,
+          "ipRestriction": "",
+          "tokenEndpointAuthMethod": "client_secret_basic",
+          "owner": "admin",
+          "name": "openlist",
+          "clientId": "1JS7r4Q7S_BhMWlCLLj240OYnu5OZeWH9gKAbC3EKIFnKL52Fu7dMwJ4O2.YMT~zHB3DmI5o",
+          "displayName": "OpenList",
+          "redirectUris": [
+            "https://openlist.example.com/api/auth/sso_callback?method=get_sso_id",
+            "https://openlist.example.com/api/auth/sso_callback?method=sso_get_token"
+          ],
+          "scopes": [
+            {
+              "name": "openid",
+              "displayName": "openid"
+            },
+            {
+              "name": "profile",
+              "displayName": "profile"
+            },
+            {
+              "name": "email",
+              "displayName": "email"
+            },
+            {
+              "name": "offline_access",
+              "displayName": "offline_access"
+            }
+          ],
+          "clientSecret": "@@SECRET apps.openlist.clientSecret@@"
+        },
+        {
+          "organization": "people",
+          "cert": "authelia-oidc",
+          "type": "All",
+          "category": "Default",
+          "tokenFormat": "JWT-Standard",
+          "tokenSigningMethod": "RS256",
+          "tokenGroupFormat": "Name",
+          "grantTypes": [
+            "authorization_code",
+            "refresh_token"
+          ],
+          "expireInHours": 168,
+          "refreshExpireInHours": 168,
+          "enablePassword": true,
+          "enableSignUp": false,
+          "enableCodeSignin": false,
+          "enableWebAuthn": false,
+          "ipRestriction": "",
+          "tokenEndpointAuthMethod": "client_secret_basic",
+          "owner": "admin",
+          "name": "headlamp",
+          "clientId": "headlamp",
+          "displayName": "Headlamp",
+          "redirectUris": [
+            "https://headlamp.example.com/oidc-callback"
+          ],
+          "scopes": [
+            {
+              "name": "openid",
+              "displayName": "openid"
+            },
+            {
+              "name": "profile",
+              "displayName": "profile"
+            },
+            {
+              "name": "email",
+              "displayName": "email"
+            },
+            {
+              "name": "groups",
+              "displayName": "groups"
+            },
+            {
+              "name": "offline_access",
+              "displayName": "offline_access"
+            }
+          ],
+          "clientSecret": "@@SECRET apps.headlamp.clientSecret@@"
+        },
+        {
+          "organization": "people",
+          "cert": "authelia-oidc",
+          "type": "All",
+          "category": "Default",
+          "tokenFormat": "JWT-Standard",
+          "tokenSigningMethod": "RS256",
+          "tokenGroupFormat": "Name",
+          "grantTypes": [
+            "authorization_code"
+          ],
+          "expireInHours": 168,
+          "refreshExpireInHours": 0,
+          "enablePassword": true,
+          "enableSignUp": false,
+          "enableCodeSignin": false,
+          "enableWebAuthn": false,
+          "ipRestriction": "",
+          "tokenEndpointAuthMethod": "client_secret_post",
+          "owner": "admin",
+          "name": "moviepilot",
+          "clientId": "movipilot",
+          "displayName": "MoviePilot",
+          "redirectUris": [
+            "https://moviepilot.example.com/api/v1/plugin/OidcAuth/callback"
+          ],
+          "scopes": [
+            {
+              "name": "openid",
+              "displayName": "openid"
+            },
+            {
+              "name": "profile",
+              "displayName": "profile"
+            },
+            {
+              "name": "email",
+              "displayName": "email"
+            }
+          ],
+          "clientSecret": "@@SECRET apps.moviepilot.clientSecret@@"
+        },
+        {
+          "organization": "people",
+          "cert": "authelia-oidc",
+          "type": "All",
+          "category": "Default",
+          "tokenFormat": "JWT-Standard",
+          "tokenSigningMethod": "RS256",
+          "tokenGroupFormat": "Name",
+          "grantTypes": [
+            "authorization_code",
+            "refresh_token"
+          ],
+          "expireInHours": 168,
+          "refreshExpireInHours": 168,
+          "enablePassword": true,
+          "enableSignUp": false,
+          "enableCodeSignin": false,
+          "enableWebAuthn": false,
+          "ipRestriction": "",
+          "tokenEndpointAuthMethod": "client_secret_basic",
+          "owner": "admin",
+          "name": "grafana",
+          "clientId": "grafana",
+          "displayName": "Grafana",
+          "redirectUris": [
+            "https://grafana.example.com/login/generic_oauth"
+          ],
+          "scopes": [
+            {
+              "name": "openid",
+              "displayName": "openid"
+            },
+            {
+              "name": "profile",
+              "displayName": "profile"
+            },
+            {
+              "name": "groups",
+              "displayName": "groups"
+            },
+            {
+              "name": "email",
+              "displayName": "email"
+            },
+            {
+              "name": "offline_access",
+              "displayName": "offline_access"
+            }
+          ],
+          "clientSecret": "@@SECRET apps.grafana.clientSecret@@"
+        },
+        {
+          "organization": "people",
+          "cert": "authelia-oidc",
+          "type": "All",
+          "category": "Default",
+          "tokenFormat": "JWT-Standard",
+          "tokenSigningMethod": "RS256",
+          "tokenGroupFormat": "Name",
+          "grantTypes": [
+            "authorization_code"
+          ],
+          "expireInHours": 168,
+          "refreshExpireInHours": 0,
+          "enablePassword": true,
+          "enableSignUp": false,
+          "enableCodeSignin": false,
+          "enableWebAuthn": false,
+          "ipRestriction": "",
+          "tokenEndpointAuthMethod": "client_secret_post",
+          "owner": "admin",
+          "name": "qui",
+          "clientId": "qui",
+          "displayName": "Qui",
+          "redirectUris": [
+            "https://qui.example.com/api/auth/oidc/callback"
+          ],
+          "scopes": [
+            {
+              "name": "openid",
+              "displayName": "openid"
+            },
+            {
+              "name": "profile",
+              "displayName": "profile"
+            },
+            {
+              "name": "email",
+              "displayName": "email"
+            }
+          ],
+          "clientSecret": "@@SECRET apps.qui.clientSecret@@"
+        },
+        {
+          "organization": "people",
+          "cert": "authelia-oidc",
+          "type": "All",
+          "category": "Default",
+          "tokenFormat": "JWT-Standard",
+          "tokenSigningMethod": "RS256",
+          "tokenGroupFormat": "Name",
+          "grantTypes": [
+            "authorization_code"
+          ],
+          "expireInHours": 168,
+          "refreshExpireInHours": 0,
+          "enablePassword": true,
+          "enableSignUp": false,
+          "enableCodeSignin": false,
+          "enableWebAuthn": false,
+          "ipRestriction": "",
+          "tokenEndpointAuthMethod": "client_secret_basic",
+          "owner": "admin",
+          "name": "dynacat",
+          "clientId": "dynacat",
+          "displayName": "Dynacat",
+          "redirectUris": [
+            "https://home.example.com/api/oidc/callback"
+          ],
+          "scopes": [
+            {
+              "name": "openid",
+              "displayName": "openid"
+            },
+            {
+              "name": "profile",
+              "displayName": "profile"
+            },
+            {
+              "name": "email",
+              "displayName": "email"
+            },
+            {
+              "name": "groups",
+              "displayName": "groups"
+            }
+          ],
+          "clientSecret": "@@SECRET apps.dynacat.clientSecret@@"
+        },
+        {
+          "organization": "people",
+          "cert": "authelia-oidc",
+          "type": "All",
+          "category": "Default",
+          "tokenFormat": "JWT-Standard",
+          "tokenSigningMethod": "RS256",
+          "tokenGroupFormat": "Name",
+          "grantTypes": [
+            "authorization_code"
+          ],
+          "expireInHours": 720,
+          "refreshExpireInHours": 0,
+          "enablePassword": true,
+          "enableSignUp": false,
+          "enableCodeSignin": false,
+          "enableWebAuthn": false,
+          "ipRestriction": "",
+          "tokenEndpointAuthMethod": "",
+          "owner": "admin",
+          "name": "gate",
+          "displayName": "Ext Auth (the gate)",
+          "redirectUris": [],
+          "scopes": [
+            {
+              "name": "openid",
+              "displayName": "openid"
+            }
+          ],
+          "clientSecret": ""
+        },
+        {
+          "organization": "people",
+          "cert": "authelia-oidc",
+          "type": "All",
+          "category": "Default",
+          "tokenFormat": "JWT-Standard",
+          "tokenSigningMethod": "RS256",
+          "tokenGroupFormat": "Name",
+          "grantTypes": [
+            "authorization_code"
+          ],
+          "expireInHours": 720,
+          "refreshExpireInHours": 0,
+          "enablePassword": true,
+          "enableSignUp": false,
+          "enableCodeSignin": false,
+          "enableWebAuthn": false,
+          "ipRestriction": "",
+          "tokenEndpointAuthMethod": "",
+          "owner": "admin",
+          "name": "gate-bypass",
+          "displayName": "Ext Auth (bypass placeholder)",
+          "redirectUris": [],
+          "scopes": [
+            {
+              "name": "openid",
+              "displayName": "openid"
+            }
+          ],
+          "clientSecret": ""
+        }
+      ],
+      "certs": [
+        {
+          "owner": "admin",
+          "name": "authelia-oidc",
+          "displayName": "Authelia RSA (imported)",
+          "scope": "JWT",
+          "type": "x509",
+          "cryptoAlgorithm": "RS256",
+          "bitSize": 4096,
+          "expireInYears": 20,
+          "certificate": "@@SECRET certs.authelia-oidc.certificate@@",
+          "privateKey": "@@SECRET certs.authelia-oidc.privateKey@@"
+        }
+      ],
+      "sites": [
+        {
+          "owner": "people",
+          "name": "lanraragi.example.com",
+          "displayName": "lanraragi.example.com",
+          "domain": "lanraragi.example.com",
+          "casdoorApplication": "gate"
+        },
+        {
+          "owner": "people",
+          "name": "neokikoeru.example.com",
+          "displayName": "neokikoeru.example.com",
+          "domain": "neokikoeru.example.com",
+          "casdoorApplication": "gate"
+        },
+        {
+          "owner": "people",
+          "name": "mdc.example.com",
+          "displayName": "mdc.example.com",
+          "domain": "mdc.example.com",
+          "casdoorApplication": "gate"
+        },
+        {
+          "owner": "people",
+          "name": "download.example.com",
+          "displayName": "download.example.com",
+          "domain": "download.example.com",
+          "casdoorApplication": "gate"
+        },
+        {
+          "owner": "people",
+          "name": "syncthing.example.com",
+          "displayName": "syncthing.example.com",
+          "domain": "syncthing.example.com",
+          "casdoorApplication": "gate"
+        },
+        {
+          "owner": "people",
+          "name": "agent-swarm-webhook.example.com",
+          "displayName": "agent-swarm-webhook.example.com",
+          "domain": "agent-swarm-webhook.example.com",
+          "casdoorApplication": "gate-bypass"
+        },
+        {
+          "owner": "people",
+          "name": "agent-swarm.example.com",
+          "displayName": "agent-swarm.example.com",
+          "domain": "agent-swarm.example.com",
+          "casdoorApplication": "gate-bypass"
+        },
+        {
+          "owner": "people",
+          "name": "authelia.example.com",
+          "displayName": "authelia.example.com",
+          "domain": "authelia.example.com",
+          "casdoorApplication": "gate-bypass"
+        },
+        {
+          "owner": "people",
+          "name": "casdoor.example.com",
+          "displayName": "casdoor.example.com",
+          "domain": "casdoor.example.com",
+          "casdoorApplication": "gate-bypass"
+        },
+        {
+          "owner": "people",
+          "name": "flux-webhook.example.com",
+          "displayName": "flux-webhook.example.com",
+          "domain": "flux-webhook.example.com",
+          "casdoorApplication": "gate-bypass"
+        },
+        {
+          "owner": "people",
+          "name": "grafana.example.com",
+          "displayName": "grafana.example.com",
+          "domain": "grafana.example.com",
+          "casdoorApplication": "gate-bypass"
+        },
+        {
+          "owner": "people",
+          "name": "headlamp.example.com",
+          "displayName": "headlamp.example.com",
+          "domain": "headlamp.example.com",
+          "casdoorApplication": "gate-bypass"
+        },
+        {
+          "owner": "people",
+          "name": "home.example.com",
+          "displayName": "home.example.com",
+          "domain": "home.example.com",
+          "casdoorApplication": "gate-bypass"
+        },
+        {
+          "owner": "people",
+          "name": "immich.example.com",
+          "displayName": "immich.example.com",
+          "domain": "immich.example.com",
+          "casdoorApplication": "gate-bypass"
+        },
+        {
+          "owner": "people",
+          "name": "jellyfin.example.com",
+          "displayName": "jellyfin.example.com",
+          "domain": "jellyfin.example.com",
+          "casdoorApplication": "gate-bypass"
+        },
+        {
+          "owner": "people",
+          "name": "lldap.example.com",
+          "displayName": "lldap.example.com",
+          "domain": "lldap.example.com",
+          "casdoorApplication": "gate-bypass"
+        },
+        {
+          "owner": "people",
+          "name": "magpie.example.com",
+          "displayName": "magpie.example.com",
+          "domain": "magpie.example.com",
+          "casdoorApplication": "gate-bypass"
+        },
+        {
+          "owner": "people",
+          "name": "moviepilot.example.com",
+          "displayName": "moviepilot.example.com",
+          "domain": "moviepilot.example.com",
+          "casdoorApplication": "gate-bypass"
+        },
+        {
+          "owner": "people",
+          "name": "openlist.example.com",
+          "displayName": "openlist.example.com",
+          "domain": "openlist.example.com",
+          "casdoorApplication": "gate-bypass"
+        },
+        {
+          "owner": "people",
+          "name": "outline.example.com",
+          "displayName": "outline.example.com",
+          "domain": "outline.example.com",
+          "casdoorApplication": "gate-bypass"
+        },
+        {
+          "owner": "people",
+          "name": "pi-slack-signal.example.com",
+          "displayName": "pi-slack-signal.example.com",
+          "domain": "pi-slack-signal.example.com",
+          "casdoorApplication": "gate-bypass"
+        },
+        {
+          "owner": "people",
+          "name": "punch.example.com",
+          "displayName": "punch.example.com",
+          "domain": "punch.example.com",
+          "casdoorApplication": "gate-bypass"
+        },
+        {
+          "owner": "people",
+          "name": "qui.example.com",
+          "displayName": "qui.example.com",
+          "domain": "qui.example.com",
+          "casdoorApplication": "gate-bypass"
+        },
+        {
+          "owner": "people",
+          "name": "speedtest.example.com",
+          "displayName": "speedtest.example.com",
+          "domain": "speedtest.example.com",
+          "casdoorApplication": "gate-bypass"
+        },
+        {
+          "owner": "people",
+          "name": "vaultwarden.example.com",
+          "displayName": "vaultwarden.example.com",
+          "domain": "vaultwarden.example.com",
+          "casdoorApplication": "gate-bypass"
+        },
+        {
+          "owner": "people",
+          "name": "whoami.example.com",
+          "displayName": "whoami.example.com",
+          "domain": "whoami.example.com",
+          "casdoorApplication": "gate-bypass"
+        }
+      ],
+      "permissions": [
+        {
+          "owner": "people",
+          "name": "gate",
+          "displayName": "Ext Auth: who passes the gate",
+          "users": [
+            "people/zhao"
+          ],
+          "resourceType": "Application",
+          "resources": [
+            "gate"
+          ],
+          "actions": [
+            "Read"
+          ],
+          "effect": "Allow",
+          "isEnabled": true,
+          "state": "Approved"
+        },
+        {
+          "owner": "people",
+          "name": "gate-bypass",
+          "displayName": "Ext Auth: bypass (everyone, no login)",
+          "users": [
+            "*"
+          ],
+          "resourceType": "Application",
+          "resources": [
+            "gate-bypass"
+          ],
+          "actions": [
+            "Read"
+          ],
+          "effect": "Allow",
+          "isEnabled": true,
+          "state": "Approved"
+        }
+      ]
+    }

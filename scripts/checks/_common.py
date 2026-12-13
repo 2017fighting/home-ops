@@ -104,6 +104,7 @@ LABELS = frozenset(
         "edge",
         "egress",
         "gate",
+        "initdata",
         "loader",
         "namespace",
         "oidc",

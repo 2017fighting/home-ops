@@ -36,11 +36,13 @@
 # LDAP (3890) is served but never routed: it is the in-cluster auth backend, exactly
 # like lldap's port today. The HTTPRoute covers 8000 only.
 #
-# NOT mounted, deliberately: init_data.json. Casdoor reads `./init_data.json` at start
-# and only seeds records that are absent. The directory's declarative home is a later
-# phase (ADR-0069 names init_data.json as the mechanism); until then the organization,
-# users and groups are created through the UI. If that file is ever mounted it MUST be
-# a SOPS Secret — it carries plaintext passwords.
+# NOT mounted any more, since PR-1 of ADR-0077: init_data.json IS mounted — as two layers.
+# The plaintext skeleton is ConfigMap/casdoor-init-data (init-data-configmap.yaml: the
+# OIDC clients, the imported signing cert, the gate's sites and permissions); the three
+# secret-bearing fields are Secret/casdoor-init-secrets (init-data.sops.yaml); the
+# merge-init-data initContainer below writes the one file Casdoor reads. It carries
+# plaintext secrets in that shape — clientSecret is compared in constant time, never
+# hashed — which is why the secret layer is SOPS and the skeleton is not.
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:
@@ -68,6 +70,36 @@ spec:
         # pods during a restart. (app-template already defaults a Deployment to
         # Recreate; stated so the invariant survives a chart swap.)
         strategy: Recreate
+        initContainers:
+          # Plaintext skeleton + SOPS overlay -> the one /init_data.json Casdoor reads.
+          # Python rather than sed: the two PEM values are multi-line, and a JSON-level
+          # substitution is the only one that cannot corrupt them. Fails loudly — a missing
+          # secret key or a placeholder left behind exits non-zero, so the pod never starts
+          # half-merged (Init:Error, visible, not a silently blank clientSecret).
+          merge-init-data:
+            image:
+              repository: library/python
+              tag: "3.15-alpine" # the image qbittorrent-private's initContainer already pulls
+              pullPolicy: IfNotPresent
+            command:
+              - python3
+              - /scripts/merge.py
+            env:
+              PYTHONDONTWRITEBYTECODE: "1"
+              PYTHONUNBUFFERED: "1"
+            securityContext:
+              runAsUser: 1000
+              runAsGroup: 1000
+              allowPrivilegeEscalation: false
+              capabilities:
+                drop:
+                  - ALL
+            resources:
+              requests:
+                cpu: 10m
+                memory: 32Mi
+              limits:
+                memory: 64Mi
         containers:
           app:
             image:
@@ -109,6 +141,19 @@ spec:
                     key: password
               - name: dataSourceName # kubelet expands $(CASDOOR_DB_PASSWORD) from the entry above
                 value: "host=pg-rw.database.svc port=5432 user=casdoor password=$(CASDOOR_DB_PASSWORD) dbname=casdoor sslmode=disable"
+              # init_data.json (ADR-0077 §"Where the configuration lives"). `initDataMerge`
+              # overwrites the fields the file names on an object that exists and inserts
+              # one that does not; it never deletes (the default mode is NOT used for that
+              # reason — initDefinedApplication without merge is delete-then-add, which
+              # cascades into every token the app issued). `initDataNewOnly` is wrong in
+              # reverse: it would never update a redirect URI. The watch interval re-applies
+              # the file when its bytes change, so a ConfigMap rollout IS the apply.
+              - name: initDataFile
+                value: /init-data/init_data.json
+              - name: initDataMerge
+                value: "true"
+              - name: initDataWatchInterval
+                value: "30"
               - name: initAdminPassword # empty = built-in/admin waits for the first visitor to set it
                 valueFrom:
                   secretKeyRef:
@@ -166,6 +211,39 @@ spec:
             port: 3890
             protocol: TCP
     persistence:
+      init-data:
+        type: emptyDir
+        advancedMounts:
+          main:
+            merge-init-data:
+              - path: /init-data
+            app:
+              - path: /init-data
+                readOnly: true
+      init-skeleton:
+        type: configMap
+        name: casdoor-init-data
+        advancedMounts:
+          main:
+            merge-init-data:
+              - path: /skeleton
+                readOnly: true
+      init-secrets:
+        type: secret
+        name: casdoor-init-secrets
+        advancedMounts:
+          main:
+            merge-init-data:
+              - path: /secrets
+                readOnly: true
+      merge-script:
+        type: configMap
+        name: casdoor-merge-script
+        advancedMounts:
+          main:
+            merge-init-data:
+              - path: /scripts
+                readOnly: true
       files: # ./files — avatars and uploads; the directory itself lives in postgres
         type: emptyDir
         globalMounts:
