@@ -502,6 +502,16 @@ E kube-apiserver authentication.go:75] "Unable to authenticate the request"
 
 **这是一个已被修好的旧缺陷，不是迁移引入的新问题**，但它说明两件事要记住：apiserver 的 OIDC 路径是“配了但没验过”的那类配置；以及 `email_verified` 是 k8s 那条路上唯一一个必须为 true 的 claim。
 
+### 17.4c 三个“不在 git”的 client：实测结果（2026-12-13）
+
+| client | 配置在哪 | 做了什么 | 验证 |
+| --- | --- | --- | --- |
+| **immich** | postgres `immich`.`system_metadata` 的 `system-config`（`oauth` 块） | `issuerUrl` → `https://casdoor.example.com/.well-known/openid-configuration`（它存的是 **discovery URL**，不是裸 issuer）、`clientSecret` → 新生成的 72 字符、`buttonText` → “Login with Casdoor”。`clientId` 是那串 72 字符随机 id，**不变**；`signingAlgorithm: RS256`、`profileSigningAlgorithm: none`、`tokenEndpointAuthMethod: client_secret_post` 在 Casdoor 上都成立，不动 | `POST /api/oauth/authorize` 返回 Casdoor 的 authorize URL，含 `code_challenge_method=S256` 与正确的 `client_id`/`redirect_uri`（immich 的这两个端点是 **POST**，GET 会 404） |
+| **openlist** | postgres `openlist`.`x_setting_items` | `sso_endpoint_name` → `https://casdoor.example.com`、`sso_client_secret` → 新的 72 字符。`sso_login_platform: OIDC`（`oidc.NewProvider(endpoint)` 做 discovery，不需要改）、`sso_client_id` 不变、`sso_oidc_username_key: name` 不变（Casdoor 的 `name` 也来自 displayName，行为与 Authelia 一致） | 行值已核；重启后 pod 正常。浏览器登录是人工验收（`/api/auth/sso_callback?method=get_sso_id` 直接 GET 会因缺 state 返回 400，这是正常的） |
+| **moviepilot** | 插件配置在 PVC | **没有可迁移的登录**：`OidcAuth` 插件不在 `/config/plugins/`（也没有在 `plugins_backup/`），`/config/logs/plugins/oidcauth.log` 只有 6 行、全部是 2026-07-15 的 `401 Unauthorized .../api/oidc/token`——它当年配过但**从未成功**（secret 与 Authelia 的哈希对不上，和 immich/openlist 同因）。将来若重装插件，对着 Casdoor 配 `moviepilot` 这条 Application（新 secret 在 `init-data.sops.yaml`） | 日志与插件目录 |
+
+这三处改动都是**数据库/卷上的写操作**，不是 git；`backup` 在 pod 的 `/tmp`（随 pod 消失），所以“回滚”的实际内容是：把 issuer 改回 Authelia 的 URL（secret 无法回滚成旧值——它们已被轮换，Authelia 的旧 secret 也不在 git 里）。
+
 ### 17.5 PR-retire 清单（浸泡后一个 PR）
 
 - `apps/authelia/` 整目录；App Registry `authelia` 行；6 行 `deps: authelia`（dynacat、lanraragi、oh-my-mdc、outline、qui、syncthing）改为 `deps: casdoor`（gated 行与 OIDC client 行都依赖 Casdoor 了）
