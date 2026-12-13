@@ -502,6 +502,18 @@ E kube-apiserver authentication.go:75] "Unable to authenticate the request"
 
 **这是一个已被修好的旧缺陷，不是迁移引入的新问题**，但它说明两件事要记住：apiserver 的 OIDC 路径是“配了但没验过”的那类配置；以及 `email_verified` 是 k8s 那条路上唯一一个必须为 true 的 claim。
 
+### 17.4d 门的 fail-closed 形状（2026-12-13 实测，合并后）
+
+`kubectl -n casdoor scale deploy/casdoor --replicas=0` 之后：
+
+| 名字 | Casdoor 挂 | 恢复后 |
+| --- | --- | --- |
+| gated（syncthing） | **500** | 302 → Casdoor 登录 |
+| bypass（whoami） | **500** | 200 |
+| bypass（grafana /login） | **500** | 它自己的 302 |
+
+**bypass 名也一起关门**，这一点在方案里写反过：网关门是 Gateway 级的，bypass 的 Site 同样由 Casdoor 回答，所以认证服务不可达 = 整个边缘不可达——和 Authelia 时代完全同一个形状（`failOpen: false` 是同一个开关）。活下来的是**不经过门的东西**：已签发的 OIDC token 是自包含的，自己登录的应用对已登录的人照常工作。ADR-0078 的 Verification 段已按实测改正（原写的 "twenty Sites / fifteen bypass" 也改为 26/21）。
+
 ### 17.4c 三个“不在 git”的 client：实测结果（2026-12-13）
 
 | client | 配置在哪 | 做了什么 | 验证 |

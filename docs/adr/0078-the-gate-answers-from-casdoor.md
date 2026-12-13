@@ -107,13 +107,17 @@ dump diff of the twenty Sites, then after by the probes in Verification.
 ## Verification
 
 Before merge: `kubectl apply --dry-run=server` on the `SecurityPolicy` and `ReferenceGrant`, and a
-dump diff showing the twenty Sites and their permissions exactly as the plaintext layer declares
-them. After: the five gated names redirect an anonymous browser to
-`casdoor.example.com/login/oauth/authorize` and return with `X-Forwarded-User` at the backend; the
-fifteen bypass names answer 200 with no cookie at all; an OIDC client logs in without meeting the
-gate; **Casdoor's pod killed closes every gated name (503, not a pass-through)** while already-
-issued OIDC tokens keep working, because they are self-contained — the same shape an Authelia
-outage has had since ADR-0030; and `casdoor.example.com` itself is reachable throughout. Rollback is
+dump diff showing the twenty-six Sites and their permissions exactly as the plaintext layer
+declares them. After: the five gated names redirect an anonymous browser to
+`casdoor.example.com/login/oauth/authorize`, a login at `<host>/caswaf-handler` sets the host-only
+cookie, and the page then returns with `X-Forwarded-User` at the backend; the twenty-one bypass
+names answer 200 with no cookie at all; and an OIDC client logs in without meeting the gate.
+**Casdoor's pod killed closes the whole edge — bypass names included (500, not a pass-through).**
+That is measured, not assumed: the Gateway-scoped policy asks about every request and *Casdoor*
+answers the bypass Sites too, so an unreachable auth server is an unreachable edge, exactly as an
+Authelia outage has been since ADR-0030 (`failOpen: false` is the switch, and it is the same one).
+What survives is what never asked: already-issued OIDC tokens are self-contained, so the apps
+that log in on their own keep working for anyone already signed in. Rollback is
 `git revert` of one file, with Authelia still running — which is why Authelia is retired only
 after a fourteen-day soak (the lldap rhythm, ADR-0069 D13) in a separate change whose checklist is
 `casdoor-migration-plan.md` §17.5: the app directory, its registry row and the six `deps` that
