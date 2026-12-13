@@ -26,6 +26,23 @@
 #
 # `organizations: []` is deliberate: the org's `tokenGroupFormat` lives on the APPLICATION
 # in Casdoor, so the org row is untouched.
+#
+# TOKEN FORMAT (the 8 OIDC Applications): `JWT-Custom` + `tokenFields` + `tokenAttributes`,
+# because none of Casdoor's three formats gives a relying party all four things it needs —
+# the standard OIDC claim names, `groups`, `email_verified` ALWAYS present (OIDC Core §5.7
+# makes it required under the `email` scope; a false must be sent, not omitted), and a
+# token that does not carry the whole User row. Measured against the live issuer 2026-12-13
+# with `JWT-Standard`: `groups` was ABSENT (UserStandard has no Groups field and
+# getStandardClaims never adds one), `email_verified` was ABSENT for zhao (omitempty on a
+# false), and `id`/`owner` leaked. The default `JWT` format has `groups` but names the
+# username `name`, not `preferred_username`. `JWT-Custom` keys `tokenFields` by the Go
+# field's snake-case (`name`, `emailVerified`), which is wrong for the same reason — so
+# `tokenFields` is kept to the userinfo WHITELIST (GetUserInfo reads the same list, with
+# hardcoded standard names) and the ID/access token's claim names come from
+# `tokenAttributes`, which reflect any User field under any name and are merged last.
+# `tokenGroupFormat: Name` is still set: it is what makes the `Groups` field the bare
+# names (`friends`) rather than `people/friends`, and both the attributes and userinfo
+# read it.
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -40,7 +57,7 @@ data:
           "cert": "authelia-oidc",
           "type": "All",
           "category": "Default",
-          "tokenFormat": "JWT-Standard",
+          "tokenFormat": "JWT-Custom",
           "tokenSigningMethod": "RS256",
           "tokenGroupFormat": "Name",
           "grantTypes": [
@@ -80,14 +97,59 @@ data:
               "displayName": "email"
             }
           ],
-          "clientSecret": "@@SECRET apps.outline.clientSecret@@"
+          "clientSecret": "@@SECRET apps.outline.clientSecret@@",
+          "tokenFields": [
+            "Name",
+            "DisplayName",
+            "Avatar",
+            "Email",
+            "Groups"
+          ],
+          "tokenAttributes": [
+            {
+              "name": "preferred_username",
+              "category": "Existing Field",
+              "value": "Name",
+              "type": "String"
+            },
+            {
+              "name": "name",
+              "category": "Existing Field",
+              "value": "DisplayName",
+              "type": "String"
+            },
+            {
+              "name": "picture",
+              "category": "Existing Field",
+              "value": "Avatar",
+              "type": "String"
+            },
+            {
+              "name": "email",
+              "category": "Existing Field",
+              "value": "Email",
+              "type": "String"
+            },
+            {
+              "name": "email_verified",
+              "category": "Existing Field",
+              "value": "EmailVerified",
+              "type": "String"
+            },
+            {
+              "name": "groups",
+              "category": "Existing Field",
+              "value": "Groups",
+              "type": "List"
+            }
+          ]
         },
         {
           "organization": "people",
           "cert": "authelia-oidc",
           "type": "All",
           "category": "Default",
-          "tokenFormat": "JWT-Standard",
+          "tokenFormat": "JWT-Custom",
           "tokenSigningMethod": "RS256",
           "tokenGroupFormat": "Name",
           "grantTypes": [
@@ -125,14 +187,59 @@ data:
               "displayName": "email"
             }
           ],
-          "clientSecret": "@@SECRET apps.immich.clientSecret@@"
+          "clientSecret": "@@SECRET apps.immich.clientSecret@@",
+          "tokenFields": [
+            "Name",
+            "DisplayName",
+            "Avatar",
+            "Email",
+            "Groups"
+          ],
+          "tokenAttributes": [
+            {
+              "name": "preferred_username",
+              "category": "Existing Field",
+              "value": "Name",
+              "type": "String"
+            },
+            {
+              "name": "name",
+              "category": "Existing Field",
+              "value": "DisplayName",
+              "type": "String"
+            },
+            {
+              "name": "picture",
+              "category": "Existing Field",
+              "value": "Avatar",
+              "type": "String"
+            },
+            {
+              "name": "email",
+              "category": "Existing Field",
+              "value": "Email",
+              "type": "String"
+            },
+            {
+              "name": "email_verified",
+              "category": "Existing Field",
+              "value": "EmailVerified",
+              "type": "String"
+            },
+            {
+              "name": "groups",
+              "category": "Existing Field",
+              "value": "Groups",
+              "type": "List"
+            }
+          ]
         },
         {
           "organization": "people",
           "cert": "authelia-oidc",
           "type": "All",
           "category": "Default",
-          "tokenFormat": "JWT-Standard",
+          "tokenFormat": "JWT-Custom",
           "tokenSigningMethod": "RS256",
           "tokenGroupFormat": "Name",
           "grantTypes": [
@@ -173,14 +280,59 @@ data:
               "displayName": "offline_access"
             }
           ],
-          "clientSecret": "@@SECRET apps.openlist.clientSecret@@"
+          "clientSecret": "@@SECRET apps.openlist.clientSecret@@",
+          "tokenFields": [
+            "Name",
+            "DisplayName",
+            "Avatar",
+            "Email",
+            "Groups"
+          ],
+          "tokenAttributes": [
+            {
+              "name": "preferred_username",
+              "category": "Existing Field",
+              "value": "Name",
+              "type": "String"
+            },
+            {
+              "name": "name",
+              "category": "Existing Field",
+              "value": "DisplayName",
+              "type": "String"
+            },
+            {
+              "name": "picture",
+              "category": "Existing Field",
+              "value": "Avatar",
+              "type": "String"
+            },
+            {
+              "name": "email",
+              "category": "Existing Field",
+              "value": "Email",
+              "type": "String"
+            },
+            {
+              "name": "email_verified",
+              "category": "Existing Field",
+              "value": "EmailVerified",
+              "type": "String"
+            },
+            {
+              "name": "groups",
+              "category": "Existing Field",
+              "value": "Groups",
+              "type": "List"
+            }
+          ]
         },
         {
           "organization": "people",
           "cert": "authelia-oidc",
           "type": "All",
           "category": "Default",
-          "tokenFormat": "JWT-Standard",
+          "tokenFormat": "JWT-Custom",
           "tokenSigningMethod": "RS256",
           "tokenGroupFormat": "Name",
           "grantTypes": [
@@ -224,14 +376,59 @@ data:
               "displayName": "offline_access"
             }
           ],
-          "clientSecret": "@@SECRET apps.headlamp.clientSecret@@"
+          "clientSecret": "@@SECRET apps.headlamp.clientSecret@@",
+          "tokenFields": [
+            "Name",
+            "DisplayName",
+            "Avatar",
+            "Email",
+            "Groups"
+          ],
+          "tokenAttributes": [
+            {
+              "name": "preferred_username",
+              "category": "Existing Field",
+              "value": "Name",
+              "type": "String"
+            },
+            {
+              "name": "name",
+              "category": "Existing Field",
+              "value": "DisplayName",
+              "type": "String"
+            },
+            {
+              "name": "picture",
+              "category": "Existing Field",
+              "value": "Avatar",
+              "type": "String"
+            },
+            {
+              "name": "email",
+              "category": "Existing Field",
+              "value": "Email",
+              "type": "String"
+            },
+            {
+              "name": "email_verified",
+              "category": "Existing Field",
+              "value": "EmailVerified",
+              "type": "String"
+            },
+            {
+              "name": "groups",
+              "category": "Existing Field",
+              "value": "Groups",
+              "type": "List"
+            }
+          ]
         },
         {
           "organization": "people",
           "cert": "authelia-oidc",
           "type": "All",
           "category": "Default",
-          "tokenFormat": "JWT-Standard",
+          "tokenFormat": "JWT-Custom",
           "tokenSigningMethod": "RS256",
           "tokenGroupFormat": "Name",
           "grantTypes": [
@@ -266,14 +463,59 @@ data:
               "displayName": "email"
             }
           ],
-          "clientSecret": "@@SECRET apps.moviepilot.clientSecret@@"
+          "clientSecret": "@@SECRET apps.moviepilot.clientSecret@@",
+          "tokenFields": [
+            "Name",
+            "DisplayName",
+            "Avatar",
+            "Email",
+            "Groups"
+          ],
+          "tokenAttributes": [
+            {
+              "name": "preferred_username",
+              "category": "Existing Field",
+              "value": "Name",
+              "type": "String"
+            },
+            {
+              "name": "name",
+              "category": "Existing Field",
+              "value": "DisplayName",
+              "type": "String"
+            },
+            {
+              "name": "picture",
+              "category": "Existing Field",
+              "value": "Avatar",
+              "type": "String"
+            },
+            {
+              "name": "email",
+              "category": "Existing Field",
+              "value": "Email",
+              "type": "String"
+            },
+            {
+              "name": "email_verified",
+              "category": "Existing Field",
+              "value": "EmailVerified",
+              "type": "String"
+            },
+            {
+              "name": "groups",
+              "category": "Existing Field",
+              "value": "Groups",
+              "type": "List"
+            }
+          ]
         },
         {
           "organization": "people",
           "cert": "authelia-oidc",
           "type": "All",
           "category": "Default",
-          "tokenFormat": "JWT-Standard",
+          "tokenFormat": "JWT-Custom",
           "tokenSigningMethod": "RS256",
           "tokenGroupFormat": "Name",
           "grantTypes": [
@@ -317,14 +559,59 @@ data:
               "displayName": "offline_access"
             }
           ],
-          "clientSecret": "@@SECRET apps.grafana.clientSecret@@"
+          "clientSecret": "@@SECRET apps.grafana.clientSecret@@",
+          "tokenFields": [
+            "Name",
+            "DisplayName",
+            "Avatar",
+            "Email",
+            "Groups"
+          ],
+          "tokenAttributes": [
+            {
+              "name": "preferred_username",
+              "category": "Existing Field",
+              "value": "Name",
+              "type": "String"
+            },
+            {
+              "name": "name",
+              "category": "Existing Field",
+              "value": "DisplayName",
+              "type": "String"
+            },
+            {
+              "name": "picture",
+              "category": "Existing Field",
+              "value": "Avatar",
+              "type": "String"
+            },
+            {
+              "name": "email",
+              "category": "Existing Field",
+              "value": "Email",
+              "type": "String"
+            },
+            {
+              "name": "email_verified",
+              "category": "Existing Field",
+              "value": "EmailVerified",
+              "type": "String"
+            },
+            {
+              "name": "groups",
+              "category": "Existing Field",
+              "value": "Groups",
+              "type": "List"
+            }
+          ]
         },
         {
           "organization": "people",
           "cert": "authelia-oidc",
           "type": "All",
           "category": "Default",
-          "tokenFormat": "JWT-Standard",
+          "tokenFormat": "JWT-Custom",
           "tokenSigningMethod": "RS256",
           "tokenGroupFormat": "Name",
           "grantTypes": [
@@ -359,14 +646,59 @@ data:
               "displayName": "email"
             }
           ],
-          "clientSecret": "@@SECRET apps.qui.clientSecret@@"
+          "clientSecret": "@@SECRET apps.qui.clientSecret@@",
+          "tokenFields": [
+            "Name",
+            "DisplayName",
+            "Avatar",
+            "Email",
+            "Groups"
+          ],
+          "tokenAttributes": [
+            {
+              "name": "preferred_username",
+              "category": "Existing Field",
+              "value": "Name",
+              "type": "String"
+            },
+            {
+              "name": "name",
+              "category": "Existing Field",
+              "value": "DisplayName",
+              "type": "String"
+            },
+            {
+              "name": "picture",
+              "category": "Existing Field",
+              "value": "Avatar",
+              "type": "String"
+            },
+            {
+              "name": "email",
+              "category": "Existing Field",
+              "value": "Email",
+              "type": "String"
+            },
+            {
+              "name": "email_verified",
+              "category": "Existing Field",
+              "value": "EmailVerified",
+              "type": "String"
+            },
+            {
+              "name": "groups",
+              "category": "Existing Field",
+              "value": "Groups",
+              "type": "List"
+            }
+          ]
         },
         {
           "organization": "people",
           "cert": "authelia-oidc",
           "type": "All",
           "category": "Default",
-          "tokenFormat": "JWT-Standard",
+          "tokenFormat": "JWT-Custom",
           "tokenSigningMethod": "RS256",
           "tokenGroupFormat": "Name",
           "grantTypes": [
@@ -405,7 +737,52 @@ data:
               "displayName": "groups"
             }
           ],
-          "clientSecret": "@@SECRET apps.dynacat.clientSecret@@"
+          "clientSecret": "@@SECRET apps.dynacat.clientSecret@@",
+          "tokenFields": [
+            "Name",
+            "DisplayName",
+            "Avatar",
+            "Email",
+            "Groups"
+          ],
+          "tokenAttributes": [
+            {
+              "name": "preferred_username",
+              "category": "Existing Field",
+              "value": "Name",
+              "type": "String"
+            },
+            {
+              "name": "name",
+              "category": "Existing Field",
+              "value": "DisplayName",
+              "type": "String"
+            },
+            {
+              "name": "picture",
+              "category": "Existing Field",
+              "value": "Avatar",
+              "type": "String"
+            },
+            {
+              "name": "email",
+              "category": "Existing Field",
+              "value": "Email",
+              "type": "String"
+            },
+            {
+              "name": "email_verified",
+              "category": "Existing Field",
+              "value": "EmailVerified",
+              "type": "String"
+            },
+            {
+              "name": "groups",
+              "category": "Existing Field",
+              "value": "Groups",
+              "type": "List"
+            }
+          ]
         },
         {
           "organization": "people",

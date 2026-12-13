@@ -40,16 +40,29 @@ and each Authelia client becomes one Casdoor `Application`:
   **both issuers publish the same `kid` for as long as they coexist**. A client that has not moved
   yet is unaffected by one that has. The overlap ends when the last client moves; one key in two
   issuers is the price of moving them one at a time, and it is paid for days, not years.
-- **`TokenFormat: JWT-Standard`.** Casdoor's default token embeds the whole `User` row
-  (`properties`, `ldap`, `isAdmin`, `signinWrongTimes`, …); `JWT-Custom` would narrow it but cannot
-  produce the standard claim names (`getClaimsCustom` keys claims by the Go field's snake-case
-  form — `name`, `emailVerified` — never `preferred_username`). `JWT-Standard` is the format
-  Casdoor built for relying parties: `UserStandard` carries `preferred_username` / `name` /
-  `picture` / `email` / `email_verified`, and the userinfo endpoint's `Userinfo` struct uses the
-  same names, so the ID token and userinfo agree. `tokenGroupFormat: Name` puts the **bare** group
-  name in `groups` — `friends`, not `people/friends` — which is the value every consumer already
-  reads (Grafana's `role_attribute_path`, dynacat's `allowed-groups`, the apiserver's `groups`
-  claim mapping). No consumer changes a line of claim configuration.
+- **`TokenFormat: JWT-Custom` + `tokenAttributes`, and this one was measured, not read.**
+  Casdoor has three token formats and none of them gives a relying party all four things it
+  needs: the standard OIDC claim names, `groups`, `email_verified` **always present** (OIDC
+  Core §5.7 makes it required under the `email` scope — a `false` must be sent, not omitted),
+  and a token that does not carry the whole `User` row. The default `JWT` format embeds that
+  row (`properties`, `ldap`, `isAdmin`, `signinWrongTimes`, `lastSigninIp`, …) and names the
+  username `name`. `JWT-Standard` was the first choice here and the first real token refuted
+  it on 2026-12-13: `UserStandard` has **no `groups` field** and `getStandardClaims` never adds
+  one, so `groups` was absent; `email_verified` was absent for zhao (`omitempty` on a `false`);
+  and `id`/`owner` came along. `JWT-Custom` keys its `tokenFields` claims by the Go field's
+  snake-case (`name`, `emailVerified`) — wrong for the same reason — **but its
+  `tokenAttributes` reflect any `User` field under any claim name, and are merged last.** So
+  the eight OIDC Applications carry `tokenFields` = the userinfo whitelist (`GetUserInfo` reads
+  the same list and emits hardcoded standard names) and six `tokenAttributes` mapping
+  `Name`/`DisplayName`/`Avatar`/`Email`/`EmailVerified`/`Groups` to
+  `preferred_username`/`name`/`picture`/`email`/`email_verified`/`groups` — the first five
+  verbatim, and `groups` as the **bare** names because `tokenGroupFormat: Name` is what
+  `getTokenUser` applies to the `Groups` field before any format reads it. That is the value
+  every consumer already reads (Grafana's `role_attribute_path`, dynacat's `allowed-groups`,
+  the apiserver's `groups` claim mapping), so no consumer changes a line of claim
+  configuration. The gate's two Applications keep `JWT-Standard`: forward-auth reads the
+  database, not the token's claims, and a narrow token is the right default where nothing
+  reads the wide one.
 - **Lifetimes per role.** OIDC clients: `expireInHours: 168`, `refreshExpireInHours: 168` (the
   seven days Authelia's `lifespans.refresh_token` gave). The gate gets its own `Application`
   (`gate`, 30 days, no refresh) in ADR-0078 — a browser session and a relying party's credential
@@ -147,7 +160,13 @@ PR-1 (the key, the eight applications, the init_data mount) is verified by **dum
 `init_data.json` in merge mode overwrites every field it names, and an `applications[]` entry that
 omits `clientSecret` would blank it. Then `/.well-known/openid-configuration`'s `jwks_uri` must
 list the `kid` Authelia's JWKS lists today, and one real ID token decoded must carry
-`preferred_username`, `email`, `email_verified` and the bare `groups` — and must not carry
-`properties`, `ldap` or `isAdmin`. Each client PR is verified by a login whose four claims are
-compared with the Authelia-era values (`sub` differs, the other three do not), the old user still
-being the old user, and a refresh that outlives the access token.
+`preferred_username`, `email`, `email_verified` (present even when false) and the bare `groups`
+— and must not carry `properties`, `ldap`, `isAdmin`, `id` or `owner`. **That token is fetched
+without a browser**: `POST /api/login?clientId=…&responseType=code&redirectUri=…&scope=…
+&code_challenge=…` with the user's credentials in the body (the `application` in the body and
+the `clientId` in the query must name the SAME Application — Casdoor refuses otherwise), then
+`POST /api/login/oauth/access_token` with the secret and the verifier. It is how the first
+`JWT-Standard` token was taken, and the token is what changed the format. Each client PR is
+verified by a login whose four claims are compared with the Authelia-era values (`sub` differs,
+the other three do not), the old user still being the old user, and a refresh that outlives the
+access token.
