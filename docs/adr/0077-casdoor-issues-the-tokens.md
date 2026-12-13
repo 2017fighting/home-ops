@@ -172,3 +172,18 @@ the `clientId` in the query must name the SAME Application — Casdoor refuses o
 verified by a login whose four claims are compared with the Authelia-era values (`sub` differs,
 the other three do not), the old user still being the old user, and a refresh that outlives the
 access token.
+
+**The apiserver's half is the one that was never working, and the migration is where it was
+found.** `terraform/control-plane.yaml.tpl` names the issuer whose ID tokens the API server
+validates (`audiences: [headlamp]`, username from `email`, groups from `groups`). After the
+issuer moved, a real token was refused — `oidc: email not verified` — and the audit log showed
+`hello@example.com` had appeared **zero** times: the path had never accepted a token, under
+Authelia either, because Kubernetes requires `email_verified: true` when the username claim is
+`email` and the `people` organization's rule left it false for both humans. So
+`apps/headlamp/oidc-rbac.yaml`'s `User hello@example.com` had never matched, and headlamp's
+access worked only through its `-in-cluster` ServiceAccount. The fix is a data change, not a
+manifest: `POST /api/update-user` with `emailVerified: true` for the two real accounts (their
+mailboxes are real). After it, the token authenticates as `hello@example.com` with
+`groups: [friends admins GrafanaAdmin JellyfinAdmin]`, `kubectl get nodes` succeeds through the
+`admins` binding, and a token minted for another audience is still refused. `casdoor-migration-plan.md`
+§17.4b carries the log and the steps.

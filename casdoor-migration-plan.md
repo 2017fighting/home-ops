@@ -485,6 +485,23 @@ lldap 仍在跑、凭据仍在 SOPS，所以在浸泡期内整条链路可退。
 - **headscale**（vps-hk）、**Proxmox**（pve.example.com）、**Home Assistant**（homeassistant.lan）—— 用户 2026-12-13 决定不要。需要时在 Casdoor 里加一条 `applications[]` 即可，与本仓库的迁移无关。
 - Authelia 的 `cloudflare-access`、`homarr`、`newapi`、`gitea` 早已退役，不在此列。
 
+### 17.4b apiserver 的 OIDC 认证：一条从来没通过的路（2026-12-13 实测）
+
+headlamp 那半（§17.3 的 PR-client）包含 `terraform/control-plane.yaml.tpl` 的 `KubeAuthenticationConfig`，issuer 从 authelia 换成 casdoor，已 `mise run tf-apply`（3 control plane 就地更新、0 销毁）。切换后第一次用真 token 打 apiserver，结果是 **401**，日志：
+
+```
+E kube-apiserver authentication.go:75] "Unable to authenticate the request"
+  err="[invalid bearer token, oidc: email not verified]"
+```
+
+三件事因此被量了出来：
+
+1. **apiserver 的 OIDC 认证在此之前从未成功过一次**。审计日志里 `hello@example.com` 出现 **0 次**（用户只有 anonymous / system:node / system:serviceaccount）。Authelia 时代同样是 401，原因相同——`people` 组织的邮箱规则是 “No verification”，zhao/test 的 `emailVerified` 一直是 false，而 **Kubernetes 在 `claimMappings.username.claim: email` 时要求 `email_verified: true`**（否则任何人都能用一个未验证的邮箱冒充）。`apps/headlamp/oidc-rbac.yaml` 的 `User hello@example.com` 因此从来没有匹配过；headlamp 能用只是因为它的后端用 `-in-cluster` 的 ServiceAccount（cluster-admin）。
+2. **修复在数据侧，不在 git**：把 zhao、test 的 `emailVerified` 置 true（`POST /api/update-user?id=people/<name>`，body 是 `get-user` 拿回来的整对象 + `emailVerified: true`）。两人的邮箱是真实信箱，这个值本来就该是 true。
+3. **修好之后**：`aud=headlamp` 的 token → `Username: hello@example.com`、`Groups: [friends admins GrafanaAdmin JellyfinAdmin system:authenticated]`，`admins` 经 ClusterRoleBinding 拿到 cluster-admin，`kubectl get nodes` 通过；`aud=outline` 的 token 被拒（audience 门有效）。
+
+**这是一个已被修好的旧缺陷，不是迁移引入的新问题**，但它说明两件事要记住：apiserver 的 OIDC 路径是“配了但没验过”的那类配置；以及 `email_verified` 是 k8s 那条路上唯一一个必须为 true 的 claim。
+
 ### 17.5 PR-retire 清单（浸泡后一个 PR）
 
 - `apps/authelia/` 整目录；App Registry `authelia` 行；6 行 `deps: authelia`（dynacat、lanraragi、oh-my-mdc、outline、qui、syncthing）改为 `deps: casdoor`（gated 行与 OIDC client 行都依赖 Casdoor 了）
