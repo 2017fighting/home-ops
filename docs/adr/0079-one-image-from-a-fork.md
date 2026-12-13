@@ -35,7 +35,10 @@ the mount point plus the original path — Casdoor's access log shows the ext-au
 (9 lines of behaviour, 3 tests):
 
 ```go
-const ForwardAuthPath = "/api/forward-auth"   // main.go mounts the filter with this string now
+const (
+    ForwardAuthPath        = "/api/forward-auth"    // main.go registers the filter with this
+    ForwardAuthPathPattern = "/api/forward-auth/*"  // …and with this; see below
+)
 
 host := ...X-Forwarded-Host...
 if host == "" { host = r.Host }
@@ -43,6 +46,13 @@ if host == "" { host = r.Host }
 uri := r.Header.Get("X-Forwarded-Uri")
 if uri == "" { uri = strings.TrimPrefix(r.URL.RequestURI(), ForwardAuthPath) }
 ```
+
+The second constant is the part that took a second build to find: beego matches a filter
+pattern with `path.Match`, which is exact, so the appended shape
+(`/api/forward-auth/caswaf-handler`) never reached the filter at all — it fell through to the
+API router and answered `{"status":"error","msg":"Unauthorized operation"}`. The first image
+carried only the fallbacks and had exactly that symptom. Reading the subrequest's path is
+worth nothing if the filter is never invoked for it.
 
 Everything else in the image — `web/build`, `conf/app.conf`, `docker-entrypoint.sh`, the base
 layer — is `casbin/casdoor:v4.37.0`, because the build copies the new binary onto the upstream

@@ -120,7 +120,7 @@ spec:
             # the whole content of ADR-0079.
             image:
               repository: ghcr.io/2017fighting/casdoor
-              tag: v4.37.0-forwardauth-1@sha256:ce1788ce320a709c96265c0a6e1c5a9f2bfb610a4376d2ebbcd8f0a641bba932
+              tag: v4.37.0-forwardauth-2@sha256:361ec305cea09772fb7d502030c19479180744e0875d66a50f3355be1f7286ae
               pullPolicy: IfNotPresent
             securityContext:
               runAsUser: 1000
