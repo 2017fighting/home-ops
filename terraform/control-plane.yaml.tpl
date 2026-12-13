@@ -204,17 +204,26 @@ $patch: delete
 # \"oidc-issuer-url\" is not allowed: use KubeAuthenticationConfig"). This is
 # Kubernetes' structured AuthenticationConfiguration with ONE jwt issuer:
 #   url       = oidc-issuer-url
-#   audiences = [oidc-client-id]        (Authelia client "headlamp")
+#   audiences = [oidc-client-id]        (the OIDC client "headlamp")
 #   username.groups.claim = the old oidc-username-claim / oidc-groups-claim
 # `prefix: ""` keeps the raw claim values, as the flags did (the flag form never
 # prefixed either). The base document's `anonymous` block is preserved by the
 # merge.
+#
+# THE ISSUER IS CASDOOR SINCE ADR-0077 (it was authelia.example.com). `kubectl`
+# users and headlamp learn identity from THIS document, so the switch is a
+# Terraform change, not a merge: `mise run tf-apply` rolls the three apiservers
+# and every token whose `iss` is still Authelia's is refused from then on —
+# kubectl users re-login (headlamp's plugin on its own), and a session that was
+# live during the roll gets one 401. `audiences: [headlamp]` is the client id,
+# which did not change, so no other field moves. Reverting is one `tf-apply` of
+# the previous value (git history of this file is the exact bytes).
 apiVersion: v1alpha1
 kind: KubeAuthenticationConfig
 configuration:
   jwt:
     - issuer:
-        url: https://authelia.example.com
+        url: https://casdoor.example.com
         audiences:
           - headlamp
       claimMappings:

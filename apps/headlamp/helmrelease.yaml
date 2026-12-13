@@ -7,10 +7,14 @@
 #
 # Runs in -in-cluster mode: the backend uses the pod ServiceAccount token (SA
 # `headlamp`, bound to cluster-admin in serviceaccount.yaml) to discover the local
-# cluster. Per-user authorization is OIDC via Authelia — users log in and their
-# Authelia identity (User hello@example.com / Group admins) is bound to cluster-admin
-# by oidc-rbac.yaml. OIDC client config comes from the SOPS-encrypted
-# headlamp-oidc-secret (envFrom), consumed via $(OIDC_*) args.
+# cluster. Per-user authorization is OIDC via Casdoor (ADR-0077; Authelia until
+# 2026-12-13) — users log in and their identity (User hello@example.com / Group admins)
+# is bound to cluster-admin by oidc-rbac.yaml. OIDC client config comes from the
+# SOPS-encrypted headlamp-oidc-secret (envFrom), consumed via $(OIDC_*) args.
+#
+# THE APISERVER IS THE OTHER HALF: headlamp hands the API server an ID token, so
+# terraform/control-plane.yaml.tpl's KubeAuthenticationConfig must name the same
+# issuer — and it is a `mise run tf-apply`, not a merge. Change both or neither.
 #
 # Image ghcr.io/headlamp-k8s/headlamp, pulled from its own org on ghcr.io (the
 # headlamp-k8s org differs from the chart namespace).

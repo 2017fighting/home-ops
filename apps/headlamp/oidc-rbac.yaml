@@ -2,9 +2,10 @@
 # yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/clusterrolebinding-rbac-v1.json
 # Map OIDC-authenticated admin users to cluster-admin.
 # Subjects:
-#   User "hello@example.com" — the email claim from Authelia (zhao's account).
-#   Group "admins" — the Authelia group; any user in this group via
-#   Authelia gets cluster-admin access.
+#   User "hello@example.com" — the email claim from the OIDC Provider (Casdoor
+#   since ADR-0077; zhao's account).
+#   Group "admins" — the `admins` group; any user carrying it in the token's
+#   `groups` claim gets cluster-admin access (Casdoor emits the bare names).
 #
 # Without this binding, OIDC-authenticated users see an empty cluster
 # (no permissions) even though the token validates correctly.
