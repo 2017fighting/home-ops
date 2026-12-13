@@ -26,7 +26,7 @@
 # PROBES ON `/api/healthz`, not `/`: healthz answers 200 with no widget, no page and no
 # upstream call (dynacat.go), so it measures "the process is serving", which is the only
 # thing a restart can fix. Readiness is the same endpoint — there is no dependency to
-# drain (authelia is consulted at STARTUP, fatally, not per request).
+# drain (the OIDC issuer is consulted at STARTUP, fatally, not per request).
 #
 # NO readOnlyRootFilesystem: the image keeps `/app/assets` writable for custom icons and
 # the entrypoint may chown `/app/assets` when PUID is set (it is not, so the pod runs as
@@ -37,7 +37,7 @@
 # `Recreate`, stated rather than inherited: one replica, a `ReadWriteOnce` claim and a
 # SQLite file — a rolling overlap is not something this app can survive.
 #
-# registry row: `edge: sso`, deps `edge` + `authelia` (the OIDC issuer must exist before a
+# registry row: `edge: sso`, deps `edge` + `casdoor` (the OIDC issuer must exist before a
 # pod starts, because a failed discovery fetch is fatal).
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease

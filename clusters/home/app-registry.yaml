@@ -176,7 +176,7 @@ spec:
       edge: sso
       deps:
         - name: edge
-        - name: authelia
+        - name: casdoor # OIDC issuer — consulted at startup, fatally (ADR-0077)
     - name: egress-canary
       path: apps/egress-canary
       # Empty deps on purpose (the key is required by the template): the canary

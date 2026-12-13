@@ -12,8 +12,8 @@
 # discovery sidecar lands.
 #
 # HOME, NOT DYNACAT, IS THE NAME: `home.example.com` is the hostname ADR-0064 left
-# waiting for the replacement dashboard, and authelia's `session.default_redirection_url`
-# already points at it (apps/authelia/configmap.yaml). The directory and namespace stay
+# waiting for the replacement dashboard, and the gate's own session still redirects a bare
+# visit there (`apps/authelia/configmap.yaml`, until ADR-0078 retires it). The directory and namespace stay
 # `dynacat` because that is the software's name — the same split as
 # `apps/qbittorrent-private → download.example.com` and `apps/oh-my-mdc → mdc.example.com`.
 #
@@ -26,8 +26,17 @@
 #
 # THE OIDC PROVIDER IS FETCHED AT STARTUP AND A FAILURE IS FATAL (dynacat.go:178 wraps
 # `initOIDCProvider`; the fetch has a 10s timeout), which is WHY the registry row carries
-# `deps: authelia`: a dynacat pod that starts while authelia is down exits and
-# CrashLoops until it is back. Nothing here degrades to password login on its own.
+# `deps: casdoor` (it named authelia until 2026-12-13, ADR-0077): a dynacat pod that
+# starts while the issuer is down exits and CrashLoops until it is back. Nothing here
+# degrades to password login on its own.
+#
+# THE ISSUER IS CASDOOR SINCE ADR-0077, and dynacat is the one client this file can only
+# SEED: `/app/config` is a claim, so the live config is the PVC's dynacat.yml and a merge
+# does not touch it (the seed-config initContainer copies this file only while that one is
+# absent). The same PR that changes the two lines below therefore also records a one-line
+# `sed` against the live file (PR body, "Post-merge"). `groups-claim: groups` keeps
+# working: Casdoor's ID token carries the bare group names under `groups`
+# (tokenGroupFormat: Name + the `groups` tokenAttribute).
 #
 # `proxied: true` + `trusted-proxies` = the pod CIDR, not the world: the edge's
 # ClientTrafficPolicy already trusts exactly 10.244.0.0/16 for X-Forwarded-*, and
@@ -84,7 +93,7 @@ data:
       allowed-groups:
         - friends
       oidc:
-        issuer-url: https://authelia.example.com
+        issuer-url: https://casdoor.example.com
         client-id: dynacat
         client-secret: ${OIDC_CLIENT_SECRET}
         redirect-url: https://home.example.com/api/oidc/callback
