@@ -24,6 +24,16 @@
 # Verified at PR-1 by a dump diff: `casdoor -export` before and after the mount, identical
 # except timestamps.
 #
+# BYPASS IS `publicPaths: ["/"]`, NOT A PERMISSION — measured 2026-12-13 and the first
+# draft of this file had it wrong. `HandleForwardAuth` asks `site.PublicPaths` BEFORE it
+# authenticates, and returns 200 with empty identity headers for a public path; the
+# permission check (`CheckLoginPermission`) runs only AFTER a cookie exists. So a Site
+# whose bypass is expressed as `Permission{users:["*"]}` still redirects an anonymous
+# visitor to the login page — it grants "anyone who logs in", not "anyone". The
+# `gate-bypass` Application and its `Permission` stay as the Site's required
+# `casdoorApplication` (a Site without one is a 403) and as the fallback if a name's
+# public path is ever removed, but the 21 bypass Sites each carry `publicPaths: ["/"]`.
+#
 # `organizations: []` is deliberate: the org's `tokenGroupFormat` lives on the APPLICATION
 # in Casdoor, so the org row is untouched.
 #
@@ -858,147 +868,210 @@ data:
           "name": "agent-swarm-webhook.example.com",
           "displayName": "agent-swarm-webhook.example.com",
           "domain": "agent-swarm-webhook.example.com",
-          "casdoorApplication": "gate-bypass"
+          "casdoorApplication": "gate-bypass",
+          "publicPaths": [
+            "/"
+          ]
         },
         {
           "owner": "people",
           "name": "agent-swarm.example.com",
           "displayName": "agent-swarm.example.com",
           "domain": "agent-swarm.example.com",
-          "casdoorApplication": "gate-bypass"
+          "casdoorApplication": "gate-bypass",
+          "publicPaths": [
+            "/"
+          ]
         },
         {
           "owner": "people",
           "name": "authelia.example.com",
           "displayName": "authelia.example.com",
           "domain": "authelia.example.com",
-          "casdoorApplication": "gate-bypass"
+          "casdoorApplication": "gate-bypass",
+          "publicPaths": [
+            "/"
+          ]
         },
         {
           "owner": "people",
           "name": "casdoor.example.com",
           "displayName": "casdoor.example.com",
           "domain": "casdoor.example.com",
-          "casdoorApplication": "gate-bypass"
+          "casdoorApplication": "gate-bypass",
+          "publicPaths": [
+            "/"
+          ]
         },
         {
           "owner": "people",
           "name": "flux-webhook.example.com",
           "displayName": "flux-webhook.example.com",
           "domain": "flux-webhook.example.com",
-          "casdoorApplication": "gate-bypass"
+          "casdoorApplication": "gate-bypass",
+          "publicPaths": [
+            "/"
+          ]
         },
         {
           "owner": "people",
           "name": "grafana.example.com",
           "displayName": "grafana.example.com",
           "domain": "grafana.example.com",
-          "casdoorApplication": "gate-bypass"
+          "casdoorApplication": "gate-bypass",
+          "publicPaths": [
+            "/"
+          ]
         },
         {
           "owner": "people",
           "name": "headlamp.example.com",
           "displayName": "headlamp.example.com",
           "domain": "headlamp.example.com",
-          "casdoorApplication": "gate-bypass"
+          "casdoorApplication": "gate-bypass",
+          "publicPaths": [
+            "/"
+          ]
         },
         {
           "owner": "people",
           "name": "home.example.com",
           "displayName": "home.example.com",
           "domain": "home.example.com",
-          "casdoorApplication": "gate-bypass"
+          "casdoorApplication": "gate-bypass",
+          "publicPaths": [
+            "/"
+          ]
         },
         {
           "owner": "people",
           "name": "immich.example.com",
           "displayName": "immich.example.com",
           "domain": "immich.example.com",
-          "casdoorApplication": "gate-bypass"
+          "casdoorApplication": "gate-bypass",
+          "publicPaths": [
+            "/"
+          ]
         },
         {
           "owner": "people",
           "name": "jellyfin.example.com",
           "displayName": "jellyfin.example.com",
           "domain": "jellyfin.example.com",
-          "casdoorApplication": "gate-bypass"
+          "casdoorApplication": "gate-bypass",
+          "publicPaths": [
+            "/"
+          ]
         },
         {
           "owner": "people",
           "name": "lldap.example.com",
           "displayName": "lldap.example.com",
           "domain": "lldap.example.com",
-          "casdoorApplication": "gate-bypass"
+          "casdoorApplication": "gate-bypass",
+          "publicPaths": [
+            "/"
+          ]
         },
         {
           "owner": "people",
           "name": "magpie.example.com",
           "displayName": "magpie.example.com",
           "domain": "magpie.example.com",
-          "casdoorApplication": "gate-bypass"
+          "casdoorApplication": "gate-bypass",
+          "publicPaths": [
+            "/"
+          ]
         },
         {
           "owner": "people",
           "name": "moviepilot.example.com",
           "displayName": "moviepilot.example.com",
           "domain": "moviepilot.example.com",
-          "casdoorApplication": "gate-bypass"
+          "casdoorApplication": "gate-bypass",
+          "publicPaths": [
+            "/"
+          ]
         },
         {
           "owner": "people",
           "name": "openlist.example.com",
           "displayName": "openlist.example.com",
           "domain": "openlist.example.com",
-          "casdoorApplication": "gate-bypass"
+          "casdoorApplication": "gate-bypass",
+          "publicPaths": [
+            "/"
+          ]
         },
         {
           "owner": "people",
           "name": "outline.example.com",
           "displayName": "outline.example.com",
           "domain": "outline.example.com",
-          "casdoorApplication": "gate-bypass"
+          "casdoorApplication": "gate-bypass",
+          "publicPaths": [
+            "/"
+          ]
         },
         {
           "owner": "people",
           "name": "pi-slack-signal.example.com",
           "displayName": "pi-slack-signal.example.com",
           "domain": "pi-slack-signal.example.com",
-          "casdoorApplication": "gate-bypass"
+          "casdoorApplication": "gate-bypass",
+          "publicPaths": [
+            "/"
+          ]
         },
         {
           "owner": "people",
           "name": "punch.example.com",
           "displayName": "punch.example.com",
           "domain": "punch.example.com",
-          "casdoorApplication": "gate-bypass"
+          "casdoorApplication": "gate-bypass",
+          "publicPaths": [
+            "/"
+          ]
         },
         {
           "owner": "people",
           "name": "qui.example.com",
           "displayName": "qui.example.com",
           "domain": "qui.example.com",
-          "casdoorApplication": "gate-bypass"
+          "casdoorApplication": "gate-bypass",
+          "publicPaths": [
+            "/"
+          ]
         },
         {
           "owner": "people",
           "name": "speedtest.example.com",
           "displayName": "speedtest.example.com",
           "domain": "speedtest.example.com",
-          "casdoorApplication": "gate-bypass"
+          "casdoorApplication": "gate-bypass",
+          "publicPaths": [
+            "/"
+          ]
         },
         {
           "owner": "people",
           "name": "vaultwarden.example.com",
           "displayName": "vaultwarden.example.com",
           "domain": "vaultwarden.example.com",
-          "casdoorApplication": "gate-bypass"
+          "casdoorApplication": "gate-bypass",
+          "publicPaths": [
+            "/"
+          ]
         },
         {
           "owner": "people",
           "name": "whoami.example.com",
           "displayName": "whoami.example.com",
           "domain": "whoami.example.com",
-          "casdoorApplication": "gate-bypass"
+          "casdoorApplication": "gate-bypass",
+          "publicPaths": [
+            "/"
+          ]
         }
       ],
       "permissions": [
