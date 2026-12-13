@@ -61,6 +61,14 @@ trust, and this change cannot touch it.
 
 The commit is offered upstream as [casdoor/casdoor#6186](https://github.com/casdoor/casdoor/pull/6186).
 
+**It is built by the fork's own workflow**, not on the operator's laptop:
+`.github/workflows/forwardauth-image.yml` on branch `forwardauth-image` compiles the binary on a
+runner, builds the overlay and pushes `ghcr.io/2017fighting/casdoor-forwardauth:<base>-forwardauth-<run>`,
+printing the digest its log is the record of. (The first attempts were local builds pushed through
+a proxy, which stalled on one large layer and made the image unreproducible besides; the workflow's
+own push then needed a `write:packages` secret, because a package first created outside Actions is
+not linked to the repository and this fork's workflow token is read-only by default.)
+
 ## What this costs, and the exit
 
 - **Renovate stops tracking Casdoor.** The image repository is no longer `casbin/casdoor`, so the

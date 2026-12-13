@@ -110,6 +110,11 @@ spec:
             # either a 400 on everything or a path-blind decision (publicPaths matching whole
             # sites, the /caswaf-handler login callback never running).
             #
+            # Built by the FORK's own workflow (.github/workflows/forwardauth-image.yml on
+            # branch `forwardauth-image`), not on a laptop: it compiles the Go binary on a
+            # runner and replaces /server on the pinned upstream image. Its run number is the
+            # tag's last component and its log carries the digest below.
+            #
             # Pinned by DIGEST as well as tag: the tag is a name we control, not an identity,
             # and a re-push under it must not silently change what the cluster runs. The
             # package is private, which is fine — the node credential is the 2017fighting
@@ -119,8 +124,8 @@ spec:
             # goes back to casbin/casdoor:<tag>@sha256:… and the fork image is deleted. That is
             # the whole content of ADR-0079.
             image:
-              repository: ghcr.io/2017fighting/casdoor
-              tag: v4.37.0-forwardauth-2@sha256:361ec305cea09772fb7d502030c19479180744e0875d66a50f3355be1f7286ae
+              repository: ghcr.io/2017fighting/casdoor-forwardauth
+              tag: v4.37.0-forwardauth-3@sha256:3a5e4ebe69d6204c680aba9088d1929962713cf4bd067ba5b06f896730a8a1e7
               pullPolicy: IfNotPresent
             securityContext:
               runAsUser: 1000
