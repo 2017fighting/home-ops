@@ -24,6 +24,15 @@
 # Verified at PR-1 by a dump diff: `casdoor -export` before and after the mount, identical
 # except timestamps.
 #
+# THE `gate` APPLICATION'S scopes are `openid` AND `read`. `read` is not ours to choose:
+# `getSigninUrl` (service/oauth.go) hardcodes `scope=read` in the URL it sends the browser to,
+# and `IsScopeValidAndExpand` refuses any scope an Application does not list — so a `gate`
+# with `openid` alone answers **Invalid scope** on every real login. It shipped that way and
+# went unnoticed because the flow had been verified by minting the authorization code
+# directly with `scope=openid`: the browser takes the URL Casdoor builds, and that one says
+# `read`. A gate login is verified by following the Location a gated name returns, never by
+# building your own authorize URL.
+#
 # BYPASS IS `publicPaths: ["/"]`, NOT A PERMISSION — measured 2026-12-13 and the first
 # draft of this file had it wrong. `HandleForwardAuth` asks `site.PublicPaths` BEFORE it
 # authenticates, and returns 200 with empty identity headers for a public path; the
@@ -804,6 +813,10 @@ data:
             {
               "name": "openid",
               "displayName": "openid"
+            },
+            {
+              "name": "read",
+              "displayName": "read"
             }
           ],
           "clientSecret": ""
@@ -835,6 +848,10 @@ data:
             {
               "name": "openid",
               "displayName": "openid"
+            },
+            {
+              "name": "read",
+              "displayName": "read"
             }
           ],
           "clientSecret": ""
