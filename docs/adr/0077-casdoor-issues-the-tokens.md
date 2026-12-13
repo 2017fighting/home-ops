@@ -52,8 +52,10 @@ and each Authelia client becomes one Casdoor `Application`:
   and `id`/`owner` came along. `JWT-Custom` keys its `tokenFields` claims by the Go field's
   snake-case (`name`, `emailVerified`) — wrong for the same reason — **but its
   `tokenAttributes` reflect any `User` field under any claim name, and are merged last.** So
-  the eight OIDC Applications carry `tokenFields` = the userinfo whitelist (`GetUserInfo` reads
-  the same list and emits hardcoded standard names) and six `tokenAttributes` mapping
+  the eight OIDC Applications carry `tokenFields: []` — empty, which `GetUserInfo` reads as "no
+  whitelist, answer every field" (it emits the standard names itself under the `profile`
+  scope) and `getClaimsCustom` reads as "emit no whitelisted fields", so the ID token carries
+  nothing but the six attributes — and six `tokenAttributes` mapping
   `Name`/`DisplayName`/`Avatar`/`Email`/`EmailVerified`/`Groups` to
   `preferred_username`/`name`/`picture`/`email`/`email_verified`/`groups` — the first five
   verbatim, and `groups` as the **bare** names because `tokenGroupFormat: Name` is what

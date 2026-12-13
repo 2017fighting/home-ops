@@ -37,9 +37,13 @@
 # false), and `id`/`owner` leaked. The default `JWT` format has `groups` but names the
 # username `name`, not `preferred_username`. `JWT-Custom` keys `tokenFields` by the Go
 # field's snake-case (`name`, `emailVerified`), which is wrong for the same reason — so
-# `tokenFields` is kept to the userinfo WHITELIST (GetUserInfo reads the same list, with
-# hardcoded standard names) and the ID/access token's claim names come from
-# `tokenAttributes`, which reflect any User field under any name and are merged last.
+# `tokenFields` is left EMPTY, and the ID/access token's claims come only from
+# `tokenAttributes`, which reflect any User field under any name and are merged last. Empty is
+# the wider setting in one place and the narrower one in the other, both wanted: GetUserInfo's
+# `allowed()` returns true for every field when the list is empty (so userinfo still answers
+# `groups`, which it emits itself under the `profile` scope), while `getClaimsCustom` emits no
+# snake-cased whitelist fields at all (a non-empty list added `avatar`/`displayName` beside the
+# six standard claims — measured 2026-12-13).
 # `tokenGroupFormat: Name` is still set: it is what makes the `Groups` field the bare
 # names (`friends`) rather than `people/friends`, and both the attributes and userinfo
 # read it.
@@ -98,13 +102,7 @@ data:
             }
           ],
           "clientSecret": "@@SECRET apps.outline.clientSecret@@",
-          "tokenFields": [
-            "Name",
-            "DisplayName",
-            "Avatar",
-            "Email",
-            "Groups"
-          ],
+          "tokenFields": [],
           "tokenAttributes": [
             {
               "name": "preferred_username",
@@ -188,13 +186,7 @@ data:
             }
           ],
           "clientSecret": "@@SECRET apps.immich.clientSecret@@",
-          "tokenFields": [
-            "Name",
-            "DisplayName",
-            "Avatar",
-            "Email",
-            "Groups"
-          ],
+          "tokenFields": [],
           "tokenAttributes": [
             {
               "name": "preferred_username",
@@ -281,13 +273,7 @@ data:
             }
           ],
           "clientSecret": "@@SECRET apps.openlist.clientSecret@@",
-          "tokenFields": [
-            "Name",
-            "DisplayName",
-            "Avatar",
-            "Email",
-            "Groups"
-          ],
+          "tokenFields": [],
           "tokenAttributes": [
             {
               "name": "preferred_username",
@@ -377,13 +363,7 @@ data:
             }
           ],
           "clientSecret": "@@SECRET apps.headlamp.clientSecret@@",
-          "tokenFields": [
-            "Name",
-            "DisplayName",
-            "Avatar",
-            "Email",
-            "Groups"
-          ],
+          "tokenFields": [],
           "tokenAttributes": [
             {
               "name": "preferred_username",
@@ -464,13 +444,7 @@ data:
             }
           ],
           "clientSecret": "@@SECRET apps.moviepilot.clientSecret@@",
-          "tokenFields": [
-            "Name",
-            "DisplayName",
-            "Avatar",
-            "Email",
-            "Groups"
-          ],
+          "tokenFields": [],
           "tokenAttributes": [
             {
               "name": "preferred_username",
@@ -560,13 +534,7 @@ data:
             }
           ],
           "clientSecret": "@@SECRET apps.grafana.clientSecret@@",
-          "tokenFields": [
-            "Name",
-            "DisplayName",
-            "Avatar",
-            "Email",
-            "Groups"
-          ],
+          "tokenFields": [],
           "tokenAttributes": [
             {
               "name": "preferred_username",
@@ -647,13 +615,7 @@ data:
             }
           ],
           "clientSecret": "@@SECRET apps.qui.clientSecret@@",
-          "tokenFields": [
-            "Name",
-            "DisplayName",
-            "Avatar",
-            "Email",
-            "Groups"
-          ],
+          "tokenFields": [],
           "tokenAttributes": [
             {
               "name": "preferred_username",
@@ -738,13 +700,7 @@ data:
             }
           ],
           "clientSecret": "@@SECRET apps.dynacat.clientSecret@@",
-          "tokenFields": [
-            "Name",
-            "DisplayName",
-            "Avatar",
-            "Email",
-            "Groups"
-          ],
+          "tokenFields": [],
           "tokenAttributes": [
             {
               "name": "preferred_username",

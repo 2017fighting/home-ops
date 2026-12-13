@@ -4,10 +4,17 @@
 # REDIS_URL, OIDC_CLIENT_SECRET) live in outline-secret.sops.yaml.
 # Migrated from homelab-ops/apps/outline; DB re-pointed from pg-cluster-rw.kube-
 # system.svc (old k3s) to pg-rw.database.svc (new Talos); redis from
-# redis.kube-system.svc to redis.database.svc (db index 2 unchanged). OIDC
-# endpoints confirmed against authelia v4.39's discovery doc (/api/oidc/*).
-# Auth is app-native OIDC (client_id `outline`, registered in
-# apps/authelia/configmap.yaml) — HTTPRoute is plain, no authelia forward-auth.
+# redis.kube-system.svc to redis.database.svc (db index 2 unchanged). OIDC is
+# discovery-based against Casdoor, the OIDC Provider since ADR-0077 (client_id
+# `outline`, one Application in apps/casdoor/init-data-configmap.yaml): with
+# OIDC_ISSUER_URL set, outline fetches .well-known/openid-configuration at
+# startup and mounts every endpoint from it — PKCE turns itself on because
+# Casdoor advertises S256, and logout follows end_session_endpoint. A failed
+# discovery is fatal at startup, which is why the registry row depends on
+# `casdoor` (it was `authelia` until 2026-12-13). Before ADR-0077 this carried
+# four explicit /api/oidc/* endpoints against Authelia v4.39; the explicit form
+# is still valid and is the rollback shape (sops history keeps the old secret).
+# Auth is app-native OIDC — HTTPRoute is plain, no forward-auth.
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -25,12 +32,9 @@ data:
   FILE_STORAGE_UPLOAD_MAX_SIZE: "262144000"
   FORCE_HTTPS: "false"
   OIDC_CLIENT_ID: outline
-  OIDC_AUTH_URI: https://authelia.example.com/api/oidc/authorization
-  OIDC_TOKEN_URI: https://authelia.example.com/api/oidc/token
-  OIDC_USERINFO_URI: https://authelia.example.com/api/oidc/userinfo
-  OIDC_LOGOUT_URI: https://authelia.example.com/logout
+  OIDC_ISSUER_URL: https://casdoor.example.com
   OIDC_USERNAME_CLAIM: preferred_username
-  OIDC_DISPLAY_NAME: Authelia
+  OIDC_DISPLAY_NAME: Casdoor
   OIDC_SCOPES: openid profile email offline_access
   # Mail Relay (CONTEXT.md): plaintext unauth :25. SMTP_SECURE=false +
   # SMTP_DISABLE_STARTTLS=true (maddy has tls off; SMTP_SECURE defaults to
