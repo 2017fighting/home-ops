@@ -87,10 +87,10 @@ def _read_list(
 # the check names, and a typo in a `_find` call used to be a label nobody saw until it
 # reached a report. `scripts/tests/test_lint.py` asserts every `_find` literal is here.
 #
-# The Gate Class is what makes the rule concrete (#411): one field is judged by five
+# The Gate Class is what makes the rule concrete (#411): one field is judged by four
 # checks, and each finding reports the SUBJECT that fired — `route` (the route's
-# class), `oidc` (a client_secret digest), `edge` (the bypass diff and the forward-auth
-# source), `gate` (the SecurityPolicy itself) and `retired` (the per-route filter).
+# class), `edge` (the Site diff and the forward-auth source), `gate` (the
+# SecurityPolicy itself) and `retired` (the per-route filter).
 #
 # `profile` is emitted through `RETIRED_FIELDS` rather than a literal (the retirement's
 # tombstone data), and is a member for that reason. `shape` is NOT: a malformed file is
@@ -107,7 +107,6 @@ LABELS = frozenset(
         "initdata",
         "loader",
         "namespace",
-        "oidc",
         "order",
         "pivot",
         "profile",
@@ -152,7 +151,7 @@ class Check:
 
 SUBSTRATE = "clusters/home/hardlink-substrate.yaml"
 POOL = "infrastructure/cilium/ippool.yaml"
-AUTHELIA = "apps/authelia/configmap.yaml"
+CASDOOR_INIT_DATA = "apps/casdoor/init-data-configmap.yaml"
 EDGE = "infrastructure/edge"
 CNPG_DIR = "infrastructure/database/cnpg-cluster"
 EGRESS_POLICY_DIR = "infrastructure/egress-gateway"

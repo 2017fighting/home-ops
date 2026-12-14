@@ -8,11 +8,11 @@ that broke rather than in check 4b's sentences. The table is DATA (no import, no
 read, no sentence), which is what lets its own correctness be a test instead of a finding, and
 the derivation over it is plain data in / plain answers out for the same reason.
 
-The Authelia policy reader (`AutheliaModel`, `read_authelia`) now lives inside
+The Casdoor Site reader (`GateModel`, `read_init_data`) now lives inside
 `scripts/gatemodel.py` alongside the Gate/Ext Auth judgements that consume it, and its contract
 tests live in `scripts/tests/test_gatemodel.py`; `RealFilesTest` below still reads the real
-`apps/authelia/configmap.yaml` through `gatemodel.read_authelia` as the anti-vacuous control
-against `gateclass.ROWS`.
+`apps/casdoor/init-data-configmap.yaml` through `gatemodel.read_init_data_configmap` as the
+anti-vacuous control against `gateclass.ROWS`.
 
 Usage: uv run scripts/tests/test_gateclass.py   (a stage of validate:checks)
 """
@@ -296,9 +296,11 @@ class RealFilesTest(unittest.TestCase):
                 out.setdefault(classified.klass.name, set()).add(host)
         return out
 
-    def authelia(self) -> gatemodel.AutheliaModel:
-        doc = yamlio.load((REPO / "apps/authelia/configmap.yaml").read_text(encoding="utf-8"))
-        model = gatemodel.read_authelia(doc.get("data", {}).get("configuration.yml", ""))
+    def gate_model(self) -> gatemodel.GateModel:
+        doc = yamlio.load(
+            (REPO / "apps/casdoor/init-data-configmap.yaml").read_text(encoding="utf-8")
+        )
+        model = gatemodel.read_init_data_configmap(doc)
         self.assertEqual(model.diagnostics, (), "the real policy table must read clean")
         return model
 
@@ -321,14 +323,14 @@ class RealFilesTest(unittest.TestCase):
         )
 
     def test_the_ext_auth_column_is_what_the_real_policy_table_says(self):
-        """Assert `gateclass.ROWS` matches real `access_control` per Gate Class.
+        """Assert `gateclass.ROWS` matches the real `sites[]` per Gate Class.
 
         A `gated` row that declares `machinePaths` (ADR-0061, CONTEXT.md "Machine Hop") is the
         one case the two columns do not settle alone: its hostname is exempt on the declared
-        paths and gated everywhere else, which `gatemodel.Bypass.PARTIAL` states. Iterating the
-        ROWS is what lets the declaration be read — `hosts_by_class` keeps only the class.
+        paths and gated everywhere else, which `gatemodel.Exposure.PARTIAL` states. Iterating
+        the ROWS is what lets the declaration be read — `hosts_by_class` keeps only the class.
         """
-        model = self.authelia()
+        model = self.gate_model()
         gate = self.gate()
         seen: set[str] = set()
         for name, row in self.registry_rows().items():
@@ -341,16 +343,23 @@ class RealFilesTest(unittest.TestCase):
             seen.add(klass.name)
             hops = tuple(row.get("machinePaths") or ())
             for host in sorted(served):
-                verdict = model.bypass(host)
+                site = model.site(host)
+                self.assertIsNotNone(site, (klass.name, host))
                 if klass.ext_auth is gateclass.ExtAuth.BYPASS:
-                    expected = gatemodel.Bypass.BYPASS
+                    expected = gatemodel.Exposure.WHOLE
                 elif hops:
-                    expected = gatemodel.Bypass.PARTIAL
+                    expected = gatemodel.Exposure.PARTIAL
                 else:
-                    expected = gatemodel.Bypass.ABSENT
-                self.assertIs(verdict.placement, expected, (klass.name, host, verdict))
+                    expected = gatemodel.Exposure.NONE
+                self.assertIs(site.exposure, expected, (klass.name, host, site))
+                expected_app = (
+                    gatemodel.BYPASS_APPLICATION
+                    if klass.ext_auth is gateclass.ExtAuth.BYPASS
+                    else gatemodel.GATE_APPLICATION
+                )
+                self.assertEqual(site.application, expected_app, (klass.name, host, site))
                 if hops:
-                    self.assertEqual(tuple(verdict.paths), hops, (klass.name, host, verdict))
+                    self.assertEqual(tuple(site.public_paths), hops, (klass.name, host, site))
         for row in gateclass.ROWS:
             self.assertIn(row.name, seen, f"no real route hostname for class {row.name} — the control is vacuous")
 

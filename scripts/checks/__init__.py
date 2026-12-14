@@ -107,10 +107,12 @@ from .storage_vip import vip_ownership as vip_ownership
 # rule, and it sits away from 14 in the order for it: the two read the same files but a
 # report's shape is not worth re-ordering for tidiness.
 #
-# The Gate Class is FIVE records since #411 (`route_class`, `authelia_oidc`,
-# `gate_bypass`, `gate_policy`, `retired_route_filters`), listed in the order the one
-# function printed its findings — so the block still sits exactly where 4b sat and a red
-# report changes in its labels alone.
+# The Gate Class is FIVE records (#411; ADR-0078 retired the sixth — `authelia_oidc`,
+# whose subject was Authelia's pbkdf2 `client_secret` digest and Casdoor's plaintext
+# comparison does not have one): `route_class`, `gate_bypass`, `gate_policy`,
+# `retired_route_filters` and `ext_auth_source`, listed in the order the one function
+# printed its findings — so the block still sits exactly where 4b sat and a red report
+# changes in its labels alone.
 #
 # THE NUMBER COLUMN is a citation key, not a position: it is the string a document
 # writes after the word "check" (`Check.number`). Three things it deliberately is not:
@@ -139,7 +141,6 @@ ORDER = (
     _Check("pivot", "4", pivot),
     _Check("registration_graph", "4d", registration_graph),
     _Check("route_class", None),
-    _Check("authelia_oidc", None),
     _Check("gate_bypass", "4b"),
     _Check("gate_policy", None),
     _Check("retired_route_filters", None),

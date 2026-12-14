@@ -52,7 +52,7 @@ worktree writes a single untracked file and removes it with `addCleanup`, becaus
 that is the arrangement the ticket is about on the tree where it matters.
 
 WHY THE SPINE MIRRORS THE REAL REPO. It carries the App Registry's two
-steps and an edge patch, an Authelia policy table that agrees with the rows, one
+steps and an edge patch, a Casdoor Site table that agrees with the rows, one
 egress node with its policy, the Cloudflare root's own `locals`/`variables` HCL
 reduced to its two owners (#333), and the frozen record's files — i.e. every shape
 a check reads, and nothing else. Extend it when a check starts reading a new kind
@@ -147,6 +147,11 @@ SPINE: dict[str, str] = {
             - name: authelia
               path: apps/authelia
               edge: native
+              deps:
+                - name: edge
+            - name: casdoor
+              path: apps/casdoor
+              edge: sso
               deps:
                 - name: edge
             - name: spine
@@ -311,24 +316,76 @@ SPINE: dict[str, str] = {
                 - name: authelia
                   port: 9091
         """,
-    "apps/authelia/configmap.yaml": """\
+    "apps/casdoor/helmrelease.yaml": """\
+        apiVersion: helm.toolkit.fluxcd.io/v2
+        kind: HelmRelease
+        metadata:
+          name: casdoor
+        spec:
+          chartRef:
+            kind: OCIRepository
+            name: app-template
+          releaseName: casdoor
+          values:
+            service:
+              main:
+                ports:
+                  http:
+                    port: 8000
+        """,
+    "apps/casdoor/httproute.yaml": """\
+        apiVersion: gateway.networking.k8s.io/v1
+        kind: HTTPRoute
+        metadata:
+          name: casdoor
+        spec:
+          hostnames: ["casdoor.example.com"]
+          rules:
+            - backendRefs:
+                - name: casdoor
+                  port: 8000
+        """,
+    # ---- the policy table: the Sites the gate answers from (ADR-0078) --
+    "apps/casdoor/init-data-configmap.yaml": """\
         apiVersion: v1
         kind: ConfigMap
         metadata:
-          name: authelia-config
-          namespace: authelia
+          name: casdoor-init-data
+          namespace: casdoor
         data:
-          configuration.yml: |
-            access_control:
-              default_policy: deny
-              rules:
-                - domain:
-                    - 'authelia.example.com'
-                    - 'flux-webhook.example.com'
-                    - 'spine.example.com'
-                  policy: 'bypass'
-                - domain_regex: '^.*\\.raenzo\\.com$'
-                  policy: 'one_factor'
+          init-data.json: |
+            {
+              "sites": [
+                {"domain": "authelia.example.com", "casdoorApplication": "gate-bypass", "publicPaths": ["/"]},
+                {"domain": "casdoor.example.com", "casdoorApplication": "gate-bypass", "publicPaths": ["/"]},
+                {"domain": "spine.example.com", "casdoorApplication": "gate-bypass", "publicPaths": ["/"]},
+                {"domain": "flux-webhook.example.com", "casdoorApplication": "gate-bypass", "publicPaths": ["/"]}
+              ],
+              "applications": [
+                {"name": "gate", "clientId": "gate", "redirectUris": []},
+                {"name": "gate-bypass", "clientId": "gate-bypass", "redirectUris": []}
+              ],
+              "permissions": [
+                {"name": "gate", "users": ["people/zhao"], "resources": ["gate"], "effect": "Allow", "state": "Approved", "isEnabled": true},
+                {"name": "gate-bypass", "users": ["*"], "resources": ["gate-bypass"], "effect": "Allow", "state": "Approved", "isEnabled": true}
+              ]
+            }
+        """,
+    # The SOPS overlay check 25 reads only for its KEY SET (values stay ciphertext);
+    # check 21 reads the stanza's `enc` header, which must decode to a post-quantum one.
+    "apps/casdoor/init-data.sops.yaml": """\
+        apiVersion: v1
+        kind: Secret
+        metadata:
+          name: casdoor-init-secrets
+        stringData: {}
+        sops:
+          age:
+            - recipient: age1pq1fixture
+              enc: |
+                -----BEGIN AGE ENCRYPTED FILE-----
+                YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IG1sa2VtNzY4eDI1NTE5IFlXSmoK
+                -----END AGE ENCRYPTED FILE-----
         """,
     # ---- the edge: the two policies check 4b/4c assert -------------------
     "infrastructure/edge/securitypolicy.yaml": """\
@@ -1584,9 +1641,9 @@ class ReportContractTest(unittest.TestCase):
         cascade, and a reader should meet the cause first. Not the numbering — the file
         order — which is why it is pinned here rather than read off the check numbers.
 
-        The Gate Class contributes the two of its five checks that read a ROW (`edge:`,
+        The Gate Class contributes the two of its four checks that read a ROW (`edge:`,
         and the hosts a class derives): `[edge]`'s cascade off a misspelled class is the
-        one this sequence exists for. `authelia_oidc`, `gate_policy` and
+        one this sequence exists for. `gate_policy` and
         `retired_route_filters` read no row, so they owe nothing here.
         """
         order = [check.name for check in checks.ORDER]
@@ -1598,9 +1655,11 @@ class LintCheckTest(FixtureTree):
     """One case per check (or per subject, where one field has five): the label fires,
     and none of the others fire on the damage.
 
-    Since #411 the Gate Class is five checks with five labels, so its cases are grouped
-    by SUBJECT and each states the label its subject emits — `[route]`, `[oidc]`,
-    `[edge]`, `[gate]`, `[retired]` — rather than all saying `[edge]`.
+    Since #411 the Gate Class is four checks with four labels, so its cases are grouped
+    by SUBJECT and each states the label its subject emits — `[route]`,
+    `[edge]`, `[gate]`, `[retired]` — rather than all saying `[edge]`. (A fifth,
+    `authelia_oidc`, retired with ADR-0078: Casdoor compares `client_secret` in
+    plaintext, so there is no digest to judge.)
     """
 
     spine = SPINE
@@ -1617,9 +1676,10 @@ class LintCheckTest(FixtureTree):
         reordering would change every failing report silently.
         """
         self.patch(
-            "apps/authelia/configmap.yaml",
-            "            - 'spine.example.com'",
-            "            - 'spine.example.com'\n            - 'ghost.example.com'",
+            "apps/casdoor/init-data-configmap.yaml",
+            '        {"domain": "spine.example.com", "casdoorApplication": "gate-bypass", "publicPaths": ["/"]},\n',
+            '        {"domain": "spine.example.com", "casdoorApplication": "gate-bypass", "publicPaths": ["/"]},\n'
+            '        {"domain": "ghost.example.com", "casdoorApplication": "gate-bypass", "publicPaths": ["/"]},\n',
         )
         self.patch(
             "apps/spine/httproute.yaml",
@@ -1630,8 +1690,8 @@ class LintCheckTest(FixtureTree):
         self.assertEqual(len(messages), 3, messages)
         # 4b first (both its findings), then 5–9's route rule: the file's order,
         # not the numbering.
-        self.assertTrue(messages[0].startswith("authelia bypasses ghost"), messages)
-        self.assertTrue(messages[1].startswith("authelia access_control rule #1"), messages)
+        self.assertTrue(messages[0].startswith("apps/casdoor/init-data-configmap.yaml bypasses ghost"), messages)
+        self.assertTrue(messages[1].startswith("apps/casdoor/init-data-configmap.yaml declares a Site for ghost"), messages)
         self.assertTrue(messages[2].startswith("apps/spine: httproute.yaml hand-writes"), messages)
 
     # -- 1. registry --------------------------------------------------------
@@ -1903,30 +1963,26 @@ class LintCheckTest(FixtureTree):
         self.setUp()
         self.patch("clusters/home/infra-pivot.yaml", "      edge: machine", "      edge: gated")
         self.assert_only("edge")
-        self.assertTrue(self.messages()[0].startswith("authelia bypasses flux-webhook.example.com"))
-
-    def test_authelia_oidc_adapts_authelia_configmap(self):
-        self.patch(
-            "apps/authelia/configmap.yaml",
-            "    access_control:",
-            "    identity_providers:\n"
-            "      oidc:\n"
-            "        clients:\n"
-            "          - client_id: grafana\n"
-            "            client_secret: '$pbkdf2-sha512$310000$AAAAAAAAAAAAAAAAAAAAA+$" + "A" * 86 + "'\n"
-            "    access_control:",
+        self.assertTrue(
+            self.messages()[0].startswith(
+                "flux-webhook.example.com is gated but its Site's publicPaths [\"/\"] makes the "
+                "WHOLE hostname public"
+            )
         )
-        self.assert_only("oidc")
 
-    def test_unparseable_authelia_configuration_reports_edge_not_cannot_run(self):
-        """`gatemodel` reads `configuration.yml` once; unparseable YAML stays an `[edge]` finding."""
+    def test_unparseable_init_data_reports_edge_not_cannot_run(self):
+        """`gatemodel` reads `init-data.json` once; unparseable JSON stays an `[edge]` finding.
+
+        Two labels, not one: check 25 names the same broken layer (`initdata`), because the
+        overlay's key set is compared with the placeholders in exactly this text.
+        """
         self.patch(
-            "apps/authelia/configmap.yaml",
-            "    access_control:\n",
-            "    access_control: [\n",
+            "apps/casdoor/init-data-configmap.yaml",
+            '    {\n      "sites": [',
+            '    {\n      "sites": [,',
         )
-        self.assert_only("edge")
-        self.assertIn("does not parse", self.messages()[0])
+        self.assertEqual(self.labels(), ["edge", "initdata"])
+        self.assertIn("does not parse", "\n".join(self.messages()))
 
     def test_gate_policy_and_ext_auth_source_adapt_missing_and_edited_edge_policies(self):
         self.delete("infrastructure/edge/securitypolicy.yaml")
@@ -2403,7 +2459,7 @@ class LintCheckTest(FixtureTree):
         self.delete("infrastructure/storage/storageclass.yaml")
         self.assert_only("storage")
 
-    def test_an_unreadable_data_reaches_the_authelia_guard_at_last(self):
+    def test_an_unreadable_data_reaches_the_gate_model_at_last(self):
         """The ticket's own consequence: `_authelia_model`'s `data:` guard was unreachable.
 
         A crash in check 14 took the whole run down BEFORE the model could answer "no config
@@ -2412,23 +2468,23 @@ class LintCheckTest(FixtureTree):
         it) and the unreadable policy table (4b's).
         """
         self.write(
-            "apps/authelia/configmap.yaml",
+            "apps/casdoor/init-data-configmap.yaml",
             """\
             apiVersion: v1
             kind: ConfigMap
             metadata:
-              name: authelia-config
-              namespace: authelia
+              name: casdoor-init-data
+              namespace: casdoor
             data: 7
             """,
         )
-        self.assertEqual(self.labels(), ["edge", "storage"])
+        self.assertEqual(self.labels(), ["edge", "initdata", "storage"])
         messages = self.messages()
         self.assertTrue(
-            any("`configuration.yml` is empty or absent" in m for m in messages), messages
+            any("`init-data.json` is empty or absent" in m for m in messages), messages
         )
         self.assertTrue(
-            any(m.startswith("apps/authelia/configmap.yaml: `data` is int") for m in messages),
+            any(m.startswith("apps/casdoor/init-data-configmap.yaml: `data` is int") for m in messages),
             messages,
         )
 
@@ -2587,10 +2643,10 @@ class RowSchemaTest(FixtureTree):
         )
         snap = self.snapshot()
         merged = checks.all_rows(snap)
-        self.assertEqual(set(merged), {"authelia", "spine", "edge", "flux-webhook"})
+        self.assertEqual(merged.keys() and set(merged), {"authelia", "casdoor", "spine", "edge", "flux-webhook"})
         self.assertEqual(merged["spine"]["edge"], "sso", "the registry row wins")
         self.assertEqual(merged["spine"]["path"], "apps/spine")
-        self.assertEqual(set(checks.rows(snap)), {"authelia", "spine"})
+        self.assertEqual(set(checks.rows(snap)), {"authelia", "casdoor", "spine"})
         self.assertIn("spine", {r["name"] for r in checks.pivot_rows(snap)})
 
     def test_deps_of_reads_a_dep_declared_by_either_resourceset(self):
@@ -2665,9 +2721,10 @@ class RowSchemaTest(FixtureTree):
             """,
         )
         self.patch(
-            "apps/authelia/configmap.yaml",
-            "            - 'spine.example.com'\n",
-            "            - 'spine.example.com'\n            - 'tv.example.com'\n",
+            "apps/casdoor/init-data-configmap.yaml",
+            '        {"domain": "spine.example.com", "casdoorApplication": "gate-bypass", "publicPaths": ["/"]},\n',
+            '        {"domain": "spine.example.com", "casdoorApplication": "gate-bypass", "publicPaths": ["/"]},\n'
+            '        {"domain": "tv.example.com", "casdoorApplication": "gate-bypass", "publicPaths": ["/"]},\n',
         )
         self.assertEqual(self.schema_lines(), [])
         self.assertEqual(self.labels(), [])
@@ -2707,7 +2764,7 @@ class RowSchemaTest(FixtureTree):
         )
         self.assertEqual(self.labels(), ["edge", "registry", "registry", "route"])
         (finding,) = self.schema_findings()
-        self.assertIn("input row #2 is", finding.msg)
+        self.assertIn("input row #3 is", finding.msg)
         self.assertIn("not a mapping with a `name`", finding.msg)
 
 
@@ -2753,13 +2810,13 @@ class RegistrationGraphTest(FixtureTree):
         # loop that resolves on every edge, which is exactly the probed shape.
         self.patch(
             "clusters/home/app-registry.yaml",
-            "      deps:\n        - name: edge\n    - name: spine",
-            "      deps:\n        - name: edge\n        - name: spine\n    - name: spine",
+            "      deps:\n        - name: edge\n    - name: casdoor",
+            "      deps:\n        - name: edge\n        - name: spine\n    - name: casdoor",
         )
         self.patch(
             "clusters/home/app-registry.yaml",
-            "      edge: sso\n      deps:\n        - name: edge\n",
-            "      edge: sso\n      deps:\n        - name: edge\n        - name: authelia\n",
+            "    - name: spine\n      path: apps/spine\n      edge: sso\n      deps:\n        - name: edge\n",
+            "    - name: spine\n      path: apps/spine\n      edge: sso\n      deps:\n        - name: edge\n        - name: authelia\n",
         )
         self.assertEqual(self.labels(), ["deps"])
         self.assertEqual(
@@ -2883,9 +2940,10 @@ class PublicSurfaceTest(FixtureTree):
             """,
         )
         self.patch(
-            "apps/authelia/configmap.yaml",
-            "            - 'spine.example.com'\n",
-            "            - 'spine.example.com'\n            - 'tv.example.com'\n",
+            "apps/casdoor/init-data-configmap.yaml",
+            '        {"domain": "spine.example.com", "casdoorApplication": "gate-bypass", "publicPaths": ["/"]},\n',
+            '        {"domain": "spine.example.com", "casdoorApplication": "gate-bypass", "publicPaths": ["/"]},\n'
+            '        {"domain": "tv.example.com", "casdoorApplication": "gate-bypass", "publicPaths": ["/"]},\n',
         )
         self.patch(
             "terraform/cloudflare/tunnel.tf",
@@ -3828,7 +3886,7 @@ class CliContractTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(
             result.stdout.strip(),
-            "CONSISTENCY LINT: OK (2 apps, 0 substrate rows, 1 databases)",
+            "CONSISTENCY LINT: OK (3 apps, 0 substrate rows, 1 databases)",
         )
         self.assertEqual(result.stderr, "")
 
@@ -3873,7 +3931,7 @@ class CliContractTest(unittest.TestCase):
         write(self.root, rel, SCRATCH_MANIFEST)
         uncommitted = self.lint()
         self.assertEqual(uncommitted.returncode, 0, uncommitted.stdout + uncommitted.stderr)
-        self.assertEqual(uncommitted.stdout.strip(), "CONSISTENCY LINT: OK (2 apps, 0 substrate rows, 1 databases)")
+        self.assertEqual(uncommitted.stdout.strip(), "CONSISTENCY LINT: OK (3 apps, 0 substrate rows, 1 databases)")
 
         self.commit()
         committed = self.lint()

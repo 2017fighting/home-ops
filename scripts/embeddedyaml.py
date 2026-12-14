@@ -1,9 +1,9 @@
 """The YAML this repo ships INSIDE YAML — parsed as YAML, so a formatter's edit cannot break it unseen.
 
 WHY THIS EXISTS (2026-12-12). A ConfigMap's `data` carries whole configuration files as strings:
-authelia's `configuration.yml` (31 KB of access-control policy), vector's `agent.yaml` and
-`aggregator.yaml`, cert-manager's and gpu-operator's Helm values. To the
-formatter those are opaque scalars; to the cluster they are the application's whole
+the gate's `access_control` policy (31 KB, before ADR-0078 moved it into `init-data.json`),
+vector's `agent.yaml` and `aggregator.yaml`, cert-manager's and gpu-operator's Helm values.
+To the formatter those are opaque scalars; to the cluster they are the application's whole
 configuration. `oxfmt` re-indents the lines of a block scalar when it reflows the document
 around it — on 2026-12-12 it moved six comment lines inside `apps/authelia/configmap.yaml`'s
 embedded policy by two columns, the OUTER document stayed perfectly valid, `oxfmt --check`
@@ -27,7 +27,7 @@ report a correct file broken; the suffix is the same sound prefilter `embeddedpy
 `.py`, and it keeps this gate's zero-match guard meaningful.
 
 WHAT IS NOT HERE: an opinion about what the embedded configuration SAYs (the consumer's own
-checks own that — `gatemodel` for authelia's policy table), and the outer document's validity
+checks own that — `gatemodel` for the gate's policy table), and the outer document's validity
 (the lint and kubeconform). A file that does not parse at all is skipped here for the same
 reason `embeddedpy.py` skips it: a traceback out of this stage would read as a gate bug.
 
@@ -111,7 +111,7 @@ def problems(doc: EmbeddedYaml) -> tuple[str, ...]:
     # Only PARSEABILITY is judged. Not "is a mapping": a list at the top level is a shape its
     # own consumer owns (and an empty one is `[]`), so a type assertion here would report a
     # correct file broken. What the document SHOULD contain is its consumer's question —
-    # `gatemodel` for authelia's policy table.
+    # `gatemodel` for the gate's policy table.
     return ()
 
 

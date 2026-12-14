@@ -165,8 +165,12 @@ Three things this amendment records because the commit could not do them:
   `https://lldap.example.com/caswaf-handler` redirect URI were dropped from
   `apps/casdoor/init-data-configmap.yaml` in the same commit, but `initDataMerge` **never deletes**
   (ADR-0077): the redirect URI is rewritten because the file names it, the Site is not because the
-  entry is gone. Nothing compares `sites[]` with the App Registry — that claim in that file's header
-  was wrong and is corrected — so this pairing is human-enforced from here on.
+  entry is gone. Nothing compared `sites[]` with the App Registry — that claim in that file's
+  header was wrong and was corrected — so this pairing was human-enforced on the day.
+  **Amended 2026-12-14: it is lint-enforced now** — `scripts/gatemodel.py`'s `GateModel` reads
+  `sites[]`/`permissions[]`, so check 4b reports a registered name with no Site and a Site no
+  route serves. What lint still cannot do is delete: `initDataMerge` only writes what the file
+  names, so the Site above is still a hand-deletion.
 - **The two `CASDOOR_TEMP_PASSWORD_*` keys stay** in `apps/casdoor/casdoor-secret.sops.yaml` until
   both humans have changed their Casdoor password (`select last_change_password_time from "user"
   where owner='people'` non-empty). At retirement it is still empty for `zhao`, so the temp password

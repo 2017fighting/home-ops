@@ -23,10 +23,10 @@ Nothing else lives here: no repository read, no path, no `Finding`, no sentence,
 all beyond the standard library. A fifth class is one row here plus whatever each file needs,
 which is the point.
 
-WHAT IT DOES NOT DECIDE. It reads no file: whether the ext-auth column agrees with
-`apps/authelia/configmap.yaml` is a comparison (check 4b), not a table. Nor is it a policy: it
-says where a name is PLACED, never who may reach it (that is Ext Auth's, decided in
-`access_control` by `domain`/`subject`/`networks`).
+WHAT IT DOES NOT DECIDE. It reads no file: whether the ext-auth column agrees with Casdoor's
+`sites[]` is a comparison (check 4b), not a table. Nor is it a policy: it
+says where a name is PLACED, never who may reach it (that is Ext Auth's, decided by the
+Site's `casdoorApplication` and that Application's Permission — ADR-0078).
 
 WHY THE TWO BYPASS CLASSES ARE NOT ONE. `native` and `machine` agree on both columns and they
 stay two rows because they differ in the one fact the gates cannot see: whether somebody signs
@@ -43,15 +43,15 @@ from enum import Enum
 
 
 class ExtAuth(Enum):
-    """What Authelia's `access_control` must say about a name of this class.
+    """What Casdoor's Site table must say about a name of this class.
 
-    Two values, and they are the file's own vocabulary: a class either has a `bypass`
-    rule naming its hostnames or it has none (and then the edge's ext-auth policy asks
-    Authelia on every request, which is the gate the class is paying for).
+    Two values, and they are the table's own vocabulary: a class either names an Application
+    whose Site carries `publicPaths: ["/"]` (the gate never asks) or it does not (and then the
+    edge's ext-auth policy asks on every request, which is the gate the class is paying for).
     """
 
-    NONE = "none"  # no bypass rule: the request is authorized by access_control
-    BYPASS = "bypass"  # a `policy: bypass` rule names the hostname
+    NONE = "none"  # no public path: the request is authorized by the gate
+    BYPASS = "bypass"  # a whole-host `publicPaths` answers before the gate does
 
 
 class Public(Enum):

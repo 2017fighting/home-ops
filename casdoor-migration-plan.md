@@ -572,6 +572,19 @@ E kube-apiserver authentication.go:75] "Unable to authenticate the request"
 - `.agents/skills/add-app/SKILL.md` 的 Authelia 提法
 - `casdoor-migration-plan.md`：§1 D15 改为"已做"，§12.2 标"已实施"
 
+### 17.5b 执行记录（2026-12-14）：reader 已落，删除与 2026-12-23 的浸泡
+
+**浸泡长度**：门在 2026-12-13 切，计划要求 14 天（→ 2026-12-27），实际按 lldap 那次的先例**缩短到 10 天**（→ 2026-12-23），operator 拍板。缩短的理由要在合并前用同样的口径写进 ADR-0078 的 amendment：这段时间 gated 名未登录 302 到 Casdoor、bypass 名 200、8 个 client 登录与 fail-closed 实测都过，且回滚（`git revert` 一个 SecurityPolicy 文件 + Authelia 仍在跑）在整个浸泡期都可执行。
+
+**17.5 已拆成两个 PR**（§17.3 "每个 PR 一个回滚单位"）：
+
+1. **PR-lint（2026-12-14，已开）**：4b/4c 改读 `init-data.json` 的 `sites[]`/`permissions[]`，`authelia_oidc` 那条 pbkdf2 digest 检查退役（Casdoor 明文常量时间比较，没有 digest 可判），`gateclass.py` 的四行表不动；`AutheliaModel` → `GateModel`，`test_gateclass.py` 的 `RealFilesTest` 改断言 `init-data-configmap.yaml`。**这条能先合**，因为生效的门就是 Casdoor——4b 读的 25 个 Site 与 Gate Class 今天逐条一致，零 finding。
+2. **PR-retire（等 2026-12-23）**：上面的删除清单原样执行。
+
+**17.2 第 4 条的前置决策已解**：不新增 `init-data-public.yaml` —— `apps/casdoor/init-data-configmap.yaml` 本身就是那个非密镜像（`secretKeyRef` 只有 3 个 `@@SECRET@@` 占位），check 25 已在保证它与 `init-data.sops.yaml` 的 `stringData` key 集合一致；4b/4c 直接读它嵌入的 JSON，不需要 age key。再落一个 public.yaml 会是同一份策略表的第三份副本。
+
+**§17.5 里仍归 PR-retire 的三项**：`rowschemamodel.py` 的 `PROTECTED_PUBLIC_NAMES`（该改成 `casdoor`——它现在才是登录前就得可达的那个名字，但它不是 reader）、`apps/casdoor/casdoor-secret.sops.yaml` 的 bind 口令 key，以及两处**只有注释**的 YAML 修正：`apps/casdoor/init-data-configmap.yaml` 头部那段 "NOTHING LINT-CHECKS sites[]" （PR-lint 已使它为假）与 `apps/authelia/configmap.yaml` 里的 "scripts/lint.py asserts this list" 同行注。它们没跟 PR-lint 一起来，因为两个 ConfigMap 的 controller 都挂了 `reloader.stakater.com/auto` —— 改一行注释 = Casdoor Recreate 一次 = 整个边缘 `failOpen: false` 的 500 十几秒（§17.4d 实测的形状），为一句注释不值得。PR-retire 本就要改这两个文件，随手改。
+
 ### 17.6 能力回退（写进 ADR-0078 的后果段，和 §11 的 LDAP 约束并列）
 
 1. **2FA → 1FA**：Authelia 的 `authorization_policy: two_factor`（outline/immich/openlist/grafana/qui/headscale/proxmox）在 Casdoor 上无等价物——MFA 是 org 级 `mfaItems` 或 user 级，对所有登录生效，且开了 MFA 的用户 Jellyfin LDAP bind 失效（§11.3）。本轮全集群 1FA；紧随其后的独立步骤：给 zhao 开 user 级 TOTP + Jellyfin 换 OIDC 插件。

@@ -15,7 +15,7 @@ from lintrepo import Snapshot
 import gatemodel
 import publicsurface
 from ._common import (
-    AUTHELIA,
+    CASDOOR_INIT_DATA,
     EDGE,
     _find,
     all_rows,
@@ -25,7 +25,6 @@ from ._common import (
 
 GATE_CHECKS = (
     "route_class",
-    "authelia_oidc",
     "gate_bypass",
     "gate_policy",
     "retired_route_filters",
@@ -34,7 +33,7 @@ GATE_CHECKS = (
 
 
 def evaluate_all(snap: Snapshot) -> dict[str, list[Finding]]:
-    """Run all six Gate Class / Ext Auth checks in one `gatemodel.diagnose(...)` pass."""
+    """Run all five Gate Class / Ext Auth checks in one `gatemodel.diagnose(...)` pass."""
     routes = read_routes(snap)
     resolved_gate = hostclasses_of(snap)
     sp_file = f"{EDGE}/securitypolicy.yaml"
@@ -45,12 +44,12 @@ def evaluate_all(snap: Snapshot) -> dict[str, list[Finding]]:
     diagnostics = gatemodel.diagnose(
         resolved_gate,
         snap.apps,
-        snap.first_doc(snap.abs(AUTHELIA)),
+        snap.first_doc(snap.abs(CASDOOR_INIT_DATA)),
         route_rules,
         sp_doc,
         ctp_doc,
         paths=gatemodel.GatePaths(
-            authelia_config=AUTHELIA,
+            init_data=CASDOOR_INIT_DATA,
             security_policy=sp_file,
             client_traffic_policy=ctp_file,
         ),

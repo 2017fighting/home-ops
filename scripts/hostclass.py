@@ -5,8 +5,8 @@ same three steps — find the row that owns the route, read its `edge:` field, a
 **Gate Class Table** what that class asks of the gate in question.
 
 WHAT IT ANSWERS, and nothing else — the seam is the derivation, not the comparison. This
-module says what the ROWS ask for. It holds no Authelia bypass verdict and no Terraform
-placement: that is `gatemodel`'s answer (`AutheliaModel`), compared against the rows here.
+module says what the ROWS ask for. It holds no Site placement and no Terraform
+placement: that is `gatemodel`'s answer (`GateModel`), compared against the rows here.
 
 THE INTERFACE, seven methods over indexes built once at construction:
 
