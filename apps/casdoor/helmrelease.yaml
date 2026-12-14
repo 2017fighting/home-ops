@@ -15,7 +15,9 @@
 # the ADR (no LDAP password writes, no MFA for anyone who binds, bind accounts must be
 # org admins).
 #
-# Image docker.io/casbin/casdoor:v4.34.0 — pinned tag like every app here (ADR-0026).
+# Base image docker.io/casbin/casdoor:v4.37.0 — pinned tag like every app here (ADR-0026).
+# The row that RUNS is the fork overlay at the bottom of this file, with its own digest pin;
+# this line is the layer under it.
 # The image runs as uid/gid 1000 and its WORKDIR is `/`, so every relative path in
 # Casdoor's own config is cluster-root: `./files` is where avatars/uploads land and
 # `./tmp` is beego's file-session directory (main.go sets SessionProviderConfig to
@@ -108,12 +110,24 @@ spec:
         containers:
           app:
             # NOT casbin/casdoor: this is the upstream v4.37.0 image with ONE file replaced —
-            # /server, built from 2017fighting/casdoor@forward-auth-from-subrequest (upstream
-            # PR casdoor/casdoor#6186). ADR-0079 records why: Envoy's ext_authz does not send
-            # X-Forwarded-Host/X-Forwarded-Uri, and upstream's /api/forward-auth reads the site
-            # and the request path only from those headers, so without the patch the gate is
-            # either a 400 on everything or a path-blind decision (publicPaths matching whole
-            # sites, the /caswaf-handler login callback never running).
+            # /server, built from 2017fighting/casdoor@forwardauth-image (the branch the build
+            # workflow checks out). TWO patches, both in ADR-0079.
+            #
+            # (1) Envoy's ext_authz sends no X-Forwarded-Host/X-Forwarded-Uri, and upstream's
+            # /api/forward-auth reads the site and the request path only from those headers, so
+            # without the patch the gate is either a 400 on everything or a path-blind decision
+            # (publicPaths matching whole sites, the /caswaf-handler login callback never
+            # running). Offered as #6186 — CLOSED; upstream fixed it its own way in 74de0513
+            # (both filter registrations, both fallbacks), which this patch matches.
+            #
+            # (2) isSitePublicPath's RawPath guard was also applied to a publicPath of "/", so a
+            # browser's re-encoded URL (Jellyfin's `/web/node_modules.%40jellyfin…bundle.js`)
+            # answered a login redirect and the web client could not load its own bundle.
+            # Offered as #6189 — no upstream counterpart yet.
+            #
+            # The Go binary is upstream master at the branch head (2026-12-13, after the v4.37.0
+            # tag), not the v4.37.0 source: the tag names the BASE IMAGE, and a base bump means
+            # rebasing the branch rather than re-tagging this row.
             #
             # Built by the FORK's own workflow (.github/workflows/forwardauth-image.yml on
             # branch `forwardauth-image`), not on a laptop: it compiles the Go binary on a
@@ -125,9 +139,11 @@ spec:
             # package is private, which is fine — the node credential is the 2017fighting
             # account (ADR-0029) with read:packages.
             #
-            # RETURN PATH: when #6186 merges and a casdoor release tag contains it, this row
-            # goes back to casbin/casdoor:<tag>@sha256:… and the fork image is deleted. That is
-            # the whole content of ADR-0079.
+            # RETURN PATH: when a casdoor release tag contains BOTH 74de0513 (the forward-auth
+            # half, on master since 2026-12-13) and #6189 (the public-path half), this row goes
+            # back to casbin/casdoor:<tag>@sha256:… and the fork image is deleted. Neither is in
+            # a tag yet — v4.37.0 is the newest — and one half is not enough: without the second,
+            # Jellyfin's web client gets a login redirect for its own assets. ADR-0079's exit.
             image:
               repository: ghcr.io/2017fighting/casdoor-forwardauth
               tag: v4.37.0-forwardauth-3@sha256:3a5e4ebe69d6204c680aba9088d1929962713cf4bd067ba5b06f896730a8a1e7
