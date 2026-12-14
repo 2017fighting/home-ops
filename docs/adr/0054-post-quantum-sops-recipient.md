@@ -1,6 +1,9 @@
 # The SOPS age recipient is post-quantum, and the key is rotated by re-wrapping every file
 
-Status: Accepted (2026-12-04). Amends nothing; records why the repo's single age recipient moved
+Status: Accepted (2026-12-04). **Amended 2026-12-14: the rewrite runs without step 1** — D5's
+rotation was dropped by decision, and the legacy identity turned out to live in a session transcript
+rather than in the key file (see the amendment at the end, which supersedes the last two bullets of
+Consequences). Amends nothing; records why the repo's single age recipient moved
 from an X25519 key to a hybrid ML-KEM one, how the move was made, and the two facts that make
 the next one cheap. Touches `CLAUDE.md` (`## Secrets`), `README.md` (`## Configuration`),
 `docs/hypervisor.md` (the backup encrypt command) and `docs/agents/commands.md`.
@@ -96,6 +99,53 @@ destruction is what makes the old copies worthless, and the two together close t
 - History rewrite (git-filter-repo, force-push every ref, coordinate other clones) is deferred
   to after that destruction and is tracked as #468: GitHub keeps unreachable commits by SHA and
   in forks, so the rewrite shrinks exposure but is not the control.
+
+## Amendment (2026-12-14) — the rewrite runs without step 1, and the legacy key is a text file
+
+D1–D4 stand: every file is re-wrapped to one PQ recipient, `sops updatekeys` did it without touching
+a plaintext, and the cluster Secret is still hand-made. What this amendment records is that the order
+in Consequences — destroy the identity, *then* rewrite — was not executed as written, one of its
+premises turned out to be false, and what #468 therefore is and is not.
+
+**D5's rotation was dropped by decision.** On 2026-12-14 the operator chose to skip rotating the
+passwords inside the files and to proceed to the rewrite. The consequence is the one D5 named: the
+store-now-decrypt-later exposure is now an **accepted** exposure, not a closed one. Anyone who holds
+a pre-2026-12-04 ciphertext and can decrypt it reads today's passwords.
+
+**The legacy identity is not destroyed; it is in a transcript.** Measured 2026-12-14: `keys.txt` is
+PQ-only, `keys.txt.legacy-x25519.bak` is gone, the chezmoi source decrypts to one identity, and the
+cluster Secret is PQ-only. Every place the plan checked is clean. A fourth was never on the list: a
+pi session transcript from the transition
+(`~/.pi/agent/sessions/--root-wt-home-ops-sops-pq--/2026-12-04T01-45-56-927Z_….jsonl`, mode 0644)
+holds `AGE-SECRET-KEY-1…` verbatim in a tool result, and that string decrypted `c75a828^`'s webhook
+ciphertext on 2026-12-14. That session ran on provider `magpie / group/default`, so the key was in a
+model request — off the machine — and cannot be shown to be destroyed anywhere. The check that finds
+this class of copy is a grep for the identity prefix under `$HOME`, not a review of the paths the
+runbook names; it also shows the *current* PQ identity in four transcripts, which is a property of
+reading a key file into an agent and not of this rotation.
+
+**The rewrite runs anyway, as exposure reduction only.** Measured on a clone of `66342be` with
+git-filter-repo 2.47.0 — `--invert-paths --path-regex '.*\.sops\.ya?ml$'`, the plaintext
+`webhook-secret.yaml` deleted by path, and `--replace-text` over the 41 full-history scan findings:
+
+- sops objects reachable in history: 243 → 47, and those 47 are exactly the blobs at the tip;
+- betterleaks over all history: 41 findings → 22, every survivor a placeholder (`__DB_PASSWD__`,
+  `env.X`, `ghp_xxxx…`, `abc123`) or a skill-doc example;
+- the re-added tip is byte-identical to the pre-rewrite tip except one line of prose where a retired
+  credential was spelled out;
+- `.git` 49 MB → 13 MB, and `--prune-empty never` keeps the commits that only ever touched a sops
+  file, which the default silently drops (19 of them here).
+
+It retires no secrecy: whoever holds the identity still decrypts anything they already hold. What it
+removes is the tree's publication of 196 superseded wrappings, and it leaves `refs/pull/*` — read-only
+— holding every open PR's commits until those PRs close and GitHub garbage-collects. The procedure,
+with the measurements that make each step non-optional, is `docs/agents/commands.md` › "Retiring the
+pre-2026-12-04 ciphertexts".
+
+**What the next rotation inherits.** The lesson is not "check more paths": it is that a key file read
+into an agent becomes a transcript, a transcript goes to a model provider, and `rm` in
+`~/.config/sops` touches neither. Whether that makes the legacy identity *leaked* — and D5's rotation
+mandatory rather than optional — stays an explicit open question on #468, not answered here.
 
 [pq-warning]: https://age-encryption.org/pq-warning
 [crqc]: https://words.filippo.io/crqc-timeline/

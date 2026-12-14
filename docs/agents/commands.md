@@ -187,14 +187,116 @@ kubectl -n flux-system create secret generic sops-age --from-file=age.agekey=<pq
   --dry-run=client -o yaml | kubectl apply -f -
 ```
 
-Destroying the retired identity — the step that makes the pre-rotation ciphertexts in Git history
-worthless — is #468, after the secrets inside the files have each been rotated (ADR-0054 D5).
+Destroying the retired identity is #468, and it did not happen the way this section planned. Measured
+2026-12-14: the workstation key file, the chezmoi source and the cluster Secret are all PQ-only, but
+the legacy X25519 identity is still on the workstation **verbatim**, in a pi session transcript
+(`~/.pi/agent/sessions/--root-wt-home-ops-sops-pq--/2026-12-04T01-45-56-927Z_….jsonl`, mode 0644,
+carrying the key in a tool result), and that string decrypted `c75a828^`'s webhook ciphertext on that
+date. The session ran on provider `magpie / group/default`, so the key was also in a model request —
+off this machine — and is therefore not provably destroyed anywhere. Grepping is the check that
+finds this class of copy, not a path list: `AGE-SECRET-KEY-1` is the legacy prefix, and under `$HOME`
+it hit three transcripts (two of them a *different* age identity). The current PQ key is in four, by
+the same route — a property of reading a key file into an agent, not of this rotation.
 
 Two things that look like failures and are not. `SOPS_AGE_KEY_FILE` is the **first** identity
 source, not the only one: sops also reads `~/.config/sops/age/keys.txt`, so "the old key still
 decrypts" is that fallback whenever the default file holds both identities — move it aside to
 test honestly. And a PQ public key is ~1959 characters with digits in it, so
 `grep -o 'age1[a-z0-9]*'` truncates it; take the `# public key:` line instead.
+
+### Retiring the pre-2026-12-04 ciphertexts (history rewrite, #468)
+
+What this buys is narrow, and saying so first keeps it from being believed twice: the superseded
+ciphertexts stop being **reachable**, so the tree no longer publishes 243 sops blobs of which 196 are
+old wrappings. It does not make them unreadable — that was the destroyed identity's job, and by the
+paragraph above one copy is a text file on disk. Rotating the secrets *inside* the files (ADR-0054
+D5) is what closes the window; on 2026-12-14 that was dropped by decision, and ADR-0054's amendment
+records the exposure as accepted rather than closed. Run this only when `main` is what you want the
+rewrite to keep: the tip survives as-is, every commit above it is replaced.
+
+Preconditions, each measured the hard way:
+
+- **Close the open PRs first.** `refs/pull/*` is read-only and holds every PR head, so an open PR
+  keeps its commits reachable on GitHub no matter what this clone does.
+- **Fetch every branch from GitHub, not from a local remote.** `git fetch origin
+  '+refs/heads/*:refs/heads/*'`. GitHub served 7 heads while this clone had 30 local branches, and 4
+  of the 7 existed only as `refs/remotes` — a run that misses a branch leaves that branch's history on
+  the server, unrewritten and still reachable.
+- **A fresh clone, no worktree.** filter-repo wants a fresh clone (`--force` overrides the check and
+  not the reason for it), and it resets the working tree at the end — which is why today's ciphertexts
+  are set aside first.
+
+```bash
+cd /path/to/a/fresh/clone && git fetch origin '+refs/heads/*:refs/heads/*'
+
+# 1. the tip's ciphertexts, set aside: the filter deletes them from the working tree too
+git ls-tree -r --name-only main | grep '\.sops\.ya\?ml$' > /tmp/sopslist
+tar -cf /tmp/sops.tar -T /tmp/sopslist
+
+# 2. the replacement list — regenerate it, never copy one: it holds the secrets themselves
+betterleaks git --log-opts='--all' --report-format json --report-path /tmp/leaks.json
+jq -r '.[] | select(.RuleID|test("private-key|credential-uri")|not) | .Secret' /tmp/leaks.json \
+  | awk 'length($0)>=13' | grep -vE '^(__|env\.|ghp_x|mysecr|\.\*)' | sort -u \
+  | sed 's|$|==>***REMOVED***|' > /tmp/repl.txt
+chmod 600 /tmp/repl.txt /tmp/leaks.json
+# a 4-char password from a credential URI is matched as the URI prefix, never as the bare word
+printf '***REMOVED***==>***REMOVED***\n' >> /tmp/repl.txt
+# PEM blocks whose body is real base64: `\s*MII` is a DER SEQUENCE, so a fixture spelled `abc` survives
+printf 'regex:(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----\\s*MII.*?-----END [A-Z ]*PRIVATE KEY-----==>***REMOVED***\n' >> /tmp/repl.txt
+
+# 3. one pass. `--prune-empty never` keeps commits that only ever touched a sops file; the default
+#    dropped 19 of them here, which is history with nothing but ciphertext in it and no reason to lose
+uvx --from git-filter-repo git-filter-repo --force --prune-empty never \
+  --invert-paths --path-regex '.*\.sops\.ya?ml$' \
+  --path infrastructure/flux-webhook/webhook-secret.yaml \
+  --replace-text /tmp/repl.txt --replace-refs delete-no-add
+
+# 4. today's ciphertexts back, as one commit on top
+tar -xf /tmp/sops.tar && git add -A
+git commit -m 'chore(sops): re-add the ciphertexts the history rewrite removed'
+```
+
+Three details of that command are load-bearing. `--path-regex` also matches `.sops.yaml` itself
+(recipients, no secret) and step 4 brings it back with the rest. `--replace-text` rewrites prose in
+the tip as well, deliberately — the dead credentials spelled out in docs — so step 4's diff against
+the pre-rewrite tip **is** the review of what changed outside the sops paths (measured 2026-12-14: one
+line, ADR-0007's `http://***REMOVED***…`). And `--path infrastructure/flux-webhook/webhook-secret.yaml`
+is there because that file's whole body was the plaintext token at `96ae7ec`: rotating the token did
+not remove the blob, and no path regex reaches a file that is no longer a `*.sops.yaml`.
+
+Verify before pushing — the invariant is an equality, not a count:
+
+```bash
+# the only sops blobs left in history are the ones at the tip
+test "$(git rev-list --all --objects | grep '\.sops\.ya\?ml' | awk '{print $1}' | sort -u | wc -l)" \
+   = "$(git ls-tree -r main | grep -c '\.sops\.ya\?ml')"
+betterleaks git --log-opts='--all'   # 41 findings → 22, every survivor a placeholder
+bash scripts/validate.sh && oxfmt --check .
+```
+
+Then push. `--force --mirror` is the obvious shape and the wrong one: mirroring also tries to
+**delete** refs the clone does not have, `refs/pull/*` among them, and exits "failed to push some
+refs" after the pushes — the failure the plan already predicted. Explicit refspecs do the branch set
+and leave `refs/pull/*` alone (measured on a bare copy, 2026-12-14).
+
+```bash
+git remote add origin git@github.com:2017fighting/home-ops.git   # filter-repo removed it
+git ls-remote --heads origin | awk '{print $2}' | sed 's|refs/heads/||' > /tmp/heads
+git push --force origin $(sed 's|^|refs/heads/&:refs/heads/&|' /tmp/heads)
+```
+
+After the push:
+
+- Flux sees a new SHA for `main`, so **every** Kustomization takes a new revision and re-applies.
+  This is a cluster-wide reconcile, not a docs commit: `flux reconcile source git flux-system`, then
+  watch the revisions settle.
+- Every other clone re-clones — worktrees share this `.git`, anything else does not, and a clone that
+  keeps its old objects and later pushes puts them back.
+- Renovate's cached clone holds the old refs; it re-clones on its next run.
+- The residue, stated once: GitHub keeps unreachable commits readable by SHA until its own GC, and a
+  `refs/pull` head keeps a whole PR's commits alive. Measured: with `refs/pull` present the
+  pre-rotation webhook ciphertext still answered `cat-file`; after deleting those refs and `git gc
+  --prune=now`, it and the plaintext `96ae7ec` file were both gone. `.git` goes 49 MB → 13 MB.
 
 ## Rotating a secret that a party outside the cluster also holds
 
