@@ -7,9 +7,6 @@ kind: HTTPRoute
 metadata:
   name: qbittorrent
   namespace: qbittorrent-private
-  annotations:
-    dynacat/audience: ops
-    dynacat/icon: di:qbittorrent
 spec:
   hostnames:
     - download.example.com

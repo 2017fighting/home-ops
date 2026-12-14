@@ -5,8 +5,6 @@ kind: HTTPRoute
 metadata:
   name: openlist
   namespace: openlist
-  annotations:
-    dynacat/icon: di:openlist
 spec:
   hostnames:
     - openlist.example.com

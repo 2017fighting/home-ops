@@ -8,9 +8,6 @@ kind: HTTPRoute
 metadata:
   name: authelia
   namespace: authelia
-  annotations:
-    dynacat/audience: ops
-    dynacat/icon: di:authelia
 spec:
   hostnames:
     - authelia.example.com

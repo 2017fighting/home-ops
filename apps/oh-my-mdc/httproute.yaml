@@ -29,8 +29,6 @@ kind: HTTPRoute
 metadata:
   name: oh-my-mdc
   namespace: oh-my-mdc
-  annotations:
-    dynacat/icon: mdi:movie-open
 spec:
   hostnames:
     - mdc.example.com

@@ -10,7 +10,7 @@
 # ONE PROCESS, ONE INBOUND PATH. The relay owns the Slack app over Socket Mode (outbound, so
 # nothing from Slack needs a route in) and accepts ONE inbound thing: the plugin's WebSocket on
 # `/ext`. It serves `/healthz` and `/ext` and nothing else — `/` is a 404 — which is why the
-# route below matches `/ext` alone and carries `dynacat/hide` (there is no page to open).
+# route below matches `/ext` alone.
 #
 # `edge: machine`, NOT a Machine Hop: the credential is `PISIG_TOKEN`, sent in the plugin's
 # first `hello` FRAME (never in a URL, never an HTTP header) and compared by the relay. There

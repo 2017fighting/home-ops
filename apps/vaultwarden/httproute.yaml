@@ -5,8 +5,6 @@ kind: HTTPRoute
 metadata:
   name: vaultwarden
   namespace: vaultwarden
-  annotations:
-    dynacat/icon: auto-invert di:vaultwarden
 spec:
   hostnames:
     - vaultwarden.example.com

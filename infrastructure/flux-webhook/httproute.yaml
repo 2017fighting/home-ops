@@ -9,9 +9,6 @@ kind: HTTPRoute
 metadata:
   name: flux-webhook
   namespace: flux-system
-  annotations:
-    # A machine endpoint: GitHub delivers here, nobody opens it (ADR-0066).
-    dynacat/hide: "true"
 spec:
   hostnames:
     - flux-webhook.example.com

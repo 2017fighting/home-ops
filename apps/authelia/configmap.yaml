@@ -177,13 +177,6 @@ data:
             - 'jellyfin.example.com'
             - 'immich.example.com'
             - 'vaultwarden.example.com'
-            # `sso` — the house dashboard (ADR-0065). ADR-0064 retired homarr and this
-            # name's bypass with it; the replacement brings both back, and the app's own
-            # OIDC login (client `dynacat`, below) is what stands in front of a tailnet
-            # peer from here. The name is deliberately not the app's: `home.<zone>` is the
-            # name ADR-0064's window left waiting, and `default_redirection_url` points at
-            # it (apps/dynacat/httproute.yaml has the same note on the app side).
-            - 'home.example.com'
             - 'flux-webhook.example.com'
             # `native` — agent-swarm's dashboard (ADR-0062): the app's own API key is its
             # gate (magpie's model), and the name is tailnet-only, so an Ext Auth prompt
@@ -295,14 +288,10 @@ data:
           # stay below `expiration`; authelia clamps it otherwise.
           expiration: '30 days'
           inactivity: '24 hours'
-          # A bare visit to the portal lands on the dashboard instead of the
-          # login page's blank state. Must be under `domain` (it is) and must NOT
-          # equal `authelia_url` (it doesn't) — authelia refuses that pair.
-          # KEPT THROUGH THE 2026-12-09 HOMARR RETIREMENT (ADR-0064) on purpose: that
-          # route was the name's only producer, so between the retirement and the
-          # replacement app this redirect answers 404. The alternative was a blank
-          # portal for every bare visit, and the name is about to mean something again.
-          default_redirection_url: 'https://home.example.com'
+          # NO `default_redirection_url`: the name it pointed at carried the house dashboard
+          # until ADR-0081 retired it, and a bare portal visit now lands on the login
+          # page's blank state. Authelia retires next (ADR-0078 §17.5), so the blank
+          # state is what remains rather than something to redirect.
       redis:
         host: 'redis.database.svc'
         port: 6379
@@ -380,13 +369,6 @@ data:
             id_token: ['groups', 'email', 'email_verified', 'preferred_username', 'name']
           openlist:
             id_token: ['groups', 'email', 'email_verified', 'alt_emails', 'preferred_username', 'name']
-          # dynacat (ADR-0065) requests `groups` in its scopes, and both its sign-in
-          # allow-list (`auth.oidc.allowed-groups: [friends]`) and any page's
-          # `allowed-groups` read that claim off the ID TOKEN, not the userinfo endpoint
-          # (auth_oidc.go) — so the policy has to put it there, which is the whole reason
-          # this map exists.
-          dynacat:
-            id_token: ['groups', 'email', 'email_verified', 'preferred_username', 'name']
           # (No `cloudflare` policy: ADR-0051 deleted the `cloudflare-access` client.
           # Cloudflare Access read its claims OFF-cluster, which is why this policy
           # existed at all — the remaining Access application authenticates against the
@@ -602,56 +584,7 @@ data:
           # is tailnet-only now. The one remaining application uses the account's own
           # IdPs instead; see terraform/cloudflare/access.tf.)
 
-          # (The `homarr` client lived here: home.example.com was the house dashboard's
-          # OIDC login, one of the `sso` rows. Retired with the app — ADR-0064. The
-          # name is expected back on a replacement dashboard, which brings its own
-          # client; the `default_redirection_url` above points at it meanwhile.)
-
-          # ...and this is the replacement that comment was waiting for (ADR-0065):
-          # dynacat at home.example.com. Its digest was generated with the DEPLOYED
-          # authelia's own command, never by hand (go-crypt's alphabet is crypt(3) `./`,
-          # not base64 `+/`; a `+` crashes authelia at config load and, when it does not,
-          # the login simply fails — the lint's `authelia_oidc` walk catches only the first):
-          #   authelia crypto hash generate pbkdf2 --variant sha512 --random \
-          #     --random.length 72 --random.charset rfc3986
-          # The plaintext counterpart lives in apps/dynacat/dynacat-secret.sops.yaml.
-          # `require_pkce` because dynacat sends S256 code challenges (auth_oidc.go), and
-          # `claims_policy: dynacat` is what carries `groups` into the ID token.
-          #
-          # `consent_mode: implicit` is NOT a nicety — authelia's default (`auto`) resolves to
-          # `explicit`, which its docs define as "the user provide unique explicit consent for
-          # EVERY authorization". Without this line every visit to the dashboard showed a
-          # consent page even with authelia's own session already established, which read as
-          # "the dashboard keeps asking me to authorize" (measured 2026-12-09). `implicit`
-          # never asks; the warning against it is about PUBLIC clients and exposed secrets,
-          # and this one is confidential, server-side, and asks for nothing but
-          # openid/profile/email/groups.
-          # `authorization_policy: one_factor` — the operator's call, 2026-12-09: a dashboard
-          # is a page that stays open, and re-asking for TOTP whenever the authelia session is
-          # still at 1FA made the name worse to use than the rest of the fleet. The blast radius
-          # is this CLIENT only: authelia's own login still uses whatever factor the session has,
-          # and the dashboard's `Ops` page keeps `allowed-users: [zhao]`, so a password-only
-          # session does not see the control plane. Same class as headlamp (one_factor) rather
-          # than outline/grafana/moviepilot/qui (two_factor).
-          - client_id: 'dynacat'
-            client_name: 'Dynacat'
-            client_secret: '$pbkdf2-sha512$310000$376Z2EkjdPT2LAVsNsqYhg$F7xHpMuk13ZhPP8Er9RtjOTvGPxWz/TS9uSfc2vh3wcNIGhJAYqAbX/W19i0Je1x9jNDd2Ww0.0siiyRcU9QQg'
-            public: false
-            authorization_policy: 'one_factor'
-            claims_policy: 'dynacat'
-            consent_mode: 'implicit'
-            require_pkce: true
-            pkce_challenge_method: 'S256'
-            redirect_uris:
-              - 'https://home.example.com/api/oidc/callback'
-            scopes:
-              - 'openid'
-              - 'profile'
-              - 'email'
-              - 'groups'
-            response_types:
-              - 'code'
-            grant_types:
-              - 'authorization_code'
-            userinfo_signed_response_alg: 'none'
-            token_endpoint_auth_method: 'client_secret_basic'
+          # (The `homarr` client lived here — `home.example.com` as the house dashboard's
+          # OIDC login — until ADR-0064 retired it, and the `dynacat` client then replaced
+          # it at the same name until ADR-0081 retired that too. The NAME is retired with
+          # them: `home.example.com` has no route, no bypass entry and no client any more.)

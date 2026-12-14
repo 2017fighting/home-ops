@@ -135,17 +135,16 @@ class ModuleLoading(unittest.TestCase):
         script has to be added here, which is the moment someone notices it is now inside
         a gate (and the moment a mistyped `data` key that stops matching gets caught).
         Four, not three, since cnpg-reaper joined — the extractor's header still says
-        "two ConfigMaps", and that sentence no longer counts what it walks. Five since
-        dynacat's discovery loop did (ADR-0066); the snapshot watch's script (ADR-0059) was
-        the sixth and left with it (ADR-0073). Casdoor's init_data merge (ADR-0077) is the
-        sixth again: it writes the file Casdoor seeds its database from, so a typo there is
-        a blank clientSecret in production — exactly the kind of script this gate is for.
+        "two ConfigMaps", and that sentence no longer counts what it walks. The snapshot
+        watch's script (ADR-0059) was one more and left with it (ADR-0073); Casdoor's
+        init_data merge (ADR-0077) took the place: it writes the file Casdoor seeds its
+        database from, so a typo there is a blank clientSecret in production — exactly
+        the kind of script this gate is for.
         """
         self.assertEqual(
             [s.where for s in embeddedpy.discover(SCRIPTS.parent)],
             [
                 "apps/casdoor/merge-script-configmap.yaml:data.merge.py",
-                "apps/dynacat/discovery-configmap.yaml:data.discover.py",
                 "apps/egress-canary/configmap.yaml:data.canary.py",
                 "apps/qbittorrent-private/configmap.yaml:data.init_conf.py",
                 "apps/qbittorrent-private/configmap.yaml:data.announce.py",

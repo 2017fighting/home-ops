@@ -1,6 +1,8 @@
 # dynacat replaces the house dashboard, and `home.example.com` gets an owner again
 
-Status: Accepted (2026-12-09). Closes the window
+Status: Superseded by [ADR-0081](0081-dynacat-retires.md) (2026-12-14) — the dashboard was
+retired five days after this landed, and `home.example.com` with it. It was Accepted
+2026-12-09 and closes the window
 [ADR-0064](0064-retire-the-homarr-dashboard.md) opened: the replacement it left the name
 waiting for is `dynacat` (a fork of glance), an app-native Authelia OIDC client at
 `home.example.com`. It amends nothing — every term in `CONTEXT.md` keeps its shape — and it

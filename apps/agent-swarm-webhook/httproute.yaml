@@ -23,10 +23,6 @@ kind: HTTPRoute
 metadata:
   name: agent-swarm-webhook
   namespace: agent-swarm-webhook
-  annotations:
-    # Not a page entry: GitHub POSTs here, there is nothing for a human to open
-    # (ADR-0066's `hide` annotation).
-    dynacat/hide: "true"
 spec:
   hostnames:
     - agent-swarm-webhook.example.com

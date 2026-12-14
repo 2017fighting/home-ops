@@ -14,9 +14,9 @@ fills, and each case here is a shape that gap let through or would wrongly repor
   * the 2026-12-12 breakage, verbatim: a list item two columns shallower than its siblings
     inside the embedded document. The outer file parses, `oxfmt --check` is clean, and this
     gate says so with the EMBEDDED document's own line and column;
-  * a document whose top level is a LIST parses. dynacat's `discovered.yml` is a list of pages
-    by its own format — a type assertion in this gate reported it broken on the gate's first
-    run, which is exactly the consumer's judgement this module must not make;
+  * a document whose top level is a LIST parses — a type assertion in this gate reported one
+    broken on the gate's first run, which is exactly the consumer's judgement this module must
+    not make;
   * a manifest nobody can parse is SKIPPED, not fatal: the outer file's validity is the lint's
     finding, and a traceback out of this stage would read as a gate bug;
   * discovery is the git INDEX, so an untracked ConfigMap contributes nothing (#330);
@@ -165,11 +165,11 @@ class Problems(unittest.TestCase):
         self.assertIn("line 8, column 7 of the EMBEDDED document", problems[0])
 
     def test_a_list_at_the_top_level_parses(self):
-        """dynacat's `discovered.yml` is a list of pages by its own format; a type assertion
-        reported it broken on this gate's first run."""
-        pages = self.at("apps/dynacat/configmap.yaml", "discovered.yml", "- name: Home\n  allowed-users:\n    - zhao\n")
+        """A top-level LIST is a shape the consumer owns: a type assertion reported one
+        broken on this gate's first run."""
+        pages = self.at("apps/probe/configmap.yaml", "pages.yml", "- name: Home\n  widgets: []\n")
         self.assertEqual(embeddedyaml.problems(pages), ())
-        self.assertEqual(embeddedyaml.problems(self.at("x.yaml", "discovered.yml", "[]\n")), ())
+        self.assertEqual(embeddedyaml.problems(self.at("x.yaml", "pages.yml", "[]\n")), ())
 
     def test_an_empty_document_and_a_comment_only_one_parse(self):
         self.assertEqual(embeddedyaml.problems(self.at("x.yaml", "a.yml", "")), ())

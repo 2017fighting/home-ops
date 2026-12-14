@@ -1,6 +1,8 @@
 # The dashboard discovers itself: HTTPRoute annotations in, dynacat pages out
 
-Status: Accepted (2026-12-09). Implements the follow-up
+Status: Superseded by [ADR-0081](0081-dynacat-retires.md) (2026-12-14) — the sidecar, its
+`dynacat/*` vocabulary and the lint check that guarded it went with the dashboard. It was
+Accepted 2026-12-09 and implements the follow-up
 [ADR-0065](0065-dynacat-replaces-the-house-dashboard.md) deferred: the house dashboard's
 entries are derived from the cluster instead of typed into its config, and **who may see
 which entry is a property of the entry**. It amends nothing in `CONTEXT.md` — the vocabulary

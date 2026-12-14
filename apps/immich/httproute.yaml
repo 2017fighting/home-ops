@@ -5,8 +5,6 @@ kind: HTTPRoute
 metadata:
   name: immich
   namespace: immich
-  annotations:
-    dynacat/icon: di:immich
 spec:
   hostnames:
     - immich.example.com

@@ -159,25 +159,10 @@ spec:
       path: apps/cloudflared
       deps:
         - name: edge # origin is the traefik Service; a connector with no Gateway behind it answers 503
-    # dynacat (ADR-0065): the house dashboard at `home.example.com` — the replacement
-    # ADR-0064's retirement window was left open for, which is why the name is not
-    # `dynacat.<zone>` (see apps/dynacat/httproute.yaml; the same split as
-    # `qbittorrent-private → download` and `oh-my-mdc → mdc`).
-    #
-    # `sso` because the app IS an authelia OIDC client (client `dynacat`) — the class's
-    # OTHER half is the bypass entry this row derives, restored for `home.example.com`
-    # where homarr's was removed (check 4b keeps the two in step).
-    #
-    # `authelia` is a dep for a NON-obvious reason: dynacat fetches the provider's
-    # discovery document at STARTUP and a failure is fatal (dynacat.go:178), so a pod that
-    # starts before the issuer is answerable CrashLoops until it is. `edge` because it has
-    # an HTTPRoute. No storage dep: the PVC is its own object, not a hardlink-substrate row.
-    - name: dynacat
-      path: apps/dynacat
-      edge: sso
-      deps:
-        - name: edge
-        - name: casdoor # OIDC issuer — consulted at startup, fatally (ADR-0077)
+    # (dynacat lived here: the house dashboard at `home.example.com`, an `sso` row whose
+    # authelia client and bypass entry this row derived. Retired — ADR-0081 — together
+    # with the name and the `dynacat/*` discovery vocabulary, because the operator opened
+    # Casdoor instead. `home.example.com` has no producer left and is not coming back.)
     - name: egress-canary
       path: apps/egress-canary
       # Empty deps on purpose (the key is required by the template): the canary

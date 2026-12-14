@@ -5,8 +5,6 @@ kind: HTTPRoute
 metadata:
   name: speedtest
   namespace: speedtest
-  annotations:
-    dynacat/icon: si:speedtest
 spec:
   hostnames:
     - speedtest.example.com

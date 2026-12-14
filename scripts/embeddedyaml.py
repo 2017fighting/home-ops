@@ -2,7 +2,7 @@
 
 WHY THIS EXISTS (2026-12-12). A ConfigMap's `data` carries whole configuration files as strings:
 authelia's `configuration.yml` (31 KB of access-control policy), vector's `agent.yaml` and
-`aggregator.yaml`, cert-manager's and gpu-operator's Helm values, dynacat's config. To the
+`aggregator.yaml`, cert-manager's and gpu-operator's Helm values. To the
 formatter those are opaque scalars; to the cluster they are the application's whole
 configuration. `oxfmt` re-indents the lines of a block scalar when it reflows the document
 around it — on 2026-12-12 it moved six comment lines inside `apps/authelia/configmap.yaml`'s
@@ -108,10 +108,10 @@ def problems(doc: EmbeddedYaml) -> tuple[str, ...]:
             f"EMBEDDED document): {_one_line(err)} — the outer file is valid and the formatter "
             f"reports it clean, so nothing else in the pass would have said so",
         )
-    # Only PARSEABILITY is judged. Not "is a mapping": dynacat's `discovered.yml` is a list of
-    # pages by its own format (its sidecar reads and rewrites that shape, and an empty page is
-    # `[]`), so a type assertion here would report a correct file broken. What the document
-    # SHOULD contain is its consumer's question — `gatemodel` for authelia's policy table.
+    # Only PARSEABILITY is judged. Not "is a mapping": a list at the top level is a shape its
+    # own consumer owns (and an empty one is `[]`), so a type assertion here would report a
+    # correct file broken. What the document SHOULD contain is its consumer's question —
+    # `gatemodel` for authelia's policy table.
     return ()
 
 

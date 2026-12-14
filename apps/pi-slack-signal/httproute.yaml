@@ -19,10 +19,6 @@ kind: HTTPRoute
 metadata:
   name: pi-slack-signal
   namespace: pi-slack-signal
-  annotations:
-    # Not a page entry: a machine dials this WebSocket, there is nothing for a human to open
-    # (ADR-0066's `hide` annotation).
-    dynacat/hide: "true"
 spec:
   hostnames:
     - pi-slack-signal.example.com

@@ -181,7 +181,6 @@ depends = [
   "validate:test-stage-list",
   "validate:test-announce",
   "validate:test-egress-canary",
-  "validate:test-dynacat-discovery",
   "validate:test-cnpg-reaper",
   "validate:test-dataset-audit",
   "validate:test-qbt-init",
@@ -406,7 +405,7 @@ exec uv run --quiet --locked scripts/embeddedpy.py --check
 [tasks."validate:test-embeddedyaml"]
 # The embedded-YAML parser's contract (scripts/embeddedyaml.py, 2026-12-12): which `data:` keys
 # count as an embedded document, that parseability is the WHOLE contract (a list at the top
-# level parses — dynacat's pages), that a scoped run finding nothing is green while the
+# level parses), that a scoped run finding nothing is green while the
 # whole-tree walk finding nothing is exit 2, and the breakage of 2026-12-12 verbatim. It runs
 # BEFORE the check row for the same reason every other suite does: a reader that stopped
 # finding the documents must read as a broken reader, never as "the embedded YAML is clean".
@@ -585,16 +584,6 @@ run = "uv run --quiet --locked scripts/tests/test_announce.py"
 [tasks."validate:test-egress-canary"]
 description = "Contract tests for the egress canary probe (offline)"
 run = "uv run --quiet --locked scripts/tests/test_egress_canary.py"
-
-[tasks."validate:test-dynacat-discovery"]
-# The discovery loop's contract (ADR-0066): HTTPRoute annotations in, the two pages out —
-# and the two decisions its header argues, which are the ones a refactor would quietly
-# reverse: rewrite only when the bytes change (every dynacat config reload clears its
-# widget cache) and rewrite IN PLACE (a renamed file stops being watched, so the dashboard
-# would freeze on the last page shape while the script kept reporting success).
-# Offline: the module is extracted from the ConfigMap the sidecar mounts.
-description = "Contract tests for the dynacat discovery loop (offline)"
-run = "uv run --quiet --locked scripts/tests/test_dynacat_discovery.py"
 
 [tasks."validate:test-cnpg-reaper"]
 # The reaper's contract (ADR-0057): the keep window, the two interlocks that refuse to

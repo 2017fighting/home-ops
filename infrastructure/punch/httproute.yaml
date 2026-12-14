@@ -30,9 +30,6 @@ kind: HTTPRoute
 metadata:
   name: punch
   namespace: punch
-  annotations:
-    # punchd on the router calls this on a timer; there is no page to open (ADR-0066).
-    dynacat/hide: "true"
 spec:
   hostnames:
     - punch.example.com

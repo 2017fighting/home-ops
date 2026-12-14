@@ -6,8 +6,6 @@ kind: HTTPRoute
 metadata:
   name: moviepilot
   namespace: moviepilot
-  annotations:
-    dynacat/icon: mdi:movie-star
 spec:
   hostnames:
     - moviepilot.example.com

@@ -699,91 +699,6 @@ data:
           "cert": "authelia-oidc",
           "type": "All",
           "category": "Default",
-          "tokenFormat": "JWT-Custom",
-          "tokenSigningMethod": "RS256",
-          "tokenGroupFormat": "Name",
-          "grantTypes": [
-            "authorization_code"
-          ],
-          "expireInHours": 168,
-          "refreshExpireInHours": 0,
-          "enablePassword": true,
-          "enableSignUp": false,
-          "enableCodeSignin": false,
-          "enableWebAuthn": false,
-          "ipRestriction": "",
-          "tokenEndpointAuthMethod": "client_secret_basic",
-          "owner": "admin",
-          "name": "dynacat",
-          "clientId": "dynacat",
-          "displayName": "Dynacat",
-          "redirectUris": [
-            "https://home.example.com/api/oidc/callback"
-          ],
-          "scopes": [
-            {
-              "name": "openid",
-              "displayName": "openid"
-            },
-            {
-              "name": "profile",
-              "displayName": "profile"
-            },
-            {
-              "name": "email",
-              "displayName": "email"
-            },
-            {
-              "name": "groups",
-              "displayName": "groups"
-            }
-          ],
-          "clientSecret": "@@SECRET apps.dynacat.clientSecret@@",
-          "tokenFields": [],
-          "tokenAttributes": [
-            {
-              "name": "preferred_username",
-              "category": "Existing Field",
-              "value": "Name",
-              "type": "String"
-            },
-            {
-              "name": "name",
-              "category": "Existing Field",
-              "value": "DisplayName",
-              "type": "String"
-            },
-            {
-              "name": "picture",
-              "category": "Existing Field",
-              "value": "Avatar",
-              "type": "String"
-            },
-            {
-              "name": "email",
-              "category": "Existing Field",
-              "value": "Email",
-              "type": "String"
-            },
-            {
-              "name": "email_verified",
-              "category": "Existing Field",
-              "value": "EmailVerified",
-              "type": "String"
-            },
-            {
-              "name": "groups",
-              "category": "Existing Field",
-              "value": "Groups",
-              "type": "List"
-            }
-          ]
-        },
-        {
-          "organization": "people",
-          "cert": "authelia-oidc",
-          "type": "All",
-          "category": "Default",
           "tokenFormat": "JWT-Standard",
           "tokenSigningMethod": "RS256",
           "tokenGroupFormat": "Name",
@@ -814,7 +729,6 @@ data:
             "https://flux-webhook.example.com/caswaf-handler",
             "https://grafana.example.com/caswaf-handler",
             "https://headlamp.example.com/caswaf-handler",
-            "https://home.example.com/caswaf-handler",
             "https://immich.example.com/caswaf-handler",
             "https://jellyfin.example.com/caswaf-handler",
             "https://magpie.example.com/caswaf-handler",
@@ -991,16 +905,6 @@ data:
           "name": "headlamp.example.com",
           "displayName": "headlamp.example.com",
           "domain": "headlamp.example.com",
-          "casdoorApplication": "gate-bypass",
-          "publicPaths": [
-            "/"
-          ]
-        },
-        {
-          "owner": "people",
-          "name": "home.example.com",
-          "displayName": "home.example.com",
-          "domain": "home.example.com",
           "casdoorApplication": "gate-bypass",
           "publicPaths": [
             "/"

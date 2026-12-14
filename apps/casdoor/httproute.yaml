@@ -22,9 +22,6 @@ kind: HTTPRoute
 metadata:
   name: casdoor
   namespace: casdoor
-  annotations:
-    dynacat/audience: ops
-    dynacat/icon: mdi:shield-account
 spec:
   hostnames:
     - casdoor.example.com
