@@ -20,8 +20,12 @@ kubectl get pv -o json \
 #   -> nova/home-ops/nfs/snap30d/pvc-<uuid>
 
 # 2. the task, on the NAS (bearer token from the driver's Secret)
+#    `yq` NEEDS `-r`: without it the value keeps its YAML quotes, the appliance is handed
+#    `"2-fnV…"` and answers `401 Invalid API key` for a key that is fine (measured 2026-12-14,
+#    #718 — 69 bytes and a 401 against 67 bytes and a 200 for the same key). scripts/dataset-audit.py
+#    names this trap when it hits a 401.
 sops -d infrastructure/storage/truenas-csi-secret.sops.yaml \
-  | yq '.stringData."api-key"' > /dev/shm/tn.key && chmod 600 /dev/shm/tn.key
+  | yq -r '.stringData."api-key"' > /dev/shm/tn.key && chmod 600 /dev/shm/tn.key
 curl -s -H "Authorization: Bearer $(cat /dev/shm/tn.key)" \
   "https://truenas.example.com/api/v2.0/pool/snapshottask" \
   | jq -r '.[] | select(.dataset|test("pvc-<uuid>")) | "\(.id) \(.enabled) \(.dataset) \(.lifetime_value)\(.lifetime_unit)"'
@@ -529,7 +533,7 @@ alone when the issue was filed, the largest 432 GiB.
 
 ```bash
 sops -d infrastructure/storage/truenas-csi-secret.sops.yaml \
-  | yq '.stringData."api-key"' > /dev/shm/tn.key && chmod 600 /dev/shm/tn.key
+  | yq -r '.stringData."api-key"' > /dev/shm/tn.key && chmod 600 /dev/shm/tn.key
 export TRUENAS_API_KEY="$(cat /dev/shm/tn.key)"
 mise run dataset-audit
 rm -f /dev/shm/tn.key

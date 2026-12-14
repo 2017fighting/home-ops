@@ -722,5 +722,41 @@ class Report(unittest.TestCase):
         self.assertIn("used=unknown", err)
 
 
+class AnApplianceThatRejectsTheKey(unittest.TestCase):
+    """A 401 names the credential AND the read that most often produces it.
+
+    `HTTP 401` is what the appliance says. On this cluster the usual cause is not the key but the
+    command: the documented read is `yq '.stringData."api-key"'`, and `yq` without `-r` emits the
+    value still quoted, so a perfectly good key arrives as `"2-fnV…"` and is refused (measured
+    2026-12-14, #718: 69 bytes and a 401 against 67 bytes and a 200). A message that only said
+    "rotate it" would send the reader to destroy a working credential to fix an argument, so the
+    read is named first and the driver's own verification call second.
+    """
+
+    def test_a_401_names_the_credential_and_the_fix_for_the_read(self):
+        message = dataset.appliance_http_failure("/api/v2.0/pool/dataset?id=nova%2Fk8s", 401)
+
+        self.assertIn("rejected", message)
+        self.assertIn("TRUENAS_API_KEY", message)
+        self.assertIn("yq -r", message, "the quoting trap is the first thing to check")
+        self.assertIn("auth.login_with_api_key", message, "the driver's own call is the arbiter")
+        self.assertIn("docs/storage-snapshots.md", message)
+        self.assertIn(
+            "/api/v2.0/pool/dataset?id=nova%2Fk8s", message, "the failing read is still named"
+        )
+
+    def test_any_other_status_keeps_the_plain_form(self):
+        self.assertEqual(
+            dataset.appliance_http_failure("/api/v2.0/pool/snapshottask", 500),
+            "GET /api/v2.0/pool/snapshottask -> HTTP 500",
+        )
+
+    def test_a_403_is_the_same_news_as_a_401(self):
+        """A key whose user lost pool access is the same thing to act on."""
+        message = dataset.appliance_http_failure("/api/v2.0/pool/snapshottask", 403)
+
+        self.assertIn("TRUENAS_API_KEY", message)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -58,8 +58,10 @@ Usage:  mise run dataset-audit [-- --prefix nova/important/app]
                                                       docs/storage-snapshots.md › Verify that a volume
                                                       is actually scheduled)
 Exit:   the family's 0/1/2 (scripts/audit_common.py). 2 covers an unset TRUENAS_API_KEY, an
-        unreachable appliance, a failing kubectl, an empty dataset read and a PersistentVolume set
-        that derives no handle at all.
+        appliance that rejects it AS PRESENTED (a 401/403, which here is usually the value's
+        quoting rather than the key — see `appliance_http_failure`), an unreachable appliance, a
+        failing kubectl, an empty dataset read and a PersistentVolume set that derives no handle
+        at all.
 Streams: `emit` splits them (scripts/audit_common.py): everything is diagnostic except the single OK
         line, which is the only thing on stdout — so `mise run dataset-audit > /dev/null` still shows
         the report and a caller can read stdout as one line.
@@ -113,6 +115,28 @@ KEEP: dict[str, str] = {
 }
 
 
+def appliance_http_failure(path: str, status: int) -> str:
+    """The `AuditError` text for one HTTP status — a rejected credential is not just a number.
+
+    `HTTP 401` is what the appliance says; on this cluster the usual cause is the caller's read,
+    not the key. The documented one is `sops -d … | yq '.stringData."api-key"'`, and `yq` without
+    `-r` emits the value still quoted — so the appliance is handed `"2-fnV…"` and refuses a key
+    that is perfectly good. Measured 2026-12-14 (#718): the same key is 69 bytes / 401 unquoted-by-
+    `yq` against 67 bytes / 200 with `-r`. A message that said "rotate it" would send the reader to
+    destroy a working credential to fix an argument, which is why the read is named first and the
+    driver's own login call second. 403 joins 401 because a key whose user lost pool access is the
+    same thing to act on.
+    """
+    if status in (401, 403):
+        return (
+            f"GET {path} -> HTTP {status}: the appliance rejected TRUENAS_API_KEY as presented — "
+            "check how it was read (`yq -r`, or the value keeps its quotes; #718), then verify the "
+            "key itself with `auth.login_with_api_key`. "
+            "docs/storage-snapshots.md › Verify that a volume is actually scheduled"
+        )
+    return f"GET {path} -> HTTP {status}"
+
+
 def appliance_get(path: str) -> object:
     """One GET against the appliance, or `AuditError`. The audit's second read verb.
 
@@ -137,7 +161,7 @@ def appliance_get(path: str) -> object:
         with urllib.request.urlopen(request, timeout=60) as response:
             return json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as error:
-        raise AuditError(f"GET {path} -> HTTP {error.code}") from error
+        raise AuditError(appliance_http_failure(path, error.code)) from error
     except urllib.error.URLError as error:
         raise AuditError(f"GET {path} -> {error.reason}") from error
     except json.JSONDecodeError as error:
