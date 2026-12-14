@@ -18,14 +18,17 @@
 # NOT include the API server's own 429/503 — the program resends those itself, so a
 # Failed Pod here is a run that lost, not a run that was unlucky with its timing.
 #
-# NO `timeZone` here, but the LIVE object carries `timeZone: Asia/Shanghai` — k8tz's
-# webhook sets it (infrastructure/k8tz/helmrelease.yaml, `cronJobTimeZone: true`), and it
-# mutates CronJobs the same way it mutates pods. So `17 */6 * * *` fires at :17 past
-# 00/06/12/18 ASIA/SHANGHAI, i.e. 16:17/22:17/04:17/10:17 UTC — NOT at 0/6/12/18 UTC.
-# Measured 2026-12-05: the Job was created 06:35Z, and its first run is 10:17Z, because
-# the 06:17Z-UTC slot it would have had under UTC simply does not exist on this clock.
-# Do not read this schedule as UTC, and do not "fix" the discrepancy by declaring the
-# field — it would be a redundant duplicate of what the webhook already guarantees.
+# `timeZone` IS DECLARED HERE ON PURPOSE — it used to be inherited, not stated (#655):
+# k8tz injects `Asia/Shanghai` into every CronJob it sees at CREATE time
+# (infrastructure/k8tz/helmrelease.yaml, `cronJobTimeZone: true`), so the live object
+# carries the field either way. But that webhook is now `failurePolicy: Ignore`, so a
+# CronJob re-created while it is down is admitted UNMUTATED and silently runs on UTC:
+# `17 */6 * * *` would fire at 0/6/12/18 UTC instead of 16:17/22:17/04:17/10:17 UTC —
+# every run moves 8 hours. That was survivable while the webhook failed closed (nothing
+# would have been created at all, loudly); it is not survivable silently, so the
+# schedule's clock is stated here rather than inherited. Measured 2026-12-05: the Job
+# was created 06:35Z and its first run was 10:17Z, because the 06:17Z-UTC slot it would
+# have had under UTC does not exist on this clock — do not read this schedule as UTC.
 apiVersion: batch/v1
 kind: CronJob
 metadata:
@@ -33,6 +36,7 @@ metadata:
   namespace: database
 spec:
   schedule: "17 */6 * * *"
+  timeZone: Asia/Shanghai
   concurrencyPolicy: Forbid
   startingDeadlineSeconds: 600
   successfulJobsHistoryLimit: 3

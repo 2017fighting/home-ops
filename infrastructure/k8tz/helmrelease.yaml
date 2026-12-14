@@ -74,7 +74,25 @@ spec:
         memory: 16Mi
       limits:
         memory: 32Mi
+    # Ignore, NOT the chart's default `Fail` (#655). Every other webhook here
+    # fails closed on purpose — cnpg's guards recovery points, cert-manager's
+    # validates the certs themselves — but k8tz is the ONLY webhook in this
+    # cluster whose rules match `pods CREATE`, and what it injects is a
+    # `TZ=Asia/Shanghai` init container: losing it costs a UTC log timestamp, not
+    # correctness. Under `Fail` that asymmetry is a cluster-wide outage of pod
+    # creation whenever a single-replica, PDB-less Deployment (this one) is
+    # unavailable — measured 2026-12-10: 74s in which nothing outside kube-system
+    # could be created (44 pods Pending at peak, 568 rejections across the three
+    # apiservers), with only `descheduler`'s RemoveDuplicates exclusion list
+    # standing between the same thing and a routine eviction. `sideEffects: None`
+    # + `Ignore` is the combination upstream recommends for an optional mutation.
+    # The trade it buys: an object CREATED while this webhook is down keeps no TZ
+    # (a pod until its next recreate, a CronJob until it is re-applied), which is
+    # why both CronJobs in `database` now declare their clock themselves — the
+    # reaper's header records why that field stopped being redundant
+    # (infrastructure/database/cnpg-reaper/cronjob.yaml).
     webhook:
+      failurePolicy: Ignore
       certManager:
         enabled: true
         issuerRef:

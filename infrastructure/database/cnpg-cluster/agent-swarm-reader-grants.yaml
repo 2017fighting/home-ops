@@ -25,8 +25,10 @@
 # and the reader must stay unable to grant itself anything. `PGPASSWORD` is the owner
 # Secret's own key, read from the same `database` namespace — no second copy, no DSN.
 #
-# NO `timeZone`: k8tz's webhook sets it (the reaper's header records the measurement), and
-# an hourly schedule is the one case where the zone cannot change which hours it fires.
+# `timeZone` IS DECLARED, for the reason the reaper's header gives in full (#655): k8tz
+# injects it at CREATE time but is `failurePolicy: Ignore`, so an unmutated re-create
+# would run on UTC. Here that is inert — hourly slots stay hourly in any zone — but the
+# field is stated rather than inherited so the two schedules read alike.
 # `47` only keeps it off the reaper's `:17`.
 apiVersion: batch/v1
 kind: CronJob
@@ -35,6 +37,7 @@ metadata:
   namespace: database
 spec:
   schedule: "47 * * * *"
+  timeZone: Asia/Shanghai
   concurrencyPolicy: Forbid
   successfulJobsHistoryLimit: 3
   failedJobsHistoryLimit: 3
