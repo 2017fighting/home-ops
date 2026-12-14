@@ -13,6 +13,11 @@
 # caps `spec.hostnames` at 16; the two files together must equal the Sites, and a host with
 # a Site and no route here is a gated name that cannot log in.
 #
+# NOTHING CHECKS THAT EQUALITY — it is human-enforced, the same way the Sites themselves are
+# (no check reads `sites[]` either). So dropping a Site leaves its hostname here, and the
+# reverse is what lldap's retirement (2026-12-14, #640) found: the Site went with the app and
+# this list kept `lldap.example.com`, a callback route on a host that no longer has a name.
+#
 # The backendRef is local (casdoor -> casdoor), so no ReferenceGrant is involved.
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
@@ -36,7 +41,6 @@ spec:
     - home.example.com
     - immich.example.com
     - jellyfin.example.com
-    - lldap.example.com
   rules:
     - matches:
         - path:
