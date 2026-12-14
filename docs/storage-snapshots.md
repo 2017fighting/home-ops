@@ -580,7 +580,13 @@ first. Each refused `DELETE` with `cannot unmount … pool or dataset is busy` �
 no client, no stage mount on any node (`talosctl -n <ip> mounts`), no child dataset. `zfs unmount
 -f` **as root on the appliance also refused**. Nothing in userspace holds these; the kernel does,
 and only a reboot of the appliance releases it. They are `Released`, superseded, referenced by
-nothing — safe to leave until that reboot (#502 lists the three).
+nothing — safe to leave until a reboot window, and every reboot so far has released them on the
+first `DELETE`: the batch-2/3 three after the 2026-12-10 window (`docs/hypervisor.md` › the window,
+step 6) and #704's four after the next one. The 2026-12-14 pass that cleared `nova/k8s`'s 22
+orphans (and four others) went 26-for-26 on the first attempt, and seeding each delete from the
+audit's own report
+(no share, no task, nothing mounted) is what made that possible. `nova/k8s` is down to its single
+deliberate `KEEP` dataset — `pvc-03fd36c6`, javdb-rss's state (ADR-0031).
 
 What is **not** the cause: size, tier, app, or how long you waited (15 s, 15 s and 95 s between
 last unmount and first `DELETE`). What **might** be, unverified: all three were the small volume of
@@ -626,12 +632,11 @@ visible from the node — `kubectl debug` cannot reach it (kube-system enforces 
   `nova/k8s` tree with no schedule at all. So the class did not retire, it changed hands, and the
   sentence was true only for the hours between the two. ADR-0075 moves those eleven onto
   `truenas-iscsi-snap30d`, which is what makes it true again — **the class stays declared anyway**:
-  four `Released` PVs name it, and one — `pvc-03fd36c6`, javdb-rss's state — is in
-  `scripts/pv-audit.py`'s `KEEP` map on purpose (ADR-0031). It goes when the last of those does.
+  one `Released` PV still names it — `pvc-03fd36c6`, javdb-rss's state — and it is in
+  `scripts/pv-audit.py`'s `KEEP` map on purpose (ADR-0031). The other three were #704's stuck
+  `personal-*` datasets, deleted with the rest on 2026-12-14. The class goes when that last PV does.
   (Its `volumeClaimTemplate` twin is the reason a class move for a StatefulSet is a claim recreate,
   not an edit: the class lives in a chart value and the claim's name is the pod's.)
   `truenas-iscsi-retain` remains the opposite case: deleted by #524 while its rollback window was
   still open, so its two `Released` PVs name a missing class (ADR-0057, amended 2026-12-07; #526
   recreates it by hand if the window is ever exercised).
-- **Three legacy datasets are stuck on a ZFS unmount** and wait for a NAS reboot (#502). Nothing
-  references them.

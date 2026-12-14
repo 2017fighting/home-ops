@@ -1,6 +1,7 @@
 # dynacat retires: the dashboard, its hostname and the discovery vocabulary go
 
-Status: Accepted (2026-12-14). Supersedes
+Status: Accepted (2026-12-14). **Amended 2026-12-14**: the `Retain` dataset and its snapshot task
+were destroyed the same day rather than left standing — see the amendment at the end. Supersedes
 [ADR-0065](0065-dynacat-replaces-the-house-dashboard.md) and
 [ADR-0066](0066-the-dashboard-discovers-itself.md) in whole. It amends one sentence of
 `CONTEXT.md`'s **User Directory** term — the group-contract list loses `dynacat`'s
@@ -193,3 +194,37 @@ The `Retain` volume's dataset and snapshot task are **reported, not touched**: t
 `pool: nova` + `datasetPath: home-ops/nfs/snap30d` and the PV's own name
 (`pvc-e3f26587-1526-4f7a-9d77-49ff1a774a6b`) name the dataset, and a `Delete` never runs on a
 `Retain` class (`docs/storage-snapshots.md`), so the appliance still holds it.
+
+## Amendment (2026-12-14) — the dataset and its snapshot task were destroyed, hours later
+
+The paragraph above is the choice as made at merge; this reverses it, and the reversal is the part
+to read first.
+
+**What was wrong with "reported, not touched".** Reporting is not ownership. `pool.snapshottask` 45
+stayed `enabled=true`, `keep_last=30`, and kept snapshotting a dataset whose only reader had been
+deleted — five `auto-…` snapshots, the newest from 2026-12-14 03:20. That is exactly the
+shape `docs/storage-snapshots.md` › "Finding what was missed: `mise run dataset-audit`" warns about:
+on a `Retain` class `DeleteVolume` never runs, and `DeleteVolume` is what deletes the task, so a
+retire that stops at the PV leaves a task firing forever against nobody. `mise run dataset-audit`
+reported it as its one orphan-with-a-live-task from the moment the ADR was written.
+
+**What was done**, in the runbook's order (task → dataset → PV):
+
+| step | call | result |
+|---|---|---|
+| 1 | `DELETE /api/v2.0/pool/snapshottask/id/45` | `200 true` |
+| 2 | `DELETE /api/v2.0/pool/dataset/id/nova%2Fhome-ops%2Fnfs%2Fsnap30d%2Fpvc-e3f26587…` with body `{"recursive": true}` | `200 true` |
+| 3 | PV `pvc-e3f26587…` | already deleted at the retire — nothing to do |
+
+**One API correction, worth the line.** #502 recorded that `pool.dataset.delete` needs the websocket
+API because the REST query string `?recursive=true` is not honoured on 25.10. That is true of the
+query string, but the REST endpoint **does** honour a JSON body — `{"recursive": true}` deleted a
+dataset holding five snapshots on the first try. Whether that also covers a dataset with children is
+untested (step 2 had none); the websocket path remains the recorded one for that case.
+
+**After:** the dataset is gone, task 45 is gone, `mise run dataset-audit` reports **0** orphan
+datasets (its remaining 21 rows are ADR-0013's deliberate `VolumeSnapshotContent` residue), and the
+22 NFS shares pointing into the datasets deleted that day went with them (59 → 37; the 6 still
+dangling were already pointing at paths deleted before this pass). The decision this amends is only
+the "not touched" half: dynacat still retires whole, and nothing about the app, the hostname or the
+identity rows changes.
