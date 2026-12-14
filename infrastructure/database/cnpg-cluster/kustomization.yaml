@@ -60,3 +60,8 @@ resources:
   # database (cnpg reserves that name), and why it may report a transient error
   # on the first apply after the Cluster gains the preload entry.
   - pg-ops.yaml
+  # Not an app's database either: the old cluster's `javdb` scrape data, imported
+  # 2026-12-14 because the dump on truenas was its only copy. No registry row, no
+  # managed role, no role Secret — see the file's header for the import command and
+  # for why `retain` is load-bearing.
+  - pg-javdb.yaml

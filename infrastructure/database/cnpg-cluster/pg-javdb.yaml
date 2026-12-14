@@ -1,0 +1,39 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/postgresql.cnpg.io/database_v1.json
+# `javdb`: LEGACY DATA WITH NO APP (ADR-0080). It is the old cluster's `javdb` database — 21
+# `movie_*`/`toprank` tables of scraped title metadata — imported on 2026-12-14 so the
+# dump on `truenas:/mnt/nova/important/app/home/zhao/javdb-restore` stops being the only
+# copy. Nothing reads it yet: no App Registry row, no `apps/javdb/`, no managed role and
+# no role Secret, which is why this file is the `pg-ops.yaml` shape rather than an app's
+# (`scripts/dbsetsmodel.py`'s NON_APP_DB_STEMS says so from the other side).
+#
+# The import, recorded because it is not reproducible from this file: the dump is custom
+# format from pg_dump 17.12, so it was piped into the 18.7 operand —
+#   ssh truenas cat …/javdb.dump | kubectl -n database exec -i pg-1 -c postgres -- \
+#     pg_restore -d javdb --no-owner --no-privileges --single-transaction -v
+# (stdin, because the operand pods have no `tar` and so no `kubectl cp`; `-j` needs a
+# seekable archive and a pipe is not one). The sibling `javdb_globals.sql` was NOT
+# applied on purpose: it is the OLD cluster's whole role list, with its old SCRAM
+# passwords — importing it would reset `postgres`'s and `streaming_replica`'s here and
+# create logins (`gitea`, `litellm`, …) this cluster never had.
+#
+# `databaseReclaimPolicy: retain` is load-bearing, not decoration (same reasoning as
+# pg-ops.yaml): the default `delete` runs DROP DATABASE when this CR is garbage-collected,
+# and deleting the manifest must not be how four years of scraped metadata disappears.
+# An app that eventually consumes it takes the usual four legs — Database CR, managed
+# role, role-password Secret, registry row — and inherits the existing database with
+# `ALTER DATABASE javdb OWNER TO <app>` once, outside git.
+apiVersion: postgresql.cnpg.io/v1
+kind: Database
+metadata:
+  name: pg-javdb
+  namespace: database
+spec:
+  # owner postgres, deliberately: nothing logs in as an app yet, and `postgres` is the
+  # owner the restored tables already carry (the dump came from a cluster where they
+  # were all postgres-owned), so the restore needs no ownership rewrite.
+  name: "javdb"
+  owner: "postgres"
+  cluster:
+    name: pg
+  databaseReclaimPolicy: retain

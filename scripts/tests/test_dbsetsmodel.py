@@ -74,14 +74,16 @@ class DbSetsModelTest(unittest.TestCase):
     def test_green_control(self):
         self.assertEqual(diagnose(), ())
 
-    def test_the_ops_database_is_not_an_app(self):
-        """pg-ops.yaml needs no role Secret, no row and no managed role (#310)."""
+    def test_a_non_app_database_is_not_an_app(self):
+        """pg-ops.yaml (an ops database, #310) and pg-javdb.yaml (parked legacy data) need no
+        role Secret, no row and no managed role."""
         self.assertEqual(
-            diagnose(pg_files=["pg-alpha.yaml", "pg-grafana.yaml", "pg-ops.yaml"]),
+            diagnose(pg_files=["pg-alpha.yaml", "pg-grafana.yaml", "pg-ops.yaml", "pg-javdb.yaml"]),
             (),
         )
         self.assertEqual(
-            dbsetsmodel.pg_apps(["pg-alpha.yaml", "pg-ops.yaml", "kustomization.yaml"]), {"alpha"}
+            dbsetsmodel.pg_apps(["pg-alpha.yaml", "pg-ops.yaml", "pg-javdb.yaml", "kustomization.yaml"]),
+            {"alpha"},
         )
 
     def test_pg_file_without_its_role_secret(self):

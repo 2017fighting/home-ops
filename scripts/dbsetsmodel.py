@@ -21,9 +21,11 @@ THE THREE LEGS, and why each needs asserting (check 3):
 NAMING EXCEPTIONS, stated here because the invariants must not assume role == namespace
 (CONTEXT.md Role-Password Mirror):
 
-  * `SYSTEM_DB_STEMS` — an ops database, not an app's (#310): pg-ops.yaml declares `ops` so
-    pg_stat_statements has a home belonging to no app's lifecycle. It has no role Secret, no
-    row and no managed role, and every rule below is about APPS.
+  * `NON_APP_DB_STEMS` — a database that belongs to no APP's lifecycle: pg-ops.yaml declares
+    `ops` so pg_stat_statements has a home that outlives every app (#310), and pg-javdb.yaml
+    declares `javdb`, legacy data carried over from the old cluster with no consumer yet, so
+    the dump stops being its only copy. Neither has a role Secret, a row or a managed role,
+    and every rule below is about APPS.
   * `INFRA_DB_APPS` — pg- consumers that are not App Registry apps.
   * `DB_STEM_OVERRIDES` — a role name that differs from its namespace (`hapi-hub` holds
     `hapi`). Compared on the DB side (role name ↔ pg-<stem>.yaml) rather than against app
@@ -48,7 +50,12 @@ from collections.abc import Sequence
 
 import yamlshape
 
-SYSTEM_DB_STEMS = {"ops"}
+# Databases under the cnpg directory that are not an app's, exempt from the role-Secret, row
+# and managed-role legs. Adding a name here is the ONLY way to declare such a database: the
+# three legs have no "not yet" state, so a pg-<x>.yaml without an app would read as a broken
+# app rather than a deliberate parking lot. ADR-0080 is the worked example (`javdb`: legacy
+# data carried over from the old cluster, with no consumer and no role).
+NON_APP_DB_STEMS = {"ops", "javdb"}
 INFRA_DB_APPS = {"grafana"}
 DB_STEM_OVERRIDES: dict[str, str] = {"hapi-hub": "hapi"}
 # Cluster roles that own no database (ADR-0057: the pg_basebackup source login; ADR-0076: the
@@ -75,7 +82,7 @@ def pg_apps(file_names: Sequence[str]) -> set[str]:
         for name in file_names
         for m in [PG_FILE_RE.match(name)]
         if m
-    } - SYSTEM_DB_STEMS
+    } - NON_APP_DB_STEMS
 
 
 def role_secret_apps(file_names: Sequence[str]) -> set[str]:
