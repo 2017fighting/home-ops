@@ -243,7 +243,11 @@ What this accepts:
   about.
 - **`/workspace/personal`'s size is untouched.** 20Gi was never a measurement and 663M of
   that tree is a tool cache — #642's subject. With the walk gone, tree size is a
-  disk-budget question rather than a startup-latency one.
+  disk-budget question rather than a startup-latency one. #642 closed there and #716 carried
+  the remainder: on `coder-0`, 2026-12-14, the tree is 3.6G of which **3.2G is `.bun-cache`**,
+  and that cache has to stay on the claim — bun hardlinks `node_modules` out of it, so
+  splitting them across filesystems turns every link into a copy (ADR-0075's 2026-12-14
+  amendment). No manifest changed.
 
 The tier the API's claim sits on — `truenas-iscsi-snap7d`, ADR-0055's
 "regenerable-but-slow", holding the at-rest encryption key — is **not** decided here. The

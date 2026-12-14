@@ -135,6 +135,9 @@ config volumes whose migration costs more than their I/O does.
 - **A cache may take a `Delete` class — but the test is "the app rebuilds it", not "I do not want to
   migrate it".** `hath-upload-cache` passes (`refillable purely by staying online`); a volume whose
   contents took a human a week to produce does not.
+- **A cache that must hardlink into its consumer's tree cannot be node-local.** "Rebuildable" is
+  necessary and not sufficient: `<emptyDir>` is a different filesystem, so a cache whose whole
+  purpose is linking into a worktree would silently become a copy. See the 2026-12-14 amendment.
 - **A large, incompressible, sequential volume gains nothing from block.** Same pool, same HDD, same
   NAS — a protocol swap there is pure migration cost.
 - **A small, low-I/O config volume is not worth a window.** Twelve 1–5 GiB claims stay where they are
@@ -188,3 +191,42 @@ config volumes whose migration costs more than their I/O does.
   window: it is a tier decision on an existing block volume, and it stays its own issue.
 - The next volume that arrives gets one question, not a debate: does its access mode permit block,
   and is it metadata-dense enough to pay for the move?
+
+## Amendment (2026-12-14) — a cache that must share a mount with its consumer is not node-local
+
+#642 asked whether the eleven **Personal Volume**s' caches were the wrong side of this ADR, and #716
+put the remainder as "three caches on a snapshot tier". For the largest of the three the answer is
+**no, and it stays**, which is a rule exception this ADR has to state rather than leave to be
+re-derived.
+
+`BUN_INSTALL_CACHE_DIR=/workspace/personal/.bun-cache` is neither this repo's setting nor the
+chart's: it is `ENV` in upstream's `Dockerfile.worker`, and the comment beside it gives the reason —
+"Bun hardlinks node_modules from its cache only when both sit on one mount; agent worktrees live
+under /workspace/personal, so the cache must too". `src/providers/acp-targets.ts` carries the same
+variable into every provider session, so an agent's own `bun install` inherits it too.
+
+**Measured on the volume, 2026-12-14.** A fresh cache dir and a fresh `bun install` under
+`/workspace/personal/tmp` returned **one inode on both sides** (`ino=1179661 nlink=2`) — the link is
+real, not documentation. `worktrees/` shows the same saving from the other end: `du -sh` 226M against
+`du -sh --count-links` 434M on `coder-0`. An `emptyDir` for that cache is therefore a different
+filesystem and every one of those links turns into a copy, paid inside the worktree rather than
+inside the cache.
+
+The other two are this repo's to move (`MISE_DATA_DIR`, `UV_CACHE_DIR` in the HelmRelease's
+`config.extraEnv`), and moving them buys almost nothing: on `coder-0` — the largest claim, 3.6G of a
+20Gi volume — `mise`+`uv` measure **4.0M** against `.bun-cache`'s **3.2G** (154,103 files). The
+argument for keeping any of the three is also stronger than ADR-0070 stated it: the HelmRelease's
+own history is **five revisions in the 36 hours those claims have existed** (2026-12-12T18:02 →
+2026-12-14T03:11, the last two chart bumps each rolling all eleven pools), so an ephemeral cache is
+cold several times a day rather than once a month.
+
+**What this amendment does not decide is the tier's cost**, because it could not be measured. The
+read `docs/storage-snapshots.md` documents (`usedbysnapshots` off the appliance) answers `401 Invalid
+API key` for a key the CSI driver still authenticates with over `wss://…/api/current` (#718; newest
+`VolumeSnapshot` `readyToUse: true`, 2026-12-13T19:19). A churning cache on a 30-day tier is
+plausible cost and unproven cost, and this ADR does not get to call it either. #718 restores the
+measurement; a tier change for this volume waits for it.
+
+**Decision: no manifest change.** The bun cache stays on the **Personal Volume**, `mise`/`uv` stay
+beside it, and this ADR's third place is narrowed by one sentence — it does not hold a cache whose
+links must cross into the consumer's own filesystem.

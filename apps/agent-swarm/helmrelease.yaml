@@ -89,6 +89,14 @@
 # the 17,076-entry chown a re-attach owed is a local walk afterwards, whatever `fsGroup`
 # says.
 #
+# AND THAT TREE ONLY GREW: 2026-12-14, four days and one tier change later, `coder-0` is
+# **223,163 entries / 3.6G**, of which `.bun-cache` is 171,332 / 3.2G (154,103 files) and
+# `worktrees/` 44,781 / 226M. #716 asked whether that cache belongs here; it does, and the
+# reason is not re-download cost — `BUN_INSTALL_CACHE_DIR` is upstream's own image `ENV` so
+# that bun hardlinks `node_modules` out of the cache, which only works on one mount (measured:
+# one inode both sides, `nlink=2`). ADR-0075's 2026-12-14 amendment records the exception and
+# why the 30-day tier's cost is still unmeasured (#718).
+#
 # THE TREE DID NOT MOVE, ONLY ITS PROTOCOL (still snap30d: identity is irreplaceable and
 # the volume is small) and its price: an RWO block volume detaches and re-attaches when a
 # pool moves Node, and `descheduler` runs live here with `PodWithPVC` protection off.
