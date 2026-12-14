@@ -14,6 +14,17 @@
 # has two consumers, Flux in-cluster and `mise run` here, and a policy table is not worth
 # a third.
 #
+# ONE client is not JWT-Custom, and that is load-bearing: `immich` is JWT-Standard. Casdoor's
+# JWT-Custom builder serialises `nonce` as an **empty string** when the client sent none, and
+# oauth4webapi compares literally (`claims.nonce !== expected`, where expected is undefined) —
+# so immich, which sends no nonce (state + PKCE only), fails every login with "unexpected ID
+# Token 'nonce' claim value". JWT-Standard omits the claim entirely, and its token still carries
+# email / email_verified / preferred_username / name / picture — everything immich reads. The
+# one claim Custom has and Standard lacks is `groups`, which immich does not use. Measured
+# 2026-12-14 on the tokens Casdoor had issued: every JWT-Custom ID token had `nonce` at len 0,
+# the JWT-Standard one (gate) had none. When the Casdoor fork's base is bumped past the release
+# whose `Nonce` field is `json:"nonce,omitempty"`, immich can go back to Custom.
+#
 # NOTHING LINT-CHECKS `sites[]`/`permissions[]` AGAINST THE APP REGISTRY — the header used
 # to claim checks 4b/4c did, and they never did: both read `apps/authelia/configmap.yaml`
 # (scripts/gatemodel.py, `read_authelia_configmap`), and check 25 compares this file's
@@ -175,7 +186,7 @@ data:
           "cert": "authelia-oidc",
           "type": "All",
           "category": "Default",
-          "tokenFormat": "JWT-Custom",
+          "tokenFormat": "JWT-Standard",
           "tokenSigningMethod": "RS256",
           "tokenGroupFormat": "Name",
           "grantTypes": [
