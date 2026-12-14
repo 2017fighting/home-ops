@@ -1,6 +1,8 @@
 # Casdoor holds the directory; Authelia still holds the gate
 
-Status: Accepted (2026-12-10). It reads [ADR-0020](0020-edge-gate-classes.md) (the Gate Class and
+Status: Accepted (2026-12-10). **Amended 2026-12-14: lldap is retired** (the soak ended at ten days,
+not fourteen; see the amendment at the end — the rollback this ADR promised is now a snapshot
+rebuild). It reads [ADR-0020](0020-edge-gate-classes.md) (the Gate Class and
 the "one user store" claim this restates), [ADR-0026](0026-registry-retired-images-from-upstream.md)
 (a pinned tag is the version signal), [ADR-0051](0051-public-edge-is-an-allowlist.md) (why an `sso`
 name cannot be published) and [ADR-0055](0055-pvc-snapshots-are-a-storageclass-tier.md) (the lldap
@@ -79,7 +81,8 @@ unrouted LDAP port on `casdoor.casdoor.svc:3890`.
   the precondition, and `init_data.json` (+ a dump diff) is the chosen way to keep such a policy
   table declarative if it ever happens.
 - **Not a second user store.** There is still exactly one directory; the term's `_Avoid_` line in
-  `CONTEXT.md` now points at Casdoor instead of lldap, and lldap is deleted after the soak.
+  `CONTEXT.md` now points at Casdoor instead of lldap, and lldap was deleted on 2026-12-14
+  (amendment below).
 - **Not public.** `casdoor.example.com` carries no `public:` — ADR-0051 permits publication on
   `native`/`machine` rows only, and an identity store on the internet is the shape it retired. The
   consequence is also the migration's unfinished half: a friend who has not joined the tailnet
@@ -133,3 +136,43 @@ Three `ldapsearch` probes from a pod, before either consumer is cut over: a user
 admission filter `(&(memberof=cn=friends,ou=people,dc=raenzo,dc=com)(|(uid=zhao)(mail=zhao)))`
 (exactly the members). A non-member must return zero rows for the second one. Any zero result is an
 attribute Casdoor does not know — not a credentials problem.
+
+## Amendment (2026-12-14) — lldap is retired, ten days into the soak
+
+#640's gate said "not before 2026-12-24, and only if Authelia + Jellyfin + the OIDC clients have
+been quiet in between". The soak was cut to ten days **deliberately, not by oversight**: lldap
+served zero requests for the last 24 h before it went (its logs are the hourly `cleanup_db` and
+nothing else — measured at 2026-12-14 02:45Z), both consumers had been answering from Casdoor since
+2026-12-10, and no declaration in this repo points at lldap any more. The risk the soak bought was "the old bind still works"; the
+cost of keeping it was a second directory whose password records no one was updating.
+
+What went, in one commit: `apps/lldap/` (HelmRelease, ConfigMap, HTTPRoute, PVC, SOPS secret), its
+App Registry row, its `access_control` bypass entry, `pg-lldap.yaml`, `role-password-lldap.sops.yaml`,
+their two `kustomization.yaml` lines and the `lldap` row in `cluster-pg.yaml`'s `spec.managed.roles`.
+
+**The rollback this ADR promised is gone with it.** Until today reverting was one `git revert` of
+the cutover commit (Authelia's address, bind DN and bind ciphertext moved together, and Jellyfin
+was a file copy). Now it is "restore the `lldap-directory` volume from its `snap30d` snapshot, then
+revert the cutover" — a dated act, which is why the deletion was a ticket and not cleanup.
+
+Three things this amendment records because the commit could not do them:
+
+- **The PVC and PV are deleted by hand**, after the claim is provably snapshotted. The
+  `snap30d` class already takes one snapshot a day with 30-day retention (task `id=17`, latest
+  `…@auto-2026-12-14_03-20`); the PV's reclaim policy is `Retain`, so deleting the claim leaves a
+  `Released` PV whose dataset survives until someone deletes the PV too.
+- **Casdoor's `lldap.example.com` Site is deleted by hand.** The Site and the `gate` application's
+  `https://lldap.example.com/caswaf-handler` redirect URI were dropped from
+  `apps/casdoor/init-data-configmap.yaml` in the same commit, but `initDataMerge` **never deletes**
+  (ADR-0077): the redirect URI is rewritten because the file names it, the Site is not because the
+  entry is gone. Nothing compares `sites[]` with the App Registry — that claim in that file's header
+  was wrong and is corrected — so this pairing is human-enforced from here on.
+- **The two `CASDOOR_TEMP_PASSWORD_*` keys stay** in `apps/casdoor/casdoor-secret.sops.yaml` until
+  both humans have changed their Casdoor password (`select last_change_password_time from "user"
+  where owner='people'` non-empty). At retirement it is still empty for `zhao`, so the temp password
+  is still the live record and deleting the keys would delete the only copy of the working password.
+  That half of #640 is its own change.
+
+The two hard constraints this ADR rests on are unchanged by the retirement and are now the whole
+directory's contract: LDAP here is **Bind + Search only**, MFA-enabled users **cannot bind**, and
+every bind identity must be an **organization admin**.

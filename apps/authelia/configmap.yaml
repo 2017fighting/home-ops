@@ -16,10 +16,14 @@
 #   - users_database.yml → Secret/authelia-users-database, mounted at
 #     /config/users_database.yml. DORMANT since the auth backend switched to
 #     ldap→lldap→casdoor; kept mounted so the file backend still works on rollback.
-#     ROLLBACK = git revert <the casdoor cutover commit> — it restores BOTH the
-#     lldap address/bind DN here AND the old bind password ciphertext in
-#     authelia-secret.sops.yaml (one commit changes both; the old ciphertext is
-#     also recoverable from history with `git show <rev>:<file> | sops -d -`).
+#     ROLLBACK ENDS WITH lldap. Until 2026-12-14 it was `git revert <the casdoor
+#     cutover commit>`, which restored BOTH the lldap address/bind DN here AND the
+#     old bind password ciphertext in authelia-secret.sops.yaml (one commit changed
+#     both). That revert no longer lands on anything: lldap's app dir, its cnpg
+#     database and its role Secret are gone. Rollback is now "rebuild lldap from its
+#     snap30d volume snapshot, then revert the cutover commit" — so it is a dated,
+#     deliberate act, not an afternoon's revert. The old ciphertext is still
+#     recoverable from history with `git show <rev>:<file> | sops -d -`.
 #     Reverting ONLY this ConfigMap's auth block is NOT enough: the env var
 #     materializes authentication_backend.ldap next to file:, which Authelia
 #     4.39 rejects fatally ("only one of the 'file' or 'ldap' backend").
@@ -146,15 +150,16 @@ data:
         # (1) The portal itself: a gate in front of the page that hands out the
         #     sessions it checks for is a redirect loop.
         # (2) `sso` — the app authenticates on its own: an Authelia OIDC client,
-        #     lldap's own admin login (a gate there would be circular: the
+        #     casdoor's own admin login (a gate there would be circular: the
         #     directory UI gated by a service that binds the directory), or a
         #     no-auth utility surface (speedtest/whoami): no login of its own, so
         #     whoever reaches it over the tailnet gets the page — there is nothing
         #     left to gate inside the cluster either.
         # (3) `native` — a human signs in, but the client cannot speak browser auth
         #     (a TV Jellyfin app, the Bitwarden/Immich mobile apps). The
-        #     app's own login is the only gate; jellyfin and immich read lldap, so
-        #     the account is still created in one place.
+        #     app's own login is the only gate; jellyfin's is backed by the directory
+        #     (the LDAP plugin), immich's by immich itself — so a friend's account is
+        #     still created in one place.
         # (4) `machine` — no human at all; the credential is a token in the URL.
         - domain:
             - 'authelia.example.com'
@@ -164,11 +169,10 @@ data:
             - 'openlist.example.com'
             - 'moviepilot.example.com'
             - 'qui.example.com'
-            - 'lldap.example.com'
-            # Casdoor's own login (ADR-0069), for the reason lldap's name is above it:
-            # this is the directory authelia binds, so a gate here is a redirect loop.
-            # Its LDAP port is not routed; only this web UI is, and check 4c requires
-            # the route to exist for the name to be legal here.
+            # Casdoor's own login (ADR-0069): this is the directory authelia
+            # binds, so a gate here is a redirect loop. Its LDAP port is not
+            # routed; only this web UI is, and check 4c requires the route to
+            # exist for the name to be legal here.
             - 'casdoor.example.com'
             - 'jellyfin.example.com'
             - 'immich.example.com'
@@ -254,14 +258,14 @@ data:
           subject: 'user:zhao'
           policy: 'one_factor'
 
-        # Friends (lldap group). To open ONE gated app to them, add the domain
-        # here — the account already exists in lldap, so nothing else changes:
+        # Friends (casdoor's `friends` group). To open ONE gated app to them, add the domain
+        # here — the account already exists in the directory, so nothing else changes:
         #   - domain: ['<app>.example.com']
         #     subject: 'group:friends'
         #     policy: 'one_factor'
         # A `native`/`machine` name never reaches this rule (it is exempted above);
-        # friends reach those with their own app credentials — for jellyfin and
-        # immich that IS their lldap account.
+        # friends reach those with their own app credentials — for jellyfin that IS
+        # their directory account, for immich one immich created.
 
     session:
       cookies:
@@ -286,7 +290,7 @@ data:
           #
           # WHAT IT COSTS, named rather than assumed: a stolen, already-unlocked device now
           # carries a live session for up to 30 days. Revocation is by hand and is not
-          # session-scoped — change the lldap password (or clear `oauth2_*` sessions in
+          # session-scoped — change the casdoor password (or clear `oauth2_*` sessions in
           # authelia's database) and every session dies at its next check. `inactivity` must
           # stay below `expiration`; authelia clamps it otherwise.
           expiration: '30 days'

@@ -22,7 +22,7 @@
 #
 # `edge` is the app's Gate Class (CONTEXT.md, ADR-0020 as amended by ADR-0051).
 # Required on every app that has an HTTPRoute, ignored on the rest: `gated` (ext-auth
-# only), `sso` (no ext-auth — the app logs in itself, incl. lldap's own admin login),
+# only), `sso` (no ext-auth — the app logs in itself, incl. casdoor's own admin login),
 # `native` (neither — its clients cannot speak browser auth), `machine` (neither — no
 # human, the credential is a token in the URL). It renders nothing in Kubernetes: the
 # K8s side follows from the absence of a bypass rule in authelia's `access_control`,
@@ -129,11 +129,12 @@ spec:
         - name: storage
         - name: gpu-operator
         - name: jellyfin
-    # Casdoor (ADR-0069) — the user directory that replaced lldap's role. `sso` because a
-    # gate in front of the identity store authelia binds would be circular (the same
-    # argument lldap's row carries), and NOT `public:`: a friend who has not joined the
-    # tailnet still cannot reach the signup page, which the ADR records as an open part
-    # of the migration rather than a finished one. `infra-database-cluster` + `reflector`
+    # Casdoor (ADR-0069) — the user directory: it took lldap's role in 2026-12 and then
+    # replaced lldap outright (retired 2026-12-14). `sso` because a gate in front of the
+    # identity store authelia binds would be circular, and NOT `public:`: a friend who
+    # has not joined the tailnet still cannot reach the signup page, which the ADR records
+    # as an open part of the migration rather than a finished one.
+    # `infra-database-cluster` + `reflector`
     # for pg-casdoor and the mirrored role Secret; `edge` because the web UI has a route.
     # The LDAP port is ClusterIP-only and is not a route.
     - name: casdoor
@@ -253,13 +254,6 @@ spec:
       deps:
         - name: edge
         - name: authelia
-    - name: lldap
-      path: apps/lldap
-      edge: sso
-      deps:
-        - name: infra-database-cluster
-        - name: reflector
-        - name: edge
     # magpie (ADR-0040): the model gateway, replacing bifrost (ADR-0037, retired
     # with it). `native` for the reason bifrost was: its callers present gateway
     # keys (`sk-magpie-key-…`), not browser sessions, so an ext-auth prompt would

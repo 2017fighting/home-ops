@@ -108,6 +108,13 @@ because one of them has a person signing in, and that is what decides whether th
 — that is the "friends are created once" mechanism, and it is the only way a TV app can use an lldap
 account).
 
+> **Amended 2026-12-14 (lldap retired, ADR-0069): the paragraph above is history on two counts.**
+> The directory is **Casdoor**, and `lldap.lldap.svc` no longer resolves — its app dir, cnpg database
+> and role Secret were deleted. `native`/`machine` no longer decide who needs directory credentials:
+> **jellyfin** and **authelia** are the only two LDAP consumers left, both against
+> `ldap://casdoor.casdoor.svc:3890`, and the "friends are created once" mechanism now reads Casdoor's
+> `posixGroup`/`memberUid` entries instead of lldap's.
+
 Terraform derives the Cloudflare side from the rows: `yamldecode(file("clusters/home/app-registry.yaml"))`,
 filter `edge ∈ {native, machine}`, emit one `decision: bypass` application per name. The Authelia side
 stays hand-written — but it is a *policy table*, not a topology copy — and `scripts/lint.py` gains a
@@ -158,6 +165,9 @@ A re-introduced network rule must now name a name a route actually serves and a 
   holds exactly `zhao` and `authelia` in `user_opaque_identifier`
   (`kubectl -n database exec pg-cluster-1 -c postgres -- psql -U postgres -d authelia -c 'select username from user_opaque_identifier'`),
   so the 2FA rule matches the operator instead of falling through to the `one_factor` fallback.
+  *(2026-12-14: the assumption still holds, against Casdoor rather than lldap — ADR-0069 kept the DN
+  shape and made the username the user's `name`/`cn`. The two stored rows predate the migration: they
+  are the lldap-era session identities, which is why Authelia still answers to `zhao`.)*
 - *`traefik.example.com` has no route, so its `two_factor` rule is inert.* The dashboard is now served
   (`api.dashboard: true`, `insecure: true` on the internal `traefik` entrypoint) and routed by
   `infrastructure/traefik/httproute.yaml` through a ClusterIP-only Service; the chart's public Service

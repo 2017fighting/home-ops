@@ -9,10 +9,19 @@
 # that fails at the token endpoint.
 #
 # WHY PLAINTEXT + OVERLAY rather than one SOPS file: CI never decrypts SOPS in this repo
-# (validate.sh withholds ciphertext, check 21 reads the age stanza without a key) and lint
-# 4b/4c must READ the policy table — sites[] and permissions[] — to hold it against the
-# App Registry. The age key has two consumers, Flux in-cluster and `mise run` here, and
-# a policy table is not worth a third.
+# (validate.sh withholds ciphertext, check 21 reads the age stanza without a key) and a
+# policy table a human can read is worth more than one more encrypted file. The age key
+# has two consumers, Flux in-cluster and `mise run` here, and a policy table is not worth
+# a third.
+#
+# NOTHING LINT-CHECKS `sites[]`/`permissions[]` AGAINST THE APP REGISTRY — the header used
+# to claim checks 4b/4c did, and they never did: both read `apps/authelia/configmap.yaml`
+# (scripts/gatemodel.py, `read_authelia_configmap`), and check 25 compares this file's
+# placeholders with the SOPS overlay's keys and nothing else. So the pairing is
+# HUMAN-ENFORCED: a row removed from the registry leaves its Site and its `gate`
+# redirectUri behind unless the same commit drops them here. lldap's, removed 2026-12-14,
+# is the worked example — and note that dropping an entry from this file does NOT delete
+# the object (see MERGE SEMANTICS below): the Site itself was deleted by hand.
 #
 # MERGE SEMANTICS (object/init_data.go, initDataMerge=true): a collection entry whose
 # owner/name already exists has the fields NAMED IN THE FILE written over it and is then
@@ -797,7 +806,6 @@ data:
             "https://home.example.com/caswaf-handler",
             "https://immich.example.com/caswaf-handler",
             "https://jellyfin.example.com/caswaf-handler",
-            "https://lldap.example.com/caswaf-handler",
             "https://magpie.example.com/caswaf-handler",
             "https://moviepilot.example.com/caswaf-handler",
             "https://openlist.example.com/caswaf-handler",
@@ -1002,16 +1010,6 @@ data:
           "name": "jellyfin.example.com",
           "displayName": "jellyfin.example.com",
           "domain": "jellyfin.example.com",
-          "casdoorApplication": "gate-bypass",
-          "publicPaths": [
-            "/"
-          ]
-        },
-        {
-          "owner": "people",
-          "name": "lldap.example.com",
-          "displayName": "lldap.example.com",
-          "domain": "lldap.example.com",
           "casdoorApplication": "gate-bypass",
           "publicPaths": [
             "/"

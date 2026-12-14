@@ -20,7 +20,7 @@
 # AUTH IS OIDC ONLY (Gate Class `sso`, ADR-0065): `disable-password: true` because there
 # is no second identity store worth keeping, and `auto-redirect-oidc: true` so a bare
 # visit does not stop at a login page with one button on it. `allowed-users` /
-# `allowed-groups` here decide WHO MAY SIGN IN (zhao, plus the lldap `friends` group
+# `allowed-groups` here decide WHO MAY SIGN IN (zhao, plus casdoor's `friends` group
 # authelia already names in a comment) — per-PAGE visibility is a different field
 # (`allowed-users`/`allowed-groups` on a page), which is what the follow-up work uses.
 #

@@ -30,8 +30,8 @@ says where a name is PLACED, never who may reach it (that is Ext Auth's, decided
 
 WHY THE TWO BYPASS CLASSES ARE NOT ONE. `native` and `machine` agree on both columns and they
 stay two rows because they differ in the one fact the gates cannot see: whether somebody signs
-in. That is what decides whether an app needs lldap-backed credentials (CONTEXT.md "Gate
-Class"), and a merged value would make the table unable to say it. Since ADR-0051 that
+in. That is what decides whether an app's login is backed by the directory at all (jellyfin's LDAP
+plugin; CONTEXT.md "Gate Class"), and a merged value would make the table unable to say it. Since ADR-0051 that
 difference also decides who may ask for `public: true` — a `native` client is a phone or a TV
 that cannot hold a tailnet tunnnel, a `machine` one is a third party that will never have one.
 """

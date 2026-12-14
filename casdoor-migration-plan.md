@@ -253,6 +253,16 @@ ldapsearch -x -H ldap://casdoor.casdoor.svc:3890 \
 
 ## 10. 阶段 5/6：浸泡与下线
 
+> **执行记录（2026-12-14）：下线已做，浸泡缩短到 10 天。** 门禁写的是「不早于 2026-12-24，
+> 且期间安静」，实际在 2026-12-14 下线：lldap 在最后 24 小时里零请求（日志只有每小时
+> `cleanup_db`），两个消费者自 2026-12-10 起都从 Casdoor 应答。两处与计划不同：
+> (1) `CASDOOR_TEMP_PASSWORD_*` 两个 key **没有删** —— `select last_change_password_time
+> from "user" where owner='people'` 对 `zhao` 仍为空，临时口令还是唯一有效的记录，那一半是
+> 独立的后续改动；(2) Casdoor 里的 `lldap.example.com` Site 是**手工删的**，因为
+> `initDataMerge` 从不删除（ADR-0077），从 `init-data-configmap.yaml` 里删掉条目只删掉了声明。
+> 回滚从此不再是 `git revert`，而是「从 `lldap-directory` 的 snap30d 快照重建」——记录在
+> ADR-0069 的 2026-12-14 修正段里。
+
 - 浸泡两周：lldap 原样活着（没人读它），Authelia 的旧口令留在 SOPS 里当回滚材料
 - 两周无事故后，一个 PR 下线：`apps/lldap/`、App Registry 行、Authelia bypass 里的 `lldap.example.com`、`pg-lldap` Database CR、`role-password-lldap.sops.yaml`、kustomization 两行、`cluster-pg.yaml` 的 `lldap` 角色、`lldap-secret.sops.yaml`；PVC `lldap-directory` 先快照（snap30d 档）再删
 - 同 PR 更新：`CONTEXT.md`（"there is one user store — lldap"、Gate Class 里 "jellyfin: the Jellyfin LDAP plugin against `lldap.lldap.svc:3890`"、Role-Password Mirror 的 lldap 举例）、`docs/adr/0020-edge-gate-classes.md` 的 lldap 段落

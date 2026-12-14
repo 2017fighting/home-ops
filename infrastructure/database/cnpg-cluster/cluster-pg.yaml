@@ -230,10 +230,6 @@ spec:
         login: true
         passwordSecret:
           name: jellyfin-role-password
-      - name: lldap
-        login: true
-        passwordSecret:
-          name: lldap-role-password
       - name: qui
         login: true
         passwordSecret:
@@ -263,10 +259,10 @@ spec:
         login: true
         passwordSecret:
           name: agent-swarm-reader-role-password
-      # ADR-0069: Casdoor, the user directory that replaced lldap. Same shape as every
-      # other app role — the Database CR (pg-casdoor) creates the database, this row is
-      # what makes the `casdoor` login exist, and omitting it fails pg-casdoor with
-      # `role "casdoor" does not exist`. Casdoor must OWN this role: its first start
+      # ADR-0069: Casdoor, the user directory (lldap's role until the 2026-12-14
+      # retirement). Same shape as every other app role — the Database CR (pg-casdoor)
+      # creates the database, this row is what makes the `casdoor` login exist, and
+      # omitting it fails pg-casdoor with `role "casdoor" does not exist`. Casdoor must OWN this role: its first start
       # creates every table in that database.
       - name: casdoor
         login: true
