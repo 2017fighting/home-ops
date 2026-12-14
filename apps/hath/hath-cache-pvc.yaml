@@ -30,8 +30,9 @@
 # repo has never run on this cluster. Verify before relying on it, and prefer creating the
 # claim at the size the limit wants.
 #
-# `hath-upload-cache` is the claim this replaces; the two coexist only until the copy into this
-# one is verified, because `Delete` destroys the old dataset the moment its claim is pruned.
+# It replaced a 544 Gi NFS claim of the same size (`hath-upload-cache`), retired once this one had
+# soaked: `Delete` destroyed the NFS dataset the moment its claim was pruned, which is why the two
+# steps were separate commits and not one.
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:

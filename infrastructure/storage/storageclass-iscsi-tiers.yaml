@@ -80,10 +80,11 @@ parameters:
 ---
 # No snapshot, and `Delete` — the block twin of `truenas-nfs-scratch`, and ADR-0075 is why it
 # exists now rather than later: "a class earns its existence from a member", and
-# `hath-upload-cache` is that member. Measured 2026-12-12: **255 top-level directories, ~3.0M
-# files averaging 180 KiB** (one sampled directory: 12,184 files / 2.0 GiB, p50 111 KB) served
-# to peers by an H@H client. That is the estate's only random-small-read volume, and reading it
-# over NFS is one round trip per file against a 4-core appliance.
+# `hath-cache` (apps/hath/hath-cache-pvc.yaml) is that member. Measured 2026-12-12: **255
+# top-level directories, ~3.0M files averaging 180 KiB** (one sampled directory: 12,184 files /
+# 2.0 GiB, p50 111 KB), served to peers by an H@H client. That is the estate's only
+# random-small-read volume, and reading it over NFS is one round trip per file against a 4-core
+# appliance.
 #
 # `Delete` matters more here than anywhere else: at 544 GiB a `Retain` cache is the largest
 # single piece of unaccounted pool space this repo has had (docs/storage-snapshots.md), and the

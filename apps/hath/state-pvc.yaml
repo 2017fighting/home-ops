@@ -2,7 +2,7 @@
 # yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/persistentvolumeclaim-v1.json
 # H@h's own state, mounted as four subPaths: `data/` (the client key — hathcert.p12, client_login,
 # rpc_servers), `download/` (the galleries it has fetched to serve), `log/`, `tmp/`. Sibling of
-# `hath-upload-cache` (cache-pvc.yaml) and NOT part of it: the cache is content the client re-
+# `hath-cache` (hath-cache-pvc.yaml) and NOT part of it: the cache is content the client re-
 # fetches by staying online, while `data/` is the identity that makes it the same client across
 # restarts. Losing it costs the H@H trust level, not just bandwidth.
 #
