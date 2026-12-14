@@ -81,6 +81,16 @@ def mise(*args: str) -> subprocess.CompletedProcess:
     )
 
 
+def cli_env(**overrides: str) -> dict[str, str]:
+    """A child env for the CLI cases: git's hook overrides dropped, ambient `VALIDATE_FULL` gone.
+
+    The scope is an INPUT (#723). A case that means `reduced` must say so, not inherit `full`
+    from the shell — `VALIDATE_FULL=1 bash scripts/validate.sh` runs this suite, and before the
+    scope became an argument every reduced-mode case here answered `full`.
+    """
+    return {k: v for k, v in hermetic_git_env().items() if k != "VALIDATE_FULL"} | overrides
+
+
 class StageListTest(unittest.TestCase):
     def setUp(self) -> None:
         self.tasks = config()["tasks"]
@@ -244,6 +254,16 @@ class ValidateScopeTest(unittest.TestCase):
         git(work, "push", "-q", "-u", "origin", "main")
         return work, remote
 
+    def _cli(self, root: pathlib.Path, *, env: dict[str, str]) -> subprocess.CompletedProcess:
+        """`scripts/validatescope.py <root>` exactly as `validate.sh` invokes it."""
+        return subprocess.run(
+            [sys.executable, str(SCRIPTS / "validatescope.py"), str(root)],
+            capture_output=True,
+            text=True,
+            check=True,
+            env=env,
+        )
+
     def test_inspect_repo_handles_ci_shallow_empty_manifest_and_script_diffs(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp = pathlib.Path(tmpdir)
@@ -253,39 +273,54 @@ class ValidateScopeTest(unittest.TestCase):
                 branch="main",
                 commit=True,
             )
-            self.assertEqual(validatescope.inspect_repo(no_remote).mode, "full")
+            self.assertEqual(validatescope.inspect_repo(no_remote, validate_full=False).mode, "full")
 
             work, _ = self._init_repo_with_origin_main(tmp)
             # Clean repo against origin/main -> empty diff -> full
-            self.assertEqual(validatescope.inspect_repo(work).mode, "full")
+            self.assertEqual(validatescope.inspect_repo(work, validate_full=False).mode, "full")
 
             # Unstaged manifest change -> reduced
             (work / "apps" / "app.yaml").write_text("kind: Secret\n", encoding="utf-8")
-            decision = validatescope.inspect_repo(work)
+            decision = validatescope.inspect_repo(work, validate_full=False)
             self.assertEqual(decision.mode, "reduced")
             self.assertEqual(decision.changed_count, 1)
 
             # Untracked file on script surface -> full
             (work / "scripts").mkdir()
             (work / "scripts" / "new.py").write_text("print(1)\n", encoding="utf-8")
-            self.assertEqual(validatescope.inspect_repo(work).mode, "full")
+            self.assertEqual(validatescope.inspect_repo(work, validate_full=False).mode, "full")
 
-            # VALIDATE_FULL=1 overrides reduced
+            # validate_full=True overrides reduced
             (work / "scripts" / "new.py").unlink()
-            with mock.patch.dict(os.environ, {"VALIDATE_FULL": "1"}):
-                self.assertEqual(validatescope.inspect_repo(work).mode, "full")
+            self.assertEqual(validatescope.inspect_repo(work, validate_full=True).mode, "full")
 
             # CLI output format consumed by `read -r SCOPE_KIND SCOPE_COUNT SCOPE_STAGES`
-            cli = subprocess.run(
-                [sys.executable, str(SCRIPTS / "validatescope.py"), str(work)],
-                capture_output=True,
-                text=True,
-                check=True,
-                env=hermetic_git_env(),
+            self.assertEqual(
+                self._cli(work, env=cli_env()).stdout.strip(),
+                f"reduced 1 {' '.join(validatescope.TREE_STAGES)}",
+            )
+
+    def test_an_ambient_validate_full_never_reaches_inspect_repo(self) -> None:
+        """The scope is an argument: a shell running with VALIDATE_FULL=1 must not decide a case."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            work, _ = self._init_repo_with_origin_main(pathlib.Path(tmpdir))
+            (work / "apps" / "app.yaml").write_text("kind: Secret\n", encoding="utf-8")
+            with mock.patch.dict(os.environ, {"VALIDATE_FULL": "1"}):
+                self.assertEqual(validatescope.inspect_repo(work).mode, "reduced")
+                self.assertEqual(validatescope.inspect_repo(work, validate_full=False).mode, "reduced")
+
+    def test_the_cli_reads_validate_full_from_the_environment(self) -> None:
+        """`validate.sh` exports VALIDATE_FULL=1; `main()` is the one place that reads it."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            work, _ = self._init_repo_with_origin_main(pathlib.Path(tmpdir))
+            (work / "apps" / "app.yaml").write_text("kind: Secret\n", encoding="utf-8")
+            self.assertEqual(
+                self._cli(work, env=cli_env()).stdout.strip(),
+                f"reduced 1 {' '.join(validatescope.TREE_STAGES)}",
             )
             self.assertEqual(
-                cli.stdout.strip(),
-                f"reduced 1 {' '.join(validatescope.TREE_STAGES)}",
+                self._cli(work, env=cli_env(VALIDATE_FULL="1")).stdout.strip(),
+                "full 0 validate:checks",
             )
 
 

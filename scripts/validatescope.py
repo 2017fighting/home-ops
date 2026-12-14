@@ -106,11 +106,17 @@ def _git_nul_paths(root: pathlib.Path, args: Sequence[str], env: dict[str, str])
 def inspect_repo(
     root: pathlib.Path | str = REPO,
     *,
-    validate_full: bool | None = None,
+    validate_full: bool = False,
 ) -> ScopeDecision:
-    """Inspect `root`'s diff against `origin/main` + untracked files and decide the stage set."""
-    full = (os.environ.get("VALIDATE_FULL", "0") == "1") if validate_full is None else validate_full
-    if full:
+    """Inspect `root`'s diff against `origin/main` + untracked files and decide the stage set.
+
+    `validate_full` is an ARGUMENT, not a read of `os.environ` (#723): the ambient
+    `VALIDATE_FULL` belongs to the process boundary, so `main()` alone turns it into this
+    argument. A caller that read it here would answer for the shell that started it rather than
+    for the question asked — `VALIDATE_FULL=1 bash scripts/validate.sh` then decided the
+    contract suite's reduced-mode cases, and the one failure it reported was its own shadow.
+    """
+    if validate_full:
         return decide(None, validate_full=True)
     repo = pathlib.Path(root)
     env = reporead.clean_git_env()
@@ -136,7 +142,8 @@ def inspect_repo(
 def main(argv: Sequence[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     root = pathlib.Path(args[0]) if args else REPO
-    print(inspect_repo(root).format_line())
+    validate_full = os.environ.get("VALIDATE_FULL", "0") == "1"
+    print(inspect_repo(root, validate_full=validate_full).format_line())
     return 0
 
 
