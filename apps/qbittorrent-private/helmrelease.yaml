@@ -124,6 +124,9 @@ spec:
                   periodSeconds: 60
                   timeoutSeconds: 10
                   failureThreshold: 60
+              # Reports, does not route: `publishNotReadyAddresses` above keeps the endpoint
+              # in place while this fails (#742), so its job is the `Ready` column and the
+              # alert, not traffic.
               readiness:
                 enabled: true
                 custom: true
@@ -194,6 +197,31 @@ spec:
         controller: main
         type: LoadBalancer
         loadBalancerIP: 192.168.9.70
+        # One Service, one readiness verdict, TWO consumers whose loss is user-visible:
+        # 8082 is the WebUI the HTTPRoute points at, and 6881 is the privatenet's inbound
+        # BitTorrent port (the whole reason this VIP exists, ADR-0025). So a NotReady pod
+        # used to mean "peers cannot connect", not "the WebUI is briefly unavailable" —
+        # measured 2026-12-14 (#742): a 13-minute stall of qbt's single-threaded event loop
+        # after a cold start failed readiness ten times (6 × 20s) and the endpoint was gone
+        # from 22:39 to 22:50 while the app was alive and seeding.
+        #
+        # `publishNotReadyAddresses` is what decouples them: the EndpointSlice controller
+        # then writes `conditions.ready: true` for an unready pod, and a consumer of
+        # EndpointSlices is required to treat that as ready. Cilium is one (v1.20.5,
+        # `pkg/k8s/endpoints.go` names this field in the BackendCondition comment; its
+        # ingestion keys off `ready`, and `serving` only matters for a TERMINATING backend).
+        # The readiness probe below therefore stops being a routing decision and goes back
+        # to what it measures — "the WebUI answered in the last two minutes" — for the
+        # `Ready` column, alerts and `kubectl wait`. It is kept, not deleted: that signal is
+        # how this incident was visible at all.
+        #
+        # What it does NOT do: make a pod that is not listening reachable. During a load the
+        # router's DNAT into 6881 meets a refused connection instead of a missing backend,
+        # and the browser waits on a tab instead of getting an instant 503 — the stalled qbt
+        # this is for answers. A terminating pod keeps its backend until its endpoint is
+        # deleted, i.e. tens of seconds of refusals on 6881 across a single-replica rollout:
+        # the price of choosing "alive but busy" over "gone but tidy".
+        publishNotReadyAddresses: true
         ports:
           http:
             port: 8082
