@@ -239,8 +239,9 @@ jq -r '.[] | select(.RuleID|test("private-key|credential-uri")|not) | .Secret' /
   | awk 'length($0)>=13' | grep -vE '^(__|env\.|ghp_x|mysecr|\.\*)' | sort -u \
   | sed 's|$|==>***REMOVED***|' > /tmp/repl.txt
 chmod 600 /tmp/repl.txt /tmp/leaks.json
-# a 4-char password from a credential URI is matched as the URI prefix, never as the bare word
-printf '***REMOVED***==>***REMOVED***\n' >> /tmp/repl.txt
+# the `credential-uri` rule reports a bare password, too short to replace safely anywhere: write
+# the URI prefix by hand, `<user>:<password>@` taken from the finding, and never the password alone
+printf 'user:pass@==>***REMOVED***\n' >> /tmp/repl.txt
 # PEM blocks whose body is real base64: `\s*MII` is a DER SEQUENCE, so a fixture spelled `abc` survives
 printf 'regex:(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----\\s*MII.*?-----END [A-Z ]*PRIVATE KEY-----==>***REMOVED***\n' >> /tmp/repl.txt
 
@@ -260,7 +261,7 @@ Three details of that command are load-bearing. `--path-regex` also matches `.so
 (recipients, no secret) and step 4 brings it back with the rest. `--replace-text` rewrites prose in
 the tip as well, deliberately — the dead credentials spelled out in docs — so step 4's diff against
 the pre-rewrite tip **is** the review of what changed outside the sops paths (measured 2026-12-14: one
-line, ADR-0007's `http://***REMOVED***…`). And `--path infrastructure/flux-webhook/webhook-secret.yaml`
+line, the retired proxy credential quoted in ADR-0007's prose). And `--path infrastructure/flux-webhook/webhook-secret.yaml`
 is there because that file's whole body was the plaintext token at `96ae7ec`: rotating the token did
 not remove the blob, and no path regex reaches a file that is no longer a `*.sops.yaml`.
 
@@ -276,14 +277,19 @@ bash scripts/validate.sh && oxfmt --check .
 
 Then push. `--force --mirror` is the obvious shape and the wrong one: mirroring also tries to
 **delete** refs the clone does not have, `refs/pull/*` among them, and exits "failed to push some
-refs" after the pushes — the failure the plan already predicted. Explicit refspecs do the branch set
-and leave `refs/pull/*` alone (measured on a bare copy, 2026-12-14).
+refs" after the pushes — the failure the plan already predicted. A wildcard refspec pushes exactly
+the branches this clone has (the set the precondition fetched) and prunes nothing, which leaves
+`refs/pull/*` alone.
 
 ```bash
 git remote add origin git@github.com:2017fighting/home-ops.git   # filter-repo removed it
-git ls-remote --heads origin | awk '{print $2}' | sed 's|refs/heads/||' > /tmp/heads
-git push --force origin $(sed 's|^|refs/heads/&:refs/heads/&|' /tmp/heads)
+git push --dry-run --force origin 'refs/heads/*:refs/heads/*'    # then again without --dry-run
 ```
+
+Do not build that refspec with `sed 's|^|refs/heads/&:refs/heads/&|'` over a file of branch names —
+`&` expands to the empty match at `^`, so the name is appended at the *end* and every argument becomes
+`refs/heads/:refs/heads/<name>`, which git rejects with `src refspec refs/heads/ does not match any`,
+one line per branch (measured 2026-12-14, twice).
 
 After the push:
 
