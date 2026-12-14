@@ -635,7 +635,7 @@ def conjunction_problems(
         problems.append(
             (
                 schema.label,
-                "declares `preferred` without `public: true` — the 優選 hop only changes HOW a "
+                "declares `preferred` without `public: true` — the 优选 hop only changes HOW a "
                 "published name resolves (a DNS-only CNAME at `cdn.<zone>` instead of a proxied "
                 "one at the tunnel, ADR-0052), and a row without `public: true` has no record at "
                 "all (ADR-0051), so `local.preferred_hosts` skips it. Add `public: true`, or "

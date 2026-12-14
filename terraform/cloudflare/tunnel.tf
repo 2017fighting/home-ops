@@ -46,7 +46,7 @@ resource "cloudflare_zero_trust_tunnel_cloudflared_config" "edge" {
           origin_server_name = "edge.${var.zone_name}"
         }
       }],
-      # ── the 優選 origins (`local.preferred_origin_hosts`, ADR-0053) ───────────────────────
+      # ── the 优选 origins (`local.preferred_origin_hosts`, ADR-0053) ───────────────────────
       # The SaaS custom hostname fetches THESE names (`custom_origin_server`, saas.tf) — it cannot
       # fetch the name it is serving — and each rule rewrites `Host` back to the public name, so the
       # HTTPRoute that already serves it answers. One rule per preferred name, derived; the
@@ -117,10 +117,10 @@ resource "cloudflare_dns_record" "public" {
   content = contains(local.preferred_hosts, each.key) ? local.preferred_cdn : "${cloudflare_zero_trust_tunnel_cloudflared.edge.id}.cfargotunnel.com"
   proxied = !contains(local.preferred_hosts, each.key)
   ttl     = 1
-  comment = contains(local.preferred_hosts, each.key) ? "優選 (ADR-0053) — DNS-only at cdn.<zone>; served by the SaaS custom hostname in saas.tf" : "public allowlist (ADR-0051) — terraform/cloudflare owns this"
+  comment = contains(local.preferred_hosts, each.key) ? "优选 (ADR-0053) — DNS-only at cdn.<zone>; served by the SaaS custom hostname in saas.tf" : "public allowlist (ADR-0051) — terraform/cloudflare owns this"
 }
 
-# ── the 優選 hop ITSELF (ADR-0052) ──────────────────────────────────────────────────────────
+# ── the 优选 hop ITSELF (ADR-0052) ──────────────────────────────────────────────────────────
 # `cdn.<zone>`: the shared DNS-only hop a `preferred:` row CNAMEs at, and — the part that is easy
 # to get wrong — the hop SEVEN hand-made names already point at, none of which this root declares:
 # `www`, `geodata`, `mihomo`, `assets`, `oci`, `track` and `vps`. Its target is the community edge
@@ -141,7 +141,7 @@ resource "cloudflare_dns_record" "cdn_hop" {
   content = var.preferred_cname
   proxied = false
   ttl     = 1
-  comment = "優選 hop (ADR-0052) — shared by seven hand-made names; not a preferred-row artefact"
+  comment = "优选 hop (ADR-0052) — shared by seven hand-made names; not a preferred-row artefact"
 }
 
 # `origin-<name>.<zone>`: what the custom hostname fetches (proxied, at the tunnel). No ingress rule
@@ -156,7 +156,7 @@ resource "cloudflare_dns_record" "preferred_origin" {
   content = "${cloudflare_zero_trust_tunnel_cloudflared.edge.id}.cfargotunnel.com"
   proxied = true
   ttl     = 1
-  comment = "優選 origin for ${each.key} (ADR-0053) — fetched as custom_origin_server"
+  comment = "优选 origin for ${each.key} (ADR-0053) — fetched as custom_origin_server"
 }
 
 

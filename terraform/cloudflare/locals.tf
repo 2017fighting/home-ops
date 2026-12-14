@@ -89,7 +89,7 @@ locals {
 
   mtls_host_list = sort(tolist(local.mtls_hosts))
 
-  # ── the 優選 hop: the one name whose RESOLUTION is not Cloudflare's (ADR-0052, ADR-0053) ────────
+  # ── the 优选 hop: the one name whose RESOLUTION is not Cloudflare's (ADR-0052, ADR-0053) ────────
   # `preferred: true` on a public row says "this name's record is a DNS-only CNAME at
   # `cdn.<zone>`, which is itself a DNS-only CNAME at a community edge list
   # (`var.preferred_cname`)". The client's resolver then picks the Cloudflare edge instead of
@@ -156,7 +156,7 @@ locals {
   # exemption reaches it. Same one-field reason as the public names: no browser, no cookie.
   extra_waf_skip_hosts = toset(["geodata.${var.zone_name}"])
 
-  # THE 優選 ORIGINS ARE IN THE SET TOO (ADR-0053), and the reason is the client, not the name:
+  # THE 优选 ORIGINS ARE IN THE SET TOO (ADR-0053), and the reason is the client, not the name:
   # every request to a preferred name is FETCHED from `origin-<name>.<zone>` on behalf of the
   # person who made it, so the zone's geo challenge (`ip.src.country ne CN/HK/JP`) would answer
   # that fetch — not the visitor — with a page no browserless client can solve. The claim in ADR-0052's

@@ -19,9 +19,9 @@ the edge that client lands on. That is exactly right about *which names exist* a
 about *which edge*. For a client in mainland China those differ: the anycast address a proxied
 record hands out is often not the fastest Cloudflare edge reachable from there, which is why the
 community maintains lists of faster ones (`saas.sin.fan`, `cf.090227.xyz`, `cloudflare.182682.xyz`)
-— the 優選 ("preferred IP") practice.
+— the 优选 ("preferred IP") practice.
 
-A name is only 優選-able when the record's answer is the client's to use: a proxied record is
+A name is only 优选-able when the record's answer is the client's to use: a proxied record is
 answered by Cloudflare's proxy, a DNS-only one is passed through verbatim. Of the three published
 names only `ntfy` has a client that can be in China with no tailnet in the path (ADR-0042, class
 `native`); `flux-webhook`'s caller is GitHub and `router-ssh` is break-glass.

@@ -11,7 +11,7 @@ successor is.
 Supersedes **ADR-0042** (the server this retires) and answers
 **ADR-0043** (bark's own retirement, whose premise — "push notifications are ntfy's" — no longer
 holds, while its teardown runbook still does). Relates to **ADR-0051** (the public allowlist
-`ntfy` was one of), **ADR-0052**/**ADR-0053** (the DNS-only/優選 shape `ntfy` was the only
+`ntfy` was one of), **ADR-0052**/**ADR-0053** (the DNS-only/优选 shape `ntfy` was the only
 instance of), **ADR-0020** (the `native` Gate Class, whose instance count drops by one and whose
 definition does not change), **ADR-0055** (the snap30d tier the attachments claim was on) and
 **ADR-0023** (the hapi-hub retirement this one follows the shape of).
@@ -97,7 +97,7 @@ due.
   holds here for the same reason — and now applies to nothing at all, since a webhook keeps no
   state here either.
 - Edge: the row IS the derivation. Removing it takes the DNS-only CNAME, the `preferred: true`
-  優選 chain (`cdn.<zone>`, the custom hostname with its certificate, `origin-ntfy.<zone>`, the
+  优选 chain (`cdn.<zone>`, the custom hostname with its certificate, `origin-ntfy.<zone>`, the
   tunnel ingress rewrite, `fallback.<zone>` and the SaaS fallback origin) and the zone-WAF skip
   entry with it — all of it derives from `local.preferred_hosts`, so all of it counts out to zero.
   The apply is `mise run tf-cloudflare-apply`, **read line by line**, and a second plan must say
@@ -145,7 +145,7 @@ transports is two things that can fail and only one of them tells you when it do
   would have to be watched by something OUTSIDE this cluster to mean anything; with no external
   dead-man's switch, re-enabling it is a message nobody reads in a channel people read. The
   consequence of leaving it off is written down instead (see Consequences).
-- **Remove the 優選/Cloudflare-for-SaaS machinery as well** (it has zero instances after this).
+- **Remove the 优选/Cloudflare-for-SaaS machinery as well** (it has zero instances after this).
   Rejected: a DNS-only name is a client-side decision that has nothing to do with push — the phone
   picks its own edge — and ADR-0053's shape should be one row away for the next such name, not a
   rebuild. It costs nothing to keep declared: every object in it counts out to zero.
@@ -160,7 +160,7 @@ transports is two things that can fail and only one of them tells you when it do
 - **The public surface is five names, all proxied**: the four rows that say `public: true` —
   `flux-webhook` and `agent-swarm-webhook` (`machine` authority), `vaultwarden` and `immich`
   (Client Certificate Gate) — plus `router-ssh`, the one rowless origin. The **DNS-only preferred
-  shape has no instance**, and `Published Address` / `優選 Origin` in `CONTEXT.md` say so; the
+  shape has no instance**, and `Published Address` / `优选 Origin` in `CONTEXT.md` say so; the
   mechanism, its terraform and the `public_surface` checks that pin it stay.
 - **A name with no owner — and not quite NXDOMAIN, measured.** After the apply nothing serves
   `ntfy.example.com`, but the name still ANSWERS as NOERROR/empty (NODATA) rather than NXDOMAIN: the
@@ -204,7 +204,7 @@ transports is two things that can fail and only one of them tells you when it do
   Database CR dropped the `ntfy` database, and the `ntfy` **role had to be dropped by hand**
   (`DROP ROLE ntfy`; removing a row from `managed.roles` deletes nothing) → the edge apply → the two
   repository secrets deleted.
-- **The 優選 hop belongs to names this root never declared, and taking it down took seven with it
+- **The 优选 hop belongs to names this root never declared, and taking it down took seven with it
   (measured 2026-12-11 — the one real damage of this retirement).** `cdn.<zone>` was
   `count = var.manage_dns && length(local.preferred_hosts) > 0`, so the apply that removed ntfy
   deleted it. Seven dashboard-made records CNAME at it — `www`, `geodata`, `mihomo`, `assets`,

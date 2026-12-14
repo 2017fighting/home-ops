@@ -48,7 +48,7 @@
 # direct statement — a name nobody publishes needs no exemption. `geodata.<zone>` stays
 # on top of it: an R2 custom domain whose clients (honk, mihomo) are headless too, and the
 # phone can roam behind a US/JP exit, so no geo exemption reaches it. Since ADR-0053 the
-# 優選 origin names are in it as well, and the reason is that they are not a second door:
+# 优选 origin names are in it as well, and the reason is that they are not a second door:
 # every request to a preferred name is FETCHED from `origin-<name>.<zone>` on behalf of the
 # visitor, so a challenge there is answered to the visitor's client, not to Cloudflare.
 

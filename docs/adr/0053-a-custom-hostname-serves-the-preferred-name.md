@@ -77,7 +77,7 @@ this name — one would, only if a future custom hostname forgot `custom_origin_
 visibly instead of quietly serving whatever a real origin would. Every half is derived from
 `length(local.preferred_hosts) > 0`, so the SaaS layer appears and disappears with the rows.
 
-**D5 — The 優選 origin names join the zone WAF's skip set.** They are not a second door: every
+**D5 — The 优选 origin names join the zone WAF's skip set.** They are not a second door: every
 request to a preferred name is fetched *from* `origin-<name>.<zone>` on behalf of the person who
 made it, so a Managed Challenge there is answered to their client, which cannot solve one.
 ADR-0052's consequences already claimed this ("carries the same gate as the name it mirrors") and
@@ -97,7 +97,7 @@ went away.
   tunnel → Envoy → the app. The Worker's `fetch` and its free-plan quota (100,000 requests/day) are
   gone from the path, and there is no script to keep in sync with the row.
 - **The name has a certificate of its own** (`CN=ntfy.<zone>`, SSL Corporation), so the zone's
-  universal certificate and its TLS floor no longer decide what a 優選 client sees.
+  universal certificate and its TLS floor no longer decide what a 优选 client sees.
 - **`origin-<name>.<zone>` is still a real published name** — proxied, same app, same gate, called
   by nothing but Cloudflare. Nothing advertises it, and the WAF skip now exempts it too.
 - **`custom_origin_sni` is deliberately unset**: Cloudflare then sends the custom origin server

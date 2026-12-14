@@ -96,7 +96,7 @@ variable "manage_wildcard" {
   default     = false
 }
 
-# The community edge list at the end of the 優選 hop (ADR-0052, ADR-0053): `cdn.<zone>` is a
+# The community edge list at the end of the 优选 hop (ADR-0052, ADR-0053): `cdn.<zone>` is a
 # DNS-only CNAME at this value, and every `preferred:` row resolves through `cdn.<zone>` — so
 # switching lists (or replacing it with A records this repo computes) is this one string.
 #
@@ -107,7 +107,7 @@ variable "manage_wildcard" {
 # that its chain "fails" described the shape WITHOUT a custom hostname, not this list.
 # `terraform/cloudflare/README.md` has the probe.
 variable "preferred_cname" {
-  description = "Community edge list (優選) that `cdn.<zone>` CNAMEs at, for rows with `preferred: true`."
+  description = "Community edge list (优选) that `cdn.<zone>` CNAMEs at, for rows with `preferred: true`."
   type        = string
   default     = "cloudflare.182682.xyz"
 }

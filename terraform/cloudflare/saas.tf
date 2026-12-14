@@ -33,7 +33,7 @@
 # WHY `custom_origin_server` IS THE WHOLE DIFFERENCE. ADR-0052 built this shape too, without that
 # field, and it failed twice over: `1000` for a same-zone hostname and `1016` on the origin fetch.
 # With the field pinned, the origin fetch has somewhere to go — measured 2026-12-03 on `ntfy`, the
-# only preferred row this zone has had: `200` through the 優選 chain from a CN source, certificate
+# only preferred row this zone has had: `200` through the 优选 chain from a CN source, certificate
 # `CN=ntfy.example.com` (SSL Corporation / Cloudflare TLS Issuing ECC CA 4), `_cf-custom-hostname` TXT written by Cloudflare itself (a same-zone
 # custom hostname validates its own DNS control — no hand-placed `_acme-challenge` record, which
 # ADR-0052's fact 2 had needed).

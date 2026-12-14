@@ -37,7 +37,7 @@
 # and the zone WAF's skip rule from these rows, so this field IS the whole public surface —
 # and `scripts/checks/gate.py`'s `public_surface` fails on a wildcard record or on a
 # hostname literal no row asks for.
-# `preferred` is the 優選 ("preferred IP") hop (ADR-0052, optional): bare `true`, legal only
+# `preferred` is the 优选 ("preferred IP") hop (ADR-0052, optional): bare `true`, legal only
 # together with `public: true`. The row's names then resolve through `cdn.<zone>` — a DNS-only
 # CNAME at a community edge list — instead of a proxied CNAME at the tunnel, so the CLIENT's
 # resolver picks the Cloudflare edge. The rule layer moves to a Cloudflare for SaaS custom

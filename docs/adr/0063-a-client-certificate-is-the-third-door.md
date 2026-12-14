@@ -5,7 +5,7 @@ surface grows from three names to five, and one sentence of its Consequences ("a
 tailnet") is corrected below — and reads [ADR-0041](0041-access-log-geo-enrichment.md) (the
 measurement the zone WAF's two `block` rules answered), [ADR-0042](0042-ntfy-ios-push-via-upstream-relay.md)
 (`ntfy`'s `base-url`, untouched), [ADR-0052](0052-one-name-resolves-through-a-community-edge.md) /
-[ADR-0053](0053-a-custom-hostname-serves-the-preferred-name.md) (the 優選 hop, which does not escape
+[ADR-0053](0053-a-custom-hostname-serves-the-preferred-name.md) (the 优选 hop, which does not escape
 D5's limit) and [ADR-0056](0056-the-edge-terminates-tls13-only.md) (the edge's TLS floor is unchanged:
 this certificate is verified at Cloudflare, never at Envoy).
 
@@ -58,7 +58,7 @@ are `vaultwarden` and `immich` — the two ADR-0051 named as its price.
 request body over the plan's limit with `413`: Free and Pro 100 MB, Business 200 MB, Enterprise up to
 5 GB ("use smaller, separate requests … change your DNS record to DNS-only, or upgrade"). A third
 party measured the exact threshold at 104,857,600 bytes passing and 104,857,601 failing. Immich's
-mobile client uploads whole files; reports of 413 on long videos are on the record. The 優選 hop does
+mobile client uploads whole files; reports of 413 on long videos are on the record. The 优选 hop does
 not escape this — a `preferred:` name is still served by Cloudflare, just by a different edge.
 
 **4. The chain is declarable.** Provider v5.18 added `cloudflare_client_certificate` (`csr` +
@@ -183,7 +183,7 @@ order would publish a name that is not yet gated, the exact window this door exi
   tailnet story is a separate question". What keeps `jellyfin` out is fact 2's last row: every
   official Jellyfin client lacks certificate support, so publishing it would put the app's own login
   alone in front of a name the internet can resolve — the shape ADR-0051 retired.
-- **`preferred:` and `mtls:` do not compose for a future name**: the 優選 hop changes which edge
+- **`preferred:` and `mtls:` do not compose for a future name**: the 优选 hop changes which edge
   serves the name, not whether Cloudflare is in front of it, so a `preferred: true` + `mtls: true`
   row would still be certificate-gated and would still be capped. That combination is possible and
   pointless; if a row ever wants both, this is the paragraph to argue with.

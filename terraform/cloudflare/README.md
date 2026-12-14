@@ -26,7 +26,7 @@ wildcard hostname, both projections present, no stray hostname literal, `enroll.
 |---|---|---|
 | `tunnel_cloudflared.edge` + `_config` | `local.public_http_host_list` + `local.extra_public_hosts` | remotely managed ingress: one rule per public HTTP name, one SSH origin, a `404` catch-all |
 | `dns_record.public[*]` | `local.public_host_list` + `local.preferred_hosts` for the shape | one CNAME per public name: **proxied** at the tunnel, or **DNS-only** at `cdn.<zone>` for a `preferred:` row (ADR-0052 — same record, `content`/`proxied` switched). **No wildcard**: a name absent from the set does not resolve |
-| `dns_record.preferred_cdn[0]` | `local.preferred_cdn` (`cdn.<zone>`, present when any row is preferred) | the shared hop every 優選 name CNAMEs at; its own target is `var.preferred_cname` |
+| `dns_record.preferred_cdn[0]` | `local.preferred_cdn` (`cdn.<zone>`, present when any row is preferred) | the shared hop every 优选 name CNAMEs at; its own target is `var.preferred_cname` |
 | `dns_record.preferred_origin[*]` | `local.preferred_origin_hosts` | `origin-<name>.<zone>`, proxied at the tunnel — the name each custom hostname fetches |
 | `custom_hostname.preferred[*]` | `local.preferred_hosts`, `local.preferred_origin_hosts` | the Cloudflare for SaaS hostname that attributes a DNS-only published name to the zone and terminates TLS for it; `custom_origin_server` is the derived origin (ADR-0053) |
 | `custom_hostname_fallback_origin.preferred[0]` | `local.preferred_fallback` | the zone-level prerequisite — SaaS will not activate a custom hostname until one is set |
@@ -40,7 +40,7 @@ wildcard hostname, both projections present, no stray hostname literal, `enroll.
 Three switches change live traffic: `enable_access` (enforce the one application),
 `manage_dns` (own the explicit records), `manage_wildcard` (the cutover window only).
 
-### 優選: a name that resolves through a community edge (ADR-0052, ADR-0053) — **no instance today**
+### 优选: a name that resolves through a community edge (ADR-0052, ADR-0053) — **no instance today**
 
 A row with `preferred: true` publishes its names through a community edge list instead of the
 anycast address Cloudflare assigns. **No row says it any more**: `ntfy` was the only one and it is

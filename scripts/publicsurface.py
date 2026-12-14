@@ -69,7 +69,7 @@ def _check_public_locals(locals_text: str, paths: PublicSurfacePaths, out: list[
             f"rowless non-HTTP origin (`router-ssh`) — so the derivation would have to be writing it "
             f"somewhere else, and the two files stop being one statement"
         )
-    # ADR-0053: the skip set is the THIRD consumer of the 優選 origin names, and the one whose
+    # ADR-0053: the skip set is the THIRD consumer of the 优选 origin names, and the one whose
     # absence is invisible from here — a challenged origin fetch answers 403 to a client in the
     # wrong country and to nobody else.
     if not any("local.preferred_origin_hosts" in expr for expr in exprs.values()):
@@ -140,7 +140,7 @@ def _check_public_tunnel(
 
 
 def _check_public_saas(saas_text: str, paths: PublicSurfacePaths, out: list[str]) -> None:
-    """Verify `saas.tf` keeps the 優選 origin a REFERENCE, not a copy (ADR-0053).
+    """Verify `saas.tf` keeps the 优选 origin a REFERENCE, not a copy (ADR-0053).
 
     `local.preferred_origin_hosts` is the one value three files must agree on: `tunnel.tf` gives
     each origin its ingress rule (and rewrites `Host` back), `saas.tf` names it as the custom
