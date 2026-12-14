@@ -108,9 +108,12 @@ already deployed.
 - The cluster loses 1 pod (2 containers), 1 Service, 1 1Gi claim, 1 ServiceAccount with its
   ClusterRole/Binding, and 24 route annotation blocks. Requests drop by 25m / 160Mi; actual by
   ~29Mi — inside node-level noise, which is the point.
-- `home.example.com` has no producer: Envoy answers 404 and it never had a public DNS record
-  (ADR-0051), so the only broken path is a bookmark. The bypass table and the Site set are each
-  one shorter; check 4b/4c see one fewer name.
+- `home.example.com` does not resolve at all: the `example.com` zone is answered by CoreDNS's
+  `k8s_gateway` (`infrastructure/dns/configmap-corefile.yaml`), which derives a name from the
+  route that serves it, so removing the route removed the NAME — `getent hosts` says NXDOMAIN,
+  sharper than the 404 this ADR's first draft predicted. It never had a public DNS record either
+  (ADR-0051). The bypass table and the Site set are each one shorter; check 4b/4c see one fewer
+  name.
 - File-side totals: 28 apps in the registry (was 29 — the lint golden line in
   `scripts/tests/fixtures/lint/main.stdout` moves in the same commit), 7 OIDC applications in
   `init_data.json` (was 8), and 24 Sites / 24 gate redirect URIs (was 25 each). The namespace
@@ -141,5 +144,52 @@ set on both sides.
 After the runbook: `flux get kustomizations -n flux-system` has no `dynacat`; `kubectl -n dynacat
 get all,pvc` answers "not found" (the namespace is gone) and no `pvc-e3f26587-…` PV remains;
 `casdoor.example.com` still signs in, lists the seven remaining applications and no `home.example.com`
-Site; `home.example.com` answers 404; `authelia.example.com` still signs in and a bare visit shows
-the login page's blank state.
+Site; `home.example.com` no longer resolves (NXDOMAIN, not the 404 predicted above);
+`authelia.example.com` still signs in and a bare visit shows the login page's blank state.
+
+## Measured, after the live run (2026-12-14)
+
+The runbook ran in this order, on `main` at `3df6deb` (the merge commit):
+
+```bash
+flux delete kustomization dynacat -n flux-system             # gone in ~5s; the finalizer pruned the inventory
+kubectl delete ns dynacat                                    # the namespace was the registry template's object, not the app KS's
+kubectl delete pv pvc-e3f26587-1526-4f7a-9d77-49ff1a774a6b   # Released by then; Retain
+```
+
+| what | before | after |
+|---|---|---|
+| `HelmRelease/dynacat` | `Ready`, release `dynacat.v12` | gone — pruned, and helm-controller uninstalled `dynacat.v12` |
+| the pod | `2/2 Running`, 23h, 0 restarts | gone ~20s after the Kustomization delete |
+| `dynacat-config` | `Bound`, 1Gi, `snap30d` | pruned with the app; PV `Released` → deleted by hand |
+| the Kustomization | `Healthy` at the old revision | deleted by hand (prune is disarmed); the namespace after it |
+| casdoor `Application` / `Site` | `dynacat`, `home.example.com` | **survived the merge** and were deleted by hand, plus the one `session` row (`zhao`) naming `dynacat` |
+| casdoor gate `redirectUris` | included `home.example.com/caswaf-handler` | 24 entries, home gone — a FIELD the file names is overwritten, unlike the list ELEMENTS above |
+| `home.example.com` | answered (dynacat) | **NXDOMAIN**, which corrects this ADR's own "404" prediction |
+
+Two things the prediction got wrong, kept rather than smoothed over:
+
+- **The name did not answer 404.** `example.com` is served by CoreDNS's `k8s_gateway`
+  (`infrastructure/dns/configmap-corefile.yaml`, "answers derived LIVE from cluster state"), so a
+  name exists only while a route serves it. `getent hosts jellyfin.example.com` still answers
+  `192.168.9.64`; `getent hosts home.example.com` is NXDOMAIN. A dead name is the better answer:
+  nothing has to answer and nothing can point at the removed app by mistake.
+- **The two `init_data` layers do not delete.** The merge rewrote the `gate` application's
+  `redirectUris` (a field the file names) but left Application `dynacat` and Site
+  `home.example.com` in their tables, exactly as the runbook said to expect. Deleted here with
+  `DELETE FROM application WHERE name='dynacat'` and `DELETE FROM site WHERE
+  domain='home.example.com'` on `pg-1` in the `casdoor` database — the same rows the UI deletes —
+  after checking that no `permission` row referenced the app (none did).
+
+After the deletes: 24 sites, 24 gate redirect URIs, and 11 application rows — the 7 OIDC clients
+plus `gate` and `gate-bypass` from `init_data.json`, plus Casdoor's own `people-app` and
+`app-built-in`. Probes from the workstation: `casdoor.example.com` 200, `authelia.example.com` 200
+(blank login page — no `default_redirection_url`), `outline.example.com` 200,
+`headlamp.example.com` 200, `qui.example.com` 200, and the gated `lanraragi.example.com` /
+`syncthing.example.com` still `302` to `casdoor.example.com/login/oauth/authorize` with the gate
+application's client id. The gate is unaffected.
+
+The `Retain` volume's dataset and snapshot task are **reported, not touched**: the class's
+`pool: nova` + `datasetPath: home-ops/nfs/snap30d` and the PV's own name
+(`pvc-e3f26587-1526-4f7a-9d77-49ff1a774a6b`) name the dataset, and a `Delete` never runs on a
+`Retain` class (`docs/storage-snapshots.md`), so the appliance still holds it.
