@@ -277,7 +277,8 @@ provider and answers `404 "Attachment is not available for download via the acti
 provider"` for that row forever, while the bytes stay on the API's claim.
 
 **Decision: a `lifecycle.postStart` probe on the API container**, added by the existing
-`agent-swarm-api` postRenderer patch. It waits for the API's `/health`, exits immediately
+`agent-swarm-api` postRenderer patch. *(Deleted 2026-12-14 — upstream's fail-closed landed in
+v2.19.0; see the amendment at the end of this section.)* It waits for the API's `/health`, exits immediately
 when `/api/fs/capabilities` already reports `agent-fs` (the ordinary case, which therefore
 pays nothing), and otherwise waits for agent-fs `/health` — which only answers once the
 embedding weights are loaded — then calls `POST /api/config/reload` with the operator key
@@ -287,14 +288,55 @@ that pattern gates the caller on the API rather than on a filesystem.
 
 What this accepts:
 
-- **The window is shortened, not closed.** An upload that lands before agent-fs answers is
-  still a `local-fs` row. Closing it needs a change upstream — the issue
+- **The window is shortened, not closed** *(superseded 2026-12-14: upstream made it harmless
+  and then removed it — see the amendment below)*. An upload that lands before agent-fs
+  answers is still a `local-fs` row. Closing it needs a change upstream — the issue
   desplega-ai/agent-swarm#4087 carries three candidates, of which only "refuse writes while
   the intended provider is unavailable" makes the window harmless; the other two shorten it.
-- **One more thing to keep true.** The hook hardcodes agent-fs's Service
-  (`agent-swarm-agent-fs:7433`), its `/health` and the API's operator key. The chart owns
-  all three, and no check in this repo models a `lifecycle` block — a chart bump that renames
-  the Service makes the hook a 10-minute no-op that logs and exits, not a failure.
-- **A reload re-inits Slack, GitHub, Linear and AgentMail** on the one boot where the
+- **One more thing to keep true** *(gone with the hook, 2026-12-14)*. The hook hardcodes
+  agent-fs's Service (`agent-swarm-agent-fs:7433`), its `/health` and the API's operator key.
+  The chart owns all three, and no check in this repo models a `lifecycle` block — a chart
+  bump that renames the Service makes the hook a 10-minute no-op that logs and exits, not a
+  failure.
+- **A reload re-inits Slack, GitHub, Linear and AgentMail** *(gone with the hook, 2026-12-14)*
+  on the one boot where the
   provider had to be repaired. It is the same work boot already did, and it happens at most
   once per container start.
+
+## Amendment (2026-12-14) — upstream closed the window, so the `postStart` probe is gone
+
+`desplega-ai/agent-swarm#4087` is **closed** by #4107 (merged 2026-12-10, `b77120a`), first
+shipped in **v2.19.0** — `v2.18.1` does not contain it. The condition the 2026-12-10
+amendment set ("closing it needs a change upstream") is therefore met, and the probe that
+amendment decided on has been deleted from `apps/agent-swarm/helmrelease.yaml`.
+
+Which half does what:
+
+- **Fail closed — the closing half.** While `AGENT_FS_API_URL` is set and the selected
+  provider is still `local-fs`, task-file upload answers
+  `503 agent-fs is configured but not provisioned yet` and writes **no row**. There is no
+  `local-fs` row left to become a permanent 404 after the flip.
+- **Ensure-on-route — the shortening half.** fs routes retry shared provisioning in that
+  state (single-flight, one attempt per 5s, a request waits at most 3s), so
+  `GET /api/fs/capabilities` repairs the provider itself. `POST /api/config/reload` is no
+  longer the only repair path — which is why the hook had nothing left to do.
+- **Four-var selection.** `selectProvider()` now delegates the required-env check to
+  `AgentFsProvider`'s constructor (URL, key, org, drive) and falls back to `local-fs` on
+  `FilesError`, so a half-hydrated env degrades instead of throwing on every fs route. That
+  is a silent fallback, not a refusal — the fail-closed 503 above is what keeps the window
+  harmless.
+
+Measured on this cluster with the API image the chart has run since the 2.19.2 bump
+(`ghcr.io/desplega-ai/agent-swarm:2.19.2`): `/openapi.json` documents the 503, the compiled
+binary carries the same string, and `GET /api/fs/capabilities` answers `agent-fs`.
+
+What is still open upstream:
+
+- **Inbound chat attachments bypass the guard** (upstream #4114, its F1):
+  `src/slack/inbound-files.ts` and `src/integrations/chat-sdk/attachments.ts` call
+  `getFileStorageProvider()` directly, so an attachment arriving over Slack/chat-sdk during
+  the boot window can still be stamped `local-fs`. #4114 was closed by #4124, whose subject
+  was F2 (concurrent provisioning creating duplicate orgs); F1 is unaddressed on `main`. It
+  does not reach this deployment: `apps/agent-swarm/` configures neither Slack nor AgentMail,
+  and the live API carries no `SLACK_*`/`AGENT_MAIL_*` env. Turn either on and this paragraph
+  is the one to re-read.
