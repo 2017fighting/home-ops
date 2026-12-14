@@ -499,9 +499,14 @@ free of 87. Fixed order, or the task outlives the data it was protecting:
 ```bash
 handle=nova/home-ops/nfs/snap30d/pvc-<uuid>
 
-# 1. the task — this is what stops new snapshots appearing
-curl -s -X POST -H "Authorization: Bearer <key>" -H 'Content-Type: application/json' \
-  https://truenas.example.com/api/v2.0/pool/snapshottask/delete <task-id>
+# 1. the task — this is what stops new snapshots appearing. DELETE on the id, and the
+#    `POST .../snapshottask/delete` this step used to print is a 404 on TrueNAS-25.10.4 — the
+#    same verb-moved-to-id route as the dataset below, measured 2026-12-14 (#724) against the two
+#    tasks that outlived lldap's directory claim: `POST .../snapshottask/delete` answered 404 for
+#    both, `DELETE .../snapshottask/id/<id>` answered 200 `true`. Get the id from the audit's
+#    report (it prints every task keyed to a dataset, not just the newest).
+curl -s -X DELETE -H "Authorization: Bearer <key>" -H 'Content-Type: application/json' -d '{}' \
+  https://truenas.example.com/api/v2.0/pool/snapshottask/id/<task-id>
 
 # 2. confirm nothing new arrived (compare against step 1's list after a few minutes)
 
