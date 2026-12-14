@@ -1,8 +1,13 @@
 ---
 # yaml-language-server: $schema=https://raw.githubusercontent.com/bjw-s-labs/helm-charts/main/charts/other/app-template/schemas/helmrelease-helm-v2.schema.json
-# Casdoor — the cluster's user directory (ADR-0069). It replaces **lldap**, not
-# Authelia: the ext-authz gate and the OIDC provider (11 clients) stay where they are,
-# and Authelia reaches this directory over LDAP on `casdoor.casdoor.svc:3890`.
+# Casdoor — the cluster's user directory (ADR-0069) and, since ADR-0077, the cluster's OIDC
+# provider one client at a time. It replaced **lldap**, and ADR-0077 superseded ADR-0069's other
+# half ("Authelia stays the OIDC provider"): the operator retired Authelia whole, so the OIDC role
+# migrates client by client — outline, dynacat, qui, grafana and headlamp+apiserver are already on
+# the issuer below, immich / openlist / moviepilot are still on Authelia (their config lives in each
+# app's own UI/DB/PVC), and proxmox / home-assistant / headscale were dropped. Authelia's client list
+# keeps the moved rows for the soak's rollback. The **gate** stays Authelia's until ADR-0078's
+# PR-gate, and Authelia binds this directory over LDAP on `casdoor.casdoor.svc:3890`.
 #
 # WHY THIS EXISTS AT ALL: Authelia cannot sign anyone up, so adding a person was an
 # operator job in lldap's admin UI. Casdoor has a signup flow with approval, which is
