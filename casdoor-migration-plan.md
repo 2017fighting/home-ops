@@ -530,9 +530,35 @@ E kube-apiserver authentication.go:75] "Unable to authenticate the request"
 | --- | --- | --- | --- |
 | **immich** | postgres `immich`.`system_metadata` 的 `system-config`（`oauth` 块） | `issuerUrl` → `https://casdoor.example.com/.well-known/openid-configuration`（它存的是 **discovery URL**，不是裸 issuer）、`clientSecret` → 新生成的 72 字符、`buttonText` → “Login with Casdoor”。`clientId` 是那串 72 字符随机 id，**不变**；`signingAlgorithm: RS256`、`profileSigningAlgorithm: none`、`tokenEndpointAuthMethod: client_secret_post` 在 Casdoor 上都成立，不动 | `POST /api/oauth/authorize` 返回 Casdoor 的 authorize URL，含 `code_challenge_method=S256` 与正确的 `client_id`/`redirect_uri`（immich 的这两个端点是 **POST**，GET 会 404） |
 | **openlist** | postgres `openlist`.`x_setting_items` | `sso_endpoint_name` → `https://casdoor.example.com`、`sso_client_secret` → 新的 72 字符。`sso_login_platform: OIDC`（`oidc.NewProvider(endpoint)` 做 discovery，不需要改）、`sso_client_id` 不变、`sso_oidc_username_key: name` 不变（Casdoor 的 `name` 也来自 displayName，行为与 Authelia 一致） | 行值已核；重启后 pod 正常。浏览器登录是人工验收（`/api/auth/sso_callback?method=get_sso_id` 直接 GET 会因缺 state 返回 400，这是正常的） |
-| **moviepilot** | 插件配置在 PVC | **没有可迁移的登录**：`OidcAuth` 插件不在 `/config/plugins/`（也没有在 `plugins_backup/`），`/config/logs/plugins/oidcauth.log` 只有 6 行、全部是 2026-07-15 的 `401 Unauthorized .../api/oidc/token`——它当年配过但**从未成功**（secret 与 Authelia 的哈希对不上，和 immich/openlist 同因）。将来若重装插件，对着 Casdoor 配 `moviepilot` 这条 Application（新 secret 在 `init-data.sops.yaml`） | 日志与插件目录 |
+| **moviepilot** | 插件配置在 PVC | **没有可迁移的登录**：`OidcAuth` 插件不在 `/config/plugins/`（也没有在 `plugins_backup/`），`/config/logs/plugins/oidcauth.log` 只有 6 行、全部是 2026-07-15 的 `401 Unauthorized .../api/oidc/token`——它当年配过但**从未成功**（secret 与 Authelia 的哈希对不上，和 immich/openlist 同因）。将来若重装插件，对着 Casdoor 配 `moviepilot` 这条 Application（新 secret 在 `init-data.sops.yaml`）。**2026-12-14 更正：插件其实一直在跑，它装在镜像的 `/app/app/plugins/oidcauth/`，所以卷上 `ls /config/plugins` 看不到；按这条 Application 重填 client 后登录通过，见下方执行记录。** | 日志与插件目录 |
 
 这三处改动都是**数据库/卷上的写操作**，不是 git；`backup` 在 pod 的 `/tmp`（随 pod 消失），所以“回滚”的实际内容是：把 issuer 改回 Authelia 的 URL（secret 无法回滚成旧值——它们已被轮换，Authelia 的旧 secret 也不在 git 里）。
+
+> **执行记录（2026-12-14）：三个 client 登录验收通过，但“issuer 指对了”不等于“能登录”—— 五个里三个在验收时才暴露问题。**
+>
+> - **immich 的 token 格式**：交换已经 200，卡在 ID token——`unexpected ID Token "nonce" claim value`
+>   （`OAUTH_JWT_CLAIM_COMPARISON_FAILED`）。链条：immich 的 `authorize()` 只发 `state` + PKCE
+>   （`oauth.repository.js:22-45`），所以 oauth4webapi 期望 `undefined`；而它是字面比较
+>   （`claims.nonce !== expected`），**空串不等于缺失**；Casdoor 的 JWT-Custom 构建把 `nonce`
+>   序列化成空串（上游 `master` 是 `json:"nonce,omitempty"`，是我们这个 fork 的基座旧了）。改的不是
+>   immich，而是把它的 Application 换成 `JWT-Standard`：实测 `token` 表里 8 个 JWT-Custom 的 ID
+>   token 的 `nonce` 长度全为 0，`gate`（Standard）干脆没有该 claim。immich 只读 `email`（Standard 有），
+>   Custom 有而 Standard 缺的只有 `groups`，它不用。例外写在 `apps/casdoor/init-data-configmap.yaml`
+>   头部，基座升到带 `omitempty` 的版本后可以换回去。
+> - **“新 issuer 就是新身份”的落地形状有三种**（ADR-0077 自己写的约束）：grafana 存在
+>   `user_auth.auth_id`、immich 存在 `"user"."oauthId"`，两者都还指着 Authelia 的 `9b1e7f2c-…`，
+>   于是 grafana 报 `Failed to create user: user not found`（email 已被占用、又不许自动建号），
+>   immich 报 `OAuth authentication failed`（`auth.service.js:230` 的 email-conflict 分支，且是
+>   **debug 级日志，容器日志里一条都没有**）。两行都改成 Casdoor 的 `sub`（`e9380afc-…`，即
+>   Casdoor 的 `user.Id`）后通过。**outline 是反例**：`user_authentications` 允许一个 provider 下多行，
+> casdoor 那行它自己加了；**qui / dynacat 不存 subject**；headlamp/apiserver 无状态——这三个无需动作。
+> - **moviepilot 是插件里的旧值**：`oidcauth` 插件在 `/app/app/plugins/`（不在 `/config/plugins/`，
+>   所以早先在卷上 ls 看不到）一直在跑，token 交换 401；按 Casdoor 的 `moviepilot` Application
+>   （client_id `movipilot`）重填后通过，redirect 是
+>   `https://moviepilot.example.com/api/v1/plugin/OidcAuth/callback`，与登记值一致。
+>
+> 验收口径：immich 看 `session` 表新增行 + 新 ID token 的 claim 集合；grafana 看 `user.sync` 不再报错；
+> moviepilot 看插件日志不再 401。**openlist 仍停在“行值已核 + pod 正常”，浏览器登录还没跑。**
 
 ### 17.5 PR-retire 清单（浸泡后一个 PR）
 
