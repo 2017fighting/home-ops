@@ -15,7 +15,13 @@
 #     contents a GC-only delete removes the object and leaves the ZFS snapshot — so
 #     the order is the one that can be observed in the log;
 #   · writes what it did to ConfigMap/cnpg-reaper-last-run, then exits non-zero if any
-#     delete failed (that is what makes the Job Failed and the alert fire).
+#     delete failed (that is what makes the Job Failed and the alert fire);
+#   · resends the API server's own pre-execution refusals — 429 and 503, honouring their
+#     Retry-After — which is what keeps a healthy cluster from reading as a failed run.
+#     2026-12-13 16:17Z is the case: `Cacher.GetList` answered this program's selector
+#     LIST with 429 because the CNPG `backups` watch cache was uninitialized (KEP-4568),
+#     the Pod died on the uncaught HTTPError, and the Job's backoffLimit produced a clean
+#     17-Backup run seconds later. The retry moves that recovery inside the run.
 #
 # WHY IT EXISTS AT ALL: CNPG does not prune volumeSnapshot backups. `spec.backup.
 # retentionPolicy` is consumed only on the Barman path (CNPG 1.30.2
@@ -45,6 +51,7 @@ data:
     import os
     import ssl
     import sys
+    import time
     import urllib.error
     import urllib.parse
     import urllib.request
@@ -58,6 +65,19 @@ data:
     ANNOTATION_KEY = os.environ.get("ANNOTATION_KEY", "home-ops/reaper")
     AUDIT_CONFIGMAP = os.environ.get("AUDIT_CONFIGMAP", "cnpg-reaper-last-run")
 
+    # The API server's refusals of a request it has NOT executed, and how many times to
+    # resend. 429 is the one this Job met on 2026-12-13 at 16:17Z: with
+    # `ResilientWatchCacheInitialization` (KEP-4568) the Cacher answers a LIST or WATCH
+    # that sets a selector with 429 while that resource's watch cache is not initialized,
+    # instead of waiting for it — and CRDs are excluded from the startup wait that covers
+    # builtin resources. Both statuses are refusals *before* execution, which is what makes
+    # resending a DELETE (this program's one dangerous verb) safe. The 429 carries a
+    # Retry-After — KEP-4568 sends min(30, max(1, exp(0.06 * downtime))) — so the wait is
+    # the server's, not a guess; 503 carries none, and falls back to capped doubling.
+    RETRY_STATUSES = frozenset((429, 503))
+    RETRY_ATTEMPTS = 5
+    RETRY_MAX_SECONDS = 30
+
     CNPG = f"/apis/postgresql.cnpg.io/v1/namespaces/{NAMESPACE}"
     CLUSTERS = f"{CNPG}/clusters"
     BACKUPS = f"{CNPG}/backups"
@@ -69,7 +89,25 @@ data:
         print(message, flush=True)
 
 
-    def call(method, path, body=None, content_type="application/json"):
+    def retry_delay(error, attempt):
+        """The server's own Retry-After when it sent one, else capped exponential backoff."""
+        try:
+            return min(RETRY_MAX_SECONDS, max(1, int(error.headers.get("Retry-After"))))
+        except (AttributeError, TypeError, ValueError):
+            return min(RETRY_MAX_SECONDS, 2 ** (attempt - 1))
+
+
+    def http_message(error):
+        """The Status.message inside a refusal's body — the part a bare `429` hides."""
+        try:
+            document = json.loads(error.read() or b"{}")
+        except (AttributeError, OSError, ValueError):
+            return error.reason
+        return document.get("message") or error.reason
+
+
+    def send(method, path, body=None, content_type="application/json"):
+        """One HTTP exchange. The retry loop's single-attempt seam (tests replace it)."""
         with open(os.path.join(SA_DIR, "token"), encoding="utf-8") as handle:
             token = handle.read().strip()
         data = None if body is None else json.dumps(body).encode("utf-8")
@@ -82,6 +120,31 @@ data:
         with urllib.request.urlopen(request, context=context, timeout=60) as response:
             payload = response.read()
         return json.loads(payload) if payload else {}
+
+
+    def pause(seconds):
+        """The retry loop's sleep seam (tests replace it, so no test ever waits)."""
+        time.sleep(seconds)
+
+
+    def call(method, path, body=None, content_type="application/json"):
+        """`send`, resending the API server's pre-execution refusals (RETRY_STATUSES).
+
+        Without this a healthy cluster reads as a failed run: the 429 is the server
+        protecting its own watch cache, not this program misbehaving, and the Job's
+        backoffLimit only covers it after a whole Pod has died — with no audit written.
+        Every other status, 404 included, is raised on the first attempt because the
+        callers make decisions on it.
+        """
+        for attempt in range(1, RETRY_ATTEMPTS + 1):
+            try:
+                return send(method, path, body, content_type)
+            except urllib.error.HTTPError as error:
+                if error.code not in RETRY_STATUSES or attempt == RETRY_ATTEMPTS:
+                    raise
+                delay = retry_delay(error, attempt)
+                log(f"{method} {path}: {error.code} {http_message(error)}; retrying in {delay}s")
+                pause(delay)
 
 
     def get(path):

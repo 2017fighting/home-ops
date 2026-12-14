@@ -14,7 +14,10 @@ discovered on the cluster:
     GC-only delete under a `Retain` content leaves the ZFS snapshot behind;
   - a Cluster without the annotation is never touched (the pre-migration cluster had 363
     recovery points on the day this shipped);
-  - a failed delete makes the run exit non-zero, which is what turns the Job red.
+  - a failed delete makes the run exit non-zero, which is what turns the Job red;
+  - the API server's own 429/503 is resent, honouring its Retry-After, instead of killing the
+    run — an uninitialized watch cache (KEP-4568) refuses a selector LIST while being healthy,
+    and treating that as fatal cost a whole run on 2026-12-13.
 
 The API is a fake: `get`/`delete` are module globals, so the suite replaces them and never
 talks to a cluster (offline by design, like every other stage of validate:checks).
@@ -29,6 +32,7 @@ import json
 import pathlib
 import sys
 import unittest
+import urllib.error
 import urllib.parse
 from contextlib import redirect_stdout
 from datetime import datetime, timedelta, timezone
@@ -98,6 +102,53 @@ class FakeApi:
 
     def audit(self, document: dict) -> None:
         self.audits.append(document)
+
+
+def refusal(holder, path: str, code: int = 429, retry_after: str | None = None) -> urllib.error.HTTPError:
+    """An HTTPError that is closed later, because 3.15 warns about it at GC otherwise.
+
+    `holder` is anything carrying a `refusals` list — FakeTransport and the test case alike —
+    and `fp` is a real body so the suite covers `http_message` reading the Status JSON rather
+    than only its fallback to the reason phrase.
+    """
+    headers = {} if retry_after is None else {"Retry-After": retry_after}
+    body = b'{"message": "too many requests: the watch cache is not ready"}'
+    error = urllib.error.HTTPError(path, code, "Too Many Requests", headers, io.BytesIO(body))
+    holder.refusals.append(error)
+    return error
+
+
+class FakeTransport:
+    """`send`'s single-attempt seam, so `call`'s retry is the thing under test.
+
+    FakeApi replaces `get`/`delete`, which sit ABOVE `call` — a refusal injected there would
+    never reach the retry loop. This replaces the one HTTP exchange instead, which is what a
+    test of the retry has to do; `refuse` names a substring of the paths that must be refused
+    once each, in the order given.
+    """
+
+    def __init__(self, api: FakeApi, refuse: tuple[str, ...] = ()) -> None:
+        self.api = api
+        self.refuse = list(refuse)
+        self.refusals: list[urllib.error.HTTPError] = []
+
+    def __call__(self, method: str, path: str, body=None, content_type: str = "application/json") -> dict:
+        for pattern in list(self.refuse):
+            if pattern in path:
+                self.refuse.remove(pattern)
+                raise refusal(self, path)
+        if method == "GET":
+            return self.api.get(path)
+        if method == "DELETE":
+            return {}
+        if "configmaps" in path:
+            self.api.audits.append(json.loads(body["data"]["last-run.json"]))
+            return {}
+        raise AssertionError(f"unexpected {method} {path}")
+
+    def close(self) -> None:
+        for error in self.refusals:
+            error.close()
 
 
 class ReaperTest(unittest.TestCase):
@@ -257,6 +308,93 @@ class ReaperTest(unittest.TestCase):
         self.assertEqual(document["annotation"], ANNOTATION)
         self.assertEqual(document["reports"][0]["kept"], 1, "fewer completed Backups than the keep count")
         self.assertEqual(document["reports"][0]["deleted"], [])
+
+
+class TransientRefusalTest(unittest.TestCase):
+    """The API server refusing a request it never executed (KEP-4568 / APF).
+
+    A 429 here is not this program being throttled: it is the server declining to serve a
+    selector LIST from a watch cache it has not initialized yet, which clears by itself and
+    carries a Retry-After. On 2026-12-13 that refusal killed a Pod and the Job's
+    backoffLimit had to supply the recovery (see the ConfigMap's header); the contract now
+    is that `call` supplies it inside the run.
+    """
+
+    MODULE = ReaperTest.MODULE
+
+    def setUp(self) -> None:
+        original = (self.MODULE.send, self.MODULE.pause)
+        self.pauses: list[float] = []
+        self.refusals: list[urllib.error.HTTPError] = []
+        self.MODULE.pause = self.pauses.append
+        self.addCleanup(self.restore, original)
+
+    def restore(self, original: tuple) -> None:
+        self.MODULE.send, self.MODULE.pause = original
+        for error in self.refusals:
+            error.close()
+
+    def test_a_429_is_resent_after_the_servers_own_retry_after(self):
+        attempts: list[str] = []
+
+        def send(method, path, body=None, content_type="application/json"):
+            attempts.append(path)
+            if len(attempts) == 1:
+                raise refusal(self, path, retry_after="9")
+            return {"items": []}
+
+        self.MODULE.send = send
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(self.MODULE.call("GET", "/apis/x"), {"items": []})
+        self.assertEqual(len(attempts), 2)
+        self.assertEqual(self.pauses, [9], "the server's Retry-After, not a backoff guess")
+        self.assertIn("watch cache is not ready", out.getvalue(), "the body's reason, not a bare 429")
+
+    def test_a_refusal_that_does_not_clear_gives_up_after_a_bounded_number_of_tries(self):
+        def send(method, path, body=None, content_type="application/json"):
+            raise refusal(self, path, code=503)
+
+        self.MODULE.send = send
+        out = io.StringIO()
+        with self.assertRaises(urllib.error.HTTPError), redirect_stdout(out):
+            self.MODULE.call("GET", "/apis/x")
+        self.assertEqual(
+            self.pauses,
+            [1, 2, 4, 8],
+            "no Retry-After to honour, so capped doubling — and one pause fewer than attempts",
+        )
+
+    def test_a_client_error_is_not_resent(self):
+        attempts: list[str] = []
+
+        def send(method, path, body=None, content_type="application/json"):
+            attempts.append(path)
+            raise refusal(self, path, code=403)
+
+        self.MODULE.send = send
+        with self.assertRaises(urllib.error.HTTPError):
+            self.MODULE.call("DELETE", "/apis/x")
+        self.assertEqual(len(attempts), 1, "only the two pre-execution refusals are retried")
+        self.assertEqual(self.pauses, [])
+
+    def test_a_refused_list_no_longer_costs_the_run(self):
+        api = FakeApi(
+            clusters=[cluster("pg")],
+            backups=[backup("newest", hours_ago(1)), backup("old", hours_ago(10))],
+            snapshots=[],
+        )
+        transport = FakeTransport(api, refuse=("backups?labelSelector",))
+        self.addCleanup(transport.close)
+        self.MODULE.send = transport
+        out = io.StringIO()
+        with redirect_stdout(out):
+            code = self.MODULE.main(keep_default=1)
+        self.assertEqual(code, 0, out.getvalue())
+        self.assertTrue(self.pauses, "the LIST refusal was retried, not fatal")
+        report = api.audits[0]["reports"][0]
+        self.assertEqual([entry["backup"] for entry in report["deleted"]], ["old"])
+        self.assertTrue(report["deleted"][0]["deleted"], "the run reached its deletes despite the refusal")
 
 
 if __name__ == "__main__":

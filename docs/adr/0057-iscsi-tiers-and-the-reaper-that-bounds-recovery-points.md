@@ -180,6 +180,28 @@ copied databases (validation only in the operator log, 15/15 intact, row counts
 identical-or-higher). Adoption needed no credential work because `pg_basebackup` carried
 `pg_authid`.
 
+## Amendment (2026-12-14) — a 429 from the API server is not a failed run
+
+The Job's first casualty was not a bug in the reaper. On 2026-12-13 at 16:17Z the pod
+(`cnpg-reaper-29952977-npt9r`) died on `HTTPError: 429 Too Many Requests` while listing
+`backups`, and `backoffLimit: 2` re-ran it ten seconds later into a clean 17-Backup run. The
+refusal came from the **watch cache**, not from API Priority and Fairness: `Cacher.GetList`
+(apiserver v1.35.10) returns `errors.NewTooManyRequests(...,
+calculateRetryAfterForUnreadyCache(downtime))` whenever `ResilientWatchCacheInitialization`
+(KEP-4568) finds that resource's cache uninitialized — a LIST that sets a selector is
+refused rather than delegated to etcd. Both counters that would have indicted a limiter were
+zero on every apiserver (`apiserver_flowcontrol_rejected_requests_total`,
+`apiserver_dropped_requests_total`), while `apiserver_request_total{code="429",
+resource="backups",verb="LIST"}` was 1 on `192.168.9.11`; that single sample, not the
+traceback, is what names the mechanism.
+
+The program now resends 429 and 503, honouring `Retry-After` (KEP-4568 sends
+`min(30, max(1, exp(0.06 * downtime)))`), so the recovery happens inside the run instead of
+after a whole Pod has died — which also means the audit ConfigMap is still written. The rule
+this leaves behind: *a 429 on a LIST is the server's own cache state, and a client that
+treats it as fatal reports a healthy cluster as broken.* The alert was already right —
+`CNPGReaperRunFailed` requires `and ... succeeded == 0`, so this run never paged.
+
 ## Consequences
 
 - `CONTEXT.md` gains **Recovery-point reaper** and loses the "five NFS classes" reading of **Snapshot

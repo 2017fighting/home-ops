@@ -14,7 +14,9 @@
 # Three independent ways this can be loudly wrong, all of them in
 # VMRule/cnpg-reaper (infrastructure/monitoring): it never ran successfully, it
 # stopped running, it was suspended. The program's own failures add a fourth: it
-# exits non-zero when a delete fails, so the Job shows Failed.
+# exits non-zero when a delete fails, so the Job shows Failed. That fourth one does
+# NOT include the API server's own 429/503 — the program resends those itself, so a
+# Failed Pod here is a run that lost, not a run that was unlucky with its timing.
 #
 # NO `timeZone` here, but the LIVE object carries `timeZone: Asia/Shanghai` — k8tz's
 # webhook sets it (infrastructure/k8tz/helmrelease.yaml, `cronJobTimeZone: true`), and it
