@@ -74,6 +74,7 @@ models `kubectl -o json`, and this member's second read is the appliance's REST 
 import argparse
 import json
 import os
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -96,6 +97,10 @@ PROGRAM = "dataset-audit"
 # in-cluster reader of the same two names (the Snapshot watch); this audit is now the only
 # reader left, and the key arrives from the environment because this runs by hand.
 TRUENAS_URL = os.environ.get("TRUENAS_URL", "https://truenas.example.com").rstrip("/")
+
+# How long a 5xx retry waits before the second and final attempt. Module-level so the suite can
+# zero it: a case about the retry should not spend five seconds asleep.
+RETRY_PAUSE_SECONDS = 5
 
 # Reported objects this repo has decided to KEEP. Same purpose and shape as pv-audit's map: the
 # audit's answer is "a human judges", so the human needs somewhere to record that judgement in
@@ -137,7 +142,7 @@ def appliance_http_failure(path: str, status: int) -> str:
     return f"GET {path} -> HTTP {status}"
 
 
-def appliance_get(path: str) -> object:
+def appliance_get(path: str, *, opener=urllib.request.urlopen) -> object:
     """One GET against the appliance, or `AuditError`. The audit's second read verb.
 
     Mirrors the watch's `appliance_get` (same header, same timeout) so the two agree about what
@@ -146,6 +151,14 @@ def appliance_get(path: str) -> object:
     '.stringData."api-key"'`. Deliberately the environment and not a sops call of its own — one
     credential source in an audit that runs against a live appliance, and the error line teaches
     the read rather than duplicating it.
+
+    A 5xx GETS ONE RETRY, AND ONLY ONE. It is the appliance failing to answer rather than refusing
+    the read, and under load that is what its front end says instead: measured 2026-12-14 (#724),
+    the appliance answered `504` to back-to-back calls while it was destroying a 544 GiB NFS
+    dataset, then answered the same request `200` eleven seconds later — the CSI driver's own
+    `DeleteVolume` retry in that same window succeeded on the second attempt. A 4xx is final on
+    the first answer (a rejected credential is not going to become accepted), and a second 5xx is
+    final too: the runbook's rule for a held lease applies here as well — stop, do not loop.
     """
     key = os.environ.get("TRUENAS_API_KEY", "")
     if not key:
@@ -157,15 +170,22 @@ def appliance_get(path: str) -> object:
     request = urllib.request.Request(TRUENAS_URL + path)
     request.add_header("Authorization", "Bearer " + key)
     request.add_header("Accept", "application/json")
-    try:
-        with urllib.request.urlopen(request, timeout=60) as response:
-            return json.loads(response.read().decode("utf-8"))
-    except urllib.error.HTTPError as error:
-        raise AuditError(appliance_http_failure(path, error.code)) from error
-    except urllib.error.URLError as error:
-        raise AuditError(f"GET {path} -> {error.reason}") from error
-    except json.JSONDecodeError as error:
-        raise AuditError(f"GET {path} -> unparseable JSON: {error}") from error
+    for attempt in (1, 2):
+        try:
+            with opener(request, timeout=60) as response:
+                return json.loads(response.read().decode("utf-8"))
+        except urllib.error.HTTPError as error:
+            error.close()  # the body is never read; release the connection on both paths
+            if error.code >= 500 and attempt == 1:
+                time.sleep(RETRY_PAUSE_SECONDS)
+                continue
+            message = appliance_http_failure(path, error.code)
+            raise AuditError(f"{message} (after {attempt} attempt(s))") from error
+        except urllib.error.URLError as error:
+            raise AuditError(f"GET {path} -> {error.reason}") from error
+        except json.JSONDecodeError as error:
+            raise AuditError(f"GET {path} -> unparseable JSON: {error}") from error
+    raise AssertionError("unreachable: the loop either returns or raises")
 
 
 # ---------------------------------------------------------------- the reads
@@ -228,8 +248,10 @@ def _size(used: object) -> int | None:
 def _epoch(properties: object) -> int | None:
     """`properties.creation.parsed.$date` (epoch ms) or `rawvalue` (epoch s), as seconds.
 
-    The watch's helper, kept in step with it on purpose: the two read the same field of the same
-    object, and a divergence would make the audit's "newest" disagree with the alert's.
+    The FALLBACK order for `newest_of`, for a payload that carries `properties` and no `createtxg` —
+    the shape `pool/snapshot` answers, which this audit read until #724 folded the listing into the
+    tree read. The watch's helper, kept in step with it on purpose: the two read the same field of
+    the same object, and a divergence would make the audit's "newest" disagree with the alert's.
     """
     if not isinstance(properties, dict):
         return None
@@ -243,16 +265,36 @@ def _epoch(properties: object) -> int | None:
     return int(raw) if isinstance(raw, str) and raw.isdigit() else None
 
 
-def newest_snapshot(read, dataset: str) -> str | None:
-    """The newest snapshot of one dataset, by its short name — any name, not only `auto-…`.
+def _txg(value: object) -> int | None:
+    """A snapshot's `createtxg` as an int, or None — the appliance answers it as a STRING.
 
-    The watch counts only the driver's `auto-…` schema, because that is the evidence a scheduled
-    task is producing. Here the question is different: what does this orphan still hold, before
-    someone destroys it. A hand-taken `@migrate` or a `csi-clone-` leftover is exactly as interesting
-    as a scheduled one, so the report names whichever is newest and lets the reader judge.
+    Measured 2026-12-14 (#724) on TrueNAS-25.10.4: `extra.snapshots=true` answers
+    `"createtxg": "9644920"`. An `isinstance(x, int)` reader loses the ordering silently — every
+    snapshot then ties at -1 and the report names whichever row the payload happened to list
+    first, which is NOT the newest: the inline array came back `12-12, 12-08, 12-13, …`. The same
+    lesson as `_size`'s two spellings, and the same failure mode — a quiet wrong answer rather
+    than a visible one.
     """
-    query = urllib.parse.urlencode({"dataset": dataset})
-    snapshots = read(f"/api/v2.0/pool/snapshot?{query}") or []
+    if isinstance(value, int):
+        return value
+    return int(value) if isinstance(value, str) and value.isdigit() else None
+
+
+def newest_of(snapshots: object) -> str | None:
+    """The newest snapshot in one dataset's `snapshots[]`, by short name — any name, not only `auto-…`.
+
+    ORDERED BY `createtxg`, THE APPLIANCE'S OWN COUNT. It is the transaction group the snapshot was
+    created in, so it only increases, and it orders a hand-taken `@migrate` against a scheduled
+    `auto-…` correctly — which a name sort cannot, and which is why the retired Snapshot watch's
+    "count only the driver's schema" was a different question (ADR-0059). Two readings are
+    accepted, `"…"` and `…`, because the appliance answers the first; `_epoch` stays as the
+    fallback for a payload that carries `properties` and no txg, because that is the shape
+    `pool/snapshot` answers and this audit used to read.
+
+    The question here is what an orphan still holds before someone destroys it: a hand-taken
+    `@migrate` or a `csi-clone-` leftover is exactly as interesting as a scheduled one, so the
+    report names whichever is newest and lets the reader judge.
+    """
     best: tuple[int, str] | None = None
     for snapshot in snapshots if isinstance(snapshots, list) else []:
         if not isinstance(snapshot, dict):
@@ -260,47 +302,68 @@ def newest_snapshot(read, dataset: str) -> str | None:
         label = snapshot.get("snapshot_name") or str(snapshot.get("id") or "").partition("@")[2]
         if not label:
             continue
-        moment = _epoch(snapshot.get("properties"))
+        txg = _txg(snapshot.get("createtxg"))
+        moment = txg if txg is not None else _epoch(snapshot.get("properties"))
         candidate = (moment if moment is not None else -1, label)
         if best is None or candidate[0] > best[0]:
             best = candidate
     return best[1] if best is not None else None
 
 
-def read_datasets(read, prefixes: tuple[str, ...], named: set[str]) -> list[dict]:
+def read_datasets(read, prefixes: tuple[str, ...]) -> list[dict]:
     """The volume datasets under each audited path: `{name, used, newest}`.
 
-    One `pool/dataset?id=<path>` per audited path — the tier root with its `children[]`, which is
-    the call the watch uses.
+    ONE CALL PER AUDITED PATH, WITH THE SNAPSHOTS ASKED FOR INLINE. `pool/dataset?id=<path>`, with
+    `extra.children=true&extra.snapshots=true`, answers the tier root, its volume children, and
+    each child's own `snapshots[]` — the call the retired watch used for the tree, extended by the
+    one flag that removed a per-orphan call. Measured 2026-12-14 (#724) on TrueNAS-25.10.4:
 
-    The SECOND call is conditional, and that condition is the point. A snapshot listing is what
-    makes a finding readable ("what does this hold before someone destroys it"), and only a
-    reported dataset needs one — so a dataset `named` by a PersistentVolume is recorded with
-    `newest=None` and never asked about. That is the difference between ~50 appliance calls and
-    ~25: the estate is mostly live volumes, and paying per-orphan instead of per-dataset keeps this
-    a by-hand audit that a reader can run during an incident rather than a scan of the pool.
+      pool/dataset?id=<tier>&extra.snapshots=true    1.4 s   (13 children, 116 snapshots)
+      pool/snapshot?dataset=<one dataset>           10.3 s   (10 rows, and 10.3 s for `limit=1`
+                                                             or any other filter, and 11.0 s for
+                                                             the whole pool as well)
 
-    An audited path with no dataset is skipped rather than refused: a class may name a tier nothing
-    has been created in yet (ADR-0055's first restore into a fresh tier is that shape). If EVERY
-    path comes back empty the judge refuses, because then the read — not the cluster — is what
-    failed.
+    That endpoint's cost is fixed per CALL, not per row: a run of 25 orphans paid 25 × 10.3 s —
+    4m19s measured — and died on any call the loaded appliance answered `504`. Folding the
+    listing into the tree read makes the whole audit three calls of ~1.4 s on this estate, and
+    leaves no separate snapshot read to fail: what a dataset holds is now part of the same answer
+    that says it exists. `snapshots[]` carries `createtxg` and no `properties`, which is why
+    `newest_of` orders by txg.
+
+    A tree with no dataset is skipped rather than refused: a class may name a tier nothing has been
+    created in yet (ADR-0055's first restore into a fresh tier is that shape). If EVERY path comes
+    back empty the judge refuses, because then the read — not the cluster — is what failed.
+
+    The tier root itself is excluded on purpose: it is the directory `create_ancestors` builds, no
+    PV ever names it, and reporting it would put one permanent false finding in front of every
+    reader. Only its children are volumes.
     """
     found: list[dict] = []
     for prefix in prefixes:
-        query = urllib.parse.urlencode({"id": prefix})
+        query = urllib.parse.urlencode(
+            {
+                "id": prefix,
+                "extra.children": "true",
+                "extra.snapshots": "true",
+                "extra.topology": "false",
+                "extra.retention": "false",
+            }
+        )
         answer = read(f"/api/v2.0/pool/dataset?{query}")
         if not isinstance(answer, list) or not answer:
             continue
         root = answer[0] if isinstance(answer[0], dict) else {}
-        # The `datasetPath` itself is excluded on purpose: it is the tier directory
-        # `create_ancestors` builds, no PV ever names it, and reporting it would put one permanent
-        # false finding in front of every reader. Only its children are volumes.
         for child in root.get("children") or []:
             name = child.get("name") if isinstance(child, dict) else None
             if not name:
                 continue
-            newest = None if name in named else newest_snapshot(read, name)
-            found.append({"name": name, "used": _size(child.get("used")), "newest": newest})
+            found.append(
+                {
+                    "name": name,
+                    "used": _size(child.get("used")),
+                    "newest": newest_of(child.get("snapshots")),
+                }
+            )
     return found
 
 
@@ -506,9 +569,7 @@ def main(*, kubectl=None, appliance=None, prefixes=None) -> int:
 
     pvs = read_k8s("get", "pv").get("items") or []
     named = referenced_datasets(pvs)
-    # The PV set is derived BEFORE the dataset walk because it decides which datasets are worth a
-    # snapshot listing: a live volume's newest snapshot is never printed.
-    datasets = read_datasets(read_appliance, audited, named)
+    datasets = read_datasets(read_appliance, audited)
     if not datasets:
         # Nothing to judge means the read failed, not that a tier is empty: refusing here also
         # keeps the audit from asking the cluster a question it has no denominator for.

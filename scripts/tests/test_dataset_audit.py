@@ -42,6 +42,7 @@ import io
 import os
 import sys
 import unittest
+import urllib.error
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -54,12 +55,13 @@ dataset = load_audit("dataset_audit", os.path.join(SCRIPTS, "dataset-audit.py"))
 
 
 # ---------------------------------------------------------------- the appliance, as data
-def dataset_object(name: str, *, use: int = 1024, children: list | None = None) -> dict:
+def dataset_object(name: str, *, use: int = 1024, children: list | None = None, snapshots: list | None = None) -> dict:
     """One `pool/dataset?id=…` answer: the tier root, or a volume with its own children.
 
-    `used` carries both spellings the API answers. `creation` does too, because the audit reads it
-    through the same helper the watch uses and a case that only exercised one shape would let the
-    two drift apart unnoticed.
+    `used` carries both spellings the API answers. `snapshots` is the inline listing
+    `extra.snapshots=true` returns, which is where the audit now reads a dataset's newest snapshot
+    from — a child object in the real payload, so a fixture that only ever filled the top-level
+    root would not model the read at all.
     """
     return {
         "id": name,
@@ -68,17 +70,35 @@ def dataset_object(name: str, *, use: int = 1024, children: list | None = None) 
         "used": {"parsed": use, "rawvalue": str(use), "value": f"{use}B"},
         "available": {"parsed": 20 * 2**40, "rawvalue": str(20 * 2**40)},
         "children": children or [],
+        "snapshots": snapshots or [],
         "creation": {"parsed": {"$date": 1_763_000_000_000}, "rawvalue": "1763000000"},
     }
 
 
-def snapshot(dataset_path: str, label: str, epoch_ms: int) -> dict:
-    return {
+def snapshot(
+    dataset_path: str, label: str, txg: int | None = None, *, epoch_ms: int | None = None, wire: str = "string"
+) -> dict:
+    """One row of a dataset's inline `snapshots[]`, in the shape the appliance answers.
+
+    NO `properties` — measured 2026-12-14 (#724) on TrueNAS-25.10.4: `extra.snapshots=true` gives
+    `createtxg` and not the property dict, which is why the audit orders by txg and keeps the epoch
+    helper only as a fallback. `epoch_ms` adds that older spelling back (and `txg=None` omits the
+    newer one) for the case that pins the fallback, and `wire` picks the txg's own spelling — the
+    appliance answers a STRING, and a fixture that only ever wrote an int is how an int-only reader
+    passed this suite while reporting the wrong snapshot against the real one.
+    """
+    row = {
         "id": f"{dataset_path}@{label}",
         "snapshot_name": label,
         "dataset": dataset_path,
-        "properties": {"creation": {"parsed": {"$date": epoch_ms}, "rawvalue": str(epoch_ms // 1000)}},
+        "type": "SNAPSHOT",
+        "pool": dataset_path.partition("/")[0],
     }
+    if txg is not None:
+        row["createtxg"] = str(txg) if wire == "string" else txg
+    if epoch_ms is not None:
+        row["properties"] = {"creation": {"parsed": {"$date": epoch_ms}, "rawvalue": str(epoch_ms // 1000)}}
+    return row
 
 
 def task(task_id: int, target: str, *, enabled: bool = True) -> dict:
@@ -142,8 +162,8 @@ def estate(**overrides) -> dict:
         },
         "snapshots": {
             f"{TIERS[0]}/pvc-orphan-with-task": [
-                snapshot(f"{TIERS[0]}/pvc-orphan-with-task", "auto-2026-12-05_03-20", 1_764_900_000_000),
-                snapshot(f"{TIERS[0]}/pvc-orphan-with-task", "migrate", 1_764_000_000_000),
+                snapshot(f"{TIERS[0]}/pvc-orphan-with-task", "auto-2026-12-05_03-20", 4_900_000),
+                snapshot(f"{TIERS[0]}/pvc-orphan-with-task", "migrate", 4_000_000),
             ]
         },
         "tasks": [task(41, f"{TIERS[0]}/pvc-orphan-with-task"), task(11, f"{TIERS[0]}/pvc-aaaa")],
@@ -174,14 +194,17 @@ class Ports:
         if any(marker in path for marker in self.fail):
             raise audit_common.AuditError(f"GET {path} -> simulated failure")
         if path.startswith("/api/v2.0/pool/dataset?"):
-            wanted = path.partition("id=")[2].replace("%2F", "/")
+            wanted = path.partition("id=")[2].partition("&")[0].replace("%2F", "/")
             root = self.world["datasets"].get(wanted)
             if root is None:
                 return []
-            return [dataset_object(wanted, children=root)]
-        if path.startswith("/api/v2.0/pool/snapshot?"):
-            target = path.partition("dataset=")[2].replace("%2F", "/")
-            return self.world["snapshots"].get(target, [])
+            # The inline listing is part of the child object, exactly as the payload answers it:
+            # there is no second call to the snapshot endpoint to stub (that is the change #724
+            # made, and a port that still offered one would let the audit drift back to it).
+            children = [
+                {**child, "snapshots": self.world["snapshots"].get(child["name"], [])} for child in root
+            ]
+            return [dataset_object(wanted, children=children)]
         if path == "/api/v2.0/pool/snapshottask":
             return self.world["tasks"]
         raise audit_common.AuditError(f"GET {path} -> 404")
@@ -314,11 +337,75 @@ class RetentionDebt(unittest.TestCase):
 
         world = estate(
             snapshots={f"{TIERS[0]}/pvc-orphan-with-task": [
-                snapshot(f"{TIERS[0]}/pvc-orphan-with-task", "migrate", 1_764_000_000_000)
+                snapshot(f"{TIERS[0]}/pvc-orphan-with-task", "migrate", 4_000_000)
             ]}
         )
         _, _, err = run(world)
         self.assertIn("newest=migrate", err)
+
+    def test_the_newest_is_ordered_by_txg_not_by_name_or_list_position(self):
+        """`aaa-migrate` is newer than `zzz-auto-…` when the appliance's own count says so.
+
+        Two traps in one case. A name sort gets it wrong in the direction that matters (it would
+        report the OLDER snapshot as what the dataset holds), and so does list position: the
+        inline array is NOT ordered — the real 10-row answer came back `12-12, 12-08, 12-13, …`
+        (measured 2026-12-14, #724). So the newest is listed FIRST here and the older one last,
+        which is exactly the order a first-row fallback would answer for.
+        """
+        path = f"{TIERS[0]}/pvc-orphan-with-task"
+        _, _, err = run(
+            estate(
+                snapshots={
+                    path: [
+                        snapshot(path, "aaa-migrate", 4_900_000),
+                        snapshot(path, "zzz-auto-2026-12-05_03-20", 4_000_000),
+                    ]
+                }
+            )
+        )
+
+        self.assertIn("newest=aaa-migrate", err)
+
+    def test_createtxg_is_read_in_both_spellings(self):
+        """The appliance answers `"createtxg": "9644920"`; an int reader ties every row at -1.
+
+        Regression, and the reason this suite's fixture writes the STRING by default: the first
+        version of #724's change used `isinstance(createtxg, int)` and passed every case here
+        while naming `auto-2026-12-12` as the newest of a dataset whose newest was `12-14`.
+        """
+        path = f"{TIERS[0]}/pvc-orphan-with-task"
+        for wire in ("string", "int"):
+            _, _, err = run(
+                estate(
+                    snapshots={
+                        path: [
+                            snapshot(path, "zzz-auto-2026-12-05_03-20", 4_000_000, wire=wire),
+                            snapshot(path, "aaa-migrate", 4_900_000, wire=wire),
+                        ]
+                    }
+                )
+            )
+            self.assertIn("newest=aaa-migrate", err, f"createtxg as {wire} lost the ordering")
+
+    def test_a_payload_with_no_txg_falls_back_to_creation_time(self):
+        """The `pool/snapshot` shape, kept working because the fallback is not decoration.
+
+        A reader that knew only `createtxg` would answer `newest=none` for every dataset the day the
+        appliance stops answering it inline — a quieter failure than a raise, and the worse one.
+        """
+        path = f"{TIERS[0]}/pvc-orphan-with-task"
+        _, _, err = run(
+            estate(
+                snapshots={
+                    path: [
+                        snapshot(path, "migrate", epoch_ms=1_764_000_000_000),
+                        snapshot(path, "auto-2026-12-05_03-20", epoch_ms=1_764_900_000_000),
+                    ]
+                }
+            )
+        )
+
+        self.assertIn("newest=auto-2026-12-05_03-20", err)
 
     def test_a_released_volume_still_names_its_dataset(self):
         """A `Released` PV is pv-audit's finding, not this one's.
@@ -581,7 +668,7 @@ def _dead_keep_entries(recorded: tuple[str, ...] | None = None) -> list[str]:
     named = dataset.referenced_datasets(world["pvs"])
     prefixes = TIERS + tuple(sorted(prefix for prefix in by_prefix if prefix not in TIERS))
     judged = dataset.judge(
-        dataset.read_datasets(ports.appliance, prefixes, named),
+        dataset.read_datasets(ports.appliance, prefixes),
         named,
         dataset.task_index(world["tasks"]),
         ports.kubectl("get", "volumesnapshotcontent")["items"],
@@ -646,33 +733,102 @@ class Derivation(unittest.TestCase):
         self.assertIn("truenas-csi-secret.sops.yaml", str(caught.exception))
 
 
-class ReadBudget(unittest.TestCase):
-    def test_a_live_volume_is_never_asked_for_its_snapshots(self):
-        """The audit pays per ORPHAN, not per dataset — what keeps ~50 appliance calls down to ~25.
+class _Response:
+    """The bit of `http.client.HTTPResponse` `appliance_get` uses: a context manager that reads."""
 
-        A snapshot listing only makes a finding readable, so asking for one about a volume no
-        report will mention is a call made for nothing. On an estate that is mostly live volumes
-        that is the difference between this being runnable during an incident and being a scan.
-        """
-        world = estate(
-            datasets={TIERS[0]: [dataset_object(f"{TIERS[0]}/pvc-aaaa")], TIERS[1]: []},
-            pvs=[volume(f"{TIERS[0]}/pvc-aaaa")],
+    def __init__(self, payload: bytes):
+        self._payload = payload
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exception):
+        return False
+
+    def read(self):
+        return self._payload
+
+
+class AnApplianceThatFailsToAnswer(unittest.TestCase):
+    """A 5xx gets ONE retry, and a 4xx or a second 5xx is final — measured, not assumed.
+
+    On 2026-12-14 the appliance answered `504` to this audit twice while it was destroying a 544 GiB
+    NFS dataset (loadavg 13.4 on 4 cores), then answered the same request `200` in eleven seconds;
+    the CSI driver's own `DeleteVolume` retry succeeded in that same window on its second attempt.
+    A `504` therefore means "ask again", and the run it used to cost was every finding collected so
+    far — the audit aborted on the first one. It does not mean "ask forever": the runbook's rule for
+    a held lease applies, so the second answer is the last one.
+    """
+
+    def setUp(self):
+        self.key = os.environ.get("TRUENAS_API_KEY")
+        os.environ["TRUENAS_API_KEY"] = "test-key"
+        self.pause = dataset.RETRY_PAUSE_SECONDS
+        dataset.RETRY_PAUSE_SECONDS = 0
+
+    def tearDown(self):
+        dataset.RETRY_PAUSE_SECONDS = self.pause
+        if self.key is None:
+            os.environ.pop("TRUENAS_API_KEY", None)
+        else:
+            os.environ["TRUENAS_API_KEY"] = self.key
+
+    @staticmethod
+    def opener(statuses: list[int | None], calls: list[str]):
+        """Answer the nth call with `statuses[n]`, or 200 with a body when it is None."""
+
+        def open_(request, timeout):
+            calls.append(request.full_url)
+            status = statuses[len(calls) - 1]
+            if status is not None:
+                raise urllib.error.HTTPError(request.full_url, status, "simulated", {}, io.BytesIO())
+            return _Response(b'{"answered": true}')
+
+        return open_
+
+    def test_a_504_is_retried_once_and_the_run_survives(self):
+        calls: list[str] = []
+
+        answer = dataset.appliance_get(
+            "/api/v2.0/pool/dataset?id=nova%2Fk8s", opener=self.opener([504, None], calls)
         )
-        ports = Ports(world)
-        asked: list[str] = []
-        original = ports.appliance
 
-        def recording(path: str):
-            asked.append(path)
-            return original(path)
+        self.assertEqual(answer, {"answered": True})
+        self.assertEqual(len(calls), 2)
 
-        dataset.read_datasets(recording, TIERS, dataset.referenced_datasets(world["pvs"]))
+    def test_a_second_504_is_final_rather_than_a_loop(self):
+        calls: list[str] = []
 
-        self.assertEqual([path for path in asked if path.startswith("/api/v2.0/pool/snapshot?")], [])
-        self.assertEqual(len([path for path in asked if path.startswith("/api/v2.0/pool/dataset?")]), 2)
+        with self.assertRaises(audit_common.AuditError) as caught:
+            dataset.appliance_get("/api/v2.0/pool/dataset?id=x", opener=self.opener([504, 504, None], calls))
 
-    def test_an_orphan_is_asked_for_its_snapshots(self):
-        """The other half, so the optimisation cannot silently stop reporting what a volume holds."""
+        self.assertEqual(len(calls), 2, "a third attempt is the loop the runbook forbids")
+        self.assertIn("HTTP 504", str(caught.exception))
+        self.assertIn("after 2 attempt(s)", str(caught.exception))
+
+    def test_a_4xx_is_final_on_the_first_answer(self):
+        calls: list[str] = []
+
+        with self.assertRaises(audit_common.AuditError) as caught:
+            dataset.appliance_get("/api/v2.0/pool/dataset?id=x", opener=self.opener([401, None], calls))
+
+        self.assertEqual(len(calls), 1, "a rejected credential does not become accepted")
+        self.assertIn("HTTP 401", str(caught.exception))
+
+
+class ReadBudget(unittest.TestCase):
+    """What the audit costs: one call per audited tree, and no snapshot endpoint at all.
+
+    The cost model is a correctness property here, not an optimisation. `pool/snapshot` costs ~10 s
+    PER CALL on TrueNAS-25.10.4 whatever it is filtered by (measured 2026-12-14, #724: 10.96 s for
+    one dataset, 10.30 s for the same dataset with `limit=1` and a sort, 11.04 s for the whole pool
+    with `limit=1`), and a 25-orphan run at one call per orphan was 4m19s — long enough that the
+    loaded appliance's `504` landed mid-run and threw away every finding already collected. Asking
+    for `extra.snapshots=true` on the tree read answers the same question in 1.4 s and leaves
+    nothing to fail separately.
+    """
+
+    def test_every_tree_is_one_call_and_the_snapshot_endpoint_is_never_used(self):
         world = estate()
         ports = Ports(world)
         asked: list[str] = []
@@ -682,10 +838,50 @@ class ReadBudget(unittest.TestCase):
             asked.append(path)
             return original(path)
 
-        dataset.read_datasets(recording, TIERS, dataset.referenced_datasets(world["pvs"]))
+        dataset.read_datasets(recording, TIERS)
 
-        snapshots = [path for path in asked if path.startswith("/api/v2.0/pool/snapshot?")]
-        self.assertEqual(len(snapshots), 2, snapshots)  # the two orphans, neither live volume
+        self.assertEqual(
+            [path for path in asked if path.startswith("/api/v2.0/pool/snapshot?")],
+            [],
+            "the per-dataset snapshot read is what cost 10 s a call and 504'd the run",
+        )
+        trees = [path for path in asked if path.startswith("/api/v2.0/pool/dataset?")]
+        self.assertEqual(len(trees), len(TIERS), trees)
+
+    def test_the_tree_read_asks_for_the_snapshots_inline(self):
+        """The flag is the whole change: without it the listing is a second, expensive call."""
+        world = estate()
+        ports = Ports(world)
+        asked: list[str] = []
+        original = ports.appliance
+
+        def recording(path: str):
+            asked.append(path)
+            return original(path)
+
+        dataset.read_datasets(recording, TIERS)
+
+        for path in asked:
+            self.assertIn("extra.children=true", path)
+            self.assertIn("extra.snapshots=true", path)
+
+    def test_a_live_volume_still_carries_its_newest_snapshot(self):
+        """Inline means unconditional: the read no longer asks only about orphans, and must not.
+
+        A conditional listing was the old shape and it is what made the audit's cost follow the
+        number of orphans. One call answers for every child, so a live volume's newest is simply
+        never printed — `judge` decides that, not the read.
+        """
+        live = f"{TIERS[0]}/pvc-aaaa"
+        world = estate(
+            datasets={TIERS[0]: [dataset_object(live)], TIERS[1]: []},
+            snapshots={live: [snapshot(live, "auto-2026-12-05_03-20", 7)]},
+            pvs=[volume(live)],
+        )
+
+        read = dataset.read_datasets(Ports(world).appliance, (TIERS[0],))
+
+        self.assertEqual(read, [{"name": live, "used": 1024, "newest": "auto-2026-12-05_03-20"}])
 
 
 class Report(unittest.TestCase):
