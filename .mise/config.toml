@@ -10,7 +10,7 @@ jq = "1.8.2"           # used by scripts/lookups.py's pve filter (via scripts/qu
 kubeconform = "0.8.0"
 kubectl = "1.35.10"    # match cluster minor (terraform/variables.tf k8s_version); skew ±1
 kustomize = "5.8.3"
-lefthook = "2.3.2"
+lefthook = "2.3.3"
 node = "26.15.0"       # runtime for npm:oxfmt
 "npm:oxfmt" = "0.82.0"
 # No `python` entry, deliberately (#537): the interpreter belongs to uv, is pinned in
