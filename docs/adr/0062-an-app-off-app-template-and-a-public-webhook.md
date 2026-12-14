@@ -340,3 +340,50 @@ What is still open upstream:
   does not reach this deployment: `apps/agent-swarm/` configures neither Slack nor AgentMail,
   and the live API carries no `SLACK_*`/`AGENT_MAIL_*` env. Turn either on and this paragraph
   is the one to re-read.
+
+## Amendment (2026-12-14) — the claim holds nothing irreplaceable, so `snap7d` stands and #641 needs no migration
+
+#641 was filed on a premise nobody had measured: that the API's 10Gi carries the cluster's only
+at-rest encryption key, which would put `truenas-iscsi-snap7d` — ADR-0055's *regenerable-but-slow* —
+out of step with the tier table. Measured 2026-12-14 before deciding anything, the premise is false
+in every part.
+
+- **The key is an env var, and it is SOPS's.** `src/be/crypto/key-bootstrap.ts` resolves
+  `SECRETS_ENCRYPTION_KEY` first and reaches `<data dir>/.encryption-key` only when that is absent.
+  The live value is the one in `apps/agent-swarm/agent-swarm-secret.sops.yaml`: 44 characters, 32
+  bytes after decode, sha256 prefix `27186c98ec70` on both sides. The file does not exist.
+- **The page-session secret does not exist yet.** `src/utils/page-session.ts` has the same
+  precedence, with `.page-session-secret` third and auto-generation fourth, written on the first page
+  launch. `pages` has **0** rows, so nothing was ever signed and nothing written.
+- **The claim is empty, not merely free of those two files.** Inside the pod `/app/data` holds only
+  `lost+found` (`df` 2.1 MiB of 9.8 GiB). The appliance reports `usedbydataset` 2,264,224 B and
+  `usedbysnapshots` 988,144 B, and the six `@auto-…` snapshots of task 44 (daily 03:40, 7 days, on
+  `nova/home-ops/iscsi/snap7d/pvc-713a3580…`) each use 0–204 KiB, the two newest 0 B.
+  `task_attachments` holds no `local-fs` row at all (agent-fs 10, github 19, url 2), so
+  `/app/data/fs` was never a provider root in anger — and since v2.19.0 it cannot become one (the
+  amendment above).
+- **There was no NFS volume to copy it from.** The claim's only PV, `pvc-713a3580…`, was created
+  2026-12-08T08:29:09Z — at launch — on `truenas-iscsi-snap7d`; no released PV names the claim; all
+  37 historical versions of the HelmRelease state `snap7d` for `api.storage` (ADR-0075's NFS→iSCSI
+  window changed `poolDefaults.storage`, the eleven personal volumes, and nothing else); and a scan
+  of the roots of all 58 `nova/k8s` + `nova/home-ops/nfs` datasets found no `.encryption-key`, no
+  `.page-session-secret` and no `agent-swarm-db.sqlite`.
+
+**Decision: the class stays `truenas-iscsi-snap7d`, and #641 closes with no migration.** The volume
+is what its class says it is. Nothing on it is irreplaceable: the at-rest key lives in SOPS and
+reaches the process as an env var, and the page-session secret regenerates on demand at the cost of
+the sessions it signed (none). The two sentences in this ADR's decision §4 — "at-rest encryption key
++ page-session secret", and the claim that ADR-0055 calls that volume "irreplaceable but small",
+which ADR-0055 assigns to `snap30d` — were the error; the class was right. A migration would also
+have been a claim recreate rather than an edit, because `storageClass` is immutable on a claim the
+chart names (`docs/storage-snapshots.md` › "A claim the chart names itself") — downtime for nothing.
+
+Stated so it is not re-litigated from memory: **`snap30d` becomes the answer only if** a `local-fs`
+attachment row appears (an inbound chat attachment, the residual above) or page sessions must
+survive a claim recreate. The first is what the 7-day window actually covers; the second is
+`PAGE_SESSION_SECRET` from the auth Secret — a values change, not a tier change, and one worth
+making when pages get used rather than now, when `pages` is empty.
+
+The claim's cost is reservation, not data: 12.16 GiB withheld for a 10 GiB volsize, because an
+iSCSI zvol is fully reserved (`refreservation`), and that is the price of a `/app/data` that
+survives a reschedule.

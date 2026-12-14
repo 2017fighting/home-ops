@@ -71,11 +71,14 @@
 # STORAGE, two classes for one reason: these NFS exports SQUASH ROOT (ADR-0062 records it;
 # `apps/ntfy`'s header, its original home, went with ntfy — ADR-0074)
 # and the server image ships no USER, so a root-running API cannot write an NFS claim.
-# The API's 10Gi (at-rest encryption key + page-session secret) is on a BLOCK tier where
-# root can write and the key gets a snapshot window — `truenas-iscsi-snap7d`, which
-# ADR-0055 defines as "regenerable but slow" and NOT as "irreplaceable but small" (that
-# is snap30d, where agent-fs's claim below sits). That mismatch is #641's to decide, not a
-# reason to re-tier here.
+# The API's 10Gi is on `truenas-iscsi-snap7d`: the BLOCK tier the paragraph above requires,
+# and snap7d because this claim is that tier's own definition — regenerable, measured rather
+# than assumed (#641, ADR-0062's 2026-12-14 amendment). The at-rest key is
+# `SECRETS_ENCRYPTION_KEY` from `agent-swarm-secret` (key-bootstrap.ts reads the env var before
+# any on-disk fallback, and the live value is SOPS's byte for byte), the page-session secret is
+# written lazily on the first page launch and costs only the sessions it signed to regenerate
+# (`pages` has 0 rows), and the volume is empty besides: 2.16 MiB of ext4 metadata and six
+# 0–204 KiB snapshots on the appliance, no `local-fs` attachment row ever. Nothing to re-tier.
 #
 # THE PERSONAL VOLUMES ARE BLOCK TOO, since ADR-0075, and for the opposite reason to the
 # squashed-root one: a pool's `/workspace/personal` is a git-worktree and `bun install`
@@ -323,8 +326,8 @@ spec:
           memory: 1Gi
       storage:
         size: 10Gi
-        # Block tier, not truenas-nfs-retain: root-squash would refuse the API's writes,
-        # and this volume holds the at-rest key + page-session secret (ADR-0055 snap7d).
+        # Block tier (see the root-squash above), and snap7d because the claim is regenerable:
+        # key in SOPS, page session re-mintable — measured 2026-12-14, ADR-0062's amendment.
         storageClassName: truenas-iscsi-snap7d
 
     # REQUESTS ARE A MEASUREMENT (2026-12-09, #618) — the **Right-size pass** defined in
