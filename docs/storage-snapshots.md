@@ -631,12 +631,27 @@ visible from the node — `kubectl debug` cannot reach it (kube-system enforces 
   `volumeClaimTemplates` claims (ADR-0062), which are `truenas-nfs-retain` and sit in the legacy
   `nova/k8s` tree with no schedule at all. So the class did not retire, it changed hands, and the
   sentence was true only for the hours between the two. ADR-0075 moves those eleven onto
-  `truenas-iscsi-snap30d`, which is what makes it true again — **the class stays declared anyway**:
-  one `Released` PV still names it — `pvc-03fd36c6`, javdb-rss's state — and it is in
-  `scripts/pv-audit.py`'s `KEEP` map on purpose (ADR-0031). The other three were #704's stuck
-  `personal-*` datasets, deleted with the rest on 2026-12-14. The class goes when that last PV does.
+  `truenas-iscsi-snap30d` on 2026-12-13, which is what makes it true again — and as of 2026-12-14
+  **no object names the class at all**: no bound claim, no `Released` PV. The last dataset it ever
+  provisioned was `pvc-03fd36c6` (javdb-rss's state), carried as a `KEEP` entry until it turned out
+  to be a mislabel rather than a decision — ADR-0031 had explicitly rejected keeping that data, and
+  its amendment records the correction — so dataset, PV and entry all went, and #704's three stuck
+  `personal-*` datasets went in the same pass. The class is still declared; retiring it is its own
+  change, since dropping `datasetPath: k8s` also drops `nova/k8s` from `dataset-audit`'s denominator.
   (Its `volumeClaimTemplate` twin is the reason a class move for a StatefulSet is a claim recreate,
   not an edit: the class lives in a chart value and the claim's name is the pod's.)
   `truenas-iscsi-retain` remains the opposite case: deleted by #524 while its rollback window was
   still open, so its two `Released` PVs name a missing class (ADR-0057, amended 2026-12-07; #526
   recreates it by hand if the window is ever exercised).
+- **The flat `nova/pvc-*` tree is outside the audit's denominator.** `dataset-audit` derives the trees
+  it walks from each StorageClass's `pool` + `datasetPath`, so a volume created before those existed
+  — `nova/pvc-<uuid>`, neither key present — is invisible to it even when nothing names it at all.
+  ADR-0036's paperclip zvol (`nova/pvc-fdb8bbd2…`, 12.16 GiB, "reported, not touched" on 2026-11-03)
+  sat there unreported for six weeks and was found by hand on 2026-12-14, the same day javdb-rss's
+  `Retain` claim turned out to be a real volume (ADR-0031's amendment) — the same shape, one level
+  further out. The manual check is `mise run dataset-audit -- --prefix nova` — a prefix names a PARENT
+  dataset, so `nova/pvc` matches nothing and the audit refuses rather than reporting clean. That run
+  reports the five host-managed trees (`nova/data`, `nova/home-ops`, `nova/important`, `nova/k8s`,
+  `nova/snapshots`) as unclaimed too, which is expected; read it by name. Worth running beside the
+  default after a batch of retires rather than on a schedule. The tree is not empty on purpose
+  today: #526's two `pg-cluster` datasets wait out their 30-day window there until 2027-01-04.

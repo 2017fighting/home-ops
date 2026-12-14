@@ -187,3 +187,19 @@ it was inspected and applied by hand, and the following plan is empty.
   week before this run was 2.0-3.4 GiB over.
 - Deleting the agent-sandbox CRD is irreversible for any Sandbox CR left in a tenant
   namespace. The order (app → tenant namespace → CRD) is what makes that a non-event.
+
+## Amendment (2026-12-14) — the paperclip zvol, the one row that outlived the table
+
+The table above lists paperclip's backing store as "reported, not touched". It survived the rest of
+the batch by six weeks for a structural reason: it was a **zvol on the flat tree** —
+`nova/pvc-fdb8bbd2-c50f-4109-9256-f1b3caf08f78`, 10 GiB `volsize`, 12.16 GiB with `refreservation` —
+not an NFS dataset under `nova/k8s`. `dataset-audit` derives the trees it walks from each
+StorageClass's `pool` + `datasetPath`, and the flat tree has neither, so no audit ever reported it.
+
+The other five rows of that table are NFS datasets under `nova/k8s`; all five were deleted on
+2026-12-14 with #502's batch. This one was found by hand on the same day: no PV, no PVC, no
+`VolumeSnapshotContent`, no snapshot, no `pool.snapshottask` named it, and paperclip's tenant
+namespace was already gone. **Destroyed 2026-12-14, 12.16 GiB back.**
+
+The blind spot is the part to carry forward: it is now a Known gap in `docs/storage-snapshots.md`,
+with `mise run dataset-audit -- --prefix nova` as the manual check that covers it (a prefix names a parent dataset — `nova/pvc` matches nothing).

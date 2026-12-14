@@ -87,3 +87,30 @@ Retire it end to end, and keep none of its state on any surface:
   (named-port scrape), `oh-my-mdc` (the `absent()`-free VMRule, the two-surface split),
   `omniroute` (the uid/gid + fsGroup pair with truenas-csi). ADR-0019/0020/0029 and
   `docs/research/egress-split/` keep their references: they are the record, not the config.
+
+## Amendment (2026-12-14) — there was a PVC, and it outlived the retire by four weeks
+
+The decision above says *"there is no PVC (the want list and `mteam.json` live in the container's own
+filesystem, so deleting the namespace deletes them)"*. **That was wrong.** The app did have a volume —
+`pvc-03fd36c6-9881-430e-b005-e09049018baa` on `truenas-nfs-retain` — and `Retain` is why deleting the
+namespace did not delete it. `apps/javdb-rss/` never carried a PVC document, which is how the claim
+escaped both the retire's inventory and this ADR's reading; the dataset it left holds exactly the
+state the rejected alternative above names:
+
+| path | size |
+|---|---|
+| `pin.json` | 38 KB |
+| `mteam/mteam.json` | 8 KB |
+| `mteam/torrents/*.torrent` (16 files) | 10–177 KB each, ~1.1 MB together |
+
+`scripts/pv-audit.py` carried it as a `KEEP` entry — "javdb-rss's state, retained by ADR-0031's
+retirement (recovery point)" — which attributed to this ADR a decision it had not made: the ADR
+rejected keeping exactly that data, and the torrents were left seeding in qBittorrent rather than
+archived, so the 16 `.torrent` copies are not the last of anything.
+
+**Destroyed 2026-12-14**, dataset then PV then `KEEP` entry. The "nothing is kept" decision is
+unchanged — this was its recorded state, not an exception to it. What is worth keeping is the
+inventory lesson: a claim no manifest declares is a volume no retire list contains, so `pv-audit`
+noticing it was the only thing between it and being forgotten. The same shape recurred the same day in
+ADR-0036's paperclip zvol, which sat on the *flat* tree where no audit walks at all — that blind spot
+is now a Known gap in `docs/storage-snapshots.md`.

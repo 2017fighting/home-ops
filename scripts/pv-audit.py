@@ -77,18 +77,14 @@ ROW_TOKEN = re.compile(r"<<\s*inputs\.name\s*>>")
 # remove-app runbook can point at. Each entry needs the reason, or it is drift.
 #
 #   name: why it is kept, and anything a reader must know before deleting it
-KEEP: dict[str, str] = {
-    # ADR-0031 retired javdb-rss; this PV is the retained copy of its subscription data,
-    # and nothing in git declares it any more, so the audit is right to notice it. Kept
-    # deliberately: deleting it drops the only remaining copy. volumeHandle
-    # nova/k8s/pvc-03fd36c6-9881-430e-b005-e09049018baa names the TrueNAS dataset.
-    # Delete the dataset first, then remove this entry — in that order, or the audit
-    # re-reports the PV as an orphan and someone has to re-derive why it was kept.
-    "pvc-03fd36c6-9881-430e-b005-e09049018baa": (
-        "javdb-rss's state, retained by ADR-0031's retirement (recovery point; "
-        "backing dataset nova/k8s/pvc-03fd36c6-9881-430e-b005-e09049018baa)"
-    ),
-}
+KEEP: dict[str, str] = {}
+# Empty since 2026-12-14: the last entry was javdb-rss's `pvc-03fd36c6`, and it was a
+# MISLABEL rather than a decision — ADR-0031 had explicitly rejected keeping that data
+# ('the want list / mteam.json describe subscriptions that stopped being used'), and the
+# data was still there only because the claim was a `Retain` volume no manifest declared.
+# The dataset went first, then the PV, then the entry (ADR-0031's amendment has the order).
+# The next entry needs a reason that survives the same reading: cite the ADR that decided
+# it, not the retire that left it behind.
 
 
 def declared_pv_names(root: str = REPOSITORY) -> set[str]:
