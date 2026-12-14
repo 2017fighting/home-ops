@@ -12,7 +12,7 @@ kubectl = "1.35.10"    # match cluster minor (terraform/variables.tf k8s_version
 kustomize = "5.8.3"
 lefthook = "2.3.3"
 node = "26.15.0"       # runtime for npm:oxfmt
-"npm:oxfmt" = "0.82.0"
+"npm:oxfmt" = "0.83.0"
 # No `python` entry, deliberately (#537): the interpreter belongs to uv, is pinned in
 # `.python-version`, and is installed by `uv sync` (the `[deps.uv]` provider below). mise
 # cannot read `.python-version` (verified), so keeping a pin here as well would be a
