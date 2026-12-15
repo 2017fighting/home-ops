@@ -28,7 +28,6 @@ spec:
   hostnames:
     - lanraragi.${cluster_domain}
     - neokikoeru.${cluster_domain}
-    - mdc.${cluster_domain}
     - download.${cluster_domain}
     - syncthing.${cluster_domain}
     - agent-swarm-webhook.${cluster_domain}

@@ -102,3 +102,11 @@ pattern currently in use. qbt's own `qbittorrent-config` claim keeps `ReadWriteM
 immutable on a bound PVC, so dropping its second reader would mean recreating the volume the whole
 2026-11-12 migration moved onto the cluster, and the comments in `apps/qbittorrent-private/config-pvc.yaml`
 say so.
+
+## Amendment (2026-12-15) — `oh-my-mdc` retired
+
+**The co-mount set is now six.** `oh-my-mdc` (the JAV metadata scraper) went the same way the two
+above did: its App Registry row, its Hardlink Substrate row and `apps/oh-my-mdc/` left together
+([ADR-0083](0083-oh-my-mdc-retires.md)). Set: qbittorrent-private, jellyfin, moviepilot, autosubs,
+neokikoeru, qui. This is again a member leaving, not a meaning changing — the pairing rule, the
+substrate template and the row-removal runbook are untouched.

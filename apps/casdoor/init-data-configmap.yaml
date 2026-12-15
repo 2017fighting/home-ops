@@ -719,7 +719,6 @@ data:
           "redirectUris": [
             "https://lanraragi.${cluster_domain}/caswaf-handler",
             "https://neokikoeru.${cluster_domain}/caswaf-handler",
-            "https://mdc.${cluster_domain}/caswaf-handler",
             "https://download.${cluster_domain}/caswaf-handler",
             "https://syncthing.${cluster_domain}/caswaf-handler",
             "https://agent-swarm-webhook.${cluster_domain}/caswaf-handler",
@@ -817,13 +816,6 @@ data:
           "name": "neokikoeru.${cluster_domain}",
           "displayName": "neokikoeru.${cluster_domain}",
           "domain": "neokikoeru.${cluster_domain}",
-          "casdoorApplication": "gate"
-        },
-        {
-          "owner": "people",
-          "name": "mdc.${cluster_domain}",
-          "displayName": "mdc.${cluster_domain}",
-          "domain": "mdc.${cluster_domain}",
           "casdoorApplication": "gate"
         },
         {

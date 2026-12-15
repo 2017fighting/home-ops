@@ -267,20 +267,6 @@ spec:
       edge: gated
       deps:
         - name: edge
-    - name: oh-my-mdc
-      path: apps/oh-my-mdc
-      # DMM is reached through the router's mihomo Japan egress. A pod that egresses
-      # directly (i.e. one carrying the `egress: direct` label, ADR-0025) gets the
-      # geo-blocked variant instead — this app must never take that label.
-      edge: gated
-      deps:
-        - name: edge
-        - name: authelia # ext-auth policy table = the gate this hostname relies on
-        - name: storage # apply ordering for the media PV/PVC the substrate row renders
-        - name: infra-database-cluster # the two Clusters + the pg-oh-my-mdc Database CR
-        - name: reflector # mirror of oh-my-mdc-role-password into this namespace
-        - name: qbittorrent-private # poll adds releases to it; its autorun hook calls back here
-        - name: jellyfin # side effects refresh its library after filing
     - name: openlist
       path: apps/openlist
       edge: sso

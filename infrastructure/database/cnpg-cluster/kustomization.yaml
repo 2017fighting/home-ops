@@ -39,8 +39,6 @@ resources:
   - pg-jellyfin.yaml
   - role-password-qui.sops.yaml
   - pg-qui.yaml
-  - role-password-oh-my-mdc.sops.yaml
-  - pg-oh-my-mdc.yaml
   - role-password-agent-swarm.sops.yaml
   - pg-agent-swarm.yaml
   # ADR-0076: the read-only login `db-query` runs as, and the hourly CronJob that keeps

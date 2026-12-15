@@ -80,8 +80,9 @@
 # apps/cloudflared/helmrelease.yaml, and a degraded-but-serving edge is not the
 # incident this ticket is about.
 #
-# Contrast with the rule that refuses absent() on purpose (apps/oh-my-mdc): that
-# subject redeploys with `Recreate`, so absence would page on its own restarts. Here
+# Contrast with the rule that refuses absent() on purpose (oh-my-mdc's VMRule, retired
+# 2026-12-15 by ADR-0083): that subject redeployed with `Recreate`, so absence would
+# page on its own restarts. Here
 # the connector being gone IS the incident, and the 5m window above is what pays for
 # the difference.
 #

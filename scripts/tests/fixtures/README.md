@@ -79,7 +79,7 @@ per-object. It is also internally consistent on purpose: every `volumeattachment
   `home-cp-2` from `2026-07-15T13:52:49Z`, both holding
   `external-attacher/csi-truenas-io`), so the tests *derive* that shape from a captured
   attachment instead — `terminating()` in the test file says so.
-- `ns.json` (46) — **trimmed** to `metadata.name`, the only field `pv-audit.py` reads from
+- `ns.json` (43) — **trimmed** to `metadata.name`, the only field `pv-audit.py` reads from
   a namespace (it uses the live set to flag a `claimRef` whose namespace no longer exists).
   Kept because a missing fixture is an error in the stub, and that audit asks for
   namespaces: without this file its contract tests would fail for the wrong reason.
@@ -94,7 +94,10 @@ per-object. It is also internally consistent on purpose: every `volumeattachment
   one also re-captured the file in full, which is why it carries every live namespace again
   rather than the 39-of-48 slice the previous capture had drifted to. `homarr` is the fourth
   (ADR-0064), dropped here in the same commit as its App Registry row; this capture was never
-  re-taken in full, so 46 is the slice rather than the live count.
+  re-taken in full, so the number is the slice rather than the live count. Three names have left
+  the slice since and only the last of them updated this line — `lldap` and `dynacat` (both
+  2026-12-14) went without it, `oh-my-mdc` (ADR-0083) is the fifth counted drop — which is why it
+  now reads 43 rather than the 46 the sentence above wrote down.
 - `nodes.json` (3) and `daemonset.json` (1) — the cluster as `spegel-verify.py` sees it, so its
   clean case is a real node set and a real Spegel DaemonSet status. **Trimmed**, like
   `statefulset.json` and for the same reason: the captures are 92 KB and 12 KB of taints,

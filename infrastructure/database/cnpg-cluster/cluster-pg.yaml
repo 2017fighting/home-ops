@@ -244,10 +244,6 @@ spec:
         login: true
         passwordSecret:
           name: qui-role-password
-      - name: oh-my-mdc
-        login: true
-        passwordSecret:
-          name: oh-my-mdc-role-password
       # ADR-0062: the agent swarm's control plane — tasks, agents, schedules and the
       # memory vectors (pgvector is in this Cluster's standard operand image). The
       # Database CR creates the database but NOT its owner role; this row is what makes

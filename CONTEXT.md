@@ -239,7 +239,7 @@ Implementation: each shape has its own manager and file patterns — `flux` for 
 
 ## Storage
 
-**Hardlink Substrate**: The single shared `data/media` ZFS dataset that the media pipeline's apps (qbittorrent-private + jellyfin + moviepilot + autosubs + neokikoeru + oh-my-mdc + qui) must co-mount so cross-app hardlinks work. Hardlinks cannot cross ZFS datasets, so this dataset is deliberately _not_ split per app. (See ADR-0001.) _Avoid_: "media volume," "media share."
+**Hardlink Substrate**: The single shared `data/media` ZFS dataset that the media pipeline's apps (qbittorrent-private + jellyfin + moviepilot + autosubs + neokikoeru + qui) must co-mount so cross-app hardlinks work. Hardlinks cannot cross ZFS datasets, so this dataset is deliberately _not_ split per app. (See ADR-0001.) _Avoid_: "media volume," "media share."
 
 Implementation: `clusters/home/hardlink-substrate.yaml` — a flux-operator ResourceSet whose `inputs` are the membership rows (one per media app); the NFS facts and the PV+PVC pair template live once in the shared template, each rendered object carrying BOTH prune-disabled markers (the operator's GC honors only its own key). Membership ≠ registration: an app can exist without mounting media.
 
