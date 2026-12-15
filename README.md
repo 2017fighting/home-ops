@@ -4,6 +4,19 @@
 
 Flux GitOps repository for a three-node Talos Linux homelab on Proxmox VE: Cilium as the CNI, Envoy Gateway at the edge behind a Cloudflare Tunnel, and 27 self-hosted apps declared as `app-template` HelmReleases. There is no application code — every object the cluster runs is declared here as YAML and reconciled by Flux, with secrets SOPS-encrypted and the VMs provisioned by Terraform.
 
+## The public copy
+
+A scrubbed copy of this repository is published at
+[`2017fighting/home-ops-public`](https://github.com/2017fighting/home-ops-public). It is rebuilt,
+not mirrored: every commit's files **and message** pass through `git filter-repo
+--replace-text/--replace-message` with the cluster's domain (now one SOPS value, ADR-0082) and the
+credentials an early planning document had quoted, and the copy carries only `main` — a fresh
+repository has no `refs/pull/*`, which a rewritten history in place would keep alive for every one
+of this one's 500+ pull requests.
+
+That is why its commit hashes differ from these: the ADR citations in this archive are the ones
+that resolve. **Nothing is applied from the copy**; Flux reads this repository.
+
 ## Requirements
 
 - [mise](https://mise.jdx.dev) — pins and installs the whole toolchain (`kustomize`, `kubeconform`, `flux`, `flux-operator`, `talosctl`, `terraform`, `sops`, `uv`, the linters).
