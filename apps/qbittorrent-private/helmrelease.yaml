@@ -37,8 +37,24 @@
 # forwards announce_port to libtorrent when LIBTORRENT_VERSION_NUM >= 20011, so
 # the previous 1.2.20 image ignored announce_port. Moving from lt1 to lt2 invalidates
 # libtorrent 1.x fastresume data, causing a one-time full recheck of ~6900 torrents
-# over NFS. The 90m startup probe (540 × 10s = 5400s) and 100m HelmRelease timeout
-# remain the right budget to absorb this recheck window before marking the container ready.
+# over NFS. The startup probe and the HelmRelease timeout are sized to absorb that recheck
+# window before marking the container ready; both have been widened since for the cold-start
+# work below (the probe to 900 × 10s = 150m, the timeout to 170m — see each).
+#
+# cold start on a COLD NAS: initContainer `prewarm` (#742).
+# The block move above removed the per-file NFS GETATTR storm, and it did not remove the cold
+# start: on 2026-12-14 the NAS rebooted at 21:31-21:36 (its own guest, four minutes before this
+# pod's qbt started) and the session load still spent **51 minutes** reading /config — 3.28 GiB
+# in **175,803 reads at ~20 ms each**, the volume's util pinned at 1.00, this container's CPU at
+# 0.007 cores (all of it page-wait, PSI io-stalled 0.5). Against a warm ARC the same reads cost
+# 0.3-0.8 ms, so what that boot paid for was ROUND TRIPS, and SQLite's 4 KB pages give the app no
+# way to batch them. `prewarm` reads the same tree sequentially at 1 MiB — ~2,100 operations
+# for the whole 2.05 GiB instead of 175,803, and 9.5 s for the 1.19 GiB database alone when the
+# ARC is warm — so those bytes are in the NAS's ARC before qbt asks for them.
+# Its price when the NAS is warm is ~10 s of this pod's start; its effect is only measurable on
+# the next NAS update (prediction: ~2-5 minutes instead of ~50, from 175,803 × 0.8 ms plus the
+# pre-read itself). The 12-13 boot's 101 min 40 s is NOT this: it had zero I/O and zero CPU for
+# 65 minutes and remains unattributed (#742).
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:
@@ -47,7 +63,11 @@ metadata:
 spec:
   releaseName: qbittorrent
   interval: 30m
-  timeout: 100m # outlasts the 90m startup probe (full recheck of ~6900 torrents over NFS)
+  # Outlasts the startup probe, which is what it is for. 900 × 10s is 150 minutes, and the
+  # probe's own budget was already longer than the 100m this used to be — 2026-12-13's cold
+  # start took 101 min 40 s, i.e. past it. 170m covers 150m plus the prewarm initContainer
+  # (a warm NAS: ~10 s; a cold one: minutes) with the same margin the old pair had.
+  timeout: 170m
   targetNamespace: qbittorrent-private
   chartRef:
     kind: OCIRepository
@@ -65,6 +85,33 @@ spec:
           # the header. Opt-in, not namespace-wide (ADR-0044).
           reloader.stakater.com/search: "true"
         initContainers:
+          # Warm the NAS before qBittorrent reads a page of it (#742) — see the header for the
+          # measurement. Order against `check` does not matter (this only reads /config; `check`
+          # rewrites one 50 KB file in it), and both run before the `app` container starts.
+          # It NEVER fails the pod: every error is a WARN, and a missing /config is exit 0.
+          prewarm:
+            image:
+              repository: library/python
+              tag: "3.15-alpine"
+              pullPolicy: IfNotPresent
+            command:
+              - python3
+              - /scripts/warm.py
+            env:
+              PYTHONDONTWRITEBYTECODE: "1"
+              PYTHONUNBUFFERED: "1"
+            envFrom:
+              - configMapRef:
+                  name: sidecar-env
+            resources:
+              # 1 MiB mmap per lane, and O_DIRECT means nothing else is charged. Do NOT raise
+              # this "so it can cache the volume": the page cache is what O_DIRECT avoids, and
+              # 2 GiB charged to a 64Mi cgroup would only thrash.
+              requests:
+                cpu: 50m
+                memory: 32Mi
+              limits:
+                memory: 64Mi
           check:
             image:
               repository: library/python
@@ -246,6 +293,8 @@ spec:
           main:
             check:
               - path: /config
+            prewarm:
+              - path: /config
             app:
               - path: /config
       # The punch (ADR-0044, #355): `<name>-punch`, written by punch-controller beside
@@ -284,6 +333,9 @@ spec:
         advancedMounts:
           main:
             check:
+              - path: /scripts
+                readOnly: true
+            prewarm:
               - path: /scripts
                 readOnly: true
             announce:

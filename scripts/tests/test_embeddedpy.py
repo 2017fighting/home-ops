@@ -128,18 +128,17 @@ class ModuleLoading(unittest.TestCase):
 
     REAL = "apps/egress-canary/configmap.yaml"
 
-    def test_the_real_tree_ships_the_four_scripts_this_extractor_is_expected_to_see(self):
+    def test_the_real_tree_ships_the_scripts_this_extractor_is_expected_to_see(self):
         """The anti-vacuous control: discovery over THIS repo, not over a fixture.
 
         The expected list is deliberately exhaustive rather than counted: a new ConfigMap
         script has to be added here, which is the moment someone notices it is now inside
         a gate (and the moment a mistyped `data` key that stops matching gets caught).
-        Four, not three, since cnpg-reaper joined — the extractor's header still says
-        "two ConfigMaps", and that sentence no longer counts what it walks. The snapshot
-        watch's script (ADR-0059) was one more and left with it (ADR-0073); Casdoor's
-        init_data merge (ADR-0077) took the place: it writes the file Casdoor seeds its
-        database from, so a typo there is a blank clientSecret in production — exactly
-        the kind of script this gate is for.
+        The COUNT is deliberately not in this docstring or the method name any more — it
+        said "four" while the list held five, and a name that has to be re-counted is one
+        more thing to forget. The newest entry is qbittorrent's `warm.py` (#742): the
+        initContainer that reads /config with O_DIRECT to warm the NAS's ARC, where a
+        silent no-op would cost ~50 minutes of WebUI downtime and nothing else.
         """
         self.assertEqual(
             [s.where for s in embeddedpy.discover(SCRIPTS.parent)],
@@ -148,6 +147,7 @@ class ModuleLoading(unittest.TestCase):
                 "apps/egress-canary/configmap.yaml:data.canary.py",
                 "apps/qbittorrent-private/configmap.yaml:data.init_conf.py",
                 "apps/qbittorrent-private/configmap.yaml:data.announce.py",
+                "apps/qbittorrent-private/configmap.yaml:data.warm.py",
                 "infrastructure/database/cnpg-reaper/configmap.yaml:data.reaper.py",
             ],
         )
