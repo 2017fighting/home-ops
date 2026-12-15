@@ -4,7 +4,7 @@
 # maddy relays to the Upstream Smarthost (smtp.qiye.aliyun.com:465) with the
 # ONE credential (smtp-relay-secret; rotation = `sops edit` + reloader). Apps
 # submit plaintext+unauth on :25 (ClusterIP only - no LB, no ingress);
-# envelope senders rewritten to noreply@example.com, header From per-app
+# envelope senders rewritten to noreply@${cluster_domain}, header From per-app
 # (ADR-0009 for the qiye sender-policy evidence). Queue lives in emptyDir:
 # mail queued while the smarthost is down is lost if its pod is deleted in
 # that window (accepted - notification mail, ADR-0009). 2 replicas smooth

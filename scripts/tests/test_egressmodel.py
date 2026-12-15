@@ -55,11 +55,11 @@ def policy_doc(
     selectors = []
     for h in src_hosts:
         if h is None:
-            selectors.append({"podSelector": {"matchLabels": {"home-ops.example.com/egress": "direct"}}})
+            selectors.append({"podSelector": {"matchLabels": {"home-ops.internal/egress": "direct"}}})
         else:
             selectors.append(
                 {
-                    "podSelector": {"matchLabels": {"home-ops.example.com/egress": "direct"}},
+                    "podSelector": {"matchLabels": {"home-ops.internal/egress": "direct"}},
                     "nodeSelector": {"matchLabels": {egressmodel.HOSTNAME_LABEL: h}},
                 }
             )

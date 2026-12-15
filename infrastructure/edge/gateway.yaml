@@ -9,13 +9,13 @@
 # parentRef). Through the staged window this Gateway sat on a spare address with a
 # single test route; the flip moved the pin and every route at once (ADR-0030 D10).
 #
-# The TLS Secret is cert-manager's wildcard (`wildcard-raenzo-com-tls`, in this
+# The TLS Secret is cert-manager's wildcard (`wildcard-tls`, in this
 # namespace) — the Certificate moved into this root from infrastructure/traefik with
 # the swap, so the object that renews it and the listener that serves it are read
 # together.
 #
 # `hostname` is deliberately unset (as Traefik's listener was): the wildcard cert
-# covers the zone, the tunnel's origin SNI (`edge.example.com`) matches it, and a
+# covers the zone, the tunnel's origin SNI (`edge.${cluster_domain}`) matches it, and a
 # listener hostname would silently refuse any route whose hostname fell outside it.
 #
 # Port 443, not Traefik's 8443: Envoy Gateway derives the proxy Service's ports
@@ -47,4 +47,4 @@ spec:
       tls:
         mode: Terminate
         certificateRefs:
-          - name: wildcard-raenzo-com-tls
+          - name: wildcard-tls

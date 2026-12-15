@@ -271,6 +271,13 @@ class GateCase(unittest.TestCase):
             encoding="utf-8",
         )
         (self.repo / "terraform" / "cloudflare").mkdir(parents=True)
+        # The Cluster Domain (ADR-0082): the gate reads it for BOTH roots now, so a fixture
+        # without it would fail before reaching the case each test is about. Flat on purpose —
+        # `read_cluster_domain` reads `data.` (the real ConfigMap) or the top level (this).
+        (self.repo / "clusters" / "home" / "flux-system").mkdir(parents=True)
+        (self.repo / "clusters" / "home" / "flux-system" / "cluster-settings.sops.yaml").write_text(
+            "cluster_domain: example.test\n", encoding="utf-8"
+        )
         (self.repo / "terraform" / "r2-credentials.sops.yaml").write_text(R2_DOCUMENT, encoding="utf-8")
         (self.repo / "terraform" / "registry-credentials.sops.yaml").write_text(
             REGISTRY_DOCUMENT, encoding="utf-8"

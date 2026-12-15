@@ -1,6 +1,6 @@
 ---
 # yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/gateway.networking.k8s.io/httproute_v1.json
-# Grafana — exposed at grafana.example.com via Traefik. Auth is app-native
+# Grafana — exposed at grafana.${cluster_domain} via Traefik. Auth is app-native
 # OIDC (Authelia provider, grafana-oauth-secret), NOT edge ext-auth.
 # Backend is the Grafana service created by
 # the victoria-metrics-k8s-stack chart (not app-template).
@@ -11,7 +11,7 @@ metadata:
   namespace: monitoring
 spec:
   hostnames:
-    - grafana.example.com
+    - grafana.${cluster_domain}
   rules:
     - matches:
         - path:

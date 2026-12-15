@@ -7,7 +7,7 @@ metadata:
   namespace: jellyfin
 spec:
   hostnames:
-    - jellyfin.example.com
+    - jellyfin.${cluster_domain}
   rules:
     - matches:
         - path:

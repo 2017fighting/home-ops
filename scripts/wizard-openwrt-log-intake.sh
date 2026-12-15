@@ -216,6 +216,12 @@ run_wizard() {
 
 TOTAL_STAGES=5
 
+# The Cluster Domain (CONTEXT.md, ADR-0082): a wizard is a shell script, not a manifest, so no
+# `postBuild` substitution reaches it — it reads the SAME SOPS ConfigMap the cluster does. The
+# fallback is `example.com` only when the age key is absent, which is the honest answer here: a
+# keyless run must not point a router at a name the operator cannot verify.
+DOMAIN="$(uv run --quiet --locked scripts/clusterdomain.py --value)"
+
 # State lives OUTSIDE the repo. This records where the router is and what was
 # applied to it — an out-of-band step (ADR-0018's deferred phases) whose facts
 # belong to the operator, not to the cluster's manifests.
@@ -343,13 +349,13 @@ if (( SSH_OK )); then
   printf '\n'
 fi
 
-step "Can the router resolve logs.example.com? It must, before logd is pointed at it."
+step "Can the router resolve logs.$DOMAIN? It must, before logd is pointed at it."
 if (( SSH_OK )); then
-  res=$(router_run 'nslookup logs.example.com 2>&1 | tail -4' 2>/dev/null || true)
+  res=$(router_run "nslookup logs.$DOMAIN 2>&1 | tail -4" 2>/dev/null || true)
   note "  ${res:-no answer}"
   say "  It should answer with the address stage 1 printed (${VIP})."
 else
-  step "On the router: nslookup logs.example.com   → should answer ${VIP}"
+  step "On the router: nslookup logs.$DOMAIN   → should answer ${VIP}"
 fi
 printf '\n'
 
@@ -366,7 +372,7 @@ else
   fi
 fi
 
-apply_cmds="uci set system.@system[0].log_ip='logs.example.com'
+apply_cmds="uci set system.@system[0].log_ip='logs.$DOMAIN'
 uci set system.@system[0].log_port='6001'
 uci set system.@system[0].log_proto='${PROTO}'
 uci commit system
@@ -463,10 +469,10 @@ fi
 stage "Recorded, and how to undo it"
 
 write_env LOG_PROTO "$PROTO"
-write_env LOG_TARGET "logs.example.com:6001"
+write_env LOG_TARGET "logs.$DOMAIN:6001"
 
 say "Applied:"
-note "  log_ip=logs.example.com   log_port=6001   log_proto=${PROTO}"
+note "  log_ip=logs.$DOMAIN   log_port=6001   log_proto=${PROTO}"
 printf '\n'
 say "To undo, on the router:"
 step "uci revert system            # or: uci delete system.@system[0].log_ip"

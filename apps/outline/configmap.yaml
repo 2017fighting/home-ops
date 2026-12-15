@@ -22,7 +22,7 @@ metadata:
   namespace: outline
 data:
   NODE_ENV: production
-  URL: https://outline.example.com
+  URL: https://outline.${cluster_domain}
   PORT: "3000"
   DEFAULT_LANGUAGE: zh_CN
   WEB_CONCURRENCY: "1"
@@ -32,7 +32,7 @@ data:
   FILE_STORAGE_UPLOAD_MAX_SIZE: "262144000"
   FORCE_HTTPS: "false"
   OIDC_CLIENT_ID: outline
-  OIDC_ISSUER_URL: https://casdoor.example.com
+  OIDC_ISSUER_URL: https://casdoor.${cluster_domain}
   OIDC_USERNAME_CLAIM: preferred_username
   OIDC_DISPLAY_NAME: Casdoor
   OIDC_SCOPES: openid profile email offline_access
@@ -44,7 +44,7 @@ data:
   SMTP_PORT: "25"
   SMTP_SECURE: "false"
   SMTP_DISABLE_STARTTLS: "true"
-  SMTP_FROM_EMAIL: "Outline <outline@example.com>"
+  SMTP_FROM_EMAIL: "Outline <outline@${cluster_domain}>"
   RATE_LIMITER_ENABLED: "true"
   RATE_LIMITER_REQUESTS: "1000"
   RATE_LIMITER_DURATION_WINDOW: "60"

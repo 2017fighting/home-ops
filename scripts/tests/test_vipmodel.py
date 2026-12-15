@@ -31,7 +31,7 @@ GREEN_POOL_TEXT = textwrap.dedent("""\
     metadata:
       name: default-pool
       annotations:
-        home-ops.example.com/vip-ownership: |
+        home-ops.internal/vip-ownership: |
           - address: 192.168.9.64
             owner: envoy-edge
             pinned_in: infrastructure/edge/envoyproxy.yaml

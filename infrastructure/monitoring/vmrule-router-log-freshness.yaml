@@ -47,7 +47,7 @@
 #      datasourceType=vlogs, lastSamples=1, state=firing, value=341 — the LogsQL
 #      expr reached VLSingle through VMAuth and its result became an alert.
 #   2. THE WHOLE PATH. The forwarder was killed on the router (PID 1293,
-#      `/sbin/logread -f -h ImmortalWrt -r logs.example.com 6001 -u`); it has no
+#      `/sbin/logread -f -h ImmortalWrt -r logs.${cluster_domain} 6001 -u`); it has no
 #      respawn, so it stayed dead. The last line in the store was 07:27:12Z, this
 #      alert went active at 07:38:00Z (10m48s of silence — the threshold plus one
 #      evaluation interval, i.e. no `for:` in the way) and the Mail Relay logged

@@ -170,7 +170,7 @@ spec:
       # natmap JSON over the LAN. What makes it interesting is the
       # `egress: direct` label it carries; see apps/egress-canary/helmrelease.yaml.
       deps: []
-    # (enroll.example.com lived here — the Egress Gate's page, ADR-0047 D3/#424, `gated`.
+    # (enroll.${cluster_domain} lived here — the Egress Gate's page, ADR-0047 D3/#424, `gated`.
     # ADR-0051 retired the whole gate with the public edge: it existed to admit an egress
     # IP to a `native` app that was reachable by anyone, and no such app is reachable by
     # anyone now. `apps/enroll` is gone, `terraform/cloudflare/enroll.tf` with it.)
@@ -510,3 +510,14 @@ spec:
               provider: sops
               secretRef:
                 name: sops-age
+            # The Cluster Domain (CONTEXT.md, ADR-0082): every `x.${cluster_domain}` in the
+            # app's manifests is replaced HERE, by kustomize-controller, from the one
+            # ConfigMap `cluster-settings` (decrypted by the root sync, so it exists
+            # before any row reconciles — no dependsOn is owed and none is expressed).
+            # Non-strict on purpose: an app's own `${...}` (dynacat's `${AUTH_SECRET_KEY}`,
+            # openlist's shell interpolation) must survive untouched. Check 26 and the
+            # local domain scan are what catch a token that is not in the ConfigMap.
+            postBuild:
+              substituteFrom:
+                - kind: ConfigMap
+                  name: cluster-settings

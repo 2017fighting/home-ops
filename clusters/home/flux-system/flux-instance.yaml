@@ -93,6 +93,25 @@ spec:
           - op: add
             path: /spec/template/spec/containers/0/args/-
             value: --feature-gates=DefaultToRetryOnFailure=true
+      # THE ROOT KUSTOMIZATION'S OWN DECRYPTION (ADR-0082, Cluster Domain). `spec.sync`
+      # generates the `flux-system` Kustomization from the four fields above, and a
+      # generated object has no `spec.decryption` — so `cluster-settings.sops.yaml` under
+      # clusters/home/flux-system/ would be applied as CIPHERTEXT and every
+      # `postBuild.substituteFrom` in the cluster would read `ENC[AES256_GCM,...]` as the
+      # domain. `spec.kustomize.patches` reaches that generated object, which is why this
+      # entry sits beside the two Deployment patches: same mechanism, different target.
+      # `kind: Kustomization` matches nothing else in the build — the distribution carries
+      # Deployments, Services, RBAC and CRDs, never a Kustomization — so it cannot alter a
+      # controller. The Secret it names is the one the App Registry's rows already use.
+      - target:
+          kind: Kustomization
+        patch: |-
+          - op: add
+            path: /spec/decryption
+            value:
+              provider: sops
+              secretRef:
+                name: sops-age
   sync:
     kind: GitRepository
     url: "ssh://git@ssh.github.com:443/2017fighting/home-ops"

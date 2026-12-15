@@ -30,7 +30,7 @@ metadata:
   namespace: agent-swarm
 spec:
   hostnames:
-    - agent-swarm.example.com
+    - agent-swarm.${cluster_domain}
   rules:
     - matches:
         - path:

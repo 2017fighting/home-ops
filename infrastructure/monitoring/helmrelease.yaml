@@ -408,9 +408,9 @@ spec:
           enabled: true
           client_id: grafana
           scopes: openid profile groups email offline_access
-          auth_url: https://casdoor.example.com/login/oauth/authorize
-          token_url: https://casdoor.example.com/api/login/oauth/access_token
-          api_url: https://casdoor.example.com/api/userinfo
+          auth_url: https://casdoor.${cluster_domain}/login/oauth/authorize
+          token_url: https://casdoor.${cluster_domain}/api/login/oauth/access_token
+          api_url: https://casdoor.${cluster_domain}/api/userinfo
           email_attribute_name: email
           login_attribute_path: preferred_username
           name_attribute_path: name
@@ -427,7 +427,7 @@ spec:
         GF_DATABASE_NAME: grafana
         GF_DATABASE_USER: grafana
         GF_DATABASE_SSL_MODE: disable
-        GF_SERVER_ROOT_URL: https://grafana.example.com
+        GF_SERVER_ROOT_URL: https://grafana.${cluster_domain}
       envValueFrom:
         GF_DATABASE_PASSWORD:
           secretKeyRef:

@@ -210,7 +210,7 @@ $patch: delete
 # prefixed either). The base document's `anonymous` block is preserved by the
 # merge.
 #
-# THE ISSUER IS CASDOOR SINCE ADR-0077 (it was authelia.example.com). `kubectl`
+# THE ISSUER IS CASDOOR SINCE ADR-0077 (it was Authelia's own host). `kubectl`
 # users and headlamp learn identity from THIS document, so the switch is a
 # Terraform change, not a merge: `mise run tf-apply` rolls the three apiservers
 # and every token whose `iss` is still Authelia's is refused from then on —
@@ -223,7 +223,11 @@ kind: KubeAuthenticationConfig
 configuration:
   jwt:
     - issuer:
-        url: https://casdoor.example.com
+        # The Cluster Domain (CONTEXT.md, ADR-0082) — Terraform's templatefile interpolates it
+        # from `var.cluster_domain`, which the gate reads out of the same SOPS ConfigMap Flux
+        # does. The URL was a literal before; a literal here is what a fork forgot to change,
+        # and the failure is silent until every kubectl user's token is refused (ADR-0077).
+        url: https://casdoor.${cluster_domain}
         audiences:
           - headlamp
       claimMappings:

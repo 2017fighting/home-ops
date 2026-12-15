@@ -1,6 +1,6 @@
 ---
 # yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/gateway.networking.k8s.io/httproute_v1.json
-# The router's door into the cluster: https://punch.example.com (ADR-0044).
+# The router's door into the cluster: https://punch.${cluster_domain} (ADR-0044).
 #
 # NO AUTHENTICATION AT THE EDGE, ON PURPOSE. The caller is `punchd` on the OpenWrt
 # box — a shell script on a timer with no browser and no session — so this row is a
@@ -32,7 +32,7 @@ metadata:
   namespace: punch
 spec:
   hostnames:
-    - punch.example.com
+    - punch.${cluster_domain}
   rules:
     - matches:
         # GET /punches/desired — the full desired set: {name, namespace, target,

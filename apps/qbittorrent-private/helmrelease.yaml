@@ -5,7 +5,7 @@
 # Egress identity & hostNetwork precondition:
 # Leaving hostNetwork is a strict precondition for CiliumEgressGatewayPolicy (ADR-0025):
 # Cilium policies match endpoints, and hostNetwork pods have no Cilium endpoint.
-# Pod label `home-ops.example.com/egress: direct` hands outbound traffic to
+# Pod label `home-ops.internal/egress: direct` hands outbound traffic to
 # CiliumEgressGatewayPolicy, which SNATs it to the pool address of the node this
 # pod is on (.80/.81/.82, one per node — ADR-0032) for direct internet routing.
 # Which address that is follows placement; the WAN identity does not change.
@@ -85,7 +85,7 @@ spec:
     defaultPodOptions:
       labels:
         # CiliumEgressGatewayPolicy selector — ADR-0025, per-node since ADR-0032
-        home-ops.example.com/egress: direct
+        home-ops.internal/egress: direct
     controllers:
       main:
         annotations:

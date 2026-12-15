@@ -2,7 +2,7 @@
 # yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/clusterrolebinding-rbac-v1.json
 # Map OIDC-authenticated admin users to cluster-admin.
 # Subjects:
-#   User "hello@example.com" — the email claim from the OIDC Provider (Casdoor
+#   User "hello@${cluster_domain}" — the email claim from the OIDC Provider (Casdoor
 #   since ADR-0077; zhao's account).
 #   Group "admins" — the `admins` group; any user carrying it in the token's
 #   `groups` claim gets cluster-admin access (Casdoor emits the bare names).
@@ -20,7 +20,7 @@ roleRef:
 subjects:
   - apiGroup: rbac.authorization.k8s.io
     kind: User
-    name: hello@example.com
+    name: hello@${cluster_domain}
   - apiGroup: rbac.authorization.k8s.io
     kind: Group
     name: admins

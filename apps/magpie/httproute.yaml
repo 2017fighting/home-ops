@@ -1,6 +1,6 @@
 ---
 # yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/gateway.networking.k8s.io/httproute_v1.json
-# magpie.example.com — the whole surface on the image's one published port: the
+# magpie.${cluster_domain} — the whole surface on the image's one published port: the
 # page (providers, gateway keys, routing, usage, sign-ins, MCP servers) at `/`,
 # the gateway's client routes (`/v1/…`, `/v1beta/…`, `/mcp/…`) beside it, since
 # `magpie web` hands those on to the gateway it runs (see helmrelease.yaml).
@@ -29,7 +29,7 @@ metadata:
   namespace: magpie
 spec:
   hostnames:
-    - magpie.example.com
+    - magpie.${cluster_domain}
   rules:
     - matches:
         - path:

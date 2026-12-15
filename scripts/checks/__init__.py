@@ -38,6 +38,7 @@ from lintrepo import Snapshot as _Snapshot
 
 from . import casdoor as casdoor
 from . import docs_order as docs_order
+from . import domain as domain
 from . import gate as gate
 from . import loader as loader
 from . import registration as registration
@@ -56,6 +57,7 @@ from .docs_order import docs as docs
 from .docs_order import key_order as key_order
 from .docs_order import sops_recipient as sops_recipient
 from .docs_order import superpowers as superpowers
+from .domain import cluster_domain as cluster_domain
 from .gate import public_surface as public_surface
 from .loader import yaml_door as yaml_door
 from .registration import app_rules as app_rules
@@ -163,6 +165,8 @@ ORDER = (
     _Check("protocol_boundary", "24", protocol_boundary),
     # 25 (Casdoor's two init_data layers agree, ADR-0077) is appended on the same rule.
     _Check("casdoor_init", "25", casdoor_init),
+    # 26 (the Cluster Domain is a substitution, ADR-0082) is appended on the same rule.
+    _Check("cluster_domain", "26", cluster_domain),
 )
 
 

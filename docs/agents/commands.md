@@ -418,7 +418,7 @@ neither alone is a revocation:**
 ```bash
 openssl req -new -newkey rsa:2048 -nodes \
   -keyout ~/.config/mtls/<device>.key -out terraform/cloudflare/client-certs/<device>.csr \
-  -subj "/CN=<device>/O=raenzo"
+  -subj "/CN=<device>/O=homelab"
 mise run tf-cloudflare-apply
 terraform -chdir=terraform/cloudflare output -raw mtls_client_certificates \
   | jq -r '."<device>"' > ~/.config/mtls/<device>.crt

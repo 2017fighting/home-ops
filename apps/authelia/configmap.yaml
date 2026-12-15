@@ -63,10 +63,10 @@ data:
       # CIDRs. Envoy does not — it appends to the header and forwards the entries the
       # client sent, and this file reads the leftmost one. So a pod's spoof (always
       # believed) is now joined by a LAN peer's spoof. Probes run against the new edge:
-      #   curl -sSk --resolve verify.example.com:443:192.168.9.64 \
-      #     https://verify.example.com/ -o /dev/null -w '%{http_code}\n'        # 302
-      #   curl -sSk --resolve verify.example.com:443:192.168.9.64 \
-      #     -H 'X-Forwarded-For: 203.0.113.7' https://verify.example.com/ -o /dev/null
+      #   curl -sSk --resolve verify.${cluster_domain}:443:192.168.9.64 \
+      #     https://verify.${cluster_domain}/ -o /dev/null -w '%{http_code}\n'        # 302
+      #   curl -sSk --resolve verify.${cluster_domain}:443:192.168.9.64 \
+      #     -H 'X-Forwarded-For: 203.0.113.7' https://verify.${cluster_domain}/ -o /dev/null
       #   kubectl -n authelia logs --tail=20 deploy/authelia | grep ext-authz
       #   # LAN client: remote_ip = its own 192.168.9.x. With the forged header:
       #   # remote_ip = 203.0.113.7 — believed, and that is the accepted gap.
@@ -78,7 +78,7 @@ data:
       metrics:
         enabled: true
     totp:
-      issuer: 'authelia.example.com'
+      issuer: 'authelia.${cluster_domain}'
     webauthn:
       display_name: 'Authelia'
     ntp:
@@ -95,7 +95,7 @@ data:
       # sends people to Casdoor; `change` has no custom_url key at all and is
       # simply off. ADR-0069.
       password_reset:
-        custom_url: 'https://casdoor.example.com/login'
+        custom_url: 'https://casdoor.${cluster_domain}/login'
       password_change:
         disable: true
       ldap:
@@ -162,53 +162,53 @@ data:
         #     still created in one place.
         # (4) `machine` — no human at all; the credential is a token in the URL.
         - domain:
-            - 'authelia.example.com'
-            - 'headlamp.example.com'
-            - 'grafana.example.com'
-            - 'outline.example.com'
-            - 'openlist.example.com'
-            - 'moviepilot.example.com'
-            - 'qui.example.com'
+            - 'authelia.${cluster_domain}'
+            - 'headlamp.${cluster_domain}'
+            - 'grafana.${cluster_domain}'
+            - 'outline.${cluster_domain}'
+            - 'openlist.${cluster_domain}'
+            - 'moviepilot.${cluster_domain}'
+            - 'qui.${cluster_domain}'
             # Casdoor's own login (ADR-0069): this is the directory authelia
             # binds, so a gate here is a redirect loop. Its LDAP port is not
             # routed; only this web UI is, and check 4c requires the route to
             # exist for the name to be legal here.
-            - 'casdoor.example.com'
-            - 'jellyfin.example.com'
-            - 'immich.example.com'
-            - 'vaultwarden.example.com'
-            - 'flux-webhook.example.com'
+            - 'casdoor.${cluster_domain}'
+            - 'jellyfin.${cluster_domain}'
+            - 'immich.${cluster_domain}'
+            - 'vaultwarden.${cluster_domain}'
+            - 'flux-webhook.${cluster_domain}'
             # `native` — agent-swarm's dashboard (ADR-0062): the app's own API key is its
             # gate (magpie's model), and the name is tailnet-only, so an Ext Auth prompt
             # would add a session layer over a boundary the tailnet already draws.
-            - 'agent-swarm.example.com'
+            - 'agent-swarm.${cluster_domain}'
             # `machine` — agent-swarm's GitHub webhook (ADR-0062): GitHub is a third party
             # that cannot answer a browser gate; every POST is signed with the App's
             # webhook secret (X-Hub-Signature-256), compared by the app. The 4th name on
             # the public internet (ADR-0051 opened three).
-            - 'agent-swarm-webhook.example.com'
+            - 'agent-swarm-webhook.${cluster_domain}'
             # `machine` — pi-slack-signal: the relay of the pi ↔ Slack DM bridge. Its one inbound
             # path is `/ext`, a WebSocket each pi extension dials with PISIG_TOKEN in its first
             # `hello` frame — no browser ever reaches the name, so the exemption is whole, which
             # is what separates it from the Machine Hop ADR-0061 defined for the app it replaced
             # (piswitch, retired 2026-12-12: that one had a web client to gate as well).
-            - 'pi-slack-signal.example.com'
+            - 'pi-slack-signal.${cluster_domain}'
             # `machine` — the punch controller (ADR-0044, #351): punchd on the router is
             # a shell script on a timer, so the caller can answer no browser gate at all.
             # The bearer token it sends is validated on every request inside the
             # controller, which is the only gate this name has (no Cloudflare Access
             # application either — Gate Class `machine`).
-            - 'punch.example.com'
+            - 'punch.${cluster_domain}'
             # `native` — magpie (ADR-0040, standing where bifrost did): its callers
             # present gateway keys, not browser sessions, so an ext-auth prompt
             # would lock out every agent while MAGPIE_WEB_KEY is the page's own gate.
-            - 'magpie.example.com'
+            - 'magpie.${cluster_domain}'
             # `sso` — no-auth utility surfaces: they have no login of their own, and
             # since ADR-0051 nothing public stands in front of them either (the tailnet
             # does). speedtest for network checks, whoami the debug echo (its own
             # headers only).
-            - 'speedtest.example.com'
-            - 'whoami.example.com'
+            - 'speedtest.${cluster_domain}'
+            - 'whoami.${cluster_domain}'
           policy: 'bypass'
 
         # (5) MACHINE HOP — one PATH of one gated name (CONTEXT.md "Machine Hop",
@@ -236,24 +236,30 @@ data:
         # The edge controller's own dashboard is GONE (ADR-0030): Envoy Gateway has no
         # equivalent UI to publish, its admin surface stays pod-local, and the data
         # moved to Grafana (infrastructure/monitoring). The `two_factor` rule that
-        # guarded traefik.example.com went with it — lint 4c would reject a rule for a
+        # guarded traefik.${cluster_domain} went with it — lint 4c would reject a rule for a
         # hostname no route serves, and that is exactly right: a rule guarding nothing
         # bypasses silently the day a route appears.
 
-        # (The enrollment page's own rule lived here — `enroll.example.com`, `one_factor`,
+        # (The enrollment page's own rule lived here — `enroll.${cluster_domain}`, `one_factor`,
         # above the fallback. ADR-0051 retired the page with the Egress Gate: with three
         # names on the public internet there is no un-enrolled egress to redirect, and a
         # rule naming a hostname no HTTPRoute serves is exactly what check 4c rejects.)
 
         # Operator fallback: everything else that gets past the gate needs zhao's
         # session at one factor (2FA stays on the admin surface above).
-        - domain_regex: '^.*\.raenzo\.com$'
+        #
+        # `domain` with a wildcard, NOT `domain_regex` (ADR-0082). A regex cannot hold the
+        # Cluster Domain honestly: the token substitutes the DOT-SEPARATED name, so the regex's
+        # escaped dot in front of it would leave the dot before the TLD unescaped — a pattern
+        # that matches one extra character. Authelia's wildcard matcher is exact about the
+        # suffix, and it is the same shape the explicit rules above use.
+        - domain: ['*.${cluster_domain}']
           subject: 'user:zhao'
           policy: 'one_factor'
 
         # Friends (casdoor's `friends` group). To open ONE gated app to them, add the domain
         # here — the account already exists in the directory, so nothing else changes:
-        #   - domain: ['<app>.example.com']
+        #   - domain: ['<app>.${cluster_domain}']
         #     subject: 'group:friends'
         #     policy: 'one_factor'
         # A `native`/`machine` name never reaches this rule (it is exempted above);
@@ -263,8 +269,8 @@ data:
     session:
       cookies:
         - name: 'authelia_session'
-          domain: 'example.com'
-          authelia_url: 'https://authelia.example.com'
+          domain: '${cluster_domain}'
+          authelia_url: 'https://authelia.${cluster_domain}'
           # 30 days, 24h idle — the operator's call (2026-12-09), replacing 12h/30min.
           #
           # WHY IT MOVED: this cookie is the session behind EVERY gated name and every
@@ -313,7 +319,7 @@ data:
         # tls off; gomail.NoTLS via disable_starttls). Envelope sender is
         # rewritten to noreply@ by the relay; header From is per-app.
         address: 'smtp://smtp-relay.smtp-relay.svc:25'
-        sender: 'Authelia <authelia@example.com>'
+        sender: 'Authelia <authelia@${cluster_domain}>'
         disable_starttls: true
 
     # OIDC Identity Provider. hmac_secret + jwks migrated from the old k3s cluster
@@ -379,7 +385,7 @@ data:
 
         cors:
           allowed_origins:
-            - 'https://example.com'
+            - 'https://${cluster_domain}'
 
         clients:
           - client_id: 'outline'
@@ -388,7 +394,7 @@ data:
             public: false
             authorization_policy: 'two_factor'
             redirect_uris:
-              - 'https://outline.example.com/auth/oidc.callback'
+              - 'https://outline.${cluster_domain}/auth/oidc.callback'
             scopes:
               - 'openid'
               - 'offline_access'
@@ -408,9 +414,9 @@ data:
             public: false
             authorization_policy: 'two_factor'
             redirect_uris:
-              - 'https://immich.example.com/auth/login'
-              - 'https://immich.example.com/user-settings'
-              - 'https://immich.example.com/api/oauth/callback'
+              - 'https://immich.${cluster_domain}/auth/login'
+              - 'https://immich.${cluster_domain}/user-settings'
+              - 'https://immich.${cluster_domain}/api/oauth/callback'
               - 'app.immich:///oauth-callback'
             scopes:
               - 'openid'
@@ -433,7 +439,7 @@ data:
             require_pkce: true
             pkce_challenge_method: 'S256'
             redirect_uris:
-              - 'https://pve.example.com:8006'
+              - 'https://pve.${cluster_domain}:8006'
             scopes:
               - 'openid'
               - 'profile'
@@ -446,8 +452,8 @@ data:
             public: false
             authorization_policy: 'two_factor'
             redirect_uris:
-              - 'https://openlist.example.com/api/auth/sso_callback?method=get_sso_id'
-              - 'https://openlist.example.com/api/auth/sso_callback?method=sso_get_token'
+              - 'https://openlist.${cluster_domain}/api/auth/sso_callback?method=get_sso_id'
+              - 'https://openlist.${cluster_domain}/api/auth/sso_callback?method=sso_get_token'
             scopes:
               - 'openid'
               - 'profile'
@@ -479,7 +485,7 @@ data:
             authorization_policy: 'one_factor'
             claims_policy: 'headlamp'
             redirect_uris:
-              - 'https://headlamp.example.com/oidc-callback'
+              - 'https://headlamp.${cluster_domain}/oidc-callback'
             scopes:
               - 'openid'
               - 'profile'
@@ -499,7 +505,7 @@ data:
             public: false
             authorization_policy: 'two_factor'
             redirect_uris:
-              - 'https://moviepilot.example.com/api/v1/plugin/OidcAuth/callback'
+              - 'https://moviepilot.${cluster_domain}/api/v1/plugin/OidcAuth/callback'
             scopes:
               - 'openid'
               - 'profile'
@@ -514,7 +520,7 @@ data:
             require_pkce: true
             pkce_challenge_method: 'S256'
             redirect_uris:
-              - 'https://grafana.example.com/login/generic_oauth'
+              - 'https://grafana.${cluster_domain}/login/generic_oauth'
             scopes:
               - 'openid'
               - 'profile'
@@ -531,7 +537,7 @@ data:
             token_endpoint_auth_method: 'client_secret_basic'
 
           # LIVE off-cluster client: headscale (the tailnet control plane) runs on
-          # vps-hk, not in this cluster — headscale.example.com has an explicit A
+          # vps-hk, not in this cluster — headscale.${cluster_domain} has an explicit A
           # record to the VPS (ADR-0019), so it will NEVER have an HTTPRoute here.
           # Not a leftover; do not "clean it up" in a client audit.
           - client_id: 'headscale'
@@ -542,8 +548,8 @@ data:
             require_pkce: true
             pkce_challenge_method: 'S256'
             redirect_uris:
-              - 'https://headscale.example.com/admin/oidc/callback'
-              - 'https://headscale.example.com/oidc/callback'
+              - 'https://headscale.${cluster_domain}/admin/oidc/callback'
+              - 'https://headscale.${cluster_domain}/oidc/callback'
             scopes:
               - 'openid'
               - 'email'
@@ -565,7 +571,7 @@ data:
             require_pkce: true
             pkce_challenge_method: 'S256'
             redirect_uris:
-              - 'https://qui.example.com/api/auth/oidc/callback'
+              - 'https://qui.${cluster_domain}/api/auth/oidc/callback'
             scopes:
               - 'openid'
               - 'profile'
@@ -584,7 +590,7 @@ data:
           # is tailnet-only now. The one remaining application uses the account's own
           # IdPs instead; see terraform/cloudflare/access.tf.)
 
-          # (The `homarr` client lived here — `home.example.com` as the house dashboard's
+          # (The `homarr` client lived here — `home.${cluster_domain}` as the house dashboard's
           # OIDC login — until ADR-0064 retired it, and the `dynacat` client then replaced
           # it at the same name until ADR-0081 retired that too. The NAME is retired with
-          # them: `home.example.com` has no route, no bypass entry and no client any more.)
+          # them: `home.${cluster_domain}` has no route, no bypass entry and no client any more.)

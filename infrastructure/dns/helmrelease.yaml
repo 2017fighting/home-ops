@@ -7,7 +7,7 @@
 # are available for the lancache + catch-all server blocks (configmap-corefile).
 #
 # Answers are derived live from cluster state — no record store, no
-# external-dns, no secrets. The router conditionally forwards example.com and
+# external-dns, no secrets. The router conditionally forwards ${cluster_domain} and
 # the lancache zone (Steam only, see the Corefile's SCOPE note) to this VIP;
 # see ADR-0005 for the loop-avoidance rule.
 #

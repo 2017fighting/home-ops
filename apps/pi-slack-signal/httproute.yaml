@@ -1,6 +1,6 @@
 ---
 # The plugin's WebSocket, and nothing else. Each machine's `pi` extension dials
-# `wss://pi-slack-signal.example.com/ext` and presents PISIG_TOKEN in its first `hello` frame.
+# `wss://pi-slack-signal.${cluster_domain}/ext` and presents PISIG_TOKEN in its first `hello` frame.
 #
 # `/ext` is the WHOLE route: the relay also answers `/healthz` on this port, but a probe path
 # is not a surface — the kubelet reaches it on the pod IP — and every other path is a 404 the
@@ -21,7 +21,7 @@ metadata:
   namespace: pi-slack-signal
 spec:
   hostnames:
-    - pi-slack-signal.example.com
+    - pi-slack-signal.${cluster_domain}
   rules:
     - matches:
         - path:

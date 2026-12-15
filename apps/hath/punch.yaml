@@ -29,7 +29,7 @@
 # The VIP row in infrastructure/cilium/ippool.yaml lists this file as a consumer of
 # `.71`: the router DNATs `bindPort` to that address, so the CR references a declared
 # VIP rather than a second pin.
-apiVersion: punch.example.com/v1alpha1
+apiVersion: punch.internal/v1alpha1
 kind: Punch
 metadata:
   name: hath

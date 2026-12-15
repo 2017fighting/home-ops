@@ -6,7 +6,7 @@ metadata:
   namespace: qui
 spec:
   hostnames:
-    - qui.example.com
+    - qui.${cluster_domain}
   rules:
     - matches:
         - path:

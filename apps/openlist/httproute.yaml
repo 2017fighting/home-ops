@@ -7,7 +7,7 @@ metadata:
   namespace: openlist
 spec:
   hostnames:
-    - openlist.example.com
+    - openlist.${cluster_domain}
   rules:
     - matches:
         - path:

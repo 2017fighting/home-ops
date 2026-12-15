@@ -44,7 +44,10 @@ variable "zone_id" {
 variable "zone_name" {
   description = "Public domain served through the tunnel."
   type        = string
-  default     = "example.com"
+  # NO DEFAULT (ADR-0082): the value lives in `clusters/home/flux-system/cluster-settings.sops.yaml`
+  # and reaches this root as `TF_VAR_zone_name` from `mise run tf-cloudflare-apply`. A default
+  # here was a SECOND declaration of the same fact — the one a fork edits and the cluster then
+  # disagrees with, because Flux reads the ConfigMap, not variables.tf.
 }
 
 variable "tunnel_name" {

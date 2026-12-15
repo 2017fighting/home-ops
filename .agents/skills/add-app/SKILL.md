@@ -23,7 +23,7 @@ Our model differs from upstream bjw-s in three deliberate ways: we register apps
 
 Ask the user (AskUserQuestion) for anything not already given:
 
-1. **App name** — becomes the namespace, release name, service name, and `<app>.example.com`.
+1. **App name** — becomes the namespace, release name, service name, and `<app>.${cluster_domain}`.
 2. **Image** repository + tag — pull the current tag from upstream's release page; **do not copy a tag from memory**.
 3. **Port** the app listens on, and the **hostname** (→ HTTPRoute). Whether a human signs in and how far it gets — the registry row's `edge:` class (CONTEXT.md "Gate Class"): `gated` (Edge Gate + forward-auth, for an app with no SSO of its own), `sso` (Edge Gate only — the app is an Authelia OIDC client), `native`/`machine` (neither, and say why). One field, nothing on the route.
 4. **Scheduling** — nothing to declare by default: the Workload Profile vocabulary is retired (#217). A GPU app pins itself with a `nvidia.com/gpu` resource limit (only cp-1 has the device plugin — the limit IS the pin, and `deps: gpu-operator` + the limit are all the row needs); never put nodeSelector/tolerations inline (lint rejects them).
@@ -164,7 +164,7 @@ spec:
         annotations: # optional — Glance dashboard card
           glance/name: <App>
           glance/icon: di:<icon>
-          glance/url: https://<app>.example.com
+          glance/url: https://<app>.${cluster_domain}
           glance/same-tab: "true"
           glance/description: <one line>
         ports:
@@ -256,7 +256,7 @@ metadata:
   namespace: <app>
 spec:
   hostnames:
-    - <app>.example.com
+    - <app>.${cluster_domain}
   rules:
     - matches:
         - path:

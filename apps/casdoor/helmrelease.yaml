@@ -161,7 +161,7 @@ spec:
               - name: runmode
                 value: "prod"
               - name: origin
-                value: "https://casdoor.example.com"
+                value: "https://casdoor.${cluster_domain}"
               # `conf.GetConfigString("defaultApplication")` — and the SPA's bootstrap
               # config embeds it verbatim (`/login`'s HTML carries
               # `"defaultApplication":"app-built-in"` when this is unset). Left at the

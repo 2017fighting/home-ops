@@ -166,12 +166,12 @@ spec:
         - name: gateway-api-crds
     # The edge objects (ADR-0030): Gateway `edge`, its EnvoyProxy (DaemonSet, VIP
     # pin, proxy Service name), the ext-auth SecurityPolicy that IS the gate, the
-    # ClientTrafficPolicy, and the scratch verify.example.com route. Own row because
+    # ClientTrafficPolicy, and the scratch verify.${cluster_domain} route. Own row because
     # its CRs need the CRDs the row above installs (kustomize dry-run).
     #
     # NO `edge:` field, deliberately. It is the Gate Class declaration for a row's
     # routes, and this row's only route is the scratch one: declaring `gated` made
-    # Terraform derive a Cloudflare Access application for verify.example.com, which
+    # Terraform derive a Cloudflare Access application for verify.${cluster_domain}, which
     # would have intercepted the public request at Cloudflare and hidden the thing
     # the staged window exists to measure (tunnel → envoy-edge → ext_authz). Real
     # names get their class from their App Registry rows, not from this row.
@@ -197,13 +197,13 @@ spec:
         - name: cluster-issuers
         - name: infra-sources
     # Cluster DNS (ADR-0005): k8s_gateway CoreDNS on LB .68 — serves
-    # example.com live from HTTPRoute/Service state + lancache zone (Steam) -> .67
+    # ${cluster_domain} live from HTTPRoute/Service state + lancache zone (Steam) -> .67
     - name: dns
       path: infrastructure/dns
       deps:
         - name: infra-sources
         - name: gateway-api-crds
-    # VictoriaMetrics k8s-stack + Grafana (grafana.example.com, OIDC). SOPS.
+    # VictoriaMetrics k8s-stack + Grafana (grafana.${cluster_domain}, OIDC). SOPS.
     # edge: sso — Grafana is an OIDC client of the OIDC Provider (Casdoor, ADR-0077;
     # Authelia until 2026-12-13), and its route is not an App
     # Registry row, so its Gate Class is declared here: check 4b reads BOTH ResourceSets'
@@ -230,7 +230,7 @@ spec:
       deps:
         - name: infra-sources
         - name: monitoring
-    # GitHub push webhook receiver (flux-webhook.example.com). SOPS.
+    # GitHub push webhook receiver (flux-webhook.${cluster_domain}). SOPS.
     # edge: machine — GitHub is the caller and cannot answer a browser gate.
     # public: true — and it must stay public: GitHub is a third party that will never
     # join the tailnet, so this is one of the three names ADR-0051 keeps on the internet.
@@ -243,7 +243,7 @@ spec:
       deps:
         - name: edge
     # The punch (ADR-0044, #351): the `Punch` CRD, the controller's RBAC / ClusterIP
-    # Service / punch.example.com route / bearer-token Secret / Deployment, and the three
+    # Service / punch.${cluster_domain} route / bearer-token Secret / Deployment, and the three
     # alerts — the router agent's whole cluster-side contract, now with the process that
     # serves it (infrastructure/punch/deployment.yaml). The one piece still owed there is
     # the `absent(punch_…)` rule for "the controller stopped publishing": it cannot be
@@ -338,3 +338,16 @@ spec:
           provider: sops
           secretRef:
             name: sops-age
+        # The Cluster Domain (CONTEXT.md, ADR-0082): every `x.${cluster_domain}` in this
+        # component's manifests is replaced HERE, by kustomize-controller, from the one
+        # ConfigMap `cluster-settings` — 5 minutes after the root sync decrypts it. The
+        # ConfigMap is NOT a dependency and needs none: it is applied by the root
+        # Kustomization (the FluxInstance decryption patch), which is Ready before any
+        # rendered row reconciles. Substitution is deliberately non-strict (no
+        # `substitute.*` alongside): an app's own `${...}` — dynacat's `${AUTH_SECRET_KEY}`,
+        # openlist's shell — must survive untouched, and a typo'd token then reaches the
+        # cluster as-is instead of failing loudly. Check 26 is what catches that.
+        postBuild:
+          substituteFrom:
+            - kind: ConfigMap
+              name: cluster-settings

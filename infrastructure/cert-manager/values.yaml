@@ -20,10 +20,27 @@ data:
         memory: 512Mi
     global:
       logLevel: 2
-    # DNS-01 self-check via the LAN router. The upstream ISP hijacks all external
-    # UDP DNS (1.1.1.1/8.8.8.8 → forced 192.168.1.1), so cert-manager must query the
-    # router (192.168.9.1), which forwards correctly. DoT/DoH would also work.
-    dns01RecursiveNameservers: "192.168.9.1:53"
+    # DNS-01 self-check via a PUBLIC resolver, not the LAN router (2026-12-15, ADR-0081 D6).
+    #
+    # THIS WAS `192.168.9.1:53` AND IT STOPPED WORKING. The self-check asks for the TXT at
+    # `_acme-challenge.<zone>`, and that name lives in the zone's PUBLIC half (Cloudflare, written
+    # by the solver). The router sends the zone to Cluster DNS (`infrastructure/dns`), which is
+    # authoritative for it and answers NXDOMAIN for anything no HTTPRoute derives — so the same
+    # question routed two ways gave two answers: measured 2026-12-15, 4 of 6 identical queries to
+    # 192.168.9.1 returned NXDOMAIN and 2 returned the record, and both `dig @1.1.1.1` and a probe
+    # pod in this namespace returned it every time. cert-manager retries every 10s, so issuance
+    # became a coin flip that fails more often than not — it was mid-`DoesNotExist` on a fresh
+    # Certificate when this was found, and the NEXT RENEWAL of the live wildcard would have hit
+    # the same wall with ~3 weeks of margin left. A renewal nobody watches is the worst time to
+    # discover it.
+    #
+    # The old comment's premise — "the ISP hijacks all external UDP DNS, so query the router" — no
+    # longer holds: the cluster's egress is proxied (the router's own stack resolves over DoT/DoH
+    # and the interception no longer redirects external :53 into a nmeserver cert-manager cannot
+    # trust), so 1.1.1.1 answers from a pod reliably. Verified both challenges through it:
+    # apex `valid` in ~90s and the wildcard in ~2 min (the second also waits the record's 60s TTL,
+    # which cert-manager does on purpose after a successful self-check).
+    dns01RecursiveNameservers: "1.1.1.1:53"
     dns01RecursiveNameserversOnly: true
     image:
       repository: quay.io/jetstack/cert-manager-controller

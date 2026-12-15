@@ -22,7 +22,7 @@ data:
   # everyone else before any Slack call is made. The app manifest (upstream docs/slack-app.md)
   # carries the same value.
   # HOW TO GET IT: Slack → your own profile → "⋯" → Copy member ID, with the workspace
-  # switcher showing Raenzo. It must be the HUMAN's id (`auth.test` on the bot token answers
+  # switcher showing the operator's own workspace. It must be the HUMAN's id (`auth.test` on the bot token answers
   # with the BOT'S user id — U0CRNCQEBLH — which is what this field carried from 2026-12-12
   # until the first real notice failed with `cannot_dm_bot`: a bot cannot DM a bot). The
   # one-call probe before writing it: `conversations.open` with this id answers `ok` and a

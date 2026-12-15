@@ -154,6 +154,10 @@ locals {
     for k, v in var.nodes : k => templatefile("${path.module}/control-plane.yaml.tpl", {
       install_disk     = var.install_disk
       talos_version    = var.talos_version
+      # The Cluster Domain, for the OIDC issuer URL the kube-apiserver trusts (ADR-0077). It is
+      # the ONE place this root names a host: every other name is derived by the cloudflare
+      # root, which reads the same value from the same SOPS file (ADR-0082).
+      cluster_domain   = var.cluster_domain
       vip_ip           = var.control_plane_vip
       allow_scheduling = var.allow_scheduling_on_control_planes
       # This node's own address, for the peer-distribution mirror endpoint
@@ -185,7 +189,7 @@ locals {
   }
 
   # Per-node labels: none are rendered from the node table any more. The
-  # `home-ops.example.com/egress-gateway: "true"` nodeLabel is deleted by ADR-0032
+  # `home-ops.internal/egress-gateway: "true"` nodeLabel is deleted by ADR-0032
   # D3 — node selection is `kubernetes.io/hostname`, a fact Kubernetes maintains,
   # so a rebuilt node cannot come back with the wrong egress identity and Talos
   # no longer writes a home-ops word into `machine.nodeLabels`. The workload-

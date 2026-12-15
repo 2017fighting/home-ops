@@ -8,7 +8,7 @@
 # Runs in -in-cluster mode: the backend uses the pod ServiceAccount token (SA
 # `headlamp`, bound to cluster-admin in serviceaccount.yaml) to discover the local
 # cluster. Per-user authorization is OIDC via Casdoor (ADR-0077; Authelia until
-# 2026-12-13) — users log in and their identity (User hello@example.com / Group admins)
+# 2026-12-13) — users log in and their identity (User hello@${cluster_domain} / Group admins)
 # is bound to cluster-admin by oidc-rbac.yaml. OIDC client config comes from the
 # SOPS-encrypted headlamp-oidc-secret (envFrom), consumed via $(OIDC_*) args.
 #

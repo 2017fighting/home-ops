@@ -7,7 +7,7 @@ metadata:
   namespace: vaultwarden
 spec:
   hostnames:
-    - vaultwarden.example.com
+    - vaultwarden.${cluster_domain}
   rules:
     - matches:
         - path:

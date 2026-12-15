@@ -101,6 +101,7 @@ LABELS = frozenset(
         "db",
         "deps",
         "docs",
+        "domain",
         "edge",
         "egress",
         "gate",

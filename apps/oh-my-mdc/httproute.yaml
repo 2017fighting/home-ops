@@ -1,7 +1,7 @@
 ---
 # yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/gateway.networking.k8s.io/httproute_v1.json
 # The human surface: the wizard, the dashboard and the REST API under
-# https://mdc.example.com. `edge: gated` (App Registry row) — the service has no
+# https://mdc.${cluster_domain}. `edge: gated` (App Registry row) — the service has no
 # authentication of its own and this page is where credentials are entered and
 # retries are pressed, so the Entrypoint ext-auth IS the gate.
 #
@@ -31,7 +31,7 @@ metadata:
   namespace: oh-my-mdc
 spec:
   hostnames:
-    - mdc.example.com
+    - mdc.${cluster_domain}
   rules:
     - matches:
         - path:

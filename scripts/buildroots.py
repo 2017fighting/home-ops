@@ -77,6 +77,7 @@ from typing import TextIO
 import yaml
 import yamlio
 import rendereddocs
+import clusterdomain
 
 SCRIPTS_DIR = pathlib.Path(__file__).resolve().parent
 if str(SCRIPTS_DIR) not in sys.path:
@@ -619,7 +620,16 @@ def render_all(
     roots = inv.renderable_roots
     rsets = inv.resourcesets
     workers = max(1, jobs)
+    # The Cluster Domain submap is read ONCE per pass, before the pool starts: decryption is a
+    # subprocess and the renders are threads, so reading it inside `_run_root` would race 35
+    # sops calls for one value. `note` carries the no-key explanation, printed below beside the
+    # counts — never swallowed, because a fallback value that reads as a normal render is the
+    # one thing this pass must not do (ADR-0082, `server-dry-run`'s skip contract).
+    domain_note: list[str] = []
+    domain = clusterdomain.values(root, note=domain_note)
     print(f":: rendering {len(roots)} build roots on {workers} workers", flush=True)
+    for line in domain_note:
+        print(f":: {line}", file=err)
 
     def _run_root(item: tuple[int, str]) -> Rendered:
         idx, rel = item
@@ -636,6 +646,11 @@ def render_all(
         if rc != 0:
             out_path.unlink(missing_ok=True)
             return Rendered(name=name, failure=stderr, header=f":: {rel} — kustomize build FAILED")
+        # Substituted BEFORE the namespace guardrail and the conform copy read it: both judge
+        # the bytes Flux would apply, and an un-substituted `hostname: x.${cluster_domain}` is
+        # not merely unjudgeable, it is refused by the API server (`$`/`{` are not host name
+        # characters). See `scripts/clusterdomain.py` for why the token never reaches a file.
+        stdout = clusterdomain.substitute(stdout, domain)
         out_path.write_text(stdout, encoding="utf-8")
         return _rendered_ok(name, stdout, want_conform=conform_dir is not None)
 
@@ -664,6 +679,7 @@ def render_all(
                 Rendered(name=name, failure=stderr, header=f":: {rset} — ResourceSet render FAILED")
             )
             continue
+        stdout = clusterdomain.substitute(stdout, domain)
         out_path.write_text(stdout, encoding="utf-8")
         rendered.append(_rendered_ok(name, stdout, want_conform=conform_dir is not None))
 
@@ -793,7 +809,13 @@ def main(argv: list[str] | None = None) -> int:
             if stderr:
                 sys.stderr.write(stderr)
             return rc
-        sys.stdout.write(stdout)
+        # Same substitution as the gated pass, from the cwd's repository: `mise run render
+        # <dir>` is the render a contributor READS, and a reader looking at `${cluster_domain}`
+        # would have to hold the whole value in their head to check a route.
+        note: list[str] = []
+        sys.stdout.write(clusterdomain.substitute(stdout, clusterdomain.values(pathlib.Path.cwd(), note=note)))
+        for line in note:
+            print(f":: {line}", file=sys.stderr)
         return 0
     except BuildRootsError as err:
         print(f"buildroots: {err}", file=sys.stderr)

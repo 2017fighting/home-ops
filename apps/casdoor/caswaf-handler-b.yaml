@@ -3,7 +3,7 @@
 # THE GATE'S CALLBACK, on every hostname it protects (ADR-0078). Casdoor's forward-auth
 # answers "you are not logged in" by sending the browser to `<host>/caswaf-handler` on the
 # ASKED-FOR host — that is where it sets the `casdoor_access_token` cookie, and a cookie is
-# host-only, so the callback cannot live on casdoor.example.com (measured:
+# host-only, so the callback cannot live on casdoor.${cluster_domain} (measured:
 # service/oauth.go's SetCookie has no Domain).
 #
 # Several HTTPRoutes may share a hostname, and the LONGEST matching prefix wins —
@@ -21,16 +21,16 @@ metadata:
   namespace: casdoor
 spec:
   hostnames:
-    - magpie.example.com
-    - moviepilot.example.com
-    - openlist.example.com
-    - outline.example.com
-    - pi-slack-signal.example.com
-    - punch.example.com
-    - qui.example.com
-    - speedtest.example.com
-    - vaultwarden.example.com
-    - whoami.example.com
+    - magpie.${cluster_domain}
+    - moviepilot.${cluster_domain}
+    - openlist.${cluster_domain}
+    - outline.${cluster_domain}
+    - pi-slack-signal.${cluster_domain}
+    - punch.${cluster_domain}
+    - qui.${cluster_domain}
+    - speedtest.${cluster_domain}
+    - vaultwarden.${cluster_domain}
+    - whoami.${cluster_domain}
   rules:
     - matches:
         - path:

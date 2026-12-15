@@ -49,6 +49,11 @@ import reporead  # noqa: E402
 import tfread  # noqa: E402
 
 ATTEMPTS = 5
+# The Cluster Domain's one declaration (ADR-0082): a SOPS ConfigMap that the Flux root sync
+# decrypts and this gate reads for BOTH terraform roots. Repo-relative on purpose — the two
+# roots live at different depths (`terraform`, `terraform/cloudflare`).
+CLUSTER_SETTINGS = "clusters/home/flux-system/cluster-settings.sops.yaml"
+CLUSTER_DOMAIN_KEY = "cluster_domain"
 AGE_RECIPIENT_RE = re.compile(r"age1[0-9a-z]{20,}")
 S3_ENDPOINT_RE = re.compile(
     r"^https://[A-Za-z0-9_.-]+(?::\d+)?$|^http://(?:127\.0\.0\.1|localhost)(?::\d+)?$"
@@ -471,6 +476,55 @@ def read_sops_json(
     return out
 
 
+def read_cluster_domain(
+    repo_root: pathlib.Path,
+    *,
+    runner: Runner,
+    env: Mapping[str, str],
+) -> str:
+    """Decrypt `data.cluster_domain` from the one settings ConfigMap (ADR-0082).
+
+    A separate reader rather than a `read_sops_json` key: that one reads TOP-LEVEL keys of a
+    SOPS document (the two credential files are flat), while this value lives where the cluster
+    reads it — `data.cluster_domain` of a ConfigMap — so the Flux side and the Terraform side
+    are literally the same object, not two files that happen to agree.
+
+    Every exit is a `GateError`, including "no age key": unlike the render pass (which falls
+    back to `example.com` so CI can judge the pipeline) a Terraform APPLY must never carry a
+    placeholder — it would rewrite the real zone's DNS records and redirect rule to another
+    domain. Refusing is the only safe answer here.
+    """
+    path = repo_root / CLUSTER_SETTINGS
+    if not path.is_file():
+        raise GateError(
+            f"{CLUSTER_SETTINGS} is missing — it declares the Cluster Domain both Flux and this "
+            "root read (ADR-0082)"
+        )
+    proc = runner.run(["sops", "-d", "--output-type", "json", str(path)], env=env)
+    if proc.returncode != 0:
+        raise GateError(
+            f"cannot decrypt {CLUSTER_SETTINGS} (age key missing? "
+            "~/.config/sops/age/keys.txt) — refusing to apply with a guessed domain"
+        )
+    try:
+        doc = json.loads(proc.stdout)
+    except json.JSONDecodeError as err:
+        raise GateError(f"{CLUSTER_SETTINGS} decrypted to invalid JSON: {err}") from err
+    data = doc.get("data")
+    value = data.get(CLUSTER_DOMAIN_KEY) if isinstance(data, dict) else None
+    if value is None:
+        # A FLAT document too, because sops decrypts whatever the file holds and the shape is
+        # the object's business, not this function's: the real file is a ConfigMap (key under
+        # `data:`), while the contract suites answer with a flat `KEY: value` document — the
+        # same shape the two credential files beside it already use. What is NOT tolerated is
+        # an empty or missing value: a plan against a guessed domain is the failure this reader
+        # exists to prevent.
+        value = doc.get(CLUSTER_DOMAIN_KEY)
+    if not isinstance(value, str) or not value:
+        raise GateError(f"{CLUSTER_SETTINGS} missing or empty `data.{CLUSTER_DOMAIN_KEY}`")
+    return value
+
+
 def read_r2_credentials(
     repo_root: pathlib.Path,
     *,
@@ -565,12 +619,21 @@ def plan_has_non_exempt_delete(plan_json_text: str, exempt_types: frozenset[str]
 
 def _provider_env(
     spec: RootSpec,
+    repo_root: pathlib.Path,
     root_dir: pathlib.Path,
     base_env: Mapping[str, str],
     *,
     runner: Runner,
 ) -> dict[str, str]:
     env = dict(base_env)
+    # The Cluster Domain (CONTEXT.md, ADR-0082) reaches BOTH roots from the ONE file Flux reads,
+    # and each root spells it in its own vocabulary: the root module's `cluster_domain` feeds the
+    # kube-apiserver's OIDC issuer, the cloudflare root's `zone_name` feeds every derived DNS
+    # name. Two variables, one source — so a rename is one `sops edit`, not two `variables.tf`
+    # defaults that can drift apart (which is exactly what they were before ADR-0082).
+    domain = read_cluster_domain(repo_root, runner=runner, env=env)
+    env["TF_VAR_cluster_domain"] = domain
+    env["TF_VAR_zone_name"] = domain
     if spec.creds == "main":
         for var in ("PROXMOX_VE_ENDPOINT", "PROXMOX_VE_API_TOKEN", "PROXMOX_VE_INSECURE"):
             if not env.get(var):
@@ -839,7 +902,7 @@ def run_apply(
             runner=deps.runner,
             sleep=deps.sleep,
         )
-        tf_env = _provider_env(spec, root_dir, r2_env, runner=deps.runner)
+        tf_env = _provider_env(spec, repo_root, root_dir, r2_env, runner=deps.runner)
 
         plan_proc = deps.runner.run(
             [tf_bin, "plan", "-input=false", "-detailed-exitcode", "-out=tfplan"],
@@ -1068,11 +1131,20 @@ def run_shim(
     deps = Deps.production() if deps is None else deps
     base_env = dict(os.environ if environ is None else environ)
     access_key, secret_key = read_r2_credentials(repo_root, runner=deps.runner, env=base_env)
+    # The Cluster Domain rides along too (ADR-0082): it is not a credential, but it is a value
+    # no `variables.tf` carries any more, so a manual `terraform plan` in either root would
+    # otherwise stop at "No value for a required variable" before it reached the interesting
+    # part. The shim is the documented way to run THIS repo's terraform by hand (ADR-0011), so
+    # it is the right place to hand it over — and unlike the R2 pair, leaking it to the shell
+    # would cost nothing.
+    domain = read_cluster_domain(repo_root, runner=deps.runner, env=base_env)
     tf_bin = deps.find_terraform(repo_root, base_env)
     tf_env = {
         **base_env,
         "AWS_ACCESS_KEY_ID": access_key,
         "AWS_SECRET_ACCESS_KEY": secret_key,
+        "TF_VAR_cluster_domain": domain,
+        "TF_VAR_zone_name": domain,
     }
     exec_fn(tf_bin, [tf_bin, *argv], tf_env)
     return 0

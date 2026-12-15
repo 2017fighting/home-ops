@@ -9,14 +9,14 @@
 # 2026-09-10 review behind ADR-0010). Change a row only with ADR-0010 in hand.
 #
 # This comment block is the human-readable RENDERING of the machine-readable table
-# in the `home-ops.example.com/vip-ownership` annotation below. Both live in this
+# in the `home-ops.internal/vip-ownership` annotation below. Both live in this
 # file so that "the pool file is the one place" stays literally true, and
 # scripts/lint.py check 13 cross-checks the two against each other and against
 # every VIP literal in the repo — so this block can no longer go stale in
 # silence, which is the exact failure the ADR was written about.
 #   .64  Edge VIP     envoy-edge          pinned; the only answer an HTTP name gets
 #   .65            free                was gitea-ssh, retired 2026-11 (ADR-0036)
-#   .66  Service VIP  syncthing-p2p       L4 name syncthing-p2p.example.com
+#   .66  Service VIP  syncthing-p2p       L4 name syncthing-p2p.${cluster_domain}
 #                                         tailnet-only: no public port since ADR-0019
 #   .67  Service VIP  lancache            the templated lancache zone (Steam only), no name
 #   .68  Service VIP  dns                 Cluster DNS itself
@@ -37,7 +37,7 @@ metadata:
     # The table as DATA (ADR-0010). Kept in this file, not a separate ConfigMap,
     # so AC1 ("no VIP literal outside the pool file") holds and there is exactly
     # one source. Must agree with the comment table above — check 13 enforces it.
-    home-ops.example.com/vip-ownership: |
+    home-ops.internal/vip-ownership: |
       # `pinned_in` is the ONE file that pins this address on its Service;
       # `consumers` are the other files that legitimately reference it. Check 13
       # rejects any VIP use that is not in this row's file set, which is what
@@ -53,7 +53,7 @@ metadata:
       - address: 192.168.9.66
         kind: Service VIP
         owner: syncthing-p2p
-        note: L4 name syncthing-p2p.example.com; tailnet-only, no public endpoint (ADR-0019)
+        note: L4 name syncthing-p2p.${cluster_domain}; tailnet-only, no public endpoint (ADR-0019)
         pinned_in: apps/syncthing/helmrelease.yaml
         consumers: []
       - address: 192.168.9.67

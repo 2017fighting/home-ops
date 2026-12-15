@@ -5,7 +5,7 @@ Status: Accepted (2026-11-09) and **implemented in full** the same day. **Amende
 single-gateway shape below.** What ADR-0032 replaced: the one gateway node (`egressIP` `.80` on
 `home-cp-0` for the whole cluster) became one pinned address per node, selected by
 `kubernetes.io/hostname`, so a pod egresses through the node it is on; the
-`home-ops.example.com/egress-gateway` node label is deleted; and the claim in §1 of "What a future reader
+`home-ops.internal/egress-gateway` node label is deleted; and the claim in §1 of "What a future reader
 would otherwise break" — that losing the gateway degrades to **proxied** — was measured false on
 2026-11-16: with the `Node` object still present (Talos never deletes it) gated pods have no egress at
 all. The rest still stands: the label is the interface, `hostNetwork` pods can never be direct, and the
@@ -33,7 +33,7 @@ and it cost three things that only became visible once it ran:
 
 ## Decision
 
-A workload declares `home-ops.example.com/egress: direct`; **Cilium** steers its egress through one
+A workload declares `home-ops.internal/egress: direct`; **Cilium** steers its egress through one
 gateway node and SNATs it to a single address, `192.168.9.80`:
 
 ```yaml
@@ -41,10 +41,10 @@ apiVersion: cilium.io/v2
 kind: CiliumEgressGatewayPolicy
 spec:
   selectors:
-    - podSelector: {matchLabels: {home-ops.example.com/egress: direct}}
+    - podSelector: {matchLabels: {home-ops.internal/egress: direct}}
   destinationCIDRs: ["0.0.0.0/0"]
   egressGateway:
-    nodeSelector: {matchLabels: {home-ops.example.com/egress-gateway: "true"}}   # home-cp-0
+    nodeSelector: {matchLabels: {home-ops.internal/egress-gateway: "true"}}   # home-cp-0
     egressIP: 192.168.9.80
 ```
 

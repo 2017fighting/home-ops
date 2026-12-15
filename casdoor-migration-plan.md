@@ -13,7 +13,7 @@
 | D1 | 密码路线 | **方案 A**：全员重设，不保留 lldap 的 OPAQUE 记录，不做密码代理 |
 | D2 | 绑定账号权限 | **接受** Casdoor 没有只读绑定账号，两个绑定账号必须是组织管理员 |
 | D3 | Jellyfin 映射键 | `LdapUidAttribute=cn`、`LdapUsernameAttribute=cn`（现有 `<LdapUid>test</LdapUid>` 映射继续命中，零回捞） |
-| D4 | Jellyfin 准入 | **保住 friends-only**：`(memberof=cn=friends,ou=people,dc=raenzo,dc=com)` |
+| D4 | Jellyfin 准入 | **保住 friends-only**：`(memberof=cn=friends,ou=people,dc=homelab,dc=com)` |
 | D5 | Jellyfin 管理员 | 保持 memberOf，只把 DN 后缀从 `ou=groups` 改成 `ou=people`；`EnableLdapAdminFilterMemberUid` 保持 false |
 | D6 | 对外可达性 | 本轮 **tailnet-only**（`edge: sso`、无 `public:`），公网朋友打不开是已知限制 |
 | D7 | 注册 | **本轮就开** `EnableSignUp` + `SignupApproval`，`DefaultGroup` 留空（注册不带来任何权限）；入 `friends` 靠人工 |
@@ -63,9 +63,9 @@ Jellyfin 客户端 ──LDAP──▶ Casdoor :3890
 
 ```
 Casdoor 组织: people            ← 就是 DN 里的 ou
-用户 DN:      uid=<uuid>,cn=zhao,ou=people,dc=raenzo,dc=com
-绑定 DN:      cn=authelia,ou=people,dc=raenzo,dc=com
-组 DN:        cn=friends,ou=people,dc=raenzo,dc=com
+用户 DN:      uid=<uuid>,cn=zhao,ou=people,dc=homelab,dc=com
+绑定 DN:      cn=authelia,ou=people,dc=homelab,dc=com
+组 DN:        cn=friends,ou=people,dc=homelab,dc=com
 地址:         ldap://casdoor.casdoor.svc:3890   （ClusterIP-only，不挂 HTTPRoute）
 ```
 
@@ -135,25 +135,25 @@ Casdoor 的 `-createDatabase` 默认 false，库必须由 Database CR 建；表�
 ```sh
 # 1) 绑定（cn=，不是 uid=）+ 用户条目：必须命中 zhao，且 cn=zhao / uid=<uuid> / mail 都在
 ldapsearch -x -H ldap://casdoor.casdoor.svc:3890 \
-  -D 'cn=authelia,ou=people,dc=raenzo,dc=com' -w "$PW_AUTHELIA" \
-  -b 'ou=people,dc=raenzo,dc=com' '(&(objectClass=posixAccount)(cn=zhao))' cn uid mail displayName memberOf
+  -D 'cn=authelia,ou=people,dc=homelab,dc=com' -w "$PW_AUTHELIA" \
+  -b 'ou=people,dc=homelab,dc=com' '(&(objectClass=posixAccount)(cn=zhao))' cn uid mail displayName memberOf
 
 # 2) friends 组：必须命中，cn=friends，memberUid 里有 zhao 和 test
 ldapsearch -x -H ldap://casdoor.casdoor.svc:3890 \
-  -D 'cn=authelia,ou=people,dc=raenzo,dc=com' -w "$PW_AUTHELIA" \
-  -b 'ou=people,dc=raenzo,dc=com' '(&(objectClass=posixGroup)(cn=friends))' cn gidNumber memberUid
+  -D 'cn=authelia,ou=people,dc=homelab,dc=com' -w "$PW_AUTHELIA" \
+  -b 'ou=people,dc=homelab,dc=com' '(&(objectClass=posixGroup)(cn=friends))' cn gidNumber memberUid
 
 # 3) friends 准入 filter（Jellyfin 会发的那个形状）：必须只返回 friends 成员
 ldapsearch -x -H ldap://casdoor.casdoor.svc:3890 \
-  -D 'cn=authelia,ou=people,dc=raenzo,dc=com' -w "$PW_AUTHELIA" \
-  -b 'ou=people,dc=raenzo,dc=com' \
-  '(&(memberof=cn=friends,ou=people,dc=raenzo,dc=com)(|(uid=zhao)(mail=zhao)))' cn uid
+  -D 'cn=authelia,ou=people,dc=homelab,dc=com' -w "$PW_AUTHELIA" \
+  -b 'ou=people,dc=homelab,dc=com' \
+  '(&(memberof=cn=friends,ou=people,dc=homelab,dc=com)(|(uid=zhao)(mail=zhao)))' cn uid
 
 # 4) 一个非 friends 用户（例如 authelia 自己）用 3) 的 filter 必须 0 条
 # 5) 用户口令路径：用第 1 步返回的条目 DN 绑定（uid=<uuid>,cn=zhao,…），再查自己
 ldapsearch -x -H ldap://casdoor.casdoor.svc:3890 \
-  -D 'uid=<第1步的 uid>,cn=zhao,ou=people,dc=raenzo,dc=com' -w "$PW_ZHAO" \
-  -b 'ou=people,dc=raenzo,dc=com' '(cn=zhao)' cn mail
+  -D 'uid=<第1步的 uid>,cn=zhao,ou=people,dc=homelab,dc=com' -w "$PW_ZHAO" \
+  -b 'ou=people,dc=homelab,dc=com' '(cn=zhao)' cn mail
 ```
 
 用 `ldapsearch` 而不是 `ldapwhoami`：Casdoor 只注册了 Bind + Search，WhoAmI 扩展操作会让"bind 成功也报错"。
@@ -178,10 +178,10 @@ ldapsearch -x -H ldap://casdoor.casdoor.svc:3890 \
       ldap:
         implementation: 'custom'   # 不能用 lldap：它注入 (objectClass=person)，Casdoor 会翻成 1 != 1
         address: 'ldap://casdoor.casdoor.svc:3890'
-        base_dn: 'dc=raenzo,dc=com'
+        base_dn: 'dc=homelab,dc=com'
         additional_users_dn: 'ou=people'
         additional_groups_dn: 'ou=people'
-        user: 'cn=authelia,ou=people,dc=raenzo,dc=com'
+        user: 'cn=authelia,ou=people,dc=homelab,dc=com'
         # 口令仍走 AUTHELIA_AUTHENTICATION_BACKEND_LDAP_PASSWORD；换 SOPS 里的值，key 名不变
         users_filter: '(&(|({username_attribute}={input})({mail_attribute}={input}))(objectClass=posixAccount))'
         groups_filter: '(&(objectClass=posixGroup)(memberUid={username}))'
@@ -215,15 +215,15 @@ ldapsearch -x -H ldap://casdoor.casdoor.svc:3890 \
 | `LdapServer` | `casdoor.casdoor.svc` |
 | `LdapPort` | `3890` |
 | `UseSsl` / `UseStartTls` | `false` / `false` |
-| `LdapBaseDn` | `ou=people,dc=raenzo,dc=com` |
-| `LdapBindUser` | `cn=jellyfin-lldap-admin,ou=people,dc=raenzo,dc=com` |
+| `LdapBaseDn` | `ou=people,dc=homelab,dc=com` |
+| `LdapBindUser` | `cn=jellyfin-lldap-admin,ou=people,dc=homelab,dc=com` |
 | `LdapBindPassword` | Casdoor 里该账号的口令 |
-| `LdapSearchFilter` | `(memberof=cn=friends,ou=people,dc=raenzo,dc=com)` |
+| `LdapSearchFilter` | `(memberof=cn=friends,ou=people,dc=homelab,dc=com)` |
 | `LdapSearchAttributes` | `uid, mail`（**不用改**：Casdoor 把 `uid` 过滤翻成 `name` 列，仍是登录名匹配） |
 | `LdapUidAttribute` | `cn` |
 | `LdapUsernameAttribute` | `cn` |
-| `LdapAdminBaseDn` | `ou=people,dc=raenzo,dc=com` |
-| `LdapAdminFilter` | `(memberof=cn=JellyfinAdmin,ou=people,dc=raenzo,dc=com)` |
+| `LdapAdminBaseDn` | `ou=people,dc=homelab,dc=com` |
+| `LdapAdminFilter` | `(memberof=cn=JellyfinAdmin,ou=people,dc=homelab,dc=com)` |
 | `EnableLdapAdminFilterMemberUid` | `false`（保持） |
 | `AllowPassChange` | **`false`**（LdapUidAttribute 变了，这条也变了：Casdoor 无 PasswordModify） |
 | `CreateUsersFromLdap` | `true`（保持） |

@@ -20,7 +20,7 @@
 # kustomize-controller server-side-dry-runs a Kustomization's whole object list before
 # applying any of it, so a CRD and a CR in one root deadlock a from-scratch bootstrap.
 # The app row carries `deps: [punch]` for the ordering that replaces it.
-apiVersion: punch.example.com/v1alpha1
+apiVersion: punch.internal/v1alpha1
 kind: Punch
 metadata:
   name: qbittorrent

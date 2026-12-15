@@ -14,7 +14,7 @@
 #   openssl req -new -newkey rsa:2048 -nodes \
 #     -keyout ~/.config/mtls/iphone-13-mini.key \
 #     -out terraform/cloudflare/client-certs/iphone-13-mini.csr \
-#     -subj "/CN=iphone-13-mini/O=raenzo"
+#     -subj "/CN=iphone-13-mini/O=homelab"
 #
 #   mise run tf-cloudflare-apply          # issues the certificate for every *.csr present
 #

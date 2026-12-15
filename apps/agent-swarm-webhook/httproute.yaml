@@ -1,6 +1,6 @@
 ---
 # The GitHub App's webhook face (register this URL as the App's "Webhook URL":
-# https://agent-swarm-webhook.example.com/api/github/webhook).
+# https://agent-swarm-webhook.${cluster_domain}/api/github/webhook).
 #
 # A SEPARATE ROW, NOT A PATH ON THE DASHBOARD NAME. GitHub is a third party that will
 # never join the tailnet, and its POST cannot answer an Ext Auth redirect — the same
@@ -25,7 +25,7 @@ metadata:
   namespace: agent-swarm-webhook
 spec:
   hostnames:
-    - agent-swarm-webhook.example.com
+    - agent-swarm-webhook.${cluster_domain}
   rules:
     - matches:
         - path:

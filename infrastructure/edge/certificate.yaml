@@ -3,14 +3,14 @@
 apiVersion: cert-manager.io/v1
 kind: Certificate
 metadata:
-  name: raenzo-com
+  name: edge
   namespace: networking
 spec:
-  secretName: wildcard-raenzo-com-tls
+  secretName: wildcard-tls
   issuerRef:
     name: letsencrypt-production
     kind: ClusterIssuer
-  commonName: example.com
+  commonName: ${cluster_domain}
   dnsNames:
-    - example.com
-    - "*.example.com"
+    - ${cluster_domain}
+    - "*.${cluster_domain}"

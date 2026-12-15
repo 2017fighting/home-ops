@@ -37,10 +37,10 @@ the class, the Gateway and the certificate are one reviewable unit.
 **D2 — One Gateway, one listener.** Gateway **`edge`** in `networking`; the Edge ParentRef target becomes
 `edge/networking/websecure`. The listener set collapses from two to one:
 
-- `websecure` — HTTPS, `port: 443`, `mode: Terminate`, `certificateRefs: wildcard-raenzo-com-tls`,
+- `websecure` — HTTPS, `port: 443`, `mode: Terminate`, `certificateRefs: wildcard-tls`,
   `allowedRoutes.namespaces.from: All`. Unchanged in substance from Traefik's listener.
 - `web` (HTTP) is **deleted**. Every route in the repo attaches to `websecure`; ACME is DNS-01 only
-  (`infrastructure/cluster-issuers`); the tunnel origin is https; no manifest addresses an `http://` raenzo name. The
+  (`infrastructure/cluster-issuers`); the tunnel origin is https; no manifest addresses an `http://` homelab name. The
   listener was already ungated (Traefik's middleware was attached to `websecure` only), so keeping it meant keeping
   an open plaintext surface and then having to reason about whether a Gateway-scoped ext_authz policy also gates
   :80. Deleting it removes the question.

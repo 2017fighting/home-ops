@@ -248,13 +248,19 @@ run_wizard() {
 
 TOTAL_STAGES=5
 
+# The Cluster Domain (CONTEXT.md, ADR-0082): a wizard is a shell script, not a manifest, so no
+# `postBuild` substitution reaches it — it reads the SAME SOPS ConfigMap the cluster does. The
+# fallback is `example.com` only when the age key is absent, and that is deliberate: a keyless
+# run opens a page that cannot exist rather than silently producing a URL nobody can reach.
+DOMAIN="$(uv run --quiet --locked scripts/clusterdomain.py --value)"
+
 banner "agent-swarm: the human-only half"
 
 # ── 1. the model credential ──────────────────────────────────────────────
 stage "magpie: a caller key for the swarm"
 say "The agents call magpie's /v1 — no Anthropic/OpenAI key exists in this deployment."
 say "A caller key meters the swarm separately from your own pi, and revokes alone."
-open_url "https://magpie.example.com"
+open_url "https://magpie.$DOMAIN"
 step "Open the caller-keys (gateway keys) section — the list already holds your own pi's key and others."
 step "Create one named 'agent-swarm' and copy the secret it shows (starts sk-)."
 step "It is shown once, so paste it here now. (The page is tailnet-only; your MAGPIE_WEB_KEY cookie is its gate.)"
@@ -268,7 +274,7 @@ say "Raenzo-Remote-Agent. The URL below is prefilled into the form."
 say ""
 printf '  %sWebhook secret (paste it into the form, and keep it — it goes into SOPS):%s\n' "$BOLD" "$RESET"
 printf '  %s%s%s\n\n' "$GREEN" "$WEBHOOK_SECRET" "$RESET"
-open_url "https://github.com/settings/apps/new?name=Raenzo-Agent-Swarm&description=agent-swarm.dev+for+the+homelab+swarm&url=https%3A%2F%2Fagent-swarm.example.com&webhook_url=https%3A%2F%2Fagent-swarm-webhook.example.com%2Fapi%2Fgithub%2Fwebhook"
+open_url "https://github.com/settings/apps/new?name=Raenzo-Agent-Swarm&description=agent-swarm.dev+for+the+homelab+swarm&url=https%3A%2F%2Fagent-swarm.$DOMAIN&webhook_url=https%3A%2F%2Fagent-swarm-webhook.$DOMAIN%2Fapi%2Fgithub%2Fwebhook"
 step "Name: Raenzo-Agent-Swarm — Agent-Swarm is RESERVED on GitHub, so the form rejects it."
 step "The slug becomes raenzo-agent-swarm; that slug is what GITHUB_BOT_NAME (mentions) and the install URL use."
 step "Homepage URL and Webhook URL should already read the two names — check them."
@@ -318,7 +324,7 @@ note "  Run this BEFORE the merge: the public webhook route is inert until"
 note "  GITHUB_WEBHOOK_SECRET is set (initGitHub returns early without it)."
 note "  git add $SECRET_FILE and commit with the rest of the app"
 note "  mise run tf-cloudflare-apply   # DNS record + tunnel ingress, derived from the row"
-note "  then open https://agent-swarm.example.com and connect with API_KEY from the same Secret"
+note "  then open https://agent-swarm.$DOMAIN and connect with API_KEY from the same Secret"
 
 finish
 }

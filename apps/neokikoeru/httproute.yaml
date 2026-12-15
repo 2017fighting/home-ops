@@ -8,7 +8,7 @@ metadata:
   namespace: neokikoeru
 spec:
   hostnames:
-    - neokikoeru.example.com
+    - neokikoeru.${cluster_domain}
   rules:
     - matches:
         - path:

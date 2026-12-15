@@ -55,7 +55,7 @@ not run.
 
 ```yaml
 selectors:
-  - podSelector: {matchLabels: {home-ops.example.com/egress: direct}}
+  - podSelector: {matchLabels: {home-ops.internal/egress: direct}}
     nodeSelector: {matchLabels: {kubernetes.io/hostname: home-cp-1}}
 destinationCIDRs: ["0.0.0.0/0"]
 egressGateway:
@@ -74,7 +74,7 @@ The address is also the lock: `.81` exists on `home-cp-1`'s interface and nowher
 misconfigured policy cannot borrow it — Cilium's rule is that the gateway node must own its `egressIP`,
 and when it does not, the traffic is **dropped** (`No Egress IP configured`), never SNATed elsewhere.
 
-**D3 — The `home-ops.example.com/egress-gateway` node label is deleted.** Node selection is
+**D3 — The `home-ops.internal/egress-gateway` node label is deleted.** Node selection is
 `kubernetes.io/hostname`, a fact Kubernetes maintains, not a home-ops word rendered by Terraform into
 `machine.nodeLabels`. Two things follow: a rebuilt node cannot come back with the *wrong* gateway
 identity, and there is no longer a label whose removal can silently delete the design's single point
@@ -165,7 +165,7 @@ D5: it makes the leak automatic, and it makes the *silent* failure the designed 
   pool rule first (honk-router-eval#2, already live), then `mise run tf-apply` (the addresses), then the
   policies; a Flux apply that wins that race drops cp-1/cp-2's gated pods (`No Egress IP configured`)
   until terraform lands, and rollback mirrors the order.
-- **Removed**: the `home-ops.example.com/egress-gateway` node label and its Terraform rendering; "the
+- **Removed**: the `home-ops.internal/egress-gateway` node label and its Terraform rendering; "the
   gateway node" as a term with a failure mode; the assumption that losing it degrades to proxied.
 - **A gated pod's address changes when it moves.** `.80` no longer follows qBittorrent between nodes.
   This is invisible externally (WAN identity) and costs one connection reset at each reschedule —

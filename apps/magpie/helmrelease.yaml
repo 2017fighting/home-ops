@@ -133,7 +133,7 @@ spec:
               - --no-open
             env:
               - name: MAGPIE_PUBLIC_URL # what the page shows and prints instead of the pod's address
-                value: https://magpie.example.com
+                value: https://magpie.${cluster_domain}
               - name: MAGPIE_WEB_KEY # the page's key; the link carries it once, then a cookie
                 valueFrom:
                   secretKeyRef:

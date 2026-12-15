@@ -3,7 +3,7 @@
 # THE GATE'S CALLBACK, on every hostname it protects (ADR-0078). Casdoor's forward-auth
 # answers "you are not logged in" by sending the browser to `<host>/caswaf-handler` on the
 # ASKED-FOR host — that is where it sets the `casdoor_access_token` cookie, and a cookie is
-# host-only, so the callback cannot live on casdoor.example.com (measured:
+# host-only, so the callback cannot live on casdoor.${cluster_domain} (measured:
 # service/oauth.go's SetCookie has no Domain).
 #
 # Several HTTPRoutes may share a hostname, and the LONGEST matching prefix wins —
@@ -16,7 +16,7 @@
 # NOTHING CHECKS THAT EQUALITY — it is human-enforced, the same way the Sites themselves are
 # (no check reads `sites[]` either). So dropping a Site leaves its hostname here, and the
 # reverse is what lldap's retirement (2026-12-14, #640) found: the Site went with the app and
-# this list kept `lldap.example.com`, a callback route on a host that no longer has a name.
+# this list kept `lldap.${cluster_domain}`, a callback route on a host that no longer has a name.
 #
 # The backendRef is local (casdoor -> casdoor), so no ReferenceGrant is involved.
 apiVersion: gateway.networking.k8s.io/v1
@@ -26,20 +26,20 @@ metadata:
   namespace: casdoor
 spec:
   hostnames:
-    - lanraragi.example.com
-    - neokikoeru.example.com
-    - mdc.example.com
-    - download.example.com
-    - syncthing.example.com
-    - agent-swarm-webhook.example.com
-    - agent-swarm.example.com
-    - authelia.example.com
-    - casdoor.example.com
-    - flux-webhook.example.com
-    - grafana.example.com
-    - headlamp.example.com
-    - immich.example.com
-    - jellyfin.example.com
+    - lanraragi.${cluster_domain}
+    - neokikoeru.${cluster_domain}
+    - mdc.${cluster_domain}
+    - download.${cluster_domain}
+    - syncthing.${cluster_domain}
+    - agent-swarm-webhook.${cluster_domain}
+    - agent-swarm.${cluster_domain}
+    - authelia.${cluster_domain}
+    - casdoor.${cluster_domain}
+    - flux-webhook.${cluster_domain}
+    - grafana.${cluster_domain}
+    - headlamp.${cluster_domain}
+    - immich.${cluster_domain}
+    - jellyfin.${cluster_domain}
   rules:
     - matches:
         - path:

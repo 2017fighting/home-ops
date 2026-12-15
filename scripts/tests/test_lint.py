@@ -189,6 +189,10 @@ SPINE: dict[str, str] = {
                     path: ./<< inputs.path >>
                     interval: 1h
                     dependsOn: << inputs.deps | toJson >>
+                    postBuild:
+                      substituteFrom:
+                        - kind: ConfigMap
+                          name: cluster-settings
                     patches:
                       - target:
                           kind: HTTPRoute
@@ -233,6 +237,10 @@ SPINE: dict[str, str] = {
                 timeout: << inputs | dig "timeout" "5m" >>
                 wait: << inputs | dig "wait" true >>
                 dependsOn: << inputs | dig "deps" list | toJson >>
+                postBuild:
+                  substituteFrom:
+                    - kind: ConfigMap
+                      name: cluster-settings
         """,
     "infrastructure/flux-webhook/httproute.yaml": """\
         apiVersion: gateway.networking.k8s.io/v1
@@ -240,7 +248,7 @@ SPINE: dict[str, str] = {
         metadata:
           name: flux-webhook
         spec:
-          hostnames: ["flux-webhook.example.com"]
+          hostnames: ["flux-webhook.${cluster_domain}"]
           rules:
             - backendRefs:
                 - name: webhook-receiver
@@ -280,7 +288,7 @@ SPINE: dict[str, str] = {
         metadata:
           name: spine
         spec:
-          hostnames: ["spine.example.com"]
+          hostnames: ["spine.${cluster_domain}"]
           rules:
             - backendRefs:
                 - name: spine
@@ -310,7 +318,7 @@ SPINE: dict[str, str] = {
         metadata:
           name: authelia
         spec:
-          hostnames: ["authelia.example.com"]
+          hostnames: ["authelia.${cluster_domain}"]
           rules:
             - backendRefs:
                 - name: authelia
@@ -339,7 +347,7 @@ SPINE: dict[str, str] = {
         metadata:
           name: casdoor
         spec:
-          hostnames: ["casdoor.example.com"]
+          hostnames: ["casdoor.${cluster_domain}"]
           rules:
             - backendRefs:
                 - name: casdoor
@@ -356,10 +364,10 @@ SPINE: dict[str, str] = {
           init-data.json: |
             {
               "sites": [
-                {"domain": "authelia.example.com", "casdoorApplication": "gate-bypass", "publicPaths": ["/"]},
-                {"domain": "casdoor.example.com", "casdoorApplication": "gate-bypass", "publicPaths": ["/"]},
-                {"domain": "spine.example.com", "casdoorApplication": "gate-bypass", "publicPaths": ["/"]},
-                {"domain": "flux-webhook.example.com", "casdoorApplication": "gate-bypass", "publicPaths": ["/"]}
+                {"domain": "authelia.${cluster_domain}", "casdoorApplication": "gate-bypass", "publicPaths": ["/"]},
+                {"domain": "casdoor.${cluster_domain}", "casdoorApplication": "gate-bypass", "publicPaths": ["/"]},
+                {"domain": "spine.${cluster_domain}", "casdoorApplication": "gate-bypass", "publicPaths": ["/"]},
+                {"domain": "flux-webhook.${cluster_domain}", "casdoorApplication": "gate-bypass", "publicPaths": ["/"]}
               ],
               "applications": [
                 {"name": "gate", "clientId": "gate", "redirectUris": []},
@@ -458,7 +466,7 @@ SPINE: dict[str, str] = {
         metadata:
           name: default-pool
           annotations:
-            home-ops.example.com/vip-ownership: |
+            home-ops.internal/vip-ownership: |
               - address: 192.168.9.64
                 owner: envoy-edge
                 pinned_in: infrastructure/edge/envoyproxy.yaml
@@ -507,6 +515,51 @@ SPINE: dict[str, str] = {
               matchLabels:
                 kubernetes.io/hostname: home-cp-0
             egressIP: 192.168.9.80
+        """,
+    # ---- the Cluster Domain (check 26, ADR-0082) ----
+    # THREE FILES because check 26 asserts three independent things, and each fails silently
+    # on its own: the value EXISTS (`cluster-settings`, and SOPS leaves the KEY readable from
+    # the ciphertext, so no key is needed to judge it), the ROOT sync DECRYPTS it (the JSON6902
+    # patch), and each rendered Kustomization SUBSTITUTES from it (the `postBuild` above).
+    # Deliberately NO `sops:` stanza: a fixture is not ciphertext, and check 21 judges a
+    # stanza's recipient — a fake one would be a second claim to keep true.
+    "clusters/home/flux-system/cluster-settings.sops.yaml": """\
+        ---
+        apiVersion: v1
+        kind: ConfigMap
+        metadata:
+          name: cluster-settings
+          namespace: flux-system
+        data:
+          cluster_domain: example.com
+        """,
+    "clusters/home/flux-system/flux-instance.yaml": """\
+        ---
+        apiVersion: fluxcd.controlplane.io/v1
+        kind: FluxInstance
+        metadata:
+          name: flux
+          namespace: flux-system
+        spec:
+          kustomize:
+            patches:
+              - target:
+                  kind: Kustomization
+                patch: |-
+                  - op: add
+                    path: /spec/decryption
+                    value:
+                      provider: sops
+                      secretRef:
+                        name: sops-age
+        """,
+    "clusters/home/flux-system/kustomization.yaml": """\
+        ---
+        apiVersion: kustomize.config.k8s.io/v1beta1
+        kind: Kustomization
+        resources:
+          - cluster-settings.sops.yaml
+          - flux-instance.yaml
         """,
     # ---- the Cloudflare derivation: check 18 READS this, never runs it --
     # ONE fixture for both tickets that need it: #331's row schema records that `edge`
@@ -1677,9 +1730,9 @@ class LintCheckTest(FixtureTree):
         """
         self.patch(
             "apps/casdoor/init-data-configmap.yaml",
-            '        {"domain": "spine.example.com", "casdoorApplication": "gate-bypass", "publicPaths": ["/"]},\n',
-            '        {"domain": "spine.example.com", "casdoorApplication": "gate-bypass", "publicPaths": ["/"]},\n'
-            '        {"domain": "ghost.example.com", "casdoorApplication": "gate-bypass", "publicPaths": ["/"]},\n',
+            '        {"domain": "spine.${cluster_domain}", "casdoorApplication": "gate-bypass", "publicPaths": ["/"]},\n',
+            '        {"domain": "spine.${cluster_domain}", "casdoorApplication": "gate-bypass", "publicPaths": ["/"]},\n'
+            '        {"domain": "ghost.${cluster_domain}", "casdoorApplication": "gate-bypass", "publicPaths": ["/"]},\n',
         )
         self.patch(
             "apps/spine/httproute.yaml",
@@ -1965,7 +2018,7 @@ class LintCheckTest(FixtureTree):
         self.assert_only("edge")
         self.assertTrue(
             self.messages()[0].startswith(
-                "flux-webhook.example.com is gated but its Site's publicPaths [\"/\"] makes the "
+                "flux-webhook.${cluster_domain} is gated but its Site's publicPaths [\"/\"] makes the "
                 "WHOLE hostname public"
             )
         )
@@ -2237,7 +2290,11 @@ class LintCheckTest(FixtureTree):
     def test_a_nested_dir_without_kustomization_in_clusters_home_is_flagged(self):
         self.write(
             "clusters/home/flux-system/kustomization.yaml",
-            "apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources:\n  - inst.yaml\n",
+            # The spine's two other files in this directory are listed too: this case is about
+            # a nested root BUILDING ITSELF, and check 10b reports an unlisted sibling as its
+            # own finding ('in a build root but not listed in its kustomization resources').
+            "apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources:\n"
+            "  - cluster-settings.sops.yaml\n  - flux-instance.yaml\n  - inst.yaml\n",
         )
         self.write(
             "clusters/home/flux-system/inst.yaml",
@@ -2713,7 +2770,7 @@ class RowSchemaTest(FixtureTree):
             metadata:
               name: tv
             spec:
-              hostnames: ["tv.example.com"]
+              hostnames: ["tv.${cluster_domain}"]
               rules:
                 - backendRefs:
                     - name: tv
@@ -2722,9 +2779,9 @@ class RowSchemaTest(FixtureTree):
         )
         self.patch(
             "apps/casdoor/init-data-configmap.yaml",
-            '        {"domain": "spine.example.com", "casdoorApplication": "gate-bypass", "publicPaths": ["/"]},\n',
-            '        {"domain": "spine.example.com", "casdoorApplication": "gate-bypass", "publicPaths": ["/"]},\n'
-            '        {"domain": "tv.example.com", "casdoorApplication": "gate-bypass", "publicPaths": ["/"]},\n',
+            '        {"domain": "spine.${cluster_domain}", "casdoorApplication": "gate-bypass", "publicPaths": ["/"]},\n',
+            '        {"domain": "spine.${cluster_domain}", "casdoorApplication": "gate-bypass", "publicPaths": ["/"]},\n'
+            '        {"domain": "tv.${cluster_domain}", "casdoorApplication": "gate-bypass", "publicPaths": ["/"]},\n',
         )
         self.assertEqual(self.schema_lines(), [])
         self.assertEqual(self.labels(), [])
@@ -2932,7 +2989,7 @@ class PublicSurfaceTest(FixtureTree):
               namespace: tv
             spec:
               hostnames:
-                - tv.example.com
+                - tv.${cluster_domain}
               rules:
                 - backendRefs:
                     - name: tv
@@ -2941,16 +2998,16 @@ class PublicSurfaceTest(FixtureTree):
         )
         self.patch(
             "apps/casdoor/init-data-configmap.yaml",
-            '        {"domain": "spine.example.com", "casdoorApplication": "gate-bypass", "publicPaths": ["/"]},\n',
-            '        {"domain": "spine.example.com", "casdoorApplication": "gate-bypass", "publicPaths": ["/"]},\n'
-            '        {"domain": "tv.example.com", "casdoorApplication": "gate-bypass", "publicPaths": ["/"]},\n',
+            '        {"domain": "spine.${cluster_domain}", "casdoorApplication": "gate-bypass", "publicPaths": ["/"]},\n',
+            '        {"domain": "spine.${cluster_domain}", "casdoorApplication": "gate-bypass", "publicPaths": ["/"]},\n'
+            '        {"domain": "tv.${cluster_domain}", "casdoorApplication": "gate-bypass", "publicPaths": ["/"]},\n',
         )
         self.patch(
             "terraform/cloudflare/tunnel.tf",
             '[{ service = "http_status:404" }],',
             '[\n'
-            '        { hostname = "tv.example.com", service = "http_status:404" },\n'
-            '        { hostname = "router-ssh.example.com", service = "ssh://192.168.9.1:22" },\n'
+            '        { hostname = "tv.${cluster_domain}", service = "http_status:404" },\n'
+            '        { hostname = "router-ssh.${cluster_domain}", service = "ssh://192.168.9.1:22" },\n'
             '      ],',
         )
         self.assertEqual(self.labels(), [])

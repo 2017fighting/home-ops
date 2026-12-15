@@ -1,7 +1,7 @@
 """The VIP Ownership Model: Cilium LB pool bounds, comment table sync, and consumer ownership (ADR-0010).
 
 PURE INPUTS IN, DIAGNOSTICS OUT — `diagnose(pool_doc, pool_text, scan_files, *, pool_path=...)`
-parses the CiliumLoadBalancerIPPool `spec.blocks` and `home-ops.example.com/vip-ownership` table,
+parses the CiliumLoadBalancerIPPool `spec.blocks` and `home-ops.internal/vip-ownership` table,
 cross-checks it against the human comment table, and verifies every pool-address occurrence in
 manifests and markdown files. `parse_ippool_blocks(pool_doc, *, pool_path=...)` is shared with
 check 17 (`egressmodel`). It opens no files, holds no `Snapshot` or `Finding`, and imports
@@ -19,7 +19,7 @@ import yamlio
 import yamlshape
 
 DEFAULT_POOL_PATH = "infrastructure/cilium/ippool.yaml"
-VIP_TABLE_ANNOTATION = "home-ops.example.com/vip-ownership"
+VIP_TABLE_ANNOTATION = "home-ops.internal/vip-ownership"
 POOL_PREFIX = "192.168.9."
 COMMENT_ROW_RE = re.compile(r"^\s*#\s*\.(\d{1,3})\s+(?:-\s*\.?(\d{1,3})\s+)?(.*)$")
 COMMENT_OWNER_RE = re.compile(r"^(\S+ VIP)\s+(\S+)\b")

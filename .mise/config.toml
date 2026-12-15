@@ -113,6 +113,26 @@ bash -c 'exec uv run --quiet --locked scripts/buildroots.py "${1:?usage: mise ru
 '''
 
 # ---------------------------------------------------------------------------
+# The Cluster Domain's local gate (ADR-0082)
+# ---------------------------------------------------------------------------
+# The half of the domain gate that needs the VALUE, so it cannot run in CI: the repository
+# never gives GitHub an age key (check 25's docstring states the same rule for the same
+# reason). This decrypts cluster-settings.sops.yaml and fails on any tracked file containing
+# the real zone — a route, an OIDC redirect, an ADR, a test fixture pasted from `kubectl get`.
+# Check 26 is the CI-side half and judges structure instead (`x.${cluster_domain}`, the two
+# templates' substituteFrom, the root sync's decryption patch).
+#
+# The pre-commit hook runs it on {staged_files}; this row runs it on the whole tracked tree,
+# which is what a contributor wants before pushing. On a machine without the key it prints
+# SKIPPED on stderr and exits 0 — a skip must never read as a pass, and a hook must not block
+# a checkout that legitimately has no key (`scripts/domain-scan.py` carries the contract).
+#
+# Usage: mise run domain-scan
+[tasks.domain-scan]
+description = "Fail when the real Cluster Domain appears in a tracked file (needs the age key)"
+run = "uv run --quiet --locked scripts/domain-scan.py"
+
+# ---------------------------------------------------------------------------
 # The validation pass's stages (#335)
 # ---------------------------------------------------------------------------
 # `scripts/validate.sh` runs its CHECKS from this one list: the row below names each
@@ -175,6 +195,7 @@ depends = [
   "validate:test-image-audit",
   "validate:test-spegel-verify",
   "validate:test-server-dry-run",
+  "validate:test-clusterdomain",
   "validate:test-lancache-zones",
   "validate:test-render-root",
   "validate:test-rendereddocs",
@@ -551,6 +572,16 @@ depends = [
 # one implementation buys, so it is asserted rather than assumed.
 description = "Contract tests for the build-root renderer (offline)"
 run = "uv run --quiet --locked scripts/tests/test_render_root.py"
+
+[tasks."validate:test-clusterdomain"]
+# The Cluster Domain module (scripts/clusterdomain.py, ADR-0082): every rendered manifest passes
+# through `substitute`, so "the token was replaced with something" is the whole design and its
+# suite is the one place that says what happens when it is not. The cases name the contract — an
+# app's own `${AUTH_SECRET_KEY}` survives, an unknown `${...}` is left standing rather than
+# blanked, the real ConfigMap shape (`data.<key>`) is read, and a fallback ALWAYS comes with a
+# reason (a fallback that reads as a pass is what `server-dry-run.py`'s contract forbids, #488).
+description = "Contract tests for the Cluster Domain module (ADR-0082)"
+run = "uv run --quiet --locked scripts/tests/test_clusterdomain.py"
 
 [tasks."validate:test-rendereddocs"]
 # The offline judges' shared rule (scripts/rendereddocs.py, 2026-12-06): WHICH documents in a

@@ -25,7 +25,7 @@ done
 origin. Two traps decide *which* hostname you ask:
 
 - **A non-zone hostname measures a different path.** The router sends `*.example.com`
-  `direct` (`domain(geosite: self-raenzo) -> direct`), and the port whitelist sends
+  `direct` (`domain(geosite: self-homelab) -> direct`), and the port whitelist sends
   `www.cloudflare.com` through a VPS. A trace from `www.cloudflare.com` and a request to
   `jellyfin.example.com` are two different sources; never infer one from the other.
 - **A hostname with a rule of its own answers before `trace` can.** `router-ssh.<zone>` is an

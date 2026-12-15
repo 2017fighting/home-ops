@@ -17,7 +17,7 @@
 # no scheduling values are hand-rolled here at all. The DaemonSet covers all
 # three nodes — one witness per pool address, each on the node that owns it.
 #
-# THE LABEL IS THE FEATURE. `home-ops.example.com/egress: direct` is what
+# THE LABEL IS THE FEATURE. `home-ops.internal/egress: direct` is what
 # CiliumEgressGatewayPolicy selects (infrastructure/egress-gateway/);
 # with no label this app is an ordinary pod and the canary would report the
 # proxy's exit IP — which is precisely the failure it must not be able to hide.
@@ -44,7 +44,7 @@ spec:
     defaultPodOptions:
       labels:
         # CiliumEgressGatewayPolicy's selector — see the header.
-        home-ops.example.com/egress: direct
+        home-ops.internal/egress: direct
       securityContext:
         runAsNonRoot: true
         runAsUser: 65534

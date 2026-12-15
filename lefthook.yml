@@ -21,6 +21,15 @@ pre-commit:
     secrets:
       run: betterleaks git . --pre-commit --staged -c .betterleaks.toml --redact
 
+    # The Cluster Domain must never be a literal (CONTEXT.md, ADR-0082) — check 26 in the
+    # lint is the CI-side half and judges STRUCTURE, because a sourceless CI cannot know the
+    # value. This is the half that knows it: the ConfigMap is ciphertext in git and decrypted
+    # here with the operator's own age key, so the scan can name the string. Staged files only,
+    # and it does not rewrite anything. No key on this machine? It prints SKIPPED on stderr and
+    # exits 0 (`scripts/domain-scan.py`), so a fork never inherits a hook it cannot satisfy.
+    domain:
+      run: uv run --quiet --locked scripts/domain-scan.py {staged_files}
+
     format-yaml:
       glob: ["*.yaml", "*.yml"]
       run: oxfmt --write {staged_files}

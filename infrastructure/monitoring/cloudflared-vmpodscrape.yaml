@@ -43,7 +43,7 @@
 #
 # Exposure is unchanged: pods are scraped over the pod network, the Service of
 # the same name is ClusterIP, no HTTPRoute covers it, and Tunnel Ingress still
-# routes only `*.example.com` at Traefik. vmagent's selectAllByDefault picks this
+# routes only `*.${cluster_domain}` at Traefik. vmagent's selectAllByDefault picks this
 # CR up from any namespace, and its config-reloader Role
 # (vmagent-configsecret-rbac.yaml) is what makes a NEW scrape take effect without
 # bouncing vmagent.

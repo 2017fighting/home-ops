@@ -11,10 +11,10 @@ data:
     # Mail Relay (CONTEXT.md): the single outbound SMTP exit for the cluster.
     # Apps submit plaintext + unauthenticated on :25 (single-tenant trusted
     # cluster - no NetworkPolicy by design, ADR-0009). maddy rewrites EVERY
-    # envelope sender to noreply@example.com (qiye 503s unless envelope == the
+    # envelope sender to noreply@${cluster_domain} (qiye 503s unless envelope == the
     # authenticated account - ADR-0009 probe evidence) and relays to the
     # Upstream Smarthost with the single credential from smtp-relay-secret.
-    # Header From passes through untouched: qiye accepts any @example.com
+    # Header From passes through untouched: qiye accepts any @${cluster_domain}
     # header From under the noreply@ auth (probed 2026-10), so apps use
     # per-app From addresses (authelia@, outline@, ...).
     state_dir /cache/state
@@ -28,7 +28,7 @@ data:
     smtp tcp://0.0.0.0:25 {
         default_source {
             modify {
-                replace_sender regexp "(.+)" "noreply@example.com"
+                replace_sender regexp "(.+)" "noreply@${cluster_domain}"
             }
             deliver_to &remote_queue
         }

@@ -18,7 +18,7 @@ Switch Authelia's `authentication_backend` from the current file database (`/con
 | Decision        | Choice                                                                   |
 | --------------- | ------------------------------------------------------------------------ |
 | Transition mode | **Cutover**, file DB kept dormant for rollback                           |
-| Bind account    | **Dedicated `uid=authelia,ou=people,dc=raenzo,dc=com`** (not `cn=admin`) |
+| Bind account    | **Dedicated `uid=authelia,ou=people,dc=homelab,dc=com`** (not `cn=admin`) |
 | Groups          | **Decided separately** — design must not assume a specific group set     |
 | Transport       | **Plaintext `ldap://` in-cluster** (lldap 3890 is ClusterIP-only)        |
 
@@ -54,8 +54,8 @@ authentication_backend:
   ldap:
     implementation: "lldap"
     address: "ldap://lldap.lldap.svc:3890"
-    base_dn: "dc=raenzo,dc=com"
-    user: "uid=authelia,ou=people,dc=raenzo,dc=com"
+    base_dn: "dc=homelab,dc=com"
+    user: "uid=authelia,ou=people,dc=homelab,dc=com"
     # password supplied via AUTHELIA_AUTHENTICATION_BACKEND_LDAP_PASSWORD
     # (Secret/authelia-secret) — deliberately ABSENT here, matching the
     # storage.postgres.password convention. Env wins over file values.
@@ -94,8 +94,8 @@ Add one new SOPS-encrypted key: `AUTHELIA_AUTHENTICATION_BACKEND_LDAP_PASSWORD`,
 
 Performed by the operator in the lldap web UI **before** flipping Authelia:
 
-1. **Create `uid=authelia,ou=people,dc=raenzo,dc=com`** — the bind service account. Generate a strong password for it; **this password is what goes into the SOPS key** in change #3 above. (lldap has no read-only ACL tier, but a dedicated account is still least-privilege in spirit and matches Authelia's guide.)
-2. **Create `uid=zhao,ou=people,dc=raenzo,dc=com`** — operator login, email `hello@example.com`, display name "Ryan Valor", operator-chosen password.
+1. **Create `uid=authelia,ou=people,dc=homelab,dc=com`** — the bind service account. Generate a strong password for it; **this password is what goes into the SOPS key** in change #3 above. (lldap has no read-only ACL tier, but a dedicated account is still least-privilege in spirit and matches Authelia's guide.)
+2. **Create `uid=zhao,ou=people,dc=homelab,dc=com`** — operator login, email `hello@example.com`, display name "Ryan Valor", operator-chosen password.
 3. **Add `uid=zhao` to groups** the OIDC clients expect — `admins` at minimum. Remaining groups (dev, consoleAdmin, GrafanaAdmin, …) are the operator's separate decision; the design does not assume a specific set. Whatever groups `zhao` is a member of in lldap will flow through Authelia's `memberOf` mapping into the OIDC `groups` claim, so Grafana (`GrafanaAdmin` → server admin) and Headlamp (RBAC) keep working once the equivalent lldap groups exist.
 
 ## Order of operations (provision before flip)
@@ -105,8 +105,8 @@ Performed by the operator in the lldap web UI **before** flipping Authelia:
 3. **Verify the bind before flipping Authelia.** From an authelia pod (or a throwaway `ldap-utils` pod):
    ```
    ldapsearch -x -H ldap://lldap.lldap.svc:3890 \
-     -D uid=authelia,ou=people,dc=raenzo,dc=com -W \
-     -b dc=raenzo,dc=com '(uid=zhao)'
+     -D uid=authelia,ou=people,dc=homelab,dc=com -W \
+     -b dc=homelab,dc=com '(uid=zhao)'
    ```
    Must return the `zhao` entry. If this fails, do **not** proceed — fix the bind user/password or base DN first.
 4. Edit `configmap.yaml` (file → ldap) + `helmrelease.yaml` (env var). Commit, push → Flux reconciles.

@@ -1,6 +1,6 @@
 ---
 # yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/gateway.networking.k8s.io/httproute_v1.json
-# Exposes authelia at https://authelia.example.com via the shared `traefik`
+# Exposes authelia at https://authelia.${cluster_domain} via the shared `traefik`
 # Gateway in the networking namespace (cross-namespace parentRef). The
 # wildcard certificate on the Gateway's websecure listener terminates TLS.
 apiVersion: gateway.networking.k8s.io/v1
@@ -10,7 +10,7 @@ metadata:
   namespace: authelia
 spec:
   hostnames:
-    - authelia.example.com
+    - authelia.${cluster_domain}
   rules:
     - matches:
         - path:

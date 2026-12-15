@@ -28,7 +28,7 @@
 # cross-node forward works — flipping to Local would drop cp-2 traffic.
 # The client serves its own TLS on 44388, so terminate nothing.
 #
-# Egress: the pod carries `home-ops.example.com/egress: direct`, so
+# Egress: the pod carries `home-ops.internal/egress: direct`, so
 # CiliumEgressGatewayPolicy (infrastructure/egress-gateway/) SNATs its outbound to
 # the pool address of whichever node is running it — .80/.81/.82, one per node
 # (spec #206, ADR-0025; per-node since ADR-0032). The label, not the node, is what
@@ -86,7 +86,7 @@ spec:
         # pool, so the router would proxy it (ADR-0032). Leaving hostNetwork is a
         # precondition: CiliumEgressGatewayPolicy selects endpoints, and
         # hostNetwork pods have none.
-        home-ops.example.com/egress: direct
+        home-ops.internal/egress: direct
     controllers:
       main:
         annotations:

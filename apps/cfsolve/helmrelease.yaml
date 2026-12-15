@@ -14,7 +14,7 @@
 # this pod and moviepilot's must leave from the same exit. Today that holds with
 # NO manifest either side — both pods carry Proxied Egress by default (router
 # transparent proxy) and neither carries an Egress Identity label
-# (`home-ops.example.com/egress: direct`). Do not add that label to one of them
+# (`home-ops.internal/egress: direct`). Do not add that label to one of them
 # without the other.
 #
 # REQUESTS: `proxy` is REQUIRED in the body — the caller sends `"direct"` (use

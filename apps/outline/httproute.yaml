@@ -10,7 +10,7 @@ metadata:
   namespace: outline
 spec:
   hostnames:
-    - outline.example.com
+    - outline.${cluster_domain}
   rules:
     - matches:
         - path:

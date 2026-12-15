@@ -89,6 +89,19 @@ spec:
           type: RuntimeDefault
       containers:
         - name: controller
+          # v0.3.0 — THE API GROUP IS `punch.internal` (ADR-0081). The zone left this repository
+          # (`${cluster_domain}`), and the group was one of the two identities that could not
+          # take the token: a CRD group is an API identity, and an API identity must not follow
+          # a DNS name. SO THIS LINE AND THE CRD'S GROUP ARE ONE CHANGE, not two — the binary
+          # watches the group it was compiled with, so bumping the image without the new CRD
+          # (or the reverse) leaves this controller blind to every `Punch` in the cluster:
+          # `kubectl get punch` still answers, the objects are simply in the other group, and
+          # the first symptom is a router whose `/punches/desired` is empty. The rename costs
+          # one recreate: the old CRD is pruned, which deletes its two CRs and their
+          # `<name>-punch` ConfigMaps, and the apps recreate them through the pivot's `deps`.
+          # Pause the PT clients for that window — a missing punch file halts their natmaps by
+          # design (ADR-0045), and that is the only interruption this release causes.
+          #
           # v0.2.1 — the agent restarts a natmap that exited (it never did: an exited child
           # stayed in the runner's map, so the punch reported "natmap exited" until punchd was
           # restarted by hand — found in a drill on this line), deleting the dead child's
@@ -100,7 +113,7 @@ spec:
           # so the old rule could not tell either consumer that its punch was down (ADR-0044's
           # 2026-11-26 amendment, measured on this cluster). Also makes the ConfigMap write
           # idempotent: the resync skips it when the document already matches.
-          image: ghcr.io/2017fighting/punch-controller:v0.2.2
+          image: ghcr.io/2017fighting/punch-controller:v0.3.0
           # IfNotPresent — the repo's usual policy, and here for the usual reason: the tag is
           # a version, so a node that already has `v0.2.1` has the right bytes and re-pulling
           # buys nothing. The previous `Always` existed only because `:main` could move under

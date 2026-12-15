@@ -77,7 +77,7 @@ All secrets flow through the existing SOPS+age (`sops-age` Secret in `flux-syste
 - **Notifier:** SMTP `smtp.qiye.aliyun.com:465`, password via SOPS. `jwt_secret` via SOPS.
 - **OIDC deferred** — no `hmac_secret`/JWK provisioned. Pure forward-auth SSO.
 - **access_control:** migrate rules — `default_policy: deny`; `traefik.example.com` → two_factor; LAN sidecars → bypass; fallback `*.example.com` → one_factor.
-- **Ingress:** Gateway API `HTTPRoute`, host `authelia.example.com`, attaches to the existing Traefik Gateway in `networking` (TLS terminates at the Gateway via the wildcard `wildcard-raenzo-com-tls`).
+- **Ingress:** Gateway API `HTTPRoute`, host `authelia.example.com`, attaches to the existing Traefik Gateway in `networking` (TLS terminates at the Gateway via the wildcard `wildcard-tls`).
 - **Forward-auth:** a Traefik `Middleware` `authelia-forward-auth` (forwardAuth → authelia's `/verify`) in `apps/authelia/`. Protected apps' `HTTPRoute`s reference it via an `ExtensionRef` filter. ⚠️ Verify Traefik v3.7's Gateway API provider supports `ExtensionRef`→Middleware (expected; known Traefik feature) — fallback is a Gateway-level SecurityPolicy.
 - **Probes enabled** (startup + readiness via authelia's health endpoint — old had them disabled).
 

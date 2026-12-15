@@ -39,10 +39,10 @@ kind: ClusterRole
 metadata:
   name: punch-controller
 rules:
-  - apiGroups: ["punch.example.com"]
+  - apiGroups: ["punch.internal"]
     resources: ["punches"]
     verbs: ["get", "list", "watch"]
-  - apiGroups: ["punch.example.com"]
+  - apiGroups: ["punch.internal"]
     resources: ["punches/status"]
     verbs: ["get", "patch", "update"]
   - apiGroups: [""]

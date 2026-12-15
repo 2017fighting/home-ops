@@ -76,7 +76,7 @@ Everything below was measured on this line, not reasoned from documentation.
   `POST /punches/status`, behind an Edge Gate HTTPRoute at `punch.example.com` with the App Registry's
   `machine` class (no browser auth; the credential is a bearer token). A `hosts.router.txt` line
   resolving that name to the Edge VIP `.64` keeps the whole exchange on the LAN: the router's own
-  honk rule `domain(geosite: self-raenzo) -> direct` precedes both `dip(geoip: private)` and the
+  honk rule `domain(geosite: self-homelab) -> direct` precedes both `dip(geoip: private)` and the
   fallback, so no proxy and no Cloudflare are involved.
 - **The router pulls, the cluster never dials it.** `punchd` every 15s: fetch desired → reconcile
   natmap child processes (start/stop, fixed `bindPort`, render the redirect) → POST status. Desired

@@ -25,6 +25,7 @@ mise install
 
 Secrets are SOPS-encrypted to one post-quantum age recipient (`.sops.yaml`, `age1pq1…` — ADR-0054). Everything else comes from the environment.
 
+- **Cluster Domain** — the zone every app is published under is not in this repository: it lives in `clusters/home/flux-system/cluster-settings.sops.yaml` and reaches the manifests as `${cluster_domain}` ([ADR-0082](docs/adr/0081-the-cluster-domain-is-one-encrypted-value.md)). A fork sets that one key and re-wraps the file to its own recipient (`sops updatekeys -y`), which is the whole of the parameterisation; nothing else spells the domain.
 - **SOPS key** — the age identity at `~/.config/sops/age/keys.txt`, without which `sops -d <file>.sops.yaml` and `sops edit` fail. Never commit a plaintext secret.
 - **Terraform** — `PROXMOX_VE_ENDPOINT`, `PROXMOX_VE_API_TOKEN` and `PROXMOX_VE_INSECURE` from the shell; the R2 state-backend pair lives in `terraform/r2-credentials.sops.yaml` (no `.envrc` and no direnv). `scripts/bin/terraform` (via `scripts/tfgate.py`) maps that pair to the `AWS_*` names the `s3` backend reads, inside the terraform process only ([ADR-0011](docs/adr/0011-terraform-state-backend.md)).
 - **Node registry credential** — `terraform/registry-credentials.sops.yaml`, decrypted by `mise run tf-apply` alone ([ADR-0029](docs/adr/0029-node-level-registry-credentials.md)). Terraform deliberately has no `terraform.tfvars`, so an absent credential fails at `plan` instead of converging the nodes back to anonymous pulls.

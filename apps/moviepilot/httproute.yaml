@@ -8,7 +8,7 @@ metadata:
   namespace: moviepilot
 spec:
   hostnames:
-    - moviepilot.example.com
+    - moviepilot.${cluster_domain}
   rules:
     - matches:
         - path:

@@ -3,6 +3,20 @@ variable "cluster_name" {
   type    = string
   default = "home"
 }
+
+# The Cluster Domain (CONTEXT.md, ADR-0082): the zone the cluster publishes under, and the ONE
+# value a fork has to replace. NO DEFAULT, deliberately — a default here would be a SECOND
+# declaration of the same fact, and the whole point of ADR-0082 is that there is exactly one
+# (`clusters/home/flux-system/cluster-settings.sops.yaml`, which Flux also reads).
+#
+# `mise run tf-apply` supplies it from that same file as `TF_VAR_cluster_domain` (ADR-0011's
+# gate carries every value this root needs, the way it already carries the registry and R2
+# credentials). A bare `terraform plan` in this directory therefore fails with "No value for a
+# required variable" — the honest answer for a root that also has no state credentials outside
+# the gate, and the failure mode ADR-0011 prefers to a stale default.
+variable "cluster_domain" {
+  type = string
+}
 variable "talos_version" {
   type = string
   # renovate: datasource=github-releases depName=siderolabs/talos

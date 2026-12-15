@@ -37,8 +37,8 @@ elsewhere, and a reader who only sees "we moved the directory" will not understa
 unrouted LDAP port on `casdoor.casdoor.svc:3890`.
 
 - **The DN shape is preserved**, because so much else keys off it: the organisation is named
-  `people`, so `ou=people,dc=raenzo,dc=com` is still the base, users are still `cn=<name>` in every
-  place a consumer looks, and the bind DNs are still `cn=<account>,ou=people,dc=raenzo,dc=com`.
+  `people`, so `ou=people,dc=homelab,dc=com` is still the base, users are still `cn=<name>` in every
+  place a consumer looks, and the bind DNs are still `cn=<account>,ou=people,dc=homelab,dc=com`.
 - **Usernames are the user's `name`.** Casdoor publishes it as `cn` and puts a UUID in `uid`
   (`buildUserSearchEntry`: `uid=<user.Id>,cn=<user.Name>`), and Authelia is configured with
   `attributes.username: cn`. The alternative — leaving Authelia on `uid` — authenticates people
@@ -133,7 +133,7 @@ unrouted LDAP port on `casdoor.casdoor.svc:3890`.
 Three `ldapsearch` probes from a pod, before either consumer is cut over: a user entry by
 `cn=zhao` (must return `cn`/`uid`/`mail`/`memberOf`), the `friends` group by
 `(&(objectClass=posixGroup)(cn=friends))` (must list `memberUid` = names), and the plugin's own
-admission filter `(&(memberof=cn=friends,ou=people,dc=raenzo,dc=com)(|(uid=zhao)(mail=zhao)))`
+admission filter `(&(memberof=cn=friends,ou=people,dc=homelab,dc=com)(|(uid=zhao)(mail=zhao)))`
 (exactly the members). A non-member must return zero rows for the second one. Any zero result is an
 attribute Casdoor does not know — not a credentials problem.
 

@@ -6,7 +6,7 @@
 # integrations.
 #
 # TWO SURFACES, deliberately different:
-#   · humans   → https://mdc.example.com, `edge: gated` (App Registry row). The
+#   · humans   → https://mdc.${cluster_domain}, `edge: gated` (App Registry row). The
 #                service ships NO authentication of its own (spec §8.4), and the
 #                page exposes every configured credential in masked form plus
 #                retry/force buttons, so the Entrypoint ext-auth is the gate.
@@ -46,7 +46,7 @@
 # same wizard asks for: http://qbittorrent.qbittorrent-private.svc:8082 (the
 # Service name is `qbittorrent`, its web UI port is 8082, not 8080) and
 # http://jellyfin.jellyfin.svc:8096. `webhook_base_url` is this Service's
-# ClusterIP name above — anything with a hostname (mdc.example.com included) would
+# ClusterIP name above — anything with a hostname (mdc.${cluster_domain} included) would
 # meet the ext-auth and 302 the webhook.
 #
 # DATABASE — shared `pg` via the Role-Password Mirror (CONTEXT.md). The DSN

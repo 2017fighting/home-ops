@@ -182,7 +182,7 @@ spec:
       annotations:
         # Cluster DNS (ADR-0005) answers this name from the Service's LB IP, so
         # the router holds a name instead of an address.
-        coredns.io/hostname: logs.example.com
+        coredns.io/hostname: logs.${cluster_domain}
       ports:
         - name: vector
           port: 6000

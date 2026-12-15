@@ -99,11 +99,22 @@ class ShimContract(unittest.TestCase):
         for mod in ("tfgate.py", "tfread.py", "reporead.py"):
             shutil.copyfile(SCRIPTS / mod, repo / "scripts" / mod)
         (repo / "terraform").mkdir()
+        # The Cluster Domain (ADR-0082): the shim hands it to terraform alongside the R2 pair,
+        # so a checkout without it is not the shape this suite is about.
+        (repo / "clusters" / "home" / "flux-system").mkdir(parents=True)
+        (repo / "clusters" / "home" / "flux-system" / "cluster-settings.sops.yaml").write_text(
+            "cluster_domain: example.test\n", encoding="utf-8"
+        )
         return repo
 
     # A decrypted sops document is a flat `KEY: value` mapping, and the stub reads it — so the
     # default fixture is a valid pair, and a case that wants different values says so.
     DEFAULT_DOCUMENT = "TF_BACKEND_ACCESS_KEY_ID: AK-DEFAULT\nTF_BACKEND_SECRET_ACCESS_KEY: SK-DEFAULT\n"
+
+    @staticmethod
+    def domain_file(repo):
+        """The one settings file both the Flux side and the gate read (ADR-0082)."""
+        return repo / "clusters" / "home" / "flux-system" / "cluster-settings.sops.yaml"
 
     def credential(self, repo, body=None):
         body = self.DEFAULT_DOCUMENT if body is None else body
@@ -197,7 +208,13 @@ class ShimContract(unittest.TestCase):
         (call,) = self.terraform_calls()
         self.assertEqual(call["env"]["AWS_ACCESS_KEY_ID"], "AK-FROM-B", "A's shim answered for B's run")
         self.assertEqual(call["env"]["AWS_SECRET_ACCESS_KEY"], "SK-FROM-B", "A's shim answered for B's run")
-        self.assertEqual([c["file"] for c in self.sops_calls()], [str(creds_b)], "A's file was read")
+        # TWO files, both B's: the R2 pair and the Cluster Domain (ADR-0082 — the shim hands
+        # over every value no `variables.tf` carries). A's copy of either would be the bug.
+        self.assertEqual(
+            [c["file"] for c in self.sops_calls()],
+            [str(creds_b), str(self.domain_file(self.repo_b))],
+            "B's files were read, and A's were not",
+        )
 
     def test_no_real_terraform_on_path_refuses(self):
         self.credential(self.repo_b)
@@ -222,7 +239,11 @@ class ShimContract(unittest.TestCase):
         self.assertEqual(call["argv"], ["version"])
         self.assertEqual(call["env"]["AWS_ACCESS_KEY_ID"], "AK-FROM-THE-FILE")
         self.assertEqual(call["env"]["AWS_SECRET_ACCESS_KEY"], "SK-FROM-THE-FILE")
-        self.assertEqual([c["file"] for c in self.sops_calls()], [str(creds)])
+        self.assertEqual(
+            [c["file"] for c in self.sops_calls()],
+            [str(creds), str(self.domain_file(self.repo_b))],
+            "the R2 pair and the Cluster Domain, one decryption each",
+        )
 
 
 if __name__ == "__main__":

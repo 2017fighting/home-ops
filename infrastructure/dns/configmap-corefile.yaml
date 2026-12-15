@@ -12,7 +12,7 @@ data:
   Corefile: |-
     # k8s_gateway Corefile (ADR-0005, the Cluster DNS component). Four server groups, routed by zone and port:
     #
-    #   example.com:53   k8s_gateway — answers derived LIVE from cluster state:
+    #   ${cluster_domain}:53   k8s_gateway — answers derived LIVE from cluster state:
     #                   HTTPRoute hostnames -> parent Gateway LB (.64, the edge),
     #                   LB Services carrying coredns.io/hostname (syncthing-p2p -> .66).
     #                   No record store, no external-dns: add an HTTPRoute and the
@@ -28,10 +28,10 @@ data:
     #                   ClusterIP-only `resolver` Service; see that block's comment.
     #
     # ANSWER TYPES (2026-11-15, ADR-0005 amendment): the two LAN views (:53) answer
-    # A only — AAAA/HTTPS/SVCB are NODATA (example.com keeps its authoritative SOA,
+    # A only — AAAA/HTTPS/SVCB are NODATA (${cluster_domain} keeps its authoritative SOA,
     # the catch-all does not). .:5353 is NOT restricted. Reason: no IPv6 on this
     # LAN and the router's honk resolver already rejects those types everywhere
-    # except the *.example.com names it short-circuits into this server.
+    # except the *.${cluster_domain} names it short-circuits into this server.
     #
     # LOOP RULE (ADR-0005): upstreams here are PUBLIC resolvers, never the router
     # (192.168.9.1). The lancache zones are resolved by LAN clients via the ROUTER
@@ -63,7 +63,7 @@ data:
         loop
     }
 
-    example.com:53 {
+    ${cluster_domain}:53 {
         errors
         # LAN VIEW ANSWERS A ONLY (2026-11-15, ADR-0005 amendment): AAAA, HTTPS
         # (65) and SVCB (64) are answered NODATA here. Two things force a
@@ -79,7 +79,7 @@ data:
         #
         # Why: the LAN has no IPv6 and the router's resolver (honk, see
         # honk-router-eval) already rejects HTTPS/SVCB zone-wide and suppresses
-        # AAAA under `ipversion_prefer: 4` — except for *.example.com, which the
+        # AAAA under `ipversion_prefer: 4` — except for *.${cluster_domain}, which the
         # router short-circuits into THIS server, so the zone-wide rule never
         # fires there. Suppressing at the authority restores that alignment and
         # covers devices pointed straight at .68.
@@ -89,17 +89,17 @@ data:
         # here — k8s_gateway answers ANY with NODATA+SOA anyway.
         template IN AAAA {
             rcode NOERROR
-            authority "example.com. 60 IN SOA dns.dns.example.com. hostmaster.dns.dns.example.com. 12345 7200 1800 86400 60"
+            authority "${cluster_domain}. 60 IN SOA dns.dns.${cluster_domain}. hostmaster.dns.dns.${cluster_domain}. 12345 7200 1800 86400 60"
         }
         template IN HTTPS {
             rcode NOERROR
-            authority "example.com. 60 IN SOA dns.dns.example.com. hostmaster.dns.dns.example.com. 12345 7200 1800 86400 60"
+            authority "${cluster_domain}. 60 IN SOA dns.dns.${cluster_domain}. hostmaster.dns.dns.${cluster_domain}. 12345 7200 1800 86400 60"
         }
         template IN SVCB {
             rcode NOERROR
-            authority "example.com. 60 IN SOA dns.dns.example.com. hostmaster.dns.dns.example.com. 12345 7200 1800 86400 60"
+            authority "${cluster_domain}. 60 IN SOA dns.dns.${cluster_domain}. hostmaster.dns.dns.${cluster_domain}. 12345 7200 1800 86400 60"
         }
-        k8s_gateway example.com {
+        k8s_gateway ${cluster_domain} {
             resources Ingress Service HTTPRoute
             ttl 30
             apex dns.dns
@@ -144,11 +144,11 @@ data:
         # for game consoles) has no IPv6 on this LAN, so an AAAA from public DNS
         # is an address it can only fail to reach. NODATA is the honest answer:
         # no SOA here on purpose (this block is a forwarder, rd/ra, not an
-        # authority — stamping example.com's SOA on a google.com question would be
+        # authority — stamping ${cluster_domain}'s SOA on a google.com question would be
         # a lie), and template sets AA=1 regardless, which is the one cosmetic
         # cost of this shape.
         #
-        # Same ANY caveat as the example.com block: `dig ANY <public name>` now
+        # Same ANY caveat as the ${cluster_domain} block: `dig ANY <public name>` now
         # gets NODATA from these rules instead of an upstream answer.
         #
         # Deliberately NOT applied to .:5353: that view is the lancache

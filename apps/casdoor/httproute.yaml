@@ -1,6 +1,6 @@
 ---
 # yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/gateway.networking.k8s.io/httproute_v1.json
-# casdoor.example.com — the directory's admin UI and self-service signup (ADR-0069).
+# casdoor.${cluster_domain} — the directory's admin UI and self-service signup (ADR-0069).
 #
 # `edge: sso` on the App Registry row, for the same reason lldap carried it: a gate in
 # front of the identity store Authelia binds would be circular, so this name sits in
@@ -24,7 +24,7 @@ metadata:
   namespace: casdoor
 spec:
   hostnames:
-    - casdoor.example.com
+    - casdoor.${cluster_domain}
   rules:
     - matches:
         - path:

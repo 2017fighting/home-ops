@@ -44,7 +44,7 @@ solve used. In this cluster that is achieved with NO manifest on either side: bo
 **Proxied Egress** by default (the router's transparent proxy, CONTEXT.md "Egress"), and neither
 carries an **Egress Identity** label. The caller sends `proxy: "direct"` — which in cfsolve means
 "no per-request proxy", NOT Direct Egress in this repo's vocabulary; the router still owns the exit.
-The trap this records: adding `home-ops.example.com/egress: direct` to ONE of the two silently
+The trap this records: adding `home-ops.internal/egress: direct` to ONE of the two silently
 invalidates every clearance the other obtains. Add it to both or neither. No lint check exists —
 the relation is two absences, and nothing is assertable; the HelmRelease headers carry it instead.
 

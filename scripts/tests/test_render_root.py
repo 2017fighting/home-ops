@@ -211,7 +211,14 @@ class RenderRootTest(unittest.TestCase):
         self.assertEqual(gate.returncode, 0, gate.stderr)
         self.assertEqual(task.returncode, 0, task.stderr)
         self.assertEqual(task.stdout, gate.stdout, "mise run render stopped matching the gate")
-        self.assertEqual(task.stderr, "", task.stderr)
+        # The one stderr line `mise run render` may carry is the Cluster Domain's fallback note
+        # (ADR-0082 D3), and it is MACHINE-DEPENDENT ON PURPOSE: the render this case drives is
+        # a real app dir, so a checkout with the age key substitutes the real zone silently and
+        # a keyless one (CI) says which value it used. A fallback that read as a normal render is
+        # the one answer `server-dry-run`'s contract forbids, so the note is asserted, not
+        # suppressed — and the parity property is on stdout, which is what both entries agree on.
+        for line in task.stderr.splitlines():
+            self.assertIn("cluster domain not decrypted", line, task.stderr)
 
     def test_both_entry_points_agree_byte_for_byte_on_a_kustomization_root(self) -> None:
         root = str((REPO / "clusters" / "home" / "flux-system").resolve())
@@ -723,7 +730,11 @@ metadata:
             ":: namespaces: 1 rendered object(s) in 1 render(s), every namespaced one names its namespace",
             log.splitlines(),
         )
-        self.assertEqual(err, "")
+        # The ONE stderr line a clean pass carries: the fixture is not this repo, so it has no
+        # `cluster-settings.sops.yaml` and the render says which value it substituted instead
+        # (ADR-0082; `server-dry-run.py`'s "a skip must never read as a pass", #488).
+        self.assertIn("rendering the Cluster Domain as example.com", err)
+        self.assertEqual(len(err.strip().splitlines()), 1, err)
         self.assertEqual(sorted(p.name for p in out.iterdir()), ["000__apps__probe.yaml"])
 
     def test_an_unnamespaced_root_fails_the_pass_and_names_the_render(self) -> None:

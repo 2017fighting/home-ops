@@ -157,12 +157,12 @@ metadata:
   name: truenas-csi-config
   namespace: truenas-csi
 data:
-  truenasURL: "wss://truenas.example.com/api/current"
+  truenasURL: "wss://truenas.${cluster_domain}/api/current"
   truenasInsecure: "true" # Set to "true" for self-signed certificates, "false" or remove for valid certs
   defaultPool: "nova"
-  nfsServer: "truenas.example.com"
+  nfsServer: "truenas.${cluster_domain}"
   iscsiPortal: "192.168.9.163:3260" # TrueNAS LAN IP, NOT hostname: the node plugin finds the /dev/disk/by-path device by matching the portal string, and that link is keyed by resolved IP (ip-192.168.9.163:3260-iscsi-…). A hostname portal makes the driver look for ip-<host>:… which never exists -> "failed to find device path".
-  nvmeofPortal: "truenas.example.com:4420" # Optional: NVMe-oF portal; auto-derived from truenasURL host if omitted
+  nvmeofPortal: "truenas.${cluster_domain}:4420" # Optional: NVMe-oF portal; auto-derived from truenasURL host if omitted
   iscsiIQNBase: "iqn.2005-10.org.freenas.ctl" # TrueNAS SCALE default target IQN prefix (NOT the driver's iqn.2000-01.io.truenas default)
   # Optional: Prometheus metrics. Uncomment to serve /metrics on this address in
   # the controller, then apply deploy/monitoring/. Disabled while absent.

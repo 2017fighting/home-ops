@@ -13,7 +13,7 @@
 # engine choice is one-way). Image entrypoint honors PUID/PGID with a full-tree
 # chown of /config — no fix-permissions init needed. Auth: app-native OIDC via
 # authelia (client `qui`; QUI__OIDC_* in qui-env + secret) with the built-in
-# login HIDDEN — authelia.example.com is the only login path (no edge-sso row,
+# login HIDDEN — authelia.${cluster_domain} is the only login path (no edge-sso row,
 # no ext-auth). QUI__SESSION_SECRET pinned via SOPS so stored
 # instance passwords survive restarts. SSE at /api/stream — Traefik streams by
 # default, no buffering middleware must attach to this route.

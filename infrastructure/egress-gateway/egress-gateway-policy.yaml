@@ -25,7 +25,7 @@
 # reassignment, no window in which the surviving nodes wait for anything.
 #
 # WHY `kubernetes.io/hostname` AND NOT A home-ops LABEL. ADR-0025 selected the
-# gateway with `home-ops.example.com/egress-gateway: "true"`, rendered by
+# gateway with `home-ops.internal/egress-gateway: "true"`, rendered by
 # Terraform into `machine.nodeLabels`. That label is gone (ADR-0032 D3): it is a
 # fact Kubernetes maintains rather than a word this repo has to keep rendering,
 # a rebuilt node cannot come back carrying the *wrong* gateway identity, and no
@@ -59,7 +59,7 @@
 # `egress_pool` in the same change or not at all.
 #
 # THE LABEL SELECTOR IS CLUSTER-WIDE on purpose — no namespaceSelector. Every
-# pod that says `home-ops.example.com/egress: direct` today is doing so
+# pod that says `home-ops.internal/egress: direct` today is doing so
 # deliberately (egress-canary, lancache, hath, qbittorrent-private), and a
 # namespace list would have to be edited on every new participant, which is the
 # enumeration this design exists to delete. If an app ever needs the label off a
@@ -116,7 +116,7 @@ spec:
   selectors:
     - podSelector:
         matchLabels:
-          home-ops.example.com/egress: direct
+          home-ops.internal/egress: direct
       # The source half of "the exit follows the pod": only pods ON THIS NODE
       # are gated by this document — that is what keeps a second node from
       # matching two policies at once.
@@ -141,7 +141,7 @@ spec:
   selectors:
     - podSelector:
         matchLabels:
-          home-ops.example.com/egress: direct
+          home-ops.internal/egress: direct
       nodeSelector:
         matchLabels:
           kubernetes.io/hostname: home-cp-1
@@ -161,7 +161,7 @@ spec:
   selectors:
     - podSelector:
         matchLabels:
-          home-ops.example.com/egress: direct
+          home-ops.internal/egress: direct
       nodeSelector:
         matchLabels:
           kubernetes.io/hostname: home-cp-2

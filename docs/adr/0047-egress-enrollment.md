@@ -86,7 +86,7 @@ would otherwise both be created).
 
 `enroll.example.com` is a `gated` row like any other: Edge Gate (Access) then Ext Auth. Authelia
 authorises it with a plain `domain` + `policy: one_factor` rule placed **above** the
-`domain_regex: '^.*\.raenzo\.com$'` fallback — no `subject`, because a rule carrying one is UNKNOWABLE to
+`domain_regex: '^.*\.example\.com$'` fallback — no `subject`, because a rule carrying one is UNKNOWABLE to
 `autheliamodel` (ADR-0020's amendment), and a name whose policy the model cannot read is a name whose
 placement nothing can check. The group fact (`Remote-Groups` ∋ `friends`) lives in the handler, which is
 the same division every other app here makes: Authelia says *who you are*, the app decides *what that
@@ -125,7 +125,7 @@ need reachable while everything else redirects.
 
 **D7 — `?next=` is shape-checked, never fetched.**
 
-Its whole contract is one shape, `^[a-z0-9-]+\.raenzo\.com$` — a bare `<name>.<zone>`, no scheme, no
+Its whole contract is one shape, `^[a-z0-9-]+\.example\.com$` — a bare `<name>.<zone>`, no scheme, no
 path, no port, no userinfo — and the value is then concatenated into the `Location` as
 `https://<next>/`. The redirect rule sends exactly that (a host, never a URL: the path is the page's to
 append, and passing one only widens the shape the page has to refuse). The value is attacker-supplied
@@ -264,7 +264,7 @@ First apply, verified against the live zone through DoH (the LAN path answers fr
 VIP and never meets any of this):
 
     example.com           -> 301 https://www.example.com/          (the adopted rule, alive)
-    enroll.example.com    -> 302 https://raenzo.cloudflareaccess.com/.../access/login/...
+    enroll.example.com    -> 302 https://homelab.cloudflareaccess.com/.../access/login/...
                                                                   (Edge Gate first, as designed)
     jellyfin.example.com  -> 302 https://enroll.example.com/?next=jellyfin.example.com
                                                                   (the gate fires; bare host, no path)
@@ -362,7 +362,7 @@ header this repo already trusts and Cloudflare's phase semantics cannot reach.
 The two reversals above were chasing a ghost, and the ghost was this repo's own data:
 
 **The home network has two egress addresses and only one of them was on the list.** The router's
-own rules send every `*.example.com` name `direct` (`domain(geosite: self-raenzo) -> direct` in
+own rules send every `*.example.com` name `direct` (`domain(geosite: self-homelab) -> direct` in
 `/etc/honk/config.dae`), so a request from inside the house leaves from the **home WAN**, never
 from a VPS — and the home WAN is dual-stack: `120.244.157.23` (on the list, `120.244.157.0/24`)
 and a China Mobile PD prefix `2409:8a00:4812:5f90::/60` (**not** on the list). Anycast then sends

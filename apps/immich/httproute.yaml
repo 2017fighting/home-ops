@@ -7,7 +7,7 @@ metadata:
   namespace: immich
 spec:
   hostnames:
-    - immich.example.com
+    - immich.${cluster_domain}
   rules:
     - matches:
         - path:

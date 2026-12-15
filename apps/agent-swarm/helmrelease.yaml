@@ -237,8 +237,8 @@ spec:
       existingSecret: agent-swarm-db
 
     config:
-      appUrl: https://agent-swarm.example.com
-      publicMcpBaseUrl: https://agent-swarm.example.com
+      appUrl: https://agent-swarm.${cluster_domain}
+      publicMcpBaseUrl: https://agent-swarm.${cluster_domain}
       # The App's SLUG, not its display name: `@<slug>` is the text pattern the bot
       # matches in comments (src/github/mentions.ts), and an App called
       # "Raenzo-Agent-Swarm" has the slug `raenzo-agent-swarm` (its bot user is
@@ -276,7 +276,7 @@ spec:
         MODEL_TIER_PI_ULTRA: openrouter/group/default
         # MEMORY's embeddings, the one request path that is NOT chat: agent-swarm's
         # onboarding probe refuses a private or plain-http endpoint through its SSRF guard,
-        # and `magpie.example.com` resolves to a LAN address (192.168.9.64) — so the memory
+        # and `magpie.${cluster_domain}` resolves to a LAN address (192.168.9.64) — so the memory
         # settings must be the DEPLOYMENT's, which the `existing` preset probes without
         # that guard. The in-cluster Service is the same magpie the models go to, and its
         # prefixed id is the one the provider editor prints under "Embedding models".
@@ -289,7 +289,7 @@ spec:
         # case). Stated in deployment env, not in swarm_config: those entries are runtime
         # state and have already been reset once, and this one is part of the app's
         # address, not a per-agent knob.
-        CORS_ALLOWED_ORIGINS: https://agent-swarm.example.com
+        CORS_ALLOWED_ORIGINS: https://agent-swarm.${cluster_domain}
         # The script executor is the sandbox every inline `script-run` and every
         # `code-match` node runs in. quickjs is the deployment's executor: `native`
         # runs as root with all capabilities dropped and dies with EPERM chown on /tmp.
@@ -468,7 +468,7 @@ spec:
       # origin the tailnet reaches it through. `publicUrl` stays blank on purpose — that is
       # the API's OWN knob (AGENT_FS_PUBLIC_URL), and blank already makes Comb and the
       # attachment links use `<PUBLIC_MCP_BASE_URL>/agentfs`.
-      appUrl: https://agent-swarm.example.com/agentfs
+      appUrl: https://agent-swarm.${cluster_domain}/agentfs
       # Unmeasured starting point, sized for the local embedding model the chart defaults
       # to (EMBEDDING_PROVIDER=local downloads its weights into /data on first boot).
       resources:

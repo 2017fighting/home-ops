@@ -350,5 +350,5 @@ manifest — including the `reconcile.fluxcd.io/watch: Enabled` label and the
 `kustomize.toolkit.fluxcd.io/ssa: "Merge"` annotation — is in `references/flux-operator.md`.
 
 Variables are consumed by:
-- `postBuild.substituteFrom` in Kustomizations → `${ENVIRONMENT}`, `${CLUSTER_DOMAIN}`
+- `postBuild.substituteFrom` in Kustomizations → `${ENVIRONMENT}`, `${cluster_domain}`
 - Input values in ResourceSets → `"${ARTIFACT_TAG}"` (resolved during Kustomization apply)

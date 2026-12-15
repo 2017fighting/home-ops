@@ -2,7 +2,7 @@
 # Container stuck in ContainerCreating — the mount/pull stage. Backstop for the
 # 2026-09-11 host-DNS incident: the router's mihomo DNS mishandled home-cp-2, so
 # mount.nfs (truenas-csi node plugin, hostNetwork) could not resolve
-# truenas.example.com and the config-backup pod sat in ContainerCreating for 68m.
+# truenas.${cluster_domain} and the config-backup pod sat in ContainerCreating for 68m.
 # VolumeAttachmentStuck never fired — the CSI attach phase had succeeded and the
 # failure was in NodePublishVolume (mount), invisible to the attachment series.
 # The built-in KubeContainerWaiting alert only fires after 1h; this rule cuts

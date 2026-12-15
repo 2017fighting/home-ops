@@ -18,7 +18,7 @@
 | 数据卷 | NFS 直接挂（`type: nfs`） | 与全仓 apps 惯例一致（bark/openlist/dls 同款）；SQLite-over-NFS 见风险章节 |
 | Redis | 复用集群 `redis.kube-system.svc:6379`，db index 3 | immich/outline 已共用此 Redis；db 3 避开 outline 的 /2 |
 | 镜像 | `calciumion/new-api:latest` | 与仓库滚动 tag 风格（`release`/`main-stable`）一致 |
-| 域名 | `newapi.example.com` | `*.example.com` 通配证书 `wildcard-raenzo-com-tls` 覆盖 |
+| 域名 | `newapi.example.com` | `*.example.com` 通配证书 `wildcard-tls` 覆盖 |
 | 调度 | `nodeSelector: {priority: normal, proxy: "true"}` | LLM 网关需出站到 BigModel 上游，同 litellm |
 
 ## 架构

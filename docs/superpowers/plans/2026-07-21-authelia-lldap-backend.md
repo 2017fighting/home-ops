@@ -14,9 +14,9 @@
 
 - **Authelia image tag:** `4.39.20` (do not change).
 - **lldap service:** `ldap://lldap.lldap.svc:3890` — port 3890, **plaintext**, ClusterIP-only (not routed off-node).
-- **Base DN:** `dc=raenzo,dc=com`.
-- **Bind user DN:** `uid=authelia,ou=people,dc=raenzo,dc=com`.
-- **Operator user DN:** `uid=zhao,ou=people,dc=raenzo,dc=com` — username **must** be `zhao` to preserve existing 2FA devices.
+- **Base DN:** `dc=homelab,dc=com`.
+- **Bind user DN:** `uid=authelia,ou=people,dc=homelab,dc=com`.
+- **Operator user DN:** `uid=zhao,ou=people,dc=homelab,dc=com` — username **must** be `zhao` to preserve existing 2FA devices.
 - **Formatter:** `prettier` (NOT yamlfmt). 2-space indent. Leading `---` document marker preserved. YAML key order per `.agents/instructions/sorting.instructions.md`.
 - **Secrets:** SOPS/age-encrypted; **all leaf values encrypted**; never commit plaintext. Flux decrypts in-cluster via the `sops-age` key (Kustomizations `authelia` and `lldap` both have `decryption.provider: sops`).
 - **Flux Kustomization names:** `authelia` (path `./apps/authelia`), `lldap` (path `./apps/lldap`). Both `wait: true`, `prune: true`.
@@ -43,7 +43,7 @@ No new files in `apps/authelia/`. No changes to `kustomization.yaml`, `authelia-
 **Interfaces:**
 
 - **Consumes:** nothing.
-- **Produces:** (a) bind user `uid=authelia,ou=people,dc=raenzo,dc=com` with a known password **P**; (b) operator user `uid=zhao,ou=people,dc=raenzo,dc=com`; (c) `zhao` is a member of the `admins` group. The password **P** is consumed by Task 2.
+- **Produces:** (a) bind user `uid=authelia,ou=people,dc=homelab,dc=com` with a known password **P**; (b) operator user `uid=zhao,ou=people,dc=homelab,dc=com`; (c) `zhao` is a member of the `admins` group. The password **P** is consumed by Task 2.
 
 > Do this task **before** touching Authelia. If the bind does not work, the later cutover breaks all logins.
 
@@ -87,8 +87,8 @@ Run a throwaway pod with an LDAP client and search for `zhao` as the bind user:
 ```bash
 kubectl run ldapcheck --rm -i --restart=Never --image=osixia/openldap-client:1.5.0 -- \
   ldapsearch -x -H ldap://lldap.lldap.svc:3890 \
-    -D uid=authelia,ou=people,dc=raenzo,dc=com -W \
-    -b dc=raenzo,dc=com '(uid=zhao)' cn mail
+    -D uid=authelia,ou=people,dc=homelab,dc=com -W \
+    -b dc=homelab,dc=com '(uid=zhao)' cn mail
 ```
 
 Expected: prompts for the bind password (paste **P**), then prints the `zhao` entry with `cn:` and `mail:` attributes. If you need it non-interactive, replace `-W` with `-w "$BIND_PW"`.
@@ -98,7 +98,7 @@ Expected: prompts for the bind password (paste **P**), then prints the `zhao` en
 The output of Step 5 must show the entry's DN as exactly:
 
 ```
-dn: uid=zhao,ou=people,dc=raenzo,dc=com
+dn: uid=zhao,ou=people,dc=homelab,dc=com
 ```
 
 If the DN shape differs (e.g. `cn=zhao,ou=…`), **stop** — the `implementation: lldap` defaults assume `uid=` RDNs. Re-check that lldap created the user under `ou=people` with a `uid` RDN (it does by default; this is just a sanity gate).
@@ -229,8 +229,8 @@ authentication_backend:
   ldap:
     implementation: "lldap"
     address: "ldap://lldap.lldap.svc:3890"
-    base_dn: "dc=raenzo,dc=com"
-    user: "uid=authelia,ou=people,dc=raenzo,dc=com"
+    base_dn: "dc=homelab,dc=com"
+    user: "uid=authelia,ou=people,dc=homelab,dc=com"
     # password supplied via AUTHELIA_AUTHENTICATION_BACKEND_LDAP_PASSWORD
     # (Secret/authelia-secret) — deliberately ABSENT here, matching the
     # storage.postgres.password convention. Env wins over file values.
@@ -374,4 +374,4 @@ Once the ldap backend has run cleanly for a while, a separate change can remove 
 
 - **Spec coverage:** spec sections → tasks map 1:1. "Change set" (3 files) → Tasks 2–3. "lldap-side provisioning" → Task 1. "Order of operations (provision before flip)" → the task ordering (1 → 2 → 3). "Rollback" → Task 3 Rollback + Task 4 Step 5. "Verification of done" → Task 4 + Task 3 Steps 6–7. "Why low-risk / 2FA continuity" → called out in Architecture and Task 4 Step 1.
 - **No placeholders:** every code/command step contains concrete content; `<P>` is the one operator-supplied secret, called out explicitly as "the password generated in Task 1."
-- **Key/name consistency:** the SOPS key `AUTHELIA_AUTHENTICATION_BACKEND_LDAP_PASSWORD`, the env var of the same name, the `secretKeyRef.key`, and the config comment all use the identical string; the bind DN `uid=authelia,ou=people,dc=raenzo,dc=com` is identical in Task 1, Task 3 Step 1, and the verify command. The Flux Kustomization name `authelia` matches `clusters/home/main.yaml:412`.
+- **Key/name consistency:** the SOPS key `AUTHELIA_AUTHENTICATION_BACKEND_LDAP_PASSWORD`, the env var of the same name, the `secretKeyRef.key`, and the config comment all use the identical string; the bind DN `uid=authelia,ou=people,dc=homelab,dc=com` is identical in Task 1, Task 3 Step 1, and the verify command. The Flux Kustomization name `authelia` matches `clusters/home/main.yaml:412`.

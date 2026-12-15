@@ -8,7 +8,7 @@
 #   the API contract   00-crds.yaml          the `Punch` CRD, hand-written
 #   the identity       rbac.yaml             SA + the deliberately narrow ClusterRole
 #   the address        service.yaml          ClusterIP :8080, port named `http`
-#   the door           httproute.yaml        punch.example.com, Gate Class `machine`
+#   the door           httproute.yaml        punch.${cluster_domain}, Gate Class `machine`
 #   the process        deployment.yaml       the controller image, its token, its probes
 #   the credential     secret.sops.yaml      the bearer token (`token`), SOPS
 #   the observability  vmservicescrape.yaml  the metric NAMES the alerts read

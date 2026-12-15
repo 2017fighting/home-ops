@@ -120,7 +120,7 @@ data:
           "clientId": "outline",
           "displayName": "Outline",
           "redirectUris": [
-            "https://outline.example.com/auth/oidc.callback"
+            "https://outline.${cluster_domain}/auth/oidc.callback"
           ],
           "scopes": [
             {
@@ -205,9 +205,9 @@ data:
           "clientId": "qxMUYdOD7pb5KTyY4p2p7hw~lq~5tj5bM4r9-COJXajHaP~25LnhVA00p._X~mEydE6OCck6",
           "displayName": "Immich",
           "redirectUris": [
-            "https://immich.example.com/auth/login",
-            "https://immich.example.com/user-settings",
-            "https://immich.example.com/api/oauth/callback",
+            "https://immich.${cluster_domain}/auth/login",
+            "https://immich.${cluster_domain}/user-settings",
+            "https://immich.${cluster_domain}/api/oauth/callback",
             "app.immich:///oauth-callback"
           ],
           "scopes": [
@@ -290,8 +290,8 @@ data:
           "clientId": "1JS7r4Q7S_BhMWlCLLj240OYnu5OZeWH9gKAbC3EKIFnKL52Fu7dMwJ4O2.YMT~zHB3DmI5o",
           "displayName": "OpenList",
           "redirectUris": [
-            "https://openlist.example.com/api/auth/sso_callback?method=get_sso_id",
-            "https://openlist.example.com/api/auth/sso_callback?method=sso_get_token"
+            "https://openlist.${cluster_domain}/api/auth/sso_callback?method=get_sso_id",
+            "https://openlist.${cluster_domain}/api/auth/sso_callback?method=sso_get_token"
           ],
           "scopes": [
             {
@@ -377,7 +377,7 @@ data:
           "clientId": "headlamp",
           "displayName": "Headlamp",
           "redirectUris": [
-            "https://headlamp.example.com/oidc-callback"
+            "https://headlamp.${cluster_domain}/oidc-callback"
           ],
           "scopes": [
             {
@@ -466,7 +466,7 @@ data:
           "clientId": "movipilot",
           "displayName": "MoviePilot",
           "redirectUris": [
-            "https://moviepilot.example.com/api/v1/plugin/OidcAuth/callback"
+            "https://moviepilot.${cluster_domain}/api/v1/plugin/OidcAuth/callback"
           ],
           "scopes": [
             {
@@ -548,7 +548,7 @@ data:
           "clientId": "grafana",
           "displayName": "Grafana",
           "redirectUris": [
-            "https://grafana.example.com/login/generic_oauth"
+            "https://grafana.${cluster_domain}/login/generic_oauth"
           ],
           "scopes": [
             {
@@ -637,7 +637,7 @@ data:
           "clientId": "qui",
           "displayName": "Qui",
           "redirectUris": [
-            "https://qui.example.com/api/auth/oidc/callback"
+            "https://qui.${cluster_domain}/api/auth/oidc/callback"
           ],
           "scopes": [
             {
@@ -717,30 +717,30 @@ data:
           "name": "gate",
           "displayName": "Ext Auth (the gate)",
           "redirectUris": [
-            "https://lanraragi.example.com/caswaf-handler",
-            "https://neokikoeru.example.com/caswaf-handler",
-            "https://mdc.example.com/caswaf-handler",
-            "https://download.example.com/caswaf-handler",
-            "https://syncthing.example.com/caswaf-handler",
-            "https://agent-swarm-webhook.example.com/caswaf-handler",
-            "https://agent-swarm.example.com/caswaf-handler",
-            "https://authelia.example.com/caswaf-handler",
-            "https://casdoor.example.com/caswaf-handler",
-            "https://flux-webhook.example.com/caswaf-handler",
-            "https://grafana.example.com/caswaf-handler",
-            "https://headlamp.example.com/caswaf-handler",
-            "https://immich.example.com/caswaf-handler",
-            "https://jellyfin.example.com/caswaf-handler",
-            "https://magpie.example.com/caswaf-handler",
-            "https://moviepilot.example.com/caswaf-handler",
-            "https://openlist.example.com/caswaf-handler",
-            "https://outline.example.com/caswaf-handler",
-            "https://pi-slack-signal.example.com/caswaf-handler",
-            "https://punch.example.com/caswaf-handler",
-            "https://qui.example.com/caswaf-handler",
-            "https://speedtest.example.com/caswaf-handler",
-            "https://vaultwarden.example.com/caswaf-handler",
-            "https://whoami.example.com/caswaf-handler"
+            "https://lanraragi.${cluster_domain}/caswaf-handler",
+            "https://neokikoeru.${cluster_domain}/caswaf-handler",
+            "https://mdc.${cluster_domain}/caswaf-handler",
+            "https://download.${cluster_domain}/caswaf-handler",
+            "https://syncthing.${cluster_domain}/caswaf-handler",
+            "https://agent-swarm-webhook.${cluster_domain}/caswaf-handler",
+            "https://agent-swarm.${cluster_domain}/caswaf-handler",
+            "https://authelia.${cluster_domain}/caswaf-handler",
+            "https://casdoor.${cluster_domain}/caswaf-handler",
+            "https://flux-webhook.${cluster_domain}/caswaf-handler",
+            "https://grafana.${cluster_domain}/caswaf-handler",
+            "https://headlamp.${cluster_domain}/caswaf-handler",
+            "https://immich.${cluster_domain}/caswaf-handler",
+            "https://jellyfin.${cluster_domain}/caswaf-handler",
+            "https://magpie.${cluster_domain}/caswaf-handler",
+            "https://moviepilot.${cluster_domain}/caswaf-handler",
+            "https://openlist.${cluster_domain}/caswaf-handler",
+            "https://outline.${cluster_domain}/caswaf-handler",
+            "https://pi-slack-signal.${cluster_domain}/caswaf-handler",
+            "https://punch.${cluster_domain}/caswaf-handler",
+            "https://qui.${cluster_domain}/caswaf-handler",
+            "https://speedtest.${cluster_domain}/caswaf-handler",
+            "https://vaultwarden.${cluster_domain}/caswaf-handler",
+            "https://whoami.${cluster_domain}/caswaf-handler"
           ],
           "scopes": [
             {
@@ -807,44 +807,44 @@ data:
       "sites": [
         {
           "owner": "people",
-          "name": "lanraragi.example.com",
-          "displayName": "lanraragi.example.com",
-          "domain": "lanraragi.example.com",
+          "name": "lanraragi.${cluster_domain}",
+          "displayName": "lanraragi.${cluster_domain}",
+          "domain": "lanraragi.${cluster_domain}",
           "casdoorApplication": "gate"
         },
         {
           "owner": "people",
-          "name": "neokikoeru.example.com",
-          "displayName": "neokikoeru.example.com",
-          "domain": "neokikoeru.example.com",
+          "name": "neokikoeru.${cluster_domain}",
+          "displayName": "neokikoeru.${cluster_domain}",
+          "domain": "neokikoeru.${cluster_domain}",
           "casdoorApplication": "gate"
         },
         {
           "owner": "people",
-          "name": "mdc.example.com",
-          "displayName": "mdc.example.com",
-          "domain": "mdc.example.com",
+          "name": "mdc.${cluster_domain}",
+          "displayName": "mdc.${cluster_domain}",
+          "domain": "mdc.${cluster_domain}",
           "casdoorApplication": "gate"
         },
         {
           "owner": "people",
-          "name": "download.example.com",
-          "displayName": "download.example.com",
-          "domain": "download.example.com",
+          "name": "download.${cluster_domain}",
+          "displayName": "download.${cluster_domain}",
+          "domain": "download.${cluster_domain}",
           "casdoorApplication": "gate"
         },
         {
           "owner": "people",
-          "name": "syncthing.example.com",
-          "displayName": "syncthing.example.com",
-          "domain": "syncthing.example.com",
+          "name": "syncthing.${cluster_domain}",
+          "displayName": "syncthing.${cluster_domain}",
+          "domain": "syncthing.${cluster_domain}",
           "casdoorApplication": "gate"
         },
         {
           "owner": "people",
-          "name": "agent-swarm-webhook.example.com",
-          "displayName": "agent-swarm-webhook.example.com",
-          "domain": "agent-swarm-webhook.example.com",
+          "name": "agent-swarm-webhook.${cluster_domain}",
+          "displayName": "agent-swarm-webhook.${cluster_domain}",
+          "domain": "agent-swarm-webhook.${cluster_domain}",
           "casdoorApplication": "gate-bypass",
           "publicPaths": [
             "/"
@@ -852,9 +852,9 @@ data:
         },
         {
           "owner": "people",
-          "name": "agent-swarm.example.com",
-          "displayName": "agent-swarm.example.com",
-          "domain": "agent-swarm.example.com",
+          "name": "agent-swarm.${cluster_domain}",
+          "displayName": "agent-swarm.${cluster_domain}",
+          "domain": "agent-swarm.${cluster_domain}",
           "casdoorApplication": "gate-bypass",
           "publicPaths": [
             "/"
@@ -862,9 +862,9 @@ data:
         },
         {
           "owner": "people",
-          "name": "authelia.example.com",
-          "displayName": "authelia.example.com",
-          "domain": "authelia.example.com",
+          "name": "authelia.${cluster_domain}",
+          "displayName": "authelia.${cluster_domain}",
+          "domain": "authelia.${cluster_domain}",
           "casdoorApplication": "gate-bypass",
           "publicPaths": [
             "/"
@@ -872,9 +872,9 @@ data:
         },
         {
           "owner": "people",
-          "name": "casdoor.example.com",
-          "displayName": "casdoor.example.com",
-          "domain": "casdoor.example.com",
+          "name": "casdoor.${cluster_domain}",
+          "displayName": "casdoor.${cluster_domain}",
+          "domain": "casdoor.${cluster_domain}",
           "casdoorApplication": "gate-bypass",
           "publicPaths": [
             "/"
@@ -882,9 +882,9 @@ data:
         },
         {
           "owner": "people",
-          "name": "flux-webhook.example.com",
-          "displayName": "flux-webhook.example.com",
-          "domain": "flux-webhook.example.com",
+          "name": "flux-webhook.${cluster_domain}",
+          "displayName": "flux-webhook.${cluster_domain}",
+          "domain": "flux-webhook.${cluster_domain}",
           "casdoorApplication": "gate-bypass",
           "publicPaths": [
             "/"
@@ -892,9 +892,9 @@ data:
         },
         {
           "owner": "people",
-          "name": "grafana.example.com",
-          "displayName": "grafana.example.com",
-          "domain": "grafana.example.com",
+          "name": "grafana.${cluster_domain}",
+          "displayName": "grafana.${cluster_domain}",
+          "domain": "grafana.${cluster_domain}",
           "casdoorApplication": "gate-bypass",
           "publicPaths": [
             "/"
@@ -902,9 +902,9 @@ data:
         },
         {
           "owner": "people",
-          "name": "headlamp.example.com",
-          "displayName": "headlamp.example.com",
-          "domain": "headlamp.example.com",
+          "name": "headlamp.${cluster_domain}",
+          "displayName": "headlamp.${cluster_domain}",
+          "domain": "headlamp.${cluster_domain}",
           "casdoorApplication": "gate-bypass",
           "publicPaths": [
             "/"
@@ -912,9 +912,9 @@ data:
         },
         {
           "owner": "people",
-          "name": "immich.example.com",
-          "displayName": "immich.example.com",
-          "domain": "immich.example.com",
+          "name": "immich.${cluster_domain}",
+          "displayName": "immich.${cluster_domain}",
+          "domain": "immich.${cluster_domain}",
           "casdoorApplication": "gate-bypass",
           "publicPaths": [
             "/"
@@ -922,9 +922,9 @@ data:
         },
         {
           "owner": "people",
-          "name": "jellyfin.example.com",
-          "displayName": "jellyfin.example.com",
-          "domain": "jellyfin.example.com",
+          "name": "jellyfin.${cluster_domain}",
+          "displayName": "jellyfin.${cluster_domain}",
+          "domain": "jellyfin.${cluster_domain}",
           "casdoorApplication": "gate-bypass",
           "publicPaths": [
             "/"
@@ -932,9 +932,9 @@ data:
         },
         {
           "owner": "people",
-          "name": "magpie.example.com",
-          "displayName": "magpie.example.com",
-          "domain": "magpie.example.com",
+          "name": "magpie.${cluster_domain}",
+          "displayName": "magpie.${cluster_domain}",
+          "domain": "magpie.${cluster_domain}",
           "casdoorApplication": "gate-bypass",
           "publicPaths": [
             "/"
@@ -942,9 +942,9 @@ data:
         },
         {
           "owner": "people",
-          "name": "moviepilot.example.com",
-          "displayName": "moviepilot.example.com",
-          "domain": "moviepilot.example.com",
+          "name": "moviepilot.${cluster_domain}",
+          "displayName": "moviepilot.${cluster_domain}",
+          "domain": "moviepilot.${cluster_domain}",
           "casdoorApplication": "gate-bypass",
           "publicPaths": [
             "/"
@@ -952,9 +952,9 @@ data:
         },
         {
           "owner": "people",
-          "name": "openlist.example.com",
-          "displayName": "openlist.example.com",
-          "domain": "openlist.example.com",
+          "name": "openlist.${cluster_domain}",
+          "displayName": "openlist.${cluster_domain}",
+          "domain": "openlist.${cluster_domain}",
           "casdoorApplication": "gate-bypass",
           "publicPaths": [
             "/"
@@ -962,9 +962,9 @@ data:
         },
         {
           "owner": "people",
-          "name": "outline.example.com",
-          "displayName": "outline.example.com",
-          "domain": "outline.example.com",
+          "name": "outline.${cluster_domain}",
+          "displayName": "outline.${cluster_domain}",
+          "domain": "outline.${cluster_domain}",
           "casdoorApplication": "gate-bypass",
           "publicPaths": [
             "/"
@@ -972,9 +972,9 @@ data:
         },
         {
           "owner": "people",
-          "name": "pi-slack-signal.example.com",
-          "displayName": "pi-slack-signal.example.com",
-          "domain": "pi-slack-signal.example.com",
+          "name": "pi-slack-signal.${cluster_domain}",
+          "displayName": "pi-slack-signal.${cluster_domain}",
+          "domain": "pi-slack-signal.${cluster_domain}",
           "casdoorApplication": "gate-bypass",
           "publicPaths": [
             "/"
@@ -982,9 +982,9 @@ data:
         },
         {
           "owner": "people",
-          "name": "punch.example.com",
-          "displayName": "punch.example.com",
-          "domain": "punch.example.com",
+          "name": "punch.${cluster_domain}",
+          "displayName": "punch.${cluster_domain}",
+          "domain": "punch.${cluster_domain}",
           "casdoorApplication": "gate-bypass",
           "publicPaths": [
             "/"
@@ -992,9 +992,9 @@ data:
         },
         {
           "owner": "people",
-          "name": "qui.example.com",
-          "displayName": "qui.example.com",
-          "domain": "qui.example.com",
+          "name": "qui.${cluster_domain}",
+          "displayName": "qui.${cluster_domain}",
+          "domain": "qui.${cluster_domain}",
           "casdoorApplication": "gate-bypass",
           "publicPaths": [
             "/"
@@ -1002,9 +1002,9 @@ data:
         },
         {
           "owner": "people",
-          "name": "speedtest.example.com",
-          "displayName": "speedtest.example.com",
-          "domain": "speedtest.example.com",
+          "name": "speedtest.${cluster_domain}",
+          "displayName": "speedtest.${cluster_domain}",
+          "domain": "speedtest.${cluster_domain}",
           "casdoorApplication": "gate-bypass",
           "publicPaths": [
             "/"
@@ -1012,9 +1012,9 @@ data:
         },
         {
           "owner": "people",
-          "name": "vaultwarden.example.com",
-          "displayName": "vaultwarden.example.com",
-          "domain": "vaultwarden.example.com",
+          "name": "vaultwarden.${cluster_domain}",
+          "displayName": "vaultwarden.${cluster_domain}",
+          "domain": "vaultwarden.${cluster_domain}",
           "casdoorApplication": "gate-bypass",
           "publicPaths": [
             "/"
@@ -1022,9 +1022,9 @@ data:
         },
         {
           "owner": "people",
-          "name": "whoami.example.com",
-          "displayName": "whoami.example.com",
-          "domain": "whoami.example.com",
+          "name": "whoami.${cluster_domain}",
+          "displayName": "whoami.${cluster_domain}",
+          "domain": "whoami.${cluster_domain}",
           "casdoorApplication": "gate-bypass",
           "publicPaths": [
             "/"

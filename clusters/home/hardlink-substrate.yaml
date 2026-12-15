@@ -67,7 +67,7 @@ spec:
         storageClassName: "" # static; no provisioning
         mountOptions: [hard, nfsvers=4.1, noatime]
         nfs:
-          server: truenas.example.com
+          server: truenas.${cluster_domain}
           path: /mnt/nova/data/media
     - apiVersion: v1
       kind: PersistentVolumeClaim
