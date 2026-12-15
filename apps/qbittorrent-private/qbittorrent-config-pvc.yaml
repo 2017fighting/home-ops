@@ -1,13 +1,24 @@
 ---
 # yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/persistentvolumeclaim-v1.json
-# `/config` on a BLOCK tier (ADR-0075): qBittorrent's resume store is SQLite + WAL
-# (`torrents.db` 1.2 GB + 46 MB WAL, 7842 torrents) and `BT_backup` on top of it —
-# **11,666 files / 1.9 GiB**, every one of them stat'ed at startup. On NFSv4.1 that is one
-# GETATTR round trip per torrent: #654 measured the loader thread pinned in
-# `nfs4_proc_getattr → rpc_wait_bit_killable` and a cold boot taking 56 of the 90 minutes
-# the startupProbe allowed, while the NAS's four `nfsd` threads were all in `D`. A block
-# device moves that metadata into the local filesystem, which is what ADR-0075's boundary
-# is for.
+# `/config` on a BLOCK tier (ADR-0075). #654's cold start was one GETATTR round trip per file over
+# NFSv4.1: the loader thread pinned in `nfs4_proc_getattr → rpc_wait_bit_killable` and a boot taking
+# 56 of the 90 minutes the startupProbe allowed, while the NAS's four `nfsd` threads were all in
+# `D`. A block device moves that metadata into the local filesystem, which is what ADR-0075's
+# boundary is for — and it did remove it: the next cold start (#742, 2026-12-14) was no longer
+# per-file NFS traffic but 3.28 GiB in 175,803 reads at ~20 ms each, against a NAS whose ARC had
+# just been emptied by its own reboot.
+#
+# WHAT IS IN IT (measured 2026-12-15). `qBittorrent/torrents.db` is the whole session — 1.19 GiB,
+# 304,417 pages of 4 KB with 126 free — because `Session\ResumeDataStorageType=SQLite` keeps both
+# the torrent metadata and the resume data there. `qBittorrent/BT_backup` was the legacy copy of
+# the same data, 10,600 files / 882 MB (596 MB `.torrent` + 286 MB `.fastresume`), every mtime
+# stopped at 2025-08-25 and qbt's own `data/BT_backup` path empty; it was DELETED on 2026-12-15
+# (#742) because nothing loaded it. The evidence was the atimes: 2026-12-15 02:08-02:10Z (the
+# pre-read apps/qbittorrent-private/helmrelease.yaml runs before the session load) on 10,580 of
+# them, rather than either cold start — and those boots each read 3.28 GiB against a 1.19 GiB
+# database without touching a file. Recovery, if that judgement is ever reversed, is this tier's
+# NAS-side ZFS snapshot, which rolls `torrents.db` back with it; the deletion reclaims no NAS pool
+# space either way, because the zvol is fully reserved (ADR-0075).
 #
 # `truenas-iscsi-snap30d` for the same reason `truenas-nfs-snap30d` was: irreplaceable and
 # small (ADR-0055). Losing this volume loses every torrent's resume position, and 30 days

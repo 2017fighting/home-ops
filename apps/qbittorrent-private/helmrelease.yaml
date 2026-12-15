@@ -56,10 +56,11 @@
 # database warm after ~35 s, the other ~55 s in the 8,600 small `BT_backup` files — and the
 # session load that followed was **3 min 25 s** while STILL reading 3.39 GiB in 196,703
 # operations. So the cold-NAS prediction is that 3m25s plus the prewarm's own cold read, and 92 s
-# is the standing price of a rollout. Narrowing the tree is the next lever if that price ever
-# matters: `BT_backup` is legacy (the session store is SQLite, `Session\ResumeDataStorageType`),
-# so it is 0.84 GiB and 8,600 files of nothing the load reads — not skipped yet only because
-# nothing has measured whether some repair path does.
+# is the standing price of a rollout. Narrowing the tree was the next lever and it is now taken:
+# `BT_backup` (0.84 GiB, 8,600 small files of legacy resume data the SQLite session store does not
+# need) was DELETED on 2026-12-15 — the evidence is in qbittorrent-config-pvc.yaml — so the `done:`
+# line from the next rollout is the measurement of the smaller tree and should read ~1.3 GiB in
+# ~34 files. Nothing else about the prewarm changed.
 # The 12-13 boot's 101 min 40 s is NOT this: it had zero I/O and zero CPU for 65 minutes and
 # remains unattributed (#742).
 apiVersion: helm.toolkit.fluxcd.io/v2
