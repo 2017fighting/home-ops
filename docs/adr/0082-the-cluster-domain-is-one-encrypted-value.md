@@ -74,9 +74,25 @@ entry in `spec.kustomize.patches` (`target: kind: Kustomization`, `op: add /spec
 which is the operator's own documented recipe. Without it the ConfigMap reaches the cluster as
 `ENC[AES256_GCM,...]` and every substitution writes ciphertext where a hostname belongs.
 
-**Substitution is non-strict, deliberately.** An app's own `${...}` — dynacat's
-`${AUTH_SECRET_KEY}`, openlist's shell interpolation — must survive untouched. The cost of
-non-strict is that a *typo'd* token is also passed through, which is why D5 exists.
+**AND IT CANNOT BOOTSTRAP ITSELF.** The patch arrives *through* the same apply that first needs the
+decryption: the root sync fetches the new revision, tries to BUILD it, and the encrypted document
+has no readable `kind` — the build fails with `Object 'Kind' is missing` before `spec.decryption`
+exists to fix it, and the FluxInstance never updates. So the cutover carries one manual step:
+`kubectl -n flux-system patch kustomization flux-system --type=merge -p '{"spec":{"decryption":
+{"provider":"sops","secretRef":{"name":"sops-age"}}}}'`, after which the repository owns the same
+setting and the next reconcile is a no-op. Written down because it is a one-time, invisible
+ordering constraint: a reader who deletes the file and re-applies will meet it again.
+
+**Substitution is STRICT, and that is what the first apply taught.** kustomize-controller fails a
+build on an undefined variable rather than passing it through, so the `postBuild` cannot be applied
+blanket-wide without first escaping the `${...}` that belong to somebody else. Two were real —
+openlist's init shell (`${JWT_SECRET}`, `${DB_PASSWORD}`, interpolated from its Secret env) and the
+Grafana dashboards (`${datasource}`, `${network:regex}`, `${service:regex}`, `${__url_time_range}`,
+`${__data.fields.client_ip}`) — and both went `BuildFailed` on the merge, taking seven dependent
+Kustomizations with them, until they were escaped as `$${...}` (Flux's documented form, which
+renders to `${...}`). The other four tokens in the tree are inside YAML comments, which kustomize
+drops before substitution runs. The cost of strict is that a *typo'd* token fails a build instead
+of reaching the cluster; D5's domain scan is what catches the ones a build cannot see.
 
 ### D3 — The render substitutes, so no judge ever sees the token
 
@@ -182,6 +198,11 @@ reading material, not an address book.
   Terraform at once; the change still re-issues the certificate, rewrites 25 DNS records, moves
   every OIDC issuer (new issuer = new identity for every client, ADR-0061/ADR-0077), and has to
   be sequenced with the old zone live. That runbook is a follow-up, not this ADR.
+- **The first apply is the expensive one.** Three things could only be checked by applying:
+the root-decryption bootstrap (above), the strict-substitution escapes, and the certificate
+rename's ACME path — which is where the DNS-01 outage surfaced. None of them would have been
+found by `validate.sh`, however green: they are properties of Flux's execution order and of the
+resolver the cluster actually asks.
 - **The render pass stops being pure.** `mise run render` now reads a file outside the manifest
   tree, and its output differs between a machine with the key and one without. The alternative —
   leaving `${...}` in renders — would have made every schema and dry-run judge reject valid
