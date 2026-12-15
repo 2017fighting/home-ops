@@ -30,6 +30,18 @@
 # would run on UTC. Here that is inert — hourly slots stay hourly in any zone — but the
 # field is stated rather than inherited so the two schedules read alike.
 # `47` only keeps it off the reaper's `:17`.
+#
+# THE SQL CARRIES NO DOLLAR SIGN AT ALL, and that is a hard constraint rather than a style
+# choice (ADR-0082 D2): every rendered Kustomization in this cluster has
+# `postBuild.substituteFrom: ConfigMap/cluster-settings`, and kustomize-controller's
+# envsubst reads a DOUBLED dollar sign as one escaped dollar sign. A dollar-quoted `DO`
+# block therefore reaches the cluster with its tags halved, psql exits at that line, and —
+# because `ON_ERROR_STOP=1` stops the FILE, not the statement — every REVOKE below it
+# never runs. That is what happened: #757 added the substitution at 2026-12-15T03:31Z, the
+# 03:47Z Job failed every pod, and `has_table_privilege('agent-swarm-reader', …)` read
+# true on all seven denied tables until this fix. `\gexec` replaces the block and needs no
+# quoting at all. This comment says "doubled dollar sign" rather than showing one for the
+# same reason: the render would halve it here too.
 apiVersion: batch/v1
 kind: CronJob
 metadata:
@@ -110,10 +122,17 @@ spec:
 # The SQL the Job runs. Kept in a ConfigMap so the statement is reviewable in the diff
 # rather than buried in a shell string, and so a fix is a manifest change.
 #
-# WHY THE REVOKE IS A LOOP AND NOT ONE STATEMENT. A fresh Cluster has no tables yet, and
-# `REVOKE ... ON <missing table>` is an error that `ON_ERROR_STOP` would turn into a failed
-# Job — so a table that does not exist is skipped rather than fatal, while a table that
-# DOES exist and cannot be revoked still fails the run.
+# WHY THE REVOKE IS GENERATED AND NOT SEVEN STATEMENTS. A fresh Cluster has no tables yet,
+# and `REVOKE ... ON <missing table>` is an error that `ON_ERROR_STOP` would turn into a
+# failed Job — so a table that does not exist is skipped rather than fatal, while a table
+# that DOES exist and cannot be revoked still fails the run. `\gexec` keeps that shape
+# without a `DO` block: the SELECT emits one statement per existing table and psql runs
+# each one separately, so the GRANT and the DEFAULT PRIVILEGES stay in this same file.
+#
+# `\gexec` IS A PSQL META-COMMAND, and the CronJob runs `psql -X -v ON_ERROR_STOP=1 -f`, so
+# `-f` parses this file with psql's own lexer and the meta-command is honoured. It is not
+# available over a plain SQL connection (`PQexec`); if this ever moves off `psql -f`, the
+# REVOKEs have to become one literal statement per table instead.
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -126,25 +145,18 @@ data:
     GRANT USAGE ON SCHEMA public TO "agent-swarm-reader";
     GRANT SELECT ON ALL TABLES IN SCHEMA public TO "agent-swarm-reader";
 
-    DO $$
-    DECLARE
-      denied text;
-    BEGIN
-      FOREACH denied IN ARRAY ARRAY[
-        'oauth_authorizations',
-        'oauth_apps',
-        'oauth_pending',
-        'user_tokens',
-        'session_tokens',
-        'script_apis',
-        'codex_oauth_device_flows'
-      ] LOOP
-        IF to_regclass(denied) IS NOT NULL THEN
-          EXECUTE format('REVOKE SELECT ON %I FROM "agent-swarm-reader"', denied);
-        END IF;
-      END LOOP;
-    END
-    $$;
+    SELECT format('REVOKE SELECT ON %I FROM "agent-swarm-reader"', denied)
+    FROM unnest(ARRAY[
+      'oauth_authorizations',
+      'oauth_apps',
+      'oauth_pending',
+      'user_tokens',
+      'session_tokens',
+      'script_apis',
+      'codex_oauth_device_flows'
+    ]) AS denied
+    WHERE to_regclass(denied) IS NOT NULL
+    \gexec
 
     -- The half that makes the three GRANTs survive the next migration: every table the
     -- owner creates from now on starts readable by the reader. USAGE on the schema is
