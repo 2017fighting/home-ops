@@ -17,6 +17,10 @@ of this one's 500+ pull requests.
 That is why its commit hashes differ from these: the ADR citations in this archive are the ones
 that resolve. **Nothing is applied from the copy**; Flux reads this repository.
 
+The procedure — the rule file, the two `filter-repo` flags, `scripts/public-copy.py --verify` and
+what to do if a contaminated push ever goes out — is
+[`docs/agents/commands.md` › The public copy](docs/agents/commands.md#the-public-copy-scrub-verify-publish).
+
 ## Requirements
 
 - [mise](https://mise.jdx.dev) — pins and installs the whole toolchain (`kustomize`, `kubeconform`, `flux`, `flux-operator`, `talosctl`, `terraform`, `sops`, `uv`, the linters).
