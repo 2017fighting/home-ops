@@ -51,10 +51,17 @@
 # way to batch them. `prewarm` reads the same tree sequentially at 1 MiB — ~2,100 operations
 # for the whole 2.05 GiB instead of 175,803, and 9.5 s for the 1.19 GiB database alone when the
 # ARC is warm — so those bytes are in the NAS's ARC before qbt asks for them.
-# Its price when the NAS is warm is ~10 s of this pod's start; its effect is only measurable on
-# the next NAS update (prediction: ~2-5 minutes instead of ~50, from 175,803 × 0.8 ms plus the
-# pre-read itself). The 12-13 boot's 101 min 40 s is NOT this: it had zero I/O and zero CPU for
-# 65 minutes and remains unattributed (#742).
+# Its effect is the ARC, not fewer reads: measured on the first rollout (2026-12-15
+# 02:08:50-02:10:22Z, warm NAS) the prewarm read 10,634 files / 2,093 MiB in 88.8 s — the 1.19 GiB
+# database warm after ~35 s, the other ~55 s in the 8,600 small `BT_backup` files — and the
+# session load that followed was **3 min 25 s** while STILL reading 3.39 GiB in 196,703
+# operations. So the cold-NAS prediction is that 3m25s plus the prewarm's own cold read, and 92 s
+# is the standing price of a rollout. Narrowing the tree is the next lever if that price ever
+# matters: `BT_backup` is legacy (the session store is SQLite, `Session\ResumeDataStorageType`),
+# so it is 0.84 GiB and 8,600 files of nothing the load reads — not skipped yet only because
+# nothing has measured whether some repair path does.
+# The 12-13 boot's 101 min 40 s is NOT this: it had zero I/O and zero CPU for 65 minutes and
+# remains unattributed (#742).
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:
