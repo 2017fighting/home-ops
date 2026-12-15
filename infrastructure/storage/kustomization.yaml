@@ -44,7 +44,6 @@ kind: Kustomization
 resources:
   - truenas-csi-driver.yaml
   - truenas-csi-secret.sops.yaml
-  - storageclass-truenas-nfs.yaml
   - storageclass-truenas-nfs-snapshots.yaml
   # The iSCSI half of the tier scheme (ADR-0057, which continues ADR-0055). Declared
   # here rather than beside the cnpg Cluster because StorageClasses are cluster-wide

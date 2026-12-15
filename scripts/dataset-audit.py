@@ -17,8 +17,10 @@ task, not the last one — a dataset can carry two, and the reader has to delete
 THE DENOMINATOR IS THE LIVE STORAGECLASS LIST, not a list of paths kept here. Every class carrying
 `pool` + `datasetPath` names one tree, and the audit reads the datasets under each. Three things
 follow, and they are the same three ADR-0059 D3 gives for the Snapshot watch. A tier is audited the
-day its class ships. `nova/k8s` is covered by the same read because `truenas-nfs-retain` still
-declares it, so the legacy tree needs no special case. And no hand-kept list can go stale —
+day its class ships. `nova/k8s` was covered that way while `truenas-nfs-retain` declared it; the
+class retired on 2026-12-14 (#747) and the tree went with it, so the legacy tree is now outside every
+denominator — the blind spot `docs/storage-snapshots.md`'s Known gaps record, with `--prefix nova` as
+the on-demand reach. And no hand-kept list can go stale —
 `home-ops/nfs/scratch` being a tier today and gone tomorrow is a class edit, not an audit edit.
 `--prefix` aims the audit somewhere else on purpose (the k3s-era `nova/important/app` tree, 62 GiB
 with no PV naming it, is the obvious one). That tree is **not** in the default denominator, and the

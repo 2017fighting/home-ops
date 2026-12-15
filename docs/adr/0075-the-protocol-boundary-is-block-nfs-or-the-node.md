@@ -230,3 +230,23 @@ measurement; a tier change for this volume waits for it.
 **Decision: no manifest change.** The bun cache stays on the **Personal Volume**, `mise`/`uv` stay
 beside it, and this ADR's third place is narrowed by one sentence — it does not hold a cache whose
 links must cross into the consumer's own filesystem.
+
+## Amendment (2026-12-14) — the class the batch left behind is gone
+
+The decision above says `truenas-nfs-retain` *"outlives this batch without keeping its promise… the
+class stays declared only for its four `Released` PVs"*. All four of those PVs are now deleted:
+
+- javdb-rss's `pvc-03fd36c6`, which `pv-audit` carried as a `KEEP` entry — a mislabel, since
+  ADR-0031 had explicitly rejected keeping that data (its 2026-12-14 amendment records the
+  correction);
+- and the three stuck `personal-*` datasets from the same batch, which cleared with the NAS reboot
+  and #502's cleanup.
+
+So the class was declared with **zero bound claims and zero `Released` PVs**, and was retired on
+2026-12-14 (#747): the manifest went, the object was deleted by hand (the infra Kustomizations carry
+`prune: disabled`), and the empty `nova/k8s` root went with it. What that drops is `dataset-audit`'s
+denominator entry for the legacy tree — it is now a Known gap in `docs/storage-snapshots.md`, with
+`--prefix nova` as the on-demand check.
+
+Recreating the class is one file and one apply, and it would start from an empty `nova/k8s`: the
+tier's declared `datasetPath` does not re-find anything this cleanup destroyed.

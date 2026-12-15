@@ -637,7 +637,9 @@ visible from the node — `kubectl debug` cannot reach it (kube-system enforces 
   to be a mislabel rather than a decision — ADR-0031 had explicitly rejected keeping that data, and
   its amendment records the correction — so dataset, PV and entry all went, and #704's three stuck
   `personal-*` datasets went in the same pass. The class is still declared; retiring it is its own
-  change, since dropping `datasetPath: k8s` also drops `nova/k8s` from `dataset-audit`'s denominator.
+  change. It was retired on 2026-12-14 (#747): the manifest, the object (deleted by hand — the infra
+  Kustomizations carry `prune: disabled`) and the empty `nova/k8s` root all went, which also dropped
+  `nova/k8s` from `dataset-audit`'s denominator — the blind spot the next Known gap describes.
   (Its `volumeClaimTemplate` twin is the reason a class move for a StatefulSet is a claim recreate,
   not an edit: the class lives in a chart value and the claim's name is the pod's.)
   `truenas-iscsi-retain` remains the opposite case: deleted by #524 while its rollback window was
@@ -654,4 +656,7 @@ visible from the node — `kubectl debug` cannot reach it (kube-system enforces 
   reports the five host-managed trees (`nova/data`, `nova/home-ops`, `nova/important`, `nova/k8s`,
   `nova/snapshots`) as unclaimed too, which is expected; read it by name. Worth running beside the
   default after a batch of retires rather than on a schedule. The tree is not empty on purpose
-  today: #526's two `pg-cluster` datasets wait out their 30-day window there until 2027-01-04.
+  today: #526's two `pg-cluster` datasets wait out their 30-day window there until 2027-01-04. The
+  legacy `nova/k8s` tree, 52 datasets when #487 was filed, is gone: `truenas-nfs-retain` retired
+  (#747) and its last child, the empty root, destroyed on 2026-12-14 — so the gap's only live
+  instances are the flat `nova/pvc-*` ones #526 is holding.
