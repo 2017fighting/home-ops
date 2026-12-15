@@ -637,9 +637,12 @@ visible from the node — `kubectl debug` cannot reach it (kube-system enforces 
   to be a mislabel rather than a decision — ADR-0031 had explicitly rejected keeping that data, and
   its amendment records the correction — so dataset, PV and entry all went, and #704's three stuck
   `personal-*` datasets went in the same pass. The class is still declared; retiring it is its own
-  change. It was retired on 2026-12-14 (#747): the manifest, the object (deleted by hand — the infra
-  Kustomizations carry `prune: disabled`) and the empty `nova/k8s` root all went, which also dropped
-  `nova/k8s` from `dataset-audit`'s denominator — the blind spot the next Known gap describes.
+  change. It was retired on 2026-12-15 (#747), and deleting the manifest was enough: the `storage`
+  Kustomization carries `spec.prune: true`, so the object went with the reconcile — the
+  `prune: disabled` markers on a Kustomization protect THAT object from its parent's GC, never what
+  it contains (`CONTEXT.md` › **Infra Pivot**). The empty `nova/k8s` root was destroyed by hand
+  afterwards, which also dropped `nova/k8s` from `dataset-audit`'s denominator — the blind spot the
+  next Known gap describes.
   (Its `volumeClaimTemplate` twin is the reason a class move for a StatefulSet is a claim recreate,
   not an edit: the class lives in a chart value and the claim's name is the pod's.)
   `truenas-iscsi-retain` remains the opposite case: deleted by #524 while its rollback window was

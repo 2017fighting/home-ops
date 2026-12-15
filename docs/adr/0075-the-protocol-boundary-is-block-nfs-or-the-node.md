@@ -243,10 +243,13 @@ class stays declared only for its four `Released` PVs"*. All four of those PVs a
   and #502's cleanup.
 
 So the class was declared with **zero bound claims and zero `Released` PVs**, and was retired on
-2026-12-14 (#747): the manifest went, the object was deleted by hand (the infra Kustomizations carry
-`prune: disabled`), and the empty `nova/k8s` root went with it. What that drops is `dataset-audit`'s
-denominator entry for the legacy tree — it is now a Known gap in `docs/storage-snapshots.md`, with
-`--prefix nova` as the on-demand check.
+2026-12-15 (#747). It was predicted that the object would need deleting by hand, on the reading that
+the infra Kustomizations carry `prune: disabled`; **that reading was wrong**. Those markers protect
+the Kustomization OBJECT from its parent's GC (`CONTEXT.md` › **Infra Pivot**), and the contents are
+pruned by the Kustomization's own `spec.prune: true` — so the merge alone removed the StorageClass,
+and the empty `nova/k8s` root was the only thing left to destroy by hand. What that drops is
+`dataset-audit`'s denominator entry for the legacy tree — now a Known gap in
+`docs/storage-snapshots.md`, with `--prefix nova` as the on-demand check.
 
 Recreating the class is one file and one apply, and it would start from an empty `nova/k8s`: the
 tier's declared `datasetPath` does not re-find anything this cleanup destroyed.
