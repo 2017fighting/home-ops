@@ -49,8 +49,8 @@ spec:
               - -c
               - |
                 cp /opt/openlist/config-template/config.json /opt/openlist/data/config.json
-                sed -i 's|__JWT_SECRET__|'"${JWT_SECRET}"'|g' /opt/openlist/data/config.json
-                sed -i 's|__DB_PASSWORD__|'"${DB_PASSWORD}"'|g' /opt/openlist/data/config.json
+                sed -i 's|__JWT_SECRET__|'"$${JWT_SECRET}"'|g' /opt/openlist/data/config.json
+                sed -i 's|__DB_PASSWORD__|'"$${DB_PASSWORD}"'|g' /opt/openlist/data/config.json
                 chmod 644 /opt/openlist/data/config.json
                 echo "merge-config done"
             env:

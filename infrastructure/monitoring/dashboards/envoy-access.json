@@ -176,7 +176,7 @@
             "uid": "VictoriaLogs"
           },
           "editorMode": "code",
-          "expr": "source_stream:=\"envoy-access\" network:~\"${network:regex}\" client_ip:~$client_ip service:~\"${service:regex}\" | stats count() as hits",
+          "expr": "source_stream:=\"envoy-access\" network:~\"$${network:regex}\" client_ip:~$client_ip service:~\"$${service:regex}\" | stats count() as hits",
           "queryType": "stats",
           "refId": "A",
           "hide": false
@@ -236,7 +236,7 @@
             "uid": "VictoriaLogs"
           },
           "editorMode": "code",
-          "expr": "source_stream:=\"envoy-access\" network:~\"${network:regex}\" client_ip:~$client_ip service:~\"${service:regex}\" | stats count_uniq(client_ip) as visitors",
+          "expr": "source_stream:=\"envoy-access\" network:~\"$${network:regex}\" client_ip:~$client_ip service:~\"$${service:regex}\" | stats count_uniq(client_ip) as visitors",
           "queryType": "stats",
           "refId": "A",
           "hide": false
@@ -297,7 +297,7 @@
             "uid": "VictoriaLogs"
           },
           "editorMode": "code",
-          "expr": "source_stream:=\"envoy-access\" network:~\"${network:regex}\" client_ip:~$client_ip service:~\"${service:regex}\" | stats quantile(0.95, duration_ms) as p95",
+          "expr": "source_stream:=\"envoy-access\" network:~\"$${network:regex}\" client_ip:~$client_ip service:~\"$${service:regex}\" | stats quantile(0.95, duration_ms) as p95",
           "queryType": "stats",
           "refId": "A",
           "hide": false
@@ -358,7 +358,7 @@
             "uid": "VictoriaLogs"
           },
           "editorMode": "code",
-          "expr": "source_stream:=\"envoy-access\" network:~\"${network:regex}\" client_ip:~$client_ip service:~\"${service:regex}\" | stats sum(bytes_sent) as bytes",
+          "expr": "source_stream:=\"envoy-access\" network:~\"$${network:regex}\" client_ip:~$client_ip service:~\"$${service:regex}\" | stats sum(bytes_sent) as bytes",
           "queryType": "stats",
           "refId": "A",
           "hide": false
@@ -418,7 +418,7 @@
             "uid": "VictoriaLogs"
           },
           "editorMode": "code",
-          "expr": "source_stream:=\"envoy-access\" network:~\"${network:regex}\" client_ip:~$client_ip service:~\"${service:regex}\" status:>=500 | stats count() as errs",
+          "expr": "source_stream:=\"envoy-access\" network:~\"$${network:regex}\" client_ip:~$client_ip service:~\"$${service:regex}\" status:>=500 | stats count() as errs",
           "queryType": "stats",
           "refId": "A",
           "hide": false
@@ -478,7 +478,7 @@
             "uid": "VictoriaLogs"
           },
           "editorMode": "code",
-          "expr": "source_stream:=\"envoy-access\" network:~\"${network:regex}\" client_ip:~$client_ip service:~\"${service:regex}\" | stats by (_time:1m) count() as rps | max(rps)",
+          "expr": "source_stream:=\"envoy-access\" network:~\"$${network:regex}\" client_ip:~$client_ip service:~\"$${service:regex}\" | stats by (_time:1m) count() as rps | max(rps)",
           "queryType": "stats",
           "refId": "A",
           "hide": false
@@ -594,7 +594,7 @@
             "uid": "VictoriaLogs"
           },
           "editorMode": "code",
-          "expr": "source_stream:=\"envoy-access\" network:~\"${network:regex}\" client_ip:~$client_ip network:=\"internet\" | stats by (geo_lat, geo_lon, geo_city) count() as hits",
+          "expr": "source_stream:=\"envoy-access\" network:~\"$${network:regex}\" client_ip:~$client_ip network:=\"internet\" | stats by (geo_lat, geo_lon, geo_city) count() as hits",
           "queryType": "instant",
           "refId": "A",
           "hide": false
@@ -694,7 +694,7 @@
             "uid": "VictoriaLogs"
           },
           "editorMode": "code",
-          "expr": "source_stream:=\"envoy-access\" network:~\"${network:regex}\" client_ip:~$client_ip network:=\"internet\" | stats by (geo_country, geo_country_name) count() as hits | sort by (hits desc)",
+          "expr": "source_stream:=\"envoy-access\" network:~\"$${network:regex}\" client_ip:~$client_ip network:=\"internet\" | stats by (geo_country, geo_country_name) count() as hits | sort by (hits desc)",
           "queryType": "instant",
           "refId": "A",
           "hide": false
@@ -798,7 +798,7 @@
             "uid": "VictoriaLogs"
           },
           "editorMode": "code",
-          "expr": "source_stream:=\"envoy-access\" network:~\"${network:regex}\" client_ip:~$client_ip network:=\"internet\" geo_country_name:~$country | stats by (geo_country_name, geo_region, geo_region_code) count() as hits | sort by (hits desc) | limit 50",
+          "expr": "source_stream:=\"envoy-access\" network:~\"$${network:regex}\" client_ip:~$client_ip network:=\"internet\" geo_country_name:~$country | stats by (geo_country_name, geo_region, geo_region_code) count() as hits | sort by (hits desc) | limit 50",
           "queryType": "instant",
           "refId": "A",
           "hide": false
@@ -918,7 +918,7 @@
           "refId": "A",
           "hide": false,
           "queryType": "instant",
-          "expr": "source_stream:=\"envoy-access\" network:~\"${network:regex}\" client_ip:~$client_ip service:~\"${service:regex}\" | stats by (client_ip, network, geo_country_name, geo_region, geo_city, asn, asn_org) count() as hits, count_uniq(service) as services, count_uniq(path) as paths, count() if (status:>=500) as errs, min(_time) as first_seen, max(_time) as last_seen | sort by (hits desc) | limit 1"
+          "expr": "source_stream:=\"envoy-access\" network:~\"$${network:regex}\" client_ip:~$client_ip service:~\"$${service:regex}\" | stats by (client_ip, network, geo_country_name, geo_region, geo_city, asn, asn_org) count() as hits, count_uniq(service) as services, count_uniq(path) as paths, count() if (status:>=500) as errs, min(_time) as first_seen, max(_time) as last_seen | sort by (hits desc) | limit 1"
         }
       ],
       "title": "访客档案 Visitor profile",
@@ -1107,7 +1107,7 @@
             "uid": "VictoriaLogs"
           },
           "editorMode": "code",
-          "expr": "source_stream:=\"envoy-access\" network:~\"${network:regex}\" client_ip:~$client_ip service:~\"${service:regex}\" | stats by (status) count() as hits",
+          "expr": "source_stream:=\"envoy-access\" network:~\"$${network:regex}\" client_ip:~$client_ip service:~\"$${service:regex}\" | stats by (status) count() as hits",
           "queryType": "statsRange",
           "refId": "A",
           "hide": false
@@ -1198,7 +1198,7 @@
             "uid": "VictoriaLogs"
           },
           "editorMode": "code",
-          "expr": "source_stream:=\"envoy-access\" network:~\"${network:regex}\" client_ip:~$client_ip service:~\"${service:regex}\" | stats by (service) count() as hits",
+          "expr": "source_stream:=\"envoy-access\" network:~\"$${network:regex}\" client_ip:~$client_ip service:~\"$${service:regex}\" | stats by (service) count() as hits",
           "queryType": "statsRange",
           "refId": "A",
           "hide": false
@@ -1289,7 +1289,7 @@
             "uid": "VictoriaLogs"
           },
           "editorMode": "code",
-          "expr": "source_stream:=\"envoy-access\" network:~\"${network:regex}\" client_ip:~$client_ip service:~\"${service:regex}\" | stats by (network) count() as hits",
+          "expr": "source_stream:=\"envoy-access\" network:~\"$${network:regex}\" client_ip:~$client_ip service:~\"$${service:regex}\" | stats by (network) count() as hits",
           "queryType": "statsRange",
           "refId": "A",
           "hide": false
@@ -1381,7 +1381,7 @@
             "uid": "VictoriaLogs"
           },
           "editorMode": "code",
-          "expr": "source_stream:=\"envoy-access\" network:~\"${network:regex}\" client_ip:~$client_ip service:~\"${service:regex}\" | stats by (service) quantile(0.95, duration_ms) as p95",
+          "expr": "source_stream:=\"envoy-access\" network:~\"$${network:regex}\" client_ip:~$client_ip service:~\"$${service:regex}\" | stats by (service) quantile(0.95, duration_ms) as p95",
           "queryType": "statsRange",
           "refId": "A",
           "hide": false
@@ -1442,7 +1442,7 @@
                 "value": [
                   {
                     "title": "只看这个 IP",
-                    "url": "/d/envoy-access?${__url_time_range}&var-client_ip=${__data.fields.client_ip}",
+                    "url": "/d/envoy-access?$${__url_time_range}&var-client_ip=$${__data.fields.client_ip}",
                     "targetBlank": false
                   }
                 ]
@@ -1475,7 +1475,7 @@
             "uid": "VictoriaLogs"
           },
           "editorMode": "code",
-          "expr": "source_stream:=\"envoy-access\" network:~\"${network:regex}\" service:~\"${service:regex}\" client_ip:~$client_ip | stats by (client_ip, network, geo_country, geo_region, asn, asn_org) count() as hits | sort by (hits desc) | limit 20",
+          "expr": "source_stream:=\"envoy-access\" network:~\"$${network:regex}\" service:~\"$${service:regex}\" client_ip:~$client_ip | stats by (client_ip, network, geo_country, geo_region, asn, asn_org) count() as hits | sort by (hits desc) | limit 20",
           "queryType": "instant",
           "refId": "A",
           "hide": false
@@ -1579,7 +1579,7 @@
             "uid": "VictoriaLogs"
           },
           "editorMode": "code",
-          "expr": "source_stream:=\"envoy-access\" network:~\"${network:regex}\" client_ip:~$client_ip network:=\"internet\" | stats by (asn, asn_org) count() as hits | sort by (hits desc) | limit 20",
+          "expr": "source_stream:=\"envoy-access\" network:~\"$${network:regex}\" client_ip:~$client_ip network:=\"internet\" | stats by (asn, asn_org) count() as hits | sort by (hits desc) | limit 20",
           "queryType": "instant",
           "refId": "A",
           "hide": false
@@ -1683,7 +1683,7 @@
             "uid": "VictoriaLogs"
           },
           "editorMode": "code",
-          "expr": "source_stream:=\"envoy-access\" network:~\"${network:regex}\" client_ip:~$client_ip service:~\"${service:regex}\" | stats by (service, path, status) count() as hits | sort by (hits desc) | limit 30",
+          "expr": "source_stream:=\"envoy-access\" network:~\"$${network:regex}\" client_ip:~$client_ip service:~\"$${service:regex}\" | stats by (service, path, status) count() as hits | sort by (hits desc) | limit 30",
           "queryType": "instant",
           "refId": "A",
           "hide": false
@@ -1787,7 +1787,7 @@
             "uid": "VictoriaLogs"
           },
           "editorMode": "code",
-          "expr": "source_stream:=\"envoy-access\" network:~\"${network:regex}\" client_ip:~$client_ip service:~\"${service:regex}\" | stats by (user_agent) count() as hits | sort by (hits desc) | limit 15",
+          "expr": "source_stream:=\"envoy-access\" network:~\"$${network:regex}\" client_ip:~$client_ip service:~\"$${service:regex}\" | stats by (user_agent) count() as hits | sort by (hits desc) | limit 15",
           "queryType": "instant",
           "refId": "A",
           "hide": false
@@ -1886,7 +1886,7 @@
             "uid": "VictoriaLogs"
           },
           "editorMode": "code",
-          "expr": "source_stream:=\"envoy-access\" network:~\"${network:regex}\" client_ip:~$client_ip service:~\"${service:regex}\"",
+          "expr": "source_stream:=\"envoy-access\" network:~\"$${network:regex}\" client_ip:~$client_ip service:~\"$${service:regex}\"",
           "queryType": "instant",
           "refId": "A",
           "hide": false,
