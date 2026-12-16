@@ -415,8 +415,20 @@ sebadob/rauthy#2111。
 | `LdapUidAttribute` / `LdapUsernameAttribute` | `uid`（保住 `test`/`zhao` 两条既有映射） |
 | `AllowPassChange` | `false` |
 
-**验收**：`zhao`（Rauthy 口令 `Zhao-Strong-Passw0rd-2026!`，原生目录口令）登录 Jellyfin 得 `200` 且
-仍是原用户 `5d04a92a`（管理员）；开过 MFA 的 zhao 口令 bind 依旧成功（bind 不要求 MFA）；`test` 也能登。
+**验收（2026-12-16，0.38.4 滚动完成后实测）**：
+
+- 两条连接形状直接验证：连接 #1 服务 bind + 搜索（`friends` 过滤器 → `uid=zhao,…` 唯一；`JellyfinAdmin`
+  过滤器 → `uid=zhao,…`）；连接 #2 **新连接**用户 bind：zhao 正确口令 `True`、错口令 `False`。
+- Jellyfin 插件（`LDAP-Auth.xml` 已写到 `rauthy.rauthy.svc:6360`，重启后文件保留）：
+  `POST /Users/AuthenticateByName` `zhao` → **200**，用户 id 仍原值 `5d04a92a`（`name=zhao`、
+  `IsAdministrator=true`），日志 `Authentication request for zhao has succeeded.`（插件配的
+  `LdapUid=zhao` 映射因此保住）。
+- `test` 搜不到（`Found no users matching test`）是 `friends` 过滤器在起作用 —— 它不在该组；同时记下
+  一个 Rauthy 侧的坑：`uid=test` 的用户 bind 报 `invalid bind DN`（`resolve_email` 解析不了），
+  因为该用户没有 `preferred_username` user_value。**以后建 Rauthy 用户必须给 `preferred_username`**
+  （`update_zhao.py` 里就是这么写的），否则 LDAP 能搜到但 bind 不了。
+- 开了 MFA 的 zhao 口令 bind：代码路径是 `bind()` 的 `password_login`（只校验口令，不要求第二因素），
+  未另外用 TOTP 账户实测。
 
 **这也让 §10 的 Casdoor 退役不再被 Jellyfin 卡住**：Casdoor 的 `idm` Site 与 `pg-casdoor` 按浸泡计划退。
 
