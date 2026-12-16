@@ -330,6 +330,17 @@ spec:
         - name: qbittorrent-private
         - name: reflector
         - name: edge
+    - name: rauthy
+      path: apps/rauthy
+      # `sso`: the directory and OIDC provider itself (ADR-0084), so the gate cannot sit in front
+      # of it — a gate that asks Rauthy to authenticate the request Rauthy is meant to answer is a
+      # loop. Its own login is the boundary, and `admin_force_mfa` keeps the admin UI behind a
+      # second factor. Not `public:` (ADR-0051): the signup page is a tailnet surface.
+      edge: sso
+      deps:
+        - name: infra-database-cluster
+        - name: reflector
+        - name: edge
     - name: speedtest
       path: apps/speedtest
       # `sso` (no in-cluster auth): a no-auth utility surface, nothing left to gate

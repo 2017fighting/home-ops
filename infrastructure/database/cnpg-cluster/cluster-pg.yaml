@@ -230,6 +230,13 @@ spec:
         login: true
         passwordSecret:
           name: jellyfin-role-password
+      # ADR-0084: Rauthy's directory database. `login: true` because Rauthy runs its own
+      # migrations on first start; the password comes from the mirrored Secret, never from
+      # an app-local copy (Role-Password Mirror).
+      - name: rauthy
+        login: true
+        passwordSecret:
+          name: rauthy-role-password
       # RETIRED 2026-12-14 (#640, ADR-0069): the directory is Casdoor's, and the app, its
       # Database CR and its role Secret are gone. Removing the row does NOT drop the role —
       # CNPG reconciles the logins NAMED in this list and ignores everything else — so the

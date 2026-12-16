@@ -1,0 +1,24 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/cert-manager.io/certificate_v1.json
+# The one certificate this app owns, and the only reason it does not ride the edge's wildcard:
+# Rauthy's LDAPS listener (6360) presents TLS from FILES, and a pod cannot mount a Secret from
+# another namespace. The alternatives were worse — reflector-mirroring the zone's wildcard key
+# into an app namespace (a change to the shared Certificate for one consumer) or a TCP passthrough
+# listener on the edge (a second data-plane shape for one port). One extra Let's Encrypt
+# certificate for one name is the smallest of the three.
+#
+# The HTTP name does NOT use this Secret: the edge terminates TLS for idm.${cluster_domain} with
+# the wildcard, and Rauthy itself speaks plain HTTP behind it (configmap.yaml).
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: rauthy-ldaps
+  namespace: rauthy
+spec:
+  secretName: rauthy-tls
+  issuerRef:
+    name: letsencrypt-production
+    kind: ClusterIssuer
+  commonName: idm.${cluster_domain}
+  dnsNames:
+    - idm.${cluster_domain}

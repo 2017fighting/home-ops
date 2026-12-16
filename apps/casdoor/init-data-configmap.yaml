@@ -906,6 +906,16 @@ data:
         },
         {
           "owner": "people",
+          "name": "idm.${cluster_domain}",
+          "displayName": "idm.${cluster_domain}",
+          "domain": "idm.${cluster_domain}",
+          "casdoorApplication": "gate-bypass",
+          "publicPaths": [
+            "/"
+          ]
+        },
+        {
+          "owner": "people",
           "name": "immich.${cluster_domain}",
           "displayName": "immich.${cluster_domain}",
           "domain": "immich.${cluster_domain}",

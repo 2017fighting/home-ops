@@ -1,0 +1,118 @@
+---
+# yaml-language-server: $schema=https://kubernetes-json-schema.maartenhus.nl/master-standalone/configmap-v1.json
+# Rauthy's non-secret configuration (ADR-0084). The secrets live in rauthy-secrets.sops.yaml and
+# are handed to the process as a SECOND file (`--secrets`), which Rauthy merges over this one.
+#
+# What is NOT here, and why:
+# - `[tls]`: the edge terminates TLS. `scheme = "http"` + `proxy_mode = true` + `trusted_proxies`
+#   is the documented reverse-proxy shape, and the only certificate this pod needs is the one its
+#   LDAPS listener presents (mounted at /app/tls from rauthy-tls).
+# - `[encryption]` keys / `[cluster]` secrets: rauthy-secrets.sops.yaml, reached through the
+#   `$SECRETS` sentinel above.
+# - `[bootstrap]` password and API key: env vars from rauthy-secrets.sops.yaml. `[bootstrap]` is
+#   NOT part of Rauthy's secrets-file struct, so a `[bootstrap]` section in secrets.toml is
+#   silently ignored — the values have to arrive as config/env (measured 2026-12-15).
+# - `pg_password`: the Role-Password Mirror's `rauthy-role-password`, injected as `PG_PASSWORD`.
+#
+# `[cluster]` IS REQUIRED even though the database is Postgres: rauthy_config.rs calls
+# `parse_hiqlite_config` unconditionally (`rauthy_config.rs:3419`), so a missing `[cluster]` —
+# or missing raft/api secrets — panics at startup rather than falling back to Postgres cleanly.
+#
+# `[ldap] base_dn` deliberately carries no zone: a DN is a namespace, not a DNS name, and the
+# zone is one encrypted value (ADR-0082) that this file must not spell out. The Jellyfin plugin's
+# bind DN is `cn=jellyfin,ou=clients,dc=rauthy,dc=internal` and nothing outside the cluster ever
+# sees it.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: rauthy-config
+  namespace: rauthy
+data:
+  config.toml: |
+    [server]
+    # Behind the edge: plain HTTP on 8080, the edge terminates TLS and forwards.
+    scheme = "http"
+    # NO scheme: Rauthy derives it ("The `server.pub_url` must not contain the Scheme",
+    # measured 2026-12-15) from the listen scheme and the proxy/TLS settings.
+    pub_url = "idm.${cluster_domain}"
+    proxy_mode = true
+    # The Envoy data plane's pod CIDR — the same boundary ClientTrafficPolicy uses for
+    # X-Forwarded-For trust. Rauthy REFUSES every request whose peer is outside this list,
+    # which is the property that makes proxy_mode safe.
+    trusted_proxies = ['10.244.0.0/16']
+
+    [cluster]
+    # Single node; the raft/api secrets are in rauthy-secrets.sops.yaml. Required even with
+    # `hiqlite = false` — see the header.
+    node_id = 1
+    nodes = ["1 localhost:8100 localhost:8200"]
+
+    [encryption]
+    # `$SECRETS` is Rauthy's sentinel: the VALUE lives in the secrets file, not here
+    # (`parse_encryption` only reads these from the secrets file when the config says
+    # `$SECRETS` — without the sentinel the config wins and, being empty, the process panics
+    # with "Missing `encryption.keys` / `encryption.key_active`", measured 2026-12-15).
+    key_active = "$SECRETS"
+    keys = ["$SECRETS"]
+
+    [database]
+    # Postgres on the cluster's cnpg (ADR-0084 D1). Hiqlite would be the default; the cluster's
+    # backup/snapshot/restore path is what it is because Postgres is already here.
+    hiqlite = false
+    pg_host = "pg-rw.database.svc"
+    pg_port = 5432
+    pg_user = "rauthy"
+    pg_db_name = "rauthy"
+    pg_tls = "disable"
+
+    [email]
+    # The Mail Relay (CONTEXT.md): plaintext, unauthenticated, in-cluster. The username/password
+    # below are what Rauthy insists on having; maddy ignores them.
+    smtp_url = "smtp-relay.smtp-relay.svc"
+    smtp_port = 25
+    smtp_from = "Rauthy <rauthy@${cluster_domain}>"
+    # `smtp_username` / `smtp_password` arrive as env vars from rauthy-secrets (SMTP_USERNAME /
+    # SMTP_PASSWORD): Rauthy REFUSES to start when `smtp_url` is set and smtp_username is empty,
+    # and the Mail Relay is plaintext+unauthenticated on :25 so the pair is a placeholder — but a
+    # password field still belongs in the Secret, not here (betterleaks flags it, rightly).
+    # The Mail Relay is plaintext on :25 (`tls off` in its own config); Rauthy's default is
+    # "tls" and it tries STARTTLS, which the relay answers with InvalidContentType and the
+    # process dies with "SMTP connection retries exceeded" (measured 2026-12-15).
+    smtp_tls_mode = "danger-insecure"
+
+    [ldap]
+    # The read-only LDAPS server that exists for the Jellyfin LDAP plugin (ADR-0084 D2). Each
+    # client gets its subtree at `cn=<client_id>,ou=clients,<base_dn>`. ClusterIP-only: the port
+    # never gets an HTTPRoute.
+    enable = true
+    listen_address = "0.0.0.0"
+    port = 6360
+    base_dn = "dc=rauthy,dc=internal"
+    cert_path = "/app/tls/tls.crt"
+    key_path = "/app/tls/tls.key"
+    # Every user of the Jellyfin plugin binds from the plugin's ONE pod IP, so the per-IP
+    # credential-stuffing detector would block the app for everyone after a few typos. The
+    # per-user failure counter still applies.
+    disable_ip_brute_force_protection = true
+
+    [mfa]
+    # The admin UI keeps requiring a second factor (ADR-0084 D4). Users' own MFA stays optional —
+    # there is no "force everyone" switch, which is exactly the shape this migration wants.
+    admin_force_mfa = true
+
+    [user_registration]
+    # Self-service signup (ADR-0084 D5). The activation mail is the verification; a new account
+    # is in no group, and `friends` is the only admission that means anything. Rauthy puts a
+    # proof-of-work challenge in front of the form.
+    enable = true
+
+    [webauthn]
+    rp_id = "idm.${cluster_domain}"
+    # The PORT is mandatory here even for https ("Invalid value for `webauthn.rp_origin` port",
+    # measured 2026-12-15) — the value is compared byte-for-byte against the browser origin.
+    rp_origin = "https://idm.${cluster_domain}:443"
+
+    [bootstrap]
+    # The first-start admin. Its password is in rauthy-secrets.sops.yaml; the account still has
+    # to register a passkey/OTP before the admin UI lets it in (admin_force_mfa).
+    admin_email = "hello@${cluster_domain}"
