@@ -67,7 +67,7 @@ Mutating cluster operations (`kubectl apply`, `flux reconcile`, `flux suspend`, 
 
 ### Issue tracker
 
-Issues live as GitHub issues on `2017fighting/home-ops`, driven by the `gh` CLI. See `docs/agents/issue-tracker.md`.
+Issues live as GitHub issues on `2017fighting/home-ops`, driven by the `gh` CLI. A design is an issue, never a file: there is no design-doc tree, and `scripts/lint.py` check 16 fails any `docs/**/plans|specs` path (ADR-0087 deleted the retired record; `docs/adr/` holds decisions, `CONTEXT.md` holds terms). See `docs/agents/issue-tracker.md`.
 
 ### PR checks and the merge bar
 
@@ -80,7 +80,3 @@ The checks a PR runs, the bar it clears before a human merges it, and what a rev
 ### Domain docs
 
 Single-context: root `CONTEXT.md` + `docs/adr/`. See `docs/agents/domain.md`.
-
-### Retired: superpowers
-
-No superpowers: `docs/superpowers/` is a **frozen historical record** (34 plans/specs from the retired SDD tooling, ADR-0028) — a design is a GitHub issue (above), a decision is `docs/adr/`, a domain term is `CONTEXT.md`. `scripts/lint.py` check 16 fails on any added or removed file there and on a missing tombstone, so read `docs/superpowers/README.md` before touching the directory.

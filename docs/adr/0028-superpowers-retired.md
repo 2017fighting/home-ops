@@ -1,8 +1,9 @@
 # superpowers retired: the SDD record is frozen, and nothing new is written into it
 
-Status: **Accepted** (2026-11-13) and implemented the same day. Issue #234. Supersedes nothing — no ADR
-ever established `docs/superpowers/`, it accumulated — and no ADR is superseded: ADR-0023 and ADR-0026
-already treat the tree as history ("the `docs/superpowers/` record must keep saying it", ADR-0026 D6).
+Status: **Accepted** (2026-11-13) and implemented the same day. Issue #234. **Superseded by [ADR-0087](0087-superpowers-deleted-not-frozen.md) (2026-12-16): the record was deleted rather than kept frozen, and check 16 narrowed from a frozen path list to a shape assertion (`docs/**/plans|specs`, and this tree's own path).** Supersedes nothing — no ADR
+ever established `docs/superpowers/`, it accumulated — and no ADR is superseded by it: ADR-0023 and ADR-0026
+already treat the tree as history ("the `docs/superpowers/` record must keep saying it", ADR-0026 D6 — that
+sentence now reads through ADR-0087's amendment on ADR-0026).
 
 ## The problem
 

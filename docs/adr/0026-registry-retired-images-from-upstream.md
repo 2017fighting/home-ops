@@ -1,6 +1,6 @@
 # The LAN registry is retired: images come from upstream, and the claim that justified it was never measured
 
-Status: **Accepted (2026-11-13) and implemented in full.** The measurement gate passed on every row
+Status: **Accepted (2026-11-13) and implemented in full.** **Amended 2026-12-16: `docs/superpowers/` is gone.** ADR-0087 deleted the record ADR-0028 had frozen, so the two body sentences below that name it ("the record must keep saying it", and the harbor names it still contains) are statements about a tree that no longer exists; they are left as written, and `git log --diff-filter=D -- docs/superpowers` is where that content now lives. Nothing else in this ADR changes: the registry's retirement, its measurement and its tombstone's own retirement are unaffected. The measurement gate passed on every row
 and the `cp-2` reboot proved the boot path; see "The measurement gate". Proposed 2026-11-12. On
 acceptance this supersedes
 [ADR-0022](0022-truenas-apps-declared-in-repo.md): that ADR's decision ("the registry app is declared in

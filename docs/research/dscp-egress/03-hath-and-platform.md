@@ -288,6 +288,10 @@ spec:
 
 ### 5.3 home-ops 内部对「cp-2 能不能从 LAN 入站」有两种说法（落地前必须复核）
 
+> 下表前两行引用的 `docs/superpowers/` 记录已于 2026-12-16 删除（ADR-0087）——引文原样保留，源文件见
+> `git log --diff-filter=D -- docs/superpowers`。保留下来的理由正是本节要说的事：当时同一个仓库里确实存在
+> 这两种互相矛盾的说法，而它们是这份复核存在的起因。
+
 | 出处 | 说法 |
 |------|------|
 | `docs/superpowers/specs/2026-07-09-app-foundation-design.md:51` | "router MAC-filters cp-2 (192.168.9.12) for direct internet, **preserving LAN access** (etcd peer sync, TrueNAS)" |

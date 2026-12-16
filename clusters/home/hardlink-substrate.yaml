@@ -3,8 +3,7 @@
 # media app co-mounts so cross-app hardlinks hold (ADR-0001). ONE template
 # owns the NFS facts; membership is ONE input row per media app.
 # Adding a media app = adding a row here (NOT copying a PV+PVC file — the
-# old app-local/centralized copies are retired; see
-# docs/superpowers/specs/2026-08-28-hardlink-substrate-resourceset-design.md).
+# old app-local/centralized copies are retired; CONTEXT.md › Hardlink Substrate).
 #
 # Rendered by flux-operator. Objects are name-identical with the pairs they
 # replace, so adoption is an in-place no-op patch — Bound state is never

@@ -129,11 +129,6 @@ import yamlshape  # noqa: E402
 
 GOLDEN = HERE / "fixtures" / "lint" / "main.stdout"
 
-# The frozen record's paths, read from the check's own data rather than restated:
-# a case that adds or removes one of them is about check 16, and the spine has to
-# hold the rest.
-SUPERPOWERS_FILES = sorted(checks.docs_order.SUPERPOWERS_FROZEN)
-
 SPINE: dict[str, str] = {
     # ---- the App Registry: two rows, two steps, the edge patch it owns ----
     "clusters/home/app-registry.yaml": """\
@@ -775,14 +770,6 @@ SPINE: dict[str, str] = {
 SPINE["infrastructure/cilium/ippool.yaml"] = (
     "#   .64  Edge VIP     envoy-edge          pinned\n" + SPINE["infrastructure/cilium/ippool.yaml"]
 )
-for _rel in SUPERPOWERS_FILES:
-    if _rel.endswith("README.md"):
-        SPINE[_rel] = (
-            "**RETIRED** — frozen history. Nothing new is written here; "
-            "see [ADR-0028](../adr/0028-superpowers-retired.md).\n"
-        )
-    else:
-        SPINE[_rel] = "frozen\n"
 
 
 def write(root: pathlib.Path, rel: str, body: str) -> pathlib.Path:
@@ -1027,9 +1014,7 @@ def cited_numbers(root: pathlib.Path) -> set[str]:
     """Every check number the repository's own text cites.
 
     The INDEPENDENT oracle for `Check.number`: read off the files a human wrote, never
-    from the records being judged. The frozen `docs/superpowers/` record is scanned
-    like any other document — it cites 16, which is a live check, and nothing may edit
-    it to make a case pass (#228).
+    from the records being judged.
     """
     cited: set[str] = set()
     for path in root.rglob("*"):
@@ -1453,7 +1438,7 @@ class ScopeMatcherTest(unittest.TestCase):
             "CONTEXT.md",
             "docs/adr/0001-x.md",
             "docs/adr/sub/nested.md",
-            "docs/superpowers/README.md",
+            "CLAUDE.md",
             "terraform/variables.tf",
             "terraform/main.tf",
             "docs/adr/nested/0002-y.md",
@@ -2515,28 +2500,15 @@ class LintCheckTest(FixtureTree):
         self.delete("infrastructure/storage/storageclass.yaml")
         self.assert_only("storage")
 
-    def test_an_addition_to_the_frozen_record(self):
-        self.write("docs/superpowers/plans/2026-11-21-new-plan.md", "frozen\n")
-        self.assert_only("superpowers")
+    def test_a_design_doc_tree_anywhere_under_docs_is_a_finding(self):
+        # ADR-0087 deleted the record the old check froze in place. The hazard it was
+        # written for was the NEXT design doc, so no directory name is exempt.
+        self.write("docs/design/plans/2026-12-20-something.md", "a plan\n")
+        self.assert_only("design")
 
-    def test_a_removal_from_the_frozen_record(self):
-        removed = next(
-            p for p in sorted(self.tracked) if p.startswith("docs/superpowers/") and not p.endswith("README.md")
-        )
-        self.delete(removed)
-        self.assert_only("superpowers")
-
-    def test_a_gutted_tombstone(self):
-        self.write("docs/superpowers/README.md", "nothing to see here\n")
-        self.assert_only("superpowers")
-
-    def test_a_vanished_record_says_so_once(self):
-        # `git rm --cached -r docs/superpowers`: the files are on the disk in front
-        # of the reader and the commit has none of them, which is the state check 16
-        # has to call out (it did not exist to read through before #330).
-        for rel in [r for r in self.tracked if r.startswith("docs/superpowers/")]:
-            self.untrack(rel)
-        self.assert_only("superpowers")
+    def test_the_deleted_record_cannot_come_back_under_its_old_name(self):
+        self.write("docs/superpowers/README.md", "restored\n")
+        self.assert_only("design")
 
     # -- 17. direct egress --------------------------------------------------
     # Check 17 is a Snapshot ADAPTER (`egressmodel.diagnose` reads, compares and phrases — #417),

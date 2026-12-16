@@ -1,4 +1,4 @@
-"""Checks 16, 19, 20, 21, 23: retired superpowers record, docs commands, structural YAML key order,
+"""Checks 16, 19, 20, 21, 23: no design-doc tree, docs commands, structural YAML key order,
 SOPS recipient, ADR numbering."""
 
 from __future__ import annotations
@@ -13,120 +13,58 @@ import reporead
 
 from ._common import _find
 
-# --------------------------------------------------- 16. retired superpowers
-# The tombstone (ADR-0028, #234): docs/superpowers/ is where the design docs a
-# tool this repo no longer uses were written, and it must not grow. Kept IN
-# PLACE rather than moved or deleted because six files outside it reference
-# these paths by name — clusters/home/app-registry.yaml,
-# clusters/home/hardlink-substrate.yaml, infrastructure/sources/cilium.yaml,
-# renovate.json5, docs/research/dscp-egress/03-hath-and-platform.md and
-# ADR-0026's body — and because the signal that matters is this check, not the
-# directory's name.
+# --------------------------------------------------- 16. no design-doc tree
+# ADR-0087 (2026-12-16) deleted the retired SDD record that ADR-0028 froze, and this
+# check is the part of the freeze worth keeping. The hazard ADR-0028 was written about
+# was never the 34 files — it was the NEXT one: a `docs/…/specs/<date>-<name>-design.md`
+# reads as this repo's way of recording a design, so a fresh one lands beside the old
+# ones looking equally current and nothing objects. A design is a GitHub issue
+# (docs/agents/issue-tracker.md), a decision is `docs/adr/`, a domain term is CONTEXT.md.
 #
-# Both directions, deliberately. An ADDITION is the failure being prevented; a
-# REMOVAL breaks those six references silently, which is the one mistake this
-# frozen record can still make for you. A deliberate change edits the tuples
-# below, in a commit that says why.
+# So it asserts a SHAPE and not a file list: no tracked path may sit under a `plans/` or
+# `specs/` directory anywhere under `docs/`, and the deleted tree's own path may not come
+# back under its old name either. Three consequences, and they are the difference from
+# the freeze it replaces:
 #
-# The tombstone's marker line is asserted verbatim (its first prose line), so a
-# deleted or gutted README fails here rather than leaving a frozen tree nobody
-# explains — a tombstone that scans nothing asserts nothing. (The check numbered
-# 15 was the retired-registry tombstone; it left with that subject's last
-# artefact in #228, ADR-0026. The number is not reused: docs reference it.)
-SUPERPOWERS_DIR = "docs/superpowers"
-SUPERPOWERS_TOMBSTONE = f"{SUPERPOWERS_DIR}/README.md"
-SUPERPOWERS_MARKER = (
-    "**RETIRED** — frozen history. Nothing new is written here; see [ADR-0028](../adr/0028-superpowers-retired.md)."
-)
-SUPERPOWERS_PLANS = (
-    "plans/2026-07-09-app-foundation.md",
-    "plans/2026-07-09-storage-foundation.md",
-    "plans/2026-07-10-cnpg-iscsi-migration.md",
-    "plans/2026-07-16-gitea-secrets-sops.md",
-    "plans/2026-07-16-grafana-cnpg-migration.md",
-    "plans/2026-07-21-authelia-lldap-backend.md",
-    "plans/2026-07-21-flux-notifier.md",
-    "plans/2026-08-16-flux-notifier-v2.md",
-    "plans/2026-08-22-workload-profile-patch-components.md",
-    "plans/2026-08-27-app-registry-resourceset.md",
-    "plans/2026-08-28-hardlink-substrate-resourceset.md",
-    "plans/2026-08-29-cnpg-role-password-mirror.md",
-    "plans/2026-08-29-edge-parentref-component.md",
-    "plans/2026-09-08-cnpg-official-image-imagevolume.md",
-    "plans/2026-09-09-k8s-1-35-talos-1-14-upgrade.md",
-    "plans/2026-09-23-meilisearch-1-54-upgrade.md",
-)
-SUPERPOWERS_SPECS = (
-    "specs/2026-06-26-new-api-deploy-design.md",
-    "specs/2026-07-09-app-foundation-design.md",
-    "specs/2026-07-09-storage-foundation-design.md",
-    "specs/2026-07-10-cnpg-iscsi-migration-design.md",
-    "specs/2026-07-11-wave4-media-pipeline-design.md",
-    "specs/2026-07-13-glance-configmap-annotations-design.md",
-    "specs/2026-07-16-gitea-secrets-sops-design.md",
-    "specs/2026-07-16-grafana-cnpg-migration-design.md",
-    "specs/2026-07-18-renovate-selfhost-design.md",
-    "specs/2026-07-18-talos-disk-read-throttle-design.md",
-    "specs/2026-07-21-authelia-lldap-backend-design.md",
-    "specs/2026-07-21-flux-bark-notifier-design.md",
-    "specs/2026-08-16-flux-notifier-v2-notification-controller-design.md",
-    "specs/2026-08-22-workload-profile-patch-components-design.md",
-    "specs/2026-08-27-app-registry-resourceset-design.md",
-    "specs/2026-08-28-hardlink-substrate-resourceset-design.md",
-    "specs/2026-08-29-cnpg-role-password-mirror-design.md",
-    "specs/2026-08-29-edge-parentref-component-design.md",
-)
-SUPERPOWERS_FROZEN = (
-    {f"{SUPERPOWERS_DIR}/{p}" for p in SUPERPOWERS_PLANS}
-    | {f"{SUPERPOWERS_DIR}/{p}" for p in SUPERPOWERS_SPECS}
-    | {SUPERPOWERS_TOMBSTONE}
-)
+#   - An EMPTY match is the PASS. The frozen-record check called a vanished record a
+#     finding ("a tombstone that guards nothing asserts nothing") because it asserted
+#     presence; this one asserts absence, so zero matches is the only green answer and
+#     no tombstone has to exist in order to be asserted about.
+#   - There is NO list to maintain. A deliberate change has nothing to update here —
+#     adding a file these patterns match IS the failure (ADR-0087's argument against
+#     keeping 34 paths frozen to say "nothing new goes here").
+#   - It judges the INDEX, not the disk. `git rm --cached` is the shape that made the
+#     old check report a vanished record while the files sat in front of the reader
+#     (#330); here an untracked tree is simply not the gate's subject.
+#
+# The number stays 16. Check numbers are citation keys — ADR records, CLAUDE.md and the
+# manifests write "check 16" — and 15's hole is the precedent for a number that retires
+# with its subject but is never reused.
+DESIGN_DOC_DIRS = ("plans", "specs")
+DELETED_SDD_PATH = "docs/superpowers/"
 
 
-def superpowers(snap: Snapshot) -> list[Finding]:
+def design_docs(snap: Snapshot) -> list[Finding]:
     out: list[Finding] = []
-    # git ls-files already answers repo-root-relative paths (the tuples above are
-    # stored the same way, minus the leading directory) — verified, not assumed.
-    live = {p for p in snap.tracked if p.startswith(f"{SUPERPOWERS_DIR}/")}
-    if not live:
+    for path in sorted(snap.tracked):
+        if not path.startswith("docs/"):
+            continue
+        under = next((d for d in DESIGN_DOC_DIRS if f"/{d}/" in path), None)
+        if path.startswith(DELETED_SDD_PATH):
+            what = f"{DELETED_SDD_PATH} was deleted, and does not come back under its old name"
+        elif under is not None:
+            what = f"no docs/**/{under}/ directory"
+        else:
+            continue
         out.append(
             _find(
-                "superpowers",
-                f"selector matched ZERO tracked files under {SUPERPOWERS_DIR}/ — the frozen "
-                f"record vanished (checked out at the wrong ref?), and a tombstone that guards "
-                f"nothing asserts nothing",
-            )
-        )
-        return out
-    for path in sorted(live - SUPERPOWERS_FROZEN):
-        out.append(
-            _find(
-                "superpowers",
-                f"{path}: the superpowers record is frozen (ADR-0028, #234) — nothing new goes "
-                f"here. A design is a GitHub issue (docs/agents/issue-tracker.md), a decision is "
-                f"docs/adr/, a domain term is CONTEXT.md",
-            )
-        )
-    for path in sorted(SUPERPOWERS_FROZEN - live):
-        out.append(
-            _find(
-                "superpowers",
-                f"{path}: listed in the frozen record but no longer tracked — six files reference "
-                f"this tree by path, so a removal is not silent maintenance; a deliberate change "
-                f"edits SUPERPOWERS_PLANS/SUPERPOWERS_SPECS in scripts/checks/docs_order.py (ADR-0028)",
-            )
-        )
-    if SUPERPOWERS_MARKER not in snap.read_text(snap.abs(SUPERPOWERS_TOMBSTONE)):
-        out.append(
-            _find(
-                "superpowers",
-                f"{SUPERPOWERS_TOMBSTONE}: the tombstone's marker line is missing — it must read "
-                f"verbatim {SUPERPOWERS_MARKER!r} (ADR-0028); a frozen tree with no explanation "
-                f"is read as an active one",
+                "design",
+                f"{path}: this repo keeps no design-doc tree (ADR-0087) — {what}. A design is a "
+                f"GitHub issue (docs/agents/issue-tracker.md), a decision is docs/adr/, a domain "
+                f"term is CONTEXT.md",
             )
         )
     return out
-
 
 
 # ---------------------------------- 19. the commands the docs advertise (#365)

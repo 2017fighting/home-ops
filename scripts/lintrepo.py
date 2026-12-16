@@ -143,7 +143,7 @@ _T = TypeVar("_T")
 # the task table they advertise (a `mise run` name has to resolve, so the table is an
 # input), check 13 scans prose for VIP
 # literals (the incident behind ADR-0010 was a stale address in a comment), check
-# 16 reads the frozen record's tombstone, check 17 reads the Terraform node table
+# 17 reads the Terraform node table
 # and the egress policy directory, and `public_surface` reads the Cloudflare edge
 # root's own HCL (ADR-0051: the public allowlist is a row field whose three
 # projections live in `locals.tf` and `tunnel.tf`, and no HCL parser can run it). A check that starts needing a new kind
@@ -152,7 +152,6 @@ _T = TypeVar("_T")
 EXTRA_GLOBS = (
     "CONTEXT.md",
     "docs/adr/*.md",
-    "docs/superpowers/README.md",
     "terraform/variables.tf",
     "infrastructure/egress-gateway/*.yaml",
     "terraform/cloudflare/*.tf",

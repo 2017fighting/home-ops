@@ -51,10 +51,10 @@ from ._common import rows as rows
 from ._common import substrate_rows as substrate_rows
 from ._common import Check as _Check
 from .docs_order import adr_numbers as adr_numbers
+from .docs_order import design_docs as design_docs
 from .docs_order import docs as docs
 from .docs_order import key_order as key_order
 from .docs_order import sops_recipient as sops_recipient
-from .docs_order import superpowers as superpowers
 from .domain import cluster_domain as cluster_domain
 from .gate import public_surface as public_surface
 from .loader import yaml_door as yaml_door
@@ -149,7 +149,7 @@ ORDER = (
     _Check("routes", "12", routes),
     _Check("vip_ownership", "13", vip_ownership),
     _Check("storage_classes", "14", storage_classes),
-    _Check("superpowers", "16", superpowers),
+    _Check("design_docs", "16", design_docs),
     _Check("egress", "17", egress),
     _Check("public_surface", None, public_surface),
     _Check("docs", "19", docs),

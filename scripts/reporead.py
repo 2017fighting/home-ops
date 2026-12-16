@@ -94,8 +94,9 @@ def git_ls_files(root: pathlib.Path | str) -> frozenset[str]:
     """The git-tracked file set, repo-root-relative.
 
     An empty answer is NOT an error here: `git ls-files` in a tree with nothing staged
-    answers nothing, and the callers decide what that means (the lint's check 16 calls a
-    selector matching nothing a finding — "a tombstone that guards nothing asserts nothing").
+    answers nothing, and each caller decides what an empty set means for its own question
+    (the lint's check 14 calls a tree with no declared StorageClass a finding; check 16
+    passes on zero matches, because it asserts absence).
     A git that FAILS, on the other hand, is `RepoReadError` — the reader was not able to look.
 
     `-z`, not plain `ls-files`: this set is the lint's file set (#330) and the audits' subject

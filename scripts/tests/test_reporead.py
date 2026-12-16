@@ -11,7 +11,7 @@ the ones the split has to keep true — a case here names a SHAPE OF GIT'S ANSWE
 lands in the reader rather than in a check's wording or an audit's report.
 
   * an empty index is an ANSWER (``frozenset()``), not a failure — the callers decide what "no
-    files" means, and check 16's "a tombstone that guards nothing asserts nothing" depends on
+    files" means, and check 14's "no declared StorageClass is itself a finding" depends on
     being the one who decides;
   * a path with a space is ONE path (`git ls-files -z`) — the default output quotes and escapes,
     and splitting it invents two paths that do not exist;

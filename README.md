@@ -98,7 +98,7 @@ Before a Talos or Kubernetes upgrade, `mise run verify-images --talos v1.14.5 --
 - [`docs/adr/`](docs/adr/) — 39 decision records; superseded ones stay as history.
 - [`docs/gpu.md`](docs/gpu.md) — the Tesla P4 passthrough, its failure modes and the recovery runbook; [`docs/hypervisor.md`](docs/hypervisor.md) — host capacity, block layer, the guest-freeze runbook, and the host rebuild on ext4 + LVM-thin ([ADR-0038](docs/adr/0038-pve-host-rebuild-9-2-ext4-lvm-thin.md)).
 - [`terraform/README.md`](terraform/README.md) and [`terraform/cloudflare/README.md`](terraform/cloudflare/README.md) — state, the apply gate, and the edge's manual switches.
-- [`docs/superpowers/`](docs/superpowers/README.md) — **retired** record of the old spec-driven workflow, frozen by [ADR-0028](docs/adr/0028-superpowers-retired.md). Nothing new goes there.
+- [`docs/talos-upgrades.md`](docs/talos-upgrades.md) — the Talos/k8s upgrade order, the downtime budget, and the traps the 2026-10 window hit; `mise run verify-images` is its pre-flight.
 
 ## Testing
 

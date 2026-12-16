@@ -2,8 +2,8 @@
 # yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/source.toolkit.fluxcd.io/helmrepository_v1.json
 # Cilium helm repository. Consumed by the cilium HelmRelease in
 # infrastructure/cilium (2026-10-31: Cilium moved from the bootstrap-inline
-# cilium-cli install to a Flux-managed HelmRelease; see the upgrade plan
-# docs/superpowers/plans/2026-09-09-k8s-1-35-talos-1-14-upgrade.md Task 0).
+# cilium-cli install to a Flux-managed HelmRelease before any node was touched;
+# docs/talos-upgrades.md records why adopting it first was the only safe order).
 apiVersion: source.toolkit.fluxcd.io/v1
 kind: HelmRepository
 metadata:

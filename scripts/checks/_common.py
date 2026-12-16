@@ -100,6 +100,7 @@ LABELS = frozenset(
         "chart",
         "db",
         "deps",
+        "design",
         "docs",
         "domain",
         "edge",
@@ -120,7 +121,6 @@ LABELS = frozenset(
         "sops",
         "storage",
         "substrate",
-        "superpowers",
         "vip",
     }
 )
