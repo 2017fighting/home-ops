@@ -340,6 +340,22 @@ Dec 15 的初始版本加手工 patch，commit 后以 git 为准（差一个 `ra
 
 ---
 
+### 7.1 阶段 3 执行记录（2026-12-15，OPA 与 Rego 表的交付；边缘改动留到门切换 PR）
+
+- 镜像 `openpolicyagent/opa:1.23.2-envoy`；Rego 与 `hosts.json` 在 `apps/opa/configmap.yaml`（24 个 host：
+  4 个 gated = `download`/`lanraragi`/`neokikoeru`/`syncthing`，其余 20 个 bypass —— `mdc` 随
+  oh-my-mdc 退役，gate 的 redirectUri 里那条也要在门切换 PR 一并删）。
+- 决策对象在 `envoy/authz/decision`（`allowed`/`http_status`/`body`）；未声明的 host 同样拒绝。
+- **`io.jwt.decode_verify` 在本版 OPA 不接受 `jwks` 约束**（返回 undefined）：改成 `io.jwt.decode` 取
+  header 的 `kid` → 选 JWK → `io.jwt.verify_rs256(tok, json.marshal(jwk))`（JWK 必须是 JSON **字符串**，
+  对象形式也返回 undefined）→ 手动比 `iss`/`exp`。JWKS 走 `http.send` + `cache: true`（要
+  `caching.inter_query_builtin_cache.max_size_bytes` 非 0，否则每次决策都重取），`iss` =
+  `https://idm.<zone>/auth/v1/`。
+- 本地 `opa eval` 五条：bypass allow ✓；gated 无 token 403 ✓；未声明 host 403 ✓；有效 RS256 token
+  allow ✓；错 `iss` 403 ✓。
+- **本 PR 不碰边缘**：`EnvoyProxy.filterOrder`、`SecurityPolicy` 的 `oidc` + `extAuth.grpc`、4b 的
+  reader 换到这张表 —— 都在门切换那个 PR（否则 Casdoor 与 OPA 会同时是表）。
+
 ## 8. 阶段 4：门切换（PR-gate）
 
 一个 PR 合并 §7 的三处边缘改动（`filterOrder` + 新 SecurityPolicy + OPA 就位），并：

@@ -267,6 +267,12 @@ spec:
       edge: gated
       deps:
         - name: edge
+    - name: opa
+      path: apps/opa
+      # The gate's authorizer (ADR-0085): a ClusterIP-only gRPC ext_authz backend, so no
+      # HTTPRoute and no `edge:` — nothing on the edge resolves to it, and it has no
+      # database or storage of its own. Its policy table lives in apps/opa/configmap.yaml.
+      deps: []
     - name: openlist
       path: apps/openlist
       edge: sso

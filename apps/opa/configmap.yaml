@@ -1,0 +1,185 @@
+---
+# OPA's gate policy (ADR-0085) — the table Envoy's ext_authz asks, in Rego, plus the
+# host table it reads. The plugin's decision lives at `envoy/authz/decision`
+# (`plugins.envoy_ext_authz_grpc.path`), and the Rego is the whole policy: one row per
+# hostname, `gated` asks for an identity, everything else is a bypass, an undeclared
+# host is denied (the same fail-closed direction the registry's `edge:` check enforces).
+#
+# VERIFYING THE TOKEN: Envoy's oidc filter forwards the ID token on `x-id-token`
+# (SecurityPolicy.oidc.forwardIDToken), extAuth's headersToExtAuth carries that header
+# into this request, and the policy checks the RS256 signature with the JWK the
+# token's `kid` names, then `iss` and `exp`. (`io.jwt.decode_verify` takes no `jwks`
+# constraint in this OPA — it answers undefined; measured 2026-12-15.) All our clients
+# sign RS256; EdDSA keys in the JWKS are simply never selected.
+#
+# THE ISSUER CARRIES A PATH: `https://idm.${cluster_domain}/auth/v1/` (trailing slash
+# included) — Rauthy's doc, measured. The JWKS is at `/auth/v1/oidc/certs`.
+#
+# `${cluster_domain}` is substituted by Flux at apply (ADR-0082) — no literal zone.
+# The hosts table is the RH side of the Gate Class: `scripts/checks/gate.py`'s 4b
+# compares it against the registry's `edge:` column once the gate is switched.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: opa-policy
+  namespace: opa
+data:
+  policy.rego: |
+    package envoy.authz
+
+    import rego.v1
+
+    # The gate's policy table (ADR-0085). One row per hostname — the same division the App
+    # Registry's `edge:` field makes: `gated` asks for an identity, everything else (`sso`,
+    # `native`, `machine`) is a bypass. `paths` is the Machine Hop: a path-scoped exemption
+    # on a gated host (none of today's rows carries one).
+    #
+    # The identity is Envoy's own OIDC filter: `forwardIDToken` puts the ID token on
+    # `x-id-token`, `headersToExtAuth` carries that header here, and this file verifies it
+    # against Rauthy. Both URLs carry a path on purpose — Rauthy's issuer is
+    # `https://idm.<zone>/auth/v1/` (with a trailing slash), measured 2026-12-15.
+    #
+    # `io.jwt.decode_verify` takes no `jwks` constraint in this OPA version (it answers
+    # undefined — measured), so the signature is checked by `io.jwt.verify_rs256` with the
+    # JWK the token's `kid` selects, and `iss`/`exp` are checked here.
+
+    issuer := "https://idm.${cluster_domain}/auth/v1/"
+    jwks_uri := "https://idm.${cluster_domain}/auth/v1/oidc/certs"
+
+    req := input.attributes.request.http
+    host := req.host
+    now := time.now_ns() / 1000000000
+
+    jwks := body if {
+    	resp := http.send({
+    		"method": "GET",
+    		"url": jwks_uri,
+    		"headers": {"accept": "application/json"},
+    		"cache": true,
+    		"force_cache": true,
+    		"cache_duration": "300s",
+    		"timeout": "3s",
+    		"raise_error": false,
+    	})
+    	resp.status_code == 200
+    	body := resp.body
+    }
+
+    row := data.hosts[host]
+
+    bypass if row.class == "bypass"
+
+    claims := payload if {
+    	tok := req.headers["x-id-token"]
+    	[header, payload, _] := io.jwt.decode(tok)
+    	header.alg == "RS256"
+    	some jwk in jwks.keys
+    	jwk.kid == header.kid
+    	io.jwt.verify_rs256(tok, json.marshal(jwk))
+    	payload.iss == issuer
+    	payload.exp > now
+    }
+
+    # Any authenticated user: the gate's one question today (ADR-0085 D6). A per-host or
+    # per-group rule goes beside this one, not inside it.
+    gated if {
+    	row.class == "gated"
+    	claims
+    }
+
+    hop if {
+    	row.class == "gated"
+    	some p in row.paths
+    	startswith(req.path, p)
+    }
+
+    permitted if bypass
+    permitted if gated
+    permitted if hop
+
+    # The decision object the plugin reads (`path: envoy/authz/decision`). An unknown host
+    # has no row, so neither rule fires and the table answers deny — the fail-closed
+    # direction a new route depends on being declared.
+    decision := {"allowed": true} if permitted
+    decision := {
+    	"allowed": false,
+    	"http_status": 403,
+    	"body": "gate: this host/path is not in the policy table, or its identity is missing",
+    } if not permitted
+  hosts.json: |
+    {
+      "hosts": {
+        "agent-swarm-webhook.${cluster_domain}": {
+          "class": "bypass"
+        },
+        "agent-swarm.${cluster_domain}": {
+          "class": "bypass"
+        },
+        "authelia.${cluster_domain}": {
+          "class": "bypass"
+        },
+        "casdoor.${cluster_domain}": {
+          "class": "bypass"
+        },
+        "download.${cluster_domain}": {
+          "class": "gated"
+        },
+        "flux-webhook.${cluster_domain}": {
+          "class": "bypass"
+        },
+        "grafana.${cluster_domain}": {
+          "class": "bypass"
+        },
+        "headlamp.${cluster_domain}": {
+          "class": "bypass"
+        },
+        "idm.${cluster_domain}": {
+          "class": "bypass"
+        },
+        "immich.${cluster_domain}": {
+          "class": "bypass"
+        },
+        "jellyfin.${cluster_domain}": {
+          "class": "bypass"
+        },
+        "lanraragi.${cluster_domain}": {
+          "class": "gated"
+        },
+        "magpie.${cluster_domain}": {
+          "class": "bypass"
+        },
+        "moviepilot.${cluster_domain}": {
+          "class": "bypass"
+        },
+        "neokikoeru.${cluster_domain}": {
+          "class": "gated"
+        },
+        "openlist.${cluster_domain}": {
+          "class": "bypass"
+        },
+        "outline.${cluster_domain}": {
+          "class": "bypass"
+        },
+        "pi-slack-signal.${cluster_domain}": {
+          "class": "bypass"
+        },
+        "punch.${cluster_domain}": {
+          "class": "bypass"
+        },
+        "qui.${cluster_domain}": {
+          "class": "bypass"
+        },
+        "speedtest.${cluster_domain}": {
+          "class": "bypass"
+        },
+        "syncthing.${cluster_domain}": {
+          "class": "gated"
+        },
+        "vaultwarden.${cluster_domain}": {
+          "class": "bypass"
+        },
+        "whoami.${cluster_domain}": {
+          "class": "bypass"
+        }
+      }
+    }
