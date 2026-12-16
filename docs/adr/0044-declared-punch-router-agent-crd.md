@@ -263,3 +263,44 @@ exists from the controller's first reconcile, so a pod that starts while its pun
 and halts instead of never starting. That is why ADR-0045's bounded startup exit was replaced by the
 same halt it applies at runtime: a pod that exits on "no mapping" is a CrashLoop, and the H@H tracker
 treats a startup loop as an offence (`FAIL_STARTUP_LOOP`).
+
+## Amendment (2026-12-17): the announce port is PERSISTED, so a boot does not re-announce
+
+Fact 5 above is still true — setting `announce_port` does not re-announce — but its consumer had a
+boot-shaped hole. `init_conf.py` deleted `Session\AnnouncePort` from `qBittorrent.conf` before every
+start, "so a previous public port cannot be announced at boot". That made the sidecar's read-back
+`none` on **every** start, so it applied the punch port and then issued
+`torrents/reannounce?hashes=all` over **7,882** torrents. Measured on a plain pod restart — not a
+cold NAS boot — 2026-12-16 19:00:50Z:
+
+```
+[announce] qBittorrent reports announce_port=none, the punch wants 38698 (last confirmed: none); applying
+[announce] announce_port=38698 in effect after 0.1s; re-announcing all torrents
+[announce] Re-announced every torrent with hashes=all (announce_port=38698)
+```
+
+Two facts in qBittorrent 5.2.0 (the image is `5.2.0_v2.0.12-ls458`) make that drain unnecessary:
+
+- `announce_port` is a `SettingValue` under `Session\AnnouncePort`, and qBittorrent writes it
+  whenever it is set — the live file carried `Session\AnnouncePort=38698` — then
+  `initializeNativeSession()` → `loadLTSettings()` packs it into
+  `lt::settings_pack::announce_port` at session load. A boot that finds the key gives libtorrent
+  the public port, and the torrents' own startup announces already carry it.
+- `SessionImpl::setAnnouncePort()` calls `configureDeferred()` only when the value **differs**, so
+  applying an identical port does nothing — `hashes=all` was the whole effect of that boot path.
+
+So `init_conf.py` now KEEPS the key, and `announce.py` treats its first successful tick with
+`live == punch` as confirmation (`announce_port=N already in effect at the first tick; not
+re-announcing`), exporting it as `qbt_punch_applied_port`. `hashes=all` survives only where fact 5
+needs it: the port actually changed — a re-punch mid-run, or one that moved while the pod was down,
+in which case qbt boots announcing the OLD port and the sidecar corrects at its first successful
+tick. That count is exported as `qbt_punch_reannounce_total`, so a rollout proves "0 re-announces"
+instead of offering no evidence either way.
+
+The cost, stated because it is the trade: when the punch moved while the pod was down, the stale
+public port is announced for the length of the boot — the sidecar cannot reach the WebUI until the
+session load ends (4 m 34 s on 2026-12-16), so this is boot-length, not one 30 s tick. Closing it
+would mean giving `check` the punch volume and reconciling the key at its own start; this ADR takes
+the smaller change, because the punch port has been stable for months and the window ends at the
+first successful tick. What this does not fix is #742's second stall: the drain is removed as an
+amplifier, not identified as its cause.

@@ -1,7 +1,8 @@
 """Contract tests for `init_conf.py` extracted from `apps/qbittorrent-private/configmap.yaml`.
 
 `init_conf.py` runs in the `check` initContainer before `qbittorrent-nox` boots: fixing
-`Session\\Port=6881`, dropping any stale `Session\\AnnouncePort`, keeping a `.pre-init.bak`,
+`Session\\Port=6881`, KEEPING `Session\\AnnouncePort` (the applied public port, #742 — deleting
+it made every pod start re-announce the whole session), keeping a `.pre-init.bak`,
 clearing stale runtime leftovers (`lockfile`, `ipc-socket`, `config/`), and chowning the
 config file. This suite exercises `prepare_config(...)` and `main()` offline over temp dirs
 and an injected `chown_fn` adapter.
@@ -50,7 +51,7 @@ class QbtInitConfTest(unittest.TestCase):
         self.assertIn("[BitTorrent]\nSession\\Port=6881\n", text)
         self.assertEqual(self.chowns, [(str(self.conf), 1000, 1500)])
 
-    def test_preserves_settings_rewrites_port_drops_announce_and_backs_up(self):
+    def test_preserves_settings_rewrites_port_keeps_announce_and_backs_up(self):
         self.conf.parent.mkdir(parents=True)
         original = (
             "[Preferences]\n"
@@ -68,7 +69,10 @@ class QbtInitConfTest(unittest.TestCase):
         self.assertIn("WebUI\\LocalHostAuth=false\n", updated)
         self.assertIn("Session\\Port=6881\n", updated)
         self.assertIn("Session\\MaxConnections=200\n", updated)
-        self.assertNotIn("Session\\AnnouncePort", updated)
+        # KEPT (#742): qBittorrent applies it to libtorrent at session load, which is what
+        # makes a pod restart announce the public port without a `reannounce hashes=all`.
+        self.assertIn("Session\\AnnouncePort=38698\n", updated)
+        self.assertTrue(any("Keeping Session\\AnnouncePort=38698" in line for line in self.logs), self.logs)
         self.assertEqual((self.dir / "qBittorrent" / "qBittorrent.conf.pre-init.bak").read_text(encoding="utf-8"), original)
 
         # Idempotent on a second run.

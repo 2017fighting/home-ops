@@ -61,12 +61,16 @@
 #     sidecar that cannot apply. The distinguishing check is pod age
 #     (`kubectl -n qbittorrent-private get pod`, RESTARTS/AGE) — the 90m startup-probe
 #     budget exists because a libtorrent recheck really can take that long.
-#   * a full re-announce per RESTART. The sidecar's `applied` cache is process-local and
-#     the latch is too, so every new container — a pod restart, or a `sidecar-env` edit,
-#     which `reloader` still rolls the pod for — issues `setPreferences` + `hashes=all`
-#     for ~6900 torrents once, and `qbt_punch_applied_port` reads 0 until the first tick
-#     confirms. That is expected and benign (it is the same work a port change does), but
-#     it means a rollout is not "no announce traffic": it is one full re-announce.
+#   * whether a pod START re-announced. The sidecar's `applied` latch is process-local, so
+#     `qbt_punch_applied_port` reads 0 until its first tick confirms — but that tick no
+#     longer re-announces: qBittorrent keeps `Session\AnnouncePort` in its config and hands
+#     it to libtorrent at session load (#742), so a restart that finds the punch port already
+#     in effect confirms it and logs `announce_port=N already in effect at the first tick;
+#     not re-announcing`. `qbt_punch_reannounce_total` is the count to read: it increments
+#     once per `hashes=all` call, so a rollout that leaves it at 0 proves nothing was
+#     re-announced, and a restart that DID increment it means qBittorrent lost the port
+#     (first boot, a restored config) or the punch moved — the two cases where the announce
+#     is the point, and neither of them is an alert.
 #   * whether an outside host can actually connect. Nothing in the cluster can prove
 #     that (ADR-0044, Consequences) — the controller's own rules cover the agent side.
 apiVersion: operator.victoriametrics.com/v1beta1

@@ -5,7 +5,9 @@
 # Contains:
 # - Environment settings for the punch (file path, metrics), natmap and qBittorrent endpoints.
 # - init_conf.py: runs in initContainer `check` to set fixed listen port Session\Port=6881
-#   and drop any stale Session\AnnouncePort before qbt boots.
+#   and KEEP Session\AnnouncePort (#742): qBittorrent persists the applied public port there
+#   and hands it to libtorrent at session load, so deleting it forced a `reannounce hashes=all`
+#   over every torrent — 7,882 of them — on every pod start, not just a cold one.
 # - warm.py: runs in initContainer `prewarm` to read /config end to end BEFORE qbt's session
 #   load, so a NAS that has just rebooted answers that load from a warm ARC instead of 20 ms
 #   per page (#742). Skipping it costs ~10 s per start; not having it costs ~50 minutes once
@@ -14,7 +16,9 @@
 #   every INTERVAL_SECONDS, reading the LIVE announce_port back from qBittorrent on
 #   every tick, and applying the port via the WebUI API (http://127.0.0.1:8082,
 #   unauthenticated via WebUI\LocalHostAuth=false) when the two disagree, then
-#   re-announcing every torrent.
+#   re-announcing every torrent. Re-announcing is the PORT CHANGE path only: a start that
+#   already finds the punch port in effect confirms it and announces nothing (#742) — its
+#   startup announces carry that port already, because qbt keeps it in its config.
 #
 # The `reloader.stakater.com/match` annotation is the second half of the pair declared
 # on the controller in helmrelease.yaml: reloader only rolls this pod for a ConfigMap
@@ -55,9 +59,20 @@ data:
     #!/usr/bin/env python3
     """Initialize qBittorrent configuration before startup (spec #206, ticket #211).
 
-    Ensures the BitTorrent listen port is fixed to 6881 and drops any stale
-    Session\\AnnouncePort so a previous public port cannot be announced at boot.
-    Idempotent and preserves all other settings.
+    Ensures the BitTorrent listen port is fixed to 6881 and KEEPS Session\\AnnouncePort.
+
+    Keeping it is #742's fix. qBittorrent persists the announce_port the sidecar applies there
+    and hands it to libtorrent at session load (`initializeNativeSession()` ->
+    `loadLTSettings()` -> `settings_pack.announce_port`), so a boot that finds the key announces
+    the public port on its own. Deleting it here made the sidecar's read-back `none` on EVERY
+    start, which made it re-announce all ~7,900 torrents (measured 2026-12-16 19:00:50Z, on a
+    plain pod restart): announce traffic with no announcement behind it.
+
+    The trade this takes, stated because it is the reason the deletion existed: if the punch
+    moved while this pod was down, qbt boots announcing the OLD public port, for the length of
+    the boot (the sidecar cannot reach the WebUI until the session load ends). It corrects the
+    port at its first successful tick, and the re-announce that follows is then the correct one —
+    the port really did change. Idempotent and preserves all other settings.
     """
     import configparser
     import os
@@ -108,9 +123,17 @@ data:
             if "Session\\Port" in parser[section]:
                 parser[section]["Session\\Port"] = fixed_port
                 found_session_port = True
+            # KEPT, never dropped (#742). qBittorrent writes this key whenever the sidecar
+            # applies a port, and applies it to libtorrent at session load, so a pod restart
+            # that keeps it needs no `reannounce hashes=all` over 7,882 torrents. Dropping it
+            # was what made every start re-announce everything; the price of keeping it is a
+            # wrong-port announce for one boot when the punch moved while the pod was down.
             if "Session\\AnnouncePort" in parser[section]:
-                del parser[section]["Session\\AnnouncePort"]
-                log_fn(f"Dropped stale Session\\AnnouncePort from section [{section}]")
+                log_fn(
+                    f"Keeping Session\\AnnouncePort={parser[section]['Session\\AnnouncePort']} "
+                    f"from section [{section}] — qBittorrent announces it at load, so an "
+                    "unchanged punch needs no re-announce"
+                )
 
         if not found_session_port:
             if not parser.has_section("BitTorrent"):
@@ -218,13 +241,23 @@ data:
          forceReannounce() + forceDHTAnnounce() on every torrent, which is what tells
          the trackers and the DHT the new port.
 
-    THE APPLIED PORT IS A CACHE, NEVER THE SOURCE OF TRUTH. Every tick reads
-    `announce_port` back from qBittorrent and compares it with the declared port, so a
-    `qbittorrent-nox` that restarted INSIDE the pod — its boot drops
-    `Session\\AnnouncePort` (init_conf.py), and it keeps announcing 6881 — is re-applied
-    and fully re-announced on the next tick. Trusting a process-local `applied` variable
-    there would leave `last_success` advancing on a port the app no longer announces,
-    which is the one shape the alert cannot see.
+    THE APPLIED PORT IS A CACHE, NEVER THE SOURCE OF TRUTH, AND A START THAT ALREADY AGREES IS
+    CONFIRMED RATHER THAN RE-ANNOUNCED (#742). Every tick reads `announce_port` back from
+    qBittorrent and compares it with the declared port, so the app still has the last word: a
+    `qbittorrent-nox` that restarted INSIDE the pod WITHOUT the setting (first boot, a restored
+    config) reports nothing and is re-applied and fully re-announced on the next tick —
+    trusting a process-local `applied` variable there would leave `last_success` advancing on a
+    port the app no longer announces, which is the one shape the alert cannot see.
+
+    The opposite shape is the common one now. qBittorrent PERSISTS the applied
+    `Session\\AnnouncePort` in `qBittorrent.conf` and applies it to libtorrent at session load
+    (`initializeNativeSession()` -> `loadLTSettings()` -> `settings_pack.announce_port`), and
+    `init_conf.py` no longer deletes it — so after any pod restart the first successful tick
+    finds the punch port already in effect. Those startup announces already carry that port, so
+    `hashes=all` there would be ~7,900 tracker + DHT announces for a port that never moved; that
+    tick confirms instead, and `qbt_punch_reannounce_total` stays where it was. A re-announce now
+    means the port CHANGED — a re-punch mid-run, or a punch that moved while the pod was down —
+    which is exactly the case ADR-0044 fact 5 describes.
 
     Nothing here ever restarts qBittorrent: a restart costs the fastresume recheck of
     ~6900 torrents that the 90m startup-probe budget in helmrelease.yaml exists for.
@@ -241,7 +274,10 @@ data:
                                                otherwise a healthy punch would look stale;
       qbt_punch_applied_port                   the port qBittorrent is confirmed to be
                                                announcing (0 before the first apply);
-      qbt_punch_failures_total                 failed ticks since this container started.
+      qbt_punch_failures_total                 failed ticks since this container started;
+      qbt_punch_reannounce_total               `reannounce hashes=all` calls since this
+                                               container started — one per PORT CHANGE, so a
+                                               restart that finds the port in effect leaves 0.
     """
     import json
     import os
@@ -264,6 +300,7 @@ data:
         "qbt_punch_last_success_timestamp_seconds": "gauge",
         "qbt_punch_applied_port": "gauge",
         "qbt_punch_failures_total": "counter",
+        "qbt_punch_reannounce_total": "counter",
     }
     METRIC_HELP = {
         "qbt_punch_file_present": "1 while the mounted punch ConfigMap file exists (a punch is declared for this app)",
@@ -271,6 +308,7 @@ data:
         "qbt_punch_last_success_timestamp_seconds": "unix time of the last tick whose punch port was confirmed to be in effect",
         "qbt_punch_applied_port": "the announce_port qBittorrent is confirmed to be announcing; 0 before the first apply",
         "qbt_punch_failures_total": "ticks that failed to read a port or to apply it, since this container started",
+        "qbt_punch_reannounce_total": "`hashes=all` re-announcements issued since this container started; only a port change (or a qBittorrent that lost the port) increments it",
     }
 
 
@@ -355,6 +393,7 @@ data:
             self._metrics = {name: 0.0 for name in METRIC_TYPES}
             self._absent_shape = None
             self._applied = 0
+            self._apply_attempted = False
             self._last_source = None
 
         def metrics_snapshot(self) -> dict[str, float]:
@@ -379,6 +418,10 @@ data:
         def _inc_failures(self) -> None:
             with self._lock:
                 self._metrics["qbt_punch_failures_total"] += 1.0
+
+        def _inc_reannounce(self) -> None:
+            with self._lock:
+                self._metrics["qbt_punch_reannounce_total"] += 1.0
 
         def _note_absent_punch_dir(self) -> None:
             """Log what /punch holds while punch.json is absent — once per change."""
@@ -458,12 +501,14 @@ data:
 
         def _apply_port(self, port: int) -> None:
             """Three-step apply of ADR-0044 fact 5: set -> poll landing -> reannounce."""
+            self._apply_attempted = True
             self.webui.set_announce_port(port)
             waited = self._wait_for_announce_port(port)
             self._log(
                 f"announce_port={port} in effect after {waited:.1f}s; re-announcing all torrents"
             )
             self.webui.reannounce_all()
+            self._inc_reannounce()
             self._log(f"Re-announced every torrent with hashes=all (announce_port={port})")
 
         def tick(self) -> bool:
@@ -479,6 +524,20 @@ data:
                 if live == port and self._applied == port:
                     self._set_metric("qbt_punch_last_success_timestamp_seconds", self._clock())
                     return True
+                if live == port and not self._apply_attempted:
+                    # Boot confirm (#742). This sidecar has not tried to apply anything yet and
+                    # qBittorrent already reports the punch port: it kept `Session\AnnouncePort`
+                    # across its own boot, and libtorrent got it at session load (init_conf.py no
+                    # longer deletes it). Those startup announces carry that port already, so
+                    # `hashes=all` here would be a full re-announce for a port that never moved.
+                    self._log(
+                        f"announce_port={port} already in effect at the first tick; "
+                        "not re-announcing (qBittorrent kept it from its config)"
+                    )
+                    self._applied = port
+                    self._set_metric("qbt_punch_applied_port", float(port))
+                    self._set_metric("qbt_punch_last_success_timestamp_seconds", self._clock())
+                    return True
                 if live != port:
                     self._log(
                         f"qBittorrent reports announce_port={live or 'none'}, the punch "
@@ -486,8 +545,8 @@ data:
                     )
                 else:
                     self._log(
-                        f"announce_port already reads {port} but the last confirmed "
-                        f"re-announce was {self._applied or 'none'}; re-applying"
+                        f"announce_port already reads {port} but an earlier apply of it never "
+                        f"completed (last confirmed: {self._applied or 'none'}); re-applying"
                     )
                 self._apply_port(port)
                 self._applied = port

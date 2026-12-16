@@ -45,6 +45,7 @@ EXPECTED_METRICS = {
     "qbt_punch_last_success_timestamp_seconds",
     "qbt_punch_applied_port",
     "qbt_punch_failures_total",
+    "qbt_punch_reannounce_total",
 }
 
 
@@ -156,8 +157,34 @@ class AnnounceCoreTest(unittest.TestCase):
         self.assertEqual(snap["qbt_punch_up"], 1.0)
         self.assertEqual(snap["qbt_punch_applied_port"], float(FIRST_PORT))
         self.assertEqual(snap["qbt_punch_failures_total"], 0.0)
+        self.assertEqual(snap["qbt_punch_reannounce_total"], 1.0)
         self.assertGreater(snap["qbt_punch_last_success_timestamp_seconds"], 0.0)
         self.assertNotIn("qbt_punch_file_seen", self.syncer.render_metrics())
+
+    def test_first_tick_with_port_already_in_effect_confirms_without_reannouncing(self):
+        # #742: qBittorrent keeps `Session\AnnouncePort` across its boot and applies it to
+        # libtorrent at session load, so the sidecar's first successful read sees the punch
+        # port in effect — its startup announces already carry it, and nothing is re-announced.
+        self.webui.port = FIRST_PORT
+        self.write_punch(FIRST_PORT)
+        self.assertTrue(self.syncer.tick())
+
+        self.assertEqual(
+            self.webui.events, [("get", FIRST_PORT)], "confirm must not set or re-announce"
+        )
+        snap = self.syncer.metrics_snapshot()
+        self.assertEqual(snap["qbt_punch_applied_port"], float(FIRST_PORT))
+        self.assertEqual(snap["qbt_punch_reannounce_total"], 0.0)
+        self.assertGreater(snap["qbt_punch_last_success_timestamp_seconds"], 0.0)
+        self.assertTrue(
+            any("already in effect at the first tick" in line for line in self.logs), self.logs
+        )
+
+        # A confirmation, not a one-shot: steady state keeps advancing quietly afterwards.
+        self.clock.advance(30.0)
+        self.assertTrue(self.syncer.tick())
+        self.assertEqual(self.webui.events, [("get", FIRST_PORT), ("get", FIRST_PORT)])
+        self.assertEqual(self.syncer.metrics_snapshot()["qbt_punch_reannounce_total"], 0.0)
 
     def test_steady_state_advances_timestamp_without_reannouncing(self):
         self.write_punch(FIRST_PORT)
@@ -197,6 +224,8 @@ class AnnounceCoreTest(unittest.TestCase):
         self.assertEqual(self.webui.events.count(("set", FIRST_PORT)), 2)
         self.assertEqual(len(self.webui.reannounces()), 2)
         self.assertEqual(self.webui.reannounces()[-1], ("reannounce", "all", FIRST_PORT))
+        # Only the qbt that LOST the port re-announces; a start that keeps it confirms (#742).
+        self.assertEqual(self.syncer.metrics_snapshot()["qbt_punch_reannounce_total"], 2.0)
 
     def test_port_zero_down_document_clears_up_without_failing_and_recovers_cleanly(self):
         self.write_punch(FIRST_PORT)
@@ -396,6 +425,7 @@ class AnnounceSubprocessSmokeTest(unittest.TestCase):
         self.assertEqual(metrics["qbt_punch_up"], 1.0)
         self.assertEqual(metrics["qbt_punch_applied_port"], float(FIRST_PORT))
         self.assertEqual(metrics["qbt_punch_failures_total"], 0.0)
+        self.assertEqual(metrics["qbt_punch_reannounce_total"], 1.0)
         with state.lock:
             self.assertIn(("reannounce", "all", FIRST_PORT), state.events)
 
