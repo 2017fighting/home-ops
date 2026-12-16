@@ -1,6 +1,11 @@
 # oxfmt replaces prettier; mise + lefthook own the local toolchain
 
-Status: Accepted (2026-09-09). **Amended 2026-12-16: `docs/superpowers/` is gone.** ADR-0087 deleted the record ADR-0028 had frozen, so the third of the three vendored trees no longer exists to be excluded; `.agents/skills/` (chezmoi) is the one still excluded for a live reason.
+Status: Accepted (2026-09-09). **Amended 2026-12-16: two of the three vendored trees are gone.**
+`docs/superpowers/` went with [ADR-0087](0087-superpowers-deleted-not-frozen.md) (the record ADR-0028 had
+frozen), and `.claude/` went with the ECC install-state that was its last file — an install-state naming
+another checkout, whose three `SKILL.md` were deleted in 6954b7f8 (2026-12-02) and whose tool is installed
+nowhere here. `.agents/skills/` is the one the exclusion still covers, for the original reason: chezmoi
+overwrites it on every apply. The body below is left as written.
 
 The repo's formatter was prettier, run by a 80-line `.githooks/pre-commit` shell script that hunted for the prettier binary across three hardcoded paths. Worse, `core.hooksPath` was never set, so the hook — and the CLAUDE.md claim that it "enforces" formatting — was dead. Tool versions had drifted too: local kustomize 5.4.3 / kubeconform dev-build vs CI's pinned 5.7.1 / 0.6.7. This ADR records the replacement: **mise** pins the whole toolchain (`.mise/config.toml`), **lefthook** runs the hooks (local `lefthook.yml`), **oxfmt** formats YAML/JSON/JSON5 (`.oxfmtrc.json`).
 
