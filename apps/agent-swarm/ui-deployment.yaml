@@ -27,7 +27,7 @@ spec:
     spec:
       containers:
         - name: ui
-          image: ghcr.io/desplega-ai/agent-swarm-ui:2.17.4
+          image: ghcr.io/desplega-ai/agent-swarm-ui:2.19.5
           imagePullPolicy: IfNotPresent
           ports:
             - name: http

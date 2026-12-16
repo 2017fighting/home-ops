@@ -278,6 +278,28 @@
       managerFilePatterns: ["/infrastructure/.+/cronjob\\.ya?ml$/"],
       matchStrings: ["\\n\\s*image:\\s*(?<depName>library/python):(?<currentValue>[^\"'\\s]*)"],
       datasourceTemplate: "docker"
+    },
+    {
+      // agent-swarm-ui 的 dashboard 镜像（apps/agent-swarm/ui-deployment.yaml）：
+      // 同一个坑第五次重演 —— 内置的 kubernetes manager 只扫 `k8s/`，而这份
+      // Deployment 在 apps/agent-swarm/ 下，于是 Renovate 只跟着
+      // infrastructure/sources/agent-swarm.yaml 的 chart ref.tag 走，UI 镜像钉在
+      // 2.17.4 烂掉了（API 已是 2.19.4）。后果不是少个新功能：2.17.4 的 Edit Schedule
+      // 对话框在非 agent-task 目标下会发 taskTemplate: null / description: null /
+      // taskType: null，2.19.4 API 的 update schema 判非法 → 400，仪表盘上任何
+      // schedule 都存不了（时区改不动的根因，上游在 2.18.0 已修）。这才是 ADR-0017
+      // 记的"没有版本信号"故障的完整代价，不只是版本落后。
+      // 只扫这一个文件；depName 以字面量命名捕获组给出（不写 depNameTemplate，
+      // 与上面 truenas driver 那条同一写法），currentValue 只捕获 tag。正则只匹配
+      // 数字开头的 tag，`sha-`/`buildcache-ui` 这类 tag 天然不匹配；替换也只动 tag
+      // 字符。UI 与 API chart 是两条独立版本线，各自追踪，不合并成组。
+      customType: "regex",
+      description: "agent-swarm-ui dashboard 镜像（apps/agent-swarm/ui-deployment.yaml）",
+      managerFilePatterns: ["/apps/agent-swarm/ui-deployment\\.ya?ml$/"],
+      matchStrings: [
+        "\\n\\s*image:\\s*(?<depName>ghcr\\.io/desplega-ai/agent-swarm-ui):(?<currentValue>[0-9][^\"'\\s]*)"
+      ],
+      datasourceTemplate: "docker"
     }
   ],
 
