@@ -335,6 +335,14 @@ spec:
         - name: infra-database-cluster
         - name: reflector
         - name: edge
+    - name: rauthy-pam-sync
+      path: apps/rauthy-pam-sync
+      # A CronJob, not a surface: no HTTPRoute, so no `edge:` (the field is required only
+      # on a route-bearing row) and nothing on the gate. It creates the PAM account that
+      # Rauthy's LDAPS directory needs before a user exists for Jellyfin — Rauthy's OIDC
+      # side does not need it, which is why this gap is easy to miss (ADR-0084).
+      deps:
+        - name: rauthy
     - name: speedtest
       path: apps/speedtest
       # `sso` (no in-cluster auth): a no-auth utility surface, nothing left to gate

@@ -148,6 +148,7 @@ class ModuleLoading(unittest.TestCase):
                 "apps/qbittorrent-private/configmap.yaml:data.init_conf.py",
                 "apps/qbittorrent-private/configmap.yaml:data.announce.py",
                 "apps/qbittorrent-private/configmap.yaml:data.warm.py",
+                "apps/rauthy-pam-sync/configmap.yaml:data.sync.py",
                 "infrastructure/database/cnpg-reaper/configmap.yaml:data.reaper.py",
             ],
         )

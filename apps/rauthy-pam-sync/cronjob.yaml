@@ -1,0 +1,87 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/cronjob-batch-v1.json
+# THE DIRECTORY'S OTHER HALF (ADR-0084). Rauthy serves Jellyfin's LDAPS, but its user
+# entries exist only for users with a PAM account — the program's header in
+# configmap.yaml has the source and the failure it collects. This file is only the clock
+# and the pod: ten minutes is far below the time a person needs between "I registered"
+# and "I want to watch something", and the run is a couple of API calls.
+#
+# `timeZone` IS STATED ON PURPOSE — k8tz injects `Asia/Shanghai` at CREATE time
+# (infrastructure/k8tz, `cronJobTimeZone: true`), but its webhook is `failurePolicy:
+# Ignore`, so a CronJob re-created while it is down would run on UTC without this field
+# (cnpg-reaper's header measured that, #655). Stating the clock costs nothing.
+#
+# NO `edge:` ON ITS REGISTRY ROW and no HTTPRoute: nothing resolves to this pod.
+#
+# THE KEY IN secret.sops.yaml IS THE BOOTSTRAP `provision` KEY TODAY (it expires
+# 2027-01-14): it already holds Users/read and Pam/read+create, so the job works now, but a
+# key that dies with the bootstrap is a silent failure waiting — replace it with a permanent
+# one (admin UI, Settings → API Keys: Users/read, Pam/read+create, no expiry) and re-encrypt
+# as `api-key: "<name>$<secret>"`. The Job's red state is the only signal today, so a renewal
+# that is forgotten shows up as a failed run, not as nothing.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: rauthy-pam-sync
+  namespace: rauthy-pam-sync
+spec:
+  schedule: "*/10 * * * *"
+  timeZone: Asia/Shanghai
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 300
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 2
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      activeDeadlineSeconds: 120
+      template:
+        spec:
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65534
+            runAsGroup: 65534
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: sync
+              image: library/python:3.15-alpine
+              command:
+                - python3
+                - /app/sync.py
+              env:
+                - name: RAUTHY_URL
+                  value: http://rauthy.rauthy.svc:8080/auth/v1
+                - name: RAUTHY_API_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: rauthy-pam-sync
+                      key: api-key
+                # readOnlyRootFilesystem below: without this, Python tries to write
+                # __pycache__ beside the script and the Job dies at start with an errno
+                # that names nothing (cnpg-reaper precedent).
+                - name: PYTHONDONTWRITEBYTECODE
+                  value: "1"
+                - name: PYTHONUNBUFFERED
+                  value: "1"
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop:
+                    - ALL
+              resources:
+                requests:
+                  cpu: 10m
+                  memory: 32Mi
+                limits:
+                  memory: 128Mi
+              volumeMounts:
+                - name: program
+                  mountPath: /app
+                  readOnly: true
+          volumes:
+            - name: program
+              configMap:
+                name: rauthy-pam-sync
