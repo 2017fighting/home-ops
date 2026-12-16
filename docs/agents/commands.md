@@ -233,9 +233,14 @@ cd /path/to/a/fresh/clone && git fetch origin '+refs/heads/*:refs/heads/*'
 git ls-tree -r --name-only main | grep '\.sops\.ya\?ml$' > /tmp/sopslist
 tar -cf /tmp/sops.tar -T /tmp/sopslist
 
-# 2. the replacement list — regenerate it, never copy one: it holds the secrets themselves
-betterleaks git --log-opts='--all' --report-format json --report-path /tmp/leaks.json
-jq -r '.[] | select(.RuleID|test("private-key|credential-uri")|not) | .Secret' /tmp/leaks.json \
+# 2. the replacement list — regenerate it, never copy one: it holds the secrets themselves.
+#    betterleaks 2.x dropped --log-opts/--report-format: `git .` with no --revision is "HEAD
+#    and all non-note refs" (the `--all` this asked for), `-o` takes the report path, and the
+#    JSON is an envelope (.findings[].rule_id / .match.value). No `-c`: the list wants every
+#    finding, so stock rules — .betterleaks.toml is the hook's filter, not this scan's.
+#    (Measured 2026-12-16: this pipeline and the v1 one produce the same 10 values.)
+betterleaks git . -o /tmp/leaks.json
+jq -r '.findings[] | select(.rule_id|test("private-key|credential-uri")|not) | .match.value' /tmp/leaks.json \
   | awk 'length($0)>=13' | grep -vE '^(__|env\.|ghp_x|mysecr|\.\*)' | sort -u \
   | sed 's|$|==>***REMOVED***|' > /tmp/repl.txt
 chmod 600 /tmp/repl.txt /tmp/leaks.json
@@ -271,7 +276,7 @@ Verify before pushing — the invariant is an equality, not a count:
 # the only sops blobs left in history are the ones at the tip
 test "$(git rev-list --all --objects | grep '\.sops\.ya\?ml' | awk '{print $1}' | sort -u | wc -l)" \
    = "$(git ls-tree -r main | grep -c '\.sops\.ya\?ml')"
-betterleaks git --log-opts='--all'   # 41 findings → 22, every survivor a placeholder
+betterleaks git .   # the scan from step 2; ADR-0054's run: 41 findings → 22, every survivor a placeholder
 bash scripts/validate.sh && oxfmt --check .
 ```
 

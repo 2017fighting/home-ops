@@ -257,3 +257,79 @@ installs it**. And the failure is the group's, not the pin's: `uv`, `ruff`,
   file still names a full version, so a bump is still a cache miss.
 - `requires-python = ">=3.11"` is untouched — the floor is still the code's, the
   pin is still the checkout's.
+
+## Amendment (2026-12-16) — the secrets hook is a patch stream now (betterleaks 2.0.2)
+
+Nothing above is retracted, and the "one pin file, one source" rule is what the
+change obeys. What it settles is the secrets scanner: its pin moved from 1.10.1
+to 2.0.2 (#790), which pulled two of the 2026-12-05 amendment's facts out from
+under the hook.
+
+### What 2.0 removed, and what replaced it
+
+`--pre-commit`, `--staged`, `--log-opts` and `--pre-receive` are gone, and the
+scanner no longer runs `git` at all — the staged scan is a caller-produced patch
+stream. Upstream's v2 migration table states the replacement plainly
+(`protect --staged --source PATH` → "pipe `git diff --cached` into
+`betterleaks stdin --git-diff`"), and the scanner parses that patch itself.
+
+That is a change of responsibility, not just of spelling: 1.10.1 chose what to
+read and the hook chose a flag pair; 2.x trusts whatever bytes it is handed, so
+the gate's correctness moved into the `git diff` invocation.
+
+### The facts a hook must be written against, measured
+
+Run 2026-12-16 against a repository with a secret staged:
+
+- **The pipeline detects it.** `git diff --cached … | betterleaks stdin
+  --git-diff` reports 1 finding carrying the path and line, exit 1; an empty
+  index is "no leaks found", exit 0 — the same answers the 1.10.1 pair gave.
+- **`set -o pipefail` is load-bearing.** A failing `git diff` (bad ref, locked
+  index) hands an empty stream, which reads exactly like a clean pass: rc 0
+  without pipefail, rc 129 with it. This is the 2.x form of the failure the
+  2026-12-05 measurement recorded for `--pre-commit` alone.
+- **`--src-prefix=a/ --dst-prefix=b/`.** Under `diff.noprefix=true` the parser
+  drops one path component (`.agents/skills/x` arrives as `skills/x`), so
+  `.betterleaks.toml`'s frozen-tree prefilter stops matching — silently, and in
+  the direction that scans MORE, i.e. produces findings no one can fix.
+- **`--no-ext-diff` and `--no-textconv`.** A diff driver from config or
+  `.gitattributes` replaces the patch text with its own output; both measured
+  the staged secret MISSED and exit 0.
+- **`--no-color`.** A colorized diff is not a parseable patch; that run reports
+  "no leaks found in incomplete scan".
+
+The unit of failure moved with the responsibility: 1.10.1's trap was a wrong
+flag pair, and every 2.x trap is in the stream — the parser cannot tell a patch
+from something that merely looks like one, so each flag above is a switch that
+turns the gate off without saying so.
+
+### The other two 2026-12-05 facts
+
+- **Config discovery is gone, not opt-in.** 1.10.1 loaded a target-local
+  `.betterleaks.toml` only under `--unsafe-auto-load-config`; v2 has no
+  discovery at all and resolves exactly one config (`-c`, then
+  `BETTERLEAKS_CONFIG`, then `BETTERLEAKS_CONFIG_TOML`, then the embedded
+  defaults). `-c .betterleaks.toml` stays in the hook — now the only way this
+  tree's rules are used, rather than an explicit-path safety choice.
+- **The Expr helpers are top-level.** `.betterleaks.toml` was written in v1's
+  spelling (`filter.matchesAny(…)`); v2 has no `filter` namespace and rejects
+  unknown fields, so the file no longer compiled — `betterleaks config check`
+  named it, and the gate failed CLOSED rather than silently. Two helper names
+  changed (`matchesAny`, twice).
+
+### Detection did not change on this tree
+
+The migration's risk is a different rule set, so it was measured rather than
+assumed: the whole history of this repository, each binary with a config valid
+for it, gives the same findings — 28 with `.betterleaks.toml` and 69 with stock
+rules, identical by rule, path and line in both runs. ADR-0054's numbers stay as
+its own dated measurement; nothing here contradicts them.
+
+### Consequences
+
+- `pre-commit` stays `parallel: true`, for the reason stated above: this row
+  reads the index while the formatters rewrite the worktree.
+- The gate is still workstation-only; this change does not touch that.
+- `docs/agents/commands.md`'s history-scan runbook was translated in the same
+  change (`-o`, the `.findings[]` envelope, `.rule_id`/`.match.value`), measured
+  to produce a byte-identical replacement list.

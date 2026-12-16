@@ -11,15 +11,41 @@ pre-commit:
   skip: [merge, rebase]
 
   commands:
-    # Concurrent with the formatters, and safely so: betterleaks reads the staged
-    # git objects while the formatters rewrite the worktree — neither observes the
-    # other. `--pre-commit --staged` is the pair that scans the index; measured
-    # 2026-12-05, `--pre-commit` ALONE scans nothing and reports "no leaks found"
-    # with a secret staged, which is the one failure mode a secrets gate must not
-    # have. `--redact` keeps the finding out of terminal scrollback.
+    # Concurrent with the formatters, as before: this row reads the INDEX
+    # (`git diff --cached`), while the formatters rewrite the worktree and re-stage
+    # their own fix (`stage_fixed`) — so the two can interleave, which is the same
+    # interleaving the 2026-12-05 pairing was accepted with: a formatter restage only
+    # rewrites lines that were already being scanned.
+    #
+    # The staged scan is a PATCH STREAM since betterleaks 2.0: `--pre-commit` and
+    # `--staged` were removed, and upstream's v2 migration replaces the pair with
+    # "pipe `git diff --cached` into `betterleaks stdin --git-diff`"
+    # (docs/v2_migration.md). The scanner parses the patch itself and never runs git,
+    # so what is scanned is exactly the stream git produced. The 2026-12-05 measurement
+    # (ADR-0007's amendment) described 1.10.1 and stays as provenance: `--pre-commit`
+    # ALONE scanned nothing and reported "no leaks found" with a secret staged, which
+    # is why the pair was used then. Measured 2026-12-16 with the pipeline below: a staged secret is 1
+    # finding carrying its path and line, exit 1; an empty index is "no leaks found",
+    # exit 0.
+    #
+    # Every flag on the `git diff` side is a switch that turns the gate OFF when it is
+    # missing — each measured 2026-12-16 against a staged secret:
+    #   - `set -o pipefail`: a FAILING `git diff` (bad ref, locked index) hands an
+    #     empty stream to betterleaks, which answers "no leaks found" rc 0; with
+    #     pipefail the same case is rc 129. This is the 2.0.x form of the failure mode
+    #     above — a secrets gate that scans nothing reads as green.
+    #   - `--src-prefix`/`--dst-prefix`: under `diff.noprefix=true` the parser strips
+    #     one path component (`.agents/skills/x` arrives as `skills/x`), so
+    #     .betterleaks.toml's frozen-tree prefilter silently stops matching.
+    #   - `--no-ext-diff`/`--no-textconv`: a diff driver from config or .gitattributes
+    #     replaces the patch text with its own output; both measured the staged secret
+    #     MISSED, exit 0.
+    #   - `--no-color`: a colorized diff does not parse — "no leaks found in incomplete
+    #     scan".
+    # `--redact` keeps the finding out of terminal scrollback.
     # Rules live in .betterleaks.toml (placeholders, frozen/vendored trees).
     secrets:
-      run: betterleaks git . --pre-commit --staged -c .betterleaks.toml --redact
+      run: bash -c 'set -o pipefail; git diff --cached --no-ext-diff --no-textconv --no-color --src-prefix=a/ --dst-prefix=b/ | betterleaks stdin --git-diff -c .betterleaks.toml --redact'
 
     # The Cluster Domain must never be a literal (CONTEXT.md, ADR-0082) — check 26 in the
     # lint is the CI-side half and judges STRUCTURE, because a sourceless CI cannot know the

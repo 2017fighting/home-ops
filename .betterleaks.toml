@@ -5,21 +5,27 @@
 # face value: the pre-commit hook passes it, so what it reports is a secret sitting
 # in the index, not a rule that needs arguing with.
 #
-# Auto-discovery is deliberately not relied on: betterleaks loads .betterleaks.toml
-# only with --unsafe-auto-load-config, so the hook passes `-c .betterleaks.toml`
-# explicitly. An explicit path needs no "unsafe" opt-in because nothing discovered
-# from an untrusted checkout can change what runs.
+# There is no auto-discovery at all in 2.x: one config per invocation, resolved as
+# --config, then BETTERLEAKS_CONFIG, then BETTERLEAKS_CONFIG_TOML, then the embedded
+# defaults — a file in the checkout is never picked up (1.10.1 needed
+# --unsafe-auto-load-config for that, and v2 removed the flag with the behaviour).
+# The hook passes `-c .betterleaks.toml`, so what runs is a file in this tree and
+# nothing that arrived in a checkout can change it.
 #
 # Filters are Expr (see betterleaks docs/config.md), not gitleaks-style `allowlist`
 # blocks — v1 replaced those. `prefilter` skips a whole fragment before any regex
-# runs; `filter` drops one finding after a regex matched it.
+# runs; `filter` drops one finding after a regex matched it. The helpers are
+# TOP-LEVEL in 2.x — `matchesAny(...)`, not 1.10.1's `filter.matchesAny(...)`; the
+# prefixed spelling fails to compile ("there is no `filter` namespace") and
+# `betterleaks config check` names it, so a v1-spelled file is a red gate rather
+# than a silent one.
 # Frozen or machine-managed trees. Both are un-editable in a durable way:
 #   - chezmoi re-downloads .agents/skills/ from upstream (.chezmoiexternals),
 #   - docs/superpowers/ is a frozen historical record (ADR-0028),
 # so a "fix" here would be reverted or rejected. Scanning them would produce
 # findings with no legal remedy.
 prefilter = '''
-filter.matchesAny(attributes["path"], [
+matchesAny(attributes["path"], [
     `^\.agents/skills/`,
     `^\.claude/`,
     `^docs/superpowers/`,
@@ -32,7 +38,7 @@ filter.matchesAny(attributes["path"], [
 #   env.BIFROST_DB_PASSWORD  a reference, not a value
 #   {{ .Values.foo }}      Helm template expressions
 filter = '''
-filter.matchesAny(finding["line"], [
+matchesAny(finding["line"], [
     `__[A-Z0-9_]+__`,
     `env\.[A-Z0-9_]+`,
     `\{\{.*\}\}`,
