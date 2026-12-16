@@ -99,7 +99,8 @@
 #
 # THE TREE DID NOT MOVE, ONLY ITS PROTOCOL (still snap30d: identity is irreplaceable and
 # the volume is small) and its price: an RWO block volume detaches and re-attaches when a
-# pool moves Node, and `descheduler` runs live here with `PodWithPVC` protection off.
+# pool moves Node, and nothing but the scheduler places a pod with one — `descheduler`
+# skips these claims (2026-12-16, #704).
 #
 # `OnRootMismatch` SKIPS THE WALK ONLY WHEN THE CLAIM'S ROOT ALREADY CARRIES `fsGroup`;
 # it is not "never chown an NFS tree". It read as the latter here until #623, and the

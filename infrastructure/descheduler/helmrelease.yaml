@@ -75,12 +75,30 @@ spec:
                 podProtections:
                   defaultDisabled:
                     - PodsWithLocalStorage
-                    # NOTE: PodsWithPVC protection is intentionally NOT enabled.
-                    # App PVCs are on truenas-nfs-retain (network-attached, safe
-                    # to remount on another node); the dangerous iSCSI PVCs (cnpg)
-                    # are in the `database` namespace which is excluded above.
-                    # Enabling PodsWithPVC here would lock ~7 GiB of movable
-                    # memory onto cp-1 and block memory rebalancing.
+                  # A BLOCK claim is protected; an NFS claim is not — the sentence this
+                  # replaced said the opposite and was true when every app PVC was on
+                  # `truenas-nfs-retain` (#764 retired it). ADR-0075 then moved 21 claims
+                  # onto the block classes, where an eviction is a detach/attach and the
+                  # pod comes back to the node it left: content-strategist-0 was evicted
+                  # from cp-0 at 06:00:03Z and recreated there at 06:00:34Z (#704). NFS
+                  # stays evictable because a remount on another node costs nothing.
+                  #
+                  # The floors this pins, as requests (each node is 3950m / 13.0Gi):
+                  #   cp-0  12 pods  1370m (35%)  4151Mi (31%)
+                  #   cp-1   4 pods   450m (11%)  4349Mi (33%)
+                  #   cp-2   5 pods   480m (12%)  2041Mi (15%)
+                  # What stays movable on cp-0 (1865m / 5213Mi) is still ~2x the
+                  # 787m / 2.5Gi the last over-target run had to shed, so the strategy
+                  # keeps its budget — and now spends it on stateless pods instead of a
+                  # swarm session. Re-measure both before widening or narrowing the list.
+                  extraEnabled:
+                    - PodsWithPVC
+                  config:
+                    PodsWithPVC:
+                      protectedStorageClasses:
+                        - name: truenas-iscsi-scratch
+                        - name: truenas-iscsi-snap7d
+                        - name: truenas-iscsi-snap30d
             - name: RemoveDuplicates
               args:
                 namespaces:

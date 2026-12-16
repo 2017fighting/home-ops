@@ -149,11 +149,16 @@ config volumes whose migration costs more than their I/O does.
 
 ## What this costs, stated
 
-- **Eleven RWO block volumes are a detach/attach in the descheduler's path.** `descheduler` runs in
-  live mode with `PodWithPVC` protection deliberately **off**
-  (`infrastructure/descheduler/helmrelease.yaml`), so after this batch a swarm pod's move costs a
-  session teardown and a re-attach on the destination Node. That is the standing rent of this path,
-  not a defect in it; the alternative (pinning each pool to a Node) trades it for a worse one.
+- **A block volume's move is a detach/attach, and the descheduler no longer causes one.**
+  `descheduler` runs in live mode and, since 2026-12-16, protects exactly these claims
+  (`podProtections.extraEnabled: [PodsWithPVC]` with
+  `config.PodsWithPVC.protectedStorageClasses` = the three `truenas-iscsi-*` classes), so a swarm pod
+  no longer pays a session teardown for a rebalance it was not getting. #704 measured that: 19
+  evictions in 7 runs since 2026-12-12, 8 of them block-backed, and the one case that could be
+  followed end to end put the pod back on the node it left 31 s later. NFS claims stay evictable —
+  a remount costs nothing, which is this ADR's own premise. A move caused by anything else still
+  pays the detach/attach, and the alternative (pinning each pool to a Node) trades it for a worse
+  one.
 - **A zvol is fully reserved, so `hath-upload-cache` costs the pool its whole capacity on the day
   it is created.** Measured 2026-12-12 on the first block volume this ADR provisioned: a brand-new
   10 GiB claim came back with `refreservation` **12.16 GiB** and `used` at 12.16 GiB *before a byte

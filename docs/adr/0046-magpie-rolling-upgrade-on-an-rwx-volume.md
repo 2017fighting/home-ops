@@ -110,8 +110,8 @@ shape a failure would have forced).
 
 iSCSI (block) would make the two-pod overlap expressible only by pinning both pods to one node, i.e. by
 writing the `podAffinity` #217 forbids, and it would make magpie node-bound — `infrastructure/descheduler`
-already excludes iSCSI namespaces from `PodsWithPVC` for that reason, and a node outage would leave the
-app Pending the way the GPU apps are. The probe passed (D4), so this branch is **not taken**; it stays
+protects block-backed claims from eviction for that reason (2026-12-16, #704), and a node outage would
+leave the app Pending the way the GPU apps are. The probe passed (D4), so this branch is **not taken**; it stays
 here as the reason a future failure must not be met with an invented workaround. Had it been taken it
 would have needed its own ADR — a D-numbered amendment — rather than a silent exception.
 
