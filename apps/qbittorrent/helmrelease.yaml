@@ -305,7 +305,7 @@ spec:
       # Config + BT_backup on a cluster volume, NOT a hostPath on cp-2: state that lives
       # on one node is state that a reschedule erases, and that was the last pin holding this
       # app to a machine. (The hostPath era and its retirement are recorded in the header of
-      # qbittorrent-state-pvc.yaml.)
+      # qbittorrent-config-pvc.yaml.)
       config:
         # config + BT_backup; declared beside this file in qbittorrent-config-pvc.yaml
         # (`truenas-iscsi-snap30d`, RWO — ADR-0075: SQLite + WAL and 11,666 files at startup
