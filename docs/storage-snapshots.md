@@ -441,13 +441,39 @@ Verify per new volume, as always: `volumeHandle` at `nova/home-ops/iscsi/snap30d
 The old Cluster's datasets are its last copy of PGDATA and they outlive its CR by a month. Closing
 the window is a deliberate sequence, not a cleanup — the `Backup`/`VolumeSnapshot` objects are
 `k8s-state` assets that name ZFS snapshots inside those datasets, so destroying the datasets first
-leaves k8s pointing at handles that will never resolve:
+leaves k8s pointing at handles that will never resolve. Ran end to end on 2026-12-16 for
+`pg-cluster` — closed at day 11 of its 30 by decision, #526 — and the counts below are that run's:
 
-1. delete the old Cluster's `Backup` objects (their `VolumeSnapshot`s go with them), or the reaper's
-   allowlist will keep listing recovery points that no longer exist;
-2. destroy the datasets (task → dataset, per "Deleting" below; expect one `422 dataset is busy` and
+1. delete the old Cluster's `Backup` objects, or the reaper's allowlist will keep listing recovery
+   points that no longer exist. Their `VolumeSnapshot`s do **not** go with them: both lost their
+   ownerRef when the Cluster was deleted, so all 314 survived this step and step 2 is required;
+2. delete the `VolumeSnapshot`s by the Cluster's label (`cnpg.io/cluster=<old>`);
+3. delete the `VolumeSnapshotContent`s that **name the datasets**, on `spec.source.volumeHandle`.
+   Neither a cluster label nor `spec.source.snapshotHandle` will find them: a dynamically
+   provisioned content keeps its handle in `status.snapshotHandle` (`spec.source.snapshotHandle`
+   is only set for pre-provisioned snapshots), so a `jq` reading the spec selects nothing and
+   leaves every content behind — the exact state the order here exists to prevent. A hand-made
+   milestone `VolumeSnapshot` carries no `cnpg.io/cluster` label at all, so nothing in steps 1–2
+   ever sees it and only `recursive` in step 4 would take it: check for contents naming the
+   dataset, and decide what happens to them before destroying anything;
+
+   ```bash
+   kubectl get volumesnapshotcontent -o json \
+     | jq -r '.items[]
+         | select((.spec.source.volumeHandle // "") | test("<first-8-of-uuid>|<second-8>"))
+         | .metadata.name' \
+     | xargs -r kubectl delete volumesnapshotcontent
+   ```
+
+   Order 2 → 3 is load-bearing for a second reason: the contents carry
+   `volumesnapshotcontent-bound-protection`, so they sit in `Terminating` until the
+   `VolumeSnapshot` referring to them is gone (the snapshots' own
+   `volumesnapshot-as-source-protection` releases on its own within a couple of minutes);
+4. destroy the datasets (task → dataset, per "Deleting" below; expect one `422 dataset is busy` and
    retry after a few minutes, as the note above the iSCSI section explains);
-3. delete the `Released` PVs, and the `truenas-iscsi-retain` class once no PV names it.
+5. delete the `Released` PVs, and the `truenas-iscsi-retain` class once no PV names it;
+6. confirm: 0 `Backup`/`VolumeSnapshot` on the label, 0 contents naming the datasets, both datasets
+   404 on the appliance, no `pool.snapshottask` still keyed to them, and `mise run pv-audit` clean.
 
 ## Restore from a scheduled snapshot
 
@@ -671,9 +697,10 @@ visible from the node — `kubectl debug` cannot reach it (kube-system enforces 
 - **A tier change is a migration**, not an edit: the `snapshot.*` keys reach no volume that already
   exists.
 - **`pg` (né `pg-cluster`) is on this path only as a recreate**, covered above: the class change is
-  a Cluster bootstrap, not a claim migration, and its old datasets live out a 30-day rollback window
-  with ADR-0057 as the decision record. The three monitoring claims moved on 2026-12-05 by being
-  recreated empty — see "A claim the chart names itself" above.
+  a Cluster bootstrap, not a claim migration, and its old datasets lived out a 30-day rollback
+  window with ADR-0057 as the decision record — that window closed at day 11 on 2026-12-16 (#526),
+  destroying both datasets, 318 snapshots and 671 objects. The three monitoring claims moved on
+  2026-12-05 by being recreated empty — see "A claim the chart names itself" above.
 - **`truenas-nfs-retain` was empty for a day, and agent-swarm refilled it.** `database/valkey-data`
   moved to `truenas-nfs-snap7d` on 2026-12-08, and this bullet used to say the class had had no bound
   claim since then; the same launch bound **eleven** — `agent-swarm`'s `personal-*`
@@ -695,8 +722,9 @@ visible from the node — `kubectl debug` cannot reach it (kube-system enforces 
   (Its `volumeClaimTemplate` twin is the reason a class move for a StatefulSet is a claim recreate,
   not an edit: the class lives in a chart value and the claim's name is the pod's.)
   `truenas-iscsi-retain` remains the opposite case: deleted by #524 while its rollback window was
-  still open, so its two `Released` PVs name a missing class (ADR-0057, amended 2026-12-07; #526
-  recreates it by hand if the window is ever exercised).
+  still open, so its two `Released` PVs named a missing class (ADR-0057, amended 2026-12-07). That
+  window closed at day 11 (#526, 2026-12-16) and took the two PVs with it, so as of that date no
+  object names the class in either sense.
 - **The flat `nova/pvc-*` tree is outside the audit's denominator.** `dataset-audit` derives the trees
   it walks from each StorageClass's `pool` + `datasetPath`, so a volume created before those existed
   — `nova/pvc-<uuid>`, neither key present — is invisible to it even when nothing names it at all.
@@ -707,8 +735,9 @@ visible from the node — `kubectl debug` cannot reach it (kube-system enforces 
   dataset, so `nova/pvc` matches nothing and the audit refuses rather than reporting clean. That run
   reports the five host-managed trees (`nova/data`, `nova/home-ops`, `nova/important`, `nova/k8s`,
   `nova/snapshots`) as unclaimed too, which is expected; read it by name. Worth running beside the
-  default after a batch of retires rather than on a schedule. The tree is not empty on purpose
-  today: #526's two `pg-cluster` datasets wait out their 30-day window there until 2027-01-04. The
-  legacy `nova/k8s` tree, 52 datasets when #487 was filed, is gone: `truenas-nfs-retain` retired
-  (#747) and its last child, the empty root, destroyed on 2026-12-14 — so the gap's only live
-  instances are the flat `nova/pvc-*` ones #526 is holding.
+  default after a batch of retires rather than on a schedule. The legacy `nova/k8s` tree, 52
+  datasets when #487 was filed, is gone: `truenas-nfs-retain` retired (#747) and its last child, the
+  empty root, destroyed on 2026-12-14. The last member this repo held under `nova/pvc-*` was
+  `pg-cluster`'s pair, destroyed 2026-12-16 when #526 closed the window early at day 11 — so the
+  tree is empty today and the gap's next live instance arrives by the same route: a volume created
+  before `pool` + `datasetPath` existed, with nothing left naming it.

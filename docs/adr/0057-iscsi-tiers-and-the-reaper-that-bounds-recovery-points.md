@@ -202,17 +202,49 @@ this leaves behind: *a 429 on a LIST is the server's own cache state, and a clie
 treats it as fatal reports a healthy cluster as broken.* The alert was already right —
 `CNPGReaperRunFailed` requires `and ... succeeded == 0`, so this run never paged.
 
+## Amendment (2026-12-16) — the window closed at day 11, and two of its close steps were wrong
+
+The step #526 dated to 2027-01-04 ran on 2026-12-16, eleven days into the window, by operator
+decision: the pool was 77% used with 19.5 TiB free, so the reclaim (≈59 GiB measured) bought list
+hygiene rather than space, and the remaining nineteen days were a rollback target eleven days of
+writes had already made expensive to use. Two of the close procedure's own steps were wrong, and
+both would have produced the dangling-handle state the order exists to prevent.
+
+**1. A dynamically provisioned `VolumeSnapshotContent` keeps its handle in `status.snapshotHandle`,
+not `spec.source.snapshotHandle`.** The `jq` #526 printed read the spec, matched **0 of 317**, and
+would have left every content behind while step 4 destroyed the datasets — the very failure the
+issue's ordering warning names. `spec.source.volumeHandle` is the field to select on, because it is
+the one that dangles. The order matters for a second reason the issue did not state: the contents
+carry `volumesnapshotcontent-bound-protection` and sit in `Terminating` until the `VolumeSnapshot`
+that names them is gone (that snapshot's own `volumesnapshot-as-source-protection` releases within
+a couple of minutes).
+
+**2. A hand-made milestone `VolumeSnapshot` carries no `cnpg.io/cluster` label**, so the label-driven
+steps never see it. Three of them — `pre-pg18`, `post-pg18-baseline` and `pre-talos114`, 46 to 98
+days old — lived inside the primary dataset with their ZFS snapshots present, and only the recursive
+destroy would have taken them; they went with it, by explicit decision recorded in #526. The 21
+`nova/k8s` `Retain` contents ADR-0013 keeps as July evidence are the same shape found from the other
+direction: by content, never by label.
+
+The rule this leaves behind: *a close procedure is verified by what it would leave behind, not by
+what it deletes.* `0 Backups / 0 VolumeSnapshots / 0 contents / 404 on both datasets` is the
+assertion; "the label filter ran" is not. As measured after the run: 357→0, 314→0, 317→0, 2 PVs→0,
+pool free 19965→20024 GiB, `mise run pv-audit` clean.
+
 ## Consequences
 
 - `CONTEXT.md` gains **Recovery-point reaper** and loses the "five NFS classes" reading of **Snapshot
   class**; **Recovery point** now names `pg`.
 - The follow-up is a second, dated step: delete the old `Backup`/`VolumeSnapshot` objects, destroy the
-  two old datasets, then delete their `Released` PVs (#526, due 2027-01-04). **The class did not wait
+  two old datasets, then delete their `Released` PVs (#526, due 2027-01-04 — it ran on 2026-12-16 at
+  day 11 instead; see the amendment above). **The class did not wait
   for it.** `truenas-iscsi-retain` was deleted with the `pg-cluster` CRs in #524, so the window's two
-  `Released` PVs now name a class that does not exist — the exact puzzle the next clause was written
-  to avoid. Nothing is lost (both datasets and all 318 snapshots are on the appliance), but using the
-  rollback now costs one hand-made `StorageClass` first; #526 carries that as a precondition.
-  (Amended 2026-12-07, after the order was checked against the live cluster.)
+  `Released` PVs named a class that does not exist — the exact puzzle the next clause was written
+  to avoid. Nothing was lost (both datasets and all 318 snapshots stayed on the appliance until the
+  close), but using the rollback would have cost one hand-made `StorageClass` first; #526 carried that
+  as a precondition.
+  (Amended 2026-12-07, after the order was checked against the live cluster; closed 2026-12-16,
+  before the class was ever rebuilt.)
 - If CNPG ever implements volume-snapshot retention, #6009 is the signal: the reaper becomes
   redundant, and the correct move is to delete it rather than to keep two bounds. Nothing in this
   design depends on its staying.

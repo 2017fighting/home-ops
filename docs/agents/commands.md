@@ -115,9 +115,10 @@ kubectl -n database exec pg-1 -c postgres -- env PGPASSWORD="$(kubectl -n <ns> g
   with its merge, so there is nothing to pre-create and `kubectl create namespace` would only
   make git and the cluster disagree.
 
-`pg`'s own recovery points: `kubectl -n database get backup -l cnpg.io/cluster=pg`. The
-retired `pg-cluster`'s 671 objects are ownerless and labelled `cnpg.io/cluster=pg-cluster`
-until #526.
+`pg`'s own recovery points: `kubectl -n database get backup -l cnpg.io/cluster=pg`. The retired
+`pg-cluster`'s 671 objects were ownerless and labelled `cnpg.io/cluster=pg-cluster` — #526 deleted
+them on 2026-12-16 together with their two datasets, so that label now selects nothing and its
+`0` is the expected answer, not a missing Cluster.
 
 ## Pre-upgrade image verification (#166)
 
