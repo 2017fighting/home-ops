@@ -116,6 +116,14 @@ spec:
           app:
             image:
               repository: ghcr.io/2017fighting/hath-rust
+              # r5 = v1.19.0-r4 + the certificate parse. The tracker's `get_cert` body is a
+              # PKCS#12 whose MacData leaves out `iterations`, which RFC 7292 B.2 declares
+              # DEFAULT 1, and `p12` 0.6.3 required the field, so `PFX::parse` failed on the
+              # whole file and main aborted at `main.rs:328` on every start (`0/1`,
+              # CrashLoopBackOff, from 18:10Z until this tag). The crate has no release with
+              # the fix, so 0.6.3 rides in the fork's `vendor/p12` behind
+              # `[patch.crates-io]`, one line to drop when upstream ships hjiayz/p12#15.
+              # Nothing else changes: same natmap/punch behaviour, same bags, same tracker.
               # v1.19.0-r4 = v1.19.0-r3 + what the first live drill of the halt found. Two
               # changes, both from measurement: (1) the halt reads the punch DOCUMENT, so a
               # `down` punch is `{"ip":"","port":0,…}` (punch v0.2.0) and the file's presence
@@ -143,7 +151,7 @@ spec:
               # answer to "which H@H nodes is this client talking to" — nothing
               # consumes it any more (spec #206 deleted the consumer), which is
               # exactly why it must not be mistaken for state something owns.
-              tag: v1.19.0-r4@sha256:33275b6d82cbf71993f1d0b480c91798536bf5c1a05ad155d8ddd5f624b8419a
+              tag: v1.19.0-r5@sha256:053fed97b982e2cb44c3bdc5173e7138eda7bde9e82f20320ce5b466e87646a1
               # IfNotPresent: immutable tags (see header) — Always would add a
               # registry round-trip per restart for no benefit.
               pullPolicy: IfNotPresent
