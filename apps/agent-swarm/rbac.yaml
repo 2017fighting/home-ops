@@ -9,8 +9,8 @@
 # the token auto-mounted at `/var/run/secrets/kubernetes.io/serviceaccount/`). Declaring a
 # second ServiceAccount object of the same name from git would give one object two owners —
 # Helm and the Flux Kustomization — which is the fight the repo's `app-template` apps avoid
-# by naming the chart's SA rather than copying it. So these two bindings are the whole file,
-# and the subject below is a CONTRACT with the chart's naming: `fullname` is pinned to
+# by naming the chart's SA rather than copying it. So the bindings and the two admission policies
+# are the whole file, and the subject below is a CONTRACT with the chart's naming: `fullname` is pinned to
 # `agent-swarm` by `releaseName`, so `<fullname>-pool` is `agent-swarm-pool` and stays so
 # unless `poolServiceAccount.name` is set (don't: this file names it).
 #
@@ -47,33 +47,74 @@
 #
 # WHAT THE WRITE SET IS FOR. Operating a running cluster, not declaring one: restart a
 # rollout, scale a workload, delete a wedged Job, suspend a HelmRelease, force a Flux
-# reconcile, roll the CNPG cluster. Anything that changes what the cluster SHOULD be belongs
+# reconcile, roll the CNPG cluster, and (ADR-0089) cut a namespace over. Anything that changes what the cluster SHOULD be belongs
 # in git — Flux owns those objects and reverts a hand-applied spec within its reconcile
 # interval (`helmrelease.yaml`'s header is the same distinction for the swarm's own values).
 # An agent that needs a manifest change commits it; `kubectl apply` is for the window where
 # the git change has already merged.
 #
-# WHAT IS HELD BACK, each for a stated reason:
-#   Secrets                  — read AND write. Read is every credential in the cluster; write
-#                              is forging one (a JWT signing key, a registry credential).
-#   pods (create)            — a pod creator can mount a hostPath and be root on a node. No
-#                              hostPath, privileged or `hostNetwork` admission policy is
-#                              installed here, so the verb would be node-level escalation.
-#                              `delete` stays: restarting a pod is the most common operation
-#                              and cannot escalate anything.
-#   pods/exec, pods/attach   — a shell in ANY pod defeats every exclusion above (exec into a
-#                              pod whose SA is broader, or read its decrypted env).
-#   serviceaccounts/token    — minting a token for another SA is impersonation with one verb.
+# WHAT A CUTOVER ADDED, AND THE FLOOR UNDER IT (ADR-0089). #807 renamed an app and moved its
+# namespace, and the six manual steps were a human's because this file forbade every one of
+# them: `create namespace`, `apply` the claim, `apply` two pods and stream `tar` between them,
+# `delete namespace`, `delete pv`, `flux delete kustomization`. Those verbs are now granted, and
+# each one that used to be excluded for a stated reason now has an ADMISSION POLICY holding the
+# reason instead of the verb list. The two bindings at the bottom of this file are half of it;
+# the `ValidatingAdmissionPolicy` objects are the other half, and the grant is only as narrow as
+# they are (ADR-0067's rule: widening is a security decision, so 0089 records this one).
+#
+#   pods (create)            — a cutover copies a claim across a namespace boundary, and a claim
+#                              reference is namespace-local, so the copy is two pods and one
+#                              stream. The reason the verb was held back was escalation, not
+#                              creation: a creator can mount a hostPath (node root), set
+#                              `privileged`/`hostNetwork`/`hostPID`/`hostIPC`, or run as ANOTHER
+#                              ServiceAccount in that namespace and inherit its token. All five
+#                              are now refused by `agent-swarm-pool-pod-shape`, which also keeps
+#                              pod creation out of the protected namespaces below.
+#   pods/exec, pods/attach   — the stream needs exec on the two pods it just created, and RBAC
+#                              cannot say "only the pods you made". So the acceptance is stated
+#                              plainly: a shell in an app pod reads that pod's decrypted env,
+#                              i.e. THAT APP's secrets. What `agent-swarm-pool-protected` keeps
+#                              out is the class of pods whose env is every secret at once —
+#                              `flux-system` (the SOPS age key), `database` (the CNPG
+#                              superuser), `agent-swarm` (both API keys and the GitHub App key),
+#                              `monitoring`, and the rest of the list in that policy.
+#   namespaces (create/delete)
+#                            — the App Registry row's `name` IS the namespace, so a rename
+#                              creates one and retires another, and step 6 of a cutover is
+#                              `kubectl delete namespace <old>`. Deletion is cluster-scoped
+#                              breakage of the thing agents debug FROM, so the policy refuses it
+#                              for the protected set; deleting any OTHER namespace still takes
+#                              its PVCs and Secrets with it, which is the cutover's intent and
+#                              why the repo's mergeChecks require the step written down first.
+#   PVCs / PVs (write)       — step 4 pre-creates the claim so Flux adopts it instead of making an
+#                              empty one, and step 6 deletes the `Retain` static PV the namespace
+#                              deletion leaves behind. The data-loss objection stands and is now
+#                              a runbook rule rather than a missing verb: verify the copy against
+#                              the source (file count and bytes, not the prewarm estimate) before
+#                              either delete, and the ADR-0055 snapshot before that.
+#   kustomizations (delete)  — `yes | flux delete kustomization <old>` is how the old app stops
+#                              re-rendering mid-cutover. Every Kustomization lives in
+#                              `flux-system`, and the protected set is checked against the object's
+#                              name as well as the namespace, so the pool can retire an app's own
+#                              object and not the cluster root or its own grant. A cutover that
+#                              needs one of those deleted asks a human.
+#
+# WHAT IS STILL HELD BACK, each for a stated reason:
+#   Secrets                  — read AND write, unchanged and not negotiable on this route. Read
+#                              is every credential in the cluster; write is forging one (a JWT
+#                              signing key, a registry credential). The practical consequence a
+#                              cutover feels: step 8 of #807 registered the new OIDC callback
+#                              through Rauthy's API, whose key is a SOPS file the pod cannot
+#                              decrypt. That step stays a human's.
+#   serviceaccounts/token    — minting a token for another SA is impersonation with one verb, and
+#                              `pods create` would otherwise be the same escalation by another
+#                              route (hence the serviceAccountName check in the pod policy).
 #   RBAC (roles, bindings, clusterroles, clusterrolebindings)
 #                            — otherwise the grant is self-widening: create a binding to
-#                              `cluster-admin`.
-#   namespaces (create/delete), crds, webhook configurations, nodes (write)
-#                            — cluster-scoped objects whose deletion or edit is cluster-wide
-#                              breakage of the thing agents debug FROM.
-#   PVCs / PVs (write)       — `delete` on a claim is data loss; nothing the swarm operates
-#                              needs to create storage.
-#
-# THE CLIENT IS NOT IN THE IMAGE. The worker image ships curl, jq, node, git and gh — no
+#                              `cluster-admin`, or edit these two policies away.
+#   crds, webhook configurations, nodes (write)
+#                            — cluster-wide breakage with no cutover-shaped use.
+## THE CLIENT IS NOT IN THE IMAGE. The worker image ships curl, jq, node, git and gh — no
 # `kubectl`, and no Helm or Flux CLI. `kubectl` arrives through the post-renderer patch in
 # `helmrelease.yaml` (one initContainer copies it into an emptyDir mounted at
 # `/home/worker/.local/bin`, already first on the pool's PATH), so this file and that patch
@@ -118,14 +159,38 @@ rules:
   - apiGroups: ["apiextensions.k8s.io"]
     resources: ["customresourcedefinitions"]
     verbs: ["get", "list", "watch"]
-  # Pods: delete is a restart, and it is the one core write granted. Create is excluded
-  # (hostPath = node root) and `pods/eviction` is the polite form of the same delete.
+  # Pods: create and delete. Create is what a cross-namespace copy needs; the escalation it used
+  # to hand over is bounded by `agent-swarm-pool-pod-shape` below (hostPath, privileged, the three
+  # host namespaces, and another SA's identity), not by this verb list.
   - apiGroups: [""]
     resources: ["pods"]
-    verbs: ["delete", "deletecollection"]
+    verbs: ["create", "delete", "deletecollection"]
   - apiGroups: [""]
     resources: ["pods/eviction"]
     verbs: ["create"]
+  # Exec and attach: the copy's stream. "Only the pods I created" is not expressible in RBAC and
+  # not expressible in an admission policy either (the request carries no provenance), so the
+  # narrowing is by NAMESPACE: `agent-swarm-pool-protected` refuses a shell in every pod of the
+  # namespaces whose env is the cluster's secrets rather than one app's.
+  - apiGroups: [""]
+    resources: ["pods/exec", "pods/attach"]
+    verbs: ["create"]
+  # The namespace is the rename (App Registry `name`), so a cutover creates one and retires
+  # another. `delete` is refused for the protected set by the same policy; no `patch`, because a
+  # namespace's labels and annotations belong to git.
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    verbs: ["create", "delete"]
+  # Storage moves with the namespace: the claim is pre-created so Flux adopts it rather than
+  # creating an empty one, and the `Retain` static PV left by the namespace deletion is removed by
+  # hand. Both are data-loss verbs — the order that makes them safe (snapshot, copy, verify, then
+  # delete) is a runbook rule in ADR-0089, not something this file can enforce.
+  - apiGroups: [""]
+    resources: ["persistentvolumeclaims"]
+    verbs: ["create", "delete", "deletecollection", "patch", "update"]
+  - apiGroups: [""]
+    resources: ["persistentvolumes"]
+    verbs: ["delete"]
   - apiGroups: [""]
     resources: ["services", "configmaps", "events"]
     verbs: ["create", "delete", "deletecollection", "patch", "update"]
@@ -151,16 +216,16 @@ rules:
   - apiGroups: ["cert-manager.io"]
     resources: ["certificates"]
     verbs: ["create", "delete", "deletecollection", "patch", "update"]
-  # Flux: PATCH, never create or delete. Suspend/resume, `reconcile.fluxcd.io/forceAt`
-  # and `reconcile.fluxcd.io/requestedAt` are annotations on an existing object, so the
-  # useful verbs are the ones that leave its existence alone. A Kustomization the agents
-  # could delete is a diff Flux would have to notice before anything ran again.
+  # Flux: PATCH, never create or delete — except that a cutover ends by DELETING the old app's
+  # Kustomization (`flux delete kustomization <old>`, so it stops re-rendering mid-copy). Every
+  # Kustomization lives in `flux-system`, which is in the protected set, so this `delete` is
+  # available for an app's own object and refused for the cluster root and for this app's grant.
   - apiGroups: ["helm.toolkit.fluxcd.io"]
     resources: ["helmreleases"]
     verbs: ["patch", "update"]
   - apiGroups: ["kustomize.toolkit.fluxcd.io"]
     resources: ["kustomizations"]
-    verbs: ["patch", "update"]
+    verbs: ["delete", "patch", "update"]
   - apiGroups: ["source.toolkit.fluxcd.io"]
     resources: ["gitrepositories", "ocirepositories", "helmrepositories"]
     verbs: ["patch", "update"]
@@ -205,3 +270,111 @@ subjects:
   - kind: ServiceAccount
     name: agent-swarm-pool
     namespace: agent-swarm
+
+---
+# The floor under `pods create` (ADR-0089). No verb list can express "a pod that cannot reach a
+# node's root filesystem or another identity's token", so the escalation vectors a creator gets
+# are refused here, for this one ServiceAccount, on the object being admitted:
+#
+#   hostPath, hostNetwork, hostPID, hostIPC — node root, either by mounting the host's filesystem
+#                                             or by sharing its namespaces.
+#   privileged containers                   — the same escalation from inside the container.
+#   another ServiceAccount's identity       — a pod may run as ANY SA IN ITS NAMESPACE, so a pod
+#                                             created in `flux-system` under `kustomize-controller`
+#                                             inherits a token that does more than the pool can.
+#                                             That is also why pod creation is barred from the
+#                                             protected namespaces, not just exec.
+#
+# `failurePolicy: Fail` and no `matchConditions`: a policy that fails open is not a floor. The
+# audience is the first CEL term rather than a subject selector, so one object holds the rule and
+# the identity it applies to.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: agent-swarm-pool-pod-shape
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE"]
+        resources: ["pods"]
+  variables:
+    - name: pool
+      expression: 'request.userInfo.username == "system:serviceaccount:agent-swarm:agent-swarm-pool"'
+    - name: protected
+      expression: '["agent-swarm", "agent-swarm-webhook", "cert-manager", "cilium-secrets", "database", "envoy-gateway-system", "flux-system", "kube-node-lease", "kube-public", "kube-system", "monitoring"]'
+  validations:
+    - expression: "!variables.pool || !(request.namespace in variables.protected)"
+      message: "the pool may not create pods in a protected namespace"
+    - expression: '!variables.pool || !has(object.spec.serviceAccountName) || object.spec.serviceAccountName in ["default", "agent-swarm-pool"]'
+      message: "the pool may only create pods under its own ServiceAccount"
+    - expression: "!variables.pool || !has(object.spec.hostNetwork) || !object.spec.hostNetwork"
+      message: "hostNetwork is not granted to the pool"
+    - expression: "!variables.pool || !has(object.spec.hostPID) || !object.spec.hostPID"
+      message: "hostPID is not granted to the pool"
+    - expression: "!variables.pool || !has(object.spec.hostIPC) || !object.spec.hostIPC"
+      message: "hostIPC is not granted to the pool"
+    - expression: "!variables.pool || !(has(object.spec.volumes) && object.spec.volumes.exists(v, has(v.hostPath)))"
+      message: "a hostPath volume is not granted to the pool"
+    - expression: "!variables.pool || !object.spec.containers.exists(c, has(c.securityContext) && has(c.securityContext.privileged) && c.securityContext.privileged)"
+      message: "a privileged container is not granted to the pool"
+    - expression: "!variables.pool || !(has(object.spec.initContainers) && object.spec.initContainers.exists(c, has(c.securityContext) && has(c.securityContext.privileged) && c.securityContext.privileged))"
+      message: "a privileged container is not granted to the pool"
+---
+# What the widened verbs may NOT reach (ADR-0089): the pods whose environment is the cluster's
+# secrets rather than one app's, and the two cluster-scoped objects whose deletion is a different
+# incident. One list serves both, on purpose: a Kustomization that happens to share a protected
+# namespace's name is protected too, and every Kustomization lives in `flux-system`, so the pool
+# can retire an app's own object but not the cluster root (`flux-system`) or its own grant
+# (`agent-swarm`).
+#
+# Read the exec acceptance plainly: `pods/exec` into an APP pod does hand over that app's
+# decrypted env. This policy is what keeps that from being every secret in the cluster at once.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: agent-swarm-pool-protected
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CONNECT"]
+        resources: ["pods/exec", "pods/attach"]
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["DELETE"]
+        resources: ["namespaces"]
+      - apiGroups: ["kustomize.toolkit.fluxcd.io"]
+        apiVersions: ["v1"]
+        operations: ["DELETE"]
+        resources: ["kustomizations"]
+  variables:
+    - name: pool
+      expression: 'request.userInfo.username == "system:serviceaccount:agent-swarm:agent-swarm-pool"'
+    - name: protected
+      expression: '["agent-swarm", "agent-swarm-webhook", "cert-manager", "cilium-secrets", "database", "envoy-gateway-system", "flux-system", "kube-node-lease", "kube-public", "kube-system", "monitoring"]'
+  validations:
+    - expression: '!variables.pool || request.operation != "CONNECT" || !(request.namespace in variables.protected)'
+      message: "the pool may not open a shell in a protected namespace"
+    - expression: '!variables.pool || request.operation != "DELETE" || !(request.name in variables.protected)'
+      message: "the pool may not delete a protected namespace or Kustomization"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: agent-swarm-pool-pod-shape
+spec:
+  policyName: agent-swarm-pool-pod-shape
+  validationActions: ["Deny"]
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: agent-swarm-pool-protected
+spec:
+  policyName: agent-swarm-pool-protected
+  validationActions: ["Deny"]
