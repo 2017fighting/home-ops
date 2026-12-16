@@ -50,6 +50,13 @@ One detail worth carrying into the manifest: Rauthy parses its `[cluster]` secti
 `hiqlite = false`** (read in `rauthy_config.rs`), so the raft/api secrets and the single-node
 `nodes` line must be present regardless, or the process panics at startup.
 
+> **Amended 2026-12-16 — D2/D3 were blocked by the user-bind rule, fixed in 0.38.4.** Measured on 0.38.3:
+> the Jellyfin LDAP-Auth plugin binds the user on a new connection, and Rauthy refused a confidential
+> client's user bind without a same-connection service bind. `sebadob/rauthy#2109` (shipped in v0.38.4 the
+> same day) makes user binds work on any connection — the client secret still gates the service bind and
+> the directory search, a user bind only proves the user's own password and reads only that entry. The
+> Jellyfin LDAPS path stands as written, on 0.38.4 or newer.
+
 ### D2 — LDAPS only, read-only, per-client subtree, cluster-internal
 
 `[ldap] enable = true`, port 6360, `base_dn = dc=idm,dc=example,dc=com`. Implicit TLS only —

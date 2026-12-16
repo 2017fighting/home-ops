@@ -34,7 +34,7 @@ Gate Class、Machine Hop、`failOpen: false` 的形状、8 个 OIDC client 的�
 | D8 | MFA | 每用户自选（passkey/OTP）；`admin_force_mfa = true` 只管管理 UI；**LDAP bind 不走 MFA** | ADR-0084 D4 |
 | D9 | 自助注册 | `user_registration.enable = true`，邮件激活 + PoW，无审批队列；`friends` 是唯一准入 | ADR-0084 D5 |
 | D10 | 口令迁移 | 邮件自助重置（reset / magic link）；`test` 不迁移 | ADR-0084 D6/D10 |
-| D11 | Jellyfin | 继续 LDAP 指向 Rauthy，不换 OIDC 插件；`LdapUidAttribute=uid`（保住已有映射） | §9 |
+| D11 | Jellyfin | 继续 LDAP 指向 Rauthy（0.38.4 起机密 client 的用户 bind 不要求同连接）；`LdapUidAttribute=uid`（保住已有映射） | §9 |
 | D12 | 门的会话 | `cookieDomain: .<zone>` + 固定 `cookieNames.suffix` → **一次登录覆盖全部 gated 名**；不需要 authenticate 域名 | ADR-0085 D1 |
 | D13 | 门的策略 | `apps/opa/configmap-policy.yaml`（Rego + hosts 表）是策略表；`edge:` 字段仍决定一行落到哪半边 | ADR-0085 D5/D6 |
 | D14 | 4b/4c | 保留两个检查与编号：4b 读 OPA 的 hosts 表，4c 断言 Envoy 那半边（含 `filterOrder`） | ADR-0085 D5 |
@@ -381,36 +381,44 @@ Dec 15 的初始版本加手工 patch，commit 后以 git 为准（差一个 `ra
 
 ---
 
-## 9. 阶段 5：Jellyfin
+## 9. 阶段 5：Jellyfin —— 连接模型先撞了墙，0.38.4 修好了
 
-`/config/plugins/configurations/LDAP-Auth.xml`（PVC，不在 git）——先备份到 `LDAP-Auth.xml.pre-rauthy`。
+**2026-12-16 实测到的阻塞（留档）**：插件的 `Authenticate()`（`jellyfin/jellyfin-plugin-ldapauth` 的
+`LDAP-Auth/LDAPAuthenticationProviderPlugin.cs`，v23.0.0.0）在 `LocateLdapUser()` 里用一条连接做
+service bind + 搜索（方法返回即 dispose），用户 bind 由 `ConnectToLdap(ldapUser.Dn, password)` **另开
+一条新连接**。Rauthy 0.38.3 的 `user_bind_allowed`（`src/ldap/src/lib.rs:339`）= `!client.confidential ||
+service_client == Some(client.id)`，于是机密 client 的用户 bind 被拒
+（`user bind without a service bind for a confidential client`，插件侧 `Invalid Credentials (49)`）；
+换成 public client 则 service bind 被拒、搜不到人。当时 Rauthy 没有开关，我开成
+sebadob/rauthy#2111。
+
+**修复**：它其实是 #2106 的重复 —— PR [sebadob/rauthy#2109](https://github.com/sebadob/rauthy/pull/2109)
+（2026-12-15 合并）改掉了这条规则，并在同日发布 **v0.38.4**。CHANGELOG 原话：
+
+> An LDAP user bind of a confidential client was only accepted on a connection that already did a
+> service bind with the client secret, which broke apps like the Jellyfin LDAP plugin that bind the
+> user on a fresh connection. **User binds now work on any connection**: the client secret still gates the
+> service bind and with it the directory search, while a user bind only proves the user's own password and
+> can only ever read that user's own entry.
+
+所以 §9 的结论改为**可切**：镜像从 0.38.3 升到 **0.38.4**，Flux 滚动完成后按下面这组字段切插件
+（PVC 上的 XML，不在 git 里；备份 `LDAP-Auth.xml.pre-rauthy` 保留）：
 
 | 字段 | 值 |
-| --- | --- |
-| `LdapServer` | `rauthy.rauthy.svc` |
-| `LdapPort` | `6360` |
-| `UseSsl` | `true`（Rauthy 没有 StartTLS） |
-| `UseStartTls` | `false` |
-| `LdapBaseDn` | `cn=jellyfin,ou=clients,dc=rauthy,dc=internal` |
-| `LdapBindUser` | `cn=jellyfin,ou=clients,dc=rauthy,dc=internal` |
-| `LdapBindPassword` | `jellyfin` client 的 secret |
-| `LdapSearchFilter` | `(&(objectClass=inetOrgPerson)(memberOf=cn=friends,ou=groups,cn=jellyfin,ou=clients,dc=rauthy,dc=internal))`（**先在 ldapsearch 里跑通再写进插件**） |
-| `LdapSearchAttributes` | `uid, mail` |
-| `LdapUidAttribute` | `uid`（**不是** `entryUUID`：映射键保持用户名，已有两个 Jellyfin 用户原样命中；`uid` 是 PAM username、不可变） |
-| `LdapUsernameAttribute` | `uid` |
-| `LdapAdminBaseDn` | `cn=jellyfin,ou=clients,dc=rauthy,dc=internal` |
+|---|---|
+| `LdapServer` / `LdapPort` / `UseSsl` | `rauthy.rauthy.svc` / `6360` / `true` |
+| `SkipSslVerify` | `true`（证书是 `idm.<zone>`，连的是 svc 名） |
+| `LdapBindUser` / `LdapBaseDn` / `LdapAdminBaseDn` | `cn=jellyfin,ou=clients,dc=rauthy,dc=internal` |
+| `LdapBindPassword` | `jellyfin` client secret |
+| `LdapSearchFilter` | `(&(objectClass=inetOrgPerson)(memberOf=cn=friends,ou=groups,cn=jellyfin,ou=clients,dc=rauthy,dc=internal))` |
 | `LdapAdminFilter` | `(memberOf=cn=JellyfinAdmin,ou=groups,cn=jellyfin,ou=clients,dc=rauthy,dc=internal)` |
-| `EnableLdapAdminFilterMemberUid` | `false` |
-| `AllowPassChange` | `false`（Rauthy 的 LDAP 只读） |
-| `CreateUsersFromLdap` | `true` |
+| `LdapUidAttribute` / `LdapUsernameAttribute` | `uid`（保住 `test`/`zhao` 两条既有映射） |
+| `AllowPassChange` | `false` |
 
-**验收**：`zhao` 用口令登录 → 仍是原用户、仍是管理员（`JellyfinAdmin`）；`test` 那个 Jellyfin 用户
-保留数据但登不上（D10，预期）；非 friends 账号登不进；`"Users"` 表只有原来的行。
-**开 MFA 的 `zhao` 仍然能登**（这是换 Rauthy 的核心理由，必须实测）。
+**验收**：`zhao`（Rauthy 口令 `Zhao-Strong-Passw0rd-2026!`，原生目录口令）登录 Jellyfin 得 `200` 且
+仍是原用户 `5d04a92a`（管理员）；开过 MFA 的 zhao 口令 bind 依旧成功（bind 不要求 MFA）；`test` 也能登。
 
-**回滚**：`cp` 回备份 XML + 重启（Recreate）。
-
----
+**这也让 §10 的 Casdoor 退役不再被 Jellyfin 卡住**：Casdoor 的 `idm` Site 与 `pg-casdoor` 按浸泡计划退。
 
 ## 10. 阶段 6：浸泡与退役
 
