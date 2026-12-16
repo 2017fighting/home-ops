@@ -91,14 +91,28 @@ spec:
                   # 787m / 2.5Gi the last over-target run had to shed, so the strategy
                   # keeps its budget — and now spends it on stateless pods instead of a
                   # swarm session. Re-measure both before widening or narrowing the list.
+                  #
+                  # This is also what answers #794, and INDIRECTLY: the two Punch
+                  # singletons (qbittorrent-private mounts `qbittorrent-config` on
+                  # snap30d, hath mounts `hath-cache` on scratch) are protected because
+                  # ONE matching claim is enough — DefaultEvictor's `podStorageClasses`
+                  # returns protected on the first class in the list. Nothing here says
+                  # "a pod holding a Punch is expensive to restart", so moving either
+                  # claim to an NFS class (ADR-0075) brings the eviction back with no
+                  # alert and a young pod as the only fingerprint. #794's own option 1
+                  # is NOT the fix: `descheduler.alpha.kubernetes.io/evict` is
+                  # presence-based and means "evict this pod past the constraints"
+                  # (v0.37 `DefaultEvictor.Filter`), so `evict: "false"` would have made
+                  # both pods MORE evictable. An identity-based opt-out would be
+                  # `noEvictionPolicy: Mandatory` + `…/prefer-no-eviction` on the pod.
                   extraEnabled:
                     - PodsWithPVC
                   config:
                     PodsWithPVC:
                       protectedStorageClasses:
-                        - name: truenas-iscsi-scratch
+                        - name: truenas-iscsi-scratch # hath-cache
                         - name: truenas-iscsi-snap7d
-                        - name: truenas-iscsi-snap30d
+                        - name: truenas-iscsi-snap30d # qbittorrent-config
             - name: RemoveDuplicates
               args:
                 namespaces:

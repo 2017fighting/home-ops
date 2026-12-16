@@ -69,7 +69,10 @@
 # reboot that night, so this is the warm-NAS half of the prediction above; a boot where the NAS
 # goes too still owes its cold read, which `prewarm` now pays first and logs.
 # Do NOT read a cold start off `kubectl get pods`: `descheduler` evicted this pod at 03:00:02 the
-# same night (#794), so AGE said "03:00 → Ready 03:01" while the real recovery was 02:15. The two
+# same night (#794), so AGE said "03:00 → Ready 03:01" while the real recovery was 02:15. That
+# eviction is now blocked by the descheduler's block-claim protection — naturally, through
+# `qbittorrent-config` on snap30d, not by an app-local opt-out (see `protectedStorageClasses`
+# in infrastructure/descheduler/helmrelease.yaml for why that matters, #794). The two
 # greppable clocks are `prewarm ... done:` and `announce_port=... in effect`.
 # The 12-13 boot's 101 min 40 s is NOT this: it had zero I/O and zero CPU for 65 minutes and
 # remains unattributed (#742).

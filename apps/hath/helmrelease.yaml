@@ -52,6 +52,11 @@
 # #199 means "any node". Nothing about this app needs a particular machine any more:
 # egress identity is the label above (ADR-0025) and inbound is the LB VIP, so a
 # reschedule is a restart rather than an outage.
+# But a restart is still a Punch re-register (and up to 15 min of tracker startup-loop
+# lockout), so the descheduler is not allowed to make one: `hath-cache` sits on a
+# protected block class, so the PodsWithPVC protection keeps this pod in place — the
+# fragility of the indirect form is written down beside `protectedStorageClasses` in
+# infrastructure/descheduler/helmrelease.yaml (#794).
 #
 # Storage: cache → hath-cache PVC (truenas-iscsi-scratch, 544 GiB — H@H limit is
 # 512 GB + ~1 day of intake the cleaner won't touch, see hath-cache-pvc.yaml; mounted directly
