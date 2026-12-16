@@ -348,8 +348,38 @@ class RealFilesTest(unittest.TestCase):
                 self.assertEqual(entry["class"], expected, (klass.name, host, entry))
                 if klass.ext_auth is gateclass.ExtAuth.NONE:
                     self.assertEqual(tuple(entry["paths"]), hops, (klass.name, host, entry))
+                    self.assertEqual(tuple(entry["groups"]), tuple(row.get("gateGroups") or ()), (klass.name, host))
         for row in gateclass.ROWS:
             self.assertIn(row.name, seen, f"no real route hostname for class {row.name} — the control is vacuous")
+
+    def test_the_real_admission_is_the_operator_group_not_every_account(self):
+        """ADR-0085 D6 against the REAL rows: the four gated names admit `admins`, and nobody else.
+
+        Pinned, because all three failure directions are quiet. The first is the hole the rule
+        closed — `gateGroups` dropped, leaving the Rego asking only for a signed token, so a
+        self-registered account in no group walks into every gated name. The second is `friends`
+        (or any other group): Authelia ended in `subject: user:zhao` and Casdoor's `gate`
+        permission was `users: [people/zhao]`, so the old admission was ONE person, and
+        `group:friends` was a template that was never instantiated — putting it here widens four
+        of the operator's private services (a download client, a manga library, an audio library,
+        file sync) to a whole group. The third is a bare `admins`-only list drifting off the
+        table: check 4c compares the two, which is what this list is the second half of.
+        """
+        rows = self.registry_rows()
+        gated = {
+            name: row.get("gateGroups")
+            for name, row in rows.items()
+            if (gateclass.row(row.get("edge")) is not None
+                and gateclass.row(row.get("edge")).ext_auth is gateclass.ExtAuth.NONE)
+        }
+        self.assertEqual(sorted(gated), ["lanraragi", "neokikoeru", "qbittorrent-private", "syncthing"])
+        for name, groups in gated.items():
+            self.assertEqual(groups, ["admins"], f"{name} admits {groups!r}")
+
+        table = self.hosts_table()
+        for host, entry in table.items():
+            if entry["class"] == "gated":
+                self.assertEqual(tuple(entry["groups"]), ("admins",), host)
 
     def test_every_class_the_real_rows_use_is_a_row_of_the_table(self):
         """Every class in the registries is in `gateclass.NAMES` and every row is exercised."""

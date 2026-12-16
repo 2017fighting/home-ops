@@ -32,7 +32,11 @@ data:
     # The gate's policy table (ADR-0085). One row per hostname — the same division the App
     # Registry's `edge:` field makes: `gated` asks for an identity, everything else (`sso`,
     # `native`, `machine`) is a bypass. `paths` is the Machine Hop: a path-scoped exemption
-    # on a gated host (none of today's rows carries one).
+    # on a gated host (none of today's rows carries one). `groups` is the ADMISSION: the
+    # Rauthy groups a gated row lets in (ADR-0085 D6) — the shape Authelia's `subject:` rule had,
+    # so the value that reproduces it is `admins`, the operator's group, not `friends`. Every
+    # gated row names at least one, and the registry row's `gateGroups` must carry the same list
+    # — check 4c weighs the two.
     #
     # The identity is Envoy's own OIDC filter: `forwardIDToken` puts the ID token on
     # `x-id-token`, `headersToExtAuth` carries that header here, and this file verifies it
@@ -80,11 +84,26 @@ data:
     	payload.exp > now
     }
 
-    # Any authenticated user: the gate's one question today (ADR-0085 D6). A per-host or
-    # per-group rule goes beside this one, not inside it.
+    # WHO MAY ENTER (ADR-0085 D6): the row's `groups` against the identity's claim. This is the
+    # shape Authelia's `subject:` rule had (`user:zhao`, and a never-instantiated
+    # `group:friends` template), and its absence was a hole rather than a simplification: the
+    # rule used to ask only for a valid ID token, so a self-registered account in no group
+    # (`[user_registration] enable = true` in apps/rauthy/configmap.yaml) got into every gated
+    # name by signing up.
+    #
+    # `claims.groups` is on the token only because the route-level SecurityPolicy asks for the
+    # `groups` scope — drop it from `scopes` there and every gated name answers 403 to
+    # everybody, with nothing red.
+    #
+    # A row without `groups` makes this rule undefined, so the host is denied: the fail-closed
+    # direction. A group name that matches no account in the directory denies the same way —
+    # the risk is a typo nobody can enter, never a stranger who can.
     gated if {
     	row.class == "gated"
     	claims
+    	some group in row.groups
+    	some held in claims.groups
+    	group == held
     }
 
     hop if {
@@ -116,7 +135,8 @@ data:
           "class": "bypass"
         },
         "download.${cluster_domain}": {
-          "class": "gated"
+          "class": "gated",
+          "groups": ["admins"]
         },
         "flux-webhook.${cluster_domain}": {
           "class": "bypass"
@@ -137,7 +157,8 @@ data:
           "class": "bypass"
         },
         "lanraragi.${cluster_domain}": {
-          "class": "gated"
+          "class": "gated",
+          "groups": ["admins"]
         },
         "magpie.${cluster_domain}": {
           "class": "bypass"
@@ -146,7 +167,8 @@ data:
           "class": "bypass"
         },
         "neokikoeru.${cluster_domain}": {
-          "class": "gated"
+          "class": "gated",
+          "groups": ["admins"]
         },
         "openlist.${cluster_domain}": {
           "class": "bypass"
@@ -167,7 +189,8 @@ data:
           "class": "bypass"
         },
         "syncthing.${cluster_domain}": {
-          "class": "gated"
+          "class": "gated",
+          "groups": ["admins"]
         },
         "vaultwarden.${cluster_domain}": {
           "class": "bypass"

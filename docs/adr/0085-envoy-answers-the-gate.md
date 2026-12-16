@@ -202,3 +202,54 @@ Two weeks of the new gate answering, then Casdoor's PR-retire, then Authelia's. 
   table — the property 4b exists to assert.
 - **Authelia back as the gate.** Keeps everything, but its MFA is its own credential store: the
   directory's MFA would not reach the gate, which is the reason ADR-0084 exists.
+
+## Amendment (2026-12-16) — the group D2 promised lands, and it is the directory's one admission
+
+D2 said a gated host requires the identity "plus whatever group the row names". It shipped with
+that half missing: the Rego's `gated` rule asked for a valid RS256 token and nothing else, so
+`gated` meant *any* account that could sign in. Rauthy's self-service registration is on
+(`[user_registration] enable = true`, ADR-0084 D5) and `admin_force_mfa` covers admins alone, so a
+stranger who signed up — in no group, never approved — walked into all four gated names. That was a
+WIDENING against the gate this ADR replaced: Authelia's `access_control` ended in
+`subject: 'user:zhao', policy: 'one_factor'`, and Casdoor's `gate` permission was
+`users: [people/zhao]`, so a non-member reached none of them.
+
+The admission is now stated twice and asserted once:
+
+- `apps/opa/configmap.yaml`'s row carries `"groups": ["admins"]` beside `class`/`paths`, and the
+  Rego requires the ID token's `groups` claim to intersect it. A row with no `groups` makes the
+  rule undefined and the host is denied; a group name no account holds denies the same way. The
+  failure direction is "nobody can enter", never "everybody can".
+- The registry row declares the same list as `gateGroups:` — legal on `edge: gated` alone and
+  mandatory there — and check 4c compares the two halves, exactly as it already compares
+  `paths`/`machinePaths`. `scripts/rowschemamodel.py` refuses an empty list, a wildcard and a
+  repeated entry; `gatemodel` additionally refuses a `groups` list on a `bypass` row and a
+  `policy.rego` that never mentions `row.groups`/`claims.groups`, so the data cannot quietly
+  become decorative.
+
+The value is `admins`, and that is the whole of the parity argument. Authelia's table ended in
+`subject: 'user:zhao'` and Casdoor's `gate` permission was `users: [people/zhao]`, so what these
+four names admitted was ONE person. The `group:friends` rule that sat beside Authelia's wildcard
+was a commented-out template — "to open ONE gated app to them, add the domain here" — and no domain
+was ever added, so no gated name was ever open to the group. `admins` is that one person in the
+directory's own vocabulary (ADR-0084 D10 records `zhao` as its only member), which keeps the
+contract CONTEXT.md states: group names, not usernames, are what the directory promises to keep
+stable across a rename.
+
+`friends` on a gated row is therefore a DECISION to widen it, not a default — and these four are
+the operator's private services (a download client, a manga library, an audio library, file sync)
+that the old gate kept to the operator alone. The mechanism is one word in two files; check 4c
+fails until both say it.
+
+Two things this amendment records because the code cannot:
+
+- **The claim exists only because the route-level `SecurityPolicy` asks for it.** `scopes` carries
+  `groups` on each of the four `gate-oidc` policies; drop it there and every gated name answers
+  403 to everybody, with nothing red anywhere — the same class of silent failure `x-id-token` in
+  `headersToExtAuth` already has. The lint asserts the token header; nothing asserts the scope.
+- **This is the one gate rule not asserted by evaluation.** Check 4c's Rego assertion is a mention
+  check — the model reads data and never runs OPA. The decision itself was verified by hand
+  before landing: a scratch JWKS served locally plus one RS256 token per case, against the shipped
+  `policy.rego` and `hosts.json` — a friend **200**; a registered account in no group, a
+  self-registered account with no `groups` claim, an `admins`-only account and no identity at all
+  **403**; a `bypass` host **200**; an undeclared host **403**.

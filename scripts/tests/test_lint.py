@@ -426,6 +426,11 @@ SPINE: dict[str, str] = {
           name: opa-policy
           namespace: opa
         data:
+          policy.rego: |
+            package envoy.authz
+            # The two tokens check 4c requires: the row's admission and the identity's claim.
+            permitted if { row.class == "bypass" }
+            permitted if { row.class == "gated"; some g in row.groups; some held in claims.groups; g == held }
           hosts.json: |
             {"hosts": {
               "authelia.${cluster_domain}": {"class": "bypass"},

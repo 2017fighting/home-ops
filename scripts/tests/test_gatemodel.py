@@ -43,19 +43,30 @@ def _gate(
     )
 
 
-def _hosts_cm(rows: dict[str, str]) -> dict:
+# The Rego's two load-bearing mentions (ADR-0085 D6): check 4c asserts the policy READS the
+# table's `groups`, so every fixture ConfigMap carries a stub that names both sides. It is a
+# mention check, not an evaluation — these tests never run OPA.
+REGO_GROUPS = (
+    "package envoy.authz\n"
+    "permitted if { row.class == \"bypass\" }\n"
+    "permitted if { row.class == \"gated\"; some g in row.groups; some held in claims.groups; g == held }\n"
+)
+
+
+def _hosts_cm(rows: dict[str, str], *, groups: list[str] | None = None) -> dict:
     """The OPA policy ConfigMap with a hosts table (host -> "gated" | "bypass")."""
     hosts = {}
     for host, klass in rows.items():
         entry: dict = {"class": klass}
         if klass == "gated":
             entry["paths"] = []
+            entry["groups"] = ["friends"] if groups is None else groups
         hosts[host] = entry
     return {
         "apiVersion": "v1",
         "kind": "ConfigMap",
         "metadata": {"name": "opa-policy", "namespace": "opa"},
-        "data": {"hosts.json": json.dumps({"hosts": hosts})},
+        "data": {"policy.rego": REGO_GROUPS, "hosts.json": json.dumps({"hosts": hosts})},
     }
 
 
@@ -222,7 +233,10 @@ class GateModelTest(unittest.TestCase):
 
     def test_hosts_table_against_the_registry_edge_column(self):
         gate = _gate(
-            apps={"spine": {"name": "spine", "edge": "sso"}, "lounge": {"name": "lounge", "edge": "gated"}},
+            apps={
+                "spine": {"name": "spine", "edge": "sso"},
+                "lounge": {"name": "lounge", "edge": "gated", "gateGroups": ["friends"]},
+            },
             pivot={},
             routes={"spine": ["spine.example.com"], "lounge": ["lounge.example.com"]},
         )
@@ -251,6 +265,83 @@ class GateModelTest(unittest.TestCase):
         self.assertIn("is missing", gatemodel.diagnose_hosts_table(gate, None)[0])
         self.assertIn("does not parse", gatemodel.diagnose_hosts_table(gate, {"data": {"hosts.json": "{"}})[0])
 
+    def test_the_admission_is_a_group_list_on_both_sides(self):
+        """ADR-0085 D6: a gated row admits GROUPS, and the registry row declares the same list.
+
+        The hole this closes is the one the rule before it left open: `claims` alone admits
+        any account that can sign in, and Rauthy's self-service registration means that is a
+        stranger with a new password.
+        """
+        gate = _gate(
+            apps={"lounge": {"name": "lounge", "edge": "gated", "gateGroups": ["friends"]}},
+            pivot={},
+            routes={"lounge": ["lounge.example.com"]},
+        )
+        self.assertEqual(gatemodel.diagnose_hosts_table(gate, _hosts_cm({"lounge.example.com": "gated"})), ())
+
+        # A gated row with no `groups`: the Rego rule is undefined and nobody can enter.
+        no_groups = _hosts_cm({"lounge.example.com": "gated"})
+        no_groups["data"]["hosts.json"] = json.dumps(
+            {"hosts": {"lounge.example.com": {"class": "gated", "paths": []}}}
+        )
+        msgs = gatemodel.diagnose_hosts_table(gate, no_groups)
+        # Two: the missing key, and the drift it leaves against the row's declaration.
+        self.assertEqual(len(msgs), 2, msgs)
+        self.assertIn("`hosts[\'lounge.example.com\'].groups` is None", msgs[0])
+        self.assertIn("self-registered", msgs[0])
+
+        # An EMPTY list is the hole itself, refused at the table rather than trusted.
+        empty = _hosts_cm({"lounge.example.com": "gated"}, groups=[])
+        msgs = gatemodel.diagnose_hosts_table(gate, empty)
+        self.assertEqual(len(msgs), 2, msgs)
+        self.assertIn("NON-EMPTY list", msgs[0])
+
+        # The table and the row disagree: OPA enforces one list, a reviewer agreed to another.
+        drifted = _hosts_cm({"lounge.example.com": "gated"}, groups=["admins"])
+        msgs = gatemodel.diagnose_hosts_table(gate, drifted)
+        self.assertEqual(len(msgs), 1, msgs)
+        self.assertIn("admits groups ['admins'] but its registry row declares gateGroups ['friends']", msgs[0])
+
+        # A `bypass` row asking for groups names a condition nothing reads (the class still
+        # has to agree, so the fixture row stays `gated`-shaped apart from the key).
+        bypass_groups = _hosts_cm({"lounge.example.com": "gated"})
+        bypass_groups["data"]["hosts.json"] = json.dumps(
+            {"hosts": {"lounge.example.com": {"class": "bypass", "groups": ["friends"]}}}
+        )
+        msgs = gatemodel.diagnose_hosts_table(gate, bypass_groups)
+        self.assertEqual(len(msgs), 2, msgs)
+        self.assertIn("is a `bypass` row and carries `groups`", msgs[0])
+        self.assertIn("is class gated but its row says 'bypass'", msgs[1])
+
+        # A row with no `gateGroups` at all versus a table that has one.
+        unadmitted = _gate(
+            apps={"lounge": {"name": "lounge", "edge": "gated"}},
+            pivot={},
+            routes={"lounge": ["lounge.example.com"]},
+        )
+        msgs = gatemodel.diagnose_hosts_table(unadmitted, _hosts_cm({"lounge.example.com": "gated"}))
+        self.assertEqual(len(msgs), 1, msgs)
+        self.assertIn("declares gateGroups []", msgs[0])
+
+    def test_the_rego_must_read_the_table_groups(self):
+        """A `groups` list nothing reads is a gate that admits everyone, stated in data."""
+        gate = _gate(
+            apps={"lounge": {"name": "lounge", "edge": "gated", "gateGroups": ["friends"]}},
+            pivot={},
+            routes={"lounge": ["lounge.example.com"]},
+        )
+        doc = _hosts_cm({"lounge.example.com": "gated"})
+        doc["data"]["policy.rego"] = "package envoy.authz\npermitted if { row.class == \"gated\"; claims }\n"
+        msgs = gatemodel.diagnose_hosts_table(gate, doc)
+        self.assertEqual(len(msgs), 1, msgs)
+        self.assertIn("never reads row.groups and claims.groups", msgs[0])
+        self.assertIn("decorative", msgs[0])
+
+        del doc["data"]["policy.rego"]
+        msgs = gatemodel.diagnose_hosts_table(gate, doc)
+        self.assertEqual(len(msgs), 1, msgs)
+        self.assertIn("`data['policy.rego']` is empty or absent", msgs[0])
+
     def test_filter_order_put_oauth2_before_ext_authz(self):
         good = {"spec": {"filterOrder": [{"name": "envoy.filters.http.oauth2", "before": "envoy.filters.http.ext_authz"}]}}
         self.assertEqual(gatemodel.diagnose_filter_order(good), ())
@@ -262,7 +353,7 @@ class GateModelTest(unittest.TestCase):
 
     def test_gated_policy_needs_oidc_and_the_same_ext_auth(self):
         gate = _gate(
-            apps={"lounge": {"name": "lounge", "edge": "gated"}},
+            apps={"lounge": {"name": "lounge", "edge": "gated", "gateGroups": ["friends"]}},
             pivot={},
             routes={"lounge": ["lounge.example.com"]},
         )

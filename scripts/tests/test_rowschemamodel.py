@@ -451,6 +451,32 @@ class RowSchemaContractTest(unittest.TestCase):
         self.assertIn("row 'str_pref' declares preferred: 'saas.sin.fan'", joined)
         self.assertNotIn("row 'ok_pub'", joined)
 
+    def test_gate_groups_is_the_gated_admission_on_both_ends(self):
+        """ADR-0085 D6: `gateGroups` is mandatory on `gated`, refused elsewhere, and literal."""
+        diags = rowschemamodel.diagnose(
+            self._rosters(
+                reg_rows=[
+                    {"name": "ok_gated", "path": "apps/ok_gated", "edge": "gated", "gateGroups": ["friends"]},
+                    {"name": "no_groups", "path": "apps/no_groups", "edge": "gated"},
+                    {"name": "empty", "path": "apps/empty", "edge": "gated", "gateGroups": []},
+                    {"name": "wild", "path": "apps/wild", "edge": "gated", "gateGroups": ["*"]},
+                    {"name": "twice", "path": "apps/twice", "edge": "gated", "gateGroups": ["friends", "friends"]},
+                    {"name": "bypassed", "path": "apps/bypassed", "edge": "sso", "gateGroups": ["friends"]},
+                    {"name": "routeless", "path": "apps/routeless", "edge": "gated", "gateGroups": ["friends"]},
+                ]
+            ),
+            hosts_of=lambda n: () if n == "routeless" else ("ok.example.com",),
+            external_readers=GREEN_EXTERNAL,
+        )
+        joined = "\n".join(msg for _, msg in diags)
+        self.assertIn("row 'no_groups' is `edge: gated` but declares no gateGroups", joined)
+        self.assertIn("row 'empty' declares gateGroups: []", joined)
+        self.assertIn("row 'wild' declares gateGroups entry '*'", joined)
+        self.assertIn("row 'twice' declares gateGroups with a repeated entry", joined)
+        self.assertIn("row 'bypassed' declares gateGroups on edge: 'sso'", joined)
+        self.assertIn("row 'routeless' declares gateGroups but no route hostname derives from it", joined)
+        self.assertNotIn("row 'ok_gated'", joined)
+
     def test_non_mapping_resourceset_shapes_and_non_mapping_row(self):
         reg_schema, pivot_schema = rowschemamodel.SCHEMAS
         rosters = (

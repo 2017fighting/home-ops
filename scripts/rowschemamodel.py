@@ -307,6 +307,50 @@ def _deps_field(schema: RowSchema, field: str, value: object) -> RowProblems:
     return problems
 
 
+# A bare directory group name, as the OIDC `groups` claim carries it: no `*`, no wildcard, no
+# DN, no `cn=` — the string Rauthy writes into the token (CONTEXT.md "User Directory").
+GATE_GROUP_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+
+
+def _gate_groups_field(schema: RowSchema, field: str, value: object) -> RowProblems:
+    """`gateGroups`: the Rauthy groups a `gated` row admits (ADR-0085 D6)."""
+    if not isinstance(value, list) or not value:
+        return [
+            (
+                schema.label,
+                f"declares {field}: {value!r} — expected a NON-EMPTY list of bare Rauthy group "
+                f"names (`gateGroups: [admins]`). An empty or absent list IS the hole this "
+                f"field closes: the gate then asks for a signed token and admits every account "
+                f"that can sign in, including a self-registered one that never joined a group "
+                f"(ADR-0084 D5)",
+            )
+        ]
+    problems: RowProblems = []
+    for group in value:
+        if not isinstance(group, str) or not GATE_GROUP_RE.fullmatch(group):
+            problems.append(
+                (
+                    schema.label,
+                    f"declares {field} entry {group!r} — expected a bare group name as the "
+                    f"directory spells it (`friends`, `GrafanaAdmin`), which is the string "
+                    f"Rauthy puts in the ID token's `groups` claim (CONTEXT.md 'User "
+                    f"Directory'), not a DN and not `cn=`. `*` and any wildcard are refused: "
+                    f"'every account' is the state this field replaced, and a name no account "
+                    f"holds denies rather than admits",
+                )
+            )
+    named = [g for g in value if isinstance(g, str)]
+    if len(set(named)) != len(named):
+        problems.append(
+            (
+                schema.label,
+                f"declares {field} with a repeated entry ({value!r}) — a group named twice "
+                f"admits exactly the same people as once; list it once",
+            )
+        )
+    return problems
+
+
 ROW_VALIDATORS: tuple[Callable[[RowSchema, str, object], RowProblems], ...] = (
     _text_field,
     _path_field,
@@ -319,6 +363,7 @@ ROW_VALIDATORS: tuple[Callable[[RowSchema, str, object], RowProblems], ...] = (
     _preferred_field,
     _mtls_field,
     _machine_paths_field,
+    _gate_groups_field,
 )
 
 ROW_FIELDS: dict[str, RowField] = {
@@ -400,6 +445,28 @@ ROW_FIELDS: dict[str, RowField] = {
             "with the policy table)"
         ),
     ),
+    "gateGroups": RowField(
+        _gate_groups_field,
+        "the gate's ADMISSION (ADR-0085 D6) — which Rauthy groups a `gated` name lets in, "
+        "checked by OPA against the ID token's `groups` claim. Mandatory on `edge: gated` "
+        "(`conjunction_problems` holds that half, because it needs the row) and refused "
+        "everywhere else. It is the shape Authelia's `subject:` rule had — and the value that "
+        "reproduces it is `admins`, the operator's group, because `user:zhao` was the whole "
+        "of that admission (`group:friends` was a template nothing instantiated) — and its "
+        "absence was a hole: the gate asked only for a signed token, so a self-registered "
+        "account in no group (Rauthy's `[user_registration] enable = true`) reached every "
+        "gated name by signing up. It renders NOTHING in Kubernetes — the policy table's "
+        "`groups` is written by hand in `apps/opa/configmap.yaml`, and check 4c compares "
+        "the two, exactly as `machinePaths`/`paths` are compared",
+        no_external_reader=(
+            "no file outside the two templates reads `gateGroups`, and none should: what it "
+            "describes is the OPA table's `groups`, which is hand-written config rather than "
+            "anything rendered from a row. The declaration exists so check 4c can weigh the "
+            "admission OPA enforces against the one a reviewer agreed to (the same shape "
+            "`machinePaths` has: a row field with no renderer and one consumer that compares "
+            "it with the policy table)"
+        ),
+    ),
     "deps": RowField(
         _deps_field,
         "the registration's topology: rendered verbatim as Flux `dependsOn`, so every entry "
@@ -442,13 +509,37 @@ SCHEMAS = (
         where=REGISTRY_PATH,
         template="spec.steps",
         label="registry",
-        fields=("name", "path", "edge", "public", "preferred", "mtls", "machinePaths", "deps", "extraNsLabels"),
+        fields=(
+            "name",
+            "path",
+            "edge",
+            "public",
+            "preferred",
+            "mtls",
+            "machinePaths",
+            "gateGroups",
+            "deps",
+            "extraNsLabels",
+        ),
     ),
     RowSchema(
         where=PIVOT_PATH,
         template="spec.resources",
         label="pivot",
-        fields=("name", "path", "edge", "public", "preferred", "mtls", "machinePaths", "deps", "source", "timeout", "wait"),
+        fields=(
+            "name",
+            "path",
+            "edge",
+            "public",
+            "preferred",
+            "mtls",
+            "machinePaths",
+            "gateGroups",
+            "deps",
+            "source",
+            "timeout",
+            "wait",
+        ),
     ),
 )
 
@@ -622,6 +713,46 @@ def _mtls_row_problems(schema: RowSchema, row: dict, served: Collection[str]) ->
     return problems
 
 
+def _gate_groups_row_problems(schema: RowSchema, row: dict, served: Collection[str]) -> RowProblems:
+    """The gate's admission belongs to a `gated` name that has a name to admit people to."""
+    problems: RowProblems = []
+    klass = gateclass.row(row.get("edge"))
+    gated = klass is not None and klass.ext_auth is gateclass.ExtAuth.NONE
+    if gated and "gateGroups" not in row:
+        problems.append(
+            (
+                schema.label,
+                "is `edge: gated` but declares no gateGroups — the policy table's row for it "
+                "must name the groups it admits, and an admission nothing declared is the "
+                "state ADR-0085 D6 closed: the gate then asks for a signed token and admits "
+                "every account that can sign in, self-registered included. Write "
+                "`gateGroups: [admins]`",
+            )
+        )
+    if "gateGroups" in row and not gated:
+        problems.append(
+            (
+                schema.label,
+                f"declares gateGroups on edge: {row.get('edge')!r} — the gate's ADMISSION "
+                f"belongs to `gated` alone: `sso`/`native`/`machine` names are not asked by "
+                f"Ext Auth at all, so a group list here names a condition nothing in "
+                f"apps/opa/configmap.yaml reads (check 4c refuses the row for the same "
+                f"reason). Give the row `edge: gated`, or drop the field",
+            )
+        )
+    if "gateGroups" in row and not served:
+        problems.append(
+            (
+                schema.label,
+                f"declares gateGroups but no route hostname derives from it — the admission "
+                f"is stated per HOSTNAME in apps/opa/configmap.yaml's hosts.json, so with "
+                f"`apps/{row.get('name')}/httproute.yaml` missing, untracked or empty the list "
+                f"admits nobody while the row claims it (check 4c cannot see a host either)",
+            )
+        )
+    return problems
+
+
 def conjunction_problems(
     schema: RowSchema,
     row: dict,
@@ -644,6 +775,7 @@ def conjunction_problems(
         )
     if "machinePaths" in row:
         problems.extend(_machine_paths_row_problems(schema, row, served))
+    problems.extend(_gate_groups_row_problems(schema, row, served))
     if "mtls" in row:
         problems.extend(_mtls_row_problems(schema, row, served))
     if "public" not in schema.fields or row.get("public") is not True:

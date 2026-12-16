@@ -213,6 +213,16 @@ spec:
     - name: lanraragi
       path: apps/lanraragi
       edge: gated
+      # The gate's ADMISSION (ADR-0085 D6): the Rauthy groups this name lets in, checked by
+      # OPA against the ID token's `groups` claim. `admins` is the operator's group, and THAT is
+      # the parity this restores: Authelia ended in `subject: user:zhao` and Casdoor's `gate`
+      # permission was `users: [people/zhao]`, so these four names admitted one person — the
+      # `group:friends` rule beside them was a commented-out template, never instantiated.
+      # `friends` here would be a widening, and an account in no group (a self-registered one)
+      # is refused either way. The same list is written in apps/opa/configmap.yaml's
+      # `hosts.json` as `groups`, and check 4c compares the two halves
+      # (`machinePaths`/`paths` the same way).
+      gateGroups: [admins]
       deps:
         - name: edge
     # magpie (ADR-0040): the model gateway, replacing bifrost (ADR-0037, retired
@@ -241,6 +251,7 @@ spec:
     - name: neokikoeru
       path: apps/neokikoeru
       edge: gated
+      gateGroups: [admins] # the admission lanraragi's row explains (ADR-0085 D6)
       deps:
         - name: edge
     - name: opa
@@ -291,6 +302,7 @@ spec:
     - name: qbittorrent-private
       path: apps/qbittorrent-private
       edge: gated
+      gateGroups: [admins] # the admission lanraragi's row explains (ADR-0085 D6)
       extraNsLabels:
         pod-security.kubernetes.io/enforce: privileged
       # punch: apps/qbittorrent-private/punch.yaml is a `Punch` CR, so this Kustomization
@@ -336,6 +348,7 @@ spec:
     - name: syncthing
       path: apps/syncthing
       edge: gated
+      gateGroups: [admins] # the admission lanraragi's row explains (ADR-0085 D6)
       deps:
         - name: edge
     - name: vaultwarden

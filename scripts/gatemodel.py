@@ -8,8 +8,12 @@ leaving `scripts/checks/gate.py` as thin `Snapshot` adapters.
 
 WHERE THE POLICY TABLE IS (ADR-0085). It was Authelia's `access_control`, then Casdoor's
 `init_data.json` `sites[]` (ADR-0078), and it is `apps/opa/configmap.yaml`'s `hosts.json` now:
-one row per hostname, `gated`, evaluated by OPA from the edge's OIDC identity. Casdoor's Site
-table, its Applications and Permissions were retired with Casdoor (2026-12-16).
+one row per hostname, `gated`, evaluated by OPA from the edge's OIDC identity. A `gated` row
+also names the Rauthy groups it admits (`groups` in the table, `gateGroups` on the registry
+row) — the shape Authelia's `subject:` rule had; the value that reproduces it is `admins`,
+the operator's group, since `user:zhao` was the whole of the old admission (ADR-0085 D6).
+Casdoor's
+Site table, its Applications and Permissions were retired with Casdoor (2026-12-16).
 
 Opens no files, holds no `Snapshot` or `Finding`, and imports nothing beyond the standard
 library, `gateclass`, `hostclass`, and `yamlshape`.
@@ -477,7 +481,7 @@ def read_opa_hosts(
     *,
     table_file: str = "apps/opa/configmap.yaml",
 ) -> tuple[dict[str, dict] | None, list[str]]:
-    """`hosts.json` from the OPA policy ConfigMap as {host: {"class", "paths"}}, or None."""
+    """`hosts.json` from the OPA policy ConfigMap as {host: {"class", "paths", "groups"}}."""
     if doc is None:
         return None, [f"{table_file} is missing — the live gate table cannot be read"]
     if not isinstance(doc, Mapping):
@@ -511,8 +515,54 @@ def read_opa_hosts(
         if not isinstance(paths, list) or not all(isinstance(x, str) for x in paths):
             msgs.append(f"{table_file}: `hosts[{host!r}].paths` is not a list of path prefixes")
             continue
-        out[host] = {"class": klass, "paths": tuple(paths)}
+        groups = row.get("groups")
+        admitted = (
+            tuple(g for g in groups if isinstance(g, str) and g)
+            if isinstance(groups, list)
+            else ()
+        )
+        if klass == "gated" and not admitted:
+            msgs.append(
+                f"{table_file}: `hosts[{host!r}].groups` is {groups!r} — a gated row must name "
+                f"the Rauthy groups it admits, as a NON-EMPTY list of bare names "
+                f"(`\"groups\": [\"admins\"]`). Without the key the Rego rule is undefined "
+                f"and the name answers 403 to everyone; an empty list is the hole the key "
+                f"exists to close — the gate then asks for a signature and admits any account "
+                f"that can sign in, self-registered included (ADR-0085 D6)"
+            )
+        elif klass == "bypass" and groups is not None:
+            msgs.append(
+                f"{table_file}: `hosts[{host!r}]` is a `bypass` row and carries `groups` — a "
+                f"bypass asks for no identity at all, so a group list there names a condition "
+                f"nothing reads; the key belongs to `gated` rows alone"
+            )
+        out[host] = {"class": klass, "paths": tuple(paths), "groups": admitted}
     return out, msgs
+
+
+def _rego_reads_groups(doc: object, *, table_file: str) -> list[str]:
+    """The Rego must READ the table's `groups`; a data key nothing reads is a false gate.
+
+    A MENTION check, not an evaluation: the package is plain text here, so this asserts that
+    the row's list reaches a rule at all — the alternative is a table full of group lists
+    that are decorative the day someone simplifies `gated` back to `claims` alone.
+    """
+    data = doc.get("data") if isinstance(doc, Mapping) else None
+    rego = data.get("policy.rego") if isinstance(data, Mapping) else None
+    if not isinstance(rego, str) or not rego.strip():
+        return [
+            f"{table_file}: `data['policy.rego']` is empty or absent — the gate's ConfigMap "
+            f"carries no policy, so the table beside it is never consulted"
+        ]
+    unread = [token for token in ("row.groups", "claims.groups") if token not in rego]
+    if unread:
+        return [
+            f"{table_file}: policy.rego never reads {' and '.join(unread)} — every `groups` "
+            f"list in hosts.json would then be decorative, and the gate back to \"any account "
+            f"that can sign in\" (ADR-0085 D6). Verify the identity's groups against the "
+            f"row's, or drop the lists"
+        ]
+    return []
 
 
 def diagnose_hosts_table(
@@ -526,6 +576,7 @@ def diagnose_hosts_table(
     out: list[str] = list(msgs)
     if hosts is None:
         return tuple(out)
+    out.extend(_rego_reads_groups(doc, table_file=table_file))
     servable = set(gate.hosts())
     for host in sorted(servable):
         answer = gate.class_of(host)
@@ -556,6 +607,16 @@ def diagnose_hosts_table(
                     f"{table_file}: {host} declares paths {list(row['paths'])} but its registry "
                     f"row declares machinePaths {list(hops)} — the Machine Hop must agree on "
                     f"both sides"
+                )
+            admitted = tuple(answer.row.get("gateGroups") or ()) if answer.row is not None else ()
+            if tuple(row["groups"]) != admitted:
+                out.append(
+                    f"{table_file}: {host} admits groups {list(row['groups'])} but its registry "
+                    f"row declares gateGroups {list(admitted)} — the gate's ADMISSION must "
+                    f"agree on both sides, the way `paths`/`machinePaths` must (ADR-0085 D6): "
+                    f"the row is the declaration a reviewer agreed to, the table is what OPA "
+                    f"actually reads, and a group name typed in only one of them admits "
+                    f"nobody (or everybody, if it is the table that lost it)"
                 )
     for host in sorted(set(hosts) - servable):
         out.append(
