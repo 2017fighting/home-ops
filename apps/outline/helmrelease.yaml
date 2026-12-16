@@ -5,8 +5,7 @@
 # DB: cnpg postgres (pg-outline) via DATABASE_URL composed from the reflector
 # mirror of outline-role-password.
 # Redis: valkey redis.database.svc:6379 db 2 (REDIS_URL in secret). OIDC auth
-# via casdoor (client_id `outline`, one Application in
-# apps/casdoor/init-data-configmap.yaml — ADR-0077; authelia until 2026-12-13).
+# via Rauthy (client_id `outline` — ADR-0084; casdoor until 2026-12-16).
 # Auth is app-native OIDC — HTTPRoute is plain (no ext-auth: an `sso` row). /var/lib/outline/data (FILE_STORAGE=local
 # attachments) on a per-app fenio PVC, populated by ZFS clone of old
 # /mnt/nova/important/app/db/outline at Wave 3. Runs as the image's default

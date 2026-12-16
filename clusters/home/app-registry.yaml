@@ -288,7 +288,7 @@ spec:
         - name: reflector
         - name: smtp-relay # Mail Relay (CONTEXT.md)
         - name: edge
-        - name: casdoor # OIDC issuer — discovery is fatal at startup (ADR-0077)
+        - name: rauthy # OIDC issuer — discovery is fatal at startup (ADR-0077)
     # pi-slack-signal (github.com/2017fighting/pi-slack-signal): the relay of the pi ↔ Slack DM bridge —
     # a question pi asks becomes one Slack message, the answer goes back to the pi that asked,
     # and a settled run's result continues from a reply in its thread. It REPLACES piswitch,
@@ -331,7 +331,7 @@ spec:
       path: apps/qui
       edge: sso
       deps:
-        - name: casdoor # OIDC issuer — discovery is fatal at startup (outline precedent, ADR-0077)
+        - name: rauthy # OIDC issuer — discovery is fatal at startup (outline precedent, ADR-0077)
         - name: infra-database-cluster
         - name: qbittorrent-private
         - name: reflector

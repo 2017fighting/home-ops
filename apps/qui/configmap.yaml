@@ -5,12 +5,12 @@
 # the HelmRelease. QUI__SESSION_SECRET + QUI__OIDC_CLIENT_SECRET live in
 # qui-secret.sops.yaml (session secret pinned: an auto-generated secret is
 # per-process, and a changed value breaks decryption of the stored qBittorrent
-# instance passwords). Auth: app-native OIDC via casdoor (client_id `qui`, one
-# Application in apps/casdoor/init-data-configmap.yaml — ADR-0077; authelia
-# until 2026-12-13). Scopes openid+profile+email are qui's own; PKCE S256 turns
-# itself on because Casdoor advertises it in the discovery document (qui reads
+# instance passwords). Auth: app-native OIDC via Rauthy (client_id `qui`, one
+# OIDC client in Rauthy — ADR-0084; casdoor until 2026-12-16). Scopes
+# openid+profile+email are qui's own; PKCE S256 turns itself on because Rauthy
+# advertises it in the discovery document (qui reads
 # `code_challenge_methods_supported`, getqui.com/docs/configuration/oidc).
-# Built-in login HIDDEN — if casdoor is down, new qui logins are blocked until
+# Built-in login HIDDEN — if Rauthy is down, new qui logins are blocked until
 # it recovers (sessions already issued survive).
 apiVersion: v1
 kind: ConfigMap
@@ -23,7 +23,7 @@ data:
   QUI__CHECK_FOR_UPDATES: "false" # Renovate owns image updates
   QUI__LOG_LEVEL: INFO # upstream default DEBUG is noisy
   QUI__OIDC_ENABLED: "true"
-  QUI__OIDC_ISSUER: https://casdoor.${cluster_domain}
+  QUI__OIDC_ISSUER: https://idm.${cluster_domain}/auth/v1/
   QUI__OIDC_CLIENT_ID: qui
   QUI__OIDC_REDIRECT_URL: https://qui.${cluster_domain}/api/auth/oidc/callback
   QUI__OIDC_DISABLE_BUILT_IN_LOGIN: "true" # pure SSO — deliberate (authelia-outage tradeoff accepted)

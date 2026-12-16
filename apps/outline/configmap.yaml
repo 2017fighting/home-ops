@@ -5,15 +5,14 @@
 # Migrated from homelab-ops/apps/outline; DB re-pointed from pg-cluster-rw.kube-
 # system.svc (old k3s) to pg-rw.database.svc (new Talos); redis from
 # redis.kube-system.svc to redis.database.svc (db index 2 unchanged). OIDC is
-# discovery-based against Casdoor, the OIDC Provider since ADR-0077 (client_id
-# `outline`, one Application in apps/casdoor/init-data-configmap.yaml): with
-# OIDC_ISSUER_URL set, outline fetches .well-known/openid-configuration at
-# startup and mounts every endpoint from it — PKCE turns itself on because
-# Casdoor advertises S256, and logout follows end_session_endpoint. A failed
-# discovery is fatal at startup, which is why the registry row depends on
-# `casdoor` (it was `authelia` until 2026-12-13). Before ADR-0077 this carried
-# four explicit /api/oidc/* endpoints against Authelia v4.39; the explicit form
-# is still valid and is the rollback shape (sops history keeps the old secret).
+# discovery-based against Rauthy, the OIDC Provider since ADR-0084 (client_id
+# `outline`, one OIDC client in Rauthy): with OIDC_ISSUER_URL set, outline
+# fetches <issuer>/.well-known/openid-configuration at startup and mounts every
+# endpoint from it — PKCE turns itself on because Rauthy advertises S256, and
+# logout follows end_session_endpoint. A failed discovery is fatal at startup,
+# which is why the registry row depends on `rauthy` (it was `casdoor` until
+# 2026-12-16, `authelia` before ADR-0077). The issuer carries its `/auth/v1/`
+# path and the trailing slash — that is the exact `iss` Rauthy signs.
 # Auth is app-native OIDC — HTTPRoute is plain, no forward-auth.
 apiVersion: v1
 kind: ConfigMap
@@ -32,9 +31,9 @@ data:
   FILE_STORAGE_UPLOAD_MAX_SIZE: "262144000"
   FORCE_HTTPS: "false"
   OIDC_CLIENT_ID: outline
-  OIDC_ISSUER_URL: https://casdoor.${cluster_domain}
+  OIDC_ISSUER_URL: https://idm.${cluster_domain}/auth/v1/
   OIDC_USERNAME_CLAIM: preferred_username
-  OIDC_DISPLAY_NAME: Casdoor
+  OIDC_DISPLAY_NAME: Rauthy
   OIDC_SCOPES: openid profile email offline_access
   # Mail Relay (CONTEXT.md): plaintext unauth :25. SMTP_SECURE=false +
   # SMTP_DISABLE_STARTTLS=true (maddy has tls off; SMTP_SECURE defaults to
