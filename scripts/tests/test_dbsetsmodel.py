@@ -188,25 +188,25 @@ class DbSetsModelTest(unittest.TestCase):
     # -- NON_APP_ROLES: a managed role that owns no database (ADR-0057) ----------
 
     def test_a_non_app_role_is_expected_in_the_cluster_and_absent_from_pg(self):
-        """pgbootstrap is the pg_basebackup login: declared on the Cluster, no pg-<x>.yaml."""
-        roles = {**GREEN_ROLES, "pgbootstrap": "pgbootstrap-role-password"}
+        """agent-swarm-reader is the db-query login: declared on the Cluster, no pg-<x>.yaml."""
+        roles = {**GREEN_ROLES, "agent-swarm-reader": "agent-swarm-reader-role-password"}
         msgs = diagnose(
             cluster_doc=cluster(roles),
-            role_files=[role_file("alpha"), role_file("grafana"), role_file("pgbootstrap")],
+            role_files=[role_file("alpha"), role_file("grafana"), role_file("agent-swarm-reader")],
         )
         self.assertEqual(msgs, (), "a declared non-app role with its Secret file is fully green")
 
     def test_a_non_app_role_without_its_secret_file_is_named_once(self):
         """Same sentence as any other role, and exactly once — not a second, dedicated finding."""
-        roles = {**GREEN_ROLES, "pgbootstrap": "pgbootstrap-role-password"}
+        roles = {**GREEN_ROLES, "agent-swarm-reader": "agent-swarm-reader-role-password"}
         msgs = diagnose(cluster_doc=cluster(roles))
-        hits = [m for m in msgs if "Cluster role 'pgbootstrap' declares Secret" in m and "exists to create it" in m]
+        hits = [m for m in msgs if "Cluster role 'agent-swarm-reader' declares Secret" in m and "exists to create it" in m]
         self.assertEqual(len(hits), 1, msgs)
         # and it is NOT additionally reported as "an app missing its pg file":
-        self.assertFalse(any("only-pg=['pgbootstrap']" in m for m in msgs), msgs)
+        self.assertFalse(any("only-pg=['agent-swarm-reader']" in m for m in msgs), msgs)
 
     def test_the_non_app_exception_is_permissive_not_required(self):
-        """A Cluster that has never heard of pgbootstrap stays green (fixtures, other trees)."""
+        """A Cluster that declares no non-app role stays green (fixtures, other trees)."""
         self.assertEqual(diagnose(), ())
 
     def test_an_unknown_extra_role_is_still_a_violation(self):
@@ -220,10 +220,10 @@ class DbSetsModelTest(unittest.TestCase):
     # -- ensure: absent — the operator's drop path needs no Secret (ADR-0057) ------
 
     def test_an_absent_role_needs_no_secret_and_is_not_a_violation(self):
-        """`pgbootstrap` is retired via ensure: absent; its Secret file is gone by design."""
+        """A retired login is dropped via ensure: absent; its Secret file is gone by design."""
         roles = {**GREEN_ROLES}
         doc = cluster(roles)
-        doc["spec"]["managed"]["roles"].append({"name": "pgbootstrap", "ensure": "absent"})
+        doc["spec"]["managed"]["roles"].append({"name": "legacy", "ensure": "absent"})
         self.assertEqual(diagnose(cluster_doc=doc), ())
 
     def test_an_absent_role_is_exempt_from_the_pg_set_but_not_from_naming(self):
@@ -236,7 +236,7 @@ class DbSetsModelTest(unittest.TestCase):
     def test_an_absent_role_does_not_excuse_a_missing_app_role(self):
         """The exemption is for the absent role alone; a real app still has to be present."""
         doc = cluster({"alpha": GREEN_ROLES["alpha"]})
-        doc["spec"]["managed"]["roles"].append({"name": "pgbootstrap", "ensure": "absent"})
+        doc["spec"]["managed"]["roles"].append({"name": "legacy", "ensure": "absent"})
         msgs = diagnose(cluster_doc=doc)
         self.assertIn("only-pg=['grafana']", " ".join(msgs))
 

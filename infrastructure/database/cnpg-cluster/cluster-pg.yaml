@@ -196,6 +196,11 @@ spec:
   # DECLARES roles, it does not reap them, so a retirement's runbook ends with
   # `DROP ROLE <app>` by hand — after the `Database` CR is gone, because `DROP ROLE` refuses
   # while the role owns objects. Keeping a stale row here is the safer mistake of the two.
+  # ONE row went through the OPERATOR'S OWN drop path instead of that hand-run `DROP ROLE`:
+  # `pgbootstrap` (`ensure: absent`, ADR-0057's pg_basebackup login). It carried no password
+  # Secret, so `ensure: absent` kept git and the catalog agreeing while the role was removed
+  # — and `pg_roles` no longer lists it, so the row was deleted on 2026-12-16 rather than
+  # reconciling nothing forever.
   managed:
     roles:
       - name: outline
@@ -268,13 +273,3 @@ spec:
         login: true
         passwordSecret:
           name: agent-swarm-reader-role-password
-      # NOT an app role: the REPLICATION login the pg_basebackup copy connected as,
-      # now being REMOVED. `pg_basebackup` carried pg_authid, so `pgbootstrap` exists in
-      # `pg`'s catalog with REPLICATION and no password Secret (the Secret is gone).
-      # `ensure: absent` is the operator's own drop path and keeps git and cluster
-      # agreeing; a hand-run DROP ROLE would leave this list lying. It is not in
-      # NON_APP_ROLES (scripts/dbsetsmodel.py): that exemption is for a role the
-      # Cluster HAS, and this entry needs no Secret — delete it once the operator has
-      # dropped the role and it stops reconciling.
-      - name: pgbootstrap
-        ensure: absent

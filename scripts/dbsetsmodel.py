@@ -31,14 +31,14 @@ NAMING EXCEPTIONS, stated here because the invariants must not assume role == na
     `hapi`). Compared on the DB side (role name ↔ pg-<stem>.yaml) rather than against app
     namespaces, so the rule does not assume they match.
   * `NON_APP_ROLES` — a Cluster `managed.roles` entry that owns NO database and has no pg-<x>.yaml,
-    because its job is not an app's. ADR-0057: `pgbootstrap` is the REPLICATION login that one
-    Cluster's `pg_basebackup` connects as; it must be in `managed.roles` (so the copied catalog keeps
-    it and the password stays rotated) and it must NOT be in the pg-* set (nothing to own). ADR-0076:
-    `agent-swarm-reader` is the login `db-query` runs as, and owning nothing is part of its contract
-    rather than an omission — the API's boot probe refuses a reader that owns any relation, schema
-    or function, and CronJob/database/agent-swarm-reader-grants is where its SELECTs come from. The
-    rule for these is the mirror of the others: role-password-<x>.sops.yaml must exist, and the
-    Secret it names is `<x>-role-password` like every other — only the pg-<x>.yaml half is absent.
+    because its job is not an app's. ADR-0076: `agent-swarm-reader` is the login `db-query` runs
+    as, and owning nothing is part of its contract rather than an omission — the API's boot probe
+    refuses a reader that owns any relation, schema or function, and
+    CronJob/database/agent-swarm-reader-grants is where its SELECTs come from. The rule for it is
+    the mirror of the others: role-password-<x>.sops.yaml must exist, and the Secret it names is
+    `<x>-role-password` like every other — only the pg-<x>.yaml half is absent. (`pgbootstrap`,
+    ADR-0057's pg_basebackup login, held this exemption until 2026-12-16; it left with its
+    `ensure: absent` row once the operator had dropped the role.)
 """
 
 from __future__ import annotations
@@ -58,10 +58,10 @@ import yamlshape
 NON_APP_DB_STEMS = {"ops", "javdb"}
 INFRA_DB_APPS = {"grafana"}
 DB_STEM_OVERRIDES: dict[str, str] = {"hapi-hub": "hapi"}
-# Cluster roles that own no database (ADR-0057: the pg_basebackup source login; ADR-0076: the
-# `db-query` reader, which must own nothing for the API's probe to accept it). They are held to the
-# role-Secret half of the model and exempt from the pg-<x>.yaml half.
-NON_APP_ROLES = {"agent-swarm-reader", "pgbootstrap"}
+# Cluster roles that own no database (ADR-0076: the `db-query` reader, which must own nothing for
+# the API's probe to accept it). It is held to the role-Secret half of the model and exempt from the
+# pg-<x>.yaml half.
+NON_APP_ROLES = {"agent-swarm-reader"}
 
 DB_CLUSTER_DEP = "infra-database-cluster"
 REFLECTOR_DEP = "reflector"
