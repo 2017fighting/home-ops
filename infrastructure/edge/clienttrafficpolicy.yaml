@@ -10,9 +10,12 @@
 # equivalent and is not: Traefik OVERWROTE X-Forwarded-For from an untrusted peer.
 # Envoy appends to it and forwards the client-supplied entries
 # (`disableXForwardedForAppend` "does not remove or sanitize an incoming
-# X-Forwarded-For header"), and Authelia v4.39 is hardcoded to read the FIRST
-# entry — so a non-pod peer can now choose the address Authelia logs, bans on and
-# matches `networks:` against. Pods could already do this; LAN clients could not.
+# X-Forwarded-For header"), so a non-pod peer can now choose the address the edge
+# logs and every access dashboard shows. It was Authelia v4.39 that read the FIRST
+# entry and matched its `networks:` against it; nothing in today's gate does — the
+# OPA table has no `networks:` (ADR-0085) — so the lasting cost is a spoofable client
+# IP in the logs, and any future policy that reads one has to account for it. Pods
+# could always do this; LAN clients could not.
 # Accepted, re-measured in the cutover gate, never silently "fixed" by swapping in
 # `numTrustedHops`.
 #
@@ -63,7 +66,7 @@ spec:
   # clients, not old servers: Android ≤9, iOS/tvOS ≤12, Java 8, OpenSSL <1.1.1, Windows 7
   # SChannel, and the smart-TV/Kodi boxes of the same vintage. Everything inside this cluster
   # that speaks HTTPS to the edge is Go, Node, Rust or OpenSSL 1.1.1+ (cloudflared →
-  # envoy-edge, grafana/outline → authelia, punchd is Go), so the exposure is the
+  # envoy-edge, grafana/outline → idm, punchd is Go), so the exposure is the
   # media client on a TV, not the platform. The revert is deleting `tls:` — the listener
   # returns to the Envoy Gateway default (1.2–1.3) on the next reconcile.
   #

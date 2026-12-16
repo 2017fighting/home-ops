@@ -16,7 +16,7 @@ data:
     # Upstream Smarthost with the single credential from smtp-relay-secret.
     # Header From passes through untouched: qiye accepts any @${cluster_domain}
     # header From under the noreply@ auth (probed 2026-10), so apps use
-    # per-app From addresses (authelia@, outline@, ...).
+    # per-app From addresses (outline@, vaultwarden@, ...).
     state_dir /cache/state
     runtime_dir /cache/run
 

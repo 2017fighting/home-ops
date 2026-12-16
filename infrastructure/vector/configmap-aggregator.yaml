@@ -175,8 +175,8 @@ data:
           # By prefix, before any database lookup. These addresses are not
           # geolocatable — a LAN client is a LAN client wherever MaxMind
           # thinks its ISP sits — and the classes are the dashboard's noise
-          # dial: cluster is the grafana→authelia callback chatter, excluded
-          # by default but switchable back on.
+          # dial: cluster is the edge↔pod chatter (grafana→idm OIDC
+          # callbacks), excluded by default but switchable back on.
           #   lan       192.168.9.0/24    the home LAN
           #   cluster   10.244.0.0/16     pod addresses (incl. the tunnel connector)
           #   vpn       100.64.0.0/10     Tailscale CGNAT

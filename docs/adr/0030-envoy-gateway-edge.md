@@ -3,6 +3,9 @@
 Status: **Accepted** (2026-11-15). Supersedes [ADR-0002](0002-traefik-v3-gateway-api-mode.md), whose two premises
 have expired (below). Implementation deltas are appended to ADR-0010 (the Edge VIP's owner row), ADR-0019 (§4a's
 client-IP probes, re-measured against the new edge) and ADR-0020 (how the gate is implemented, not what it decides).
+**Superseded in part by [ADR-0085](0085-envoy-answers-the-gate.md) (2026-12-16): the single
+Gateway-scoped `SecurityPolicy` this ADR put in front of the edge stands, but its `extAuth` backend
+is OPA's gRPC plugin rather than Authelia's endpoint, and Authelia itself is retired.**
 
 ## The problem
 

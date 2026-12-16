@@ -131,7 +131,7 @@ class Check:
     """One check's identity: the name tests call it by, and the number the docs cite.
 
     `number` is the string a document writes after the word "check" — the same string
-    CONTEXT.md, the ADRs and the manifests carry (`"4b"`, `"13"`) — or `None` for a
+    CONTEXT.md, the ADRs and the manifests carry (`"4c"`, `"13"`) — or `None` for a
     check no document cites. It is a CITATION KEY, not a position: the numbers are the
     ones the prose already holds, so nothing here renumbers, and check 15's hole (it
     retired with its subject, #228/ADR-0026) stays a hole.
@@ -163,8 +163,8 @@ TF_VARIABLES = "terraform/variables.tf"
 # ResourceSet models and `ns-audit.py` agree without duplicating repository constants.
 
 # The four Gate Classes are `scripts/gateclass.py` — the TABLE (#412): one row per class
-# carrying its four verdicts (Authelia ext-auth, Cloudflare Access application, zone WAF
-# skip, and ADR-0047's `egress`). Nothing here re-states the vocabulary: check 1b validates a row's `edge:` through
+# carrying its two verdicts (the edge's ext-auth placement, and whether the class may carry
+# `public: true`). Nothing here re-states the vocabulary: check 1b validates a row's `edge:` through
 # `gateclass.is_class`, and every check that CONSUMES the field asks `gateclass.row` what
 # the class asks of the gate it is about. The ext-auth column is what used to be a literal
 # set here — `{"sso", "native", "machine"}` plus a comment explaining that `gated` was
@@ -202,8 +202,8 @@ class Registries:
         is, three answers would silently disagree.
 
         THE PRECEDENCE, once: THE REGISTRY ROW WINS. Because that is the row the
-        classifications are read from — check 4b reads the Gate Class off the App
-        Registry's rows, and check 18's Cloudflare comparison follows it — and because
+        classifications are read from — check 4c reads the Gate Class off the App
+        Registry's rows (its OPA-table half) — and because
         a collision is a bug in its own right rather than a case to resolve: both
         templates render `metadata.name: << inputs.name >>` into flux-system, so Flux
         sees one Kustomization with two owners whatever this dict says. A caller that

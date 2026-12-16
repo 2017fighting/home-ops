@@ -398,7 +398,7 @@ SPINE: dict[str, str] = {
                 YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IG1sa2VtNzY4eDI1NTE5IFlXSmoK
                 -----END AGE ENCRYPTED FILE-----
         """,
-    # ---- the edge: the two policies check 4b/4c assert -------------------
+    # ---- the edge: the policies check 4c asserts -------------------------
     "infrastructure/edge/securitypolicy.yaml": """\
         apiVersion: gateway.envoyproxy.io/v1alpha1
         kind: SecurityPolicy

@@ -1856,7 +1856,7 @@
         "type": "victoriametrics-logs-datasource",
         "uid": "VictoriaLogs"
       },
-      "description": "最近的访问记录(最多 500 条)。把 network 变量切到 All 或 cluster 可看集群内部调用——grafana→authelia 的 OIDC 回调等。",
+      "description": "最近的访问记录(最多 500 条)。把 network 变量切到 All 或 cluster 可看集群内部调用——grafana→idm 的 OIDC 回调等。",
       "fieldConfig": {
         "defaults": {},
         "overrides": []

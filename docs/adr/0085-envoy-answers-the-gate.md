@@ -5,8 +5,8 @@ Status: Accepted (2026-12-16; proposed 2026-12-15). It replaces the *implementat
 *What was measured* below is why. It keeps every
 property ADR-0078 established: one policy object on the Gateway, fail-closed, a policy table that
 lives in git, the Gate Classes, the Machine Hop. The directory and the token issuer are Rauthy
-([ADR-0084](0084-rauthy-holds-the-directory.md)); the execution plan is
-`rauthy-gate-migration-plan.md`.
+([ADR-0084](0084-rauthy-holds-the-directory.md)); the execution plan was
+`rauthy-gate-migration-plan.md` (deleted 2026-12-16 with the retirement; in git history).
 
 ## The problem
 

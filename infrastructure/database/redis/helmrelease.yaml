@@ -28,8 +28,8 @@ spec:
         # `truenas-iscsi-snap7d` — the block twin of ADR-0055's 7-day tier, since ADR-0075.
         # AOF puts `fsync` on the write path, which is the one thing NFS should not be asked
         # for (a 190 MiB `appendonlydir`, measured 2026-12-12). The window stays the shortest
-        # that exists: Redis is still the most rebuildable volume in the cluster — authelia
-        # sessions, immich/outline caches — it is the protocol that was wrong, not the tier.
+        # that exists: Redis is still the most rebuildable volume in the cluster — immich/outline
+        # caches, pi-slack-signal's keyspace — it is the protocol that was wrong, not the tier.
         #
         # The class is IMMUTABLE on a `volumeClaimTemplate`, and the chart names the claim
         # after the pod, so this is a RECREATE and never an edit: the claim and the

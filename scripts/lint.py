@@ -19,7 +19,7 @@ the three surfaces it compared.)
 WHERE THE CHECKS ARE. The `checks/` package holds one function per invariant, and a
 `Check(name, number, fn)` record for each in `checks.ORDER` (#410): the number is
 the one CONTEXT.md, the manifests and several ADRs already write by hand
-(`check 4b`, `check 13`), so a citation is readable from the code rather than
+(`check 4c`, `check 13`), so a citation is readable from the code rather than
 living only in a comment header. Check 15 retired with its subject (#228,
 ADR-0026) and the number is deliberately not reused — the docs reference it, and
 `Check.number` is a citation key, not a position. 18 retired the same way (it was

@@ -1,10 +1,10 @@
 ---
 # yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/gateway.networking.k8s.io/httproute_v1.json
-# Exposes whoami at https://whoami.${cluster_domain} via the shared `traefik` Gateway
-# (cross-namespace parentRef), TLS-terminated by the Gateway's websecure wildcard.
-# No authelia ext-auth here — whoami is a public debug echo server, matching
-# the old cluster (which had no SSO on it either). The ext-auth component gets
-# demonstrated on glance (next), a dashboard that actually benefits from SSO.
+# Exposes whoami at https://whoami.${cluster_domain} through the edge Gateway
+# (parentRef applied by the registry template), TLS-terminated on its `websecure`
+# listener. No ext-auth gate here — whoami is a public debug echo server (`sso` row,
+# nothing left to gate inside), matching the old cluster, which had no SSO on it
+# either.
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
 metadata:

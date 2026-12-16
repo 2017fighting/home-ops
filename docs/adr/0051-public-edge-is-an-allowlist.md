@@ -5,7 +5,9 @@ it no longer routes every name), ADR-0020 (the Gate Classes keep their vocabular
 their Cloudflare consequences), ADR-0047 (the Egress Gate retires with the public names it
 existed to admit an egress to), and ADR-0010 (the published-endpoints table's HTTP row is
 one explicit record per name, not a wildcard). ADR-0042 (ntfy's `base-url`) and ADR-0044
-(the punch, not the tunnel) are referenced, not changed.
+(the punch, not the tunnel) are referenced, not changed. **Amended 2026-12-16
+([ADR-0085](0085-envoy-answers-the-gate.md)): the allowlist and the class vocabulary stand; the gate
+that answers for a published name is Envoy's OIDC filter + OPA, and Authelia/Casdoor are retired.**
 
 ## The problem
 

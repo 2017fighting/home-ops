@@ -4,7 +4,7 @@ TWO SEAMS, one file, because they are one claim. `gateclass.ROWS` / `NAMES` / `r
 `is_class()` is the vocabulary; `hostclass.HostClasses` (#441) is which class a HOSTNAME got,
 from the row that owns its route. A case here names a ROW of the table, a HOSTNAME with its
 rows and routes, or a REAL FILE — never a check's wording — so a failure lands in the module
-that broke rather than in check 4b's sentences. The table is DATA (no import, no repository
+that broke rather than in check 4c's sentences. The table is DATA (no import, no repository
 read, no sentence), which is what lets its own correctness be a test instead of a finding, and
 the derivation over it is plain data in / plain answers out for the same reason.
 

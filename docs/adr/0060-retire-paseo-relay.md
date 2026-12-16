@@ -4,7 +4,10 @@
 Status: Accepted (2026-12-07). Supersedes [ADR-0048](0048-paseo-relay-not-a-daemon.md) (which put
 the relay here instead of a daemon, and recorded the `machine` class's unauthenticated capacity
 surface as accepted). ADR-0019, ADR-0020 and ADR-0051 stay as history: the Gate Classes and the
-public allowlist are unchanged, only this row leaves them.
+public allowlist are unchanged, only this row leaves them. **Amended 2026-12-16
+([ADR-0085](0085-envoy-answers-the-gate.md)): a `machine` name's bypass is one row in
+`apps/opa/configmap.yaml` now, and Authelia — whose `configmap.yaml` this ADR names as where that
+bypass lived — is retired.**
 
 ## The problem
 

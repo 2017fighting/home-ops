@@ -7,6 +7,9 @@ fifth class), **ADR-0041** (the access-log evidence for what actually lands on t
 **ADR-0019** (the tunnel is where publication stopped being a policy — the gate is a separate object).
 Amends the *reading* of `rules-dat` **ADR-0005** ("own IPs are one set projected to the WAF
 allowlist"): the list now has two declared partitions, and only one of them is that set.
+**Superseded in part by [ADR-0051](0051-public-edge-is-an-allowlist.md) (the enrollment gate retired
+with the public names it existed to admit an egress to) and by [ADR-0085](0085-envoy-answers-the-gate.md)
+(2026-12-16: the gate reasoned about here is Envoy's OIDC filter + OPA, and Authelia is retired).**
 
 ## The problem
 

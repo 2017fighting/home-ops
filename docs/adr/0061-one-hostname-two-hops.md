@@ -4,10 +4,13 @@
 Status: Accepted (2026-12-08). Amends [ADR-0020](0020-edge-gate-classes.md) as ADR-0051 did
 (the class→gate relation), and depends on ADR-0030's single Gateway-scoped Ext Auth. It is the
 first application of the Gate Class table to a shape the four classes do not describe.
+**Amended 2026-12-16 ([ADR-0085](0085-envoy-answers-the-gate.md)): the table is
+`apps/opa/configmap.yaml` and check 4c weighs its `paths` against the row's `machinePaths`; check 4b
+retired with Casdoor.**
 
 **Amended 2026-12-12 — the mechanism stands, its only instance is gone.** PiSwitch was retired
 and its successor (`pi-slack-signal`) is NOT a hop: it has no browser hop to gate, so its whole
-name is `machine`. The row field, the policy-table shape, `gatemodel`'s reader and check 4b all
+name is `machine`. The row field, the policy-table shape and `gatemodel`'s reader all
 stay, with their contract suites; what follows is the reasoning that built them, and the next
 app with one name and two credentials is what they are waiting for.
 

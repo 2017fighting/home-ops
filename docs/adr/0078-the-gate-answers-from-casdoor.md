@@ -6,8 +6,9 @@ left open ("Not a replacement for Authelia … a spike is the precondition") and
 with clients still on Authelia would leave one component holding both roles for no reason. It
 amends the Authelia-named paragraphs of [ADR-0020](0020-edge-gate-classes.md) (the Gate Class
 vocabulary, which survives unchanged) and [ADR-0030](0030-envoy-gateway-edge.md) (the
-`SecurityPolicy` object, whose shape survives with a new backend). Execution:
-`casdoor-migration-plan.md` §17.3 (PR-gate) and §17.5 (PR-retire).
+`SecurityPolicy` object, whose shape survives with a new backend) and is executed by
+`casdoor-migration-plan.md` §17.3 (PR-gate) and §17.5 (PR-retire) — deleted 2026-12-16, in git
+history only.
 
 ## The problem
 
@@ -120,7 +121,8 @@ What survives is what never asked: already-issued OIDC tokens are self-contained
 that log in on their own keep working for anyone already signed in. Rollback is
 `git revert` of one file, with Authelia still running — which is why Authelia is retired only
 after a fourteen-day soak (the lldap rhythm, ADR-0069 D13) in a separate change whose checklist is
-`casdoor-migration-plan.md` §17.5: the app directory, its registry row and the six `deps` that
+`casdoor-migration-plan.md` §17.5 (deleted 2026-12-16): the app directory, its registry row and the
+six `deps` that
 name it, its database and role mirror, the bind account `authelia` in Casdoor, the `gatemodel`
 reader and its tests, the `PROTECTED_PUBLIC_NAMES` tuple, and every document that says "Authelia"
 about the gate — with ADR-0020/0030/0047 annotated, not rewritten.

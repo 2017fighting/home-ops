@@ -25,6 +25,6 @@ data:
   DB_VECTOR_EXTENSION: vectorchord
   REDIS_HOSTNAME: redis.database.svc
   REDIS_PORT: "6379"
-  REDIS_DBINDEX: "3" # TODO verify no collision with outline/authelia valkey use
+  REDIS_DBINDEX: "3" # immich's own: outline holds db 2 and pi-slack-signal db 5
   UPLOAD_LOCATION: /usr/src/app/upload
   IMMICH_MACHINE_LEARNING_URL: http://immich-machine-learning:3003

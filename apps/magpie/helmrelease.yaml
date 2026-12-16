@@ -16,10 +16,10 @@
 # GATE CLASS `native` (registry row) — its own credentials are the gate, and
 # nothing else can be. The page is behind MAGPIE_WEB_KEY (the `?k=` link becomes
 # a cookie); inference is behind gateway keys (`sk-magpie-key-…`), which every
-# caller outside the pod must present. An Authelia ext-auth prompt in front of
-# the hostname would lock out every agent — the same argument ADR-0037 made for
-# bifrost, which is why this app inherits its `native` row and its Authelia
-# bypass entry (apps/authelia/configmap.yaml).
+# caller outside the pod must present. A browser prompt from the edge gate in
+# front of the hostname would lock out every agent — the same argument ADR-0037
+# made for bifrost, which is why this app inherits its `native` row: the gate's
+# policy table bypasses the name (`apps/opa/configmap.yaml`, ADR-0085).
 #
 # NO DATABASE. Everything it keeps is files under /config: providers, gateway
 # keys, routing, sign-ins, plugins, usage. That is why this app has no cnpg

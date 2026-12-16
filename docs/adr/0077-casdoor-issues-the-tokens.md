@@ -5,7 +5,8 @@ sentence — "Authelia stays the gate and the OIDC provider" — of which the se
 true here; the first half stands until [ADR-0078](0078-the-gate-answers-from-casdoor.md). It reads
 ADR-0069 for the directory's shape (the `people` organization, the group names as the contract) and
 [ADR-0051](0051-public-edge-is-an-allowlist.md) for why no identity surface is published. The
-execution plan is `casdoor-migration-plan.md` §17–§19, beside the directory migration it continues.
+execution plan is `casdoor-migration-plan.md` §17–§19 (deleted 2026-12-16 with the retirement; it
+lives in git history), beside the directory migration it continues.
 
 ## The problem
 
@@ -186,4 +187,4 @@ manifest: `POST /api/update-user` with `emailVerified: true` for the two real ac
 mailboxes are real). After it, the token authenticates as `hello@example.com` with
 `groups: [friends admins GrafanaAdmin JellyfinAdmin]`, `kubectl get nodes` succeeds through the
 `admins` binding, and a token minted for another audience is still refused. `casdoor-migration-plan.md`
-§17.4b carries the log and the steps.
+§17.4b (deleted 2026-12-16) carries the log and the steps.

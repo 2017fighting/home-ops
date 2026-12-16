@@ -4,11 +4,11 @@
 # (the two Slack tokens, PISIG_TOKEN, VALKEY_URL) live in pi-slack-signal-secret.sops.yaml.
 #
 # VALKEY_DB: NOT the relay's default of 4. The shared Valkey has no per-app instance, and on
-# 2026-12-12 db 0–4 all held keys (authelia sessions on 1, outline on 2, immich on 3, and db 4
-# — the relay's documented default — already carried `update-checker:stale:*`, `list:logging:*`
-# and `pubSub:last:cron-job-status:*` from another app). The relay's own keys are all under
-# `pisig:`, so a collision would not corrupt either side's values, but two writers in one
-# keyspace make `redis-cli --scan` and every TTL count unreadable. 5 was the first empty one.
+# 2026-12-12 db 0–4 all held keys (authelia sessions on 1 — freed on 2026-12-16 — outline on 2,
+# immich on 3, and db 4, the relay's documented default, already carried `update-checker:stale:*`,
+# `list:logging:*` and `pubSub:last:cron-job-status:*` from another app). The relay's own keys are
+# all under `pisig:`, so a collision would not corrupt either side's values, but two writers in
+# one keyspace make `redis-cli --scan` and every TTL count unreadable. 5 was the first empty one.
 apiVersion: v1
 kind: ConfigMap
 metadata:

@@ -16,8 +16,8 @@
 # included) — Rauthy's doc, measured. The JWKS is at `/auth/v1/oidc/certs`.
 #
 # `${cluster_domain}` is substituted by Flux at apply (ADR-0082) — no literal zone.
-# The hosts table is the RH side of the Gate Class: `scripts/checks/gate.py`'s 4b
-# compares it against the registry's `edge:` column once the gate is switched.
+# The hosts table is the RH side of the Gate Class: check 4c compares it against the
+# registry's `edge:` column and the gated rows' `gateGroups`.
 apiVersion: v1
 kind: ConfigMap
 metadata:

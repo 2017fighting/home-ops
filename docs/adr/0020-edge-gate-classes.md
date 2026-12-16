@@ -3,7 +3,7 @@
 Status: Accepted (2026-10-29). **Amended 2026-11-15** (ADR-0030): the in-cluster gate's IMPLEMENTATION changed — the Traefik entrypoint middleware became a Gateway-scoped `SecurityPolicy` (ext_authz) against Authelia's `/api/authz/ext-authz/` — while every DECISION here is unchanged: the two gates, the four classes, the `edge:` field, the bypass table and its lint agreement all carried over verbatim. **Amends ADR-0019** (its point 1 "locally-managed because that is
 what makes the allowlist real" and its rejected-option "Cloudflare Access in front of the allowlist"),
 one day after that ADR was accepted. DNS (ADR-0010), Cluster DNS (ADR-0005) and the single-Gateway
-edge (ADR-0002) are unchanged.
+edge (ADR-0002) are unchanged. **Superseded in part by [ADR-0085](0085-envoy-answers-the-gate.md) (2026-12-16): the four classes, the `edge:` field and the bypass rule all stand, but the table a `gated` name is absent from is `apps/opa/configmap.yaml`'s and check 4c weighs it; the Authelia/Casdoor gate this was written against is retired.**
 
 > **Status 2026-10-30 (one day later) — AMENDED: the wildcard application is gone; Access gates
 > exactly the tunnel names.** The wildcard gate was intercepting zone-proxied names this repo has

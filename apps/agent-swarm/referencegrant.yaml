@@ -4,7 +4,7 @@
 # its own `machine`+`public` Gate Class) send traffic to THIS namespace's API Service.
 # Gateway API resolves every cross-namespace backendRef through a ReferenceGrant in the
 # BACKEND's namespace, so the grant lives beside the Service it protects and moves with
-# it (the same shape as apps/authelia/referencegrant.yaml).
+# it (the same shape every cross-namespace grant in this repo takes).
 #
 # The split exists because one row carries one Gate Class and one publication flag: the
 # dashboard is a browser (tailnet, `native`), the webhook is GitHub (internet,

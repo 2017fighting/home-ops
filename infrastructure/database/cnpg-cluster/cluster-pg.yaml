@@ -238,16 +238,11 @@ spec:
         login: true
         passwordSecret:
           name: rauthy-role-password
-      # RETIRED 2026-12-14 (#640, ADR-0069): the directory is Casdoor's, and the app, its
-      # Database CR and its role Secret are gone. Removing the row does NOT drop the role —
-      # CNPG reconciles the logins NAMED in this list and ignores everything else — so the
-      # `lldap` login survived the deletion with a password hash whose Secret no longer
-      # exists (measured after #714: `pg_database` had no lldap, `pg_roles` still did).
-      # `ensure: absent` is the operator's own drop path, the same one `pgbootstrap` takes
-      # below, and it keeps git and cluster agreeing; a hand-run DROP ROLE would leave this
-      # list lying. Nothing is owned by it (pg_shdepend: zero rows), so the drop is plain.
-      - name: lldap
-        ensure: absent
+      # NO lldap row: the directory it served was retired on 2026-12-14 (#640, ADR-0069) and
+      # replaced by Rauthy (ADR-0084). Its managed role went through `ensure: absent` — a bare
+      # row deletion does NOT drop a login, because CNPG reconciles the names it is given and
+      # ignores everything else (measured after #714: `pg_database` had no lldap, `pg_roles`
+      # still did) — and `pg_roles` no longer lists it, so the row is gone too.
       - name: qui
         login: true
         passwordSecret:

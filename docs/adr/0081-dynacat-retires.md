@@ -12,7 +12,8 @@ were destroyed the same day rather than left standing — see the amendment at t
 [ADR-0069](0069-casdoor-holds-the-directory.md)/[ADR-0077](0077-casdoor-issues-the-tokens.md)/[ADR-0078](0078-the-gate-answers-from-casdoor.md)
 (the three decisions that moved identity to Casdoor and made this dashboard superfluous). It
 does **not** retire Authelia: ADR-0078's fourteen-day soak stands and `casdoor-migration-plan.md`
-§17.5 remains its own change.
+§17.5 remains its own change (both plan and soak were closed on 2026-12-16 by ADR-0085: the soak was
+cancelled and Authelia retired together with Casdoor).
 
 ## The problem
 
@@ -80,8 +81,9 @@ already deployed.
   and Site `home.example.com` are gone, and delete them in the UI if they survive a reconcile.**
   Merge mode overwrites the fields a file names; it is not documented as deleting a list element
   a file stops naming, and a Site with no route is a row nobody will notice.
-- **`casdoor-migration-plan.md` is left as the historical execution record** (operator's call,
-  2026-12-14). Its §17 counts eight OIDC clients and names `dynacat` among them; that plan
+- **`casdoor-migration-plan.md` was left as the historical execution record** (operator's call,
+  2026-12-14) — **deleted 2026-12-16** with the retirement, so it lives in git history only. Its §17
+  counts eight OIDC clients and names `dynacat` among them; that plan
   describes the migration as it was executed, and this ADR is the correction that supersedes
   those lines.
 

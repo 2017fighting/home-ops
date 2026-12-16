@@ -2,8 +2,8 @@
 
 Status: Accepted (2026-12-16; proposed 2026-12-15). Supersedes [ADR-0069](0069-casdoor-holds-the-directory.md) in part
 (the directory's *component*, not the fact that there is one), amends
-[ADR-0077](0077-casdoor-issues-the-tokens.md) in part (the *issuer*), and is executed by
-`rauthy-gate-migration-plan.md`. It does not touch the gate — that is
+[ADR-0077](0077-casdoor-issues-the-tokens.md) in part (the *issuer*), and was executed by
+`rauthy-gate-migration-plan.md` (deleted 2026-12-16 with the retirement; in git history). It does not touch the gate — that is
 [ADR-0085](0085-envoy-answers-the-gate.md).
 
 ## The problem

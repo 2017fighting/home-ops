@@ -7,7 +7,9 @@ derived edge surface, a PVC and a `Database` — and amends nothing: no term in 
 changes shape here. It reads [ADR-0055](0055-pvc-snapshots-are-a-storageclass-tier.md) (the claim this app's
 `/appdata` sits on, and the one chart-named claim in the cluster) and
 [ADR-0051](0051-public-edge-is-an-allowlist.md) (why `home.example.com` was tailnet-only and
-leaves nothing behind in Cloudflare).
+leaves nothing behind in Cloudflare). **Amended 2026-12-16 ([ADR-0085](0085-envoy-answers-the-gate.md)):
+the pattern stands; the gate such a row was absent from is Envoy's OIDC filter + OPA, and the
+app-native OIDC provider every row now names is Rauthy ([ADR-0084](0084-rauthy-holds-the-directory.md)).**
 
 ## The problem
 
